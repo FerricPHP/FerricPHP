@@ -166,44 +166,6 @@ pub unsafe extern "C" fn xsltRegisterExtFunction(
     0
 }
 
-/// Register an XSLT extension element.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid `_xsltTransformContext`.
-/// - `name` and `NS_uri` must be valid NUL-terminated strings.
-/// - `f` must be a valid function pointer.
-#[no_mangle]
-pub unsafe extern "C" fn xsltRegisterExtElement(
-    ctxt: *mut _xsltTransformContext,
-    name: *const xmlChar,
-    NS_uri: *const xmlChar,
-    f: Option<crate::libxml2::abi::exports_xslt_compile::xsltTransformFunction>,
-) -> c_int {
-    if ctxt.is_null() || name.is_null() || NS_uri.is_null() {
-        return -1;
-    }
-    let entry = libc::calloc(1, core::mem::size_of::<_xsltExtElement>()) as *mut _xsltExtElement;
-    if entry.is_null() {
-        return -1;
-    }
-    (*entry).name = dup_str(name);
-    (*entry).ns = dup_str(NS_uri);
-    if (*entry).name.is_null() || (*entry).ns.is_null() {
-        if !(*entry).name.is_null() {
-            libc::free((*entry).name as *mut libc::c_void);
-        }
-        if !(*entry).ns.is_null() {
-            libc::free((*entry).ns as *mut libc::c_void);
-        }
-        libc::free(entry as *mut libc::c_void);
-        return -1;
-    }
-    (*entry).func = f.map(|fp| fp as *mut c_void).unwrap_or(ptr::null_mut());
-    (*entry).next = (*ctxt).extElements as *mut _xsltExtElement;
-    (*ctxt).extElements = entry as *mut c_void;
-    0
-}
 
 /// Look up a registered extension function.
 ///
@@ -353,7 +315,7 @@ mod tests {
     fn test_register_and_find_function() {
         unsafe {
             let ctxt = make_ctxt();
-            extern "C" fn dummy(_ctx: *mut c_void, _n: c_int) {}
+            fn dummy(_ctx: *mut c_void, _n: c_int) {}
             assert_eq!(
                 xsltRegisterExtFunction(
                     ctxt,

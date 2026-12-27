@@ -93,11 +93,8 @@
 //! behaviors with cleaner semantics — byte-identical output against the oracle
 //! is the acceptance test.
 
-pub mod automata;
 pub mod c14n;
-pub mod catalog;
 pub mod chvalid;
-pub mod debug;
 pub mod dictionary;
 pub mod dtd;
 pub mod encoding;
@@ -112,12 +109,10 @@ pub mod memory;
 pub mod namespaces;
 pub mod parser;
 pub mod reader;
-pub mod regex;
 pub mod relaxng;
 pub mod save;
 pub mod sax;
 pub mod schemas;
-pub mod schematron;
 pub mod string;
 pub mod threads;
 pub mod tree;

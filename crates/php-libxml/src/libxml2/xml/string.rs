@@ -192,31 +192,6 @@ pub(crate) unsafe fn xml_strcmp(str1: *const xmlChar, str2: *const xmlChar) -> i
     }
 }
 
-/// Concatenate two null-terminated `xmlChar` strings.
-///
-/// Returns a newly allocated string. Caller must free with `xmlFree`.
-///
-/// # Safety
-///
-/// Both strings must be null-terminated or NULL.
-#[inline]
-#[allow(dead_code)]
-pub(crate) unsafe fn xml_strcat(str1: *const xmlChar, str2: *const xmlChar) -> *mut xmlChar {
-    let len1 = xml_strlen(str1);
-    let len2 = xml_strlen(str2);
-    let result = xmlMallocImpl(len1 + len2 + 1) as *mut xmlChar;
-    if result.is_null() {
-        return ptr::null_mut();
-    }
-    if !str1.is_null() {
-        ptr::copy_nonoverlapping(str1, result, len1);
-    }
-    if !str2.is_null() {
-        ptr::copy_nonoverlapping(str2, result.add(len1), len2);
-    }
-    *result.add(len1 + len2) = 0;
-    result
-}
 
 /// Convert a `*const xmlChar` to a Rust `String`.
 ///
@@ -371,69 +346,7 @@ pub unsafe fn split_qname3(name: *const xmlChar, len: *mut c_int) -> *mut xmlCha
     }
 }
 
-/// Return the number of UTF-8 characters in a string (upstream
-/// `xmlUTF8Strlen`).
-///
-/// # Safety
-///
-/// - `utf` must be a valid null-terminated UTF-8 string or NULL (NULL
-///   returns -1, matching upstream xmlstring.c `xmlUTF8Strlen`).
-pub const unsafe fn utf8_strlen(utf: *const xmlChar) -> c_int {
-    if utf.is_null() {
-        return -1;
-    }
-    unsafe {
-        let mut n: c_int = 0;
-        let mut cur = utf;
-        while *cur != 0 {
-            let c = *cur;
-            if c & 0x80 == 0 {
-                cur = cur.add(1);
-            } else if c & 0xe0 == 0xc0 {
-                cur = cur.add(2);
-            } else if c & 0xf0 == 0xe0 {
-                cur = cur.add(3);
-            } else if c & 0xf8 == 0xf0 {
-                cur = cur.add(4);
-            } else {
-                // invalid sequence: stop counting
-                return n;
-            }
-            n += 1;
-        }
-        n
-    }
-}
 
-/// Size in bytes of the UTF-8 sequence starting at `utf` (upstream
-/// `xmlUTF8Size`): returns the sequence length, or -1 on invalid leading
-/// byte, 0 on NUL.
-///
-/// # Safety
-///
-/// - `utf` must be a valid pointer into a UTF-8 string.
-pub const unsafe fn utf8_size(utf: *const xmlChar) -> c_int {
-    if utf.is_null() {
-        return -1;
-    }
-    unsafe {
-        let c = *utf;
-        if c == 0 {
-            return 0;
-        }
-        if c & 0x80 == 0 {
-            1
-        } else if c & 0xe0 == 0xc0 {
-            2
-        } else if c & 0xf0 == 0xe0 {
-            3
-        } else if c & 0xf8 == 0xf0 {
-            4
-        } else {
-            -1
-        }
-    }
-}
 
 /// Check that a byte string is valid UTF-8 (upstream `xmlCheckUTF8`):
 /// returns 1 when valid, 0 otherwise.

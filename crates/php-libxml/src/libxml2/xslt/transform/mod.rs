@@ -117,11 +117,7 @@ use std::ptr;
 
 use super::compiler::{get_element_name, get_element_ns, is_xslt_element, is_xslt_namespace};
 
-/// Maximum template recursion depth (matches upstream XSLT_MAX_DEPTH).
-pub const XSLT_MAX_DEPTH: c_int = 3000;
 
-/// Maximum insert depth.
-pub const XSLT_MAX_INSERT_DEPTH: c_int = 50;
 
 /// State flags for the transform context.
 pub const XSLT_STATE_OK: c_int = 0;
@@ -149,38 +145,8 @@ pub static mut xsltMaxDepth: c_int = 3000;
 #[no_mangle]
 pub static mut xsltMaxVars: c_int = 15000;
 
-/// Whether XInclude processing is enabled by default for documents loaded
-/// by the transform (upstream `xsltDoXIncludeDefault`, transform.c).
-static mut XSLT_XINCLUDE_DEFAULT: c_int = 0;
 
-/// Set whether XInclude processing is done on documents loaded by the
-/// transformation (upstream `xsltSetXIncludeDefault`).
-///
-/// # SAFETY
-///
-/// - The value is a process-wide setting, matching upstream's global.
-#[no_mangle]
-pub unsafe extern "C" fn xsltSetXIncludeDefault(xinclude: c_int) {
-    crate::libxml2::c_heap(|| {
-        unsafe { XSLT_XINCLUDE_DEFAULT = if xinclude != 0 { 1 } else { 0 } };
-    })
-}
 
-/// Get the current XInclude default (upstream `xsltGetXIncludeDefault`).
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetXIncludeDefault() -> c_int {
-    crate::libxml2::c_heap(|| unsafe { XSLT_XINCLUDE_DEFAULT })
-}
 
 /// Create a new transform context.
 ///
@@ -336,32 +302,6 @@ pub unsafe extern "C" fn xsltFreeTransformContext(ctxt: *mut _xsltTransformConte
     })
 }
 
-/// Apply a stylesheet to a document.
-///
-/// `params` is a NULL-terminated array of `name=value` strings.
-/// Returns the result document (caller frees with `xmlFreeDoc`).
-///
-/// # SAFETY
-///
-/// - `style` must be a valid compiled stylesheet.
-/// - `doc` must be a valid source document.
-#[no_mangle]
-pub unsafe extern "C" fn xsltApplyStylesheet(
-    style: *mut _xsltStylesheet,
-    doc: *mut _xmlDoc,
-    params: *mut *const c_char,
-) -> *mut _xmlDoc {
-    crate::libxml2::c_heap(|| {
-        xsltApplyStylesheetUser(
-            style,
-            doc,
-            params,
-            ptr::null(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-        )
-    })
-}
 
 /// Apply a stylesheet with user control.
 ///
@@ -541,122 +481,9 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
     })
 }
 
-/// Apply a stylesheet with a parameter stack.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid or NULL where permitted.
-#[no_mangle]
-pub unsafe extern "C" fn xsltApplyStylesheetStacked(
-    style: *mut _xsltStylesheet,
-    doc: *mut _xmlDoc,
-    params: *mut *const c_char,
-    _stack: *mut c_void,
-) -> *mut _xmlDoc {
-    crate::libxml2::c_heap(|| xsltApplyStylesheet(style, doc, params))
-}
 
-/// Free the result of a transformation.
-///
-/// # SAFETY
-///
-/// - `result` must be a document returned by `xsltApplyStylesheet` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltFreeTransformResult(result: *mut _xmlDoc) {
-    crate::libxml2::c_heap(|| {
-        if !result.is_null() {
-            free_doc(result);
-        }
-    })
-}
 
-/// Apply a stylesheet and write the result to an output channel.
-///
-/// # UPSTREAM-PARITY
-///
-/// Mirrors `xsltRunStylesheetUser` (transform.c 1.1.45): applies the
-/// stylesheet and saves to `output` (a filename) or `IObuf`. The SAX
-/// callback mode is not implemented by upstream either (it returns -1).
-///
-/// # SAFETY
-///
-/// - All pointers must be valid or NULL where permitted.
-#[no_mangle]
-pub unsafe extern "C" fn xsltRunStylesheetUser(
-    style: *mut _xsltStylesheet,
-    doc: *mut _xmlDoc,
-    params: *mut *const c_char,
-    output: *const c_char,
-    SAX: *mut crate::libxml2::abi::structs::_xmlSAXHandler,
-    IObuf: *mut crate::libxml2::abi::structs::_xmlOutputBuffer,
-    profile: *mut c_void,
-    userCtxt: *mut _xsltTransformContext,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if output.is_null() && SAX.is_null() && IObuf.is_null() {
-            return -1;
-        }
-        if !SAX.is_null() && !IObuf.is_null() {
-            return -1;
-        }
-        // SAX output mode is unsupported upstream as well.
-        if !SAX.is_null() {
-            return -1;
-        }
-        let tmp = xsltApplyStylesheetUser(style, doc, params, output, profile, userCtxt);
-        if tmp.is_null() {
-            eprintln!("xsltRunStylesheet : run failed");
-            return -1;
-        }
-        let ret = if !IObuf.is_null() {
-            let mut txt: *mut xmlChar = ptr::null_mut();
-            let mut len: c_int = 0;
-            let r = crate::libxml2::xslt::serialization::xsltSaveResultToString(
-                &mut txt, &mut len, tmp, style,
-            );
-            if r != 0 || txt.is_null() {
-                -1
-            } else {
-                let written =
-                    crate::libxml2::xml::io::output_buffer_write(IObuf, len, txt as *const c_char);
-                crate::libxml2::abi::allocator::xmlFreeImpl(txt as *mut c_void);
-                written
-            }
-        } else {
-            crate::libxml2::xslt::serialization::xsltSaveResultToFilename(output, tmp, style, 0)
-        };
-        free_doc(tmp);
-        ret
-    })
-}
 
-/// Apply a stylesheet and write the result to an output channel.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid or NULL where permitted.
-#[no_mangle]
-pub unsafe extern "C" fn xsltRunStylesheet(
-    style: *mut _xsltStylesheet,
-    doc: *mut _xmlDoc,
-    params: *mut *const c_char,
-    output: *const c_char,
-    SAX: *mut crate::libxml2::abi::structs::_xmlSAXHandler,
-    IObuf: *mut crate::libxml2::abi::structs::_xmlOutputBuffer,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        xsltRunStylesheetUser(
-            style,
-            doc,
-            params,
-            output,
-            SAX,
-            IObuf,
-            ptr::null_mut(),
-            ptr::null_mut(),
-        )
-    })
-}
 
 /// Push a template onto the transform context's template stack (upstream
 /// xsltApplyXSLTTemplate pushes the template into `ctxt->templTab` before
@@ -1093,17 +920,6 @@ unsafe fn variable_name(inst: *mut _xmlNode) -> Option<(Vec<u8>, Option<Vec<u8>>
     ))
 }
 
-/// Apply templates to all children of a node.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid.
-pub(crate) unsafe fn apply_templates_to_children(
-    ctxt: *mut _xsltTransformContext,
-    node: *mut _xmlNode,
-) -> c_int {
-    apply_templates_to_children_with(ctxt, node, &[])
-}
 
 /// [`apply_templates_to_children`] with the caller's `xsl:with-param`
 /// elements.
@@ -1935,24 +1751,6 @@ unsafe fn apply_templates_in_mode_with(
     xmlXPathFreeObject(obj);
 }
 
-/// Apply templates to a node, passing parameters.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid.
-pub(crate) unsafe fn apply_templates_with_params(
-    ctxt: *mut _xsltTransformContext,
-    node: *mut _xmlNode,
-    params: *mut _xsltStackElem,
-) {
-    let mut list = Vec::new();
-    let mut p = params;
-    while !p.is_null() {
-        list.push(p);
-        p = (*p).next;
-    }
-    apply_templates_to_node_with(ctxt, node, &list);
-}
 
 /// Build a node-set from the children of the current node.
 ///
@@ -5034,7 +4832,7 @@ mod tests {
     /// - Each document is parsed from a live buffer, asserted non-NULL, and
     ///   freed once after its last use; the serialized buffer is copied
     ///   before it is freed.
-    unsafe fn transform_text(xsl: &[u8], src: &[u8]) -> String {
+    fn transform_text(xsl: &[u8], src: &[u8]) -> String {
         unsafe {
             let style = crate::libxml2::xslt::stylesheet::xsltParseStylesheetMemory(
                 xsl.as_ptr() as *const c_char,
@@ -5183,7 +4981,7 @@ mod tests {
 
     /// Helper: transform a source document with a stylesheet and return the
     /// serialized result.
-    unsafe fn run_transform(xsl: &[u8], src: &[u8]) -> String {
+    fn run_transform(xsl: &[u8], src: &[u8]) -> String {
         let style = crate::libxml2::xslt::stylesheet::xsltParseStylesheetMemory(
             xsl.as_ptr() as *const c_char,
             (xsl.len() - 1) as c_int,
@@ -5323,7 +5121,7 @@ mod tests {
     ///
     /// `xsl` and `src` are NUL-terminated buffers; everything created here is
     /// freed here.
-    unsafe fn draws_of(xsl: &[u8], src: &[u8]) -> (u64, u64) {
+    fn draws_of(xsl: &[u8], src: &[u8]) -> (u64, u64) {
         let read = |b: &[u8]| {
             crate::libxml2::abi::exports_xml2::xmlReadMemory(
                 b.as_ptr() as *const c_char,

@@ -76,7 +76,7 @@
 use core::ffi::c_void;
 use core::mem::size_of;
 use core::ptr;
-use std::os::raw::{c_char, c_int, c_uint, c_ulong};
+use std::os::raw::c_int;
 
 use crate::libxml2::abi::allocator;
 use crate::libxml2::abi::structs::*;
@@ -90,19 +90,7 @@ use crate::libxml2::xml::string;
 // Constants
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Maximum entity recursion depth.
-///
-/// # UPSTREAM-PARITY
-///
-/// libxml2 uses XML_ENTITY_CONTENT_DEPTH_MAX (default 32).
-pub const XML_ENTITY_CONTENT_DEPTH_MAX: c_int = 32;
 
-/// Maximum entity expansion size (in bytes).
-///
-/// # UPSTREAM-PARITY
-///
-/// libxml2 uses XML_ENTITY_CONTENT_EXPANSION_MAX (default 1,000,000).
-pub const XML_ENTITY_CONTENT_EXPANSION_MAX: c_uint = 1_000_000;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Entity Declaration Functions
@@ -262,211 +250,6 @@ unsafe fn add_entity_impl(
     }
 }
 
-/// Add an entity to a document's DTD (upstream entities.c `xmlAddEntity`, 2.15).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlAddEntity(xmlDoc *doc, int extSubset, const xmlChar *name, int type,
-///                  const xmlChar *publicId, const xmlChar *systemId,
-///                  const xmlChar *content, xmlEntity **out);
-/// ```
-///
-/// Mirrors the upstream control flow exactly (entities.c 2.15.0):
-///
-/// - `*out` is set to NULL on entry (upstream line: `if (out != NULL)
-///   *out = NULL;`);
-/// - NULL `doc`/`name` → `XML_ERR_ARGUMENT`;
-/// - missing DTD (extSubset selects the external subset, else internal) →
-///   `XML_DTD_NO_DTD`;
-/// - a predefined entity (lt/gt/amp/apos/quot) may only be redeclared with
-///   the exact replacement-content form upstream accepts (XML 1.0 §4.6),
-///   otherwise → `XML_ERR_REDECL_PREDEF_ENTITY`;
-/// - an unknown entity type → `XML_ERR_ARGUMENT`;
-/// - allocation failure → `XML_ERR_NO_MEMORY`;
-/// - a name already present in the selected table → `XML_WAR_ENTITY_REDEFINED`
-///   (the freshly created entity is freed);
-/// - success → `*out = entity` and returns 0.
-///
-/// The entity is created without going through the exported hooks, exactly
-/// as upstream `xmlCreateEntity` allocates directly with `xmlMalloc`.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid `_xmlDoc` pointer (or NULL), `name` a valid
-///   NUL-terminated string, `publicId`/`systemId`/`content` NUL-terminated
-///   or NULL, and `out` a writable `xmlEntity*` slot or NULL.
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn add_entity_doc(
-    doc: *mut _xmlDoc,
-    ext_subset: c_int,
-    name: *const xmlChar,
-    etype: c_int,
-    public_id: *const xmlChar,
-    system_id: *const xmlChar,
-    content: *const xmlChar,
-    out: *mut *mut _xmlEntity,
-) -> c_int {
-    use crate::libxml2::abi::types::{
-        XML_DTD_NO_DTD, XML_ERR_ARGUMENT, XML_ERR_NO_MEMORY, XML_ERR_REDECL_PREDEF_ENTITY,
-        XML_WAR_ENTITY_REDEFINED,
-    };
-    unsafe {
-        if !out.is_null() {
-            *out = ptr::null_mut();
-        }
-        if doc.is_null() || name.is_null() {
-            return XML_ERR_ARGUMENT;
-        }
-        let dtd = if ext_subset != 0 {
-            (*doc).extSubset
-        } else {
-            (*doc).intSubset
-        };
-        if dtd.is_null() {
-            return XML_DTD_NO_DTD;
-        }
-
-        // Select the table by entity type (upstream switch), creating it
-        // lazily with the candidate's dictionary-backed hash (hash_create).
-        let general = etype == XML_INTERNAL_GENERAL_ENTITY as c_int
-            || etype == XML_EXTERNAL_GENERAL_PARSED_ENTITY as c_int
-            || etype == XML_EXTERNAL_GENERAL_UNPARSED_ENTITY as c_int;
-        let parameter = etype == XML_INTERNAL_PARAMETER_ENTITY as c_int
-            || etype == XML_EXTERNAL_PARAMETER_ENTITY as c_int;
-        let table_field: *mut hash::HashTable = if general {
-            // XML 1.0 §4.6 predefined-entity redeclaration check.
-            let predef = lookup_predefined_entity(name);
-            if !predef.is_null() {
-                let mut valid = 0;
-                if etype == XML_INTERNAL_GENERAL_ENTITY as c_int && !content.is_null() {
-                    let c = *(*predef).content;
-                    if (*content == c)
-                        && (*(content.add(1)) == 0)
-                        && (c == b'>' || c == b'\'' || c == b'"')
-                    {
-                        valid = 1;
-                    } else if (*content == b'&') && (*(content.add(1)) == b'#') {
-                        if *(content.add(2)) == b'x' as xmlChar {
-                            let hex = b"0123456789ABCDEF";
-                            let mut ref_: [u8; 3] = [0, 0, b';'];
-                            ref_[0] = hex[(c / 16 % 16) as usize];
-                            ref_[1] = hex[(c % 16) as usize];
-                            if libc::strcasecmp(
-                                content.add(3) as *const c_char,
-                                ref_.as_ptr() as *const c_char,
-                            ) == 0
-                            {
-                                valid = 1;
-                            }
-                        } else {
-                            let mut ref_: [u8; 3] = [0, 0, b';'];
-                            ref_[0] = b'0' + c / 10 % 10;
-                            ref_[1] = b'0' + c % 10;
-                            if libc::strcmp(
-                                content.add(2) as *const c_char,
-                                ref_.as_ptr() as *const c_char,
-                            ) == 0
-                            {
-                                valid = 1;
-                            }
-                        }
-                    }
-                }
-                if valid == 0 {
-                    return XML_ERR_REDECL_PREDEF_ENTITY;
-                }
-            }
-            if (*dtd).entities.is_null() {
-                (*dtd).entities = hash::hash_create(0) as *mut c_void;
-            }
-            (*dtd).entities as *mut hash::HashTable
-        } else if parameter {
-            if (*dtd).pentities.is_null() {
-                (*dtd).pentities = hash::hash_create(0) as *mut c_void;
-            }
-            (*dtd).pentities as *mut hash::HashTable
-        } else {
-            return XML_ERR_ARGUMENT;
-        };
-
-        // Upstream xmlCreateEntity: allocate zeroed, fill fields, strdup.
-        let entity = allocator::xmlMallocZero(size_of::<_xmlEntity>() as usize) as *mut _xmlEntity;
-        if entity.is_null() {
-            return XML_ERR_NO_MEMORY;
-        }
-        (*entity).doc = doc;
-        (*entity).type_ = XML_ENTITY_DECL as c_int;
-        (*entity).etype = etype;
-        (*entity).name = string::xml_strdup(name);
-        if (*entity).name.is_null() {
-            free_entity_internal(entity, false);
-            return XML_ERR_NO_MEMORY;
-        }
-        if !public_id.is_null() {
-            (*entity).ExternalID = string::xml_strdup(public_id);
-            if (*entity).ExternalID.is_null() {
-                free_entity_internal(entity, false);
-                return XML_ERR_NO_MEMORY;
-            }
-        }
-        if !system_id.is_null() {
-            (*entity).SystemID = string::xml_strdup(system_id);
-            if (*entity).SystemID.is_null() {
-                free_entity_internal(entity, false);
-                return XML_ERR_NO_MEMORY;
-            }
-        }
-        if !content.is_null() {
-            (*entity).length = string::xml_strlen(content) as c_int;
-            (*entity).content = string::xml_strdup(content);
-            if (*entity).content.is_null() {
-                free_entity_internal(entity, false);
-                return XML_ERR_NO_MEMORY;
-            }
-        } else {
-            (*entity).length = 0;
-            (*entity).content = ptr::null_mut();
-        }
-        (*entity).URI = ptr::null();
-        (*entity).orig = ptr::null_mut();
-        (*entity).flags = 0;
-        (*entity).expandedSize = 0;
-        (*entity).nexte = ptr::null_mut();
-        (*entity).owner = 0;
-
-        // Upstream xmlHashAdd on the selected table: a name already present
-        // frees the fresh entity and reports the redefinition warning; any
-        // other add failure is treated as OOM (upstream res < 0).
-        let existing = hash::hash_lookup(table_field, name);
-        if !existing.is_null() {
-            free_entity_internal(entity, false);
-            return XML_WAR_ENTITY_REDEFINED;
-        }
-        let res = hash::hash_add_entry(table_field, name, entity as *mut c_void);
-        if res != 0 {
-            free_entity_internal(entity, false);
-            return XML_ERR_NO_MEMORY;
-        }
-
-        // Link it to the DTD (upstream "Link it to the DTD" block).
-        (*entity).parent = dtd;
-        (*entity).doc = (*dtd).doc;
-        if (*dtd).last.is_null() {
-            (*dtd).children = entity as *mut _xmlNode;
-            (*dtd).last = entity as *mut _xmlNode;
-        } else {
-            (*(*dtd).last).next = entity as *mut _xmlNode;
-            (*entity).prev = (*dtd).last;
-            (*dtd).last = entity as *mut _xmlNode;
-        }
-
-        if !out.is_null() {
-            *out = entity;
-        }
-        0
-    }
-}
 
 /// Get a general entity by name.
 ///
@@ -717,101 +500,12 @@ pub const fn is_parameter_entity(etype: c_int) -> bool {
         || etype == XML_EXTERNAL_PARAMETER_ENTITY as c_int
 }
 
-/// Check if an entity type is an external entity.
-#[inline]
-pub const fn is_external_entity(etype: c_int) -> bool {
-    etype == XML_EXTERNAL_GENERAL_PARSED_ENTITY as c_int
-        || etype == XML_EXTERNAL_GENERAL_UNPARSED_ENTITY as c_int
-        || etype == XML_EXTERNAL_PARAMETER_ENTITY as c_int
-}
 
-/// Check if an entity type is a predefined entity.
-#[inline]
-pub const fn is_predefined_entity(etype: c_int) -> bool {
-    etype == XML_INTERNAL_PREDEFINED_ENTITY as c_int
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Entity Substitution & Encoding
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Encode special XML characters in a string for output.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar *xmlEncodeEntitiesReentrant(xmlDocPtr doc, const xmlChar *input);
-/// ```
-///
-/// Encodes `<`, `>`, `&`, `"`, `'` as their corresponding XML entities.
-/// The returned string must be freed with `xmlFree`.
-///
-/// # SAFETY
-///
-/// - `input` must be a valid null-terminated xmlChar string, or NULL.
-pub unsafe fn encode_entities_reentrant(_doc: *mut _xmlDoc, input: *const xmlChar) -> *mut xmlChar {
-    if input.is_null() {
-        return ptr::null_mut();
-    }
-
-    unsafe {
-        // First pass: calculate output size
-        let len = string::xml_strlen(input);
-        let mut out_len: usize = 0;
-
-        for i in 0..len {
-            match *input.add(i) {
-                b'<' => out_len += 4,  // &lt;
-                b'>' => out_len += 4,  // &gt;
-                b'&' => out_len += 5,  // &amp;
-                b'"' => out_len += 6,  // &quot;
-                b'\'' => out_len += 6, // &apos;
-                _c => out_len += 1,
-            }
-        }
-
-        // Allocate output buffer
-        let output = allocator::xmlMallocImpl(out_len + 1) as *mut xmlChar;
-        if output.is_null() {
-            return ptr::null_mut();
-        }
-
-        // Second pass: encode
-        let mut j: usize = 0;
-        for i in 0..len {
-            let c = *input.add(i);
-            match c {
-                b'<' => {
-                    ptr::copy_nonoverlapping(b"&lt;" as *const u8, output.add(j), 4);
-                    j += 4;
-                }
-                b'>' => {
-                    ptr::copy_nonoverlapping(b"&gt;" as *const u8, output.add(j), 4);
-                    j += 4;
-                }
-                b'&' => {
-                    ptr::copy_nonoverlapping(b"&amp;" as *const u8, output.add(j), 5);
-                    j += 5;
-                }
-                b'"' => {
-                    ptr::copy_nonoverlapping(b"&quot;" as *const u8, output.add(j), 6);
-                    j += 6;
-                }
-                b'\'' => {
-                    ptr::copy_nonoverlapping(b"&apos;" as *const u8, output.add(j), 6);
-                    j += 6;
-                }
-                _ => {
-                    *output.add(j) = c;
-                    j += 1;
-                }
-            }
-        }
-
-        *output.add(out_len) = 0; // null-terminate
-        output
-    }
-}
 
 /// Decode entity references in a string.
 ///
@@ -1252,50 +946,12 @@ unsafe fn lookup_predefined_entity(name: *const xmlChar) -> *mut _xmlEntity {
 // Entity Content Retrieval
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Get the content of an entity as a string.
-///
-/// # SAFETY
-///
-/// - `entity` must be a valid pointer to an _xmlEntity, or NULL.
-pub unsafe fn get_entity_content(entity: *mut _xmlEntity) -> *mut xmlChar {
-    if entity.is_null() {
-        return ptr::null_mut();
-    }
-
-    unsafe {
-        let e = &*entity;
-        if e.content.is_null() {
-            return ptr::null_mut();
-        }
-        string::xml_strdup(e.content)
-    }
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Security/Limit Functions
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Check if entity expansion exceeds limits.
-///
-/// Returns 0 if within limits, -1 if exceeded.
-pub const fn check_entity_expansion_limit(expanded_size: c_ulong) -> c_int {
-    if expanded_size > XML_ENTITY_CONTENT_EXPANSION_MAX as c_ulong {
-        -1
-    } else {
-        0
-    }
-}
 
-/// Check if entity recursion depth exceeds limits.
-///
-/// Returns 0 if within limits, -1 if exceeded.
-pub const fn check_entity_recursion_depth(depth: c_int) -> c_int {
-    if depth > XML_ENTITY_CONTENT_DEPTH_MAX {
-        -1
-    } else {
-        0
-    }
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests

@@ -72,7 +72,6 @@
 
 use crate::libxml2::abi::structs::{_xmlDoc, _xmlNode};
 use crate::libxml2::abi::types::xmlElementType::{XML_ATTRIBUTE_NODE, XML_ELEMENT_NODE};
-use crate::libxml2::xml::xpath::context::XPathContext;
 use crate::libxml2::xml::xpath::types::NodeSet;
 use std::ffi::CStr;
 
@@ -122,37 +121,6 @@ pub unsafe fn xptr_eval(expr: &str, doc: *mut _xmlDoc) -> Option<*mut _xmlNode> 
     shorthand_lookup(expr, doc)
 }
 
-/// Evaluate an XPointer and return every node it selects, in document order.
-///
-/// An `xpointer(...)` scheme yields the whole XPath node-set (xinclude.c
-/// `xmlXIncludeCopyXPointer` copies each node of it); the other schemes and
-/// the shorthand pointer select at most one node.
-///
-/// # Safety
-///
-/// `doc` must be NULL or a valid pointer to a fully parsed `_xmlDoc`.
-pub unsafe fn xptr_eval_all(expr: &str, doc: *mut _xmlDoc) -> Vec<*mut _xmlNode> {
-    if doc.is_null() {
-        return Vec::new();
-    }
-    if let Some(inner) = strip_scheme(expr.trim(), "xpointer") {
-        let mut ctx = crate::libxml2::xml::xpath::context::XPathContext::new(doc);
-        ctx.set_context_node(doc as *mut crate::libxml2::abi::structs::_xmlNode);
-        return match crate::libxml2::xml::xpath::evaluate_str(inner, &mut ctx) {
-            Some(mut value) => {
-                crate::libxml2::xml::xpath::sort_result(&mut value);
-                match value {
-                    crate::libxml2::xml::xpath::types::XPathValue::NodeSet(ns) => {
-                        ns.iter().collect()
-                    }
-                    _ => Vec::new(),
-                }
-            }
-            None => Vec::new(),
-        };
-    }
-    unsafe { xptr_eval(expr, doc) }.into_iter().collect()
-}
 
 /// What libxml2 2.9.14's `xmlXPtrEval` hands XInclude for an XPointer.
 pub(crate) enum XPtrOutcome {
@@ -269,52 +237,11 @@ pub(crate) unsafe fn xptr_eval_for_xinclude(expr: &[u8], doc: *mut _xmlDoc) -> X
     XPtrOutcome::NodeSet(unsafe { shorthand_lookup(expr, doc) }.into_iter().collect())
 }
 
-/// Evaluate an XPointer using the full XPath/XPointer context.
-///
-/// This is a convenience wrapper that creates a temporary XPath context
-/// and delegates to [`xptr_eval`].
-///
-/// # Safety
-///
-/// `doc` must be a valid, non-null pointer to a fully parsed `_xmlDoc`.
-pub unsafe fn xptr_eval_with_context(
-    expr: &str,
-    doc: *mut _xmlDoc,
-    _context: Option<&mut XPathContext>,
-) -> Option<*mut _xmlNode> {
-    xptr_eval(expr, doc)
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // C ABI
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// C ABI entry point for XPointer evaluation.
-///
-/// Corresponds to `xmlXPtrEval` in libxml2.
-///
-/// # Safety
-///
-/// * `expr` must be a valid null-terminated C string.
-/// * `doc` must be a valid pointer to `_xmlDoc` or NULL.
-///
-/// Returns a pointer to the selected `_xmlNode`, or NULL if the pointer
-/// does not resolve.
-pub unsafe extern "C" fn xmlXPtrEval(expr: *const c_char, doc: *mut _xmlDoc) -> *mut _xmlNode {
-    if expr.is_null() || doc.is_null() {
-        return ptr::null_mut();
-    }
-
-    let expr_str = match unsafe { CStr::from_ptr(expr) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return ptr::null_mut(),
-    };
-
-    match unsafe { xptr_eval(expr_str, doc) } {
-        Some(node) => node,
-        None => ptr::null_mut(),
-    }
-}
 
 /// Evaluate an XPointer expression and return a node-set.
 ///
@@ -324,8 +251,7 @@ pub unsafe extern "C" fn xmlXPtrEval(expr: *const c_char, doc: *mut _xmlDoc) -> 
 ///
 /// * `expr` must be a valid null-terminated C string.
 /// * `doc` must be a valid pointer to `_xmlDoc` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPtrEvalNodeSet(
+pub unsafe fn xmlXPtrEvalNodeSet(
     expr: *const c_char,
     doc: *mut _xmlDoc,
 ) -> *mut crate::libxml2::abi::structs::_xmlNodeSet {

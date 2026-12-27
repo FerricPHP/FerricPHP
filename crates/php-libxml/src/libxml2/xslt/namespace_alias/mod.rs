@@ -78,62 +78,8 @@
 
 use crate::libxml2::abi::allocator::xmlFreeImpl;
 use crate::libxml2::abi::structs::*;
-use crate::libxml2::abi::types::*;
-use std::os::raw::c_int;
 use std::ptr;
 
-/// Add a namespace alias to the stylesheet.
-///
-/// # SAFETY
-///
-/// - `style` must be a valid `_xsltStylesheet`.
-/// - `result_ns` and `style_ns` must be valid NUL-terminated strings.
-pub unsafe fn xsltAddNsAlias(
-    style: *mut _xsltStylesheet,
-    result_ns: *const xmlChar,
-    style_ns: *const xmlChar,
-) -> c_int {
-    if style.is_null() || result_ns.is_null() || style_ns.is_null() {
-        return -1;
-    }
-    let alias = libc::calloc(1, core::mem::size_of::<_xsltNsAlias>()) as *mut _xsltNsAlias;
-    if alias.is_null() {
-        return -1;
-    }
-    // Duplicate the strings (they may come from the stylesheet document).
-    let rlen = libc::strlen(result_ns as *const libc::c_char);
-    let rcopy = libc::malloc(rlen + 1) as *mut xmlChar;
-    if rcopy.is_null() {
-        xmlFreeImpl(alias as *mut libc::c_void);
-        return -1;
-    }
-    libc::memcpy(
-        rcopy as *mut libc::c_void,
-        result_ns as *const libc::c_void,
-        rlen,
-    );
-    *rcopy.add(rlen) = 0;
-    let slen = libc::strlen(style_ns as *const libc::c_char);
-    let scopy = libc::malloc(slen + 1) as *mut xmlChar;
-    if scopy.is_null() {
-        libc::free(rcopy as *mut libc::c_void);
-        xmlFreeImpl(alias as *mut libc::c_void);
-        return -1;
-    }
-    libc::memcpy(
-        scopy as *mut libc::c_void,
-        style_ns as *const libc::c_void,
-        slen,
-    );
-    *scopy.add(slen) = 0;
-
-    (*alias).resultNs = rcopy;
-    (*alias).styleNs = scopy;
-    // Prepend to the stylesheet's alias chain.
-    (*alias).next = (*style).nsAliases as *mut _xsltNsAlias;
-    (*style).nsAliases = alias as *mut c_void;
-    0
-}
 
 /// Free a namespace alias.
 ///
@@ -172,38 +118,7 @@ pub unsafe fn xsltFreeNsAliases(style: *mut _xsltStylesheet) {
     }
 }
 
-/// Resolve a stylesheet namespace URI to its result URI.
-///
-/// Returns the aliased (result) URI if an alias exists, otherwise returns
-/// the input URI unchanged.
-///
-/// # SAFETY
-///
-/// - `style` must be a valid `_xsltStylesheet`.
-/// - `uri` must be a valid NUL-terminated string.
-pub unsafe fn xsltResolveNsAlias(
-    style: *mut _xsltStylesheet,
-    uri: *const xmlChar,
-) -> *const xmlChar {
-    if style.is_null() || uri.is_null() {
-        return uri;
-    }
-    let mut cur = (*style).nsAliases as *mut _xsltNsAlias;
-    while !cur.is_null() {
-        if !(*cur).styleNs.is_null()
-            && libc::strcmp(
-                (*cur).styleNs as *const libc::c_char,
-                uri as *const libc::c_char,
-            ) == 0
-        {
-            return (*cur).resultNs;
-        }
-        cur = (*cur).next;
-    }
-    uri
-}
 
-use std::ffi::c_void;
 
 #[cfg(test)]
 mod tests {

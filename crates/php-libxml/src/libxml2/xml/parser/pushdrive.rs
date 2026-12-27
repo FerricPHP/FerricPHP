@@ -222,7 +222,7 @@ impl XmlParser {
         // `push_bytes_ex` may have REALLOCATED the materialized Vec, so the
         // C-visible window must be re-published before anything observable —
         // including the encoder error raised just below.
-        unsafe { self.publish_input_window() };
+        { self.publish_input_window() };
 
         // Upstream `xmlParseChunk`: a DEFINITE invalid encoding unit makes
         // `xmlParserInputBufferPush` fail, and `xmlParseChunk` reports
@@ -252,7 +252,7 @@ impl XmlParser {
 
         let outcome = self.drive_persistent(machine, terminate);
         // Refresh before returning control to the caller.
-        unsafe { self.publish_input_window() };
+        { self.publish_input_window() };
         if self.tokenizer().halted() {
             machine.mark_halted();
         }
@@ -280,7 +280,7 @@ impl XmlParser {
         // decoder state and every absolute offset (`ParkedConstruct::checked`)
         // are untouched, because the Rust stream is never truncated.
         self.base_input_mut().shrink_window();
-        unsafe { self.publish_input_window() };
+        { self.publish_input_window() };
         loop {
             self.sync_accounting(machine);
             if machine.is_fatal() || machine.is_stopped() || self.sax_disabled() {
@@ -303,14 +303,14 @@ impl XmlParser {
                 // input (XML_ERR_TAG_NOT_FINISHED for a substituted reference).
                 if self.input_stack().depth() > 1 {
                     let _ = self.tokenizer().pop_input();
-                    unsafe { self.publish_input_window() };
+                    { self.publish_input_window() };
                     continue;
                 }
                 break;
             }
             // Refresh before the step: any callback it dispatches must observe
             // the state at the point it was invoked.
-            unsafe { self.publish_input_window() };
+            { self.publish_input_window() };
             let consumed_before = machine.input_bytes_consumed();
             match self.drive_step(machine, terminate) {
                 StepOutcome::Advanced => {
@@ -580,7 +580,7 @@ impl XmlParser {
         // lives in `sax_start_document`. The window is re-published first: the
         // declaration scan advanced the cursor, and upstream's callback sees
         // `input->cur` at that point.
-        unsafe { self.publish_input_window() };
+        { self.publish_input_window() };
         if !machine.start_document_fired() {
             if !self.sax_blocked() {
                 self.sax_start_document();
@@ -616,7 +616,7 @@ impl XmlParser {
         self.tokenizer().set_silent_truncated(false);
         // The scan advanced the cursor; upstream's `internalSubset` callback
         // reads `input->cur` at that point.
-        unsafe { self.publish_input_window() };
+        { self.publish_input_window() };
         self.flush_push_errors();
         let XmlToken::DocTypeDecl {
             content,
@@ -642,7 +642,7 @@ impl XmlParser {
         if self.push_byte_at(0) == b'>' {
             let _ = self.tokenizer().input_mut().current().read_char();
         }
-        unsafe { self.publish_input_window() };
+        { self.publish_input_window() };
         self.flush_push_errors();
         if self
             .finish_doctype(&root_name, ext_id.as_deref(), sys_id.as_deref())
@@ -669,7 +669,7 @@ impl XmlParser {
         self.tokenizer().set_silent_truncated(!terminate);
         let token = self.tokenizer().scan_doctype_subset();
         self.tokenizer().set_silent_truncated(false);
-        unsafe { self.publish_input_window() };
+        { self.publish_input_window() };
         self.flush_push_errors();
         let XmlToken::DocTypeSubset { content, .. } = token else {
             return self.unsupported(machine, "internal subset");
@@ -777,7 +777,7 @@ impl XmlParser {
             let opened = pos >= 9
                 && self.base_input().raw_range(pos as usize - 9, pos as usize) == b"<![CDATA[";
             if opened {
-                unsafe { self.publish_input_window() };
+                { self.publish_input_window() };
                 self.sax_cdata_push(&[], true);
             }
         } else {
@@ -798,7 +798,7 @@ impl XmlParser {
             .base_input()
             .raw_range(pos as usize, (pos + len) as usize)
             .to_vec();
-        unsafe { self.publish_input_window() };
+        { self.publish_input_window() };
         if self.sax_cdata_push(&bytes, false) {
             machine.note_event();
         }
@@ -1051,7 +1051,7 @@ impl XmlParser {
             // libxml2 2.9.14 xmlParseEntityRef consumes the name and the `;`
             // before `getEntity` runs, so its side effects (PHP's expat-compat
             // default/character handler calls) see `cur` past the reference.
-            unsafe { self.publish_input_window() };
+            { self.publish_input_window() };
             let XmlToken::Reference(data) = token else {
                 return self.unsupported(machine, "entity/character reference");
             };

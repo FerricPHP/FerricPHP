@@ -119,20 +119,17 @@ use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::xmlChar;
 use crate::libxml2::abi::types::xmlElementType::*;
 use crate::libxml2::abi::types::xmlEntityType::*;
-use crate::libxml2::xml::debug::_IO_FILE;
 use crate::libxml2::xml::io;
-use crate::libxml2::xml::string::{check_utf8, xml_strdup, xml_strlen, xml_strndup};
+use crate::libxml2::xml::string::{xml_strdup, xml_strlen, xml_strndup};
 use crate::libxml2::xml::tree::{
     copy_node, free_node_list, get_doc_entity, new_ns, new_text, node_get_content, search_ns,
-    search_ns_by_href, serialize_node_opts, serialize_node_opts_xhtml, xml_is_xhtml,
+    search_ns_by_href, serialize_node_opts_xhtml, xml_is_xhtml,
 };
 
 // The FILE* is opaque at the ABI boundary and is passed as *mut c_void; the
 // `stdout` data symbol is used by the debug dumpers' NULL-output fallback
 // (upstream `if (output == NULL) output = stdout;`).
 extern "C" {
-    /// The libc `FILE *stdout` variable.
-    static mut stdout: *mut c_void;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -143,42 +140,6 @@ extern "C" {
 const XML_ENT_PARSED: c_int = 1 << 0;
 const XML_ENT_EXPANDING: c_int = 1 << 3;
 
-/// Debug check error codes (include/libxml/xmlerror.h, XML_CHECK_* range).
-const XML_CHECK_FOUND_ELEMENT: c_int = 5000;
-const XML_CHECK_FOUND_ATTRIBUTE: c_int = 5001;
-const XML_CHECK_FOUND_TEXT: c_int = 5002;
-const XML_CHECK_FOUND_CDATA: c_int = 5003;
-const XML_CHECK_FOUND_ENTITYREF: c_int = 5004;
-const XML_CHECK_FOUND_ENTITY: c_int = 5005;
-const XML_CHECK_FOUND_PI: c_int = 5006;
-const XML_CHECK_FOUND_COMMENT: c_int = 5007;
-const XML_CHECK_FOUND_DOCTYPE: c_int = 5008;
-const XML_CHECK_FOUND_FRAGMENT: c_int = 5009;
-const XML_CHECK_FOUND_NOTATION: c_int = 5010;
-const XML_CHECK_UNKNOWN_NODE: c_int = 5011;
-const XML_CHECK_ENTITY_TYPE: c_int = 5012;
-const XML_CHECK_NO_PARENT: c_int = 5013;
-const XML_CHECK_NO_DOC: c_int = 5014;
-const XML_CHECK_NO_NAME: c_int = 5015;
-const XML_CHECK_NO_ELEM: c_int = 5016;
-const XML_CHECK_WRONG_DOC: c_int = 5017;
-const XML_CHECK_NO_PREV: c_int = 5018;
-const XML_CHECK_WRONG_PREV: c_int = 5019;
-const XML_CHECK_NO_NEXT: c_int = 5020;
-const XML_CHECK_WRONG_NEXT: c_int = 5021;
-const XML_CHECK_NOT_DTD: c_int = 5022;
-const XML_CHECK_NOT_ATTR_DECL: c_int = 5024;
-const XML_CHECK_NOT_ELEM_DECL: c_int = 5025;
-const XML_CHECK_NOT_ENTITY_DECL: c_int = 5026;
-const XML_CHECK_NOT_NS_DECL: c_int = 5027;
-const XML_CHECK_NO_HREF: c_int = 5028;
-const XML_CHECK_WRONG_PARENT: c_int = 5029;
-const XML_CHECK_NS_SCOPE: c_int = 5030;
-const XML_CHECK_NS_ANCESTOR: c_int = 5031;
-const XML_CHECK_NOT_UTF8: c_int = 5032;
-const XML_CHECK_NOT_NCNAME: c_int = 5034;
-const XML_CHECK_WRONG_NAME: c_int = 5036;
-const XML_CHECK_NAME_NOT_NULL: c_int = 5037;
 
 /// Escape flags (include/private/io.h).
 const XML_ESCAPE_ATTR: c_int = 1 << 0;
@@ -186,24 +147,6 @@ const XML_ESCAPE_NON_ASCII: c_int = 1 << 1;
 const XML_ESCAPE_HTML: c_int = 1 << 2;
 const XML_ESCAPE_QUOT: c_int = 1 << 3;
 
-/// Compare a NUL-terminated xmlChar string with a byte slice.
-///
-/// # SAFETY
-///
-/// - `s` must be a valid NUL-terminated string or NULL (NULL never matches).
-const unsafe fn c_str_eq_bytes(s: *const xmlChar, b: &[u8]) -> bool {
-    if s.is_null() {
-        return false;
-    }
-    let mut i = 0usize;
-    while i < b.len() {
-        if unsafe { *s.add(i) } != b[i] {
-            return false;
-        }
-        i += 1;
-    }
-    unsafe { *s.add(i) == 0 }
-}
 
 /// Upstream `xmlGetUTF8Char` (xmlstring.c): decode the UTF-8 character
 /// starting at `utf`; sets `*len` to the number of bytes consumed and
@@ -347,8 +290,7 @@ unsafe fn new_entity_ref(doc: *const _xmlDoc, name: *const xmlChar) -> *mut _xml
 /// # SAFETY
 ///
 /// - `out` must point to a buffer with room for at least 6 xmlChar.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyCharMultiByte(mut out: *mut xmlChar, val: c_int) -> c_int {
+pub unsafe fn xmlCopyCharMultiByte(mut out: *mut xmlChar, val: c_int) -> c_int {
     crate::libxml2::c_heap(|| {
         if out.is_null() || val < 0 {
             return 0;
@@ -385,25 +327,6 @@ pub unsafe extern "C" fn xmlCopyCharMultiByte(mut out: *mut xmlChar, val: c_int)
     })
 }
 
-/// Append the char value in the array; the `len` parameter is ignored for
-/// compatibility (upstream parserInternals.c `xmlCopyChar`).
-///
-/// # SAFETY
-///
-/// - `out` must point to a buffer with room for at least 6 xmlChar.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyChar(_len: c_int, out: *mut xmlChar, val: c_int) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if out.is_null() || val < 0 {
-            return 0;
-        }
-        if val >= 0x80 {
-            return xmlCopyCharMultiByte(out, val);
-        }
-        unsafe { *out = val as xmlChar };
-        1
-    })
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Escaping (upstream xmlEscapeText, xmlIO.c + codegen/escape.inc)
@@ -692,37 +615,6 @@ pub unsafe extern "C" fn xmlNodeListGetString(
     })
 }
 
-/// Serialize the children of an attribute into a string, keeping entity
-/// references and escaping with the XML_ESCAPE_QUOT rule set (upstream
-/// tree.c `xmlNodeListGetRawString`).
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid `xmlDoc*` or NULL (unused upstream).
-/// - `list` must be a valid node pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNodeListGetRawString(
-    _doc: *const _xmlDoc,
-    list: *const _xmlNode,
-    inLine: c_int,
-) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        let mut escape: c_int = 0;
-        let mut flags: c_int = 0;
-
-        /* backward compatibility */
-        if list.is_null() {
-            return ptr::null_mut();
-        }
-
-        if inLine == 0 {
-            escape = 1;
-            flags = XML_ESCAPE_QUOT;
-        }
-
-        node_list_get_string_internal(list, escape, flags)
-    })
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlStringGetNodeList (tree.h)
@@ -1637,8 +1529,7 @@ unsafe fn free_node(node: *mut _xmlNode) {
 /// # SAFETY
 ///
 /// - `cur` must be a valid namespace pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyNamespace(cur: *mut _xmlNs) -> *mut _xmlNs {
+pub unsafe fn xmlCopyNamespace(cur: *mut _xmlNs) -> *mut _xmlNs {
     crate::libxml2::c_heap(|| {
         if cur.is_null() {
             return ptr::null_mut();
@@ -1650,15 +1541,6 @@ pub unsafe extern "C" fn xmlCopyNamespace(cur: *mut _xmlNs) -> *mut _xmlNs {
     })
 }
 
-/// Copy a linked list of namespaces (upstream tree.c `xmlCopyNamespaceList`).
-///
-/// # SAFETY
-///
-/// - `cur` must be a valid namespace pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyNamespaceList(cur: *mut _xmlNs) -> *mut _xmlNs {
-    crate::libxml2::c_heap(|| copy_namespace_list(cur))
-}
 
 /// Internal copy of a namespace list; on allocation failure the partial
 /// list is freed and NULL returned (upstream xmlCopyNamespaceList).
@@ -1718,20 +1600,6 @@ pub unsafe extern "C" fn xmlCopyProp(target: *mut _xmlNode, cur: *mut _xmlAttr) 
     crate::libxml2::c_heap(|| copy_prop_internal(ptr::null_mut(), target, cur))
 }
 
-/// Create a copy of an attribute list; parent pointers are set to `target`
-/// but the attributes are not linked on the target element (upstream tree.c
-/// `xmlCopyPropList`).
-///
-/// # SAFETY
-///
-/// - `target` / `cur` must be valid pointers or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyPropList(
-    target: *mut _xmlNode,
-    cur: *mut _xmlAttr,
-) -> *mut _xmlAttr {
-    crate::libxml2::c_heap(|| copy_prop_list(target, cur))
-}
 
 /// Internal copy of an attribute list (upstream xmlCopyPropList).
 unsafe fn copy_prop_list(target: *mut _xmlNode, cur: *mut _xmlAttr) -> *mut _xmlAttr {
@@ -1776,16 +1644,6 @@ unsafe fn free_prop_list(prop: *mut _xmlAttr) {
     }
 }
 
-/// Copy a node list and all children (upstream tree.c `xmlCopyNodeList`).
-/// The copied nodes are not attached to any document.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid node pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyNodeList(node: *mut _xmlNode) -> *mut _xmlNode {
-    crate::libxml2::c_heap(|| static_copy_node_list(node, ptr::null_mut(), ptr::null_mut()))
-}
 
 /// Copy a node into another document (upstream tree.c `xmlDocCopyNode`).
 /// `recursive` 0 = shallow, 1 = deep, 2 = shallow with properties and
@@ -1817,181 +1675,9 @@ pub unsafe extern "C" fn xmlDocCopyNodeList(
     crate::libxml2::c_heap(|| static_copy_node_list(node, doc, ptr::null_mut()))
 }
 
-/// Copy an enumeration attribute node list (upstream valid.c
-/// `xmlCopyEnumeration`).
-///
-/// # SAFETY
-///
-/// - `cur` must be a valid enumeration pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyEnumeration(cur: *mut _xmlEnumeration) -> *mut _xmlEnumeration {
-    crate::libxml2::c_heap(|| {
-        let mut ret: *mut _xmlEnumeration = ptr::null_mut();
-        let mut last: *mut _xmlEnumeration = ptr::null_mut();
-        let mut c = cur;
-        while !c.is_null() {
-            let copy = xmlMallocZero(size_of::<_xmlEnumeration>()) as *mut _xmlEnumeration;
-            if copy.is_null() {
-                free_enumeration(ret);
-                return ptr::null_mut();
-            }
-            unsafe {
-                if !(*c).name.is_null() {
-                    (*copy).name = xml_strdup((*c).name);
-                    if (*copy).name.is_null() {
-                        xmlFreeImpl(copy as *mut c_void);
-                        free_enumeration(ret);
-                        return ptr::null_mut();
-                    }
-                }
-            }
-            if ret.is_null() {
-                ret = copy;
-                last = copy;
-            } else {
-                unsafe { (*last).next = copy };
-                last = copy;
-            }
-            c = unsafe { (*c).next };
-        }
-        ret
-    })
-}
 
-/// Free an enumeration list (upstream valid.c `xmlFreeEnumeration`).
-///
-/// # SAFETY
-///
-/// - `cur` must be a valid enumeration pointer or NULL.
-unsafe fn free_enumeration(cur: *mut _xmlEnumeration) {
-    let mut c = cur;
-    while !c.is_null() {
-        let next = unsafe { (*c).next };
-        unsafe {
-            if !(*c).name.is_null() {
-                xmlFreeImpl((*c).name as *mut c_void);
-            }
-            xmlFreeImpl(c as *mut c_void);
-        }
-        c = next;
-    }
-}
 
-/// Build a copy of an element content description (upstream valid.c
-/// `xmlCopyDocElementContent`). `doc` is only used for dictionary lookups
-/// upstream; this crate keeps heap copies, so it is unused.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid `xmlDoc*` or NULL.
-/// - `cur` must be a valid content-model pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyDocElementContent(
-    _doc: *mut _xmlDoc,
-    cur: *mut _xmlElementContent,
-) -> *mut _xmlElementContent {
-    crate::libxml2::c_heap(|| {
-        if cur.is_null() {
-            return ptr::null_mut();
-        }
 
-        let ret = xmlMallocZero(size_of::<_xmlElementContent>()) as *mut _xmlElementContent;
-        if ret.is_null() {
-            return ptr::null_mut();
-        }
-        unsafe {
-            (*ret).type_ = (*cur).type_;
-            (*ret).ocur = (*cur).ocur;
-            if !(*cur).name.is_null() {
-                (*ret).name = xml_strdup((*cur).name);
-                if (*ret).name.is_null() {
-                    free_element_content_internal(ret);
-                    return ptr::null_mut();
-                }
-            }
-            if !(*cur).prefix.is_null() {
-                (*ret).prefix = xml_strdup((*cur).prefix);
-                if (*ret).prefix.is_null() {
-                    free_element_content_internal(ret);
-                    return ptr::null_mut();
-                }
-            }
-            if !(*cur).c1.is_null() {
-                (*ret).c1 = xmlCopyDocElementContent(_doc, (*cur).c1);
-                if (*ret).c1.is_null() {
-                    free_element_content_internal(ret);
-                    return ptr::null_mut();
-                }
-                (*(*ret).c1).parent = ret;
-            }
-
-            let mut prev = ret;
-            let mut cc = (*cur).c2;
-            while !cc.is_null() {
-                let tmp = xmlMallocZero(size_of::<_xmlElementContent>()) as *mut _xmlElementContent;
-                if tmp.is_null() {
-                    free_element_content_internal(ret);
-                    return ptr::null_mut();
-                }
-                (*tmp).type_ = (*cc).type_;
-                (*tmp).ocur = (*cc).ocur;
-                (*prev).c2 = tmp;
-                (*tmp).parent = prev;
-                if !(*cc).name.is_null() {
-                    (*tmp).name = xml_strdup((*cc).name);
-                    if (*tmp).name.is_null() {
-                        free_element_content_internal(ret);
-                        return ptr::null_mut();
-                    }
-                }
-                if !(*cc).prefix.is_null() {
-                    (*tmp).prefix = xml_strdup((*cc).prefix);
-                    if (*tmp).prefix.is_null() {
-                        free_element_content_internal(ret);
-                        return ptr::null_mut();
-                    }
-                }
-                if !(*cc).c1.is_null() {
-                    (*tmp).c1 = xmlCopyDocElementContent(_doc, (*cc).c1);
-                    if (*tmp).c1.is_null() {
-                        free_element_content_internal(ret);
-                        return ptr::null_mut();
-                    }
-                    (*(*tmp).c1).parent = tmp;
-                }
-                prev = tmp;
-                cc = (*cc).c2;
-            }
-        }
-        ret
-    })
-}
-
-/// Free an element content tree (upstream valid.c `xmlFreeElementContent`).
-///
-/// # SAFETY
-///
-/// - `cur` must be a valid content-model pointer or NULL.
-unsafe fn free_element_content_internal(cur: *mut _xmlElementContent) {
-    if cur.is_null() {
-        return;
-    }
-    unsafe {
-        if !(*cur).c1.is_null() {
-            free_element_content_internal((*cur).c1);
-        }
-        if !(*cur).c2.is_null() {
-            free_element_content_internal((*cur).c2);
-        }
-        if !(*cur).name.is_null() {
-            xmlFreeImpl((*cur).name as *mut c_void);
-        }
-        if !(*cur).prefix.is_null() {
-            xmlFreeImpl((*cur).prefix as *mut c_void);
-        }
-        xmlFreeImpl(cur as *mut c_void);
-    }
-}
 
 /// Copy a DTD (upstream tree.c `xmlCopyDtd`): fresh DTD node plus copies of
 /// all declaration tables.
@@ -2234,8 +1920,7 @@ unsafe extern "C" fn copy_entity_cb(payload: *mut c_void, _name: *const xmlChar)
 /// # SAFETY
 ///
 /// - `table` must be a valid hash-table pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyElementTable(table: *mut c_void) -> *mut c_void {
+pub unsafe fn xmlCopyElementTable(table: *mut c_void) -> *mut c_void {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::hash::hash_copy(
             table as *mut crate::libxml2::xml::hash::HashTable,
@@ -2250,8 +1935,7 @@ pub unsafe extern "C" fn xmlCopyElementTable(table: *mut c_void) -> *mut c_void 
 /// # SAFETY
 ///
 /// - `table` must be a valid hash-table pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyAttributeTable(table: *mut c_void) -> *mut c_void {
+pub unsafe fn xmlCopyAttributeTable(table: *mut c_void) -> *mut c_void {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::hash::hash_copy(
             table as *mut crate::libxml2::xml::hash::HashTable,
@@ -2266,8 +1950,7 @@ pub unsafe extern "C" fn xmlCopyAttributeTable(table: *mut c_void) -> *mut c_voi
 /// # SAFETY
 ///
 /// - `table` must be a valid hash-table pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyNotationTable(table: *mut c_void) -> *mut c_void {
+pub unsafe fn xmlCopyNotationTable(table: *mut c_void) -> *mut c_void {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::hash::hash_copy(
             table as *mut crate::libxml2::xml::hash::HashTable,
@@ -2282,8 +1965,7 @@ pub unsafe extern "C" fn xmlCopyNotationTable(table: *mut c_void) -> *mut c_void
 /// # SAFETY
 ///
 /// - `table` must be a valid hash-table pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyEntitiesTable(table: *mut c_void) -> *mut c_void {
+pub unsafe fn xmlCopyEntitiesTable(table: *mut c_void) -> *mut c_void {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::hash::hash_copy(
             table as *mut crate::libxml2::xml::hash::HashTable,
@@ -2296,296 +1978,24 @@ pub unsafe extern "C" fn xmlCopyEntitiesTable(table: *mut c_void) -> *mut c_void
 // DTD declaration dumps (valid.h / entities.h)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Write a quoted string as libxml2 2.9.14's xmlBufWriteQuotedString does
-/// (see [`crate::libxml2::xml::tree::write_quoted_string`]).
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid xmlBuffer pointer.
-/// - `str` must be NULL or a valid NUL-terminated string.
-unsafe fn write_quoted_string(buf: *mut _xmlBuffer, str: *const xmlChar) {
-    unsafe { crate::libxml2::xml::tree::write_quoted_string(buf, str) };
-}
 
-/// Dump a notation declaration (upstream xmlBufDumpNotationDecl,
-/// xmlsave.c): `<!NOTATION name PUBLIC "pub" "sys" >\n`.
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid xmlBuffer pointer.
-/// - `nota` must be a valid notation pointer.
-unsafe fn dump_notation_decl(buf: *mut _xmlBuffer, nota: *mut _xmlNotation) {
-    let n = unsafe { &*nota };
-    io::buf_add(buf, b"<!NOTATION " as *const u8, 11);
-    if !n.name.is_null() {
-        io::buf_cat(buf, n.name);
-    }
-    if !n.PublicID.is_null() {
-        io::buf_add(buf, b" PUBLIC " as *const u8, 8);
-        write_quoted_string(buf, n.PublicID);
-        if !n.SystemID.is_null() {
-            io::buf_ccat(buf, b' ');
-            write_quoted_string(buf, n.SystemID);
-        }
-    } else {
-        io::buf_add(buf, b" SYSTEM " as *const u8, 8);
-        write_quoted_string(buf, n.SystemID);
-    }
-    io::buf_add(buf, b" >\n" as *const u8, 3);
-}
 
-/// Dump the content of an element declaration as an XML DTD definition
-/// (upstream valid.c `xmlDumpElementDecl`, routed through the crate's
-/// serializer, which matches `xmlBufDumpElementDecl`).
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid xmlBuffer pointer.
-/// - `elem` must be a valid element declaration pointer.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDumpElementDecl(buf: *mut _xmlBuffer, elem: *mut _xmlElement) {
-    crate::libxml2::c_heap(|| {
-        if buf.is_null() || elem.is_null() {
-            return;
-        }
-        serialize_node_opts(elem as *mut _xmlNode, buf, 0, 0, ptr::null(), 0);
-    })
-}
 
-/// Dump the content of an attribute declaration as an XML DTD definition
-/// (upstream valid.c `xmlDumpAttributeDecl`, routed through the crate's
-/// serializer, which matches `xmlSaveWriteAttributeDecl`).
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid xmlBuffer pointer.
-/// - `attr` must be a valid attribute declaration pointer.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDumpAttributeDecl(buf: *mut _xmlBuffer, attr: *mut _xmlAttribute) {
-    crate::libxml2::c_heap(|| {
-        if buf.is_null() || attr.is_null() {
-            return;
-        }
-        serialize_node_opts(attr as *mut _xmlNode, buf, 0, 0, ptr::null(), 0);
-    })
-}
 
-/// Dump the content of an entity declaration as an XML DTD definition
-/// (upstream entities.c `xmlDumpEntityDecl`, routed through the crate's
-/// serializer, which matches `xmlBufDumpEntityDecl`).
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid xmlBuffer pointer.
-/// - `ent` must be a valid entity declaration pointer.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDumpEntityDecl(buf: *mut _xmlBuffer, ent: *mut _xmlEntity) {
-    crate::libxml2::c_heap(|| {
-        if buf.is_null() || ent.is_null() {
-            return;
-        }
-        serialize_node_opts(ent as *mut _xmlNode, buf, 0, 0, ptr::null(), 0);
-    })
-}
 
-/// Dump the content of a notation declaration as an XML DTD definition
-/// (upstream valid.c `xmlDumpNotationDecl`).
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid xmlBuffer pointer.
-/// - `nota` must be a valid notation pointer.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDumpNotationDecl(buf: *mut _xmlBuffer, nota: *mut _xmlNotation) {
-    crate::libxml2::c_heap(|| {
-        if buf.is_null() || nota.is_null() {
-            return;
-        }
-        dump_notation_decl(buf, nota);
-    })
-}
 
-/// Hash-scan callbacks for the `xmlDump*Table` family.
-unsafe extern "C" fn dump_element_decl_cb(
-    payload: *mut c_void,
-    data: *mut c_void,
-    _name: *const xmlChar,
-) {
-    if !payload.is_null() && !data.is_null() {
-        serialize_node_opts(
-            payload as *mut _xmlNode,
-            data as *mut _xmlBuffer,
-            0,
-            0,
-            ptr::null(),
-            0,
-        );
-    }
-}
 
-unsafe extern "C" fn dump_attribute_decl_cb(
-    payload: *mut c_void,
-    data: *mut c_void,
-    _name: *const xmlChar,
-) {
-    if !payload.is_null() && !data.is_null() {
-        serialize_node_opts(
-            payload as *mut _xmlNode,
-            data as *mut _xmlBuffer,
-            0,
-            0,
-            ptr::null(),
-            0,
-        );
-    }
-}
 
-unsafe extern "C" fn dump_entity_decl_cb(
-    payload: *mut c_void,
-    data: *mut c_void,
-    _name: *const xmlChar,
-) {
-    if !payload.is_null() && !data.is_null() {
-        serialize_node_opts(
-            payload as *mut _xmlNode,
-            data as *mut _xmlBuffer,
-            0,
-            0,
-            ptr::null(),
-            0,
-        );
-    }
-}
 
-unsafe extern "C" fn dump_notation_decl_cb(
-    payload: *mut c_void,
-    data: *mut c_void,
-    _name: *const xmlChar,
-) {
-    if !payload.is_null() && !data.is_null() {
-        dump_notation_decl(data as *mut _xmlBuffer, payload as *mut _xmlNotation);
-    }
-}
 
-/// Dump the content of an element table as XML DTD definitions (upstream
-/// valid.c `xmlDumpElementTable`). Iteration order is hash-bucket order.
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid xmlBuffer pointer.
-/// - `table` must be a valid hash-table pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDumpElementTable(buf: *mut _xmlBuffer, table: *mut c_void) {
-    crate::libxml2::c_heap(|| {
-        if buf.is_null() || table.is_null() {
-            return;
-        }
-        crate::libxml2::xml::hash::hash_scan(
-            table as *mut crate::libxml2::xml::hash::HashTable,
-            Some(dump_element_decl_cb),
-            buf as *mut c_void,
-        );
-    })
-}
 
-/// Dump the content of an attribute table as XML DTD definitions (upstream
-/// valid.c `xmlDumpAttributeTable`).
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid xmlBuffer pointer.
-/// - `table` must be a valid hash-table pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDumpAttributeTable(buf: *mut _xmlBuffer, table: *mut c_void) {
-    crate::libxml2::c_heap(|| {
-        if buf.is_null() || table.is_null() {
-            return;
-        }
-        crate::libxml2::xml::hash::hash_scan(
-            table as *mut crate::libxml2::xml::hash::HashTable,
-            Some(dump_attribute_decl_cb),
-            buf as *mut c_void,
-        );
-    })
-}
 
-/// Dump the content of a notation table as XML DTD definitions (upstream
-/// valid.c `xmlDumpNotationTable`).
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid xmlBuffer pointer.
-/// - `table` must be a valid hash-table pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDumpNotationTable(buf: *mut _xmlBuffer, table: *mut c_void) {
-    crate::libxml2::c_heap(|| {
-        if buf.is_null() || table.is_null() {
-            return;
-        }
-        crate::libxml2::xml::hash::hash_scan(
-            table as *mut crate::libxml2::xml::hash::HashTable,
-            Some(dump_notation_decl_cb),
-            buf as *mut c_void,
-        );
-    })
-}
 
-/// Dump the content of an entities table as XML DTD definitions (upstream
-/// entities.c `xmlDumpEntitiesTable`).
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid xmlBuffer pointer.
-/// - `table` must be a valid hash-table pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDumpEntitiesTable(buf: *mut _xmlBuffer, table: *mut c_void) {
-    crate::libxml2::c_heap(|| {
-        if buf.is_null() || table.is_null() {
-            return;
-        }
-        crate::libxml2::xml::hash::hash_scan(
-            table as *mut crate::libxml2::xml::hash::HashTable,
-            Some(dump_entity_decl_cb),
-            buf as *mut c_void,
-        );
-    })
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlAttrSerializeTxtContent (tree.h / xmlsave.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Serialize attribute text to an xmlBuffer, escaping with the attribute
-/// rules (upstream xmlsave.c `xmlAttrSerializeTxtContent` →
-/// `xmlBufAttrSerializeTxtContent`): tab/LF/CR → `&#9;`/`&#10;`/`&#13;`,
-/// `"` → `&quot;`, `<` → `&lt;`, `>` → `&gt;`, `&` → `&amp;`.
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid xmlBuffer pointer.
-/// - `doc` / `attr` must be valid pointers or NULL.
-/// - `string` must be a valid NUL-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlAttrSerializeTxtContent(
-    buf: *mut _xmlBuffer,
-    doc: *mut _xmlDoc,
-    attr: *mut _xmlAttr,
-    string: *const xmlChar,
-) {
-    crate::libxml2::c_heap(|| {
-        if buf.is_null() || string.is_null() {
-            return;
-        }
-        // libxml2 2.9.14: non-ASCII becomes character references when the
-        // document declares no encoding.
-        crate::libxml2::xml::tree::serialize_attr_value_for(
-            buf,
-            string,
-            crate::libxml2::xml::tree::attr_escapes_non_ascii(doc),
-            attr.cast(),
-        );
-    })
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Serialization front-ends (xmlsave.c / tree.h)
@@ -2636,42 +2046,6 @@ pub unsafe extern "C" fn xmlNodeDumpOutput(
     })
 }
 
-/// Serialize an XML node to a `FILE` (upstream xmlsave.c `xmlElemDump`),
-/// formatted. HTML documents are routed through the HTML serializer.
-///
-/// # SAFETY
-///
-/// - `f` must be a valid `FILE *` or NULL.
-/// - `doc` / `cur` must be valid pointers or NULL; `cur` must be non-NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlElemDump(f: *mut c_void, doc: *mut _xmlDoc, cur: *mut _xmlNode) {
-    crate::libxml2::c_heap(|| {
-        if f.is_null() || cur.is_null() {
-            return;
-        }
-        let out = io::output_buffer_create_file(f as *mut libc::FILE, ptr::null_mut());
-        if out.is_null() {
-            return;
-        }
-        let tmp = io::buf_create(-1);
-        if tmp.is_null() {
-            io::output_buffer_close(out);
-            return;
-        }
-        if !doc.is_null() && (*doc).type_ == XML_HTML_DOCUMENT_NODE as c_int {
-            crate::libxml2::xml::html::serialize_node(cur, tmp, 1);
-        } else {
-            serialize_node_opts(cur, tmp, 1, 0, ptr::null(), 0);
-        }
-        let content = io::buf_content(tmp);
-        let len = io::buf_length(tmp);
-        if !content.is_null() && len > 0 {
-            io::output_buffer_write(out, len, content as *const c_char);
-        }
-        io::buf_free(tmp);
-        io::output_buffer_close(out);
-    })
-}
 
 /// Serialize an XML document to a `FILE` (upstream xmlsave.c
 /// `xmlDocFormatDump`). Returns the number of bytes written, or -1 on
@@ -2688,49 +2062,6 @@ unsafe fn doc_dump_to_encoding(
     unsafe { crate::libxml2::xml::tree::doc_dump_to_encoding(doc, effective_encoding, format) }
 }
 
-/// Serialize an XML document to a `FILE`.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlDocFormatDump(FILE *f, xmlDocPtr cur, int format);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlDocFormatDump(
-    f: *mut c_void,
-    cur: *mut _xmlDoc,
-    format: c_int,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if cur.is_null() {
-            return -1;
-        }
-        let out = io::output_buffer_create_file(f as *mut libc::FILE, ptr::null_mut());
-        if out.is_null() {
-            return -1;
-        }
-        // UPSTREAM-PARITY: xmlDocFormatDump -> xmlDocDumpInternal with a NULL
-        // `txt_encoding`, so the document's own encoding is the output encoding.
-        let effective = unsafe { (*cur).encoding };
-        let tmp = unsafe { doc_dump_to_encoding(cur, effective, format) };
-        if tmp.is_null() {
-            io::output_buffer_close(out);
-            return -1;
-        }
-        let content = io::buf_content(tmp);
-        let len = io::buf_length(tmp);
-        if !content.is_null() && len > 0 {
-            io::output_buffer_write(out, len, content as *const c_char);
-        }
-        io::buf_free(tmp);
-        let ret = io::output_buffer_close(out);
-        if ret < 0 {
-            -1
-        } else {
-            ret
-        }
-    })
-}
 
 /// Serialize an XML document to memory with the given encoding and format
 /// flag (upstream xmlsave.c `xmlDocDumpFormatMemoryEnc`). When
@@ -2798,884 +2129,23 @@ pub unsafe extern "C" fn xmlDocDumpFormatMemoryEnc(
     })
 }
 
-/// Serialize an XML document to memory (upstream xmlsave.c
-/// `xmlDocDumpMemoryEnc`); equivalent to `xmlDocDumpFormatMemoryEnc` with
-/// `format` set to 0.
-///
-/// # SAFETY
-///
-/// - `out_doc` must be a valid `xmlDoc*` or NULL.
-/// - `doc_txt_ptr` / `doc_txt_len` must be valid pointers.
-/// - `txt_encoding` must be a valid C string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDocDumpMemoryEnc(
-    out_doc: *mut _xmlDoc,
-    doc_txt_ptr: *mut *mut xmlChar,
-    doc_txt_len: *mut c_int,
-    txt_encoding: *const c_char,
-) {
-    crate::libxml2::c_heap(|| {
-        xmlDocDumpFormatMemoryEnc(out_doc, doc_txt_ptr, doc_txt_len, txt_encoding, 0)
-    })
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Debug dumps (debugXML.h)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Debug error helper (upstream xmlDebugErr): `ERROR <code>: <msg>`.
-unsafe fn debug_err(f: *mut _IO_FILE, errors: &mut c_int, code: c_int, msg: *const c_char) {
-    *errors += 1;
-    libc::fprintf(f, c"ERROR %d: %s".as_ptr() as *const c_char, code, msg);
-}
 
-/// Debug error helper with a `%s` substitution (upstream xmlDebugErr3).
-unsafe fn debug_err_str(
-    f: *mut _IO_FILE,
-    errors: &mut c_int,
-    code: c_int,
-    msg: *const c_char,
-    extra: *const c_char,
-) {
-    *errors += 1;
-    libc::fprintf(f, c"ERROR %d: ".as_ptr() as *const c_char, code);
-    libc::fprintf(f, msg, extra);
-}
 
-/// Debug error helper with a `%d` substitution (upstream xmlDebugErr2).
-unsafe fn debug_err_int(
-    f: *mut _IO_FILE,
-    errors: &mut c_int,
-    code: c_int,
-    msg: *const c_char,
-    extra: c_int,
-) {
-    *errors += 1;
-    libc::fprintf(f, c"ERROR %d: ".as_ptr() as *const c_char, code);
-    libc::fprintf(f, msg, extra);
-}
 
-/// Port of upstream `xmlNsCheckScope` (debugXML.c): 1 if in scope, -1 on
-/// argument error, -2 if not in scope, -3 if not on an ancestor node.
-///
-/// # SAFETY
-///
-/// - `node` / `ns` must be valid pointers or NULL.
-unsafe fn ns_check_scope(node: *mut _xmlNode, ns: *mut _xmlNs) -> c_int {
-    if node.is_null() || ns.is_null() {
-        return -1;
-    }
-    unsafe {
-        let t = (*node).type_;
-        if t != XML_ELEMENT_NODE as c_int
-            && t != XML_ATTRIBUTE_NODE as c_int
-            && t != XML_DOCUMENT_NODE as c_int
-            && t != XML_TEXT_NODE as c_int
-            && t != XML_HTML_DOCUMENT_NODE as c_int
-            && t != XML_XINCLUDE_START as c_int
-        {
-            return -2;
-        }
 
-        let mut cur_node = node;
-        while !cur_node.is_null()
-            && ((*cur_node).type_ == XML_ELEMENT_NODE as c_int
-                || (*cur_node).type_ == XML_ATTRIBUTE_NODE as c_int
-                || (*cur_node).type_ == XML_TEXT_NODE as c_int
-                || (*cur_node).type_ == XML_XINCLUDE_START as c_int)
-        {
-            if (*cur_node).type_ == XML_ELEMENT_NODE as c_int
-                || (*cur_node).type_ == XML_XINCLUDE_START as c_int
-            {
-                let mut cur = (*cur_node).nsDef;
-                while !cur.is_null() {
-                    if cur == ns {
-                        return 1;
-                    }
-                    if crate::libxml2::abi::exports_xml2::xmlStrEqual((*cur).prefix, (*ns).prefix)
-                        != 0
-                    {
-                        return -2;
-                    }
-                    cur = (*cur).next;
-                }
-            }
-            cur_node = (*cur_node).parent;
-        }
-        /* the xml namespace may be declared on the document node */
-        if !cur_node.is_null()
-            && ((*cur_node).type_ == XML_DOCUMENT_NODE as c_int
-                || (*cur_node).type_ == XML_HTML_DOCUMENT_NODE as c_int)
-        {
-            let old_ns = (*(cur_node as *mut _xmlDoc)).oldNs;
-            if old_ns == ns {
-                return 1;
-            }
-        }
-    }
-    -3
-}
 
-/// Port of upstream `xmlCtxtNsCheckScope` (debugXML.c): report a namespace
-/// that is not in scope.
-unsafe fn ns_check_scope_report(
-    f: *mut _IO_FILE,
-    errors: &mut c_int,
-    node: *mut _xmlNode,
-    ns: *mut _xmlNs,
-) {
-    let ret = ns_check_scope(node, ns);
-    if ret == -2 {
-        if unsafe { (*ns).prefix.is_null() } {
-            debug_err(
-                f,
-                errors,
-                XML_CHECK_NS_SCOPE,
-                c"Reference to default namespace not in scope\n".as_ptr() as *const c_char,
-            );
-        } else {
-            debug_err_str(
-                f,
-                errors,
-                XML_CHECK_NS_SCOPE,
-                c"Reference to namespace '%s' not in scope\n".as_ptr() as *const c_char,
-                unsafe { (*ns).prefix } as *const c_char,
-            );
-        }
-    }
-    if ret == -3 {
-        if unsafe { (*ns).prefix.is_null() } {
-            debug_err(
-                f,
-                errors,
-                XML_CHECK_NS_ANCESTOR,
-                c"Reference to default namespace not on ancestor\n".as_ptr() as *const c_char,
-            );
-        } else {
-            debug_err_str(
-                f,
-                errors,
-                XML_CHECK_NS_ANCESTOR,
-                c"Reference to namespace '%s' not on ancestor\n".as_ptr() as *const c_char,
-                unsafe { (*ns).prefix } as *const c_char,
-            );
-        }
-    }
-}
 
-/// Port of upstream `xmlCtxtCheckString` (debugXML.c): UTF-8 check.
-unsafe fn check_string(f: *mut _IO_FILE, errors: &mut c_int, str: *const xmlChar) {
-    if str.is_null() {
-        return;
-    }
-    if check_utf8(str) == 0 {
-        debug_err_str(
-            f,
-            errors,
-            XML_CHECK_NOT_UTF8,
-            c"String is not UTF-8 %s".as_ptr() as *const c_char,
-            str as *const c_char,
-        );
-    }
-}
 
-/// Port of upstream `xmlCtxtCheckName` (debugXML.c): name presence, NCName
-/// conformance and dictionary status. The dictionary check is inert here —
-/// this crate keeps no document dictionaries (doc->dict is NULL), which
-/// matches the upstream guard `(ctxt->dict != NULL)`.
-unsafe fn check_name(f: *mut _IO_FILE, errors: &mut c_int, name: *const xmlChar) {
-    if name.is_null() {
-        debug_err(
-            f,
-            errors,
-            XML_CHECK_NO_NAME,
-            c"Name is NULL".as_ptr() as *const c_char,
-        );
-        return;
-    }
-    if crate::libxml2::xml::validation::validate_name_space(name, 0) != 0 {
-        debug_err_str(
-            f,
-            errors,
-            XML_CHECK_NOT_NCNAME,
-            c"Name is not an NCName '%s'".as_ptr() as *const c_char,
-            name as *const c_char,
-        );
-    }
-}
 
-/// Port of upstream `xmlCtxtGenericNodeCheck` (debugXML.c): the core
-/// tree-integrity checks (parent/doc/prev/next links, namespace scope,
-/// content UTF-8, node names).
-unsafe fn generic_node_check(f: *mut _IO_FILE, errors: &mut c_int, node: *mut _xmlNode) {
-    unsafe {
-        let doc = (*node).doc;
 
-        if (*node).parent.is_null() {
-            debug_err(
-                f,
-                errors,
-                XML_CHECK_NO_PARENT,
-                c"Node has no parent\n".as_ptr() as *const c_char,
-            );
-        }
-        if (*node).doc.is_null() {
-            debug_err(
-                f,
-                errors,
-                XML_CHECK_NO_DOC,
-                c"Node has no doc\n".as_ptr() as *const c_char,
-            );
-        }
-        if !(*node).parent.is_null()
-            && (*node).doc != (*(*node).parent).doc
-            && !c_str_eq_bytes((*node).name, b"pseudoroot")
-        {
-            debug_err(
-                f,
-                errors,
-                XML_CHECK_WRONG_DOC,
-                c"Node doc differs from parent's one\n".as_ptr() as *const c_char,
-            );
-        }
-        if (*node).prev.is_null() {
-            if (*node).type_ == XML_ATTRIBUTE_NODE as c_int {
-                if !(*node).parent.is_null()
-                    && node != (*(*node).parent).properties as *mut _xmlNode
-                {
-                    debug_err(
-                        f,
-                        errors,
-                        XML_CHECK_NO_PREV,
-                        c"Attr has no prev and not first of attr list\n".as_ptr() as *const c_char,
-                    );
-                }
-            } else if !(*node).parent.is_null() && (*(*node).parent).children != node {
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_NO_PREV,
-                    c"Node has no prev and not first of parent list\n".as_ptr() as *const c_char,
-                );
-            }
-        } else if (*(*node).prev).next != node {
-            debug_err(
-                f,
-                errors,
-                XML_CHECK_WRONG_PREV,
-                c"Node prev->next : back link wrong\n".as_ptr() as *const c_char,
-            );
-        }
-        if (*node).next.is_null() {
-            if !(*node).parent.is_null()
-                && (*node).type_ != XML_ATTRIBUTE_NODE as c_int
-                && (*(*node).parent).last != node
-                && (*(*node).parent).type_ == XML_ELEMENT_NODE as c_int
-            {
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_NO_NEXT,
-                    c"Node has no next and not last of parent list\n".as_ptr() as *const c_char,
-                );
-            }
-        } else {
-            if (*(*node).next).prev != node {
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_WRONG_NEXT,
-                    c"Node next->prev : forward link wrong\n".as_ptr() as *const c_char,
-                );
-            }
-            if (*(*node).next).parent != (*node).parent {
-                /* upstream 2.15 prints the same message for 5029 */
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_WRONG_PARENT,
-                    c"Node next->prev : forward link wrong\n".as_ptr() as *const c_char,
-                );
-            }
-        }
-        if (*node).type_ == XML_ELEMENT_NODE as c_int {
-            let mut ns = (*node).nsDef;
-            while !ns.is_null() {
-                ns_check_scope_report(f, errors, node, ns);
-                ns = (*ns).next;
-            }
-            if !(*node).ns.is_null() {
-                ns_check_scope_report(f, errors, node, (*node).ns);
-            }
-        } else if (*node).type_ == XML_ATTRIBUTE_NODE as c_int && !(*node).ns.is_null() {
-            ns_check_scope_report(f, errors, node, (*node).ns);
-        }
 
-        if (*node).type_ != XML_ELEMENT_NODE as c_int
-            && (*node).type_ != XML_ATTRIBUTE_NODE as c_int
-            && (*node).type_ != XML_ELEMENT_DECL as c_int
-            && (*node).type_ != XML_ATTRIBUTE_DECL as c_int
-            && (*node).type_ != XML_DTD_NODE as c_int
-            && (*node).type_ != XML_HTML_DOCUMENT_NODE as c_int
-            && (*node).type_ != XML_DOCUMENT_NODE as c_int
-            && !(*node).content.is_null()
-        {
-            check_string(f, errors, (*node).content);
-        }
-        let _ = doc;
-        if (*node).type_ == XML_ELEMENT_NODE as c_int
-            || (*node).type_ == XML_ATTRIBUTE_NODE as c_int
-        {
-            check_name(f, errors, (*node).name);
-        } else if (*node).type_ == XML_TEXT_NODE as c_int {
-            if !c_str_eq_bytes((*node).name, b"text") && !c_str_eq_bytes((*node).name, b"textnoenc")
-            {
-                debug_err_str(
-                    f,
-                    errors,
-                    XML_CHECK_WRONG_NAME,
-                    c"Text node has wrong name '%s'".as_ptr() as *const c_char,
-                    (*node).name as *const c_char,
-                );
-            }
-        } else if (*node).type_ == XML_COMMENT_NODE as c_int {
-            if !c_str_eq_bytes((*node).name, b"comment") {
-                debug_err_str(
-                    f,
-                    errors,
-                    XML_CHECK_WRONG_NAME,
-                    c"Comment node has wrong name '%s'".as_ptr() as *const c_char,
-                    (*node).name as *const c_char,
-                );
-            }
-        } else if (*node).type_ == XML_PI_NODE as c_int {
-            check_name(f, errors, (*node).name);
-        } else if (*node).type_ == XML_CDATA_SECTION_NODE as c_int && !(*node).name.is_null() {
-            debug_err_str(
-                f,
-                errors,
-                XML_CHECK_NAME_NOT_NULL,
-                c"CData section has non NULL name '%s'".as_ptr() as *const c_char,
-                (*node).name as *const c_char,
-            );
-        }
-    }
-}
 
-/// Port of upstream `xmlCtxtDumpDocHead` (debugXML.c): prints the
-/// DOCUMENT/HTML DOCUMENT line (only when `check` is 0), or
-/// misplaced-node errors for other types (always).
-unsafe fn dump_doc_head(f: *mut _IO_FILE, errors: &mut c_int, doc: *mut _xmlDoc, check: c_int) {
-    unsafe {
-        match (*doc).type_ {
-            t if t == XML_ELEMENT_NODE as c_int => {
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_FOUND_ELEMENT,
-                    c"Misplaced ELEMENT node\n".as_ptr() as *const c_char,
-                );
-            }
-            t if t == XML_ATTRIBUTE_NODE as c_int => {
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_FOUND_ATTRIBUTE,
-                    c"Misplaced ATTRIBUTE node\n".as_ptr() as *const c_char,
-                );
-            }
-            t if t == XML_TEXT_NODE as c_int => {
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_FOUND_TEXT,
-                    c"Misplaced TEXT node\n".as_ptr() as *const c_char,
-                );
-            }
-            t if t == XML_CDATA_SECTION_NODE as c_int => {
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_FOUND_CDATA,
-                    c"Misplaced CDATA node\n".as_ptr() as *const c_char,
-                );
-            }
-            t if t == XML_ENTITY_REF_NODE as c_int => {
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_FOUND_ENTITYREF,
-                    c"Misplaced ENTITYREF node\n".as_ptr() as *const c_char,
-                );
-            }
-            t if t == XML_ENTITY_NODE as c_int => {
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_FOUND_ENTITY,
-                    c"Misplaced ENTITY node\n".as_ptr() as *const c_char,
-                );
-            }
-            t if t == XML_PI_NODE as c_int => {
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_FOUND_PI,
-                    c"Misplaced PI node\n".as_ptr() as *const c_char,
-                );
-            }
-            t if t == XML_COMMENT_NODE as c_int => {
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_FOUND_COMMENT,
-                    c"Misplaced COMMENT node\n".as_ptr() as *const c_char,
-                );
-            }
-            t if t == XML_DOCUMENT_NODE as c_int => {
-                if check == 0 {
-                    libc::fprintf(f, c"DOCUMENT\n".as_ptr() as *const c_char);
-                }
-            }
-            t if t == XML_HTML_DOCUMENT_NODE as c_int => {
-                if check == 0 {
-                    libc::fprintf(f, c"HTML DOCUMENT\n".as_ptr() as *const c_char);
-                }
-            }
-            t if t == XML_DOCUMENT_TYPE_NODE as c_int => {
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_FOUND_DOCTYPE,
-                    c"Misplaced DOCTYPE node\n".as_ptr() as *const c_char,
-                );
-            }
-            t if t == XML_DOCUMENT_FRAG_NODE as c_int => {
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_FOUND_FRAGMENT,
-                    c"Misplaced FRAGMENT node\n".as_ptr() as *const c_char,
-                );
-            }
-            t if t == XML_NOTATION_NODE as c_int => {
-                debug_err(
-                    f,
-                    errors,
-                    XML_CHECK_FOUND_NOTATION,
-                    c"Misplaced NOTATION node\n".as_ptr() as *const c_char,
-                );
-            }
-            _ => {
-                debug_err_int(
-                    f,
-                    errors,
-                    XML_CHECK_UNKNOWN_NODE,
-                    c"Unknown node type %d\n".as_ptr() as *const c_char,
-                    (*doc).type_ as c_int,
-                );
-            }
-        }
-    }
-}
 
-/// Port of upstream `xmlCtxtDumpEntityCallback` (debugXML.c): one entity
-/// line in the `xmlDebugDumpEntities` listing.
-unsafe extern "C" fn dump_entity_callback(
-    payload: *mut c_void,
-    data: *mut c_void,
-    _name: *const xmlChar,
-) {
-    if payload.is_null() {
-        return;
-    }
-    let cur = payload as *mut _xmlEntity;
-    let f = data as *mut _IO_FILE;
-    let mut errors: c_int = 0;
-    unsafe {
-        libc::fprintf(f, c"%s : ".as_ptr() as *const c_char, (*cur).name);
-        match (*cur).etype {
-            t if t == XML_INTERNAL_GENERAL_ENTITY as c_int => {
-                libc::fprintf(f, c"INTERNAL GENERAL, ".as_ptr() as *const c_char);
-            }
-            t if t == XML_EXTERNAL_GENERAL_PARSED_ENTITY as c_int => {
-                libc::fprintf(f, c"EXTERNAL PARSED, ".as_ptr() as *const c_char);
-            }
-            t if t == XML_EXTERNAL_GENERAL_UNPARSED_ENTITY as c_int => {
-                libc::fprintf(f, c"EXTERNAL UNPARSED, ".as_ptr() as *const c_char);
-            }
-            t if t == XML_INTERNAL_PARAMETER_ENTITY as c_int => {
-                libc::fprintf(f, c"INTERNAL PARAMETER, ".as_ptr() as *const c_char);
-            }
-            t if t == XML_EXTERNAL_PARAMETER_ENTITY as c_int => {
-                libc::fprintf(f, c"EXTERNAL PARAMETER, ".as_ptr() as *const c_char);
-            }
-            _ => {
-                debug_err_int(
-                    f,
-                    &mut errors,
-                    XML_CHECK_ENTITY_TYPE,
-                    c"Unknown entity type %d\n".as_ptr() as *const c_char,
-                    (*cur).etype as c_int,
-                );
-            }
-        }
-        if !(*cur).ExternalID.is_null() {
-            libc::fprintf(f, c"ID \"%s\"".as_ptr() as *const c_char, (*cur).ExternalID);
-        }
-        if !(*cur).SystemID.is_null() {
-            libc::fprintf(
-                f,
-                c"SYSTEM \"%s\"".as_ptr() as *const c_char,
-                (*cur).SystemID,
-            );
-        }
-        if !(*cur).orig.is_null() {
-            libc::fprintf(f, c"\n orig \"%s\"".as_ptr() as *const c_char, (*cur).orig);
-        }
-        if (*cur).type_ != XML_ELEMENT_NODE as c_int && !(*cur).content.is_null() {
-            libc::fprintf(
-                f,
-                c"\n content \"%s\"".as_ptr() as *const c_char,
-                (*cur).content,
-            );
-        }
-        libc::fprintf(f, c"\n".as_ptr() as *const c_char);
-    }
-}
 
-/// Dump the entity declarations in use by a document (upstream debugXML.c
-/// `xmlDebugDumpEntities`).
-///
-/// # SAFETY
-///
-/// - `output` must be a valid `FILE *` or NULL.
-/// - `doc` must be a valid `xmlDoc*` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDebugDumpEntities(output: *mut _IO_FILE, doc: *mut _xmlDoc) {
-    crate::libxml2::c_heap(|| {
-        if output.is_null() || doc.is_null() {
-            return;
-        }
-        let mut errors: c_int = 0;
-        dump_doc_head(output, &mut errors, doc, 0);
-        unsafe {
-            let int_subset = (*doc).intSubset;
-            let ext_subset = (*doc).extSubset;
-            if !int_subset.is_null()
-                && !(*int_subset).entities.is_null()
-                && crate::libxml2::xml::hash::hash_size(
-                    (*int_subset).entities as *mut crate::libxml2::xml::hash::HashTable,
-                ) > 0
-            {
-                libc::fprintf(
-                    output,
-                    c"Entities in internal subset\n".as_ptr() as *const c_char,
-                );
-                crate::libxml2::xml::hash::hash_scan(
-                    (*int_subset).entities as *mut crate::libxml2::xml::hash::HashTable,
-                    Some(dump_entity_callback),
-                    output as *mut c_void,
-                );
-            } else {
-                libc::fprintf(
-                    output,
-                    c"No entities in internal subset\n".as_ptr() as *const c_char,
-                );
-            }
-            if !ext_subset.is_null()
-                && !(*ext_subset).entities.is_null()
-                && crate::libxml2::xml::hash::hash_size(
-                    (*ext_subset).entities as *mut crate::libxml2::xml::hash::HashTable,
-                ) > 0
-            {
-                libc::fprintf(
-                    output,
-                    c"Entities in external subset\n".as_ptr() as *const c_char,
-                );
-                crate::libxml2::xml::hash::hash_scan(
-                    (*ext_subset).entities as *mut crate::libxml2::xml::hash::HashTable,
-                    Some(dump_entity_callback),
-                    output as *mut c_void,
-                );
-            } else {
-                libc::fprintf(
-                    output,
-                    c"No entities in external subset\n".as_ptr() as *const c_char,
-                );
-            }
-        }
-    })
-}
 
-/// Dump debug information for a DTD (upstream debugXML.c
-/// `xmlDebugDumpDTD`): the `DTD(name)` line, then either the declaration
-/// children or `    DTD is empty`.
-///
-/// # SAFETY
-///
-/// - `output` must be a valid `FILE *` or NULL.
-/// - `dtd` must be a valid DTD pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDebugDumpDTD(output: *mut _IO_FILE, dtd: *mut _xmlDtd) {
-    crate::libxml2::c_heap(|| {
-        let output = if output.is_null() {
-            unsafe { stdout as *mut _IO_FILE }
-        } else {
-            output
-        };
-        if dtd.is_null() {
-            libc::fprintf(output, c"DTD is NULL\n".as_ptr() as *const c_char);
-            return;
-        }
-        unsafe {
-            // xmlCtxtDumpDtdNode: depth is 0 here, so no indentation.
-            if !(*dtd).name.is_null() {
-                libc::fprintf(output, c"DTD(%s)".as_ptr() as *const c_char, (*dtd).name);
-            } else {
-                libc::fprintf(output, c"DTD".as_ptr() as *const c_char);
-            }
-            if !(*dtd).ExternalID.is_null() {
-                libc::fprintf(
-                    output,
-                    c", PUBLIC %s".as_ptr() as *const c_char,
-                    (*dtd).ExternalID,
-                );
-            }
-            if !(*dtd).SystemID.is_null() {
-                libc::fprintf(
-                    output,
-                    c", SYSTEM %s".as_ptr() as *const c_char,
-                    (*dtd).SystemID,
-                );
-            }
-            libc::fprintf(output, c"\n".as_ptr() as *const c_char);
 
-            if (*dtd).children.is_null() {
-                libc::fprintf(output, c"    DTD is empty\n".as_ptr() as *const c_char);
-            } else {
-                crate::libxml2::xml::debug::xmlDebugDumpNodeList(output, (*dtd).children, 1);
-            }
-        }
-    })
-}
-
-/// Port of upstream `xmlCtxtDumpOneNode` (debugXML.c) in check mode: prints
-/// misplaced-node lines and the generic node check.
-unsafe fn dump_one_node_check(f: *mut _IO_FILE, errors: &mut c_int, node: *mut _xmlNode) {
-    if node.is_null() {
-        return;
-    }
-    unsafe {
-        match (*node).type_ {
-            t if t == XML_ATTRIBUTE_NODE as c_int => {
-                libc::fprintf(
-                    f,
-                    c"Error, ATTRIBUTE found here\n".as_ptr() as *const c_char,
-                );
-                generic_node_check(f, errors, node);
-                return;
-            }
-            t if t == XML_DOCUMENT_NODE as c_int || t == XML_HTML_DOCUMENT_NODE as c_int => {
-                libc::fprintf(f, c"Error, DOCUMENT found here\n".as_ptr() as *const c_char);
-                generic_node_check(f, errors, node);
-                return;
-            }
-            t if t == XML_DTD_NODE as c_int => {
-                if (*node).type_ != XML_DTD_NODE as c_int {
-                    debug_err(
-                        f,
-                        errors,
-                        XML_CHECK_NOT_DTD,
-                        c"Node is not a DTD".as_ptr() as *const c_char,
-                    );
-                }
-                generic_node_check(f, errors, node);
-                return;
-            }
-            t if t == XML_ELEMENT_DECL as c_int => {
-                let elem = node as *mut _xmlElement;
-                if (*elem).type_ != XML_ELEMENT_DECL as c_int {
-                    debug_err(
-                        f,
-                        errors,
-                        XML_CHECK_NOT_ELEM_DECL,
-                        c"Node is not an element declaration".as_ptr() as *const c_char,
-                    );
-                }
-                if (*elem).name.is_null() {
-                    debug_err(
-                        f,
-                        errors,
-                        XML_CHECK_NO_NAME,
-                        c"Element declaration has no name".as_ptr() as *const c_char,
-                    );
-                }
-                generic_node_check(f, errors, node);
-                return;
-            }
-            t if t == XML_ATTRIBUTE_DECL as c_int => {
-                let attr = node as *mut _xmlAttribute;
-                if (*attr).type_ != XML_ATTRIBUTE_DECL as c_int {
-                    debug_err(
-                        f,
-                        errors,
-                        XML_CHECK_NOT_ATTR_DECL,
-                        c"Node is not an attribute declaration".as_ptr() as *const c_char,
-                    );
-                }
-                if (*attr).name.is_null() {
-                    debug_err(
-                        f,
-                        errors,
-                        XML_CHECK_NO_NAME,
-                        c"Node attribute declaration has no name".as_ptr() as *const c_char,
-                    );
-                }
-                if (*attr).elem.is_null() {
-                    debug_err(
-                        f,
-                        errors,
-                        XML_CHECK_NO_ELEM,
-                        c"Node attribute declaration has no element name".as_ptr() as *const c_char,
-                    );
-                }
-                generic_node_check(f, errors, node);
-                return;
-            }
-            t if t == XML_ENTITY_DECL as c_int => {
-                let ent = node as *mut _xmlEntity;
-                if (*ent).type_ != XML_ENTITY_DECL as c_int {
-                    debug_err(
-                        f,
-                        errors,
-                        XML_CHECK_NOT_ENTITY_DECL,
-                        c"Node is not an entity declaration".as_ptr() as *const c_char,
-                    );
-                }
-                if (*ent).name.is_null() {
-                    debug_err(
-                        f,
-                        errors,
-                        XML_CHECK_NO_NAME,
-                        c"Entity declaration has no name".as_ptr() as *const c_char,
-                    );
-                }
-                generic_node_check(f, errors, node);
-                return;
-            }
-            t if t == XML_NAMESPACE_DECL as c_int => {
-                let ns = node as *mut _xmlNs;
-                if (*ns).type_ != XML_NAMESPACE_DECL as c_int {
-                    debug_err(
-                        f,
-                        errors,
-                        XML_CHECK_NOT_NS_DECL,
-                        c"Node is not a namespace declaration".as_ptr() as *const c_char,
-                    );
-                }
-                if (*ns).href.is_null() {
-                    if !(*ns).prefix.is_null() {
-                        debug_err_str(
-                            f,
-                            errors,
-                            XML_CHECK_NO_HREF,
-                            c"Incomplete namespace %s href=NULL\n".as_ptr() as *const c_char,
-                            (*ns).prefix as *const c_char,
-                        );
-                    } else {
-                        debug_err(
-                            f,
-                            errors,
-                            XML_CHECK_NO_HREF,
-                            c"Incomplete default namespace href=NULL\n".as_ptr() as *const c_char,
-                        );
-                    }
-                }
-                return;
-            }
-            t if t == XML_XINCLUDE_START as c_int || t == XML_XINCLUDE_END as c_int => {
-                return;
-            }
-            _ => {}
-        }
-
-        if (*node).doc.is_null() {
-            libc::fprintf(f, c"PBM: doc == NULL !!!\n".as_ptr() as *const c_char);
-        }
-
-        /* entity-ref expansion is print-only upstream and inert in check
-         * mode; the generic check always runs. */
-        generic_node_check(f, errors, node);
-    }
-}
-
-/// Port of upstream `xmlCtxtDumpNodeList` / `xmlCtxtDumpNode` (debugXML.c)
-/// in check mode: walk the node list, one-node check and children
-/// recursion.
-unsafe fn dump_node_list_check(
-    f: *mut _IO_FILE,
-    errors: &mut c_int,
-    node: *mut _xmlNode,
-    depth: c_int,
-) {
-    let mut cur = node;
-    while !cur.is_null() {
-        dump_node_check(f, errors, cur, depth);
-        unsafe {
-            cur = (*cur).next;
-        }
-    }
-}
-
-unsafe fn dump_node_check(f: *mut _IO_FILE, errors: &mut c_int, node: *mut _xmlNode, depth: c_int) {
-    let _ = depth;
-    if node.is_null() {
-        return;
-    }
-    dump_one_node_check(f, errors, node);
-    unsafe {
-        let t = (*node).type_;
-        if t != XML_NAMESPACE_DECL as c_int
-            && !(*node).children.is_null()
-            && t != XML_ENTITY_REF_NODE as c_int
-        {
-            dump_node_list_check(f, errors, (*node).children, depth + 1);
-        }
-    }
-}
-
-/// Check a document for potential content problems and output the errors to
-/// `output` (upstream debugXML.c `xmlDebugCheckDocument`). Returns the
-/// number of errors found.
-///
-/// # SAFETY
-///
-/// - `output` must be a valid `FILE *` or NULL.
-/// - `doc` must be a valid `xmlDoc*` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDebugCheckDocument(output: *mut _IO_FILE, doc: *mut _xmlDoc) -> c_int {
-    crate::libxml2::c_heap(|| {
-        let output = if output.is_null() {
-            unsafe { stdout as *mut _IO_FILE }
-        } else {
-            output
-        };
-        let mut errors: c_int = 0;
-        if doc.is_null() {
-            return errors;
-        }
-        // xmlCtxtDumpDocumentHead in check mode only runs the doc-head
-        // misplaced-node checks; the DOCUMENT line is suppressed.
-        dump_doc_head(output, &mut errors, doc, 1);
-        unsafe {
-            let t = (*doc).type_;
-            if (t == XML_DOCUMENT_NODE as c_int || t == XML_HTML_DOCUMENT_NODE as c_int)
-                && !(*doc).children.is_null()
-            {
-                dump_node_list_check(output, &mut errors, (*doc).children, 1);
-            }
-        }
-        errors
-    })
-}

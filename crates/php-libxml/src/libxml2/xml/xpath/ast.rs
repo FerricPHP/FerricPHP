@@ -320,21 +320,7 @@ pub enum Expr {
 }
 
 impl Expr {
-    /// Check if this expression is a location path (returns nodeset).
-    pub const fn is_location_path(&self) -> bool {
-        matches!(
-            self,
-            Expr::AbsolutePath(_) | Expr::RelativePath(_, _) | Expr::Step(_) | Expr::Filter(_, _)
-        )
-    }
 
-    /// Check if this is a constant value (no evaluation needed).
-    pub const fn is_constant(&self) -> bool {
-        matches!(
-            self,
-            Expr::StringLiteral(_) | Expr::NumberLiteral(_) | Expr::BooleanLiteral(_)
-        )
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

@@ -85,7 +85,6 @@
 
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::*;
-use std::os::raw::c_int;
 use std::ptr;
 
 /// The XSLT document cache entry.
@@ -136,42 +135,10 @@ pub(crate) unsafe fn xsltRegisterRVT(ctxt: *mut _xsltTransformContext, doc: *mut
     (*ctxt).cache = entry as *mut c_void;
 }
 
-/// Default XSLT loader function (file loading).
-///
-/// # SAFETY
-///
-/// - `ctxt` may be NULL.
-/// - `URI` must be a valid NUL-terminated string.
-pub const unsafe extern "C" fn xsltDefaultLoader(
-    _ctxt: *mut c_void,
-    _style: *const c_char,
-    URI: *const c_char,
-    _ns: *const c_char,
-    _secondary: c_int,
-) -> *mut _xmlParserInput {
-    if URI.is_null() {
-        return ptr::null_mut();
-    }
-    // Phase 8: load the URI via the XML parser I/O layer.
-    ptr::null_mut()
-}
 
 /// Global loader function (set via xsltSetLoaderFunc).
 static mut XSLT_LOADER: Option<crate::libxml2::abi::exports_xslt_compile::xsltDocLoaderFunc> = None;
 
-/// Set the global XSLT document loader function (upstream documents.h
-/// `xsltSetLoaderFunc(xsltDocLoaderFunc f)` — R-000176, the candidate
-/// previously used a different 5-argument callback contract).
-///
-/// # SAFETY
-///
-/// - `loader` must be a valid function pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltSetLoaderFunc(
-    loader: Option<crate::libxml2::abi::exports_xslt_compile::xsltDocLoaderFunc>,
-) {
-    XSLT_LOADER = loader;
-}
 
 /// Get the current global loader function.
 pub fn xsltGetLoaderFunc() -> Option<crate::libxml2::abi::exports_xslt_compile::xsltDocLoaderFunc> {

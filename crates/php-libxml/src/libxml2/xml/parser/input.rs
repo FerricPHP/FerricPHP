@@ -75,7 +75,6 @@
 //! semantics). Do not pre-decode the stream at load time — the parser must see
 //! raw bytes so diagnostics and re-encoded input behave like upstream.
 
-#![allow(dead_code)]
 
 use crate::libxml2::abi::callbacks::{xmlInputCloseCallback, xmlInputReadCallback};
 use crate::libxml2::abi::structs::{_xmlParserInput, _xmlParserInputBuffer};
@@ -121,22 +120,6 @@ pub(crate) enum Encoding {
 }
 
 impl Encoding {
-    /// Convert to the C ABI [`xmlCharEncoding`] value.
-    pub(crate) const fn to_xml_char_encoding(&self) -> xmlCharEncoding {
-        match self {
-            Self::None => xmlCharEncoding::XML_CHAR_ENCODING_NONE,
-            Self::Utf8 => xmlCharEncoding::XML_CHAR_ENCODING_UTF8,
-            Self::Utf16Le => xmlCharEncoding::XML_CHAR_ENCODING_UTF16LE,
-            Self::Utf16Be => xmlCharEncoding::XML_CHAR_ENCODING_UTF16BE,
-            Self::Ascii => xmlCharEncoding::XML_CHAR_ENCODING_ASCII,
-            Self::Iso8859_1 => xmlCharEncoding::XML_CHAR_ENCODING_8859_1,
-            Self::Ebcdic => xmlCharEncoding::XML_CHAR_ENCODING_EBCDIC,
-            Self::Ucs4Le => xmlCharEncoding::XML_CHAR_ENCODING_UCS4LE,
-            Self::Ucs4Be => xmlCharEncoding::XML_CHAR_ENCODING_UCS4BE,
-            Self::Ucs2Le => xmlCharEncoding::XML_CHAR_ENCODING_UCS2,
-            Self::Other(_) => xmlCharEncoding::XML_CHAR_ENCODING_ERROR,
-        }
-    }
 
     /// Parse an encoding name from an XML declaration.
     fn from_name(name: &str) -> Self {
@@ -218,35 +201,7 @@ impl InputSource {
         }
     }
 
-    /// Read a chunk of bytes into a buffer. Returns the number of bytes read.
-    fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize, InputError> {
-        match self {
-            InputSource::Memory(_data) => {
-                // Memory reads are handled by the buffer directly.
-                Ok(0)
-            }
-            InputSource::File { file, .. } => {
-                file.read(buf).map_err(|e| InputError::Io(e.to_string()))
-            }
-            InputSource::Callback { read, ctx, .. } => {
-                // SAFETY: Same as in `read_all`.
-                let n = unsafe { read(*ctx, buf.as_mut_ptr() as *mut c_char, buf.len() as c_int) };
-                if n < 0 {
-                    Err(InputError::Callback("read callback returned error".into()))
-                } else {
-                    Ok(n as usize)
-                }
-            }
-        }
-    }
 
-    /// Get the filename/URI if available.
-    const fn filename(&self) -> Option<&str> {
-        match self {
-            InputSource::File { path, .. } => Some(path.as_str()),
-            _ => None,
-        }
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -677,7 +632,7 @@ impl InputBuffer {
     ///   never outlive the call). Multi-phase APIs (`xmlCreateDocParserCtxt`,
     ///   `xmlCtxtReadMemory` on a caller-owned context, push parsing, the
     ///   reader) MUST use [`InputBuffer::from_memory`], which copies.
-    pub unsafe fn from_memory_borrowed(buf: &[u8], uri: Option<&str>) -> Self {
+    pub fn from_memory_borrowed(buf: &[u8], uri: Option<&str>) -> Self {
         // SAFETY: see fn contract — the region outlives this buffer's use.
         let static_buf: &'static [u8] =
             unsafe { core::mem::transmute::<&[u8], &'static [u8]>(buf) };
@@ -2561,7 +2516,7 @@ impl InputBuffer {
     /// - The returned `_xmlParserInput` is not used after the `InputBuffer` is
     ///   dropped or mutably borrowed.
     /// - The `base`, `cur`, and `end` pointers point into stable storage.
-    pub unsafe fn populate_parser_input(&self, input: &mut _xmlParserInput) {
+    pub fn populate_parser_input(&self, input: &mut _xmlParserInput) {
         // SAFETY notes in the fn docs; for a Borrowed buffer the base points
         // into the caller's region, which the one-call front-ends guarantee
         // stays alive through the parse (§16.5.2).
@@ -2596,7 +2551,7 @@ impl InputBuffer {
     ///   `_xmlParserInput`; the `base`/`cur`/`end` pointers written into
     ///   `input` borrow `self.data`, so the buffer must stay alive and not
     ///   be mutated or reallocated while the parser input is in use.
-    pub unsafe fn populate_parser_input_without_filename(&self, input: &mut _xmlParserInput) {
+    pub fn populate_parser_input_without_filename(&self, input: &mut _xmlParserInput) {
         // While the source encoding is still undecided the decoder holds the raw
         // bytes back (`pending_source`) and the materialized stream is empty.
         // Upstream has no such split: `xmlParseTryOrFinish`'s `START` gate
@@ -2647,7 +2602,7 @@ impl InputBuffer {
     /// # Safety
     ///
     /// The caller must ensure the callback function pointers are valid.
-    pub unsafe fn populate_parser_input_buffer(&self, buf: &mut _xmlParserInputBuffer) {
+    pub fn populate_parser_input_buffer(&self, buf: &mut _xmlParserInputBuffer) {
         match &self.source {
             InputSource::Callback { read, close, ctx } => {
                 buf.readcallback = Some(*read);
@@ -2912,11 +2867,6 @@ impl RegistrySourceDecoder {
         }
     }
 
-    /// Whether this decoder has been flushed by a terminating call.
-    #[allow(dead_code)]
-    const fn finished(&self) -> bool {
-        self.finished
-    }
 
     /// Feed `bytes`; decode complete characters into `out`.
     ///
@@ -3286,76 +3236,7 @@ impl InputStack {
 // Free-standing helpers for C ABI population
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Create a `_xmlParserInput` from an `InputBuffer`.
-///
-/// This allocates a new `_xmlParserInput` on the heap (matching libxml2's
-/// allocation pattern). The returned pointer must eventually be freed.
-///
-/// # Safety
-///
-/// The returned `_xmlParserInput` contains raw pointers into the `InputBuffer`'s
-/// data storage. The caller must ensure the `InputBuffer` outlives the returned
-/// struct.
-pub(crate) unsafe fn input_buffer_to_parser_input(buf: &InputBuffer) -> *mut _xmlParserInput {
-    let input = Box::into_raw(Box::new(_xmlParserInput {
-        buf: std::ptr::null_mut(),
-        filename: buf
-            .filename
-            .as_ref()
-            .map(|s| s.as_ptr() as *const c_char)
-            .unwrap_or(std::ptr::null()),
-        directory: std::ptr::null(),
-        base: buf.data.as_ptr() as *const crate::libxml2::abi::types::xmlChar,
-        cur: unsafe {
-            buf.data.as_ptr().add(buf.pos) as *const crate::libxml2::abi::types::xmlChar
-        },
-        end: unsafe {
-            buf.data.as_ptr().add(buf.data.len()) as *const crate::libxml2::abi::types::xmlChar
-        },
-        length: buf.data.len() as c_int,
-        line: buf.line as c_int,
-        col: buf.col as c_int,
-        consumed: buf.pos as c_ulong,
-        free: None,
-        encoding: std::ptr::null(),
-        version: std::ptr::null(),
-        flags: 0,
-        id: 0,
-        parentConsumed: 0,
-        entity: std::ptr::null_mut(),
-    }));
-    input
-}
 
-/// Create a `_xmlParserInputBuffer` from an `InputBuffer`.
-///
-/// This allocates a new `_xmlParserInputBuffer` on the heap.
-///
-/// # Safety
-///
-/// The caller must ensure callback pointers are valid if the input source
-/// uses callbacks.
-pub(crate) unsafe fn input_buffer_to_parser_input_buffer(
-    buf: &InputBuffer,
-) -> *mut _xmlParserInputBuffer {
-    let mut raw_buf = Box::new(_xmlParserInputBuffer {
-        context: std::ptr::null_mut(),
-        readcallback: None,
-        closecallback: None,
-        encoder: std::ptr::null_mut(),
-        buffer: std::ptr::null_mut(),
-        raw: std::ptr::null_mut(),
-        compressed: 0,
-        error: 0,
-        rawconsumed: 0,
-    });
-
-    unsafe {
-        buf.populate_parser_input_buffer(&mut raw_buf);
-    }
-
-    Box::into_raw(raw_buf)
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests

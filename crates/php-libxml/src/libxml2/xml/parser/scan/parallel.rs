@@ -219,37 +219,8 @@ pub(crate) fn content_run_len(bytes: &[u8]) -> usize {
     first_special(bytes).unwrap_or(bytes.len())
 }
 
-/// Run length of bytes consumable verbatim in `class` (comment / CDATA / PI
-/// content), using the private pool for long runs.
-///
-/// Exactness: the returned prefix contains only bytes the sequential per-char
-/// loop in `tokenizer.rs` would have consumed one at a time with no line/column
-/// or encoding bookkeeping (the class excludes CR/LF and every byte >= 0x80),
-/// so a bulk skip is indistinguishable from the character loop.
-#[inline]
-pub(crate) fn clean_run_len(bytes: &[u8], class: CleanClass) -> usize {
-    if bytes.len() < BLOCK {
-        return bytes
-            .iter()
-            .position(|&b| !class.is_clean(b))
-            .unwrap_or(bytes.len());
-    }
-    let find = |b: &[u8]| b.iter().position(|&x| !class.is_clean(x));
-    first_match_with(bytes, pool::config(), &find)
-        .0
-        .unwrap_or(bytes.len())
-}
 
-/// Index of the first `needle` byte, or `None`. Same decomposition.
-pub(crate) fn first_byte(bytes: &[u8], needle: u8) -> Option<usize> {
-    first_byte_traced(bytes, needle, pool::config()).0
-}
 
-/// Like [`first_byte`], also reporting whether the private pool was engaged.
-pub(crate) fn first_byte_traced(bytes: &[u8], needle: u8, cfg: &Config) -> (Option<usize>, bool) {
-    let find = |b: &[u8]| b.iter().position(|&x| x == needle);
-    first_match_with(bytes, cfg, &find)
-}
 
 // ═════════════════════════════════════════════════════════════════════════════
 // §16.8.2 structural summary (block masks + cross-block reconciliation)
@@ -272,25 +243,6 @@ pub(crate) struct BlockSummary {
 }
 
 impl BlockSummary {
-    fn of(block: &[u8]) -> Self {
-        let mut s = BlockSummary::default();
-        for (i, &b) in block.iter().enumerate() {
-            let special = !(0x20..=0x7E).contains(&b) || b == b'<' || b == b'&' || b == b']';
-            if special {
-                if s.first_special.is_none() {
-                    s.first_special = Some(i as u32);
-                }
-                s.specials += 1;
-            }
-            if b >= 0x80 {
-                s.non_ascii += 1;
-            }
-            if b == b'\n' || b == b'\r' {
-                s.linebreaks += 1;
-            }
-        }
-        s
-    }
 }
 
 /// The reconciled whole-input structural model (§16.8.2). `blocks` is in
@@ -308,51 +260,9 @@ pub(crate) struct StructuralSummary {
 }
 
 impl StructuralSummary {
-    pub fn total_specials(&self) -> u64 {
-        self.special_at.last().copied().unwrap_or(0)
-            + self.blocks.last().map_or(0, |b| b.specials as u64)
-    }
-    pub fn total_non_ascii(&self) -> u64 {
-        self.blocks.iter().map(|b| b.non_ascii as u64).sum()
-    }
-    pub fn total_linebreaks(&self) -> u64 {
-        self.linebreak_at.last().copied().unwrap_or(0)
-            + self.blocks.last().map_or(0, |b| b.linebreaks as u64)
-    }
 }
 
-/// Build the §16.8.2 block summaries for `bytes`, in parallel when eligible.
-pub(crate) fn structural_summary(bytes: &[u8]) -> StructuralSummary {
-    structural_summary_with(bytes, pool::config())
-}
 
-fn structural_summary_with(bytes: &[u8], cfg: &Config) -> StructuralSummary {
-    let parallel = cfg.engages(bytes.len());
-    let blocks: Vec<BlockSummary> = if parallel {
-        pool::install(|| bytes.chunks(BLOCK).map(BlockSummary::of).collect())
-    } else {
-        bytes.chunks(BLOCK).map(BlockSummary::of).collect()
-    };
-    // Compact prefix reconciliation: the context-free counts accumulate in
-    // document order. Sequential, O(blocks).
-    let mut special_at = Vec::with_capacity(blocks.len() + 1);
-    let mut linebreak_at = Vec::with_capacity(blocks.len() + 1);
-    let mut s = 0u64;
-    let mut l = 0u64;
-    for b in &blocks {
-        special_at.push(s);
-        linebreak_at.push(l);
-        s += b.specials as u64;
-        l += b.linebreaks as u64;
-    }
-    StructuralSummary {
-        blocks,
-        special_at,
-        linebreak_at,
-        len: bytes.len(),
-        threads: if parallel { cfg.threads } else { 1 },
-    }
-}
 
 /// The four content classes, indexed into [`StructIndex`] block summaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -414,10 +324,6 @@ impl StructIndex {
         })
     }
 
-    #[inline]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.len == 0
-    }
 
     /// Length of the byte run starting at `off` that is clean for `class`, or
     /// `None` when the cursor is already past this coarse block's first

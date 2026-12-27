@@ -103,7 +103,7 @@ use parking_lot::RwLock;
 
 use crate::libxml2::abi::allocator::{xmlFreeImpl, xmlMallocImpl, xmlReallocImpl};
 use crate::libxml2::abi::callbacks::{
-    xmlCharEncConvCtxtDtor, xmlCharEncConvFunc, xmlCharEncConvImpl, xmlCharEncodingInputFunc,
+    xmlCharEncodingInputFunc,
     xmlCharEncodingOutputFunc,
 };
 use crate::libxml2::abi::structs::{
@@ -113,13 +113,7 @@ use crate::libxml2::abi::types::{xmlChar, xmlCharEncoding};
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
-/// Maximum bytes needed per character for any supported encoding.
-#[allow(dead_code)]
-const MAX_CHAR_BYTES: usize = 6;
 
-/// UTF-8 BOM bytes.
-#[allow(dead_code)]
-const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 /// UTF-16LE BOM bytes.
 const UTF16LE_BOM: [u8; 2] = [0xFF, 0xFE];
@@ -160,80 +154,7 @@ static ENCODING_INIT_MUTEX: parking_lot::Mutex<()> = parking_lot::Mutex::new(())
 // 1. Encoding detection
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Determine encoding from BOM bytes.
-///
-/// Returns `XML_CHAR_ENCODING_NONE` if no BOM is present, or if `data` is empty.
-/// Otherwise returns the matching encoding enum value.
-#[allow(dead_code)]
-pub(crate) fn detect_encoding_from_bom(data: &[u8]) -> xmlCharEncoding {
-    if data.len() >= 3 && data[0..3] == UTF8_BOM {
-        xmlCharEncoding::XML_CHAR_ENCODING_UTF8
-    } else if data.len() >= 2 && data[0..2] == UTF16LE_BOM {
-        xmlCharEncoding::XML_CHAR_ENCODING_UTF16LE
-    } else if data.len() >= 2 && data[0..2] == UTF16BE_BOM {
-        xmlCharEncoding::XML_CHAR_ENCODING_UTF16BE
-    } else {
-        xmlCharEncoding::XML_CHAR_ENCODING_NONE
-    }
-}
 
-/// Determine encoding from an XML declaration's `encoding` attribute.
-///
-/// Scans for `<?xml ... encoding="..." ?>` and returns the encoding name
-/// as a byte vector (lowercased), or `None` if not found.
-#[allow(dead_code)]
-pub(crate) fn detect_encoding_from_declaration(data: &[u8]) -> Option<Vec<u8>> {
-    // Look for "<?xml" at the start (possibly after BOM)
-    let start = if data.len() >= 3 && data[0..3] == UTF8_BOM {
-        3
-    } else if data.len() >= 2 && (data[0..2] == UTF16LE_BOM || data[0..2] == UTF16BE_BOM) {
-        // For UTF-16, we can't easily scan the bytes; skip
-        return None;
-    } else {
-        0
-    };
-
-    let remaining = &data[start..];
-
-    // Must start with "<?xml"
-    if remaining.len() < 5 || !remaining[0..5].eq_ignore_ascii_case(b"<?xml") {
-        return None;
-    }
-
-    // Find the end of the PI: "?>"
-    let pi_end = remaining.windows(2).position(|w| w == b"?>")?;
-    let decl_content = &remaining[5..pi_end];
-
-    // Look for "encoding" attribute
-    let decl_str = core::str::from_utf8(decl_content).ok()?;
-    let lower = decl_str.to_ascii_lowercase();
-
-    // Find "encoding" keyword
-    let enc_pos = lower.find("encoding")?;
-
-    // After "encoding", expect optional whitespace and '='
-    let after_enc = &decl_content[enc_pos + 8..];
-    let after_enc_str = core::str::from_utf8(after_enc).ok()?;
-    let after_enc_trimmed = after_enc_str.trim_start();
-
-    if !after_enc_trimmed.starts_with('=') {
-        return None;
-    }
-
-    let after_eq = after_enc_trimmed[1..].trim_start();
-
-    // Expect quote character
-    let quote = after_eq.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
-
-    // Find matching closing quote
-    let value_end = after_eq[1..].find(quote)?;
-    let encoding_value = &after_eq[1..=value_end];
-
-    Some(encoding_value.to_ascii_lowercase().as_bytes().to_vec())
-}
 
 /// Parse an encoding name string to an `xmlCharEncoding` enum value.
 ///
@@ -483,32 +404,7 @@ pub(crate) const fn encoding_name(enc: xmlCharEncoding) -> Option<&'static [u8]>
 // 2. UTF-8 validation
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Check if a byte sequence is valid UTF-8.
-///
-/// Returns `true` if the entire slice is valid UTF-8, `false` otherwise.
-#[allow(dead_code)]
-pub(crate) const fn utf8_valid(data: &[u8]) -> bool {
-    core::str::from_utf8(data).is_ok()
-}
 
-/// Check if a Unicode codepoint is a valid XML character.
-///
-/// Per XML 1.0 (Fifth Edition) §2.2, the valid character ranges are:
-/// - `#x9` (tab)
-/// - `#xA` (LF)
-/// - `#xD` (CR)
-/// - `#x20` – `#xD7FF`
-/// - `#xE000` – `#xFFFD`
-/// - `#x10000` – `#x10FFFF`
-///
-/// Excludes surrogate halves (`#xD800` – `#xDFFF`) and `#xFFFE`/`#xFFFF`.
-#[allow(dead_code)]
-pub(crate) const fn is_valid_xml_char(cp: u32) -> bool {
-    matches!(
-        cp,
-        0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
-    )
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 3. UTF-16 handling
@@ -786,7 +682,6 @@ pub(crate) fn utf8_to_utf16le(data: &[u8]) -> Result<Vec<u8>, ()> {
 ///
 /// Latin-1 maps codepoints 0x00–0xFF directly to Unicode codepoints U+0000–U+00FF.
 /// Each input byte produces either 1 or 2 UTF-8 bytes.
-#[allow(dead_code)]
 pub(crate) fn latin1_to_utf8(data: &[u8]) -> Vec<u8> {
     let mut result = Vec::with_capacity(data.len() * 2);
 
@@ -800,24 +695,6 @@ pub(crate) fn latin1_to_utf8(data: &[u8]) -> Vec<u8> {
     result
 }
 
-/// Convert UTF-8 bytes to Latin-1 (ISO-8859-1).
-///
-/// Returns `Err(())` if the input is not valid UTF-8 or contains codepoints
-/// outside the Latin-1 range (U+0000–U+00FF).
-pub(crate) fn utf8_to_latin1(data: &[u8]) -> Result<Vec<u8>, ()> {
-    let s = core::str::from_utf8(data).map_err(|_| ())?;
-    let mut result = Vec::with_capacity(data.len());
-
-    for ch in s.chars() {
-        let cp = ch as u32;
-        if cp > 0xFF {
-            return Err(());
-        }
-        result.push(cp as u8);
-    }
-
-    Ok(result)
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 5. Encoding handler registry
@@ -1235,79 +1112,7 @@ fn register_handler(
     add_encoding_handler(handler);
 }
 
-/// Clean up encoding handlers.
-///
-/// Frees all registered handlers and resets the registry.
-///
-/// # Safety
-///
-/// - Every registered handler pointer must be NULL or a valid
-///   heap-allocated `_xmlCharEncodingHandler` whose `name` is NULL or a
-///   heap-allocated NUL-terminated string; each allocation is freed exactly
-///   once and must not be freed elsewhere.
-pub(crate) fn cleanup_encodings() {
-    let mut handlers = ENCODING_HANDLERS.write();
-    for &handler in handlers.iter() {
-        let ptr = handler.0;
-        if !ptr.is_null() {
-            unsafe {
-                if !(*ptr).name.is_null() {
-                    xmlFreeImpl((*ptr).name as *mut c_void);
-                }
-                xmlFreeImpl(ptr as *mut c_void);
-            }
-        }
-    }
-    handlers.clear();
-    // Re-allow registration on the next init_encodings()/cleanup round-trip so
-    // a caller that cleans up and then (re)initializes in another thread does
-    // not observe a stale "already initialized" registry that stays empty.
-    // (ENCODING_INITIALIZED/ENCODING_INIT_MUTEX are separate statics.)
-    drop(handlers);
-    ENCODING_INITIALIZED.store(false, Ordering::SeqCst);
-}
 
-/// Find an encoding handler by name.
-///
-/// Searches the global handler registry for a handler whose name matches
-/// (case-insensitive). Returns a pointer to the handler, or `ptr::null_mut()`
-/// if not found.
-///
-/// # Safety
-///
-/// - `name` must be NULL or a valid pointer to a NUL-terminated string.
-/// - Each registry entry must be NULL or a valid `_xmlCharEncodingHandler`
-///   whose `name` is NULL or a valid NUL-terminated string.
-/// The canonical names of every handler in the process-wide encoding registry
-/// (sorted, deduplicated).
-///
-/// Exists so the parser's [`RegistryKind`](crate::libxml2::xml::parser::input) fail-closed
-/// invariant can be a TEST rather than a comment: a newly registered codec that
-/// nobody classified shows up as unclassified there instead of silently
-/// acquiring the chunk-independent tail path.
-pub(crate) fn registered_handler_names() -> Vec<String> {
-    init_encodings();
-    let handlers = ENCODING_HANDLERS.read();
-    let mut out = Vec::new();
-    for &handler in handlers.iter() {
-        let ptr = handler.0;
-        if ptr.is_null() {
-            continue;
-        }
-        // SAFETY: registry entries are created by register_handler with a
-        // valid NUL-terminated name and live for the process lifetime.
-        let name = unsafe {
-            if (*ptr).name.is_null() {
-                continue;
-            }
-            CStr::from_ptr((*ptr).name).to_string_lossy().into_owned()
-        };
-        out.push(name);
-    }
-    out.sort();
-    out.dedup();
-    out
-}
 
 pub(crate) fn find_encoding_handler(name: *const xmlChar) -> *mut _xmlCharEncodingHandler {
     if name.is_null() {
@@ -1507,73 +1312,7 @@ pub(crate) fn add_encoding_handler(handler: *mut _xmlCharEncodingHandler) -> c_i
 // 6. Encoding conversion functions
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Input conversion: convert from handler's input encoding to UTF-8.
-///
-/// Calls the handler's `input.legacyFunc` callback. Returns bytes written or -1 on error.
-///
-/// # Safety
-///
-/// - `handler` must be NULL or a valid pointer to an initialized
-///   `_xmlCharEncodingHandler`; the stored `input.legacyFunc` callback, when
-///   present, must be a valid function pointer.
-/// - `out` must be a valid mutable byte slice and `in_data` a valid byte
-///   slice; both stay valid for the duration of the callback.
-#[allow(dead_code)]
-pub(crate) fn char_enc_in_func(
-    handler: *mut _xmlCharEncodingHandler,
-    out: &mut [u8],
-    in_data: &[u8],
-) -> c_int {
-    if handler.is_null() {
-        return -1;
-    }
 
-    let h = unsafe { &*handler };
-    let input_func = unsafe { h.input.legacyFunc };
-    let input_func = match input_func {
-        Some(f) => f,
-        None => return -1,
-    };
-
-    let mut outlen = out.len() as c_int;
-    let mut inlen = in_data.len() as c_int;
-
-    unsafe { input_func(out.as_mut_ptr(), &mut outlen, in_data.as_ptr(), &mut inlen) }
-}
-
-/// Output conversion: convert from UTF-8 to handler's output encoding.
-///
-/// Calls the handler's `output.legacyFunc` callback. Returns bytes written or -1 on error.
-///
-/// # Safety
-///
-/// - `handler` must be NULL or a valid pointer to an initialized
-///   `_xmlCharEncodingHandler`; the stored `output.legacyFunc` callback,
-///   when present, must be a valid function pointer.
-/// - `out` must be a valid mutable byte slice and `in_data` a valid byte
-///   slice; both stay valid for the duration of the callback.
-#[allow(dead_code)]
-pub(crate) fn char_enc_out_func(
-    handler: *mut _xmlCharEncodingHandler,
-    out: &mut [u8],
-    in_data: &[u8],
-) -> c_int {
-    if handler.is_null() {
-        return -1;
-    }
-
-    let h = unsafe { &*handler };
-    let output_func = unsafe { h.output.legacyFunc };
-    let output_func = match output_func {
-        Some(f) => f,
-        None => return -1,
-    };
-
-    let mut outlen = out.len() as c_int;
-    let mut inlen = in_data.len() as c_int;
-
-    unsafe { output_func(out.as_mut_ptr(), &mut outlen, in_data.as_ptr(), &mut inlen) }
-}
 
 /// Full input conversion (`xmlCharEncInFunc` equivalent).
 ///
@@ -2229,7 +1968,6 @@ const CP1252_C1: [u16; 32] = [
 
 /// Map a Windows-1252 byte to its Unicode codepoint; `None` for the five
 /// undefined C1 bytes.
-#[allow(dead_code)]
 pub(crate) const fn cp1252_byte_to_cp(byte: u8) -> Option<u32> {
     match byte {
         0x00..=0x7F => Some(byte as u32),
@@ -2247,7 +1985,6 @@ pub(crate) const fn cp1252_byte_to_cp(byte: u8) -> Option<u32> {
 
 /// Map a Unicode codepoint back to its Windows-1252 byte; `None` when the
 /// codepoint is not representable in windows-1252.
-#[allow(dead_code)]
 pub(crate) const fn cp_to_cp1252_byte(cp: u32) -> Option<u8> {
     if cp < 0x80 || (cp >= 0xA0 && cp <= 0xFF) {
         Some(cp as u8)
@@ -2312,27 +2049,6 @@ pub(crate) fn cp1252_to_utf8(data: &[u8]) -> Result<Vec<u8>, ()> {
     Ok(result)
 }
 
-/// Convert UTF-8 bytes to CP1252 (used by whole-buffer output paths).
-///
-/// Returns `Err(())` on invalid UTF-8 or an unrepresentable codepoint.
-#[allow(dead_code)]
-pub(crate) fn utf8_to_cp1252(data: &[u8]) -> Result<Vec<u8>, ()> {
-    let mut result = Vec::with_capacity(data.len());
-    let mut pos = 0;
-    while pos < data.len() {
-        let (cp, consumed) = match decode_utf8_char(data, pos) {
-            None => return Err(()),
-            Some(v) => v,
-        };
-        let byte = match cp_to_cp1252_byte(cp) {
-            None => return Err(()),
-            Some(b) => b,
-        };
-        result.push(byte);
-        pos += consumed;
-    }
-    Ok(result)
-}
 
 /// Windows-1252 input function: convert CP1252 bytes to UTF-8.
 unsafe extern "C" fn cp1252_input_func(
@@ -2711,7 +2427,6 @@ unsafe extern "C" fn euc_jp_output_func(
 /// stateful legacy encoding served by name (upstream: iconv).
 macro_rules! define_enc_rs_codec {
     ($input_fn:ident, $output_fn:ident, $enc:expr) => {
-        #[allow(dead_code)]
         unsafe extern "C" fn $input_fn(
             out: *mut c_uchar,
             outlen: *mut c_int,
@@ -2720,7 +2435,6 @@ macro_rules! define_enc_rs_codec {
         ) -> c_int {
             enc_rs_input($enc, out, outlen, in_, inlen)
         }
-        #[allow(dead_code)]
         unsafe extern "C" fn $output_fn(
             out: *mut c_uchar,
             outlen: *mut c_int,
@@ -3211,21 +2925,6 @@ pub(crate) const fn xmlGetCharEncodingName(enc: xmlCharEncoding) -> *const c_cha
     }
 }
 
-/// `xmlParseCharEncoding` implementation.
-///
-/// Parses an encoding name string to an `xmlCharEncoding` enum value,
-/// returned as `c_int`.
-///
-/// # Safety
-///
-/// - `name` must be NULL or a valid pointer to a NUL-terminated string.
-pub(crate) fn xmlParseCharEncoding(name: *const c_char) -> c_int {
-    if name.is_null() {
-        return xmlCharEncoding::XML_CHAR_ENCODING_NONE as c_int;
-    }
-    let bytes = unsafe { CStr::from_ptr(name).to_bytes() };
-    encoding_from_name(bytes) as c_int
-}
 
 // ── Encoding aliases (upstream encoding.c xmlAddEncodingAlias etc.) ──────────
 //
@@ -3234,197 +2933,17 @@ pub(crate) fn xmlParseCharEncoding(name: *const c_char) -> c_int {
 // process-lifetime RwLock<HashMap>. Thread-safe; matches upstream's
 // observable contract (add/del/get by name).
 
-static ENCODING_ALIASES: std::sync::OnceLock<
-    parking_lot::RwLock<std::collections::HashMap<Vec<u8>, Vec<u8>>>,
-> = std::sync::OnceLock::new();
 
-fn encoding_aliases() -> &'static parking_lot::RwLock<std::collections::HashMap<Vec<u8>, Vec<u8>>> {
-    ENCODING_ALIASES.get_or_init(|| parking_lot::RwLock::new(std::collections::HashMap::new()))
-}
 
-/// `xmlAddEncodingAlias` implementation: register `alias` for `name`.
-/// Returns 0 on success, -1 on error (NULL arguments).
-///
-/// # Safety
-///
-/// - `name` and `alias` must be NULL or valid pointers to NUL-terminated
-///   strings; both are copied before insertion into the alias table.
-pub(crate) fn add_encoding_alias(name: *const c_char, alias: *const c_char) -> c_int {
-    if name.is_null() || alias.is_null() {
-        return -1;
-    }
-    let n = unsafe { CStr::from_ptr(name).to_bytes().to_vec() };
-    let a = unsafe { CStr::from_ptr(alias).to_bytes().to_vec() };
-    encoding_aliases().write().insert(a, n);
-    0
-}
 
-/// `xmlDelEncodingAlias` implementation: remove `alias`.
-/// Returns 0 on success, -1 if the alias does not exist.
-///
-/// # Safety
-///
-/// - `alias` must be NULL or a valid pointer to a NUL-terminated string.
-pub(crate) fn del_encoding_alias(alias: *const c_char) -> c_int {
-    if alias.is_null() {
-        return -1;
-    }
-    let a = unsafe { CStr::from_ptr(alias).to_bytes().to_vec() };
-    if encoding_aliases().write().remove(&a).is_some() {
-        0
-    } else {
-        -1
-    }
-}
 
-/// `xmlGetEncodingAlias` implementation: return the canonical name for
-/// `alias`, or NULL when not registered.
-///
-/// # Safety
-///
-/// - `alias` must be NULL or a valid pointer to a NUL-terminated string.
-/// - The returned pointer is a leaked, process-lifetime NUL-terminated
-///   string, or NULL; the caller must not free it.
-pub(crate) fn get_encoding_alias(alias: *const c_char) -> *const c_char {
-    if alias.is_null() {
-        return ptr::null();
-    }
-    let a = unsafe { CStr::from_ptr(alias).to_bytes().to_vec() };
-    let guard = encoding_aliases().read();
-    match guard.get(&a) {
-        Some(v) => {
-            // leak the canonical name: upstream returns a pointer valid for
-            // the process lifetime (the alias hash owns the strings)
-            let leaked: &'static [u8] = Box::leak(v.clone().into_boxed_slice());
-            leaked.as_ptr() as *const c_char
-        }
-        None => ptr::null(),
-    }
-}
 
-/// `xmlCleanupEncodingAliases` implementation: drop all aliases.
-pub(crate) fn cleanup_encoding_aliases() {
-    encoding_aliases().write().clear();
-}
 
-/// `xmlCharEncInFunc` implementation.
-///
-/// Converts the input buffer's encoding to UTF-8 using the given handler.
-pub(crate) fn xmlCharEncInFunc(
-    handler: *mut _xmlCharEncodingHandler,
-    out: *mut _xmlBuffer,
-    in_: *mut _xmlBuffer,
-) -> c_int {
-    char_enc_in(handler, out, in_)
-}
 
-/// `xmlCharEncOutFunc` implementation.
-///
-/// Converts the input buffer from UTF-8 to the handler's output encoding.
-pub(crate) fn xmlCharEncOutFunc(
-    handler: *mut _xmlCharEncodingHandler,
-    out: *mut _xmlBuffer,
-    in_: *mut _xmlBuffer,
-) -> c_int {
-    char_enc_out(handler, out, in_)
-}
 
-/// `xmlNewCharEncodingHandler` implementation.
-///
-/// Creates a new encoding handler with the given name and conversion functions.
-/// The name string is duplicated. Returns a pointer to the new handler,
-/// or `ptr::null_mut()` on allocation failure.
-///
-/// # Safety
-///
-/// - `name` must be NULL or a valid pointer to a NUL-terminated string that
-///   stays valid until it is duplicated.
-/// - `input` and `output` must be valid function pointers matching the
-///   callback ABI; on success the returned handler owns a duplicated name
-///   and must be released with `xmlDelEncodingHandler`.
-pub(crate) fn xmlNewCharEncodingHandler(
-    name: *const c_char,
-    input: xmlCharEncodingInputFunc,
-    output: xmlCharEncodingOutputFunc,
-) -> *mut _xmlCharEncodingHandler {
-    if name.is_null() {
-        return ptr::null_mut();
-    }
 
-    let name_raw = unsafe { crate::libxml2::abi::allocator::xmlMemStrdupImpl(name) };
-    if name_raw.is_null() {
-        return ptr::null_mut();
-    }
 
-    let handler = unsafe { xmlMallocImpl(size_of::<_xmlCharEncodingHandler>()) }
-        as *mut _xmlCharEncodingHandler;
 
-    if handler.is_null() {
-        unsafe { xmlFreeImpl(name_raw) };
-        return ptr::null_mut();
-    }
-
-    unsafe {
-        ptr::write(
-            handler,
-            _xmlCharEncodingHandler {
-                name: name_raw as *mut c_char,
-                input: EncodingInputUnion {
-                    legacyFunc: Some(input),
-                },
-                output: EncodingOutputUnion {
-                    legacyFunc: Some(output),
-                },
-                inputCtxt: ptr::null_mut(),
-                outputCtxt: ptr::null_mut(),
-                ctxtDtor: None,
-                flags: 0,
-            },
-        );
-    }
-
-    handler
-}
-
-/// `xmlDelEncodingHandler` implementation.
-///
-/// Frees an encoding handler previously created with `xmlNewCharEncodingHandler`.
-///
-/// # Safety
-///
-/// - `handler` must be NULL or a valid heap-allocated
-///   `_xmlCharEncodingHandler` whose `name` is NULL or a heap-allocated
-///   NUL-terminated string; both allocations are freed exactly once, and the
-///   handler must have been removed from the registry.
-#[allow(dead_code)]
-pub(crate) fn xmlDelEncodingHandler(handler: *mut _xmlCharEncodingHandler) {
-    if handler.is_null() {
-        return;
-    }
-
-    // Remove from registry if present
-    {
-        let mut handlers = ENCODING_HANDLERS.write();
-        handlers.retain(|&h| h.0 != handler);
-    }
-
-    unsafe {
-        if !(*handler).name.is_null() {
-            xmlFreeImpl((*handler).name as *mut c_void);
-        }
-        xmlFreeImpl(handler as *mut c_void);
-    }
-}
-
-/// `xmlInitCharEncodingHandlers` implementation.
-pub(crate) fn xmlInitCharEncodingHandlers() {
-    init_encodings();
-}
-
-/// `xmlCleanupCharEncodingHandlers` implementation.
-pub(crate) fn xmlCleanupCharEncodingHandlers() {
-    cleanup_encodings();
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 7. Handler lookup / creation (upstream 2.13.0+ encoding.c)
@@ -3497,250 +3016,9 @@ pub(crate) fn xmlGetCharEncodingHandler(enc: c_int) -> *mut c_void {
     ret
 }
 
-/// `xmlCreateCharEncodingHandler` implementation (upstream 2.14.0+ encoding.c).
-///
-/// Flags: XML_ENC_INPUT = 1, XML_ENC_OUTPUT = 2, XML_ENC_HTML = 4.
-/// Unlike upstream, no iconv/ICU backend exists, so encodings without a native
-/// converter fall through to `find_extra_handler` (custom impl / deprecated
-/// global registry) and otherwise report XML_ERR_UNSUPPORTED_ENCODING.
-///
-/// # Safety
-///
-/// - `out` must be a valid pointer to a `*mut c_void` out-parameter; it is
-///   written with NULL or a heap-allocated handler copy the caller owns.
-/// - `name` must be NULL or a valid pointer to a NUL-terminated string.
-/// - `implCtxt` is an opaque context forwarded to `find_extra_handler` and
-///   must be valid for the callback that consumes it.
-pub(crate) fn xmlCreateCharEncodingHandler(
-    name: *const c_char,
-    flags: c_int,
-    impl_: Option<xmlCharEncConvImpl>,
-    implCtxt: *mut c_void,
-    out: *mut *mut c_void,
-) -> c_int {
-    if out.is_null() {
-        return crate::libxml2::abi::types::XML_ERR_ARGUMENT;
-    }
-    unsafe {
-        *out = ptr::null_mut();
-    }
-    if name.is_null() || flags == 0 {
-        return crate::libxml2::abi::types::XML_ERR_ARGUMENT;
-    }
-    let norig = unsafe { CStr::from_ptr(name).to_bytes() };
 
-    /* Alias resolution (upstream xmlGetEncodingAlias). */
-    let mut eff: &[u8] = norig;
-    let alias = get_encoding_alias(name);
-    if !alias.is_null() {
-        eff = unsafe { CStr::from_ptr(alias).to_bytes() };
-    }
 
-    let enc = encoding_from_name(eff);
 
-    /* Return NULL handler for UTF-8 */
-    if enc == xmlCharEncoding::XML_CHAR_ENCODING_UTF8 {
-        return crate::libxml2::abi::types::XML_ERR_OK;
-    }
-
-    let canonical: &[u8] = match enc {
-        xmlCharEncoding::XML_CHAR_ENCODING_UTF16LE => b"UTF-16LE\0",
-        xmlCharEncoding::XML_CHAR_ENCODING_UTF16BE => b"UTF-16BE\0",
-        xmlCharEncoding::XML_CHAR_ENCODING_8859_1 => b"ISO-8859-1\0",
-        xmlCharEncoding::XML_CHAR_ENCODING_ASCII => b"US-ASCII\0",
-        _ => {
-            return find_extra_handler(norig, eff, flags, impl_, implCtxt, out);
-        }
-    };
-    let h = find_encoding_handler(canonical.as_ptr() as *const xmlChar);
-    if h.is_null() {
-        return find_extra_handler(norig, eff, flags, impl_, implCtxt, out);
-    }
-    unsafe {
-        let src = &*h;
-        let has_in = (flags & 1) == 0 || !src.input.legacyFunc.is_none();
-        let has_out = (flags & 2) == 0 || !src.output.legacyFunc.is_none();
-        if !has_in || !has_out {
-            return find_extra_handler(norig, eff, flags, impl_, implCtxt, out);
-        }
-        /*
-         * Return a copy of the handler with the original name (upstream
-         * "Return a copy of the handler with the original name").
-         */
-        let copy =
-            xmlMallocImpl(size_of::<_xmlCharEncodingHandler>()) as *mut _xmlCharEncodingHandler;
-        if copy.is_null() {
-            return crate::libxml2::abi::types::XML_ERR_NO_MEMORY;
-        }
-        let name_copy = crate::libxml2::abi::allocator::xmlMemStrdupImpl(name) as *mut c_char;
-        if name_copy.is_null() {
-            xmlFreeImpl(copy as *mut c_void);
-            return crate::libxml2::abi::types::XML_ERR_NO_MEMORY;
-        }
-        ptr::write(
-            copy,
-            _xmlCharEncodingHandler {
-                name: name_copy,
-                input: EncodingInputUnion {
-                    legacyFunc: src.input.legacyFunc,
-                },
-                output: EncodingOutputUnion {
-                    legacyFunc: src.output.legacyFunc,
-                },
-                inputCtxt: src.inputCtxt,
-                outputCtxt: src.outputCtxt,
-                ctxtDtor: src.ctxtDtor,
-                flags: src.flags,
-            },
-        );
-        *out = copy as *mut c_void;
-    }
-    crate::libxml2::abi::types::XML_ERR_OK
-}
-
-/// Fallback path of `xmlCreateCharEncodingHandler` (upstream `xmlFindExtraHandler`).
-///
-/// Tries the caller-supplied custom implementation first, then the deprecated
-/// global handler registry. iconv/ICU do not exist in the candidate, so the
-/// final result is XML_ERR_UNSUPPORTED_ENCODING.
-///
-/// # Safety
-///
-/// - `norig` and `name` must be valid byte slices; NUL-terminated copies are
-///   built from them for lookups and callbacks.
-/// - `out` must be a valid out-parameter; it is written with NULL or a
-///   registry handler pointer that must not be freed.
-/// - `implCtxt` must be a valid context for the custom `impl_` callback when
-///   one is supplied.
-fn find_extra_handler(
-    norig: &[u8],
-    name: &[u8],
-    flags: c_int,
-    impl_: Option<xmlCharEncConvImpl>,
-    implCtxt: *mut c_void,
-    out: *mut *mut c_void,
-) -> c_int {
-    /* Custom implementation before deprecated global handlers. */
-    if let Some(f) = impl_ {
-        let mut n = norig.to_vec();
-        n.push(0);
-        let rc = unsafe {
-            f(
-                implCtxt,
-                n.as_ptr() as *const c_char,
-                flags,
-                out as *mut *mut crate::libxml2::abi::structs::_xmlCharEncodingHandler,
-            )
-        };
-        return rc;
-    }
-    /* Deprecated global handlers registry (xmlRegisterCharEncodingHandler). */
-    let mut n = name.to_vec();
-    n.push(0);
-    let h = find_encoding_handler(n.as_ptr() as *const xmlChar);
-    if !h.is_null() {
-        unsafe {
-            let src = &*h;
-            let has_in = (flags & 1) == 0 || !src.input.legacyFunc.is_none();
-            let has_out = (flags & 2) == 0 || !src.output.legacyFunc.is_none();
-            if has_in && has_out {
-                *out = h as *mut c_void;
-                return crate::libxml2::abi::types::XML_ERR_OK;
-            }
-        }
-    }
-    crate::libxml2::abi::types::XML_ERR_UNSUPPORTED_ENCODING
-}
-
-/// `xmlOpenCharEncodingHandler` implementation (upstream encoding.c).
-pub(crate) fn xmlOpenCharEncodingHandler(
-    name: *const c_char,
-    output: c_int,
-    out: *mut *mut c_void,
-) -> c_int {
-    /* XML_ENC_OUTPUT if output else XML_ENC_INPUT */
-    let flags: c_int = if output != 0 { 2 } else { 1 };
-    xmlCreateCharEncodingHandler(name, flags, None, ptr::null_mut(), out)
-}
-
-/// `xmlCharEncNewCustomHandler` implementation (upstream 2.15.0+ encoding.c).
-///
-/// Creates a handler backed by modern `xmlCharEncConvFunc` callbacks (with
-/// per-direction contexts and a context destructor). The handler must be
-/// released with `xmlCharEncCloseFunc`.
-///
-/// # Safety
-///
-/// - `out` must be a valid pointer to a `*mut c_void` out-parameter.
-/// - `name` must be NULL or a valid pointer to a NUL-terminated string.
-/// - `input` and `output` must be valid `xmlCharEncConvFunc` callbacks;
-///   `inputCtxt` and `outputCtxt` are opaque contexts consumed by them and
-///   by `ctxtDtor`, which is invoked on each non-NULL context when
-///   allocation fails (and later by `xmlCharEncCloseFunc`).
-pub(crate) fn xmlCharEncNewCustomHandler(
-    name: *const c_char,
-    input: xmlCharEncConvFunc,
-    output: xmlCharEncConvFunc,
-    ctxtDtor: Option<xmlCharEncConvCtxtDtor>,
-    inputCtxt: *mut c_void,
-    outputCtxt: *mut c_void,
-    out: *mut *mut c_void,
-) -> c_int {
-    if out.is_null() {
-        return crate::libxml2::abi::types::XML_ERR_ARGUMENT;
-    }
-    let handler = unsafe { xmlMallocImpl(size_of::<_xmlCharEncodingHandler>()) }
-        as *mut _xmlCharEncodingHandler;
-    if handler.is_null() {
-        unsafe {
-            if let Some(d) = ctxtDtor {
-                if !inputCtxt.is_null() {
-                    d(inputCtxt);
-                }
-                if !outputCtxt.is_null() {
-                    d(outputCtxt);
-                }
-            }
-        }
-        return crate::libxml2::abi::types::XML_ERR_NO_MEMORY;
-    }
-    let name_copy = if name.is_null() {
-        ptr::null_mut()
-    } else {
-        let nc = unsafe { crate::libxml2::abi::allocator::xmlMemStrdupImpl(name) } as *mut c_char;
-        if nc.is_null() {
-            unsafe { xmlFreeImpl(handler as *mut c_void) };
-            unsafe {
-                if let Some(d) = ctxtDtor {
-                    if !inputCtxt.is_null() {
-                        d(inputCtxt);
-                    }
-                    if !outputCtxt.is_null() {
-                        d(outputCtxt);
-                    }
-                }
-            }
-            return crate::libxml2::abi::types::XML_ERR_NO_MEMORY;
-        }
-        nc
-    };
-    unsafe {
-        ptr::write(
-            handler,
-            _xmlCharEncodingHandler {
-                name: name_copy,
-                input: EncodingInputUnion { func: Some(input) },
-                output: EncodingOutputUnion { func: Some(output) },
-                inputCtxt,
-                outputCtxt,
-                ctxtDtor,
-                flags: 0,
-            },
-        );
-        *out = handler as *mut c_void;
-    }
-    crate::libxml2::abi::types::XML_ERR_OK
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests

@@ -907,10 +907,6 @@ impl Parser {
 // Convenience function
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Parse an XPath expression string into an AST.
-pub fn parse_xpath(input: &str) -> Result<Expr, ParseError> {
-    parse_xpath_flags(input, false)
-}
 
 /// [`parse_xpath`] for a context whose flags hold `XML_XPATH_NOVAR` when
 /// `novar` is set: a variable reference fails with "Forbidden variable".

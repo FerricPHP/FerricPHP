@@ -73,7 +73,6 @@
 //! carets (R-000163). Never simplify the epoch hybrid — the single diagnostic
 //! with exit 4 is the oracle current observable behavior.
 
-use crate::libxml2::abi::callbacks::*;
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::xmlElementContentOccur::*;
 use crate::libxml2::abi::types::xmlElementContentType::*;
@@ -234,27 +233,7 @@ const fn has_uri_scheme(uri: &[u8]) -> bool {
     false
 }
 
-/// Whether a SAX `error` slot holds one of the candidate's legacy default
-/// handlers (upstream error.c treats these as "do not invoke directly —
-/// format via `xmlFormatError`" in `xmlVRaiseError`).
-#[allow(dead_code)]
-fn is_legacy_error_handler(cb: errorSAXFunc) -> bool {
-    let ptr = cb as usize;
-    ptr == crate::libxml2::xml::errors::XML_PARSER_ERROR_SAX1 as errorSAXFunc as usize
-        || ptr
-            == crate::libxml2::xml::sax::default::default_sax_handler::error as errorSAXFunc
-                as usize
-}
 
-/// Whether a SAX `warning` slot holds the candidate's legacy default handler.
-#[allow(dead_code)]
-fn is_legacy_warning_handler(cb: warningSAXFunc) -> bool {
-    let ptr = cb as usize;
-    ptr == crate::libxml2::xml::errors::XML_PARSER_WARNING_SAX1 as errorSAXFunc as usize
-        || ptr
-            == crate::libxml2::xml::sax::default::default_sax_handler::warning as warningSAXFunc
-                as usize
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // XmlParser
@@ -273,7 +252,6 @@ pub(crate) struct XmlParser {
     /// Parser options bitmask (from `XML_PARSE_*` constants).
     options: c_int,
     /// Whether the handler uses SAX1 callbacks only.
-    #[allow(dead_code)]
     sax1: bool,
     /// Incremental push-probe mode (helpers::parse_chunk). When set, SAX
     /// dispatch and error delivery are suppressed and an end-of-input inside
@@ -639,33 +617,13 @@ impl XmlParser {
     }
 
     /// Get a mutable reference to the tokenizer.
-    #[allow(dead_code)]
     pub const fn tokenizer(&mut self) -> &mut XmlTokenizer {
         &mut self.tokenizer
     }
 
-    /// Get a shared reference to the parser context.
-    ///
-    /// # Safety
-    ///
-    /// The context pointer must remain valid.
-    #[allow(dead_code)]
-    pub unsafe fn ctxt(&self) -> &_xmlParserCtxt {
-        unsafe { &*self.ctxt }
-    }
 
-    /// Get a mutable reference to the parser context.
-    ///
-    /// # Safety
-    ///
-    /// The context pointer must remain valid.
-    #[allow(dead_code)]
-    pub unsafe fn ctxt_mut(&mut self) -> &mut _xmlParserCtxt {
-        unsafe { &mut *self.ctxt }
-    }
 
     /// Get the raw parser context pointer.
-    #[allow(dead_code)]
     pub const fn ctxt_raw(&self) -> *mut _xmlParserCtxt {
         self.ctxt
     }
@@ -876,38 +834,6 @@ impl XmlParser {
         })
     }
 
-    /// Parse a chunk of input (push parser mode).
-    ///
-    /// `chunk` contains the next bytes of input. If `terminate` is true,
-    /// this is the final chunk and the document should be completed.
-    ///
-    /// Returns 0 on success, -1 on error.
-    #[allow(dead_code)]
-    pub fn parse_chunk(&mut self, chunk: &[u8], terminate: bool) -> c_int {
-        crate::libxml2::c_heap(|| {
-            // In push mode, we append data to the current input buffer
-            // and continue parsing from where we left off.
-            //
-            // For now, we treat this as a simple feed: the tokenizer's input
-            // is the concatenation of all chunks. A full implementation would
-            // manage incremental parsing with proper state preservation.
-
-            if chunk.is_empty() && !terminate {
-                return 0;
-            }
-
-            // Push the chunk data as a new input on the stack
-            let buf = InputBuffer::from_memory(chunk, None);
-            self.tokenizer.push_input(buf);
-
-            // If terminating, finish parsing the document
-            if terminate {
-                return self.parse_document();
-            }
-
-            0
-        })
-    }
 
     // ─────────────────────────────────────────────────────────────────────────
     // Prolog parsing
@@ -3956,7 +3882,7 @@ impl XmlParser {
     /// # Safety
     ///
     /// `self.ctxt` must be a valid parser context.
-    unsafe fn record_attlist_attr(
+    fn record_attlist_attr(
         &mut self,
         elem: &[u8],
         attr: &[u8],
@@ -7303,13 +7229,13 @@ impl XmlParser {
                 .remaining()
                 .starts_with(b"</")
             {
-                unsafe { self.publish_input_window() };
+                { self.publish_input_window() };
                 return self.entity_not_well_balanced();
             }
             // The window must be refreshed before any callback the item
             // dispatches: a handler reads `ctxt->input`, which must be the
             // ENTITY input at that point (upstream publishes the same).
-            unsafe { self.publish_input_window() };
+            { self.publish_input_window() };
             // An entity's content is parsed with xmlParseContent.
             self.tokenizer().set_in_content(true);
             let next = self.tokenizer().next_token_raw();
@@ -7318,7 +7244,7 @@ impl XmlParser {
             // diagnostic an item raises is attributed to the position the
             // oracle reports (the reference's trailing `;`), not to wherever
             // the previous item left the published window.
-            unsafe { self.publish_input_window() };
+            { self.publish_input_window() };
             if unsafe { (*self.ctxt).disableSAX } != 0 {
                 // `PARSER_STOPPED`: a fatal error or xmlStopParser ended the
                 // sub-parse (upstream's loop condition).
@@ -8229,10 +8155,10 @@ impl XmlParser {
     /// # Safety
     ///
     /// `self.ctxt` is a valid parser context.
-    unsafe fn at_position<R>(&mut self, at: Option<usize>, f: impl FnOnce(&mut Self) -> R) -> R {
+    fn at_position<R>(&mut self, at: Option<usize>, f: impl FnOnce(&mut Self) -> R) -> R {
         let (line, col, saved) = self.tokenizer.input_mut().current_ref().pos();
         let moved = at.filter(|_| !self.probe);
-        unsafe {
+        {
             if let Some(abs) = moved {
                 let (l, c) = self.tokenizer.line_col_at(abs);
                 self.tokenizer
@@ -8822,7 +8748,7 @@ impl XmlParser {
     /// # Safety
     ///
     /// `self.ctxt` must be a valid, initialized `_xmlParserCtxt`.
-    pub(crate) unsafe fn ensure_input_window(&mut self) {
+    pub(crate) fn ensure_input_window(&mut self) {
         if unsafe { (*self.ctxt).input }.is_null() {
             unsafe {
                 crate::libxml2::xml::parser::helpers::setup_parser_input(
@@ -8847,7 +8773,7 @@ impl XmlParser {
     /// # Safety
     ///
     /// `self.ctxt` must be a valid, initialized `_xmlParserCtxt`.
-    pub(crate) unsafe fn publish_input_window(&mut self) {
+    pub(crate) fn publish_input_window(&mut self) {
         unsafe {
             self.ensure_input_window();
             let ctxt = &mut *self.ctxt;
@@ -9358,7 +9284,7 @@ impl XmlParser {
                         e.line.max(1) as usize,
                         e.col.max(1) as usize,
                     );
-                unsafe { self.publish_input_window() };
+                { self.publish_input_window() };
             }
             self.raise_parser_error(
                 e.domain,
@@ -9380,7 +9306,7 @@ impl XmlParser {
                 .input_mut()
                 .current()
                 .set_diagnostic_position(spos, sline, scol);
-            unsafe { self.publish_input_window() };
+            { self.publish_input_window() };
         }
     }
 
@@ -9405,7 +9331,7 @@ impl XmlParser {
                 .input_mut()
                 .current()
                 .set_diagnostic_position(e.byte_pos, e.line.max(1) as usize, e.col.max(1) as usize);
-            unsafe { self.publish_input_window() };
+            { self.publish_input_window() };
             self.raise_parser_error(
                 e.domain,
                 e.code,
@@ -9425,7 +9351,7 @@ impl XmlParser {
             .input_mut()
             .current()
             .set_diagnostic_position(spos, sline, scol);
-        unsafe { self.publish_input_window() };
+        { self.publish_input_window() };
     }
 
     /// UPSTREAM-PARITY (parser.c xmlParserEntityCheck): the entity-expansion
@@ -9752,7 +9678,6 @@ const fn is_valid_xml_char(codepoint: u32) -> bool {
 }
 
 /// Helper trait to trim ASCII whitespace from byte slices.
-#[allow(dead_code)]
 trait TrimAscii {
     fn trim_ascii_start(&self) -> &[u8];
 }

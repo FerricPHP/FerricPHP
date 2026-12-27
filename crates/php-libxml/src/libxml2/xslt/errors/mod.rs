@@ -95,105 +95,38 @@ use std::ptr;
 // These constants identify the category of an XSLT error.
 // Source: xslt.h / xsltInternals.h (libxslt 1.1.45).
 
-/// No error.
-pub const XSLT_ERR_NONE: c_int = 0;
 
-/// Unknown error.
-pub const XSLT_ERR_UNKNOWN: c_int = 1;
 
-/// Missing required namespace.
-pub const XSLT_ERR_MISSING_NAMESPACE: c_int = 2;
 
-/// Invalid namespace.
-pub const XSLT_ERR_INVALID_NAMESPACE: c_int = 3;
 
-/// Missing required attribute.
-pub const XSLT_ERR_MISSING_ATTRIBUTE: c_int = 4;
 
-/// Invalid attribute value.
-pub const XSLT_ERR_INVALID_ATTRIBUTE: c_int = 5;
 
-/// Missing required element.
-pub const XSLT_ERR_MISSING_ELEMENT: c_int = 6;
 
-/// Invalid element.
-pub const XSLT_ERR_INVALID_ELEMENT: c_int = 7;
 
-/// Missing match attribute.
-pub const XSLT_ERR_MISSING_MATCH: c_int = 8;
 
-/// Missing name attribute.
-pub const XSLT_ERR_MISSING_NAME: c_int = 9;
 
-/// Missing select attribute.
-pub const XSLT_ERR_MISSING_SELECT: c_int = 10;
 
-/// Missing test attribute.
-pub const XSLT_ERR_MISSING_TEST: c_int = 11;
 
-/// Missing use attribute.
-pub const XSLT_ERR_MISSING_USE: c_int = 12;
 
-/// Invalid match pattern.
-pub const XSLT_ERR_INVALID_MATCH: c_int = 13;
 
-/// Invalid select expression.
-pub const XSLT_ERR_INVALID_SELECT: c_int = 14;
 
-/// Invalid test expression.
-pub const XSLT_ERR_INVALID_TEST: c_int = 15;
 
-/// Invalid use expression.
-pub const XSLT_ERR_INVALID_USE: c_int = 16;
 
-/// Missing namespace.
-pub const XSLT_ERR_MISSING_NS: c_int = 17;
 
-/// Cyclic reference detected.
-pub const XSLT_ERR_CYCLIC_REFERENCE: c_int = 18;
 
-/// Recursion limit exceeded.
-pub const XSLT_ERR_RECURSION: c_int = 19;
 
-/// Internal XSLT error.
-pub const XSLT_ERR_INTERNAL: c_int = 20;
 
 // ── Error levels ──────────────────────────────────────────────────────────
 //
 // These constants indicate the severity of an XSLT error.
 // Source: xslt.h (libxslt 1.1.45).
 
-/// No error level (unset).
-pub const XSLT_ERR_LEVEL_NONE: c_int = 0;
 
-/// Warning — non-fatal issue.
-pub const XSLT_ERR_LEVEL_WARNING: c_int = 1;
 
-/// Error — processing may continue but results may be incomplete.
-pub const XSLT_ERR_LEVEL_ERROR: c_int = 2;
 
-/// Fatal error — processing cannot continue.
-pub const XSLT_ERR_LEVEL_FATAL: c_int = 3;
 
 // ── Error handler types ───────────────────────────────────────────────────
 
-/// Global XSLT error handler function type.
-///
-/// Matches the upstream `xsltTransformErrorFunc` typedef:
-/// ```c
-/// typedef void (*xsltTransformErrorFunc)(void *ctxt, void *ctx,
-///                                        xsltStylesheetPtr style,
-///                                        const xmlChar *msg, ...);
-/// ```
-pub type xsltTransformErrorFunc = Option<
-    unsafe extern "C" fn(
-        *mut std::ffi::c_void,
-        *mut std::ffi::c_void,
-        *mut _xsltStylesheet,
-        *const crate::libxml2::abi::types::xmlChar,
-        ...
-    ),
->;
 
 // ── Public API ────────────────────────────────────────────────────────────
 
@@ -233,80 +166,7 @@ pub(crate) fn captured(msg: &[u8]) -> bool {
     })
 }
 
-/// Global debug handler: the exported `xsltGenericDebug` data global in
-/// `crate::libxml2::abi::data_globals` (upstream `xsltGenericDebug`, a function
-/// pointer variable defaulting to `xsltGenericDebugDefaultFunc` — R-000174).
-///
-/// Set the generic debug handler (upstream `xsltSetGenericDebugFunc`).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xsltSetGenericDebugFunc(void *ctx, xmlGenericErrorFunc handler);
-/// ```
-///
-/// Upstream (xsltutils.c:650): `xsltGenericDebugContext = ctx;` and — only
-/// when `handler != NULL` — `xsltGenericDebug = handler;`. With a NULL
-/// context the default handler suppresses output; a NULL handler leaves the
-/// current handler installed.
-///
-/// # SAFETY
-///
-/// - `ctx` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `handler` must be a valid callback (or None);
-///   the callback is invoked with the documented context pointer and
-///   must itself uphold the same pointer invariants.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xsltSetGenericDebugFunc(
-    ctx: *mut std::ffi::c_void,
-    handler: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::os::raw::c_char)>,
-) {
-    unsafe {
-        crate::libxml2::abi::data_globals::xsltGenericDebugContext = ctx;
-        if handler.is_some() {
-            crate::libxml2::abi::data_globals::xsltGenericDebug = handler;
-        }
-    }
-}
 
-/// Set the transform error handler for a context.
-///
-/// Registers a per-context error handler that will be called for every
-/// error reported during the transformation. Pass `None` to restore the
-/// default handler.
-///
-/// # Parameters
-///
-/// * `ctxt`   — The transform context, or `std::ptr::null_mut()` for the
-///   global handler.
-/// * `ctx`    — Opaque user-data pointer passed to the handler.
-/// * `handler` — The error handler function, or `None` to reset.
-pub fn xsltSetTransformErrorFunc(
-    ctxt: *mut _xsltTransformContext,
-    ctx: *mut std::ffi::c_void,
-    handler: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::os::raw::c_char)>,
-) {
-    if ctxt.is_null() {
-        return;
-    }
-    // SAFETY: ctxt must be a valid _xsltTransformContext.
-    unsafe {
-        (*ctxt).error = handler;
-        (*ctxt).errctx = ctx;
-    }
-}
 
 /// xsltTransformError with a message the caller formatted: `msg` without
 /// its terminating NUL.
@@ -686,29 +546,3 @@ fn emit_error_context_line(
     let _ = style;
 }
 
-/// Get the last XSLT error message as a NUL-terminated heap string.
-///
-/// Returns a pointer to the last error message, or `std::ptr::null_mut()`
-/// if no error has occurred. The caller frees with `libc::free`.
-pub fn xsltGetLastError() -> *mut std::ffi::c_void {
-    let guard = match LAST_XSLT_ERROR.lock() {
-        Ok(g) => g,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    match guard.as_ref() {
-        Some(bytes) => {
-            let len = bytes.len();
-            // SAFETY: malloc returns writable memory or NULL.
-            let p = unsafe { libc::malloc(len + 1) } as *mut u8;
-            if p.is_null() {
-                return std::ptr::null_mut();
-            }
-            unsafe {
-                core::ptr::copy_nonoverlapping(bytes.as_ptr(), p, len);
-                *p.add(len) = 0;
-            }
-            p as *mut std::ffi::c_void
-        }
-        None => std::ptr::null_mut(),
-    }
-}

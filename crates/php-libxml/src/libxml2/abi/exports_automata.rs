@@ -129,555 +129,42 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::os::raw::{c_char, c_int};
 
-use crate::libxml2::abi::callbacks::{
-    xmlInputCloseCallback, xmlInputReadCallback, xmlOutputCloseCallback, xmlOutputWriteCallback,
-};
-use crate::libxml2::abi::structs::{_xmlCharEncodingHandler, _xmlNode};
+use crate::libxml2::abi::structs::_xmlNode;
 use crate::libxml2::abi::types::xmlChar;
-use crate::libxml2::xml::automata::{
-    xmlAutomataIsDeterministic, xmlAutomataNewCountTrans, xmlAutomataNewOnceTrans,
-    xmlAutomataNewState, xmlAutomataNewTransition, XmlAutomataPtr, XmlAutomataStatePtr,
-};
-use crate::libxml2::xml::encoding;
-use crate::libxml2::xml::regex::{
-    xmlRegExecPushString, xmlRegexpIsDeterministic, RegExecCtxt, XmlRegexp,
-};
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 1. xmlAutomata* — the "2"-token variants and IsDeterminist
 //    (base constructors live in src/xml/automata/mod.rs)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Build the atom value exactly like upstream `xmlautomata.c` /
-/// `xmlregexp.c`: `token` if `token2` is NULL/empty, else `token|token2`.
-unsafe fn build_token2_value(token: *const xmlChar, token2: *const xmlChar) -> Option<Vec<u8>> {
-    if token.is_null() {
-        return None;
-    }
-    let lenp = cstr_len(token);
-    let lenn = if token2.is_null() {
-        0
-    } else {
-        cstr_len(token2)
-    };
-    if lenn == 0 {
-        let mut v = Vec::with_capacity(lenp + 1);
-        v.extend_from_slice(unsafe { core::slice::from_raw_parts(token, lenp) });
-        v.push(0);
-        return Some(v);
-    }
-    let mut v = Vec::with_capacity(lenp + lenn + 2);
-    v.extend_from_slice(unsafe { core::slice::from_raw_parts(token, lenp) });
-    v.push(b'|');
-    v.extend_from_slice(unsafe { core::slice::from_raw_parts(token2, lenn) });
-    v.push(0);
-    Some(v)
-}
 
-/// Upstream `int xmlAutomataIsDeterminist(xmlAutomata *am)` — delegates to
-/// the engine's `xmlAutomataIsDeterministic` (compiled regex determinism).
-///
-/// # SAFETY
-///
-/// - `am` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlAutomataIsDeterminist(am: XmlAutomataPtr) -> c_int {
-    xmlAutomataIsDeterministic(am)
-}
 
-/// Upstream `xmlAutomataState * xmlAutomataNewTransition2(...)`.
-///
-/// If `to` is NULL a new target state is created (upstream creates the
-/// state and returns it). The `token`/`token2` pair is folded into one
-/// atom value (`token|token2`) like upstream, then wired through the
-/// internal single-token transition builder.
-///
-/// # SAFETY
-///
-/// - `am`, `from`, `to`, `data` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `token`, `token2` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlAutomataNewTransition2(
-    am: XmlAutomataPtr,
-    from: XmlAutomataStatePtr,
-    to: XmlAutomataStatePtr,
-    token: *const xmlChar,
-    token2: *const xmlChar,
-    data: *mut c_void,
-) -> XmlAutomataStatePtr {
-    if am.is_null() || from.is_null() || token.is_null() {
-        return ptr::null_mut();
-    }
-    let value = match unsafe { build_token2_value(token, token2) } {
-        Some(v) => v,
-        None => return ptr::null_mut(),
-    };
-    let target = if to.is_null() {
-        let s = xmlAutomataNewState(am);
-        if s.is_null() {
-            return ptr::null_mut();
-        }
-        s
-    } else {
-        to
-    };
-    xmlAutomataNewTransition(am, from, target, value.as_ptr() as *const c_char, data);
-    target
-}
 
-/// Upstream `xmlAutomataState * xmlAutomataNewNegTrans(...)`.
-///
-/// Upstream creates a negated atom (`atom->neg = 1`, `valuep2 = "not X"`).
-/// The internal engine has no negated transitions, so this degrades to a
-/// plain `token|token2` transition (see module docs).
-///
-/// # SAFETY
-///
-/// - `am`, `from`, `to`, `data` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `token`, `token2` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlAutomataNewNegTrans(
-    am: XmlAutomataPtr,
-    from: XmlAutomataStatePtr,
-    to: XmlAutomataStatePtr,
-    token: *const xmlChar,
-    token2: *const xmlChar,
-    data: *mut c_void,
-) -> XmlAutomataStatePtr {
-    xmlAutomataNewTransition2(am, from, to, token, token2, data)
-}
 
-/// Upstream `xmlAutomataState * xmlAutomataNewCountTrans2(...)` — same
-/// atom-value folding as upstream, with the same argument validation
-/// (`min < 0`, `max < min`, `max < 1` → NULL).
-///
-/// # SAFETY
-///
-/// - `am`, `from`, `to`, `data` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `token`, `token2` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlAutomataNewCountTrans2(
-    am: XmlAutomataPtr,
-    from: XmlAutomataStatePtr,
-    to: XmlAutomataStatePtr,
-    token: *const xmlChar,
-    token2: *const xmlChar,
-    min: c_int,
-    max: c_int,
-    data: *mut c_void,
-) -> XmlAutomataStatePtr {
-    if am.is_null() || from.is_null() || token.is_null() {
-        return ptr::null_mut();
-    }
-    if min < 0 {
-        return ptr::null_mut();
-    }
-    if (max < min) || (max < 1) {
-        return ptr::null_mut();
-    }
-    let value = match unsafe { build_token2_value(token, token2) } {
-        Some(v) => v,
-        None => return ptr::null_mut(),
-    };
-    let target = if to.is_null() {
-        let s = xmlAutomataNewState(am);
-        if s.is_null() {
-            return ptr::null_mut();
-        }
-        s
-    } else {
-        to
-    };
-    xmlAutomataNewCountTrans(
-        am,
-        from,
-        target,
-        value.as_ptr() as *const c_char,
-        min,
-        max,
-        data,
-    );
-    target
-}
 
-/// Upstream `xmlAutomataState * xmlAutomataNewOnceTrans2(...)` — validation
-/// is `min < 1` or `max < min` → NULL (matches upstream `xmlregexp.c`).
-///
-/// # SAFETY
-///
-/// - `am`, `from`, `to`, `data` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `token`, `token2` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlAutomataNewOnceTrans2(
-    am: XmlAutomataPtr,
-    from: XmlAutomataStatePtr,
-    to: XmlAutomataStatePtr,
-    token: *const xmlChar,
-    token2: *const xmlChar,
-    min: c_int,
-    max: c_int,
-    data: *mut c_void,
-) -> XmlAutomataStatePtr {
-    if am.is_null() || from.is_null() || token.is_null() {
-        return ptr::null_mut();
-    }
-    if min < 1 {
-        return ptr::null_mut();
-    }
-    if max < min {
-        return ptr::null_mut();
-    }
-    let value = match unsafe { build_token2_value(token, token2) } {
-        Some(v) => v,
-        None => return ptr::null_mut(),
-    };
-    let target = if to.is_null() {
-        let s = xmlAutomataNewState(am);
-        if s.is_null() {
-            return ptr::null_mut();
-        }
-        s
-    } else {
-        to
-    };
-    xmlAutomataNewOnceTrans(
-        am,
-        from,
-        target,
-        value.as_ptr() as *const c_char,
-        min,
-        max,
-        data,
-    );
-    target
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 2. xmlReg* / xmlRegexpIsDeterminist — regex execution context exports
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Last-push state tracked per exec context (upstream keeps this inside
-/// `_xmlRegExecCtxt`; the internal `RegExecCtxt` does not expose it).
-#[derive(Debug, Clone, Copy, Default)]
-struct ExecState {
-    last_ret: c_int,
-}
 
-static EXEC_STATE: Lazy<Mutex<HashMap<usize, ExecState>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
 
-/// Upstream `int xmlRegExecPushString2(xmlRegExecCtxt *exec,
-/// const xmlChar *value, const xmlChar *value2, void *data)`.
-///
-/// Concatenates `value`, the string separator (`|`) and `value2` into one
-/// token and pushes it (exactly the strategy of upstream `xmlregexp.c`).
-/// `value2 == NULL` behaves like `xmlRegExecPushString(exec, value, data)`.
-///
-/// # SAFETY
-///
-/// - `exec`, `_data` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `value`, `value2` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRegExecPushString2(
-    exec: *mut RegExecCtxt,
-    value: *const xmlChar,
-    value2: *const xmlChar,
-    _data: *mut c_void,
-) -> c_int {
-    if exec.is_null() {
-        return -1;
-    }
-    if value2.is_null() || value.is_null() {
-        let ret = xmlRegExecPushString(exec, value, _data);
-        EXEC_STATE
-            .lock()
-            .insert(exec as usize, ExecState { last_ret: ret });
-        return ret;
-    }
-    let lenp = cstr_len(value);
-    let lenn = cstr_len(value2);
-    let mut buf = Vec::with_capacity(lenp + lenn + 2);
-    buf.extend_from_slice(unsafe { core::slice::from_raw_parts(value, lenp) });
-    buf.push(b'|');
-    buf.extend_from_slice(unsafe { core::slice::from_raw_parts(value2, lenn) });
-    buf.push(0);
-    let ret = xmlRegExecPushString(exec, buf.as_ptr(), _data);
-    EXEC_STATE
-        .lock()
-        .insert(exec as usize, ExecState { last_ret: ret });
-    ret
-}
 
-/// Best-effort "expected next values" extraction.
-///
-/// The internal `RegExecCtxt` (an NFA state-set simulator) does not expose
-/// the transition table needed to enumerate the acceptable next tokens, so
-/// this returns success with an empty value list; `terminal` reflects the
-/// last push result (1 if the last push completed a match).
-///
-/// # SAFETY
-///
-/// - `exec`, `nbval`, `nbneg`, `values`, `terminal` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRegExecNextValues(
-    exec: *mut RegExecCtxt,
-    nbval: *mut c_int,
-    nbneg: *mut c_int,
-    values: *mut *mut xmlChar,
-    terminal: *mut c_int,
-) -> c_int {
-    if exec.is_null() || nbval.is_null() || nbneg.is_null() || values.is_null() {
-        return -1;
-    }
-    if unsafe { *nbval } <= 0 {
-        return -1;
-    }
-    unsafe {
-        *nbval = 0;
-        *nbneg = 0;
-    }
-    if !terminal.is_null() {
-        let last = EXEC_STATE
-            .lock()
-            .get(&(exec as usize))
-            .map_or(0, |s| s.last_ret);
-        unsafe { *terminal = if last == 1 { 1 } else { 0 } };
-    }
-    0
-}
 
-/// Best-effort error-info extraction: reports no error string and an empty
-/// value list (see `xmlRegExecNextValues` for why the value enumeration is
-/// unavailable).
-///
-/// # SAFETY
-///
-/// - `exec`, `nbval`, `nbneg`, `values`, `terminal` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `string` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRegExecErrInfo(
-    exec: *mut RegExecCtxt,
-    string: *mut *const xmlChar,
-    nbval: *mut c_int,
-    nbneg: *mut c_int,
-    values: *mut *mut xmlChar,
-    terminal: *mut c_int,
-) -> c_int {
-    if exec.is_null() {
-        return -1;
-    }
-    if !string.is_null() {
-        unsafe { *string = ptr::null() };
-    }
-    xmlRegExecNextValues(exec, nbval, nbneg, values, terminal)
-}
 
-/// Upstream `int xmlRegexpIsDeterminist(xmlRegexp *comp)` — delegates to
-/// the engine's `xmlRegexpIsDeterministic`.
-///
-/// # SAFETY
-///
-/// - `comp` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub const unsafe extern "C" fn xmlRegexpIsDeterminist(comp: *const XmlRegexp) -> c_int {
-    xmlRegexpIsDeterministic(comp)
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 3. Encoding / I/O registration exports
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Upstream `void xmlRegisterCharEncodingHandler(xmlCharEncodingHandler *handler)`.
-///
-/// Registers the handler in the encoding subsystem's global table.
-///
-/// # SAFETY
-///
-/// - `handler` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRegisterCharEncodingHandler(handler: *mut _xmlCharEncodingHandler) {
-    encoding::add_encoding_handler(handler);
-}
 
-/// `xmlInputMatchCallback` (xmlIO.h): decides whether a handler can open a
-/// given filename.
-pub type xmlInputMatchCallback =
-    unsafe extern "C" fn(context: *mut c_void, filename: *const c_char) -> c_int;
 
-/// `xmlInputOpenCallback` (xmlIO.h): opens the input, returning a context.
-pub type xmlInputOpenCallback =
-    unsafe extern "C" fn(context: *mut c_void, filename: *const c_char) -> *mut c_void;
 
-/// `xmlOutputMatchCallback` (xmlIO.h).
-pub type xmlOutputMatchCallback =
-    unsafe extern "C" fn(context: *mut c_void, filename: *const c_char) -> c_int;
 
-/// `xmlOutputOpenCallback` (xmlIO.h).
-pub type xmlOutputOpenCallback =
-    unsafe extern "C" fn(context: *mut c_void, filename: *const c_char) -> *mut c_void;
 
-/// One registered input-callback set (upstream `xmlInputCallbackTable[]`).
-#[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
-struct InputCallbackSet {
-    match_cb: Option<xmlInputMatchCallback>,
-    open_cb: Option<xmlInputOpenCallback>,
-    read_cb: Option<xmlInputReadCallback>,
-    close_cb: Option<xmlInputCloseCallback>,
-}
 
-/// One registered output-callback set (upstream `xmlOutputCallbackTable[]`).
-#[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
-struct OutputCallbackSet {
-    match_cb: Option<xmlOutputMatchCallback>,
-    open_cb: Option<xmlOutputOpenCallback>,
-    write_cb: Option<xmlOutputWriteCallback>,
-    close_cb: Option<xmlOutputCloseCallback>,
-}
 
-#[allow(dead_code)]
-static INPUT_CALLBACKS: Lazy<Mutex<Vec<InputCallbackSet>>> = Lazy::new(|| Mutex::new(Vec::new()));
-#[allow(dead_code)]
-static OUTPUT_CALLBACKS: Lazy<Mutex<Vec<OutputCallbackSet>>> = Lazy::new(|| Mutex::new(Vec::new()));
 
-/// The compiled-in default match callback (upstream `xmlIODefaultMatch`):
-/// matches every filename.
-#[allow(dead_code)]
-const unsafe extern "C" fn xml_io_default_match(
-    _context: *mut c_void,
-    _filename: *const c_char,
-) -> c_int {
-    1
-}
 
 // Upstream `int xmlRegisterInputCallbacks(...)` — returns the registered
 // Upstream `int xmlRegisterOutputCallbacks(...)` — returns the registered
@@ -704,12 +191,9 @@ pub struct _xmlStreamCtxt {
 }
 
 pub type xmlPatternPtr = *mut _xmlPattern;
-pub type xmlStreamCtxtPtr = *mut _xmlStreamCtxt;
 
 // ── Pattern flags (pattern.h + private pattern.c bits) ────────────────────
 
-#[allow(dead_code)]
-const XML_PATTERN_DEFAULT: c_int = 0;
 const XML_PATTERN_XPATH: c_int = 1 << 0;
 const XML_PATTERN_XSSEL: c_int = 1 << 1;
 const XML_PATTERN_XSFIELD: c_int = 1 << 2;
@@ -803,9 +287,6 @@ static PATTERNS: Lazy<Mutex<HashMap<usize, PatternState>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static NEXT_PATTERN_KEY: Lazy<Mutex<usize>> = Lazy::new(|| Mutex::new(1));
 
-static STREAM_CTXTS: Lazy<Mutex<HashMap<usize, StreamCtxtState>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
-static NEXT_STREAM_KEY: Lazy<Mutex<usize>> = Lazy::new(|| Mutex::new(1));
 
 // ── Small string helpers ───────────────────────────────────────────────────
 
@@ -2021,8 +1502,7 @@ unsafe fn pattern_compile_safe_impl(
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlPatterncompile(
+pub unsafe fn xmlPatterncompile(
     pattern: *const xmlChar,
     dict: *mut c_void,
     flags: c_int,
@@ -2036,37 +1516,6 @@ pub unsafe extern "C" fn xmlPatterncompile(
     out
 }
 
-/// Upstream `int xmlPatternCompileSafe(const xmlChar *pattern, xmlDict *dict,
-/// int flags, const xmlChar **namespaces, xmlPattern **patternOut)`.
-///
-/// # SAFETY
-///
-/// - `dict`, `patternOut` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `pattern`, `namespaces` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlPatternCompileSafe(
-    pattern: *const xmlChar,
-    dict: *mut c_void,
-    flags: c_int,
-    namespaces: *const *const xmlChar,
-    patternOut: *mut xmlPatternPtr,
-) -> c_int {
-    pattern_compile_safe_impl(pattern, dict, flags, namespaces, patternOut)
-}
 
 /// Upstream `int xmlPatternMatch(xmlPattern *comp, xmlNode *node)`.
 ///
@@ -2084,8 +1533,7 @@ pub unsafe extern "C" fn xmlPatternCompileSafe(
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlPatternMatch(comp: xmlPatternPtr, node: *mut _xmlNode) -> c_int {
+pub unsafe fn xmlPatternMatch(comp: xmlPatternPtr, node: *mut _xmlNode) -> c_int {
     if comp.is_null() || node.is_null() {
         return -1;
     }
@@ -2119,8 +1567,7 @@ pub unsafe extern "C" fn xmlPatternMatch(comp: xmlPatternPtr, node: *mut _xmlNod
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreePattern(comp: xmlPatternPtr) {
+pub unsafe fn xmlFreePattern(comp: xmlPatternPtr) {
     xmlFreePatternList(comp);
 }
 
@@ -2140,8 +1587,7 @@ pub unsafe extern "C" fn xmlFreePattern(comp: xmlPatternPtr) {
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreePatternList(comp: xmlPatternPtr) {
+pub unsafe fn xmlFreePatternList(comp: xmlPatternPtr) {
     if comp.is_null() {
         return;
     }
@@ -2164,8 +1610,7 @@ pub unsafe extern "C" fn xmlFreePatternList(comp: xmlPatternPtr) {
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlPatternStreamable(comp: xmlPatternPtr) -> c_int {
+pub unsafe fn xmlPatternStreamable(comp: xmlPatternPtr) -> c_int {
     if comp.is_null() {
         return -1;
     }
@@ -2196,8 +1641,7 @@ pub unsafe extern "C" fn xmlPatternStreamable(comp: xmlPatternPtr) -> c_int {
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlPatternMaxDepth(comp: xmlPatternPtr) -> c_int {
+pub unsafe fn xmlPatternMaxDepth(comp: xmlPatternPtr) -> c_int {
     if comp.is_null() {
         return -1;
     }
@@ -2239,8 +1683,7 @@ pub unsafe extern "C" fn xmlPatternMaxDepth(comp: xmlPatternPtr) -> c_int {
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlPatternMinDepth(comp: xmlPatternPtr) -> c_int {
+pub unsafe fn xmlPatternMinDepth(comp: xmlPatternPtr) -> c_int {
     if comp.is_null() {
         return -1;
     }
@@ -2279,8 +1722,7 @@ pub unsafe extern "C" fn xmlPatternMinDepth(comp: xmlPatternPtr) -> c_int {
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlPatternFromRoot(comp: xmlPatternPtr) -> c_int {
+pub unsafe fn xmlPatternFromRoot(comp: xmlPatternPtr) -> c_int {
     if comp.is_null() {
         return -1;
     }
@@ -2301,119 +1743,8 @@ pub unsafe extern "C" fn xmlPatternFromRoot(comp: xmlPatternPtr) -> c_int {
 
 // ── Stream contexts ───────────────────────────────────────────────────────
 
-/// Port of `xmlNewStreamCtxt` + chain building done by
-/// `xmlPatternGetStreamCtxt` (pattern.c).
-///
-/// # SAFETY
-///
-/// - `comp` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlPatternGetStreamCtxt(comp: xmlPatternPtr) -> xmlStreamCtxtPtr {
-    if comp.is_null() {
-        return ptr::null_mut();
-    }
-    let key = comp as usize;
-    let reg = PATTERNS.lock();
-    let Some(ps) = reg.get(&key) else {
-        return ptr::null_mut();
-    };
 
-    // Every branch must have a streaming compilation; snapshot them (with
-    // their flags) before creating any context.
-    let mut snapshot: Vec<(StreamComp, c_int)> = Vec::new();
-    for branch in &ps.branches {
-        match &branch.stream {
-            Some(stream) => snapshot.push((stream.clone(), branch.flags)),
-            None => return ptr::null_mut(),
-        }
-    }
-    drop(reg);
 
-    let mut head: Option<usize> = None;
-    let mut last: Option<usize> = None;
-    {
-        let mut stream_reg = STREAM_CTXTS.lock();
-        for (stream, flags) in snapshot {
-            let h = {
-                let mut next = NEXT_STREAM_KEY.lock();
-                let k = *next;
-                *next += 1;
-                k
-            };
-            stream_reg.insert(
-                h,
-                StreamCtxtState {
-                    comp: stream,
-                    next: None,
-                    nb_state: 0,
-                    states: Vec::new(),
-                    level: 0,
-                    flags,
-                    block_level: -1,
-                },
-            );
-            match last {
-                None => head = Some(h),
-                Some(prev) => {
-                    if let Some(prev_st) = stream_reg.get_mut(&prev) {
-                        prev_st.next = Some(h);
-                    }
-                }
-            }
-            last = Some(h);
-        }
-    }
-    match head {
-        Some(h) => h as xmlStreamCtxtPtr,
-        None => ptr::null_mut(),
-    }
-}
-
-/// Free a chain of stream contexts given the head handle.
-fn stream_ctxt_free_chain(head: Option<usize>) {
-    let mut cur = head;
-    let mut registry = STREAM_CTXTS.lock();
-    while let Some(h) = cur {
-        let next = registry.get(&h).and_then(|s| s.next);
-        registry.remove(&h);
-        cur = next;
-    }
-}
-
-/// Upstream `void xmlFreeStreamCtxt(xmlStreamCtxt *stream)`.
-///
-/// # SAFETY
-///
-/// - `stream` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeStreamCtxt(stream: xmlStreamCtxtPtr) {
-    if stream.is_null() {
-        return;
-    }
-    stream_ctxt_free_chain(Some(stream as usize));
-}
 
 /// Port of `xmlStreamCtxtAddState` (pattern.c).
 fn stream_ctxt_add_state(st: &mut StreamCtxtState, idx: i32, level: i32) -> c_int {
@@ -2434,31 +1765,6 @@ fn stream_ctxt_add_state(st: &mut StreamCtxtState, idx: i32, level: i32) -> c_in
     (st.nb_state - 1) as c_int
 }
 
-/// Port of `xmlStreamPushInternal` (pattern.c) — the streaming evaluator.
-unsafe fn stream_push_internal(
-    head: usize,
-    name: *const xmlChar,
-    ns: *const xmlChar,
-    node_type: c_int,
-) -> c_int {
-    let mut ret = 0;
-    let mut registry = STREAM_CTXTS.lock();
-    let mut cur = Some(head);
-
-    while let Some(h) = cur {
-        let Some(st) = registry.get_mut(&h) else {
-            return -1;
-        };
-        let next = st.next;
-        match stream_push_one(st, name, ns, node_type) {
-            -1 => return -1,
-            0 => {}
-            _ => ret = 1,
-        }
-        cur = next;
-    }
-    ret
-}
 
 /// One stream context's part of `xmlStreamPushInternal`: 1 if the node
 /// matches its branch, -1 on error, else 0.
@@ -2665,139 +1971,9 @@ unsafe fn stream_push_one(
     ret
 }
 
-/// Upstream `int xmlStreamPush(xmlStreamCtxt *stream, const xmlChar *name,
-/// const xmlChar *ns)`.
-///
-/// # SAFETY
-///
-/// - `stream` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `name`, `ns` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlStreamPush(
-    stream: xmlStreamCtxtPtr,
-    name: *const xmlChar,
-    ns: *const xmlChar,
-) -> c_int {
-    if stream.is_null() {
-        return -1;
-    }
-    stream_push_internal(stream as usize, name, ns, XML_ELEMENT_NODE)
-}
 
-/// Upstream `int xmlStreamPushAttr(xmlStreamCtxt *stream, const xmlChar *name,
-/// const xmlChar *ns)`.
-///
-/// # SAFETY
-///
-/// - `stream` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `name`, `ns` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlStreamPushAttr(
-    stream: xmlStreamCtxtPtr,
-    name: *const xmlChar,
-    ns: *const xmlChar,
-) -> c_int {
-    if stream.is_null() {
-        return -1;
-    }
-    stream_push_internal(stream as usize, name, ns, XML_ATTRIBUTE_NODE)
-}
 
-/// Upstream `int xmlStreamPushNode(xmlStreamCtxt *stream, const xmlChar *name,
-/// const xmlChar *ns, int nodeType)`.
-///
-/// # SAFETY
-///
-/// - `stream` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `name`, `ns` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlStreamPushNode(
-    stream: xmlStreamCtxtPtr,
-    name: *const xmlChar,
-    ns: *const xmlChar,
-    nodeType: c_int,
-) -> c_int {
-    if stream.is_null() {
-        return -1;
-    }
-    stream_push_internal(stream as usize, name, ns, nodeType)
-}
 
-/// Upstream `int xmlStreamPop(xmlStreamCtxt *stream)`.
-///
-/// # SAFETY
-///
-/// - `stream` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlStreamPop(stream: xmlStreamCtxtPtr) -> c_int {
-    if stream.is_null() {
-        return -1;
-    }
-    let mut registry = STREAM_CTXTS.lock();
-    let mut cur = Some(stream as usize);
-    while let Some(h) = cur {
-        let Some(st) = registry.get_mut(&h) else {
-            return -1;
-        };
-        let next = st.next;
-        stream_pop_one(st);
-        cur = next;
-    }
-    0
-}
 
 /// One stream context's part of `xmlStreamPop`.
 fn stream_pop_one(st: &mut StreamCtxtState) {
@@ -2895,38 +2071,3 @@ impl PatternStream {
     }
 }
 
-/// Upstream `int xmlStreamWantsAnyNode(xmlStreamCtxt *streamCtxt)` — 1 if the
-/// pattern needs text/cdata/comment/PI nodes pushed as well.
-///
-/// # SAFETY
-///
-/// - `streamCtxt` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlStreamWantsAnyNode(streamCtxt: xmlStreamCtxtPtr) -> c_int {
-    if streamCtxt.is_null() {
-        return -1;
-    }
-    let registry = STREAM_CTXTS.lock();
-    let mut cur = Some(streamCtxt as usize);
-    while let Some(h) = cur {
-        let Some(st) = registry.get(&h) else {
-            return -1;
-        };
-        if st.comp.flags & XML_STREAM_FINAL_IS_ANY_NODE != 0 {
-            return 1;
-        }
-        cur = st.next;
-    }
-    0
-}

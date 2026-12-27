@@ -133,16 +133,6 @@ pub fn lookup_core_function(name: &str) -> Option<&'static BoxedXPathFunction> {
     CORE_FUNCTION_TABLE.get(name)
 }
 
-/// The XPath 1.0 core function library as a name→fn map.
-///
-/// Kept for call sites/tests that need a `HashMap`; new hot-path code should
-/// prefer [`lookup_core_function`] to avoid the per-context rebuild.
-pub fn core_functions() -> HashMap<String, XPathFunction> {
-    CORE_FUNCTION_SLICE
-        .iter()
-        .map(|&(name, f)| (name.to_string(), f))
-        .collect()
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Helper: extract typed arguments

@@ -109,22 +109,9 @@ use std::os::raw::c_int;
 /// SAFETY: Must be called before any other libxml2 functions.
 /// Not thread-safe to call concurrently with other libxml2 functions
 /// during the first initialization.
-pub unsafe fn init_parser() {
+pub fn init_parser() {
     // SAFETY: Delegates to the full global state implementation.
-    unsafe { crate::libxml2::xml::globals::init_parser() };
+    { crate::libxml2::xml::globals::init_parser() };
 }
 
-/// Clean up parser globals.
-///
-/// SAFETY: Must not be called while other libxml2 functions are executing.
-pub unsafe fn cleanup_parser() {
-    // SAFETY: Delegates to the full global state implementation.
-    unsafe { crate::libxml2::xml::globals::cleanup_parser() };
-}
 
-/// Initialize threading support.
-///
-/// Returns 0 on success.
-pub unsafe fn init_threads() -> c_int {
-    crate::libxml2::xml::globals::init_threads()
-}

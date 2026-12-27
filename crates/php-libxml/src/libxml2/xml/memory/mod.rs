@@ -113,23 +113,8 @@
 //! 0s. Do not restore the display dumps: upstream 2.15.0 removed them, so a
 //! per-block dump would diverge.
 
-pub use crate::libxml2::abi::allocator::{
-    xmlFreeImpl, xmlInitMemory, xmlMallocAtomicImpl, xmlMallocAtomicZero, xmlMallocImpl,
-    xmlMallocZero, xmlMemBlocks, xmlMemDisplay, xmlMemGet, xmlMemSetup, xmlMemShow,
-    xmlMemStrdupImpl, xmlMemUsed, xmlReallocImpl, xmlReallocZero,
-};
 
-/// Initialize the memory subsystem.
-///
-/// Called during `xmlInitParser`. Returns 0 on success.
-pub const fn init_memory() -> i32 {
-    xmlInitMemory()
-}
 
-/// Clean up the memory subsystem.
-pub const fn cleanup_memory() {
-    // Phase 1: no cleanup needed for the default allocator.
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests

@@ -72,48 +72,6 @@ pub struct _xsltStripSpace {
     pub depth: c_int,
 }
 
-/// Register a strip-space or preserve-space rule.
-///
-/// `strip` selects the list: 1 = strip, 0 = preserve.
-///
-/// # SAFETY
-///
-/// - `style` must be a valid `_xsltStylesheet`.
-/// - `name` must be a valid NUL-terminated element name pattern.
-pub unsafe fn xsltAddStripSpace(
-    style: *mut _xsltStylesheet,
-    name: *const xmlChar,
-    strip: c_int,
-) -> c_int {
-    if style.is_null() || name.is_null() {
-        return -1;
-    }
-    let entry = libc::calloc(1, core::mem::size_of::<_xsltStripSpace>()) as *mut _xsltStripSpace;
-    if entry.is_null() {
-        return -1;
-    }
-    let len = libc::strlen(name as *const libc::c_char);
-    let copy = libc::malloc(len + 1) as *mut xmlChar;
-    if copy.is_null() {
-        xmlFreeImpl(entry as *mut libc::c_void);
-        return -1;
-    }
-    libc::memcpy(copy as *mut libc::c_void, name as *const libc::c_void, len);
-    *copy.add(len) = 0;
-    (*entry).name = copy;
-    (*entry).depth = 0;
-    if strip != 0 {
-        (*entry).next = (*style).stripSpaces as *mut _xsltStripSpace;
-        (*style).stripSpaces = entry as *mut c_void;
-    } else {
-        // UPSTREAM-PARITY: upstream has no preserveSpaces field (only a
-        // stripSpaces hash + stripAll); the candidate's preserve-list head
-        // lives in the unused nsDefs void* slot (documented divergence).
-        (*entry).next = (*style).nsDefs as *mut _xsltStripSpace;
-        (*style).nsDefs = entry as *mut c_void;
-    }
-    0
-}
 
 /// Free a single strip-space rule.
 ///
@@ -281,7 +239,6 @@ unsafe fn is_whitespace_only(content: *const xmlChar) -> bool {
             .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
 }
 
-use std::ffi::c_void;
 
 #[cfg(test)]
 mod tests {

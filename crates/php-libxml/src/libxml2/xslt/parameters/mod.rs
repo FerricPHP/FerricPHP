@@ -83,54 +83,9 @@
 //! variable with the `XSLT_VAR_PARAM` flag.
 
 use crate::libxml2::abi::structs::*;
-use crate::libxml2::abi::types::*;
 use std::os::raw::{c_char, c_int};
-use std::ptr;
 
-use super::variables::*;
 
-/// Parse the params array from xsltApplyStylesheet.
-///
-/// The params array is a NULL-terminated array of C strings.
-/// Each string is in the format "name=value" or "{ns}name=value".
-///
-/// # SAFETY
-///
-/// - `style` must be a valid `_xsltStylesheet`.
-/// - `params` must be a NULL-terminated array of NUL-terminated C strings.
-pub unsafe fn xsltParseStylesheetParams(
-    style: *mut _xsltStylesheet,
-    params: *mut *const c_char,
-) -> c_int {
-    if style.is_null() || params.is_null() {
-        return -1;
-    }
-    let mut i = 0;
-    let mut count = 0;
-    // UPSTREAM-PARITY: the params array is a NULL-terminated sequence of
-    // (name, value) pairs (xsltEvalUserParams, variables.c 1.1.45), where
-    // the value is an XPath expression evaluated later against the document.
-    while !(*params.offset(i)).is_null() {
-        let name = *params.offset(i);
-        let value = if !(*params.offset(i + 1)).is_null() {
-            *params.offset(i + 1)
-        } else {
-            break;
-        };
-        let parsed = xsltParseStylesheetParam(style, name, value);
-        if !parsed.is_null() {
-            let p = &mut *parsed;
-            // UPSTREAM-PARITY: caller params are prepended to the
-            // stylesheet's global variable list, flagged XSLT_VAR_PARAM
-            // (xsltInitGlobalVariables processes both in one pass).
-            p.next = (*style).variables;
-            (*style).variables = parsed;
-            count += 1;
-        }
-        i += 2;
-    }
-    count
-}
 
 /// Evaluate the caller's `(name, value)` parameter pairs into the transform
 /// context (upstream variables.c `xsltEvalUserParams`).
@@ -186,173 +141,12 @@ pub unsafe fn xslt_eval_user_params(
     count
 }
 
-/// Parse a single parameter (name + value) into a stack element.
-///
-/// The name may be a QName or of the form `{uri}name`.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xsltStackElemPtr xsltParseStylesheetParam(xsltStylesheetPtr style,
-///                                           const xmlChar *name,
-///                                           const xmlChar *value);
-/// ```
-///
-/// # SAFETY
-///
-/// - `style` must be a valid `_xsltStylesheet`.
-/// - `name` and `value` must be valid NUL-terminated C strings.
-pub unsafe fn xsltParseStylesheetParam(
-    style: *mut _xsltStylesheet,
-    name: *const c_char,
-    value: *const c_char,
-) -> *mut _xsltStackElem {
-    if style.is_null() || name.is_null() || value.is_null() {
-        return ptr::null_mut();
-    }
-    let name_len = libc::strlen(name);
-    let name_bytes = core::slice::from_raw_parts(name as *const u8, name_len);
-    let value_len = libc::strlen(value);
-    let value_bytes = core::slice::from_raw_parts(value as *const u8, value_len);
 
-    // Parse {uri}name form.
-    let (nm, ns_uri): (Vec<u8>, Option<Vec<u8>>) = {
-        if name_bytes.starts_with(b"{") {
-            if let Some(close) = name_bytes.iter().position(|b| *b == b'}') {
-                if close > 0 && close < name_bytes.len() - 1 {
-                    let uri = name_bytes[1..close].to_vec();
-                    let n = name_bytes[close + 1..].to_vec();
-                    (n, Some(uri))
-                } else {
-                    (name_bytes.to_vec(), None)
-                }
-            } else {
-                (name_bytes.to_vec(), None)
-            }
-        } else {
-            (name_bytes.to_vec(), None)
-        }
-    };
-    if nm.is_empty() {
-        return ptr::null_mut();
-    }
 
-    xmlFree_alloc_stack_elem(nm, ns_uri, value_bytes.to_vec()).unwrap_or(ptr::null_mut())
-}
 
-/// Allocate a stack element with owned (heap) name/select/value strings.
-///
-/// # SAFETY
-///
-/// Returns a heap-allocated `_xsltStackElem` with `XSLT_VAR_INTERNAL` set so
-/// that `xsltFreeStackElem` will free the owned strings.
-unsafe fn xmlFree_alloc_stack_elem(
-    name: Vec<u8>,
-    ns_uri: Option<Vec<u8>>,
-    value: Vec<u8>,
-) -> Option<*mut _xsltStackElem> {
-    let sz = core::mem::size_of::<_xsltStackElem>();
-    let v = libc::calloc(1, sz) as *mut _xsltStackElem;
-    if v.is_null() {
-        return None;
-    }
-    let cname = alloc_c_string(&name);
-    if cname.is_null() {
-        libc::free(v as *mut libc::c_void);
-        return None;
-    }
-    let cselect = alloc_c_string(&value);
-    if cselect.is_null() {
-        libc::free(cname as *mut libc::c_void);
-        libc::free(v as *mut libc::c_void);
-        return None;
-    }
-    (*v).name = cname;
-    (*v).select = cselect;
-    (*v).nameURI = match ns_uri {
-        Some(uri) => alloc_c_string(&uri),
-        None => ptr::null(),
-    };
-    (*v).flags = XSLT_VAR_PARAM | XSLT_VAR_INTERNAL;
-    Some(v)
-}
 
-/// Allocate a NUL-terminated C string from bytes.
-unsafe fn alloc_c_string(bytes: &[u8]) -> *mut xmlChar {
-    let p = libc::malloc(bytes.len() + 1) as *mut xmlChar;
-    if p.is_null() {
-        return ptr::null_mut();
-    }
-    libc::memcpy(
-        p as *mut libc::c_void,
-        bytes.as_ptr() as *const libc::c_void,
-        bytes.len(),
-    );
-    *p.add(bytes.len()) = 0;
-    p
-}
 
-/// Free parsed parameters.
-///
-/// # SAFETY
-///
-/// - `params` must be a valid linked list of `_xsltStackElem`.
-pub unsafe fn xsltFreeParams(params: *mut _xsltStackElem) {
-    let mut cur = params;
-    while !cur.is_null() {
-        let next = (*cur).next;
-        xsltFreeStackElem(cur);
-        cur = next;
-    }
-}
 
-/// Apply the with-param elements for a template invocation.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid `_xsltTransformContext`.
-/// - `inst` must be a valid instruction node.
-pub const unsafe fn xsltApplyParams(
-    ctxt: *mut _xsltTransformContext,
-    inst: *mut _xmlNode,
-    params: *mut _xsltStackElem,
-) -> c_int {
-    if ctxt.is_null() || inst.is_null() {
-        return -1;
-    }
-    // Phase 8: iterate xsl:with-param children of inst, evaluate each
-    // select expression, and push onto the parameter stack.
-    let _ = params;
-    0
-}
-
-/// Push a parameter onto the parameter stack.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid `_xsltTransformContext`.
-/// - `param` must be a valid `_xsltStackElem`.
-pub unsafe fn xsltPushParam(ctxt: *mut _xsltTransformContext, param: *mut _xsltStackElem) -> c_int {
-    if ctxt.is_null() || param.is_null() {
-        return -1;
-    }
-    // UPSTREAM-PARITY: local with-param bindings live on the same variable
-    // stack as xsl:variable bindings (xsltVariableLookup walks varsTab);
-    // there is no separate parameter stack in the transform context.
-    xsltPushVariable(ctxt, param)
-}
-
-/// Pop a parameter from the parameter stack.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid `_xsltTransformContext`.
-pub unsafe fn xsltPopParam(ctxt: *mut _xsltTransformContext) -> *mut _xsltStackElem {
-    if ctxt.is_null() {
-        return ptr::null_mut();
-    }
-    xsltPopVariable(ctxt)
-}
 
 #[cfg(test)]
 mod tests {

@@ -909,14 +909,6 @@ fn compare_ordered(_ctx: &mut XPathContext, a: &XPathValue, b: &XPathValue) -> s
 // Top-level evaluation API
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Evaluate an XPath expression string against a document.
-///
-/// This is the main entry point for XPath evaluation.
-pub fn eval_xpath(ctx: &mut XPathContext, expression: &str) -> Result<XPathValue, String> {
-    let expr =
-        crate::libxml2::xml::xpath::parser::parse_xpath(expression).map_err(|e| e.message)?;
-    eval(ctx, &expr)
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests

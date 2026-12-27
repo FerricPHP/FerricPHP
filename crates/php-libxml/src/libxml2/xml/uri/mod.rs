@@ -81,12 +81,6 @@ const fn is_unreserved(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_' || b == b'~'
 }
 
-/// Check if a byte is a valid URI reserved character.
-/// Reserved characters are gen-delims and sub-delims.
-#[allow(dead_code)]
-const fn is_reserved(b: u8) -> bool {
-    is_gen_delim(b) || is_sub_delim(b)
-}
 
 /// Check if a byte is a valid URI scheme character.
 /// Scheme characters are: ALPHA, DIGIT, '+', '-', '.'
@@ -94,20 +88,7 @@ const fn is_scheme_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.'
 }
 
-/// Check if a byte is a URI gen-delimiter.
-#[allow(dead_code)]
-const fn is_gen_delim(b: u8) -> bool {
-    matches!(b, b':' | b'/' | b'?' | b'#' | b'[' | b']' | b'@')
-}
 
-/// Check if a byte is a URI sub-delimiter.
-#[allow(dead_code)]
-const fn is_sub_delim(b: u8) -> bool {
-    matches!(
-        b,
-        b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'='
-    )
-}
 
 // ── Percent encoding / decoding ─────────────────────────────────────────────
 
@@ -163,20 +144,6 @@ fn percent_decode(data: &[u8]) -> Vec<u8> {
     result
 }
 
-/// Percent-encode a byte for use in a URI.
-/// Returns a new `Vec<u8>` with non-unreserved/non-reserved bytes percent-encoded.
-#[allow(dead_code)]
-fn percent_encode(data: &[u8]) -> Vec<u8> {
-    let mut result = Vec::with_capacity(data.len());
-    for &b in data {
-        if is_unreserved(b) || is_reserved(b) || b == b'%' {
-            result.push(b);
-        } else {
-            result.extend_from_slice(format!("%{:02X}", b).as_bytes());
-        }
-    }
-    result
-}
 
 // ── URI structure ───────────────────────────────────────────────────────────
 
@@ -197,7 +164,6 @@ pub(crate) struct UriParts {
     pub query: Option<Vec<u8>>,     // query string (after ?)
     pub fragment: Option<Vec<u8>>,  // fragment (after #)
     pub path_raw: Option<Vec<u8>>,  // raw (un-escaped) path
-    #[allow(dead_code)]
     pub clean_path: Option<Vec<u8>>, // cleaned/normalized path
 }
 
@@ -259,48 +225,7 @@ impl Default for CXmlUri {
     }
 }
 
-/// Allocate an allocator-owned null-terminated copy of `bytes`, or NULL.
-///
-/// # Safety
-///
-/// - `bytes` must be a valid slice readable for `b.len()` bytes; the
-///   returned pointer is allocated with the libxml2 allocator and must be
-///   released with `xmlFreeImpl`, or is NULL when `bytes` is empty or the
-///   allocation fails.
-unsafe fn to_c_str(bytes: Option<&[u8]>) -> *mut c_char {
-    let b = match bytes {
-        Some(b) if !b.is_empty() => b,
-        _ => return ptr::null_mut(),
-    };
-    let p = unsafe { allocator::xmlMallocImpl(b.len() + 1) as *mut u8 };
-    if p.is_null() {
-        return ptr::null_mut();
-    }
-    unsafe {
-        ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
-        *p.add(b.len()) = 0;
-    }
-    p as *mut c_char
-}
 
-/// Read an allocator-owned C string back into `Vec<u8>` (empty when NULL).
-///
-/// # Safety
-///
-/// - `p` must be NULL or a valid pointer to a NUL-terminated C string that
-///   stays valid and unmodified for the duration of the call; the bytes are
-///   copied out, so the caller keeps ownership of the string.
-unsafe fn from_c_str(p: *const c_char) -> Option<Vec<u8>> {
-    if p.is_null() {
-        return None;
-    }
-    let len = unsafe { libc::strlen(p) };
-    if len == 0 {
-        return None;
-    }
-    let slice = unsafe { core::slice::from_raw_parts(p as *const u8, len) };
-    Some(slice.to_vec())
-}
 
 /// Free a C-ABI URI object and all its strings.
 ///
@@ -335,56 +260,7 @@ unsafe fn free_c_uri(uri: *mut CXmlUri) {
     }
 }
 
-/// Convert internal parts to a C-ABI URI object (allocates).
-///
-/// # Safety
-///
-/// - `parts` must be a valid `UriParts` reference; the returned pointer
-///   owns a `Box<CXmlUri>` whose string fields are `xmlMallocImpl`
-///   allocations, and must be released with `free_c_uri` exactly once.
-unsafe fn parts_to_c(parts: &UriParts) -> *mut CXmlUri {
-    let boxed = Box::new(CXmlUri {
-        scheme: unsafe { to_c_str(parts.scheme.as_deref()) },
-        opaque: unsafe { to_c_str(parts.opaque.as_deref()) },
-        authority: unsafe { to_c_str(parts.authority.as_deref()) },
-        server: unsafe { to_c_str(parts.server.as_deref()) },
-        user: unsafe { to_c_str(parts.user.as_deref()) },
-        port: parts.port,
-        path: unsafe { to_c_str(parts.path.as_deref()) },
-        query: unsafe { to_c_str(parts.query.as_deref()) },
-        fragment: unsafe { to_c_str(parts.fragment.as_deref()) },
-        cleanup: 0,
-        query_raw: unsafe { to_c_str(parts.query.as_deref()) },
-    });
-    Box::into_raw(boxed)
-}
 
-/// Convert a C-ABI URI object back to internal parts (copies strings).
-///
-/// # Safety
-///
-/// - `uri` must be non-NULL and point to a valid, initialized `CXmlUri`
-///   (for example one produced by `xmlParseURI` or `parts_to_c`) whose
-///   string fields are NULL or valid NUL-terminated strings; the object
-///   must stay alive for the duration of the call since the fields are
-///   copied out.
-unsafe fn c_to_parts(uri: *const CXmlUri) -> UriParts {
-    let u = unsafe { &*uri };
-    UriParts {
-        scheme: unsafe { from_c_str(u.scheme) },
-        opaque: unsafe { from_c_str(u.opaque) },
-        authority: unsafe { from_c_str(u.authority) },
-        server: unsafe { from_c_str(u.server) },
-        user: unsafe { from_c_str(u.user) },
-        host: None,
-        port: u.port,
-        path: unsafe { from_c_str(u.path) },
-        query: unsafe { from_c_str(u.query) },
-        fragment: unsafe { from_c_str(u.fragment) },
-        path_raw: None,
-        clean_path: None,
-    }
-}
 
 // ── URI parsing ─────────────────────────────────────────────────────────────
 
@@ -618,39 +494,7 @@ fn uri_raw_bytes_valid(uri: &[u8]) -> bool {
     true
 }
 
-/// Parse a URI from a null-terminated C string.
-///
-/// Returns a heap-allocated `UriParts`, or null on failure.
-/// The caller must free the returned pointer with [`free_uri_parts`].
-#[allow(dead_code)]
-pub(crate) fn parse_uri_cstr(str: *const xmlChar) -> *mut UriParts {
-    if str.is_null() {
-        return ptr::null_mut();
-    }
 
-    let len = unsafe { libc::strlen(str as *const libc::c_char) };
-    let slice = unsafe { core::slice::from_raw_parts(str, len) };
-
-    match parse_uri(slice) {
-        Some(parts) => {
-            let boxed = Box::new(parts);
-            Box::into_raw(boxed)
-        }
-        None => ptr::null_mut(),
-    }
-}
-
-/// Free a heap-allocated `UriParts` that was created by [`parse_uri_cstr`].
-///
-/// # Safety
-///
-/// `parts` must have been allocated by [`parse_uri_cstr`] and not yet freed.
-#[allow(dead_code)]
-pub(crate) unsafe fn free_uri_parts(parts: *mut UriParts) {
-    if !parts.is_null() {
-        drop(Box::from_raw(parts));
-    }
-}
 
 // ── URI operations ──────────────────────────────────────────────────────────
 
@@ -758,15 +602,6 @@ pub(crate) fn normalize_uri_path(uri: &[u8]) -> Vec<u8> {
     result
 }
 
-/// Get the scheme part of a URI.
-#[allow(dead_code)]
-pub(crate) fn get_scheme(uri: &[u8]) -> Option<Vec<u8>> {
-    if let Some((_start, end)) = find_scheme(uri) {
-        Some(uri[_start..end].to_vec())
-    } else {
-        None
-    }
-}
 
 /// Check if a URI is absolute (has a scheme).
 pub(crate) const fn is_absolute(uri: &[u8]) -> bool {
@@ -1003,80 +838,6 @@ pub(crate) unsafe fn xmlParseURIReference(uri: *mut c_void, str: *const c_char) 
     }
 }
 
-/// `int xmlNormalizeURIPath(char *path)`
-///
-/// Normalize a URI path IN PLACE (upstream uri.c `xmlNormalizeURIPath`):
-/// remove `.` and `..` segments per RFC 3986 §5.2.4, keeping the leading
-/// `/`. Returns 0 on success, -1 on failure (e.g. `..` above the root).
-///
-/// The candidate's internal normalizer (`normalize_uri_path`) implements the
-/// same algorithm on byte slices; this wrapper applies it to the C buffer in
-/// place.
-///
-/// # Safety
-///
-/// `path` must be a valid, writable, null-terminated C string buffer that
-/// is at least `strlen(path) + 1` bytes long.
-pub(crate) unsafe fn xmlNormalizeURIPath(path: *mut c_char) -> c_int {
-    if path.is_null() {
-        return -1;
-    }
-    // Faithful port of upstream uri.c `xmlNormalizeURIPath`: operates in
-    // place, removes `.`/`..` segments, and fails with -1 when `..` would
-    // climb above the root or when the path does not start with '/'
-    // (upstream only normalizes absolute paths).
-    unsafe {
-        let mut cur = path;
-        if *cur == b'/' as c_char {
-            cur = cur.add(1);
-        } else {
-            return -1;
-        }
-        let mut out = path;
-        while *cur != 0 {
-            let c0 = *cur as u8;
-            let c1 = *cur.add(1) as u8;
-            let c2 = *cur.add(2) as u8;
-            // "./" segment: skip
-            if c0 == b'.' && c1 == b'/' {
-                cur = cur.add(2);
-                continue;
-            }
-            // "../" segment: back up one segment, fail if at the root
-            if c0 == b'.' && c1 == b'.' && c2 == b'/' {
-                if out == path {
-                    return -1;
-                }
-                out = out.sub(1);
-                while out > path && *out.sub(1) != b'/' as c_char {
-                    out = out.sub(1);
-                }
-                cur = cur.add(3);
-                continue;
-            }
-            // trailing "." — drop it and finish
-            if c0 == b'.' && c1 == 0 {
-                break;
-            }
-            // trailing ".." — back up one segment, fail if at the root
-            if c0 == b'.' && c1 == b'.' && c2 == 0 {
-                if out == path {
-                    return -1;
-                }
-                out = out.sub(1);
-                while out > path && *out.sub(1) != b'/' as c_char {
-                    out = out.sub(1);
-                }
-                break;
-            }
-            *out = *cur;
-            out = out.add(1);
-            cur = cur.add(1);
-        }
-        *out = 0;
-    }
-    0
-}
 
 /// `xmlChar *xmlURIEscapeStr(unsigned char *str, unsigned char *list)`
 ///
@@ -1199,7 +960,6 @@ pub(crate) unsafe fn xmlURIUnescapeString(
 /// # Safety
 ///
 /// `str` must be a valid null-terminated C string.
-#[allow(dead_code)]
 pub(crate) unsafe fn xmlParseURIRaw(str: *const c_char, raw: c_int) -> *mut c_void {
     // libxml2 2.9.14's xmlParseURIRaw, through the crate's port.
     if str.is_null() {

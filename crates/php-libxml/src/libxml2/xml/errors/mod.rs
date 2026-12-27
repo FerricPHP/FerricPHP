@@ -1515,7 +1515,7 @@ unsafe fn raise_error_streamed_x86_64(
 ///
 /// - `err` must be a valid `_xmlError` whose string fields are NULL or
 ///   NUL-terminated.
-unsafe fn deep_copy_error(err: &_xmlError) -> _xmlError {
+fn deep_copy_error(err: &_xmlError) -> _xmlError {
     unsafe {
         let dup = |p: *mut c_char| -> *mut c_char {
             if p.is_null() {
@@ -1555,8 +1555,7 @@ unsafe fn deep_copy_error(err: &_xmlError) -> _xmlError {
 /// - `ctx` may be NULL (unused by the candidate's legacy path).
 /// - `msg` must be a valid NUL-terminated printf format string.
 #[cfg(target_arch = "x86_64")]
-#[no_mangle]
-pub unsafe extern "C" fn xmlParserError() -> c_int {
+pub extern "C" fn xmlParserError() -> c_int {
     unsafe { legacy_shim(xmlParserErrorV) }
 }
 
@@ -1573,7 +1572,6 @@ pub unsafe extern "C" fn xmlParserError() -> c_int {
 /// - `msg` must be a valid NUL-terminated printf format string, `ap` a
 ///   valid va_list matching the format, `ctx` may be NULL.
 #[cfg(target_arch = "x86_64")]
-#[no_mangle]
 pub unsafe extern "C" fn xmlParserErrorV(
     ctx: *mut c_void,
     msg: *const c_char,
@@ -1591,8 +1589,7 @@ pub unsafe extern "C" fn xmlParserErrorV(
 /// - `ctx` may be NULL (unused by the candidate's legacy path).
 /// - `msg` must be a valid NUL-terminated printf format string.
 #[cfg(target_arch = "x86_64")]
-#[no_mangle]
-pub unsafe extern "C" fn xmlParserWarning() -> c_int {
+pub extern "C" fn xmlParserWarning() -> c_int {
     unsafe { legacy_shim(xmlParserWarningV) }
 }
 
@@ -1605,7 +1602,6 @@ pub unsafe extern "C" fn xmlParserWarning() -> c_int {
 /// - `msg` must be a valid NUL-terminated printf format string, `ap` a
 ///   valid va_list matching the format, `ctx` may be NULL.
 #[cfg(target_arch = "x86_64")]
-#[no_mangle]
 pub unsafe extern "C" fn xmlParserWarningV(
     ctx: *mut c_void,
     msg: *const c_char,
@@ -1613,72 +1609,6 @@ pub unsafe extern "C" fn xmlParserWarningV(
 ) -> c_int {
     let _ = ctx;
     unsafe { emit_legacy_message_v("warning", msg, ap) }
-}
-
-/// Default validity error handler — upstream `void
-/// xmlParserValidityError(void *ctx, const char *msg, ...)`. Variadic shim
-/// as `xmlParserError`.
-///
-/// # SAFETY
-///
-/// - `ctx` may be NULL (unused by the candidate's legacy path).
-/// - `msg` must be a valid NUL-terminated printf format string.
-#[cfg(target_arch = "x86_64")]
-#[no_mangle]
-pub unsafe extern "C" fn xmlParserValidityError() -> c_int {
-    unsafe { legacy_shim(xmlParserValidityErrorV) }
-}
-
-/// Variadic receiver for the `xmlParserValidityError` shim.
-///
-/// x86_64-only: see `xmlParserErrorV`.
-///
-/// # Safety
-///
-/// - `msg` must be a valid NUL-terminated printf format string, `ap` a
-///   valid va_list matching the format, `ctx` may be NULL.
-#[cfg(target_arch = "x86_64")]
-#[no_mangle]
-pub unsafe extern "C" fn xmlParserValidityErrorV(
-    ctx: *mut c_void,
-    msg: *const c_char,
-    ap: *mut VaListTag,
-) -> c_int {
-    let _ = ctx;
-    unsafe { emit_legacy_message_v("validity error", msg, ap) }
-}
-
-/// Default validity warning handler — upstream `void
-/// xmlParserValidityWarning(void *ctx, const char *msg, ...)`. Variadic
-/// shim as `xmlParserError`.
-///
-/// # SAFETY
-///
-/// - `ctx` may be NULL (unused by the candidate's legacy path).
-/// - `msg` must be a valid NUL-terminated printf format string.
-#[cfg(target_arch = "x86_64")]
-#[no_mangle]
-pub unsafe extern "C" fn xmlParserValidityWarning() -> c_int {
-    unsafe { legacy_shim(xmlParserValidityWarningV) }
-}
-
-/// Variadic receiver for the `xmlParserValidityWarning` shim.
-///
-/// x86_64-only: see `xmlParserErrorV`.
-///
-/// # Safety
-///
-/// - `msg` must be a valid NUL-terminated printf format string, `ap` a
-///   valid va_list matching the format, `ctx` may be NULL.
-#[cfg(target_arch = "x86_64")]
-#[no_mangle]
-pub unsafe extern "C" fn xmlParserValidityWarningV(
-    ctx: *mut c_void,
-    msg: *const c_char,
-    ap: *mut VaListTag,
-) -> c_int {
-    let _ = ctx;
-    unsafe { emit_legacy_message_v("validity warning", msg, ap) }
 }
 
 /// The variadic `xmlParserError` shim, transmuted to the fixed-arity SAX v1
@@ -1698,30 +1628,6 @@ pub const XML_PARSER_WARNING_SAX1: errorSAXFunc = unsafe {
     // SAFETY: see XML_PARSER_ERROR_SAX1.
     core::mem::transmute::<unsafe extern "C" fn() -> c_int, errorSAXFunc>(xmlParserWarning)
 };
-
-/// The variadic `xmlParserValidityError` shim as the validation callback
-/// type (`xmlValidityErrorFunc`-compatible fixed-arity pointer).
-#[cfg(target_arch = "x86_64")]
-pub const XML_PARSER_VALIDITY_ERROR_SAX1: unsafe extern "C" fn(*mut c_void, *const c_char) =
-    // SAFETY: see XML_PARSER_ERROR_SAX1.
-    unsafe {
-        core::mem::transmute::<
-            unsafe extern "C" fn() -> c_int,
-            unsafe extern "C" fn(*mut c_void, *const c_char),
-        >(xmlParserValidityError)
-    };
-
-/// The variadic `xmlParserValidityWarning` shim as the validation callback
-/// type.
-#[cfg(target_arch = "x86_64")]
-pub const XML_PARSER_VALIDITY_WARNING_SAX1: unsafe extern "C" fn(*mut c_void, *const c_char) =
-    // SAFETY: see XML_PARSER_ERROR_SAX1.
-    unsafe {
-        core::mem::transmute::<
-            unsafe extern "C" fn() -> c_int,
-            unsafe extern "C" fn(*mut c_void, *const c_char),
-        >(xmlParserValidityWarning)
-    };
 
 #[cfg(not(target_arch = "x86_64"))]
 mod legacy_plain {
@@ -1745,15 +1651,15 @@ mod legacy_plain {
         let _ = ctx;
         unsafe { emit_legacy_message("error", msg) };
     }
-    unsafe extern "C" fn warning(ctx: *mut c_void, msg: *const c_char) {
+    unsafe fn warning(ctx: *mut c_void, msg: *const c_char) {
         let _ = ctx;
         unsafe { emit_legacy_message("warning", msg) };
     }
-    unsafe extern "C" fn validity_error(ctx: *mut c_void, msg: *const c_char) {
+    unsafe fn validity_error(ctx: *mut c_void, msg: *const c_char) {
         let _ = ctx;
         unsafe { emit_legacy_message("validity error", msg) };
     }
-    unsafe extern "C" fn validity_warning(ctx: *mut c_void, msg: *const c_char) {
+    unsafe fn validity_warning(ctx: *mut c_void, msg: *const c_char) {
         let _ = ctx;
         unsafe { emit_legacy_message("validity warning", msg) };
     }
@@ -1932,7 +1838,7 @@ mod tests {
 
             // SAFETY: The callback writes to captured_ptr which lives on the stack
             // for the duration of this test.
-            extern "C" fn test_handler(ctx: *mut c_void, _err: *const _xmlError) {
+            fn test_handler(ctx: *mut c_void, _err: *const _xmlError) {
                 // SAFETY: ctx is valid for the test duration.
                 unsafe {
                     let captured = &mut *(ctx as *mut c_int);

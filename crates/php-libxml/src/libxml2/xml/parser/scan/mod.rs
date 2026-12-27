@@ -53,13 +53,6 @@ pub(crate) enum ScanBackend {
 }
 
 impl ScanBackend {
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            ScanBackend::Scalar => "scalar",
-            ScanBackend::Avx2 => "avx2",
-            ScanBackend::Avx512 => "avx512",
-        }
-    }
 }
 
 /// Length of the printable-ASCII text run starting at `bytes[0]`.
@@ -101,17 +94,7 @@ pub(crate) fn active_backend() -> ScanBackend {
     *SELECTED.get_or_init(select_backend)
 }
 
-/// Convenience for the tokenizer: run length with the process default
-/// backend (one cached load + indirect call).
-#[inline]
-pub(crate) fn text_run_len_auto(bytes: &[u8]) -> usize {
-    text_run_len(bytes, active_backend())
-}
 
-/// Force the backend process-wide (diagnostic override; used by tests).
-pub(crate) fn set_backend_for_tests(backend: ScanBackend) {
-    let _ = SELECTED.set(backend);
-}
 
 static SELECTED: std::sync::OnceLock<ScanBackend> = std::sync::OnceLock::new();
 
@@ -136,34 +119,6 @@ fn policy() -> ScanBackend {
     ScanBackend::Scalar
 }
 
-/// Backend support (for the differential tests: only compare a vector
-/// backend when this CPU actually has it).
-pub(crate) fn backend_supported(backend: ScanBackend) -> bool {
-    match backend {
-        ScanBackend::Scalar => true,
-        ScanBackend::Avx2 => {
-            #[cfg(target_arch = "x86_64")]
-            {
-                std::arch::is_x86_feature_detected!("avx2")
-            }
-            #[cfg(not(target_arch = "x86_64"))]
-            {
-                false
-            }
-        }
-        ScanBackend::Avx512 => {
-            #[cfg(target_arch = "x86_64")]
-            {
-                std::arch::is_x86_feature_detected!("avx512f")
-                    && std::arch::is_x86_feature_detected!("avx512bw")
-            }
-            #[cfg(not(target_arch = "x86_64"))]
-            {
-                false
-            }
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {

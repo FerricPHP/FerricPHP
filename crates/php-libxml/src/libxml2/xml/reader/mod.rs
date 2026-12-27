@@ -37,7 +37,7 @@ use crate::libxml2::xml::string::xmlstr_to_string;
 
 use core::ffi::c_void;
 use core::ptr;
-use std::os::raw::{c_char, c_int, c_long, c_uint};
+use std::os::raw::{c_char, c_int};
 
 use crate::libxml2::abi::allocator::xmlFreeImpl;
 use crate::libxml2::abi::callbacks::{xmlInputCloseCallback, xmlInputReadCallback};
@@ -48,8 +48,8 @@ use crate::libxml2::abi::structs::{
 use crate::libxml2::abi::types::xmlElementType::*;
 use crate::libxml2::abi::types::*;
 use crate::libxml2::xml::parser::helpers::{
-    create_parser_ctxt, free_parser_ctxt, input_from_file, input_from_io, input_from_memory,
-    input_from_memory_named, parse_document, setup_parser_input, take_stashed_input_buffer,
+    create_parser_ctxt, free_parser_ctxt, input_from_file, input_from_io, parse_document,
+    setup_parser_input, take_stashed_input_buffer,
 };
 use crate::libxml2::xml::parser::input::{InputBuffer, InputStack};
 use crate::libxml2::xml::string::{bytes_to_xmlstr, xml_strdup, xmlstr_to_bytes};
@@ -135,27 +135,6 @@ pub enum ReadState {
     ERROR = 5,
 }
 
-/// Parser properties for xmlTextReaderGetParserProp / SetParserProp.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// typedef enum {
-///     XML_PARSER_LOADDTD = 1,
-///     XML_PARSER_DEFAULTATTRS = 2,
-///     XML_PARSER_VALIDATE = 3,
-///     XML_PARSER_SUBST_ENTITIES = 4
-/// } xmlParserProperties;
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(i32)]
-#[allow(dead_code)]
-pub(crate) enum ParserProp {
-    LOADDTD = 1,
-    DEFAULTATTRS = 2,
-    VALIDATE = 3,
-    SUBST_ENTITIES = 4,
-}
 
 /// A traversal event in the document-order walk of the parsed tree.
 ///
@@ -172,31 +151,6 @@ struct TraversalEvent {
     depth: i32,
 }
 
-/// Compute the element nesting depth of a node in the tree.
-///
-/// Counts the number of `XML_ELEMENT_NODE` ancestors.
-///
-/// # Safety
-///
-/// `node` must be a valid pointer to a node in a valid tree, or NULL.
-#[allow(dead_code)]
-unsafe fn compute_depth(node: *mut _xmlNode) -> i32 {
-    if node.is_null() {
-        return 0;
-    }
-    let mut depth: i32 = 0;
-    // SAFETY: node is valid, and parent pointers form a tree.
-    let mut cur = unsafe { (*node).parent };
-    while !cur.is_null() {
-        // SAFETY: cur is valid.
-        if unsafe { (*cur).type_ } == XML_ELEMENT_NODE as c_int {
-            depth += 1;
-        }
-        // SAFETY: cur's parent is valid.
-        cur = unsafe { (*cur).parent };
-    }
-    depth
-}
 
 /// Convert an `xmlElementType` to the corresponding `ReaderNodeType`.
 const fn element_type_to_reader_type(etype: c_int) -> ReaderNodeType {
@@ -436,7 +390,7 @@ impl XmlTextReader {
     /// # Safety
     ///
     /// `ctxt` must be a valid parser context with input set up.
-    unsafe fn parse_and_build_events(&mut self) -> c_int {
+    fn parse_and_build_events(&mut self) -> c_int {
         if self.ctxt.is_null() {
             self.state = ReadState::ERROR;
             self.errors.push("No parser context".to_string());
@@ -539,7 +493,7 @@ impl XmlTextReader {
         let complete = result == 0 && well_formed != 0 && !doc.is_null();
         if complete && (self.options & XML_PARSE_DTDVALID) != 0 && self.did_validate == 1 {
             let (line, col) = parser.input_line_col();
-            unsafe { self.keep_validation_ctxt(line, col) };
+            { self.keep_validation_ctxt(line, col) };
         } else if !self.ctxt.is_null() {
             // The parser context is not needed any more.
             unsafe { free_parser_ctxt(self.ctxt) };
@@ -577,7 +531,7 @@ impl XmlTextReader {
             // validity diagnostics are raised through the global libxml error
             // channel at read time and the outcome is recorded for
             // xmlTextReaderIsValid.
-            unsafe {
+            {
                 self.run_deferred_validation();
             }
 
@@ -588,7 +542,7 @@ impl XmlTextReader {
             // freed. Upstream prunes while streaming; the whole-tree reader
             // collapses that to the equivalent post-parse state (Phase-12
             // EXTERNAL-CONSUMERS court: reader3.c).
-            unsafe {
+            {
                 self.apply_pattern_preservation();
             }
 
@@ -663,7 +617,7 @@ impl XmlTextReader {
     /// # Safety
     ///
     /// `self.ctxt` is the valid parser context of the parse just finished.
-    unsafe fn keep_validation_ctxt(&mut self, line: c_int, col: c_int) {
+    fn keep_validation_ctxt(&mut self, line: c_int, col: c_int) {
         let ctxt = self.ctxt;
         unsafe {
             let tab = (*ctxt).inputTab;
@@ -697,7 +651,7 @@ impl XmlTextReader {
     ///
     /// `self.valid_ctxt` is NULL or the context `keep_validation_ctxt` kept,
     /// and `self.doc` is still alive.
-    unsafe fn free_valid_ctxt(&mut self) {
+    fn free_valid_ctxt(&mut self) {
         if self.valid_ctxt.is_null() {
             return;
         }
@@ -729,7 +683,7 @@ impl XmlTextReader {
             self.valid_done += 1;
             // SAFETY: the events' nodes belong to the live document, and
             // valid_ctxt is the kept context.
-            unsafe {
+            {
                 if j > 0 {
                     self.validate_leave(j - 1);
                 }
@@ -746,7 +700,7 @@ impl XmlTextReader {
     /// # Safety
     ///
     /// As [`Self::validate_stream_to`].
-    unsafe fn validate_leave(&mut self, i: usize) {
+    fn validate_leave(&mut self, i: usize) {
         let ev = &self.events[i];
         let node = ev.node;
         unsafe {
@@ -770,7 +724,7 @@ impl XmlTextReader {
     /// # Safety
     ///
     /// As [`Self::validate_stream_to`].
-    unsafe fn validate_arrive(&mut self, j: usize) {
+    fn validate_arrive(&mut self, j: usize) {
         let ev = &self.events[j];
         if ev.is_end {
             return;
@@ -975,7 +929,7 @@ impl XmlTextReader {
     /// # Safety
     ///
     /// - `self.reparse_input` must hold the accumulated input bytes.
-    unsafe fn run_eof_finalize(&mut self) -> c_int {
+    fn run_eof_finalize(&mut self) -> c_int {
         // The finalize runs once; take (and drop) the retained buffer.
         let Some(reparse) = self.reparse_input.take() else {
             return -1;
@@ -1030,12 +984,12 @@ impl XmlTextReader {
     /// well-formed (the caller reports -1 with the cursor untouched); false
     /// when nothing needed finalizing or the input is a complete,
     /// well-formed document.
-    unsafe fn try_finalize_incomplete(&mut self) -> bool {
+    fn try_finalize_incomplete(&mut self) -> bool {
         if !self.doc_incomplete || self.finalized {
             return false;
         }
         self.finalized = true;
-        let ok = unsafe { self.run_eof_finalize() } == 0;
+        let ok = { self.run_eof_finalize() } == 0;
         if !ok {
             self.state = ReadState::ERROR;
             true
@@ -1056,7 +1010,7 @@ impl XmlTextReader {
     ///
     /// - `self.doc` must be a valid parsed document; `self.schema`/`self.rng`
     ///   must be valid compiled schemas (or NULL).
-    unsafe fn run_deferred_validation(&mut self) {
+    fn run_deferred_validation(&mut self) {
         // XML Schema first (upstream checks the RELAX NG plug, then the XSD
         // plug, in xmlTextReaderIsValid; a reader only carries one of them in
         // practice).
@@ -1134,7 +1088,7 @@ impl XmlTextReader {
     ///
     /// - `self.doc` must be a valid parsed tree (or NULL); `self.pattern_tab`
     ///   holds compiled patterns owned by the reader.
-    unsafe fn apply_pattern_preservation(&mut self) {
+    fn apply_pattern_preservation(&mut self) {
         if self.pattern_tab.is_empty() || self.doc.is_null() {
             return;
         }
@@ -1626,7 +1580,7 @@ impl XmlTextReader {
     /// The `&mut self` borrow excludes concurrent access from other threads.
     /// Pointers returned by this method are valid only until the next
     /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn Read(&mut self) -> c_int {
+    pub fn Read(&mut self) -> c_int {
         if self.state == ReadState::ERROR || self.state == ReadState::CLOSED {
             return -1;
         }
@@ -1662,7 +1616,7 @@ impl XmlTextReader {
         // reports the failure, exactly like upstream's INITIAL read whose
         // push parse found no node before the stream ended).
         if self.events.is_empty() {
-            if unsafe { self.try_finalize_incomplete() } {
+            if { self.try_finalize_incomplete() } {
                 return -1;
             }
             self.state = ReadState::EOF;
@@ -1685,7 +1639,7 @@ impl XmlTextReader {
         if next_index < self.events.len() {
             self.position_at(next_index);
             1
-        } else if unsafe { self.try_finalize_incomplete() } {
+        } else if { self.try_finalize_incomplete() } {
             // The cursor ran past the last event of an INCOMPLETE document:
             // the deferred EOF finalize re-parsed the accumulated input and
             // the premature-EOF error fired (upstream xmlTextReaderPushData's
@@ -1721,7 +1675,7 @@ impl XmlTextReader {
     /// The `&mut self` borrow excludes concurrent access from other threads.
     /// Pointers returned by this method are valid only until the next
     /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn Next(&mut self) -> c_int {
+    pub fn Next(&mut self) -> c_int {
         if self.state == ReadState::ERROR || self.state == ReadState::CLOSED {
             return -1;
         }
@@ -1761,7 +1715,7 @@ impl XmlTextReader {
             // Ran past the last event: an incomplete document runs its
             // deferred EOF finalize here (upstream Next pushes the parser
             // like Read and surfaces the premature-EOF error the same way).
-            if unsafe { self.try_finalize_incomplete() } {
+            if { self.try_finalize_incomplete() } {
                 return -1;
             }
             self.position_at(self.events.len());
@@ -1786,7 +1740,7 @@ impl XmlTextReader {
         // Same deferred-EOF-finalize handling as the read path: nothing left
         // to skip to, and an incomplete document reports its premature-EOF
         // error on this call.
-        if unsafe { self.try_finalize_incomplete() } {
+        if { self.try_finalize_incomplete() } {
             return -1;
         }
         self.position_at(self.events.len());
@@ -1805,7 +1759,7 @@ impl XmlTextReader {
     /// The `&mut self` borrow excludes concurrent access from other threads.
     /// Pointers returned by this method are valid only until the next
     /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn MoveToElement(&mut self) -> c_int {
+    pub fn MoveToElement(&mut self) -> c_int {
         if self.cur_attribute < 0 {
             return 0;
         }
@@ -1866,7 +1820,7 @@ impl XmlTextReader {
     /// The `&mut self` borrow excludes concurrent access from other threads.
     /// Pointers returned by this method are valid only until the next
     /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn MoveToAttributeNo(&mut self, index: c_int) -> c_int {
+    pub fn MoveToAttributeNo(&mut self, index: c_int) -> c_int {
         if self.cur_node.is_null() || index < 0 {
             return -1;
         }
@@ -1914,7 +1868,7 @@ impl XmlTextReader {
     /// The `&mut self` borrow excludes concurrent access from other threads.
     /// Pointers returned by this method are valid only until the next
     /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn MoveToFirstAttribute(&mut self) -> c_int {
+    pub fn MoveToFirstAttribute(&mut self) -> c_int {
         if self.cur_node.is_null() {
             return -1;
         }
@@ -1950,7 +1904,7 @@ impl XmlTextReader {
     /// The `&mut self` borrow excludes concurrent access from other threads.
     /// Pointers returned by this method are valid only until the next
     /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn MoveToNextAttribute(&mut self) -> c_int {
+    pub fn MoveToNextAttribute(&mut self) -> c_int {
         if self.cur_node.is_null() {
             return -1;
         }
@@ -2091,7 +2045,7 @@ impl XmlTextReader {
     /// The `&mut self` borrow excludes concurrent access from other threads.
     /// Pointers returned by this method are valid only until the next
     /// traversal operation invalidates them, per the C API contract.
-    pub unsafe fn Prev(&mut self) -> c_int {
+    pub fn Prev(&mut self) -> c_int {
         if self.state != ReadState::READING || self.cur_node.is_null() {
             return -1;
         }
@@ -2800,7 +2754,7 @@ impl Drop for XmlTextReader {
         // The streaming DTD validation context goes before the document its
         // states point into.
         // SAFETY: valid_ctxt is NULL or the kept context; doc is still alive.
-        unsafe { self.free_valid_ctxt() };
+        { self.free_valid_ctxt() };
 
         // Free the document if we own it (walker readers borrow the doc).
         // xmlTextReaderCurrentDoc sets `preserve`, transferring ownership to
@@ -3062,147 +3016,7 @@ pub unsafe extern "C" fn xmlReaderForFile(
     })
 }
 
-/// Create a text reader from memory.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlTextReaderPtr xmlReaderForMemory(const char *buffer, int size,
-///                                     const char *URL, const char *encoding, int options);
-/// ```
-///
-/// # Safety
-///
-/// - `buffer` must be a valid pointer with at least `size` readable bytes.
-/// - `URL` and `encoding` must be valid C strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlReaderForMemory(
-    buffer: *const c_char,
-    size: c_int,
-    URL: *const c_char,
-    encoding: *const c_char,
-    options: c_int,
-) -> *mut XmlTextReader {
-    crate::libxml2::c_heap(|| {
-        if buffer.is_null() || size <= 0 {
-            return ptr::null_mut();
-        }
 
-        // SAFETY: create_parser_ctxt returns a valid context or NULL.
-        let ctxt = unsafe { create_parser_ctxt() };
-        if ctxt.is_null() {
-            return ptr::null_mut();
-        }
-
-        // SAFETY: input_from_memory copies the data; buffer and size are valid.
-        // UPSTREAM-PARITY: the URL is recorded as the input's filename.
-        let input = unsafe { input_from_memory_named(buffer, size, URL) };
-
-        // SAFETY: ctxt and input are valid.
-        unsafe { setup_parser_input(ctxt, input) };
-        unsafe {
-            (*ctxt).options = options;
-        }
-
-        let url_bytes = if URL.is_null() {
-            None
-        } else {
-            // SAFETY: URL is a valid C string.
-            unsafe {
-                let cstr = std::ffi::CStr::from_ptr(URL);
-                Some(cstr.to_bytes().to_vec())
-            }
-        };
-
-        let enc_bytes = if encoding.is_null() {
-            None
-        } else {
-            // SAFETY: encoding is a valid C string.
-            unsafe {
-                let cstr = std::ffi::CStr::from_ptr(encoding);
-                Some(cstr.to_bytes().to_vec())
-            }
-        };
-
-        let mut reader = XmlTextReader::new(ctxt, url_bytes.as_deref(), enc_bytes.as_deref());
-        reader.options = options;
-        Box::into_raw(Box::new(reader))
-    })
-}
-
-/// Create a text reader from a file descriptor.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlTextReaderPtr xmlReaderForFd(int fd, const char *URL,
-///                                 const char *encoding, int options);
-/// ```
-///
-/// # Safety
-///
-/// - `fd` must be a valid open file descriptor.
-/// - `URL` and `encoding` must be valid C strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlReaderForFd(
-    fd: c_int,
-    URL: *const c_char,
-    encoding: *const c_char,
-    options: c_int,
-) -> *mut XmlTextReader {
-    crate::libxml2::c_heap(|| {
-        // SAFETY: create_parser_ctxt returns a valid context or NULL.
-        let ctxt = unsafe { create_parser_ctxt() };
-        if ctxt.is_null() {
-            return ptr::null_mut();
-        }
-
-        // Read all data from the fd.
-        let mut buf = Vec::new();
-        let mut tmp = [0u8; 4096];
-        loop {
-            // SAFETY: fd must be a valid open file descriptor.
-            let n = unsafe { libc::read(fd, tmp.as_mut_ptr() as *mut c_void, tmp.len()) };
-            if n <= 0 {
-                break;
-            }
-            buf.extend_from_slice(&tmp[..n as usize]);
-        }
-
-        // SAFETY: input_from_memory copies the buffer contents.
-        let input = unsafe { input_from_memory(buf.as_ptr() as *const c_char, buf.len() as c_int) };
-
-        // SAFETY: ctxt and input are valid.
-        unsafe { setup_parser_input(ctxt, input) };
-        unsafe {
-            (*ctxt).options = options;
-        }
-
-        let url_bytes = if URL.is_null() {
-            None
-        } else {
-            // SAFETY: URL is a valid C string.
-            unsafe {
-                let cstr = std::ffi::CStr::from_ptr(URL);
-                Some(cstr.to_bytes().to_vec())
-            }
-        };
-
-        let enc_bytes = if encoding.is_null() {
-            None
-        } else {
-            // SAFETY: encoding is a valid C string.
-            unsafe {
-                let cstr = std::ffi::CStr::from_ptr(encoding);
-                Some(cstr.to_bytes().to_vec())
-            }
-        };
-
-        let mut reader = XmlTextReader::new(ctxt, url_bytes.as_deref(), enc_bytes.as_deref());
-        reader.options = options;
-        Box::into_raw(Box::new(reader))
-    })
-}
 
 /// Create a text reader from I/O callbacks.
 ///
@@ -3323,51 +3137,7 @@ pub unsafe extern "C" fn xmlTextReaderNext(reader: *mut XmlTextReader) -> c_int 
     })
 }
 
-/// Skip to the next sibling (same as xmlTextReaderNext).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextReaderNextSibling(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderNextSibling(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).Next() }
-    })
-}
 
-/// Skip to the previous sibling of the current node.
-///
-/// Returns 1 on success, 0 if no previous sibling, -1 on error.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextReaderPrev(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderPrev(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).Prev() }
-    })
-}
 
 /// Move the reader back to the parent element (from an attribute).
 ///
@@ -3571,55 +3341,7 @@ pub unsafe extern "C" fn xmlTextReaderNodeType(reader: *mut XmlTextReader) -> c_
     })
 }
 
-/// Get the name of the current node.
-///
-/// Returns a newly allocated string (caller must free with `xmlFree`),
-/// or NULL if there is no name.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar *xmlTextReaderName(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderName(reader: *mut XmlTextReader) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).Name() }
-    })
-}
 
-/// Get the value of the current node.
-///
-/// Returns a newly allocated string (caller must free with `xmlFree`),
-/// or NULL if there is no value.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar *xmlTextReaderValue(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderValue(reader: *mut XmlTextReader) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).Value() }
-    })
-}
 
 /// Get a constant pointer to the name (no copy).
 ///
@@ -3671,102 +3393,9 @@ pub unsafe extern "C" fn xmlTextReaderConstValue(reader: *mut XmlTextReader) -> 
     })
 }
 
-/// Get the base URI of the current node.
-///
-/// Returns a newly allocated string (caller must free with `xmlFree`),
-/// or NULL if not available.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar *xmlTextReaderBaseUri(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderBaseUri(reader: *mut XmlTextReader) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).BaseUri() }
-    })
-}
 
-/// Get the local name of the current node.
-///
-/// Returns a newly allocated string, or NULL.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar *xmlTextReaderLocalName(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderLocalName(reader: *mut XmlTextReader) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).LocalName() }
-    })
-}
 
-/// Get the namespace URI of the current node.
-///
-/// Returns a newly allocated string, or NULL.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar *xmlTextReaderNamespaceUri(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderNamespaceUri(reader: *mut XmlTextReader) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).NamespaceUri() }
-    })
-}
 
-/// Get the prefix of the current node.
-///
-/// Returns a newly allocated string, or NULL.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar *xmlTextReaderPrefix(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderPrefix(reader: *mut XmlTextReader) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).Prefix() }
-    })
-}
 
 /// Check if the current node has a value.
 ///
@@ -3840,29 +3469,6 @@ pub unsafe extern "C" fn xmlTextReaderIsEmptyElement(reader: *mut XmlTextReader)
     })
 }
 
-/// Get the read state.
-///
-/// Returns one of the `xmlTextReaderReadState` constants.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextReaderReadState(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderReadState(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ReadState::ERROR as c_int;
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).ReadState() as c_int }
-    })
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Attribute access
@@ -4161,7 +3767,7 @@ pub unsafe extern "C" fn xmlTextReaderSetup(
             // resets — upstream xmlTextReaderSetup tears the previous parse
             // state down.
             // SAFETY: valid_ctxt is NULL or the kept context; doc is alive.
-            unsafe { r.free_valid_ctxt() };
+            { r.free_valid_ctxt() };
             if r.ctxt.is_null() && !r.doc.is_null() {
                 // SAFETY: doc was allocated by the parser.
                 unsafe { tree::free_doc(r.doc) };
@@ -4172,7 +3778,7 @@ pub unsafe extern "C" fn xmlTextReaderSetup(
 
         // Free the old document (the streaming validation context first).
         // SAFETY: valid_ctxt is NULL or the kept context; doc is alive.
-        unsafe { r.free_valid_ctxt() };
+        { r.free_valid_ctxt() };
         if !r.doc.is_null() {
             // SAFETY: doc was allocated by the parser.
             unsafe { tree::free_doc(r.doc) };
@@ -4238,99 +3844,8 @@ pub unsafe extern "C" fn xmlTextReaderSetup(
     })
 }
 
-/// Get the current document from the reader.
-///
-/// Returns a pointer to the `_xmlDoc` or NULL.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlDocPtr xmlTextReaderCurrentDoc(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderCurrentDoc(reader: *mut XmlTextReader) -> *mut _xmlDoc {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader is valid. Upstream xmlTextReaderCurrentDoc sets
-        // reader->preserve = 1 and returns ctxt->myDoc: the document ownership
-        // moves to the caller (freed with xmlFreeDoc). Mirror that so the
-        // reader's Drop does not free a doc the caller still owns (upstream
-        // reader3.c pattern; Phase-12 EXTERNAL-CONSUMERS court).
-        unsafe {
-            (*reader).preserve = true;
-            (*reader).CurrentDoc()
-        }
-    })
-}
 
-/// Close the reader, releasing the document and parser state.
-///
-/// # UPSTREAM-PARITY
-///
-/// Upstream `xmlTextReaderClose` (xmlreader.c): sets the mode to
-/// XML_TEXTREADER_MODE_CLOSED, drops the current node, and tears down the
-/// validation state. The reader object itself is freed separately with
-/// `xmlFreeTextReader`.
-///
-/// ```c
-/// int xmlTextReaderClose(xmlTextReaderPtr reader);
-/// ```
-///
-/// Returns 0 on success, -1 if `reader` is NULL.
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderClose(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        // SAFETY: reader is valid; close resets cursor state and marks the
-        // reader closed, mirroring upstream's mode transition.
-        unsafe {
-            let r = &mut *reader;
-            r.cur_node = ptr::null_mut();
-            r.node_type = ReaderNodeType::NONE;
-            r.clear_cached_name();
-            r.clear_cached_value();
-            r.state = ReadState::CLOSED;
-        }
-        0
-    })
-}
 
-/// Return the current node of the reader.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlNodePtr xmlTextReaderCurrentNode(xmlTextReaderPtr reader);
-/// ```
-///
-/// Returns the current node or NULL. The node is owned by the document;
-/// the caller must not free it.
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderCurrentNode(reader: *mut XmlTextReader) -> *mut _xmlNode {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader is valid.
-        unsafe { (*reader).cur_node }
-    })
-}
 
 /// Expand entity references at the current position.
 ///
@@ -4362,65 +3877,7 @@ pub unsafe extern "C" fn xmlTextReaderExpand(reader: *mut XmlTextReader) -> *mut
     })
 }
 
-/// Return the parser line number of the current node.
-///
-/// # UPSTREAM-PARITY
-///
-/// Upstream `xmlTextReaderGetParserLineNumber` returns the input stream's
-/// current line. The candidate records `line` per node during parsing, which
-/// is equivalent for the read cursor.
-///
-/// ```c
-/// int xmlTextReaderGetParserLineNumber(xmlTextReaderPtr reader);
-/// ```
-///
-/// Returns the line number, or 0 when unavailable.
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderGetParserLineNumber(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return 0;
-        }
-        // SAFETY: reader is valid; cur_node is owned by the doc.
-        unsafe {
-            let node = (*reader).cur_node;
-            if node.is_null() {
-                0
-            } else {
-                (*node).line as c_int
-            }
-        }
-    })
-}
 
-/// Return the parser column number of the current node.
-///
-/// # UPSTREAM-PARITY
-///
-/// Upstream `xmlTextReaderGetParserColumnNumber` returns the input stream's
-/// column. Columns are not tracked per-node in the candidate tree (upstream
-/// exposes -1 when no column information is available either); return -1.
-///
-/// ```c
-/// int xmlTextReaderGetParserColumnNumber(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub const unsafe extern "C" fn xmlTextReaderGetParserColumnNumber(
-    reader: *mut XmlTextReader,
-) -> c_int {
-    if reader.is_null() {
-        return -1;
-    }
-    -1
-}
 
 /// Return the validation status of the reader.
 ///
@@ -4469,65 +3926,7 @@ pub unsafe extern "C" fn xmlTextReaderIsValid(reader: *mut XmlTextReader) -> c_i
     })
 }
 
-/// Return the normalization status of the reader.
-///
-/// # UPSTREAM-PARITY
-///
-/// Upstream `xmlTextReaderNormalization` returns 1 when the reader performs
-/// whitespace normalization (it always reports 1 unless the parser was
-/// configured otherwise). The candidate normalizes attribute values per the
-/// XML spec during parsing, so report 1.
-///
-/// ```c
-/// int xmlTextReaderNormalization(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub const unsafe extern "C" fn xmlTextReaderNormalization(reader: *mut XmlTextReader) -> c_int {
-    if reader.is_null() {
-        return -1;
-    }
-    1
-}
 
-/// Read the value of an attribute as a text node (attribute-value mode).
-///
-/// # UPSTREAM-PARITY
-///
-/// Upstream `xmlTextReaderReadAttributeValue` moves the reader so that the
-/// value of the current attribute is available as a text node, returning 1
-/// on success and 0 when already at the end. The candidate tree stores
-/// attribute values directly on the attribute node, so the value is already
-/// available via `xmlTextReaderValue`; report 1 when positioned on an
-/// attribute with a value.
-///
-/// ```c
-/// int xmlTextReaderReadAttributeValue(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderReadAttributeValue(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        // SAFETY: reader is valid.
-        unsafe {
-            let r = &*reader;
-            if r.node_type == ReaderNodeType::ATTRIBUTE && !r.cur_node.is_null() {
-                1
-            } else {
-                0
-            }
-        }
-    })
-}
 
 /// Read the content of the current node as a string.
 ///
@@ -4658,87 +4057,7 @@ pub unsafe extern "C" fn xmlTextReaderReadOuterXml(reader: *mut XmlTextReader) -
     })
 }
 
-/// Return the standalone flag of the document being read.
-///
-/// # UPSTREAM-PARITY
-///
-/// Upstream `xmlTextReaderStandalone` returns the document's standalone
-/// value (1 = standalone, 0 = not, -1 = no XML declaration / NULL reader).
-///
-/// ```c
-/// int xmlTextReaderStandalone(xmlTextReaderPtr reader);
-/// ```
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderStandalone(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        // SAFETY: reader is valid; doc owned by the reader.
-        unsafe {
-            let doc = (*reader).doc;
-            if doc.is_null() {
-                return -1;
-            }
-            (*doc).standalone
-        }
-    })
-}
 
-/// Return the xml:lang of the current node.
-///
-/// # UPSTREAM-PARITY
-///
-/// Upstream `xmlTextReaderXmlLang` returns `xmlNodeGetLang(node)`: the
-/// nearest `xml:lang` attribute on the node or an ancestor.
-///
-/// ```c
-/// xmlChar *xmlTextReaderXmlLang(xmlTextReaderPtr reader);
-/// ```
-///
-/// Returns a newly allocated string (free with `xmlFree`) or NULL.
-///
-/// # Safety
-///
-/// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderXmlLang(reader: *mut XmlTextReader) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        // SAFETY: reader is valid; node owned by the document.
-        unsafe {
-            let mut node = (*reader).cur_node;
-            while !node.is_null() {
-                // walk the property list for xml:lang
-                let mut prop = (*node).properties;
-                while !prop.is_null() {
-                    if !(*prop).name.is_null() {
-                        let name = crate::libxml2::xml::string::xmlstr_to_bytes((*prop).name);
-                        if name == b"lang" && !(*prop).ns.is_null() {
-                            let ns_href =
-                                crate::libxml2::xml::string::xmlstr_to_bytes((*(*prop).ns).href);
-                            if ns_href == b"http://www.w3.org/XML/1998/namespace" {
-                                let v = (*prop).children;
-                                if !v.is_null() && !(*v).content.is_null() {
-                                    return xml_strdup((*v).content);
-                                }
-                            }
-                        }
-                    }
-                    prop = (*prop).next;
-                }
-                node = (*node).parent;
-            }
-            ptr::null_mut()
-        }
-    })
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests
@@ -5959,7 +5278,7 @@ mod tests {
     #[test]
     fn test_reader_for_io() {
         unsafe {
-            extern "C" fn io_read(context: *mut c_void, buffer: *mut c_char, len: c_int) -> c_int {
+            fn io_read(context: *mut c_void, buffer: *mut c_char, len: c_int) -> c_int {
                 if context.is_null() || buffer.is_null() || len <= 0 {
                     return -1;
                 }
@@ -5986,7 +5305,7 @@ mod tests {
                 to_copy as c_int
             }
 
-            extern "C" fn io_close(_context: *mut c_void) -> c_int {
+            fn io_close(_context: *mut c_void) -> c_int {
                 0
             }
 
@@ -6117,11 +5436,6 @@ mod tests {
 // 11.1-I reader closure — remaining xmlTextReader API (R-000136)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Error severity (upstream `xmlParserSeverities`, reader.h).
-pub const XML_PARSER_SEVERITY_VALIDITY_WARNING: c_int = 1;
-pub const XML_PARSER_SEVERITY_VALIDITY_ERROR: c_int = 2;
-pub const XML_PARSER_SEVERITY_WARNING: c_int = 3;
-pub const XML_PARSER_SEVERITY_ERROR: c_int = 4;
 
 /// Opaque locator passed to the reader error handler (upstream
 /// `xmlTextReaderLocator`).
@@ -6139,361 +5453,15 @@ pub type xmlTextReaderErrorFunc = unsafe extern "C" fn(
     locator: *mut XmlTextReaderLocator,
 );
 
-/// `xmlTextReaderPtr xmlReaderForDoc(const xmlChar *cur, const char *URL,
-/// const char *encoding, int options)` — reader over an in-memory XML string.
-///
-/// # SAFETY
-///
-/// - `cur` must be a valid NUL-terminated XML document string.
-#[no_mangle]
-pub unsafe extern "C" fn xmlReaderForDoc(
-    cur: *const xmlChar,
-    URL: *const c_char,
-    encoding: *const c_char,
-    options: c_int,
-) -> *mut XmlTextReader {
-    crate::libxml2::c_heap(|| {
-        if cur.is_null() {
-            return ptr::null_mut();
-        }
-        let len = unsafe { libc::strlen(cur as *const libc::c_char) } as c_int;
-        unsafe { xmlReaderForMemory(cur as *const c_char, len, URL, encoding, options) }
-    })
-}
 
-/// `xmlTextReaderPtr xmlNewTextReaderFilename(const char *URI)` — upstream
-/// xmlreader.c: creates a reader over the file, no encoding/options
-/// (R-000176: the candidate previously exported a 3-argument extension).
-///
-/// # SAFETY
-///
-/// - `URI` must point to a valid NUL-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewTextReaderFilename(URI: *const c_char) -> *mut XmlTextReader {
-    crate::libxml2::c_heap(|| unsafe { xmlReaderForFile(URI, ptr::null(), 0) })
-}
 
-/// Rebuild a reader in place (upstream `xmlReaderNew*` reuse contract).
-///
-/// Upstream reuses the caller's existing reader allocation, so a caller's
-/// pointer remains valid across `xmlReaderNew*`. The candidate mirrors that by
-/// moving the freshly built reader's contents into the caller's allocation and
-/// releasing the temporary allocation without dropping the moved contents.
-///
-/// # SAFETY
-///
-/// - `reader` must be a valid, non-NULL reader pointer.
-/// - `new_reader` must be a valid, non-NULL reader pointer distinct from `reader`.
-unsafe fn reader_renew(reader: *mut XmlTextReader, new_reader: *mut XmlTextReader) {
-    debug_assert!(!reader.is_null() && !new_reader.is_null() && reader != new_reader);
-    unsafe {
-        // Drop the old contents, then bitwise-move the new reader into the
-        // caller's allocation. The temporary allocation is deallocated without
-        // dropping (its contents now live at `reader`).
-        core::ptr::drop_in_place(reader);
-        core::ptr::copy_nonoverlapping(new_reader, reader, 1);
-        let layout = std::alloc::Layout::new::<XmlTextReader>();
-        std::alloc::dealloc(new_reader as *mut u8, layout);
-    }
-}
 
-/// `int xmlReaderNewDoc(xmlTextReaderPtr reader, const xmlChar *cur, const char *URL, const char *encoding, int options)`.
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `cur`, `URL`, `encoding` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlReaderNewDoc(
-    reader: *mut XmlTextReader,
-    cur: *const xmlChar,
-    URL: *const c_char,
-    encoding: *const c_char,
-    options: c_int,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        // UPSTREAM-PARITY: the New* family rejects a NULL reader before any work
-        // (xmlreader.c: `if (reader == NULL) return (-1);`). It never allocates.
-        if reader.is_null() || cur.is_null() {
-            return -1;
-        }
-        let r = unsafe { xmlReaderForDoc(cur, URL, encoding, options) };
-        if r.is_null() {
-            return -1;
-        }
-        unsafe { reader_renew(reader, r) };
-        0
-    })
-}
 
-/// `int xmlReaderNewFile(xmlTextReaderPtr reader, const char *filename, const char *encoding, int options)`.
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `filename`, `encoding` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlReaderNewFile(
-    reader: *mut XmlTextReader,
-    filename: *const c_char,
-    encoding: *const c_char,
-    options: c_int,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        let r = unsafe { xmlReaderForFile(filename, encoding, options) };
-        if r.is_null() {
-            return -1;
-        }
-        unsafe { reader_renew(reader, r) };
-        0
-    })
-}
 
-/// `int xmlReaderNewMemory(xmlTextReaderPtr reader, const char *buffer, int size, const char *URL, const char *encoding, int options)`.
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `buffer`, `URL`, `encoding` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlReaderNewMemory(
-    reader: *mut XmlTextReader,
-    buffer: *const c_char,
-    size: c_int,
-    URL: *const c_char,
-    encoding: *const c_char,
-    options: c_int,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() || buffer.is_null() {
-            return -1;
-        }
-        let r = unsafe { xmlReaderForMemory(buffer, size, URL, encoding, options) };
-        if r.is_null() {
-            return -1;
-        }
-        unsafe { reader_renew(reader, r) };
-        0
-    })
-}
 
-/// `int xmlReaderNewFd(xmlTextReaderPtr reader, int fd, const char *URL, const char *encoding, int options)`.
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `URL`, `encoding` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlReaderNewFd(
-    reader: *mut XmlTextReader,
-    fd: c_int,
-    URL: *const c_char,
-    encoding: *const c_char,
-    options: c_int,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        let r = unsafe { xmlReaderForFd(fd, URL, encoding, options) };
-        if r.is_null() {
-            return -1;
-        }
-        unsafe { reader_renew(reader, r) };
-        0
-    })
-}
 
-/// `int xmlReaderNewIO(xmlTextReaderPtr reader, xmlInputReadCallback ioread, xmlInputCloseCallback ioclose, void *ioctx, const char *URL, const char *encoding, int options)`.
-///
-/// # SAFETY
-///
-/// - `reader`, `ioctx` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `URL`, `encoding` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// - `ioread`, `ioclose` must be a valid callback (or None);
-///   the callback is invoked with the documented context pointer and
-///   must itself uphold the same pointer invariants.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlReaderNewIO(
-    reader: *mut XmlTextReader,
-    ioread: Option<xmlInputReadCallback>,
-    ioclose: Option<xmlInputCloseCallback>,
-    ioctx: *mut c_void,
-    URL: *const c_char,
-    encoding: *const c_char,
-    options: c_int,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        // UPSTREAM-PARITY: NULL reader or NULL read callback is rejected (-1).
-        if reader.is_null() || ioread.is_none() {
-            return -1;
-        }
-        let r = unsafe { xmlReaderForIO(ioread, ioclose, ioctx, URL, encoding, options) };
-        if r.is_null() {
-            return -1;
-        }
-        unsafe { reader_renew(reader, r) };
-        0
-    })
-}
 
-/// `xmlTextReaderPtr xmlReaderWalker(xmlDocPtr doc)` — reader walking an
-/// existing document tree.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid document.
-#[no_mangle]
-pub unsafe extern "C" fn xmlReaderWalker(doc: *mut _xmlDoc) -> *mut XmlTextReader {
-    crate::libxml2::c_heap(|| {
-        if doc.is_null() {
-            return ptr::null_mut();
-        }
-        let mut reader = XmlTextReader::new(ptr::null_mut(), None, None);
-        reader.doc = doc;
-        reader.parsed = true;
-        reader.owns_doc = false; // walker borrows the caller's document
-        reader.state = ReadState::READING;
-        reader.build_events();
-        Box::into_raw(Box::new(reader))
-    })
-}
 
-/// `int xmlReaderNewWalker(xmlTextReaderPtr reader, xmlDocPtr doc)`.
-///
-/// # SAFETY
-///
-/// - `reader`, `doc` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlReaderNewWalker(
-    reader: *mut XmlTextReader,
-    doc: *mut _xmlDoc,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        // UPSTREAM-PARITY: NULL reader or NULL doc is rejected (-1).
-        if reader.is_null() || doc.is_null() {
-            return -1;
-        }
-        let r = unsafe { xmlReaderWalker(doc) };
-        if r.is_null() {
-            return -1;
-        }
-        unsafe { reader_renew(reader, r) };
-        0
-    })
-}
-
-/// `long xmlTextReaderByteConsumed(xmlTextReaderPtr reader)`.
-///
-/// Returns the total bytes consumed from the input (0 when unavailable —
-/// the candidate parses the full input up front; documented divergence).
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub const unsafe extern "C" fn xmlTextReaderByteConsumed(reader: *mut XmlTextReader) -> c_long {
-    if reader.is_null() {
-        return -1;
-    }
-    0
-}
 
 /// `const xmlChar *xmlTextReaderConstBaseUri(xmlTextReaderPtr reader)` — the
 /// base URI, valid until the reader is freed (no copy).
@@ -6530,38 +5498,6 @@ pub unsafe extern "C" fn xmlTextReaderConstBaseUri(reader: *mut XmlTextReader) -
     })
 }
 
-/// `const xmlChar *xmlTextReaderConstEncoding(xmlTextReaderPtr reader)`.
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderConstEncoding(reader: *mut XmlTextReader) -> *const xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null();
-        }
-        let r = unsafe { &*reader };
-        if !r.encoding.is_null() {
-            return r.encoding;
-        }
-        if !r.doc.is_null() {
-            return unsafe { (*r.doc).encoding };
-        }
-        ptr::null()
-    })
-}
 
 /// `const xmlChar *xmlTextReaderConstLocalName(xmlTextReaderPtr reader)`.
 ///
@@ -6747,35 +5683,6 @@ pub unsafe extern "C" fn xmlTextReaderConstPrefix(reader: *mut XmlTextReader) ->
     })
 }
 
-/// `const xmlChar *xmlTextReaderConstString(xmlTextReaderPtr reader, const xmlChar *str)`
-/// — the reader's dictionary-internalized copy of `str`; the candidate
-/// returns `str` unchanged (dictionary interning is an internal detail).
-///
-/// # SAFETY
-///
-/// - `_reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `str` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub const unsafe extern "C" fn xmlTextReaderConstString(
-    _reader: *mut XmlTextReader,
-    str: *const xmlChar,
-) -> *const xmlChar {
-    str
-}
 
 /// `const xmlChar *xmlTextReaderConstXmlLang(xmlTextReaderPtr reader)`.
 ///
@@ -6834,66 +5741,7 @@ pub unsafe extern "C" fn xmlTextReaderConstXmlLang(reader: *mut XmlTextReader) -
     })
 }
 
-/// `const xmlChar *xmlTextReaderConstXmlVersion(xmlTextReaderPtr reader)`.
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderConstXmlVersion(
-    reader: *mut XmlTextReader,
-) -> *const xmlChar {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null();
-        }
-        let r = unsafe { &*reader };
-        if r.doc.is_null() {
-            return ptr::null();
-        }
-        unsafe { (*r.doc).version }
-    })
-}
 
-/// `int xmlTextReaderQuoteChar(xmlTextReaderPtr reader)`.
-///
-/// UPSTREAM-PARITY: libxml2 2.13/2.15 returns `'"'` unconditionally for any
-/// non-NULL reader (the implementation is a placeholder that does not inspect
-/// the attribute; see the `/* TODO maybe lookup the attribute value */` comment
-/// in xmlreader.c). The candidate reproduces that historical behavior exactly.
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub const unsafe extern "C" fn xmlTextReaderQuoteChar(reader: *mut XmlTextReader) -> c_int {
-    if reader.is_null() {
-        return -1;
-    }
-    b'"' as c_int
-}
 
 /// `int xmlTextReaderIsDefault(xmlTextReaderPtr reader)` — whether the current
 /// attribute came from the DTD default. The candidate returns 0 for a valid
@@ -6922,36 +5770,6 @@ pub const unsafe extern "C" fn xmlTextReaderIsDefault(reader: *mut XmlTextReader
     0
 }
 
-/// `int xmlTextReaderIsNamespaceDecl(xmlTextReaderPtr reader)` — whether the
-/// current attribute position is a namespace declaration.
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderIsNamespaceDecl(reader: *mut XmlTextReader) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        let r = unsafe { &*reader };
-        if r.cur_node.is_null() {
-            return -1;
-        }
-        r.cur_attr_is_ns as c_int
-    })
-}
 
 /// `int xmlTextReaderMoveToAttributeNs(xmlTextReaderPtr reader, const xmlChar *localName, const xmlChar *namespaceURI)`.
 ///
@@ -7056,395 +5874,15 @@ pub unsafe extern "C" fn xmlTextReaderMoveToAttributeNs(
     })
 }
 
-/// `xmlNodePtr xmlTextReaderPreserve(xmlTextReaderPtr reader)` — the current
-/// node (the candidate's reader owns the whole tree, so no separate
-/// preservation step is needed).
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderPreserve(reader: *mut XmlTextReader) -> *mut _xmlNode {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null_mut();
-        }
-        unsafe { (*reader).cur_node }
-    })
-}
 
-/// `int xmlTextReaderPreservePattern(xmlTextReaderPtr reader, const xmlChar *pattern, const xmlChar **namespaces)`.
-///
-/// Compiles the XPath-subset pattern (upstream `xmlPatterncompile`) and
-/// registers it like upstream `reader->patternTab`; after the parse,
-/// matched nodes and their element ancestors are kept and every other node
-/// is unlinked and freed (upstream's NODE_IS_PRESERVED streaming prune,
-/// applied post-parse by the candidate's whole-tree reader). Returns the
-/// index of the registered pattern, or -1 on error (upstream xmlreader.c
-/// xmlTextReaderPreservePattern).
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `pattern` must point to a valid NUL-terminated string;
-///   `namespaces` must be NULL or a NULL-terminated array of
-///   NUL-terminated strings, both live for the duration of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the Phase-12 EXTERNAL-CONSUMERS court (reader3.c).
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderPreservePattern(
-    reader: *mut XmlTextReader,
-    pattern: *const xmlChar,
-    namespaces: *mut *const xmlChar,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() || pattern.is_null() {
-            return -1;
-        }
-        let comp = unsafe {
-            crate::libxml2::abi::exports_automata::xmlPatterncompile(
-                pattern,
-                ptr::null_mut(),
-                0,
-                namespaces as *const *const xmlChar,
-            )
-        };
-        if comp.is_null() {
-            return -1;
-        }
-        // SAFETY: reader is valid (checked); pattern_tab owns the compiled
-        // pattern and frees it in Drop.
-        let idx = unsafe { (*reader).pattern_tab.len() };
-        unsafe { (*reader).pattern_tab.push(comp) };
-        idx as c_int
-    })
-}
 
-/// `int xmlTextReaderSetErrorHandler(xmlTextReaderPtr reader, xmlTextReaderErrorFunc f, void *arg)`.
-///
-/// # SAFETY
-///
-/// - `f` must be a valid callback or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderSetErrorHandler(
-    reader: *mut XmlTextReader,
-    f: Option<xmlTextReaderErrorFunc>,
-    arg: *mut c_void,
-) {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return;
-        }
-        unsafe {
-            (*reader).error_handler = f;
-            (*reader).error_arg = arg;
-        }
-    })
-}
 
-/// `void xmlTextReaderGetErrorHandler(xmlTextReaderPtr reader, xmlTextReaderErrorFunc *f, void **arg)`.
-///
-/// # SAFETY
-///
-/// - `f`/`arg` must be valid out-pointers or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderGetErrorHandler(
-    reader: *mut XmlTextReader,
-    f: *mut Option<xmlTextReaderErrorFunc>,
-    arg: *mut *mut c_void,
-) {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return;
-        }
-        unsafe {
-            if !f.is_null() {
-                *f = (*reader).error_handler;
-            }
-            if !arg.is_null() {
-                *arg = (*reader).error_arg;
-            }
-        }
-    })
-}
 
-/// `void xmlTextReaderSetStructuredErrorHandler(xmlTextReaderPtr reader, xmlStructuredErrorFunc f, void *arg)`.
-///
-/// # SAFETY
-///
-/// - `reader`, `arg` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `f` must be a valid callback (or None);
-///   the callback is invoked with the documented context pointer and
-///   must itself uphold the same pointer invariants.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderSetStructuredErrorHandler(
-    reader: *mut XmlTextReader,
-    f: Option<crate::libxml2::abi::callbacks::xmlStructuredErrorFunc>,
-    arg: *mut c_void,
-) {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return;
-        }
-        unsafe {
-            (*reader).structured_handler = f;
-            (*reader).structured_arg = arg;
-        }
-    })
-}
 
-/// `void xmlTextReaderSetResourceLoader(xmlTextReaderPtr reader,
-/// xmlResourceLoader loader, void *data)` — install a custom resource
-/// loader; stored on the reader and forwarded to its parser context
-/// (upstream xmlreader.c).
-///
-/// # SAFETY
-///
-/// - `reader`, `data` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `loader` must be a valid callback (or None);
-///   the callback is invoked with the documented context pointer and
-///   must itself uphold the same pointer invariants.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderSetResourceLoader(
-    reader: *mut XmlTextReader,
-    loader: Option<crate::libxml2::abi::callbacks::xmlResourceLoader>,
-    data: *mut c_void,
-) {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return;
-        }
-        unsafe {
-            if !(*reader).ctxt.is_null() {
-                crate::libxml2::abi::exports_parserint::xmlCtxtSetResourceLoader(
-                    (*reader).ctxt,
-                    loader,
-                    data,
-                );
-            }
-        }
-    })
-}
 
-/// `const xmlError *xmlTextReaderGetLastError(xmlTextReaderPtr reader)` —
-/// pointer to the reader's embedded `_xmlError` (upstream returns
-/// `&reader->ctxt->lastError`, which is always present while the reader
-/// exists; valid until the next error is collected).
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderGetLastError(
-    reader: *mut XmlTextReader,
-) -> *const crate::libxml2::abi::structs::_xmlError {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return ptr::null();
-        }
-        let r = unsafe { &mut *reader };
-        // Sync the embedded struct from the most recent collected error, if any.
-        // With no errors the struct stays zeroed (message NULL) — matching the
-        // oracle, which still returns a non-NULL pointer here.
-        if let Some(msg) = r.errors.last() {
-            unsafe {
-                // Message is a fresh NUL-terminated xmlMalloc copy owned by the
-                // reader (freed on replacement and on drop).
-                let bytes = msg.as_bytes();
-                let m = libc::malloc(bytes.len() + 1) as *mut xmlChar;
-                if !m.is_null() {
-                    libc::memcpy(
-                        m as *mut libc::c_void,
-                        bytes.as_ptr() as *const libc::c_void,
-                        bytes.len(),
-                    );
-                    *m.add(bytes.len()) = 0;
-                    if !r.last_err.message.is_null() {
-                        libc::free(r.last_err.message as *mut libc::c_void);
-                    }
-                    (*reader).last_err.message = m as *mut c_char;
-                    (*reader).last_err.domain =
-                        crate::libxml2::abi::types::XML_FROM_PARSER as c_int;
-                    (*reader).last_err.level =
-                        crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int;
-                    (*reader).last_err.code =
-                        crate::libxml2::abi::types::XML_ERR_INTERNAL_ERROR as c_int;
-                }
-            }
-        }
-        &(*reader).last_err as *const crate::libxml2::abi::structs::_xmlError
-    })
-}
 
-/// `xmlChar *xmlTextReaderLocatorBaseURI(xmlTextReaderLocatorPtr locator)`.
-///
-/// # SAFETY
-///
-/// - `locator` must be valid or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderLocatorBaseURI(
-    locator: *mut XmlTextReaderLocator,
-) -> *mut xmlChar {
-    crate::libxml2::c_heap(|| {
-        if locator.is_null() {
-            return ptr::null_mut();
-        }
-        unsafe {
-            let r = (*locator).reader;
-            if r.is_null() {
-                return ptr::null_mut();
-            }
-            xml_strdup((*r).URL)
-        }
-    })
-}
 
-/// `int xmlTextReaderLocatorLineNumber(xmlTextReaderLocatorPtr locator)`.
-///
-/// # SAFETY
-///
-/// - `locator` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderLocatorLineNumber(
-    locator: *mut XmlTextReaderLocator,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if locator.is_null() {
-            return -1;
-        }
-        unsafe {
-            let r = (*locator).reader;
-            if r.is_null() {
-                return -1;
-            }
-            let node = (*r).cur_node;
-            if node.is_null() {
-                return -1;
-            }
-            (*node).line as c_int
-        }
-    })
-}
 
-/// `xmlParserInputBufferPtr xmlTextReaderGetRemainder(xmlTextReaderPtr reader)`.
-///
-/// Returns NULL — the candidate reads the whole input up front (documented
-/// divergence: no unconsumed input remains).
-///
-/// # SAFETY
-///
-/// - `_reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub const unsafe extern "C" fn xmlTextReaderGetRemainder(
-    _reader: *mut XmlTextReader,
-) -> *mut crate::libxml2::abi::structs::_xmlParserInputBuffer {
-    ptr::null_mut()
-}
-
-/// `void xmlTextReaderSetMaxAmplification(xmlTextReaderPtr reader, unsigned maxAmpl)`.
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderSetMaxAmplification(
-    reader: *mut XmlTextReader,
-    maxAmpl: c_uint,
-) {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return;
-        }
-        unsafe { (*reader).max_amplification = maxAmpl as c_int };
-    })
-}
 
 /// `int xmlTextReaderSchemaValidate(xmlTextReaderPtr reader, const char *xsd)` —
 /// parse `xsd` and validate the reader's document as it is processed.
@@ -7508,179 +5946,9 @@ pub unsafe extern "C" fn xmlTextReaderSchemaValidate(
     })
 }
 
-/// `int xmlTextReaderSchemaValidateCtxt(xmlTextReaderPtr reader, xmlSchemaValidCtxtPtr ctxt, int options)`.
-///
-/// # SAFETY
-///
-/// - `reader`, `ctxt` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderSchemaValidateCtxt(
-    reader: *mut XmlTextReader,
-    ctxt: *mut c_void,
-    _options: c_int,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() || ctxt.is_null() {
-            return -1;
-        }
-        if unsafe { (*reader).doc }.is_null() && !unsafe { (*reader).parsed } {
-            unsafe { (*reader).Read() };
-        }
-        crate::libxml2::xml::schemas::xmlSchemaValidateDoc(ctxt, unsafe { (*reader).doc })
-    })
-}
 
-/// `int xmlTextReaderSetSchema(xmlTextReaderPtr reader, xmlSchemaPtr schema)`.
-///
-/// # SAFETY
-///
-/// - `reader`, `schema` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderSetSchema(
-    reader: *mut XmlTextReader,
-    schema: *mut c_void,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        unsafe {
-            let r = &mut *reader;
-            // Drop a previously attached reader-owned schema (a caller-owned one
-            // is released by its owner; upstream never frees the passed-in
-            // schema).
-            if r.schema_owned && !r.schema.is_null() && r.schema != schema {
-                crate::libxml2::xml::schemas::xmlSchemaFree(r.schema);
-            }
-            r.schema = schema;
-            r.schema_owned = false;
-            r.xsd_result = -1;
-        }
-        0
-    })
-}
 
-/// `int xmlTextReaderRelaxNGValidate(xmlTextReaderPtr reader, const char *rng)`.
-///
-/// # SAFETY
-///
-/// - `reader` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `rng` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderRelaxNGValidate(
-    reader: *mut XmlTextReader,
-    rng: *const c_char,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() {
-            return -1;
-        }
-        let r = unsafe { &mut *reader };
-        if r.parsed {
-            // Upstream: only XML_TEXTREADER_MODE_INITIAL readers can activate.
-            return -1;
-        }
-        if rng.is_null() {
-            // Deactivate validation.
-            if r.rng_owned && !r.rng.is_null() {
-                // SAFETY: rng was compiled by xmlRelaxNGParse.
-                unsafe { crate::libxml2::xml::relaxng::xmlRelaxNGFree(r.rng) };
-            }
-            r.rng = ptr::null_mut();
-            r.rng_owned = false;
-            r.rng_result = -1;
-            return 0;
-        }
-        // Compile the schema now (I/O diagnostics of the schema resource are
-        // raised inside this call); validation itself is deferred to read time.
-        let pctxt = crate::libxml2::xml::relaxng::xmlRelaxNGNewParserCtxt(rng);
-        if pctxt.is_null() {
-            return -1;
-        }
-        let schema = crate::libxml2::xml::relaxng::xmlRelaxNGParse(pctxt);
-        crate::libxml2::xml::relaxng::xmlRelaxNGFreeParserCtxt(pctxt);
-        if schema.is_null() {
-            return -1;
-        }
-        if r.rng_owned && !r.rng.is_null() {
-            // SAFETY: rng was compiled by xmlRelaxNGParse.
-            unsafe { crate::libxml2::xml::relaxng::xmlRelaxNGFree(r.rng) };
-        }
-        r.rng = schema;
-        r.rng_owned = true;
-        r.rng_result = -1;
-        0
-    })
-}
 
-/// `int xmlTextReaderRelaxNGValidateCtxt(xmlTextReaderPtr reader, xmlRelaxNGValidCtxtPtr ctxt, int options)`.
-///
-/// # SAFETY
-///
-/// - `reader`, `ctxt` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderRelaxNGValidateCtxt(
-    reader: *mut XmlTextReader,
-    ctxt: *mut c_void,
-    _options: c_int,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if reader.is_null() || ctxt.is_null() {
-            return -1;
-        }
-        if unsafe { (*reader).doc }.is_null() && !unsafe { (*reader).parsed } {
-            unsafe { (*reader).Read() };
-        }
-        crate::libxml2::xml::relaxng::xmlRelaxNGValidateDoc(ctxt, unsafe { (*reader).doc })
-    })
-}
 
 /// `int xmlTextReaderRelaxNGSetSchema(xmlTextReaderPtr reader, xmlRelaxNGPtr schema)`.
 ///

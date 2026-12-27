@@ -22,7 +22,7 @@ pub mod constants;
 pub mod error;
 pub mod ffi;
 pub mod io;
-pub mod libxml2;
+pub(crate) mod libxml2;
 
 /// Runs `f`, a callback from libxml2 into PHP (a SAX handler, an I/O
 /// callback, the entity loader, an error handler, a PHP function called

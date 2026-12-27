@@ -109,7 +109,7 @@
 
 use core::ffi::c_void;
 use core::ptr;
-use std::os::raw::{c_char, c_int, c_long, c_ulong};
+use std::os::raw::{c_char, c_int, c_long};
 
 use crate::libxml2::abi::allocator;
 use crate::libxml2::abi::constants::*;
@@ -151,22 +151,6 @@ unsafe fn dup_xml_str(str: *const xmlChar) -> *mut xmlChar {
     buf
 }
 
-/// Copy an xmlChar string into an already-allocated buffer, or return NULL.
-#[allow(dead_code)]
-unsafe fn copy_xml_str_content(dest: *mut xmlChar, src: *const xmlChar, max_len: usize) -> bool {
-    if src.is_null() || dest.is_null() || max_len == 0 {
-        return false;
-    }
-    let len = unsafe { crate::libxml2::abi::exports_xml2::xmlStrlen(src) as usize };
-    if len >= max_len {
-        return false;
-    }
-    unsafe {
-        ptr::copy_nonoverlapping(src, dest, len);
-        *dest.add(len) = 0;
-    }
-    true
-}
 
 /// Get the length of a null-terminated xmlChar string.
 ///
@@ -1944,96 +1928,7 @@ pub unsafe fn add_sibling(cur: *mut _xmlNode, elem: *mut _xmlNode) -> *mut _xmlN
     elem
 }
 
-/// Add a sibling node before another.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlNodePtr xmlAddPrevSibling(xmlNodePtr cur, xmlNodePtr elem);
-/// ```
-///
-/// Adds `elem` as the previous sibling of `cur`.
-/// Returns `elem`, or NULL on failure.
-///
-/// # SAFETY
-///
-/// - `cur` must be a valid pointer to an _xmlNode.
-/// - `elem` must be a valid pointer to an _xmlNode.
-pub unsafe fn add_sibling_before(cur: *mut _xmlNode, elem: *mut _xmlNode) -> *mut _xmlNode {
-    if cur.is_null() || elem.is_null() {
-        return ptr::null_mut();
-    }
 
-    let c = unsafe { &mut *cur };
-
-    // If elem is already linked, unlink it first
-    let e = unsafe { &mut *elem };
-    if !e.parent.is_null() || !e.prev.is_null() || !e.next.is_null() {
-        unlink_node(elem);
-    }
-
-    // Set parent
-    e.parent = c.parent;
-
-    // Link elem before cur
-    e.prev = c.prev;
-    e.next = cur;
-
-    if !c.prev.is_null() {
-        unsafe { (*c.prev).next = elem };
-    }
-    c.prev = elem;
-
-    // Update parent's first if needed
-    let parent = c.parent;
-    if !parent.is_null() && unsafe { (*parent).children } == cur {
-        unsafe { (*parent).children = elem };
-    }
-
-    // Update doc-level children if node is a direct doc child
-    let doc = c.doc;
-    if !doc.is_null() && parent.is_null() && unsafe { (*doc).children } == cur {
-        unsafe { (*doc).children = elem };
-    }
-
-    // Update doc
-    if !c.doc.is_null() && e.doc != c.doc {
-        propagate_doc(elem, c.doc);
-    }
-
-    elem
-}
-
-/// Create a new child element.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlNodePtr xmlNewChild(xmlNodePtr parent, xmlNsPtr ns, const xmlChar *name);
-/// ```
-///
-/// Creates a new element and adds it as the last child of `parent`.
-///
-/// # SAFETY
-///
-/// - `parent` must be a valid pointer to an _xmlNode, or NULL.
-/// - `name` must be a valid null-terminated string or NULL.
-pub unsafe fn new_child(
-    parent: *mut _xmlNode,
-    ns: *mut _xmlNs,
-    name: *const xmlChar,
-) -> *mut _xmlNode {
-    let node = new_node(ns, name);
-    if node.is_null() {
-        return ptr::null_mut();
-    }
-
-    if !parent.is_null() {
-        add_child(parent, node);
-    }
-
-    node
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Text / Content Nodes
@@ -3380,106 +3275,10 @@ pub unsafe fn unset_ns_prop(
     unsafe { remove_prop(attr) }
 }
 
-/// Return the first child ELEMENT of a node, or NULL (upstream tree.c
-/// `xmlFirstElementChild`).
-///
-/// # SAFETY
-///
-/// - `node` must be a valid node pointer or NULL.
-pub unsafe fn first_element_child(node: *mut _xmlNode) -> *mut _xmlNode {
-    if node.is_null() {
-        return ptr::null_mut();
-    }
-    let mut cur = unsafe { (*node).children };
-    while !cur.is_null() {
-        if unsafe { (*cur).type_ } == XML_ELEMENT_NODE as c_int {
-            return cur;
-        }
-        cur = unsafe { (*cur).next };
-    }
-    ptr::null_mut()
-}
 
-/// Return the last child ELEMENT of a node, or NULL (upstream tree.c
-/// `xmlLastElementChild`).
-///
-/// # SAFETY
-///
-/// - `node` must be a valid node pointer or NULL.
-pub unsafe fn last_element_child(node: *mut _xmlNode) -> *mut _xmlNode {
-    if node.is_null() {
-        return ptr::null_mut();
-    }
-    let mut cur = unsafe { (*node).last };
-    while !cur.is_null() {
-        if unsafe { (*cur).type_ } == XML_ELEMENT_NODE as c_int {
-            return cur;
-        }
-        cur = unsafe { (*cur).prev };
-    }
-    ptr::null_mut()
-}
 
-/// Return the next ELEMENT sibling of a node, or NULL (upstream tree.c
-/// `xmlNextElementSibling`).
-///
-/// # SAFETY
-///
-/// - `node` must be a valid node pointer or NULL.
-pub unsafe fn next_element_sibling(node: *mut _xmlNode) -> *mut _xmlNode {
-    if node.is_null() {
-        return ptr::null_mut();
-    }
-    let mut cur = unsafe { (*node).next };
-    while !cur.is_null() {
-        if unsafe { (*cur).type_ } == XML_ELEMENT_NODE as c_int {
-            return cur;
-        }
-        cur = unsafe { (*cur).next };
-    }
-    ptr::null_mut()
-}
 
-/// Return the previous ELEMENT sibling of a node, or NULL (upstream tree.c
-/// `xmlPreviousElementSibling`).
-///
-/// # SAFETY
-///
-/// - `node` must be a valid node pointer or NULL.
-pub unsafe fn previous_element_sibling(node: *mut _xmlNode) -> *mut _xmlNode {
-    if node.is_null() {
-        return ptr::null_mut();
-    }
-    let mut cur = unsafe { (*node).prev };
-    while !cur.is_null() {
-        if unsafe { (*cur).type_ } == XML_ELEMENT_NODE as c_int {
-            return cur;
-        }
-        cur = unsafe { (*cur).prev };
-    }
-    ptr::null_mut()
-}
 
-/// Count the child ELEMENT nodes of a node (upstream tree.c
-/// `xmlChildElementCount`).
-///
-/// # SAFETY
-///
-/// - `node` must be a valid node pointer or NULL.
-pub unsafe fn child_element_count(node: *mut _xmlNode) -> c_ulong {
-    if node.is_null() {
-        return 0;
-    }
-    let mut cur = unsafe { (*node).children };
-    let mut count: c_ulong = 0;
-    while !cur.is_null() {
-        if unsafe { (*cur).type_ } == XML_ELEMENT_NODE as c_int {
-            count += 1;
-        }
-        cur = unsafe { (*cur).next };
-    }
-    count
-}
 
 /// Concatenate text to a node's content (upstream tree.c `xmlTextConcat`):
 /// appends `num` bytes of `str` to the node's text content. Returns 0 on
@@ -3838,76 +3637,7 @@ pub unsafe fn get_doc_entity(doc: *const _xmlDoc, name: *const xmlChar) -> *mut 
     crate::libxml2::xml::entities::get_entity(doc as *mut _xmlDoc, name)
 }
 
-/// Add an entity declaration to the document's internal subset (upstream
-/// entities.c `xmlAddDocEntity`); creates the internal subset when absent.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid document pointer or NULL.
-/// - `name` must be a valid null-terminated string.
-pub unsafe fn add_doc_entity(
-    doc: *mut _xmlDoc,
-    name: *const xmlChar,
-    etype: c_int,
-    ExternalID: *const xmlChar,
-    SystemID: *const xmlChar,
-    content: *const xmlChar,
-) -> *mut _xmlEntity {
-    if doc.is_null() || name.is_null() {
-        return ptr::null_mut();
-    }
-    unsafe {
-        let mut dtd = (*doc).intSubset;
-        if dtd.is_null() {
-            dtd = new_dtd(
-                doc,
-                c"internal".as_ptr() as *const xmlChar,
-                ptr::null(),
-                ptr::null(),
-            );
-            if dtd.is_null() {
-                return ptr::null_mut();
-            }
-        }
-        crate::libxml2::xml::entities::add_entity(dtd, name, etype, ExternalID, SystemID, content)
-    }
-}
 
-/// Add an entity declaration to the document's external subset (upstream
-/// entities.c `xmlAddDtdEntity`); creates the external subset when absent.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid document pointer or NULL.
-/// - `name` must be a valid null-terminated string.
-pub unsafe fn add_dtd_entity(
-    doc: *mut _xmlDoc,
-    name: *const xmlChar,
-    etype: c_int,
-    ExternalID: *const xmlChar,
-    SystemID: *const xmlChar,
-    content: *const xmlChar,
-) -> *mut _xmlEntity {
-    if doc.is_null() || name.is_null() {
-        return ptr::null_mut();
-    }
-    unsafe {
-        let mut dtd = (*doc).extSubset;
-        if dtd.is_null() {
-            dtd = new_dtd(
-                doc,
-                c"internal".as_ptr() as *const xmlChar,
-                ptr::null(),
-                ptr::null(),
-            );
-            if dtd.is_null() {
-                return ptr::null_mut();
-            }
-            (*doc).extSubset = dtd;
-        }
-        crate::libxml2::xml::entities::add_entity(dtd, name, etype, ExternalID, SystemID, content)
-    }
-}
 
 /// Get an entity declaration from the internal or external subset (upstream
 /// entities.c `xmlGetDtdEntity`).
@@ -3962,8 +3692,6 @@ const ENTITY_LT: &[xmlChar] = b"&lt;";
 const ENTITY_GT: &[xmlChar] = b"&gt;";
 const ENTITY_AMP: &[xmlChar] = b"&amp;";
 const ENTITY_QUOT: &[xmlChar] = b"&quot;";
-#[allow(dead_code)]
-const ENTITY_APOS: &[xmlChar] = b"&apos;";
 
 /// Indentation string (libxml2's default `xmlTreeIndentString`).
 const INDENT: &[xmlChar] = b"  ";
@@ -5802,29 +5530,6 @@ pub(crate) unsafe fn serialize_node_opts_xhtml(
     }
 }
 
-/// Dump a document to a buffer.
-///
-/// Serializes the entire document tree into `buf`.
-/// Returns the number of bytes written, or -1 on error.
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid pointer to a mutable `_xmlBuffer`.
-/// - `doc` must be a valid pointer to an `_xmlDoc`, or NULL.
-pub(crate) unsafe fn doc_dump(buf: *mut _xmlBuffer, doc: *mut _xmlDoc) -> c_int {
-    if buf.is_null() || doc.is_null() {
-        return -1;
-    }
-
-    let before = io::buf_length(buf);
-    serialize_node(doc as *mut _xmlNode, buf, 0, 0);
-    let after = io::buf_length(buf);
-
-    if after < 0 || before < 0 {
-        return -1;
-    }
-    after - before
-}
 
 /// Dump a node tree to a buffer.
 ///
@@ -5859,150 +5564,10 @@ pub(crate) unsafe fn node_dump(
     after - before
 }
 
-/// Save a document to a file descriptor.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an `_xmlDoc`, or NULL.
-/// - `fd` must be a valid open file descriptor.
-#[allow(dead_code)]
-pub(crate) unsafe fn save_doc_to_fd(doc: *mut _xmlDoc, fd: c_int, _compression: c_int) -> c_int {
-    if doc.is_null() || fd < 0 {
-        return -1;
-    }
 
-    let out = io::output_buffer_create_fd(fd, ptr::null_mut());
-    if out.is_null() {
-        return -1;
-    }
 
-    let buf = io::buf_create(-1);
-    if buf.is_null() {
-        io::output_buffer_close(out);
-        return -1;
-    }
 
-    let ret = doc_dump(buf, doc);
-    if ret >= 0 {
-        io::output_buffer_write_string(out, io::buf_content(buf) as *const c_char);
-        io::output_buffer_flush(out);
-    }
 
-    io::buf_free(buf);
-    io::output_buffer_close(out);
-    ret
-}
-
-/// Save a document to an xmlBuffer.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an `_xmlDoc`, or NULL.
-/// - `buf` must be a valid pointer to a mutable `_xmlBuffer`.
-#[allow(dead_code)]
-pub(crate) unsafe fn save_doc_to_buf(
-    doc: *mut _xmlDoc,
-    buf: *mut _xmlBuffer,
-    compression: c_int,
-) -> c_int {
-    let _ = compression;
-    if doc.is_null() || buf.is_null() {
-        return -1;
-    }
-
-    doc_dump(buf, doc)
-}
-
-/// Format (pretty-print) a document to a buffer.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an `_xmlDoc`, or NULL.
-/// - `buf` must be a valid pointer to a mutable `_xmlBuffer`.
-#[allow(dead_code)]
-pub(crate) unsafe fn save_format_doc_to_buf(
-    doc: *mut _xmlDoc,
-    buf: *mut _xmlBuffer,
-    compression: c_int,
-) -> c_int {
-    let _ = compression;
-    if doc.is_null() || buf.is_null() {
-        return -1;
-    }
-
-    let before = io::buf_length(buf);
-    serialize_node(doc as *mut _xmlNode, buf, 1, 0);
-    let after = io::buf_length(buf);
-
-    if after < 0 || before < 0 {
-        return -1;
-    }
-    after - before
-}
-
-/// Dump a node to a null-terminated string.
-///
-/// Returns a pointer to the string (caller must free with `xmlFree`).
-/// Returns NULL on error.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an `_xmlNode`, or NULL.
-#[allow(dead_code)]
-pub(crate) unsafe fn dump_node(node: *mut _xmlNode) -> *mut xmlChar {
-    if node.is_null() {
-        return ptr::null_mut();
-    }
-
-    let buf = io::buf_create(-1);
-    if buf.is_null() {
-        return ptr::null_mut();
-    }
-
-    serialize_node(node, buf, 0, 0);
-
-    let content = io::buf_content(buf);
-    if content.is_null() {
-        io::buf_free(buf);
-        return ptr::null_mut();
-    }
-
-    // Duplicate the string so we can free the buffer
-    let result = dup_xml_str(content);
-    io::buf_free(buf);
-    result
-}
-
-/// Dump a document to a null-terminated string.
-///
-/// Returns a pointer to the string (caller must free with `xmlFree`).
-/// Returns NULL on error.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an `_xmlDoc`, or NULL.
-pub unsafe fn dump_doc(doc: *mut _xmlDoc) -> *mut xmlChar {
-    if doc.is_null() {
-        return ptr::null_mut();
-    }
-
-    let buf = io::buf_create(-1);
-    if buf.is_null() {
-        return ptr::null_mut();
-    }
-
-    serialize_node(doc as *mut _xmlNode, buf, 0, 0);
-
-    let content = io::buf_content(buf);
-    if content.is_null() {
-        io::buf_free(buf);
-        return ptr::null_mut();
-    }
-
-    let result = dup_xml_str(content);
-    io::buf_free(buf);
-    result
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // ABI-compatible export wrappers
@@ -6029,199 +5594,11 @@ pub(crate) unsafe fn xmlNodeDump(
     node_dump(buf, doc, node, level, format)
 }
 
-/// Dump a document to a FILE*.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlDocDump(FILE *fp, xmlDocPtr doc);
-/// ```
-///
-/// # SAFETY
-///
-/// - `fp` must be a valid FILE* pointer.
-/// - `doc` must be a valid pointer to an `_xmlDoc`, or NULL.
-pub(crate) unsafe fn xmlDocDump(fp: *mut c_void, doc: *mut _xmlDoc) -> c_int {
-    if fp.is_null() || doc.is_null() {
-        return -1;
-    }
 
-    // UPSTREAM-PARITY (tree.c 2.15: xmlDocDump = xmlDocFormatDump(f, cur, 0)):
-    // a NULL `txt_encoding` means the document's own encoding is the output
-    // encoding, so the dumped bytes are converted to it.
-    let buf = unsafe { doc_dump_to_encoding(doc, (*doc).encoding, 0) };
-    if buf.is_null() {
-        return -1;
-    }
 
-    let content = io::buf_content(buf);
-    let len = io::buf_length(buf);
-    if !content.is_null() && len > 0 {
-        let written = libc::fwrite(
-            content as *const c_void,
-            1,
-            len as usize,
-            fp as *mut libc::FILE,
-        );
-        io::buf_free(buf);
-        written as c_int
-    } else {
-        io::buf_free(buf);
-        0
-    }
-}
 
-/// Dump a document to memory (with format flag).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xmlDocDumpFormatMemory(xmlDocPtr doc, xmlChar **mem, int *size, int format);
-/// ```
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an `_xmlDoc`, or NULL.
-/// - `mem` must be a valid pointer to an xmlChar* that will receive the
-///   allocated memory.
-/// - `size` may be NULL (upstream tree.c xmlDocDumpFormatMemoryEnc only
-///   writes the length when the pointer is given; `mem` is still produced —
-///   the recover-cont-probe passes NULL for the length).
-pub(crate) unsafe fn xmlDocDumpFormatMemory(
-    doc: *mut _xmlDoc,
-    mem: *mut *mut xmlChar,
-    size: *mut c_int,
-    format: c_int,
-) {
-    if doc.is_null() || mem.is_null() {
-        return;
-    }
 
-    // UPSTREAM-PARITY (xmlsave.c xmlDocDumpFormatMemory ->
-    // xmlDocDumpFormatMemoryEnc(..., NULL, format)): a NULL encoding means the
-    // document's own encoding drives the output buffer's encoder.
-    let buf = unsafe { doc_dump_to_encoding(doc, (*doc).encoding, format) };
-    if buf.is_null() {
-        unsafe {
-            *mem = ptr::null_mut();
-            if !size.is_null() {
-                *size = 0;
-            }
-        }
-        return;
-    }
 
-    let content = io::buf_content(buf);
-    let len = io::buf_length(buf);
-
-    if !content.is_null() && len > 0 {
-        // Allocate memory for the result (+1 for null terminator)
-        let result = allocator::xmlMallocImpl((len + 1) as usize) as *mut xmlChar;
-        if !result.is_null() {
-            ptr::copy_nonoverlapping(content, result, len as usize);
-            *result.add(len as usize) = 0;
-            unsafe {
-                *mem = result;
-                if !size.is_null() {
-                    *size = len;
-                }
-            }
-        } else {
-            unsafe {
-                *mem = ptr::null_mut();
-                if !size.is_null() {
-                    *size = 0;
-                }
-            }
-        }
-    } else {
-        unsafe {
-            *mem = ptr::null_mut();
-            if !size.is_null() {
-                *size = 0;
-            }
-        }
-    }
-
-    io::buf_free(buf);
-}
-
-/// Dump a document to memory (unformatted).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xmlDocDumpMemory(xmlDocPtr doc, xmlChar **mem, int *size);
-/// ```
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an `_xmlDoc`, or NULL.
-/// - `mem` must be a valid pointer to an xmlChar* that will receive the allocated memory.
-/// - `size` may be NULL (upstream tree.c xmlDocDumpFormatMemoryEnc).
-pub(crate) unsafe fn xmlDocDumpMemory(doc: *mut _xmlDoc, mem: *mut *mut xmlChar, size: *mut c_int) {
-    xmlDocDumpFormatMemory(doc, mem, size, 0)
-}
-
-/// Save a document to a file (ABI wrapper). Upstream tree.c 2.15:
-/// `xmlSaveFile` = `xmlSaveFormatFileEnc(filename, cur, NULL, 0)`.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlSaveFile(const char *filename, xmlDocPtr cur);
-/// ```
-///
-/// # SAFETY
-///
-/// - `filename` must be a valid null-terminated C string.
-/// - `cur` must be a valid pointer to an `_xmlDoc`, or NULL.
-pub(crate) unsafe fn xmlSaveFile(filename: *const c_char, cur: *mut _xmlDoc) -> c_int {
-    unsafe { xmlSaveFormatFileEnc(filename, cur, ptr::null(), 0) }
-}
-
-/// Save a document to a file with encoding. Upstream tree.c 2.15:
-/// `xmlSaveFileEnc` = `xmlSaveFormatFileEnc(filename, cur, encoding, 0)`.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlSaveFileEnc(const char *filename, xmlDocPtr cur, const char *encoding);
-/// ```
-///
-/// # SAFETY
-///
-/// - `filename` must be a valid null-terminated C string.
-/// - `cur` must be a valid pointer to an `_xmlDoc`, or NULL.
-/// - `encoding` may be NULL (uses UTF-8).
-pub(crate) unsafe fn xmlSaveFileEnc(
-    filename: *const c_char,
-    cur: *mut _xmlDoc,
-    encoding: *const c_char,
-) -> c_int {
-    unsafe { xmlSaveFormatFileEnc(filename, cur, encoding, 0) }
-}
-
-/// Save a document to a file with format flag. Upstream tree.c 2.15:
-/// `xmlSaveFormatFile` = `xmlSaveFormatFileEnc(filename, cur, NULL, format)`.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlSaveFormatFile(const char *filename, xmlDocPtr cur, int format);
-/// ```
-///
-/// # SAFETY
-///
-/// - `filename` must be a valid null-terminated C string.
-/// - `cur` must be a valid pointer to an `_xmlDoc`, or NULL.
-pub(crate) unsafe fn xmlSaveFormatFile(
-    filename: *const c_char,
-    cur: *mut _xmlDoc,
-    format: c_int,
-) -> c_int {
-    unsafe { xmlSaveFormatFileEnc(filename, cur, ptr::null(), format) }
-}
 
 /// Save a document to a file with encoding and format flag.
 ///
@@ -6264,43 +5641,7 @@ pub(crate) unsafe fn xmlSaveFormatFileEnc(
     crate::libxml2::xml::save::xmlSaveClose(ctxt)
 }
 
-/// Get the compression mode of a document.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlGetDocCompressMode(xmlDocPtr doc);
-/// ```
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an `_xmlDoc`, or NULL.
-pub(crate) unsafe fn xmlGetDocCompressMode(doc: *mut _xmlDoc) -> c_int {
-    if doc.is_null() {
-        return -1;
-    }
-    unsafe { (*doc).compression }
-}
 
-/// Set the compression mode of a document.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xmlSetDocCompressMode(xmlDocPtr doc, int mode);
-/// ```
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an `_xmlDoc`, or NULL.
-pub(crate) unsafe fn xmlSetDocCompressMode(doc: *mut _xmlDoc, mode: c_int) {
-    if doc.is_null() {
-        return;
-    }
-    unsafe {
-        (*doc).compression = mode;
-    }
-}
 
 #[cfg(test)]
 mod tests {

@@ -566,20 +566,6 @@ unsafe fn get_attr_bool(node: *mut _xmlNode, name: &str) -> bool {
     }
 }
 
-/// Get an attribute value as an integer with a default.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
-#[allow(dead_code)]
-unsafe fn get_attr_int(node: *mut _xmlNode, name: &str, default: i32) -> i32 {
-    unsafe {
-        match get_attr(node, name) {
-            Some(v) => v.parse::<i32>().unwrap_or(default),
-            None => default,
-        }
-    }
-}
 
 /// Get an attribute value as an unbounded integer (-1 for "unbounded").
 ///
@@ -777,42 +763,6 @@ fn parse_facet_kind(name: &str) -> Option<XsdDatatypeKind> {
 // Schema Parsing
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Parse an XSD schema from an XML string.
-///
-/// # UPSTREAM-PARITY
-///
-/// Equivalent to `xmlSchemaParse` in libxml2.
-///
-/// Returns the parsed schema, or an error message on failure.
-///
-/// # Safety
-///
-/// - `xml_doc` must be a valid string readable for `xml_doc.len()` bytes;
-///   `doc_ptr` is non-NULL (checked) and owned by this function, which
-///   frees it with `xmlFreeDoc` exactly once after parsing; the schema
-///   document must not be mutated by other threads during the call.
-pub fn xsd_parse(xml_doc: &str) -> Result<XsdSchema, String> {
-    // Use the XML parser to parse the schema document
-    let doc_ptr = unsafe {
-        crate::libxml2::abi::exports_xml2::xmlReadMemory(
-            xml_doc.as_ptr() as *const c_char,
-            xml_doc.len() as c_int,
-            c"schema.xsd".as_ptr() as *const c_char,
-            ptr::null(),
-            0,
-        )
-    };
-
-    if doc_ptr.is_null() {
-        return Err("Failed to parse schema XML document".to_string());
-    }
-
-    let result = unsafe { xsd_parse_schema_doc(doc_ptr) };
-    unsafe {
-        crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc_ptr);
-    }
-    result
-}
 
 /// Parse an XSD schema from a parsed XML document.
 ///
@@ -2239,48 +2189,6 @@ fn is_ncname(value: &str) -> bool {
 // Document Validation
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Validate an XML document against a schema.
-///
-/// # UPSTREAM-PARITY
-///
-/// Equivalent to libxml2's `xmlSchemaValidateDoc`.
-///
-/// # Safety
-///
-/// - `doc` must be a valid string readable for `doc.len()` bytes;
-///   `doc_ptr` is non-NULL (checked) and owned by this function, which
-///   frees it with `xmlFreeDoc` exactly once; the parsed document must not
-///   be mutated by other threads while `xsd_validate_doc` walks it.
-pub fn xsd_validate(schema: &XsdSchema, doc: &str) -> Result<(), Vec<String>> {
-    let doc_ptr = unsafe {
-        crate::libxml2::abi::exports_xml2::xmlReadMemory(
-            doc.as_ptr() as *const c_char,
-            doc.len() as c_int,
-            c"doc.xml".as_ptr() as *const c_char,
-            ptr::null(),
-            0,
-        )
-    };
-
-    if doc_ptr.is_null() {
-        return Err(vec!["Failed to parse XML document".to_string()]);
-    }
-
-    let mut ctxt = XsdValidCtxt::new();
-    ctxt.schema = Some(schema.clone());
-
-    let result = unsafe { xsd_validate_doc(schema, doc_ptr, &mut ctxt) };
-
-    unsafe {
-        crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc_ptr);
-    }
-
-    if result {
-        Ok(())
-    } else {
-        Err(ctxt.errors.iter().map(|e| e.message.clone()).collect())
-    }
-}
 
 /// Validate a parsed document against a schema.
 ///
@@ -3193,17 +3101,6 @@ unsafe fn get_node_ns_href(node: *mut _xmlNode) -> Option<String> {
     }
 }
 
-/// UPSTREAM-PARITY (xmlschemas.c global element/type lookup): an element
-/// declaration matches an instance element when the local names agree AND
-/// the declaration's namespace equals the element's namespace. A declaration
-/// with `target_namespace == None` (schema without targetNamespace, or a
-/// local declaration under elementForm="unqualified") matches only
-/// no-namespace elements.
-fn xsd_element_decl_matches(comp: &XsdComponent, node_local: &str, node_ns: Option<&str>) -> bool {
-    comp.component_type == XsdComponentType::Element
-        && comp.name.as_deref() == Some(node_local)
-        && comp.target_namespace.as_deref() == node_ns
-}
 
 /// Get the local name of the node (same as `get_node_local_name`, but for
 /// the schema's own element names the attribute value may carry a prefix

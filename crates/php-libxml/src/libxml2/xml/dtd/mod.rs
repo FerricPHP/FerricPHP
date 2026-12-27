@@ -202,53 +202,6 @@ pub unsafe fn create_int_subset(
     dtd
 }
 
-/// Create a new DTD.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlDtdPtr xmlNewDtd(xmlDocPtr doc, const xmlChar *name,
-///                     const xmlChar *ExternalID, const xmlChar *SystemID);
-/// ```
-///
-/// Creates a new DTD and if `doc` is non-NULL and has no internal subset,
-/// attaches it as the document's internal subset.
-///
-/// # SAFETY
-///
-/// - `doc` may be NULL.
-/// - `name`, `ExternalID`, `SystemID` must be valid null-terminated strings or NULL.
-pub unsafe fn new_dtd(
-    doc: *mut _xmlDoc,
-    name: *const xmlChar,
-    ExternalID: *const xmlChar,
-    SystemID: *const xmlChar,
-) -> *mut _xmlDtd {
-    // SAFETY: Allocate zero-initialized memory for the DTD.
-    let dtd = allocator::xmlMallocZero(size_of::<_xmlDtd>() as usize) as *mut _xmlDtd;
-    if dtd.is_null() {
-        return ptr::null_mut();
-    }
-
-    unsafe {
-        (*dtd).type_ = XML_DTD_NODE as c_int;
-        (*dtd).name = string::xml_strdup(name);
-        (*dtd).ExternalID = string::xml_strdup(ExternalID);
-        (*dtd).SystemID = string::xml_strdup(SystemID);
-        (*dtd).parent = doc;
-        (*dtd).doc = doc;
-
-        // UPSTREAM-PARITY (tree.c xmlNewDtd): the declaration hash tables are
-        // created lazily by the xmlAdd* functions on first use.
-
-        // Attach to document if it has no internal subset yet
-        if !doc.is_null() && (*doc).intSubset.is_null() {
-            (*doc).intSubset = dtd;
-        }
-    }
-
-    dtd
-}
 
 /// extern "C" copier shim for `hash::hash_copy`: element declarations.
 ///
@@ -556,29 +509,6 @@ pub unsafe fn add_notation_decl(
     }
 }
 
-/// Look up a notation declaration by name.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlNotationPtr xmlGetNotationDecl(xmlDtdPtr dtd, const xmlChar *name);
-/// ```
-///
-/// # SAFETY
-///
-/// - `dtd` must be a valid pointer to an _xmlDtd, or NULL.
-/// - `name` must be a valid null-terminated string.
-pub unsafe fn get_notation_decl(dtd: *mut _xmlDtd, name: *const xmlChar) -> *mut _xmlNotation {
-    if dtd.is_null() || name.is_null() {
-        return ptr::null_mut();
-    }
-
-    unsafe {
-        let d = &*dtd;
-        let payload = hash::hash_lookup(d.notations as *mut hash::HashTable, name);
-        payload as *mut _xmlNotation
-    }
-}
 
 /// Deep copy a notation declaration.
 ///

@@ -105,9 +105,6 @@ use crate::libxml2::xml::tree;
 // Constants
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Maximum allowed depth for recursive validation walks.
-#[allow(dead_code)]
-const VALID_CTXT_DEPTH_MAX: c_int = 256;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Validation Context
@@ -200,39 +197,6 @@ pub unsafe fn free_valid_ctxt(ctxt: *mut _xmlValidCtxt) {
     }
 }
 
-/// Set error and warning callbacks on a validation context.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xmlSetValidErrors(xmlValidCtxtPtr ctxt,
-///                        xmlGenericErrorFunc err,
-///                        xmlGenericErrorFunc warn,
-///                        void *data);
-/// ```
-///
-/// # SAFETY
-///
-/// - `ctxt` may be NULL (no-op).
-/// - `err`, `warn`, `data` may be NULL.
-pub unsafe fn set_valid_errors(
-    ctxt: *mut _xmlValidCtxt,
-    err: Option<xmlGenericErrorFunc>,
-    warn: Option<xmlGenericErrorFunc>,
-    data: *mut c_void,
-) {
-    if ctxt.is_null() {
-        return;
-    }
-
-    unsafe {
-        // UPSTREAM-PARITY: libxml2 stores these as xmlValidityErrorFunc
-        // but accepts xmlGenericErrorFunc in the setter.
-        (*ctxt).error = err;
-        (*ctxt).warning = warn;
-        (*ctxt).userData = data;
-    }
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Internal helpers
@@ -399,76 +363,8 @@ unsafe fn vctxt_raise_level(
     }
 }
 
-/// Push a node onto the validation context's node stack.
-///
-/// Returns 0 on success, -1 on failure.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid pointer.
-unsafe fn vctxt_push_node(ctxt: *mut _xmlValidCtxt, node: *mut _xmlNode) -> c_int {
-    unsafe {
-        let c = &mut *ctxt;
 
-        if c.nodeNr >= c.nodeMax {
-            let new_max = if c.nodeMax == 0 { 4 } else { c.nodeMax * 2 };
-            let new_tab = allocator::xmlReallocImpl(
-                c.nodeTab as *mut c_void,
-                (new_max as usize) * size_of::<*mut _xmlNode>(),
-            ) as *mut *mut _xmlNode;
-            if new_tab.is_null() {
-                return -1;
-            }
-            c.nodeTab = new_tab;
-            c.nodeMax = new_max;
-        }
 
-        *c.nodeTab.add(c.nodeNr as usize) = node;
-        c.nodeNr += 1;
-        c.node = node;
-    }
-    0
-}
-
-/// Pop a node from the validation context's node stack.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid pointer.
-unsafe fn vctxt_pop_node(ctxt: *mut _xmlValidCtxt) {
-    unsafe {
-        let c = &mut *ctxt;
-        if c.nodeNr > 0 {
-            c.nodeNr -= 1;
-        }
-        if c.nodeNr > 0 {
-            c.node = *c.nodeTab.add((c.nodeNr - 1) as usize);
-        } else {
-            c.node = ptr::null_mut();
-        }
-    }
-}
-
-/// Get the DTD to validate against for a given document.
-///
-/// Returns the internal subset first, then the external subset.
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer or NULL.
-unsafe fn get_valid_dtd(doc: *mut _xmlDoc) -> *mut _xmlDtd {
-    if doc.is_null() {
-        return ptr::null_mut();
-    }
-    unsafe {
-        let d = &*doc;
-        if !d.intSubset.is_null() {
-            d.intSubset
-        } else {
-            d.extSubset
-        }
-    }
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // XML Name / NMTOKEN Character Classification
@@ -513,170 +409,13 @@ pub(crate) const fn is_xml_name_char(c: char) -> bool {
 // xmlValidateName / xmlValidateNames
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Validate whether `value` is a valid XML Name.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlValidateName(const xmlChar *value);
-/// ```
-///
-/// Returns 1 if valid, 0 if not.
-///
-/// # SAFETY
-///
-/// - `value` must be a valid null-terminated string or NULL.
-pub unsafe fn validate_name(value: *const xmlChar) -> c_int {
-    if value.is_null() {
-        return 0;
-    }
 
-    let s = unsafe { string::xmlstr_to_bytes(value) };
-    let s = core::str::from_utf8(s).unwrap_or("");
-
-    if s.is_empty() {
-        return 0;
-    }
-
-    let mut chars = s.chars();
-
-    // First character must be a NameStartChar
-    match chars.next() {
-        Some(c) if is_xml_name_start(c) => {}
-        _ => return 0,
-    }
-
-    // Remaining characters must be NameChars
-    for c in chars {
-        if !is_xml_name_char(c) {
-            return 0;
-        }
-    }
-
-    1
-}
-
-/// Validate whether `value` is a whitespace-separated list of XML Names.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlValidateNames(const xmlChar *value);
-/// ```
-///
-/// Returns 1 if valid, 0 if not.
-///
-/// # SAFETY
-///
-/// - `value` must be a valid null-terminated string or NULL.
-pub unsafe fn validate_names(value: *const xmlChar) -> c_int {
-    if value.is_null() {
-        return 0;
-    }
-
-    let s = unsafe { string::xmlstr_to_bytes(value) };
-    let s = core::str::from_utf8(s).unwrap_or("");
-
-    if s.is_empty() {
-        return 0;
-    }
-
-    for token in s.split_whitespace() {
-        if token.is_empty() {
-            return 0;
-        }
-        let mut chars = token.chars();
-        match chars.next() {
-            Some(c) if is_xml_name_start(c) => {}
-            _ => return 0,
-        }
-        for c in chars {
-            if !is_xml_name_char(c) {
-                return 0;
-            }
-        }
-    }
-
-    1
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlValidateNmtoken / xmlValidateNmtokens
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Validate whether `value` is a valid XML NMTOKEN.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlValidateNmtoken(const xmlChar *value);
-/// ```
-///
-/// An NMTOKEN is like a Name but the first character can also be a NameChar
-/// (not just a NameStartChar). Returns 1 if valid, 0 if not.
-///
-/// # SAFETY
-///
-/// - `value` must be a valid null-terminated string or NULL.
-pub unsafe fn validate_nmtoken(value: *const xmlChar) -> c_int {
-    if value.is_null() {
-        return 0;
-    }
 
-    let s = unsafe { string::xmlstr_to_bytes(value) };
-    let s = core::str::from_utf8(s).unwrap_or("");
-
-    if s.is_empty() {
-        return 0;
-    }
-
-    for c in s.chars() {
-        if !is_xml_name_char(c) {
-            return 0;
-        }
-    }
-
-    1
-}
-
-/// Validate whether `value` is a whitespace-separated list of XML NMTOKENs.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlValidateNmtokens(const xmlChar *value);
-/// ```
-///
-/// Returns 1 if valid, 0 if not.
-///
-/// # SAFETY
-///
-/// - `value` must be a valid null-terminated string or NULL.
-pub unsafe fn validate_nmtokens(value: *const xmlChar) -> c_int {
-    if value.is_null() {
-        return 0;
-    }
-
-    let s = unsafe { string::xmlstr_to_bytes(value) };
-    let s = core::str::from_utf8(s).unwrap_or("");
-
-    if s.is_empty() {
-        return 0;
-    }
-
-    for token in s.split_whitespace() {
-        if token.is_empty() {
-            return 0;
-        }
-        for c in token.chars() {
-            if !is_xml_name_char(c) {
-                return 0;
-            }
-        }
-    }
-
-    1
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlValidateAttributeValue
@@ -722,50 +461,6 @@ pub unsafe fn validate_attribute_value(atype: c_int, value: *const xmlChar) -> c
 // xmlValidateEnumeration
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Validate that `value` is one of the values in the enumeration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlValidateEnumeration(xmlValidCtxtPtr ctxt,
-///                            const xmlChar *value,
-///                            xmlEnumerationPtr tree);
-/// ```
-///
-/// Returns 1 if the value is in the enumeration, 0 otherwise.
-///
-/// # SAFETY
-///
-/// - `ctxt` may be NULL.
-/// - `value` must be a valid null-terminated string or NULL.
-/// - `tree` may be NULL (returns 0).
-pub unsafe fn validate_enumeration(
-    ctxt: *mut _xmlValidCtxt,
-    value: *const xmlChar,
-    tree: *mut _xmlEnumeration,
-) -> c_int {
-    if value.is_null() || tree.is_null() {
-        return 0;
-    }
-
-    let mut cur = tree;
-    while !cur.is_null() {
-        unsafe {
-            if string::xml_strcmp(value, (*cur).name) == 0 {
-                return 1;
-            }
-            cur = (*cur).next;
-        }
-    }
-
-    // Value not found in enumeration
-    unsafe {
-        let msg = string::xmlstr_to_string(value);
-        let err_msg = format!("Value '{}' is not a valid enumeration value\0", msg);
-        vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-    }
-    0
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlValidateNotationUse
@@ -822,184 +517,8 @@ pub unsafe fn validate_notation_use(
 // xmlValidateID / xmlValidateIDRef / xmlValidateIDRefs
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Validate an ID value: check that the value is a valid XML Name and
-/// that no duplicate ID values exist in the document.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlValidateID(xmlValidCtxtPtr ctxt,
-///                   xmlDocPtr doc,
-///                   xmlNodePtr node,
-///                   const xmlChar *value);
-/// ```
-///
-/// Returns 1 if the ID is valid, 0 otherwise.
-///
-/// # SAFETY
-///
-/// - `ctxt`, `doc`, `node`, `value` may be NULL.
-pub unsafe fn validate_id(
-    ctxt: *mut _xmlValidCtxt,
-    doc: *mut _xmlDoc,
-    node: *mut _xmlNode,
-    value: *const xmlChar,
-) -> c_int {
-    if value.is_null() || doc.is_null() {
-        return 0;
-    }
 
-    // First, check that the value is a valid XML Name
-    // UPSTREAM-PARITY: xmlValidateID uses xmlValidateNameValue semantics.
-    if unsafe { validate_name_value(value) } == 0 {
-        unsafe {
-            let msg = string::xmlstr_to_string(value);
-            let err_msg = format!("ID value '{}' is not a valid XML Name\0", msg);
-            vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-        }
-        return 0;
-    }
 
-    // Check for duplicate ID in the document's ID hash table
-    unsafe {
-        let doc_ref = &*doc;
-        if !doc_ref.ids.is_null() {
-            let existing = hash::hash_lookup(doc_ref.ids as *mut hash::HashTable, value);
-            if !existing.is_null() {
-                let msg = string::xmlstr_to_string(value);
-                let err_msg = format!("Duplicate ID value '{}'\0", msg);
-                vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-                return 0;
-            }
-        }
-    }
-
-    // Register the ID in the document's ID hash table
-    unsafe {
-        if (*doc).ids.is_null() {
-            (*doc).ids = hash::hash_create(0) as *mut c_void;
-        }
-        hash::hash_add_entry(
-            (*doc).ids as *mut hash::HashTable,
-            value,
-            node as *mut c_void,
-        );
-    }
-
-    1
-}
-
-/// Validate an IDREF value: check that the referenced ID exists in the document.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlValidateIDRef(xmlValidCtxtPtr ctxt,
-///                      xmlDocPtr doc,
-///                      xmlNodePtr node,
-///                      const xmlChar *value);
-/// ```
-///
-/// Returns 1 if the IDREF is valid (references a known ID), 0 otherwise.
-///
-/// # SAFETY
-///
-/// - `ctxt`, `doc`, `node`, `value` may be NULL.
-pub unsafe fn validate_id_ref(
-    ctxt: *mut _xmlValidCtxt,
-    doc: *mut _xmlDoc,
-    _node: *mut _xmlNode,
-    value: *const xmlChar,
-) -> c_int {
-    if value.is_null() || doc.is_null() {
-        return 0;
-    }
-
-    // Check that the value is a valid XML Name
-    // UPSTREAM-PARITY: xmlValidateIDRef uses xmlValidateNameValue semantics.
-    if unsafe { validate_name_value(value) } == 0 {
-        unsafe {
-            let msg = string::xmlstr_to_string(value);
-            let err_msg = format!("IDREF value '{}' is not a valid XML Name\0", msg);
-            vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-        }
-        return 0;
-    }
-
-    // Check if the referenced ID exists
-    unsafe {
-        let doc_ref = &*doc;
-        if doc_ref.ids.is_null()
-            || hash::hash_lookup(doc_ref.ids as *mut hash::HashTable, value).is_null()
-        {
-            // UPSTREAM-PARITY: Forward references are allowed during
-            // validation but are reported as warnings. The final check
-            // happens in xmlValidateDocumentFinal.
-            let msg = string::xmlstr_to_string(value);
-            let err_msg = format!("IDREF '{}' references an unknown ID\0", msg);
-            vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-            return 0;
-        }
-    }
-
-    1
-}
-
-/// Validate IDREFS (whitespace-separated list of IDREF values).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlValidateIDRefs(xmlValidCtxtPtr ctxt,
-///                       xmlDocPtr doc,
-///                       xmlNodePtr node,
-///                       const xmlChar *value);
-/// ```
-///
-/// Returns 1 if all IDREFs are valid, 0 otherwise.
-///
-/// # SAFETY
-///
-/// - `ctxt`, `doc`, `node`, `value` may be NULL.
-pub unsafe fn validate_id_refs(
-    ctxt: *mut _xmlValidCtxt,
-    doc: *mut _xmlDoc,
-    node: *mut _xmlNode,
-    value: *const xmlChar,
-) -> c_int {
-    if value.is_null() || doc.is_null() {
-        return 0;
-    }
-
-    let s = unsafe { string::xmlstr_to_bytes(value) };
-    let s = core::str::from_utf8(s).unwrap_or("");
-
-    if s.is_empty() {
-        return 0;
-    }
-
-    let mut valid = 1;
-    for token in s.split_whitespace() {
-        if token.is_empty() {
-            continue;
-        }
-        // Create a null-terminated xmlChar string for each token
-        let token_ptr = unsafe { string::bytes_to_xmlstr(token.as_bytes()) };
-        if token_ptr.is_null() {
-            valid = 0;
-            break;
-        }
-        let result = unsafe { validate_id_ref(ctxt, doc, node, token_ptr) };
-        unsafe {
-            allocator::xmlFreeImpl(token_ptr as *mut c_void);
-        }
-        if result == 0 {
-            valid = 0;
-        }
-    }
-
-    valid
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlValidateAttributeDecl
@@ -1736,101 +1255,6 @@ pub unsafe fn validate_root(ctxt: *mut _xmlValidCtxt, doc: *mut _xmlDoc) -> c_in
 // xmlValidateContent
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Validate the content of an element node against its content model.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlValidateContent(xmlValidCtxtPtr ctxt,
-///                        xmlNodePtr node,
-///                        xmlDocPtr doc);
-/// ```
-///
-/// Returns 1 if content is valid, 0 otherwise.
-///
-/// # SAFETY
-///
-/// - `ctxt`, `node`, `doc` may be NULL.
-pub unsafe fn validate_content(
-    ctxt: *mut _xmlValidCtxt,
-    node: *mut _xmlNode,
-    doc: *mut _xmlDoc,
-) -> c_int {
-    if node.is_null() || doc.is_null() || ctxt.is_null() {
-        return 0;
-    }
-
-    unsafe {
-        let n = &*node;
-        if n.type_ != XML_ELEMENT_NODE as c_int {
-            return 1;
-        }
-
-        let dtd = get_valid_dtd(doc);
-        if dtd.is_null() {
-            return 1;
-        }
-
-        let dtd_ref = &*dtd;
-        if dtd_ref.elements.is_null() {
-            return 1;
-        }
-
-        let elem_decl = hash::hash_lookup(dtd_ref.elements as *mut hash::HashTable, n.name);
-        if elem_decl.is_null() {
-            return 1;
-        }
-
-        let elem_decl_ref = &*(elem_decl as *mut _xmlElement);
-        if elem_decl_ref.content.is_null() {
-            return 1;
-        }
-
-        let elem_type = elem_decl_ref.etype as u32;
-        if elem_type == XML_ELEMENT_TYPE_EMPTY as u32 {
-            // Check no element children
-            let mut child = n.children;
-            while !child.is_null() {
-                if (*child).type_ == XML_ELEMENT_NODE as c_int {
-                    let name_str = string::xmlstr_to_string(n.name);
-                    let err_msg =
-                        format!("Element '{}' is EMPTY but has child elements\0", name_str);
-                    vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-                    return 0;
-                }
-                child = (*child).next;
-            }
-            return 1;
-        }
-
-        if elem_type == XML_ELEMENT_TYPE_ANY as u32 {
-            return 1;
-        }
-
-        // Collect child element names
-        let mut child_names: Vec<*const xmlChar> = Vec::new();
-        let mut child = n.children;
-        while !child.is_null() {
-            if (*child).type_ == XML_ELEMENT_NODE as c_int {
-                child_names.push((*child).name);
-            }
-            child = (*child).next;
-        }
-
-        let result = dtd::valid_content_model(elem_decl_ref.content, &child_names);
-        if result != dtd::ContentModelResult::Valid {
-            let name_str = string::xmlstr_to_string(n.name);
-            let err_msg = format!(
-                "Content model validation failed for element '{}'\0",
-                name_str
-            );
-            vctxt_error(ctxt, err_msg.as_ptr() as *const c_char);
-            0
-        } else {
-            1
-        }
-    }
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlIsMixedElement / xmlIsEmptyElement
@@ -1874,145 +1298,11 @@ pub unsafe fn is_mixed_element(doc: *mut _xmlDoc, name: *const xmlChar) -> c_int
     }
 }
 
-/// Check if an element is declared as EMPTY.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlIsEmptyElement(xmlDocPtr doc, const xmlChar *name);
-/// ```
-///
-/// Returns 1 if the element is declared EMPTY, 0 otherwise.
-///
-/// # SAFETY
-///
-/// - `doc`, `name` may be NULL.
-pub unsafe fn is_empty_element(doc: *mut _xmlDoc, name: *const xmlChar) -> c_int {
-    if doc.is_null() || name.is_null() {
-        return 0;
-    }
-
-    let dtd = unsafe { get_valid_dtd(doc) };
-    if dtd.is_null() {
-        return 0;
-    }
-
-    unsafe {
-        let dtd_ref = &*dtd;
-        if dtd_ref.elements.is_null() {
-            return 0;
-        }
-
-        let elem_decl = hash::hash_lookup(dtd_ref.elements as *mut hash::HashTable, name);
-        if elem_decl.is_null() {
-            return 0;
-        }
-
-        let elem_decl_ref = &*(elem_decl as *mut _xmlElement);
-        ((elem_decl_ref.etype as u32) == XML_ELEMENT_TYPE_EMPTY as u32) as c_int
-    }
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlValidateDtd
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Validate a DTD's declarations (element/attribute declarations).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlValidateDtd(xmlValidCtxtPtr ctxt,
-///                    xmlDocPtr doc,
-///                    xmlDtdPtr dtd);
-/// ```
-///
-/// Validates:
-/// - Attribute declarations (default values, enumeration values, notation refs)
-/// - Element content models reference only declared elements
-///
-/// Returns 1 if the DTD is valid, 0 otherwise.
-///
-/// # SAFETY
-///
-/// - `ctxt`, `doc`, `dtd` may be NULL.
-pub unsafe fn validate_dtd(
-    ctxt: *mut _xmlValidCtxt,
-    doc: *mut _xmlDoc,
-    dtd: *mut _xmlDtd,
-) -> c_int {
-    // UPSTREAM-PARITY (valid.c 2.15.3 `xmlValidateDtd`): validate the DOCUMENT
-    // against a separately-parsed DTD. The document's own subsets are replaced
-    // for the duration of the walk (`extSubset = dtd`, `intSubset = NULL`) and
-    // the id/ref tables are dropped so ID uniqueness is re-derived from this
-    // walk.
-    //
-    //     oldExt = doc->extSubset; oldInt = doc->intSubset;
-    //     doc->extSubset = dtd; doc->intSubset = NULL;
-    //     ret = xmlValidateRoot(ctxt, doc);
-    //     if (ret != 0) {
-    //         root = xmlDocGetRootElement(doc);
-    //         ret = xmlValidateElement(ctxt, doc, root);
-    //         ret &= xmlValidateDocumentFinal(ctxt, doc);
-    //     }
-    //
-    // Note what upstream does NOT do here: validate the DTD's own declarations.
-    // That is `xmlValidateDtdFinal`, which the document path
-    // (`xmlValidateDocumentInternal`) calls and this entry point does not —
-    // running it here marked perfectly valid documents invalid.
-    if ctxt.is_null() || dtd.is_null() || doc.is_null() {
-        return 0;
-    }
-
-    let c = unsafe { &mut *ctxt };
-    c.doc = doc;
-    c.valid = 1;
-
-    unsafe {
-        let d = &mut *doc;
-        let old_ext = d.extSubset;
-        let old_int = d.intSubset;
-        d.extSubset = dtd;
-        d.intSubset = ptr::null_mut();
-        if !d.ids.is_null() {
-            free_id_table(d.ids as *mut hash::HashTable);
-            d.ids = ptr::null_mut();
-        }
-        if !d.refs.is_null() {
-            free_ref_table(d.refs as *mut hash::HashTable);
-            d.refs = ptr::null_mut();
-        }
-
-        let mut root = d.children;
-        while !root.is_null() {
-            if (*root).type_ == XML_ELEMENT_NODE as c_int {
-                break;
-            }
-            root = (*root).next;
-        }
-
-        let mut ret = validate_root(ctxt, doc);
-        if ret != 0 && !root.is_null() {
-            // validate_element recurses; a 0 return marks the doc invalid but
-            // all errors are still reported through the vctxt handlers.
-            ret = validate_element(ctxt, doc, root);
-            ret &= validate_document_final(ctxt, doc);
-        }
-
-        d.extSubset = old_ext;
-        d.intSubset = old_int;
-        if !d.ids.is_null() {
-            free_id_table(d.ids as *mut hash::HashTable);
-            d.ids = ptr::null_mut();
-        }
-        if !d.refs.is_null() {
-            free_ref_table(d.refs as *mut hash::HashTable);
-            d.refs = ptr::null_mut();
-        }
-
-        ret
-    }
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlValidateDtdFinal
@@ -2262,7 +1552,7 @@ const fn utf8_char_len(lead: u8) -> usize {
 ///
 /// Returns the offset of the first byte past the name; equals `start` when
 /// nothing was consumed.
-unsafe fn scan_name_offsets(bytes: &[u8], start: usize, flags: u32) -> usize {
+fn scan_name_offsets(bytes: &[u8], start: usize, flags: u32) -> usize {
     let stop = if flags & XML_SCAN_NC != 0 {
         Some(b':')
     } else {
@@ -2314,38 +1604,6 @@ unsafe fn scan_name_offsets(bytes: &[u8], start: usize, flags: u32) -> usize {
     i
 }
 
-/// Modern 2-arg form, upstream tree.c `xmlValidateNCName(value, space)`.
-///
-/// # SAFETY
-///
-/// - `value` must be a valid null-terminated string or NULL.
-pub unsafe fn validate_ncname(value: *const xmlChar, space: c_int) -> c_int {
-    if value.is_null() {
-        return -1;
-    }
-    let bytes = string::xmlstr_to_bytes(value);
-    let mut start = 0usize;
-    if space != 0 {
-        while start < bytes.len() && is_blank_byte(bytes[start]) {
-            start += 1;
-        }
-    }
-    let end = scan_name_offsets(bytes, start, XML_SCAN_NC);
-    if end == start {
-        return 1;
-    }
-    let mut end2 = end;
-    if space != 0 {
-        while end2 < bytes.len() && is_blank_byte(bytes[end2]) {
-            end2 += 1;
-        }
-    }
-    if end2 == bytes.len() {
-        0
-    } else {
-        1
-    }
-}
 
 /// Modern 2-arg form, upstream tree.c `xmlValidateQName(value, space)`.
 ///
@@ -2387,76 +1645,7 @@ pub unsafe fn validate_qname(value: *const xmlChar, space: c_int) -> c_int {
     }
 }
 
-/// Modern 2-arg form, upstream tree.c `xmlValidateName(value, space)`.
-///
-/// NOTE: this is the CURRENT oracle ABI — since libxml2 2.12 the symbol
-/// carries a second `int space` parameter (tree.c) and inverted return
-/// semantics (0 valid / 1 invalid / -1 NULL). The pre-2.12 1-arg form is
-/// gone from the DSO; the 1-arg semantics live on as xmlValidateNameValue.
-///
-/// # SAFETY
-///
-/// - `value` must be a valid null-terminated string or NULL.
-pub unsafe fn validate_name_space(value: *const xmlChar, space: c_int) -> c_int {
-    if value.is_null() {
-        return -1;
-    }
-    let bytes = string::xmlstr_to_bytes(value);
-    let mut start = 0usize;
-    if space != 0 {
-        while start < bytes.len() && is_blank_byte(bytes[start]) {
-            start += 1;
-        }
-    }
-    let end = scan_name_offsets(bytes, start, 0);
-    if end == start {
-        return 1;
-    }
-    let mut end2 = end;
-    if space != 0 {
-        while end2 < bytes.len() && is_blank_byte(bytes[end2]) {
-            end2 += 1;
-        }
-    }
-    if end2 == bytes.len() {
-        0
-    } else {
-        1
-    }
-}
 
-/// Modern 2-arg form, upstream tree.c `xmlValidateNMToken(value, space)`.
-///
-/// # SAFETY
-///
-/// - `value` must be a valid null-terminated string or NULL.
-pub unsafe fn validate_nmtoken_space(value: *const xmlChar, space: c_int) -> c_int {
-    if value.is_null() {
-        return -1;
-    }
-    let bytes = string::xmlstr_to_bytes(value);
-    let mut start = 0usize;
-    if space != 0 {
-        while start < bytes.len() && is_blank_byte(bytes[start]) {
-            start += 1;
-        }
-    }
-    let end = scan_name_offsets(bytes, start, XML_SCAN_NMTOKEN);
-    if end == start {
-        return 1;
-    }
-    let mut end2 = end;
-    if space != 0 {
-        while end2 < bytes.len() && is_blank_byte(bytes[end2]) {
-            end2 += 1;
-        }
-    }
-    if end2 == bytes.len() {
-        0
-    } else {
-        1
-    }
-}
 
 /// 1-arg form, upstream valid.c `xmlValidate*ValueInternal(value, flags)`.
 /// Returns 1 if valid, 0 if not (including NULL / empty).
@@ -2507,41 +1696,9 @@ unsafe fn validate_values_internal(value: *const xmlChar, flags: u32) -> c_int {
     }
 }
 
-/// Upstream `xmlValidateNameValue(value)` — 1 if valid, 0 otherwise.
-///
-/// # SAFETY
-///
-/// - `value` must be a valid null-terminated string or NULL.
-pub unsafe fn validate_name_value(value: *const xmlChar) -> c_int {
-    validate_value_internal(value, 0)
-}
 
-/// Upstream `xmlValidateNamesValue(value)` — 1 if valid, 0 otherwise.
-///
-/// # SAFETY
-///
-/// - `value` must be a valid null-terminated string or NULL.
-pub unsafe fn validate_names_value(value: *const xmlChar) -> c_int {
-    validate_values_internal(value, 0)
-}
 
-/// Upstream `xmlValidateNmtokenValue(value)` — 1 if valid, 0 otherwise.
-///
-/// # SAFETY
-///
-/// - `value` must be a valid null-terminated string or NULL.
-pub unsafe fn validate_nmtoken_value(value: *const xmlChar) -> c_int {
-    validate_value_internal(value, XML_SCAN_NMTOKEN)
-}
 
-/// Upstream `xmlValidateNmtokensValue(value)` — 1 if valid, 0 otherwise.
-///
-/// # SAFETY
-///
-/// - `value` must be a valid null-terminated string or NULL.
-pub unsafe fn validate_nmtokens_value(value: *const xmlChar) -> c_int {
-    validate_values_internal(value, XML_SCAN_NMTOKEN)
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // DTD description lookups (upstream valid.c xmlGetDtd*Desc)
@@ -2957,60 +2114,6 @@ pub unsafe fn add_ref(
     }
 }
 
-/// Upstream `xmlRemoveRef(doc, attr)` — removes the attribute's IDREF
-/// entry. Returns 0 on success, -1 otherwise.
-///
-/// # SAFETY
-///
-/// - `doc`/`attr` must be valid pointers or NULL.
-pub unsafe fn remove_ref(doc: *mut _xmlDoc, attr: *mut _xmlAttr) -> c_int {
-    // UPSTREAM-PARITY (valid.c 2.9.14 xmlRemoveRef): the attribute's value
-    // names its list; the walk removes the first entry made for `attr`, and
-    // an emptied list leaves the table.
-    struct Target {
-        list: *mut crate::libxml2::xml::list::List,
-        attr: *mut _xmlAttr,
-    }
-
-    extern "C" fn walk_remove_ref(data: *mut c_void, user: *mut c_void) -> c_int {
-        // SAFETY: list_walk passes an xmlRef of the list and the Target.
-        unsafe {
-            let target = &*(user as *const Target);
-            if (*data.cast::<_xmlRef>()).attr == target.attr {
-                crate::libxml2::xml::list::list_remove_first(target.list, data);
-                return 0;
-            }
-        }
-        1
-    }
-
-    if doc.is_null() || attr.is_null() {
-        return -1;
-    }
-    unsafe {
-        let table = (*doc).refs as *mut hash::HashTable;
-        if table.is_null() {
-            return -1;
-        }
-        let id =
-            crate::libxml2::abi::exports_treedump::xmlNodeListGetString(doc, (*attr).children, 1);
-        if id.is_null() {
-            return -1;
-        }
-        let list = hash::hash_lookup(table, id).cast::<crate::libxml2::xml::list::List>();
-        if list.is_null() {
-            allocator::xmlFreeImpl(id.cast());
-            return -1;
-        }
-        let mut target = Target { list, attr };
-        crate::libxml2::xml::list::list_walk(list, Some(walk_remove_ref), (&raw mut target).cast());
-        if crate::libxml2::xml::list::list_empty(list) != 0 {
-            hash::hash_remove_entry(table, id, Some(free_ref_table_entry));
-        }
-        allocator::xmlFreeImpl(id.cast());
-        0
-    }
-}
 
 /// Upstream `xmlAddIDSafe(attr, value)` (2.13+): add an ID without a
 /// validation context. Returns 1 on success, 0 if the ID already exists,
@@ -3070,26 +2173,6 @@ pub unsafe fn get_id(doc: *mut _xmlDoc, id: *const xmlChar) -> *mut _xmlAttr {
     }
 }
 
-/// Upstream `xmlGetRefs(doc, ID)`: returns the list of references for an ID.
-///
-/// # SAFETY
-///
-/// - `doc`/`ID` must be valid pointers or NULL.
-pub unsafe fn get_refs(
-    doc: *mut _xmlDoc,
-    id: *const xmlChar,
-) -> *mut crate::libxml2::xml::list::List {
-    unsafe {
-        if doc.is_null() || id.is_null() {
-            return ptr::null_mut();
-        }
-        let table = (*doc).refs as *mut hash::HashTable;
-        if table.is_null() {
-            return ptr::null_mut();
-        }
-        hash::hash_lookup(table, id) as *mut crate::libxml2::xml::list::List
-    }
-}
 
 /// Upstream `xmlIsID(doc, elem, attr)`: is this attribute an ID? Handles the
 /// HTML special cases (id attribute; name attribute on `<a>`) and the DTD
@@ -3465,31 +2548,6 @@ pub unsafe fn validate_element_decl(
     }
 }
 
-/// Upstream `xmlValidateNotationDecl(ctxt, doc, nota)`: modern libxml2 has
-/// no validity constraint on notation declarations and returns 1 always
-/// (verified by disassembly of the system DSO: `mov $1,%eax; ret`).
-///
-/// # SAFETY
-///
-/// - `_ctxt`, `_doc`, `_nota` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub const unsafe fn validate_notation_decl(
-    _ctxt: *mut _xmlValidCtxt,
-    _doc: *mut _xmlDoc,
-    _nota: *mut _xmlNotation,
-) -> c_int {
-    1
-}
 
 /// Upstream `xmlValidateAttributeValueInternal(doc, type, value)`
 /// (valid.c, libxml2 2.9.14): the syntax check of a value against its
@@ -4939,7 +3997,7 @@ pub unsafe fn free_content_model_nfa(nfa: *mut ContentModelNfa) {
 }
 
 /// Epsilon closure of a state set.
-unsafe fn eps_closure(nfa: &ContentModelNfa, states: &[u32]) -> Vec<u32> {
+fn eps_closure(nfa: &ContentModelNfa, states: &[u32]) -> Vec<u32> {
     let mut out = states.to_vec();
     let mut stack = states.to_vec();
     while let Some(s) = stack.pop() {
@@ -4963,17 +4021,12 @@ unsafe fn eps_closure(nfa: &ContentModelNfa, states: &[u32]) -> Vec<u32> {
 ///   (from `build_content_nfa`) that outlives the returned exec; the caller
 ///   must free the returned `ContentModelExec` with `free_content_exec`.
 unsafe fn new_content_exec(nfa: *mut ContentModelNfa) -> *mut ContentModelExec {
-    unsafe {
-        let exec = allocator::xmlMallocImpl(size_of::<ContentModelExec>()) as *mut ContentModelExec;
-        if exec.is_null() {
-            return ptr::null_mut();
-        }
-        let cur = eps_closure(&*nfa, &[(*nfa).start]);
-        ptr::write(&mut (*exec).nfa, nfa);
-        ptr::write(&mut (*exec).current, cur);
-        ptr::write(&mut (*exec).status, 0);
-        exec
-    }
+    let cur = unsafe { eps_closure(&*nfa, &[(*nfa).start]) };
+    Box::into_raw(Box::new(ContentModelExec {
+        nfa,
+        current: cur,
+        status: 0,
+    }))
 }
 
 /// Free an exec context.
@@ -4981,16 +4034,11 @@ unsafe fn new_content_exec(nfa: *mut ContentModelNfa) -> *mut ContentModelExec {
 /// # Safety
 ///
 /// - `exec` must be NULL or a pointer previously returned by
-///   `new_content_exec`; the `current` state set is dropped in place and the
-///   struct is freed, leaving `exec` dangling. The referenced NFA is not
-///   freed.
+///   `new_content_exec`; the struct is dropped and freed, leaving `exec`
+///   dangling. The referenced NFA is not freed.
 unsafe fn free_content_exec(exec: *mut ContentModelExec) {
-    if exec.is_null() {
-        return;
-    }
-    unsafe {
-        ptr::drop_in_place(&mut (*exec).current);
-        allocator::xmlFreeImpl(exec as *mut c_void);
+    if !exec.is_null() {
+        drop(unsafe { Box::from_raw(exec) });
     }
 }
 

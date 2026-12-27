@@ -124,16 +124,9 @@ struct FormatNumberInfo {
     is_multiplier_set: bool,
     /// Mirrors upstream `_xsltFormatNumberInfo.is_negative_pattern` (set but
     /// not read by `xsltFormatNumberConversion`; kept for fidelity).
-    #[allow(dead_code)]
     is_negative_pattern: bool,
 }
 
-/// NUL-terminated default decimal-format characters (upstream
-/// `xsltNewDecimalFormat`, xslt.c). These are the fallback values used when
-/// `self` is NULL or a field is NULL — the same characters upstream's
-/// default `xsltDecimalFormat` carries.
-#[allow(dead_code)]
-static DEF_DIGIT: [u8; 2] = *b"#\0";
 static DEF_PATTERN_SEP: [u8; 2] = *b";\0";
 static DEF_MINUS: [u8; 2] = *b"-\0";
 static DEF_INFINITY: [u8; 9] = *b"Infinity\0";
@@ -298,7 +291,7 @@ unsafe fn pre_suffix(
 
 /// Encode a Unicode code point as UTF-8 (upstream `xsltCopyCharMultiByte`).
 /// Returns the number of bytes written (0 for invalid code points).
-const unsafe fn encode_utf8(out: &mut [u8], val: u32) -> usize {
+const fn encode_utf8(out: &mut [u8], val: u32) -> usize {
     {
         if val < 0x80 {
             out[0] = val as u8;
@@ -353,7 +346,7 @@ unsafe fn get_utf8_char(p: *const xmlChar, len: &mut c_int) -> c_int {
 ///   call to `encode_utf8`, which writes at most 4 bytes, so each buffer
 ///   passed to it (`gbuf`, `cb`) must be at least 4 bytes long.
 /// - `out` must be a valid byte vector owned by the caller.
-unsafe fn number_format_decimal(
+fn number_format_decimal(
     out: &mut Vec<u8>,
     mut number: f64,
     digit_zero: u32,
@@ -361,7 +354,7 @@ unsafe fn number_format_decimal(
     digits_per_group: c_int,
     grouping_char: u32,
 ) {
-    unsafe {
+    {
         let mut stack: Vec<u8> = Vec::new();
         let mut gbuf = [0u8; 4];
         let g_len = if grouping_char != 0 {
@@ -399,7 +392,7 @@ unsafe fn number_format_decimal(
 /// Emit a transform error message through the XSLT error machinery with the
 /// same observable output upstream produces (message without a trailing
 /// newline; the error channel appends one).
-unsafe fn emit_transform_error(msg: &[u8]) {
+fn emit_transform_error(msg: &[u8]) {
     {
         let mut buf = msg.to_vec();
         buf.push(0);
@@ -1087,7 +1080,7 @@ mod tests {
     /// - The conversion writes a heap-allocated NUL-terminated string into
     ///   `result`, which is read through `unsafe_bytes` and freed with
     ///   `free_str` exactly once.
-    unsafe fn to_string(number: f64, format: &[u8]) -> String {
+    fn to_string(number: f64, format: &[u8]) -> String {
         unsafe {
             let mut fmt = format.to_vec();
             fmt.push(0);

@@ -188,31 +188,13 @@ unsafe fn encoding_handler(
     crate::libxml2::xml::encoding::xmlFindCharEncodingHandler(encoding)
 }
 
-/// `xmlSaveCtxt *xmlSaveToFd(int fd, const char *encoding, int options)`.
-///
-/// # SAFETY
-///
-/// - `fd` must be a valid open file descriptor.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveToFd(
-    fd: c_int,
-    encoding: *const c_char,
-    options: c_int,
-) -> *mut _xmlSaveCtxt {
-    crate::libxml2::c_heap(|| {
-        let enc = unsafe { encoding_handler(encoding) };
-        let out = io::output_buffer_create_fd(fd, enc);
-        unsafe { save_ctxt_new(out, options, encoding) }
-    })
-}
 
 /// `xmlSaveCtxt *xmlSaveToFilename(const char *filename, const char *encoding, int options)`.
 ///
 /// # SAFETY
 ///
 /// - `filename` must be a valid NUL-terminated path.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveToFilename(
+pub unsafe fn xmlSaveToFilename(
     filename: *const c_char,
     encoding: *const c_char,
     options: c_int,
@@ -227,23 +209,6 @@ pub unsafe extern "C" fn xmlSaveToFilename(
     })
 }
 
-/// `xmlSaveCtxt *xmlSaveToBuffer(xmlBuffer *buffer, const char *encoding, int options)`.
-///
-/// # SAFETY
-///
-/// - `buffer` must be a valid `_xmlBuffer`.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveToBuffer(
-    buffer: *mut crate::libxml2::abi::structs::_xmlBuffer,
-    encoding: *const c_char,
-    options: c_int,
-) -> *mut _xmlSaveCtxt {
-    crate::libxml2::c_heap(|| {
-        let enc = unsafe { encoding_handler(encoding) };
-        let out = io::output_buffer_create_buffer(buffer, enc);
-        unsafe { save_ctxt_new(out, options, encoding) }
-    })
-}
 
 /// `xmlSaveCtxt *xmlSaveToIO(xmlOutputWriteCallback iowrite, xmlOutputCloseCallback ioclose, void *ioctx, const char *encoding, int options)`.
 ///
@@ -376,121 +341,9 @@ pub unsafe extern "C" fn xmlSaveClose(ctxt: *mut _xmlSaveCtxt) -> c_int {
     })
 }
 
-/// `xmlParserErrors xmlSaveFinish(xmlSaveCtxt *ctxt)` — flush, close, free;
-/// returns an xmlParserErrors code (XML_ERR_OK on success).
-///
-/// # UPSTREAM-PARITY
-///
-/// Upstream xmlSaveFinish returns `xmlOutputBufferClose(ctxt->buf)`'s error
-/// code (negated when negative), i.e. XML_ERR_OK (0) on success.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid save context; it is freed by this call.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveFinish(ctxt: *mut _xmlSaveCtxt) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if ctxt.is_null() {
-            return -1;
-        }
-        let ret = if (*ctxt).buf.is_null() {
-            -1
-        } else {
-            io::output_buffer_close((*ctxt).buf)
-        };
-        if !(*ctxt).indent.is_null() {
-            libc::free((*ctxt).indent as *mut libc::c_void);
-        }
-        if !(*ctxt).encoding.is_null() {
-            xmlFreeImpl((*ctxt).encoding as *mut core::ffi::c_void);
-        }
-        libc::free(ctxt as *mut libc::c_void);
-        if ret < 0 {
-            -ret
-        } else {
-            0
-        }
-    })
-}
 
-/// `int xmlSaveSetIndentString(xmlSaveCtxt *ctxt, const char *indent)`.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid save context.
-/// - `indent` must be a valid NUL-terminated string or NULL (reset to
-///   default).
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveSetIndentString(
-    ctxt: *mut _xmlSaveCtxt,
-    indent: *const c_char,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        // UPSTREAM-PARITY: xmlSaveSetIndentString rejects NULL/empty/overlong
-        // indents (xmlsave.c 2.15: (ctxt==NULL)||(indent==NULL) -> -1,
-        // len<=0 || len>MAX_INDENT -> -1).
-        if ctxt.is_null() || indent.is_null() {
-            return -1;
-        }
-        let len = libc::strlen(indent) as usize;
-        if len == 0 || len > 60 {
-            return -1;
-        }
-        if !(*ctxt).indent.is_null() {
-            libc::free((*ctxt).indent as *mut libc::c_void);
-            (*ctxt).indent = ptr::null_mut();
-        }
-        let copy = libc::malloc(len + 1) as *mut xmlChar;
-        if copy.is_null() {
-            return -1;
-        }
-        libc::memcpy(
-            copy as *mut libc::c_void,
-            indent as *const libc::c_void,
-            len + 1,
-        );
-        (*ctxt).indent = copy;
-        0
-    })
-}
 
-/// `int xmlSaveSetEscape(xmlSaveCtxt *ctxt, xmlCharEncodingOutputFunc escape)`.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid save context.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveSetEscape(
-    ctxt: *mut _xmlSaveCtxt,
-    escape: Option<xmlCharEncodingOutputFunc>,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if ctxt.is_null() {
-            return -1;
-        }
-        (*ctxt).escape = escape;
-        0
-    })
-}
 
-/// `int xmlSaveSetAttrEscape(xmlSaveCtxt *ctxt, xmlCharEncodingOutputFunc escape)`.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid save context.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveSetAttrEscape(
-    ctxt: *mut _xmlSaveCtxt,
-    escape: Option<xmlCharEncodingOutputFunc>,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if ctxt.is_null() {
-            return -1;
-        }
-        (*ctxt).attrEscape = escape;
-        0
-    })
-}
 
 /// Wrap an existing output buffer in a save context (candidate-internal;
 /// does not close the buffer on allocation failure — upstream xmlSaveFormatFileTo
@@ -574,21 +427,6 @@ pub unsafe extern "C" fn xmlSaveFormatFileTo(
     })
 }
 
-/// `int xmlSaveFileTo(xmlOutputBufferPtr buf, xmlDocPtr cur, const char *encoding)`
-/// — upstream xmlsave.c delegates to xmlSaveFormatFileTo(buf, cur, encoding, 0).
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid output buffer (closed by this call).
-/// - `cur` must be a valid document.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveFileTo(
-    buf: *mut _xmlOutputBuffer,
-    cur: *mut _xmlDoc,
-    encoding: *const c_char,
-) -> c_int {
-    crate::libxml2::c_heap(|| unsafe { xmlSaveFormatFileTo(buf, cur, encoding, 0) })
-}
 
 #[cfg(test)]
 mod tests {

@@ -97,11 +97,6 @@ use crate::libxml2::abi::types::xmlChar;
 /// Default initial capacity for the dictionary.
 const DICT_INIT_SIZE: usize = 64;
 
-/// Maximum load factor numerator (upstream uses 0.75 ≈ 3/4).
-#[allow(dead_code)]
-const MAX_LOAD_NUM: usize = 3;
-#[allow(dead_code)]
-const MAX_LOAD_DEN: usize = 4;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Internal Types
@@ -118,7 +113,6 @@ struct DictEntry {
     /// Length of the string (excluding null terminator).
     len: usize,
     /// Hash of the string.
-    #[allow(dead_code)]
     hash: u64,
 }
 
@@ -328,42 +322,6 @@ pub fn dict_create() -> *mut Dict {
     Box::into_raw(dict)
 }
 
-/// Create a sub-dictionary that shares strings with its parent.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlDictPtr xmlDictCreateSub(xmlDictPtr parent);
-/// ```
-///
-/// A sub-dictionary uses the parent's string table but maintains its own
-/// reference counts. Strings looked up in the sub-dictionary that exist
-/// in the parent are shared (the sub-dictionary increments the refcount).
-///
-/// Returns a pointer to the newly created sub-dictionary, or NULL on failure.
-///
-/// # SAFETY
-///
-/// - `parent` must be a valid pointer to a Dict, or NULL.
-pub unsafe fn dict_create_sub(parent: *mut Dict) -> *mut Dict {
-    if parent.is_null() {
-        return dict_create();
-    }
-
-    // 2.9.14's xmlDictCreateSub starts with xmlDictCreate, which draws.
-    xml_random();
-    let sub = Box::new(Dict {
-        table: DictTable::new(),
-        entries: Vec::with_capacity(DICT_INIT_SIZE),
-        active_count: 0,
-        limit: 0,
-        parent: Some(DictRef { ptr: parent }),
-        is_sub: true,
-        ref_count: AtomicU32::new(1),
-    });
-
-    Box::into_raw(sub)
-}
 
 /// Look up a string in the dictionary, adding it if not found.
 ///
@@ -468,56 +426,6 @@ pub unsafe fn dict_lookup(dict: *mut Dict, name: *const xmlChar, len: c_int) -> 
     data_copy as *const xmlChar
 }
 
-/// Check if a string exists in the dictionary without adding it.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// const xmlChar *xmlDictExists(xmlDictPtr dict, const xmlChar *name, int len);
-/// ```
-///
-/// Returns a pointer to the interned string if found, or NULL if not found.
-///
-/// # SAFETY
-///
-/// - `dict` must be a valid pointer to a Dict, or NULL.
-/// - `name` must be a valid pointer to a null-terminated string (if len < 0)
-///   or a buffer of at least `len` bytes (if len >= 0).
-pub unsafe fn dict_exists(dict: *mut Dict, name: *const xmlChar, len: c_int) -> *const xmlChar {
-    if dict.is_null() || name.is_null() {
-        return ptr::null();
-    }
-
-    let dict_ref = unsafe { &*dict };
-
-    let s_len = if len < 0 {
-        unsafe { crate::libxml2::abi::exports_xml2::xmlStrlen(name) as usize }
-    } else {
-        len as usize
-    };
-
-    if s_len == 0 {
-        return ptr::null();
-    }
-
-    let hash = hash_xml_str(name, s_len);
-
-    if let Some(found) = dict_ref.find_entry(hash, name, s_len) {
-        let entry = &dict_ref.entries[found];
-        return entry.data as *const xmlChar;
-    }
-
-    // Check parent
-    if let Some(ref parent_ref) = dict_ref.parent {
-        let parent = unsafe { &*parent_ref.ptr };
-        if let Some(found) = parent.find_entry(hash, name, s_len) {
-            let entry = &parent.entries[found];
-            return entry.data as *const xmlChar;
-        }
-    }
-
-    ptr::null()
-}
 
 /// Whether `s` is one of this dictionary's interned strings (walking the
 /// parent chain for sub-dictionaries).
@@ -554,22 +462,6 @@ pub unsafe fn dict_owns(dict: *mut Dict, s: *const xmlChar) -> bool {
     false
 }
 
-/// Get the number of entries in the dictionary.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlDictSize(xmlDictPtr dict);
-/// ```
-///
-/// Returns the number of active entries, or -1 if dict is NULL.
-pub const fn dict_size(dict: *const Dict) -> c_int {
-    if dict.is_null() {
-        return -1;
-    }
-    let dict_ref = unsafe { &*dict };
-    dict_ref.active_count as c_int
-}
 
 /// Free a dictionary and all its interned strings.
 ///
@@ -634,22 +526,6 @@ pub fn dict_set_limit(dict: *mut Dict, limit: usize) -> usize {
     prev
 }
 
-/// Get the current number of entries in the dictionary.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// size_t xmlDictGetUsage(xmlDictPtr dict);
-/// ```
-///
-/// Returns the number of active entries.
-pub fn dict_get_usage(dict: *mut Dict) -> usize {
-    if dict.is_null() {
-        return 0;
-    }
-    let dict_ref = unsafe { &*dict };
-    dict_ref.active_count
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Internal Methods

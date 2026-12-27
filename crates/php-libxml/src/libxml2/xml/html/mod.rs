@@ -37,9 +37,9 @@ use core::ffi::c_void;
 use core::mem::size_of;
 use core::ptr;
 use core::slice;
-use std::os::raw::{c_char, c_int, c_long};
+use std::os::raw::{c_char, c_int};
 
-use crate::libxml2::abi::allocator::{xmlFreeImpl, xmlMallocZero, xmlReallocImpl};
+use crate::libxml2::abi::allocator::{xmlFreeImpl, xmlReallocImpl};
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::xmlDocProperties::XML_DOC_WELLFORMED;
 use crate::libxml2::abi::types::xmlElementType::*;
@@ -85,16 +85,16 @@ pub(crate) struct HtmlParserCtxt {
     /// `ctxt->charset` is ISO-8859-1: xmlNextChar passed an ill-formed
     /// UTF-8 sequence.
     charset_latin1: bool,
-    /// Input buffer (the HTML source)
-    pub(crate) input: *mut u8,
+    /// Input buffer (the HTML source, owned in safe Rust memory)
+    pub(crate) input: Vec<u8>,
+    /// Whether an input buffer was attached to this context (distinguishes
+    /// "empty document" from "no document ever attached").
+    pub(crate) has_input: bool,
     /// Current position in input
     pub(crate) input_pos: usize,
-    /// Total input length
-    pub(crate) input_len: usize,
     /// Line number tracking
     pub(crate) line: c_int,
     /// Error flag
-    #[allow(dead_code)]
     pub(crate) err: bool,
     /// Filename (for file parsing)
     pub(crate) filename: *mut c_char,
@@ -139,9 +139,6 @@ pub(crate) struct HtmlParserCtxt {
     pub(crate) input_encoding: Option<Vec<u8>>,
     /// An input decoder is installed (`ctxt->input->buf->encoder`).
     pub(crate) decoder_installed: bool,
-    /// The input after a switch: the bytes read so far, then the rest
-    /// converted to UTF-8. `input` points into it.
-    pub(crate) switched_input: Vec<u8>,
 }
 
 impl HtmlParserCtxt {
@@ -156,9 +153,9 @@ impl HtmlParserCtxt {
             node_tab: Vec::new(),
             disable_sax: false,
             charset_latin1: false,
-            input: ptr::null_mut(),
+            input: Vec::new(),
+            has_input: false,
             input_pos: 0,
-            input_len: 0,
             line: 1,
             err: false,
             filename: ptr::null_mut(),
@@ -174,113 +171,39 @@ impl HtmlParserCtxt {
             charset_pending: false,
             input_encoding: None,
             decoder_installed: false,
-            switched_input: Vec::new(),
         }
     }
 
     /// Peek at the next byte without consuming it.
-    ///
-    /// # Safety
-    ///
-    /// - `self.input` must be non-NULL and point to a valid allocation of at
-    ///   least `self.input_len` bytes; the read at `self.input_pos` is
-    ///   bounds-checked against `self.input_len` before dereferencing.
     fn peek(&self) -> Option<u8> {
-        if self.input_pos < self.input_len {
-            unsafe { Some(*self.input.add(self.input_pos)) }
-        } else {
-            None
-        }
+        self.input.get(self.input_pos).copied()
     }
 
     /// The input byte at `pos`, 0 past the end.
     fn byte_at(&self, pos: usize) -> u8 {
-        if pos < self.input_len {
-            // SAFETY: `input` holds `input_len` bytes (see `peek`).
-            unsafe { *self.input.add(pos) }
-        } else {
-            0
-        }
+        self.input.get(pos).copied().unwrap_or(0)
     }
 
     /// Peek ahead `n` bytes.
-    ///
-    /// # Safety
-    ///
-    /// - `self.input` must be non-NULL and point to a valid allocation of at
-    ///   least `self.input_len` bytes; the read at `self.input_pos + offset`
-    ///   is bounds-checked against `self.input_len` before dereferencing, so
-    ///   `offset` must not be large enough to overflow `usize` when added to
-    ///   `self.input_pos`.
     fn peek_at(&self, offset: usize) -> Option<u8> {
-        let pos = self.input_pos + offset;
-        if pos < self.input_len {
-            unsafe { Some(*self.input.add(pos)) }
-        } else {
-            None
-        }
+        self.input_pos
+            .checked_add(offset)
+            .and_then(|pos| self.input.get(pos).copied())
     }
 
     /// Consume and return the next byte.
-    ///
-    /// # Safety
-    ///
-    /// - `self.input` must be non-NULL and point to a valid allocation of at
-    ///   least `self.input_len` bytes; the read at `self.input_pos` is
-    ///   bounds-checked against `self.input_len` before dereferencing.
     fn next(&mut self) -> Option<u8> {
-        if self.input_pos < self.input_len {
-            let ch = unsafe { *self.input.add(self.input_pos) };
-            self.input_pos += 1;
-            if ch == b'\n' {
-                self.line += 1;
-            }
-            Some(ch)
-        } else {
-            None
+        let ch = self.input.get(self.input_pos).copied()?;
+        self.input_pos += 1;
+        if ch == b'\n' {
+            self.line += 1;
         }
+        Some(ch)
     }
 
-    /// Skip bytes while the predicate returns true.
-    fn skip_while<F: Fn(u8) -> bool>(&mut self, f: F) {
-        while let Some(ch) = self.peek() {
-            if f(ch) {
-                self.next();
-            } else {
-                break;
-            }
-        }
-    }
 
-    /// Skip ASCII whitespace.
-    fn skip_whitespace(&mut self) {
-        self.skip_while(|ch| ch == b' ' || ch == b'\t' || ch == b'\n' || ch == b'\r');
-    }
 
-    /// Check if we've reached end of input.
-    const fn is_eof(&self) -> bool {
-        self.input_pos >= self.input_len
-    }
 
-    /// Read a sequence of bytes while the predicate returns true.
-    ///
-    /// # Safety
-    ///
-    /// - `self.input` must be a valid pointer to `self.input_len` readable
-    ///   bytes for the duration of the call; reads are bounds-checked against
-    ///   `self.input_pos`/`self.input_len` before each access, and the
-    ///   returned slice is copied out before `self` can mutate.
-    fn read_while<F: Fn(u8) -> bool>(&mut self, f: F) -> Vec<u8> {
-        let start = self.input_pos;
-        while let Some(ch) = self.peek() {
-            if f(ch) {
-                self.next();
-            } else {
-                break;
-            }
-        }
-        unsafe { slice::from_raw_parts(self.input.add(start), self.input_pos - start).to_vec() }
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -297,7 +220,6 @@ struct HtmlAttr {
     /// `attr->children == NULL` — which the HTML serializer then writes as a
     /// bare name (`<option selected>`, not `<option selected="">`).
     has_value: bool,
-    #[allow(dead_code)]
     quoted: bool,
 }
 
@@ -400,8 +322,8 @@ fn html_encoding_known(name: &[u8]) -> bool {
 /// the rest of the input, from the cursor, is converted to UTF-8 at once.
 fn html_switch_rest(ctxt: &mut HtmlParserCtxt, name: &[u8]) {
     ctxt.decoder_installed = true;
-    let pos = ctxt.input_pos.min(ctxt.input_len);
-    let raw: Vec<u8> = (pos..ctxt.input_len).map(|i| ctxt.byte_at(i)).collect();
+    let pos = ctxt.input_pos.min(ctxt.input.len());
+    let raw = ctxt.input[pos..].to_vec();
     let Ok(cname) = std::ffi::CString::new(name) else {
         return;
     };
@@ -415,11 +337,8 @@ fn html_switch_rest(ctxt: &mut HtmlParserCtxt, name: &[u8]) {
         );
         return;
     };
-    let mut next: Vec<u8> = (0..pos).map(|i| ctxt.byte_at(i)).collect();
-    next.extend_from_slice(&converted);
-    ctxt.switched_input = next;
-    ctxt.input = ctxt.switched_input.as_mut_ptr();
-    ctxt.input_len = ctxt.switched_input.len();
+    ctxt.input.truncate(pos);
+    ctxt.input.extend_from_slice(&converted);
 }
 
 /// libxml2 2.9.14 htmlCurrentChar at the first non-ASCII byte of an input
@@ -430,10 +349,8 @@ fn html_guess_encoding(ctxt: &mut HtmlParserCtxt) {
     let guess = if ctxt.input_encoding.is_some() || ctxt.decoder_installed {
         None
     } else {
-        let rest: Vec<u8> = (ctxt.input_pos..ctxt.input_len)
-            .map(|i| ctxt.byte_at(i))
-            .collect();
-        html_find_encoding(&rest)
+        let pos = ctxt.input_pos.min(ctxt.input.len());
+        html_find_encoding(&ctxt.input[pos..])
     };
     match guess {
         None => html_switch_rest(ctxt, b"ISO-8859-1"),
@@ -572,7 +489,7 @@ const fn html_is_char(c: u32) -> bool {
 fn html_err(ctxt: &mut HtmlParserCtxt, code: c_int, msg: &[u8]) {
     // SAFETY: `ctxt.host` is NULL (whole-document mode, nothing is raised)
     // or the live host context the exports attached.
-    unsafe { push_html_error(ctxt, code, msg) };
+    { push_html_error(ctxt, code, msg) };
 }
 
 /// libxml2 2.9.14 `htmlParseCharRef` (HTMLparser.c), at `&#`: the value of
@@ -731,7 +648,7 @@ fn html_parse_name(ctxt: &mut HtmlParserCtxt) -> Option<Vec<u8>> {
         }
     }
     // htmlParseNameComplex.
-    let letter = |c: u32| unsafe {
+    let letter = |c: u32| {
         crate::libxml2::xml::chvalid::xmlIsBaseChar(c) != 0
             || crate::libxml2::xml::chvalid::xmlIsIdeographic(c) != 0
     };
@@ -749,10 +666,10 @@ fn html_parse_name(ctxt: &mut HtmlParserCtxt) -> Option<Vec<u8>> {
             break;
         }
         let ok = letter(c)
-            || unsafe { crate::libxml2::xml::chvalid::xmlIsDigit(c) } != 0
+            || { crate::libxml2::xml::chvalid::xmlIsDigit(c) } != 0
             || matches!(c, 0x2E | 0x2D | 0x5F | 0x3A)
-            || unsafe { crate::libxml2::xml::chvalid::xmlIsCombining(c) } != 0
-            || unsafe { crate::libxml2::xml::chvalid::xmlIsExtender(c) } != 0;
+            || { crate::libxml2::xml::chvalid::xmlIsCombining(c) } != 0
+            || { crate::libxml2::xml::chvalid::xmlIsExtender(c) } != 0;
         if !ok {
             break;
         }
@@ -925,7 +842,7 @@ impl Sax1Attrs {
     ///
     /// - `attrs` is a live slice; the returned holder owns freshly allocated
     ///   NUL-terminated strings that must be released with `free`.
-    unsafe fn build(attrs: &[HtmlAttr]) -> Self {
+    fn build(attrs: &[HtmlAttr]) -> Self {
         let mut array = Vec::with_capacity(attrs.len() * 2 + 1);
         let mut owned = Vec::with_capacity(attrs.len() * 2);
         for attr in attrs {
@@ -968,7 +885,7 @@ impl Sax1Attrs {
     /// # Safety
     ///
     /// - Must be called at most once per holder, after the callback returns.
-    unsafe fn free(&mut self) {
+    fn free(&mut self) {
         for p in self.owned.drain(..) {
             unsafe { xmlFreeImpl(p) };
         }
@@ -1037,7 +954,7 @@ unsafe fn html_node_pop(host: *mut _xmlParserCtxt) -> *mut _xmlNode {
 /// # Safety
 ///
 /// - `ctxt` must be a valid engine; `text` live for the call.
-unsafe fn dispatch_comment(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
+fn dispatch_comment(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
     if !ctxt.dispatch_sax {
         return;
     }
@@ -1062,7 +979,7 @@ unsafe fn dispatch_comment(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
 /// # Safety
 ///
 /// - `ctxt` must be a valid engine; `target`/`data` live for the call.
-unsafe fn dispatch_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: Option<&[u8]>) {
+fn dispatch_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: Option<&[u8]>) {
     let data_str =
         |data: Option<&[u8]>| data.map_or(ptr::null_mut(), |d| unsafe { bytes_to_xmlstr(d) });
     if !ctxt.dispatch_sax {
@@ -1094,7 +1011,7 @@ unsafe fn dispatch_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: Option<&[u
 /// # Safety
 ///
 /// - `ctxt` must be a valid engine; the optional slices live for the call.
-unsafe fn dispatch_doctype(
+fn dispatch_doctype(
     ctxt: &mut HtmlParserCtxt,
     name: Option<&[u8]>,
     public_id: Option<&[u8]>,
@@ -1199,7 +1116,7 @@ pub(crate) unsafe fn sax1_start_element_html(
     let ctxt = unsafe { &mut *engine };
     let name_bytes = unsafe { xmlstr_to_bytes(name) }.to_vec();
     let attrs = unsafe { read_sax1_attrs(atts) };
-    unsafe { document::sax2_start_element(ctxt, &name_bytes, &attrs) };
+    { document::sax2_start_element(ctxt, &name_bytes, &attrs) };
 }
 
 /// Default HTML SAX1 end-element handler (upstream `xmlSAX2EndElement`).
@@ -1364,29 +1281,21 @@ unsafe fn html_parse_buffer_into(
         } else {
             convert_input_to_utf8(ctxt.encoding, raw)
         };
-        let (input_ptr, input_len): (*const u8, usize) = match &converted {
-            Some(v) => (v.as_ptr(), v.len()),
-            None => (raw.as_ptr(), raw.len()),
+        let detected = ctxt.encoding.is_null() && raw.len() >= 4 && detects_char_encoding(&raw[..4]);
+        let skip_bom = ctxt.encoding.is_null()
+            && detected
+            && converted.is_none()
+            && raw.starts_with(b"\xEF\xBB\xBF");
+        ctxt.input = match converted {
+            Some(v) => v,
+            None => if skip_bom { raw[3..].to_vec() } else { raw.to_vec() },
         };
-
-        // Set up input
-        ctxt.input = input_ptr as *mut u8;
-        ctxt.input_len = input_len;
+        ctxt.has_input = true;
         ctxt.input_pos = 0;
         ctxt.line = 1;
-        // libxml2 2.9.14: an HTML parser context starts with charset NONE.
-        // Without a caller encoding the first 4 bytes may name one
-        // (htmlParseDocument's xmlDetectCharEncoding); otherwise the first
-        // non-ASCII byte or a meta settles it. xmlSwitchEncoding to UTF-8
-        // skips a byte order mark, which no column counts.
         if ctxt.encoding.is_null() {
             ctxt.switchable = true;
-            let detected = raw.len() >= 4 && detects_char_encoding(&raw[..4]);
             ctxt.charset_pending = !detected;
-            if detected && converted.is_none() && raw.starts_with(b"\xEF\xBB\xBF") {
-                ctxt.input = unsafe { ctxt.input.add(3) };
-                ctxt.input_len -= 3;
-            }
         }
 
         ctxt.current = ptr::null_mut();
@@ -1396,7 +1305,7 @@ unsafe fn html_parse_buffer_into(
         ctxt.depth = 0;
         ctxt.disable_sax = false;
         ctxt.charset_latin1 = false;
-        unsafe { document::parse_document(ctxt) };
+        { document::parse_document(ctxt) };
 
         // UPSTREAM-PARITY (SAX2.c xmlSAX2StartElementNs / xmlSAX2AttributeNs):
         // ID-bearing attributes (the HTML `id` attribute, `<a name>` and any
@@ -1426,74 +1335,8 @@ unsafe fn html_parse_buffer_into(
     })
 }
 
-/// Intern every element and attribute name of an HTML document into `dict`,
-/// mirroring the parser-side interning upstream performs unconditionally in
-/// `htmlParseName`/`htmlParseStartTag` (`xmlDictLookupHashed(ctxt->dict, …)`).
-///
-/// Upstream HTML always interns element/attribute names in `ctxt->dict`; the
-/// document only *adopts* that dictionary when a consumer's `startDocument`
-/// hook (lxml's `_initSaxDocument`) sets `doc->dict`. The candidate builds the
-/// tree before the dictionary is known, so this single tree-order pass performs
-/// the same interning at completion. `free_node` already consults `doc->dict`
-/// before freeing a name, so no ownership bookkeeping is needed here.
-///
-/// # Safety
-///
-/// - `doc` must be a valid `_xmlDoc` whose tree stays alive for the call.
-/// - `dict` must be NULL or a live dictionary obtained from `xmlDictCreate`.
-pub(crate) unsafe fn intern_doc_names_into_dict(doc: *mut _xmlDoc, dict: *mut c_void) {
-    if doc.is_null() || dict.is_null() {
-        return;
-    }
-    unsafe { intern_names_chain((*doc).children, dict) }
-}
 
-/// Intern the names of every element in a sibling chain and their descendants.
-///
-/// # Safety
-///
-/// - `cur` must be NULL or a valid live node chain within one document.
-/// - `dict` must be a live dictionary.
-unsafe fn intern_names_chain(mut cur: *mut _xmlNode, dict: *mut c_void) {
-    while !cur.is_null() {
-        let t = unsafe { (*cur).type_ };
-        if t == XML_ELEMENT_NODE as c_int {
-            unsafe { intern_name(cur, dict) };
-            let mut attr = unsafe { (*cur).properties };
-            while !attr.is_null() {
-                // `_xmlAttr` shares the `_xmlNode` prefix (type_, name, …), so
-                // the intern helper can operate on it through the cast.
-                unsafe { intern_name(attr as *mut _xmlNode, dict) };
-                attr = unsafe { (*attr).next };
-            }
-            if !unsafe { (*cur).children }.is_null() {
-                unsafe { intern_names_chain((*cur).children, dict) };
-            }
-        }
-        cur = unsafe { (*cur).next };
-    }
-}
 
-/// Replace a node/attribute name with its dictionary-interned pointer, freeing
-/// the previous heap copy when the dictionary did not already own it.
-///
-/// # Safety
-///
-/// - `node` must be a valid element or attribute node; `dict` a live dictionary.
-unsafe fn intern_name(node: *mut _xmlNode, dict: *mut c_void) {
-    let name = unsafe { (*node).name };
-    if name.is_null() {
-        return;
-    }
-    let interned = unsafe { crate::libxml2::abi::exports_xml2::xmlDictLookup(dict, name, -1) };
-    if interned.is_null() || interned == name {
-        return;
-    }
-    unsafe {
-        xmlFreeImpl(name as *mut c_void);
-        (*node).name = interned;
-    }
-}
 
 /// Register ID/IDREF attributes of every element in the sibling chain and
 /// their element descendants (tree order, first registration wins).
@@ -1539,90 +1382,8 @@ unsafe fn register_html_ids(doc: *mut _xmlDoc, cur: *mut _xmlNode) {
 // Public API Functions
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Parse HTML from a file.
-///
-/// # UPSTREAM-PARITY
-///
-/// Equivalent to `htmlParseFile` in libxml2.
-///
-/// # Safety
-///
-/// - `filename` must be a valid null-terminated C string or NULL.
-/// - `encoding` must be a valid null-terminated C string or NULL.
-pub unsafe fn parse_file(
-    filename: *const c_char,
-    encoding: *const c_char,
-    options: c_int,
-) -> *mut _xmlDoc {
-    let Some(content) = (unsafe { read_file_bytes(filename) }) else {
-        return ptr::null_mut();
-    };
 
-    let mut ctxt = HtmlParserCtxt::new();
-    ctxt.options = options;
-    if !encoding.is_null() {
-        let _enc_cstr = unsafe { std::ffi::CStr::from_ptr(encoding) };
-        ctxt.encoding = unsafe { c_strdup(encoding) };
-    }
 
-    let doc = unsafe {
-        html_parse_buffer_into(
-            &mut ctxt,
-            ptr::null_mut(),
-            content.as_ptr() as *const c_char,
-            content.len() as c_int,
-        )
-    };
-
-    if !doc.is_null() && !filename.is_null() {
-        unsafe {
-            (*doc).URL = c_strdup(filename) as *mut xmlChar;
-        }
-    }
-
-    doc
-}
-
-/// Read an HTML source file into memory.
-///
-/// The registered `xmlParserInputBufferCreateFilenameDefault` loader (php
-/// streams) is consulted first; without one the built-in file read runs. This
-/// mirrors `htmlCreateFileParserCtxt`'s main-document open so the
-/// `htmlCtxtReadFile` path applies the same loader semantics.
-///
-/// # Safety
-///
-/// - `filename` must be NULL or a valid NUL-terminated C string.
-pub(crate) unsafe fn read_file_bytes(filename: *const c_char) -> Option<Vec<u8>> {
-    if filename.is_null() {
-        return None;
-    }
-    if crate::libxml2::xml::globals::get_parser_input_buffer_create_filename_value_cross_dso()
-        .is_some()
-    {
-        crate::libxml2::abi::exports_parser::call_loader_materialize(filename).ok()
-    } else {
-        let name = unsafe { std::ffi::CStr::from_ptr(filename) }
-            .to_str()
-            .ok()?
-            .to_owned();
-        std::fs::read(name).ok()
-    }
-}
-
-/// Parse HTML from a memory buffer.
-///
-/// # UPSTREAM-PARITY
-///
-/// Equivalent to `htmlParseMemory` in libxml2.
-///
-/// # Safety
-///
-/// - `buffer` must point to valid memory of at least `size` bytes.
-/// - `size` must be non-negative.
-pub unsafe fn parse_memory(buffer: *const c_char, size: c_int) -> *mut _xmlDoc {
-    unsafe { parse_memory_enc(buffer, size, ptr::null(), 0) }
-}
 
 /// Parse HTML from a memory buffer with an explicit input encoding, reporting
 /// errors through `host` (upstream `htmlCtxtReadMemory`). The tree is still
@@ -1660,7 +1421,7 @@ pub(crate) unsafe fn parse_memory_enc_hosted(
     // `doc->dict` (and references it); without the hook the document would keep
     // `dict == NULL` while lxml's `_fixHtmlDictNames` interns element/attribute
     // names into `ctxt->dict`, so teardown would free live dictionary strings.
-    unsafe { push_start_document(&mut ctxt) };
+    { push_start_document(&mut ctxt) };
     let pre_doc = if ctxt.doc.is_null() {
         ptr::null_mut()
     } else {
@@ -1680,26 +1441,6 @@ pub(crate) unsafe fn parse_memory_enc_hosted(
     doc
 }
 
-/// Parse HTML from a memory buffer with an explicit input encoding.
-///
-/// UPSTREAM-PARITY: equivalent to `htmlCtxtReadMemory` where the caller's
-/// `encoding` is wired into the input buffer (`xmlCtxtNewInputFromMemory` ->
-/// `xmlSwitchInputEncodingName` installs a decoder so the parse loop always
-/// consumes UTF-8). NULL means no conversion (BOM sniffing only).
-///
-/// # Safety
-///
-/// - `buffer` must point to valid memory of at least `size` bytes.
-/// - `size` must be non-negative.
-/// - `encoding` must be a valid NUL-terminated C string or NULL.
-pub(crate) unsafe fn parse_memory_enc(
-    buffer: *const c_char,
-    size: c_int,
-    encoding: *const c_char,
-    options: c_int,
-) -> *mut _xmlDoc {
-    unsafe { parse_memory_enc_into(ptr::null_mut(), buffer, size, encoding, options) }
-}
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Incremental HTML push parser
@@ -1715,54 +1456,10 @@ pub(crate) unsafe fn parse_memory_enc(
 // rescanned only over the newly available region, keeping the engine O(N).
 // ═════════════════════════════════════════════════════════════════════════════
 
-/// `HTML_PARSER_BIG_BUFFER_SIZE` (HTMLparser.c): character data shorter than
-/// this waits for a delimiter instead of being emitted early.
-const HTML_BIG_BUFFER_SIZE: usize = 1000;
 
-/// Persistent tag-lookup states (HTMLparser.c `xmlLookupStates`).
-const LSTATE_TAG_NAME: c_int = 0;
-const LSTATE_BEFORE_ATTR_NAME: c_int = 1;
-const LSTATE_ATTR_NAME: c_int = 2;
-const LSTATE_AFTER_ATTR_NAME: c_int = 3;
-const LSTATE_BEFORE_ATTR_VALUE: c_int = 4;
-const LSTATE_ATTR_VALUE_DQUOTED: c_int = 5;
-const LSTATE_ATTR_VALUE_SQUOTED: c_int = 6;
-const LSTATE_ATTR_VALUE_UNQUOTED: c_int = 7;
 
-/// `IS_WS_HTML` (HTMLparser.c): HTML whitespace, including form feed.
-const fn is_ws_html(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0c)
-}
 
-/// Read the byte at `pos` (or 0 past the end).
-///
-/// # Safety
-///
-/// - `ctxt.input` must be valid for `ctxt.input_len` bytes.
-unsafe fn push_byte(ctxt: &HtmlParserCtxt, pos: usize) -> u8 {
-    if pos < ctxt.input_len && !ctxt.input.is_null() {
-        unsafe { *ctxt.input.add(pos) }
-    } else {
-        0
-    }
-}
 
-/// `POS`-style case-insensitive comparison of `ctxt.input[pos..]` against `s`.
-///
-/// # Safety
-///
-/// - `ctxt.input` must be valid for `ctxt.input_len` bytes.
-unsafe fn push_match_ci(ctxt: &HtmlParserCtxt, pos: usize, s: &[u8]) -> bool {
-    if pos + s.len() > ctxt.input_len {
-        return false;
-    }
-    for (i, &b) in s.iter().enumerate() {
-        if unsafe { push_byte(ctxt, pos + i) }.to_ascii_uppercase() != b.to_ascii_uppercase() {
-            return false;
-        }
-    }
-    true
-}
 
 /// Set `instate` on the engine and mirror it into the C-visible context.
 fn set_instate(ctxt: &mut HtmlParserCtxt, state: c_int) {
@@ -1772,17 +1469,6 @@ fn set_instate(ctxt: &mut HtmlParserCtxt, state: c_int) {
     }
 }
 
-/// True when the parser has been stopped by the consumer (lxml's
-/// `_handleSaxException` sets `disableSAX`) or has reached EOF.
-fn push_stopped(ctxt: &HtmlParserCtxt) -> bool {
-    if ctxt.instate == crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_EOF as c_int {
-        return true;
-    }
-    if ctxt.host.is_null() {
-        return false;
-    }
-    unsafe { (*ctxt.host).disableSAX != 0 }
-}
 
 /// Raise an HTML parser error (upstream `htmlParseErr` -> `xmlCtxtErr`): the
 /// context records `errNo`, clears `wellFormed` (so lxml's `recover=False`
@@ -1793,8 +1479,8 @@ fn push_stopped(ctxt: &HtmlParserCtxt) -> bool {
 /// # Safety
 ///
 /// - `ctxt` must be a valid engine driving a host context.
-unsafe fn push_html_error(ctxt: &mut HtmlParserCtxt, code: c_int, msg: &[u8]) {
-    unsafe {
+fn push_html_error(ctxt: &mut HtmlParserCtxt, code: c_int, msg: &[u8]) {
+    {
         raise_parser_error(
             ctxt,
             crate::libxml2::abi::types::XML_FROM_HTML,
@@ -1811,7 +1497,7 @@ unsafe fn push_html_error(ctxt: &mut HtmlParserCtxt, code: c_int, msg: &[u8]) {
 /// # Safety
 ///
 /// - `ctxt.host` must be NULL or the live host context.
-unsafe fn raise_parser_error(
+fn raise_parser_error(
     ctxt: &mut HtmlParserCtxt,
     domain: c_int,
     code: c_int,
@@ -1831,12 +1517,14 @@ unsafe fn raise_parser_error(
     // current input: the engine's cursor (the column counts characters).
     let line = ctxt.line;
     let col = {
-        let mut start = ctxt.input_pos.min(ctxt.input_len);
+        let pos = ctxt.input_pos.min(ctxt.input.len());
+        let mut start = pos;
         while start > 0 && ctxt.byte_at(start - 1) != b'\n' {
             start -= 1;
         }
-        let chars = (start..ctxt.input_pos.min(ctxt.input_len))
-            .filter(|&i| ctxt.byte_at(i) & 0xC0 != 0x80)
+        let chars = ctxt.input[start..pos]
+            .iter()
+            .filter(|&&b| b & 0xC0 != 0x80)
             .count();
         c_int::try_from(chars + 1).unwrap_or(c_int::MAX)
     };
@@ -1880,171 +1568,7 @@ unsafe fn raise_parser_error(
     }
 }
 
-/// Upstream `htmlParseLookupGt`: is the terminating `>` of the tag at the
-/// current position already available (outside quoted attribute values)?
-/// Persists `checkIndex`/`endCheckState` so the scan resumes where it stopped.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine driving a host context.
-unsafe fn html_lookup_gt(ctxt: &mut HtmlParserCtxt) -> bool {
-    let host = ctxt.host;
-    if host.is_null() {
-        return true;
-    }
-    if ctxt.input.is_null() {
-        return false;
-    }
-    let mut state = unsafe { (*host).endCheckState };
-    let mut cur = if unsafe { (*host).checkIndex } == 0 {
-        ctxt.input_pos + 2
-    } else {
-        ctxt.input_pos + unsafe { (*host).checkIndex } as usize
-    };
-    while cur < ctxt.input_len {
-        let c = unsafe { *ctxt.input.add(cur) };
-        cur += 1;
-        if state != LSTATE_ATTR_VALUE_SQUOTED && state != LSTATE_ATTR_VALUE_DQUOTED {
-            if c == b'/' && state != LSTATE_BEFORE_ATTR_VALUE && state != LSTATE_ATTR_VALUE_UNQUOTED
-            {
-                state = LSTATE_BEFORE_ATTR_NAME;
-                continue;
-            } else if c == b'>' {
-                unsafe {
-                    (*host).checkIndex = 0;
-                    (*host).endCheckState = 0;
-                }
-                return true;
-            }
-        }
-        match state {
-            LSTATE_TAG_NAME => {
-                if is_ws_html(c) {
-                    state = LSTATE_BEFORE_ATTR_NAME;
-                }
-            }
-            LSTATE_BEFORE_ATTR_NAME => {
-                if !is_ws_html(c) {
-                    state = LSTATE_ATTR_NAME;
-                }
-            }
-            LSTATE_ATTR_NAME => {
-                if c == b'=' {
-                    state = LSTATE_BEFORE_ATTR_VALUE;
-                } else if is_ws_html(c) {
-                    state = LSTATE_AFTER_ATTR_NAME;
-                }
-            }
-            LSTATE_AFTER_ATTR_NAME => {
-                if c == b'=' {
-                    state = LSTATE_BEFORE_ATTR_VALUE;
-                } else if !is_ws_html(c) {
-                    state = LSTATE_ATTR_NAME;
-                }
-            }
-            LSTATE_BEFORE_ATTR_VALUE => {
-                if c == b'"' {
-                    state = LSTATE_ATTR_VALUE_DQUOTED;
-                } else if c == b'\'' {
-                    state = LSTATE_ATTR_VALUE_SQUOTED;
-                } else if !is_ws_html(c) {
-                    state = LSTATE_ATTR_VALUE_UNQUOTED;
-                }
-            }
-            LSTATE_ATTR_VALUE_DQUOTED => {
-                if c == b'"' {
-                    state = LSTATE_BEFORE_ATTR_NAME;
-                }
-            }
-            LSTATE_ATTR_VALUE_SQUOTED => {
-                if c == b'\'' {
-                    state = LSTATE_BEFORE_ATTR_NAME;
-                }
-            }
-            LSTATE_ATTR_VALUE_UNQUOTED => {
-                if is_ws_html(c) {
-                    state = LSTATE_BEFORE_ATTR_NAME;
-                }
-            }
-            _ => {}
-        }
-    }
-    let index = cur - ctxt.input_pos;
-    unsafe {
-        (*host).checkIndex = if index > (c_int::MAX as usize) / 2 {
-            0
-        } else {
-            index as c_long
-        };
-        (*host).endCheckState = state;
-    }
-    false
-}
 
-/// Upstream `htmlParseLookupString`: does `input[cur + start_delta..]` contain
-/// `needle` with at least `extra_len` bytes after it? Persists `checkIndex` and
-/// deliberately rescans only `needle.len() + extra_len - 1` bytes of overlap.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine driving a host context.
-unsafe fn html_lookup_string(
-    ctxt: &mut HtmlParserCtxt,
-    start_delta: usize,
-    needle: &[u8],
-    extra_len: usize,
-) -> bool {
-    let host = ctxt.host;
-    if host.is_null() {
-        return true;
-    }
-    if ctxt.input.is_null() || needle.is_empty() {
-        return false;
-    }
-    let len = ctxt.input_len;
-    let check = unsafe { (*host).checkIndex };
-    let mut cur = if check == 0 {
-        ctxt.input_pos + start_delta
-    } else {
-        ctxt.input_pos + check as usize
-    };
-    if cur > len {
-        cur = len;
-    }
-    // find `needle` from `cur`
-    let mut term: Option<usize> = None;
-    let mut i = cur;
-    while i + needle.len() <= len {
-        let hit = (0..needle.len()).all(|k| unsafe { *ctxt.input.add(i + k) } == needle[k]);
-        if hit {
-            term = Some(i);
-            break;
-        }
-        i += 1;
-    }
-    if let Some(term) = term {
-        if len - term >= extra_len + 1 {
-            unsafe { (*host).checkIndex = 0 };
-            return true;
-        }
-    }
-    let rescan = needle.len() + extra_len;
-    let rescan = rescan.saturating_sub(1);
-    let end = if len.saturating_sub(cur) <= rescan {
-        cur
-    } else {
-        len - rescan
-    };
-    let index = end.saturating_sub(ctxt.input_pos);
-    unsafe {
-        (*host).checkIndex = if index > (c_int::MAX as usize) / 2 {
-            0
-        } else {
-            index as c_long
-        };
-    }
-    false
-}
 
 /// Dispatch `setDocumentLocator` + `startDocument` (upstream
 /// `htmlParseTryOrFinish` XML_DECL state).
@@ -2052,7 +1576,7 @@ unsafe fn html_lookup_string(
 /// # Safety
 ///
 /// - `ctxt` must be a valid engine driving a host context.
-unsafe fn push_start_document(ctxt: &mut HtmlParserCtxt) {
+fn push_start_document(ctxt: &mut HtmlParserCtxt) {
     let host = ctxt.host;
     if host.is_null() {
         return;
@@ -2077,576 +1601,17 @@ unsafe fn push_start_document(ctxt: &mut HtmlParserCtxt) {
     ctxt.doc = unsafe { (*host).myDoc };
 }
 
-/// Parse a comment. `bogus` selects the HTML bogus-comment form (`<!...>` or
-/// `<?...>` terminated by `>`), else the real `<!-- -->` form. The caller has
-/// already positioned the cursor.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine with a complete construct available.
-unsafe fn push_parse_comment(ctxt: &mut HtmlParserCtxt, bogus: bool) {
-    let start = ctxt.input_pos;
-    if bogus {
-        let mut i = start;
-        while i < ctxt.input_len && unsafe { push_byte(ctxt, i) } != b'>' {
-            i += 1;
-        }
-        let content = unsafe { slice::from_raw_parts(ctxt.input.add(start), i - start) }.to_vec();
-        ctxt.input_pos = if i < ctxt.input_len { i + 1 } else { i };
-        unsafe { document::sax_comment(ctxt, &content) };
-        return;
-    }
 
-    // Real comment: `<!--` has been consumed by the caller.
-    if unsafe { push_byte(ctxt, start) } == b'>' {
-        // `<!-->`: empty comment
-        ctxt.input_pos = start + 1;
-        unsafe { document::sax_comment(ctxt, b"") };
-        return;
-    }
-    if unsafe { push_byte(ctxt, start) } == b'-' && unsafe { push_byte(ctxt, start + 1) } == b'>' {
-        // `<!--->`: empty comment
-        ctxt.input_pos = start + 2;
-        unsafe { document::sax_comment(ctxt, b"") };
-        return;
-    }
-    let mut i = start;
-    loop {
-        if i + 2 >= ctxt.input_len + 1 {
-            break;
-        }
-        if unsafe { push_byte(ctxt, i) } == b'-' && unsafe { push_byte(ctxt, i + 1) } == b'-' {
-            break;
-        }
-        if i >= ctxt.input_len {
-            break;
-        }
-        i += 1;
-    }
-    let end = i.min(ctxt.input_len);
-    let content = unsafe { slice::from_raw_parts(ctxt.input.add(start), end - start) }.to_vec();
-    ctxt.input_pos = if end + 2 < ctxt.input_len {
-        end + 3
-    } else {
-        ctxt.input_len
-    };
-    unsafe { document::sax_comment(ctxt, &content) };
-}
 
-/// Parse a `<!DOCTYPE ...>` declaration (upstream `htmlParseDocTypeDecl`).
-/// The caller has positioned the cursor at `<`.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine with a complete declaration available.
-unsafe fn push_parse_doctype(ctxt: &mut HtmlParserCtxt) {
-    unsafe { document::parse_doctype_decl(ctxt) };
-}
 
-/// Character data or a reference (upstream `htmlParseCharData`,
-/// `htmlParseReference`). Returns false when the caller must park: with
-/// `partial`, text not yet ended by `<` or `&`.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine.
-unsafe fn push_parse_char_data(ctxt: &mut HtmlParserCtxt, partial: bool) -> bool {
-    if ctxt.peek() == Some(b'&') {
-        unsafe { document::parse_reference(ctxt) };
-        return true;
-    }
-    if partial && !(ctxt.input_pos..ctxt.input_len).any(|i| matches!(ctxt.byte_at(i), b'<' | b'&'))
-    {
-        return false;
-    }
-    unsafe { document::parse_char_data(ctxt) };
-    true
-}
 
-/// Parse an end tag (upstream `htmlParseEndTag`). The cursor is at `<`.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine with a complete end tag available.
-unsafe fn push_parse_end_tag(ctxt: &mut HtmlParserCtxt) {
-    unsafe { document::parse_end_tag(ctxt) };
-}
 
-/// Parse a start tag and its element (upstream `htmlParseElementInternal`).
-/// The cursor is at `<`.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine with a complete start tag available.
-unsafe fn push_parse_element_internal(ctxt: &mut HtmlParserCtxt) {
-    unsafe { document::parse_element_internal(ctxt) };
-    // Raw-text elements: remember the tag so the CONTENT state consumes
-    // everything up to the matching case-insensitive `</name`.
-    let raw = ctxt
-        .name_tab
-        .last()
-        .filter(|n| n.as_slice() == b"script" || n.as_slice() == b"style")
-        .cloned();
-    if let Some(mut owned) = raw {
-        if !ctxt.data_tag.is_null() {
-            unsafe { xmlFreeImpl(ctxt.data_tag as *mut c_void) };
-            ctxt.data_tag = ptr::null_mut();
-        }
-        owned.push(0);
-        let buf = unsafe { crate::libxml2::abi::allocator::xmlMallocImpl(owned.len()) } as *mut u8;
-        if !buf.is_null() {
-            unsafe { ptr::copy_nonoverlapping(owned.as_ptr(), buf, owned.len()) };
-            ctxt.data_tag = buf as *mut c_char;
-        }
-    }
-}
 
-/// Raw-text data mode: consume everything up to the matching `</name`. Returns
-/// false when the caller must park.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine in raw-text mode (`data_tag` non-NULL).
-unsafe fn push_parse_raw_text(ctxt: &mut HtmlParserCtxt, terminate: bool) -> bool {
-    let tag = unsafe { core::ffi::CStr::from_ptr(ctxt.data_tag) }
-        .to_bytes()
-        .to_vec();
-    let mut marker: Vec<u8> = Vec::with_capacity(tag.len() + 2);
-    marker.extend_from_slice(b"</");
-    marker.extend_from_slice(&tag);
 
-    let start = ctxt.input_pos;
-    let mut hit: Option<usize> = None;
-    let mut i = start;
-    while i + marker.len() <= ctxt.input_len {
-        let matched = (0..marker.len()).all(|k| {
-            unsafe { push_byte(ctxt, i + k) }.to_ascii_lowercase() == marker[k].to_ascii_lowercase()
-        });
-        if matched {
-            hit = Some(i);
-            break;
-        }
-        i += 1;
-    }
 
-    match hit {
-        Some(idx) => {
-            let text =
-                unsafe { slice::from_raw_parts(ctxt.input.add(start), idx - start) }.to_vec();
-            if !text.is_empty() {
-                unsafe { document::sax_cdata(ctxt, &text) };
-            }
-            // Consume `</name` then everything up to and including `>`.
-            ctxt.input_pos = idx + marker.len();
-            while ctxt.input_pos < ctxt.input_len
-                && unsafe { push_byte(ctxt, ctxt.input_pos) } != b'>'
-            {
-                ctxt.input_pos += 1;
-            }
-            if ctxt.input_pos < ctxt.input_len {
-                ctxt.input_pos += 1;
-            }
-            unsafe { document::end_tag_named(ctxt, &tag) };
-            unsafe { xmlFreeImpl(ctxt.data_tag as *mut c_void) };
-            ctxt.data_tag = ptr::null_mut();
-            true
-        }
-        None => {
-            if terminate {
-                let text =
-                    unsafe { slice::from_raw_parts(ctxt.input.add(start), ctxt.input_len - start) }
-                        .to_vec();
-                if !text.is_empty() {
-                    unsafe { document::sax_cdata(ctxt, &text) }
-                }
-                ctxt.input_pos = ctxt.input_len;
-                unsafe { document::end_tag_named(ctxt, &tag) };
-                unsafe { xmlFreeImpl(ctxt.data_tag as *mut c_void) };
-                ctxt.data_tag = ptr::null_mut();
-                true
-            } else {
-                false
-            }
-        }
-    }
-}
 
-/// Drive the incremental HTML parser over the accumulated input. `input_pos`
-/// persists across calls; each construct either completes or is re-attempted on
-/// the next chunk.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine driving a host context, with `input`/`
-///   input_len` describing the accumulated (UTF-8) source.
-pub(crate) unsafe fn push_drive(ctxt: &mut HtmlParserCtxt, terminate: bool) {
-    if !ctxt.host.is_null() && ctxt.doc.is_null() {
-        ctxt.doc = unsafe { (*ctxt.host).myDoc };
-    }
-    loop {
-        if push_stopped(ctxt) {
-            return;
-        }
-        if ctxt.instate == crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_EOF as c_int
-        {
-            return;
-        }
-        match ctxt.instate {
-            s if s
-                == crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_START as c_int =>
-            {
-                if !terminate && ctxt.input_len - ctxt.input_pos < 4 {
-                    return;
-                }
-                // Encoding detection is handled by the input layer before the
-                // first chunk (htmlCreatePushParserCtxt / xmlCtxtResetPush).
-                set_instate(
-                    ctxt,
-                    crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_XML_DECL as c_int,
-                );
-            }
-            s if s
-                == crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_XML_DECL
-                    as c_int =>
-            {
-                if !ctxt.started {
-                    ctxt.started = true;
-                    unsafe { push_start_document(ctxt) };
-                }
-                set_instate(
-                    ctxt,
-                    crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_MISC as c_int,
-                );
-            }
-            s if s
-                == crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_START_TAG
-                    as c_int =>
-            {
-                if !terminate && !unsafe { html_lookup_gt(ctxt) } {
-                    return;
-                }
-                unsafe { push_parse_element_internal(ctxt) };
-                if push_stopped(ctxt) {
-                    return;
-                }
-                set_instate(
-                    ctxt,
-                    crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_CONTENT as c_int,
-                );
-            }
-            s if s
-                == crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_END_TAG as c_int =>
-            {
-                if !terminate && !unsafe { html_lookup_gt(ctxt) } {
-                    return;
-                }
-                unsafe { push_parse_end_tag(ctxt) };
-                if push_stopped(ctxt) {
-                    return;
-                }
-                set_instate(
-                    ctxt,
-                    crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_CONTENT as c_int,
-                );
-                if !ctxt.host.is_null() {
-                    unsafe { (*ctxt.host).checkIndex = 0 };
-                }
-            }
-            s if s == crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_MISC as c_int
-                || s == crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_PROLOG
-                    as c_int
-                || s == crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_CONTENT
-                    as c_int =>
-            {
-                if ctxt.instate
-                    != crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_CONTENT as c_int
-                {
-                    ctxt.skip_whitespace();
-                }
-                // Raw-text mode (script/style): consume up to the end tag.
-                if !ctxt.data_tag.is_null() {
-                    if !unsafe { push_parse_raw_text(ctxt, terminate) } {
-                        return;
-                    }
-                    continue;
-                }
-                let avail = ctxt.input_len - ctxt.input_pos;
-                if avail < 1 {
-                    return;
-                }
-                if ctxt.peek() == Some(b'<') {
-                    let next = if avail < 2 {
-                        if !terminate {
-                            return;
-                        }
-                        b' '
-                    } else {
-                        ctxt.peek_at(1).unwrap_or(b' ')
-                    };
-                    if next == b'!' {
-                        if !terminate && avail < 4 {
-                            return;
-                        }
-                        if ctxt.peek_at(2) == Some(b'-') && ctxt.peek_at(3) == Some(b'-') {
-                            if !terminate && !unsafe { html_lookup_string(ctxt, 2, b"-->", 0) } {
-                                return;
-                            }
-                            unsafe { document::parse_comment(ctxt) };
-                        } else {
-                            if !terminate && avail < 9 {
-                                return;
-                            }
-                            if unsafe { push_match_ci(ctxt, ctxt.input_pos + 2, b"DOCTYPE") } {
-                                if !terminate && !unsafe { html_lookup_string(ctxt, 9, b">", 0) } {
-                                    return;
-                                }
-                                unsafe { push_parse_doctype(ctxt) };
-                                if ctxt.instate
-                                    == crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_MISC
-                                        as c_int
-                                {
-                                    set_instate(
-                                        ctxt,
-                                        crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_PROLOG
-                                            as c_int,
-                                    );
-                                }
-                            } else {
-                                if !terminate && !unsafe { html_lookup_string(ctxt, 2, b">", 0) } {
-                                    return;
-                                }
-                                ctxt.next();
-                                ctxt.next();
-                                unsafe { push_parse_comment(ctxt, true) };
-                            }
-                        }
-                    } else if next == b'?' {
-                        if !terminate && !unsafe { html_lookup_string(ctxt, 2, b">", 0) } {
-                            return;
-                        }
-                        // htmlParseTryOrFinish: htmlParsePI.
-                        ctxt.next();
-                        if let Some((target, data)) = html_parse_pi(ctxt) {
-                            unsafe { document::sax_pi(ctxt, &target, data.as_deref()) };
-                        }
-                    } else if next == b'/' {
-                        set_instate(
-                            ctxt,
-                            crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_END_TAG
-                                as c_int,
-                        );
-                        if !ctxt.host.is_null() {
-                            unsafe { (*ctxt.host).checkIndex = 0 };
-                        }
-                    } else if next.is_ascii_alphabetic() {
-                        set_instate(
-                            ctxt,
-                            crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_START_TAG
-                                as c_int,
-                        );
-                        if !ctxt.host.is_null() {
-                            unsafe { (*ctxt.host).checkIndex = 0 };
-                        }
-                    } else {
-                        if !ctxt.disable_sax {
-                            unsafe { document::sax_characters(ctxt, b"<") };
-                        }
-                        ctxt.next();
-                    }
-                } else {
-                    if avail < HTML_BIG_BUFFER_SIZE {
-                        if !terminate && !unsafe { html_lookup_string(ctxt, 0, b"<", 0) } {
-                            return;
-                        }
-                    }
-                    if !ctxt.host.is_null() {
-                        unsafe { (*ctxt.host).checkIndex = 0 };
-                    }
-                    if !unsafe { push_parse_char_data(ctxt, !terminate) } {
-                        return;
-                    }
-                }
-            }
-            _ => {
-                unsafe {
-                    push_html_error(
-                        ctxt,
-                        crate::libxml2::abi::types::XML_ERR_INTERNAL_ERROR,
-                        b"HPP: internal error\n",
-                    )
-                };
-                set_instate(
-                    ctxt,
-                    crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_EOF as c_int,
-                );
-                return;
-            }
-        }
-    }
-}
 
-/// Finish a push parse: auto-close open elements, then dispatch `endDocument`
-/// and mark EOF (upstream `htmlParseChunk` termination branch).
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine driving a host context.
-pub(crate) unsafe fn push_terminate(ctxt: &mut HtmlParserCtxt) {
-    if ctxt.instate == crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_EOF as c_int {
-        return;
-    }
-    unsafe { document::auto_close_on_end(ctxt) };
-    let host = ctxt.host;
-    if !host.is_null() {
-        let sax = unsafe { (*host).sax };
-        if !sax.is_null() {
-            if let Some(cb) = unsafe { (*sax).endDocument } {
-                unsafe { cb((*host).userData) };
-            }
-        }
-    }
-    ctxt.ended = true;
-    set_instate(
-        ctxt,
-        crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_EOF as c_int,
-    );
-}
 
-/// Reset the incremental push state (new document on an existing context).
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine; `host` must be its host context.
-pub(crate) unsafe fn push_reset(ctxt: &mut HtmlParserCtxt) {
-    if !ctxt.data_tag.is_null() {
-        unsafe { xmlFreeImpl(ctxt.data_tag as *mut c_void) };
-        ctxt.data_tag = ptr::null_mut();
-    }
-    ctxt.instate = crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_START as c_int;
-    ctxt.started = false;
-    ctxt.ended = false;
-    ctxt.current = ptr::null_mut();
-    ctxt.name_tab.clear();
-    ctxt.node_tab.clear();
-    ctxt.html_level = 1;
-    ctxt.depth = 0;
-    ctxt.disable_sax = false;
-    ctxt.charset_latin1 = false;
-    if !ctxt.host.is_null() {
-        unsafe {
-            (*ctxt.host).instate = ctxt.instate;
-            (*ctxt.host).checkIndex = 0;
-            (*ctxt.host).endCheckState = 0;
-            (*ctxt.host).node = ptr::null_mut();
-            (*ctxt.host).nodeNr = 0;
-        }
-    }
-}
-
-/// Parse HTML from a memory buffer into an already-created document.
-///
-/// Used by the push front-end after firing the SAX `startDocument` hook so the
-/// consumer's document (with its adopted dictionary) is the parse target.
-///
-/// # Safety
-///
-/// - `buffer` must point to valid memory of at least `size` bytes.
-/// - `doc` must be NULL or a valid, empty `_xmlDoc`.
-/// - `encoding` must be a valid NUL-terminated C string or NULL.
-pub(crate) unsafe fn parse_memory_enc_into(
-    doc: *mut _xmlDoc,
-    buffer: *const c_char,
-    size: c_int,
-    encoding: *const c_char,
-    options: c_int,
-) -> *mut _xmlDoc {
-    if buffer.is_null() || size <= 0 {
-        return ptr::null_mut();
-    }
-
-    let mut ctxt = HtmlParserCtxt::new();
-    ctxt.options = options;
-    if !encoding.is_null() {
-        ctxt.encoding = unsafe { c_strdup(encoding) };
-    }
-    unsafe { html_parse_buffer_into(&mut ctxt, doc, buffer, size) }
-}
-
-/// Parse HTML from a null-terminated string.
-///
-/// # UPSTREAM-PARITY
-///
-/// Equivalent to `htmlParseDoc` in libxml2.
-///
-/// # Safety
-///
-/// - `cur` must be a valid null-terminated xmlChar string or NULL.
-/// - `encoding` must be a valid null-terminated C string or NULL.
-pub(crate) unsafe fn parse_doc(
-    cur: *const xmlChar,
-    encoding: *const c_char,
-    options: c_int,
-) -> *mut _xmlDoc {
-    if cur.is_null() {
-        return ptr::null_mut();
-    }
-
-    let len = unsafe { xml_strlen(cur) };
-    let mut ctxt = HtmlParserCtxt::new();
-    ctxt.options = options;
-    if !encoding.is_null() {
-        ctxt.encoding = unsafe { c_strdup(encoding) };
-    }
-
-    unsafe {
-        html_parse_buffer_into(
-            &mut ctxt,
-            ptr::null_mut(),
-            cur as *const c_char,
-            len as c_int,
-        )
-    }
-}
-
-/// Create an HTML parser context for file parsing.
-///
-/// # UPSTREAM-PARITY
-///
-/// Equivalent to `htmlCreateFileParserCtxt` in libxml2.
-///
-/// # Safety
-///
-/// - `filename` must be a valid null-terminated C string or NULL.
-/// - `encoding` must be a valid null-terminated C string or NULL.
-#[allow(dead_code)]
-pub(crate) unsafe fn create_file_parser_ctxt(
-    filename: *const c_char,
-    encoding: *const c_char,
-) -> *mut c_void {
-    if filename.is_null() {
-        return ptr::null_mut();
-    }
-
-    // Host allocation (R-00019x): real C-visible `_xmlParserCtxt` at offset 0
-    // followed by the engine state; freed as one block by `free_parser_ctxt`.
-    let total = size_of::<_xmlParserCtxt>() + size_of::<HtmlParserCtxt>();
-    let mem = unsafe { xmlMallocZero(total) } as *mut u8;
-    if mem.is_null() {
-        return ptr::null_mut();
-    }
-
-    let ctxt = mem.add(size_of::<_xmlParserCtxt>()) as *mut HtmlParserCtxt;
-    unsafe {
-        ptr::write(ctxt, HtmlParserCtxt::new());
-        (*ctxt).host = mem as *mut _xmlParserCtxt;
-        if !encoding.is_null() {
-            (*ctxt).encoding = c_strdup(encoding);
-        }
-        (*(mem as *mut _xmlParserCtxt)).html = 1;
-    }
-
-    mem as *mut c_void
-}
 
 /// Free an HTML parser context.
 ///
@@ -2667,13 +1632,6 @@ pub(crate) unsafe fn free_parser_ctxt(ctxt: *mut c_void) {
     // engine's owned input buffer and strings, then the single host block.
     let state = (ctxt as *mut u8).add(size_of::<_xmlParserCtxt>()) as *mut HtmlParserCtxt;
     unsafe {
-        // `input` is the context's own copy, unless an encoding switch made
-        // it point into `switched_input`.
-        if !(*state).input.is_null()
-            && !core::ptr::eq((*state).input, (*state).switched_input.as_mut_ptr())
-        {
-            xmlFreeImpl((*state).input as *mut c_void);
-        }
         if !(*state).filename.is_null() {
             xmlFreeImpl((*state).filename as *mut c_void);
         }
@@ -2711,27 +1669,7 @@ pub(crate) unsafe fn free_parser_ctxt(ctxt: *mut c_void) {
     }
 }
 
-/// Initialize the HTML parser module.
-///
-/// # UPSTREAM-PARITY
-///
-/// Equivalent to `htmlInitParser` in libxml2.
-#[allow(dead_code)]
-pub(crate) const fn init_parser() {
-    // Currently a no-op. In the future, may initialize HTML-specific
-    // entity tables or other global state.
-}
 
-/// Cleanup the HTML parser module.
-///
-/// # UPSTREAM-PARITY
-///
-/// Equivalent to `htmlCleanupParser` in libxml2.
-#[allow(dead_code)]
-pub(crate) const fn cleanup_parser() {
-    // Currently a no-op. In the future, may free HTML-specific
-    // global state.
-}
 
 /// Create a new HTML document.
 ///
@@ -3250,26 +2188,6 @@ unsafe fn node_dump_format_output(
     }
 }
 
-/// Dump an HTML document to a buffer.
-///
-/// # Safety
-///
-/// - `buf` must be a valid pointer to a mutable `_xmlBuffer`.
-/// - `doc` must be a valid pointer to an `_xmlDoc`, or NULL.
-pub(crate) unsafe fn doc_dump(buf: *mut _xmlBuffer, doc: *mut _xmlDoc) -> c_int {
-    if buf.is_null() || doc.is_null() {
-        return -1;
-    }
-
-    let before = io::buf_length(buf);
-    serialize_node(doc as *mut _xmlNode, buf, 0);
-    let after = io::buf_length(buf);
-
-    if after < 0 || before < 0 {
-        return -1;
-    }
-    after - before
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests
@@ -3282,7 +2200,6 @@ mod tests {
     use crate::libxml2::xml::io;
 
     /// Helper: create a null-terminated xmlChar* from a byte slice.
-    #[allow(dead_code)]
     unsafe fn to_xmlstr(s: &[u8]) -> *mut xmlChar {
         bytes_to_xmlstr(s)
     }

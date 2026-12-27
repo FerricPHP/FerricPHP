@@ -1285,41 +1285,7 @@ pub struct _xsltSort {
 
 // ── Type aliases for pointer types ──────────────────────────────────────
 
-pub type xmlNodePtr = *mut _xmlNode;
-pub type xmlDocPtr = *mut _xmlDoc;
-pub type xmlNsPtr = *mut _xmlNs;
-pub type xmlAttrPtr = *mut _xmlAttr;
-pub type xmlDtdPtr = *mut _xmlDtd;
-pub type xmlEntityPtr = *mut _xmlEntity;
-pub type xmlErrorPtr = *mut _xmlError;
-pub type xmlParserCtxtPtr = *mut _xmlParserCtxt;
-pub type xmlParserInputPtr = *mut _xmlParserInput;
-pub type xmlParserInputBufferPtr = *mut _xmlParserInputBuffer;
-pub type xmlOutputBufferPtr = *mut _xmlOutputBuffer;
-pub type xmlSAXHandlerPtr = *mut _xmlSAXHandler;
-pub type xmlValidCtxtPtr = *mut _xmlValidCtxt;
-pub type xmlBufferPtr = *mut _xmlBuffer;
-pub type xmlElementPtr = *mut _xmlElement;
-pub type xmlElementContentPtr = *mut _xmlElementContent;
-pub type xmlNotationPtr = *mut _xmlNotation;
-pub type xmlEnumerationPtr = *mut _xmlEnumeration;
-pub type xmlAttributeDeclPtr = *mut _xmlAttribute;
-pub type xmlXPathContextPtr = *mut _xmlXPathContext;
-pub type xmlXPathObjectPtr = *mut _xmlXPathObject;
-pub type xmlNodeSetPtr = *mut _xmlNodeSet;
 pub type xmlCharEncodingHandlerPtr = *mut _xmlCharEncodingHandler;
-pub type xmlBufPtr = *mut _xmlBuf;
-pub type xsltStylesheetPtr = *mut _xsltStylesheet;
-pub type xsltTransformContextPtr = *mut _xsltTransformContext;
-pub type xsltTemplatePtr = *mut _xsltTemplate;
-pub type xsltKeyDefPtr = *mut _xsltKeyDef;
-pub type xsltKeyTablePtr = *mut _xsltKeyTable;
-pub type xsltStackElemPtr = *mut _xsltStackElem;
-pub type xsltDecimalFormatPtr = *mut _xsltDecimalFormat;
-pub type xsltNsAliasPtr = *mut _xsltNsAlias;
-pub type xsltAttrSetPtr = *mut _xsltAttrSet;
-pub type xsltDocumentPtr = *mut _xsltDocument;
-pub type xsltSortPtr = *mut _xsltSort;
 
 #[cfg(test)]
 mod parser_ctxt_abi_layout {

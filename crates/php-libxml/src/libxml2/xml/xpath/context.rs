@@ -114,12 +114,6 @@ pub const fn has_signature(ptr: *const c_void) -> bool {
 // Type Aliases
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// XPath extension function signature.
-///
-/// Registered extension functions receive a mutable reference to the current
-/// evaluation context and a slice of already-evaluated argument values.
-/// They return an `XPathValue` on success or an error string on failure.
-pub type XPathFunction = fn(&mut XPathContext, &[XPathValue]) -> Result<XPathValue, String>;
 
 /// A boxed, capture-capable XPath function implementation.
 ///
@@ -1339,7 +1333,7 @@ mod tests {
         /// - The callback is never invoked by this test; if installed it
         ///   must be a valid function pointer, and `data`/`ns`/`name`
         ///   would need to be valid pointers if it were called.
-        unsafe extern "C" fn dummy_var_lookup(
+        unsafe fn dummy_var_lookup(
             _data: *mut c_void,
             _ns: *const xmlChar,
             _name: *const xmlChar,
@@ -1354,7 +1348,7 @@ mod tests {
         /// - The callback is never invoked by this test; if installed it
         ///   must be a valid function pointer, and `data`/`ns`/`name`
         ///   would need to be valid pointers if it were called.
-        unsafe extern "C" fn dummy_func_lookup(
+        unsafe fn dummy_func_lookup(
             _data: *mut c_void,
             _ns: *const xmlChar,
             _name: *const xmlChar,

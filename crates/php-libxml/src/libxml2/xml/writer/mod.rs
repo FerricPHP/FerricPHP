@@ -89,14 +89,12 @@
 
 use core::ffi::c_void;
 use core::ptr;
-use std::os::raw::{c_char, c_int, c_uint};
+use std::os::raw::{c_char, c_int};
 
-use crate::libxml2::abi::allocator;
 
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::*;
 use crate::libxml2::xml::io;
-use crate::libxml2::xml::tree;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Constants
@@ -138,7 +136,6 @@ enum WriterState {
     /// Inside a DTD entity declaration after content.
     DTDEntityText,
     /// Inside a DTD notation declaration.
-    #[allow(dead_code)]
     DTDNotation,
 }
 
@@ -204,38 +201,29 @@ pub struct XmlTextWriter {
 
 impl XmlTextWriter {
     /// Create a new XML text writer.
-    ///
-    /// # SAFETY
-    ///
-    /// - `output` must be a valid pointer to a mutable `_xmlOutputBuffer` or NULL.
-    unsafe fn new(output: *mut _xmlOutputBuffer) -> *mut Self {
-        let writer = allocator::xmlMallocZero(size_of::<XmlTextWriter>() as usize) as *mut Self;
-        if writer.is_null() {
-            return ptr::null_mut();
-        }
-        unsafe {
-            (*writer).output = output;
-            (*writer).indent = 0;
-            (*writer).indent_string = b" \0".to_vec();
+    fn new(output: *mut _xmlOutputBuffer) -> *mut Self {
+        Box::into_raw(Box::new(XmlTextWriter {
+            output,
+            indent: 0,
             // UPSTREAM-PARITY (R-000154): the default indent string is a
             // single space, not two; xmlTextWriterSetIndentString overrides it.
-            (*writer).qchar = b'"';
-            (*writer).doindent = true;
-            (*writer).depth = 0;
-            (*writer).stack = Vec::new();
-            (*writer).encoding = b"UTF-8\0".to_vec();
-            (*writer).errors = Vec::new();
-            (*writer).state = WriterState::None;
-            (*writer).doc = ptr::null_mut();
-            (*writer).in_start_tag = false;
-            (*writer).elem_stack = Vec::new();
-            (*writer).entity_pe = false;
-            (*writer).encoder_active = false;
-            (*writer).pending_ns = Vec::new();
-            (*writer).dtd_depth = 0;
-            (*writer).dtd_bare = false;
-        }
-        writer
+            indent_string: b" \0".to_vec(),
+            qchar: b'"',
+            doindent: true,
+            depth: 0,
+            stack: Vec::new(),
+            encoding: b"UTF-8\0".to_vec(),
+            errors: Vec::new(),
+            state: WriterState::None,
+            doc: ptr::null_mut(),
+            in_start_tag: false,
+            elem_stack: Vec::new(),
+            entity_pe: false,
+            encoder_active: false,
+            pending_ns: Vec::new(),
+            dtd_depth: 0,
+            dtd_bare: false,
+        }))
     }
 
     /// Write raw bytes to the output buffer.
@@ -273,7 +261,7 @@ impl XmlTextWriter {
     /// Write a byte slice to the output buffer.
     ///
     /// NOTE: The slice must NOT borrow from `self` to avoid borrow checker conflicts.
-    unsafe fn write_slice(&mut self, slice: &[u8]) -> c_int {
+    fn write_slice(&mut self, slice: &[u8]) -> c_int {
         if self.output.is_null() || slice.is_empty() {
             return -1;
         }
@@ -290,7 +278,7 @@ impl XmlTextWriter {
     }
 
     /// Write a single byte to the output buffer.
-    unsafe fn write_byte(&mut self, b: u8) -> c_int {
+    fn write_byte(&mut self, b: u8) -> c_int {
         if self.output.is_null() {
             return -1;
         }
@@ -308,7 +296,7 @@ impl XmlTextWriter {
     /// # SAFETY
     ///
     /// Uses a clone of the indent string to avoid borrow checker conflicts.
-    unsafe fn write_indent_levels(&mut self, levels: c_int) -> c_int {
+    fn write_indent_levels(&mut self, levels: c_int) -> c_int {
         if self.indent == 0 || levels <= 0 {
             return 0;
         }
@@ -331,9 +319,9 @@ impl XmlTextWriter {
     /// Write indentation (if enabled): `depth + dtd_depth` levels — used by
     /// element/leaf START paths, where the candidate's element-only `depth`
     /// equals upstream's `nodes-1` after pushing the new node.
-    unsafe fn write_indent(&mut self) -> c_int {
+    fn write_indent(&mut self) -> c_int {
         let count = self.depth + self.dtd_depth;
-        unsafe { self.write_indent_levels(count) }
+        { self.write_indent_levels(count) }
     }
 
     /// Close any open start tag (writing `>` to transition from attribute-writing
@@ -343,7 +331,7 @@ impl XmlTextWriter {
     /// the first child comes from the child-start paths, matching
     /// xmlTextWriterHandleStateDependencies). Pending namespace declarations
     /// are flushed first (upstream xmlTextWriterOutputNSDecl).
-    unsafe fn close_start_tag(&mut self) -> (bool, c_int) {
+    fn close_start_tag(&mut self) -> (bool, c_int) {
         if self.in_start_tag {
             self.in_start_tag = false;
             let mut sum: c_int = self.flush_pending_ns();
@@ -357,7 +345,7 @@ impl XmlTextWriter {
     /// Write the pending namespace declarations (upstream
     /// xmlTextWriterOutputNSDecl, R-000153): ` xmlns:prefix="uri"` /
     /// ` xmlns="uri"` — deferred to tag close, after the attributes.
-    unsafe fn flush_pending_ns(&mut self) -> c_int {
+    fn flush_pending_ns(&mut self) -> c_int {
         let mut sum: c_int = 0;
         let pending = core::mem::take(&mut self.pending_ns);
         for (prefix, uri) in pending {
@@ -375,24 +363,6 @@ impl XmlTextWriter {
         sum
     }
 
-    /// Check if the writer is in a state where element/attribute content can be written.
-    #[allow(dead_code)]
-    const fn can_write_content(&self) -> bool {
-        matches!(
-            self.state,
-            WriterState::None
-                | WriterState::Element
-                | WriterState::Attribute
-                | WriterState::CData
-                | WriterState::Comment
-                | WriterState::PI
-                | WriterState::DTD
-                | WriterState::DTDElem
-                | WriterState::DTDAttr
-                | WriterState::DTDEntity
-                | WriterState::DTDNotation
-        )
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -415,21 +385,11 @@ pub unsafe extern "C" fn xmlFreeTextWriter(writer: *mut XmlTextWriter) {
     if writer.is_null() {
         return;
     }
-    // SAFETY: writer is a valid XmlTextWriter allocated by us.
-    // Flush any pending data
-    if !(*writer).output.is_null() {
-        io::output_buffer_flush((*writer).output);
+    // SAFETY: writer was allocated with `Box::into_raw` in `XmlTextWriter::new`.
+    let w = unsafe { Box::from_raw(writer) };
+    if !w.output.is_null() {
+        { io::output_buffer_flush(w.output) };
     }
-    // Drop Rust-side allocations
-    unsafe {
-        ptr::drop_in_place(&mut (*writer).indent_string);
-        ptr::drop_in_place(&mut (*writer).stack);
-        ptr::drop_in_place(&mut (*writer).encoding);
-        ptr::drop_in_place(&mut (*writer).errors);
-        ptr::drop_in_place(&mut (*writer).elem_stack);
-    }
-    // Free the struct itself
-    unsafe { allocator::xmlFreeImpl(writer as *mut c_void) };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -489,124 +449,8 @@ pub unsafe extern "C" fn xmlNewTextWriterFilename(
     XmlTextWriter::new(out)
 }
 
-/// Create a new XML text writer for a memory buffer.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlTextWriterPtr xmlNewTextWriterMemory(xmlBufferPtr buf, int compression);
-/// ```
-///
-/// # SAFETY
-///
-/// - `buf` must be a valid pointer to an `_xmlBuffer` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewTextWriterMemory(
-    buf: *mut _xmlBuffer,
-    compression: c_int,
-) -> *mut XmlTextWriter {
-    let _ = compression;
-    if buf.is_null() {
-        return ptr::null_mut();
-    }
-    // SAFETY: buf is a valid xmlBuffer.
-    let out = io::output_buffer_create_buffer(buf, ptr::null_mut());
-    if out.is_null() {
-        return ptr::null_mut();
-    }
-    XmlTextWriter::new(out)
-}
 
-/// Create a new XML text writer for a document (tree mode).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlTextWriterPtr xmlNewTextWriterDoc(xmlDocPtr *doc, int compression);
-/// ```
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to a (possibly NULL) xmlDocPtr.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewTextWriterDoc(
-    doc: *mut *mut _xmlDoc,
-    compression: c_int,
-) -> *mut XmlTextWriter {
-    let _ = compression;
-    if doc.is_null() {
-        return ptr::null_mut();
-    }
-    // Create a new document
-    // SAFETY: doc is a valid pointer to an xmlDocPtr.
-    let new_doc = tree::new_doc(b"1.0\0" as *const u8);
-    if new_doc.is_null() {
-        return ptr::null_mut();
-    }
-    unsafe { *doc = new_doc };
 
-    // Create a memory buffer writer
-    let buf = io::buf_create(io::DEFAULT_BUFFER_SIZE as c_int);
-    if buf.is_null() {
-        tree::free_doc(new_doc);
-        return ptr::null_mut();
-    }
-
-    let out = io::output_buffer_create_buffer(buf, ptr::null_mut());
-    if out.is_null() {
-        io::buf_free(buf);
-        tree::free_doc(new_doc);
-        return ptr::null_mut();
-    }
-
-    let writer = XmlTextWriter::new(out);
-    if !writer.is_null() {
-        unsafe { (*writer).doc = new_doc };
-    }
-    writer
-}
-
-/// Create a new XML text writer for a subtree.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlTextWriterPtr xmlNewTextWriterTree(xmlDocPtr doc, xmlNodePtr node, int compression);
-/// ```
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an `_xmlDoc` or NULL.
-/// - `node` must be a valid pointer to an `_xmlNode` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewTextWriterTree(
-    doc: *mut _xmlDoc,
-    node: *mut _xmlNode,
-    compression: c_int,
-) -> *mut XmlTextWriter {
-    let _ = compression;
-    let _ = node; // node is kept for future use when we write tree content directly
-    if doc.is_null() {
-        return ptr::null_mut();
-    }
-
-    let buf = io::buf_create(io::DEFAULT_BUFFER_SIZE as c_int);
-    if buf.is_null() {
-        return ptr::null_mut();
-    }
-
-    let out = io::output_buffer_create_buffer(buf, ptr::null_mut());
-    if out.is_null() {
-        io::buf_free(buf);
-        return ptr::null_mut();
-    }
-
-    let writer = XmlTextWriter::new(out);
-    if !writer.is_null() {
-        unsafe { (*writer).doc = doc };
-    }
-    writer
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Document lifecycle
@@ -1170,11 +1014,12 @@ pub unsafe extern "C" fn xmlTextWriterWriteAttribute(
     let mut sum: c_int = 0;
     sum += w.write_byte(b' ');
     sum += w.write_str(name);
-    sum += w.write_raw(b"=" as *const u8, 1);
+    sum += w.write_byte(b'=');
     sum += w.write_byte(w.qchar);
 
     // Write escaped content (qchar-aware).
-    sum += unsafe { write_attr_escaped(w, content) };
+    let content_bytes = unsafe { std::ffi::CStr::from_ptr(content as *const c_char).to_bytes() };
+    sum += write_attr_escaped(w, content_bytes);
 
     sum += w.write_byte(w.qchar);
     // UPSTREAM-PARITY: a completed attribute returns the writer to the
@@ -1220,24 +1065,31 @@ pub unsafe extern "C" fn xmlTextWriterWriteAttributeNS(
 
     // Queue the attribute's `xmlns[:prefix]` declaration (same rule as
     // xmlTextWriterStartAttributeNS).
-    if unsafe { queue_attr_ns_decl(w, prefix, nsURI) }.is_err() {
+    let (prefix_bytes, ns_bytes, content_bytes) = unsafe {
+        (
+            opt_c_bytes(prefix),
+            opt_c_bytes(nsURI),
+            std::ffi::CStr::from_ptr(content as *const c_char).to_bytes(),
+        )
+    };
+    if queue_attr_ns_decl(w, prefix_bytes, ns_bytes).is_err() {
         return -1;
     }
 
     let mut sum: c_int = 0;
     sum += w.write_byte(b' ');
 
-    if !prefix.is_null() {
-        sum += w.write_str(prefix);
+    if let Some(pb) = prefix_bytes {
+        sum += w.write_slice(pb);
         sum += w.write_byte(b':');
     }
     sum += w.write_str(name);
 
-    sum += w.write_raw(b"=" as *const u8, 1);
+    sum += w.write_byte(b'=');
     sum += w.write_byte(w.qchar);
 
     // Write escaped content (qchar-aware).
-    sum += unsafe { write_attr_escaped(w, content) };
+    sum += write_attr_escaped(w, content_bytes);
 
     sum += w.write_byte(w.qchar);
     // UPSTREAM-PARITY: a completed attribute returns the writer to the
@@ -1251,38 +1103,18 @@ pub unsafe extern "C" fn xmlTextWriterWriteAttributeNS(
 /// start tag (upstream nsstack entry anchored at the element). Returns Err
 /// when the same prefix is already bound to a DIFFERENT URI on this element
 /// (upstream xmlTextWriterStartAttributeNS/StartElementNS list-search).
-///
-/// # SAFETY
-///
-/// - `w` is a valid writer; `prefix`/`nsURI` are valid NUL-terminated
-///   strings or NULL.
-unsafe fn queue_attr_ns_decl(
+fn queue_attr_ns_decl(
     w: &mut XmlTextWriter,
-    prefix: *const xmlChar,
-    nsURI: *const xmlChar,
+    prefix: Option<&[u8]>,
+    ns_uri: Option<&[u8]>,
 ) -> Result<(), ()> {
-    if nsURI.is_null() {
+    let Some(u) = ns_uri else {
         return Ok(());
-    }
-    let prefix_bytes = if prefix.is_null() {
-        Vec::new()
-    } else {
-        unsafe { c_str_to_vec(prefix) }
     };
-    let p = if prefix_bytes.last() == Some(&0) {
-        prefix_bytes[..prefix_bytes.len() - 1].to_vec()
-    } else {
-        prefix_bytes
-    };
-    let uri_bytes = unsafe { c_str_to_vec(nsURI) };
-    let u = if uri_bytes.last() == Some(&0) {
-        uri_bytes[..uri_bytes.len() - 1].to_vec()
-    } else {
-        uri_bytes
-    };
-    for (ep, eu) in w.pending_ns.iter() {
-        if ep == &p {
-            if eu == &u {
+    let p = prefix.unwrap_or(&[]);
+    for (ep, eu) in &w.pending_ns {
+        if ep.as_slice() == p {
+            if eu.as_slice() == u {
                 // Already declared with the same URI on this element: no-op.
                 return Ok(());
             }
@@ -1290,26 +1122,10 @@ unsafe fn queue_attr_ns_decl(
             return Err(());
         }
     }
-    w.pending_ns.push((p, u));
+    w.pending_ns.push((p.to_vec(), u.to_vec()));
     Ok(())
 }
 
-/// Write a formatted attribute.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteFormatAttribute(xmlTextWriterPtr writer,
-///                                        const xmlChar *name,
-///                                        ...);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name` must be a valid null-terminated string.
-#[no_mangle]
-///
 /// Start an attribute (to be written incrementally).
 ///
 /// # UPSTREAM-PARITY
@@ -1322,6 +1138,7 @@ unsafe fn queue_attr_ns_decl(
 ///
 /// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
 /// - `name` must be a valid null-terminated string or NULL.
+#[no_mangle]
 pub unsafe extern "C" fn xmlTextWriterStartAttribute(
     writer: *mut XmlTextWriter,
     name: *const xmlChar,
@@ -1385,18 +1202,19 @@ pub unsafe extern "C" fn xmlTextWriterStartAttributeNS(
     // start tag closes — xmlTextWriterOutputNSDecl — so `prefix:id=...`
     // appears with its `xmlns:prefix="uri"` after the attributes
     // (SP-14.3.6, xmlwriter_write_attribute_ns_basic_001).
-    if unsafe { queue_attr_ns_decl(w, prefix, nsURI) }.is_err() {
+    let (prefix_bytes, ns_bytes) = unsafe { (opt_c_bytes(prefix), opt_c_bytes(nsURI)) };
+    if queue_attr_ns_decl(w, prefix_bytes, ns_bytes).is_err() {
         return -1;
     }
 
     let mut sum: c_int = 0;
     sum += w.write_byte(b' ');
-    if !prefix.is_null() {
-        sum += w.write_str(prefix);
+    if let Some(pb) = prefix_bytes {
+        sum += w.write_slice(pb);
         sum += w.write_byte(b':');
     }
     sum += w.write_str(name);
-    sum += w.write_raw(b"=" as *const u8, 1);
+    sum += w.write_byte(b'=');
     sum += w.write_byte(w.qchar);
     w.state = WriterState::Attribute;
 
@@ -1437,62 +1255,37 @@ pub unsafe extern "C" fn xmlTextWriterEndAttribute(writer: *mut XmlTextWriter) -
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Escape text like upstream `xmlEncodeSpecialChars(NULL, content)`:
-/// `&` `<` `>` `"` `'` are all escaped. Returns a NUL-terminated vector.
-///
-/// # SAFETY
-///
-/// - `content` must be a valid NUL-terminated string.
-unsafe fn encode_special_chars(content: *const xmlChar) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut p = content;
-    unsafe {
-        while !p.is_null() && *p != 0 {
-            // UPSTREAM-PARITY (xmlEncodeSpecialChars / xmlEscapeText with
-            // XML_ESCAPE_QUOT): `&<>"` are escaped; the apostrophe is NOT.
-            match *p {
-                b'&' => out.extend_from_slice(b"&amp;"),
-                b'<' => out.extend_from_slice(b"&lt;"),
-                b'>' => out.extend_from_slice(b"&gt;"),
-                b'"' => out.extend_from_slice(b"&quot;"),
-                c => out.push(c),
-            }
-            p = p.add(1);
+/// `&` `<` `>` `"` are escaped; the apostrophe is NOT.
+fn encode_special_chars(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for &c in bytes {
+        match c {
+            b'&' => out.extend_from_slice(b"&amp;"),
+            b'<' => out.extend_from_slice(b"&lt;"),
+            b'>' => out.extend_from_slice(b"&gt;"),
+            b'"' => out.extend_from_slice(b"&quot;"),
+            c => out.push(c),
         }
     }
-    out.push(0);
     out
 }
 
 /// Serialize attribute content with the writer's quote char, mirroring
 /// `xmlBufAttrSerializeTxtContent` (xmlsave.c): `\n`/`\r`/`\t` become
-/// character references, `&<>` always escape, and the quote char is escaped.
-/// Returns the bytes written.
-///
-/// # SAFETY
-///
-/// - `content` must be a valid NUL-terminated string.
-unsafe fn write_attr_escaped(w: &mut XmlTextWriter, content: *const xmlChar) -> c_int {
+/// character references, `&<>"` always escape. Returns the bytes written.
+fn write_attr_escaped(w: &mut XmlTextWriter, bytes: &[u8]) -> c_int {
     let mut sum: c_int = 0;
-    let mut p = content;
-    unsafe {
-        while !p.is_null() && *p != 0 {
-            let c = *p;
-            // UPSTREAM-PARITY (xmlBufAttrSerializeTxtContent -> xmlSerializeText
-            // with XML_ESCAPE_ATTR): `\n`/`\r`/`\t` become character
-            // references, `&<>"` escape; the apostrophe is NEVER escaped
-            // (the qchar only selects the outer quotes).
-            sum += match c {
-                b'\n' => w.write_slice(b"&#10;"),
-                b'\r' => w.write_slice(b"&#13;"),
-                b'\t' => w.write_slice(b"&#9;"),
-                b'&' => w.write_slice(b"&amp;"),
-                b'<' => w.write_slice(b"&lt;"),
-                b'>' => w.write_slice(b"&gt;"),
-                b'"' => w.write_slice(b"&quot;"),
-                c => w.write_byte(c),
-            };
-            p = p.add(1);
-        }
+    for &c in bytes {
+        sum += match c {
+            b'\n' => w.write_slice(b"&#10;"),
+            b'\r' => w.write_slice(b"&#13;"),
+            b'\t' => w.write_slice(b"&#9;"),
+            b'&' => w.write_slice(b"&amp;"),
+            b'<' => w.write_slice(b"&lt;"),
+            b'>' => w.write_slice(b"&gt;"),
+            b'"' => w.write_slice(b"&quot;"),
+            c => w.write_byte(c),
+        };
     }
     sum
 }
@@ -1522,32 +1315,33 @@ pub unsafe extern "C" fn xmlTextWriterWriteString(
     if writer.is_null() || content.is_null() {
         return -1;
     }
-    // SAFETY: writer is a valid XmlTextWriter.
+    // SAFETY: writer is a valid XmlTextWriter and content is NUL-terminated.
     let w = unsafe { &mut *writer };
+    let content_bytes = unsafe { std::ffi::CStr::from_ptr(content as *const c_char).to_bytes() };
 
     match w.state {
-        WriterState::Attribute => unsafe { write_attr_escaped(w, content) },
+        WriterState::Attribute => write_attr_escaped(w, content_bytes),
         WriterState::Element => {
             // UPSTREAM-PARITY (xmlTextWriterWriteString NAME case): the start
             // tag closes (HandleStateDependencies `>`) even for EMPTY content
             // (php writeElement*('', ...) then takes the full-close EndElement
             // path — bug41287 `<test:foo></test:foo>`); an empty payload is
             // not an error. Escaping is xmlEncodeSpecialChars (`&<>"`).
-            let esc = unsafe { encode_special_chars(content) };
+            let esc = encode_special_chars(content_bytes);
             let (_, cnt) = w.close_start_tag();
             let mut sum: c_int = cnt;
-            if esc.len() > 1 {
-                sum += w.write_slice(&esc[..esc.len() - 1]);
+            if !esc.is_empty() {
+                sum += w.write_slice(&esc);
             }
             w.doindent = false;
             sum
         }
         WriterState::None if w.depth > 0 => {
             // Inside an element after content: upstream TEXT state escapes.
-            let esc = unsafe { encode_special_chars(content) };
+            let esc = encode_special_chars(content_bytes);
             let mut sum: c_int = 0;
-            if esc.len() > 1 {
-                sum += w.write_slice(&esc[..esc.len() - 1]);
+            if !esc.is_empty() {
+                sum += w.write_slice(&esc);
             }
             w.doindent = false;
             sum
@@ -1633,165 +1427,6 @@ pub unsafe extern "C" fn xmlTextWriterWriteRaw(
     sum
 }
 
-/// Write raw content with explicit length (no XML escaping).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteRawLen(xmlTextWriterPtr writer,
-///                               const xmlChar *content,
-///                               int len);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `content` must point to `len` valid bytes or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteRawLen(
-    writer: *mut XmlTextWriter,
-    content: *const xmlChar,
-    len: c_int,
-) -> c_int {
-    if writer.is_null() || content.is_null() || len < 0 {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    // Same state transitions as WriteRaw, then the len-bounded write.
-    let mut sum: c_int = 0;
-    match w.state {
-        WriterState::Element => {
-            let (_, cnt) = w.close_start_tag();
-            sum += cnt;
-        }
-        WriterState::PI => {
-            sum += w.write_byte(b' ');
-        }
-        WriterState::DTD => {
-            w.state = WriterState::DTDText;
-            if w.indent != 0 {
-                sum += w.write_slice(b" [\n");
-            } else {
-                sum += w.write_slice(b" [");
-            }
-        }
-        WriterState::DTDElem => {
-            sum += w.write_byte(b' ');
-            w.state = WriterState::DTDElemText;
-        }
-        WriterState::DTDAttr => {
-            sum += w.write_byte(b' ');
-            w.state = WriterState::DTDAttrText;
-        }
-        WriterState::DTDEntity => {
-            sum += w.write_byte(b' ');
-            sum += w.write_byte(w.qchar);
-            w.state = WriterState::DTDEntityText;
-        }
-        _ => {}
-    }
-
-    if w.indent != 0 {
-        w.doindent = false;
-    }
-
-    if len > 0 {
-        sum += w.write_raw(content, len);
-    }
-    sum
-}
-
-/// Write a formatted string.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteFormatString(xmlTextWriterPtr writer, const char *fmt, ...);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-///
-/// Write Base64-encoded data.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteBase64(xmlTextWriterPtr writer,
-///                               const char *data,
-///                               int start,
-///                               int len);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `data` must be a valid pointer to `start + len` bytes or NULL.
-pub unsafe extern "C" fn xmlTextWriterWriteBase64(
-    writer: *mut XmlTextWriter,
-    data: *const c_char,
-    start: c_int,
-    len: c_int,
-) -> c_int {
-    if writer.is_null() || data.is_null() || len <= 0 || start < 0 {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    w.close_start_tag();
-
-    // Base64 encode the data
-    let data_slice =
-        unsafe { core::slice::from_raw_parts(data.add(start as usize) as *const u8, len as usize) };
-    let encoded = base64_encode(data_slice);
-    w.write_slice(&encoded);
-
-    0
-}
-
-/// Write BinHex-encoded data.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteBinHex(xmlTextWriterPtr writer,
-///                               const char *data,
-///                               int start,
-///                               int len);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `data` must be a valid pointer to `start + len` bytes or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteBinHex(
-    writer: *mut XmlTextWriter,
-    data: *const c_char,
-    start: c_int,
-    len: c_int,
-) -> c_int {
-    if writer.is_null() || data.is_null() || len <= 0 || start < 0 {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-
-    w.close_start_tag();
-
-    // Hex encode the data
-    let data_slice =
-        unsafe { core::slice::from_raw_parts(data.add(start as usize) as *const u8, len as usize) };
-    let encoded = hex_encode(data_slice);
-    w.write_slice(&encoded);
-
-    0
-}
 
 /// Write a CDATA section.
 ///
@@ -2175,49 +1810,6 @@ pub unsafe extern "C" fn xmlTextWriterWriteDTDElement(
     sum + ret3
 }
 
-/// Write a DTD attribute declaration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteDTDAttribute(xmlTextWriterPtr writer,
-///                                     const xmlChar *name,
-///                                     const xmlChar *content);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name`, `content` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteDTDAttribute(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if content.is_null() {
-        return -1;
-    }
-    // UPSTREAM-PARITY: upstream xmlTextWriterWriteDTDAttribute composes
-    // StartDTDAttlist + WriteString + EndDTDAttlist (there is no separate
-    // StartDTDAttribute API).
-    let mut sum: c_int = 0;
-    let ret = unsafe { xmlTextWriterStartDTDAttlist(writer, name) };
-    if ret == -1 {
-        return ret;
-    }
-    sum += ret;
-    let ret2 = unsafe { xmlTextWriterWriteString(writer, content) };
-    if ret2 == -1 {
-        return ret2;
-    }
-    sum += ret2;
-    let ret3 = unsafe { xmlTextWriterEndDTDAttlist(writer) };
-    if ret3 == -1 {
-        return ret3;
-    }
-    sum + ret3
-}
 
 /// Write a DTD entity declaration.
 ///
@@ -2261,8 +1853,7 @@ pub unsafe extern "C" fn xmlTextWriterWriteDTDEntity(
 ///
 /// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
 /// - `name`, `content` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteDTDInternalEntity(
+pub unsafe fn xmlTextWriterWriteDTDInternalEntity(
     writer: *mut XmlTextWriter,
     pe: c_int,
     name: *const xmlChar,
@@ -2296,8 +1887,7 @@ pub unsafe extern "C" fn xmlTextWriterWriteDTDInternalEntity(
 /// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
 /// - `name`, `pubid`, `sysid`, `ndataid` must be valid null-terminated
 ///   strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteDTDExternalEntity(
+pub unsafe fn xmlTextWriterWriteDTDExternalEntity(
     writer: *mut XmlTextWriter,
     pe: c_int,
     name: *const xmlChar,
@@ -2337,8 +1927,7 @@ pub unsafe extern "C" fn xmlTextWriterWriteDTDExternalEntity(
 ///
 /// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
 /// - `pubid`, `sysid`, `ndataid` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteDTDExternalEntityContents(
+pub unsafe fn xmlTextWriterWriteDTDExternalEntityContents(
     writer: *mut XmlTextWriter,
     pubid: *const xmlChar,
     sysid: *const xmlChar,
@@ -2383,64 +1972,6 @@ pub unsafe extern "C" fn xmlTextWriterWriteDTDExternalEntityContents(
     sum
 }
 
-/// Write a DTD notation declaration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterWriteDTDNotation(xmlTextWriterPtr writer,
-///                                    const xmlChar *name,
-///                                    const xmlChar *pubid,
-///                                    const xmlChar *sysid);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name`, `pubid`, `sysid` must be valid null-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteDTDNotation(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    pubid: *const xmlChar,
-    sysid: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || name.is_null() || unsafe { *name } == 0 {
-        return -1;
-    }
-    let w = unsafe { &mut *writer };
-    let mut sum: c_int = 0;
-    if w.state == WriterState::DTD {
-        // UPSTREAM-PARITY: first DTD child writes the internal-subset bracket.
-        sum += w.write_slice(b" [");
-        if w.indent != 0 {
-            sum += w.write_byte(b'\n');
-        }
-        w.state = WriterState::DTDText;
-    } else if w.state != WriterState::DTDText {
-        return -1;
-    }
-    sum += w.write_indent();
-    sum += w.write_slice(b"<!NOTATION ");
-    sum += w.write_str(name);
-    if !pubid.is_null() {
-        sum += w.write_slice(b" PUBLIC ");
-        sum += w.write_byte(w.qchar);
-        sum += w.write_str(pubid);
-        sum += w.write_byte(w.qchar);
-    }
-    if !sysid.is_null() {
-        if pubid.is_null() {
-            sum += w.write_slice(b" SYSTEM");
-        }
-        sum += w.write_byte(b' ');
-        sum += w.write_byte(w.qchar);
-        sum += w.write_str(sysid);
-        sum += w.write_byte(w.qchar);
-    }
-    sum += w.write_byte(b'>');
-    sum
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Start/End DTD declaration
@@ -2559,7 +2090,7 @@ pub unsafe extern "C" fn xmlTextWriterEndDTD(writer: *mut XmlTextWriter) -> c_in
 /// no open elements — upstream's empty node list) is written with NO
 /// indentation and returns to None when closed (SP-14.3.6, 008/OO_008:
 /// `xmlwriter_start_dtd_entity` etc. without `start_dtd`).
-unsafe fn dtd_child_begin(w: &mut XmlTextWriter) -> bool {
+fn dtd_child_begin(w: &mut XmlTextWriter) -> bool {
     match w.state {
         WriterState::DTD => {
             w.write_slice(b" [");
@@ -2607,7 +2138,7 @@ pub unsafe extern "C" fn xmlTextWriterStartDTDElement(
     }
     // SAFETY: writer is a valid XmlTextWriter.
     let w = unsafe { &mut *writer };
-    if !unsafe { dtd_child_begin(w) } {
+    if !{ dtd_child_begin(w) } {
         return -1;
     }
     let mut sum: c_int = 0;
@@ -2656,76 +2187,7 @@ pub unsafe extern "C" fn xmlTextWriterEndDTDElement(writer: *mut XmlTextWriter) 
     sum
 }
 
-/// Start a DTD attribute declaration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterStartDTDAttribute(xmlTextWriterPtr writer, const xmlChar *name);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-/// - `name` must be a valid null-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartDTDAttribute(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-) -> c_int {
-    if writer.is_null() || name.is_null() || unsafe { *name } == 0 {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    if !unsafe { dtd_child_begin(w) } {
-        return -1;
-    }
-    let mut sum: c_int = 0;
-    if !w.dtd_bare {
-        w.dtd_depth += 1;
-        sum += w.write_indent();
-    }
-    sum += w.write_slice(b"<!ATTLIST ");
-    sum += w.write_str(name);
-    w.state = WriterState::DTDAttr;
-    sum
-}
 
-/// End a DTD attribute declaration.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterEndDTDAttribute(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndDTDAttribute(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    let w = unsafe { &mut *writer };
-    if w.state != WriterState::DTDAttr && w.state != WriterState::DTDAttrText {
-        return -1;
-    }
-    let mut sum: c_int = w.write_byte(b'>');
-    if w.indent != 0 {
-        sum += w.write_byte(b'\n');
-    }
-    if w.dtd_bare {
-        w.state = WriterState::None;
-        w.dtd_bare = false;
-    } else {
-        w.state = WriterState::DTDText;
-        w.dtd_depth -= 1;
-    }
-    sum
-}
 
 /// Start a DTD entity declaration.
 ///
@@ -2750,7 +2212,7 @@ pub unsafe extern "C" fn xmlTextWriterStartDTDEntity(
     }
     // SAFETY: writer is a valid XmlTextWriter.
     let w = unsafe { &mut *writer };
-    if !unsafe { dtd_child_begin(w) } {
+    if !{ dtd_child_begin(w) } {
         return -1;
     }
     let mut sum: c_int = 0;
@@ -2823,7 +2285,7 @@ pub unsafe extern "C" fn xmlTextWriterStartDTDAttlist(
     }
     // SAFETY: writer is a valid XmlTextWriter.
     let w = unsafe { &mut *writer };
-    if !unsafe { dtd_child_begin(w) } {
+    if !{ dtd_child_begin(w) } {
         return -1;
     }
     let mut sum: c_int = 0;
@@ -2984,831 +2446,28 @@ pub unsafe extern "C" fn xmlTextWriterSetIndentString(
     0
 }
 
-/// Set the quote character used for attribute and entity values.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterSetQuoteChar(xmlTextWriterPtr writer, xmlChar quotechar);
-/// ```
-///
-/// Only `'` and `'\"'` are accepted; anything else returns -1.
-///
-/// # SAFETY
-///
-/// - `writer` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterSetQuoteChar(
-    writer: *mut XmlTextWriter,
-    quotechar: xmlChar,
-) -> c_int {
-    if writer.is_null() || (quotechar != b'\'' && quotechar != b'"') {
-        return -1;
-    }
-    // SAFETY: writer is a valid XmlTextWriter.
-    unsafe { (*writer).qchar = quotechar };
-    0
-}
 
-/// Close the writer's output buffer. The writer itself is NOT freed (upstream
-/// contract: xmlFreeTextWriter does that). Returns XML_ERR_OK (0) on success,
-/// XML_ERR_ARGUMENT (9) for a NULL writer or NULL output buffer.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xmlTextWriterClose(xmlTextWriterPtr writer);
-/// ```
-///
-/// # SAFETY
-///
-/// - `writer` must be a valid pointer to an `XmlTextWriter` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterClose(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return crate::libxml2::abi::types::XML_ERR_ARGUMENT as c_int;
-    }
-    let w = unsafe { &mut *writer };
-    if w.output.is_null() {
-        return crate::libxml2::abi::types::XML_ERR_ARGUMENT as c_int;
-    }
-    let result = io::output_buffer_close(w.output);
-    w.output = ptr::null_mut();
-    if result >= 0 {
-        crate::libxml2::abi::types::XML_ERR_OK as c_int
-    } else {
-        -result
-    }
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Format / VFormat family
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// The System V AMD64 `__va_list_tag` (24 bytes): gp_offset, fp_offset,
-/// overflow_arg_area, reg_save_area. A C `va_list` parameter decays to a
-/// pointer to this structure, which is exactly what the VFormat exports and
-/// the Format shims exchange.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct VaListTag {
-    gp_offset: c_uint,
-    fp_offset: c_uint,
-    overflow_arg_area: *mut c_void,
-    reg_save_area: *mut c_void,
-}
-
-// The platform `vsnprintf` (system libc — not an oracle dependency).
-unsafe extern "C" {
-    fn vsnprintf(s: *mut c_char, n: usize, format: *const c_char, ap: *mut VaListTag) -> c_int;
-}
-
-/// Format a printf-style string with the given va_list into a fresh buffer,
-/// mirroring upstream `xmlTextWriterVSprintf` (BUFSIZ start, doubling growth,
-/// fresh va_copy per attempt).
-///
-/// Returns Err(()) on failure (unrepresentable output or absurd size).
-///
-/// # SAFETY
-///
-/// - `format` must be a valid printf format string.
-/// - `args` must point to a valid va_list.
-unsafe fn vformat_buf(format: *const c_char, args: *mut VaListTag) -> Result<Vec<u8>, ()> {
-    let mut size: usize = 8192;
-    loop {
-        let mut buf = vec![0u8; size];
-        // Fresh va_copy per attempt: vsnprintf consumes the va_list.
-        // SAFETY: args points to a valid va_list; the bitwise copy is va_copy.
-        let mut copy = unsafe { core::ptr::read(args) };
-        let n = unsafe { vsnprintf(buf.as_mut_ptr() as *mut c_char, size, format, &mut copy) };
-        if n >= 0 && (n as usize) < size {
-            buf.truncate(n as usize);
-            return Ok(buf);
-        }
-        if size >= (1 << 26) {
-            return Err(());
-        }
-        size *= 2;
-    }
-}
-
-// The VFormat functions have heterogeneous fixed-arg lists, so each is written
-// explicitly rather than through a macro (mirroring the upstream C).
-/// `xmlTextWriterWriteVFormatRaw` — C ABI export.
-///
-/// # SAFETY
-///
-/// - `writer`, `argptr` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `format` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteVFormatRaw(
-    writer: *mut XmlTextWriter,
-    format: *const c_char,
-    argptr: *mut VaListTag,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let buf = match unsafe { vformat_buf(format, argptr) } {
-        Ok(b) => b,
-        Err(()) => return -1,
-    };
-    unsafe { xmlTextWriterWriteRaw(writer, buf.as_ptr() as *const xmlChar) }
-}
-/// `xmlTextWriterWriteVFormatString` — C ABI export.
-///
-/// # SAFETY
-///
-/// - `writer`, `argptr` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `format` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteVFormatString(
-    writer: *mut XmlTextWriter,
-    format: *const c_char,
-    argptr: *mut VaListTag,
-) -> c_int {
-    if writer.is_null() || format.is_null() {
-        return -1;
-    }
-    let buf = match unsafe { vformat_buf(format, argptr) } {
-        Ok(b) => b,
-        Err(()) => return -1,
-    };
-    unsafe { xmlTextWriterWriteString(writer, buf.as_ptr() as *const xmlChar) }
-}
-/// `xmlTextWriterWriteVFormatComment` — C ABI export.
-///
-/// # SAFETY
-///
-/// - `writer`, `argptr` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `format` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteVFormatComment(
-    writer: *mut XmlTextWriter,
-    format: *const c_char,
-    argptr: *mut VaListTag,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let buf = match unsafe { vformat_buf(format, argptr) } {
-        Ok(b) => b,
-        Err(()) => return -1,
-    };
-    unsafe { xmlTextWriterWriteComment(writer, buf.as_ptr() as *const xmlChar) }
-}
-/// `xmlTextWriterWriteVFormatCDATA` — C ABI export.
-///
-/// # SAFETY
-///
-/// - `writer`, `argptr` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `format` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteVFormatCDATA(
-    writer: *mut XmlTextWriter,
-    format: *const c_char,
-    argptr: *mut VaListTag,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let buf = match unsafe { vformat_buf(format, argptr) } {
-        Ok(b) => b,
-        Err(()) => return -1,
-    };
-    unsafe { xmlTextWriterWriteCDATA(writer, buf.as_ptr() as *const xmlChar) }
-}
-/// `xmlTextWriterWriteVFormatPI` — C ABI export.
-///
-/// # SAFETY
-///
-/// - `writer`, `argptr` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `target`, `format` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteVFormatPI(
-    writer: *mut XmlTextWriter,
-    target: *const xmlChar,
-    format: *const c_char,
-    argptr: *mut VaListTag,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let buf = match unsafe { vformat_buf(format, argptr) } {
-        Ok(b) => b,
-        Err(()) => return -1,
-    };
-    unsafe { xmlTextWriterWritePI(writer, target, buf.as_ptr() as *const xmlChar) }
-}
-/// `xmlTextWriterWriteVFormatElement` — C ABI export.
-///
-/// # SAFETY
-///
-/// - `writer`, `argptr` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `name`, `format` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteVFormatElement(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    format: *const c_char,
-    argptr: *mut VaListTag,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let buf = match unsafe { vformat_buf(format, argptr) } {
-        Ok(b) => b,
-        Err(()) => return -1,
-    };
-    unsafe { xmlTextWriterWriteElement(writer, name, buf.as_ptr() as *const xmlChar) }
-}
-/// `xmlTextWriterWriteVFormatElementNS` — C ABI export.
-///
-/// # SAFETY
-///
-/// - `writer`, `argptr` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `prefix`, `name`, `namespaceURI`, `format` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteVFormatElementNS(
-    writer: *mut XmlTextWriter,
-    prefix: *const xmlChar,
-    name: *const xmlChar,
-    namespaceURI: *const xmlChar,
-    format: *const c_char,
-    argptr: *mut VaListTag,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let buf = match unsafe { vformat_buf(format, argptr) } {
-        Ok(b) => b,
-        Err(()) => return -1,
-    };
-    unsafe {
-        xmlTextWriterWriteElementNS(
-            writer,
-            prefix,
-            name,
-            namespaceURI,
-            buf.as_ptr() as *const xmlChar,
-        )
-    }
-}
-/// `xmlTextWriterWriteVFormatAttribute` — C ABI export.
-///
-/// # SAFETY
-///
-/// - `writer`, `argptr` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `name`, `format` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteVFormatAttribute(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    format: *const c_char,
-    argptr: *mut VaListTag,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let buf = match unsafe { vformat_buf(format, argptr) } {
-        Ok(b) => b,
-        Err(()) => return -1,
-    };
-    unsafe { xmlTextWriterWriteAttribute(writer, name, buf.as_ptr() as *const xmlChar) }
-}
-/// `xmlTextWriterWriteVFormatAttributeNS` — C ABI export.
-///
-/// # SAFETY
-///
-/// - `writer`, `argptr` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `prefix`, `name`, `namespaceURI`, `format` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteVFormatAttributeNS(
-    writer: *mut XmlTextWriter,
-    prefix: *const xmlChar,
-    name: *const xmlChar,
-    namespaceURI: *const xmlChar,
-    format: *const c_char,
-    argptr: *mut VaListTag,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let buf = match unsafe { vformat_buf(format, argptr) } {
-        Ok(b) => b,
-        Err(()) => return -1,
-    };
-    unsafe {
-        xmlTextWriterWriteAttributeNS(
-            writer,
-            prefix,
-            name,
-            namespaceURI,
-            buf.as_ptr() as *const xmlChar,
-        )
-    }
-}
-/// `xmlTextWriterWriteVFormatDTD` — C ABI export.
-///
-/// # SAFETY
-///
-/// - `writer`, `argptr` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `name`, `pubid`, `sysid`, `format` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteVFormatDTD(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    pubid: *const xmlChar,
-    sysid: *const xmlChar,
-    format: *const c_char,
-    argptr: *mut VaListTag,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let buf = match unsafe { vformat_buf(format, argptr) } {
-        Ok(b) => b,
-        Err(()) => return -1,
-    };
-    unsafe { xmlTextWriterWriteDTD(writer, name, pubid, sysid, buf.as_ptr() as *const xmlChar) }
-}
-/// `xmlTextWriterWriteVFormatDTDElement` — C ABI export.
-///
-/// # SAFETY
-///
-/// - `writer`, `argptr` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `name`, `format` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteVFormatDTDElement(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    format: *const c_char,
-    argptr: *mut VaListTag,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let buf = match unsafe { vformat_buf(format, argptr) } {
-        Ok(b) => b,
-        Err(()) => return -1,
-    };
-    unsafe { xmlTextWriterWriteDTDElement(writer, name, buf.as_ptr() as *const xmlChar) }
-}
-/// `xmlTextWriterWriteVFormatDTDAttlist` — C ABI export.
-///
-/// # SAFETY
-///
-/// - `writer`, `argptr` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `name`, `format` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteVFormatDTDAttlist(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    format: *const c_char,
-    argptr: *mut VaListTag,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let buf = match unsafe { vformat_buf(format, argptr) } {
-        Ok(b) => b,
-        Err(()) => return -1,
-    };
-    unsafe { xmlTextWriterWriteDTDAttlist(writer, name, buf.as_ptr() as *const xmlChar) }
-}
-/// `xmlTextWriterWriteVFormatDTDInternalEntity` — C ABI export.
-///
-/// # SAFETY
-///
-/// - `writer`, `argptr` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `name`, `format` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteVFormatDTDInternalEntity(
-    writer: *mut XmlTextWriter,
-    pe: c_int,
-    name: *const xmlChar,
-    format: *const c_char,
-    argptr: *mut VaListTag,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let buf = match unsafe { vformat_buf(format, argptr) } {
-        Ok(b) => b,
-        Err(()) => return -1,
-    };
-    unsafe { xmlTextWriterWriteDTDInternalEntity(writer, pe, name, buf.as_ptr() as *const xmlChar) }
-}
-
-/// Assembly shims for the variadic `xmlTextWriterWriteFormat*` exports.
-///
-/// Stable Rust cannot define variadic `extern "C"` functions (c_variadic is
-/// unstable), so each Format export is a #[no_mangle] function whose body is a
-/// single `noreturn` inline-asm block: it captures the SysV x86-64 register
-/// save area exactly like `va_start`, builds a `va_list`, forwards it to the
-/// VFormat implementation, restores the stack and returns directly.
-/// `#![no_mangle]` puts these exports into rustc's cdylib export list (a
-/// version script localizes every other global).
-///
-/// Layout: reg_save_area = rsp+0 (6 GP + 8 SSE slots, 176 bytes); the va_list
-/// struct lives at rsp+176 (gp_offset, fp_offset, overflow_arg_area,
-/// reg_save_area); overflow varargs are above the return address.
-///
-/// NOTE on the frame: LLVM emits an 8-byte alignment `push` before the block
-/// (verified for rustc 1.98.0 at opt-level 0); the block therefore uses a
-/// 240-byte frame (≡ 0 mod 16, keeping the `call` 16-aligned), points the
-/// overflow area at rsp+256 (= entry_rsp + 8) and pops the alignment push
-/// before `ret`. The overflow-argument pointer is only dereferenced when more
-/// than 6 general-purpose varargs are passed; WRITER-001 exercises that path.
-/// This is native code with no dependency on any XML library.
-#[cfg(target_arch = "x86_64")]
-mod format_shims {
-    use super::*;
-
-    /// `gp` is the gp_offset for the fixed-argument count (8 bytes each);
-    /// `aptr` is the register receiving the va_list pointer for the VFormat
-    /// call (rdx=2 fixed, rcx=3, r8=4, r9=5). The parameter list is types
-    /// only — the values are read directly from registers inside the asm.
-    macro_rules! vfmt_shim {
-        ($name:ident, $vname:ident, $gp:literal, $aptr:tt, ($($pty:ty),*)) => {
-            // No declared parameters: the C caller's fixed arguments arrive in
-            // the ABI registers and are read directly inside the asm; with no
-            // parameters and a noreturn body LLVM emits only an 8-byte
-            // alignment push, which the block pops before `ret`.
-            #[no_mangle]
-            pub unsafe extern "C" fn $name() -> c_int {
-                unsafe {
-                    core::arch::asm!(
-                        "sub rsp, 240",
-                        "mov [rsp+0], rdi",
-                        "mov [rsp+8], rsi",
-                        "mov [rsp+16], rdx",
-                        "mov [rsp+24], rcx",
-                        "mov [rsp+32], r8",
-                        "mov [rsp+40], r9",
-                        "movaps [rsp+48], xmm0",
-                        "movaps [rsp+64], xmm1",
-                        "movaps [rsp+80], xmm2",
-                        "movaps [rsp+96], xmm3",
-                        "movaps [rsp+112], xmm4",
-                        "movaps [rsp+128], xmm5",
-                        "movaps [rsp+144], xmm6",
-                        "movaps [rsp+160], xmm7",
-                        concat!("mov dword ptr [rsp+176], ", $gp),
-                        "mov dword ptr [rsp+180], 48",
-                        "lea rax, [rsp+256]",
-                        "mov [rsp+184], rax",
-                        "lea rax, [rsp]",
-                        "mov [rsp+192], rax",
-                        concat!("lea ", stringify!($aptr), ", [rsp+176]"),
-                        concat!("call ", stringify!($vname)),
-                        "add rsp, 240",
-                        "add rsp, 8",
-                        "ret",
-                        options(noreturn),
-                    );
-                }
-            }
-        };
-    }
-
-    vfmt_shim!(
-        xmlTextWriterWriteFormatRaw,
-        xmlTextWriterWriteVFormatRaw,
-        16,
-        rdx,
-        (*mut XmlTextWriter, *const c_char)
-    );
-    vfmt_shim!(
-        xmlTextWriterWriteFormatString,
-        xmlTextWriterWriteVFormatString,
-        16,
-        rdx,
-        (*mut XmlTextWriter, *const c_char)
-    );
-    vfmt_shim!(
-        xmlTextWriterWriteFormatComment,
-        xmlTextWriterWriteVFormatComment,
-        16,
-        rdx,
-        (*mut XmlTextWriter, *const c_char)
-    );
-    vfmt_shim!(
-        xmlTextWriterWriteFormatCDATA,
-        xmlTextWriterWriteVFormatCDATA,
-        16,
-        rdx,
-        (*mut XmlTextWriter, *const c_char)
-    );
-    vfmt_shim!(
-        xmlTextWriterWriteFormatPI,
-        xmlTextWriterWriteVFormatPI,
-        24,
-        rcx,
-        (*mut XmlTextWriter, *const xmlChar, *const c_char)
-    );
-    vfmt_shim!(
-        xmlTextWriterWriteFormatElement,
-        xmlTextWriterWriteVFormatElement,
-        24,
-        rcx,
-        (*mut XmlTextWriter, *const xmlChar, *const c_char)
-    );
-    vfmt_shim!(
-        xmlTextWriterWriteFormatAttribute,
-        xmlTextWriterWriteVFormatAttribute,
-        24,
-        rcx,
-        (*mut XmlTextWriter, *const xmlChar, *const c_char)
-    );
-    vfmt_shim!(
-        xmlTextWriterWriteFormatDTDElement,
-        xmlTextWriterWriteVFormatDTDElement,
-        24,
-        rcx,
-        (*mut XmlTextWriter, *const xmlChar, *const c_char)
-    );
-    vfmt_shim!(
-        xmlTextWriterWriteFormatDTDAttlist,
-        xmlTextWriterWriteVFormatDTDAttlist,
-        24,
-        rcx,
-        (*mut XmlTextWriter, *const xmlChar, *const c_char)
-    );
-    vfmt_shim!(
-        xmlTextWriterWriteFormatDTDInternalEntity,
-        xmlTextWriterWriteVFormatDTDInternalEntity,
-        32,
-        r8,
-        (*mut XmlTextWriter, c_int, *const xmlChar, *const c_char)
-    );
-    vfmt_shim!(
-        xmlTextWriterWriteFormatDTD,
-        xmlTextWriterWriteVFormatDTD,
-        40,
-        r9,
-        (
-            *mut XmlTextWriter,
-            *const xmlChar,
-            *const xmlChar,
-            *const xmlChar,
-            *const c_char
-        )
-    );
-    vfmt_shim!(
-        xmlTextWriterWriteFormatElementNS,
-        xmlTextWriterWriteVFormatElementNS,
-        40,
-        r9,
-        (
-            *mut XmlTextWriter,
-            *const xmlChar,
-            *const xmlChar,
-            *const xmlChar,
-            *const c_char
-        )
-    );
-    vfmt_shim!(
-        xmlTextWriterWriteFormatAttributeNS,
-        xmlTextWriterWriteVFormatAttributeNS,
-        40,
-        r9,
-        (
-            *mut XmlTextWriter,
-            *const xmlChar,
-            *const xmlChar,
-            *const xmlChar,
-            *const c_char
-        )
-    );
-}
-
-// Non-x86-64 fallback: honest stubs (the variadic ABI cannot be forwarded on
-// stable Rust); the platform surface is documented as not yet executable there.
-#[cfg(not(target_arch = "x86_64"))]
-mod format_fallback {
-    use super::*;
-    macro_rules! fmt_stub {
-        ($($name:ident),*) => {$(
-            #[no_mangle]
-            pub unsafe extern "C" fn $name(_writer: *mut XmlTextWriter, _format: *const c_char) -> c_int {
-                -1
-            }
-        )*};
-    }
-    fmt_stub!(
-        xmlTextWriterWriteFormatRaw,
-        xmlTextWriterWriteFormatString,
-        xmlTextWriterWriteFormatComment,
-        xmlTextWriterWriteFormatCDATA,
-        xmlTextWriterWriteFormatPI,
-        xmlTextWriterWriteFormatElement,
-        xmlTextWriterWriteFormatElementNS,
-        xmlTextWriterWriteFormatAttribute,
-        xmlTextWriterWriteFormatAttributeNS,
-        xmlTextWriterWriteFormatDTD,
-        xmlTextWriterWriteFormatDTDElement,
-        xmlTextWriterWriteFormatDTDAttlist,
-        xmlTextWriterWriteFormatDTDInternalEntity
-    );
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // Internal helpers
 // ═══════════════════════════════════════════════════════════════════════════════
+
+/// Read an optional NUL-terminated C string into a byte slice (without NUL).
+///
+/// # SAFETY
+///
+/// - `s` must be NULL or a valid pointer to a null-terminated string.
+unsafe fn opt_c_bytes<'a>(s: *const u8) -> Option<&'a [u8]> {
+    if s.is_null() {
+        None
+    } else {
+        Some(unsafe { std::ffi::CStr::from_ptr(s as *const c_char).to_bytes() })
+    }
+}
 
 /// Convert a null-terminated C string to a Vec<u8> (including the null terminator).
 ///
@@ -3819,51 +2478,7 @@ unsafe fn c_str_to_vec(s: *const u8) -> Vec<u8> {
     if s.is_null() {
         return Vec::new();
     }
-    let len = tree::xml_strlen(s);
-    let mut v = Vec::with_capacity(len as usize + 1);
-    unsafe {
-        for i in 0..len as isize {
-            v.push(*s.offset(i));
-        }
-        v.push(0);
-    }
-    v
-}
-
-/// Base64 encode a byte slice.
-fn base64_encode(data: &[u8]) -> Vec<u8> {
-    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = Vec::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = chunk.get(1).copied().unwrap_or(0);
-        let b2 = chunk.get(2).copied().unwrap_or(0);
-
-        result.push(CHARS[((b0 >> 2) & 0x3F) as usize]);
-        result.push(CHARS[(((b0 << 4) | (b1 >> 4)) & 0x3F) as usize]);
-        result.push(if chunk.len() > 1 {
-            CHARS[(((b1 << 2) | (b2 >> 6)) & 0x3F) as usize]
-        } else {
-            b'='
-        });
-        result.push(if chunk.len() > 2 {
-            CHARS[(b2 & 0x3F) as usize]
-        } else {
-            b'='
-        });
-    }
-    result
-}
-
-/// Hex encode a byte slice (lowercase).
-fn hex_encode(data: &[u8]) -> Vec<u8> {
-    const CHARS: &[u8] = b"0123456789abcdef";
-    let mut result = Vec::with_capacity(data.len() * 2);
-    for &b in data {
-        result.push(CHARS[((b >> 4) & 0x0F) as usize]);
-        result.push(CHARS[(b & 0x0F) as usize]);
-    }
-    result
+    unsafe { std::ffi::CStr::from_ptr(s as *const c_char).to_bytes_with_nul().to_vec() }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
