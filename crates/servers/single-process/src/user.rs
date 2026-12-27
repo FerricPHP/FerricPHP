@@ -3,12 +3,12 @@
 //! Giving up root. Started as root (port 443, `sudo php-server --secure`),
 //! the server binds its listeners and reads its TLS files, then becomes
 //! another user before any PHP runs, as nginx's workers (`user`) and
-//! php-fpm's pools (`user`, `group`) do. As php-fpm does, it will not run PHP
-//! as root unless told to (`--allow-root`, php-fpm's `-R`).
+//! php-fpm's pools (`user`, `group`) do.
 //!
-//! Whom it becomes: `--user USER[:GROUP]` (names or numbers); else, under
-//! `sudo`, the user who ran `sudo` (`SUDO_UID`, `SUDO_GID`); else it refuses
-//! to start.
+//! Whom it becomes: `--user USER[:GROUP]` (names or numbers; `--user=root:root`
+//! or `--user=root` keeps running as root); else, under `sudo`, the user who
+//! ran `sudo` (`SUDO_UID`, `SUDO_GID`); else, under plain root, `nobody` (with
+//! a startup notice).
 
 use std::ffi::{CStr, CString};
 
@@ -164,32 +164,51 @@ pub fn resolve(spec: &str) -> Result<RunAs, String> {
     })
 }
 
-/// Whom to become, for a process with effective uid `euid`: `None` to stay
-/// as it is (not root, or root with `--allow-root`).
+/// The privilege-drop plan for startup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    /// The user/group to switch to (`None` when not root or when `--user=root[:root]`).
+    pub run_as: Option<RunAs>,
+    /// True when started as plain root without `--user` or `SUDO_UID` and
+    /// implicitly defaulted to `nobody`.
+    pub defaulted_to_nobody: bool,
+}
+
+/// Resolves the implied `nobody` fallback account (`nobody:nobody`, then
+/// `nobody` with its primary group such as `nogroup` on Debian/Ubuntu, else
+/// `65534:65534`).
+fn default_nobody() -> RunAs {
+    resolve("nobody:nobody")
+        .or_else(|_| resolve("nobody"))
+        .unwrap_or(RunAs {
+            uid: 65534,
+            gid: 65534,
+            name: None,
+        })
+}
+
+/// Whom to become, for a process with effective uid `euid`: `run_as: None` to
+/// stay as it is (not root, or root with `--user=root[:root]`).
 ///
 /// # Errors
-/// Root with no user to become, a `--user` that does not resolve, or
-/// `--user` naming root without `--allow-root`.
+/// A `--user` that does not resolve.
 pub fn plan(
     user: Option<&str>,
-    allow_root: bool,
     euid: libc::uid_t,
     sudo: (Option<&str>, Option<&str>),
-) -> Result<Option<RunAs>, String> {
+) -> Result<Plan, String> {
     if euid != 0 {
-        return Ok(None);
+        return Ok(Plan {
+            run_as: None,
+            defaulted_to_nobody: false,
+        });
     }
     if let Some(spec) = user {
         let run_as = resolve(spec)?;
-        if run_as.uid == 0 && !allow_root {
-            return Err(format!(
-                "--user {spec} is root: PHP would run as root (add --allow-root to mean it)"
-            ));
-        }
-        return Ok((run_as.uid != 0).then_some(run_as));
-    }
-    if allow_root {
-        return Ok(None);
+        return Ok(Plan {
+            run_as: (run_as.uid != 0).then_some(run_as),
+            defaulted_to_nobody: false,
+        });
     }
     // Under sudo: the user who ran it.
     if let Some(uid) = sudo.0.and_then(number).filter(|&u| u != 0) {
@@ -199,18 +218,20 @@ pub fn plan(
             .and_then(number)
             .or_else(|| found.as_ref().map(|a| a.gid));
         if let Some(gid) = gid {
-            return Ok(Some(RunAs {
-                uid,
-                gid,
-                name: found.map(|a| a.name),
-            }));
+            return Ok(Plan {
+                run_as: Some(RunAs {
+                    uid,
+                    gid,
+                    name: found.map(|a| a.name),
+                }),
+                defaulted_to_nobody: false,
+            });
         }
     }
-    Err(
-        "refusing to run PHP as root: give --user USER[:GROUP] to run it as, \
-         or --allow-root to run it as root"
-            .to_string(),
-    )
+    Ok(Plan {
+        run_as: Some(default_nobody()),
+        defaulted_to_nobody: true,
+    })
 }
 
 /// Becomes `run_as`: supplementary groups, group, then user, and checks
@@ -283,27 +304,52 @@ mod tests {
     }
 
     #[test]
-    fn root_needs_someone_to_become() {
+    fn root_defaults_to_nobody_and_permits_explicit_root() {
         // Not root: nothing to give up, whatever was asked.
-        assert_eq!(plan(Some("root"), false, 1000, (None, None)), Ok(None));
-        // Root without a user: refused, unless meant.
-        assert!(plan(None, false, 0, (None, None)).is_err());
-        assert_eq!(plan(None, true, 0, (None, None)), Ok(None));
-        // `--user root` is root too.
-        assert!(plan(Some("root"), false, 0, (None, None)).is_err());
-        assert_eq!(plan(Some("root"), true, 0, (None, None)), Ok(None));
+        assert_eq!(
+            plan(Some("root"), 1000, (None, None)),
+            Ok(Plan {
+                run_as: None,
+                defaulted_to_nobody: false,
+            })
+        );
+        // Plain root without a user or sudo: defaults to nobody.
+        let plain = plan(None, 0, (None, None)).unwrap();
+        assert!(plain.defaulted_to_nobody);
+        assert_eq!(plain.run_as, Some(default_nobody()));
+        assert_ne!(plain.run_as.as_ref().unwrap().uid, 0);
+        // `--user=root` / `--user=root:root` stays root explicitly.
+        assert_eq!(
+            plan(Some("root"), 0, (None, None)),
+            Ok(Plan {
+                run_as: None,
+                defaulted_to_nobody: false,
+            })
+        );
+        assert_eq!(
+            plan(Some("root:root"), 0, (None, None)),
+            Ok(Plan {
+                run_as: None,
+                defaulted_to_nobody: false,
+            })
+        );
         // Under sudo: the user who ran it.
         let (uid, gid) = me();
         let (u, g) = (uid.to_string(), gid.to_string());
         if uid != 0 {
-            let run_as = plan(None, false, 0, (Some(&u), Some(&g))).unwrap().unwrap();
+            let p = plan(None, 0, (Some(&u), Some(&g))).unwrap();
+            assert!(!p.defaulted_to_nobody);
+            let run_as = p.run_as.unwrap();
             assert_eq!((run_as.uid, run_as.gid), (uid, gid));
             // `--user` wins over sudo's.
-            let explicit = plan(Some("4000000000:7"), false, 0, (Some(&u), Some(&g)));
-            assert_eq!(explicit.unwrap().map(|r| r.uid), Some(4_000_000_000));
+            let explicit = plan(Some("4000000000:7"), 0, (Some(&u), Some(&g))).unwrap();
+            assert!(!explicit.defaulted_to_nobody);
+            assert_eq!(explicit.run_as.map(|r| r.uid), Some(4_000_000_000));
         }
-        // `sudo -u root` leaves SUDO_UID at the caller; SUDO_UID=0 is root.
-        assert!(plan(None, false, 0, (Some("0"), Some("0"))).is_err());
+        // SUDO_UID=0 is plain root -> defaults to nobody.
+        let sudo_root = plan(None, 0, (Some("0"), Some("0"))).unwrap();
+        assert!(sudo_root.defaulted_to_nobody);
+        assert_eq!(sudo_root.run_as, Some(default_nobody()));
     }
 
     #[test]

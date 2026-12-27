@@ -120,7 +120,7 @@ impl Site {
             "php" => c.args(["-S", &format!("127.0.0.1:{port}"), "-t", &self.path("")]),
             "php-cgi" => c.args(["-q", &self.path("page.php")]),
             "php-server" => c.args([
-                "--allow-root",
+                "--user=root:root",
                 "-l",
                 &format!("127.0.0.1:{port}"),
                 "-t",

@@ -24,8 +24,8 @@ usage: php-server [options]
   -u, --user USER[:GROUP]   started as root: the user (and group) PHP runs as,
                             after the port is bound and the TLS files read
                             (default under sudo: the user who ran sudo;
-                            otherwise root is refused)
-      --allow-root          let PHP run as root
+                            plain root defaults to nobody; pass --user=root:root
+                            to keep running as root)
       --server-name NAME    the SERVER_NAME scripts get (default: the address
                             the connection came in on; never the Host header)
   -d NAME=VALUE             an INI setting (repeatable)
@@ -188,8 +188,6 @@ pub struct Config {
     pub ini: Vec<(String, String)>,
     /// `--user`: whom PHP runs as when the server starts as root.
     pub user: Option<String>,
-    /// `--allow-root`: PHP may run as root.
-    pub allow_root: bool,
     /// `--server-name`: `SERVER_NAME`; the local address when `None`.
     pub server_name: Option<String>,
     /// The WebSocket handlers' root, absolute; `None`: no WebSockets.
@@ -261,7 +259,6 @@ impl Default for Config {
             static_expires: Vec::new(),
             ini: Vec::new(),
             user: None,
-            allow_root: false,
             server_name: None,
             ws_root: None,
             ws_root_arg: None,
@@ -308,7 +305,6 @@ impl Config {
                 "--secure" => cfg.secure = true,
                 "-t" | "--docroot" => cfg.document_root = PathBuf::from(value(&arg)?),
                 "-u" | "--user" => cfg.user = Some(value(&arg)?),
-                "--allow-root" => cfg.allow_root = true,
                 "--server-name" => {
                     let v = value(&arg)?;
                     if v.is_empty() || v.bytes().any(|b| b.is_ascii_control()) {

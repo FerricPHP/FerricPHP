@@ -88,9 +88,8 @@ pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
         std::env::var("SUDO_UID").ok(),
         std::env::var("SUDO_GID").ok(),
     );
-    let run_as = match crate::user::plan(
+    let user_plan = match crate::user::plan(
         cfg.user.as_deref(),
-        cfg.allow_root,
         euid,
         (sudo_user.as_deref(), sudo_group.as_deref()),
     ) {
@@ -100,6 +99,12 @@ pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
             return 1;
         }
     };
+    if user_plan.defaulted_to_nobody {
+        eprintln!(
+            "php-server: running as nobody because it's safer than root, try --user=xx:yy to choose differently"
+        );
+    }
+    let run_as = user_plan.run_as;
     if euid != 0 && cfg.user.is_some() {
         eprintln!("php-server: --user is ignored when not started as root");
     }
