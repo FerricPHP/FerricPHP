@@ -138,24 +138,15 @@ unsafe fn cstr_bytes<'a>(p: *const c_char) -> &'a [u8] {
 ///
 /// Returns NULL on allocation failure. An empty `bytes` yields a valid
 /// 1-byte NUL string (never NULL), matching `xmlStrdup("")`.
-unsafe fn dup_c_str(bytes: &[u8]) -> *mut xmlChar {
-    let len = bytes.len();
-    let p = unsafe { allocator::xmlMallocImpl(len + 1) as *mut u8 };
-    if p.is_null() {
-        return ptr::null_mut();
-    }
-    unsafe {
-        ptr::copy_nonoverlapping(bytes.as_ptr(), p, len);
-        *p.add(len) = 0;
-    }
-    p as *mut xmlChar
+fn dup_c_str(bytes: &[u8]) -> *mut xmlChar {
+    crate::libxml2::xml::string::bytes_to_xmlstr(bytes)
 }
 
 /// Escape `s` with `xmlURIEscapeStr` semantics (keep unreserved + '%' +
 /// every byte in `list`), returning an `xmlMalloc`'d string.
 ///
 /// Returns NULL on allocation failure.
-unsafe fn escape_slice(s: &[u8], list: &[u8]) -> *mut xmlChar {
+fn escape_slice(s: &[u8], list: &[u8]) -> *mut xmlChar {
     let mut s_buf = s.to_vec();
     s_buf.push(0);
     let mut l_buf = list.to_vec();
@@ -919,7 +910,7 @@ pub unsafe fn xmlURIEscape(str: *const c_char) -> *mut xmlChar {
 
     // Scheme (upstream safe list "+-.").
     if let Some(ref scheme) = parts.scheme {
-        let esc = unsafe { escape_slice(scheme, b"+-.") };
+        let esc = escape_slice(scheme, b"+-.");
         if esc.is_null() {
             return ptr::null_mut();
         }
@@ -935,7 +926,7 @@ pub unsafe fn xmlURIEscape(str: *const c_char) -> *mut xmlChar {
 
     // User info.
     if let Some(ref user) = parts.user {
-        let esc = unsafe { escape_slice(user, b";:&=+$,") };
+        let esc = { escape_slice(user, b";:&=+$,") };
         if esc.is_null() {
             return ptr::null_mut();
         }
@@ -947,7 +938,7 @@ pub unsafe fn xmlURIEscape(str: *const c_char) -> *mut xmlChar {
 
     // Server (host part only; the port is emitted separately below).
     if let Some(ref host) = parts.host {
-        let esc = unsafe { escape_slice(host, b"/?;:@") };
+        let esc = { escape_slice(host, b"/?;:@") };
         if esc.is_null() {
             return ptr::null_mut();
         }
@@ -966,7 +957,7 @@ pub unsafe fn xmlURIEscape(str: *const c_char) -> *mut xmlChar {
 
     // Path.
     if let Some(ref path) = parts.path {
-        let esc = unsafe { escape_slice(path, b":@&=+$,/?;") };
+        let esc = { escape_slice(path, b":@&=+$,/?;") };
         if esc.is_null() {
             return ptr::null_mut();
         }
@@ -977,7 +968,7 @@ pub unsafe fn xmlURIEscape(str: *const c_char) -> *mut xmlChar {
     // Query. (The internal parser does not track query_raw, so the escaped
     // form is used, as upstream does when query_raw is NULL.)
     if let Some(ref query) = parts.query {
-        let esc = unsafe { escape_slice(query, b";/?:@&=+,$") };
+        let esc = { escape_slice(query, b";/?:@&=+,$") };
         if esc.is_null() {
             return ptr::null_mut();
         }
@@ -991,7 +982,7 @@ pub unsafe fn xmlURIEscape(str: *const c_char) -> *mut xmlChar {
 
     // Fragment.
     if let Some(ref fragment) = parts.fragment {
-        let esc = unsafe { escape_slice(fragment, b"#") };
+        let esc = escape_slice(fragment, b"#");
         if esc.is_null() {
             return ptr::null_mut();
         }
@@ -1000,7 +991,7 @@ pub unsafe fn xmlURIEscape(str: *const c_char) -> *mut xmlChar {
         unsafe { allocator::xmlFreeImpl(esc as *mut c_void) };
     }
 
-    unsafe { dup_c_str(&result) }
+    dup_c_str(&result)
 }
 
 // ── xmlNormalizeWindowsPath ──────────────────────────────────────────────────

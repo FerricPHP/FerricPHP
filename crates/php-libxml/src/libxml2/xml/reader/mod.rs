@@ -308,10 +308,10 @@ impl XmlTextReader {
     /// and set up with input via `setup_parser_input`.
     unsafe fn new(ctxt: *mut _xmlParserCtxt, URL: Option<&[u8]>, encoding: Option<&[u8]>) -> Self {
         let url_ptr = URL
-            .map(|u| unsafe { bytes_to_xmlstr(u) })
+            .map(|u| bytes_to_xmlstr(u))
             .unwrap_or(ptr::null_mut());
         let enc_ptr = encoding
-            .map(|e| unsafe { bytes_to_xmlstr(e) })
+            .map(|e| bytes_to_xmlstr(e))
             .unwrap_or(ptr::null_mut());
 
         XmlTextReader {
@@ -915,7 +915,7 @@ impl XmlTextReader {
         // SAFETY: create_parser_ctxt_without_dict returns a valid context or
         // NULL. (No dictionary: libxml2 has no such parse to draw for.)
         let ctxt =
-            unsafe { crate::libxml2::xml::parser::helpers::create_parser_ctxt_without_dict() };
+            crate::libxml2::xml::parser::helpers::create_parser_ctxt_without_dict();
         if ctxt.is_null() {
             return -1;
         }
@@ -2719,7 +2719,7 @@ pub unsafe extern "C" fn xmlReaderForFile(
         }
 
         // SAFETY: create_parser_ctxt returns a valid context or NULL.
-        let ctxt = unsafe { create_parser_ctxt() };
+        let ctxt = create_parser_ctxt();
         if ctxt.is_null() {
             return ptr::null_mut();
         }
@@ -2802,7 +2802,7 @@ pub unsafe extern "C" fn xmlReaderForIO(
 ) -> *mut XmlTextReader {
     crate::libxml2::c_heap(|| {
         // SAFETY: create_parser_ctxt returns a valid context or NULL.
-        let ctxt = unsafe { create_parser_ctxt() };
+        let ctxt = create_parser_ctxt();
         if ctxt.is_null() {
             return ptr::null_mut();
         }
@@ -3491,7 +3491,7 @@ pub unsafe extern "C" fn xmlTextReaderSetup(
             // SAFETY: URL is a valid C string.
             let url_str = unsafe { std::ffi::CStr::from_ptr(URL) };
             // SAFETY: bytes_to_xmlstr allocates via xmlMalloc.
-            r.URL = unsafe { bytes_to_xmlstr(url_str.to_bytes()) };
+            r.URL = bytes_to_xmlstr(url_str.to_bytes());
         }
 
         // Update encoding.
@@ -3504,7 +3504,7 @@ pub unsafe extern "C" fn xmlTextReaderSetup(
             // SAFETY: encoding is a valid C string.
             let enc_str = unsafe { std::ffi::CStr::from_ptr(encoding) };
             // SAFETY: bytes_to_xmlstr allocates via xmlMalloc.
-            r.encoding = unsafe { bytes_to_xmlstr(enc_str.to_bytes()) };
+            r.encoding = bytes_to_xmlstr(enc_str.to_bytes());
         }
 
         // UPSTREAM-PARITY (xmlreader.c xmlTextReaderSetup): a NULL input means
@@ -3551,7 +3551,7 @@ pub unsafe extern "C" fn xmlTextReaderSetup(
 
         // Create new parser context and set up input.
         // SAFETY: create_parser_ctxt returns a valid context or NULL.
-        let ctxt = unsafe { create_parser_ctxt() };
+        let ctxt = create_parser_ctxt();
         if ctxt.is_null() {
             return -1;
         }

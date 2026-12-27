@@ -258,7 +258,7 @@ pub unsafe fn copy_dtd(dtd: *const _xmlDtd) -> *mut _xmlDtd {
     }
     let d = unsafe { &*dtd };
 
-    let copy = unsafe { allocator::xmlMallocZero(size_of::<_xmlDtd>() as usize) as *mut _xmlDtd };
+    let copy = allocator::xmlMallocZero(size_of::<_xmlDtd>() as usize) as *mut _xmlDtd;
     if copy.is_null() {
         return ptr::null_mut();
     }

@@ -823,11 +823,9 @@ pub(crate) mod default_sax_handler {
                         (*ent).flags &= !XML_ENT_EXPANDING;
                         (*ent).flags |= XML_ENT_PARSED;
                     }
-                    let node = unsafe {
-                        crate::libxml2::abi::allocator::xmlMallocZero(
+                    let node = crate::libxml2::abi::allocator::xmlMallocZero(
                             core::mem::size_of::<_xmlNode>(),
-                        ) as *mut _xmlNode
-                    };
+                        ) as *mut _xmlNode;
                     if !node.is_null() {
                         unsafe {
                             (*node).type_ = XML_ENTITY_REF_NODE as c_int;

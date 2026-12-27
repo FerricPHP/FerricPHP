@@ -1082,7 +1082,7 @@ fn register_handler(
         return;
     }
 
-    let handler = unsafe { xmlMallocImpl(size_of::<_xmlCharEncodingHandler>()) }
+    let handler = xmlMallocImpl(size_of::<_xmlCharEncodingHandler>())
         as *mut _xmlCharEncodingHandler;
 
     if handler.is_null() {
@@ -1211,7 +1211,7 @@ pub(crate) fn clone_encoding_handler_for_find(
             crate::libxml2::abi::allocator::xmlMemStrdupImpl(nm)
         }
     };
-    let handler = unsafe { xmlMallocImpl(size_of::<_xmlCharEncodingHandler>()) }
+    let handler = xmlMallocImpl(size_of::<_xmlCharEncodingHandler>())
         as *mut _xmlCharEncodingHandler;
     if handler.is_null() {
         if !name_raw.is_null() {

@@ -113,7 +113,7 @@ use std::ptr;
 /// via `xsltFreeStylesheet`. No other thread may access the stylesheet
 /// during construction.
 pub unsafe fn xsltStylesheetCreate() -> *mut _xsltStylesheet {
-    unsafe { stylesheet_create() }
+    stylesheet_create()
 }
 
 /// libxslt 1.1.39 tables this port keeps as lists or not at all. Each one's
@@ -455,32 +455,31 @@ pub(crate) enum StyleKind {
 /// # Safety
 ///
 /// The caller frees the result with `xsltFreeStylesheet`.
-unsafe fn stylesheet_create() -> *mut _xsltStylesheet {
-    let style = libc::calloc(1, core::mem::size_of::<_xsltStylesheet>()) as *mut _xsltStylesheet;
+fn stylesheet_create() -> *mut _xsltStylesheet {
+    let style = crate::libxml2::abi::allocator::xmlMallocZero(
+        core::mem::size_of::<_xsltStylesheet>(),
+    ) as *mut _xsltStylesheet;
     if style.is_null() {
         return ptr::null_mut();
     }
-    (*style).templates = ptr::null_mut();
-    (*style).keys = ptr::null_mut();
-    (*style).parent = ptr::null_mut();
-    (*style).next = ptr::null_mut();
-    (*style).imports = ptr::null_mut();
-    (*style).omitXmlDeclaration = -1;
-    (*style).standalone = -1;
-    (*style).indent = -1;
+    unsafe {
+        (*style).omitXmlDeclaration = -1;
+        (*style).standalone = -1;
+        (*style).indent = -1;
 
-    // UPSTREAM-PARITY (xslt.c): creating a stylesheet initializes the
-    // library — the built-in extras (saxon:output / xalan:write /
-    // xt:document extension elements) must be registered before the
-    // template content is compiled and transformed (php bug54446). The
-    // registration is idempotent.
-    crate::libxml2::abi::exports_xslt::xsltInit();
-    // UPSTREAM-PARITY (xslt.c xsltNewStylesheetInternal): every stylesheet
-    // carries the default decimal format at the head of the chain.
-    (*style).decimalFormat = crate::libxml2::abi::exports_xslt_compile::xslt_new_decimal_format(
-        ptr::null(),
-        ptr::null_mut(),
-    );
+        // UPSTREAM-PARITY (xslt.c): creating a stylesheet initializes the
+        // library — the built-in extras (saxon:output / xalan:write /
+        // xt:document extension elements) must be registered before the
+        // template content is compiled and transformed (php bug54446). The
+        // registration is idempotent.
+        crate::libxml2::abi::exports_xslt::xsltInit();
+        // UPSTREAM-PARITY (xslt.c xsltNewStylesheetInternal): every stylesheet
+        // carries the default decimal format at the head of the chain.
+        (*style).decimalFormat = crate::libxml2::abi::exports_xslt_compile::xslt_new_decimal_format(
+            ptr::null(),
+            ptr::null_mut(),
+        );
+    }
     style
 }
 

@@ -282,7 +282,7 @@ unsafe fn default_strdup(str: *const c_char) -> *mut c_void {
 ///
 /// - The returned pointer must be freed with `xmlFree`
 /// - `size` may be 0 (returns a valid non-NULL pointer or NULL)
-pub unsafe fn xmlMallocImpl(size: usize) -> *mut c_void {
+pub fn xmlMallocImpl(size: usize) -> *mut c_void {
     unsafe { (xmlMalloc)(size) }
 }
 
@@ -383,9 +383,8 @@ pub unsafe extern "C" fn __xmlMemStrdup() -> *mut xmlStrdupFunc {
 /// # SAFETY
 ///
 /// Same as `xmlMalloc`. The returned memory is zero-initialized.
-pub unsafe fn xmlMallocZero(size: usize) -> *mut c_void {
-    // SAFETY: Delegates to xmlMallocImpl and zeroes the memory.
-    let ptr = unsafe { xmlMallocImpl(size) };
+pub fn xmlMallocZero(size: usize) -> *mut c_void {
+    let ptr = xmlMallocImpl(size);
     if !ptr.is_null() {
         unsafe { ptr::write_bytes(ptr, 0, size) };
     }

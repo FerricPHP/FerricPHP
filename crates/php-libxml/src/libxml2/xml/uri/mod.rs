@@ -757,7 +757,7 @@ pub(crate) unsafe fn xmlParseURI(str: *const c_char) -> *mut c_void {
     }
     // SAFETY: str is a C string.
     let s = unsafe { core::ffi::CStr::from_ptr(str) }.to_bytes();
-    crate::port::uri::parse_uri(s).map_or(ptr::null_mut(), |u| unsafe { port_uri_to_c(&u) }.cast())
+    crate::port::uri::parse_uri(s).map_or(ptr::null_mut(), |u| port_uri_to_c(&u).cast())
 }
 
 /// `void xmlFreeURI(xmlURIPtr uri)`
@@ -805,7 +805,7 @@ pub(crate) unsafe fn xmlSaveUri(uri: *mut c_void) -> *mut xmlChar {
     // SAFETY: uri is a live xmlURI.
     let u = unsafe { port_uri_from_c(uri as *const CXmlUri) };
     match crate::port::uri::save_uri(&u) {
-        Some(v) => unsafe { exact_c_str(Some(&v)) }.cast(),
+        Some(v) => exact_c_str(Some(&v)).cast(),
         None => ptr::null_mut(),
     }
 }
@@ -883,7 +883,7 @@ pub(crate) unsafe fn xmlURIEscapeStr(str: *const xmlChar, list: *const xmlChar) 
     }
 
     let len = result.len();
-    let ptr = unsafe { allocator::xmlMallocImpl(len + 1) as *mut u8 };
+    let ptr = allocator::xmlMallocImpl(len + 1) as *mut u8;
     if ptr.is_null() {
         return ptr::null_mut();
     }
@@ -937,7 +937,7 @@ pub(crate) unsafe fn xmlURIUnescapeString(
     }
 
     let out_len = decoded.len();
-    let ptr = unsafe { allocator::xmlMallocImpl(out_len + 1) as *mut u8 };
+    let ptr = allocator::xmlMallocImpl(out_len + 1) as *mut u8;
     if ptr.is_null() {
         return ptr::null_mut();
     }
@@ -968,25 +968,15 @@ pub(crate) unsafe fn xmlParseURIRaw(str: *const c_char, raw: c_int) -> *mut c_vo
     // SAFETY: str is a C string.
     let s = unsafe { core::ffi::CStr::from_ptr(str) }.to_bytes();
     crate::port::uri::parse_uri_raw(s, raw != 0)
-        .map_or(ptr::null_mut(), |u| unsafe { port_uri_to_c(&u) }.cast())
+        .map_or(ptr::null_mut(), |u| port_uri_to_c(&u).cast())
 }
 
 /// An `xmlMalloc` copy of `bytes` (NULL for `None`; "" stays "").
-///
-/// # Safety
-/// Plain allocation.
-unsafe fn exact_c_str(bytes: Option<&[u8]>) -> *mut c_char {
+fn exact_c_str(bytes: Option<&[u8]>) -> *mut c_char {
     let Some(b) = bytes else {
         return ptr::null_mut();
     };
-    let p = unsafe { allocator::xmlMallocImpl(b.len() + 1) as *mut u8 };
-    if !p.is_null() {
-        unsafe {
-            ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
-            *p.add(b.len()) = 0;
-        }
-    }
-    p as *mut c_char
+    crate::libxml2::xml::string::bytes_to_xmlstr(b) as *mut c_char
 }
 
 /// The bytes of a C string field (NULL is `None`, "" stays "").
@@ -1060,11 +1050,8 @@ unsafe fn port_uri_into_c(src: &crate::port::uri::Uri, dst: *mut CXmlUri) {
     }
 }
 
-/// A new C `xmlURI` holding `src`.
-///
-/// # Safety
-/// Plain allocation; free with [`xmlFreeURI`].
-unsafe fn port_uri_to_c(src: &crate::port::uri::Uri) -> *mut CXmlUri {
+/// A new C `xmlURI` holding `src` (free with [`xmlFreeURI`]).
+fn port_uri_to_c(src: &crate::port::uri::Uri) -> *mut CXmlUri {
     let fresh = Box::into_raw(Box::new(CXmlUri::default()));
     unsafe { port_uri_into_c(src, fresh) };
     fresh

@@ -247,7 +247,7 @@ fn fn_id(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, Stri
             if token.is_empty() {
                 continue;
             }
-            let id_c = unsafe { crate::libxml2::xml::string::bytes_to_xmlstr(token.as_bytes()) };
+            let id_c = crate::libxml2::xml::string::bytes_to_xmlstr(token.as_bytes());
             if id_c.is_null() {
                 continue;
             }

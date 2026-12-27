@@ -783,8 +783,8 @@ unsafe fn new_element_node(ns: *mut _xmlNs, name: &[u8]) -> *mut _xmlNode {
 /// # Safety
 ///
 /// - `content` is a valid byte slice for the call.
-unsafe fn new_text_node(content: &[u8]) -> *mut _xmlNode {
-    let node = tree::new_text(ptr::null_mut());
+fn new_text_node(content: &[u8]) -> *mut _xmlNode {
+    let node = unsafe { tree::new_text(ptr::null_mut()) };
     if node.is_null() {
         return ptr::null_mut();
     }
@@ -846,7 +846,7 @@ impl Sax1Attrs {
         let mut array = Vec::with_capacity(attrs.len() * 2 + 1);
         let mut owned = Vec::with_capacity(attrs.len() * 2);
         for attr in attrs {
-            let name_c = unsafe { bytes_to_xmlstr(&attr.name) };
+            let name_c = bytes_to_xmlstr(&attr.name);
             if name_c.is_null() {
                 continue;
             }
@@ -855,7 +855,7 @@ impl Sax1Attrs {
             // attribute carries a NULL value in the SAX1 array, exactly as
             // `attach_attrs` reproduces for the direct tree builder.
             let val_c = if attr.has_value {
-                let v = unsafe { bytes_to_xmlstr(&attr.value) };
+                let v = bytes_to_xmlstr(&attr.value);
                 if !v.is_null() {
                     owned.push(v as *mut c_void);
                 }
@@ -966,7 +966,7 @@ fn dispatch_comment(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
     let Some(cb) = (unsafe { (*sax).comment }) else {
         return;
     };
-    let content = unsafe { bytes_to_xmlstr(text) };
+    let content = bytes_to_xmlstr(text);
     if content.is_null() {
         return;
     }
@@ -981,7 +981,7 @@ fn dispatch_comment(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
 /// - `ctxt` must be a valid engine; `target`/`data` live for the call.
 fn dispatch_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: Option<&[u8]>) {
     let data_str =
-        |data: Option<&[u8]>| data.map_or(ptr::null_mut(), |d| unsafe { bytes_to_xmlstr(d) });
+        |data: Option<&[u8]>| data.map_or(ptr::null_mut(), |d| bytes_to_xmlstr(d));
     if !ctxt.dispatch_sax {
         return;
     }
@@ -993,7 +993,7 @@ fn dispatch_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: Option<&[u8]>) {
     let Some(cb) = (unsafe { (*sax).processingInstruction }) else {
         return;
     };
-    let t = unsafe { bytes_to_xmlstr(target) };
+    let t = bytes_to_xmlstr(target);
     let d = data_str(data);
     if !t.is_null() {
         unsafe { cb((*host).userData, t, d) };
@@ -1029,13 +1029,13 @@ fn dispatch_doctype(
         return;
     };
     let n = name
-        .map(|v| unsafe { bytes_to_xmlstr(v) })
+        .map(|v| bytes_to_xmlstr(v))
         .unwrap_or(ptr::null_mut());
     let p = public_id
-        .map(|v| unsafe { bytes_to_xmlstr(v) })
+        .map(|v| bytes_to_xmlstr(v))
         .unwrap_or(ptr::null_mut());
     let s = system_id
-        .map(|v| unsafe { bytes_to_xmlstr(v) })
+        .map(|v| bytes_to_xmlstr(v))
         .unwrap_or(ptr::null_mut());
     unsafe {
         cb(
@@ -1543,7 +1543,7 @@ fn raise_parser_error(
     } else {
         unsafe { (*(*host).input).filename }
     };
-    let msg_c = unsafe { bytes_to_xmlstr(msg) };
+    let msg_c = bytes_to_xmlstr(msg);
     let delivery = unsafe { crate::libxml2::xml::errors::parser_delivery(host) };
     unsafe {
         crate::libxml2::xml::errors::raise_error_streamed(
@@ -2219,7 +2219,7 @@ mod tests {
     use crate::libxml2::xml::io;
 
     /// Helper: create a null-terminated xmlChar* from a byte slice.
-    unsafe fn to_xmlstr(s: &[u8]) -> *mut xmlChar {
+    fn to_xmlstr(s: &[u8]) -> *mut xmlChar {
         bytes_to_xmlstr(s)
     }
 

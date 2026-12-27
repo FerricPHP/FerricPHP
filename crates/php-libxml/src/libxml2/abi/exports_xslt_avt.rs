@@ -128,19 +128,9 @@ const UNDEFINED_DEFAULT_NS: *const xmlChar = -1isize as *const xmlChar;
 /// accepts both representations.
 const UNDEFINED_DEFAULT_NS_MARKER: &[u8] = &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
 
-/// Duplicate a byte slice into a heap NUL-terminated string.
-///
-/// # SAFETY
-///
-/// - The caller owns the returned allocation (free with `xmlFree`).
-unsafe fn alloc_str(bytes: &[u8]) -> *mut xmlChar {
-    let p = xmlMallocImpl(bytes.len() + 1) as *mut xmlChar;
-    if p.is_null() {
-        return ptr::null_mut();
-    }
-    ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
-    *p.add(bytes.len()) = 0;
-    p
+/// Duplicate a byte slice into a heap NUL-terminated string (free with `xmlFree`).
+fn alloc_str(bytes: &[u8]) -> *mut xmlChar {
+    crate::libxml2::xml::string::bytes_to_xmlstr(bytes)
 }
 
 /// Is this the "undefined default namespace" marker (either the upstream
@@ -1573,14 +1563,11 @@ pub unsafe fn xsltGetQNameURI(
     }
     // We are not trying to validate but just to cut, and yes it will work
     // even if this is a set of UTF-8 encoded chars.
-    let qlen = libc::strlen(qname as *const c_char) as usize;
-    let mut len: usize = 0;
-    while len < qlen && *qname.add(len) != b':' as xmlChar {
-        len += 1;
-    }
-    if len == qlen {
+    let qbytes = core::ffi::CStr::from_ptr(qname as *const c_char).to_bytes();
+    let qlen = qbytes.len();
+    let Some(len) = qbytes.iter().position(|&b| b == b':') else {
         return ptr::null();
-    }
+    };
     // Handle xml: separately, this one is magical.
     if len >= 4 && core::slice::from_raw_parts(qname, 4) == b"xml:" {
         if qlen == 4 {

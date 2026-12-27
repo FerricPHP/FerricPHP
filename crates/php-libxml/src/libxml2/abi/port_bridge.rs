@@ -31,7 +31,7 @@ unsafe fn opt<'a>(p: *const xmlChar) -> Option<&'a [u8]> {
 /// A fresh `xmlMalloc` copy of `v`, NUL-terminated.
 fn to_xml(v: &[u8]) -> *mut xmlChar {
     // SAFETY: a plain allocation of v.len() + 1 bytes.
-    let p = unsafe { crate::libxml2::abi::allocator::xmlMallocImpl(v.len() + 1) }.cast::<xmlChar>();
+    let p = crate::libxml2::abi::allocator::xmlMallocImpl(v.len() + 1).cast::<xmlChar>();
     if !p.is_null() {
         // SAFETY: p has room for v and the terminator.
         unsafe {

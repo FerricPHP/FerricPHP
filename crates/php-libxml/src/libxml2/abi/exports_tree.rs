@@ -117,7 +117,7 @@ use core::ffi::c_void;
 use core::ptr;
 use std::os::raw::{c_char, c_int};
 
-use crate::libxml2::abi::allocator::{xmlFreeImpl, xmlMallocImpl, xmlMallocZero};
+use crate::libxml2::abi::allocator::{xmlFreeImpl, xmlMallocZero};
 use crate::libxml2::abi::constants::*;
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::xmlElementType::*;
@@ -269,16 +269,8 @@ unsafe fn copy_char_multibyte(mut out: *mut xmlChar, val: c_int) -> c_int {
 }
 
 /// Copy a byte vector into a NUL-terminated xmlMalloc'd string.
-unsafe fn vec_to_c_string(v: &[u8]) -> *mut xmlChar {
-    let buf = unsafe { xmlMallocImpl(v.len() + 1) } as *mut xmlChar;
-    if buf.is_null() {
-        return ptr::null_mut();
-    }
-    unsafe {
-        ptr::copy_nonoverlapping(v.as_ptr(), buf, v.len());
-        *buf.add(v.len()) = 0;
-    }
-    buf
+fn vec_to_c_string(v: &[u8]) -> *mut xmlChar {
+    crate::libxml2::xml::string::bytes_to_xmlstr(v)
 }
 
 /// Upstream `xmlTextSetContent`.
@@ -335,7 +327,7 @@ unsafe fn new_doc_text_len(
     content: *const xmlChar,
     len: c_int,
 ) -> *mut _xmlNode {
-    let node = unsafe { xmlMallocZero(size_of::<_xmlNode>()) } as *mut _xmlNode;
+    let node = xmlMallocZero(size_of::<_xmlNode>()) as *mut _xmlNode;
     if node.is_null() {
         return ptr::null_mut();
     }
@@ -355,7 +347,7 @@ unsafe fn new_doc_text_len(
 /// Upstream static `xmlNewEntityRef` — creates an ENTITY_REF node taking
 /// ownership of `name`.
 unsafe fn new_entity_ref(doc: *mut _xmlDoc, name: *mut xmlChar) -> *mut _xmlNode {
-    let cur = unsafe { xmlMallocZero(size_of::<_xmlNode>()) } as *mut _xmlNode;
+    let cur = xmlMallocZero(size_of::<_xmlNode>()) as *mut _xmlNode;
     if cur.is_null() {
         unsafe { xmlFreeImpl(name as *mut c_void) };
         return ptr::null_mut();
@@ -525,12 +517,9 @@ unsafe fn node_parse_att_value(
                         let is_predef = unsafe { predefined_entity_content(val) };
                         if !is_predef.is_null() {
                             // Predefined entities don't generate nodes.
-                            let p = is_predef;
-                            let mut i = 0usize;
-                            while unsafe { *p.add(i) } != 0 {
-                                buf.push(unsafe { *p.add(i) });
-                                i += 1;
-                            }
+                            buf.extend_from_slice(
+                                core::ffi::CStr::from_ptr(is_predef.cast()).to_bytes(),
+                            );
                         } else {
                             // Flush the buffer into a text node.
                             if !buf.is_empty() {
@@ -540,7 +529,7 @@ unsafe fn node_parse_att_value(
                                     failed = true;
                                     break;
                                 }
-                                (*node).content = unsafe { vec_to_c_string(&buf) };
+                                (*node).content = vec_to_c_string(&buf);
                                 if (*node).content.is_null() {
                                     unsafe { tree::free_node(node) };
                                     unsafe { xmlFreeImpl(val as *mut c_void) };
@@ -601,7 +590,7 @@ unsafe fn node_parse_att_value(
                 if node.is_null() {
                     failed = true;
                 } else {
-                    (*node).content = unsafe { vec_to_c_string(&buf) };
+                    (*node).content = vec_to_c_string(&buf);
                     if (*node).content.is_null() {
                         unsafe { tree::free_node(node) };
                         failed = true;
@@ -842,7 +831,7 @@ unsafe fn new_prop_internal(
         }
         return ptr::null_mut();
     }
-    let cur = unsafe { xmlMallocZero(size_of::<_xmlAttr>()) } as *mut _xmlAttr;
+    let cur = xmlMallocZero(size_of::<_xmlAttr>()) as *mut _xmlAttr;
     if cur.is_null() {
         if eatname == 1 {
             unsafe {
@@ -1294,7 +1283,7 @@ unsafe fn new_elem(
     name: *const xmlChar,
     content: *const xmlChar,
 ) -> *mut _xmlNode {
-    let cur = unsafe { xmlMallocZero(size_of::<_xmlNode>()) } as *mut _xmlNode;
+    let cur = xmlMallocZero(size_of::<_xmlNode>()) as *mut _xmlNode;
     if cur.is_null() {
         return ptr::null_mut();
     }
@@ -1469,13 +1458,13 @@ unsafe fn ns_map_add_item(
     }
     let mut map = *nsmap;
     if map.is_null() {
-        map = unsafe { xmlMallocZero(size_of::<NsMap>()) } as *mut NsMap;
+        map = xmlMallocZero(size_of::<NsMap>()) as *mut NsMap;
         if map.is_null() {
             return ptr::null_mut();
         }
         *nsmap = map;
     }
-    let ret = unsafe { xmlMallocZero(size_of::<NsMapItem>()) } as *mut NsMapItem;
+    let ret = xmlMallocZero(size_of::<NsMapItem>()) as *mut NsMapItem;
     if ret.is_null() {
         return ptr::null_mut();
     }
@@ -2060,7 +2049,7 @@ pub unsafe extern "C" fn xmlNewDocRawNode(
 /// - `doc` must be a valid pointer to an _xmlDoc, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn xmlNewDocFragment(doc: *mut _xmlDoc) -> *mut _xmlNode {
-    let cur = unsafe { xmlMallocZero(size_of::<_xmlNode>()) } as *mut _xmlNode;
+    let cur = xmlMallocZero(size_of::<_xmlNode>()) as *mut _xmlNode;
     if cur.is_null() {
         return ptr::null_mut();
     }
@@ -2139,7 +2128,7 @@ pub unsafe extern "C" fn xmlNewDocProp(
     if name.is_null() {
         return ptr::null_mut();
     }
-    let cur = unsafe { xmlMallocZero(size_of::<_xmlAttr>()) } as *mut _xmlAttr;
+    let cur = xmlMallocZero(size_of::<_xmlAttr>()) as *mut _xmlAttr;
     if cur.is_null() {
         return ptr::null_mut();
     }
@@ -2183,7 +2172,7 @@ pub unsafe extern "C" fn xmlNewReference(
     if name.is_null() {
         return ptr::null_mut();
     }
-    let cur = unsafe { xmlMallocZero(size_of::<_xmlNode>()) } as *mut _xmlNode;
+    let cur = xmlMallocZero(size_of::<_xmlNode>()) as *mut _xmlNode;
     if cur.is_null() {
         return ptr::null_mut();
     }
@@ -2283,7 +2272,7 @@ pub unsafe extern "C" fn xmlNewTextChild(
 /// - `content` must point to at least `len` bytes, or be NULL.
 #[no_mangle]
 pub unsafe extern "C" fn xmlNewTextLen(content: *const xmlChar, len: c_int) -> *mut _xmlNode {
-    let cur = unsafe { xmlMallocZero(size_of::<_xmlNode>()) } as *mut _xmlNode;
+    let cur = xmlMallocZero(size_of::<_xmlNode>()) as *mut _xmlNode;
     if cur.is_null() {
         return ptr::null_mut();
     }
@@ -2996,7 +2985,7 @@ pub unsafe extern "C" fn xmlReconciliateNs(doc: *mut _xmlDoc, tree: *mut _xmlNod
 /// ```
 #[no_mangle]
 pub unsafe extern "C" fn xmlDOMWrapNewCtxt() -> *mut _xmlDOMWrapCtxt {
-    unsafe { xmlMallocZero(size_of::<_xmlDOMWrapCtxt>()) as *mut _xmlDOMWrapCtxt }
+    xmlMallocZero(size_of::<_xmlDOMWrapCtxt>()) as *mut _xmlDOMWrapCtxt
 }
 
 /// Frees the DOM-wrapper context.

@@ -619,7 +619,7 @@ unsafe fn sax_name(ctxt: &HtmlParserCtxt, name: &[u8]) -> (*const xmlChar, bool)
             return (p, false);
         }
     }
-    (unsafe { bytes_to_xmlstr(name) }, true)
+    (bytes_to_xmlstr(name), true)
 }
 
 /// `sax->startElement(ctxt->userData, name, atts)`.
@@ -690,7 +690,7 @@ unsafe fn dispatch_chars(
     let Some(cb) = pick(unsafe { &*sax }) else {
         return false;
     };
-    let s_c = unsafe { bytes_to_xmlstr(s) };
+    let s_c = bytes_to_xmlstr(s);
     if s_c.is_null() {
         return true;
     }
@@ -857,13 +857,13 @@ pub(super) fn sax2_start_element(
         } else {
             None
         };
-        let name_c = unsafe { bytes_to_xmlstr(&a.name) };
+        let name_c = bytes_to_xmlstr(&a.name);
         if name_c.is_null() {
             continue;
         }
         match value {
             Some(v) => {
-                let v_c = unsafe { bytes_to_xmlstr(v) };
+                let v_c = bytes_to_xmlstr(v);
                 unsafe { tree::set_ns_prop(node, ptr::null_mut(), name_c, v_c) };
                 if !v_c.is_null() {
                     unsafe { xmlFreeImpl(v_c as *mut c_void) };
@@ -922,7 +922,7 @@ fn sax2_text(ctxt: &mut HtmlParserCtxt, s: &[u8], type_: c_int) {
         return;
     }
     let new = if type_ == XML_TEXT_NODE as c_int {
-        let n = unsafe { new_text_node(s) };
+        let n = new_text_node(s);
         if !n.is_null() {
             unsafe { (*n).line = node_line(ctxt) };
         }
@@ -944,7 +944,7 @@ pub(super) fn sax_comment(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
         { dispatch_comment(ctxt, text) };
         return;
     }
-    let content = unsafe { bytes_to_xmlstr(text) };
+    let content = bytes_to_xmlstr(text);
     let node = unsafe { tree::new_comment(content) };
     unsafe { xmlFreeImpl(content as *mut c_void) };
     if !node.is_null() {
@@ -961,8 +961,8 @@ pub(super) fn sax_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: Option<&[u8
         { dispatch_pi(ctxt, target, data) };
         return;
     }
-    let t = unsafe { bytes_to_xmlstr(target) };
-    let d = data.map_or(ptr::null_mut(), |d| unsafe { bytes_to_xmlstr(d) });
+    let t = bytes_to_xmlstr(target);
+    let d = data.map_or(ptr::null_mut(), |d| bytes_to_xmlstr(d));
     let node = unsafe { tree::new_pi(t, d) };
     unsafe {
         xmlFreeImpl(t as *mut c_void);
@@ -994,7 +994,7 @@ pub(super) fn sax_internal_subset(
     if doc.is_null() || !crate::libxml2::xml::dtd::get_int_subset(doc).is_null() {
         return;
     }
-    let c = |v: Option<&[u8]>| v.map_or(ptr::null_mut(), |v| unsafe { bytes_to_xmlstr(v) });
+    let c = |v: Option<&[u8]>| v.map_or(ptr::null_mut(), |v| bytes_to_xmlstr(v));
     let (n, p, s) = (c(name), c(public_id), c(system_id));
     unsafe {
         crate::libxml2::xml::dtd::create_int_subset(doc, n, p, s);

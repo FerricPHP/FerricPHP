@@ -216,7 +216,7 @@ pub unsafe fn value_pop(pc: *mut XmlXPathParserContext) -> *mut _xmlXPathObject 
 /// # SAFETY
 ///
 /// - The returned object is heap-allocated; the caller owns it.
-pub unsafe fn new_bool(b: bool) -> *mut _xmlXPathObject {
+pub fn new_bool(b: bool) -> *mut _xmlXPathObject {
     let obj = xmlMallocZero(size_of::<_xmlXPathObject>()) as *mut _xmlXPathObject;
     if !obj.is_null() {
         unsafe {
@@ -238,7 +238,7 @@ pub unsafe fn new_bool(b: bool) -> *mut _xmlXPathObject {
 ///
 /// Violating the global lifecycle ordering, or calling this after
 /// teardown or from a signal handler, is undefined behavior.
-pub unsafe fn new_number(n: f64) -> *mut _xmlXPathObject {
+pub fn new_number(n: f64) -> *mut _xmlXPathObject {
     let obj = xmlMallocZero(size_of::<_xmlXPathObject>()) as *mut _xmlXPathObject;
     if !obj.is_null() {
         unsafe {

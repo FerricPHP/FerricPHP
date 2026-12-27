@@ -110,7 +110,7 @@ unsafe fn cbytes<'a>(s: *const xmlChar) -> &'a [u8] {
 }
 
 /// A malloc'ed copy of `bytes`, NUL-terminated.
-unsafe fn dup_bytes(bytes: &[u8]) -> *mut xmlChar {
+fn dup_bytes(bytes: &[u8]) -> *mut xmlChar {
     crate::libxml2::xml::string::bytes_to_xmlstr(bytes)
 }
 

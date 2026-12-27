@@ -401,7 +401,7 @@ pub unsafe fn dict_lookup(dict: *mut Dict, name: *const xmlChar, len: c_int) -> 
     }
 
     // Add new entry
-    let data_copy = unsafe { allocator::xmlMallocImpl(s_len + 1) as *mut u8 };
+    let data_copy = allocator::xmlMallocImpl(s_len + 1) as *mut u8;
     if data_copy.is_null() {
         return ptr::null();
     }

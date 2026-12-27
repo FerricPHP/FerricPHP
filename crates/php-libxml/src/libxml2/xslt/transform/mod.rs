@@ -1783,8 +1783,9 @@ pub(crate) unsafe fn build_child_node_set(
 }
 
 /// Allocate a zeroed XPath object.
-unsafe fn xmlMalloc_zero_obj() -> *mut _xmlXPathObject {
-    libc::calloc(1, core::mem::size_of::<_xmlXPathObject>()) as *mut _xmlXPathObject
+fn xmlMalloc_zero_obj() -> *mut _xmlXPathObject {
+    crate::libxml2::abi::allocator::xmlMallocZero(core::mem::size_of::<_xmlXPathObject>())
+        as *mut _xmlXPathObject
 }
 
 /// Append a node to a node-set.

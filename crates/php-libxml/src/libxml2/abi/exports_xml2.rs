@@ -312,7 +312,7 @@ pub unsafe extern "C" fn xmlStrdup(cur: *const xmlChar) -> *mut xmlChar {
         }
         let len = unsafe { xmlStrlen(cur) };
         let size = len + 1;
-        let new_ptr = unsafe { xmlMallocImpl(size as usize) };
+        let new_ptr = xmlMallocImpl(size as usize);
         if new_ptr.is_null() {
             return ptr::null_mut();
         }
@@ -346,7 +346,7 @@ pub unsafe extern "C" fn xmlStrndup(cur: *const xmlChar, len: c_int) -> *mut xml
             return ptr::null_mut();
         }
         let size = len as usize + 1;
-        let new_ptr = unsafe { xmlMallocImpl(size) };
+        let new_ptr = xmlMallocImpl(size);
         if new_ptr.is_null() {
             return ptr::null_mut();
         }
@@ -2788,7 +2788,7 @@ pub extern "C" fn xmlBufferCreate() -> *mut _xmlBuffer {
         // XML_BUFFER_ALLOC_IO, content[0] = 0. (The pre-Phase-13 path used the
         // internal default-size DOUBLEIT helper, which diverged from the oracle
         // for negative/huge CreateSize arguments — HOSTILE-ABI finding.)
-        unsafe { xml_buffer_create_upstream(256) }
+        xml_buffer_create_upstream(256)
     })
 }
 
@@ -2801,8 +2801,8 @@ pub extern "C" fn xmlBufferCreate() -> *mut _xmlBuffer {
 ///
 /// - No caller-provided pointers; every allocation is checked for NULL and
 ///   the struct is freed on content-allocation failure.
-unsafe fn xml_buffer_create_upstream(size: usize) -> *mut _xmlBuffer {
-    let ret = unsafe { xmlMallocImpl(size_of::<_xmlBuffer>()) as *mut _xmlBuffer };
+fn xml_buffer_create_upstream(size: usize) -> *mut _xmlBuffer {
+    let ret = xmlMallocImpl(size_of::<_xmlBuffer>()) as *mut _xmlBuffer;
     if ret.is_null() {
         return ptr::null_mut();
     }

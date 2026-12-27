@@ -1114,7 +1114,6 @@ pub unsafe extern "C" fn __xmlStructuredErrorContext() -> *mut *mut c_void {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::libxml2::abi::allocator::xmlMallocImpl;
     use crate::libxml2::abi::structs::_xmlError;
     use crate::libxml2::xml::globals;
     use core::ptr;
@@ -1127,14 +1126,9 @@ mod tests {
     /// - `s` must be a valid string; the returned pointer is
     ///   allocator-owned, valid for `bytes.len() + 1` bytes, and must be
     ///   freed with `xmlFreeImpl` exactly once.
-    unsafe fn alloc_cstr(s: &str) -> *mut c_char {
-        let bytes = s.as_bytes();
-        let p = unsafe { xmlMallocImpl(bytes.len() + 1) as *mut c_char };
-        assert!(!p.is_null(), "alloc_cstr: xmlMallocImpl failed");
-        unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), p as *mut u8, bytes.len());
-            *((p as *mut u8).add(bytes.len())) = 0;
-        }
+    fn alloc_cstr(s: &str) -> *mut c_char {
+        let p = crate::libxml2::xml::string::bytes_to_xmlstr(s.as_bytes()) as *mut c_char;
+        assert!(!p.is_null(), "alloc_cstr: bytes_to_xmlstr failed");
         p
     }
 
@@ -1150,11 +1144,11 @@ mod tests {
         _xmlError {
             domain: 1,
             code: 2,
-            message: unsafe { alloc_cstr(&format!("msg {tag}")) },
+            message: alloc_cstr(&format!("msg {tag}")),
             level: 3,
-            file: unsafe { alloc_cstr(&format!("file {tag}")) },
+            file: alloc_cstr(&format!("file {tag}")),
             line: 4,
-            str1: unsafe { alloc_cstr(&format!("str1 {tag}")) },
+            str1: alloc_cstr(&format!("str1 {tag}")),
             str2: ptr::null_mut(),
             str3: ptr::null_mut(),
             int1: 0,

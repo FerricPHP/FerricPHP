@@ -536,8 +536,8 @@ pub(crate) fn free_stashed_input_buffer(ctxt: *mut _xmlParserCtxt) {
 /// The caller must eventually free the returned context with `free_parser_ctxt`.
 /// The returned pointer may be null if allocation fails.
 #[allow(non_snake_case)]
-pub(crate) unsafe fn create_parser_ctxt() -> *mut _xmlParserCtxt {
-    let ctxt = unsafe { create_parser_ctxt_without_dict() };
+pub(crate) fn create_parser_ctxt() -> *mut _xmlParserCtxt {
+    let ctxt = create_parser_ctxt_without_dict();
     if !ctxt.is_null() {
         // UPSTREAM-PARITY (parserInternals.c xmlInitParserCtxt): every
         // context gets its dictionary at creation, which draws from
@@ -551,20 +551,14 @@ pub(crate) unsafe fn create_parser_ctxt() -> *mut _xmlParserCtxt {
 /// [`create_parser_ctxt`] without the dictionary, for the internal parses
 /// that have no context of their own in libxml2 (the reader's final
 /// re-parse), so they draw nothing from `__xmlRandom`.
-///
-/// # Safety
-///
-/// As [`create_parser_ctxt`].
-pub(crate) unsafe fn create_parser_ctxt_without_dict() -> *mut _xmlParserCtxt {
-    // SAFETY: xmlMallocZero returns zero-initialised memory or NULL.
-    let ctxt = unsafe { xmlMallocZero(size_of::<_xmlParserCtxt>()) } as *mut _xmlParserCtxt;
+pub(crate) fn create_parser_ctxt_without_dict() -> *mut _xmlParserCtxt {
+    let ctxt = xmlMallocZero(size_of::<_xmlParserCtxt>()) as *mut _xmlParserCtxt;
     if ctxt.is_null() {
         return ptr::null_mut();
     }
 
     // Allocate and initialise the default SAX2 handler.
-    // SAFETY: xmlMallocZero returns a valid pointer or NULL.
-    let sax = unsafe { xmlMallocZero(size_of::<_xmlSAXHandler>()) } as *mut _xmlSAXHandler;
+    let sax = xmlMallocZero(size_of::<_xmlSAXHandler>()) as *mut _xmlSAXHandler;
     if sax.is_null() {
         // Free the context since the SAX allocation failed.
         // SAFETY: ctxt was just allocated above and is non-null.
@@ -1523,7 +1517,7 @@ pub(crate) unsafe fn alloc_parser_input(
     filename: Option<&str>,
 ) -> *mut _xmlParserInput {
     // SAFETY: xmlMallocZero returns zero-initialised memory or NULL.
-    let ptr = unsafe { xmlMallocZero(size_of::<_xmlParserInput>()) } as *mut _xmlParserInput;
+    let ptr = xmlMallocZero(size_of::<_xmlParserInput>()) as *mut _xmlParserInput;
     if ptr.is_null() {
         return ptr::null_mut();
     }
@@ -1581,9 +1575,8 @@ pub(crate) unsafe fn alloc_parser_input(
 ///
 /// The returned pointer must be freed with `free_parser_input_buffer` or
 /// `xmlFree` when no longer needed.
-pub(crate) unsafe fn alloc_parser_input_buffer() -> *mut _xmlParserInputBuffer {
-    // SAFETY: xmlMallocZero returns zero-initialised memory or NULL.
-    unsafe { xmlMallocZero(size_of::<_xmlParserInputBuffer>()) as *mut _xmlParserInputBuffer }
+pub(crate) fn alloc_parser_input_buffer() -> *mut _xmlParserInputBuffer {
+    xmlMallocZero(size_of::<_xmlParserInputBuffer>()) as *mut _xmlParserInputBuffer
 }
 
 /// Owned content of `_xmlParserInputBuffer`s built by
@@ -1676,7 +1669,7 @@ pub(crate) unsafe fn alloc_parser_input_buffer_with_mem(
 ) -> *mut _xmlParserInputBuffer {
     // SAFETY: caller guarantees the slice is readable.
     let bytes = unsafe { core::slice::from_raw_parts(buffer as *const u8, size as usize) }.to_vec();
-    let buf = unsafe { alloc_parser_input_buffer() };
+    let buf = alloc_parser_input_buffer();
     if !buf.is_null() {
         stash_input_buf_content(buf, bytes);
     }

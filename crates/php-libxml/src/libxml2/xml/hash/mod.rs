@@ -679,7 +679,7 @@ mod tests {
     ///   allocation failure.
     fn c_str(s: &str) -> *const xmlChar {
         let bytes = s.as_bytes();
-        let buf = unsafe { allocator::xmlMallocImpl(bytes.len() + 1) as *mut u8 };
+        let buf = allocator::xmlMallocImpl(bytes.len() + 1) as *mut u8;
         if !buf.is_null() {
             unsafe {
                 ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len());

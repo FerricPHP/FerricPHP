@@ -9557,7 +9557,7 @@ impl XmlParser {
         // SAFETY: xmlMallocImpl mirrors malloc; the buffer is written below
         // inside its own unsafe block.
         let ptr =
-            unsafe { crate::libxml2::abi::allocator::xmlMallocImpl(data.len() + 1) } as *mut u8;
+            crate::libxml2::abi::allocator::xmlMallocImpl(data.len() + 1) as *mut u8;
         if ptr.is_null() {
             return ptr::null();
         }
@@ -9580,7 +9580,7 @@ impl XmlParser {
         // caller owns the result and releases it with xmlFreeImpl (Phase 16
         // ASan fuzz fix: the Rust-Vec + forget variant leaked permanently).
         let ptr =
-            unsafe { crate::libxml2::abi::allocator::xmlMallocImpl(data.len() + 1) } as *mut u8;
+            crate::libxml2::abi::allocator::xmlMallocImpl(data.len() + 1) as *mut u8;
         if ptr.is_null() {
             return ptr::null();
         }
@@ -9601,7 +9601,7 @@ impl XmlParser {
         // C-allocator owned buffer; caller releases with xmlFreeImpl (Phase 16
         // ASan fuzz fix: the Rust-Vec + forget variant leaked permanently).
         let ptr =
-            unsafe { crate::libxml2::abi::allocator::xmlMallocImpl(data.len() + 1) } as *mut u8;
+            crate::libxml2::abi::allocator::xmlMallocImpl(data.len() + 1) as *mut u8;
         if ptr.is_null() {
             return ptr::null_mut();
         }
@@ -10328,11 +10328,9 @@ fn parse_enumeration(s: &[u8]) -> (*mut crate::libxml2::abi::structs::_xmlEnumer
         if name.is_empty() {
             break;
         }
-        let node = unsafe {
-            crate::libxml2::abi::allocator::xmlMallocZero(size_of::<
+        let node = crate::libxml2::abi::allocator::xmlMallocZero(size_of::<
                 crate::libxml2::abi::structs::_xmlEnumeration,
-            >()) as *mut crate::libxml2::abi::structs::_xmlEnumeration
-        };
+            >()) as *mut crate::libxml2::abi::structs::_xmlEnumeration;
         if node.is_null() {
             break;
         }

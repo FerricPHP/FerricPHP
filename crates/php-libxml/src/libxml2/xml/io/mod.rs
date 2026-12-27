@@ -244,12 +244,12 @@ pub(crate) fn buf_create_sized(size: usize) -> *mut _xmlBuffer {
     let buf_size = buf_size.max(MIN_BUFFER_SIZE);
 
     let sz = size_of::<_xmlBuffer>().max(size_of::<_xmlBuf>());
-    let buf = unsafe { xmlMallocImpl(sz) as *mut _xmlBuffer };
+    let buf = xmlMallocImpl(sz) as *mut _xmlBuffer;
     if buf.is_null() {
         return ptr::null_mut();
     }
 
-    let content = unsafe { xmlMallocImpl(buf_size as usize) as *mut xmlChar };
+    let content = xmlMallocImpl(buf_size as usize) as *mut xmlChar;
     if content.is_null() {
         unsafe { xmlFreeImpl(buf as *mut c_void) };
         return ptr::null_mut();
@@ -602,7 +602,7 @@ fn find_handler_for_encoding(enc: c_int) -> *mut _xmlCharEncodingHandler {
 ///   `input_buffer_free` after populating it.
 fn allocate_input_buffer() -> *mut _xmlParserInputBuffer {
     let buf =
-        unsafe { xmlMallocImpl(size_of::<_xmlParserInputBuffer>()) as *mut _xmlParserInputBuffer };
+        xmlMallocImpl(size_of::<_xmlParserInputBuffer>()) as *mut _xmlParserInputBuffer;
     if buf.is_null() {
         return ptr::null_mut();
     }
@@ -982,7 +982,7 @@ unsafe extern "C" fn buffer_write_callback(
 ///   NULL. The caller owns the result and must release it with
 ///   `output_buffer_close` after populating it.
 fn allocate_output_buffer() -> *mut _xmlOutputBuffer {
-    let buf = unsafe { xmlMallocImpl(size_of::<_xmlOutputBuffer>()) as *mut _xmlOutputBuffer };
+    let buf = xmlMallocImpl(size_of::<_xmlOutputBuffer>()) as *mut _xmlOutputBuffer;
     if buf.is_null() {
         return ptr::null_mut();
     }

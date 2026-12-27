@@ -100,7 +100,7 @@ use crate::libxml2::xml::xpath::types::{node_string_value, NodeSet, XPathValue};
 /// cannot be used on it directly.
 fn dup_rust_string(s: &str) -> *mut xmlChar {
     let bytes = s.as_bytes();
-    let buf = unsafe { xmlMallocImpl(bytes.len() + 1) } as *mut xmlChar;
+    let buf = xmlMallocImpl(bytes.len() + 1) as *mut xmlChar;
     if buf.is_null() {
         return ptr::null_mut();
     }

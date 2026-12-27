@@ -59,7 +59,7 @@ unsafe fn str_equal(a: *const xmlChar, b: *const xmlChar) -> bool {
 }
 
 /// A copy of `bytes` from xmlMalloc, NUL-terminated (xmlStrndup).
-unsafe fn dup_bytes(bytes: &[u8]) -> *mut xmlChar {
+fn dup_bytes(bytes: &[u8]) -> *mut xmlChar {
     crate::libxml2::xml::string::bytes_to_xmlstr(bytes)
 }
 

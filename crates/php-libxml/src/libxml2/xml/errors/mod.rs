@@ -407,7 +407,7 @@ pub fn format_error_message(
     }
 
     // Allocate and return
-    let result = unsafe { crate::libxml2::abi::allocator::xmlMallocImpl(pos + 1) };
+    let result = crate::libxml2::abi::allocator::xmlMallocImpl(pos + 1);
     if result.is_null() {
         return ptr::null_mut();
     }
@@ -1089,14 +1089,10 @@ unsafe fn format_error_streamed(
 
     // 4. Message fragment.
     if !message.is_null() {
-        let msg = message as *const u8;
-        let mut len = 0usize;
-        while unsafe { *msg.add(len) } != 0 {
-            len += 1;
-        }
-        let ends_nl = len > 0 && unsafe { *msg.add(len - 1) } == b'\n';
+        let bytes = core::ffi::CStr::from_ptr(message).to_bytes();
+        let ends_nl = bytes.last() == Some(&b'\n');
         let fmt: &[u8] = if ends_nl { b"%s\0" } else { b"%s\n\0" };
-        ch_call1(handler, data, fmt.as_ptr() as *const c_char, msg as usize);
+        ch_call1(handler, data, fmt.as_ptr() as *const c_char, message as usize);
     }
 
     // 4b. Invalid-encoding byte dump (upstream xmlFormatError: the first 4

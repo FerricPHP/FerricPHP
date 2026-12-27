@@ -133,22 +133,8 @@ unsafe fn dup_xml_str(str: *const xmlChar) -> *mut xmlChar {
     if str.is_null() {
         return ptr::null_mut();
     }
-    let len = unsafe { crate::libxml2::abi::exports_xml2::xmlStrlen(str) as usize };
-    if len == 0 {
-        // Return a pointer to a null byte
-        let buf = unsafe { allocator::xmlMallocImpl(1) as *mut xmlChar };
-        if !buf.is_null() {
-            unsafe { *buf = 0 };
-        }
-        return buf;
-    }
-    let buf = unsafe { allocator::xmlMallocImpl(len + 1) as *mut xmlChar };
-    if !buf.is_null() {
-        unsafe {
-            ptr::copy_nonoverlapping(str, buf, len + 1);
-        }
-    }
-    buf
+    let bytes = core::ffi::CStr::from_ptr(str.cast()).to_bytes();
+    crate::libxml2::xml::string::bytes_to_xmlstr(bytes)
 }
 
 
@@ -172,11 +158,7 @@ pub const unsafe fn xml_strlen(str: *const xmlChar) -> c_int {
     if str.is_null() {
         return 0;
     }
-    let mut len: c_int = 0;
-    while unsafe { *str.add(len as usize) != 0 } {
-        len += 1;
-    }
-    len
+    core::ffi::CStr::from_ptr(str.cast()).to_bytes().len() as c_int
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3310,7 +3292,7 @@ pub unsafe fn text_concat(node: *mut _xmlNode, str: *const xmlChar, num: c_int) 
     }
     let cur = unsafe { &mut *node };
     if cur.content.is_null() {
-        let p = unsafe { allocator::xmlMallocImpl(num as usize + 1) as *mut xmlChar };
+        let p = allocator::xmlMallocImpl(num as usize + 1) as *mut xmlChar;
         if p.is_null() {
             return -1;
         }
@@ -3331,7 +3313,7 @@ pub unsafe fn text_concat(node: *mut _xmlNode, str: *const xmlChar, num: c_int) 
             cur.content,
         );
     let p = if inline || in_dict {
-        let p = unsafe { allocator::xmlMallocImpl(old_len + num as usize + 1) as *mut xmlChar };
+        let p = allocator::xmlMallocImpl(old_len + num as usize + 1) as *mut xmlChar;
         if !p.is_null() {
             unsafe { ptr::copy_nonoverlapping(cur.content, p, old_len) };
         }
@@ -4210,18 +4192,10 @@ impl DumpState {
             if g.is_null() {
                 (INDENT.as_ptr(), INDENT.len() as c_int)
             } else {
-                let mut n = 0i32;
-                while unsafe { *g.add(n as usize) } != 0 {
-                    n += 1;
-                }
-                (g, n)
+                (g, core::ffi::CStr::from_ptr(g.cast()).to_bytes().len() as c_int)
             }
         } else {
-            let mut n = 0i32;
-            while unsafe { *indent.add(n as usize) } != 0 {
-                n += 1;
-            }
-            (indent, n)
+            (indent, core::ffi::CStr::from_ptr(indent.cast()).to_bytes().len() as c_int)
         };
         DumpState {
             format: f,
@@ -4751,15 +4725,12 @@ unsafe fn dump_entity_decl(buf: *mut _xmlBuffer, ent: *mut _xmlEntity) {
             // Entity content is quoted, escaping `"` and `%`.
             io::buf_ccat(buf, b'"');
             if !e.content.is_null() {
-                let mut i = 0usize;
-                while unsafe { *e.content.add(i) != 0 } {
-                    let ch = unsafe { *e.content.add(i) };
+                for &ch in core::ffi::CStr::from_ptr(e.content.cast()).to_bytes() {
                     match ch {
                         b'"' => io::buf_add(buf, b"&quot;" as *const u8, 6),
                         b'%' => io::buf_add(buf, b"&#x25;" as *const u8, 6),
                         _ => io::buf_add(buf, &ch as *const u8, 1),
                     };
-                    i += 1;
                 }
             }
             io::buf_ccat(buf, b'"');

@@ -1007,17 +1007,10 @@ unsafe fn unsafe_bytes(p: *const xmlChar) -> &'static [u8] {
     }
 }
 
-/// xmlStrdup an already-assembled NUL-terminated byte buffer.
-///
-/// # Safety
-///
-/// - `bytes` must contain a NUL terminator within its length; `xml_strdup`
-///   copies bytes up to and including that terminator into a fresh
-///   allocation.
-/// - The returned pointer is heap-allocated and must be freed by the caller
-///   with the matching libxml allocator free once no longer used.
-unsafe fn xml_strdup_joined(bytes: &[u8]) -> *mut xmlChar {
-    unsafe { crate::libxml2::xml::string::xml_strdup(bytes.as_ptr() as *const xmlChar) }
+/// Allocate a NUL-terminated `xmlChar*` copy up to the first NUL byte in `bytes`.
+fn xml_strdup_joined(bytes: &[u8]) -> *mut xmlChar {
+    let up_to_nul = bytes.split(|&b| b == 0).next().unwrap_or(bytes);
+    crate::libxml2::xml::string::bytes_to_xmlstr(up_to_nul)
 }
 
 /// Locate a decimal format by (namespace URI, local name), following

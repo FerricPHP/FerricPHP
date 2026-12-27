@@ -355,7 +355,7 @@ pub(crate) unsafe fn apply_options(ctxt: *mut _xmlParserCtxt, options: c_int) {
 }
 
 /// Find the registered encoding handler for an `xmlCharEncoding` value, or NULL.
-unsafe fn encoding_handler_for(enc: c_int) -> *mut _xmlCharEncodingHandler {
+fn encoding_handler_for(enc: c_int) -> *mut _xmlCharEncodingHandler {
     let Some(e) = xmlCharEncoding::from_c_int(enc) else {
         return ptr::null_mut();
     };
@@ -379,7 +379,7 @@ unsafe fn encoding_handler_for(enc: c_int) -> *mut _xmlCharEncodingHandler {
 /// input.
 unsafe fn parser_input_from_buf(buf: *mut _xmlParserInputBuffer) -> *mut _xmlParserInput {
     let input =
-        unsafe { xmlMallocZero(core::mem::size_of::<_xmlParserInput>()) } as *mut _xmlParserInput;
+        xmlMallocZero(core::mem::size_of::<_xmlParserInput>()) as *mut _xmlParserInput;
     if input.is_null() {
         return ptr::null_mut();
     }

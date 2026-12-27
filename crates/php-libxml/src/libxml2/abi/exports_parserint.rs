@@ -5442,7 +5442,7 @@ unsafe extern "C" fn pi_default_input_buffer_create_filename(
     _uri: *const c_char,
     _enc: c_int,
 ) -> *mut _xmlParserInputBuffer {
-    unsafe { crate::libxml2::xml::parser::helpers::alloc_parser_input_buffer() }
+    crate::libxml2::xml::parser::helpers::alloc_parser_input_buffer()
 }
 
 /// `xmlParserInputBufferCreateFilenameDefault`.

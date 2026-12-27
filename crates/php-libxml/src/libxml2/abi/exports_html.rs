@@ -1620,7 +1620,7 @@ pub unsafe fn htmlEntityLookup(name: *const xmlChar) -> *const _htmlEntityDesc {
 /// Lookup helper used by `htmlEncodeEntities` (avoids the extern entry point
 /// in the hot path; identical semantics).
 #[inline]
-unsafe fn html_entity_value_lookup_static(value: c_uint) -> *const _htmlEntityDesc {
+fn html_entity_value_lookup_static(value: c_uint) -> *const _htmlEntityDesc {
     for e in HTML40_ENTITIES {
         if e.value == value {
             return e as *const _htmlEntityDesc;
@@ -2036,30 +2036,21 @@ const unsafe fn html_state(ctxt: *mut c_void) -> *mut HtmlOpaqueCtxt {
 /// `htmlDefaultSAXHandler` as the default SAX handler, matching upstream
 /// `htmlNewParserCtxt`) followed by the engine state. The whole block is
 /// freed by `htmlFreeParserCtxt`.
-unsafe fn html_ctxt_alloc() -> *mut c_void {
+fn html_ctxt_alloc() -> *mut c_void {
     let total = HTML_CTXT_STATE_OFFSET + size_of::<HtmlOpaqueCtxt>();
     let mem = xmlMallocZero(total) as *mut u8;
     if mem.is_null() {
         return ptr::null_mut();
     }
-    // UPSTREAM-PARITY (HTMLparser.c htmlInitParserCtxt): every HTML parser
-    // context owns a name dictionary, created eagerly at construction and
-    // stored in the ABI-visible `ctxt->dict`. This is load-bearing for
-    // consumers: lxml installs `_initSaxDocument` as `sax.startDocument`,
-    // which adopts `ctxt->dict` as `doc->dict`. Its `_MultiTagMatcher` then
-    // interns tag names in that dict and compares element name pointers by
-    // address, so a NULL `ctxt->dict` makes `iter("html")` silently match
-    // nothing. `dictNames` stays 0 for HTML (upstream never sets it), so a
-    // bare-C `htmlReadMemory` still leaves `doc->dict` NULL, as upstream.
-    let dict = crate::libxml2::abi::exports_xml2::xmlDictCreate();
+    let dict = unsafe { crate::libxml2::abi::exports_xml2::xmlDictCreate() };
     if dict.is_null() {
         // htmlNewSAXParserCtxt failure path: free the half-built context and
         // return NULL rather than letting a dict-less context escape.
-        xmlFreeImpl(mem as *mut c_void);
+        unsafe { xmlFreeImpl(mem as *mut c_void) };
         return ptr::null_mut();
     }
-    let state = mem.add(HTML_CTXT_STATE_OFFSET) as *mut HtmlOpaqueCtxt;
     unsafe {
+        let state = mem.add(HTML_CTXT_STATE_OFFSET) as *mut HtmlOpaqueCtxt;
         ptr::write(state, HtmlOpaqueCtxt::new());
         (*state).host = mem as *mut _xmlParserCtxt;
         // C-visible context: HTML parser contexts are `html = 1` from
@@ -2774,17 +2765,18 @@ const unsafe fn html_pseudo_encoding_in_force(encoding: *const c_char) -> bool {
 /// - `out` must be a valid writable `_xmlBuffer`; `content` must be readable
 ///   for `len` bytes.
 unsafe fn html_buf_append_html_ascii(out: *mut _xmlBuffer, content: *const xmlChar, len: usize) {
+    let bytes = core::slice::from_raw_parts(content, len);
     let mut i = 0usize;
-    while i < len {
-        let d = unsafe { *content.add(i) };
+    while i < bytes.len() {
+        let d = bytes[i];
         if d < 0x80 {
             // Copy the whole ASCII run in one write.
             let start = i;
             i += 1;
-            while i < len && unsafe { *content.add(i) } < 0x80 {
+            while i < bytes.len() && bytes[i] < 0x80 {
                 i += 1;
             }
-            io::buf_add(out, content.add(start), (i - start) as c_int);
+            io::buf_add(out, bytes[start..].as_ptr(), (i - start) as c_int);
             continue;
         }
         let (mut c, seqlen) = if d < 0xE0 {
@@ -2794,13 +2786,12 @@ unsafe fn html_buf_append_html_ascii(out: *mut _xmlBuffer, content: *const xmlCh
         } else {
             ((d & 0x07) as c_uint, 4usize)
         };
-        if len - i < seqlen {
+        if bytes.len() - i < seqlen {
             // Truncated trailing sequence: dropped, matching the stream
             // converter (no further chunk ever arrives).
             break;
         }
-        for k in 1..seqlen {
-            let dd = unsafe { *content.add(i + k) };
+        for &dd in &bytes[i + 1..i + seqlen] {
             c = (c << 6) | ((dd & 0x3F) as c_uint);
         }
         i += seqlen;

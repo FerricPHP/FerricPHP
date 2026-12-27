@@ -1533,19 +1533,14 @@ unsafe fn preprocess_stylesheet_tree(root: *mut _xmlNode, is_stylesheet: bool) {
     }
 
     /// True when every byte is a whitespace character (upstream xsltIsBlank).
-    const unsafe fn is_blank(content: *const xmlChar) -> bool {
+    unsafe fn is_blank(content: *const xmlChar) -> bool {
         if content.is_null() {
             return true;
         }
-        let mut i = 0usize;
-        while unsafe { *content.add(i) != 0 } {
-            match unsafe { *content.add(i) } {
-                b' ' | b'\t' | b'\n' | b'\r' => {}
-                _ => return false,
-            }
-            i += 1;
-        }
-        true
+        core::ffi::CStr::from_ptr(content.cast())
+            .to_bytes()
+            .iter()
+            .all(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
     }
 
     /// Append `src` bytes to `dst`'s content (upstream xmlNodeAddContent).
@@ -2202,18 +2197,8 @@ unsafe fn set_fmt_char(
 }
 
 /// Allocate a NUL-terminated string.
-unsafe fn alloc_str(bytes: &[u8]) -> *mut xmlChar {
-    let p = libc::malloc(bytes.len() + 1) as *mut xmlChar;
-    if p.is_null() {
-        return ptr::null_mut();
-    }
-    libc::memcpy(
-        p as *mut libc::c_void,
-        bytes.as_ptr() as *const libc::c_void,
-        bytes.len(),
-    );
-    *p.add(bytes.len()) = 0;
-    p
+fn alloc_str(bytes: &[u8]) -> *mut xmlChar {
+    crate::libxml2::xml::string::bytes_to_xmlstr(bytes)
 }
 
 /// Compile an `xsl:namespace-alias` element.

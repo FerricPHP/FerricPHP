@@ -114,11 +114,7 @@ const unsafe fn cstr_len(s: *const c_char) -> usize {
     if s.is_null() {
         return 0;
     }
-    let mut n = 0usize;
-    while unsafe { *((s as *const u8).add(n)) } != 0 {
-        n += 1;
-    }
-    n
+    core::ffi::CStr::from_ptr(s).to_bytes().len()
 }
 
 

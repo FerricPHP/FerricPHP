@@ -127,17 +127,17 @@ pub(crate) unsafe fn c_strdup(str: *const c_char) -> *mut c_char {
 
 /// Convert a Rust byte slice to a null-terminated `xmlChar*` allocated via `xmlMalloc`.
 ///
-/// # Safety
-///
-/// The caller must free the returned pointer with `xmlFree`.
-pub(crate) unsafe fn bytes_to_xmlstr(bytes: &[u8]) -> *mut xmlChar {
+/// The caller owns the returned allocation and must free it with `xmlFree`.
+pub(crate) fn bytes_to_xmlstr(bytes: &[u8]) -> *mut xmlChar {
     let len = bytes.len();
     let ptr = xmlMallocImpl(len + 1) as *mut xmlChar;
     if ptr.is_null() {
         return ptr::null_mut();
     }
-    ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len);
-    *ptr.add(len) = 0; // null-terminate
+    unsafe {
+        ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len);
+        *ptr.add(len) = 0; // null-terminate
+    }
     ptr
 }
 
@@ -145,10 +145,10 @@ pub(crate) unsafe fn bytes_to_xmlstr(bytes: &[u8]) -> *mut xmlChar {
 ///
 /// # Safety
 ///
-/// `str` must be NULL or point to a null-terminated sequence of bytes.
-/// The returned slice borrows from the original memory.
+/// `str` must be NULL or point to a null-terminated sequence of bytes that
+/// remains valid for `'a`.
 #[inline]
-pub(crate) const unsafe fn xmlstr_to_bytes(str: *const xmlChar) -> &'static [u8] {
+pub(crate) const unsafe fn xmlstr_to_bytes<'a>(str: *const xmlChar) -> &'a [u8] {
     if str.is_null() {
         return &[];
     }
@@ -201,7 +201,7 @@ pub(crate) unsafe fn xml_strndup(str: *const xmlChar, len: usize) -> *mut xmlCha
     if str.is_null() {
         return ptr::null_mut();
     }
-    let p = unsafe { xmlMallocImpl(len + 1) as *mut xmlChar };
+    let p = xmlMallocImpl(len + 1) as *mut xmlChar;
     if p.is_null() {
         return ptr::null_mut();
     }

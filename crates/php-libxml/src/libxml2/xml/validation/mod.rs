@@ -129,30 +129,14 @@ use crate::libxml2::xml::tree;
 ///
 /// Violating the global lifecycle ordering, or calling this after
 /// teardown or from a signal handler, is undefined behavior.
-pub unsafe fn new_valid_ctxt() -> *mut _xmlValidCtxt {
-    // SAFETY: Allocate zero-initialized memory for the validation context.
-    let ctxt = allocator::xmlMallocZero(size_of::<_xmlValidCtxt>() as usize) as *mut _xmlValidCtxt;
+pub fn new_valid_ctxt() -> *mut _xmlValidCtxt {
+    let ctxt = allocator::xmlMallocZero(size_of::<_xmlValidCtxt>()) as *mut _xmlValidCtxt;
     if ctxt.is_null() {
         return ptr::null_mut();
     }
 
     unsafe {
         (*ctxt).valid = 1;
-        (*ctxt).node = ptr::null_mut();
-        (*ctxt).doc = ptr::null_mut();
-        (*ctxt).nodeNr = 0;
-        (*ctxt).nodeMax = 0;
-        (*ctxt).nodeTab = ptr::null_mut();
-        (*ctxt).flags = 0;
-        (*ctxt).vstate = ptr::null_mut();
-        (*ctxt).vstateNr = 0;
-        (*ctxt).vstateMax = 0;
-        (*ctxt).vstateTab = ptr::null_mut();
-        (*ctxt).am = ptr::null_mut();
-        (*ctxt).state = ptr::null_mut();
-        (*ctxt).error = None;
-        (*ctxt).warning = None;
-        (*ctxt).userData = ptr::null_mut();
     }
 
     ctxt
