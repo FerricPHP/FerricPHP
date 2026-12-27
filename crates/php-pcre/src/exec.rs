@@ -108,6 +108,11 @@ impl<'a> Exec<'a> {
         self.md.mark(self.re.code())
     }
 
+    /// Whether the match has a `(*MARK)` name.
+    pub(crate) fn has_mark(&self) -> bool {
+        self.md.has_mark(self.re.code())
+    }
+
     /// Bytes of the character at `pos` (`calculate_unit_length`).
     pub(crate) fn unit_length(&self, pos: usize) -> usize {
         self.re.unit_length(self.subject, pos)

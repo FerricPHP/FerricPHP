@@ -40,13 +40,37 @@ pub trait SymbolTable {
     fn set(&mut self, name: &ZStr, value: Value);
 }
 
+/// What a byte may be in a variable name: bit 0 its first byte
+/// (`[a-zA-Z_\x80-\xff]`), bit 1 a later one (those and `[0-9]`).
+const NAME_BYTES: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut c = 0u8;
+    loop {
+        let first = c.is_ascii_alphabetic() || c == b'_' || c >= 0x80;
+        t[c as usize] = if first {
+            3
+        } else if c.is_ascii_digit() {
+            2
+        } else {
+            0
+        };
+        if c == u8::MAX {
+            break;
+        }
+        c += 1;
+    }
+    t
+};
+
 /// `php_valid_var_name`: `[a-zA-Z_\x80-\xff][a-zA-Z0-9_\x80-\xff]*`.
 #[must_use]
 pub fn valid_var_name(name: &[u8]) -> bool {
-    let first = |c: u8| c.is_ascii_alphabetic() || c == b'_' || c >= 0x80;
     match name.split_first() {
         None => false,
-        Some((&c, rest)) => first(c) && rest.iter().all(|&c| first(c) || c.is_ascii_digit()),
+        Some((&c, rest)) => {
+            NAME_BYTES[usize::from(c)] & 1 != 0
+                && rest.iter().all(|&c| NAME_BYTES[usize::from(c)] != 0)
+        }
     }
 }
 

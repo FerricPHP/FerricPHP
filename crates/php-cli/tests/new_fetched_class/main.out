@@ -1,0 +1,100 @@
+Base base [0] -
+Child child [0,"x"] seed!
+GrandChild grand [] seed!
+Base base [1] -
+Base base ["p"] -
+GrandChild grand ["again"] seed!
+Base base ["po"] -
+GrandChild grand ["closure"] seed!
+GrandChild grand ["on object"] seed!
+GrandChild grand ["sc"] seed!
+Base base ["ss"] -
+Base base [1] -
+Child child [1,"x"] seed!
+GrandChild grand [] seed!
+Base base [1] -
+Base base ["p"] -
+GrandChild grand ["again"] seed!
+Base base ["po"] -
+GrandChild grand ["closure"] seed!
+GrandChild grand ["on object"] seed!
+GrandChild grand ["sc"] seed!
+Base base ["ss"] -
+Base base [2] -
+Child child [2,"x"] seed!
+GrandChild grand [] seed!
+Base base [1] -
+Base base ["p"] -
+GrandChild grand ["again"] seed!
+Base base ["po"] -
+GrandChild grand ["closure"] seed!
+GrandChild grand ["on object"] seed!
+GrandChild grand ["sc"] seed!
+Base base ["ss"] -
+-- no constructor
+[{"v":[1]},{"v":[1],"w":"w"},{"v":[1],"w":"w"}]
+[{"v":[1]},{"v":[1],"w":"w"},{"v":[1],"w":"w"}]
+-- private and protected constructors
+made Single
+Singlemade Single
+1
+Call to private Single::__construct() from scope SingleChild
+Call to private Single::__construct() from scope SingleChild
+made Single
+Single
+Single
+Singlemade Single
+1
+Call to private Single::__construct() from scope SingleChild
+Call to private Single::__construct() from scope SingleChild
+made Single
+Single
+Single
+5578
+5578
+-- classes that cannot be instantiated
+{"ok":true}
+Cannot instantiate abstract class Abs
+Cannot instantiate abstract class Abs
+Cannot instantiate enum E
+{"ok":true}
+Cannot instantiate abstract class Abs
+Cannot instantiate abstract class Abs
+Cannot instantiate enum E
+-- closures and scope
+self: Cannot access "self" when no class scope is active
+Base base ["cs"] -
+Child child ["cs"] seed!
+Child child ["cs"] seed!
+Base base ["cs"] -
+static: Cannot access "static" when no class scope is active
+Base base ["ct"] -
+Child child ["ct"] seed!
+GrandChild grand ["ct"] seed!
+GrandChild grand ["ct"] seed!
+parent: Cannot access "parent" when no class scope is active
+parent: Cannot access "parent" when current class scope has no parent
+Base base ["cp"] -
+Base base ["cp"] -
+parent: Cannot access "parent" when current class scope has no parent
+self: Cannot access "self" when no class scope is active
+Base base ["cs"] -
+Child child ["cs"] seed!
+Child child ["cs"] seed!
+Base base ["cs"] -
+static: Cannot access "static" when no class scope is active
+Base base ["ct"] -
+Child child ["ct"] seed!
+GrandChild grand ["ct"] seed!
+GrandChild grand ["ct"] seed!
+parent: Cannot access "parent" when no class scope is active
+parent: Cannot access "parent" when current class scope has no parent
+Base base ["cp"] -
+Base base ["cp"] -
+parent: Cannot access "parent" when current class scope has no parent
+-- a trait's methods
+[{"u":"u"},{"u":"u","c":"c"},{"u":"u"}]
+[{"u":"u"},{"u":"u","c":"c"},{"u":"u"}]
+-- internal parents
+2 2020-02-03T04:05:06+00:00 msg3n
+2 2020-02-03T04:05:06+00:00 msg3n

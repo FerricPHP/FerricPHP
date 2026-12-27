@@ -59,8 +59,9 @@ the built-in server check). A thread bound this way keeps the heap across
 `request_end`, so the teardown that follows (the `Vm`'s drop or discard,
 TLS destructors at exit) frees on the owner path instead of the remote
 lists; it gives the heap up with `php_memlimit::unbind_current_thread()`
-if another thread is to take it. Multi-threaded SAPIs (`php -S` request
-threads, mod_php) leave the binding to `request_start`/`request_end`.
+if another thread is to take it. `php -S` (one request thread per
+process), FPM, CGI and mod_php bind this way too. A SAPI whose requests
+move between threads leaves the binding to `request_start`/`request_end`.
 
 Freed small blocks stay on their bins until the heap is *collected*
 (`zend_mm_gc`): runs whose every block is free give their pages back to
@@ -70,8 +71,13 @@ back to mimalloc. php-src resets its whole heap at every request end
 closest equivalent here is:
 
 - `request_end` collects before giving the heap up, on a thread that
-  `request_start` bound (php -S, mod_php). php-cli (bound explicitly, one
-  request per process) does not collect.
+  `request_start` bound. php-cli (bound explicitly, one request per
+  process) does not collect.
+- `php_memlimit::collect_at_request_end()`, for a thread that keeps the
+  heap across requests (php -S, an attached thread of php-server), called
+  after the request's teardown: it collects only once the heap has grown
+  beyond a slack over the last collection, so an ordinary request's freed
+  blocks stay on their bins for the next one.
 - `php_memlimit::collect_heap()` collects on demand. A long-running SAPI
   that drops its `Vm` after `request_end` can call it after the drop, so
   the blocks the teardown freed are collected right away rather than at

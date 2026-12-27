@@ -9,7 +9,7 @@
 use crate::args::Args;
 use crate::exceptions::{invalid_argument, out_of_bounds, runtime, type_error, unexpected_value};
 use crate::handlers::{std_has_dimension, std_read_dimension};
-use crate::host::SplHost;
+use crate::host::{ObjectIterator, QuickStep, SplHost};
 use crate::object::{state_of, SplObject};
 use crate::serial;
 use crate::util::{private_prop, this_obj, to_long, DimKind};
@@ -101,8 +101,149 @@ fn entry(v: &Value) -> Option<(Obj, Value)> {
     Some((o, a.get_int(1).cloned().unwrap_or_default()))
 }
 
+/// The object of a storage entry.
+fn entry_object(v: &Value) -> Option<Obj> {
+    let Kind::Array(a) = v.kind() else {
+        return None;
+    };
+    match a.get_int(0).map(Value::kind) {
+        Some(Kind::Object(o)) => Some(o.clone()),
+        _ => None,
+    }
+}
+
+/// `foreach` over an `SplObjectStorage` whose `Iterator` methods are all
+/// its own: what `zend_user_it` gets from `rewind()`, `valid()`,
+/// `current()`, `key()` and `next()`, taken from the state those methods
+/// work on (the object's own position), without the calls.
+#[derive(Debug)]
+pub struct StorageIter {
+    st: Rc<SplObject>,
+}
+
+impl StorageIter {
+    /// Creates the iterator.
+    #[must_use]
+    pub fn new(st: Rc<SplObject>) -> Self {
+        StorageIter { st }
+    }
+}
+
+impl ObjectIterator for StorageIter {
+    fn rewind(&mut self, _host: &mut dyn SplHost) -> RtResult<()> {
+        self.st.storage(ObjectStorage::reset)
+    }
+    fn valid(&mut self, _host: &mut dyn SplHost) -> RtResult<bool> {
+        self.st
+            .storage(|s| s.storage.valid_pos(s.pos) < s.storage.used())
+    }
+    fn current(&mut self, _host: &mut dyn SplHost) -> RtResult<Option<Value>> {
+        match self.st.storage(|s| s.current())? {
+            Some((o, _)) => Ok(Some(Value::Object(o))),
+            None => Err(runtime("Called current() on invalid iterator")),
+        }
+    }
+    fn key(&mut self, _host: &mut dyn SplHost) -> RtResult<Option<Value>> {
+        self.st.storage(|s| Some(Value::Int(s.index)))
+    }
+    fn next(&mut self, _host: &mut dyn SplHost) -> RtResult<()> {
+        self.st.storage(|s| {
+            s.pos = s.storage.pos_forward(s.pos);
+            s.index += 1;
+        })
+    }
+    fn supports_fetch(&self) -> bool {
+        true
+    }
+    fn quick_rewind(&mut self) -> bool {
+        self.st.storage(ObjectStorage::reset).is_ok()
+    }
+    /// The step in one access of the state. (An entry that is not an
+    /// object's is left to the methods' way, with nothing moved.)
+    fn quick_fetch(
+        &mut self,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickStep {
+        self.st
+            .storage(|s| {
+                let (pos, index) = if advance {
+                    let Some(index) = s.index.checked_add(1) else {
+                        return QuickStep::No;
+                    };
+                    (s.storage.pos_forward(s.pos), index)
+                } else {
+                    (s.pos, s.index)
+                };
+                let step = match s.storage.at(s.storage.valid_pos(pos)) {
+                    Some((_, v)) => {
+                        let Some(o) = entry_object(v) else {
+                            return QuickStep::No;
+                        };
+                        *value = Value::Object(o);
+                        if let Some(key) = key {
+                            *key = Value::Int(index);
+                        }
+                        QuickStep::Item
+                    }
+                    None => QuickStep::End,
+                };
+                s.pos = pos;
+                s.index = index;
+                step
+            })
+            .unwrap_or(QuickStep::No)
+    }
+}
+
 fn make_entry(obj: &Obj, inf: Value) -> Value {
     Value::Array(ZArray::from_values([Value::Object(obj.clone()), inf]))
+}
+
+/// The data kept with the object `offset` in a storage whose keys are
+/// the objects' handles (no `getHash()` of a subclass; the caller has
+/// seen to that): `f` gets `None` for an object that is not there.
+/// `None` from here: `offset` is no object, or the entry is not one.
+fn quick_info<R>(
+    st: &SplObject,
+    offset: &Value,
+    f: impl FnOnce(Option<&Value>) -> Option<R>,
+) -> Option<R> {
+    let Kind::Object(o) = offset.kind() else {
+        return None;
+    };
+    st.storage(|s| {
+        let Some(e) = s.storage.get_int(i64::from(o.handle())) else {
+            return f(None);
+        };
+        let Kind::Array(a) = e.kind() else {
+            return None;
+        };
+        if !matches!(a.get_int(0).map(Value::kind), Some(Kind::Object(_))) {
+            return None;
+        }
+        f(Some(a.get_int(1).unwrap_or(&Value::Null)))
+    })
+    .ok()
+    .flatten()
+}
+
+/// `$storage[$obj]` / `offsetGet($obj)` of an object that is there, as
+/// [`read_dimension`] answers; `None` otherwise (the handler throws).
+pub(crate) fn quick_get(st: &SplObject, offset: &Value) -> Option<Value> {
+    quick_info(st, offset, |inf| inf.map(Value::deref))
+}
+
+/// `isset($storage[$obj])`, `!empty($storage[$obj])` or
+/// `offsetExists($obj)`, as [`has_dimension`] answers; `None` where the
+/// answer takes more.
+pub(crate) fn quick_has(st: &SplObject, offset: &Value, what: crate::QuickHas) -> Option<bool> {
+    quick_info(st, offset, |inf| match (inf, what) {
+        (None, _) => Some(false),
+        (Some(inf), crate::QuickHas::NotEmpty) => crate::plain_truth(inf),
+        (Some(_), _) => Some(true),
+    })
 }
 
 /// `spl_object_hash` format.

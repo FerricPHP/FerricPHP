@@ -1,0 +1,255 @@
+== 1 order of the calls
+  [rewind]
+  [valid]
+  [current]
+value 100
+  [next]
+  [valid]
+  [current]
+value 101
+  [next]
+  [valid]
+--
+  [rewind]
+  [valid]
+  [current]
+  [key]
+pair 10 => 100
+  [next]
+  [valid]
+  [current]
+  [key]
+pair 11 => 101
+  [next]
+  [valid]
+--
+  [rewind]
+  [valid]
+--
+  [rewind]
+  [valid]
+  [current]
+  [key]
+before break 10
+  [next]
+  [valid]
+  [current]
+  [key]
+--
+  [rewind]
+  [valid]
+  [current]
+  [key]
+not skipped 10
+  [next]
+  [valid]
+  [current]
+  [key]
+  [next]
+  [valid]
+  [current]
+  [key]
+not skipped 12
+  [next]
+  [valid]
+--
+  [rewind]
+  [valid]
+  [current]
+  [key]
+key only 10
+  [next]
+  [valid]
+  [current]
+  [key]
+key only 11
+  [next]
+  [valid]
+== 2 keys and values of every type
+1 => NULL
+'a' => false
+1.5 => 0
+NULL => 0.0
+true => ''
+array(2) => array(0)
+stdClass => stdClass
+-0.0 => 'str'
+'' => array(2)
+'12' => 1.0E+100
+9223372036854775807 => -1
+11 same object
+== 3 what valid() may return
+0: k0=0 k1=1 k2=2 k3=3 k4=4 k5=5 k6=6
+1: k0=0 k1=1 k2=2 k3=3 k4=4 k5=5 k6=6
+2: k0=0 k1=1 k2=2 k3=3 k4=4 k5=5 k6=6
+3: k0=0 k1=1 k2=2 k3=3 k4=4 k5=5 k6=6
+4: k0=0 k1=1 k2=2 k3=3 k4=4 k5=5 k6=6
+5: k0=0 k1=1 k2=2 k3=3 k4=4 k5=5 k6=6
+6: k0=0 k1=1 k2=2 k3=3 k4=4 k5=5 k6=6
+k0=0 k1=1 k2=2 
+== 4 methods that throw
+rewind 1 kv: caught rewind #1 at 76 finally | {"rewind":1} i=0
+rewind 1 v: caught rewind #1 at 76 finally | {"rewind":1} i=0
+rewind 2 kv: 1=a 2=b 3=c done finally | {"current":3,"key":3,"next":3,"rewind":1,"valid":4} i=3
+rewind 2 v: a b c done finally | {"current":3,"next":3,"rewind":1,"valid":4} i=3
+rewind 3 kv: 1=a 2=b 3=c done finally | {"current":3,"key":3,"next":3,"rewind":1,"valid":4} i=3
+rewind 3 v: a b c done finally | {"current":3,"next":3,"rewind":1,"valid":4} i=3
+valid 1 kv: caught valid #1 at 76 finally | {"rewind":1,"valid":1} i=0
+valid 1 v: caught valid #1 at 76 finally | {"rewind":1,"valid":1} i=0
+valid 2 kv: 1=a caught valid #2 at 76 finally | {"current":1,"key":1,"next":1,"rewind":1,"valid":2} i=1
+valid 2 v: a caught valid #2 at 76 finally | {"current":1,"next":1,"rewind":1,"valid":2} i=1
+valid 3 kv: 1=a 2=b caught valid #3 at 76 finally | {"current":2,"key":2,"next":2,"rewind":1,"valid":3} i=2
+valid 3 v: a b caught valid #3 at 76 finally | {"current":2,"next":2,"rewind":1,"valid":3} i=2
+current 1 kv: caught current #1 at 76 finally | {"current":1,"rewind":1,"valid":1} i=0
+current 1 v: caught current #1 at 76 finally | {"current":1,"rewind":1,"valid":1} i=0
+current 2 kv: 1=a caught current #2 at 76 finally | {"current":2,"key":1,"next":1,"rewind":1,"valid":2} i=1
+current 2 v: a caught current #2 at 76 finally | {"current":2,"next":1,"rewind":1,"valid":2} i=1
+current 3 kv: 1=a 2=b caught current #3 at 76 finally | {"current":3,"key":2,"next":2,"rewind":1,"valid":3} i=2
+current 3 v: a b caught current #3 at 76 finally | {"current":3,"next":2,"rewind":1,"valid":3} i=2
+key 1 kv: caught key #1 at 76 finally | {"current":1,"key":1,"rewind":1,"valid":1} i=0
+key 1 v: a b c done finally | {"current":3,"next":3,"rewind":1,"valid":4} i=3
+key 2 kv: 1=a caught key #2 at 76 finally | {"current":2,"key":2,"next":1,"rewind":1,"valid":2} i=1
+key 2 v: a b c done finally | {"current":3,"next":3,"rewind":1,"valid":4} i=3
+key 3 kv: 1=a 2=b caught key #3 at 76 finally | {"current":3,"key":3,"next":2,"rewind":1,"valid":3} i=2
+key 3 v: a b c done finally | {"current":3,"next":3,"rewind":1,"valid":4} i=3
+next 1 kv: 1=a caught next #1 at 76 finally | {"current":1,"key":1,"next":1,"rewind":1,"valid":1} i=0
+next 1 v: a caught next #1 at 76 finally | {"current":1,"next":1,"rewind":1,"valid":1} i=0
+next 2 kv: 1=a 2=b caught next #2 at 76 finally | {"current":2,"key":2,"next":2,"rewind":1,"valid":2} i=1
+next 2 v: a b caught next #2 at 76 finally | {"current":2,"next":2,"rewind":1,"valid":2} i=1
+next 3 kv: 1=a 2=b 3=c caught next #3 at 76 finally | {"current":3,"key":3,"next":3,"rewind":1,"valid":3} i=2
+next 3 v: a b c caught next #3 at 76 finally | {"current":3,"next":3,"rewind":1,"valid":3} i=2
+in tracer 1
+#0 main.php(19): Thrower->t('current')
+#1 main.php(100): It->current()
+#2 main.php(105): tracer()
+#3 {main}
+1=4 #0 main.php(110): Backtrace->current()
+#1 main.php(112): walker()
+2=5 Backtrace->next:110,walker:112
+3=6 
+
+== 5 current() by reference, defaults, variadics, statics
+x=1! y=2! [1,2]
+through the reference: 2
+a#1=A/dflt/0/0 (0)b#2=B/dflt/0/0 (0)c#3=C/dflt/0/0 (0)
+Generator:0=from generator Generator:1=from generator 
+== 6 deprecated methods
+
+Deprecated: Method Old::current() is deprecated, use something else in main.php on line 148
+1=a
+
+Deprecated: Method Old::next() is deprecated in main.php on line 148
+
+Deprecated: Method Old::current() is deprecated, use something else in main.php on line 148
+2=b
+
+Deprecated: Method Old::next() is deprecated in main.php on line 148
+caught Method Old::current() is deprecated, use something else @151
+== 7 inherited, overridden, from a trait, over an internal class
+0 'a'=1 'b'=2
+1 'a'='child:1' 'b'='child:2'
+2 'grand:a'='child:1' 'grand:b'='child:2'
+3 't0'=0 't1'=2 't2'=4
+4 0='Whole0' 1='Whole1' 2='Whole2'
+???5 'x'='over:1' 'y'='over:2'
+6 'x'=1
+7 'key:x'=1 'key:y'=2
+8 'p'='q'
+9 'g'='h'
+10 0=7 1=8
+11 'a'='child:1' 'b'='child:2'
+12 'grand:b'='child:2'
+0 1 2
+1 'child:1' 'child:2'
+2 'child:1' 'child:2'
+3 0 2 4
+4 'Whole0' 'Whole1' 'Whole2'
+???5 'over:1' 'over:2'
+6 1
+7 1 2
+8 'q'
+9 'h'
+10 7 8
+11 'child:1' 'child:2'
+12 'child:2'
+0 'a'=1 'b'=2
+1 'a'='child:1' 'b'='child:2'
+2 'grand:a'='child:1' 'grand:b'='child:2'
+3 't0'=0 't1'=2 't2'=4
+4 0='Whole0' 1='Whole1' 2='Whole2'
+???5 'x'='over:1' 'y'='over:2'
+6 'x'=1
+7 'key:x'=1 'key:y'=2
+8 'p'='q'
+9 'g'='h'
+10 0=7 1=8
+11 'a'='child:1' 'b'='child:2'
+12 'grand:b'='child:2'
+0 1 2
+1 'child:1' 'child:2'
+2 'child:1' 'child:2'
+3 0 2 4
+4 'Whole0' 'Whole1' 'Whole2'
+???5 'over:1' 'over:2'
+6 1
+7 1 2
+8 'q'
+9 'h'
+10 7 8
+11 'child:1' 'child:2'
+12 'child:2'
+== 8 the iterator changing under the loop
+[10 10][10 11][10 12]|
+10=100 11=101 new=added 
+10=100 11=101 12=102 NULL
+10=100 11=101 12=102 13=103  then 10=100
+1010 1011 1012 1110 1111 1112 
+== 9 aggregates
+(getIterator)10=100 11=101
+(outer)(getIterator)'child:A'
+(outer)1=2
+(outer)'z'=26
+LogicException: no iterator
+Exception: Objects returned by BadAgg::getIterator() must be traversable or implement interface Iterator
+Exception: Objects returned by BadAgg::getIterator() must be traversable or implement interface Iterator
+Exception: Objects returned by BadAgg::getIterator() must be traversable or implement interface Iterator
+Exception: Objects returned by BadAgg::getIterator() must be traversable or implement interface Iterator
+== 10 by reference
+Error: An iterator cannot be used with foreach by reference
+(getIterator)Error: An iterator cannot be used with foreach by reference
+== 11 when the iterator dies
+01<temp dies> after the loop
+0<broken dies> after the break
+0<returned dies> after the return
+0<thrown dies> caught out
+0(gone?)1(gone?)<named dies> after the named one
+(getIterator)0<in aggregate dies> after the aggregate
+
+Deprecated: Creation of dynamic property Mortal::$self is deprecated in main.php on line 305
+0[0]1[0](loop over)[<cycle dies>3] after the cycle
+== 12 methods that loop themselves
+depth 0: 2
+depth 1: 4
+depth 5: 64
+depth 12: 8192
+chain 0: 0=1 1=1
+chain 1: 0=2 1=2
+chain 30: 0=31 1=31
+chain 150: 0=151 1=151
+== 13 loops in generators and fibers
+0=0 (got hello)1=1 <in generator dies> after the generator
+10=100 11=101 end
+100100101100101102
+10=100 11=101 'grand:a'='child:A'
+'current 0', 'valid', 'current 1', NULL -> a=r0A b=r2B
+0<in fiber dies> after the fiber
+== 14 other ways through the same methods
+[100,101] {"a":"child:1","b":"child:2"} 5
+p:125 q:346 12 [100,101,102]
+child:p child:q
+200,202,204
+== 15 long loops
+49995000 37497500 49995000 37497500 49995000 37497500 
+mixed: 2999919200
+caught current #2500 at i=2499
+done

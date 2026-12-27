@@ -1,9 +1,11 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! A class opcache keeps has its default property values from one request
-//! to the next when they are the declaration's literals; what a request
-//! computes (a constant's or a static property's value, a default naming a
-//! constant) or writes to an object is the request's.
+//! to the next when they are the declaration's literals, also beside
+//! static properties with literal defaults (its own, a parent's, a
+//! trait's); what a request computes (a constant's or a static property's
+//! expression, a default naming a constant) or writes to an object or a
+//! static property is the request's.
 //! Expected: `/usr/bin/php8.5 -S` with the same options, each request.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -45,6 +47,12 @@ class Plain {
 class Child_ extends Plain { protected $b = ['k' => ['deep' => 1]]; function b() { $this->b['k']['deep']++; return $this->b['k']['deep']; } }
 class Named { public $v = N; public $l = self::L; const L = N . '!'; }
 class Stat { public $p = 'p'; static $s = 1; static $arr = [1]; }
+trait Macros { protected static $macros = []; static function macro($k, $v) { static::$macros[$k] = $v; return count(static::$macros); } }
+class WithTrait { use Macros; public $list = ['a', 'b']; public int $n = 5; }
+class Base { public static $shared = ['base']; protected static ?string $typed = null; public static int $count = 0; public static $unset; public static int $late; public $own = 'own'; }
+class Derived extends Base { public $more = [1, 2]; static function bump() { return ++static::$count; } static function typed() { return static::$typed ??= 'set'; } }
+class Computed { public $p = 'lit'; public static $e = N . '?'; }
+class ComputedChild extends Computed { public $q = [true]; }
 "#;
 
 const MAIN: &str = r#"<?php
@@ -57,6 +65,15 @@ $c = new Child_; echo $c->b(), $c->b(), (new Child_)->b(), "\n";
 new Stat; Stat::$s++; Stat::$arr[] = 2; echo Stat::$s, count(Stat::$arr), "\n";
 var_dump(class_exists('No\Such'), class_exists('bad-name, longer than sixteen'), class_exists("Bad\0name"));
 var_dump(class_exists("\\Utf8\xc3\xa9Name_with_letters9"));
+$w = new WithTrait; echo json_encode([$w, WithTrait::macro('x', 1), WithTrait::macro('y', 2)]), "\n";
+$d = new Derived; $d->more[] = 3;
+$r = new ReflectionClass('Derived');
+echo json_encode([get_class_vars('Derived'), $r->getStaticProperties(), $r->getDefaultProperties()]), "\n";
+echo Derived::bump(), Derived::bump(), Base::$count, json_encode(Base::$shared), Derived::typed(), "\n";
+try { echo Derived::$late; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+Base::$shared[] = N; Derived::$unset = N; Base::$late = 7;
+echo json_encode([Derived::$shared, Base::$unset, Derived::$late, new Derived, $d]), "\n";
+echo json_encode([new ComputedChild, ComputedChild::$e, Computed::$e]), "\n";
 "#;
 
 const EXPECTED: &str = include_str!("class_defaults_between_requests.out");

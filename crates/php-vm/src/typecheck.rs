@@ -148,7 +148,7 @@ impl Vm {
                 if ty.alias_class_is(cls) {
                     return Ok(true);
                 }
-                if m & mask::ITERABLE != 0 && cls.instance_of_name(b"traversable") {
+                if m & mask::ITERABLE != 0 && cls.is_traversable() {
                     return Ok(true);
                 }
                 if m & mask::STATIC != 0 {

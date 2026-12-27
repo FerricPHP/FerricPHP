@@ -93,6 +93,13 @@ pub trait SplHost: ArrayContext {
     /// implementation (the `fptr_* != NULL` checks of the C code).
     fn has_user_method(&mut self, obj: &Obj, name: &str) -> bool;
 
+    /// The string of an object whose class's `__toString()` is a native
+    /// method that only reads the object's state; `None` for any other
+    /// (the caller casts the object).
+    fn string_in_state(&mut self, _obj: &Obj) -> Option<ZStr> {
+        None
+    }
+
     /// Whether an observer sees calls (`ZEND_OBSERVER_ENABLED`): a method
     /// call skipped because nothing in it is observable must then be made.
     fn observer_enabled(&mut self) -> bool {
@@ -229,6 +236,11 @@ pub trait SplHost: ArrayContext {
     /// limits and `preg_last_error()`.
     fn pcre(&mut self) -> &mut php_pcre::Pcre;
 
+    /// Stores what `preg_last_error()` returns (`PCRE_G(error_code)`).
+    fn set_preg_error(&mut self, e: php_pcre::PregError) {
+        self.pcre().set_last_error(e);
+    }
+
     /// Runs the destructors of objects released since the last call (the
     /// VM defers `__destruct` to a safe point; SPL code that releases
     /// elements one by one — `SplFixedArray::setSize()` — runs them at the
@@ -307,6 +319,25 @@ pub trait ObjectIterator {
         Ok(Some((v, k)))
     }
 
+    /// [`ObjectIterator::rewind`] done on the iterator's state alone:
+    /// whether it was (else nothing has moved, and `rewind` is called).
+    fn quick_rewind(&mut self) -> bool {
+        false
+    }
+
+    /// [`ObjectIterator::fetch`] for a step that needs no host: nothing in
+    /// it runs PHP code, reports a diagnostic or fails. The element's value
+    /// goes to `value` and its key to `key` (when one is asked for; an
+    /// iterator that takes such steps has keys of its own).
+    fn quick_fetch(
+        &mut self,
+        _advance: bool,
+        _value: &mut Value,
+        _key: Option<&mut Value>,
+    ) -> QuickStep {
+        QuickStep::No
+    }
+
     /// For `zend_user_iterator`s: the `Iterator` object whose methods this
     /// iterator calls. Callers may then call the methods directly instead
     /// of borrowing the iterator (so user code can re-enter it).
@@ -320,6 +351,18 @@ pub trait ObjectIterator {
     fn method_iter(&self) -> Option<MethodIterator> {
         None
     }
+}
+
+/// What [`ObjectIterator::quick_fetch`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickStep {
+    /// Nothing: this step is not one for the state alone, nothing has
+    /// moved, and the caller takes it with a host.
+    No,
+    /// The step, to the end of the iteration.
+    End,
+    /// The step, the element's value (and key) written.
+    Item,
 }
 
 /// One step of the `zend_object_iterator` protocol, for

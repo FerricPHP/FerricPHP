@@ -287,6 +287,12 @@ impl MatchData {
     pub(crate) fn mark(&self, code: &Code) -> Option<Vec<u8>> {
         self.md.mark(&code.0).map(<[u8]>::to_vec)
     }
+
+    /// Whether the last match of `code` has a `(*MARK)` name.
+    #[inline]
+    pub(crate) fn has_mark(&self, code: &Code) -> bool {
+        self.md.mark(&code.0).is_some()
+    }
 }
 
 /// php-pcre: what the matches of a search of a pattern with native code in

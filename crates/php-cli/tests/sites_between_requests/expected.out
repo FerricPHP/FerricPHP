@@ -1,0 +1,180 @@
+== request 1: v=1, changing 1
+show: x1,Cannot access protected property Shape::$y,z1,shape1
+show again: x1,Cannot access protected property Shape::$y,z1,shape1
+y: y1
+magic: real1,m1
+mid: s,opened,written,p / s,opened,written,p
+vault: osos
+ab: c1ac1b12
+ab: c2ac2b12
+ab: c1ac1b12
+ab: c2ac2b12
+private beside public: parkidpar
+reader: 1,Cannot modify readonly property Reader::$n,5,Cannot assign string to property Reader::$typed of type ?int
+changing: f1,s1,get1
+closure: Cannot access protected property Vault::$secret / s / s
+== request 2: v=1, changing 1
+show: x1,Cannot access protected property Shape::$y,z1,shape1
+show again: x1,Cannot access protected property Shape::$y,z1,shape1
+y: y1
+magic: real1,m1
+mid: s,opened,written,p / s,opened,written,p
+vault: osos
+ab: c1ac1b12
+ab: c2ac2b12
+ab: c1ac1b12
+ab: c2ac2b12
+private beside public: parkidpar
+reader: 1,Cannot modify readonly property Reader::$n,5,Cannot assign string to property Reader::$typed of type ?int
+changing: f1,s1,get1
+closure: Cannot access protected property Vault::$secret / s / s
+== request 3: v=2, changing 1
+show: __get(x),y2,z2,__call(name)
+show again: __get(x),y2,z2,__call(name)
+y: y2
+magic: __get(real),__call(m)
+mid: Cannot access protected property Vault::$secret,Call to protected method Vault::open() from scope Mid,Cannot access protected property Vault::$secret,p / Cannot access protected property Vault::$secret,Call to protected method Vault::open() from scope Mid,Cannot access protected property Vault::$secret,p
+vault: os-
+ab: c1ac1b12
+ab: c2ac2b12
+ab: c1ac1b12
+ab: c2ac2b12
+private beside public: parkidpar
+reader: 1,Cannot modify readonly property Reader::$n,5,Cannot assign string to property Reader::$typed of type ?int
+changing: f1,s1,get1
+closure: Cannot access protected property Vault::$secret / Cannot access protected property Vault::$secret / s
+== request 4: v=2, changing 1
+show: __get(x),y2,z2,__call(name)
+show again: __get(x),y2,z2,__call(name)
+y: y2
+magic: __get(real),__call(m)
+mid: Cannot access protected property Vault::$secret,Call to protected method Vault::open() from scope Mid,Cannot access protected property Vault::$secret,p / Cannot access protected property Vault::$secret,Call to protected method Vault::open() from scope Mid,Cannot access protected property Vault::$secret,p
+vault: os-
+ab: c1ac1b12
+ab: c2ac2b12
+ab: c1ac1b12
+ab: c2ac2b12
+private beside public: parkidpar
+reader: 1,Cannot modify readonly property Reader::$n,5,Cannot assign string to property Reader::$typed of type ?int
+changing: f1,s1,get1
+closure: Cannot access protected property Vault::$secret / Cannot access protected property Vault::$secret / s
+== request 5: v=1, changing 1
+show: x1,Cannot access protected property Shape::$y,z1,shape1
+show again: x1,Cannot access protected property Shape::$y,z1,shape1
+y: y1
+magic: real1,m1
+mid: s,opened,written,p / s,opened,written,p
+vault: osos
+ab: c1ac1b12
+ab: c2ac2b12
+ab: c1ac1b12
+ab: c2ac2b12
+private beside public: parkidpar
+reader: 1,Cannot modify readonly property Reader::$n,5,Cannot assign string to property Reader::$typed of type ?int
+changing: f1,s1,get1
+closure: Cannot access protected property Vault::$secret / s / s
+== request 6: v=1, changing 2
+show: x1,Cannot access protected property Shape::$y,z1,shape1
+show again: x1,Cannot access protected property Shape::$y,z1,shape1
+y: y1
+magic: real1,m1
+mid: s,opened,written,p / s,opened,written,p
+vault: osos
+ab: c1ac1b12
+ab: c2ac2b12
+ab: c1ac1b12
+ab: c2ac2b12
+private beside public: parkidpar
+reader: 1,Cannot modify readonly property Reader::$n,5,Cannot assign string to property Reader::$typed of type ?int
+changing: f2,s2,Call to protected method Changing::get() from global scope
+closure: Cannot access protected property Vault::$secret / s / s
+== request 7: v=1, changing 2
+show: x1,Cannot access protected property Shape::$y,z1,shape1
+show again: x1,Cannot access protected property Shape::$y,z1,shape1
+y: y1
+magic: real1,m1
+mid: s,opened,written,p / s,opened,written,p
+vault: osos
+ab: c1ac1b12
+ab: c2ac2b12
+ab: c1ac1b12
+ab: c2ac2b12
+private beside public: parkidpar
+reader: 1,Cannot modify readonly property Reader::$n,5,Cannot assign string to property Reader::$typed of type ?int
+changing: f2,s2,Call to protected method Changing::get() from global scope
+closure: Cannot access protected property Vault::$secret / s / s
+== request 8: v=2, changing 2
+show: __get(x),y2,z2,__call(name)
+show again: __get(x),y2,z2,__call(name)
+y: y2
+magic: __get(real),__call(m)
+mid: Cannot access protected property Vault::$secret,Call to protected method Vault::open() from scope Mid,Cannot access protected property Vault::$secret,p / Cannot access protected property Vault::$secret,Call to protected method Vault::open() from scope Mid,Cannot access protected property Vault::$secret,p
+vault: os-
+ab: c1ac1b12
+ab: c2ac2b12
+ab: c1ac1b12
+ab: c2ac2b12
+private beside public: parkidpar
+reader: 1,Cannot modify readonly property Reader::$n,5,Cannot assign string to property Reader::$typed of type ?int
+changing: f2,s2,Call to protected method Changing::get() from global scope
+closure: Cannot access protected property Vault::$secret / Cannot access protected property Vault::$secret / s
+== request 9: v=2, changing 1
+show: __get(x),y2,z2,__call(name)
+show again: __get(x),y2,z2,__call(name)
+y: y2
+magic: __get(real),__call(m)
+mid: Cannot access protected property Vault::$secret,Call to protected method Vault::open() from scope Mid,Cannot access protected property Vault::$secret,p / Cannot access protected property Vault::$secret,Call to protected method Vault::open() from scope Mid,Cannot access protected property Vault::$secret,p
+vault: os-
+ab: c1ac1b12
+ab: c2ac2b12
+ab: c1ac1b12
+ab: c2ac2b12
+private beside public: parkidpar
+reader: 1,Cannot modify readonly property Reader::$n,5,Cannot assign string to property Reader::$typed of type ?int
+changing: f1,s1,get1
+closure: Cannot access protected property Vault::$secret / Cannot access protected property Vault::$secret / s
+== request 10: v=1, changing 1
+show: x1,Cannot access protected property Shape::$y,z1,shape1
+show again: x1,Cannot access protected property Shape::$y,z1,shape1
+y: y1
+magic: real1,m1
+mid: s,opened,written,p / s,opened,written,p
+vault: osos
+ab: c1ac1b12
+ab: c2ac2b12
+ab: c1ac1b12
+ab: c2ac2b12
+private beside public: parkidpar
+reader: 1,Cannot modify readonly property Reader::$n,5,Cannot assign string to property Reader::$typed of type ?int
+changing: f1,s1,get1
+closure: Cannot access protected property Vault::$secret / s / s
+== request 11: v=1, changing 1
+show: x1,Cannot access protected property Shape::$y,z1,shape1
+show again: x1,Cannot access protected property Shape::$y,z1,shape1
+y: y1
+magic: real1,m1
+mid: s,opened,written,p / s,opened,written,p
+vault: osos
+ab: c1ac1b12
+ab: c2ac2b12
+ab: c1ac1b12
+ab: c2ac2b12
+private beside public: parkidpar
+reader: 1,Cannot modify readonly property Reader::$n,5,Cannot assign string to property Reader::$typed of type ?int
+changing: f1,s1,get1
+closure: Cannot access protected property Vault::$secret / s / s
+== request 12: v=2, changing 1
+show: __get(x),y2,z2,__call(name)
+show again: __get(x),y2,z2,__call(name)
+y: y2
+magic: __get(real),__call(m)
+mid: Cannot access protected property Vault::$secret,Call to protected method Vault::open() from scope Mid,Cannot access protected property Vault::$secret,p / Cannot access protected property Vault::$secret,Call to protected method Vault::open() from scope Mid,Cannot access protected property Vault::$secret,p
+vault: os-
+ab: c1ac1b12
+ab: c2ac2b12
+ab: c1ac1b12
+ab: c2ac2b12
+private beside public: parkidpar
+reader: 1,Cannot modify readonly property Reader::$n,5,Cannot assign string to property Reader::$typed of type ?int
+changing: f1,s1,get1
+closure: Cannot access protected property Vault::$secret / Cannot access protected property Vault::$secret / s

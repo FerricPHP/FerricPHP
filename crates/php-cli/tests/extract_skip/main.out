@@ -1,0 +1,89 @@
+int(2)
+basic: {"a":"kept","b":2,"c":[1,2],"data":{"a":1,"b":2,"n":3,"c":[1,2],"5":"int key","1x":"bad","x y":"bad","":"empty"},"n":null}
+int(0)
+string(4) "kept"
+NULL
+int(2)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+int(3)
+string(1) "U"
+string(1) "L"
+string(1) "D"
+int(2)
+int(3)
+bool(false)
+bool(true)
+int(1)
+string(4) "prop"
+string(5) "local"
+bool(true)
+int(3)
+int(1)
+array(1) {
+  [0]=>
+  int(1)
+}
+object(stdClass)#1 (1) {
+  ["v"]=>
+  int(1)
+}
+int(1)
+int(1)
+array(1) {
+  ["q"]=>
+  int(1)
+}
+int(1)
+array(2) {
+  ["data"]=>
+  string(4) "self"
+  ["z"]=>
+  int(1)
+}
+int(1)
+int(0)
+int(0)
+packed: []
+int(1)
+int(1)
+prefix: {"a":0,"b":2,"e":2}
+ValueError: extract(): Argument #3 ($prefix) must be a valid identifier
+string(8) "view T 3"
+int(1)
+int(0)
+string(3) "str"
+int(1)
+string(6) "global"
+string(3) "yes"
+string(3) "yes"
+bool(true)
+Error: Cannot call extract() dynamically
+Error: Cannot call extract() dynamically
+bool(false)
+bool(false)
+TypeError: extract(): Argument #1 ($array) must be of type array, string given
+int(1)
+array(2) {
+  ["rr"]=>
+  &int(9)
+  ["kept"]=>
+  int(2)
+}
+string(1) "k"
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(3)
+}
+array(2) {
+  [0]=>
+  string(4) "sent"
+  [1]=>
+  string(3) "yes"
+}

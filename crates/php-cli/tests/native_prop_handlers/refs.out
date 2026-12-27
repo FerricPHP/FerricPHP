@@ -1,0 +1,40 @@
+DateInterval
+int(1)
+int(21)
+Cannot use a scalar value as an array
+Attempt to assign property "z" on int
+int(1)
+int(0)
+int(1)
+int(-1)
+int(1)
+bool(true)
+bool(true)
+int(10)
+Span
+int(1)
+int(21)
+Cannot use a scalar value as an array
+Attempt to assign property "z" on int
+int(1)
+int(0)
+int(1)
+int(-1)
+int(1)
+bool(true)
+bool(true)
+int(11)
+Error: Cannot assign by reference to overloaded object
+int(2)
+bool(false)
+int(10)
+
+Deprecated: Creation of dynamic property DateInterval::$nope is deprecated in refs.php on line 23
+NULL
+Error: Cannot assign by reference to overloaded object
+int(2)
+bool(false)
+int(11)
+
+Deprecated: Creation of dynamic property Span::$nope is deprecated in refs.php on line 23
+NULL

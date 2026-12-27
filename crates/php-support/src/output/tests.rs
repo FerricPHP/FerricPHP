@@ -1298,3 +1298,44 @@ fn write_quiet_declines_what_could_run_user_code() {
     off.stack.set_status(status::DISABLED);
     assert!(!write_quiet(&mut off, b"x", true));
 }
+
+/// The `_with` forms hand the buffer's bytes over in place, before the
+/// buffer goes, and otherwise do what the plain forms do.
+#[test]
+fn contents_are_made_into_the_callers_value_in_place() {
+    let mut h = TestHost::default();
+    assert_eq!(ob_get_contents_with(&mut h, <[u8]>::len), None);
+    let none = h.call("ob_get_clean", |h| ob_get_clean_with(h, <[u8]>::len));
+    assert_eq!(none, None);
+    h.ob_start();
+    h.echo("hello");
+    assert_eq!(ob_get_contents_with(&mut h, <[u8]>::len), Some(5));
+    h.ob_start();
+    h.echo("inner");
+    let upper = h.call("ob_get_clean", |h| {
+        ob_get_clean_with(h, <[u8]>::to_ascii_uppercase)
+    });
+    assert_eq!(upper, Some(b"INNER".to_vec()));
+    assert_eq!(ob_get_level(&mut h), 1);
+    h.echo(" world");
+    let len = h.call("ob_get_flush", |h| ob_get_flush_with(h, <[u8]>::len));
+    assert_eq!(len, Some(11));
+    assert_eq!(ob_get_level(&mut h), 0);
+    assert_eq!(h.finish(), "hello world");
+}
+
+/// A write that fills a chunked buffer goes on from the buffer, through
+/// each handler below it, with the caller's data only borrowed.
+#[test]
+fn a_chunk_flush_hands_the_callers_data_through_the_stack() {
+    let mut h = TestHost::default();
+    let upper: Cb = Rc::new(|_, buf, _| Some(buf.to_ascii_uppercase()));
+    assert!(h.ob_start_cb("upper", 0, i64::from(flags::STDFLAGS), upper));
+    let bracket: Cb = Rc::new(|_, buf, _| Some([b"[", buf, b"]"].concat()));
+    assert!(h.ob_start_cb("bracket", 4, i64::from(flags::STDFLAGS), bracket));
+    h.echo("ab");
+    h.echo("cdef");
+    h.echo("g");
+    assert_eq!(h.get_contents(), Some(b"g".to_vec()));
+    assert_eq!(h.finish(), "[ABCDEF][G]");
+}

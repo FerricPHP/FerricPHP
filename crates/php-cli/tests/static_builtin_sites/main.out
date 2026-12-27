@@ -1,0 +1,84 @@
+-- the caller's object
+Stamp [2020-01-02] 2020[01] Thu 03 04
+Sub [2021-06-07] 2021[06] Mon 08 09
+Stamp [1999-12-31] 1999[12] Fri 23 59
+-- the called scope
+Stamp: Stamp Stamp Stamp
+Sub: Sub Sub Sub
+Own: Own Own (own)Own
+Stamp: Stamp Stamp Stamp
+Own: Own Own (own)Own
+Sub: Sub Sub Sub
+DateTimeDateTimeStamp 20212021[2021]
+DateTimeDateTimeStamp 20222022[2022]
+DateTimeDateTimeStamp 20232023[2023]
+-- without an object of the class
+Non-static method DateTime::format() cannot be called statically
+Non-static method DateTime::format() cannot be called statically
+Non-static method DateTime::format() cannot be called statically
+Non-static method DateTime::format() cannot be called statically
+2
+Non-static method ArrayObject::count() cannot be called statically
+1
+Non-static method ArrayObject::count() cannot be called statically
+0
+-- constructors of exceptions
+Mine mine: a 0 S:mine: a/0
+Deeper mine: deeper b 42 S:mine: deeper b/42
+Mine mine: c 4 S:mine: c/4
+-- no access, abstract, undefined
+Call to private method Exception::__clone() from scope Copy
+Call to undefined method Exception::nothing()
+Cannot call abstract method Countable::count()
+Call to private method Exception::__clone() from scope Copy
+Call to undefined method Exception::nothing()
+Cannot call abstract method Countable::count()
+-- an internal method, then a user one at the same site
+Bag:1 1 -
+Odd:2 102 104
+Bag:0 0 -
+Odd:3 103 106
+-- one site, an object of the class and one that is not
+Narrow 3
+Wide Wide Non-static method ArrayObject::count() cannot be called statically
+Narrow 0
+Wide Wide Non-static method ArrayObject::count() cannot be called statically
+WithList 2
+Without Without Non-static method ArrayObject::count() cannot be called statically
+WithList 1
+Without Without Non-static method ArrayObject::count() cannot be called statically
+-- constructors through a class
+Kid0: Base0(k!) Prot0(k!) Kid0(k)
+Kid0: Base0(z!) Prot0(z!) Kid0(z)
+Prot0: Base0(m) Prot0(m)
+Kid1: Kid1(k1) Base0(k1!) Prot0(k1!) Kid0(k1)
+Kid1: Kid1(y) Base0(y!) Prot0(y!) Kid0(y)
+Base0(k!) Prot0(k!) Kid0(k) Base0(again!) Prot0(again!) Kid0(again) Base0(named) Base0(late!) Prot0(late!) Kid0(late)
+Kid1(k1) Base0(k1!) Prot0(k1!) Kid0(k1) Base0(again!) Prot0(again!) Kid0(again) Base0(named) Kid1(late)
+Priv0->re: 2
+Priv0->st: 3
+Priv0->noThis: Priv0->noThis: Non-static method Priv0::__construct() cannot be called statically
+PrivKid->re: PrivKid->re: Cannot call private Priv0::__construct()
+PrivKid->st: PrivKid->st: Cannot call private PrivKid::__construct()
+PrivKid->viaParent: PrivKid->viaParent: Cannot call private Priv0::__construct()
+PrivKid->noThis: PrivKid->noThis: Non-static method Priv0::__construct() cannot be called statically
+PrivKid->kidNoThis: PrivKid->kidNoThis: Non-static method Priv0::__construct() cannot be called statically
+Priv0->re: 2
+Priv0->st: 3
+Priv0->noThis: Priv0->noThis: Non-static method Priv0::__construct() cannot be called statically
+PrivKid->re: PrivKid->re: Cannot call private Priv0::__construct()
+PrivKid->st: PrivKid->st: Cannot call private PrivKid::__construct()
+PrivKid->viaParent: PrivKid->viaParent: Cannot call private Priv0::__construct()
+PrivKid->noThis: PrivKid->noThis: Non-static method Priv0::__construct() cannot be called statically
+PrivKid->kidNoThis: PrivKid->kidNoThis: Non-static method Priv0::__construct() cannot be called statically
+Cannot call constructor
+Non-static method Base0::__construct() cannot be called statically
+Non-static method Base0::__construct() cannot be called statically
+Non-static method Kid0::__construct() cannot be called statically
+Cannot call constructor
+Non-static method Base0::__construct() cannot be called statically
+Non-static method Base0::__construct() cannot be called statically
+Non-static method Kid0::__construct() cannot be called statically
+213040
+X7 rex7
+Y7 rey7

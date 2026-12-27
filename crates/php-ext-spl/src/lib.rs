@@ -34,6 +34,7 @@ impl Extension for Spl {
         iter::register_internal_iterator(m.vm());
         dispatch::register_classes(m.vm());
         m.quick_methods(dispatch::quick_method);
+        m.quick_calls(dispatch::quick_call_method);
         funcs::register(m);
         m.info(info);
         // Ahead of the stream layer's shutdown hook (which closes all

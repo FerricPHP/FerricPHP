@@ -1,0 +1,199 @@
+string(1) "K"
+string(1) "K"
+string(1) "K"
+string(1) "m"
+string(1) "K"
+int(2)
+string(1) "x"
+int(0)
+string(3) "int"
+bool(false)
+string(4) "rest"
+int(1)
+string(6) "string"
+bool(true)
+string(7) "?static"
+bool(true)
+string(4) "next"
+string(1) "K"
+string(2) "?K"
+bool(true)
+string(1) "C"
+string(1) "K"
+int(3)
+string(24) "ReflectionEnumBackedCase"
+string(1) "A"
+string(1) "a"
+string(24) "ReflectionEnumBackedCase"
+string(1) "B"
+string(1) "b"
+string(1) "f"
+bool(true)
+string(2) "At"
+array(1) {
+  [0]=>
+  int(5)
+}
+int(5)
+string(19) "ReflectionUnionType"
+string(5) "K|int"
+string(19) "ReflectionNamedType"
+string(1) "K"
+bool(false)
+string(19) "ReflectionNamedType"
+string(3) "int"
+bool(true)
+string(1) "K"
+bool(true)
+bool(true)
+string(1) "f"
+bool(true)
+string(8) "standard"
+string(8) "standard"
+string(12) "PHP_INT_SIZE"
+int(8)
+string(5) "Fiber"
+object(ReflectionClass)#1 (1) {
+  ["name"]=>
+  string(1) "K"
+}
+object(ReflectionMethod)#2 (2) {
+  ["name"]=>
+  string(1) "m"
+  ["class"]=>
+  string(1) "K"
+}
+object(ReflectionProperty)#3 (2) {
+  ["name"]=>
+  string(4) "next"
+  ["class"]=>
+  string(1) "K"
+}
+array(1) {
+  ["name"]=>
+  string(1) "K"
+}
+array(2) {
+  ["name"]=>
+  string(1) "m"
+  ["class"]=>
+  string(1) "K"
+}
+array(0) {
+}
+ReflectionClassConstant Object
+(
+    [name] => C
+    [class] => K
+)
+
+\ReflectionClass::__set_state(array(
+   'name' => 'K',
+))
+[{"name":"K"},{"name":"m","class":"K"},{}]
+name=m
+class=K
+bool(true)
+bool(false)
+bool(true)
+ReflectionException: Cannot set read-only property ReflectionClass::$name
+bool(true)
+bool(false)
+bool(true)
+string(3) "K/x"
+string(1) "K"
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+object(MyRC)#25 (3) {
+  ["name"]=>
+  string(1) "K"
+  ["extra"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  ["s"]=>
+  string(1) "x"
+}
+Error: Internal error: Failed to retrieve the reflection object
+object(NoCtor)#26 (1) {
+  ["name"]=>
+  uninitialized(string)
+  ["p"]=>
+  int(1)
+}
+array(1) {
+  ["p"]=>
+  int(1)
+}
+array(1) {
+  ["p"]=>
+  int(1)
+}
+Error: Typed property ReflectionClass::$name must not be accessed before initialization
+object(ReflectionMethod)#28 (0) {
+  ["name"]=>
+  uninitialized(string)
+  ["class"]=>
+  uninitialized(string)
+}
+Error: Internal error: Failed to retrieve the reflection object
+string(1) "m"
+string(1) "K"
+
+Deprecated: Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead in main.php on line 64
+string(1) "m"
+string(1) "m"
+int(6)
+string(1) "m"
+string(1) "K"
+string(1) "K"
+string(4) "last"
+array(1) {
+  [0]=>
+  int(1)
+}
+int(21)
+string(1) "E"
+string(4) "last"
+int(71)
+int(5)
+array(2) {
+  ["name"]=>
+  string(1) "K"
+  ["dyn"]=>
+  int(5)
+}
+array(2) {
+  ["name"]=>
+  string(1) "K"
+  ["dyn"]=>
+  int(5)
+}
+Error: Trying to clone an uncloneable object of class ReflectionClass
+Exception: Serialization of 'ReflectionClass' is not allowed
+Error: Trying to clone an uncloneable object of class ReflectionMethod
+Exception: Serialization of 'ReflectionMethod' is not allowed
+Error: Trying to clone an uncloneable object of class ReflectionUnionType
+Exception: Serialization of 'ReflectionUnionType' is not allowed
+Exception: Unserialization of 'ReflectionClass' is not allowed
+held
+~e
+released
+int(1)
+bool(true)
+int(0)
+NULL
+~f
+int(1)
+bool(true)
+int(0)
+closure released
+int(1)
+end

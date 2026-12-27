@@ -1,0 +1,62 @@
+RC: Error: Trying to clone an uncloneable object of class ReflectionClass
+RC: isCloneable false
+MyRC: Error: Trying to clone an uncloneable object of class MyRC
+MyRC: isCloneable false
+MyRC2: Error: Trying to clone an uncloneable object of class MyRC2
+MyRC2: isCloneable true
+MyRO: Error: Trying to clone an uncloneable object of class MyRO
+MyRO: isCloneable false
+MyRM: Error: Trying to clone an uncloneable object of class MyRM
+MyRM: isCloneable false
+MyRF: Error: Trying to clone an uncloneable object of class MyRF
+MyRF: isCloneable false
+MyRP: Error: Trying to clone an uncloneable object of class MyRP
+MyRP: isCloneable false
+MyRPa: Error: Trying to clone an uncloneable object of class MyRPa
+MyRPa: isCloneable false
+MyRCC: Error: Trying to clone an uncloneable object of class MyRCC
+MyRCC: isCloneable false
+MyRE: Error: Trying to clone an uncloneable object of class MyRE
+MyRE: isCloneable false
+MyRNT: Error: Trying to clone an uncloneable object of class MyRNT
+MyRNT: isCloneable false
+MyXW: Error: Trying to clone an uncloneable object of class MyXW
+MyXW: isCloneable false
+MyXR: Error: Trying to clone an uncloneable object of class MyXR
+MyXR: isCloneable false
+MySXI: cloned MySXI
+MySXI: isCloneable true
+MyIt: cloned MyIt
+MyIt: isCloneable true
+MyDT: cloned MyDT
+MyDT: isCloneable true
+MyZip: Error: Trying to clone an uncloneable object of class MyZip
+MyZip: isCloneable false
+MyXSL: Error: Trying to clone an uncloneable object of class MyXSL
+MyXSL: isCloneable false
+MyColl: Error: Trying to clone an uncloneable object of class MyColl
+MyColl: isCloneable false
+MyDOMX: Error: Trying to clone an uncloneable object of class MyDOMX
+MyDOMX: isCloneable false
+MyTr: Error: Cannot clone uninitialized Transliterator
+MyTr: isCloneable true
+Gen: Error: Trying to clone an uncloneable object of class Generator
+Gen: isCloneable false
+Fiber: Error: Trying to clone an uncloneable object of class Fiber
+Fiber: isCloneable false
+WeakRef: Error: Trying to clone an uncloneable object of class WeakReference
+WeakRef: isCloneable false
+WeakMap: cloned WeakMap
+WeakMap: isCloneable true
+Closure: cloned Closure
+Closure: isCloneable true
+Error: Trying to clone an uncloneable object of class MyRC
+Error: Trying to clone an uncloneable object of class MyRM
+Error: Trying to clone an uncloneable object of class MyRC
+Error: Trying to clone an uncloneable object of class MyRO
+Error: Trying to clone an uncloneable object of class In
+bool(false)
+bool(false)
+bool(true)
+bool(false)
+end

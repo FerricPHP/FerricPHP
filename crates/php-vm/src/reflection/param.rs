@@ -16,7 +16,7 @@ use crate::opcode::ParamInfo;
 use crate::types::mask;
 use crate::vm::{Vm, VmResult};
 use php_parser::ast::{ClassRef, ExprKind, MagicConst, MemberName, NameKind};
-use php_runtime::{ArrayKey, Value, ZStr};
+use php_runtime::{ArrayKey, Obj, Value, ZStr};
 use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
@@ -452,14 +452,56 @@ fn rp_has_type(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Bool(with_param(vm, a, |_, _, p| p.ty.is_some())?))
 }
 fn rp_get_type(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let (f, _, p) = this_param(vm, a)?;
-    let scope = f.scope(vm);
-    // The type the arginfo declares, not the one the function parses
-    // with (`ReflectionParameter` reads `arg_info->type`).
-    match p.arginfo_type() {
-        Some(t) => super::types::type_value(vm, &t, scope.as_ref(), true),
-        None => Ok(Value::Null),
+    // Read in place: what the type's object holds and the declaring
+    // class (`this_param` copied the function's handles and the whole
+    // declaration, which was then converted and converted back).
+    let found = {
+        let vm = &*vm;
+        a.this.as_ref().and_then(|o| {
+            object::internal::<Refl, _>(o, |r| match r {
+                Refl::Param { f, idx } => Some(f.func.params().get(*idx).and_then(|p| {
+                    // The type the arginfo declares, not the one the
+                    // function parses with (`ReflectionParameter` reads
+                    // `arg_info->type`).
+                    let t = p.arginfo_type()?;
+                    Some((super::types::type_state(&t, true), f.scope(vm)))
+                })),
+                _ => None,
+            })
+            .flatten()
+        })
+    };
+    match found {
+        Some(Some(((cls, ty, legacy), scope))) => {
+            super::new_refl(vm, cls, Refl::Type { ty, scope, legacy }, None, None)
+        }
+        Some(None) => Ok(Value::Null),
+        None => Err(vm.make_throw(
+            "Error",
+            "Internal error: Failed to retrieve the reflection object",
+        )),
     }
+}
+
+/// The declaring class of the parameter's function (`fptr->common.scope`),
+/// read in place.
+fn param_scope(vm: &mut Vm, a: &Args) -> VmResult<Option<Rc<crate::class::Class>>> {
+    let found = {
+        let vm = &*vm;
+        a.this.as_ref().and_then(|o| {
+            object::internal::<Refl, _>(o, |r| match r {
+                Refl::Param { f, .. } => Some(f.scope(vm)),
+                _ => None,
+            })
+            .flatten()
+        })
+    };
+    found.ok_or_else(|| {
+        vm.make_throw(
+            "Error",
+            "Internal error: Failed to retrieve the reflection object",
+        )
+    })
 }
 fn rp_allows_null(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Bool(with_param(vm, a, |_, _, p| {
@@ -557,8 +599,7 @@ fn rp_get_declaring_function(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
 }
 fn rp_get_declaring_class(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let (f, _, _) = this_param(vm, a)?;
-    match f.scope(vm) {
+    match param_scope(vm, a)? {
         Some(s) => class_value(vm, &s),
         None => Ok(Value::Null),
     }
@@ -640,10 +681,10 @@ fn clone_error(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 
 /// Registers `ReflectionParameter`.
 pub(crate) fn register(vm: &mut Vm) {
-    ClassBuilder::new("ReflectionParameter")
+    let cls = ClassBuilder::new("ReflectionParameter")
         .implements(vm, &["Reflector"])
         .hooks(super::constant::hooks())
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .prop("name", RO, Some("string"), None)
         .method("__clone(): void", PRIV, clone_error)
         .method(
@@ -732,4 +773,30 @@ pub(crate) fn register(vm: &mut Vm) {
             rp_get_attributes,
         )
         .register(vm);
+    super::set_getters(
+        &cls,
+        &[
+            ("getname", |o| {
+                param_of(o, |_, p| Some(Value::Str(p.name.clone())))
+            }),
+            ("isvariadic", |o| {
+                param_of(o, |_, p| Some(Value::Bool(p.variadic)))
+            }),
+            ("getattributes", |o| {
+                param_of(o, |f, p| {
+                    (matches!(f.func, Func::User(_)) && p.attributes.is_empty())
+                        .then(Value::empty_array)
+                })
+            }),
+        ],
+    );
+}
+
+/// [`with_param`] for a [`GetterFn`](crate::func::GetterFn).
+fn param_of(o: &Obj, g: impl FnOnce(&FnRef, &ParamInfo) -> Option<Value>) -> Option<Value> {
+    object::internal::<Refl, _>(o, |r| match r {
+        Refl::Param { f, idx } => g(f, f.func.params().get(*idx)?),
+        _ => None,
+    })
+    .flatten()
 }

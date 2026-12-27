@@ -151,6 +151,15 @@ fn rc_to_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn rc_get_name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Str(this_class(vm, a)?.name.clone()))
 }
+/// [`rc_get_attributes`] as a [`GetterFn`](crate::func::GetterFn), of a
+/// user class without any.
+fn rc_no_attributes_of(o: &Obj) -> Option<Value> {
+    crate::object::internal::<Refl, _>(o, |r| {
+        matches!(r, Refl::Class { cls, .. }
+            if cls.flags & cflags::INTERNAL == 0 && cls.attributes.is_empty())
+    })?
+    .then(Value::empty_array)
+}
 /// [`rc_get_name`] as a [`GetterFn`](crate::func::GetterFn).
 fn rc_name_of(o: &Obj) -> Option<Value> {
     crate::object::internal::<Refl, _>(o, |r| match r {
@@ -228,7 +237,7 @@ fn rc_is_cloneable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let uncloneable = c.flags & cflags::NO_CLONE != 0
         || matches!(
             c.lc_name.as_bytes(),
-            b"generator" | b"fiber" | b"weakreference" | b"weakmap"
+            b"generator" | b"fiber" | b"weakreference"
         )
         || c.instance_of_name(b"reflector")
         || c.instance_of_name(b"reflectiontype");
@@ -1179,7 +1188,7 @@ pub(crate) fn register(vm: &mut Vm) {
     let cls = ClassBuilder::new("ReflectionClass")
         .implements(vm, &["Reflector"])
         .hooks(super::constant::hooks())
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .prop("name", RO, Some("string"), None)
         .constant("IS_IMPLICIT_ABSTRACT", Value::Int(16))
         .constant("IS_EXPLICIT_ABSTRACT", Value::Int(64))
@@ -1426,10 +1435,16 @@ pub(crate) fn register(vm: &mut Vm) {
             rc_get_attributes,
         )
         .register(vm);
-    super::set_getters(&cls, &[("getname", rc_name_of)]);
+    super::set_getters(
+        &cls,
+        &[
+            ("getname", rc_name_of),
+            ("getattributes", rc_no_attributes_of),
+        ],
+    );
     ClassBuilder::new("ReflectionObject")
         .extends(vm, "ReflectionClass")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .method("__construct(object $object)", PUB, ro_construct)
         .register(vm);
 }
@@ -1438,7 +1453,7 @@ pub(crate) fn register(vm: &mut Vm) {
 pub(crate) fn register_enum(vm: &mut Vm) {
     ClassBuilder::new("ReflectionEnum")
         .extends(vm, "ReflectionClass")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .method(
             "__construct(object|string $objectOrClass)",
             PUB,

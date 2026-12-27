@@ -1,0 +1,120 @@
+--- grow while walking
+  a=0 n0=1 n1=2 n2=3 n3=4 n4=5 n5=6 n6=7 n7=8 n8=9 n9=10 n10=11 n11=12 n12=13 n13=14 n14=15 n15=16 n16=17 n17=18 n18=19 n19=20 n20=21 n21=22 n22=23 n23=24 n24=25 n25=26 n26=27 n27=28 n28=29 n29=30 n30=31 n31=32 n32=33 n33=34 n34=35 n35=36 n36=37 n37=38 n38=39 n39=40
+  41
+--- remove behind and add ahead
+  p0=0 p1=1 p2=2 p3=3 p4=4 p5=5 q0=100 q1=101 q2=102 q3=103 q4=104 q5=105 q6=106 q7=107 q8=108 q9=109 q10=110 q11=111 q12=112 q13=113 q14=114 q15=115 q16=116 q17=117 q18=118 q19=119 q20=120 q21=121 q22=122 q23=123 q24=124 q25=125 q26=126 q27=127 q28=128 q29=129
+  
+--- remove ahead
+  p0 p2 p4 p6 p8 p10
+  p0 p2 p4 p6 p8 p10
+--- remove everything, then add
+  a=1 x=10 y=11
+  x y
+--- remove the last one, add it again
+  a=1 b=2 b=again
+  only=1 only=1 only=2 only=3
+--- holes and many additions
+  p0 p2 p4 p6 p7 z3 z4 z5 z6 z7 z8 z9 z10 z11 z12 z13 z14 z15 z16 z17 z18 z19
+  p0 p2 p4 p6 p7 z18 z19
+--- overwrite while walking
+  a=1 b=2! c=changed
+--- table shared with an array
+  a=1 b=2 c=3 d=4
+  a b c
+  a=1 b=2 d=4 e=5
+  a b c d
+  a b d e
+  a=1 b=2 d=4 e=5
+--- clone and compare inside the loop
+  a=1:3:false b=2:3:false
+--- two loops on one object
+  aa ab ad ba bb bd da db dd
+  aa ab ba bb cb
+--- leaving the loop
+string(1) "a"
+  at a
+  b=2 c=3
+  b=2 c=3 late=9
+  b c late
+--- the variable given another object
+  a=1 b=2
+  other
+  x=1 y=2 z=3
+--- names
+  'priv'=1 'prot'=2 'pub'=3 ''=5 '7'=6 '-3'=7 '99'=8
+  1 2 3 5 6 7 8
+--- values
+int(5)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+object(stdClass)#5 (1) {
+  ["seen"]=>
+  bool(true)
+}
+  r:integer s:integer arr:array obj:object
+--- reset as lazy during the loop
+  Error: Can not reset an object during property iteration
+  a b c
+  reset
+  
+  Error: Can not reset an object during property iteration
+  a b c
+  reset
+  
+  Error: Can not reset an object during property iteration
+  a b
+  reset
+  init
+  a=1 b=2
+  Error: Can not reset an object during property iteration
+  a b
+  reset
+  make
+  a=1 b=2
+  Error: Can not reset an object during property iteration
+  a b
+  reset
+  init
+  a=1 b=2
+  Error: Can not reset an object during property iteration
+  a b
+  reset
+  
+  proxy make
+  Error: Can not reset an object during property iteration
+  a b
+  reset
+  init
+  a=1 b=2
+  proxy make
+  Error: Can not reset an object during property iteration
+  a b
+  reset
+  make
+  a=1 b=2
+  ghost init
+  Error: Can not reset an object during property iteration
+  a b
+  reset
+  init
+  a=1 b=2
+  at a: Can not reset an object during property iteration
+  at b: Can not reset an object during property iteration
+--- destructors
+  at a
+  ~a
+  at b
+  ~b
+  after
+  in held
+  ~held
+  end
+--- long
+int(1332027)
+int(1360)
+int(1360)
+done

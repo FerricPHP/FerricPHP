@@ -76,7 +76,7 @@ pub struct ZendSymbols<'a> {
 
 impl SymbolTable for ZendSymbols<'_> {
     fn lookup(&mut self, name: &ZStr) -> VarSlot {
-        zend_var_slot(self.vm.zend_caller_var(name.as_bytes()))
+        zend_var_slot(self.vm.zend_caller_var_zstr(name))
     }
 
     fn assign(&mut self, name: &ZStr, value: Value) -> RtResult<()> {

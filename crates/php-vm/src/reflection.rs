@@ -531,6 +531,23 @@ pub(crate) fn new_refl_of(
     name: Option<&ZStr>,
     cname: Option<&ZStr>,
 ) -> VmResult<Value> {
+    // The object, its state and its name properties in one go, when the
+    // class's defaults are evaluated and nothing else happens at its
+    // creation (every builtin reflection class after its first instance).
+    let (dptr, dlen, _) = cls.defaults_raw.get();
+    if !dptr.is_null()
+        && cls.flags & crate::class::cflags::NATIVE_STATE != 0
+        && cls.internal != crate::class::InternalKind::Throwable
+        && cls.hooks.as_ref().is_none_or(|h| h.create.is_none())
+    {
+        // SAFETY: `defaults_raw` mirrors `cls.defaults`, live for the
+        // request (as in `Vm::instantiate_unchecked`).
+        let d = unsafe { std::slice::from_raw_parts(dptr, dlen) };
+        let (name_slot, class_slot) = name_slots(cls);
+        let names = [name.zip(name_slot), cname.zip(class_slot)].map(|p| p.map(|(n, i)| (i, n)));
+        let o = object::new_with_state(cls.clone(), d, Box::new(r), names);
+        return Ok(Value::Object(o));
+    }
     let o = vm.instantiate_unchecked(cls)?;
     set_name_props(&o, name, cname);
     object::set_internal(&o, r);

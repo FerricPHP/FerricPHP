@@ -1,0 +1,162 @@
+name pub: pub:1:d
+name PUB: pub:1:d
+name prot: Error: Call to protected method Base::prot() from global scope
+name priv: Error: Call to private method Base::priv() from global scope
+name stat: stat:1:Base
+name __invoke: invoke:1
+name nope: Error: Call to undefined method Base::nope()
+name viaThis: Error: Call to undefined method Base::1()
+name integer: Error: Method name must be a string
+name NULL: Error: Method name must be a string
+name array: Error: Method name must be a string
+name double: Error: Method name must be a string
+name boolean: Error: Method name must be a string
+name object: Error: Method name must be a string
+name undefined: Error: Method name must be a string
+on null: Error: Call to a member function pub() on null
+this prot: prot:p
+this priv: priv:p
+child this priv: priv:p
+child own priv: child-priv:x
+child prot: prot:x
+two classes: pub:0:d pub:1:d pub:2:d pub:3:d
+three names: pub:0:d 1 2|B|C pub:3:d 4 5|B|C
+magic real: real:x
+magic hidden: __call:hidden:["x"]
+magic missing: __call:missing:["x"]
+magic inside: ["__call:x:[1]","__call:x:[2]","__call:x:[3]","__call:x:[4]"]
+magic static inside: ["Magic::__callStatic:missing:[2]","Magic::__callStatic:missing:[3]","Magic::__callStatic:missing:[4]","Magic::__callStatic:lit:[5]","Magic::__callStatic:lit:[6]"]
+magic child inside: ["hidden:1","hidden:2","hidden:3","hidden:4"]
+list 1: pub:1:d
+list 2: pub:1:2
+list 0: ArgumentCountError: Too few arguments to function Base::pub(), 0 passed in main.php on line 108 and at least 1 expected
+list 3: pub:1:2
+after positional: pub:1:2
+two lists: 1,2,3,4,5
+named key: 1|B|3
+mixed keys: 1|B|3
+positional after named: Error: Cannot use positional argument after named argument during unpacking
+unknown name: Error: Unknown named parameter $zz
+holes: 1,4
+not a list: a,b
+generator: 1,2
+iterator: x,y
+string: TypeError: Only arrays and Traversables can be unpacked, string given
+null: TypeError: Only arrays and Traversables can be unpacked, null given
+references inside: v,w
+by reference: ["x+y",["x+y","y"]]
+by reference of a copy: ["x+y",["x+y","y"],["x","y"]]
+by reference of a temporary: x+y
+reference variadic: ["f",["f",2,3]]
+function: 1|2|3,4
+function refs: [5,[2,3]]
+closure: p-q
+internal: [9,"bbnbnb","1,2"]
+internal by reference: [[1,2,3]]
+internal push: [1,2,3]
+internal too many: ArgumentCountError: strlen() expects exactly 1 argument, 2 given
+new: 2
+static: stat:s:Base
+seventy: 200
+dynamic and list: x|y|C
+forwarder: f|g|C
+forwarder missing: Error: Call to undefined method Base::nothing()
+forwarder reference: ["x+y","x"]
+static: Magic::__callStatic:foo:[1,"two"]
+static none: Magic::__callStatic:foo:[]
+static child: MagicChild::__callStatic:foo:[1]
+static parent: MagicChild::__callStatic:missing:[7]
+static only: ["only:a:[1]:OnlyStatic","only:b:[2]:OnlyStaticChild"]
+static from object: ["only:x:[1]:OnlyStaticChild","only:y:[2]:OnlyStaticChild","only:z:[3]:OnlyStatic"]
+static class in variable: only:fromVariable:[1]:OnlyStaticChild
+static both in variables: only:dyn:[1]:OnlyStatic
+static on object: only:onObject:[1]:OnlyStaticChild
+static named: only:n:{"a":1,"b":2}:OnlyStatic
+static mixed named: only:n:{"0":1,"b":2}:OnlyStatic
+static list: only:u:[1,2,3]:OnlyStatic
+static named list: only:u:{"k":1,"l":2}:OnlyStatic
+static many: only:m:[1,2,3,4,5,6,7,8,9,10]:OnlyStatic
+static keeps the variable: ["x","orig"]
+static reference in list: ["x","orig"]
+static throws: RuntimeException: thrown from fail with 2
+static argument throws: LogicException: argument failed
+static after a throw: only:x:[1]:OnlyStatic
+static trace: ["Tracer::__callStatic\/2","{closure:statics():164}\/0","show\/2","statics\/0"]
+static chain: end:["first",1,2]
+static nested: only:outer:["only:inner:[1]:OnlyStatic","Magic::__callStatic:other:[2]"]:OnlyStatic
+static callable: ["only:made:[1,2]:OnlyStatic","made"]
+static child callable: only:made:[3]:OnlyStaticChild
+static call_user_func: ["only:cuf:[1]:OnlyStatic","only:cufa:[2]:OnlyStaticChild","Magic::__callStatic:arr:[3,4]"]
+static is_callable: [true,false,false]
+static missing: Error: Call to undefined method Base::nothing()
+static generator argument: only:g:[1,2]:OnlyStatic
+facade: ["pub:f:d","x|y|z","","1,2,3"]
+facade missing: Error: Call to undefined method Base::nothing()
+facade protected: Error: Call to protected method Base::prot() from scope Facade
+facade reference: ["x+y","x"]
+facade to magic: ["real:r","__call:unknown:[\"u\",\"v\"]"]
+static loop: end:["loop",297]only:loop:[297]:OnlyStatic end:["loop",298]only:loop:[298]:OnlyStatic end:["loop",299]only:loop:[299]:OnlyStatic
+name pub: pub:1:d
+name PUB: pub:1:d
+name prot: Error: Call to protected method Base::prot() from global scope
+name priv: Error: Call to private method Base::priv() from global scope
+name stat: stat:1:Base
+name __invoke: invoke:1
+name nope: Error: Call to undefined method Base::nope()
+name viaThis: Error: Call to undefined method Base::1()
+name integer: Error: Method name must be a string
+name NULL: Error: Method name must be a string
+name array: Error: Method name must be a string
+name double: Error: Method name must be a string
+name boolean: Error: Method name must be a string
+name object: Error: Method name must be a string
+name undefined: Error: Method name must be a string
+on null: Error: Call to a member function pub() on null
+this prot: prot:p
+this priv: priv:p
+child this priv: priv:p
+child own priv: child-priv:x
+child prot: prot:x
+two classes: pub:0:d pub:1:d pub:2:d pub:3:d
+three names: pub:0:d 1 2|B|C pub:3:d 4 5|B|C
+magic real: real:x
+magic hidden: __call:hidden:["x"]
+magic missing: __call:missing:["x"]
+magic inside: ["__call:x:[1]","__call:x:[2]","__call:x:[3]","__call:x:[4]"]
+magic static inside: ["Magic::__callStatic:missing:[2]","Magic::__callStatic:missing:[3]","Magic::__callStatic:missing:[4]","Magic::__callStatic:lit:[5]","Magic::__callStatic:lit:[6]"]
+magic child inside: ["hidden:1","hidden:2","hidden:3","hidden:4"]
+static: Magic::__callStatic:foo:[1,"two"]
+static none: Magic::__callStatic:foo:[]
+static child: MagicChild::__callStatic:foo:[1]
+static parent: MagicChild::__callStatic:missing:[7]
+static only: ["only:a:[1]:OnlyStatic","only:b:[2]:OnlyStaticChild"]
+static from object: ["only:x:[1]:OnlyStaticChild","only:y:[2]:OnlyStaticChild","only:z:[3]:OnlyStatic"]
+static class in variable: only:fromVariable:[1]:OnlyStaticChild
+static both in variables: only:dyn:[1]:OnlyStatic
+static on object: only:onObject:[1]:OnlyStaticChild
+static named: only:n:{"a":1,"b":2}:OnlyStatic
+static mixed named: only:n:{"0":1,"b":2}:OnlyStatic
+static list: only:u:[1,2,3]:OnlyStatic
+static named list: only:u:{"k":1,"l":2}:OnlyStatic
+static many: only:m:[1,2,3,4,5,6,7,8,9,10]:OnlyStatic
+static keeps the variable: ["x","orig"]
+static reference in list: ["x","orig"]
+static throws: RuntimeException: thrown from fail with 2
+static argument throws: LogicException: argument failed
+static after a throw: only:x:[1]:OnlyStatic
+static trace: ["Tracer::__callStatic\/2","{closure:statics():164}\/0","show\/2","statics\/0"]
+static chain: end:["first",1,2]
+static nested: only:outer:["only:inner:[1]:OnlyStatic","Magic::__callStatic:other:[2]"]:OnlyStatic
+static callable: ["only:made:[1,2]:OnlyStatic","made"]
+static child callable: only:made:[3]:OnlyStaticChild
+static call_user_func: ["only:cuf:[1]:OnlyStatic","only:cufa:[2]:OnlyStaticChild","Magic::__callStatic:arr:[3,4]"]
+static is_callable: [true,false,false]
+static missing: Error: Call to undefined method Base::nothing()
+static generator argument: only:g:[1,2]:OnlyStatic
+facade: ["pub:f:d","x|y|z","","1,2,3"]
+facade missing: Error: Call to undefined method Base::nothing()
+facade protected: Error: Call to protected method Base::prot() from scope Facade
+facade reference: ["x+y","x"]
+facade to magic: ["real:r","__call:unknown:[\"u\",\"v\"]"]
+static loop: end:["loop",297]only:loop:[297]:OnlyStatic end:["loop",298]only:loop:[298]:OnlyStatic end:["loop",299]only:loop:[299]:OnlyStatic
+done

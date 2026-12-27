@@ -8,9 +8,10 @@
 use crate::host::{rt_throw, VmHost};
 use php_runtime::ZStr;
 use php_runtime::{RtResult, Value};
-use php_spl::{ObjectIterator, SplHost};
+use php_spl::{ObjectIterator, QuickStep, SplHost};
 use php_vm::ext::{
-    acc, class_flags, Args, ClassBuilder, ClassHooks, NativeFn, NativeIterator, VmResult,
+    acc, class_flags, Args, ClassBuilder, ClassHooks, NativeFn, NativeIterator, QuickFetch,
+    VmResult,
 };
 use php_vm::func::Func;
 use php_vm::Vm;
@@ -86,6 +87,10 @@ impl SplNativeIter {
 impl NativeIterator for SplNativeIter {
     fn rewind(&mut self, vm: &mut Vm) -> VmResult<()> {
         self.index = 0;
+        // (On the iterator's state alone when it can be: no host.)
+        if self.it.quick_rewind() {
+            return Ok(());
+        }
         self.step(vm, |it, h| it.rewind(h))
     }
     fn valid(&mut self, vm: &mut Vm) -> VmResult<bool> {
@@ -130,6 +135,22 @@ impl NativeIterator for SplNativeIter {
             let k = want_key.then(|| k.unwrap_or(Value::Int(index)));
             (v.unwrap_or_default(), k)
         }))
+    }
+    /// The iterator's step on its own state: no host is made for it (and
+    /// no stream is touched, whatever wrappers are registered).
+    fn quick_fetch(
+        &mut self,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickFetch {
+        let step = match self.it.quick_fetch(advance, value, key) {
+            QuickStep::No => return QuickFetch::No,
+            QuickStep::End => QuickFetch::End,
+            QuickStep::Item => QuickFetch::Item,
+        };
+        self.index += i64::from(advance);
+        step
     }
 }
 

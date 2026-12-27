@@ -418,6 +418,11 @@ fn make_lazy(
             (o, slots)
         }
         Some(o) => {
+            if vm.props_iterating(&o) {
+                return Err(
+                    vm.make_throw("Error", "Can not reset an object during property iteration")
+                );
+            }
             if let Some(i) = info(&o) {
                 if i.initializing {
                     return Err(vm.make_throw(
@@ -674,7 +679,7 @@ fn this_prop(vm: &mut Vm, a: &Args) -> VmResult<PropRef> {
 }
 
 /// Follows initialized proxies to their instance.
-fn real(o: &Obj) -> Obj {
+pub(crate) fn real(o: &Obj) -> Obj {
     let mut o = o.clone();
     while let Some(i) = info(&o) {
         match (i.initialized, i.instance) {

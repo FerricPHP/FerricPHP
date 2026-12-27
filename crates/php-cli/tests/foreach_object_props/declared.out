@@ -1,0 +1,144 @@
+--- visibility by scope
+ A
+  pub=1 x="A.x"
+  pub=1 prot=2 priv=3 x="A.x" shadow="A.shadow"
+  pub=1 prot=2 x="A.x"
+  pub=1 prot=2 x="A.x"
+  pub=1 prot=2 x="A.x"
+  pub=1 x="A.x"
+  pub=1 x="A.x"
+  pub=1 prot=2 priv=3 x="A.x" shadow="A.shadow"
+  pub=1 prot=2 priv=3 x="A.x" shadow="A.shadow"
+  pub=1 x="A.x"
+ B
+  pub=1 x="A.x" own=10 shadow="B.shadow"
+  pub=1 prot=2 priv=3 x="A.x" shadow="A.shadow" own=10 prot2=11
+  pub=1 prot=2 x="A.x" own=10 prot2=11 priv="B.priv" shadow="B.shadow"
+  pub=1 prot=2 x="A.x" own=10 prot2=11 priv="B.priv" shadow="B.shadow"
+  pub=1 prot=2 x="A.x" own=10 prot2=11 shadow="B.shadow"
+  pub=1 x="A.x" own=10 shadow="B.shadow"
+  pub=1 x="A.x" own=10 shadow="B.shadow"
+  pub=1 prot=2 x="A.x" own=10 prot2=11 priv="B.priv" shadow="B.shadow"
+  pub=1 prot=2 priv=3 x="A.x" shadow="A.shadow" own=10 prot2=11
+  pub=1 x="A.x" own=10 shadow="B.shadow"
+ C
+  pub=1 x="A.x" own=10 shadow="B.shadow"
+  pub=1 prot="C.prot" priv=3 x="A.x" shadow="A.shadow" own=10 prot2=11
+  pub=1 prot="C.prot" x="A.x" own=10 prot2=11 priv="B.priv" shadow="B.shadow"
+  pub=1 prot="C.prot" x="A.x" own=10 prot2=11 priv="B.priv" shadow="B.shadow"
+  pub=1 prot="C.prot" x="A.x" own=10 prot2=11 shadow="B.shadow" priv="C.priv"
+  pub=1 x="A.x" own=10 shadow="B.shadow"
+  pub=1 x="A.x" own=10 shadow="B.shadow"
+  pub=1 prot="C.prot" x="A.x" own=10 prot2=11 shadow="B.shadow" priv="C.priv"
+  pub=1 prot="C.prot" priv=3 x="A.x" shadow="A.shadow" own=10 prot2=11
+  pub=1 x="A.x" own=10 shadow="B.shadow"
+--- a dynamic property named as a private one
+  pub=1 x="A.x" own=10 shadow="B.shadow" priv2="dyn" dynamic="d" shadow2=1
+  pub=1 prot=2 priv=3 x="A.x" shadow="A.shadow" own=10 prot2=11 priv2="dyn" dynamic="d" shadow2=1
+  pub=1 prot=2 x="A.x" own=10 prot2=11 priv="B.priv" shadow="B.shadow" priv2="dyn" dynamic="d" shadow2=1
+  pub=1 prot=2 x="A.x" own=10 prot2=11 shadow="B.shadow" priv2="dyn" dynamic="d" shadow2=1
+  pub x own shadow dynamic shadow2 priv2 last
+  pub=1 prot=2 priv=3 x="A.x" shadow="A.shadow" own=10 prot2=11 dynamic="d" shadow2=1 priv2="again" last=1
+  hidden="dynamic hidden" free="free"
+  hidden="P1.hidden" free="free"
+  hidden="dynamic hidden" free="free"
+object(P2)#1 (3) {
+  ["hidden":"P1":private]=>
+  string(9) "P1.hidden"
+  ["hidden"]=>
+  string(14) "dynamic hidden"
+  ["free"]=>
+  string(4) "free"
+}
+--- uninitialized, unset and set again
+  b=null c=3 ro=9 d=4
+  a=1 b=null c=3 ro=9 d=4
+  a=1 b=null ro=9 d=4
+  a=1 b=null c="back" ro=9 d=4
+  a=1 c="back" ro=9 d="again"
+  a=1 b="too late" c="back" ro=9 d="again"
+  a=1 b="too late" c="same place" ro=9 d="set at ro"
+--- magic methods are not asked
+  b=2
+    __get(a)
+magic
+--- declared and dynamic
+  a=1 b=2 x=10 y=11
+  a=1 b=2 y=11 z=12 x=x again
+  a \0*\0hid b y z x
+  a=1 b=2 late=1 later=2
+  a=1 b=2
+  a=1 b=2 w=3
+  a=1 b=2 x=1 x=x2 y=y
+  a b p0 p1 p2 p3 p4 q0 q1 q2 q3 q4 q5 q6 q7 q8 q9 q10 q11 q12 q13 q14 q15 q16 q17 q18 q19 q20 q21 q22 q23 q24
+  \0*\0hid q18 q19 q20 q21 q22 q23 q24
+  a=1 b=2 12="num" ="empty"
+  string string string string
+--- values
+int(7)
+array(1) {
+  [0]=>
+  int(1)
+}
+object(stdClass)#6 (1) {
+  ["seen"]=>
+  int(1)
+}
+NULL
+NULL
+--- nested, left early, generators
+  aa ab ba
+string(1) "a"
+  a=1 b=changed dyn=d
+  a=1 b="changed" dyn="d"
+--- many declared properties
+int(60)
+int(2070)
+array(2) {
+  [0]=>
+  int(70)
+  [1]=>
+  int(2415)
+}
+int(51)
+int(1613)
+array(2) {
+  [0]=>
+  int(62)
+  [1]=>
+  int(1942)
+}
+--- internal classes and enums
+  
+  message="mine" code=4
+  name="Hearts" value="H"
+  name="One"
+  0=1 1=2
+  
+  
+--- lazy objects
+  ghost init
+  a="ga" b=3
+  a="ga" p=2 b=3
+  proxy make
+  a=1 p=2 b="real b"
+  a=1 b="real b"
+  ghost init
+  no
+  ghost2 init
+  a="raw" b=3
+--- destructors and the loop variable
+  at one
+  ~one
+  at two
+  ~two
+  after
+  in one
+  in two
+  ~tmp
+  end
+--- long
+int(9990060)
+int(20040)
+int(9000)
+done

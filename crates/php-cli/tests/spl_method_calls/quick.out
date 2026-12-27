@@ -1,0 +1,748 @@
+-- array stores
+'v0'
+'v7'
+'v-3'
+'v\'5\''
+'v\'05\''
+'v\'k\''
+'v\'\''
+'v\' 1\''
+'v\'1.5\''
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in quick.php on line 25
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in quick.php on line 25
+'v1.5'
+'v2.0'
+'vtrue'
+'vfalse'
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in quick.php on line 25
+'v\'\''
+'v9223372036854775807'
+TypeError: Cannot access offset of type array on ArrayObject
+TypeError: Cannot access offset of type stdClass on ArrayObject
+13
+array(13) {
+  [0]=>
+  string(6) "vfalse"
+  ["k"]=>
+  string(4) "v'k'"
+  [5]=>
+  string(4) "v'5'"
+  [7]=>
+  string(2) "v7"
+  [-3]=>
+  string(3) "v-3"
+  ["05"]=>
+  string(5) "v'05'"
+  [""]=>
+  string(3) "v''"
+  [" 1"]=>
+  string(5) "v' 1'"
+  ["1.5"]=>
+  string(6) "v'1.5'"
+  [1]=>
+  string(5) "vtrue"
+  [2]=>
+  string(4) "v2.0"
+  [8]=>
+  string(5) "vNULL"
+  [9223372036854775807]=>
+  string(20) "v9223372036854775807"
+}
+NULL
+true
+false
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in quick.php on line 33
+true
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in quick.php on line 34
+false
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in quick.php on line 35
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in quick.php on line 33
+true
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in quick.php on line 34
+false
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in quick.php on line 35
+true
+true
+false
+true
+TypeError: Cannot access offset of type array in isset or empty
+TypeError: Cannot access offset of type stdClass in isset or empty
+false
+true
+'v0'
+'v7'
+'v-3'
+'v\'5\''
+'v\'05\''
+'v\'k\''
+'v\'\''
+'v\' 1\''
+'v\'1.5\''
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in quick.php on line 25
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in quick.php on line 25
+'v1.5'
+'v2.0'
+'vtrue'
+'vfalse'
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in quick.php on line 25
+'v\'\''
+'v9223372036854775807'
+TypeError: Cannot access offset of type array on ArrayIterator
+TypeError: Cannot access offset of type stdClass on ArrayIterator
+13
+array(13) {
+  [0]=>
+  string(6) "vfalse"
+  ["k"]=>
+  string(4) "v'k'"
+  [5]=>
+  string(4) "v'5'"
+  [7]=>
+  string(2) "v7"
+  [-3]=>
+  string(3) "v-3"
+  ["05"]=>
+  string(5) "v'05'"
+  [""]=>
+  string(3) "v''"
+  [" 1"]=>
+  string(5) "v' 1'"
+  ["1.5"]=>
+  string(6) "v'1.5'"
+  [1]=>
+  string(5) "vtrue"
+  [2]=>
+  string(4) "v2.0"
+  [8]=>
+  string(5) "vNULL"
+  [9223372036854775807]=>
+  string(20) "v9223372036854775807"
+}
+NULL
+true
+false
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in quick.php on line 33
+true
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in quick.php on line 34
+false
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in quick.php on line 35
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in quick.php on line 33
+true
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in quick.php on line 34
+false
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in quick.php on line 35
+true
+true
+false
+true
+TypeError: Cannot access offset of type array in isset or empty
+TypeError: Cannot access offset of type stdClass in isset or empty
+false
+true
+-- values of isset and empty
+0: bool(false)
+bool(true)
+bool(true)
+1: bool(true)
+bool(true)
+bool(true)
+2: bool(true)
+bool(true)
+bool(true)
+3: bool(true)
+bool(true)
+bool(true)
+4: bool(true)
+bool(true)
+bool(true)
+5: bool(true)
+bool(true)
+bool(true)
+6: bool(true)
+bool(true)
+bool(true)
+7: bool(true)
+bool(false)
+bool(true)
+8: bool(true)
+bool(false)
+bool(true)
+9: bool(true)
+bool(false)
+bool(true)
+10: bool(true)
+bool(false)
+bool(true)
+11: bool(true)
+bool(false)
+bool(true)
+12: 
+Warning: unexpected NAN value was coerced to bool in quick.php on line 47
+bool(true)
+bool(false)
+bool(true)
+13: bool(true)
+bool(false)
+bool(true)
+14: bool(true)
+bool(false)
+bool(true)
+15: bool(false)
+bool(true)
+bool(false)
+-1: bool(false)
+bool(true)
+false
+0: bool(false)
+bool(true)
+false
+1: bool(true)
+bool(true)
+true
+2: bool(true)
+bool(true)
+true
+3: bool(true)
+bool(true)
+true
+4: bool(true)
+bool(true)
+true
+5: bool(true)
+bool(true)
+true
+6: bool(true)
+bool(true)
+true
+7: bool(true)
+bool(false)
+true
+8: bool(true)
+bool(false)
+true
+9: bool(true)
+bool(false)
+true
+10: bool(true)
+bool(false)
+true
+11: bool(true)
+bool(false)
+true
+12: 
+Warning: unexpected NAN value was coerced to bool in quick.php on line 52
+bool(true)
+bool(false)
+true
+13: bool(false)
+bool(true)
+false
+-- references in the array
+int(1)
+int(10)
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+string(7) "changed"
+string(7) "changed"
+int(5)
+int(6)
+-- the array is shared, wrapped or the object itself
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+int(4)
+int(2)
+string(10) "after copy"
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in quick.php on line 82
+array(2) {
+  ["i"]=>
+  int(3)
+  ["o"]=>
+  int(2)
+}
+bool(true)
+bool(true)
+bool(true)
+3
+NULL
+bool(true)
+bool(true)
+bool(false)
+int(2)
+int(2)
+-- user methods stand in the way
+set('b')
+set(NULL)
+set(NULL)
+exists('a')
+exists('a')
+get('a')
+exists('zz')
+exists('zz')
+get('b')
+exists('a')
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+int(1)
+bool(true)
+get('a')
+get('a')
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+string(1) "G"
+int(4)
+bool(true)
+bool(false)
+bool(true)
+int(4)
+array(4) {
+  ["a"]=>
+  int(1)
+  [0]=>
+  int(2)
+  [1]=>
+  int(3)
+  ["z"]=>
+  int(4)
+}
+-- stores during a sort
+Error: Modification of ArrayObject during sorting is prohibited
+Error: Modification of ArrayObject during sorting is prohibited
+Error: Modification of ArrayObject during sorting is prohibited
+'1,2,3'
+-- what a store lets go
+destruct first
+replaced
+destruct second
+replaced again
+destruct fixed
+cleared
+destruct popped
+popped
+destruct dequeued
+dequeued
+destruct extracted
+extracted
+-- argument counts and names
+ArgumentCountError: ArrayObject::offsetGet() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayObject::offsetGet() expects exactly 1 argument, 2 given
+1
+ArgumentCountError: ArrayObject::offsetSet() expects exactly 2 arguments, 1 given
+ArgumentCountError: ArrayObject::offsetSet() expects exactly 2 arguments, 3 given
+NULL
+ArgumentCountError: ArrayObject::offsetExists() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayObject::offsetExists() expects exactly 1 argument, 2 given
+ArgumentCountError: ArrayObject::append() expects exactly 1 argument, 0 given
+ArgumentCountError: ArrayObject::append() expects exactly 1 argument, 2 given
+NULL
+array(3) {
+  ["a"]=>
+  int(1)
+  ["n"]=>
+  int(5)
+  [0]=>
+  string(8) "appended"
+}
+ArgumentCountError: ArrayIterator::next() expects exactly 0 arguments, 1 given
+ArgumentCountError: ArrayIterator::rewind() expects exactly 0 arguments, 1 given
+ArgumentCountError: SplDoublyLinkedList::push() expects exactly 1 argument, 0 given
+ArgumentCountError: SplDoublyLinkedList::push() expects exactly 1 argument, 2 given
+ArgumentCountError: SplDoublyLinkedList::pop() expects exactly 0 arguments, 1 given
+NULL
+'named'
+ArgumentCountError: SplPriorityQueue::insert() expects exactly 2 arguments, 1 given
+ArgumentCountError: SplPriorityQueue::insert() expects exactly 2 arguments, 3 given
+true
+ArgumentCountError: SplPriorityQueue::extract() expects exactly 0 arguments, 1 given
+'named'
+ArgumentCountError: SplObjectStorage::offsetGet() expects exactly 1 argument, 0 given
+TypeError: SplObjectStorage::offsetExists(): Argument #1 ($object) must be of type object, int given
+TypeError: SplObjectStorage::offsetGet(): Argument #1 ($object) must be of type object, string given
+-- iterator steps
+string(1) "b"
+a=1
+b=2
+c=3
+d=4
+bool(false)
+NULL
+NULL
+string(1) "a"
+string(1) "y"
+string(1) "x"
+bool(true)
+
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in quick.php on line 208
+string(1) "q"
+string(1) "p"
+bool(true)
+int(1)
+0 2 
+-- fixed array stores
+'stored'
+NULL
+'stored'
+NULL
+OutOfBoundsException: Index invalid or out of range
+OutOfBoundsException: Index invalid or out of range
+OutOfBoundsException: Index invalid or out of range
+OutOfBoundsException: Index invalid or out of range
+'stored'
+NULL
+TypeError: Cannot access offset of type string on SplFixedArray
+TypeError: Cannot access offset of type string on SplFixedArray
+TypeError: Cannot access offset of type string on SplFixedArray
+TypeError: Cannot access offset of type string on SplFixedArray
+
+Deprecated: Implicit conversion from float 1.9 to int loses precision in quick.php on line 223
+'stored'
+
+Deprecated: Implicit conversion from float 1.9 to int loses precision in quick.php on line 224
+NULL
+'stored'
+NULL
+TypeError: Cannot access offset of type null on SplFixedArray
+TypeError: Cannot access offset of type null on SplFixedArray
+TypeError: Cannot access offset of type array on SplFixedArray
+TypeError: Cannot access offset of type array on SplFixedArray
+TypeError: Cannot access offset of type stdClass on SplFixedArray
+TypeError: Cannot access offset of type stdClass on SplFixedArray
+Error: [] operator not supported for SplFixedArray
+array(3) {
+  [0]=>
+  string(1) "m"
+  [1]=>
+  string(1) "m"
+  [2]=>
+  string(1) "m"
+}
+set(0)
+set(1)
+exists(0)
+exists(1)
+exists(0)
+bool(true)
+bool(false)
+bool(true)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+int(1)
+-- lists
+SplDoublyLinkedList
+RuntimeException: Can't pop from an empty datastructure
+RuntimeException: Can't shift from an empty datastructure
+int(4)
+array(1) {
+  [0]=>
+  int(3)
+}
+int(0)
+0=0 1=1 2=two 3=array 
+array
+0
+'two'
+1
+RuntimeException: Can't pop from an empty datastructure
+RuntimeException: Can't shift from an empty datastructure
+true
+SplQueue
+RuntimeException: Can't pop from an empty datastructure
+RuntimeException: Can't shift from an empty datastructure
+0
+int(4)
+string(6) "queued"
+int(1)
+0=1 1=two 2=array 3=queued 
+'queued'
+1
+array
+'two'
+RuntimeException: Can't pop from an empty datastructure
+RuntimeException: Can't shift from an empty datastructure
+true
+SplStack
+RuntimeException: Can't pop from an empty datastructure
+RuntimeException: Can't shift from an empty datastructure
+int(4)
+array(1) {
+  [0]=>
+  int(3)
+}
+int(0)
+3=array 2=two 1=1 0=0 
+array
+0
+'two'
+1
+RuntimeException: Can't pop from an empty datastructure
+RuntimeException: Can't shift from an empty datastructure
+true
+int(1)
+int(2)
+int(2)
+int(1)
+1234 0
+-- heaps
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+same
+-4,-4,0,1,2,3,-100,3,4,5,5,5,6,7,8,9,9,11,100
+RuntimeException: Can't extract from an empty heap
+null,1.5,2,true,"2",3,"abc",[1]
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+same
+11,9,9,8,7,6,100,5,5,5,4,3,3,2,1,0,-4,-4,-100
+RuntimeException: Can't extract from an empty heap
+[1],"abc",3,true,"2",2,1.5,null
+"d14" "d8" "d2" "d6" "d4" "arr" "d11" "float" "d12" "d13" "late" "d0" "str" "d1" "d5" "d7" "d3" "d9" "d10" "d15"
+RuntimeException: Can't extract from an empty heap
+11 9 9 8 7 [1,2] 6 5.5 5 5 5 5 "4" 3 3 2 1 0 -4 -4
+RuntimeException: Can't extract from an empty heap
+{"data":"d14","priority":11} {"data":"d8","priority":9} {"data":"d2","priority":9} {"data":"d6","priority":8} {"data":"d4","priority":7} {"data":"arr","priority":[1,2]} {"data":"d11","priority":6} {"data":"float","priority":5.5} {"data":"d12","priority":5} {"data":"d13","priority":5} {"data":"late","priority":5} {"data":"d0","priority":5} {"data":"str","priority":"4"} {"data":"d1","priority":3} {"data":"d5","priority":3} {"data":"d7","priority":2} {"data":"d3","priority":1} {"data":"d9","priority":0} {"data":"d10","priority":-4} {"data":"d15","priority":-4}
+RuntimeException: Can't extract from an empty heap
+2,8,17,32,35,38,20,5,11,23,26,14,29,16,31,34,4,7,37,10,19,22,1,25,28,13,39,30,6,15,21,0,24,27,3,12,18,33,36,9
+10,15,9,3,7,1,5,0,12,13,11,4,6,8,2,14
+4444,100,22,1,7
+Exception: no order
+RuntimeException: Heap is corrupted, heap properties are no longer ensured.
+RuntimeException: Heap is corrupted, heap properties are no longer ensured.
+true
+true
+4
+-4,-4,0,1,2,3,3,5,5,5,6,7,8,9,9,11
+-- object storage
+true
+false
+true
+'one'
+'one'
+true
+true
+true
+NULL
+NULL
+true
+true
+true
+0
+0
+false
+true
+false
+UnexpectedValueException: Object not found
+UnexpectedValueException: Object not found
+TypeError: SplObjectStorage::offsetExists(): Argument #1 ($object) must be of type object, string given
+TypeError: SplObjectStorage::offsetGet(): Argument #1 ($object) must be of type object, string given
+TypeError: SplObjectStorage::offsetGet(): Argument #1 ($object) must be of type object, int given
+bool(true)
+bool(false)
+hash
+hash
+hash
+hash
+hash
+bool(true)
+string(3) "std"
+bool(true)
+string(3) "std"
+int(1)
+exists
+exists
+bool(true)
+bool(false)
+string(1) "g"
+string(1) "g"
+-- reads
+int(1)
+int(2)
+int(7)
+string(4) "dflt"
+string(4) "dflt"
+string(4) "five"
+string(4) "five"
+string(1) "x"
+string(1) "y"
+int(1)
+
+Warning: Undefined variable $undefined in quick.php on line 384
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in quick.php on line 384
+
+Warning: Undefined array key "" in quick.php on line 384
+NULL
+
+Warning: Undefined variable $undefK in quick.php on line 385
+5
+
+Warning: Undefined variable $undefV in quick.php on line 386
+NULL
+
+Warning: Undefined variable $undefined in quick.php on line 387
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in quick.php on line 387
+false
+
+Warning: Undefined array key "zz" in quick.php on line 388
+NULL
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in quick.php on line 389
+
+Warning: Undefined array key 1 in quick.php on line 389
+NULL
+int(1)
+NULL
+string(1) "x"
+string(4) "dflt"
+OutOfBoundsException: Index invalid or out of range
+array(1) {
+  [0]=>
+  string(4) "data"
+}
+string(4) "data"
+array(1) {
+  [0]=>
+  string(4) "data"
+}
+string(4) "dflt"
+int(21)
+-- the same sites, many times
+int(21011872)
+int(21)
+int(3000)
+int(3000)
+int(3000)
+int(3000)
+done

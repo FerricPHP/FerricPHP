@@ -1,0 +1,434 @@
+== plain loops
+packed sum: 10
+hash sum: 6
+keys: "a=1,b=2,c=3,"
+hash after: {"a":10,"b":20,"c":30}
+packed after: [2,5,8,11]
+empty: []
+one: [8]
+== the elements become references
+bound to the last: array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  &int(2)
+}
+unbound: array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+the classic: [1,2,2]
+== a shared array is separated
+a: [2,4,6]
+b: [1,2,3]
+a: [11,12,13]
+copies: [[11,12,13],[11,12,13],[11,12,13]]
+literal: [2,3,4]
+literal again: [1,2,3]
+== the array changed during the loop
+appended: [1,2,3,10,20,30]
+unset ahead: [1,2,5]
+unset current: [[1,2,3,4],[]]
+replaced: [1,10,20,30,40]
+
+Warning: foreach() argument must be of type array|object, string given in main.php on line 95
+no array any more: [[1,2],"text"]
+an object instead: [1]
+made a hash: ["0:1","1:2","2:3","x:9"]
+sorted: [["0:3","1:2","2:3"],[1,2,3]]
+shifted: [["0:1","1:2","1:3","2:4"],[2,3,4]]
+popped: [["0:1","1:2"],[1,2]]
+spliced: [["0:1","1:2","1:4","2:5"],[1,4,5]]
+reversed: [["0:1","0:3","1:2","2:1"],[3,2,1]]
+holes: ["5:1","7:3"]
+== nested and repeated
+nested: [1,2,3,2,4,6,3,6,9]
+nested writes: [[2,4],[3,4]]
+break: [0,2,3]
+continue: [9,2,9]
+rows: [[2,4],[6,8]]
+body 1
+body 2
+body 3
+its own variable: 3
+== what the variable held before
+destruct before
+body 1
+body 2
+destruct x
+nulled
+destruct y
+nulled
+caught: from the destructor line -7
+bound after the throw: 1
+an element that is a reference: [[101,105,103],105]
+== lists
+list: [[3,2],[7,4]]
+keyed list: [{"k":2,"m":2},{"k":12,"m":4}]
+== where the array lives
+property: [2,5,8]
+static property: [-1,-2,-3]
+element: {"in":["<1>","<2>"],"out":5}
+parameter: ["a!","b!"]
+0=>1 1=>2 2=>3 
+in a generator: [2,4,6]
+temporaries done
+
+Warning: foreach() argument must be of type array|object, null given in main.php on line 249
+
+Warning: foreach() argument must be of type array|object, int given in main.php on line 249
+
+Warning: foreach() argument must be of type array|object, string given in main.php on line 249
+
+Warning: foreach() argument must be of type array|object, float given in main.php on line 249
+
+Warning: foreach() argument must be of type array|object, false given in main.php on line 249
+
+Warning: foreach() argument must be of type array|object, null given in main.php on line 252
+null stays: NULL
+
+Warning: Undefined variable $never_set in main.php on line 254
+
+Warning: foreach() argument must be of type array|object, null given in main.php on line 254
+undefined becomes: string(5) "unset"
+== arithmetic on the loop's variable
++=: int(1)
++=: float(3.5)
++=: float(10.5)
++=: float(12)
++=: float(13)
++=: float(10)
++=: float(9.223372036854776E+18)
++=: float(9.223372036854776E+18)
+-=: int(99)
+-=: float(96.5)
+-=: float(89.5)
+-=: float(88)
+-=: float(87)
+-=: float(90)
+-=: float(-9.223372036854776E+18)
+-=: float(-9.223372036854776E+18)
+*=: int(2)
+*=: float(5)
+*=: float(35)
+*=: float(52.5)
+*=: float(52.5)
+*=: float(-157.5)
+*=: float(-1.4526810958046272E+21)
+*=: float(-0)
+binary: array(40) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(-1)
+  [2]=>
+  int(1)
+  [3]=>
+  float(1.5)
+  [4]=>
+  int(2)
+  [5]=>
+  float(3.5)
+  [6]=>
+  float(-1.5)
+  [7]=>
+  float(6.25)
+  [8]=>
+  float(3)
+  [9]=>
+  float(5)
+  [10]=>
+  int(9)
+  [11]=>
+  int(-5)
+  [12]=>
+  int(49)
+  [13]=>
+  float(7.5)
+  [14]=>
+  int(14)
+  [15]=>
+  float(4.5)
+  [16]=>
+  float(1.5)
+  [17]=>
+  float(2.25)
+  [18]=>
+  float(2)
+  [19]=>
+  float(3)
+  [20]=>
+  int(5)
+  [21]=>
+  int(3)
+  [22]=>
+  int(1)
+  [23]=>
+  float(1.5)
+  [24]=>
+  int(2)
+  [25]=>
+  int(2)
+  [26]=>
+  int(8)
+  [27]=>
+  int(9)
+  [28]=>
+  float(-2.5)
+  [29]=>
+  int(-6)
+  [30]=>
+  float(9.223372036854776E+18)
+  [31]=>
+  int(-9223372036854775801)
+  [32]=>
+  float(8.507059173023462E+37)
+  [33]=>
+  float(9.223372036854776E+18)
+  [34]=>
+  float(1.8446744073709552E+19)
+  [35]=>
+  int(7)
+  [36]=>
+  int(7)
+  [37]=>
+  int(0)
+  [38]=>
+  float(0.5)
+  [39]=>
+  int(0)
+}
+6 7 8 
++= 1: array(4) {
+  [0]=>
+  float(9.223372036854776E+18)
+  [1]=>
+  int(-9223372036854775807)
+  [2]=>
+  float(2.5)
+  [3]=>
+  int(5)
+}
+-= 1: array(4) {
+  [0]=>
+  int(9223372036854775806)
+  [1]=>
+  float(-9.223372036854776E+18)
+  [2]=>
+  float(0.5)
+  [3]=>
+  int(3)
+}
+*= 3: array(4) {
+  [0]=>
+  float(2.7670116110564327E+19)
+  [1]=>
+  float(-2.7670116110564327E+19)
+  [2]=>
+  float(4.5)
+  [3]=>
+  int(12)
+}
+/= 2: array(3) {
+  [0]=>
+  int(3)
+  [1]=>
+  float(3.75)
+  [2]=>
+  int(6)
+}
+bit ops: array(3) {
+  [0]=>
+  int(18)
+  [1]=>
+  int(16)
+  [2]=>
+  int(18)
+}
+.=: array(3) {
+  [0]=>
+  string(2) "a-"
+  [1]=>
+  string(2) "1-"
+  [2]=>
+  string(4) "2.5-"
+}
+inc: array(3) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(3)
+  [2]=>
+  int(4)
+}
+both references: array(3) {
+  [0]=>
+  int(7)
+  [1]=>
+  int(21)
+  [2]=>
+  int(62)
+}
+itself: array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(12)
+}
+array union: [[1,6,7],[2,3,7]]
+array union, binary: [[1,6,7],[8,9,10],[2,3,7],[8,9,10]]
+TypeError: Unsupported operand types: string + int
+TypeError: Unsupported operand types: int - string
+TypeError: Unsupported operand types: string * string
+TypeError: Unsupported operand types: int + string
+TypeError: Unsupported operand types: string - int
+TypeError: Unsupported operand types: array + int
+TypeError: Unsupported operand types: int - array
+TypeError: Unsupported operand types: array * array
+TypeError: Unsupported operand types: int + array
+TypeError: Unsupported operand types: array - int
+TypeError: Unsupported operand types: stdClass + int
+TypeError: Unsupported operand types: int - stdClass
+TypeError: Unsupported operand types: stdClass * stdClass
+TypeError: Unsupported operand types: int + stdClass
+TypeError: Unsupported operand types: stdClass - int
+
+Warning: A non-numeric value encountered in main.php on line 334
+leading: int(6)
+
+Warning: A non-numeric value encountered in main.php on line 335
+leading *=: int(5)
+leading: int(6)
+leading *=: int(5)
+leading: int(6)
+leading *=: int(5)
+
+Warning: A non-numeric value encountered in main.php on line 334
+leading: int(1)
+
+Warning: A non-numeric value encountered in main.php on line 335
+leading *=: int(0)
+leading: float(1001)
+leading *=: float(1000)
+Unsupported operand types: string + int
+Unsupported operand types: int * string
+
+Warning: Undefined variable $nope in main.php on line 340
+undefined left: int(1)
+
+Warning: Undefined variable $nope in main.php on line 341
+undefined right: int(1)
+
+Warning: Undefined variable $nope in main.php on line 342
+
+Warning: Undefined variable $nope in main.php on line 340
+undefined left: int(2)
+
+Warning: Undefined variable $nope in main.php on line 341
+undefined right: int(2)
+
+Warning: Undefined variable $nope in main.php on line 342
+after undefined: array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+== typed references
+int += 2: int(3)
+
+Deprecated: Implicit conversion from float 4.5 to int loses precision in main.php on line 353
+int += 1.5: int(4)
+Cannot assign float to reference held by property Holder::$n of type int
+Unsupported operand types: int * string
+int kept: int(0)
+int read: float(1.5)
+float += 2: float(3.5)
+float *= 2: float(7)
+float read: float(6)
+object after: object(Holder)#1 (3) {
+  ["items"]=>
+  array(3) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+    [2]=>
+    int(3)
+  }
+  ["n"]=>
+  int(0)
+  ["f"]=>
+  float(7)
+}
+property reference: int(18)
+
+Deprecated: Implicit conversion from float 18.5 to int loses precision in main.php on line 374
+property reference kept: int(18)
+== other references
+globals: array(4) {
+  [0]=>
+  float(12.5)
+  [1]=>
+  int(14)
+  [2]=>
+  float(-1.5)
+  [3]=>
+  float(8.5)
+}
+statics: array(5) {
+  [0]=>
+  int(3)
+  [1]=>
+  float(24)
+  [2]=>
+  float(27)
+  [3]=>
+  float(21)
+  [4]=>
+  int(9)
+}
+by-reference parameters: array(3) {
+  [0]=>
+  float(15.5)
+  [1]=>
+  float(7.5)
+  [2]=>
+  float(9)
+}
+overflow behind references: array(3) {
+  [0]=>
+  float(9.223372036854776E+18)
+  [1]=>
+  float(9.223372036854776E+18)
+  [2]=>
+  int(2)
+}
+closure binding: array(2) {
+  [0]=>
+  int(16)
+  [1]=>
+  int(4)
+}
+== copies taken during the walk
+array_walk: [[11,12,13],[[11,12,13],[11,12,13],[11,12,13]]]
+array_walk of a shared array: [[11,12,13],[1,2,3]]
+array_walk, copied and appended to: [[11,12,13,14],[11,2,3]]
+copied and appended to: [[11,12,13,14],[11,2,3],[0,1,2,3]]
+the copy appended to: [[11,12,13],[11,12,3,9],[0,1,2]]
+after the loop: [[11,"a",13],["c",12,13]]
+a hash: [{"x":"1!","y":"2!","z":"3!"},{"x":{"x":"1!","y":"2!","z":"3!"},"y":{"x":"1!","y":"2!","z":"3!"},"z":{"x":"1!","y":"2!","z":"3!"}}]
+passed by value: [[2,4,6],9]
+declared properties: [{"x":11,"y":12,"z":13},[{"x":11,"y":2,"z":3},{"x":11,"y":12,"z":3},{"x":11,"y":12,"z":13}]]
+== long loops
+sum: 4501500
+written: [2,4499,8999,13501500]
+with key: 17997000
+floats: [1125375.0,1500]
+hash: [4498500,"k2999"]
+grown: [2500,2500]
+Unsupported operand types: int + string at 1500
+stopped at: 1125750
+done

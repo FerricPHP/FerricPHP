@@ -434,16 +434,25 @@ fn threshold_run_leaves_the_crossing_root() {
     assert_eq!(out, "int(1)\nint(10000)\nint(1)\nint(1)\n");
 }
 
-/// A cycle spanning several node chunks and trash batches of the
-/// collector (`graph::Nodes`, `TRASH_BATCH`).
+/// A cycle spanning several node chunks of the collector
+/// (`graph::Nodes`). Each object of the ring is freed inside the one
+/// before it (`zend_objects_store_del` within `free_obj`, as deep as the
+/// ring is long, in php-src too): on a stack of the main thread's size,
+/// which an unoptimized build needs for it.
 #[test]
 fn large_cycle_is_collected() {
-    let out = run("<?php class N { public $next; public $a; }\n\
-         $first = new N; $cur = $first;\n\
-         for ($i = 1; $i < 10000; $i++) { $n = new N; $cur->next = $n; $cur = $n; }\n\
-         $cur->next = $first; unset($first, $cur, $n);\n\
-         var_dump(gc_collect_cycles());\n\
-         $o = new N; var_dump(spl_object_id($o) <= 10000);");
+    let out = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            run("<?php class N { public $next; public $a; }\n\
+                 $first = new N; $cur = $first;\n\
+                 for ($i = 1; $i < 10000; $i++) { $n = new N; $cur->next = $n; $cur = $n; }\n\
+                 $cur->next = $first; unset($first, $cur, $n);\n\
+                 var_dump(gc_collect_cycles());\n\
+                 $o = new N; var_dump(spl_object_id($o) <= 10000);")
+        })
+        .and_then(|t| t.join().map_err(|_| std::io::Error::other("panicked")))
+        .unwrap_or_default();
     assert_eq!(out, "int(10000)\nbool(true)\n");
 }
 
@@ -901,4 +910,23 @@ fn quick_roots_leave_what_the_full_paths_leave() {
     let (quick, full) = (on_new_thread(false), on_new_thread(true));
     assert!(quick.0.lines().count() > 10, "{}", quick.0);
     assert_eq!(quick, full);
+}
+
+/// The index from handles to slots grows well past the handle asked for:
+/// the roots of the objects made next (rising handles) find their entry
+/// without growing it again.
+#[test]
+fn the_handle_index_grows_past_the_handle_asked_for() {
+    let mut b = super::RootBuffer::default();
+    b.set_index(5, 0);
+    assert_eq!(b.by_handle.len(), super::RootBuffer::INDEX_MIN);
+    b.set_index(5000, 7);
+    assert_eq!(b.by_handle.len(), 5001);
+    b.set_index(5001, 8);
+    assert_eq!(b.by_handle.len(), 10002);
+    assert_eq!(
+        (b.by_handle[5], b.by_handle[5000], b.by_handle[5001]),
+        (1, 8, 9)
+    );
+    assert_eq!(b.by_handle.iter().filter(|&&e| e != 0).count(), 3);
 }

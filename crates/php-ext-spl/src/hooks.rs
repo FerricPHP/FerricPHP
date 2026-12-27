@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! The SPL object handlers ([`php_spl::handlers`]) as VM [`ClassHooks`].
 
-use crate::host::spl_state_of;
+use crate::host::{is_user_method, spl_state_of};
 use crate::iter::{with_host, SplNativeIter};
 use php_runtime::numeric::handle_numeric_str;
 use php_runtime::{ArrayKey, HashTable, Obj, PropertyPurpose, Value, ZArray, ZStr};
@@ -12,7 +12,7 @@ use php_spl::DimKind;
 use php_vm::class::Class;
 use php_vm::ext::{ClassHooks, DimensionCtx, NativeIterator, PropCtx, VmResult};
 use php_vm::Vm;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -33,6 +33,9 @@ pub fn class_hooks() -> ClassHooks {
         read_dimension_is: true,
         write_dimension: Some(write_dimension),
         has_dimension: Some(has_dimension),
+        quick_write_dimension: Some(quick_write_dimension),
+        quick_has_dimension: Some(quick_has_dimension),
+        quick_read_dimension: Some(quick_read_dimension),
         unset_dimension: Some(unset_dimension),
         get_iterator: Some(get_iterator),
         unserialize: Some(unserialize),
@@ -80,17 +83,26 @@ thread_local! {
     /// handler in each class's `create_object`).
     static BASES: RefCell<HashMap<usize, Option<&'static str>>> =
         RefCell::new(HashMap::with_capacity(64));
+    /// The class of [`BASES`] asked for last, with its answer (a directory
+    /// walk makes one `SplFileInfo` after another).
+    static LAST_BASE: Cell<(usize, Option<&'static str>)> = const { Cell::new((0, None)) };
 }
 
 /// Empties the class cache of [`create`] for a new request (`PHP_RINIT`).
 pub(crate) fn reset_bases() {
     BASES.with(|m| m.borrow_mut().clear());
+    LAST_BASE.with(|c| c.set((0, None)));
 }
 
 /// The nearest stateful SPL ancestor of `cls` (or `cls` itself).
 fn stateful_base(cls: &Rc<Class>) -> Option<&'static str> {
     let key = Rc::as_ptr(cls) as usize;
+    let last = LAST_BASE.with(Cell::get);
+    if last.0 == key {
+        return last.1;
+    }
     if let Some(b) = BASES.with(|m| m.borrow().get(&key).copied()) {
+        LAST_BASE.with(|c| c.set((key, b)));
         return b;
     }
     let base = std::iter::successors(Some(cls.clone()), |c| c.parent.clone())
@@ -197,7 +209,9 @@ pub fn register_gc() {
 /// ancestor.
 #[allow(clippy::unnecessary_wraps)] // signature fixed by `ClassHooks::create`
 fn create(_vm: &mut Vm, o: &Obj) -> VmResult<()> {
-    if let Some(st) = stateful_base(php_vm::object::class_of(o)).and_then(php_spl::create_state) {
+    if let Some(st) =
+        stateful_base(php_vm::object::class_of(o)).map(php_spl::object::create_canonical_state)
+    {
         crate::files::track(&st);
         php_vm::object::set_internal(o, st);
     }
@@ -320,7 +334,35 @@ fn unset_property(vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<bool> {
     with_host(vm, |host| h::unset_property(host, o, name))
 }
 
+/// `ClassHooks::quick_read_dimension`: a plain read of an element that
+/// is there, from the state alone (`$ao[$k]`, `$fixed[$i]`,
+/// `$storage[$obj]`): no host, no handler. Not when a user class declares
+/// a method the handler would call (`offsetGet()`; for a storage also
+/// `getHash()` and `offsetExists()`): the class is looked at only once
+/// the element is found, so the other SPL classes pay a test of the
+/// state's kind and no more.
+fn quick_read_dimension(o: &Obj, k: &Value) -> Option<Value> {
+    let (v, storage) = php_vm::object::internal::<Rc<php_spl::SplObject>, _>(o, |st| {
+        match st.quick_dimension_read(k) {
+            Some(v) => Some((v, false)),
+            None => st.quick_storage_read(k).map(|v| (v, true)),
+        }
+    })
+    .flatten()?;
+    let native = if storage {
+        storage_is_native(o)
+    } else {
+        !is_user_method(php_vm::object::class_of(o), "offsetGet")
+    };
+    (native && !v.is_reference()).then_some(v)
+}
+
 fn read_dimension(vm: &mut Vm, o: &Obj, k: &Value) -> VmResult<Option<Value>> {
+    if matches!(vm.dimension_context(), DimensionCtx::Read) {
+        if let Some(v) = quick_read_dimension(o, k) {
+            return Ok(Some(v));
+        }
+    }
     if spl_state_of(o).is_none() {
         return Ok(None);
     }
@@ -353,7 +395,34 @@ fn read_dimension(vm: &mut Vm, o: &Obj, k: &Value) -> VmResult<Option<Value>> {
     Ok(v)
 }
 
+/// Whether none of the methods an `SplObjectStorage`'s array access goes
+/// through is declared by a user class
+/// (`php_spl::observer::read_dimension`'s test).
+fn storage_is_native(o: &Obj) -> bool {
+    let cls = php_vm::object::class_of(o);
+    !is_user_method(cls, "getHash")
+        && !is_user_method(cls, "offsetGet")
+        && !is_user_method(cls, "offsetExists")
+}
+
+/// `ClassHooks::quick_write_dimension`: a plain store from the state
+/// alone (`$ao[$k] = $v`, `$ao[] = $v`, `$fixed[$i] = $v`), no host, no
+/// handler. Not for `$o[$k] = &$v`, and not when a user class declares
+/// `offsetSet()`, which the handler then calls: that is looked at first,
+/// a store cannot be taken back.
+fn quick_write_dimension(o: &Obj, k: Option<&Value>, v: &Value) -> bool {
+    !v.is_reference()
+        && !is_user_method(php_vm::object::class_of(o), "offsetSet")
+        && php_vm::object::internal::<Rc<php_spl::SplObject>, _>(o, |st| {
+            st.quick_dimension_write(k, v)
+        })
+        .unwrap_or(false)
+}
+
 fn write_dimension(vm: &mut Vm, o: &Obj, k: Option<&Value>, v: &Value) -> VmResult<bool> {
+    if quick_write_dimension(o, k, v) {
+        return Ok(true);
+    }
     if spl_state_of(o).is_none() {
         return Ok(false);
     }
@@ -383,7 +452,39 @@ fn write_dimension(vm: &mut Vm, o: &Obj, k: Option<&Value>, v: &Value) -> VmResu
     with_host(vm, |host| h::write_dimension(host, o, k, v.clone()))
 }
 
+/// `ClassHooks::quick_has_dimension`: `isset($ao[$k])`, `empty($ao[$k])`
+/// (also of an `SplFixedArray` or `SplObjectStorage`) from the state
+/// alone, no host, no handler. Not when a user class declares a method
+/// the handler would ask: that is looked at once the state has an
+/// answer, so every other object pays a test of its state's kind and no
+/// more.
+fn quick_has_dimension(o: &Obj, k: &Value, check_empty: bool) -> Option<bool> {
+    let what = if check_empty {
+        php_spl::QuickHas::NotEmpty
+    } else {
+        php_spl::QuickHas::Isset
+    };
+    let (has, storage) = php_vm::object::internal::<Rc<php_spl::SplObject>, _>(o, |st| {
+        match st.quick_has(k, what) {
+            Some(b) => Some((b, false)),
+            None => st.quick_storage_has(k, what).map(|b| (b, true)),
+        }
+    })
+    .flatten()?;
+    let native = if storage {
+        storage_is_native(o)
+    } else {
+        let cls = php_vm::object::class_of(o);
+        let user_get = check_empty && is_user_method(cls, "offsetGet");
+        !user_get && !is_user_method(cls, "offsetExists")
+    };
+    native.then_some(has)
+}
+
 fn has_dimension(vm: &mut Vm, o: &Obj, k: &Value, check_empty: bool) -> VmResult<Option<bool>> {
+    if let Some(has) = quick_has_dimension(o, k, check_empty) {
+        return Ok(Some(has));
+    }
     if spl_state_of(o).is_none() {
         return Ok(None);
     }

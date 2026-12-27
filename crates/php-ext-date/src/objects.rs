@@ -257,24 +257,7 @@ pub(crate) fn sync_interval_props(o: &Obj) {
             write_table_key(o, &keys[K_DATE_STRING], Value::Str(ZStr::from(ds)));
         } else {
             // `date_interval_object_to_hash()`, without the intermediate tree.
-            let r = &iv.rel;
-            #[allow(clippy::cast_precision_loss)]
-            let vals = [
-                Value::Int(r.y),
-                Value::Int(r.m),
-                Value::Int(r.d),
-                Value::Int(r.h),
-                Value::Int(r.i),
-                Value::Int(r.s),
-                Value::Float(r.us as f64 / 1_000_000.0),
-                Value::Int(i64::from(r.invert)),
-                if r.days == php_date::UNSET {
-                    Value::Bool(false)
-                } else {
-                    Value::Int(r.days)
-                },
-                Value::Bool(false),
-            ];
+            let vals = numeric_values(&iv.rel);
             if let Err(vals) = write_numeric_table(o, keys, vals) {
                 for (k, v) in keys.iter().zip(vals) {
                     write_table_key(o, k, v);
@@ -297,10 +280,52 @@ thread_local! {
     };
 }
 
+/// The values of an interval's ten numeric entries, in the order of
+/// their keys ([`KEY_NAMES`]): `date_interval_object_to_hash()`'s.
+#[allow(clippy::cast_precision_loss)]
+fn numeric_values(r: &php_date::RelTime) -> [Value; 10] {
+    [
+        Value::Int(r.y),
+        Value::Int(r.m),
+        Value::Int(r.d),
+        Value::Int(r.h),
+        Value::Int(r.i),
+        Value::Int(r.s),
+        Value::Float(r.us as f64 / 1_000_000.0),
+        Value::Int(i64::from(r.invert)),
+        if r.days == php_date::UNSET {
+            Value::Bool(false)
+        } else {
+            Value::Int(r.days)
+        },
+        Value::Bool(false),
+    ]
+}
+
+/// `date_interval_object_to_hash()`: the interval's entries, each given to
+/// `put` under its interned key, in php-src's order (no intermediate tree,
+/// no key allocated).
+pub(crate) fn interval_entries(iv: &Interval, mut put: impl FnMut(&ZStr, Value)) {
+    KEYS.with(|keys| {
+        if iv.from_string {
+            put(&keys[K_FROM_STRING], Value::Bool(true));
+            let ds = iv.date_string.as_deref().unwrap_or_default();
+            let ds = php_runtime::message::text(ds);
+            put(&keys[K_DATE_STRING], Value::Str(ZStr::from(ds.as_ref())));
+            return;
+        }
+        for (k, v) in keys.iter().zip(numeric_values(&iv.rel)) {
+            put(k, v);
+        }
+    });
+}
+
 /// Fills the numeric entries of an object without declared properties: in
-/// place when its table already holds exactly them, from the template when
-/// it has no table yet. The values come back when the generic per-key path
-/// must run.
+/// place when its table already holds exactly them in their own order
+/// (a table that got one of them first, `$interval->days = 1` before
+/// anything read it, has them in another), from the template when it has
+/// no table yet. The values come back when the generic per-key path must
+/// run.
 fn write_numeric_table(o: &Obj, keys: &[ZStr; 11], vals: [Value; 10]) -> Result<(), [Value; 10]> {
     let d = object::data(o);
     if !d.class.props.is_empty() {
@@ -308,7 +333,12 @@ fn write_numeric_table(o: &Obj, keys: &[ZStr; 11], vals: [Value; 10]) -> Result<
     }
     let mut dynamic = d.dynamic.borrow_mut();
     match dynamic.as_mut() {
-        Some(t) if t.len() == vals.len() && t.get_str(&keys[0]).is_some() => {
+        Some(t)
+            if t.len() == vals.len()
+                && t.keys().zip(&keys[..=K_FROM_STRING]).all(
+                    |(have, want)| matches!(have.kind(), php_runtime::KeyRef::Str(s) if s == want),
+                ) =>
+        {
             for (slot, v) in t.make_mut().values_mut().zip(vals) {
                 slot.set(v);
             }
@@ -602,9 +632,14 @@ pub(crate) fn std_props(o: &Obj) -> ZArray {
 }
 
 /// `update_property()` used by `__unserialize()` to restore custom
-/// properties: mangled private/protected names go to the declared slot.
+/// properties: each written as `zend_update_property()` writes it, from the
+/// scope of a class — a private property's own class (`zend_lookup_class`
+/// of the mangled name's; an unknown class's property is left out), the
+/// object's class for a protected and a public one. So a readonly property
+/// is initialised and a typed one checked as in the class's own code.
 pub(crate) fn restore_property(vm: &mut Vm, o: &Obj, key: &ZStr, v: &Value) -> VmResult<()> {
     let b = key.as_bytes();
+    let cls = object::class_of(o).clone();
     if b.first() == Some(&0) {
         let rest = &b[1..];
         let Some(p) = rest.iter().position(|&c| c == 0) else {
@@ -612,11 +647,15 @@ pub(crate) fn restore_property(vm: &mut Vm, o: &Obj, key: &ZStr, v: &Value) -> V
         };
         let cls_name = &rest[..p];
         let prop = &rest[p + 1..];
-        if cls_name != b"*" && vm.find_class(cls_name).is_none() {
-            return Ok(());
-        }
-        vm.set_property_raw(o, &php_runtime::message::text(prop), v.clone());
-        return Ok(());
+        let scope = if cls_name == b"*" {
+            cls
+        } else {
+            match vm.find_class(cls_name) {
+                Some(c) => c,
+                None => return Ok(()),
+            }
+        };
+        return vm.set_property_scoped(o, &php_runtime::message::text(prop), v.clone(), &scope);
     }
-    vm.set_property(o, &key.to_string_lossy(), v.clone())
+    vm.set_property_scoped(o, &key.to_string_lossy(), v.clone(), &cls)
 }

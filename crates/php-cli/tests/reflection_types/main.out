@@ -1,0 +1,250 @@
+Kä::m $a: ReflectionNamedType | int | false | int | true
+  declared in Kä, has true, null false
+Kä::m $b: ReflectionNamedType | ?int | true | int | true
+  declared in Kä, has true, null true
+Kä::m $c: ReflectionNamedType | string | false | string | true
+  declared in Kä, has true, null false
+Kä::m $d: ReflectionNamedType | array | false | array | true
+  declared in Kä, has true, null false
+Kä::m $e: ReflectionNamedType | bool | false | bool | true
+  declared in Kä, has true, null false
+Kä::m $f: ReflectionNamedType | false | false | false | true
+  declared in Kä, has true, null false
+Kä::m $g: ReflectionNamedType | true | false | true | true
+  declared in Kä, has true, null false
+Kä::m $h: ReflectionNamedType | null | true | null | true
+  declared in Kä, has true, null true
+Kä::m $i: ReflectionNamedType | mixed | true | mixed | true
+  declared in Kä, has true, null true
+Kä::m $j: ReflectionNamedType | float | false | float | true
+  declared in Kä, has true, null false
+Kä::m $k: ReflectionNamedType | callable | false | callable | true
+  declared in Kä, has true, null false
+Kä::m $l: ReflectionNamedType | object | false | object | true
+  declared in Kä, has true, null false
+Kä::m $m: ReflectionNamedType | iterable | false | iterable | true
+  declared in Kä, has true, null false
+Kä::m $n: ReflectionNamedType | ?iterable | true | iterable | true
+  declared in Kä, has true, null true
+Kä::m $o: ReflectionNamedType | Kä | false | Kä | false
+  declared in Kä, has true, null false
+Kä::m $p: ReflectionNamedType | Kä | false | Kä | false
+  declared in Kä, has true, null false
+Kä::m $q: ReflectionNamedType | ?Kä | true | Kä | false
+  declared in Kä, has true, null true
+Kä::m $r: ReflectionNamedType | ?Kä | true | Kä | false
+  declared in Kä, has true, null true
+Kä::m $s: ReflectionUnionType | Kä|int | false | [0 ReflectionNamedType Kä false Kä false] | [1 ReflectionNamedType int false int true]
+  declared in Kä, has true, null false
+Kä::m $t: ReflectionUnionType | string|int | false | [0 ReflectionNamedType string false string true] | [1 ReflectionNamedType int false int true]
+  declared in Kä, has true, null false
+Kä::m $u: ReflectionUnionType | string|int|null | true | [0 ReflectionNamedType string false string true] | [1 ReflectionNamedType int false int true] | [2 ReflectionNamedType null true null true]
+  declared in Kä, has true, null true
+Kä::m $v: ReflectionIntersectionType | IA&IB | false | [0 ReflectionNamedType IA false IA false] | [1 ReflectionNamedType IB false IB false]
+  declared in Kä, has true, null false
+Kä::m $w: ReflectionUnionType | (IA&IB)|Kä | false | [0 ReflectionIntersectionType IA&IB false IA&IB] | [1 ReflectionNamedType Kä false Kä false]
+  declared in Kä, has true, null false
+Kä::m $x: ReflectionUnionType | (IA&IB)|null | true | [0 ReflectionIntersectionType IA&IB false IA&IB] | [1 ReflectionNamedType null true null true]
+  declared in Kä, has true, null true
+Kä::m $y: ReflectionUnionType | Traversable|array | false | [0 ReflectionNamedType Traversable false Traversable false] | [1 ReflectionNamedType array false array true]
+  declared in Kä, has true, null false
+Kä::m $z: ReflectionNamedType | P | false | P | false
+  declared in Kä, has true, null false
+Kä::m $aa: ReflectionNamedType | ?callable | true | callable | true
+  declared in Kä, has true, null true
+Kä::m $ab: ReflectionUnionType | int|float|bool | false | [0 ReflectionNamedType int false int true] | [1 ReflectionNamedType float false float true] | [2 ReflectionNamedType bool false bool true]
+  declared in Kä, has true, null false
+Kä::m $ac: ReflectionNamedType | ?object | true | object | true
+  declared in Kä, has true, null true
+Kä::m $ad: ReflectionUnionType | array|bool | false | [0 ReflectionNamedType array false array true] | [1 ReflectionNamedType bool false bool true]
+  declared in Kä, has true, null false
+Kä::m $ae: ReflectionNamedType | ?bool | true | bool | true
+  declared in Kä, has true, null true
+Kä::m $af: ReflectionUnionType | string|false | false | [0 ReflectionNamedType string false string true] | [1 ReflectionNamedType false false false true]
+  declared in Kä, has true, null false
+Kä::m $ag: ReflectionUnionType | Stringable|string | false | [0 ReflectionNamedType Stringable false Stringable false] | [1 ReflectionNamedType string false string true]
+  declared in Kä, has true, null false
+Kä::m $ah: ReflectionNamedType | ?array | true | array | true
+  declared in Kä, has true, null true
+Kä::m $none: none
+  declared in Kä, has false, null true
+Kä::m $rest: ReflectionNamedType | int | false | int | true
+  declared in Kä, has true, null false
+Kä::m returns: ReflectionNamedType | static | false | static | false
+Kä::v returns: ReflectionNamedType | void | false | void | true
+Kä::n returns: ReflectionNamedType | never | false | never | true
+Kä::s returns: ReflectionNamedType | ?static | true | static | false
+Kä::u returns: ReflectionUnionType | int|false | false | [0 ReflectionNamedType int false int true] | [1 ReflectionNamedType false false false true]
+Kä::ni returns: ReflectionNamedType | ?int | true | int | true
+Kä::k returns: ReflectionNamedType | Kä | false | Kä | false
+Kä::nk returns: ReflectionNamedType | ?Kä | true | Kä | false
+Kä::it returns: ReflectionNamedType | iterable | false | iterable | true
+Kä::nul returns: ReflectionNamedType | null | true | null | true
+Kä::mx returns: ReflectionNamedType | mixed | true | mixed | true
+Kä::sf returns: ReflectionUnionType | Kä|false | false | [0 ReflectionNamedType Kä false Kä false] | [1 ReflectionNamedType false false false true]
+P::p $x: ReflectionNamedType | ?P | true | P | false
+  declared in P, has true, null true
+P::p $y: ReflectionUnionType | P|int | false | [0 ReflectionNamedType P false P false] | [1 ReflectionNamedType int false int true]
+  declared in P, has true, null false
+P::p returns: none
+property pi: ReflectionNamedType | int | false | int | true
+property pk: ReflectionNamedType | ?Kä | true | Kä | false
+property pu: ReflectionUnionType | string|int|null | true | [0 ReflectionNamedType string false string true] | [1 ReflectionNamedType int false int true] | [2 ReflectionNamedType null true null true]
+property px: ReflectionIntersectionType | IA&IB | false | [0 ReflectionNamedType IA false IA false] | [1 ReflectionNamedType IB false IB false]
+property pm: ReflectionNamedType | mixed | true | mixed | true
+property ps: ReflectionNamedType | Kä | false | Kä | false
+property pit: ReflectionNamedType | iterable | false | iterable | true
+property sp: ReflectionNamedType | ?Kä | true | Kä | false
+ff $a: ReflectionNamedType | Kä | false | Kä | false
+NULL
+ff $c: ReflectionNamedType | ?Closure | true | Closure | false
+NULL
+ff $d: ReflectionUnionType | Kä|int|null | true | [0 ReflectionNamedType Kä false Kä false] | [1 ReflectionNamedType int false int true] | [2 ReflectionNamedType null true null true]
+NULL
+ff returns: ReflectionNamedType | ?Kä | true | Kä | false
+strlen $string: ReflectionNamedType | string | false | string | true
+strlen returns: ReflectionNamedType | int | false | int | true
+array_map $callback: ReflectionNamedType | ?callable | true | callable | true
+array_map $array: ReflectionNamedType | array | false | array | true
+array_map $arrays: ReflectionNamedType | array | false | array | true
+array_map returns: ReflectionNamedType | array | false | array | true
+str_replace $search: ReflectionUnionType | array|string | false | [0 ReflectionNamedType array false array true] | [1 ReflectionNamedType string false string true]
+str_replace $replace: ReflectionUnionType | array|string | false | [0 ReflectionNamedType array false array true] | [1 ReflectionNamedType string false string true]
+str_replace $subject: ReflectionUnionType | array|string | false | [0 ReflectionNamedType array false array true] | [1 ReflectionNamedType string false string true]
+str_replace $count: none
+str_replace returns: ReflectionUnionType | array|string | false | [0 ReflectionNamedType array false array true] | [1 ReflectionNamedType string false string true]
+round $num: ReflectionUnionType | int|float | false | [0 ReflectionNamedType int false int true] | [1 ReflectionNamedType float false float true]
+round $precision: ReflectionNamedType | int | false | int | true
+round $mode: ReflectionUnionType | RoundingMode|int | false | [0 ReflectionNamedType RoundingMode false RoundingMode false] | [1 ReflectionNamedType int false int true]
+round returns: ReflectionNamedType | float | false | float | true
+intdiv $num1: ReflectionNamedType | int | false | int | true
+intdiv $num2: ReflectionNamedType | int | false | int | true
+intdiv returns: ReflectionNamedType | int | false | int | true
+array_pop $array: ReflectionNamedType | array | false | array | true
+array_pop returns: ReflectionNamedType | mixed | true | mixed | true
+usort $array: ReflectionNamedType | array | false | array | true
+usort $callback: ReflectionNamedType | callable | false | callable | true
+usort returns: ReflectionNamedType | true | false | true | true
+iterator_to_array $iterator: ReflectionUnionType | Traversable|array | false | [0 ReflectionNamedType Traversable false Traversable false] | [1 ReflectionNamedType array false array true]
+iterator_to_array $preserve_keys: ReflectionNamedType | bool | false | bool | true
+iterator_to_array returns: ReflectionNamedType | array | false | array | true
+max $value: ReflectionNamedType | mixed | true | mixed | true
+max $values: ReflectionNamedType | mixed | true | mixed | true
+max returns: ReflectionNamedType | mixed | true | mixed | true
+json_encode $value: ReflectionNamedType | mixed | true | mixed | true
+json_encode $flags: ReflectionNamedType | int | false | int | true
+json_encode $depth: ReflectionNamedType | int | false | int | true
+json_encode returns: ReflectionUnionType | string|false | false | [0 ReflectionNamedType string false string true] | [1 ReflectionNamedType false false false true]
+number_format $num: ReflectionNamedType | float | false | float | true
+number_format $decimals: ReflectionNamedType | int | false | int | true
+number_format $decimal_separator: ReflectionNamedType | ?string | true | string | true
+number_format $thousands_separator: ReflectionNamedType | ?string | true | string | true
+number_format returns: ReflectionNamedType | string | false | string | true
+in_array $needle: ReflectionNamedType | mixed | true | mixed | true
+in_array $haystack: ReflectionNamedType | array | false | array | true
+in_array $strict: ReflectionNamedType | bool | false | bool | true
+in_array returns: ReflectionNamedType | bool | false | bool | true
+range $start: ReflectionUnionType | string|int|float | false | [0 ReflectionNamedType string false string true] | [1 ReflectionNamedType int false int true] | [2 ReflectionNamedType float false float true]
+range $end: ReflectionUnionType | string|int|float | false | [0 ReflectionNamedType string false string true] | [1 ReflectionNamedType int false int true] | [2 ReflectionNamedType float false float true]
+range $step: ReflectionUnionType | int|float | false | [0 ReflectionNamedType int false int true] | [1 ReflectionNamedType float false float true]
+range returns: ReflectionNamedType | array | false | array | true
+abs $num: ReflectionUnionType | int|float | false | [0 ReflectionNamedType int false int true] | [1 ReflectionNamedType float false float true]
+abs returns: ReflectionUnionType | int|float | false | [0 ReflectionNamedType int false int true] | [1 ReflectionNamedType float false float true]
+array_sum $array: ReflectionNamedType | array | false | array | true
+array_sum returns: ReflectionUnionType | int|float | false | [0 ReflectionNamedType int false int true] | [1 ReflectionNamedType float false float true]
+date $format: ReflectionNamedType | string | false | string | true
+date $timestamp: ReflectionNamedType | ?int | true | int | true
+date returns: ReflectionNamedType | string | false | string | true
+mktime $hour: ReflectionNamedType | int | false | int | true
+mktime $minute: ReflectionNamedType | ?int | true | int | true
+mktime $second: ReflectionNamedType | ?int | true | int | true
+mktime $month: ReflectionNamedType | ?int | true | int | true
+mktime $day: ReflectionNamedType | ?int | true | int | true
+mktime $year: ReflectionNamedType | ?int | true | int | true
+mktime returns: ReflectionUnionType | int|false | false | [0 ReflectionNamedType int false int true] | [1 ReflectionNamedType false false false true]
+implode $separator: ReflectionUnionType | array|string | false | [0 ReflectionNamedType array false array true] | [1 ReflectionNamedType string false string true]
+implode $array: ReflectionNamedType | ?array | true | array | true
+implode returns: ReflectionNamedType | string | false | string | true
+setcookie $name: ReflectionNamedType | string | false | string | true
+setcookie $value: ReflectionNamedType | string | false | string | true
+setcookie $expires_or_options: ReflectionUnionType | array|int | false | [0 ReflectionNamedType array false array true] | [1 ReflectionNamedType int false int true]
+setcookie $path: ReflectionNamedType | string | false | string | true
+setcookie $domain: ReflectionNamedType | string | false | string | true
+setcookie $secure: ReflectionNamedType | bool | false | bool | true
+setcookie $httponly: ReflectionNamedType | bool | false | bool | true
+setcookie returns: ReflectionNamedType | bool | false | bool | true
+password_hash $password: ReflectionNamedType | string | false | string | true
+password_hash $algo: ReflectionUnionType | string|int|null | true | [0 ReflectionNamedType string false string true] | [1 ReflectionNamedType int false int true] | [2 ReflectionNamedType null true null true]
+password_hash $options: ReflectionNamedType | array | false | array | true
+password_hash returns: ReflectionNamedType | string | false | string | true
+random_int $min: ReflectionNamedType | int | false | int | true
+random_int $max: ReflectionNamedType | int | false | int | true
+random_int returns: ReflectionNamedType | int | false | int | true
+fopen $filename: ReflectionNamedType | string | false | string | true
+fopen $mode: ReflectionNamedType | string | false | string | true
+fopen $use_include_path: ReflectionNamedType | bool | false | bool | true
+fopen $context: none
+fopen returns: none
+spl_autoload_register $callback: ReflectionNamedType | ?callable | true | callable | true
+spl_autoload_register $throw: ReflectionNamedType | bool | false | bool | true
+spl_autoload_register $prepend: ReflectionNamedType | bool | false | bool | true
+spl_autoload_register returns: ReflectionNamedType | bool | false | bool | true
+ArrayObject::__construct $array: ReflectionUnionType | object|array | false | [0 ReflectionNamedType object false object true] | [1 ReflectionNamedType array false array true]
+  declared in ArrayObject
+ArrayObject::__construct $flags: ReflectionNamedType | int | false | int | true
+  declared in ArrayObject
+ArrayObject::__construct $iteratorClass: ReflectionNamedType | string | false | string | true
+  declared in ArrayObject
+ArrayObject::__construct returns: none
+ArrayObject::__construct tentatively: none
+DateTime::modify $modifier: ReflectionNamedType | string | false | string | true
+  declared in DateTime
+DateTime::modify returns: none
+DateTime::modify tentatively: ReflectionNamedType | DateTime | false | DateTime | false
+Closure::bind $closure: ReflectionNamedType | Closure | false | Closure | false
+  declared in Closure
+Closure::bind $newThis: ReflectionNamedType | ?object | true | object | true
+  declared in Closure
+Closure::bind $newScope: ReflectionUnionType | object|string|null | true | [0 ReflectionNamedType object false object true] | [1 ReflectionNamedType string false string true] | [2 ReflectionNamedType null true null true]
+  declared in Closure
+Closure::bind returns: ReflectionNamedType | ?Closure | true | Closure | false
+Closure::bind tentatively: none
+Closure::call $newThis: ReflectionNamedType | object | false | object | true
+  declared in Closure
+Closure::call $args: ReflectionNamedType | mixed | true | mixed | true
+  declared in Closure
+Closure::call returns: ReflectionNamedType | mixed | true | mixed | true
+Closure::call tentatively: none
+ReflectionClass::newInstanceArgs $args: ReflectionNamedType | array | false | array | true
+  declared in ReflectionClass
+ReflectionClass::newInstanceArgs returns: none
+ReflectionClass::newInstanceArgs tentatively: ReflectionNamedType | ?object | true | object | true
+Iterator::current returns: none
+Iterator::current tentatively: ReflectionNamedType | mixed | true | mixed | true
+SplObjectStorage::attach $object: ReflectionNamedType | object | false | object | true
+  declared in SplObjectStorage
+SplObjectStorage::attach $info: ReflectionNamedType | mixed | true | mixed | true
+  declared in SplObjectStorage
+SplObjectStorage::attach returns: none
+SplObjectStorage::attach tentatively: ReflectionNamedType | void | false | void | true
+Exception::__construct $message: ReflectionNamedType | string | false | string | true
+  declared in Exception
+Exception::__construct $code: ReflectionNamedType | int | false | int | true
+  declared in Exception
+Exception::__construct $previous: ReflectionNamedType | ?Throwable | true | Throwable | false
+  declared in Exception
+Exception::__construct returns: none
+Exception::__construct tentatively: none
+Kätruefalse?Kä Kätruefalse?Kä Kätruefalse?Kä 
+closure $a: ReflectionNamedType | int | false | int | true
+  declared in Kä
+closure $b: ReflectionNamedType | ?Kä | true | Kä | false
+  declared in Kä
+closure $c: ReflectionUnionType | self|int | false | [0 ReflectionNamedType self false self false] | [1 ReflectionNamedType int false int true]
+  declared in Kä
+closure returns: ReflectionNamedType | ?static | true | static | false
+Error: Internal error: Failed to retrieve the reflection object
+Error: Internal error: Failed to retrieve the reflection object
+Error: Internal error: Failed to retrieve the reflection object
+Error: Internal error: Failed to retrieve the reflection object
+end

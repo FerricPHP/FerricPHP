@@ -1,0 +1,529 @@
+
+Deprecated: Return type of MyIt::key(): mixed should either be compatible with ArrayIterator::key(): string|int|null, or the #[\ReturnTypeWillChange] attribute should be used to temporarily suppress the notice in foreach.php on line 120
+--- ArrayObject by value, keys, empty
+  0 => 10
+  'a' => 20
+  5 => 30
+  7 => 40
+  8 => NULL
+  9 => 1.5
+  10 => true
+  11 => array (
+  0 => 1,
+  1 => 2,
+)
+  10
+  20
+  30
+  40
+  null
+  1.5
+  true
+  [1,2]
+--- ArrayObject by reference
+array(3) {
+  [0]=>
+  int(10)
+  [1]=>
+  int(20)
+  [2]=>
+  int(30)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+array(3) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(3)
+  [2]=>
+  int(4)
+}
+--- ArrayObject: elements that are references
+int(1)
+int(1)
+  0=1
+  1=2
+int(99)
+--- ArrayObject: writes during the loop
+  0=1
+  1=two
+  3=4
+int(3)
+  a=1
+  c=3
+  d=4
+  'b' => 2
+  'c' => 3
+  'd' => 4
+  0=1
+  y=Y
+  0=3
+  2=2
+  0=3
+  1
+  2
+  3
+  4
+  5
+  6
+  7
+--- ArrayObject: the array shared with a variable
+array(6) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  int(1)
+  [4]=>
+  int(2)
+  [5]=>
+  int(3)
+}
+array(3) {
+  [0]=>
+  int(-1)
+  [1]=>
+  int(-2)
+  [2]=>
+  int(-3)
+}
+bool(false)
+--- ArrayObject: nested loops and loops left early
+  11  12  13
+  21  22  23
+  31  32  33
+  again 1
+  again 2
+  again 3
+int(1)
+int(2)
+bool(true)
+  11  12  13
+bool(false)
+bool(false)
+NULL
+NULL
+--- ArrayIterator
+  'x' => 1
+  'y' => 2
+  0 => 3
+  x=1
+  y=2
+  0=3
+  z=26
+array(4) {
+  ["x"]=>
+  string(3) "<1>"
+  ["y"]=>
+  string(3) "<2>"
+  [0]=>
+  string(3) "<3>"
+  ["z"]=>
+  string(4) "<26>"
+}
+  x
+string(1) "x"
+string(3) "<3>"
+  x  y  0  z
+  0=1
+  1=2
+  3=4
+  0=1
+  3=4
+
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in foreach.php on line 90
+  0 => 5
+  1 => 6
+
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in foreach.php on line 92
+  0 => 5
+  1 => 6
+  0:1
+  1:[2,3] children
+  2:4
+--- ArrayObject over objects
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in foreach.php on line 100
+  'a' => 1
+  'd' => 4
+
+Deprecated: Creation of dynamic property P::$e is deprecated in foreach.php on line 102
+  a=1
+  e=5
+object(P)#6 (4) {
+  ["a"]=>
+  string(2) "a!"
+  ["b":protected]=>
+  int(2)
+  ["c":"P":private]=>
+  int(3)
+  ["e"]=>
+  string(2) "e!"
+}
+  p=1
+  q=2
+  r=3
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in foreach.php on line 109
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in foreach.php on line 109
+  0 => 1
+  1 => 2
+--- Subclasses with methods of their own
+  current()
+  key()
+  'k0' => 'A'
+  current()
+  key()
+  'k1' => 'B'
+  current()
+  A
+  current()
+  B
+  0 => 1
+  next()
+  2 => 3
+  next()
+  4 => 5
+  next()
+  0 => 1
+  1 => 2
+  rewind()
+  1 => 2
+  2 => 3
+  getIterator()
+  0 => 'mine'
+  current()
+  key()
+  'k0' => 'A'
+  current()
+  key()
+  'k1' => 'B'
+  0 => 1
+  1 => 2
+  2 => 3
+  'x' => 1
+  0=1
+  caught at 1
+--- Loop variables that are not plain
+  1,2
+  3,4
+  0:1
+  1:3
+object(stdClass)#10 (2) {
+  ["v"]=>
+  array(2) {
+    [0]=>
+    int(3)
+    [1]=>
+    int(4)
+  }
+  ["k"]=>
+  int(1)
+}
+array(2) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(1)
+}
+array(2) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+}
+int(2)
+string(2) "kk"
+  0=1
+  1=2
+  0=NULL
+  1=NULL
+  0='q'
+--- Destructors and the loop variable
+  at 0
+  unset 0
+  after
+  ~D1
+  loop variable unset
+  ~D2
+  gone
+  in
+  out
+  ~D3
+--- SplFixedArray
+  0 => 1
+  1 => 'two'
+  2 => NULL
+  3 => array (
+  0 => 4,
+)
+  4 => 5.5
+  0 => NULL
+  1 => NULL
+  0=1
+  1="TWO"
+  2=null
+  0=1
+  1="TWO"
+  2=null
+  3=null
+  4=null
+  5="late"
+int(36)
+  An iterator cannot be used with foreach by reference
+  0  1  2  3  4  5
+  at 0
+  cleared 0
+  ~D10
+  at 1
+  cleared 1
+  ~D11
+  at 2
+  cleared 2
+  0 => 'a'
+  1 => 'b'
+  getIterator()
+  0 => 'own'
+string(16) "InternalIterator"
+bool(true)
+int(0)
+  0  1  2
+--- SplDoublyLinkedList, SplQueue, SplStack
+  0 => 1
+  1 => 'b'
+  2 => NULL
+  3 => array (
+  0 => 3,
+)
+  3 => array (
+  0 => 3,
+)
+  2 => NULL
+  1 => 'b'
+  0 => 1
+  2 => 3
+  1 => 2
+  0 => 1
+  0 => 'a'
+  1 => 'b'
+  2 => 'c'
+  0=a
+  1=b
+  2=c
+  3=d
+  0=a
+  1=b
+  2=c
+  3=d
+  0=b
+  1=d
+  0=b
+int(0)
+
+bool(false)
+int(0)
+NULL
+  0=1
+int(0)
+  0=1 left 3
+  0=2 left 2
+  0=3 left 1
+int(0)
+  at 0: 20, left 3
+  ~D20
+  at 0: 21, left 2
+  ~D21
+  at 0: 22, left 1
+  loop done
+  ~D22
+  at 1: 31, left 2
+  ~D31
+  at 0: 30, left 1
+  ~D30
+int(0)
+  1=2
+  0=1
+  An iterator cannot be used with foreach by reference
+  0 => '[1]'
+  1 => '[2]'
+  0 => 1
+--- SplObjectStorage
+  0 => stdClass#1
+  1 => stdClass#2
+  2 => stdClass#3
+  0: #1 = A key 0 info A
+  1: #2 = B key 1 info B
+  2: #3 = C key 2 info C
+  11  12  13
+int(1)
+int(2)
+bool(true)
+int(3)
+bool(false)
+  Called current() on invalid iterator
+  0: #1
+
+Deprecated: Method SplObjectStorage::detach() is deprecated since 8.5, use method SplObjectStorage::offsetUnset() instead in foreach.php on line 262
+  1: #3
+int(2)
+  0: #2
+
+Deprecated: Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead in foreach.php on line 264
+
+Deprecated: Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead in foreach.php on line 264
+  1: #3
+  2: #4
+  3: #5
+  0: #2
+  1: #3
+  2: #4
+  3: #5
+  0: #2
+int(0)
+  0: #1
+  1: #2
+  info0
+  info1
+  0: #1
+  1: #2
+  An iterator cannot be used with foreach by reference
+  at 0
+
+Deprecated: Method SplObjectStorage::detach() is deprecated since 8.5, use method SplObjectStorage::offsetUnset() instead in foreach.php on line 275
+  detached
+  ~D40
+  after, 1
+  ~D41
+  current()
+  0 => stdClass#1
+  next()
+  current()
+  1 => stdClass#2
+  next()
+  100 => stdClass#1
+  101 => stdClass#2
+  #1
+  #2
+  0 => stdClass#1
+  1 => stdClass#2
+  0 => stdClass#7
+  1 => stdClass#8
+  0 => stdClass#1
+  {"a":0,"b":0} => {"a":1,"b":3}
+  {"a":1,"b":1} => {"a":2,"b":4}
+--- Heaps and priority queues
+  2=1 left 3
+  1=3 left 2
+  0=5 left 1
+int(0)
+  2 => 'c'
+  1 => 'b'
+  0 => 'a'
+  2 => 'hi'
+  1 => 'mid'
+  0 => 'lo'
+  1 => {"data":"y","priority":3}
+  0 => {"data":"x","priority":2}
+  cmp
+  cmp
+  2 => 1
+  cmp
+  cmp
+  1 => 2
+  0 => 3
+  1
+  1
+  2
+  3
+  9
+  An iterator cannot be used with foreach by reference
+--- The same iterator walked again
+  0=1  1=2  2=3  3=4
+int(3)
+  a=1  b=2
+  c=3  d=4  e=5
+string(1) "d"
+  c=3  1=8
+
+Deprecated: ArrayObject::exchangeArray(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in foreach.php on line 343
+  p=P  q=Q
+  p=P  q=Q
+  0=1  1=2
+  0=1
+Deprecated: ArrayObject::exchangeArray(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in foreach.php on line 351
+  q=Q
+Deprecated: ArrayObject::exchangeArray(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in foreach.php on line 351
+
+  11  12  13  21  22  23  31  32  33
+int(3)
+bool(false)
+bool(false)
+  0=1  1=2
+  0=late
+  x=1
+  0=1  1=2  2=3
+  0=a  1=b  2=c
+  Iterators' LIFO/FIFO modes for SplStack/SplQueue objects are frozen
+  2=c  1=b  0=a
+  0=a  1=b  2=c
+  0=#1  1=#2  2=#3
+  0=#1
+int(0)
+  1=1  1=1  0=2
+--- Other ways to walk them
+array(2) {
+  ["a"]=>
+  int(1)
+  [0]=>
+  int(2)
+}
+int(3)
+int(2)
+int(2)
+bool(false)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+int(2)
+2,4,6
+int(3)
+int(2)
+int(1)
+int(2)
+--- Exceptions in the body, and long loops
+  stop at 2
+  1  2  3
+int(9000000)
+int(4501500)
+int(3000)
+int(9000000)
+int(9000000)
+int(9000000)
+int(0)
+done

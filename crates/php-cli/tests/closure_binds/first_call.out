@@ -1,0 +1,44 @@
+-- closures
+plain: [42]
+defaults: [[1,"d",[]]]
+by reference: [6,6]
+type error: TypeError: {closure:first_call.php:33}(): Argument #1 ($x) must be of type int, string given, called in first_call.php on line 34
+too few: ArgumentCountError: Too few arguments to function {closure:first_call.php:35}(), 1 passed in first_call.php on line 36 and exactly 2 expected
+extra args: [[1,2,3]]
+named: ["X-Y"]
+unpacked: [{"0":1,"1":2,"k":3}]
+static arrow: ["s!"]
+-- scopes
+method closure: ["private"]
+static closure: ["static private\/Child"]
+arrow: ["private+"]
+generator: [["private0","private1","private2"]]
+bound: ["elsewhere"]
+rebound: ["private","private"]
+unbound: ["no this"]
+made in call: ["Child\/Child\/Child"]
+-- not closures of user code
+invokable: ["invoked none","invoked x"]
+builtin first-class: [4]
+fromCallable builtin: ["abab"]
+fromCallable method: ["invoked m"]
+first-class invokable: ["invoked fc"]
+name: ["UP"]
+array callable: ["invoked arr"]
+bad name: Error: Call to undefined method Scoped::class()
+null: Error: Value of type null is not callable
+int: Error: Value of type int is not callable
+object: Error: Object of type stdClass is not callable
+-- references and conversions
+reference: ["ref 1"]
+converted: [8,true]
+static count: [["a",1],["b",2]]
+clone: [["c",3],["d",3]]
+two of one declaration: [2,11,false]
+recursive: [55]
+throws: LogicException: thrown inside
+
+Deprecated: Function {closure:first_call.php:88}() is deprecated, old in first_call.php on line 89
+deprecated: ["deprecated ran"]
+made and called in a loop: [[0,1,4]]
+done

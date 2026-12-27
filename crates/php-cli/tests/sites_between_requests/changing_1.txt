@@ -1,0 +1,2 @@
+<?php
+class Changing { public $first = 'f1'; public $second = 's1'; function get() { return 'get1'; } }

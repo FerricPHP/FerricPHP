@@ -377,6 +377,7 @@ pub struct FirstMatch<R> {
 /// `None` means the call was not handled (no match data could be made, or
 /// PCRE2 reported a match that ends before it starts): run
 /// [`match_one_spans`], which reports those in full.
+#[inline]
 pub fn match_first<R>(
     re: &Regex,
     cfg: &MatchConfig,
@@ -483,6 +484,74 @@ pub fn match_all_spans<'s>(
     match_impl(re, cfg, subject, capture, true, flags, offset)
 }
 
+/// The matching loop of a `preg_match_all()` without flags and offset:
+/// appends the offsets of every match to `flat`, two for each of the
+/// pattern's groups (`PCRE2_UNSET` for one that did not take part, see
+/// [`flat_span`]). Returns the number of matches and the error that ended
+/// them. `None` when [`match_all_spans`] has to be asked (which starts
+/// over): a `(*MARK)` name, or a match that ends before it starts.
+pub fn match_all_flat(
+    re: &Regex,
+    cfg: &MatchConfig,
+    subject: &[u8],
+    flat: &mut Vec<usize>,
+) -> Option<(usize, PregError)> {
+    let width = 2 * (re.capture_count() + 1);
+    let mut matched = 0usize;
+    let mut ex = Exec::new(re, cfg, subject)?;
+    let mut pos = 0;
+    let mut count = ex.run(pos, ex.first_options(pos));
+    loop {
+        if count < 0 {
+            return Some((matched, end_of_matches(count)));
+        }
+        loop {
+            let (s, e) = ex.span();
+            if e < s || ex.has_mark() {
+                return None;
+            }
+            matched += 1;
+            let n = 2 * pairs(count, width / 2);
+            flat.extend_from_slice(&ex.ov()[..n]);
+            if n < width {
+                flat.resize(flat.len() + width - n, engine::PCRE2_UNSET);
+            }
+            pos = e;
+            if e != s {
+                break;
+            }
+            // After an empty match: one here that is not empty, or on by a
+            // character.
+            count = ex.retry_not_empty(pos);
+            if count < 0 {
+                if count != engine::PCRE2_ERROR_NOMATCH || pos >= subject.len() {
+                    return Some((matched, end_of_matches(count)));
+                }
+                pos += ex.unit_length(pos);
+                break;
+            }
+        }
+        count = ex.next(pos);
+    }
+}
+
+/// What a negative result of PCRE2 ends the matches with.
+fn end_of_matches(count: i32) -> PregError {
+    if count == engine::PCRE2_ERROR_NOMATCH {
+        PregError::NoError
+    } else {
+        PregError::from_pcre2(count)
+    }
+}
+
+/// Group `i` of the match `m` ([`match_all_flat`]'s offsets of one match),
+/// as [`MatchRef::span`].
+#[inline]
+pub fn flat_span(m: &[usize], i: usize) -> Option<(usize, usize)> {
+    let s = m[2 * i];
+    (s != engine::PCRE2_UNSET).then(|| (s, m[2 * i + 1]))
+}
+
 /// Port of `php_pcre_match_impl` (the matching loop; arrays are built by
 /// [`MatchSpans::into_outcome`]).
 #[allow(clippy::too_many_lines)]
@@ -547,12 +616,6 @@ fn match_impl<'s>(
         return spans;
     };
 
-    if global && capture {
-        // Room for the first matches, so the vectors do not regrow one
-        // doubling at a time.
-        spans.ov.reserve(num_subpats.saturating_mul(2 * 8).min(256));
-        spans.recorded.reserve(8);
-    }
     let mut pos = start;
     let mut count = ex.run(pos, ex.first_options(pos));
 
@@ -585,6 +648,13 @@ fn match_impl<'s>(
                             mark: ex.mark(),
                         });
                         break 'outer;
+                    }
+                    if spans.recorded.is_empty() {
+                        // Room for the first matches, so the vectors do not
+                        // regrow one doubling at a time (none for a subject
+                        // without a match).
+                        spans.ov.reserve(num_subpats.saturating_mul(2 * 8).min(256));
+                        spans.recorded.reserve(8);
                     }
                     let at = spans.ov.len();
                     spans.ov.extend_from_slice(ov);

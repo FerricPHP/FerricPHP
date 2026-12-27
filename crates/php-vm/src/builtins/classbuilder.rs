@@ -681,6 +681,7 @@ impl ClassBuilder {
                 {
                     cflag |= cflags::HAS_ANCESTOR_PRIVATE;
                 }
+                cflag |= p.flags & (cflags::NATIVE_STATE | cflags::NO_CLONE);
             }
             Class {
                 lc_name: name.to_ascii_lowercase(),
@@ -699,6 +700,7 @@ impl ClassBuilder {
                 method_order: order,
                 reflection_methods: std::cell::OnceCell::new(),
                 implicit_abstract: std::cell::OnceCell::new(),
+                method_statics: std::cell::OnceCell::new(),
                 magic,
                 defaults: crate::class::ResetCell::new(None),
                 defaults_raw: Cell::new((std::ptr::null(), 0, false)),

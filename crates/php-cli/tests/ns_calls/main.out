@@ -1,0 +1,53 @@
+-- declared when the op runs, under the lower-case name
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+App\Util\helper:h App\Util\helper:1 App\Util\MixedCase App\Util\MixedCase App\Util\helper:2
+-- the namespace's function, else the global one
+ns:cba cba 4 2 X ns:ed
+glob(1,2) glob() glob(3) top_level top_level
+-- a site keeps the function it found first
+Abc Xyz Abc Xyz Abc Xyz mine:new
+-- undefined, then declared
+Error: Call to undefined function App\Util\later()
+Error: Call to undefined function App\Util\later()
+later:3
+Call to undefined function Nope_Global()
+Call to undefined function App\Util\Sub\nope()
+-- by name
+App\Util\MixedCase App\Util\helper:g App\Util\helper:2 App\Util\helper:h cba
+bool(false)
+bool(true)
+bool(false)
+-- declared inside a function
+bool(false)
+inner inner inner
+-- arguments by reference through either name
+1,2,3,4,5 bc,c
+-- what is declared
+app\util\strrev
+app\util\at_site
+app\util\outer
+app\util\add_one
+app\util\helper
+app\util\mixedcase
+top_level
+glob_helper
+app\util\ucfirst
+app\util\later
+app\util\inner
+App\Util\MixedCase MixedCase App\Util
+Glob_Helper
