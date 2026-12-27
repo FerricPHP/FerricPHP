@@ -4,27 +4,43 @@
 //! of ours makes up for it:
 //!
 //! * [`extend`] hides the tables the engine keeps for `AUTOINCREMENT` from
-//!   `sqlite_schema`.
+//!   `sqlite_schema`, and stands in for the modules it lacks (full-text
+//!   search, R*Tree), so that the other tables of such a file can be used.
 //! * [`instead`] gives the SQL to run in place of a statement.
 
 use crate::ffi::step_blocking;
 use std::sync::Arc;
 use turso_core as tc;
 use turso_core::native_ext::{
-    ConstraintInfo, ConstraintUsage, IndexInfo, OrderByInfo, VirtualTable, VirtualTableCursor,
-    VirtualTableModule,
+    ConstraintInfo, ConstraintUsage, IndexInfo, OrderByInfo, VTabKind, VirtualTable,
+    VirtualTableCursor, VirtualTableModule,
 };
 use turso_core::types::IOResultOr;
-use turso_core::{IOResult, Numeric};
+use turso_core::{IOResult, LimboError, Numeric};
 use turso_ext::ResultCode;
 
 /// The start of the names of the engine's own tables.
 const INTERNAL: &str = "__turso_internal_";
 
+/// The modules of `SQLite` the engine has not.
+const MISSING: [&str; 8] = [
+    "fts3",
+    "fts4",
+    "fts4aux",
+    "fts5",
+    "fts5vocab",
+    "geopoly",
+    "rtree",
+    "rtree_i32",
+];
+
 /// Adds the tables of this module to those of a database.
 pub(crate) fn extend(mut options: tc::OpenOptions) -> tc::OpenOptions {
     for name in ["sqlite_schema", "sqlite_master"] {
         options = options.table_overlay(name, SchemaModule);
+    }
+    for name in MISSING {
+        options = options.native_module(name, VTabKind::VirtualTable, MissingModule(name));
     }
     options
 }
@@ -157,6 +173,76 @@ impl VirtualTableCursor for SchemaCursor {
     }
 }
 
+/// A module the engine has not: its tables are in the schema, and any use of
+/// one says so.
+#[derive(Debug)]
+struct MissingModule(&'static str);
+
+fn no_such_module(name: &str) -> String {
+    format!("no such module: {name}")
+}
+
+impl VirtualTableModule for MissingModule {
+    type Table = MissingTable;
+
+    /// The arguments that are not options name the columns.
+    fn schema(&self, args: &[tc::Value]) -> tc::Result<String> {
+        let mut names: Vec<String> = Vec::new();
+        for i in 0..args.len() {
+            let arg = text(args, i).trim();
+            let name = match tokens(arg.as_bytes()).first() {
+                Some(t) if !arg.contains('=') => t.name(arg.as_bytes()),
+                _ => continue,
+            };
+            if !name.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                names.push(name);
+            }
+        }
+        if names.is_empty() {
+            names.push("content".to_string());
+        }
+        let columns: Vec<String> = names.iter().map(|n| quoted(n)).collect();
+        Ok(format!("CREATE TABLE x({})", columns.join(", ")))
+    }
+
+    fn create(&self, _args: &[tc::Value]) -> tc::Result<MissingTable> {
+        Ok(MissingTable(self.0))
+    }
+}
+
+#[derive(Debug)]
+struct MissingTable(&'static str);
+
+impl VirtualTable for MissingTable {
+    type Cursor = SchemaCursor;
+
+    fn open(&self, _conn: Arc<tc::Connection>) -> tc::Result<SchemaCursor> {
+        Err(LimboError::SqlError(no_such_module(self.0)))
+    }
+
+    fn best_index(
+        &self,
+        constraints: &[ConstraintInfo],
+        _order_by: &[OrderByInfo],
+    ) -> Result<IndexInfo, ResultCode> {
+        Ok(every_row(constraints))
+    }
+
+    fn rename(&mut self, _name: &str) -> tc::Result<()> {
+        Err(LimboError::SqlError(no_such_module(self.0)))
+    }
+
+    /// Dropping the table alone would leave the tables it keeps its data in.
+    fn destroy(&mut self) -> tc::Result<()> {
+        Err(LimboError::SqlError(no_such_module(self.0)))
+    }
+}
+
+/// `name` as a quoted SQL name.
+pub(crate) fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
 /// A token of an SQL text: a word, a number or a quoted text as a whole,
 /// anything else byte by byte. Whitespace and comments are left out.
 #[derive(Debug, Clone, Copy)]
@@ -251,6 +337,8 @@ pub(crate) trait Settings {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Instead {
     Sql(String),
+    /// The error preparing it gives.
+    Error(String),
 }
 
 /// What to run in place of the first statement of `sql`, and that
@@ -261,7 +349,7 @@ pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize
         .windows(FUNCTION.len())
         .any(|w| w.eq_ignore_ascii_case(FUNCTION));
     let first = sql.iter().find(|b| !b.is_ascii_whitespace())?;
-    if !functions && !matches!(first.to_ascii_lowercase(), b'p' | b'-' | b'/') {
+    if !functions && !matches!(first.to_ascii_lowercase(), b'p' | b'c' | b'-' | b'/') {
         return None;
     }
     let tokens = tokens(sql);
@@ -272,6 +360,8 @@ pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize
     };
     let made = if body.first()?.is(sql, "pragma") {
         pragma(conn, sql, &body[1..])
+    } else if body[0].is(sql, "create") {
+        create(sql, body)
     } else if functions {
         pragma_functions(sql, body)
     } else {
@@ -324,6 +414,18 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
         _ => return None,
     };
     Some(Instead::Sql(made))
+}
+
+fn create(sql: &[u8], tokens: &[Token]) -> Option<Instead> {
+    if tokens.get(1)?.is(sql, "virtual") {
+        let using = tokens.iter().position(|t| t.is(sql, "using"))?;
+        let module = tokens.get(using + 1)?.name(sql);
+        return MISSING
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case(&module))
+            .then(|| Instead::Error(no_such_module(&module)));
+    }
+    None
 }
 
 /// A query with `pragma_table_list` without the engine's own tables.
@@ -399,7 +501,7 @@ mod tests {
     fn sql(conn: &Conn, given: &str) -> String {
         match run(conn, given) {
             Some((Instead::Sql(s), _)) => s,
-            None => String::new(),
+            other => format!("{other:?}"),
         }
     }
 
@@ -418,6 +520,15 @@ mod tests {
         let c = Conn;
         let text = "/* ; */ PRAGMA auto_vacuum='1' ; SELECT 1";
         assert_eq!(run(&c, text).map(|(_, n)| n), Some(text.len() - 9));
+    }
+
+    #[test]
+    fn create_statements() {
+        let c = Conn;
+        assert_eq!(
+            run(&c, "create virtual table if not exists f using FTS5(a)").map(|(i, _)| i),
+            Some(Instead::Error("no such module: FTS5".to_string()))
+        );
     }
 
     #[test]

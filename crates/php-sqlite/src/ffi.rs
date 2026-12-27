@@ -2081,8 +2081,13 @@ impl Connection {
         self.authorize(sql)?;
         if let Some((instead, used)) = compat::instead(self, sql) {
             self.set_error(SQLITE_OK, None);
-            let Instead::Sql(sql) = instead;
-            return self.prepare_internal(&sql).map(|s| (Some(s), used));
+            return match instead {
+                Instead::Sql(sql) => self.prepare_internal(&sql).map(|s| (Some(s), used)),
+                Instead::Error(message) => {
+                    self.set_error(SQLITE_ERROR, Some(message.into_bytes()));
+                    Err(SQLITE_ERROR)
+                }
+            };
         }
         let (prepared, used) = {
             let _busy = BusyGuard::new(&self.busy);

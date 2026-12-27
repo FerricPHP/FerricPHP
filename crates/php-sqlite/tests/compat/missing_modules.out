@@ -1,0 +1,12 @@
+fts3: row 3 xxx
+f f_content f_segdir f_segments sqlite_autoindex_f_segdir_1 t u
+6 sound 0101
+fts4: row 3 xxx
+f f_content f_docsize f_segdir f_segments f_stat sqlite_autoindex_f_segdir_1 t u
+6 sound 0101
+fts5: row 3 xxx
+f f_config f_content f_data f_docsize f_idx t u
+6 sound 0101
+rtree: row 3 xxx
+r r_node r_parent r_rowid t u
+6 sound 0101
