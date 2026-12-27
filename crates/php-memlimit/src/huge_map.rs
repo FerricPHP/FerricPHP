@@ -506,38 +506,46 @@ mod tests {
 
     #[test]
     fn grows_in_place_only_into_free_pages() {
-        // SAFETY: the block is used within its size and released once; the
-        // guard page is a mapping of this test's own.
-        unsafe {
-            let p = alloc(3 * M, global_owner());
-            assert!(!p.is_null());
-            // A page mapped right after the block, unless something is
-            // there already: either way the pages after it are not free.
-            let after = p.add(3 * M);
-            let guard = libc::mmap(
-                after.cast(),
-                PAGE_SIZE,
-                libc::PROT_READ,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE,
-                -1,
-                0,
-            );
-            assert!(
-                !grow_in_place(p, 3 * M, 3 * M + 1),
-                "the next page is taken"
-            );
-            assert!(grow_in_place(p, 3 * M, 3 * M), "no new page");
-            if guard == libc::MAP_FAILED {
-                dealloc(p, 3 * M);
-            } else {
+        // The tests beside this one map and unmap pages too. Where one of them
+        // has the page after the block, or takes it in between, nothing can
+        // be said: the next block is tried, elsewhere, as this one is kept.
+        let mut kept = Vec::new();
+        let grown = (0..50).any(|_| {
+            // SAFETY: the block is used within its size and released once; the
+            // guard page is a mapping of this test's own.
+            unsafe {
+                let p = alloc(3 * M, global_owner());
+                assert!(!p.is_null());
+                let after = p.add(3 * M);
+                let guard = libc::mmap(
+                    after.cast(),
+                    PAGE_SIZE,
+                    libc::PROT_READ,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE,
+                    -1,
+                    0,
+                );
+                assert!(grow_in_place(p, 3 * M, 3 * M), "no new page");
+                if guard == libc::MAP_FAILED {
+                    kept.push((p, 3 * M));
+                    return false;
+                }
                 assert_eq!(guard.cast(), after);
+                assert!(
+                    !grow_in_place(p, 3 * M, 3 * M + 1),
+                    "the next page is taken"
+                );
                 libc::munmap(guard, PAGE_SIZE);
-                // No one maps a single page here meanwhile: one page more
-                // fits.
-                assert!(grow_in_place(p, 3 * M, 3 * M + 1));
-                dealloc(p, 3 * M + 1);
+                let grown = grow_in_place(p, 3 * M, 3 * M + 1);
+                kept.push((p, 3 * M + usize::from(grown)));
+                grown
             }
+        });
+        for (p, size) in kept {
+            // SAFETY: the block is this test's, of that size, released once.
+            unsafe { dealloc(p, size) };
         }
+        assert!(grown, "one page more fits where the next page is free");
     }
 
     #[test]
