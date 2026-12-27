@@ -9568,8 +9568,16 @@ impl DeepRelease {
             let data = t.data.as_ptr();
             let (block, layout, step) = if t.flags & PACKED != 0 {
                 (data.sub(8), packed_layout(cap), 16)
+            } else if unexpected(t.flags & KEYED != 0) {
+                let real_cap = t.keyed_real_cap();
+                (
+                    data.sub(8 + real_cap as usize * 4),
+                    keyed_layout(real_cap),
+                    32,
+                )
             } else {
-                (data.sub(cap as usize * 4), hash_layout(cap), 32)
+                let real_cap = t.mask.wrapping_neg();
+                (data.sub(real_cap as usize * 4), hash_layout(real_cap), 32)
             };
             if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
                 let keys = t.flags & (PACKED | STATIC_KEYS) == 0;
@@ -9603,8 +9611,11 @@ impl HashTable {
         let data = self.data.as_ptr();
         let (start, step) = if self.flags & PACKED != 0 {
             (8, 16)
+        } else if unexpected(self.flags & KEYED != 0) {
+            // SAFETY: `KEYED` is set, so the table owns a `keyed_alloc` block.
+            (8 + unsafe { self.keyed_real_cap() } as usize * 4, 32)
         } else {
-            (self.cap as usize * 4, 32)
+            (self.mask.wrapping_neg() as usize * 4, 32)
         };
         crate::hint::prefetch(data.wrapping_sub(start));
         for line in (0..(self.used as usize * step).min(256)).step_by(64) {
