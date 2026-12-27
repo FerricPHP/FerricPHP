@@ -14895,9 +14895,8 @@ fn first_lambda<'a>(
     if in_table {
         oa.lambdas.set(functions.as_ptr());
         // SAFETY: a closure's data lives as long as its op array.
-        if let Some(crate::func::Func::User(u)) =
-            unsafe { oa.closure_data.as_ref() }.map(|d| &d.func)
-        {
+        let closure_data = unsafe { oa.closure_data.as_ref() };
+        if let Some(crate::func::Func::User(u)) = closure_data.map(|d| &d.func) {
             if let Some(base) = u.zend_op_array() {
                 base.lambdas.set(functions.as_ptr());
             }

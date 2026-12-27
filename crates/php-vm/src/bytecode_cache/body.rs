@@ -291,9 +291,9 @@ impl UnaskedCell {
     fn take(&self) -> Option<Unasked> {
         let p = self.0.take()?;
         Some(match NonZeroUsize::new(p.addr().get() & !Self::MADE) {
-            // SAFETY: with the bit, the box `put` was given of an `OpArray`,
-            // whose address is `at`; the word owned it and is empty now.
             Some(at) if at != p.addr() => {
+                // SAFETY: with the bit, the box `put` was given of an `OpArray`,
+                // whose address is `at`; the word owned it and is empty now.
                 Unasked::Made(unsafe { Box::from_raw(p.with_addr(at).cast().as_ptr()) })
             }
             // SAFETY: as above, without the bit: that of a `Stored`.

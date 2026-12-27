@@ -1933,10 +1933,8 @@ mod tests {
             let first = heap.first.load(Relaxed).cast::<libc::c_void>();
             let mut pages = [0u8; PAGES];
             // SAFETY: the first chunk is mapped, one byte for each page.
-            assert_eq!(
-                unsafe { libc::mincore(first, PAGES * PAGE_SIZE, pages.as_mut_ptr()) },
-                0
-            );
+            let rc = unsafe { libc::mincore(first, PAGES * PAGE_SIZE, pages.as_mut_ptr()) };
+            assert_eq!(rc, 0);
             pages.iter().filter(|&&p| p & 1 != 0).count()
         };
         // SAFETY: this thread owns `heap`, here and below.
