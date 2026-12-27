@@ -42,24 +42,20 @@
     non_snake_case,
     non_upper_case_globals,
     missing_debug_implementations,
-    missing_docs,
-    dead_code
+    missing_docs
 )]
 
 // Public ABI compatibility layer
-pub mod abi;
+pub(crate) mod abi;
 
 // libxml2 implementation
-pub mod xml;
+pub(crate) mod xml;
 
 // libxslt implementation
-pub mod xslt;
+pub(crate) mod xslt;
 
 // EXSLT implementation
-pub mod exslt;
-
-// Compatibility profiles and historical behavior
-pub mod compatibility;
+pub(crate) mod exslt;
 
 // Phase 0: ABI re-exports will be populated when types are defined.
 // The `allow(unused_imports)` is intentional — these will be used in Phase 1+.
@@ -69,8 +65,6 @@ use abi::allocator::*;
 use abi::callbacks::*;
 #[allow(unused_imports)]
 use abi::constants::*;
-#[allow(unused_imports)]
-use abi::ownership::*;
 #[allow(unused_imports)]
 use abi::structs::*;
 #[allow(unused_imports)]
@@ -94,14 +88,6 @@ pub(crate) fn c_heap<R>(f: impl FnOnce() -> R) -> R {
     php_memlimit::uncounted(f)
 }
 
-/// The full version string of the libxml-rs crate (from Cargo.toml).
-pub const LIBXML_RS_VERSION: &str = "0.1.0-alpha.60";
 
-/// Major version number of libxml-rs.
-pub const LIBXML_RS_VERSION_MAJOR: u32 = 0;
 
-/// Minor version number of libxml-rs.
-pub const LIBXML_RS_VERSION_MINOR: u32 = 1;
 
-/// Micro version (patch) number of libxml-rs.
-pub const LIBXML_RS_VERSION_MICRO: u32 = 0;

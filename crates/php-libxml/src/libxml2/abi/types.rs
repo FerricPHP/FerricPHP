@@ -96,11 +96,7 @@ use std::os::raw::c_int;
 /// Basic type for all xmlChars (UTF-8 encoded bytes).
 pub type xmlChar = u8;
 
-/// Pointer to xmlChar.
-pub type xmlCharPtr = *mut xmlChar;
 
-/// Const pointer to xmlChar.
-pub type xmlConstCharPtr = *const xmlChar;
 
 // ── Character encoding (xmlCharEncoding) ──────────────────────────────
 //
@@ -149,6 +145,49 @@ pub enum xmlCharEncoding {
     XML_CHAR_ENCODING_WINDOWS_1252 = 31,
 }
 
+impl xmlCharEncoding {
+    /// Convert a raw C `xmlCharEncoding` integer safely without transmuting
+    /// invalid discriminants.
+    pub const fn from_c_int(v: c_int) -> Option<Self> {
+        match v {
+            -1 => Some(Self::XML_CHAR_ENCODING_ERROR),
+            0 => Some(Self::XML_CHAR_ENCODING_NONE),
+            1 => Some(Self::XML_CHAR_ENCODING_UTF8),
+            2 => Some(Self::XML_CHAR_ENCODING_UTF16LE),
+            3 => Some(Self::XML_CHAR_ENCODING_UTF16BE),
+            4 => Some(Self::XML_CHAR_ENCODING_UCS4LE),
+            5 => Some(Self::XML_CHAR_ENCODING_UCS4BE),
+            6 => Some(Self::XML_CHAR_ENCODING_EBCDIC),
+            7 => Some(Self::XML_CHAR_ENCODING_UCS4_2143),
+            8 => Some(Self::XML_CHAR_ENCODING_UCS4_3412),
+            9 => Some(Self::XML_CHAR_ENCODING_UCS2),
+            10 => Some(Self::XML_CHAR_ENCODING_8859_1),
+            11 => Some(Self::XML_CHAR_ENCODING_8859_2),
+            12 => Some(Self::XML_CHAR_ENCODING_8859_3),
+            13 => Some(Self::XML_CHAR_ENCODING_8859_4),
+            14 => Some(Self::XML_CHAR_ENCODING_8859_5),
+            15 => Some(Self::XML_CHAR_ENCODING_8859_6),
+            16 => Some(Self::XML_CHAR_ENCODING_8859_7),
+            17 => Some(Self::XML_CHAR_ENCODING_8859_8),
+            18 => Some(Self::XML_CHAR_ENCODING_8859_9),
+            19 => Some(Self::XML_CHAR_ENCODING_2022_JP),
+            20 => Some(Self::XML_CHAR_ENCODING_SHIFT_JIS),
+            21 => Some(Self::XML_CHAR_ENCODING_EUC_JP),
+            22 => Some(Self::XML_CHAR_ENCODING_ASCII),
+            23 => Some(Self::XML_CHAR_ENCODING_UTF16),
+            24 => Some(Self::XML_CHAR_ENCODING_HTML),
+            25 => Some(Self::XML_CHAR_ENCODING_8859_10),
+            26 => Some(Self::XML_CHAR_ENCODING_8859_11),
+            27 => Some(Self::XML_CHAR_ENCODING_8859_13),
+            28 => Some(Self::XML_CHAR_ENCODING_8859_14),
+            29 => Some(Self::XML_CHAR_ENCODING_8859_15),
+            30 => Some(Self::XML_CHAR_ENCODING_8859_16),
+            31 => Some(Self::XML_CHAR_ENCODING_WINDOWS_1252),
+            _ => None,
+        }
+    }
+}
+
 // ── Node types (xmlElementType) ─────────────────────────────────────────
 //
 // Source: tree.h lines 162-184
@@ -182,8 +221,6 @@ pub enum xmlElementType {
     XML_XINCLUDE_END = 20,
 }
 
-/// Namespace type is typedef'd to xmlElementType in upstream.
-pub type xmlNsType = xmlElementType;
 
 /// XML_LOCAL_NAMESPACE macro equals XML_NAMESPACE_DECL.
 pub const XML_LOCAL_NAMESPACE: xmlElementType = xmlElementType::XML_NAMESPACE_DECL;
@@ -414,9 +451,6 @@ pub const XML_PARSE_OLDSAX: c_int = 1 << 20;
 pub const XML_PARSE_IGNORE_ENC: c_int = 1 << 21;
 pub const XML_PARSE_BIG_LINES: c_int = 1 << 22;
 pub const XML_PARSE_NO_XXE: c_int = 1 << 23;
-pub const XML_PARSE_UNZIP: c_int = 1 << 24;
-pub const XML_PARSE_NO_SYS_CATALOG: c_int = 1 << 25;
-pub const XML_PARSE_CATALOG_PI: c_int = 1 << 26;
 pub const XML_PARSE_SKIP_IDS: c_int = 1 << 27;
 
 // ── Error domains ───────────────────────────────────────────────────────
@@ -462,26 +496,16 @@ pub const XML_FROM_URI: c_int = 30;
 pub const XML_ERR_OK: c_int = 0;
 pub const XML_ERR_INTERNAL_ERROR: c_int = 1;
 pub const XML_ERR_NO_MEMORY: c_int = 2;
-pub const XML_ERR_DOCUMENT_START: c_int = 3;
 pub const XML_ERR_DOCUMENT_EMPTY: c_int = 4;
 pub const XML_ERR_DOCUMENT_END: c_int = 5;
 pub const XML_ERR_INVALID_HEX_CHARREF: c_int = 6;
 pub const XML_ERR_INVALID_DEC_CHARREF: c_int = 7;
 pub const XML_ERR_INVALID_CHARREF: c_int = 8;
 pub const XML_ERR_INVALID_CHAR: c_int = 9;
-pub const XML_ERR_CHARREF_AT_EOF: c_int = 10;
-pub const XML_ERR_CHARREF_IN_PROLOG: c_int = 11;
-pub const XML_ERR_CHARREF_IN_EPILOG: c_int = 12;
-pub const XML_ERR_CHARREF_IN_DTD: c_int = 13;
-pub const XML_ERR_ENTITYREF_AT_EOF: c_int = 14;
-pub const XML_ERR_ENTITYREF_IN_PROLOG: c_int = 15;
-pub const XML_ERR_ENTITYREF_IN_EPILOG: c_int = 16;
-pub const XML_ERR_ENTITYREF_IN_DTD: c_int = 17;
 pub const XML_ERR_PEREF_AT_EOF: c_int = 18;
 pub const XML_ERR_PEREF_IN_PROLOG: c_int = 19;
 pub const XML_ERR_PEREF_IN_EPILOG: c_int = 20;
 pub const XML_ERR_PEREF_IN_INT_SUBSET: c_int = 21;
-pub const XML_ERR_ENTITYREF_NO_NAME: c_int = 22;
 pub const XML_ERR_ENTITYREF_SEMICOL_MISSING: c_int = 23;
 pub const XML_ERR_PEREF_NO_NAME: c_int = 24;
 pub const XML_ERR_PEREF_SEMICOL_MISSING: c_int = 25;
@@ -489,12 +513,9 @@ pub const XML_ERR_UNDECLARED_ENTITY: c_int = 26;
 pub const XML_WAR_UNDECLARED_ENTITY: c_int = 27;
 pub const XML_ERR_UNPARSED_ENTITY: c_int = 28;
 pub const XML_ERR_ENTITY_IS_EXTERNAL: c_int = 29;
-pub const XML_ERR_ENTITY_IS_PARAMETER: c_int = 30;
-pub const XML_ERR_UNKNOWN_ENCODING: c_int = 31;
 pub const XML_ERR_UNSUPPORTED_ENCODING: c_int = 32;
 pub const XML_ERR_STRING_NOT_STARTED: c_int = 33;
 pub const XML_ERR_STRING_NOT_CLOSED: c_int = 34;
-pub const XML_ERR_NS_DECL_ERROR: c_int = 35;
 pub const XML_ERR_ENTITY_NOT_STARTED: c_int = 36;
 pub const XML_ERR_ENTITY_NOT_FINISHED: c_int = 37;
 pub const XML_ERR_LT_IN_ATTRIBUTE: c_int = 38;
@@ -512,12 +533,10 @@ pub const XML_ERR_NOTATION_NOT_FINISHED: c_int = 49;
 pub const XML_ERR_ATTLIST_NOT_STARTED: c_int = 50;
 pub const XML_ERR_ATTLIST_NOT_FINISHED: c_int = 51;
 pub const XML_ERR_MIXED_NOT_STARTED: c_int = 52;
-pub const XML_ERR_MIXED_NOT_FINISHED: c_int = 53;
 pub const XML_ERR_ELEMCONTENT_NOT_STARTED: c_int = 54;
 pub const XML_ERR_ELEMCONTENT_NOT_FINISHED: c_int = 55;
 pub const XML_ERR_XMLDECL_NOT_STARTED: c_int = 56;
 pub const XML_ERR_XMLDECL_NOT_FINISHED: c_int = 57;
-pub const XML_ERR_CONDSEC_NOT_STARTED: c_int = 58;
 pub const XML_ERR_CONDSEC_NOT_FINISHED: c_int = 59;
 pub const XML_ERR_EXT_SUBSET_NOT_FINISHED: c_int = 60;
 pub const XML_ERR_DOCTYPE_NOT_FINISHED: c_int = 61;
@@ -531,7 +550,6 @@ pub const XML_ERR_NAME_REQUIRED: c_int = 68;
 pub const XML_ERR_PCDATA_REQUIRED: c_int = 69;
 pub const XML_ERR_URI_REQUIRED: c_int = 70;
 pub const XML_ERR_PUBID_REQUIRED: c_int = 71;
-pub const XML_ERR_LT_REQUIRED: c_int = 72;
 pub const XML_ERR_GT_REQUIRED: c_int = 73;
 pub const XML_ERR_LTSLASH_REQUIRED: c_int = 74;
 pub const XML_ERR_EQUAL_REQUIRED: c_int = 75;
@@ -546,25 +564,18 @@ pub const XML_ERR_CONDSEC_INVALID: c_int = 83;
 pub const XML_ERR_VALUE_REQUIRED: c_int = 84;
 pub const XML_ERR_NOT_WELL_BALANCED: c_int = 85;
 pub const XML_ERR_EXTRA_CONTENT: c_int = 86;
-pub const XML_ERR_ENTITY_CHAR_ERROR: c_int = 87;
 pub const XML_ERR_ENTITY_PE_INTERNAL: c_int = 88;
 pub const XML_ERR_ENTITY_LOOP: c_int = 89;
-pub const XML_ERR_ENTITY_BOUNDARY: c_int = 90;
 pub const XML_ERR_INVALID_URI: c_int = 91;
 pub const XML_ERR_URI_FRAGMENT: c_int = 92;
-pub const XML_WAR_CATALOG_PI: c_int = 93;
-pub const XML_ERR_NO_DTD: c_int = 94;
 pub const XML_ERR_RESOURCE_LIMIT: c_int = 114;
 pub const XML_ERR_CONDSEC_INVALID_KEYWORD: c_int = 95;
 pub const XML_ERR_VERSION_MISSING: c_int = 96;
 pub const XML_ERR_ARGUMENT: c_int = 115;
-pub const XML_ERR_REDECL_PREDEF_ENTITY: c_int = 117; /* entities.c xmlAddEntity */
 pub const XML_ERR_INT_SUBSET_NOT_FINISHED: c_int = 118; /* parser.c xmlParseInternalSubset */
-pub const XML_WAR_ENTITY_REDEFINED: c_int = 107; /* entities.c xmlAddEntity */
 pub const XML_DTD_NO_DTD: c_int = 522; /* entities.c xmlAddEntity */
 pub const XML_DTD_LOAD_ERROR: c_int = 517; /* valid.c xmlValidateDocument */
-pub const XML_DTD_UNKNOWN_ELEM: c_int = 534; /* valid.c xmlValidateElement */
-pub const XML_IO_ENOENT: c_int = 1524;
+ /* valid.c xmlValidateElement */
 // Removed: duplicate of XML_ERR_NAME_TOO_LONG at line 414
 
 // ── Parser limits ──────────────────────────────────────────────────────
@@ -572,9 +583,6 @@ pub const XML_IO_ENOENT: c_int = 1524;
 // Source: parserInternals.h
 
 pub const XML_MAX_TEXT_LENGTH: c_int = 10_000_000;
-pub const XML_MAX_NAME_LENGTH: c_int = 50_000;
-pub const XML_MAX_DICTIONARY_LIMIT: c_int = 100_000_000;
-pub const XML_MAX_LOOKUP_LIMIT: c_int = 10_000_000;
 pub const XML_MAX_HUGE_LENGTH: c_int = 1_000_000_000;
 
 // ── XPath parser-context error codes (upstream xmlXPathError) ──────────
@@ -583,14 +591,9 @@ pub const XML_MAX_HUGE_LENGTH: c_int = 1_000_000_000;
 // are part of the observable ABI (ctxt->error after evaluation).
 
 pub const XPATH_EXPRESSION_OK: c_int = 0;
-pub const XPATH_NUMBER_ERROR: c_int = 1;
-pub const XPATH_UNFINISHED_LITERAL_ERROR: c_int = 2;
-pub const XPATH_START_LITERAL_ERROR: c_int = 3;
-pub const XPATH_VARIABLE_REF_ERROR: c_int = 4;
 pub const XPATH_UNDEF_VARIABLE_ERROR: c_int = 5;
 pub const XPATH_INVALID_PREDICATE_ERROR: c_int = 6;
 pub const XPATH_EXPR_ERROR: c_int = 7;
-pub const XPATH_UNCLOSED_ERROR: c_int = 8;
 pub const XPATH_UNKNOWN_FUNC_ERROR: c_int = 9;
 pub const XPATH_INVALID_OPERAND: c_int = 10;
 pub const XPATH_INVALID_TYPE: c_int = 11;
@@ -598,16 +601,9 @@ pub const XPATH_INVALID_ARITY: c_int = 12;
 pub const XPATH_INVALID_CTXT_SIZE: c_int = 13;
 pub const XPATH_INVALID_CTXT_POSITION: c_int = 14;
 pub const XPATH_MEMORY_ERROR: c_int = 15;
-pub const XPTR_SYNTAX_ERROR: c_int = 16;
-pub const XPTR_RESOURCE_ERROR: c_int = 17;
-pub const XPTR_SUB_RESOURCE_ERROR: c_int = 18;
 pub const XPATH_UNDEF_PREFIX_ERROR: c_int = 19;
-pub const XPATH_ENCODING_ERROR: c_int = 20;
-pub const XPATH_INVALID_CHAR_ERROR: c_int = 21;
-pub const XPATH_INVALID_CTXT: c_int = 22;
 pub const XPATH_STACK_ERROR: c_int = 23;
 pub const XPATH_FORBID_VARIABLE_ERROR: c_int = 24;
-pub const XPATH_OP_LIMIT_EXCEEDED: c_int = 25;
 pub const XPATH_RECURSION_LIMIT_EXCEEDED: c_int = 26;
 
 // ── Structured-error XPath code base (upstream xmlerror.h xmlParserErrors) ──
@@ -620,24 +616,10 @@ pub const XPATH_RECURSION_LIMIT_EXCEEDED: c_int = 26;
 
 pub const XML_XPATH_EXPRESSION_OK: c_int = 1200;
 
-pub const XML_MAX_NAMELEN: c_int = 100;
-pub const XML_MAX_ATTRIBUTE_LENGTH: c_int = 500_000;
 
 // ── Version constants ──────────────────────────────────────────────────
 
-pub const LIBXML2_VERSION: &str = "2.15.3";
-pub const LIBXML2_VERSION_MAJOR: c_int = 2;
-pub const LIBXML2_VERSION_MINOR: c_int = 15;
-pub const LIBXML2_VERSION_MICRO: c_int = 3;
-pub const LIBXML2_VERSION_NUMBER: c_int = 21503;
-pub const LIBXML2_VERSION_EXTRA: &str = "";
 
-pub const LIBXSLT_VERSION: &str = "1.1.45";
-pub const LIBXSLT_VERSION_MAJOR: c_int = 1;
-pub const LIBXSLT_VERSION_MINOR: c_int = 1;
-pub const LIBXSLT_VERSION_MICRO: c_int = 45;
-pub const LIBXSLT_VERSION_NUMBER: c_int = 10145;
-pub const LIBXSLT_VERSION_EXTRA: &str = "";
 
 // ── SAX2 magic value ───────────────────────────────────────────────────
 

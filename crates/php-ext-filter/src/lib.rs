@@ -23,6 +23,7 @@
 //! Known gap: `parse_str()` (php-ext-stdmisc) does not apply
 //! `filter.default` (use [`php_filter::apply_default_filter`]).
 
+#![forbid(unsafe_code)]
 // Native handlers and object hooks must match the VM's fn-pointer
 // signatures (`NativeFn`, `ClassHooks`), even when they cannot fail.
 #![allow(clippy::unnecessary_wraps)]

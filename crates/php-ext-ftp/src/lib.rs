@@ -16,6 +16,8 @@
 //!   `E_WARNING` (`ftp_login(): Login incorrect`), exactly where
 //!   `php_ftp.c` does.
 
+#![forbid(unsafe_code)]
+
 mod streamio;
 
 use php_runtime::{Kind, Owned};

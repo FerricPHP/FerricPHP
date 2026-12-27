@@ -24,6 +24,8 @@
 //! (`unixtojd`, `easter_date`, the default year of `easter_days`) take
 //! closures so that the caller supplies the time-zone logic.
 
+#![forbid(unsafe_code)]
+
 pub mod easter;
 pub mod french;
 pub mod gregor;

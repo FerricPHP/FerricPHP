@@ -94,11 +94,9 @@
 //! the locks must not be removed even though upstream is racy.
 
 use core::ffi::c_void;
-use core::ptr;
 use std::os::raw::{c_char, c_int, c_uint};
 
 use crate::libxml2::abi::callbacks::{xmlGenericErrorFunc, xmlStructuredErrorFunc};
-use crate::libxml2::abi::exports_xslt_compile::xsltDocLoaderFunc;
 use crate::libxml2::abi::types::xmlChar;
 
 /// Serializes writes to the exported `xmlLastError` mirror.
@@ -135,22 +133,7 @@ static LAST_ERROR_MIRROR_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(
 // mirror), the allocator hooks, the SAX handler structs and the character
 // tables.
 
-/// `int xmlParserDebugEntities` (default 0) — candidate-only data export
-/// (CUSTODIAN_EXTENSION); NOT TLS-era in the executed oracle.
-#[no_mangle]
-pub static mut xmlParserDebugEntities: c_int = 0;
 
-/// Upstream static `xmlRegisterCallbacks` (tree.c): the gate that arms the
-/// node register/deregister hooks once a callback has been registered.
-///
-/// R-000177 (three-DSO facade boundary): the gate lives in EVERY DSO copy
-/// (whole-archive facades re-link the staticlib), but only the CORE's copy
-/// is armed by consumer registrations — `xmlRegisterNodeDefault` resolves
-/// to the core DSO's export. The hook functions below therefore consult the
-/// process-visible cell directly (the bridged getter) instead of trusting
-/// the local gate; the static is retained as the upstream arming mirror.
-pub static XML_REGISTER_CALLBACKS: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
 
 /// Upstream `xmlRegisterNodeCallback(node)` — invoke the registered node
 /// hook (tree.c `xmlRegisterNode`).
@@ -209,21 +192,13 @@ pub static mut xmlParserVersion: *const c_char = {
 };
 
 /// `int xmlParserMaxDepth` (default 256)
-#[no_mangle]
 pub static mut xmlParserMaxDepth: c_int = 256;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Buffer globals (upstream tree.h / xmlIO.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// `int xmlDefaultBufferSize` (default 4096)
-#[no_mangle]
-pub static mut xmlDefaultBufferSize: c_int = 4096;
 
-/// `xmlBufferAllocationScheme xmlBufferAllocScheme` (default XML_BUFFER_ALLOC_EXACT = 1;
-/// upstream globals.c `xmlBufferAllocSchemeThrDef = XML_BUFFER_ALLOC_EXACT`)
-#[no_mangle]
-pub static mut xmlBufferAllocScheme: c_int = 1;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Error callback globals (upstream xmlerror.h) — THREAD-LOCAL since Phase 13
@@ -344,7 +319,6 @@ pub unsafe extern "C" fn xmlGenericErrorDefaultFuncV(
 /// Violating the global lifecycle ordering, or calling this after
 /// teardown or from a signal handler, is undefined behavior.
 #[cfg(target_arch = "x86_64")]
-#[no_mangle]
 pub unsafe extern "C" fn xmlGenericErrorDefaultFunc() -> c_int {
     unsafe {
         core::arch::asm!(
@@ -533,28 +507,17 @@ pub static xmlStringText: [xmlChar; 5] = [b't', b'e', b'x', b't', 0];
 /// (xmlsave.c, HTMLtree.c, debugXML.c) compare this marker by pointer, and any
 /// string operation on a node whose name is this marker must not run past its
 /// end.
-#[no_mangle]
 pub static xmlStringTextNoenc: [xmlChar; 10] = *b"textnoenc\0";
 
 /// `const xmlChar xmlStringComment[]` — "comment"
-#[no_mangle]
 pub static xmlStringComment: [xmlChar; 8] = [b'c', b'o', b'm', b'm', b'e', b'n', b't', 0];
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // XPath numeric constants (upstream xpath.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// `double xmlXPathNAN` — NaN
-#[no_mangle]
-pub static xmlXPathNAN: f64 = f64::NAN;
 
-/// `double xmlXPathPINF` — +infinity
-#[no_mangle]
-pub static xmlXPathPINF: f64 = f64::INFINITY;
 
-/// `double xmlXPathNINF` — -infinity
-#[no_mangle]
-pub static xmlXPathNINF: f64 = f64::NEG_INFINITY;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // libxslt globals (upstream xslt.c / xsltutils.c / documents.c / xslt.h)
@@ -576,142 +539,31 @@ pub static xsltLibxmlVersion: c_int = 20914;
 #[no_mangle]
 pub static xsltLibxsltVersion: c_int = 10139;
 
-/// `const char *xsltEngineVersion` = "10139" (the reference system's) — the libxslt engine
-/// version string (upstream xslt.c `XSLTPUBVAR const char *xsltEngineVersion`;
-/// oracle DSO symbol type D). Was previously exported as a function (T)
-/// — R-000167. `static mut` follows the xmlParserVersion pattern (raw
-/// pointers are not Sync).
-#[no_mangle]
-pub static mut xsltEngineVersion: *const c_char = {
-    static S: [u8; 6] = *b"10139\0";
-    S.as_ptr() as *const c_char
-};
 
-/// `const char *exsltLibraryVersion` = "821" (the reference system's) — the libexslt
-/// library version string (upstream exslt.c `EXSLTPUBVAR const char *`;
-/// oracle DSO symbol type D). Read by `xsltproc -V`.
-#[no_mangle]
-pub static mut exsltLibraryVersion: *const c_char = {
-    static S: [u8; 4] = *b"821\0";
-    S.as_ptr() as *const c_char
-};
 
-/// `const int exsltLibexsltVersion` = 821 (the reference system's) — the libexslt version
-/// (upstream exslt.h `EXSLTPUBVAR const int`; oracle DSO symbol type R).
-#[no_mangle]
-pub static exsltLibexsltVersion: c_int = 821;
 
-/// `const int exsltLibxmlVersion` = 20914 — the libxml2 version the reference
-/// system's libexslt 0.8.21 was compiled against (oracle DSO symbol type R).
-#[no_mangle]
-pub static exsltLibxmlVersion: c_int = 20914;
 
-/// `const int exsltLibxsltVersion` = 10139 — the libxslt version the reference
-/// system's libexslt 0.8.21 was compiled against (oracle DSO symbol type R).
-#[no_mangle]
-pub static exsltLibxsltVersion: c_int = 10139;
 
-/// `int xslDebugStatus` — the libxslt debugger status (upstream xsltutils.c
-/// `XSLTPUBVAR int xslDebugStatus;`, default XSLT_DEBUG_NONE = 0; oracle DSO
-/// symbol type B). Written by `xsltSetDebuggerStatus`; read by the transform
-/// engine's profiling gates (R-000165 DATA_MISSING closure).
-#[no_mangle]
-pub static mut xslDebugStatus: c_int = 0;
 
 /// `xmlGenericErrorFunc xsltGenericError` — the libxslt error callback.
 /// Upstream defaults to `xsltGenericErrorDefaultFunc` (xsltutils.c, a variadic
 /// stderr printer); the candidate's shim below reproduces it (R-000135
 /// divergence now closed).
 #[cfg(target_arch = "x86_64")]
-#[no_mangle]
 pub static mut xsltGenericError: Option<xmlGenericErrorFunc> = Some(XSLT_GENERIC_ERROR_DEFAULT);
 
 #[cfg(not(target_arch = "x86_64"))]
-#[no_mangle]
 pub static mut xsltGenericError: Option<xmlGenericErrorFunc> = None;
 
 /// `void *xsltGenericErrorContext` (default NULL)
-#[no_mangle]
 pub static mut xsltGenericErrorContext: *mut c_void = core::ptr::null_mut();
 
-/// `void *xsltGenericDebugContext` (default NULL)
-#[no_mangle]
-pub static mut xsltGenericDebugContext: *mut c_void = core::ptr::null_mut();
 
-/// `xmlGenericErrorFunc xsltGenericDebug` — the libxslt debug callback.
-/// Upstream defaults to `xsltGenericDebugDefaultFunc` (xsltutils.c:632), a
-/// handler that writes the message to `xsltGenericDebugContext` (a FILE*)
-/// when that context is non-NULL. The candidate reproduces the default via
-/// `xsltGenericDebugDefaultFunc` below. Was previously exported as a
-/// FUNCTION (T) — an R-000167-class ABI type divergence closed in 11.1-Z.1
-/// (oracle DSO symbol type D, `nm -D /usr/lib/libxslt.so.1`).
-#[no_mangle]
-pub static mut xsltGenericDebug: Option<xmlGenericErrorFunc> = Some(XSLT_GENERIC_DEBUG_DEFAULT);
 
-/// Default debug handler reproducing upstream `xsltGenericDebugDefaultFunc`
-/// (xsltutils.c:621): no-op unless `xsltGenericDebugContext` is non-NULL,
-/// then the (pre-formatted) message is written to that context FILE*.
-/// Upstream's handler is variadic; the candidate's callers format the
-/// message before dispatch (same documented divergence as xsltGenericError).
-///
-/// # Safety
-///
-/// - `msg` must be NULL or a valid NUL-terminated string valid for the
-///   call; when `xsltGenericDebugContext` is non-NULL it must be a valid
-///   `FILE*` writable via `fwrite` for the message length.
-unsafe extern "C" fn xsltGenericDebugDefaultFunc(_ctx: *mut c_void, msg: *const c_char) {
-    if msg.is_null() {
-        return;
-    }
-    let dctx = unsafe { xsltGenericDebugContext };
-    if dctx.is_null() {
-        return;
-    }
-    let len = unsafe { libc::strlen(msg) };
-    unsafe {
-        libc::fwrite(msg as *const libc::c_void, 1, len, dctx as *mut libc::FILE);
-    }
-}
 
-/// Default value of the exported `xsltGenericDebug` data global.
-const XSLT_GENERIC_DEBUG_DEFAULT: xmlGenericErrorFunc = xsltGenericDebugDefaultFunc;
 
-/// `const xmlChar xsltExtMarker[]` — empty string used to mark extension
-/// nodes (upstream transform.c).
-#[no_mangle]
-pub static xsltExtMarker: [xmlChar; 1] = [0];
 
-/// Upstream `xsltDocDefaultLoaderFunc` (documents.c): parse the URI as a
-/// document with the given parser options — a DIRECT parse that never
-/// re-enters the registered loader. Consumers capture the exported data
-/// global at load time (lxml's `_xslt_doc_loader` falls back to
-/// `XSLT_DOC_DEFAULT_LOADER` when its resolver cannot handle a URI) and
-/// must get a real function, not NULL.
-///
-/// # SAFETY
-///
-/// - `uri` must be NULL or a valid NUL-terminated string.
-unsafe extern "C" fn xslt_doc_default_loader_func(
-    uri: *const xmlChar,
-    _dict: *mut c_void,
-    options: c_int,
-    _ctxt: *mut c_void,
-    _kind: c_int,
-) -> *mut crate::libxml2::abi::structs::_xmlDoc {
-    if uri.is_null() {
-        return ptr::null_mut();
-    }
-    crate::libxml2::abi::exports_xml2::xmlReadFile(uri as *const c_char, ptr::null(), options)
-}
 
-/// `xsltDocLoaderFunc xsltDocDefaultLoader` — the document loader callback.
-/// Upstream initializes it to `xsltDocDefaultLoaderFunc`; the candidate
-/// mirrors that with the direct-parsing default above (R-000135: the
-/// previous NULL default made lxml's import-time capture of this data
-/// global jump to address zero when its resolver fell back to the default
-/// loader).
-#[no_mangle]
-pub static mut xsltDocDefaultLoader: Option<xsltDocLoaderFunc> = Some(xslt_doc_default_loader_func);
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // I/O filename callback globals (upstream xmlIO.h) — THREAD-LOCAL since
@@ -735,7 +587,6 @@ pub static mut xsltDocDefaultLoader: Option<xsltDocLoaderFunc> = Some(xslt_doc_d
 /// MUTATE (they overwrite the error/warning callbacks on the shared default
 /// handler). Rust places non-`mut` statics in read-only memory; a write to
 /// it would segfault. Make it `static mut` so it lives in writable data.
-#[no_mangle]
 pub static mut xmlDefaultSAXHandler: crate::libxml2::abi::structs::_xmlSAXHandlerV1 =
     crate::libxml2::abi::structs::_xmlSAXHandlerV1 {
         internalSubset: Some(crate::libxml2::abi::exports_xml2::xmlSAX2InternalSubset),
@@ -774,7 +625,6 @@ pub static mut xmlDefaultSAXHandler: crate::libxml2::abi::structs::_xmlSAXHandle
 ///
 /// Mutable (see xmlDefaultSAXHandler) so C consumers (PHP) that overwrite
 /// the shared default handler's callbacks don't fault on read-only memory.
-#[no_mangle]
 pub static mut htmlDefaultSAXHandler: crate::libxml2::abi::structs::_xmlSAXHandlerV1 =
     crate::libxml2::abi::structs::_xmlSAXHandlerV1 {
         internalSubset: Some(crate::libxml2::abi::exports_xml2::xmlSAX2InternalSubset),
@@ -810,7 +660,6 @@ pub static mut htmlDefaultSAXHandler: crate::libxml2::abi::structs::_xmlSAXHandl
     };
 
 /// `const xmlSAXLocator xmlDefaultSAXLocator` (globals.c 2.15.3).
-#[no_mangle]
 pub static xmlDefaultSAXLocator: crate::libxml2::abi::callbacks::_xmlSAXLocator =
     crate::libxml2::abi::callbacks::_xmlSAXLocator {
         getPublicId: Some(crate::libxml2::abi::exports_xml2::xmlSAX2GetPublicId),
@@ -840,137 +689,39 @@ pub static mut xmlGenericError: Option<xmlGenericErrorFunc> = Some(XML_GENERIC_E
 #[no_mangle]
 pub static mut xmlGenericError: Option<xmlGenericErrorFunc> = None;
 
-/// `xmlStructuredErrorFunc xmlStructuredError` (default NULL).
-#[no_mangle]
-pub static mut xmlStructuredError: Option<xmlStructuredErrorFunc> = None;
 
 /// `void *xmlGenericErrorContext` (default NULL).
 #[no_mangle]
 pub static mut xmlGenericErrorContext: *mut c_void = core::ptr::null_mut();
 
-/// `void *xmlStructuredErrorContext` (default NULL).
-#[no_mangle]
-pub static mut xmlStructuredErrorContext: *mut c_void = core::ptr::null_mut();
 
 /// `int xmlDoValidityCheckingDefaultValue` (default 0).
 #[no_mangle]
 pub static mut xmlDoValidityCheckingDefaultValue: c_int = 0;
 
 /// `int xmlGetWarningsDefaultValue` (default 1).
-#[no_mangle]
 pub static mut xmlGetWarningsDefaultValue: c_int = 1;
 
-/// `int xmlKeepBlanksDefaultValue` (default 1).
-#[no_mangle]
-pub static mut xmlKeepBlanksDefaultValue: c_int = 1;
 
-/// `int xmlLineNumbersDefaultValue` (default 0).
-#[no_mangle]
-pub static mut xmlLineNumbersDefaultValue: c_int = 0;
 
 /// `int xmlLoadExtDtdDefaultValue` (default 0).
 #[no_mangle]
 pub static mut xmlLoadExtDtdDefaultValue: c_int = 0;
 
-/// `int xmlPedanticParserDefaultValue` (default 0).
-#[no_mangle]
-pub static mut xmlPedanticParserDefaultValue: c_int = 0;
 
-/// `int xmlSubstituteEntitiesDefaultValue` (default 0).
-#[no_mangle]
-pub static mut xmlSubstituteEntitiesDefaultValue: c_int = 0;
 
-/// `int xmlIndentTreeOutput` (default 1).
-#[no_mangle]
-pub static mut xmlIndentTreeOutput: c_int = 1;
 
-/// `int xmlSaveNoEmptyTags` (default 0).
-#[no_mangle]
-pub static mut xmlSaveNoEmptyTags: c_int = 0;
 
-/// `const char *xmlTreeIndentString` (default "  ").
-#[no_mangle]
-pub static mut xmlTreeIndentString: *const c_char = {
-    static S: [u8; 3] = *b"  \0";
-    S.as_ptr() as *const c_char
-};
 
-/// `xmlRegisterNodeFunc xmlRegisterNodeDefaultValue` (default NULL).
-#[no_mangle]
-pub static mut xmlRegisterNodeDefaultValue: Option<
-    unsafe extern "C" fn(*mut crate::libxml2::abi::structs::_xmlNode),
-> = None;
 
-/// `xmlDeregisterNodeFunc xmlDeregisterNodeDefaultValue` (default NULL).
-#[no_mangle]
-pub static mut xmlDeregisterNodeDefaultValue: Option<
-    unsafe extern "C" fn(*mut crate::libxml2::abi::structs::_xmlNode),
-> = None;
 
-/// `xmlParserInputBufferCreateFilenameFunc
-/// xmlParserInputBufferCreateFilenameValue` (default NULL).
-#[no_mangle]
-pub static mut xmlParserInputBufferCreateFilenameValue: Option<
-    unsafe extern "C" fn(
-        *const c_char,
-        c_int,
-    ) -> *mut crate::libxml2::abi::structs::_xmlParserInputBuffer,
-> = None;
 
-/// `xmlOutputBufferCreateFilenameFunc xmlOutputBufferCreateFilenameValue`
-/// (default NULL).
-#[no_mangle]
-pub static mut xmlOutputBufferCreateFilenameValue: Option<
-    unsafe extern "C" fn(
-        *const c_char,
-        *mut crate::libxml2::abi::structs::_xmlCharEncodingHandler,
-        c_int,
-    ) -> *mut crate::libxml2::abi::structs::_xmlOutputBuffer,
-> = None;
 
-/// `int oldXMLWDcompatibility` (default 0, DEPRECATED).
-#[no_mangle]
-pub static mut oldXMLWDcompatibility: c_int = 0;
 
 /// `int __xmlRegisterCallbacks` (default 0) — arms the node register/deregister
 /// hooks once a callback has been installed (globals.c).
-#[no_mangle]
 pub static mut __xmlRegisterCallbacks: c_int = 0;
 
-/// `xmlSAXHandlerV1 docbDefaultSAXHandler` (globals.c 2.9.14) — the SGML
-/// DocBook SAX1 default handler; mirrors the upstream initializer list.
-#[no_mangle]
-pub static mut docbDefaultSAXHandler: crate::libxml2::abi::structs::_xmlSAXHandlerV1 =
-    crate::libxml2::abi::structs::_xmlSAXHandlerV1 {
-        internalSubset: Some(crate::libxml2::abi::exports_xml2::xmlSAX2InternalSubset),
-        isStandalone: Some(crate::libxml2::abi::exports_xml2::xmlSAX2IsStandalone),
-        hasInternalSubset: Some(crate::libxml2::abi::exports_xml2::xmlSAX2HasInternalSubset),
-        hasExternalSubset: Some(crate::libxml2::abi::exports_xml2::xmlSAX2HasExternalSubset),
-        resolveEntity: Some(crate::libxml2::abi::exports_xml2::xmlSAX2ResolveEntity),
-        getEntity: Some(crate::libxml2::abi::exports_xml2::xmlSAX2GetEntity),
-        entityDecl: Some(crate::libxml2::abi::exports_xml2::xmlSAX2EntityDecl),
-        notationDecl: None,
-        attributeDecl: None,
-        elementDecl: None,
-        unparsedEntityDecl: None,
-        setDocumentLocator: Some(crate::libxml2::abi::exports_xml2::xmlSAX2SetDocumentLocator),
-        startDocument: Some(crate::libxml2::abi::exports_xml2::xmlSAX2StartDocument),
-        endDocument: Some(crate::libxml2::abi::exports_xml2::xmlSAX2EndDocument),
-        startElement: Some(crate::libxml2::abi::exports_xml2::xmlSAX2StartElement),
-        endElement: Some(crate::libxml2::abi::exports_xml2::xmlSAX2EndElement),
-        reference: Some(crate::libxml2::abi::exports_xml2::xmlSAX2Reference),
-        characters: Some(crate::libxml2::abi::exports_xml2::xmlSAX2Characters),
-        ignorableWhitespace: Some(crate::libxml2::abi::exports_xml2::xmlSAX2IgnorableWhitespace),
-        processingInstruction: None,
-        comment: Some(crate::libxml2::abi::exports_xml2::xmlSAX2Comment),
-        warning: Some(crate::libxml2::xml::errors::XML_PARSER_WARNING_SAX1),
-        error: Some(crate::libxml2::xml::errors::XML_PARSER_ERROR_SAX1),
-        fatalError: Some(crate::libxml2::xml::errors::XML_PARSER_ERROR_SAX1),
-        getParameterEntity: Some(crate::libxml2::abi::exports_xml2::xmlSAX2GetParameterEntity),
-        cdataBlock: None,
-        externalSubset: None,
-        initialized: 1,
-    };
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // xmlLastError — the exported C global mirror of the thread-local error state
@@ -983,7 +734,6 @@ pub static mut docbDefaultSAXHandler: crate::libxml2::abi::structs::_xmlSAXHandl
 // semantics. Residual R-000135.
 
 /// `xmlError xmlLastError` — most recent error (mirror).
-#[no_mangle]
 pub static mut xmlLastError: crate::libxml2::abi::structs::_xmlError =
     crate::libxml2::abi::structs::_xmlError {
         domain: 0,
@@ -1055,13 +805,13 @@ unsafe fn sync_xml_last_error_locked(err: *const crate::libxml2::abi::structs::_
 ///
 /// Only call while no other thread is reading the global (upstream has the
 /// same race; documented).
-pub unsafe fn reset_xml_last_error() {
+pub fn reset_xml_last_error() {
     let _guard = LAST_ERROR_MIRROR_LOCK.lock();
-    unsafe { reset_xml_last_error_locked() };
+    { reset_xml_last_error_locked() };
 }
 
 /// Mirror reset helper; caller must hold `LAST_ERROR_MIRROR_LOCK`.
-unsafe fn reset_xml_last_error_locked() {
+fn reset_xml_last_error_locked() {
     unsafe {
         let dst = core::ptr::addr_of_mut!(xmlLastError);
         if !(*dst).message.is_null() {
@@ -1145,7 +895,7 @@ unsafe fn dup_cstr(s: *const u8) -> *mut c_char {
 /// Violating the global lifecycle ordering, or calling this after
 /// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
-pub unsafe extern "C" fn xmlKeepBlanksDefault(v: c_int) -> c_int {
+pub extern "C" fn xmlKeepBlanksDefault(v: c_int) -> c_int {
     // UPSTREAM-PARITY (parserInternals.c xmlKeepBlanksDefault): the value is
     // STORED UNCONDITIONALLY (0 included) and the previous value is returned.
     // The candidate's earlier conditional guard made xmlKeepBlanksDefault(0)
@@ -1168,7 +918,7 @@ pub unsafe extern "C" fn xmlKeepBlanksDefault(v: c_int) -> c_int {
 /// Violating the global lifecycle ordering, or calling this after
 /// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
-pub unsafe extern "C" fn xmlLineNumbersDefault(_v: c_int) -> c_int {
+pub extern "C" fn xmlLineNumbersDefault(_v: c_int) -> c_int {
     // UPSTREAM-PARITY (parserInternals.c xmlLineNumbersDefault): "Has no
     // effect. Line numbers are always enabled." — always returns 1.
     1
@@ -1186,7 +936,7 @@ pub unsafe extern "C" fn xmlLineNumbersDefault(_v: c_int) -> c_int {
 /// Violating the global lifecycle ordering, or calling this after
 /// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
-pub unsafe extern "C" fn xmlSubstituteEntitiesDefault(v: c_int) -> c_int {
+pub extern "C" fn xmlSubstituteEntitiesDefault(v: c_int) -> c_int {
     // UPSTREAM-PARITY (parserInternals.c xmlSubstituteEntitiesDefault):
     // stored unconditionally, previous value returned.
     let old = crate::libxml2::xml::globals::get_substitute_entities_default();
@@ -1206,7 +956,7 @@ pub unsafe extern "C" fn xmlSubstituteEntitiesDefault(v: c_int) -> c_int {
 /// Violating the global lifecycle ordering, or calling this after
 /// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
-pub unsafe extern "C" fn xmlPedanticParserDefault(v: c_int) -> c_int {
+pub extern "C" fn xmlPedanticParserDefault(v: c_int) -> c_int {
     // UPSTREAM-PARITY (parserInternals.c xmlPedanticParserDefault): stored
     // unconditionally, previous value returned.
     let old = crate::libxml2::xml::globals::get_pedantic_parser_default();
@@ -1214,65 +964,7 @@ pub unsafe extern "C" fn xmlPedanticParserDefault(v: c_int) -> c_int {
     old
 }
 
-/// Upstream `xmlDoValidityCheckingDefaultValue` accessor is the global
-/// itself; `xmlGetWarningsDefaultValue` likewise (no accessor functions
-/// exist for those in upstream 2.15).
-/// Upstream `xmlRegisterNodeDefault(xmlRegisterNodeFunc func)`.
-///
-/// # SAFETY
-///
-///
-/// - `func` must be a valid callback (or None);
-///   the callback is invoked with the documented context pointer and
-///   must itself uphold the same pointer invariants.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRegisterNodeDefault(
-    func: Option<unsafe extern "C" fn(*mut crate::libxml2::abi::structs::_xmlNode)>,
-) -> Option<unsafe extern "C" fn(*mut crate::libxml2::abi::structs::_xmlNode)> {
-    // UPSTREAM-PARITY (tree.c xmlRegisterNodeDefault): the callback is
-    // stored UNCONDITIONALLY (NULL clears it), the gate is armed on every
-    // call and the PREVIOUS callback is returned.
-    XML_REGISTER_CALLBACKS.store(true, core::sync::atomic::Ordering::Relaxed);
-    let old = crate::libxml2::xml::globals::get_register_node_default();
-    crate::libxml2::xml::globals::set_register_node_default(func);
-    old
-}
 
-/// Upstream `xmlDeregisterNodeDefault(xmlDeregisterNodeFunc func)`.
-///
-/// # SAFETY
-///
-///
-/// - `func` must be a valid callback (or None);
-///   the callback is invoked with the documented context pointer and
-///   must itself uphold the same pointer invariants.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDeregisterNodeDefault(
-    func: Option<unsafe extern "C" fn(*mut crate::libxml2::abi::structs::_xmlNode)>,
-) -> Option<unsafe extern "C" fn(*mut crate::libxml2::abi::structs::_xmlNode)> {
-    // UPSTREAM-PARITY (tree.c xmlDeregisterNodeDefault): stored
-    // unconditionally (NULL clears it), gate armed, previous value returned.
-    XML_REGISTER_CALLBACKS.store(true, core::sync::atomic::Ordering::Relaxed);
-    let old = crate::libxml2::xml::globals::get_deregister_node_default();
-    crate::libxml2::xml::globals::set_deregister_node_default(func);
-    old
-}
 
 /// Upstream `__xmlIndentTreeOutput(void)` (parser.h) — returns a pointer to
 /// the `xmlIndentTreeOutput` global.
@@ -1336,446 +1028,24 @@ pub unsafe extern "C" fn __xmlTreeIndentString() -> *mut *const xmlChar {
 // and the node-register twins arm xmlRegisterCallbacks and store the
 // callback (NULL clears). Verified against the executed 2.15.3 oracle.
 
-/// Upstream `xmlThrDefDoValidityCheckingDefaultValue(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefDoValidityCheckingDefaultValue(v: c_int) -> c_int {
-    let old = crate::libxml2::xml::globals::get_validity_checking_default();
-    crate::libxml2::xml::globals::set_validity_checking_default(v);
-    old
-}
 
-/// Upstream `xmlThrDefGetWarningsDefaultValue(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefGetWarningsDefaultValue(v: c_int) -> c_int {
-    let old = crate::libxml2::xml::globals::get_get_warnings_default();
-    crate::libxml2::xml::globals::set_get_warnings_default(v);
-    old
-}
 
-/// Upstream `xmlThrDefLoadExtDtdDefaultValue(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefLoadExtDtdDefaultValue(v: c_int) -> c_int {
-    let old = crate::libxml2::xml::globals::get_load_ext_dtd_default();
-    crate::libxml2::xml::globals::set_load_ext_dtd_default(v);
-    old
-}
 
-/// Upstream `xmlThrDefPedanticParserDefaultValue(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefPedanticParserDefaultValue(v: c_int) -> c_int {
-    let old = crate::libxml2::xml::globals::get_pedantic_parser_default();
-    crate::libxml2::xml::globals::set_pedantic_parser_default(v);
-    old
-}
 
-/// Upstream `xmlThrDefLineNumbersDefaultValue(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefLineNumbersDefaultValue(_v: c_int) -> c_int {
-    // UPSTREAM-PARITY (globals.c xmlThrDefLineNumbersDefaultValue): no-op,
-    // always returns 1 (line numbers are always enabled).
-    1
-}
 
-/// Upstream `xmlThrDefKeepBlanksDefaultValue(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefKeepBlanksDefaultValue(v: c_int) -> c_int {
-    let old = crate::libxml2::xml::globals::get_keep_blanks_default();
-    crate::libxml2::xml::globals::set_keep_blanks_default(v);
-    old
-}
 
-/// Upstream `xmlThrDefSubstituteEntitiesDefaultValue(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefSubstituteEntitiesDefaultValue(v: c_int) -> c_int {
-    let old = crate::libxml2::xml::globals::get_substitute_entities_default();
-    crate::libxml2::xml::globals::set_substitute_entities_default(v);
-    old
-}
 
-/// Upstream `xmlThrDefParserDebugEntities(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefParserDebugEntities(v: c_int) -> c_int {
-    unsafe {
-        if v != 0 {
-            xmlParserDebugEntities = v;
-        }
-        xmlParserDebugEntities
-    }
-}
 
-/// Upstream `xmlThrDefIndentTreeOutput(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefIndentTreeOutput(v: c_int) -> c_int {
-    let old = crate::libxml2::xml::globals::get_indent_tree_output();
-    crate::libxml2::xml::globals::set_indent_tree_output(v);
-    old
-}
 
-/// Upstream `xmlThrDefTreeIndentString(const char *v)` — sets the indent
-/// string when non-NULL and returns the current pointer.
-///
-/// # SAFETY
-///
-///
-/// - `v` must point to valid NUL-terminated
-///   strings (or NULL where the C contract allows) for the lifetime
-///   of the call.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefTreeIndentString(v: *const c_char) -> *const c_char {
-    // UPSTREAM-PARITY (globals.c xmlThrDefTreeIndentString): stored
-    // unconditionally (NULL clears), previous pointer returned.
-    let old = crate::libxml2::xml::globals::get_tree_indent_string() as *const c_char;
-    crate::libxml2::xml::globals::set_tree_indent_string(
-        v as *const crate::libxml2::abi::types::xmlChar,
-    );
-    old
-}
 
-/// Upstream `xmlThrDefSaveNoEmptyTags(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefSaveNoEmptyTags(v: c_int) -> c_int {
-    let old = crate::libxml2::xml::globals::get_save_no_empty_tags();
-    crate::libxml2::xml::globals::set_save_no_empty_tags(v);
-    old
-}
 
-/// Upstream `xmlThrDefRegisterNodeDefault(xmlRegisterNodeFunc func)`.
-///
-/// # SAFETY
-///
-///
-/// - `func` must be a valid callback (or None);
-///   the callback is invoked with the documented context pointer and
-///   must itself uphold the same pointer invariants.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefRegisterNodeDefault(
-    func: Option<unsafe extern "C" fn(*mut crate::libxml2::abi::structs::_xmlNode)>,
-) -> Option<unsafe extern "C" fn(*mut crate::libxml2::abi::structs::_xmlNode)> {
-    // UPSTREAM-PARITY (globals.c xmlThrDefRegisterNodeDefault): arms the
-    // gate, stores the callback unconditionally (NULL clears), returns the
-    // previous one.
-    XML_REGISTER_CALLBACKS.store(true, core::sync::atomic::Ordering::Relaxed);
-    let old = crate::libxml2::xml::globals::get_register_node_default();
-    crate::libxml2::xml::globals::set_register_node_default(func);
-    old
-}
 
-/// Upstream `xmlThrDefDeregisterNodeDefault(xmlDeregisterNodeFunc func)`.
-///
-/// # SAFETY
-///
-///
-/// - `func` must be a valid callback (or None);
-///   the callback is invoked with the documented context pointer and
-///   must itself uphold the same pointer invariants.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefDeregisterNodeDefault(
-    func: Option<unsafe extern "C" fn(*mut crate::libxml2::abi::structs::_xmlNode)>,
-) -> Option<unsafe extern "C" fn(*mut crate::libxml2::abi::structs::_xmlNode)> {
-    // UPSTREAM-PARITY (globals.c xmlThrDefDeregisterNodeDefault): arms the
-    // gate, stores the callback unconditionally (NULL clears), returns the
-    // previous one.
-    XML_REGISTER_CALLBACKS.store(true, core::sync::atomic::Ordering::Relaxed);
-    let old = crate::libxml2::xml::globals::get_deregister_node_default();
-    crate::libxml2::xml::globals::set_deregister_node_default(func);
-    old
-}
 
-/// Upstream `xmlThrDefSetGenericErrorFunc(void *ctx, xmlGenericErrorFunc func)`.
-///
-/// # SAFETY
-///
-/// - `ctx` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `func` must be a valid callback (or None);
-///   the callback is invoked with the documented context pointer and
-///   must itself uphold the same pointer invariants.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefSetGenericErrorFunc(
-    ctx: *mut c_void,
-    func: Option<xmlGenericErrorFunc>,
-) {
-    crate::libxml2::xml::globals::set_generic_error_func(ctx, func);
-}
 
-/// Upstream `xmlThrDefSetStructuredErrorFunc(void *ctx, xmlStructuredErrorFunc func)`.
-///
-/// # SAFETY
-///
-/// - `ctx` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// - `func` must be a valid callback (or None);
-///   the callback is invoked with the documented context pointer and
-///   must itself uphold the same pointer invariants.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefSetStructuredErrorFunc(
-    ctx: *mut c_void,
-    func: Option<xmlStructuredErrorFunc>,
-) {
-    crate::libxml2::xml::globals::set_structured_error_func(ctx, func);
-}
 
-/// Upstream `xmlThrDefDefaultBufferSize(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefDefaultBufferSize(v: c_int) -> c_int {
-    unsafe {
-        if v != 0 {
-            xmlDefaultBufferSize = v;
-        }
-        xmlDefaultBufferSize
-    }
-}
 
-/// Upstream `xmlThrDefBufferAllocScheme(xmlBufferAllocationScheme v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefBufferAllocScheme(v: c_int) -> c_int {
-    unsafe {
-        if v != 0 {
-            xmlBufferAllocScheme = v;
-        }
-        xmlBufferAllocScheme
-    }
-}
 
-/// Upstream `xmlThrDefParserInputBufferCreateFilenameDefault(...)`.
-///
-/// # SAFETY
-///
-///
-/// - `func` must be a valid callback (or None);
-///   the callback is invoked with the documented context pointer and
-///   must itself uphold the same pointer invariants.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefParserInputBufferCreateFilenameDefault(
-    func: Option<
-        unsafe extern "C" fn(
-            *const c_char,
-            c_int,
-        ) -> *mut crate::libxml2::abi::structs::_xmlParserInputBuffer,
-    >,
-) -> Option<
-    unsafe extern "C" fn(
-        *const c_char,
-        c_int,
-    ) -> *mut crate::libxml2::abi::structs::_xmlParserInputBuffer,
-> {
-    if func.is_some() {
-        crate::libxml2::xml::globals::set_parser_input_buffer_create_filename_value(func);
-    }
-    crate::libxml2::xml::globals::get_parser_input_buffer_create_filename_value()
-}
 
-/// Upstream `xmlThrDefOutputBufferCreateFilenameDefault(...)`.
-///
-/// # SAFETY
-///
-///
-/// - `func` must be a valid callback (or None);
-///   the callback is invoked with the documented context pointer and
-///   must itself uphold the same pointer invariants.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlThrDefOutputBufferCreateFilenameDefault(
-    func: Option<
-        unsafe extern "C" fn(
-            *const c_char,
-            crate::libxml2::abi::structs::xmlCharEncodingHandlerPtr,
-            c_int,
-        ) -> *mut crate::libxml2::abi::structs::_xmlOutputBuffer,
-    >,
-) -> Option<
-    unsafe extern "C" fn(
-        *const c_char,
-        crate::libxml2::abi::structs::xmlCharEncodingHandlerPtr,
-        c_int,
-    ) -> *mut crate::libxml2::abi::structs::_xmlOutputBuffer,
-> {
-    if func.is_some() {
-        crate::libxml2::xml::globals::set_output_buffer_create_filename_value(func);
-    }
-    crate::libxml2::xml::globals::get_output_buffer_create_filename_value()
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // __xmlXxx() pointer accessors (upstream threads.c / globals.c)
@@ -1787,355 +1057,46 @@ pub unsafe extern "C" fn xmlThrDefOutputBufferCreateFilenameDefault(
 ///
 /// # SAFETY
 ///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlBufferAllocScheme() -> *mut c_int {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
-    core::ptr::addr_of_mut!(xmlBufferAllocScheme)
-}
-
-/// Upstream `__xmlDefaultBufferSize(void)` — returns a pointer to `xmlDefaultBufferSize`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlDefaultBufferSize() -> *mut c_int {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
-    core::ptr::addr_of_mut!(xmlDefaultBufferSize)
-}
-
-/// Upstream `__xmlDeregisterNodeDefaultValue(void)` — returns a pointer to `xmlDeregisterNodeDefaultValue`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlDeregisterNodeDefaultValue(
-) -> *mut Option<unsafe extern "C" fn(*mut crate::libxml2::abi::structs::_xmlNode)> {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
-    crate::libxml2::xml::globals::deregister_node_ptr()
-}
-
 /// Upstream `__xmlDoValidityCheckingDefaultValue(void)` — returns a pointer to `xmlDoValidityCheckingDefaultValue`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
 pub unsafe extern "C" fn __xmlDoValidityCheckingDefaultValue() -> *mut c_int {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
     crate::libxml2::xml::globals::do_validity_ptr()
 }
 
 /// Upstream `__xmlGenericError(void)` — returns a pointer to `xmlGenericError`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
 pub unsafe extern "C" fn __xmlGenericError() -> *mut Option<xmlGenericErrorFunc> {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
     crate::libxml2::xml::globals::generic_error_ptr()
 }
 
 /// Upstream `__xmlGenericErrorContext(void)` — returns a pointer to `xmlGenericErrorContext`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
 pub unsafe extern "C" fn __xmlGenericErrorContext() -> *mut *mut c_void {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
     crate::libxml2::xml::globals::generic_error_ctx_ptr()
 }
 
-/// Upstream `__xmlGetWarningsDefaultValue(void)` — returns a pointer to `xmlGetWarningsDefaultValue`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlGetWarningsDefaultValue() -> *mut c_int {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
-    crate::libxml2::xml::globals::get_warnings_ptr()
-}
-
 /// Upstream `__xmlKeepBlanksDefaultValue(void)` — returns a pointer to `xmlKeepBlanksDefaultValue`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
 pub unsafe extern "C" fn __xmlKeepBlanksDefaultValue() -> *mut c_int {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
     crate::libxml2::xml::globals::keep_blanks_ptr()
 }
 
-/// Upstream `__xmlLineNumbersDefaultValue(void)` — returns a pointer to `xmlLineNumbersDefaultValue`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlLineNumbersDefaultValue() -> *mut c_int {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
-    crate::libxml2::xml::globals::line_numbers_ptr()
-}
-
 /// Upstream `__xmlLoadExtDtdDefaultValue(void)` — returns a pointer to `xmlLoadExtDtdDefaultValue`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
 pub unsafe extern "C" fn __xmlLoadExtDtdDefaultValue() -> *mut c_int {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
     crate::libxml2::xml::globals::load_ext_dtd_ptr()
 }
 
-/// Upstream `__xmlOutputBufferCreateFilenameValue(void)` — returns a pointer to `xmlOutputBufferCreateFilenameValue`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlOutputBufferCreateFilenameValue() -> *mut Option<
-    unsafe extern "C" fn(
-        *const c_char,
-        crate::libxml2::abi::structs::xmlCharEncodingHandlerPtr,
-        c_int,
-    ) -> *mut crate::libxml2::abi::structs::_xmlOutputBuffer,
-> {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
-    crate::libxml2::xml::globals::output_create_filename_ptr()
-}
-
-/// Upstream `__xmlParserDebugEntities(void)` — returns a pointer to `xmlParserDebugEntities`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlParserDebugEntities() -> *mut c_int {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
-    core::ptr::addr_of_mut!(xmlParserDebugEntities)
-}
-
-/// Upstream `__xmlParserInputBufferCreateFilenameValue(void)` — returns a pointer to `xmlParserInputBufferCreateFilenameValue`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlParserInputBufferCreateFilenameValue() -> *mut Option<
-    unsafe extern "C" fn(
-        *const c_char,
-        c_int,
-    ) -> *mut crate::libxml2::abi::structs::_xmlParserInputBuffer,
-> {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
-    crate::libxml2::xml::globals::parser_input_create_filename_ptr()
-}
-
-/// Upstream `__xmlParserVersion(void)` — returns a pointer to `xmlParserVersion`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlParserVersion() -> *mut *const c_char {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
-    core::ptr::addr_of_mut!(xmlParserVersion)
-}
-
-/// Upstream `__xmlPedanticParserDefaultValue(void)` — returns a pointer to `xmlPedanticParserDefaultValue`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlPedanticParserDefaultValue() -> *mut c_int {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
-    crate::libxml2::xml::globals::pedantic_ptr()
-}
-
-/// Upstream `__xmlRegisterNodeDefaultValue(void)` — returns a pointer to `xmlRegisterNodeDefaultValue`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlRegisterNodeDefaultValue(
-) -> *mut Option<unsafe extern "C" fn(*mut crate::libxml2::abi::structs::_xmlNode)> {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
-    crate::libxml2::xml::globals::register_node_ptr()
-}
-
 /// Upstream `__xmlStructuredError(void)` — returns a pointer to `xmlStructuredError`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
 pub unsafe extern "C" fn __xmlStructuredError() -> *mut Option<xmlStructuredErrorFunc> {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
     crate::libxml2::xml::globals::structured_error_ptr()
 }
 
 /// Upstream `__xmlStructuredErrorContext(void)` — returns a pointer to `xmlStructuredErrorContext`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
 #[no_mangle]
 pub unsafe extern "C" fn __xmlStructuredErrorContext() -> *mut *mut c_void {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
     crate::libxml2::xml::globals::structured_error_ctx_ptr()
-}
-
-/// Upstream `__xmlSubstituteEntitiesDefaultValue(void)` — returns a pointer to `xmlSubstituteEntitiesDefaultValue`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlSubstituteEntitiesDefaultValue() -> *mut c_int {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
-    crate::libxml2::xml::globals::substitute_entities_ptr()
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2185,7 +1146,7 @@ mod tests {
     ///   allocation that the returned struct owns; the caller must free
     ///   them with `xmlFreeImpl` exactly once (e.g. via
     ///   `reset_last_error`), or the fields leak.
-    unsafe fn build_error(tag: &str) -> _xmlError {
+    fn build_error(tag: &str) -> _xmlError {
         _xmlError {
             domain: 1,
             code: 2,

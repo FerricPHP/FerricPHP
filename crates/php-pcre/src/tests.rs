@@ -401,7 +401,7 @@ fn empty_subjects_and_patterns_are_matched_at_a_real_address() {
 /// engine reads within the slice.
 #[test]
 fn subjects_ending_before_an_unreadable_page_are_matched() {
-    // SAFETY (test only): two fresh anonymous pages, the second made
+    // SAFETY: test only — two fresh anonymous pages, the second made
     // inaccessible; the subject is a slice of the first that ends where it
     // ends. Both are unmapped at the end, after the last use of the slice.
     unsafe {

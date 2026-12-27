@@ -28,6 +28,7 @@ pub mod fmt;
 pub mod ini;
 mod numeric;
 pub mod output;
+pub mod process;
 pub mod vcwd;
 
 pub use diag::{Diagnostic, ErrorLevel};

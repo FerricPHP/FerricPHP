@@ -7,6 +7,8 @@
 //! executables while running fat LTO on the PHP engine only once (for `php`),
 //! instead of four times.
 
+#![forbid(unsafe_code)]
+
 use std::env;
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;

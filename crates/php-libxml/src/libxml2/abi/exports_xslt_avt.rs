@@ -100,7 +100,7 @@ use std::os::raw::{c_char, c_int};
 
 use crate::libxml2::abi::allocator::*;
 use crate::libxml2::abi::exports_hash::xmlDictOwns;
-use crate::libxml2::abi::exports_tree::{xmlNewDocProp, xmlNewNsProp, xmlNewTextLen};
+use crate::libxml2::abi::exports_tree::{xmlNewDocProp, xmlNewTextLen};
 use crate::libxml2::abi::exports_treedump::xmlNodeListGetString;
 use crate::libxml2::abi::exports_xml2::*;
 use crate::libxml2::abi::structs::*;
@@ -322,8 +322,7 @@ unsafe fn new_attr_text_node(attr: *mut _xmlAttr, content: *mut xmlChar) -> *mut
 ///
 /// - `ctxt`, `target`, `attrs` must be valid pointers (or NULL where
 ///   permitted); `target` must be an element node.
-#[no_mangle]
-pub unsafe extern "C" fn xsltAttrListTemplateProcess(
+pub unsafe fn xsltAttrListTemplateProcess(
     ctxt: *mut _xsltTransformContext,
     target: *mut _xmlNode,
     attrs: *mut _xmlAttr,
@@ -515,139 +514,6 @@ pub unsafe extern "C" fn xsltAttrListTemplateProcess(
     (*target).properties
 }
 
-/// Process one attribute of a Literal Result Element.
-///
-/// Evaluates attribute value templates and copies the attribute over to
-/// the result element. Does *not* process attribute sets.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlAttrPtr xsltAttrTemplateProcess(xsltTransformContextPtr ctxt,
-///                                    xmlNodePtr target, xmlAttrPtr attr);
-/// ```
-///
-/// Returns the generated attribute node.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid or NULL where permitted; `target` must be
-///   an element node.
-#[no_mangle]
-pub unsafe extern "C" fn xsltAttrTemplateProcess(
-    ctxt: *mut _xsltTransformContext,
-    target: *mut _xmlNode,
-    attr: *mut _xmlAttr,
-) -> *mut _xmlAttr {
-    if ctxt.is_null() || attr.is_null() || target.is_null() {
-        return ptr::null_mut();
-    }
-    if (*target).type_ != XML_ELEMENT_NODE as c_int {
-        return ptr::null_mut();
-    }
-    if (*attr).type_ != XML_ATTRIBUTE_NODE as c_int {
-        return ptr::null_mut();
-    }
-    // Skip all XSLT attributes.
-    if !(*attr).ns.is_null()
-        && xmlStrEqual(
-            (*(*attr).ns).href,
-            XSLT_NAMESPACE.as_ptr() as *const xmlChar,
-        ) != 0
-    {
-        return ptr::null_mut();
-    }
-    // Get the value.
-    let value: *const xmlChar;
-    if !(*attr).children.is_null() {
-        if (*(*attr).children).type_ != XML_TEXT_NODE as c_int
-            || !(*(*attr).children).next.is_null()
-        {
-            crate::libxml2::xslt::errors::xsltTransformError(
-                ctxt,
-                ptr::null_mut(),
-                (*attr).parent,
-                c"Internal error: The children of an attribute node of a literal result element are not in the expected form.\n"
-                    .as_ptr() as *const c_char,
-            );
-            return ptr::null_mut();
-        }
-        let c = (*(*attr).children).content;
-        if c.is_null() {
-            value = dict_empty((*ctxt).dict);
-        } else {
-            value = c;
-        }
-    } else {
-        value = dict_empty((*ctxt).dict);
-    }
-
-    // Overwrite duplicates.
-    let mut ret = (*target).properties;
-    while !ret.is_null() {
-        let same_ns = ((*attr).ns.is_null() && (*ret).ns.is_null())
-            || (!(*attr).ns.is_null() && !(*ret).ns.is_null());
-        if same_ns
-            && xmlStrEqual((*ret).name, (*attr).name) != 0
-            && ((*attr).ns.is_null() || xmlStrEqual((*(*attr).ns).href, (*(*ret).ns).href) != 0)
-        {
-            break;
-        }
-        ret = (*ret).next;
-    }
-    if !ret.is_null() {
-        // Free the existing value.
-        if !(*ret).children.is_null() {
-            crate::libxml2::xml::tree::free_node_list((*ret).children);
-        }
-        (*ret).children = ptr::null_mut();
-        (*ret).last = ptr::null_mut();
-        // Adjust the ns-prefix if needed.
-        if !(*ret).ns.is_null() && xmlStrEqual((*(*ret).ns).prefix, (*(*attr).ns).prefix) == 0 {
-            (*ret).ns = xsltGetNamespace(ctxt, (*attr).parent, (*attr).ns, target);
-        }
-    } else {
-        // Create a new attribute.
-        if !(*attr).ns.is_null() {
-            ret = xmlNewNsProp(
-                target,
-                xsltGetNamespace(ctxt, (*attr).parent, (*attr).ns, target),
-                (*attr).name,
-                ptr::null(),
-            );
-        } else {
-            ret = xmlNewNsProp(target, ptr::null_mut(), (*attr).name, ptr::null());
-        }
-    }
-    // Set the value.
-    if !ret.is_null() {
-        if (*attr).psvi.is_null() {
-            let content: *mut xmlChar = if (*ctxt).internalized != 0
-                && !target.is_null()
-                && !(*target).doc.is_null()
-                && (*(*target).doc).dict == (*ctxt).dict
-                && !(*ctxt).dict.is_null()
-                && xmlDictOwns((*ctxt).dict, value) != 0
-            {
-                value as *mut xmlChar
-            } else {
-                xmlStrdup(value)
-            };
-            let text = new_attr_text_node(ret, content);
-            let _ = text;
-        } else {
-            let val = xsltEvalAVT(ctxt, (*attr).psvi, (*attr).parent);
-            let content: *mut xmlChar = if val.is_null() {
-                xmlStrdup(c"".as_ptr() as *const xmlChar)
-            } else {
-                val
-            };
-            let text = new_attr_text_node(ret, content);
-            let _ = text;
-        }
-    }
-    ret
-}
 
 /// Process the given string, allowing to pass a namespace mapping context,
 /// and return the new string value.
@@ -667,8 +533,7 @@ pub unsafe extern "C" fn xsltAttrTemplateProcess(
 /// - `ctxt` must be a valid transform context (or NULL).
 /// - `str` must be NULL or a valid NUL-terminated string.
 /// - `inst` must be a valid node or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltAttrTemplateValueProcessNode(
+pub unsafe fn xsltAttrTemplateValueProcessNode(
     ctxt: *mut _xsltTransformContext,
     str: *const xmlChar,
     inst: *mut _xmlNode,
@@ -698,29 +563,6 @@ pub unsafe extern "C" fn xsltAttrTemplateValueProcessNode(
     ret
 }
 
-/// Process the given node and return the new string value.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar * xsltAttrTemplateValueProcess(xsltTransformContextPtr ctxt,
-///                                        const xmlChar *str);
-/// ```
-///
-/// Returns the computed string value or NULL, must be deallocated by the
-/// caller.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid transform context (or NULL).
-/// - `str` must be NULL or a valid NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn xsltAttrTemplateValueProcess(
-    ctxt: *mut _xsltTransformContext,
-    str: *const xmlChar,
-) -> *mut xmlChar {
-    xsltAttrTemplateValueProcessNode(ctxt, str, ptr::null_mut())
-}
 
 /// Evaluate a precompiled attribute value template.
 ///
@@ -752,8 +594,7 @@ pub unsafe extern "C" fn xsltAttrTemplateValueProcess(
 /// - `ctxt` must be a valid transform context (or NULL).
 /// - `avt` must be NULL or a valid NUL-terminated string.
 /// - `node` must be valid (checked for NULL like upstream).
-#[no_mangle]
-pub unsafe extern "C" fn xsltEvalAVT(
+pub unsafe fn xsltEvalAVT(
     ctxt: *mut _xsltTransformContext,
     avt: *mut c_void,
     node: *mut _xmlNode,
@@ -782,8 +623,7 @@ pub unsafe extern "C" fn xsltEvalAVT(
 ///
 /// - All pointers must be valid or NULL where permitted; `inst` must be an
 ///   element node.
-#[no_mangle]
-pub unsafe extern "C" fn xsltEvalAttrValueTemplate(
+pub unsafe fn xsltEvalAttrValueTemplate(
     ctxt: *mut _xsltTransformContext,
     inst: *mut _xmlNode,
     name: *const xmlChar,
@@ -825,8 +665,7 @@ pub unsafe extern "C" fn xsltEvalAttrValueTemplate(
 ///
 /// - All pointers must be valid or NULL where permitted; `inst` must be an
 ///   element node.
-#[no_mangle]
-pub unsafe extern "C" fn xsltEvalStaticAttrValueTemplate(
+pub unsafe fn xsltEvalStaticAttrValueTemplate(
     style: *mut _xsltStylesheet,
     inst: *mut _xmlNode,
     name: *const xmlChar,
@@ -864,98 +703,7 @@ pub unsafe extern "C" fn xsltEvalStaticAttrValueTemplate(
     ret
 }
 
-/// Processes the sequence constructor of the given instruction on
-/// `contextNode` and converts the resulting tree to a string. This is
-/// needed by e.g. `xsl:comment` and `xsl:processing-instruction`.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar * xsltEvalTemplateString(xsltTransformContextPtr ctxt,
-///                                  xmlNodePtr contextNode, xmlNodePtr inst);
-/// ```
-///
-/// Returns the computed string value or NULL; it's up to the caller to
-/// free the result.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid or NULL where permitted; `inst` must be an
-///   element node.
-#[no_mangle]
-pub unsafe extern "C" fn xsltEvalTemplateString(
-    ctxt: *mut _xsltTransformContext,
-    contextNode: *mut _xmlNode,
-    inst: *mut _xmlNode,
-) -> *mut xmlChar {
-    if ctxt.is_null() || contextNode.is_null() || inst.is_null() {
-        return ptr::null_mut();
-    }
-    if (*inst).type_ != XML_ELEMENT_NODE as c_int {
-        return ptr::null_mut();
-    }
-    if (*inst).children.is_null() {
-        return ptr::null_mut();
-    }
-    // Create a temporary element node to collect the resulting content
-    // (upstream xmlNewDocNode(ctxt->output, NULL, "fake", NULL)).
-    let insert =
-        crate::libxml2::xml::tree::new_node(ptr::null_mut(), c"fake".as_ptr() as *const xmlChar);
-    if insert.is_null() {
-        crate::libxml2::xslt::errors::xsltTransformError(
-            ctxt,
-            ptr::null_mut(),
-            inst,
-            c"Failed to create temporary node\n".as_ptr() as *const c_char,
-        );
-        return ptr::null_mut();
-    }
-    (*insert).doc = (*ctxt).output;
 
-    let old_insert = (*ctxt).insert;
-    let old_node = (*ctxt).node;
-    let old_inst = (*ctxt).inst;
-    let old_lasttext = (*ctxt).lasttext;
-    let old_lasttsize = (*ctxt).lasttsize;
-    let old_lasttuse = (*ctxt).lasttuse;
-    (*ctxt).insert = insert;
-    (*ctxt).node = contextNode;
-    (*ctxt).inst = inst;
-    crate::libxml2::xslt::transform::execute_content(ctxt, (*inst).children);
-    (*ctxt).insert = old_insert;
-    (*ctxt).node = old_node;
-    (*ctxt).inst = old_inst;
-    (*ctxt).lasttext = old_lasttext;
-    (*ctxt).lasttsize = old_lasttsize;
-    (*ctxt).lasttuse = old_lasttuse;
-
-    let ret = crate::libxml2::xml::tree::node_get_content(insert);
-    crate::libxml2::xml::tree::free_node_list(insert);
-    ret
-}
-
-/// Free a list of precompiled attribute value templates.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xsltFreeAVTList(void *avt);
-/// ```
-///
-/// # Engine mapping (documented simplification)
-///
-/// Upstream frees the linked list of `xsltAttrVT` structures built by
-/// `xsltCompileAttr`. This engine never allocates such structures — the
-/// compiled tree stores attribute values as plain strings owned by the
-/// stylesheet document (see `xsltEvalAVT`) — so there is nothing owned by
-/// the caller to release. A NULL pointer is accepted (no-op) and a
-/// non-NULL pointer cannot belong to this engine; it is left untouched.
-///
-/// # SAFETY
-///
-/// - `avt` may be any pointer; it is never dereferenced.
-#[no_mangle]
-pub const unsafe extern "C" fn xsltFreeAVTList(_avt: *mut c_void) {}
 // R-000160: upstream 1.1.45 xsltFreeAVTList frees xsltAttrVT lists this engine
 // never allocates (AVTs are plain strings owned by the stylesheet doc); the
 // empty body is the oracle observable behavior, not a stub.
@@ -964,80 +712,6 @@ pub const unsafe extern "C" fn xsltFreeAVTList(_avt: *mut c_void) {}
 // Namespace helpers (namespaces.c / xsltutils.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Search and get the value of an attribute anchored in the namespace
-/// specified, or with no namespace when the element is in that namespace.
-///
-/// The string is allocated in the stylesheet dictionary.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// const xmlChar * xsltGetCNsProp(xsltStylesheetPtr style, xmlNodePtr node,
-///                                const xmlChar *name,
-///                                const xmlChar *nameSpace);
-/// ```
-///
-/// Returns the attribute value or NULL if not found.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid or NULL where permitted.
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetCNsProp(
-    style: *mut _xsltStylesheet,
-    node: *mut _xmlNode,
-    name: *const xmlChar,
-    nameSpace: *const xmlChar,
-) -> *const xmlChar {
-    if node.is_null() || style.is_null() || (*style).dict.is_null() {
-        return ptr::null();
-    }
-    if nameSpace.is_null() {
-        return xmlGetProp(node, name);
-    }
-    if (*node).type_ == XML_NAMESPACE_DECL as c_int {
-        return ptr::null();
-    }
-    let mut prop = if (*node).type_ == XML_ELEMENT_NODE as c_int {
-        (*node).properties
-    } else {
-        ptr::null_mut()
-    };
-    while !prop.is_null() {
-        let prop_ns = (*prop).ns;
-        let matches = (prop_ns.is_null()
-            && !(*node).ns.is_null()
-            && xmlStrEqual((*(*node).ns).href, nameSpace) != 0)
-            || (!prop_ns.is_null() && xmlStrEqual((*prop_ns).href, nameSpace) != 0);
-        if xmlStrEqual((*prop).name, name) != 0 && matches {
-            let tmp = xmlNodeListGetString((*node).doc, (*prop).children, 1);
-            let ret;
-            if tmp.is_null() {
-                ret = dict_empty((*style).dict);
-            } else {
-                ret = xmlDictLookup((*style).dict, tmp, -1);
-                xmlFreeImpl(tmp as *mut c_void);
-            }
-            return ret;
-        }
-        prop = (*prop).next;
-    }
-    // Check for a default declaration in the internal or external subsets.
-    let doc = (*node).doc;
-    if !doc.is_null() && !(*doc).intSubset.is_null() {
-        let mut attr_decl = xmlGetDtdAttrDesc((*doc).intSubset, (*node).name, name);
-        if attr_decl.is_null() && !(*doc).extSubset.is_null() {
-            attr_decl = xmlGetDtdAttrDesc((*doc).extSubset, (*node).name, name);
-        }
-        if !attr_decl.is_null() && !(*attr_decl).prefix.is_null() {
-            let ns = xmlSearchNs(doc, node, (*attr_decl).prefix);
-            if !ns.is_null() && xmlStrEqual((*ns).href, nameSpace) != 0 {
-                return xmlDictLookup((*style).dict, (*attr_decl).defaultValue, -1);
-            }
-        }
-    }
-    ptr::null()
-}
 
 /// Search and get the value of an attribute anchored in the namespace
 /// specified, or with no namespace when the element is in that namespace.
@@ -1055,8 +729,7 @@ pub unsafe extern "C" fn xsltGetCNsProp(
 /// # SAFETY
 ///
 /// - All pointers must be valid or NULL where permitted.
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetNsProp(
+pub unsafe fn xsltGetNsProp(
     node: *mut _xmlNode,
     name: *const xmlChar,
     nameSpace: *const xmlChar,
@@ -1124,8 +797,7 @@ pub unsafe extern "C" fn xsltGetNsProp(
 /// # SAFETY
 ///
 /// - All pointers must be valid or NULL where permitted.
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetNamespace(
+pub unsafe fn xsltGetNamespace(
     ctxt: *mut _xsltTransformContext,
     cur: *mut _xmlNode,
     ns: *mut _xmlNs,
@@ -1160,32 +832,6 @@ pub unsafe extern "C" fn xsltGetNamespace(
     xsltGetSpecialNamespace(ctxt, cur, uri, (*ns).prefix, out)
 }
 
-/// Exactly the same as `xsltGetNamespace()`; obsolete upstream, kept for
-/// ABI compatibility.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlNsPtr xsltGetPlainNamespace(xsltTransformContextPtr ctxt,
-///                                xmlNodePtr cur, xmlNsPtr ns,
-///                                xmlNodePtr out);
-/// ```
-///
-/// Returns a namespace declaration or NULL in case of namespace fixup
-/// failures or API/internal errors.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid or NULL where permitted.
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetPlainNamespace(
-    ctxt: *mut _xsltTransformContext,
-    cur: *mut _xmlNode,
-    ns: *mut _xmlNs,
-    out: *mut _xmlNode,
-) -> *mut _xmlNs {
-    xsltGetNamespace(ctxt, cur, ns, out)
-}
 
 /// Find a matching (prefix and ns-name) ns-declaration for the requested
 /// `nsName` and `nsPrefix` in the result tree. If none is found a new
@@ -1208,8 +854,7 @@ pub unsafe extern "C" fn xsltGetPlainNamespace(
 ///
 /// - All pointers must be valid or NULL where permitted; `target` must be
 ///   an element node.
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetSpecialNamespace(
+pub unsafe fn xsltGetSpecialNamespace(
     ctxt: *mut _xsltTransformContext,
     invocNode: *mut _xmlNode,
     nsName: *const xmlChar,
@@ -1425,36 +1070,6 @@ unsafe fn xslt_declare_new_prefix(
     }
 }
 
-/// Copy a namespace node (declaration). If `elem` is not NULL, the new
-/// namespace will be declared on `elem`.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlNsPtr xsltCopyNamespace(xsltTransformContextPtr ctxt,
-///                            xmlNodePtr elem, xmlNsPtr ns);
-/// ```
-///
-/// Returns a new `xmlNsPtr`, or NULL in case of an error.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid or NULL where permitted.
-#[no_mangle]
-pub unsafe extern "C" fn xsltCopyNamespace(
-    _ctxt: *mut _xsltTransformContext,
-    elem: *mut _xmlNode,
-    ns: *mut _xmlNs,
-) -> *mut _xmlNs {
-    if ns.is_null() || (*ns).type_ != XML_NAMESPACE_DECL as c_int {
-        return ptr::null_mut();
-    }
-    // One can add namespaces only on element nodes.
-    if !elem.is_null() && (*elem).type_ != XML_ELEMENT_NODE as c_int {
-        return xmlNewNs(ptr::null_mut(), (*ns).href, (*ns).prefix);
-    }
-    xmlNewNs(elem, (*ns).href, (*ns).prefix)
-}
 
 /// Copy a namespace list. If `node` is non-NULL the new namespaces are
 /// added automatically. This handles namespace aliases.
@@ -1471,8 +1086,7 @@ pub unsafe extern "C" fn xsltCopyNamespace(
 /// # SAFETY
 ///
 /// - All pointers must be valid or NULL where permitted.
-#[no_mangle]
-pub unsafe extern "C" fn xsltCopyNamespaceList(
+pub unsafe fn xsltCopyNamespaceList(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     cur: *mut _xmlNs,
@@ -1559,8 +1173,7 @@ pub unsafe extern "C" fn xsltCopyNamespaceList(
 /// # SAFETY
 ///
 /// - `style` and `node` must be valid pointers or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltNamespaceAlias(style: *mut _xsltStylesheet, node: *mut _xmlNode) {
+pub unsafe fn xsltNamespaceAlias(style: *mut _xsltStylesheet, node: *mut _xmlNode) {
     if style.is_null() || node.is_null() {
         return;
     }
@@ -1709,24 +1322,6 @@ unsafe fn not_bound_error(
     );
 }
 
-/// Free the memory used by namespace aliases.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xsltFreeNamespaceAliasHashes(xsltStylesheetPtr style);
-/// ```
-///
-/// # SAFETY
-///
-/// - `style` must be a valid `_xsltStylesheet` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltFreeNamespaceAliasHashes(style: *mut _xsltStylesheet) {
-    if style.is_null() {
-        return;
-    }
-    crate::libxml2::xslt::namespace_alias::xsltFreeNsAliases(style);
-}
 
 /// Copy a text string: add `string` to a newly created or an existent text
 /// node child of `target`.
@@ -1744,8 +1339,7 @@ pub unsafe extern "C" fn xsltFreeNamespaceAliasHashes(style: *mut _xsltStyleshee
 /// # SAFETY
 ///
 /// - All pointers must be valid or NULL where permitted.
-#[no_mangle]
-pub unsafe extern "C" fn xsltCopyTextString(
+pub unsafe fn xsltCopyTextString(
     ctxt: *mut _xsltTransformContext,
     target: *mut _xmlNode,
     string: *const xmlChar,
@@ -1933,79 +1527,7 @@ pub(crate) unsafe fn xslt_add_text_string(
 // String / QName utilities (xsltutils.c, xslt.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Check if a string is ignorable: NULL or made of blank characters.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xsltIsBlank(xmlChar *str);
-/// ```
-///
-/// Returns 1 if the string is NULL or made of blanks chars, 0 otherwise.
-///
-/// # SAFETY
-///
-/// - `str` must be NULL or a valid NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn xsltIsBlank(str: *mut xmlChar) -> c_int {
-    if str.is_null() {
-        return 1;
-    }
-    let mut cur = str;
-    while *cur != 0 {
-        // IS_BLANK: 0x20 (space), 0x09 (tab), 0x0A (LF), 0x0D (CR).
-        if *cur != b' ' && *cur != b'\t' && *cur != b'\n' && *cur != b'\r' {
-            return 0;
-        }
-        cur = cur.add(1);
-    }
-    1
-}
 
-/// Split QNames into prefix and local names, both allocated from a
-/// dictionary.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// const xmlChar * xsltSplitQName(xmlDictPtr dict, const xmlChar *name,
-///                                const xmlChar **prefix);
-/// ```
-///
-/// Returns the localname or NULL in case of error.
-///
-/// # SAFETY
-///
-/// - `dict` must be a valid dictionary pointer or NULL.
-/// - `name` must be a valid NUL-terminated string or NULL.
-/// - `prefix` must be a valid `const xmlChar **` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltSplitQName(
-    dict: *mut c_void,
-    name: *const xmlChar,
-    prefix: *mut *const xmlChar,
-) -> *const xmlChar {
-    if !prefix.is_null() {
-        *prefix = ptr::null();
-    }
-    if name.is_null() || dict.is_null() {
-        return ptr::null();
-    }
-    if *name == b':' as xmlChar {
-        return xmlDictLookup(dict, name, -1);
-    }
-    let mut len: usize = 0;
-    while *name.add(len) != 0 && *name.add(len) != b':' as xmlChar {
-        len += 1;
-    }
-    if *name.add(len) == 0 {
-        return xmlDictLookup(dict, name, -1);
-    }
-    if !prefix.is_null() {
-        *prefix = xmlDictLookup(dict, name, len as c_int);
-    }
-    xmlDictLookup(dict, name.add(len + 1), -1)
-}
 
 /// Analyze `*name`; if the name contains a prefix, search the associated
 /// namespace in scope for it. `*name` is replaced with the NCName (the old
@@ -2025,8 +1547,7 @@ pub unsafe extern "C" fn xsltSplitQName(
 ///
 /// - `node` must be a valid node or NULL.
 /// - `name` must be a valid `xmlChar **` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetQNameURI(
+pub unsafe fn xsltGetQNameURI(
     node: *mut _xmlNode,
     name: *mut *mut xmlChar,
 ) -> *const xmlChar {
@@ -2092,98 +1613,6 @@ pub unsafe extern "C" fn xsltGetQNameURI(
     (*ns).href
 }
 
-/// Similar to `xsltGetQNameURI`, but used when `*name` is a dictionary
-/// entry.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// const xmlChar * xsltGetQNameURI2(xsltStylesheetPtr style,
-///                                  xmlNodePtr node,
-///                                  const xmlChar **name);
-/// ```
-///
-/// Returns the namespace URI if there is a prefix, or NULL if `*name` is
-/// not prefixed.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid or NULL where permitted.
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetQNameURI2(
-    style: *mut _xsltStylesheet,
-    node: *mut _xmlNode,
-    name: *mut *const xmlChar,
-) -> *const xmlChar {
-    if name.is_null() {
-        return ptr::null();
-    }
-    let qname = *name;
-    if qname.is_null() || *qname == 0 {
-        return ptr::null();
-    }
-    if node.is_null() {
-        let mut m = b"QName: no element for namespace lookup ".to_vec();
-        m.extend_from_slice(std::ffi::CStr::from_ptr(qname as *const c_char).to_bytes());
-        m.push(b'\n');
-        crate::libxml2::xslt::errors::generic_error_msg(&m);
-        *name = ptr::null();
-        return ptr::null();
-    }
-    let qlen = libc::strlen(qname as *const c_char) as usize;
-    let mut len: usize = 0;
-    while len < qlen && *qname.add(len) != b':' as xmlChar {
-        len += 1;
-    }
-    if len == qlen {
-        return ptr::null();
-    }
-    // Handle xml: separately, this one is magical.
-    if len >= 4 && core::slice::from_raw_parts(qname, 4) == b"xml:" {
-        if qlen == 4 {
-            return ptr::null();
-        }
-        if !style.is_null() {
-            *name = xmlDictLookup((*style).dict, qname.add(4), -1);
-        } else {
-            *name = ptr::null();
-        }
-        return crate::libxml2::abi::constants::XML_XML_NAMESPACE.as_ptr() as *const xmlChar;
-    }
-    let qname_prefix = xmlStrndup(qname, len as c_int);
-    let ns = xmlSearchNs((*node).doc, node, qname_prefix);
-    if ns.is_null() {
-        let prefix = core::slice::from_raw_parts(qname, len);
-        if style.is_null() {
-            // "%s : no namespace bound to prefix %s\n", *name and the prefix.
-            let mut m = core::slice::from_raw_parts(qname, qlen).to_vec();
-            m.extend_from_slice(b" : no namespace bound to prefix ");
-            m.extend_from_slice(prefix);
-            m.push(b'\n');
-            crate::libxml2::xslt::errors::generic_error_msg(&m);
-        } else {
-            let mut m = b"No namespace bound to prefix '".to_vec();
-            m.extend_from_slice(prefix);
-            m.extend_from_slice(b"'.\n");
-            crate::libxml2::xslt::errors::transform_error_msg(ptr::null_mut(), style, node, &m);
-            (*style).errors += 1;
-        }
-        *name = ptr::null();
-        if !qname_prefix.is_null() {
-            xmlFreeImpl(qname_prefix as *mut c_void);
-        }
-        return ptr::null();
-    }
-    if !style.is_null() {
-        *name = xmlDictLookup((*style).dict, qname.add(len + 1), -1);
-    } else {
-        *name = ptr::null();
-    }
-    if !qname_prefix.is_null() {
-        xmlFreeImpl(qname_prefix as *mut c_void);
-    }
-    (*ns).href
-}
 
 /// Read one UTF-8 char from `utf` (copied from libxml2
 /// `xmlGetUTF8Char()`).
@@ -2201,8 +1630,7 @@ pub unsafe extern "C" fn xsltGetQNameURI2(
 ///
 /// - `utf` must be NULL or point to a valid NUL-terminated byte sequence.
 /// - `len` must be a valid `int *` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetUTF8Char(utf: *const u8, len: *mut c_int) -> c_int {
+pub unsafe fn xsltGetUTF8Char(utf: *const u8, len: *mut c_int) -> c_int {
     let mut c: u32;
     if utf.is_null() {
         return error_utf8(len);
@@ -2270,313 +1698,3 @@ unsafe fn error_utf8(len: *mut c_int) -> c_int {
     -1
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::libxml2::xml::string::xml_strdup;
-    use crate::libxml2::xml::tree::*;
-
-    fn cstr(s: &[u8]) -> *const xmlChar {
-        let mut v = s.to_vec();
-        v.push(0);
-        // Leaked for the duration of the test process; the call sites pass
-        // fixed literals only.
-        let leaked: &'static [u8] = Box::leak(v.into_boxed_slice());
-        leaked.as_ptr() as *const xmlChar
-    }
-
-    fn cstr_mut(s: &[u8]) -> *mut xmlChar {
-        cstr(s) as *mut xmlChar
-    }
-
-    fn free_str(s: *mut xmlChar) {
-        if !s.is_null() {
-            unsafe { xmlFreeImpl(s as *mut c_void) };
-        }
-    }
-
-    /// A minimal transform context wired to an XPath context, for
-    /// exercising the AVT evaluators.
-    unsafe fn make_ctxt(doc: *mut _xmlDoc, node: *mut _xmlNode) -> *mut _xsltTransformContext {
-        let ctxt = libc::calloc(1, core::mem::size_of::<_xsltTransformContext>())
-            as *mut _xsltTransformContext;
-        assert!(!ctxt.is_null());
-        (*ctxt).xpathCtxt = xmlXPathNewContext(doc);
-        assert!(!(*ctxt).xpathCtxt.is_null());
-        (*ctxt).node = node;
-        if !doc.is_null() {
-            let docu = libc::calloc(1, core::mem::size_of::<_xsltDocument>()) as *mut _xsltDocument;
-            (*docu).doc = doc;
-            (*docu).main = 1;
-            (*ctxt).document = docu;
-        }
-        ctxt
-    }
-
-    unsafe fn free_ctxt(ctxt: *mut _xsltTransformContext) {
-        if !(*ctxt).document.is_null() {
-            (*(*ctxt).document).doc = ptr::null_mut();
-            libc::free((*ctxt).document as *mut libc::c_void);
-        }
-        if !(*ctxt).xpathCtxt.is_null() {
-            xmlXPathFreeContext((*ctxt).xpathCtxt);
-        }
-        libc::free(ctxt as *mut libc::c_void);
-    }
-
-    #[test]
-    fn test_is_blank() {
-        unsafe {
-            assert_eq!(xsltIsBlank(ptr::null_mut()), 1);
-            assert_eq!(xsltIsBlank(cstr_mut(b"")), 1);
-            assert_eq!(xsltIsBlank(cstr_mut(b" \t\r\n ")), 1);
-            assert_eq!(xsltIsBlank(cstr_mut(b" a")), 0);
-        }
-    }
-
-    #[test]
-    fn test_get_utf8_char() {
-        unsafe {
-            let mut len: c_int = 1;
-            // ASCII.
-            assert_eq!(xsltGetUTF8Char(b"A".as_ptr(), &mut len), 0x41);
-            assert_eq!(len, 1);
-            // 2-byte: U+00E9 é.
-            let two = [0xC3u8, 0xA9];
-            len = 2;
-            assert_eq!(xsltGetUTF8Char(two.as_ptr(), &mut len), 0xE9);
-            assert_eq!(len, 2);
-            // 3-byte: U+20AC €.
-            let three = [0xE2u8, 0x82, 0xAC];
-            len = 3;
-            assert_eq!(xsltGetUTF8Char(three.as_ptr(), &mut len), 0x20AC);
-            assert_eq!(len, 3);
-            // 4-byte: U+1F600.
-            let four = [0xF0u8, 0x9F, 0x98, 0x80];
-            len = 4;
-            assert_eq!(xsltGetUTF8Char(four.as_ptr(), &mut len), 0x1F600);
-            assert_eq!(len, 4);
-            // Invalid: truncated.
-            let bad = [0xC3u8];
-            len = 1;
-            assert_eq!(xsltGetUTF8Char(bad.as_ptr(), &mut len), -1);
-            assert_eq!(len, 0);
-            // Invalid continuation byte.
-            let bad2 = [0xC3u8, 0x41];
-            len = 2;
-            assert_eq!(xsltGetUTF8Char(bad2.as_ptr(), &mut len), -1);
-            assert_eq!(len, 0);
-            // NULL input.
-            assert_eq!(xsltGetUTF8Char(ptr::null(), ptr::null_mut()), -1);
-        }
-    }
-
-    #[test]
-    fn test_split_qname() {
-        unsafe {
-            let dict = xmlDictCreate();
-            assert!(!dict.is_null());
-            let mut prefix: *const xmlChar = ptr::null();
-            let local = xsltSplitQName(dict, cstr(b"p:local"), &mut prefix);
-            assert!(!local.is_null());
-            assert!(!prefix.is_null());
-            assert_eq!(
-                libc::strcmp(local as *const c_char, c"local".as_ptr() as *const c_char),
-                0
-            );
-            assert_eq!(
-                libc::strcmp(prefix as *const c_char, c"p".as_ptr() as *const c_char),
-                0
-            );
-            // No colon: local only, prefix NULL.
-            prefix = cstr(b"x");
-            let local2 = xsltSplitQName(dict, cstr(b"plain"), &mut prefix);
-            assert!(!local2.is_null());
-            assert!(prefix.is_null());
-            // NULL checks.
-            assert!(xsltSplitQName(dict, ptr::null(), &mut prefix).is_null());
-            assert!(xsltSplitQName(ptr::null_mut(), cstr(b"a:b"), &mut prefix).is_null());
-            xmlDictFree(dict);
-        }
-    }
-
-    #[test]
-    fn test_attr_template_value_process() {
-        unsafe {
-            let doc = new_doc(ptr::null());
-            let root = new_node(ptr::null_mut(), cstr(b"root"));
-            add_child(doc as *mut _xmlNode, root);
-            let item = new_node(ptr::null_mut(), cstr(b"item"));
-            add_child(root, item);
-            set_prop(item, cstr(b"n"), cstr(b"7"));
-            let ctxt = make_ctxt(doc, item);
-
-            // Plain string passthrough.
-            let r1 = xsltAttrTemplateValueProcess(ctxt, cstr(b"hello"));
-            assert!(!r1.is_null());
-            assert_eq!(
-                libc::strcmp(r1 as *const c_char, c"hello".as_ptr() as *const c_char),
-                0
-            );
-            free_str(r1);
-            // Embedded expression against the context node.
-            let r2 = xsltAttrTemplateValueProcess(ctxt, cstr(b"item-{@n}"));
-            assert!(!r2.is_null());
-            assert_eq!(
-                libc::strcmp(r2 as *const c_char, c"item-7".as_ptr() as *const c_char),
-                0
-            );
-            free_str(r2);
-            // Escaped braces.
-            let r3 = xsltAttrTemplateValueProcess(ctxt, cstr(b"{{x}}y}}z"));
-            assert!(!r3.is_null());
-            assert_eq!(
-                libc::strcmp(r3 as *const c_char, c"{x}y}z".as_ptr() as *const c_char),
-                0
-            );
-            free_str(r3);
-            // Empty string yields an allocated empty string.
-            let r4 = xsltAttrTemplateValueProcess(ctxt, cstr(b""));
-            assert!(!r4.is_null());
-            assert_eq!(*r4, 0);
-            free_str(r4);
-            // NULL string yields NULL.
-            assert!(xsltAttrTemplateValueProcess(ctxt, ptr::null()).is_null());
-
-            free_ctxt(ctxt);
-            free_doc(doc);
-        }
-    }
-
-    #[test]
-    fn test_get_ns_prop() {
-        unsafe {
-            let doc = new_doc(ptr::null());
-            let root = new_node(ptr::null_mut(), cstr(b"root"));
-            add_child(doc as *mut _xmlNode, root);
-            let ns = new_ns(root, cstr(b"urn:test"), cstr(b"t"));
-            (*root).ns = ns;
-            set_ns_prop(root, ns, cstr(b"attr"), cstr(b"v"));
-            // Namespace-anchored attribute.
-            let v = xsltGetNsProp(root, cstr(b"attr"), cstr(b"urn:test"));
-            assert!(!v.is_null());
-            assert_eq!(
-                libc::strcmp(v as *const c_char, c"v".as_ptr() as *const c_char),
-                0
-            );
-            free_str(v);
-            // Wrong namespace: not found.
-            assert!(xsltGetNsProp(root, cstr(b"attr"), cstr(b"urn:other")).is_null());
-            // No namespace requested: plain name lookup.
-            let v2 = xsltGetNsProp(root, cstr(b"attr"), ptr::null());
-            assert!(!v2.is_null());
-            free_str(v2);
-            free_doc(doc);
-        }
-    }
-
-    #[test]
-    fn test_eval_static_attr_value_template() {
-        unsafe {
-            let style =
-                libc::calloc(1, core::mem::size_of::<_xsltStylesheet>()) as *mut _xsltStylesheet;
-            (*style).dict = xmlDictCreate();
-            let inst = new_node(ptr::null_mut(), cstr(b"elem"));
-            set_prop(inst, cstr(b"a"), cstr(b"static"));
-            set_prop(inst, cstr(b"b"), cstr(b"dyn-{x}"));
-            let mut found: c_int = -1;
-            let r1 =
-                xsltEvalStaticAttrValueTemplate(style, inst, cstr(b"a"), ptr::null(), &mut found);
-            assert_eq!(found, 1);
-            assert!(!r1.is_null());
-            assert_eq!(
-                libc::strcmp(r1 as *const c_char, c"static".as_ptr() as *const c_char),
-                0
-            );
-            // AVT: static check fails (returns NULL, *found == 1).
-            let r2 =
-                xsltEvalStaticAttrValueTemplate(style, inst, cstr(b"b"), ptr::null(), &mut found);
-            assert_eq!(found, 1);
-            assert!(r2.is_null());
-            // Missing attribute: *found == 0.
-            let r3 =
-                xsltEvalStaticAttrValueTemplate(style, inst, cstr(b"zzz"), ptr::null(), &mut found);
-            assert_eq!(found, 0);
-            assert!(r3.is_null());
-            xmlDictFree((*style).dict);
-            crate::libxml2::xml::tree::free_node_list(inst);
-            libc::free(style as *mut libc::c_void);
-        }
-    }
-
-    #[test]
-    fn test_get_qname_uri() {
-        unsafe {
-            let doc = new_doc(ptr::null());
-            let root = new_node(ptr::null_mut(), cstr(b"root"));
-            add_child(doc as *mut _xmlNode, root);
-            let ns = new_ns(root, cstr(b"urn:q"), cstr(b"p"));
-            (*root).ns = ns;
-            let name = xml_strdup(cstr(b"p:local"));
-            let mut name_ptr = name;
-            let uri = xsltGetQNameURI(root, &mut name_ptr);
-            assert!(!uri.is_null());
-            assert_eq!(
-                libc::strcmp(uri as *const c_char, c"urn:q".as_ptr() as *const c_char),
-                0
-            );
-            free_doc(doc);
-        }
-    }
-
-    #[test]
-    fn test_copy_namespace_and_text() {
-        unsafe {
-            let elem = new_node(ptr::null_mut(), cstr(b"out"));
-            let ns = new_ns(ptr::null_mut(), cstr(b"urn:copy"), cstr(b"c"));
-            let copy = xsltCopyNamespace(ptr::null_mut(), elem, ns);
-            assert!(!copy.is_null());
-            assert_eq!((*copy).context as *mut _xmlNode, elem);
-            assert_eq!(
-                libc::strcmp(
-                    (*copy).href as *const c_char,
-                    c"urn:copy".as_ptr() as *const c_char
-                ),
-                0
-            );
-            assert!(xsltCopyNamespace(ptr::null_mut(), elem, ptr::null_mut()).is_null());
-
-            let ctxt = libc::calloc(1, core::mem::size_of::<_xsltTransformContext>())
-                as *mut _xsltTransformContext;
-            let text = xsltCopyTextString(ctxt, elem, cstr(b"text!"), 0);
-            assert!(!text.is_null());
-            assert_eq!((*text).type_, XML_TEXT_NODE as c_int);
-            assert_eq!(
-                libc::strcmp(
-                    (*text).content as *const c_char,
-                    c"text!".as_ptr() as *const c_char
-                ),
-                0
-            );
-            assert_eq!((*elem).last, text);
-            let noenc = xsltCopyTextString(ctxt, elem, cstr(b"<raw>"), 1);
-            assert!(!noenc.is_null());
-            assert!(node_name_eq((*noenc).name, b"textnoenc"));
-            assert_eq!(
-                libc::strcmp(
-                    (*noenc).content as *const c_char,
-                    c"<raw>".as_ptr() as *const c_char
-                ),
-                0
-            );
-            // NULL string returns NULL.
-            assert!(xsltCopyTextString(ctxt, elem, ptr::null(), 0).is_null());
-            libc::free(ctxt as *mut libc::c_void);
-            crate::libxml2::xml::tree::free_node_list(elem);
-            // The original ns is standalone (new_ns(NULL, ...)); freeing it
-            // with free_node would misinterpret the _xmlNs layout (ASan
-            // heap-use-after-free). Use the namespace free.
-            crate::libxml2::abi::exports_tree::xmlFreeNs(ns);
-        }
-    }
-}

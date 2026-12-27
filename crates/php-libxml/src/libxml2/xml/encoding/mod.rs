@@ -103,7 +103,7 @@ use parking_lot::RwLock;
 
 use crate::libxml2::abi::allocator::{xmlFreeImpl, xmlMallocImpl, xmlReallocImpl};
 use crate::libxml2::abi::callbacks::{
-    xmlCharEncConvCtxtDtor, xmlCharEncConvFunc, xmlCharEncConvImpl, xmlCharEncodingInputFunc,
+    xmlCharEncodingInputFunc,
     xmlCharEncodingOutputFunc,
 };
 use crate::libxml2::abi::structs::{
@@ -113,13 +113,7 @@ use crate::libxml2::abi::types::{xmlChar, xmlCharEncoding};
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
-/// Maximum bytes needed per character for any supported encoding.
-#[allow(dead_code)]
-const MAX_CHAR_BYTES: usize = 6;
 
-/// UTF-8 BOM bytes.
-#[allow(dead_code)]
-const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 /// UTF-16LE BOM bytes.
 const UTF16LE_BOM: [u8; 2] = [0xFF, 0xFE];
@@ -160,80 +154,7 @@ static ENCODING_INIT_MUTEX: parking_lot::Mutex<()> = parking_lot::Mutex::new(())
 // 1. Encoding detection
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Determine encoding from BOM bytes.
-///
-/// Returns `XML_CHAR_ENCODING_NONE` if no BOM is present, or if `data` is empty.
-/// Otherwise returns the matching encoding enum value.
-#[allow(dead_code)]
-pub(crate) fn detect_encoding_from_bom(data: &[u8]) -> xmlCharEncoding {
-    if data.len() >= 3 && data[0..3] == UTF8_BOM {
-        xmlCharEncoding::XML_CHAR_ENCODING_UTF8
-    } else if data.len() >= 2 && data[0..2] == UTF16LE_BOM {
-        xmlCharEncoding::XML_CHAR_ENCODING_UTF16LE
-    } else if data.len() >= 2 && data[0..2] == UTF16BE_BOM {
-        xmlCharEncoding::XML_CHAR_ENCODING_UTF16BE
-    } else {
-        xmlCharEncoding::XML_CHAR_ENCODING_NONE
-    }
-}
 
-/// Determine encoding from an XML declaration's `encoding` attribute.
-///
-/// Scans for `<?xml ... encoding="..." ?>` and returns the encoding name
-/// as a byte vector (lowercased), or `None` if not found.
-#[allow(dead_code)]
-pub(crate) fn detect_encoding_from_declaration(data: &[u8]) -> Option<Vec<u8>> {
-    // Look for "<?xml" at the start (possibly after BOM)
-    let start = if data.len() >= 3 && data[0..3] == UTF8_BOM {
-        3
-    } else if data.len() >= 2 && (data[0..2] == UTF16LE_BOM || data[0..2] == UTF16BE_BOM) {
-        // For UTF-16, we can't easily scan the bytes; skip
-        return None;
-    } else {
-        0
-    };
-
-    let remaining = &data[start..];
-
-    // Must start with "<?xml"
-    if remaining.len() < 5 || !remaining[0..5].eq_ignore_ascii_case(b"<?xml") {
-        return None;
-    }
-
-    // Find the end of the PI: "?>"
-    let pi_end = remaining.windows(2).position(|w| w == b"?>")?;
-    let decl_content = &remaining[5..pi_end];
-
-    // Look for "encoding" attribute
-    let decl_str = core::str::from_utf8(decl_content).ok()?;
-    let lower = decl_str.to_ascii_lowercase();
-
-    // Find "encoding" keyword
-    let enc_pos = lower.find("encoding")?;
-
-    // After "encoding", expect optional whitespace and '='
-    let after_enc = &decl_content[enc_pos + 8..];
-    let after_enc_str = core::str::from_utf8(after_enc).ok()?;
-    let after_enc_trimmed = after_enc_str.trim_start();
-
-    if !after_enc_trimmed.starts_with('=') {
-        return None;
-    }
-
-    let after_eq = after_enc_trimmed[1..].trim_start();
-
-    // Expect quote character
-    let quote = after_eq.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
-
-    // Find matching closing quote
-    let value_end = after_eq[1..].find(quote)?;
-    let encoding_value = &after_eq[1..=value_end];
-
-    Some(encoding_value.to_ascii_lowercase().as_bytes().to_vec())
-}
 
 /// Parse an encoding name string to an `xmlCharEncoding` enum value.
 ///
@@ -483,32 +404,7 @@ pub(crate) const fn encoding_name(enc: xmlCharEncoding) -> Option<&'static [u8]>
 // 2. UTF-8 validation
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Check if a byte sequence is valid UTF-8.
-///
-/// Returns `true` if the entire slice is valid UTF-8, `false` otherwise.
-#[allow(dead_code)]
-pub(crate) const fn utf8_valid(data: &[u8]) -> bool {
-    core::str::from_utf8(data).is_ok()
-}
 
-/// Check if a Unicode codepoint is a valid XML character.
-///
-/// Per XML 1.0 (Fifth Edition) §2.2, the valid character ranges are:
-/// - `#x9` (tab)
-/// - `#xA` (LF)
-/// - `#xD` (CR)
-/// - `#x20` – `#xD7FF`
-/// - `#xE000` – `#xFFFD`
-/// - `#x10000` – `#x10FFFF`
-///
-/// Excludes surrogate halves (`#xD800` – `#xDFFF`) and `#xFFFE`/`#xFFFF`.
-#[allow(dead_code)]
-pub(crate) const fn is_valid_xml_char(cp: u32) -> bool {
-    matches!(
-        cp,
-        0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
-    )
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 3. UTF-16 handling
@@ -786,7 +682,6 @@ pub(crate) fn utf8_to_utf16le(data: &[u8]) -> Result<Vec<u8>, ()> {
 ///
 /// Latin-1 maps codepoints 0x00–0xFF directly to Unicode codepoints U+0000–U+00FF.
 /// Each input byte produces either 1 or 2 UTF-8 bytes.
-#[allow(dead_code)]
 pub(crate) fn latin1_to_utf8(data: &[u8]) -> Vec<u8> {
     let mut result = Vec::with_capacity(data.len() * 2);
 
@@ -800,24 +695,6 @@ pub(crate) fn latin1_to_utf8(data: &[u8]) -> Vec<u8> {
     result
 }
 
-/// Convert UTF-8 bytes to Latin-1 (ISO-8859-1).
-///
-/// Returns `Err(())` if the input is not valid UTF-8 or contains codepoints
-/// outside the Latin-1 range (U+0000–U+00FF).
-pub(crate) fn utf8_to_latin1(data: &[u8]) -> Result<Vec<u8>, ()> {
-    let s = core::str::from_utf8(data).map_err(|_| ())?;
-    let mut result = Vec::with_capacity(data.len());
-
-    for ch in s.chars() {
-        let cp = ch as u32;
-        if cp > 0xFF {
-            return Err(());
-        }
-        result.push(cp as u8);
-    }
-
-    Ok(result)
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 5. Encoding handler registry
@@ -1235,79 +1112,7 @@ fn register_handler(
     add_encoding_handler(handler);
 }
 
-/// Clean up encoding handlers.
-///
-/// Frees all registered handlers and resets the registry.
-///
-/// # Safety
-///
-/// - Every registered handler pointer must be NULL or a valid
-///   heap-allocated `_xmlCharEncodingHandler` whose `name` is NULL or a
-///   heap-allocated NUL-terminated string; each allocation is freed exactly
-///   once and must not be freed elsewhere.
-pub(crate) fn cleanup_encodings() {
-    let mut handlers = ENCODING_HANDLERS.write();
-    for &handler in handlers.iter() {
-        let ptr = handler.0;
-        if !ptr.is_null() {
-            unsafe {
-                if !(*ptr).name.is_null() {
-                    xmlFreeImpl((*ptr).name as *mut c_void);
-                }
-                xmlFreeImpl(ptr as *mut c_void);
-            }
-        }
-    }
-    handlers.clear();
-    // Re-allow registration on the next init_encodings()/cleanup round-trip so
-    // a caller that cleans up and then (re)initializes in another thread does
-    // not observe a stale "already initialized" registry that stays empty.
-    // (ENCODING_INITIALIZED/ENCODING_INIT_MUTEX are separate statics.)
-    drop(handlers);
-    ENCODING_INITIALIZED.store(false, Ordering::SeqCst);
-}
 
-/// Find an encoding handler by name.
-///
-/// Searches the global handler registry for a handler whose name matches
-/// (case-insensitive). Returns a pointer to the handler, or `ptr::null_mut()`
-/// if not found.
-///
-/// # Safety
-///
-/// - `name` must be NULL or a valid pointer to a NUL-terminated string.
-/// - Each registry entry must be NULL or a valid `_xmlCharEncodingHandler`
-///   whose `name` is NULL or a valid NUL-terminated string.
-/// The canonical names of every handler in the process-wide encoding registry
-/// (sorted, deduplicated).
-///
-/// Exists so the parser's [`RegistryKind`](crate::libxml2::xml::parser::input) fail-closed
-/// invariant can be a TEST rather than a comment: a newly registered codec that
-/// nobody classified shows up as unclassified there instead of silently
-/// acquiring the chunk-independent tail path.
-pub(crate) fn registered_handler_names() -> Vec<String> {
-    init_encodings();
-    let handlers = ENCODING_HANDLERS.read();
-    let mut out = Vec::new();
-    for &handler in handlers.iter() {
-        let ptr = handler.0;
-        if ptr.is_null() {
-            continue;
-        }
-        // SAFETY: registry entries are created by register_handler with a
-        // valid NUL-terminated name and live for the process lifetime.
-        let name = unsafe {
-            if (*ptr).name.is_null() {
-                continue;
-            }
-            CStr::from_ptr((*ptr).name).to_string_lossy().into_owned()
-        };
-        out.push(name);
-    }
-    out.sort();
-    out.dedup();
-    out
-}
 
 pub(crate) fn find_encoding_handler(name: *const xmlChar) -> *mut _xmlCharEncodingHandler {
     if name.is_null() {
@@ -1458,10 +1263,7 @@ pub(crate) fn xmlFindCharEncodingHandler_owned(
     if name.is_null() {
         return ptr::null_mut();
     }
-    let name_bytes = unsafe {
-        let len = libc::strlen(name as *const c_char);
-        core::slice::from_raw_parts(name as *const u8, len)
-    };
+    let name_bytes = unsafe { CStr::from_ptr(name as *const c_char).to_bytes() };
 
     // UTF-8 / UTF8 special case (upstream returns the static handler).
     if encoding_from_name(name_bytes) == xmlCharEncoding::XML_CHAR_ENCODING_UTF8 {
@@ -1507,73 +1309,7 @@ pub(crate) fn add_encoding_handler(handler: *mut _xmlCharEncodingHandler) -> c_i
 // 6. Encoding conversion functions
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Input conversion: convert from handler's input encoding to UTF-8.
-///
-/// Calls the handler's `input.legacyFunc` callback. Returns bytes written or -1 on error.
-///
-/// # Safety
-///
-/// - `handler` must be NULL or a valid pointer to an initialized
-///   `_xmlCharEncodingHandler`; the stored `input.legacyFunc` callback, when
-///   present, must be a valid function pointer.
-/// - `out` must be a valid mutable byte slice and `in_data` a valid byte
-///   slice; both stay valid for the duration of the callback.
-#[allow(dead_code)]
-pub(crate) fn char_enc_in_func(
-    handler: *mut _xmlCharEncodingHandler,
-    out: &mut [u8],
-    in_data: &[u8],
-) -> c_int {
-    if handler.is_null() {
-        return -1;
-    }
 
-    let h = unsafe { &*handler };
-    let input_func = unsafe { h.input.legacyFunc };
-    let input_func = match input_func {
-        Some(f) => f,
-        None => return -1,
-    };
-
-    let mut outlen = out.len() as c_int;
-    let mut inlen = in_data.len() as c_int;
-
-    unsafe { input_func(out.as_mut_ptr(), &mut outlen, in_data.as_ptr(), &mut inlen) }
-}
-
-/// Output conversion: convert from UTF-8 to handler's output encoding.
-///
-/// Calls the handler's `output.legacyFunc` callback. Returns bytes written or -1 on error.
-///
-/// # Safety
-///
-/// - `handler` must be NULL or a valid pointer to an initialized
-///   `_xmlCharEncodingHandler`; the stored `output.legacyFunc` callback,
-///   when present, must be a valid function pointer.
-/// - `out` must be a valid mutable byte slice and `in_data` a valid byte
-///   slice; both stay valid for the duration of the callback.
-#[allow(dead_code)]
-pub(crate) fn char_enc_out_func(
-    handler: *mut _xmlCharEncodingHandler,
-    out: &mut [u8],
-    in_data: &[u8],
-) -> c_int {
-    if handler.is_null() {
-        return -1;
-    }
-
-    let h = unsafe { &*handler };
-    let output_func = unsafe { h.output.legacyFunc };
-    let output_func = match output_func {
-        Some(f) => f,
-        None => return -1,
-    };
-
-    let mut outlen = out.len() as c_int;
-    let mut inlen = in_data.len() as c_int;
-
-    unsafe { output_func(out.as_mut_ptr(), &mut outlen, in_data.as_ptr(), &mut inlen) }
-}
 
 /// Full input conversion (`xmlCharEncInFunc` equivalent).
 ///
@@ -1877,31 +1613,56 @@ fn append_to_xml_buffer(buf: &mut _xmlBuffer, data: &[u8]) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 7. Built-in encoding handler callbacks (extern "C")
+// 7. Built-in encoding handler callbacks (extern "C" shims over safe codecs)
 // ═══════════════════════════════════════════════════════════════════════════════
+
+/// Bridge a libxml2 C-ABI encoding callback (`out, outlen, in_, inlen`) into a
+/// safe slice-to-slice codec `f(in_data, out_slice) -> (consumed, written, ret)`.
+///
+/// Validates non-NULL pointers and non-negative lengths once at the FFI
+/// boundary so all codec implementations operate purely on safe Rust slices
+/// with bounds checks and zero raw pointer aliasing.
+unsafe fn call_c_codec(
+    out: *mut c_uchar,
+    outlen: *mut c_int,
+    in_: *const c_uchar,
+    inlen: *mut c_int,
+    f: impl FnOnce(&[u8], &mut [u8]) -> (usize, usize, c_int),
+) -> c_int {
+    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
+        return -1;
+    }
+    let avail_in = (*inlen).max(0) as usize;
+    let avail_out = (*outlen).max(0) as usize;
+    if avail_in == 0 || avail_out == 0 {
+        *outlen = 0;
+        *inlen = 0;
+        return 0;
+    }
+    let in_data = core::slice::from_raw_parts(in_, avail_in);
+    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
+    let (consumed, written, ret) = f(in_data, out_slice);
+    *inlen = consumed as c_int;
+    *outlen = written as c_int;
+    ret
+}
 
 // ── UTF-8 (identity) ──────────────────────────────────────────────────────
 
+fn utf8_identity_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let to_copy = in_data.len().min(out_slice.len());
+    out_slice[..to_copy].copy_from_slice(&in_data[..to_copy]);
+    (to_copy, to_copy, to_copy as c_int)
+}
+
 /// UTF-8 input function: identity (input is already UTF-8).
-///
-/// Simply copies bytes from input to output, up to the available space.
 unsafe extern "C" fn utf8_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    let avail_out = *outlen as usize;
-    let avail_in = *inlen as usize;
-    let to_copy = avail_out.min(avail_in);
-
-    if to_copy > 0 {
-        ptr::copy_nonoverlapping(in_, out, to_copy);
-    }
-
-    *outlen = to_copy as c_int;
-    *inlen = to_copy as c_int;
-    to_copy as c_int
+    call_c_codec(out, outlen, in_, inlen, utf8_identity_slice)
 }
 
 /// UTF-8 output function: identity (output is already UTF-8).
@@ -1911,10 +1672,23 @@ unsafe extern "C" fn utf8_output_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    utf8_input_func(out, outlen, in_, inlen)
+    call_c_codec(out, outlen, in_, inlen, utf8_identity_slice)
 }
 
-// ── UTF-16LE ──────────────────────────────────────────────────────────────
+// ── UTF-16LE / UTF-16BE ───────────────────────────────────────────────────
+
+fn copy_vec_result(
+    res: Result<Vec<u8>, ()>,
+    in_len: usize,
+    out_slice: &mut [u8],
+) -> (usize, usize, c_int) {
+    let Ok(result) = res else {
+        return (0, 0, -1);
+    };
+    let written = result.len().min(out_slice.len());
+    out_slice[..written].copy_from_slice(&result[..written]);
+    (in_len, written, written as c_int)
+}
 
 /// UTF-16LE input function: convert UTF-16LE to UTF-8.
 unsafe extern "C" fn utf16le_input_func(
@@ -1923,36 +1697,9 @@ unsafe extern "C" fn utf16le_input_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let _out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    // Use the safe wrapper
-    let result = match utf16le_to_utf8(in_data) {
-        Ok(v) => v,
-        Err(()) => return -1,
-    };
-
-    let written = result.len().min(avail_out);
-    if written > 0 {
-        ptr::copy_nonoverlapping(result.as_ptr(), out, written);
-    }
-
-    *outlen = written as c_int;
-    *inlen = avail_in as c_int; // All input consumed
-    written as c_int
+    call_c_codec(out, outlen, in_, inlen, |in_data, out_slice| {
+        copy_vec_result(utf16le_to_utf8(in_data), in_data.len(), out_slice)
+    })
 }
 
 /// UTF-16LE output function: convert UTF-8 to UTF-16LE.
@@ -1962,38 +1709,10 @@ unsafe extern "C" fn utf16le_output_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let _out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    let result = match utf8_to_utf16le(in_data) {
-        Ok(v) => v,
-        Err(()) => return -1,
-    };
-
-    let written = result.len().min(avail_out);
-    if written > 0 {
-        ptr::copy_nonoverlapping(result.as_ptr(), out, written);
-    }
-
-    *outlen = written as c_int;
-    *inlen = avail_in as c_int;
-    written as c_int
+    call_c_codec(out, outlen, in_, inlen, |in_data, out_slice| {
+        copy_vec_result(utf8_to_utf16le(in_data), in_data.len(), out_slice)
+    })
 }
-
-// ── UTF-16BE ──────────────────────────────────────────────────────────────
 
 /// UTF-16BE input function: convert UTF-16BE to UTF-8.
 unsafe extern "C" fn utf16be_input_func(
@@ -2002,35 +1721,9 @@ unsafe extern "C" fn utf16be_input_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let _out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    let result = match utf16be_to_utf8(in_data) {
-        Ok(v) => v,
-        Err(()) => return -1,
-    };
-
-    let written = result.len().min(avail_out);
-    if written > 0 {
-        ptr::copy_nonoverlapping(result.as_ptr(), out, written);
-    }
-
-    *outlen = written as c_int;
-    *inlen = avail_in as c_int;
-    written as c_int
+    call_c_codec(out, outlen, in_, inlen, |in_data, out_slice| {
+        copy_vec_result(utf16be_to_utf8(in_data), in_data.len(), out_slice)
+    })
 }
 
 /// UTF-16BE output function: convert UTF-8 to UTF-16BE.
@@ -2040,44 +1733,73 @@ unsafe extern "C" fn utf16be_output_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-
-    // First convert to UTF-16LE, then swap bytes
-    let le_result = match utf8_to_utf16le(in_data) {
-        Ok(v) => v,
-        Err(()) => return -1,
-    };
-
-    // Swap byte pairs to get UTF-16BE
-    let mut result = le_result;
-    for chunk in result.as_chunks_mut::<2>().0 {
-        chunk.swap(0, 1);
-    }
-
-    let written = result.len().min(avail_out);
-    if written > 0 {
-        ptr::copy_nonoverlapping(result.as_ptr(), out, written);
-    }
-
-    *outlen = written as c_int;
-    *inlen = avail_in as c_int;
-    written as c_int
+    call_c_codec(out, outlen, in_, inlen, |in_data, out_slice| {
+        let swapped = utf8_to_utf16le(in_data).map(|mut buf| {
+            for chunk in buf.as_chunks_mut::<2>().0 {
+                chunk.swap(0, 1);
+            }
+            buf
+        });
+        copy_vec_result(swapped, in_data.len(), out_slice)
+    })
 }
 
 // ── ISO-8859-1 (Latin-1) ─────────────────────────────────────────────────
+
+fn latin1_input_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let mut in_pos = 0;
+    let mut out_pos = 0;
+    while in_pos < in_data.len() && out_pos < out_slice.len() {
+        let byte = in_data[in_pos];
+        if byte < 0x80 {
+            out_slice[out_pos] = byte;
+            out_pos += 1;
+            in_pos += 1;
+        } else if out_pos + 1 < out_slice.len() {
+            out_slice[out_pos] = 0xC2 | (byte >> 6);
+            out_slice[out_pos + 1] = 0x80 | (byte & 0x3F);
+            out_pos += 2;
+            in_pos += 1;
+        } else {
+            break;
+        }
+    }
+    (in_pos, out_pos, out_pos as c_int)
+}
+
+fn latin1_output_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let mut in_pos = 0;
+    let mut out_pos = 0;
+    while in_pos < in_data.len() && out_pos < out_slice.len() {
+        let byte = in_data[in_pos];
+        in_pos += 1;
+        if byte < 0x80 {
+            out_slice[out_pos] = byte;
+            out_pos += 1;
+        } else if (0xC2..=0xC3).contains(&byte) {
+            if in_pos < in_data.len() {
+                let second = in_data[in_pos];
+                in_pos += 1;
+                if second & 0xC0 != 0x80 {
+                    return (in_pos, out_pos, -1);
+                }
+                let cp = ((byte as u32 & 0x1F) << 6) | (second as u32 & 0x3F);
+                if cp > 0xFF {
+                    return (in_pos - 2, out_pos, ENC_INPUT_ERROR);
+                }
+                out_slice[out_pos] = cp as u8;
+                out_pos += 1;
+            } else {
+                return (in_pos, out_pos, -1);
+            }
+        } else if (0x80..=0xBF).contains(&byte) {
+            return (in_pos, out_pos, -1);
+        } else {
+            return (in_pos - 1, out_pos, ENC_INPUT_ERROR);
+        }
+    }
+    (in_pos, out_pos, out_pos as c_int)
+}
 
 /// Latin-1 input function: convert ISO-8859-1 to UTF-8.
 unsafe extern "C" fn latin1_input_func(
@@ -2086,53 +1808,7 @@ unsafe extern "C" fn latin1_input_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    let mut in_pos = 0;
-    let mut out_pos = 0;
-
-    while in_pos < avail_in && out_pos < avail_out {
-        let byte = in_data[in_pos];
-        in_pos += 1;
-
-        if byte < 0x80 {
-            // Single byte UTF-8
-            if out_pos < avail_out {
-                out_slice[out_pos] = byte;
-                out_pos += 1;
-            } else {
-                break;
-            }
-        } else {
-            // Two byte UTF-8: 0xC0 | (byte >> 6), 0x80 | (byte & 0x3F)
-            // For byte 0x80-0xFF, the encoding is 0xC2-0xC3 followed by continuation
-            if out_pos + 1 < avail_out {
-                out_slice[out_pos] = 0xC2 | (byte >> 6);
-                out_slice[out_pos + 1] = 0x80 | (byte & 0x3F);
-                out_pos += 2;
-            } else {
-                break;
-            }
-        }
-    }
-
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    call_c_codec(out, outlen, in_, inlen, latin1_input_slice)
 }
 
 /// Latin-1 output function: convert UTF-8 to ISO-8859-1.
@@ -2142,72 +1818,7 @@ unsafe extern "C" fn latin1_output_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    let mut in_pos = 0;
-    let mut out_pos = 0;
-
-    while in_pos < avail_in && out_pos < avail_out {
-        let byte = in_data[in_pos];
-        in_pos += 1;
-
-        if byte < 0x80 {
-            // ASCII — direct mapping
-            out_slice[out_pos] = byte;
-            out_pos += 1;
-        } else if (0xC2..=0xC3).contains(&byte) {
-            // Two-byte UTF-8 for codepoints U+0080–U+00FF
-            if in_pos < avail_in {
-                let second = in_data[in_pos];
-                in_pos += 1;
-                if second & 0xC0 != 0x80 {
-                    return -1; // Invalid continuation byte
-                }
-                let cp = ((byte as u32 & 0x1F) << 6) | (second as u32 & 0x3F);
-                if cp > 0xFF {
-                    // Not representable in Latin-1: report an INPUT error so
-                    // xmlCharEncOutput substitutes a decimal character
-                    // reference (upstream's iconv-backed handler raises EILSEQ;
-                    // returning -1 here made the whole serialize fail).
-                    *outlen = out_pos as c_int;
-                    *inlen = (in_pos - 2) as c_int;
-                    return -2;
-                }
-                out_slice[out_pos] = cp as u8;
-                out_pos += 1;
-            } else {
-                return -1; // Truncated
-            }
-        } else if (0x80..=0xBF).contains(&byte) {
-            // Unexpected continuation byte
-            return -1;
-        } else {
-            // A multi-byte sequence for a codepoint > U+00FF: not
-            // representable in Latin-1. Report an INPUT error at the lead
-            // byte so the caller emits &#NNN; and resumes (see above).
-            *outlen = out_pos as c_int;
-            *inlen = (in_pos - 1) as c_int;
-            return -2;
-        }
-    }
-
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    call_c_codec(out, outlen, in_, inlen, latin1_output_slice)
 }
 
 // ── Windows-1252 (CP1252) ────────────────────────────────────────────────
@@ -2229,7 +1840,6 @@ const CP1252_C1: [u16; 32] = [
 
 /// Map a Windows-1252 byte to its Unicode codepoint; `None` for the five
 /// undefined C1 bytes.
-#[allow(dead_code)]
 pub(crate) const fn cp1252_byte_to_cp(byte: u8) -> Option<u32> {
     match byte {
         0x00..=0x7F => Some(byte as u32),
@@ -2247,7 +1857,6 @@ pub(crate) const fn cp1252_byte_to_cp(byte: u8) -> Option<u32> {
 
 /// Map a Unicode codepoint back to its Windows-1252 byte; `None` when the
 /// codepoint is not representable in windows-1252.
-#[allow(dead_code)]
 pub(crate) const fn cp_to_cp1252_byte(cp: u32) -> Option<u8> {
     if cp < 0x80 || (cp >= 0xA0 && cp <= 0xFF) {
         Some(cp as u8)
@@ -2312,26 +1921,41 @@ pub(crate) fn cp1252_to_utf8(data: &[u8]) -> Result<Vec<u8>, ()> {
     Ok(result)
 }
 
-/// Convert UTF-8 bytes to CP1252 (used by whole-buffer output paths).
-///
-/// Returns `Err(())` on invalid UTF-8 or an unrepresentable codepoint.
-#[allow(dead_code)]
-pub(crate) fn utf8_to_cp1252(data: &[u8]) -> Result<Vec<u8>, ()> {
-    let mut result = Vec::with_capacity(data.len());
-    let mut pos = 0;
-    while pos < data.len() {
-        let (cp, consumed) = match decode_utf8_char(data, pos) {
-            None => return Err(()),
-            Some(v) => v,
+
+fn cp1252_input_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let mut in_pos = 0;
+    let mut out_pos = 0;
+    while in_pos < in_data.len() && out_pos < out_slice.len() {
+        let Some(cp) = cp1252_byte_to_cp(in_data[in_pos]) else {
+            return (in_pos, out_pos, -1);
         };
-        let byte = match cp_to_cp1252_byte(cp) {
-            None => return Err(()),
-            Some(b) => b,
-        };
-        result.push(byte);
-        pos += consumed;
+        let mut buf = [0u8; 4];
+        let n = encode_codepoint_to_utf8(cp, &mut buf);
+        if out_pos + n > out_slice.len() {
+            break;
+        }
+        out_slice[out_pos..out_pos + n].copy_from_slice(&buf[..n]);
+        out_pos += n;
+        in_pos += 1;
     }
-    Ok(result)
+    (in_pos, out_pos, out_pos as c_int)
+}
+
+fn cp1252_output_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let mut in_pos = 0;
+    let mut out_pos = 0;
+    while in_pos < in_data.len() && out_pos < out_slice.len() {
+        let Some((cp, consumed)) = decode_utf8_char(in_data, in_pos) else {
+            return (in_pos, out_pos, -1);
+        };
+        let Some(byte) = cp_to_cp1252_byte(cp) else {
+            return (in_pos, out_pos, -1);
+        };
+        out_slice[out_pos] = byte;
+        out_pos += 1;
+        in_pos += consumed;
+    }
+    (in_pos, out_pos, out_pos as c_int)
 }
 
 /// Windows-1252 input function: convert CP1252 bytes to UTF-8.
@@ -2341,49 +1965,7 @@ unsafe extern "C" fn cp1252_input_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    let mut in_pos = 0;
-    let mut out_pos = 0;
-
-    while in_pos < avail_in && out_pos < avail_out {
-        let byte = in_data[in_pos];
-        let cp = match cp1252_byte_to_cp(byte) {
-            // Undefined byte (0x81/0x8D/0x8F/0x90/0x9D): EILSEQ like iconv.
-            None => {
-                *outlen = out_pos as c_int;
-                *inlen = in_pos as c_int;
-                return -1;
-            }
-            Some(cp) => cp,
-        };
-        let mut buf = [0u8; 4];
-        let n = encode_codepoint_to_utf8(cp, &mut buf);
-        if out_pos + n > avail_out {
-            break;
-        }
-        out_slice[out_pos..out_pos + n].copy_from_slice(&buf[..n]);
-        out_pos += n;
-        in_pos += 1;
-    }
-
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    call_c_codec(out, outlen, in_, inlen, cp1252_input_slice)
 }
 
 /// Windows-1252 output function: convert UTF-8 to CP1252 bytes.
@@ -2393,102 +1975,31 @@ unsafe extern "C" fn cp1252_output_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    let mut in_pos = 0;
-    let mut out_pos = 0;
-
-    while in_pos < avail_in && out_pos < avail_out {
-        let (cp, consumed) = match decode_utf8_char(in_data, in_pos) {
-            None => {
-                *outlen = out_pos as c_int;
-                *inlen = in_pos as c_int;
-                return -1;
-            }
-            Some(v) => v,
-        };
-        let byte = match cp_to_cp1252_byte(cp) {
-            None => {
-                // Not representable in windows-1252: EILSEQ like iconv.
-                *outlen = out_pos as c_int;
-                *inlen = in_pos as c_int;
-                return -1;
-            }
-            Some(b) => b,
-        };
-        out_slice[out_pos] = byte;
-        out_pos += 1;
-        in_pos += consumed;
-    }
-
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    call_c_codec(out, outlen, in_, inlen, cp1252_output_slice)
 }
 
 // ── ASCII ─────────────────────────────────────────────────────────────────
 
+fn ascii_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let limit = in_data.len().min(out_slice.len());
+    for pos in 0..limit {
+        let byte = in_data[pos];
+        if byte > 0x7F {
+            return (pos, pos, ENC_INPUT_ERROR);
+        }
+        out_slice[pos] = byte;
+    }
+    (limit, limit, limit as c_int)
+}
+
 /// ASCII input function: verify and pass through ASCII data to UTF-8.
-///
-/// Returns the number of bytes written, `-1` on invalid arguments, or
-/// `-2` (the candidate's input-error code) when a byte >= 0x80 is reached
-/// — in that case `*inlen`/`*outlen` hold the bytes consumed/written before
-/// the offending character, so the output converter (`char_enc_out`) can
-/// decode the UTF-8 character and replace it with a decimal character
-/// reference (upstream `asciiToAscii` returns XML_ENC_ERR_INPUT).
 unsafe extern "C" fn ascii_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    let mut pos = 0;
-    while pos < avail_in && pos < avail_out {
-        let byte = in_data[pos];
-        if byte > 0x7F {
-            // Not valid ASCII: report how much was consumed so the caller
-            // can substitute a character reference and retry.
-            *outlen = pos as c_int;
-            *inlen = pos as c_int;
-            return -2;
-        }
-        out_slice[pos] = byte;
-        pos += 1;
-    }
-
-    *outlen = pos as c_int;
-    *inlen = pos as c_int;
-    pos as c_int
+    call_c_codec(out, outlen, in_, inlen, ascii_slice)
 }
 
 /// ASCII output function: verify and pass through UTF-8 data that is ASCII.
@@ -2498,8 +2009,7 @@ unsafe extern "C" fn ascii_output_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    // For output, ASCII handler requires that input is already ASCII
-    ascii_input_func(out, outlen, in_, inlen)
+    call_c_codec(out, outlen, in_, inlen, ascii_slice)
 }
 
 // ── Shift_JIS / EUC-JP (encoding_rs-backed; R-000157 closure slice) ────────
@@ -2510,136 +2020,63 @@ unsafe extern "C" fn ascii_output_func(
 /// xmlCharEncOutput XML_ENC_ERR_INPUT path).
 const ENC_INPUT_ERROR: c_int = -2;
 
-/// Shared output conversion for the encoding_rs-backed East-Asian handlers
-/// (UTF-8 → `target`). House func contract (see cp1252): complete UTF-8
-/// characters are converted while output space lasts; the first character
-/// `target` cannot represent stops the conversion and is reported with the
-/// -2 input-error convention (so `char_enc_out` emits the decimal character
-/// reference and retries); invalid UTF-8 (or an incomplete trailing
-/// sequence) reports -1 with the bytes before the error in `*inlen`. No
-/// charref expansion happens inside the func, and Shift_JIS/EUC-JP output is
-/// at most 1:1 with the UTF-8 input on the representable repertoire, so the
-/// caller's >= 3x scratch can never overflow.
-unsafe fn enc_rs_output(
+fn enc_rs_output_slice(
     target: &'static encoding_rs::Encoding,
-    out: *mut c_uchar,
-    outlen: *mut c_int,
-    in_: *const c_uchar,
-    inlen: *mut c_int,
-) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
-    // Convert only complete UTF-8 characters. On invalid bytes (or an
-    // incomplete trailing sequence) the valid prefix is converted and the
-    // error is reported at the first offending byte (upstream iconv EILSEQ;
-    // the xmlCharEncOutput error path decodes the UTF-8 character there).
+    in_data: &[u8],
+    out_slice: &mut [u8],
+) -> (usize, usize, c_int) {
     let (s, error_at) = match core::str::from_utf8(in_data) {
         Ok(s) => (s, None),
         Err(e) => {
             let valid = e.valid_up_to();
             if valid == 0 {
-                *outlen = 0;
-                *inlen = 0;
-                return -1;
+                return (0, 0, -1);
             }
-            // SAFETY: `valid` is a UTF-8 boundary (from_utf8 guarantees the
-            // valid prefix ends on a character boundary).
-            (
-                unsafe { core::str::from_utf8_unchecked(&in_data[..valid]) },
-                Some(valid),
-            )
+            let Ok(prefix) = core::str::from_utf8(&in_data[..valid]) else {
+                return (0, 0, -1);
+            };
+            (prefix, Some(valid))
         }
     };
 
     let mut encoder = target.new_encoder();
     let mut in_pos: usize = 0;
     let mut out_pos: usize = 0;
-    while in_pos < s.len() && out_pos < avail_out {
-        let dst = &mut out_slice[out_pos..];
-        let (res, read, written) =
-            encoder.encode_from_utf8_without_replacement(&s[in_pos..], dst, true);
+    while in_pos < s.len() && out_pos < out_slice.len() {
+        let (res, read, written) = encoder.encode_from_utf8_without_replacement(
+            &s[in_pos..],
+            &mut out_slice[out_pos..],
+            true,
+        );
         out_pos += written;
         in_pos += read;
         match res {
-            encoding_rs::EncoderResult::InputEmpty => break,
-            encoding_rs::EncoderResult::OutputFull => {
-                // Output exhausted: report the partial conversion (with the
-                // caller's >= 3x scratch this is unreachable for these
-                // encodings on complete input).
+            encoding_rs::EncoderResult::InputEmpty | encoding_rs::EncoderResult::OutputFull => {
                 break;
             }
             encoding_rs::EncoderResult::Unmappable(c) => {
-                // The encoder consumed the unrepresentable character `c`
-                // (its UTF-8 bytes are the last len_utf8() bytes of the
-                // consumed prefix), so rewind *inlen to point AT it:
-                // char_enc_out substitutes the decimal character reference
-                // for the character there and retries the remainder.
-                *outlen = out_pos as c_int;
-                *inlen = (in_pos - c.len_utf8()) as c_int;
-                return ENC_INPUT_ERROR;
+                return (in_pos - c.len_utf8(), out_pos, ENC_INPUT_ERROR);
             }
         }
     }
 
     if let Some(err) = error_at {
         if in_pos == s.len() {
-            // The whole convertible prefix was converted; report the UTF-8
-            // error at the offending byte (the trailing partial is not
-            // converted).
-            *outlen = out_pos as c_int;
-            *inlen = err as c_int;
-            return -1;
+            return (err, out_pos, -1);
         }
     }
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    (in_pos, out_pos, out_pos as c_int)
 }
 
-/// Shared input conversion for the encoding_rs-backed East-Asian handlers
-/// (`source` → UTF-8). Converts complete characters while output space
-/// lasts; an undefined byte or an incomplete trailing sequence reports -1
-/// with the bytes before the error in `*inlen` (iconv EILSEQ semantics —
-/// deterministic and loop-free for the caller).
-unsafe fn enc_rs_input(
+fn enc_rs_input_slice(
     source: &'static encoding_rs::Encoding,
-    out: *mut c_uchar,
-    outlen: *mut c_int,
-    in_: *const c_uchar,
-    inlen: *mut c_int,
-) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-
+    in_data: &[u8],
+    out_slice: &mut [u8],
+) -> (usize, usize, c_int) {
     let mut decoder = source.new_decoder_without_bom_handling();
     let mut in_pos: usize = 0;
     let mut out_pos: usize = 0;
-    while in_pos < avail_in && out_pos < avail_out {
+    while in_pos < in_data.len() && out_pos < out_slice.len() {
         let (res, read, written) = decoder.decode_to_utf8_without_replacement(
             &in_data[in_pos..],
             &mut out_slice[out_pos..],
@@ -2648,21 +2085,37 @@ unsafe fn enc_rs_input(
         out_pos += written;
         in_pos += read;
         match res {
-            encoding_rs::DecoderResult::InputEmpty => break,
-            encoding_rs::DecoderResult::OutputFull => break,
+            encoding_rs::DecoderResult::InputEmpty | encoding_rs::DecoderResult::OutputFull => {
+                break;
+            }
             encoding_rs::DecoderResult::Malformed(..) => {
-                // Undefined byte or incomplete tail: hard error after the
-                // complete prefix (iconv EILSEQ).
-                *outlen = out_pos as c_int;
-                *inlen = in_pos as c_int;
-                return -1;
+                return (in_pos, out_pos, -1);
             }
         }
     }
+    (in_pos, out_pos, out_pos as c_int)
+}
 
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+/// Shared output conversion for the encoding_rs-backed handlers (UTF-8 → `target`).
+unsafe fn enc_rs_output(
+    target: &'static encoding_rs::Encoding,
+    out: *mut c_uchar,
+    outlen: *mut c_int,
+    in_: *const c_uchar,
+    inlen: *mut c_int,
+) -> c_int {
+    call_c_codec(out, outlen, in_, inlen, |i, o| enc_rs_output_slice(target, i, o))
+}
+
+/// Shared input conversion for the encoding_rs-backed handlers (`source` → UTF-8).
+unsafe fn enc_rs_input(
+    source: &'static encoding_rs::Encoding,
+    out: *mut c_uchar,
+    outlen: *mut c_int,
+    in_: *const c_uchar,
+    inlen: *mut c_int,
+) -> c_int {
+    call_c_codec(out, outlen, in_, inlen, |i, o| enc_rs_input_slice(source, i, o))
 }
 
 /// Shift_JIS input function (CP932-compatible WHATWG Shift_JIS → UTF-8).
@@ -2711,7 +2164,6 @@ unsafe extern "C" fn euc_jp_output_func(
 /// stateful legacy encoding served by name (upstream: iconv).
 macro_rules! define_enc_rs_codec {
     ($input_fn:ident, $output_fn:ident, $enc:expr) => {
-        #[allow(dead_code)]
         unsafe extern "C" fn $input_fn(
             out: *mut c_uchar,
             outlen: *mut c_int,
@@ -2720,7 +2172,6 @@ macro_rules! define_enc_rs_codec {
         ) -> c_int {
             enc_rs_input($enc, out, outlen, in_, inlen)
         }
-        #[allow(dead_code)]
         unsafe extern "C" fn $output_fn(
             out: *mut c_uchar,
             outlen: *mut c_int,
@@ -2810,130 +2261,62 @@ define_enc_rs_codec!(
 
 // ── UCS-2 / UCS-4 / EBCDIC (native codecs; R-000157 remainder) ────────────
 
-/// Shared fixed-width-input converter: 2/4-byte big/little-endian code
-/// units → UTF-8. `width` is 2 (UCS-2) or 4 (UCS-4). Undefined code units
-/// (surrogates for UCS-2, > U+10FFFF for UCS-4) report -1 after the complete
-/// prefix (iconv EILSEQ); an incomplete trailing unit stops cleanly with the
-/// complete prefix consumed (iconv EINVAL semantics — the caller owns the
-/// tail).
-unsafe fn fixed_width_input(
+fn fixed_width_input_slice(
     le: bool,
     width: usize,
-    out: *mut c_uchar,
-    outlen: *mut c_int,
-    in_: *const c_uchar,
-    inlen: *mut c_int,
-) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
+    in_data: &[u8],
+    out_slice: &mut [u8],
+) -> (usize, usize, c_int) {
     let mut in_pos = 0usize;
     let mut out_pos = 0usize;
-    // A leading U+FEFF code unit (the UTF-32 LE/BE BOM, which as a unit is
-    // 0x0000FEFF in both byte orders) is a byte-order marker, not content:
-    // upstream consumes it in the encoding switch, so the parser must never
-    // see it (mirrors the UTF-16 converters' BOM skip).
-    if avail_in >= width {
+    if in_data.len() >= width {
         let mut first: u32 = 0;
-        for k in 0..width {
-            let b = in_data[k] as u32;
-            first = if le {
-                first | (b << (8 * k))
-            } else {
-                (first << 8) | b
-            };
+        for (k, &byte) in in_data[..width].iter().enumerate() {
+            let b = byte as u32;
+            first = if le { first | (b << (8 * k)) } else { (first << 8) | b };
         }
         if first == 0x0000_FEFF {
             in_pos = width;
         }
     }
-    while in_pos + width <= avail_in {
+    while in_pos + width <= in_data.len() {
         let mut unit: u32 = 0;
-        for k in 0..width {
-            let b = in_data[in_pos + k] as u32;
-            unit = if le {
-                unit | (b << (8 * k))
-            } else {
-                (unit << 8) | b
-            };
+        for (k, &byte) in in_data[in_pos..in_pos + width].iter().enumerate() {
+            let b = byte as u32;
+            unit = if le { unit | (b << (8 * k)) } else { (unit << 8) | b };
         }
-        if unit > 0x10FFFF || (0xD800..=0xDFFF).contains(&unit) {
-            // Undefined code unit: hard error after the complete prefix.
-            *outlen = out_pos as c_int;
-            *inlen = in_pos as c_int;
-            return -1;
-        }
+        let Some(ch) = char::from_u32(unit) else {
+            return (in_pos, out_pos, -1);
+        };
         let mut buf = [0u8; 4];
-        // SAFETY: unit <= 0x10FFFF and not a surrogate, so char::from_u32
-        // succeeds.
-        let ch = unsafe { char::from_u32_unchecked(unit) };
         let n = ch.encode_utf8(&mut buf).len();
-        if out_pos + n > avail_out {
+        if out_pos + n > out_slice.len() {
             break;
         }
         out_slice[out_pos..out_pos + n].copy_from_slice(&buf[..n]);
         out_pos += n;
         in_pos += width;
     }
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    (in_pos, out_pos, out_pos as c_int)
 }
 
-/// Shared fixed-width OUTPUT converter: UTF-8 → 2/4-byte big/little-endian
-/// code units. A code point that does not fit the width (astral under UCS-2)
-/// stops with the -2 input-error convention (charref substitution).
-unsafe fn fixed_width_output(
+fn fixed_width_output_slice(
     le: bool,
     width: usize,
-    out: *mut c_uchar,
-    outlen: *mut c_int,
-    in_: *const c_uchar,
-    inlen: *mut c_int,
-) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
+    in_data: &[u8],
+    out_slice: &mut [u8],
+) -> (usize, usize, c_int) {
     let mut in_pos = 0usize;
     let mut out_pos = 0usize;
-    while in_pos < avail_in {
-        let (cp, consumed) = match decode_utf8_char(in_data, in_pos) {
-            None => {
-                // Invalid UTF-8 (or an incomplete trailing sequence): hard
-                // error after the complete prefix (iconv EILSEQ/EINVAL).
-                *outlen = out_pos as c_int;
-                *inlen = in_pos as c_int;
-                return -1;
-            }
-            Some(v) => v,
+    let max_cp = if width == 2 { 0xFFFF } else { 0x10FFFF };
+    while in_pos < in_data.len() {
+        let Some((cp, consumed)) = decode_utf8_char(in_data, in_pos) else {
+            return (in_pos, out_pos, -1);
         };
-        let max_cp = if width == 2 { 0xFFFF } else { 0x10FFFF };
         if cp > max_cp {
-            // Not representable at this width (astral under UCS-2): stop
-            // BEFORE it — char_enc_out substitutes the decimal charref.
-            *outlen = out_pos as c_int;
-            *inlen = in_pos as c_int;
-            return ENC_INPUT_ERROR;
+            return (in_pos, out_pos, ENC_INPUT_ERROR);
         }
-        if out_pos + width > avail_out {
+        if out_pos + width > out_slice.len() {
             break;
         }
         for k in 0..width {
@@ -2943,9 +2326,33 @@ unsafe fn fixed_width_output(
         out_pos += width;
         in_pos += consumed;
     }
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    (in_pos, out_pos, out_pos as c_int)
+}
+
+unsafe fn fixed_width_input(
+    le: bool,
+    width: usize,
+    out: *mut c_uchar,
+    outlen: *mut c_int,
+    in_: *const c_uchar,
+    inlen: *mut c_int,
+) -> c_int {
+    call_c_codec(out, outlen, in_, inlen, |i, o| {
+        fixed_width_input_slice(le, width, i, o)
+    })
+}
+
+unsafe fn fixed_width_output(
+    le: bool,
+    width: usize,
+    out: *mut c_uchar,
+    outlen: *mut c_int,
+    in_: *const c_uchar,
+    inlen: *mut c_int,
+) -> c_int {
+    call_c_codec(out, outlen, in_, inlen, |i, o| {
+        fixed_width_output_slice(le, width, i, o)
+    })
 }
 
 /// UCS-2 input (2-byte units → UTF-8). glibc iconv "UCS-2" uses the host
@@ -3054,6 +2461,46 @@ const fn ebcdic037_cp_to_byte(cp: u32) -> Option<u8> {
     None
 }
 
+fn ebcdic_input_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let mut in_pos = 0usize;
+    let mut out_pos = 0usize;
+    while in_pos < in_data.len() {
+        let cp = u32::from(EBCDIC037_TO_UNICODE[in_data[in_pos] as usize]);
+        let Some(ch) = char::from_u32(cp) else {
+            return (in_pos, out_pos, -1);
+        };
+        let mut buf = [0u8; 2];
+        let n = ch.encode_utf8(&mut buf).len();
+        if out_pos + n > out_slice.len() {
+            break;
+        }
+        out_slice[out_pos..out_pos + n].copy_from_slice(&buf[..n]);
+        out_pos += n;
+        in_pos += 1;
+    }
+    (in_pos, out_pos, out_pos as c_int)
+}
+
+fn ebcdic_output_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
+    let mut in_pos = 0usize;
+    let mut out_pos = 0usize;
+    while in_pos < in_data.len() {
+        let Some((cp, consumed)) = decode_utf8_char(in_data, in_pos) else {
+            return (in_pos, out_pos, -1);
+        };
+        let Some(byte) = ebcdic037_cp_to_byte(cp) else {
+            return (in_pos, out_pos, ENC_INPUT_ERROR);
+        };
+        if out_pos + 1 > out_slice.len() {
+            break;
+        }
+        out_slice[out_pos] = byte;
+        out_pos += 1;
+        in_pos += consumed;
+    }
+    (in_pos, out_pos, out_pos as c_int)
+}
+
 /// EBCDIC (IBM037) input: bytes → UTF-8 via the 037 table.
 unsafe extern "C" fn ebcdic_input_func(
     out: *mut c_uchar,
@@ -3061,35 +2508,7 @@ unsafe extern "C" fn ebcdic_input_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-    let mut in_pos = 0usize;
-    let mut out_pos = 0usize;
-    while in_pos < avail_in {
-        let cp = u32::from(EBCDIC037_TO_UNICODE[in_data[in_pos] as usize]);
-        let mut buf = [0u8; 2];
-        let ch = unsafe { char::from_u32_unchecked(cp) };
-        let n = ch.encode_utf8(&mut buf).len();
-        if out_pos + n > avail_out {
-            break;
-        }
-        out_slice[out_pos..out_pos + n].copy_from_slice(&buf[..n]);
-        out_pos += n;
-        in_pos += 1;
-    }
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    call_c_codec(out, outlen, in_, inlen, ebcdic_input_slice)
 }
 
 /// EBCDIC (IBM037) output: UTF-8 → 037 bytes. Unmappable code points
@@ -3100,48 +2519,7 @@ unsafe extern "C" fn ebcdic_output_func(
     in_: *const c_uchar,
     inlen: *mut c_int,
 ) -> c_int {
-    if out.is_null() || outlen.is_null() || in_.is_null() || inlen.is_null() {
-        return -1;
-    }
-    let avail_in = *inlen as usize;
-    let avail_out = *outlen as usize;
-    if avail_in == 0 || avail_out == 0 {
-        *outlen = 0;
-        *inlen = 0;
-        return 0;
-    }
-    let in_data = core::slice::from_raw_parts(in_, avail_in);
-    let out_slice = core::slice::from_raw_parts_mut(out, avail_out);
-    let mut in_pos = 0usize;
-    let mut out_pos = 0usize;
-    while in_pos < avail_in {
-        let (cp, consumed) = match decode_utf8_char(in_data, in_pos) {
-            None => {
-                *outlen = out_pos as c_int;
-                *inlen = in_pos as c_int;
-                return -1;
-            }
-            Some(v) => v,
-        };
-        match ebcdic037_cp_to_byte(cp) {
-            None => {
-                *outlen = out_pos as c_int;
-                *inlen = in_pos as c_int;
-                return ENC_INPUT_ERROR;
-            }
-            Some(byte) => {
-                if out_pos + 1 > avail_out {
-                    break;
-                }
-                out_slice[out_pos] = byte;
-                out_pos += 1;
-            }
-        }
-        in_pos += consumed;
-    }
-    *outlen = out_pos as c_int;
-    *inlen = in_pos as c_int;
-    out_pos as c_int
+    call_c_codec(out, outlen, in_, inlen, ebcdic_output_slice)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3166,10 +2544,7 @@ pub(crate) fn xmlFindCharEncodingHandler(name: *const c_char) -> *mut _xmlCharEn
     if !direct.is_null() {
         return direct;
     }
-    let bytes = unsafe {
-        let len = libc::strlen(name);
-        core::slice::from_raw_parts(name as *const u8, len)
-    };
+    let bytes = unsafe { CStr::from_ptr(name).to_bytes() };
     if let Some(canon) = encoding_name(encoding_from_name(bytes)) {
         return find_encoding_handler(canon.as_ptr() as *const xmlChar);
     }
@@ -3211,21 +2586,6 @@ pub(crate) const fn xmlGetCharEncodingName(enc: xmlCharEncoding) -> *const c_cha
     }
 }
 
-/// `xmlParseCharEncoding` implementation.
-///
-/// Parses an encoding name string to an `xmlCharEncoding` enum value,
-/// returned as `c_int`.
-///
-/// # Safety
-///
-/// - `name` must be NULL or a valid pointer to a NUL-terminated string.
-pub(crate) fn xmlParseCharEncoding(name: *const c_char) -> c_int {
-    if name.is_null() {
-        return xmlCharEncoding::XML_CHAR_ENCODING_NONE as c_int;
-    }
-    let bytes = unsafe { CStr::from_ptr(name).to_bytes() };
-    encoding_from_name(bytes) as c_int
-}
 
 // ── Encoding aliases (upstream encoding.c xmlAddEncodingAlias etc.) ──────────
 //
@@ -3234,197 +2594,17 @@ pub(crate) fn xmlParseCharEncoding(name: *const c_char) -> c_int {
 // process-lifetime RwLock<HashMap>. Thread-safe; matches upstream's
 // observable contract (add/del/get by name).
 
-static ENCODING_ALIASES: std::sync::OnceLock<
-    parking_lot::RwLock<std::collections::HashMap<Vec<u8>, Vec<u8>>>,
-> = std::sync::OnceLock::new();
 
-fn encoding_aliases() -> &'static parking_lot::RwLock<std::collections::HashMap<Vec<u8>, Vec<u8>>> {
-    ENCODING_ALIASES.get_or_init(|| parking_lot::RwLock::new(std::collections::HashMap::new()))
-}
 
-/// `xmlAddEncodingAlias` implementation: register `alias` for `name`.
-/// Returns 0 on success, -1 on error (NULL arguments).
-///
-/// # Safety
-///
-/// - `name` and `alias` must be NULL or valid pointers to NUL-terminated
-///   strings; both are copied before insertion into the alias table.
-pub(crate) fn add_encoding_alias(name: *const c_char, alias: *const c_char) -> c_int {
-    if name.is_null() || alias.is_null() {
-        return -1;
-    }
-    let n = unsafe { CStr::from_ptr(name).to_bytes().to_vec() };
-    let a = unsafe { CStr::from_ptr(alias).to_bytes().to_vec() };
-    encoding_aliases().write().insert(a, n);
-    0
-}
 
-/// `xmlDelEncodingAlias` implementation: remove `alias`.
-/// Returns 0 on success, -1 if the alias does not exist.
-///
-/// # Safety
-///
-/// - `alias` must be NULL or a valid pointer to a NUL-terminated string.
-pub(crate) fn del_encoding_alias(alias: *const c_char) -> c_int {
-    if alias.is_null() {
-        return -1;
-    }
-    let a = unsafe { CStr::from_ptr(alias).to_bytes().to_vec() };
-    if encoding_aliases().write().remove(&a).is_some() {
-        0
-    } else {
-        -1
-    }
-}
 
-/// `xmlGetEncodingAlias` implementation: return the canonical name for
-/// `alias`, or NULL when not registered.
-///
-/// # Safety
-///
-/// - `alias` must be NULL or a valid pointer to a NUL-terminated string.
-/// - The returned pointer is a leaked, process-lifetime NUL-terminated
-///   string, or NULL; the caller must not free it.
-pub(crate) fn get_encoding_alias(alias: *const c_char) -> *const c_char {
-    if alias.is_null() {
-        return ptr::null();
-    }
-    let a = unsafe { CStr::from_ptr(alias).to_bytes().to_vec() };
-    let guard = encoding_aliases().read();
-    match guard.get(&a) {
-        Some(v) => {
-            // leak the canonical name: upstream returns a pointer valid for
-            // the process lifetime (the alias hash owns the strings)
-            let leaked: &'static [u8] = Box::leak(v.clone().into_boxed_slice());
-            leaked.as_ptr() as *const c_char
-        }
-        None => ptr::null(),
-    }
-}
 
-/// `xmlCleanupEncodingAliases` implementation: drop all aliases.
-pub(crate) fn cleanup_encoding_aliases() {
-    encoding_aliases().write().clear();
-}
 
-/// `xmlCharEncInFunc` implementation.
-///
-/// Converts the input buffer's encoding to UTF-8 using the given handler.
-pub(crate) fn xmlCharEncInFunc(
-    handler: *mut _xmlCharEncodingHandler,
-    out: *mut _xmlBuffer,
-    in_: *mut _xmlBuffer,
-) -> c_int {
-    char_enc_in(handler, out, in_)
-}
 
-/// `xmlCharEncOutFunc` implementation.
-///
-/// Converts the input buffer from UTF-8 to the handler's output encoding.
-pub(crate) fn xmlCharEncOutFunc(
-    handler: *mut _xmlCharEncodingHandler,
-    out: *mut _xmlBuffer,
-    in_: *mut _xmlBuffer,
-) -> c_int {
-    char_enc_out(handler, out, in_)
-}
 
-/// `xmlNewCharEncodingHandler` implementation.
-///
-/// Creates a new encoding handler with the given name and conversion functions.
-/// The name string is duplicated. Returns a pointer to the new handler,
-/// or `ptr::null_mut()` on allocation failure.
-///
-/// # Safety
-///
-/// - `name` must be NULL or a valid pointer to a NUL-terminated string that
-///   stays valid until it is duplicated.
-/// - `input` and `output` must be valid function pointers matching the
-///   callback ABI; on success the returned handler owns a duplicated name
-///   and must be released with `xmlDelEncodingHandler`.
-pub(crate) fn xmlNewCharEncodingHandler(
-    name: *const c_char,
-    input: xmlCharEncodingInputFunc,
-    output: xmlCharEncodingOutputFunc,
-) -> *mut _xmlCharEncodingHandler {
-    if name.is_null() {
-        return ptr::null_mut();
-    }
 
-    let name_raw = unsafe { crate::libxml2::abi::allocator::xmlMemStrdupImpl(name) };
-    if name_raw.is_null() {
-        return ptr::null_mut();
-    }
 
-    let handler = unsafe { xmlMallocImpl(size_of::<_xmlCharEncodingHandler>()) }
-        as *mut _xmlCharEncodingHandler;
 
-    if handler.is_null() {
-        unsafe { xmlFreeImpl(name_raw) };
-        return ptr::null_mut();
-    }
-
-    unsafe {
-        ptr::write(
-            handler,
-            _xmlCharEncodingHandler {
-                name: name_raw as *mut c_char,
-                input: EncodingInputUnion {
-                    legacyFunc: Some(input),
-                },
-                output: EncodingOutputUnion {
-                    legacyFunc: Some(output),
-                },
-                inputCtxt: ptr::null_mut(),
-                outputCtxt: ptr::null_mut(),
-                ctxtDtor: None,
-                flags: 0,
-            },
-        );
-    }
-
-    handler
-}
-
-/// `xmlDelEncodingHandler` implementation.
-///
-/// Frees an encoding handler previously created with `xmlNewCharEncodingHandler`.
-///
-/// # Safety
-///
-/// - `handler` must be NULL or a valid heap-allocated
-///   `_xmlCharEncodingHandler` whose `name` is NULL or a heap-allocated
-///   NUL-terminated string; both allocations are freed exactly once, and the
-///   handler must have been removed from the registry.
-#[allow(dead_code)]
-pub(crate) fn xmlDelEncodingHandler(handler: *mut _xmlCharEncodingHandler) {
-    if handler.is_null() {
-        return;
-    }
-
-    // Remove from registry if present
-    {
-        let mut handlers = ENCODING_HANDLERS.write();
-        handlers.retain(|&h| h.0 != handler);
-    }
-
-    unsafe {
-        if !(*handler).name.is_null() {
-            xmlFreeImpl((*handler).name as *mut c_void);
-        }
-        xmlFreeImpl(handler as *mut c_void);
-    }
-}
-
-/// `xmlInitCharEncodingHandlers` implementation.
-pub(crate) fn xmlInitCharEncodingHandlers() {
-    init_encodings();
-}
-
-/// `xmlCleanupCharEncodingHandlers` implementation.
-pub(crate) fn xmlCleanupCharEncodingHandlers() {
-    cleanup_encodings();
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 7. Handler lookup / creation (upstream 2.13.0+ encoding.c)
@@ -3497,1222 +2677,11 @@ pub(crate) fn xmlGetCharEncodingHandler(enc: c_int) -> *mut c_void {
     ret
 }
 
-/// `xmlCreateCharEncodingHandler` implementation (upstream 2.14.0+ encoding.c).
-///
-/// Flags: XML_ENC_INPUT = 1, XML_ENC_OUTPUT = 2, XML_ENC_HTML = 4.
-/// Unlike upstream, no iconv/ICU backend exists, so encodings without a native
-/// converter fall through to `find_extra_handler` (custom impl / deprecated
-/// global registry) and otherwise report XML_ERR_UNSUPPORTED_ENCODING.
-///
-/// # Safety
-///
-/// - `out` must be a valid pointer to a `*mut c_void` out-parameter; it is
-///   written with NULL or a heap-allocated handler copy the caller owns.
-/// - `name` must be NULL or a valid pointer to a NUL-terminated string.
-/// - `implCtxt` is an opaque context forwarded to `find_extra_handler` and
-///   must be valid for the callback that consumes it.
-pub(crate) fn xmlCreateCharEncodingHandler(
-    name: *const c_char,
-    flags: c_int,
-    impl_: Option<xmlCharEncConvImpl>,
-    implCtxt: *mut c_void,
-    out: *mut *mut c_void,
-) -> c_int {
-    if out.is_null() {
-        return crate::libxml2::abi::types::XML_ERR_ARGUMENT;
-    }
-    unsafe {
-        *out = ptr::null_mut();
-    }
-    if name.is_null() || flags == 0 {
-        return crate::libxml2::abi::types::XML_ERR_ARGUMENT;
-    }
-    let norig = unsafe { CStr::from_ptr(name).to_bytes() };
 
-    /* Alias resolution (upstream xmlGetEncodingAlias). */
-    let mut eff: &[u8] = norig;
-    let alias = get_encoding_alias(name);
-    if !alias.is_null() {
-        eff = unsafe { CStr::from_ptr(alias).to_bytes() };
-    }
 
-    let enc = encoding_from_name(eff);
 
-    /* Return NULL handler for UTF-8 */
-    if enc == xmlCharEncoding::XML_CHAR_ENCODING_UTF8 {
-        return crate::libxml2::abi::types::XML_ERR_OK;
-    }
-
-    let canonical: &[u8] = match enc {
-        xmlCharEncoding::XML_CHAR_ENCODING_UTF16LE => b"UTF-16LE\0",
-        xmlCharEncoding::XML_CHAR_ENCODING_UTF16BE => b"UTF-16BE\0",
-        xmlCharEncoding::XML_CHAR_ENCODING_8859_1 => b"ISO-8859-1\0",
-        xmlCharEncoding::XML_CHAR_ENCODING_ASCII => b"US-ASCII\0",
-        _ => {
-            return find_extra_handler(norig, eff, flags, impl_, implCtxt, out);
-        }
-    };
-    let h = find_encoding_handler(canonical.as_ptr() as *const xmlChar);
-    if h.is_null() {
-        return find_extra_handler(norig, eff, flags, impl_, implCtxt, out);
-    }
-    unsafe {
-        let src = &*h;
-        let has_in = (flags & 1) == 0 || !src.input.legacyFunc.is_none();
-        let has_out = (flags & 2) == 0 || !src.output.legacyFunc.is_none();
-        if !has_in || !has_out {
-            return find_extra_handler(norig, eff, flags, impl_, implCtxt, out);
-        }
-        /*
-         * Return a copy of the handler with the original name (upstream
-         * "Return a copy of the handler with the original name").
-         */
-        let copy =
-            xmlMallocImpl(size_of::<_xmlCharEncodingHandler>()) as *mut _xmlCharEncodingHandler;
-        if copy.is_null() {
-            return crate::libxml2::abi::types::XML_ERR_NO_MEMORY;
-        }
-        let name_copy = crate::libxml2::abi::allocator::xmlMemStrdupImpl(name) as *mut c_char;
-        if name_copy.is_null() {
-            xmlFreeImpl(copy as *mut c_void);
-            return crate::libxml2::abi::types::XML_ERR_NO_MEMORY;
-        }
-        ptr::write(
-            copy,
-            _xmlCharEncodingHandler {
-                name: name_copy,
-                input: EncodingInputUnion {
-                    legacyFunc: src.input.legacyFunc,
-                },
-                output: EncodingOutputUnion {
-                    legacyFunc: src.output.legacyFunc,
-                },
-                inputCtxt: src.inputCtxt,
-                outputCtxt: src.outputCtxt,
-                ctxtDtor: src.ctxtDtor,
-                flags: src.flags,
-            },
-        );
-        *out = copy as *mut c_void;
-    }
-    crate::libxml2::abi::types::XML_ERR_OK
-}
-
-/// Fallback path of `xmlCreateCharEncodingHandler` (upstream `xmlFindExtraHandler`).
-///
-/// Tries the caller-supplied custom implementation first, then the deprecated
-/// global handler registry. iconv/ICU do not exist in the candidate, so the
-/// final result is XML_ERR_UNSUPPORTED_ENCODING.
-///
-/// # Safety
-///
-/// - `norig` and `name` must be valid byte slices; NUL-terminated copies are
-///   built from them for lookups and callbacks.
-/// - `out` must be a valid out-parameter; it is written with NULL or a
-///   registry handler pointer that must not be freed.
-/// - `implCtxt` must be a valid context for the custom `impl_` callback when
-///   one is supplied.
-fn find_extra_handler(
-    norig: &[u8],
-    name: &[u8],
-    flags: c_int,
-    impl_: Option<xmlCharEncConvImpl>,
-    implCtxt: *mut c_void,
-    out: *mut *mut c_void,
-) -> c_int {
-    /* Custom implementation before deprecated global handlers. */
-    if let Some(f) = impl_ {
-        let mut n = norig.to_vec();
-        n.push(0);
-        let rc = unsafe {
-            f(
-                implCtxt,
-                n.as_ptr() as *const c_char,
-                flags,
-                out as *mut *mut crate::libxml2::abi::structs::_xmlCharEncodingHandler,
-            )
-        };
-        return rc;
-    }
-    /* Deprecated global handlers registry (xmlRegisterCharEncodingHandler). */
-    let mut n = name.to_vec();
-    n.push(0);
-    let h = find_encoding_handler(n.as_ptr() as *const xmlChar);
-    if !h.is_null() {
-        unsafe {
-            let src = &*h;
-            let has_in = (flags & 1) == 0 || !src.input.legacyFunc.is_none();
-            let has_out = (flags & 2) == 0 || !src.output.legacyFunc.is_none();
-            if has_in && has_out {
-                *out = h as *mut c_void;
-                return crate::libxml2::abi::types::XML_ERR_OK;
-            }
-        }
-    }
-    crate::libxml2::abi::types::XML_ERR_UNSUPPORTED_ENCODING
-}
-
-/// `xmlOpenCharEncodingHandler` implementation (upstream encoding.c).
-pub(crate) fn xmlOpenCharEncodingHandler(
-    name: *const c_char,
-    output: c_int,
-    out: *mut *mut c_void,
-) -> c_int {
-    /* XML_ENC_OUTPUT if output else XML_ENC_INPUT */
-    let flags: c_int = if output != 0 { 2 } else { 1 };
-    xmlCreateCharEncodingHandler(name, flags, None, ptr::null_mut(), out)
-}
-
-/// `xmlCharEncNewCustomHandler` implementation (upstream 2.15.0+ encoding.c).
-///
-/// Creates a handler backed by modern `xmlCharEncConvFunc` callbacks (with
-/// per-direction contexts and a context destructor). The handler must be
-/// released with `xmlCharEncCloseFunc`.
-///
-/// # Safety
-///
-/// - `out` must be a valid pointer to a `*mut c_void` out-parameter.
-/// - `name` must be NULL or a valid pointer to a NUL-terminated string.
-/// - `input` and `output` must be valid `xmlCharEncConvFunc` callbacks;
-///   `inputCtxt` and `outputCtxt` are opaque contexts consumed by them and
-///   by `ctxtDtor`, which is invoked on each non-NULL context when
-///   allocation fails (and later by `xmlCharEncCloseFunc`).
-pub(crate) fn xmlCharEncNewCustomHandler(
-    name: *const c_char,
-    input: xmlCharEncConvFunc,
-    output: xmlCharEncConvFunc,
-    ctxtDtor: Option<xmlCharEncConvCtxtDtor>,
-    inputCtxt: *mut c_void,
-    outputCtxt: *mut c_void,
-    out: *mut *mut c_void,
-) -> c_int {
-    if out.is_null() {
-        return crate::libxml2::abi::types::XML_ERR_ARGUMENT;
-    }
-    let handler = unsafe { xmlMallocImpl(size_of::<_xmlCharEncodingHandler>()) }
-        as *mut _xmlCharEncodingHandler;
-    if handler.is_null() {
-        unsafe {
-            if let Some(d) = ctxtDtor {
-                if !inputCtxt.is_null() {
-                    d(inputCtxt);
-                }
-                if !outputCtxt.is_null() {
-                    d(outputCtxt);
-                }
-            }
-        }
-        return crate::libxml2::abi::types::XML_ERR_NO_MEMORY;
-    }
-    let name_copy = if name.is_null() {
-        ptr::null_mut()
-    } else {
-        let nc = unsafe { crate::libxml2::abi::allocator::xmlMemStrdupImpl(name) } as *mut c_char;
-        if nc.is_null() {
-            unsafe { xmlFreeImpl(handler as *mut c_void) };
-            unsafe {
-                if let Some(d) = ctxtDtor {
-                    if !inputCtxt.is_null() {
-                        d(inputCtxt);
-                    }
-                    if !outputCtxt.is_null() {
-                        d(outputCtxt);
-                    }
-                }
-            }
-            return crate::libxml2::abi::types::XML_ERR_NO_MEMORY;
-        }
-        nc
-    };
-    unsafe {
-        ptr::write(
-            handler,
-            _xmlCharEncodingHandler {
-                name: name_copy,
-                input: EncodingInputUnion { func: Some(input) },
-                output: EncodingOutputUnion { func: Some(output) },
-                inputCtxt,
-                outputCtxt,
-                ctxtDtor,
-                flags: 0,
-            },
-        );
-        *out = handler as *mut c_void;
-    }
-    crate::libxml2::abi::types::XML_ERR_OK
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // ── BOM detection ──────────────────────────────────────────────────────
-
-    #[test]
-    fn test_detect_bom_utf8() {
-        let data = [0xEF, 0xBB, 0xBF, b'<', b'?', b'x', b'm', b'l'];
-        assert_eq!(
-            detect_encoding_from_bom(&data),
-            xmlCharEncoding::XML_CHAR_ENCODING_UTF8
-        );
-    }
-
-    #[test]
-    fn test_detect_bom_utf16le() {
-        let data = [0xFF, 0xFE, 0x00, 0x01];
-        assert_eq!(
-            detect_encoding_from_bom(&data),
-            xmlCharEncoding::XML_CHAR_ENCODING_UTF16LE
-        );
-    }
-
-    #[test]
-    fn test_detect_bom_utf16be() {
-        let data = [0xFE, 0xFF, 0x00, 0x01];
-        assert_eq!(
-            detect_encoding_from_bom(&data),
-            xmlCharEncoding::XML_CHAR_ENCODING_UTF16BE
-        );
-    }
-
-    #[test]
-    fn test_detect_bom_none() {
-        let data = b"<xml>";
-        assert_eq!(
-            detect_encoding_from_bom(data),
-            xmlCharEncoding::XML_CHAR_ENCODING_NONE
-        );
-    }
-
-    #[test]
-    fn test_detect_bom_empty() {
-        assert_eq!(
-            detect_encoding_from_bom(b""),
-            xmlCharEncoding::XML_CHAR_ENCODING_NONE
-        );
-    }
-
-    // ── Encoding from declaration ──────────────────────────────────────────
-
-    #[test]
-    fn test_detect_encoding_declaration_utf8() {
-        let data = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
-        let result = detect_encoding_from_declaration(data);
-        assert_eq!(result, Some(b"utf-8".to_vec()));
-    }
-
-    #[test]
-    fn test_detect_encoding_declaration_iso() {
-        let data = b"<?xml version='1.0' encoding='ISO-8859-1'?>";
-        let result = detect_encoding_from_declaration(data);
-        assert_eq!(result, Some(b"iso-8859-1".to_vec()));
-    }
-
-    #[test]
-    fn test_detect_encoding_declaration_none() {
-        let data = b"<?xml version=\"1.0\"?>";
-        let result = detect_encoding_from_declaration(data);
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_detect_encoding_declaration_no_xml() {
-        let data = b"<root>";
-        let result = detect_encoding_from_declaration(data);
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_detect_encoding_declaration_with_bom() {
-        let mut data = vec![0xEF, 0xBB, 0xBF];
-        data.extend_from_slice(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
-        let result = detect_encoding_from_declaration(&data);
-        assert_eq!(result, Some(b"utf-8".to_vec()));
-    }
-
-    // ── Encoding from name ─────────────────────────────────────────────────
-
-    #[test]
-    fn test_encoding_from_name_utf8() {
-        assert_eq!(
-            encoding_from_name(b"UTF-8"),
-            xmlCharEncoding::XML_CHAR_ENCODING_UTF8
-        );
-        assert_eq!(
-            encoding_from_name(b"utf8"),
-            xmlCharEncoding::XML_CHAR_ENCODING_UTF8
-        );
-    }
-
-    #[test]
-    fn test_encoding_from_name_utf16() {
-        assert_eq!(
-            encoding_from_name(b"UTF-16LE"),
-            xmlCharEncoding::XML_CHAR_ENCODING_UTF16LE
-        );
-        assert_eq!(
-            encoding_from_name(b"UTF-16BE"),
-            xmlCharEncoding::XML_CHAR_ENCODING_UTF16BE
-        );
-        assert_eq!(
-            encoding_from_name(b"utf-16"),
-            xmlCharEncoding::XML_CHAR_ENCODING_UTF16LE
-        );
-    }
-
-    #[test]
-    fn test_encoding_from_name_latin1() {
-        assert_eq!(
-            encoding_from_name(b"ISO-8859-1"),
-            xmlCharEncoding::XML_CHAR_ENCODING_8859_1
-        );
-        assert_eq!(
-            encoding_from_name(b"Latin1"),
-            xmlCharEncoding::XML_CHAR_ENCODING_8859_1
-        );
-    }
-
-    #[test]
-    fn test_encoding_from_name_ascii() {
-        assert_eq!(
-            encoding_from_name(b"ASCII"),
-            xmlCharEncoding::XML_CHAR_ENCODING_ASCII
-        );
-        assert_eq!(
-            encoding_from_name(b"US-ASCII"),
-            xmlCharEncoding::XML_CHAR_ENCODING_ASCII
-        );
-    }
-
-    #[test]
-    fn test_encoding_from_name_error() {
-        assert_eq!(
-            encoding_from_name(b"invalid-encoding"),
-            xmlCharEncoding::XML_CHAR_ENCODING_ERROR
-        );
-    }
-
-    #[test]
-    fn test_encoding_from_name_empty() {
-        assert_eq!(
-            encoding_from_name(b""),
-            xmlCharEncoding::XML_CHAR_ENCODING_ERROR
-        );
-    }
-
-    // ── Encoding name ──────────────────────────────────────────────────────
-
-    #[test]
-    fn test_encoding_name_utf8() {
-        assert_eq!(
-            encoding_name(xmlCharEncoding::XML_CHAR_ENCODING_UTF8),
-            Some(b"UTF-8" as &[u8])
-        );
-    }
-
-    #[test]
-    fn test_encoding_name_utf16le() {
-        assert_eq!(
-            encoding_name(xmlCharEncoding::XML_CHAR_ENCODING_UTF16LE),
-            Some(b"UTF-16LE" as &[u8])
-        );
-    }
-
-    #[test]
-    fn test_encoding_name_none() {
-        assert!(encoding_name(xmlCharEncoding::XML_CHAR_ENCODING_NONE).is_none());
-    }
-
-    #[test]
-    fn test_encoding_name_error() {
-        assert!(encoding_name(xmlCharEncoding::XML_CHAR_ENCODING_ERROR).is_none());
-    }
-
-    // ── UTF-8 validation ───────────────────────────────────────────────────
-
-    #[test]
-    fn test_utf8_valid_ascii() {
-        assert!(utf8_valid(b"hello world"));
-    }
-
-    #[test]
-    fn test_utf8_valid_multi_byte() {
-        assert!(utf8_valid("héllo wörld 🌍".as_bytes()));
-    }
-
-    #[test]
-    fn test_utf8_valid_empty() {
-        assert!(utf8_valid(b""));
-    }
-
-    #[test]
-    fn test_utf8_invalid() {
-        assert!(!utf8_valid(&[0xFF, 0xFE, 0x00]));
-    }
-
-    // ── XML char validation ────────────────────────────────────────────────
-
-    #[test]
-    fn test_valid_xml_chars() {
-        assert!(is_valid_xml_char(0x9)); // Tab
-        assert!(is_valid_xml_char(0xA)); // LF
-        assert!(is_valid_xml_char(0xD)); // CR
-        assert!(is_valid_xml_char(0x20)); // Space
-        assert!(is_valid_xml_char(0x41)); // 'A'
-        assert!(is_valid_xml_char(0xD7FF));
-        assert!(is_valid_xml_char(0xE000));
-        assert!(is_valid_xml_char(0xFFFD));
-        assert!(is_valid_xml_char(0x10000));
-        assert!(is_valid_xml_char(0x10FFFF));
-    }
-
-    #[test]
-    fn test_invalid_xml_chars() {
-        assert!(!is_valid_xml_char(0x00));
-        assert!(!is_valid_xml_char(0x08));
-        assert!(!is_valid_xml_char(0x0B));
-        assert!(!is_valid_xml_char(0x0C));
-        assert!(!is_valid_xml_char(0x0E));
-        assert!(!is_valid_xml_char(0x1F));
-        assert!(!is_valid_xml_char(0xD800)); // Surrogate
-        assert!(!is_valid_xml_char(0xDFFF)); // Surrogate
-        assert!(!is_valid_xml_char(0xFFFE));
-        assert!(!is_valid_xml_char(0xFFFF));
-        assert!(!is_valid_xml_char(0x110000));
-    }
-
-    // ── UTF-16LE to UTF-8 ──────────────────────────────────────────────────
-
-    #[test]
-    fn test_utf16le_to_utf8_ascii() {
-        // "AB" in UTF-16LE
-        let data = [b'A', 0x00, b'B', 0x00];
-        let result = utf16le_to_utf8(&data).unwrap();
-        assert_eq!(result, b"AB");
-    }
-
-    #[test]
-    fn test_utf16le_to_utf8_bom() {
-        let mut data = vec![0xFF, 0xFE]; // BOM
-        data.extend_from_slice(&[b'A', 0x00, b'B', 0x00]);
-        let result = utf16le_to_utf8(&data).unwrap();
-        assert_eq!(result, b"AB");
-    }
-
-    #[test]
-    fn test_utf16le_to_utf8_bmp() {
-        // U+00E9 (é) in UTF-16LE = 0xE9 0x00
-        let data = [0xE9, 0x00];
-        let result = utf16le_to_utf8(&data).unwrap();
-        assert_eq!(result, "é".as_bytes());
-    }
-
-    #[test]
-    fn test_utf16le_to_utf8_supplementary() {
-        // U+1F600 (😀) in UTF-16LE = 0x3D 0xD8 0x00 0xDE
-        let data = [0x3D, 0xD8, 0x00, 0xDE];
-        let result = utf16le_to_utf8(&data).unwrap();
-        assert_eq!(result, "😀".as_bytes());
-    }
-
-    #[test]
-    fn test_utf16le_to_utf8_unpaired_surrogate() {
-        let data = [0x00, 0xD8]; // High surrogate without low
-        assert!(utf16le_to_utf8(&data).is_err());
-    }
-
-    #[test]
-    fn test_utf16le_to_utf8_truncated() {
-        let data = [0x00]; // Odd length
-        assert!(utf16le_to_utf8(&data).is_err());
-    }
-
-    #[test]
-    fn test_utf16le_to_utf8_empty() {
-        let result = utf16le_to_utf8(b"").unwrap();
-        assert!(result.is_empty());
-    }
-
-    // ── UTF-16BE to UTF-8 ──────────────────────────────────────────────────
-
-    #[test]
-    fn test_utf16be_to_utf8_ascii() {
-        let data = [0x00, b'A', 0x00, b'B'];
-        let result = utf16be_to_utf8(&data).unwrap();
-        assert_eq!(result, b"AB");
-    }
-
-    #[test]
-    fn test_utf16be_to_utf8_bom() {
-        let mut data = vec![0xFE, 0xFF]; // BOM
-        data.extend_from_slice(&[0x00, b'A', 0x00, b'B']);
-        let result = utf16be_to_utf8(&data).unwrap();
-        assert_eq!(result, b"AB");
-    }
-
-    #[test]
-    fn test_utf16be_to_utf8_supplementary() {
-        // U+1F600 (😀) in UTF-16BE = 0xD8 0x3D 0xDE 0x00
-        let data = [0xD8, 0x3D, 0xDE, 0x00];
-        let result = utf16be_to_utf8(&data).unwrap();
-        assert_eq!(result, "😀".as_bytes());
-    }
-
-    #[test]
-    fn test_utf16be_to_utf8_empty() {
-        let result = utf16be_to_utf8(b"").unwrap();
-        assert!(result.is_empty());
-    }
-
-    // ── UTF-8 to UTF-16LE ──────────────────────────────────────────────────
-
-    #[test]
-    fn test_utf8_to_utf16le_ascii() {
-        let result = utf8_to_utf16le(b"AB").unwrap();
-        assert_eq!(result, [b'A', 0x00, b'B', 0x00]);
-    }
-
-    #[test]
-    fn test_utf8_to_utf16le_bmp() {
-        let result = utf8_to_utf16le("é".as_bytes()).unwrap();
-        assert_eq!(result, [0xE9, 0x00]);
-    }
-
-    #[test]
-    fn test_utf8_to_utf16le_supplementary() {
-        let result = utf8_to_utf16le("😀".as_bytes()).unwrap();
-        assert_eq!(result, [0x3D, 0xD8, 0x00, 0xDE]);
-    }
-
-    #[test]
-    fn test_utf8_to_utf16le_invalid_utf8() {
-        assert!(utf8_to_utf16le(&[0xFF]).is_err());
-    }
-
-    #[test]
-    fn test_utf8_to_utf16le_empty() {
-        let result = utf8_to_utf16le(b"").unwrap();
-        assert!(result.is_empty());
-    }
-
-    // ── Latin-1 to UTF-8 ───────────────────────────────────────────────────
-
-    #[test]
-    fn test_latin1_to_utf8_ascii() {
-        let result = latin1_to_utf8(b"ABC");
-        assert_eq!(result, b"ABC");
-    }
-
-    #[test]
-    fn test_latin1_to_utf8_accented() {
-        // 0xE9 = é in Latin-1
-        let result = latin1_to_utf8(&[0xE9]);
-        assert_eq!(result, "é".as_bytes());
-    }
-
-    #[test]
-    fn test_latin1_to_utf8_all_255() {
-        let result = latin1_to_utf8(&[0xFF]);
-        // U+00FF = ÿ, UTF-8: 0xC3 0xBF
-        assert_eq!(result, [0xC3, 0xBF]);
-    }
-
-    #[test]
-    fn test_latin1_to_utf8_empty() {
-        let result = latin1_to_utf8(b"");
-        assert!(result.is_empty());
-    }
-
-    #[test]
-    fn test_latin1_to_utf8_mixed() {
-        let result = latin1_to_utf8(b"caf\xE9");
-        assert_eq!(result, "café".as_bytes());
-    }
-
-    // ── UTF-8 to Latin-1 ───────────────────────────────────────────────────
-
-    #[test]
-    fn test_utf8_to_latin1_ascii() {
-        let result = utf8_to_latin1(b"ABC").unwrap();
-        assert_eq!(result, b"ABC");
-    }
-
-    #[test]
-    fn test_utf8_to_latin1_accented() {
-        let result = utf8_to_latin1("é".as_bytes()).unwrap();
-        assert_eq!(result, [0xE9]);
-    }
-
-    #[test]
-    fn test_utf8_to_latin1_out_of_range() {
-        assert!(utf8_to_latin1("€".as_bytes()).is_err()); // U+20AC not in Latin-1
-    }
-
-    #[test]
-    fn test_utf8_to_latin1_invalid_utf8() {
-        assert!(utf8_to_latin1(&[0xFF]).is_err());
-    }
-
-    #[test]
-    fn test_utf8_to_latin1_empty() {
-        let result = utf8_to_latin1(b"").unwrap();
-        assert!(result.is_empty());
-    }
-
-    // ── Encoding handler registry ──────────────────────────────────────────
-
-    #[test]
-    fn test_init_and_find_encodings() {
-        init_encodings();
-
-        let utf8_name: *const xmlChar = c"UTF-8".as_ptr() as *const xmlChar;
-        assert!(!find_encoding_handler(utf8_name).is_null());
-
-        let utf16le_name: *const xmlChar = c"UTF-16LE".as_ptr() as *const xmlChar;
-        assert!(!find_encoding_handler(utf16le_name).is_null());
-
-        let utf16be_name: *const xmlChar = c"UTF-16BE".as_ptr() as *const xmlChar;
-        assert!(!find_encoding_handler(utf16be_name).is_null());
-
-        let latin1_name: *const xmlChar = c"ISO-8859-1".as_ptr() as *const xmlChar;
-        assert!(!find_encoding_handler(latin1_name).is_null());
-
-        let ascii_name: *const xmlChar = c"ASCII".as_ptr() as *const xmlChar;
-        assert!(!find_encoding_handler(ascii_name).is_null());
-
-        // Case insensitive
-        let lower_name: *const xmlChar = c"utf-8".as_ptr() as *const xmlChar;
-        assert!(!find_encoding_handler(lower_name).is_null());
-    }
-
-    /// Phase 14 PHP court regression: the ABI `xmlFindCharEncodingHandler`
-    /// hands the caller an OWNED handler that it may release with
-    /// `xmlCharEncCloseFunc` — except UTF-8, where upstream returns a static
-    /// handler that close must not release (so the registry is never freed
-    /// out from under subsequent lookups). Closing a returned non-UTF-8
-    /// handler must not free the persistent registry entry.
-    ///
-    /// # Safety
-    ///
-    /// - The handler returned by `xmlFindCharEncodingHandler_owned` is owned by
-    ///   the caller and released here with the allocator, mirroring the export
-    ///   `xmlCharEncCloseFunc` (which, for these stateless built-in handlers,
-    ///   frees `name` and the struct without invoking any context destructor).
-    #[test]
-    fn test_find_owned_close_keeps_registry_intact() {
-        init_encodings();
-        let name: *const xmlChar = c"ISO-8859-1".as_ptr() as *const xmlChar;
-
-        // The registry entry is a long-lived borrow.
-        let registry = find_encoding_handler(name);
-        assert!(!registry.is_null());
-        // First retrieval returns an OWNED copy, distinct from the registry entry.
-        let h1 = xmlFindCharEncodingHandler_owned(name);
-        assert!(!h1.is_null());
-        assert_ne!(h1 as *const c_void, registry as *const c_void);
-
-        // Closing h1 (simulate xmlCharEncCloseFunc on a non-static handler):
-        // frees its name + struct but NOT the registry entry.
-        unsafe {
-            if !(*h1).name.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl((*h1).name as *mut c_void);
-            }
-            xmlFreeImpl(h1 as *mut c_void);
-        }
-
-        // The registry entry must survive the close of a previous result with
-        // its name intact (the PHP `$dom->encoding='UTF-16'` crash was the
-        // registry entry itself being freed by this very close, so the next
-        // lookup returned freed memory).
-        let registry2 = find_encoding_handler(name);
-        assert_eq!(registry2 as *const c_void, registry as *const c_void);
-        assert!(!unsafe { (*registry2).name }.is_null());
-        let reg_name = unsafe { CStr::from_ptr((*registry2).name as *const c_char) };
-        assert_eq!(reg_name.to_bytes(), b"ISO-8859-1");
-
-        // A second owned retrieval still works and is usable.
-        let h2 = xmlFindCharEncodingHandler_owned(name);
-        assert!(!h2.is_null());
-        assert_ne!(h2 as *const c_void, registry as *const c_void);
-        unsafe {
-            if !(*h2).name.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl((*h2).name as *mut c_void);
-            }
-            xmlFreeImpl(h2 as *mut c_void);
-        }
-    }
-
-    /// Phase 14 PHP court regression (UTF-8 subset): retrieval for UTF-8/UTF8
-    /// returns the persistent static handler, and referencing it from a second
-    /// caller must yield the same live pointer (the registry entry is never
-    /// freed by a close — `xmlCharEncCloseFunc` on XML_HANDLER_STATIC is a
-    /// no-op).
-    #[test]
-    fn test_find_owned_utf8_static_and_persistent() {
-        init_encodings();
-        let name: *const xmlChar = c"UTF-8".as_ptr() as *const xmlChar;
-        let u1 = xmlFindCharEncodingHandler_owned(name);
-        assert!(!u1.is_null());
-        // Static: close must not release it, so a second find returns the same
-        // live registry handler.
-        let u2 = xmlFindCharEncodingHandler_owned(c"utf8".as_ptr() as *const xmlChar);
-        assert_eq!(u1, u2);
-        assert_eq!(
-            unsafe { (*u1).flags } & XML_HANDLER_STATIC,
-            XML_HANDLER_STATIC
-        );
-    }
-
-    #[test]
-    fn test_find_encoding_handler_not_found() {
-        let name: *const xmlChar = c"NONEXISTENT".as_ptr() as *const xmlChar;
-        assert!(find_encoding_handler(name).is_null());
-    }
-
-    #[test]
-    fn test_find_encoding_handler_null() {
-        assert!(find_encoding_handler(ptr::null()).is_null());
-    }
-
-    /// Verify registering a handler in the global registry and looking it
-    /// up.
-    ///
-    /// # Safety
-    ///
-    /// - The `xmlMallocImpl` and `xmlMemStrdupImpl` results are NULL-checked
-    ///   before `ptr::write` initializes the handler; the handler is removed
-    ///   from the registry before its allocations are freed exactly once.
-    #[test]
-    fn test_add_encoding_handler() {
-        let handler = unsafe {
-            xmlMallocImpl(size_of::<_xmlCharEncodingHandler>()) as *mut _xmlCharEncodingHandler
-        };
-        assert!(!handler.is_null());
-
-        let name = unsafe {
-            crate::libxml2::abi::allocator::xmlMemStrdupImpl(c"TEST-ENC".as_ptr() as *const c_char)
-        };
-        unsafe {
-            ptr::write(
-                handler,
-                _xmlCharEncodingHandler {
-                    name: name as *mut c_char,
-                    input: EncodingInputUnion { legacyFunc: None },
-                    output: EncodingOutputUnion { legacyFunc: None },
-                    inputCtxt: ptr::null_mut(),
-                    outputCtxt: ptr::null_mut(),
-                    ctxtDtor: None,
-                    flags: 0,
-                },
-            );
-        }
-
-        assert_eq!(add_encoding_handler(handler), 0);
-
-        let found = find_encoding_handler(c"TEST-ENC".as_ptr() as *const xmlChar);
-        assert_eq!(found, handler);
-
-        // Remove from registry before freeing to avoid dangling pointers
-        {
-            let mut handlers = ENCODING_HANDLERS.write();
-            handlers.retain(|&h| h.0 != handler);
-        }
-
-        unsafe {
-            xmlFreeImpl(name as *mut c_void);
-            xmlFreeImpl(handler as *mut c_void);
-        }
-    }
-
-    // ── Conversion round-trips ─────────────────────────────────────────────
-
-    #[test]
-    fn test_utf16le_roundtrip() {
-        let original = b"Hello, World! UTF-16LE test: \xC3\xA9\xF0\x9F\x98\x80";
-        let utf16 = utf8_to_utf16le(original).unwrap();
-        let back = utf16le_to_utf8(&utf16).unwrap();
-        assert_eq!(original.to_vec(), back);
-    }
-
-    #[test]
-    fn test_utf16be_roundtrip() {
-        let original = b"Hello, World! UTF-16BE test: \xC3\xA9\xF0\x9F\x98\x80";
-        let utf16le = utf8_to_utf16le(original).unwrap();
-        // Convert LE to BE by swapping bytes
-        let mut utf16be = utf16le.clone();
-        for chunk in utf16be.as_chunks_mut::<2>().0 {
-            chunk.swap(0, 1);
-        }
-        let back = utf16be_to_utf8(&utf16be).unwrap();
-        assert_eq!(original.to_vec(), back);
-    }
-
-    #[test]
-    fn test_latin1_roundtrip() {
-        let original: Vec<u8> = (0x00..=0xFF).collect();
-        let utf8 = latin1_to_utf8(&original);
-        let back = utf8_to_latin1(&utf8).unwrap();
-        assert_eq!(original, back);
-    }
-
-    // ── Built-in handler callbacks ─────────────────────────────────────────
-
-    /// Verify the UTF-8 identity callback copies bytes up to the smaller
-    /// length.
-    ///
-    /// # Safety
-    ///
-    /// - `output` is a valid mutable 64-byte buffer and `input` a valid byte
-    ///   slice; the callback writes at most the minimum of the two lengths.
-    #[test]
-    fn test_utf8_handler_identity() {
-        let input = b"Hello, UTF-8!";
-        let mut output = [0u8; 64];
-        let mut outlen = output.len() as c_int;
-        let mut inlen = input.len() as c_int;
-
-        let ret = unsafe {
-            utf8_input_func(output.as_mut_ptr(), &mut outlen, input.as_ptr(), &mut inlen)
-        };
-
-        assert_eq!(ret, input.len() as c_int);
-        assert_eq!(&output[..ret as usize], input);
-        assert_eq!(inlen, input.len() as c_int);
-    }
-
-    /// Verify a UTF-16LE output/input callback round-trip.
-    ///
-    /// # Safety
-    ///
-    /// - The `utf16_buf` and `decoded` arrays are valid buffers of the given
-    ///   lengths, and the input slices are valid; the callbacks write only
-    ///   up to the advertised output length.
-    #[test]
-    fn test_utf16le_handler_roundtrip() {
-        init_encodings();
-
-        let original = b"Hello UTF-16LE!";
-        let mut utf16_buf = [0u8; 128];
-        let mut outlen = utf16_buf.len() as c_int;
-        let mut inlen = original.len() as c_int;
-
-        let written = unsafe {
-            utf16le_output_func(
-                utf16_buf.as_mut_ptr(),
-                &mut outlen,
-                original.as_ptr(),
-                &mut inlen,
-            )
-        };
-        assert!(written > 0);
-
-        // Now decode back
-        let mut decoded = [0u8; 128];
-        let mut outlen2 = decoded.len() as c_int;
-        let mut inlen2 = written;
-
-        let written2 = unsafe {
-            utf16le_input_func(
-                decoded.as_mut_ptr(),
-                &mut outlen2,
-                utf16_buf.as_ptr(),
-                &mut inlen2,
-            )
-        };
-        assert_eq!(written2 as usize, original.len());
-        assert_eq!(&decoded[..written2 as usize], original);
-    }
-
-    // ── xmlBuffer operations ───────────────────────────────────────────────
-
-    /// Verify `append_to_xml_buffer` grows the buffer and copies bytes.
-    ///
-    /// # Safety
-    ///
-    /// - `content` is a valid 64-byte allocation owned by the test and freed
-    ///   exactly once with `xmlFreeImpl`; `buf` keeps consistent `use_` and
-    ///   `size` fields while `append_to_xml_buffer` may reallocate `content`.
-    #[test]
-    fn test_append_to_xml_buffer() {
-        unsafe {
-            let content = xmlMallocImpl(64) as *mut xmlChar;
-            assert!(!content.is_null());
-
-            let mut buf = _xmlBuffer {
-                content,
-                use_: 0,
-                size: 64,
-                alloc: 0,
-                contentIO: ptr::null_mut(),
-            };
-
-            append_to_xml_buffer(&mut buf, b"Hello");
-            assert_eq!(buf.use_, 5);
-            let slice = core::slice::from_raw_parts(buf.content, 5);
-            assert_eq!(slice, b"Hello");
-
-            append_to_xml_buffer(&mut buf, b" World");
-            assert_eq!(buf.use_, 11);
-            let slice = core::slice::from_raw_parts(buf.content, 11);
-            assert_eq!(slice, b"Hello World");
-
-            xmlFreeImpl(buf.content as *mut c_void);
-        }
-    }
-
-    // ── ABI export functions ───────────────────────────────────────────────
-
-    #[test]
-    fn test_xml_parse_char_encoding() {
-        let name = c"UTF-8".as_ptr() as *const c_char;
-        assert_eq!(
-            xmlParseCharEncoding(name),
-            xmlCharEncoding::XML_CHAR_ENCODING_UTF8 as c_int
-        );
-
-        let name = c"ISO-8859-1".as_ptr() as *const c_char;
-        assert_eq!(
-            xmlParseCharEncoding(name),
-            xmlCharEncoding::XML_CHAR_ENCODING_8859_1 as c_int
-        );
-
-        assert_eq!(
-            xmlParseCharEncoding(ptr::null()),
-            xmlCharEncoding::XML_CHAR_ENCODING_NONE as c_int
-        );
-    }
-
-    /// Verify `xmlNewCharEncodingHandler` and `xmlDelEncodingHandler`
-    /// round-trip.
-    ///
-    /// # Safety
-    ///
-    /// - `name` is a valid NUL-terminated string; the returned handler is
-    ///   non-NULL, its `name` field is a valid NUL-terminated string, and it
-    ///   is freed exactly once by `xmlDelEncodingHandler`.
-    #[test]
-    fn test_xml_new_and_del_encoding_handler() {
-        let name = c"TestEnc".as_ptr() as *const c_char;
-        let handler = xmlNewCharEncodingHandler(
-            name,
-            utf8_input_func as xmlCharEncodingInputFunc,
-            utf8_output_func as xmlCharEncodingOutputFunc,
-        );
-        assert!(!handler.is_null());
-
-        unsafe {
-            assert!(!(*handler).name.is_null());
-            let cstr = CStr::from_ptr((*handler).name);
-            assert_eq!(cstr.to_bytes(), b"TestEnc");
-        }
-
-        xmlDelEncodingHandler(handler);
-    }
-
-    #[test]
-    fn test_xml_init_and_cleanup() {
-        xmlInitCharEncodingHandlers();
-
-        let name: *const xmlChar = c"UTF-8".as_ptr() as *const xmlChar;
-        assert!(!find_encoding_handler(name).is_null());
-
-        xmlCleanupCharEncodingHandlers();
-        // After cleanup, handlers should be empty
-    }
-
-    // ── Shift_JIS / EUC-JP (encoding_rs-backed, R-000157 slice) ────────────
-
-    /// Drive a legacy func on whole buffers.
-    fn call_func(
-        func: unsafe extern "C" fn(*mut c_uchar, *mut c_int, *const c_uchar, *mut c_int) -> c_int,
-        input: &[u8],
-    ) -> (c_int, Vec<u8>, usize) {
-        let mut out = vec![0u8; input.len() * 6 + 64];
-        let mut outlen = out.len() as c_int;
-        let mut inlen = input.len() as c_int;
-        let rc = unsafe { func(out.as_mut_ptr(), &mut outlen, input.as_ptr(), &mut inlen) };
-        out.truncate(outlen.max(0) as usize);
-        (rc, out, inlen.max(0) as usize)
-    }
-
-    #[test]
-    fn test_shift_jis_output_roundtrip() {
-        // ぁ (U+3041 → 0x82 0x9F), 漢 (U+6F22 → 0x8A 0xBF), half-width ｱ
-        // (U+FF71 → 0xB1): byte-exact vs the oracle's iconv output.
-        let (rc, out, consumed) = call_func(shift_jis_output_func, "ぁ漢ｱ".as_bytes());
-        assert!(rc >= 0);
-        assert_eq!(out, [0x82, 0x9F, 0x8A, 0xBF, 0xB1]);
-        assert_eq!(consumed, "ぁ漢ｱ".len());
-
-        let (rc, back, _) = call_func(shift_jis_input_func, &out);
-        assert!(rc >= 0);
-        assert_eq!(back, "ぁ漢ｱ".as_bytes());
-    }
-
-    #[test]
-    fn test_shift_jis_output_unmappable_reports_input_error() {
-        // U+1F600 is outside Shift_JIS: the func stops BEFORE it with the
-        // -2 input-error convention (char_enc_out substitutes the decimal
-        // character reference, exactly like the oracle iconv EILSEQ path).
-        let (rc, out, consumed) = call_func(shift_jis_output_func, "A😀B".as_bytes());
-        assert_eq!(rc, ENC_INPUT_ERROR);
-        assert_eq!(out, b"A");
-        assert_eq!(consumed, 1); // *inlen points AT the emoji
-
-        // Whole-buffer conversion through char_enc_out emits the charref and
-        // continues: &#128512; (decimal), matching xmlSerializeDecCharRef.
-        let handler = find_encoding_handler(c"SHIFT_JIS".as_ptr() as *const xmlChar);
-        assert!(!handler.is_null());
-        let in_buf = crate::libxml2::xml::io::buf_create(64);
-        let src = "A\u{1F600}B".as_bytes();
-        assert!(
-            crate::libxml2::xml::io::buf_add(
-                in_buf,
-                src.as_ptr() as *const xmlChar,
-                src.len() as c_int
-            ) >= 0
-        );
-        let out_buf = crate::libxml2::xml::io::buf_create(64);
-        let n = char_enc_out(handler, out_buf, in_buf);
-        assert!(n >= 0);
-        let bytes =
-            unsafe { core::slice::from_raw_parts((*out_buf).content, (*out_buf).use_ as usize) };
-        assert_eq!(bytes, b"A&#128512;B");
-        crate::libxml2::xml::io::buf_free(in_buf);
-        crate::libxml2::xml::io::buf_free(out_buf);
-    }
-
-    #[test]
-    fn test_euc_jp_output_roundtrip() {
-        // ぁ (U+3041 → 0xA4 0xA1), 漢 (U+6F22 → 0xB4 0xC1), ｱ (U+FF71 →
-        // 0x8E 0xB1) — oracle iconv byte-exact.
-        let (rc, out, consumed) = call_func(euc_jp_output_func, "ぁ漢ｱ".as_bytes());
-        assert!(rc >= 0);
-        assert_eq!(out, [0xA4, 0xA1, 0xB4, 0xC1, 0x8E, 0xB1]);
-        assert_eq!(consumed, "ぁ漢ｱ".len());
-
-        let (rc, back, _) = call_func(euc_jp_input_func, &out);
-        assert!(rc >= 0);
-        assert_eq!(back, "ぁ漢ｱ".as_bytes());
-    }
-
-    #[test]
-    fn test_east_asian_handlers_registered_and_findable() {
-        for name in [
-            c"SHIFT_JIS".as_ptr(),
-            c"Shift_JIS".as_ptr(),
-            c"SJIS".as_ptr(),
-            c"CP932".as_ptr(),
-            c"EUC-JP".as_ptr(),
-            c"euc-jp".as_ptr(),
-        ] {
-            assert!(
-                !find_encoding_handler(name as *const xmlChar).is_null(),
-                "handler not found for {name:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_shift_jis_output_invalid_utf8_errors() {
-        let (rc, out, consumed) = call_func(shift_jis_output_func, b"A\xFFB");
-        assert_eq!(rc, -1);
-        assert_eq!(out, b"A");
-        assert_eq!(consumed, 1);
-    }
-
-    // ── R-000157 remainder codecs (UCS-4/UCS-2/EBCDIC/ISO-8859-x) ─────────
-
-    #[test]
-    fn test_ucs4le_output_matches_utf32le() {
-        // あ U+3042 → 42 30 00 00 little-endian; 中 U+4E2D → 2D 4E 00 00.
-        let (rc, out, consumed) = call_func(ucs4le_output_func, "Aあ中".as_bytes());
-        assert!(rc >= 0);
-        assert_eq!(out, [0x41, 0, 0, 0, 0x42, 0x30, 0, 0, 0x2D, 0x4E, 0, 0]);
-        assert_eq!(consumed, "Aあ中".len());
-        let (rc, back, _) = call_func(ucs4le_input_func, &out);
-        assert!(rc >= 0);
-        assert_eq!(back, "Aあ中".as_bytes());
-    }
-
-    #[test]
-    fn test_ucs4be_output_matches_utf32be() {
-        let (rc, out, _) = call_func(ucs4be_output_func, "Aあ".as_bytes());
-        assert!(rc >= 0);
-        assert_eq!(out, [0, 0, 0, 0x41, 0, 0, 0x30, 0x42]);
-        let (rc, back, _) = call_func(ucs4be_input_func, &out);
-        assert!(rc >= 0);
-        assert_eq!(back, "Aあ".as_bytes());
-    }
-
-    #[test]
-    fn test_ucs2_output_astral_is_unmappable() {
-        // glibc "UCS-2" on x86 is little-endian; astral chars are unmappable
-        // (the -2 input-error convention -> decimal charref).
-        let (rc, out, consumed) = call_func(ucs2_output_func, "A😀".as_bytes());
-        assert_eq!(rc, ENC_INPUT_ERROR);
-        assert_eq!(out, [0x41, 0]);
-        assert_eq!(consumed, 1);
-    }
-
-    #[test]
-    fn test_ebcdic037_bijection() {
-        // cp037: space 0x40, 'A' 0xC1, '0' 0xF0.
-        let (rc, out, _) = call_func(ebcdic_output_func, b"A 0");
-        assert!(rc >= 0);
-        assert_eq!(out, [0xC1, 0x40, 0xF0]);
-        let (rc, back, _) = call_func(ebcdic_input_func, &out);
-        assert!(rc >= 0);
-        assert_eq!(back, b"A 0");
-        // Every byte is defined and the mapping is a bijection onto
-        // U+0000..U+00FF (derived from the oracle glibc iconv IBM037).
-        for (b, cp) in EBCDIC037_TO_UNICODE.iter().enumerate() {
-            assert_eq!(ebcdic037_cp_to_byte(u32::from(*cp)), Some(b as u8));
-        }
-        assert!(ebcdic037_cp_to_byte(0x100).is_none());
-    }
-
-    #[test]
-    fn test_iso_8859_2_output_roundtrip() {
-        // ą U+0105 → 0xB1, ć U+0107 → 0xE6, ę U+0119 → 0xEA (ISO-8859-2).
-        let (rc, out, _) = call_func(iso_8859_2_output_func, "Aąćę".as_bytes());
-        assert!(rc >= 0);
-        assert_eq!(out, [0x41, 0xB1, 0xE6, 0xEA]);
-        let (rc, back, _) = call_func(iso_8859_2_input_func, &out);
-        assert!(rc >= 0);
-        assert_eq!(back, "Aąćę".as_bytes());
-    }
-
-    #[test]
-    fn test_decode_whole_buffer_declared_dispatch() {
-        // Whole-buffer decode via the registry (parser input layer path).
-        let iso2 = [0x41u8, 0xB1, 0xE6, 0xEA];
-        assert_eq!(
-            decode_whole_buffer_declared(b"ISO-8859-2", &iso2).unwrap(),
-            "Aąćę".as_bytes()
-        );
-        // Alias spelling resolves through the canonical re-lookup.
-        assert_eq!(
-            decode_whole_buffer_declared(b"latin2", &iso2).unwrap(),
-            "Aąćę".as_bytes()
-        );
-        // Unknown names error (no handler).
-        assert!(decode_whole_buffer_declared(b"no-such-encoding", b"abc").is_err());
-    }
-
-    #[test]
-    fn test_iso_2022_jp_output_uses_escape_sequences() {
-        // A → ASCII; あ U+3042 → ESC $ B + 0x24 0x22; back to ASCII ESC ( B.
-        let (rc, out, consumed) = call_func(iso_2022_jp_output_func, "AあB".as_bytes());
-        assert!(rc >= 0);
-        assert_eq!(out, b"A\x1B$B$\"\x1B(BB");
-        assert_eq!(consumed, "AあB".len());
-        let (rc, back, _) = call_func(iso_2022_jp_input_func, &out);
-        assert!(rc >= 0);
-        assert_eq!(back, "AあB".as_bytes());
-    }
-}
