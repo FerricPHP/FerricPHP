@@ -60,15 +60,22 @@
 
 pub mod args;
 pub mod asym;
+pub mod cert;
 pub mod cms;
 pub mod config;
 pub mod constants;
 pub mod csr;
 pub mod error;
+mod errstr;
+pub mod evp;
 pub mod ffi;
+pub mod nconf;
+pub mod obj;
+pub mod pk;
 pub mod pkcs12;
 pub mod pkcs7;
 pub mod pkey;
+pub mod rtls;
 pub mod spki;
 pub mod symmetric;
 pub mod tls;
@@ -123,8 +130,11 @@ impl Default for OpenSsl {
 }
 
 impl OpenSsl {
-    /// Initialises the library (`OPENSSL_init_ssl(LOAD_CONFIG)`).
+    /// Initialises the library (`OPENSSL_init_ssl(LOAD_CONFIG)`). Bound
+    /// lazily (`build.rs`), libcrypto is initialised when it is loaded
+    /// instead, so that the functions on Rust alone never load it.
     pub fn new() -> Self {
+        #[cfg(not(lazy_crypto))]
         ffi::init();
         OpenSsl {
             errors: None,
@@ -176,7 +186,7 @@ impl OpenSsl {
     /// `php_openssl_store_errors`: moves OpenSSL's thread-local error queue
     /// into PHP's ring buffer.
     pub(crate) fn store_errors(&mut self) {
-        let mut code = ffi::err_get_error();
+        let mut code = evp::err_get_error();
         if code == 0 {
             return;
         }
@@ -185,7 +195,7 @@ impl OpenSsl {
             // PHP stores the code in an `int`.
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
             q.push(code as u32 as i32);
-            code = ffi::err_get_error();
+            code = evp::err_get_error();
         }
     }
 
@@ -229,7 +239,7 @@ impl OpenSsl {
         // Sign-extend like C's `int` → `unsigned long` conversion.
         #[allow(clippy::cast_sign_loss)]
         let wide = i64::from(code) as u64;
-        Some(ffi::err_error_string(wide))
+        Some(errstr::error_string_n(wide))
     }
 }
 
@@ -269,7 +279,7 @@ mod tests {
         o.store_errors();
         o.warn("w");
         o.request_shutdown();
-        assert!(o.take_diagnostics().is_empty());
+        assert_eq!(o.take_diagnostics(), Vec::new());
         assert_eq!(
             o.error_string().as_deref(),
             Some("error:FFFFFFFF80000002:system library::No such file or directory")

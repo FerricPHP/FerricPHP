@@ -232,14 +232,14 @@ impl Node {
     pub fn doctype(&self) -> DomResult<Option<Node>> {
         let d = self.prop_node()?;
         // SAFETY: live document.
-        Ok(N::from_dtd(unsafe { ffi::xmlGetIntSubset(d.as_doc()) }).map(Node::wrap))
+        Ok(N::from_dtd(unsafe { crate::raw::int_subset(d.as_doc()) }).map(Node::wrap))
     }
 
     /// `$documentElement`.
     pub fn document_element(&self) -> DomResult<Option<Node>> {
         let d = self.prop_node()?;
         // SAFETY: live document.
-        Ok(N::new(unsafe { ffi::xmlDocGetRootElement(d.as_doc()) }).map(Node::wrap))
+        Ok(N::new(unsafe { crate::raw::doc_root_element(d.as_doc()) }).map(Node::wrap))
     }
 
     /// `$encoding` / `$xmlEncoding` / `$charset` / ….
@@ -567,10 +567,14 @@ impl Node {
         if ret.t() == ffi::XML_ATTRIBUTE_NODE {
             if let (Some(nns), None) = (nodep.ns(), ret.ns()) {
                 // SAFETY: live document.
-                let root = N::new(unsafe { ffi::xmlDocGetRootElement(docp.as_doc()) });
+                let root = N::new(unsafe { crate::raw::doc_root_element(docp.as_doc()) });
                 // SAFETY: live document; root may be NULL.
                 let mut nsptr = unsafe {
-                    ffi::xmlSearchNsByHref(docp.as_doc(), crate::raw::raw(root), nns.href_ptr())
+                    crate::raw::search_ns_by_href(
+                        docp.as_doc(),
+                        crate::raw::raw(root),
+                        nns.href_ptr(),
+                    )
                 };
                 if Ns::new(nsptr).is_none_or(|x| x.prefix_ptr().is_null()) {
                     nsptr = if let Some(r) = root {
@@ -657,7 +661,7 @@ impl Node {
                         let uc = cs(u);
                         // SAFETY: live node.
                         let mut nsptr = unsafe {
-                            ffi::xmlSearchNsByHref(n.doc_ptr(), n.p(), uc.as_ptr().cast())
+                            crate::raw::search_ns_by_href(n.doc_ptr(), n.p(), uc.as_ptr().cast())
                         };
                         if nsptr.is_null() {
                             match tree::get_ns(n, u, prefix.as_deref()) {
@@ -690,7 +694,7 @@ impl Node {
         let docp = self.doc_node()?;
         let modern = self.is_modern();
         // SAFETY: live document.
-        let root = N::new(unsafe { ffi::xmlDocGetRootElement(docp.as_doc()) });
+        let root = N::new(unsafe { crate::raw::doc_root_element(docp.as_doc()) });
         if root.is_none() && !modern {
             warning("Document Missing Root Element");
             return Err(DomError::Silent);
@@ -718,7 +722,11 @@ impl Node {
                 let uc = cs(u);
                 // SAFETY: live document; root may be NULL.
                 let mut nsptr = unsafe {
-                    ffi::xmlSearchNsByHref(docp.as_doc(), crate::raw::raw(root), uc.as_ptr().cast())
+                    crate::raw::search_ns_by_href(
+                        docp.as_doc(),
+                        crate::raw::raw(root),
+                        uc.as_ptr().cast(),
+                    )
                 };
                 if name == b"xmlns" || prefix.as_deref() == Some(b"xml") {
                     if nsptr.is_null() {
@@ -1010,7 +1018,7 @@ impl Node {
         let mut links = crate::ns::NsLinks::default();
         if active {
             // SAFETY: live document.
-            if let Some(root) = N::new(unsafe { ffi::xmlDocGetRootElement(docp.as_doc()) }) {
+            if let Some(root) = N::new(unsafe { crate::raw::doc_root_element(docp.as_doc()) }) {
                 links.relink(root);
             }
         }

@@ -179,6 +179,9 @@ mod tests {
     use crate::compiler::{compile, CompileOptions};
     use std::rc::Rc;
 
+    /// A unit compiled as the script cache compiles one: its constant
+    /// values persisted (`zend_persist_zval`, every string interned), as
+    /// they decode.
     fn compile_src(src: &str, level: u32) -> CompiledUnit {
         let program =
             php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default()).expect("parse");
@@ -188,6 +191,7 @@ mod tests {
             special_builtins: u32::MAX,
             ..CompileOptions::default()
         };
+        let _persist = crate::zend_opcode::PersistImmutableLiterals::new(true);
         compile(&program, Rc::from(src.as_bytes()), opts).expect("compile")
     }
 

@@ -39,7 +39,7 @@ const GZFILE_LINE: usize = 8191;
 
 /// `php_stream_context_from_zval(NULL, false)`: the default context.
 fn default_context() -> Option<ContextRef> {
-    res::ctx_cell_of(&res::default_context()).map(|c| Rc::clone(&c.ctx))
+    res::ctx_cell_of(&res::default_context())
 }
 
 /// `php_stream_gzopen(NULL, filename, mode, REPORT_ERRORS [| USE_PATH])`.

@@ -1,10 +1,10 @@
-# Shared box: the owner needs most of it. At most 6 CPUs in total: 6 build
-# jobs, 6 test threads per test binary (raised from 3 on 3 Dec 2026).
+# Shared box: the owner needs the rest of it. At most 8 CPUs in total: 8 build
+# jobs, 8 test threads per test binary (raised from 6 on 26 Dec 2026, owner).
 [build]
-jobs = 6
+jobs = 8
 
 [env]
-RUST_TEST_THREADS = "6"
+RUST_TEST_THREADS = "8"
 
 # Keep the compiler's hot and cold text apart, as GCC and GNU ld do for C
 # PHP's ZEND_COLD / ZEND_VM_COLD code: `#[cold]` functions are emitted in
@@ -15,4 +15,8 @@ RUST_TEST_THREADS = "6"
 # `php_runtime::hint`) into separate cold functions, as GCC's default
 # `-freorder-blocks-and-partition` moves C PHP's into `.text.unlikely`.
 [target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "link-arg=-Wl,-z,keep-text-section-prefix", "-C", "llvm-args=-hot-cold-split=true"]
+# mold+clang cuts release link times dramatically (installed by CI apt-x64 and
+# documented in INSTALL.md). Override with CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc
+# if building without clang/mold.
+rustflags = ["-C", "link-arg=-fuse-ld=mold", "-C", "link-arg=-Wl,-z,keep-text-section-prefix", "-C", "llvm-args=-hot-cold-split=true"]
+linker = "clang"

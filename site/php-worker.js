@@ -251,7 +251,7 @@ function handleAppRequest(msg) {
     };
   }
 
-  // 2. Resolve target PHP script (exact .php file, directory/index.php, or front-controller index.php).
+  // 2. Resolve target PHP script (exact .php file, directory/index.php, or the index page index.php).
   let script = `${docroot}/index.php`;
   let scriptName = `${appBase}/index.php`;
   let pathInfo = '';

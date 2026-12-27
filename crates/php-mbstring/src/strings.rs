@@ -304,21 +304,17 @@ fn find_byte(hay: &[u8], b: u8) -> Option<usize> {
     const LO: u64 = 0x0101_0101_0101_0101;
     const HI: u64 = 0x8080_8080_8080_8080;
     let pat = LO * u64::from(b);
-    let mut chunks = hay.chunks_exact(8);
+    let (chunks, rest) = hay.as_chunks::<8>();
     let mut off = 0;
-    for c in &mut chunks {
-        let w = u64::from_le_bytes(<[u8; 8]>::try_from(c).unwrap_or_default()) ^ pat;
+    for c in chunks {
+        let w = u64::from_le_bytes(*c) ^ pat;
         let z = w.wrapping_sub(LO) & !w & HI;
         if z != 0 {
             return Some(off + (z.trailing_zeros() / 8) as usize);
         }
         off += 8;
     }
-    chunks
-        .remainder()
-        .iter()
-        .position(|&c| c == b)
-        .map(|i| off + i)
+    rest.iter().position(|&c| c == b).map(|i| off + i)
 }
 
 /// `memnstr`: first occurrence of `needle` in `hay`.

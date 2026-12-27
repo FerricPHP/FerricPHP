@@ -346,3 +346,63 @@ fn owner_large_and_small_blocks_count_exactly() {
 }
 
 const M: usize = 1 << 20;
+
+/// What an ending thread's thread-locals free stays off the count of a
+/// thread that attached meanwhile: they are destroyed after the thread's
+/// guard (where a SAPI's thread function returns), and the slot is taken
+/// again only once the thread has ended. php-src ZTS frees a thread's
+/// heap with the thread, and no other thread's `memory_get_usage()`
+/// moves.
+#[test]
+fn an_ending_threads_last_frees_stay_off_other_threads_counts() {
+    use std::cell::RefCell;
+
+    /// Held by a thread-local: frees its block at thread exit, once the
+    /// other thread has its baseline.
+    struct Late(Option<Vec<u8>>, Arc<Barrier>);
+    impl Drop for Late {
+        fn drop(&mut self) {
+            self.1.wait();
+            drop(self.0.take());
+        }
+    }
+    thread_local! {
+        static LATE: RefCell<Option<Late>> = const { RefCell::new(None) };
+    }
+
+    let _memlimit_guard = crate::lock();
+    let measured = Arc::new(Barrier::new(2));
+    let (detached, wait_detached) = mpsc::channel::<usize>();
+    let late = measured.clone();
+    let ending = thread::spawn(move || {
+        let attached = php_memlimit::attach_thread().expect("a free slot");
+        let slot = attached.slot();
+        // A block of the slot, freed when the thread-local is destroyed.
+        LATE.with(|l| *l.borrow_mut() = Some(Late(Some(vec![1u8; 256 << 10]), late)));
+        drop(attached);
+        detached.send(slot).expect("the test");
+    });
+    let ended_slot = wait_detached.recv().expect("detached");
+    let other = thread::spawn(move || {
+        let attached = php_memlimit::attach_thread().expect("a free slot");
+        php_memlimit::request_start(None).expect("no limit");
+        let base = php_memlimit::usage();
+        // The ending thread frees its block now, and ends.
+        measured.wait();
+        ending.join().expect("the ending thread");
+        let now = php_memlimit::usage();
+        php_memlimit::request_end();
+        (attached.slot(), base, now)
+    });
+    let (slot, base, now) = other.join().expect("the other thread");
+    assert_ne!(slot, ended_slot, "the slot of a thread not ended yet");
+    assert!(now >= base, "{} came off the count", base - now);
+    assert!(now < base + SLACK, "{} more", now - base);
+    // Ended, both threads' slots are free again: a thread takes the
+    // lowest free one.
+    let again = thread::spawn(move || {
+        let attached = php_memlimit::attach_thread().expect("a free slot");
+        attached.slot()
+    });
+    assert!(again.join().expect("thread") <= ended_slot.min(slot));
+}

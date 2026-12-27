@@ -569,7 +569,7 @@ impl PharObject {
                 let out = if stub.flags & ENT_COMPRESSED_GZ != 0 {
                     crate::compress::inflate_raw(raw).unwrap_or_default()
                 } else {
-                    crate::bz2::decompress(raw).0
+                    crate::compress::bunzip2(raw).unwrap_or_default()
                 };
                 out.into_iter()
                     .take(stub.uncompressed_filesize as usize)

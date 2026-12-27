@@ -353,13 +353,13 @@ pub fn clone_into(
     addall(host, new_obj, st, old)
 }
 
-/// `SplObjectStorage` / `MultipleIterator` methods.
-#[allow(clippy::too_many_lines)]
 /// `count()` without `$mode`, as [`call`] answers it.
 pub(crate) fn quick_count(st: &SplObject) -> Option<Value> {
     st.storage(|s| Value::Int(to_long(s.storage.len()))).ok()
 }
 
+/// `SplObjectStorage` / `MultipleIterator` methods.
+#[allow(clippy::too_many_lines)] // one arm per method of the two classes
 pub(crate) fn call(
     host: &mut dyn SplHost,
     class: &str,

@@ -1,7 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/sodium` for the FerricPHP VM: binds the `php-sodium` library (the
-//! system libsodium) through the `php_vm::ext` extension API.
+//! `ext/sodium` for the VM: binds the `php-sodium` library (libsodium
+//! 1.0.18 ported to safe Rust) through the `php_vm::ext` extension API.
 //!
 //! Every `sodium_*` function, the `SODIUM_*` constants and the
 //! `SodiumException` class are registered here; the cryptography, the
@@ -241,7 +241,6 @@ strfn! {
     stream_xor => secretbox::stream_xor, out, [0, 1, 2];
     stream_xchacha20_xor => secretbox::stream_xchacha20_xor, out, [0, 1, 2];
     bin2hex => util::bin2hex, out, [0];
-    hex2bin => util::hex2bin, out, [0, 1];
 }
 
 keygen! {
@@ -521,8 +520,21 @@ fn bin2base64(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     out(vm, r)
 }
 
+/// `sodium_hex2bin()`: an omitted `$ignore` is C's NULL, which (unlike
+/// any passed string, even `""`) does not skip NUL bytes.
+fn hex2bin(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    let ignore = a.has(1).then(|| a.str(1));
+    let r = util::hex2bin(a.str(0).as_bytes(), ignore.as_ref().map(ZStr::as_bytes));
+    out(vm, r)
+}
+
 fn base642bin(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let r = util::base642bin(a.str(0).as_bytes(), a.int(1), a.str(2).as_bytes());
+    let ignore = a.has(2).then(|| a.str(2));
+    let r = util::base642bin(
+        a.str(0).as_bytes(),
+        a.int(1),
+        ignore.as_ref().map(ZStr::as_bytes),
+    );
     out(vm, r)
 }
 

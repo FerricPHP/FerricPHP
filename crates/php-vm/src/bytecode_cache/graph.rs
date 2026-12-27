@@ -164,6 +164,12 @@ impl<'w> Encoder<'w> {
                 self.w.u8(0);
                 v.encode(self.w)
             }
+            // Only an internal class has one, and its value is the same
+            // in every process.
+            ConstExpr::Native(f) => {
+                self.w.u8(0);
+                f().encode(self.w)
+            }
             ConstExpr::Code(code) => {
                 self.w.u8(1);
                 self.code(code)
@@ -571,6 +577,7 @@ impl<'w> Encoder<'w> {
         self.w.u32(unit.meta.anon_base);
         unit.meta.halt_offset.encode(self.w)?;
         unit.meta.auto_globals.encode(self.w)?;
+        self.w.bool(unit.meta.delayed_binding);
         self.tables()
     }
 }
@@ -1093,10 +1100,14 @@ impl<'r, 'a> Decoder<'r, 'a> {
                 anon_base: self.r.u32()?,
                 halt_offset: Option::decode(self.r)?,
                 auto_globals: Vec::decode(self.r)?,
+                delayed_binding: self.r.bool()?,
             },
             // Read back from the script cache.
             in_script_cache: Cell::new(true),
             brief: std::cell::OnceCell::new(),
+            // (Compiled for the script cache: nothing substituted from the
+            // class table.)
+            ct_asked: Vec::new(),
         };
         self.tables()?;
         self.zend_all_attached()?;

@@ -1,26 +1,53 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src main/streams/streams.c, main/streams/php_stream_context.h. Similarity metric to original: 26%
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Wez Furlong <wez@thebrainroom.com>
+//            Borrowed code from:
+//            Rasmus Lerdorf <rasmus@lerdorf.on.ca>
+//            Jim Winstead <jimw@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Stream contexts (`php_stream_context`).
 //!
-//! Options are kept as an insertion-ordered `wrapper => option => value`
-//! map so `stream_context_get_options()` returns them in PHP's order. The
-//! notification callback and other `params` are VM-side concerns; the VM
-//! may store arbitrary parameters in [`StreamContext::params`].
+//! A context is one block, as C's: its notifier, its options (the
+//! `[wrapper => [option => value]]` array `stream_context_get_options()`
+//! returns, in PHP's order) and the number of its resource. The resource's
+//! payload is the context itself ([`ContextRef`]).
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::rc::Rc;
+
+use php_runtime::{ArrayKey, KeyRef, Kind, KindMut, ZArray, ZStr};
 
 use crate::value::{Key, Value};
 
-/// A stream context.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// A stream context (`php_stream_context`).
 pub struct StreamContext {
-    options: Vec<(String, Vec<(String, Value)>)>,
-    /// Context parameters other than `options` (e.g. `notification`).
-    pub params: Vec<(String, Value)>,
-    /// `context->notifier`: present when a notification callback is set
-    /// (the callback itself lives VM-side; see [`set_notify_hook`]).
-    pub notifier: Option<Notifier>,
+    /// `notifier`: present when a notification callback is set.
+    notifier: Cell<Option<Box<Notifier>>>,
+    /// `options`: `[wrapper => [option => value]]`.
+    options: Cell<ZArray>,
+    /// `res`: the number of the context's resource, 0 while it has none.
+    res: Cell<i64>,
+}
+
+// C's three pointers' worth (notifier, options, res); the resource's `Rc`
+// makes it zend_mm's 40 bin.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<StreamContext>() == 24);
+
+impl std::fmt::Debug for StreamContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamContext")
+            .field("res", &self.res.get())
+            .field("notifier", &self.has_notifier())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for StreamContext {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// `PHP_STREAM_NOTIFIER_PROGRESS`.
@@ -54,15 +81,49 @@ pub mod notify {
     pub const SEVERITY_ERR: i64 = 2;
 }
 
-/// The library side of `php_stream_notifier`: progress bookkeeping.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// `php_stream_notification_func`: runs a notification for `ctx`.
+pub type NotifyFn = fn(&ContextRef, &Notification);
+
+/// `php_stream_notifier`.
 pub struct Notifier {
+    /// `func`.
+    pub func: Option<NotifyFn>,
+    /// `ptr`: the data `func` reads (the user-space callback, resolved),
+    /// released with the notifier (C's `dtor`).
+    pub ptr: Option<Rc<dyn std::any::Any>>,
+    /// `mask` (`NOTIFIER_PROGRESS`).
+    pub mask: u32,
     /// `progress`.
     pub progress: u64,
     /// `progress_max`.
     pub progress_max: u64,
-    /// `mask` (`NOTIFIER_PROGRESS`).
-    pub mask: u32,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Notifier>() == 48);
+
+impl std::fmt::Debug for Notifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Notifier")
+            .field("mask", &self.mask)
+            .field("progress", &self.progress)
+            .field("progress_max", &self.progress_max)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Notifier {
+    /// `php_stream_notification_alloc()`: a notifier with nothing set.
+    #[must_use]
+    pub fn new() -> Box<Self> {
+        Box::new(Notifier {
+            func: None,
+            ptr: None,
+            mask: 0,
+            progress: 0,
+            progress_max: 0,
+        })
+    }
 }
 
 /// One `php_stream_notification_notify()` call.
@@ -82,35 +143,14 @@ pub struct Notification {
     pub bytes_max: u64,
 }
 
-/// Calls the context's notification callback (installed by the VM).
-pub type NotifyHook = Rc<dyn Fn(&ContextRef, &Notification)>;
-
-thread_local! {
-    static NOTIFY_HOOK: RefCell<Option<NotifyHook>> = const { RefCell::new(None) };
-}
-
-/// Installs the hook that runs notification callbacks.
-pub fn set_notify_hook(hook: Option<NotifyHook>) {
-    NOTIFY_HOOK.with(|h| *h.borrow_mut() = hook);
-}
-
-fn has_notifier(ctx: &ContextRef) -> bool {
-    ctx.try_borrow().is_ok_and(|c| c.notifier.is_some())
-}
-
-/// `php_stream_notification_notify()`: runs the callback when the context
-/// has a notifier.
+/// `php_stream_notification_notify()`: runs the notifier's `func` when the
+/// context has one.
 pub fn notify_raw(ctx: Option<&ContextRef>, n: &Notification) {
-    let Some(ctx) = ctx.filter(|c| has_notifier(c)) else {
+    let Some(ctx) = ctx else {
         return;
     };
-    // Streams may be closed while thread-locals are being destroyed.
-    let hook = NOTIFY_HOOK
-        .try_with(|h| h.try_borrow().ok().and_then(|h| h.clone()))
-        .ok()
-        .flatten();
-    if let Some(hook) = hook {
-        hook(ctx, n);
+    if let Some(Some(func)) = ctx.with_notifier(|nf| nf.func) {
+        func(ctx, n);
     }
 }
 
@@ -159,10 +199,9 @@ pub fn notify_file_size(ctx: Option<&ContextRef>, size: u64, message: &[u8], xco
     );
 }
 
-fn update_notifier(ctx: &ContextRef, f: impl FnOnce(&mut Notifier) -> bool) -> Option<Notifier> {
-    let mut c = ctx.try_borrow_mut().ok()?;
-    let n = c.notifier.as_mut()?;
-    f(n).then_some(*n)
+fn update_notifier(ctx: &ContextRef, f: impl FnOnce(&mut Notifier) -> bool) -> Option<(u64, u64)> {
+    ctx.with_notifier(|n| f(n).then_some((n.progress, n.progress_max)))
+        .flatten()
 }
 
 /// `php_stream_notify_progress_init()`.
@@ -182,8 +221,8 @@ pub fn notify_progress_init(ctx: Option<&ContextRef>, sofar: u64, max: u64) {
         notify::SEVERITY_INFO,
         None,
         0,
-        n.progress,
-        n.progress_max,
+        n.0,
+        n.1,
     );
 }
 
@@ -206,8 +245,8 @@ pub fn notify_progress_increment(ctx: Option<&ContextRef>, dsofar: u64, dmax: u6
         notify::SEVERITY_INFO,
         None,
         0,
-        n.progress,
-        n.progress_max,
+        n.0,
+        n.1,
     );
 }
 
@@ -223,62 +262,149 @@ pub fn notify_completed(ctx: Option<&ContextRef>) {
         notify::SEVERITY_INFO,
         None,
         0,
-        n.progress,
-        n.progress_max,
+        n.0,
+        n.1,
     );
 }
 
-/// A shared context handle (contexts are resources shared by streams).
-pub type ContextRef = Rc<RefCell<StreamContext>>;
+/// A shared context handle: the context resource's payload, shared by the
+/// streams that use it.
+pub type ContextRef = Rc<StreamContext>;
+
+thread_local! {
+    /// The address of `FG(default_context)` while it exists (0 when it
+    /// does not): compared, never dereferenced. The VM side records it
+    /// whenever it creates or releases the default context.
+    static DEFAULT_CONTEXT: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Records `FG(default_context)` (`None` once it is released).
+pub fn set_default_context(ctx: Option<&ContextRef>) {
+    DEFAULT_CONTEXT.with(|d| d.set(ctx.map_or(0, |c| Rc::as_ptr(c) as usize)));
+}
+
+/// Whether `ctx` is `FG(default_context)`.
+#[inline]
+pub fn is_default_context(ctx: &ContextRef) -> bool {
+    DEFAULT_CONTEXT.with(|d| d.get() == Rc::as_ptr(ctx) as usize)
+}
 
 impl StreamContext {
-    /// An empty context.
+    /// `php_stream_context_alloc()`'s context: no notifier, a new empty
+    /// options array (`array_init`), no resource yet.
+    #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        StreamContext {
+            notifier: Cell::new(None),
+            options: Cell::new(ZArray::init()),
+            res: Cell::new(0),
+        }
     }
 
     /// Wraps a context in a shared handle.
+    #[must_use]
     pub fn shared(self) -> ContextRef {
-        Rc::new(RefCell::new(self))
+        Rc::new(self)
+    }
+
+    /// `context->res`: the number of the context's resource (0 for none).
+    #[inline]
+    pub fn res(&self) -> i64 {
+        self.res.get()
+    }
+
+    /// Records the number of the context's resource.
+    pub fn set_res(&self, handle: i64) {
+        self.res.set(handle);
+    }
+
+    /// Runs `f` on the options. `f` must not reach this context again: the
+    /// array is out of it while `f` runs.
+    pub fn with_options<R>(&self, f: impl FnOnce(&ZArray) -> R) -> R {
+        let o = self.options.take();
+        let r = f(&o);
+        self.options.set(o);
+        r
+    }
+
+    /// Runs `f` on the options, to change them (see [`Self::with_options`]).
+    pub fn with_options_mut<R>(&self, f: impl FnOnce(&mut ZArray) -> R) -> R {
+        let mut o = self.options.take();
+        let r = f(&mut o);
+        self.options.set(o);
+        r
+    }
+
+    /// The options array (`ZVAL_COPY(return_value, &context->options)`).
+    #[must_use]
+    pub fn options(&self) -> ZArray {
+        self.with_options(Clone::clone)
     }
 
     /// `php_stream_context_get_option()`.
-    pub fn get(&self, wrapper: &str, option: &str) -> Option<&Value> {
-        self.options
-            .iter()
-            .find(|(w, _)| w == wrapper)
-            .and_then(|(_, opts)| opts.iter().find(|(o, _)| o == option))
-            .map(|(_, v)| v)
+    #[must_use]
+    pub fn get_value(&self, wrapper: &[u8], option: &[u8]) -> Option<php_runtime::Value> {
+        self.with_options(|o| {
+            o.get_str(wrapper)
+                .map(php_runtime::Value::deref)
+                .and_then(|w| w.as_array().and_then(|w| w.get_str(option)).cloned())
+        })
+    }
+
+    /// `php_stream_context_get_option()`, as a library value.
+    #[must_use]
+    pub fn get(&self, wrapper: &str, option: &str) -> Option<Value> {
+        self.get_value(wrapper.as_bytes(), option.as_bytes())
+            .map(|v| Value::from_runtime(&v))
     }
 
     /// `php_stream_context_set_option()`.
-    pub fn set(&mut self, wrapper: &str, option: &str, value: Value) {
-        let idx = if let Some(i) = self.options.iter().position(|(w, _)| w == wrapper) {
-            i
+    pub fn set_value(&self, wrapper: &[u8], option: &[u8], value: php_runtime::Value) {
+        let value = if matches!(value.kind(), Kind::Reference(_)) {
+            value.deref()
         } else {
-            self.options.push((wrapper.to_string(), Vec::new()));
-            self.options.len() - 1
+            value
         };
-        let opts = &mut self.options[idx].1;
-        if let Some(slot) = opts.iter_mut().find(|(o, _)| o == option) {
-            slot.1 = value;
-        } else {
-            opts.push((option.to_string(), value));
-        }
+        // What the update replaces is released once the options are back:
+        // a destructor it runs sees them.
+        let _old = self.with_options_mut(|o| {
+            let slot = o.make_mut().lookup(ArrayKey::Str(ZStr::from(wrapper)));
+            if !matches!(slot.kind(), Kind::Array(_)) {
+                slot.set(php_runtime::Value::Array(ZArray::init()));
+            }
+            match slot.kind_mut() {
+                KindMut::Array(mut inner) => inner
+                    .make_mut()
+                    .insert(ArrayKey::Str(ZStr::from(option)), value),
+                _ => None,
+            }
+        });
+    }
+
+    /// `php_stream_context_set_option()` with a library value.
+    pub fn set(&self, wrapper: &str, option: &str, value: &Value) {
+        self.set_value(wrapper.as_bytes(), option.as_bytes(), value.to_runtime());
     }
 
     /// `php_stream_context_unset_option()`.
-    pub fn unset(&mut self, wrapper: &str, option: &str) {
-        if let Some((_, opts)) = self.options.iter_mut().find(|(w, _)| w == wrapper) {
-            opts.retain(|(o, _)| o != option);
-        }
+    pub fn unset(&self, wrapper: &str, option: &str) {
+        let _old = self.with_options_mut(|o| {
+            let w = ArrayKey::Str(ZStr::from(wrapper));
+            o.get(&w)?;
+            match o.make_mut().get_mut(&w).map(|v| v.kind_mut()) {
+                Some(KindMut::Array(mut inner)) => {
+                    inner.make_mut().remove(&ArrayKey::Str(ZStr::from(option)))
+                }
+                _ => None,
+            }
+        });
     }
 
     /// Sets every option of a `[wrapper => [option => value]]` array, as
     /// `stream_context_create()` / `stream_context_set_option($ctx, array)`
     /// do. Returns false (PHP: `ValueError`/warning in the VM) when an entry
     /// is not an array.
-    pub fn set_from_array(&mut self, options: &Value) -> bool {
+    pub fn set_from_array(&self, options: &Value) -> bool {
         let Some(wrappers) = options.as_array() else {
             return false;
         };
@@ -289,35 +415,51 @@ impl StreamContext {
             let wname = wkey.to_string();
             for (okey, oval) in opts {
                 if let Key::Str(_) = okey {
-                    self.set(&wname, &okey.to_string(), oval.clone());
+                    self.set(&wname, &okey.to_string(), oval);
                 }
             }
         }
         true
     }
 
-    /// All options (`stream_context_get_options()`).
-    pub fn options(&self) -> &[(String, Vec<(String, Value)>)] {
-        &self.options
+    /// All options as a library value.
+    #[must_use]
+    pub fn options_value(&self) -> Value {
+        Value::from_runtime(&php_runtime::Value::Array(self.options()))
     }
 
-    /// All options as a PHP array value.
-    pub fn options_value(&self) -> Value {
-        Value::Array(
-            self.options
-                .iter()
-                .map(|(w, opts)| {
-                    (
-                        Key::str(w.as_bytes()),
-                        Value::Array(
-                            opts.iter()
-                                .map(|(o, v)| (Key::str(o.as_bytes()), v.clone()))
-                                .collect(),
-                        ),
-                    )
+    /// Whether a notification callback is set (`context->notifier`).
+    #[must_use]
+    pub fn has_notifier(&self) -> bool {
+        self.with_notifier(|_| ()).is_some()
+    }
+
+    /// Runs `f` on the notifier, if there is one. `f` must not reach this
+    /// context again: the notifier is out of it while `f` runs.
+    pub fn with_notifier<R>(&self, f: impl FnOnce(&mut Notifier) -> R) -> Option<R> {
+        let mut n = self.notifier.take()?;
+        let r = f(&mut n);
+        self.notifier.set(Some(n));
+        Some(r)
+    }
+
+    /// Sets the notifier: the one it replaces is freed
+    /// (`php_stream_notification_free()`) once the new one is in place.
+    pub fn set_notifier(&self, notifier: Option<Box<Notifier>>) {
+        drop(self.notifier.replace(notifier));
+    }
+
+    /// The array keys of the options' wrapper entries, in order.
+    #[must_use]
+    pub fn wrappers(&self) -> Vec<Vec<u8>> {
+        self.with_options(|o| {
+            o.iter()
+                .filter_map(|(k, _)| match k.kind() {
+                    KeyRef::Str(s) => Some(s.as_bytes().to_vec()),
+                    KeyRef::Int(_) => None,
                 })
-                .collect(),
-        )
+                .collect()
+        })
     }
 }
 
@@ -327,28 +469,46 @@ mod tests {
 
     #[test]
     fn set_get_order() {
-        let mut c = StreamContext::new();
-        c.set("http", "method", Value::str("POST"));
-        c.set("file", "x", Value::Int(1));
-        c.set("http", "header", Value::str("A: b"));
-        c.set("http", "method", Value::str("GET"));
-        assert_eq!(c.get("http", "method"), Some(&Value::str("GET")));
-        assert_eq!(c.options()[0].1.len(), 2);
-        assert_eq!(c.options()[1].0, "file");
+        let c = StreamContext::new();
+        c.set("http", "method", &Value::str("POST"));
+        c.set("file", "x", &Value::Int(1));
+        c.set("http", "header", &Value::str("A: b"));
+        c.set("http", "method", &Value::str("GET"));
+        assert_eq!(c.get("http", "method"), Some(Value::str("GET")));
+        assert_eq!(c.wrappers(), [b"http".to_vec(), b"file".to_vec()]);
+        let http = c.options_value();
+        assert_eq!(
+            http.get("http").and_then(Value::as_array).map(<[_]>::len),
+            Some(2)
+        );
         c.unset("http", "method");
         assert!(c.get("http", "method").is_none());
     }
 
     #[test]
     fn from_array() {
-        let mut c = StreamContext::new();
+        let c = StreamContext::new();
         let v = Value::Array(vec![(
             Key::str("filter"),
             Value::Array(vec![(Key::str("max_filter_count"), Value::Int(3))]),
         )]);
         assert!(c.set_from_array(&v));
-        assert_eq!(c.get("filter", "max_filter_count"), Some(&Value::Int(3)));
+        assert_eq!(c.get("filter", "max_filter_count"), Some(Value::Int(3)));
         assert!(!c.set_from_array(&Value::Array(vec![(Key::str("x"), Value::Int(1))])));
         assert_eq!(c.options_value().as_array().unwrap().len(), 1);
+    }
+
+    /// `FG(default_context)` is told apart by identity, and only while it
+    /// is recorded: a released default context is an ordinary one.
+    #[test]
+    fn default_context_identity() {
+        let d = StreamContext::new().shared();
+        let other = StreamContext::new().shared();
+        assert!(!is_default_context(&d));
+        set_default_context(Some(&d));
+        assert!(is_default_context(&d));
+        assert!(!is_default_context(&other));
+        set_default_context(None);
+        assert!(!is_default_context(&d));
     }
 }

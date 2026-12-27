@@ -149,6 +149,9 @@ fn zip_entry_compressionmethod(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// attributes.
 pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
     const STAT: &str = "use ZipArchive::statIndex() instead";
+    // `le_zip_dir` and `le_zip_entry` (`zend_register_list_destructors_ex`).
+    Resource::register_type(DIR_RESOURCE_NAME);
+    Resource::register_type(ENTRY_RESOURCE_NAME);
     m.function_static("zip_open(string $filename)", zip_open)
         .deprecated("8.0", "use ZipArchive::open() instead")
         .function_static("zip_close($zip): void", zip_close)

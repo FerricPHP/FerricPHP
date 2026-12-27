@@ -45,6 +45,7 @@ pub mod ops;
 pub mod plain;
 pub mod ref_roots;
 mod reference;
+mod rsrc_list;
 pub mod serialize;
 pub mod sort;
 pub mod string;
@@ -60,5 +61,5 @@ pub use plain::PlainObject;
 pub use string::{InternScope, ZStr};
 pub use value::{
     set_placeholder_raw, ty, tymask, HandleMut, Kind, KindMut, Kinds, Obj, ObjWeak, Owned,
-    PhpObject, PhpRef, Resource, Slot, TakenHandle, ToKind, Value, ZendValue,
+    PhpObject, PhpRef, Resource, Slot, TakenHandle, TemporaryRef, ToKind, Value, ZendValue,
 };

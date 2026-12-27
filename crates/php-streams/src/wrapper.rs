@@ -3,6 +3,7 @@
 //! Stream wrappers and the wrapper registry (`php_stream_wrapper`,
 //! `url_stream_wrappers_hash`, `FG(stream_wrappers)`).
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
@@ -390,13 +391,8 @@ pub fn reset_volatile() {
 
 /// Runs `f` with the active filter registry.
 pub fn with_filters<R>(f: impl FnOnce(&crate::filter::FilterRegistry) -> R) -> R {
-    let reg = with_registry(|r| {
-        r.filters_volatile
-            .as_ref()
-            .unwrap_or(&r.filters_global)
-            .clone()
-    });
-    f(&reg)
+    // `f` runs under the registry's borrow: nothing it calls registers.
+    with_registry(|r| f(r.filters_volatile.as_ref().unwrap_or(&r.filters_global)))
 }
 
 /// `php_stream_filter_register_factory()` (startup).
@@ -431,7 +427,17 @@ pub fn create_filter(
     params: Option<&crate::value::Value>,
     persistent: bool,
 ) -> Option<Box<dyn crate::filter::StreamFilter>> {
-    with_filters(|r| r.create(name, params, persistent))
+    // Each factory is looked up under the registry's borrow and called
+    // outside it (a user filter's factory runs PHP code, which may register
+    // filters); nothing is copied (C looks names up in its hash in place).
+    crate::filter::create_with(name, params, persistent, |pattern| {
+        with_registry(|r| {
+            r.filters_volatile
+                .as_ref()
+                .unwrap_or(&r.filters_global)
+                .find(pattern)
+        })
+    })
 }
 
 /// Length of the scheme prefix (`[A-Za-z0-9+.-]*`).
@@ -452,17 +458,27 @@ pub struct Located {
 
 /// `php_stream_locate_url_wrapper()`. Emits PHP's warnings; returns
 /// `None` when no wrapper may be used.
-#[allow(clippy::too_many_lines)] // a direct port of the C function
 pub fn locate(path: &[u8], options: u32) -> Option<Located> {
+    locate_borrowed(path, options).map(|(wrapper, path)| Located {
+        wrapper,
+        path: path.into_owned(),
+    })
+}
+
+/// A located wrapper and the path to pass it ([`locate_borrowed`]).
+pub type LocatedRef<'a> = (Rc<dyn Wrapper>, Cow<'a, [u8]>);
+
+/// [`locate`] with the path to open borrowed from `path` where it is
+/// `path` itself or a tail of it (`path_for_open` points into the URL in
+/// php-src): every stream open locates its wrapper.
+#[allow(clippy::too_many_lines)] // a direct port of the C function
+pub fn locate_borrowed(path: &[u8], options: u32) -> Option<LocatedRef<'_>> {
     let plain = || crate::builtin::plain_wrapper();
     if options & IGNORE_URL != 0 {
         if options & STREAM_LOCATE_WRAPPERS_ONLY != 0 {
             return None;
         }
-        return Some(Located {
-            wrapper: plain(),
-            path: path.to_vec(),
-        });
+        return Some((plain(), Cow::Borrowed(path)));
     }
     let n = scheme_len(path);
     let mut protocol: Option<&[u8]> = None;
@@ -486,7 +502,7 @@ pub fn locate(path: &[u8], options: u32) -> Option<Located> {
         }
     }
     if protocol.is_none_or(|p| p.eq_ignore_ascii_case(b"file")) {
-        let mut path_for_open = path.to_vec();
+        let mut path_for_open = path;
         if protocol.is_some() {
             let localhost = starts_with_ci(path, b"file://localhost/");
             if !localhost && path.len() > n + 3 && path[n + 3] != b'/' {
@@ -510,23 +526,18 @@ pub fn locate(path: &[u8], options: u32) -> Option<Located> {
                 }
             }
             i -= 1;
-            path_for_open = path[i.min(path.len())..].to_vec();
+            path_for_open = &path[i.min(path.len())..];
         }
+        let path_for_open = Cow::Borrowed(path_for_open);
         if options & STREAM_LOCATE_WRAPPERS_ONLY != 0 {
             return None;
         }
         if has_volatile() {
             if let Some(w) = wrapper {
-                return Some(Located {
-                    wrapper: w,
-                    path: path_for_open,
-                });
+                return Some((w, path_for_open));
             }
             if let Some(w) = find(b"file") {
-                return Some(Located {
-                    wrapper: w,
-                    path: path_for_open,
-                });
+                return Some((w, path_for_open));
             }
             wrapper_warn(
                 "plainfile",
@@ -536,21 +547,19 @@ pub fn locate(path: &[u8], options: u32) -> Option<Located> {
             );
             return None;
         }
-        return Some(Located {
-            wrapper: plain(),
-            path: path_for_open,
-        });
+        return Some((plain(), path_for_open));
     }
     let wrapper = wrapper?;
     let proto = protocol.unwrap_or_default();
     if wrapper.is_url() && options & STREAM_DISABLE_URL_PROTECTION == 0 {
-        let s = crate::state::settings();
-        if !s.allow_url_fopen
+        let (allow_url_fopen, allow_url_include) =
+            crate::state::with_settings(|s| (s.allow_url_fopen, s.allow_url_include));
+        if !allow_url_fopen
             || ((options & STREAM_OPEN_FOR_INCLUDE != 0 || crate::state::in_user_include())
-                && !s.allow_url_include)
+                && !allow_url_include)
         {
             if options & REPORT_ERRORS != 0 {
-                let which = if s.allow_url_fopen {
+                let which = if allow_url_fopen {
                     "allow_url_include=0"
                 } else {
                     "allow_url_fopen=0"
@@ -564,10 +573,7 @@ pub fn locate(path: &[u8], options: u32) -> Option<Located> {
             return None;
         }
     }
-    Some(Located {
-        wrapper,
-        path: path.to_vec(),
-    })
+    Some((wrapper, Cow::Borrowed(path)))
 }
 
 #[cfg(test)]

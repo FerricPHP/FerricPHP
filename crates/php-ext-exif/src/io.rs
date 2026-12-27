@@ -77,7 +77,7 @@ pub(crate) fn origin_of(stream: &Stream) -> StreamOrigin {
     };
     match stat_path(path) {
         Some(meta) => StreamOrigin::File {
-            path: path.clone(),
+            path: path.to_vec(),
             mtime: mtime_of(&meta),
             size: meta.len(),
             regular: meta.file_type().is_file(),

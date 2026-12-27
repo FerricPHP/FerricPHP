@@ -161,7 +161,7 @@ z->close = true
 z->open = true
 entry 0 = "test/"
 entry 1 = "test/empty/"
-z props = ["lastId"=>-1,"status"=>0,"statusSys"=>0,"numFiles"=>2,"filename"=>hex:2f686f6d652f62757a7a2f706870727573742f6d6f64756c65732f7068702d7372632f6578742f7a69702f74657374732f6275673430323238e7a781e381afe382ace383a9e382b9e38292e9a39fe381b9e38289e3828ce381bee381992e7a6970,"comment"=>""]
+z props = ["lastId"=>-1,"status"=>0,"statusSys"=>0,"numFiles"=>2,"filename"=>hex:7b4649587d2f6275673430323238e7a781e381afe382ace383a9e382b9e38292e9a39fe381b9e38289e3828ce381bee381992e7a6970,"comment"=>""]
 z->close = true
 z->open = 19
 z->open = 19

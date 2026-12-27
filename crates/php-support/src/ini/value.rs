@@ -36,6 +36,15 @@ impl IniScalar {
             Self::Bool(false) | Self::Null => Vec::new(),
         }
     }
+
+    /// [`Self::to_bytes`] without the copy of a string.
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Str(s) => s,
+            other => other.to_bytes(),
+        }
+    }
 }
 
 /// An array key (`zend_ulong` index or string).

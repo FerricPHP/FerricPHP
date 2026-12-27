@@ -63,6 +63,28 @@ thread_local! {
     /// The native functions inside [`run`] (innermost last) with the class
     /// each was called on, for messages built outside `php_error_docref`.
     static ACTIVE: RefCell<Vec<ActiveCall>> = const { RefCell::new(Vec::new()) };
+    /// What emits the diagnostics queued so far before a PHP callback runs
+    /// (see [`flush_before_callback`]); `None` is [`flush_diagnostics`].
+    static CALLBACK_FLUSH: std::cell::Cell<Option<Flush>> = const { std::cell::Cell::new(None) };
+}
+
+/// A function emitting queued diagnostics through the VM.
+pub type Flush = fn(&mut Vm) -> VmResult<()>;
+
+/// Sets what [`flush_before_callback`] runs: an extension that queues
+/// libxml2's diagnostics behind its own (ext/dom) emits both queues.
+pub fn set_callback_flush(f: Option<Flush>) {
+    CALLBACK_FLUSH.with(|c| c.set(f));
+}
+
+/// Emits the diagnostics raised so far, before a PHP callback runs. C
+/// raises each one as it comes (`php_error_docref`), so they come before
+/// whatever the callback prints.
+pub fn flush_before_callback(vm: &mut Vm) -> VmResult<()> {
+    match CALLBACK_FLUSH.with(std::cell::Cell::get) {
+        Some(f) => f(vm),
+        None => flush_diagnostics(vm),
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -123,8 +145,23 @@ pub fn flush_diagnostics(vm: &mut Vm) -> VmResult<()> {
 fn emit(vm: &mut Vm, d: &Diagnostic) -> VmResult<()> {
     match d.level {
         DiagnosticLevel::Warning => vm.php_warning_bytes(&d.message),
+        DiagnosticLevel::ForcedWarning => forced_warning(vm, &d.message),
         DiagnosticLevel::Notice => vm.php_error_bytes(E_NOTICE, &d.message),
     }
+}
+
+/// `E_WARNING`.
+const E_WARNING: i64 = 2;
+
+/// A `func(): message` warning raised with `E_WARNING` forced into
+/// `error_reporting` (php-src ext/dom/document.c `dom_document_parser`
+/// around a recover parse), which is restored afterwards.
+pub fn forced_warning(vm: &mut Vm, message: &[u8]) -> VmResult<()> {
+    let old = vm.error_reporting;
+    vm.error_reporting |= E_WARNING;
+    let r = vm.php_warning_bytes(message);
+    vm.error_reporting = old;
+    r
 }
 
 /// The active function's name as `get_active_function_or_method_name()`
@@ -180,7 +217,7 @@ pub fn streams_context() -> Option<ContextRef> {
     {
         return Some(ctx);
     }
-    res::ctx_cell_of(&res::default_context()).map(|c| Rc::clone(&c.ctx))
+    res::ctx_cell_of(&res::default_context())
 }
 
 /// Calls `f` with [`streams_context`].
@@ -405,6 +442,10 @@ fn call_loader(vm: &mut Vm, callable: &Value, req: &EntityRequest) -> EntityLoad
     let failed = || EntityLoaderResult::Failed {
         function_name: callable_function_name(callable),
     };
+    if let Err(t) = flush_before_callback(vm) {
+        bridge::set_pending(t);
+        return failed();
+    }
     let ret = match vm.call_value(callable, args) {
         Ok(v) => v.deref(),
         Err(t) => {

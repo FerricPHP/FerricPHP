@@ -3,6 +3,7 @@
 //! A small object model implementing [`JsonHost`] for the unit tests.
 
 use crate::host::{GuardKey, JsonHost};
+use php_runtime::string::ZStrBuilder;
 use php_runtime::KeyRef;
 use php_runtime::{
     Diagnostic, ErrorLevel, HashTable, Obj, ObjectDump, ObjectKind, PhpObject, PropertyPurpose,
@@ -60,6 +61,10 @@ pub(crate) struct TestHost {
     pub(crate) reserve_limit: Option<usize>,
     /// Every [`JsonHost::json_try_reserve`] request, in order.
     pub(crate) reserved: Vec<usize>,
+    /// The output length past which [`JsonHost::json_reserve`] sets
+    /// `oom_pending` (and still grows the buffer, as a growth past the
+    /// soft limit is granted).
+    pub(crate) output_limit: Option<usize>,
 }
 
 impl std::fmt::Debug for TestHost {
@@ -205,6 +210,17 @@ impl RuntimeContext for TestHost {
 impl JsonHost for TestHost {
     fn json_oom_pending(&mut self) -> bool {
         self.oom_pending
+    }
+
+    fn json_reserve(&mut self, buf: &mut ZStrBuilder, additional: usize) -> RtResult<()> {
+        if self
+            .output_limit
+            .is_some_and(|limit| buf.len() + additional > limit)
+        {
+            self.oom_pending = true;
+        }
+        buf.reserve(additional);
+        Ok(())
     }
 
     fn json_try_reserve(&mut self, bytes: usize) -> bool {

@@ -307,9 +307,8 @@ impl Wrapper for ZipWrapper {
             return Err(OpenError::silent());
         }
         if let Some(ctx) = context {
-            let ctx = ctx.borrow();
             if let Some(pw) = ctx.get("zip", "password") {
-                let ok = match pw {
+                let ok = match &pw {
                     StreamValue::Str(s) => {
                         let cpw = cstr(s);
                         // SAFETY: open archive; the password is copied.

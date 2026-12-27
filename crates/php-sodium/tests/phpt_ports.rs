@@ -12,7 +12,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn unhex(s: &str) -> Vec<u8> {
-    util::hex2bin(s.as_bytes(), b"").unwrap()
+    util::hex2bin(s.as_bytes(), None).unwrap()
 }
 
 #[test]
@@ -346,15 +346,15 @@ fn utils_base64_round_trips() {
             .map(|i| u8::try_from((i * 37 + 11) % 256).unwrap())
             .collect();
         let b64 = util::bin2base64(&bin, 1).unwrap();
-        assert_eq!(util::base642bin(&b64, 1, b"").unwrap(), bin);
+        assert_eq!(util::base642bin(&b64, 1, None).unwrap(), bin);
         let padded = [&b" "[..], &b64, b"\n"].concat();
-        assert_eq!(util::base642bin(&padded, 1, b" \n").unwrap(), bin);
+        assert_eq!(util::base642bin(&padded, 1, Some(b" \n")).unwrap(), bin);
         assert_eq!(
-            util::hex2bin(&util::bin2hex(&bin).unwrap(), b"").unwrap(),
+            util::hex2bin(&util::bin2hex(&bin).unwrap(), None).unwrap(),
             bin
         );
     }
-    assert_eq!(util::base642bin(b"YWJjZA", 3, b"").unwrap(), b"abcd");
+    assert_eq!(util::base642bin(b"YWJjZA", 3, None).unwrap(), b"abcd");
 }
 
 #[test]
@@ -440,4 +440,29 @@ fn password_hash_backend() {
     );
     assert_eq!(pwhash::argon2_get_info(b"$2y$10$abc"), None);
     assert_eq!(pwhash::argon2_get_info(b"$argon2i$"), None);
+}
+
+/// Argon2's and scrypt's work areas live outside the Zend heap in C (libsodium
+/// takes them from `mmap()`): they trip neither `memory_limit` nor its hard
+/// ceiling and leave the peak unchanged. Expected output from
+/// `/usr/bin/php8.5 -n -d memory_limit=8M`.
+#[test]
+fn pwhash_memory_outside_memory_limit() {
+    let code = r#"
+$p0 = memory_get_peak_usage();
+$h = sodium_crypto_pwhash_str("pw", SODIUM_CRYPTO_PWHASH_OPSLIMIT_INTERACTIVE, SODIUM_CRYPTO_PWHASH_MEMLIMIT_INTERACTIVE);
+var_dump(sodium_crypto_pwhash_str_verify($h, "pw"));
+$s = sodium_crypto_pwhash_scryptsalsa208sha256(16, "pw", str_repeat("s", 32), SODIUM_CRYPTO_PWHASH_SCRYPTSALSA208SHA256_OPSLIMIT_INTERACTIVE, SODIUM_CRYPTO_PWHASH_SCRYPTSALSA208SHA256_MEMLIMIT_INTERACTIVE);
+var_dump(bin2hex($s));
+var_dump(password_verify("pw", password_hash("pw", PASSWORD_ARGON2ID, ["memory_cost" => 65536, "time_cost" => 1])));
+var_dump(memory_get_peak_usage() - $p0);
+"#;
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-d", "memory_limit=8M", "-r", code])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "bool(true)\nstring(32) \"df238f906cc44964ddba44d6a97db36a\"\nbool(true)\nint(0)\n"
+    );
 }

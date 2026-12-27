@@ -74,7 +74,13 @@ fn pkey_get_public(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn pkey_get_private(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let key = key_hold(vm, &a.at(0))?;
-    let pass = opt_bytes(a, 1);
+    // The C default is "" (`char *passphrase = ""`); only an explicit null
+    // leaves PEM_read_bio_PrivateKey without a passphrase.
+    let pass = if a.has(1) {
+        opt_bytes(a, 1)
+    } else {
+        Some(Vec::new())
+    };
     match run(vm, a, |s| s.pkey_get_private(&key.arg(), pass.as_deref()))? {
         Some(k) => new_key(vm, k),
         None => Ok(Value::Bool(false)),

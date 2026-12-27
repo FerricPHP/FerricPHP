@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/intl/listformatter/listformatter_class.cpp. Similarity metric to original: 13%
+//   Copyright © The PHP Group and Contributors. Authors: Bogdan Ungureanu <bogdanungureanu21@gmail.com>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `IntlListFormatter` (php-src `ext/intl/listformatter`, PHP 8.5).
 //!
 //! The VM converts each array element to a string first (`zval_try_get_tmp_string`,
@@ -9,7 +11,8 @@
 
 use crate::common::{default_locale, validate_locale_arg, INTL_MAX_LOCALE_LEN};
 use crate::error::{Error, Result};
-use crate::sys::ulistfmt::ListFormatter;
+use crate::listfmt::ListFormatter;
+use crate::sys::loc;
 use crate::ustr;
 
 /// `IntlListFormatter::TYPE_AND`
@@ -67,8 +70,24 @@ impl IntlListFormatter {
                  or IntlListFormatter::WIDTH_NARROW",
             ));
         }
+        // ListFormatter::createInstance(Locale(locale), ...): ures_open()
+        // of the Locale's name (empty for a bogus one: root), canonicalized
+        // to its base name; the contextual "and" goes by its language.
+        let (name, language) = crate::uloc::locale_init(locale.as_bytes()).unwrap_or_default();
+        let lossy = |v: &[u8]| String::from_utf8_lossy(v).into_owned();
+        // The type and width were checked against the constants above.
         #[allow(clippy::cast_possible_truncation)]
-        let fmt = ListFormatter::open(&locale, kind as i32, width as i32)
+        let fmt = loc::base_name(&lossy(&name))
+            .and_then(|base| {
+                let default = loc::get_default();
+                ListFormatter::open(
+                    &base,
+                    &lossy(&language),
+                    &default,
+                    kind as i32,
+                    width as i32,
+                )
+            })
             .map_err(|c| Error::IntlExceptionWithCode(c, "Constructor failed".into()))?;
         Ok(Self { fmt })
     }
@@ -85,10 +104,7 @@ impl IntlListFormatter {
                     .map_err(|c| Error::intl(c, "Failed to convert string to UTF-16"))?,
             );
         }
-        let out = self
-            .fmt
-            .format(&u)
-            .map_err(|c| Error::intl(c, "Failed to format list"))?;
+        let out = self.fmt.format(&u);
         ustr::from_u16(&out)
             .map(String::into_bytes)
             .map_err(|c| Error::intl(c, "Failed to convert result to UTF-8"))

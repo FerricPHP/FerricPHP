@@ -76,16 +76,12 @@ fn realpath_r(path: &mut [u8], start: usize, mut len: usize) -> Option<usize> {
         let mut j = if i <= start + 1 {
             start
         } else {
-            match realpath_r(path, start, i - 1) {
-                Some(jj) => {
-                    if jj > start {
-                        path[jj] = b'/';
-                        jj + 1
-                    } else {
-                        jj
-                    }
-                }
-                None => return None,
+            let jj = realpath_r(path, start, i - 1)?;
+            if jj > start {
+                path[jj] = b'/';
+                jj + 1
+            } else {
+                jj
             }
         };
         if j + len >= MAXPATHLEN - 1 + i {

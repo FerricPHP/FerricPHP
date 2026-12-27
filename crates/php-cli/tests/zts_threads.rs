@@ -208,4 +208,34 @@ echo "OK_{i}:", getenv("ZTS_KEY_{i}"), ":", PHP_ZTS ? "ZTS" : "NTS";
             assert_eq!(out, format!("SIBLING_{}_OK", idx + 1));
         }
     }
+
+    /// `set_time_limit` counts the request thread's own CPU time, as C's
+    /// `ITIMER_PROF` counts the process's: a thread asleep under a 1 s limit
+    /// is not charged for the CPU a sibling burns meanwhile.
+    #[test]
+    fn a_sleeping_thread_is_not_charged_for_a_busy_sibling() {
+        let barrier = Arc::new(Barrier::new(2));
+        let b = Arc::clone(&barrier);
+        let sleeper = std::thread::spawn(move || {
+            let (mut vm, buf) = make_vm(&[("display_errors", "1")]);
+            b.wait();
+            run_php(
+                &mut vm,
+                &buf,
+                "<?php set_time_limit(1); usleep(1500000); echo 'SLEPT_OK';",
+                "/tmp/zts_time_limit_sleeper.php",
+            )
+        });
+        let (mut vm, buf) = make_vm(&[("display_errors", "1")]);
+        barrier.wait();
+        let busy = run_php(
+            &mut vm,
+            &buf,
+            "<?php set_time_limit(30); $t = hrtime(true); \
+             while (hrtime(true) - $t < 1500000000) {} echo 'BUSY_OK';",
+            "/tmp/zts_time_limit_busy.php",
+        );
+        assert_eq!(busy, "BUSY_OK");
+        assert_eq!(sleeper.join().expect("sleeper thread"), "SLEPT_OK");
+    }
 }

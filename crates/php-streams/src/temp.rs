@@ -49,7 +49,7 @@ fn random_u64() -> u64 {
 
 /// `php_get_temporary_directory()`.
 pub fn temp_dir() -> Vec<u8> {
-    let sys_temp = state::settings().sys_temp_dir;
+    let sys_temp = state::with_settings(|s| s.sys_temp_dir.clone());
     let len = sys_temp.len();
     if len >= 2 && sys_temp[len - 1] == b'/' {
         return sys_temp[..len - 1].to_vec();
@@ -172,7 +172,7 @@ mod tests {
         state::update_settings(|s| s.sys_temp_dir = b"/var/tmp/".to_vec());
         assert_eq!(temp_dir(), b"/var/tmp");
         state::update_settings(|s| s.sys_temp_dir = b"/".to_vec());
-        assert!(!temp_dir().is_empty());
+        assert_ne!(temp_dir(), b"");
         state::update_settings(|s| s.sys_temp_dir.clear());
     }
 }

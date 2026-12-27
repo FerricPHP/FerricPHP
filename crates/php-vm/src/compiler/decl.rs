@@ -1194,34 +1194,39 @@ impl DeclMeta {
                                 );
                             }
                         }
-                        let value = self.const_expr_zend(&c.value)?;
-                        if let (Some(ty), ConstExpr::Value(value)) = (&ty, &value) {
+                        let mut value = self.const_expr_zend(&c.value)?;
+                        if let (Some(ty), ConstExpr::Value(value)) = (&ty, &mut value) {
                             if !ty.accepts_default(value) {
                                 return self.err(format!("Cannot use {} as value for class constant {cname}::{} of type {}", value.value_name(), c.name.as_str_lossy(), ty.to_php_string()), c.span.line);
                             }
-                        }
-                        if let ConstExpr::Value(v) = &value {
-                            let deprecated = attrs
-                                .iter()
-                                .any(|a| a.name.eq_ignore_ascii_case(b"Deprecated"));
-                            // Not an array: our literal would be a second handle to
-                            // the constant's array, which `debug_zval_dump`
-                            // shows (a nested array's count), where php-src's
-                            // literal is the constant's own array.
-                            if !deprecated
-                                && !v.ty_in(
-                                    php_runtime::tymask::ARRAY
-                                        | php_runtime::tymask::OBJECT
-                                        | php_runtime::tymask::REFERENCE,
-                                )
-                            {
-                                if let Some(cls) = self.classes.last_mut() {
-                                    cls.ct_consts
-                                        .push((ZStr::from(c.name.name.as_ref()), v.clone()));
+                            // `zend_is_valid_default_value`: an int where the
+                            // type takes a float but not an int is made one.
+                            if let php_runtime::Kind::Int(i) = value.kind() {
+                                if ty.mask & mask::LONG == 0 {
+                                    #[allow(clippy::cast_precision_loss)]
+                                    let f = *i as f64;
+                                    *value = Value::Float(f);
                                 }
                             }
                         }
-                        consts.push(ConstDecl {
+                        // The array the bodies substituted for fetches of it
+                        // is the constant's own: each literal another holder
+                        // (`ZVAL_COPY_OR_DUP` in `zend_try_ct_eval_class_const`).
+                        // (Not one opcache made immutable, which has no
+                        // holders to count.)
+                        if let ConstExpr::Value(v) = &mut value {
+                            if let Some(b) = self
+                                .body_class_consts
+                                .remove(&(cd.span.start, c.name.name.to_vec()))
+                            {
+                                if v.as_array().is_some_and(|a| !a.is_uncounted())
+                                    && php_runtime::ops::is_identical(&b, v).unwrap_or(false)
+                                {
+                                    *v = b;
+                                }
+                            }
+                        }
+                        let decl = ConstDecl {
                             name: declared_name(c.name.name.as_ref()),
                             value,
                             flags: fl,
@@ -1230,7 +1235,15 @@ impl DeclMeta {
                             attributes: attrs.clone(),
                             line: c.span.line,
                             cases_before: u32::try_from(cases.len()).unwrap_or(u32::MAX),
-                        });
+                        };
+                        // What the declarations below substitute for a fetch
+                        // of it (`zend_try_ct_eval_class_const`).
+                        if let Some(v) = super::ct_eval::declared_const_value(&decl) {
+                            if let Some(cls) = self.classes.last_mut() {
+                                cls.ct_consts.push((decl.name.clone(), v));
+                            }
+                        }
+                        consts.push(decl);
                     }
                 }
                 ClassMemberKind::Method(md) => {

@@ -123,10 +123,12 @@ unset LLVM_PROFILE_FILE
 
 echo "pgo-build: 3/$steps optimised build"
 # PGO_BOLT: the relocations kept in the executable, for the rewrite (no code changes).
-relocs=""
-[ -z "${PGO_BOLT:-}" ] || relocs=' -C link-arg=-Wl,--emit-relocs'
+# The symbols too (BOLT finds the functions by them; the linker refuses to strip and keep
+# the relocations): bolt-build.sh strips what it writes.
+relocs="" keep=()
+[ -z "${PGO_BOLT:-}" ] || relocs=' -C link-arg=-Wl,--emit-relocs' keep=(CARGO_PROFILE_RELEASE_STRIP=debuginfo)
 RUSTFLAGS="-Cprofile-use=$work/php.profdata$extra$relocs" \
-    cargo build --release -p php-cli --target-dir "$out_dir" "${tgt[@]}" || exit 2
+    env "${keep[@]}" cargo build --release -p php-cli --target-dir "$out_dir" "${tgt[@]}" || exit 2
 RUSTFLAGS="${extra# }" cargo build --release -p php-shims --target-dir "$out_dir" "${tgt[@]}" || exit 2
 if [ -n "${PGO_BOLT:-}" ]; then
     echo "pgo-build: 4/4 BOLT"

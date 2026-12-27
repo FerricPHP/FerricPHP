@@ -346,7 +346,9 @@ fn run_case(out: &mut Vec<u8>, pcre: &mut Pcre, op: &str, args: &[Arg]) {
             let name = args[0].bytes();
             let v = int_arg(args, 1, 0);
             match name {
-                b"pcre.jit" => pcre.set_jit(v != 0),
+                // No JIT: the cases set `pcre.jit=0` before relying on the
+                // interpreter's limit counts.
+                b"pcre.jit" => {}
                 b"pcre.backtrack_limit" => pcre.set_backtrack_limit(v),
                 b"pcre.recursion_limit" => pcre.set_recursion_limit(v),
                 _ => panic!("unknown ini"),

@@ -1,6 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! PHP's `ext/fileinfo` for phprust, bound to the system libmagic.
+//! PHP's `ext/fileinfo` for phprust, on a safe Rust port of the libmagic
+//! 5.48 php-src bundles ([`libmagic`]), with its magic database built in.
 //!
 //! * [`Finfo`] — the state behind a `finfo` object: `finfo_open()` /
 //!   `new finfo()` ([`Finfo::open`]), `finfo_set_flags()`,
@@ -11,7 +12,6 @@
 //!   [`check_mime_content_type_filename`], [`mime_content_type_type_error`],
 //!   [`buffer_context_deprecation`], [`INVALID_OBJECT`],
 //!   [`CONSTRUCTOR_FAILED`].
-//! * [`magic`] — the raw libmagic cookie, for anything else.
 //!
 //! # Conventions
 //!
@@ -21,59 +21,18 @@
 //! stream layer uses, e.g. `finfo_open(/x): Failed to open stream: …`).
 //! When `new finfo()` fails, PHP's constructor turns the *first* warning
 //! into an `Exception` (or throws [`CONSTRUCTOR_FAILED`] if there was none).
-//!
-//! # Differences from php-src
-//!
-//! php-src ships a patched libmagic (5.48 on master) with a compiled-in
-//! database; this crate uses the system library and its default database
-//! (`$MAGIC` or the distribution's `magic.mgc`), so some descriptions differ.
-//! The default database is loaded behind a small overlay of 5.48 entries
-//! (`overlay.magic`) that fix the differences php-src's tests observe, and
-//! data that is text apart from SUB (`^Z`) bytes is described as text, as
-//! 5.48's `encoding.c` does.  `FILEINFO_CONTINUE` calls use the plain
-//! default database, where the overlay would repeat matches.
-//! The magic-database loader mirrors PHP's (`apprentice_map` then
-//! `apprentice_load`, with the same "Failed to open stream" / "using
-//! regular magic file" warnings), but a text database is ultimately parsed
-//! by the system library, which first looks for `<file>.mgc` next to it.
-//! Magic-file parse warnings, which the system library prints on `stderr`,
-//! are captured and re-emitted as PHP warnings.  `MAGIC_COMPRESS` and
-//! `MAGIC_COMPRESS_TRANSP` are masked out: PHP builds libmagic without
-//! decompression support.
-//!
-//! # Link order (load-bearing)
-//!
-//! libmagic compiles its `regex` tests with the C library's `regcomp()`;
-//! the dynamic linker resolves that reference through the executable's
-//! `DT_NEEDED` list in order, and accepts an unversioned definition for
-//! libmagic's versioned (`regcomp@GLIBC_2.2.5`) one.  Oniguruma
-//! (`libonig`, behind `mb_ereg*`) exports the POSIX names `regcomp`,
-//! `regexec`, `regerror` and `regfree` unversioned, so a `php` binary that
-//! lists it before libc makes libmagic compile every pattern with
-//! Oniguruma: a text database fails to load (``regex error 8 for
-//! `…require\(', (imbalanced ( and ))`` is Oniguruma's `REG_EPAREN` text;
-//! the entry is then left without a description and its `!:mime` line warns
-//! "Current entry does not yet have a description for adding a MIME type"),
-//! and the default database misdescribes text (`ASCII text` for a PHP
-//! script).  `crates/php-cli/build.rs` links libc as the binary's own first
-//! library, which puts it first in `DT_NEEDED`; that order is what keeps
-//! this crate working.  `LD_PRELOAD=libonig.so.5 file x.txt` reproduces the
-//! failure with file(1) itself.
+//! A CDF file whose tables would exceed `memory_limit` makes the reader
+//! fail as PHP's fallible allocation does, leaving the "Allowed memory
+//! size exhausted" error pending in `php-memlimit` for the VM to raise.
 
-mod capture;
-mod compat;
-mod ffi;
-pub mod magic;
+pub mod libmagic;
 
-use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::fd::AsFd;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::FileExt;
-use std::path::Path;
+use std::os::unix::fs::{FileExt, MetadataExt};
 
-pub use magic::{Magic, MagicError, Param};
+use libmagic::MagicSet;
+pub use libmagic::StreamIo;
 
 /// `FILEINFO_NONE`.
 pub const FILEINFO_NONE: i64 = 0x0;
@@ -113,25 +72,6 @@ pub const CONSTANTS: &[(&str, i64)] = &[
     ("FILEINFO_EXTENSION", FILEINFO_EXTENSION),
 ];
 
-/// `MAGIC_COMPRESS`.
-const MAGIC_COMPRESS: i32 = 0x4;
-/// `MAGIC_CONTINUE`: report every match, not just the first.
-const MAGIC_CONTINUE: i32 = 0x20;
-/// `MAGIC_CHECK`: print (here: warn about) magic-file problems.
-const MAGIC_CHECK: i32 = 0x40;
-/// `MAGIC_COMPRESS_TRANSP`.
-const MAGIC_COMPRESS_TRANSP: i32 = 0x0200_0000;
-/// `MAGIC_NO_CHECK_SIMH`.
-const MAGIC_NO_CHECK_SIMH: i32 = 0x0080_0000;
-/// `MAGIC_NO_CHECK_ELF`: php-src compiles its libmagic without
-/// `BUILTIN_ELF` (`readelf.c` is not in `config.m4`), so an ELF file is
-/// described by the magic entries alone ("ELF 64-bit LSB pie executable,
-/// x86-64, version 1 (SYSV)"), without the system library's "dynamically
-/// linked, interpreter …, `BuildID[sha1]=…`, stripped" details.
-const MAGIC_NO_CHECK_ELF: i32 = 0x0001_0000;
-/// The first word of a compiled (`.mgc`) database, `MAGICNO`.
-const MAGICNO: u32 = 0xF11E_041C;
-
 /// What `finfo_file()` returns for directories.
 pub const DIRECTORY: &[u8] = b"directory";
 /// The `Error` thrown when a `finfo` object was never constructed.
@@ -139,7 +79,7 @@ pub const INVALID_OBJECT: &str = "Invalid finfo object";
 /// The `Exception` thrown by a failing constructor that emitted no warning.
 pub const CONSTRUCTOR_FAILED: &str = "Constructor failed";
 
-/// A PHP warning, without the `function(): ` prefix.
+/// A PHP warning (or notice), without the `function(): ` prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Warning {
     /// The docref parameter shown as `function(param): …` (stream-open
@@ -147,21 +87,17 @@ pub struct Warning {
     pub param: Option<String>,
     /// The message text.
     pub message: String,
+    /// An `E_NOTICE` rather than an `E_WARNING`.
+    pub notice: bool,
 }
 
 impl Warning {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            param: None,
-            message: message.into(),
-        }
-    }
-
     /// PHP's stream-layer "Failed to open stream" warning for `path`.
     pub fn open_failed(path: &[u8], err: &std::io::Error) -> Self {
         Self {
             param: Some(php_runtime::message::text(path).into_owned()),
             message: format!("Failed to open stream: {}", strerror(err)),
+            notice: false,
         }
     }
 }
@@ -195,14 +131,6 @@ pub fn strerror(err: &std::io::Error) -> String {
         Some(i) if err.raw_os_error().is_some() => text[..i].to_owned(),
         _ => text,
     }
-}
-
-/// `zend_long` → C `int` (truncating, as the C cast does), minus the flags
-/// PHP's libmagic build does not support, plus `MAGIC_NO_CHECK_ELF` for the
-/// ELF reader it does not compile in.
-#[allow(clippy::cast_possible_truncation)]
-fn c_flags(flags: i64) -> i32 {
-    ((flags as i32) & !(MAGIC_COMPRESS | MAGIC_COMPRESS_TRANSP)) | MAGIC_NO_CHECK_ELF
 }
 
 /// The `finfo_file()`/`finfo::file()` checks on `$filename` that are not
@@ -270,9 +198,9 @@ pub fn buffer_context_deprecation() -> &'static str {
     "The $context parameter has no effect for finfo_buffer()"
 }
 
-/// The `libmagic` row of `phpinfo()`: `magic_version()` as `"5.45"`.
+/// The `libmagic` row of `phpinfo()`: `magic_version()` as `"5.48"`.
 pub fn libmagic_version() -> String {
-    let v = magic::version();
+    let v = libmagic::magic_version();
     format!("{}.{}", v / 100, v % 100)
 }
 
@@ -307,162 +235,107 @@ pub fn expand_filepath(path: &[u8], cwd: &[u8]) -> Option<Vec<u8>> {
     (out.len() < 4096).then_some(out)
 }
 
-fn as_path(bytes: &[u8]) -> &Path {
-    Path::new(OsStr::from_bytes(bytes))
+/// The state of a `finfo` object: an open, loaded magic set.
+pub struct Finfo {
+    ms: MagicSet,
 }
 
-/// Whether `bytes` starts like a compiled magic database (either byte order).
-fn is_compiled(bytes: &[u8]) -> bool {
-    bytes.len() >= 8 && {
-        let w = [bytes[0], bytes[1], bytes[2], bytes[3]];
-        u32::from_le_bytes(w) == MAGICNO || u32::from_be_bytes(w) == MAGICNO
+impl std::fmt::Debug for Finfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Finfo")
+            .field("flags", &self.ms.flags)
+            .finish_non_exhaustive()
     }
 }
 
-/// The state of a `finfo` object: an open, loaded libmagic cookie.
-#[derive(Debug)]
-pub struct Finfo {
-    magic: Magic,
-    /// Whether `magic` has [`compat::OVERLAY`] in front of the default
-    /// database.
-    overlay: bool,
-    /// The default database without the overlay, opened on the first
-    /// `FILEINFO_CONTINUE` call (the overlay's entries would be reported
-    /// next to the system ones they replace).
-    plain: Option<Magic>,
+/// `(int)` of a `zend_long`, as PHP passes `$flags` to `magic_setflags()`.
+#[allow(clippy::cast_possible_truncation)]
+fn c_int(v: i64) -> i32 {
+    v as i32
+}
+
+/// `"%s"` of a C string that may be `NULL`.
+fn c_str_or_null(s: Option<&[u8]>) -> String {
+    s.map_or_else(
+        || "(null)".to_owned(),
+        |s| php_runtime::message::text(s).into_owned(),
+    )
+}
+
+/// The "Failed identify data %d:%s" warning, from `magic_errno()` and
+/// `magic_error()`.
+fn failed_identify(ms: &MagicSet) -> Warning {
+    Warning::new(format!(
+        "Failed identify data {}:{}",
+        libmagic::magic_errno(ms),
+        c_str_or_null(libmagic::magic_error(ms))
+    ))
 }
 
 impl Finfo {
     /// `finfo_open($flags, $magic_database)` / `finfo::__construct()`.
     ///
-    /// `magic_database` is `None` (or empty) for the default database;
-    /// otherwise it must already be open_basedir-checked and expanded (see
-    /// [`expand_filepath`]), and a `:`-separated list of files/directories.
-    /// Returns `None` after emitting PHP's warnings (ending with
-    /// `Failed to load magic database at "<path>"`).
+    /// `magic_database` is `None` (or empty) for the built-in database
+    /// (or `$MAGIC`); otherwise it must already be open_basedir-checked
+    /// and expanded (see [`expand_filepath`]), and a `:`-separated list of
+    /// files/directories.  Returns `None` after emitting PHP's warnings
+    /// (ending with `Failed to load magic database at "<path>"`).
     pub fn open(
         flags: i64,
         magic_database: Option<&[u8]>,
         warn: &mut dyn FnMut(Warning),
     ) -> Option<Self> {
-        let Some(mut magic) = Magic::open(c_flags(flags)) else {
+        let Some(mut ms) = libmagic::magic_open(c_int(flags)) else {
             warn(Warning::new(format!("Invalid mode '{flags}'.")));
             return None;
         };
-        let database = magic_database.filter(|d| !d.is_empty());
-        let env;
-        let path = if let Some(d) = database {
-            Some(d)
-        } else {
-            env = std::env::var_os("MAGIC");
-            env.as_ref().map(|e| e.as_bytes())
-        };
-        let loaded = match path {
-            None => load_default(&mut magic),
-            Some(p) => load_path(&mut magic, p, warn).then_some(false),
-        };
-        if let Some(overlay) = loaded {
-            Some(Self {
-                magic,
-                overlay,
-                plain: None,
-            })
-        } else {
-            let shown = php_runtime::message::text(database.unwrap_or_default());
-            warn(Warning::new(format!(
-                "Failed to load magic database at \"{shown}\""
-            )));
-            None
+        let file = magic_database.filter(|d| !d.is_empty());
+        let rc = libmagic::magic_load(&mut ms, file);
+        for w in ms.take_warnings() {
+            warn(w);
         }
+        if rc == -1 {
+            warn(Warning::new(format!(
+                "Failed to load magic database at \"{}\"",
+                c_str_or_null(file)
+            )));
+            return None;
+        }
+        Some(Self { ms })
     }
 
     /// `finfo_set_flags()`.
     pub fn set_flags(&mut self, flags: i64) {
         // Only fails for MAGIC_PRESERVE_ATIME without utime(); PHP ignores it.
-        let _ = self.magic.set_flags(c_flags(flags));
+        let _ = libmagic::magic_setflags(&mut self.ms, c_int(flags));
     }
 
-    /// The flags currently set on the cookie (as libmagic reports them; the
-    /// library adds `MAGIC_CHECK` itself after parsing a text database).
+    /// `magic_getflags()`.
     pub fn flags(&self) -> i32 {
-        self.magic.flags()
+        libmagic::magic_getflags(&self.ms)
     }
 
-    /// The underlying libmagic cookie.
-    pub fn magic_mut(&mut self) -> &mut Magic {
-        &mut self.magic
-    }
-
-    /// Runs `f` once on `magic` with libmagic's stderr captured (and turned
-    /// into warnings) when `MAGIC_CHECK` is on.
-    fn run(
-        magic: &mut Magic,
-        warn: &mut dyn FnMut(Warning),
-        f: &mut dyn FnMut(&mut Magic) -> Result<Vec<u8>, MagicError>,
-    ) -> Result<Vec<u8>, MagicError> {
-        if magic.flags() & MAGIC_CHECK == 0 {
-            return f(magic);
-        }
-        let (r, err) = capture::with_captured_stderr(|| f(magic));
-        for m in capture::magwarn_messages(&err) {
-            warn(Warning::new(m));
-        }
-        r
-    }
-
-    /// Runs `f` with `flags` applied for the call when non-zero (PHP's
-    /// per-call `$flags`).  `data` yields the examined bytes for
-    /// re-checking a "SIMH tape data" verdict (see [`compat::is_simh`]).
-    fn identify(
+    /// Runs `f` with the per-call `$flags` applied when non-zero (restored
+    /// afterwards, as `finfo_file()`/`finfo_buffer()` do), emitting the
+    /// warnings raised meanwhile.
+    fn with_flags<R>(
         &mut self,
         flags: i64,
         warn: &mut dyn FnMut(Warning),
-        data: &dyn Fn(usize) -> Option<Vec<u8>>,
-        f: &mut dyn FnMut(&mut Magic) -> Result<Vec<u8>, MagicError>,
-    ) -> Option<Vec<u8>> {
-        let old = self.magic.flags();
-        let effective = if flags == 0 { old } else { c_flags(flags) };
-        let magic = self.cookie_for(effective);
-        let saved = magic.flags();
-        let _ = magic.set_flags(effective);
-        let mut result = Self::run(magic, warn, f);
-        if result.as_deref().is_ok_and(compat::is_simh_description) {
-            let max = magic.param(Param::BytesMax).unwrap_or(7 * 1024 * 1024);
-            if data(max).is_some_and(|d| !compat::is_simh(&d)) {
-                let _ = magic.set_flags(effective | MAGIC_NO_CHECK_SIMH);
-                result = Self::run(magic, warn, f);
-            }
+        f: impl FnOnce(&mut MagicSet) -> R,
+    ) -> R {
+        let old = libmagic::magic_getflags(&self.ms);
+        if flags != 0 {
+            let _ = libmagic::magic_setflags(&mut self.ms, c_int(flags));
         }
-        let _ = magic.set_flags(saved);
-        match result {
-            Ok(desc) => Some(desc),
-            Err(e) => {
-                warn(Warning::new(format!("Failed identify data {e}")));
-                None
-            }
+        let r = f(&mut self.ms);
+        if flags != 0 {
+            let _ = libmagic::magic_setflags(&mut self.ms, old);
         }
-    }
-
-    /// The cookie a call with `flags` runs on: the overlaid database, or for
-    /// `MAGIC_CONTINUE` the plain default one (opened lazily; the overlaid
-    /// cookie is used if that fails).
-    fn cookie_for(&mut self, flags: i32) -> &mut Magic {
-        let plain = flags & MAGIC_CONTINUE != 0 && self.overlay;
-        if plain && self.plain.is_none() {
-            self.plain = Magic::open(0).and_then(|mut m| {
-                let (r, _) = capture::with_captured_stderr(|| m.load(None));
-                r.is_ok().then_some(m)
-            });
+        for w in self.ms.take_warnings() {
+            warn(w);
         }
-        match (plain, self.plain.as_mut()) {
-            (true, Some(m)) => m,
-            _ => &mut self.magic,
-        }
-    }
-
-    /// The window libmagic's `file_encoding()` classifies.
-    fn encoding_max(&self) -> usize {
-        self.magic.param(Param::EncodingMax).unwrap_or(64 * 1024)
+        r
     }
 
     /// `finfo_buffer($finfo, $string, $flags)`.
@@ -472,27 +345,24 @@ impl Finfo {
         flags: i64,
         warn: &mut dyn FnMut(Warning),
     ) -> Option<Vec<u8>> {
-        let fixed = compat::sub_as_text(data, self.encoding_max());
-        let data = fixed.as_deref().unwrap_or(data);
-        self.identify(
-            flags,
-            warn,
-            &|max| Some(data[..data.len().min(max)].to_vec()),
-            &mut |m| m.buffer(data),
-        )
+        let r = self.with_flags(flags, warn, |ms| libmagic::magic_buffer(ms, data));
+        if r.is_none() {
+            warn(failed_identify(&self.ms));
+        }
+        r
     }
 
     /// `finfo_file($finfo, $filename, $flags)` for a local path (PHP's
     /// plain-files wrapper): "Failed to open stream" warning when it cannot
-    /// be opened, `"directory"` for directories, otherwise libmagic's view
-    /// of the content.  Other wrappers go through [`Finfo::reader`].
+    /// be opened, `"directory"` for directories, otherwise the content.
+    /// Other wrappers go through [`Finfo::stream`].
     pub fn file(
         &mut self,
         filename: &[u8],
         flags: i64,
         warn: &mut dyn FnMut(Warning),
     ) -> Option<Vec<u8>> {
-        match File::open(as_path(filename)) {
+        match File::open(libmagic_path(filename)) {
             Ok(file) => self.file_handle(&file, flags, warn),
             Err(e) => {
                 warn(Warning::open_failed(filename, &e));
@@ -501,182 +371,140 @@ impl Finfo {
         }
     }
 
-    /// `finfo_file()` on an already-open local file (descriptor based, so
-    /// libmagic can seek, e.g. for CDF/ELF details).
+    /// `finfo_file()` on a freshly opened local file (`php_fileinfo_from_path()`
+    /// over the plain-files wrapper): `"directory"` when its mode has the
+    /// `S_IFDIR` bit (as C tests it, so block devices and sockets too),
+    /// otherwise `magic_stream()` with the descriptor, so the CDF reader
+    /// can read past the first `bytes_max` bytes.
     pub fn file_handle(
         &mut self,
         file: &File,
         flags: i64,
         warn: &mut dyn FnMut(Warning),
     ) -> Option<Vec<u8>> {
-        if file.metadata().is_ok_and(|m| m.is_dir()) {
+        let mut stream = PlainFile(file);
+        if stream.stat().is_some_and(|(mode, _)| is_directory(mode)) {
             return Some(DIRECTORY.to_vec());
         }
-        let sample = |max: usize| {
-            let start = std::io::Seek::stream_position(&mut &*file).ok()?;
-            let mut buf = vec![0; max];
-            let mut len = 0;
-            while len < max {
-                match file.read_at(&mut buf[len..], start + len as u64) {
-                    Ok(0) => break,
-                    Ok(n) => len += n,
-                    Err(_) => return None,
-                }
-            }
-            buf.truncate(len);
-            Some(buf)
-        };
-        // Text with SUB bytes (see `compat::sub_as_text`): described from
-        // memory when the whole rest of the file fits libmagic's window.
-        let encoding_max = self.encoding_max();
-        if sample(encoding_max).is_some_and(|h| compat::sub_as_text(&h, encoding_max).is_some()) {
-            let max = self.magic.param(Param::BytesMax).unwrap_or(7 * 1024 * 1024);
-            if let Some(all) = sample(max).filter(|all| all.len() < max) {
-                return self.buffer(&all, flags, warn);
-            }
-        }
-        self.identify(flags, warn, &sample, &mut |m| m.descriptor(file.as_fd()))
+        self.stream(&mut stream, flags, warn)
     }
 
-    /// `finfo_file()` on a non-plain stream (`zip://…`, `http://…`, …): the
-    /// first `MAGIC_PARAM_BYTES_MAX` bytes are read and described.  The
-    /// caller handles directories (its stat says `S_IFDIR` → [`DIRECTORY`]).
+    /// `finfo_file()` on a stream with no stat or descriptor: `reader`
+    /// fills the buffer as `php_stream_read()` on a plain file would.
     pub fn reader(
         &mut self,
         reader: &mut dyn Read,
         flags: i64,
         warn: &mut dyn FnMut(Warning),
     ) -> Option<Vec<u8>> {
-        let max = self.magic.param(Param::BytesMax).unwrap_or(7 * 1024 * 1024);
-        let mut data = Vec::new();
-        if let Err(e) = reader.take(max as u64).read_to_end(&mut data) {
-            warn(Warning::new(format!(
-                "Failed identify data {}:cannot read `(null)' ({})",
-                e.raw_os_error().unwrap_or(0),
-                strerror(&e)
-            )));
-            return None;
+        self.stream(&mut ReadOnly(reader), flags, warn)
+    }
+
+    /// `magic_stream()` on a PHP stream, with the "Failed identify data"
+    /// warning.  The caller handles directories (see [`is_directory`]).
+    pub fn stream(
+        &mut self,
+        stream: &mut dyn StreamIo,
+        flags: i64,
+        warn: &mut dyn FnMut(Warning),
+    ) -> Option<Vec<u8>> {
+        let r = self.with_flags(flags, warn, |ms| libmagic::magic_stream(ms, stream));
+        if r.is_none() {
+            warn(failed_identify(&self.ms));
         }
-        self.buffer(&data, flags, warn)
+        r
     }
 }
 
-/// PHP's loader for an explicit database path (`file_apprentice` with
-/// `apprentice_map`/`apprentice_load` over php streams), reproducing its
-/// warnings, then handing the actual parsing to the system library.
-fn load_path(magic: &mut Magic, path: &[u8], warn: &mut dyn FnMut(Warning)) -> bool {
-    let check = magic.flags() & MAGIC_CHECK != 0;
-    let mut compiled = Vec::new();
-    let mut text: Vec<&[u8]> = Vec::new();
-    for comp in path.split(|&b| b == b':') {
-        if comp.is_empty() {
-            break;
-        }
-        // apprentice_map(): PHP opens the file itself and checks for a
-        // compiled database.
-        match std::fs::read(as_path(comp)) {
-            Ok(bytes) if is_compiled(&bytes) => {
-                compiled.push(bytes);
-                continue;
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::IsADirectory => {}
-            Err(e) => warn(Warning::open_failed(comp, &e)),
-        }
-        if check {
-            warn(Warning::new(format!(
-                "using regular magic file `{}'",
-                php_runtime::message::text(comp)
-            )));
-        }
-        // apprentice_load(): a directory is read entry by entry; a file is
-        // opened again (and warned about again).
-        let is_dir = std::fs::metadata(as_path(comp)).is_ok_and(|m| m.is_dir());
-        if !is_dir {
-            if let Err(e) = File::open(as_path(comp)) {
-                warn(Warning::open_failed(comp, &e));
-                continue;
-            }
-        }
-        text.push(comp);
+/// A plain file's stream: `fstat()`, reads from the start, and its own
+/// descriptor.
+struct PlainFile<'a>(&'a File);
+
+impl StreamIo for PlainFile<'_> {
+    fn stat(&mut self) -> Option<(u32, u64)> {
+        self.0.metadata().ok().map(|m| (m.mode(), m.size()))
     }
-    if text.is_empty() {
-        return !compiled.is_empty() && magic.load_buffers(compiled).is_ok();
+
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        read_full_at(self.0, buf)
     }
-    // Sources libmagic 5.45 would reject are loaded from rewritten copies;
-    // `guards` keeps those alive until the database is parsed.
-    let mut guards = Vec::new();
-    let mut sources: Vec<Vec<u8>> = Vec::new();
-    for comp in text {
-        match compat::sanitized_source(as_path(comp)) {
-            Some((p, guard)) => {
-                sources.push(p.into_os_string().into_vec());
-                guards.push(guard);
-            }
-            None => sources.push(comp.to_vec()),
-        }
+
+    fn cast_fd(&mut self) -> Option<File> {
+        self.0.try_clone().ok()
     }
-    let joined = sources.join(&b':');
-    let (result, err) = capture::with_captured_stderr(|| magic.load(Some(&joined)));
-    for m in capture::magwarn_messages(&err) {
-        // We report this ourselves, in PHP's order.
-        if !m.starts_with("using regular magic file `") {
-            warn(Warning::new(m));
-        }
-    }
-    drop(guards);
-    result.is_ok()
 }
 
-/// Loads the default database the way PHP's bundled copy describes files:
-/// [`compat::OVERLAY`] (php-src's 5.48 entries) in front of the system
-/// default, falling back to the plain default when the overlay cannot be
-/// written or loaded.  Load-time notices (`using regular magic file`) are
-/// dropped: PHP's default database is compiled in.  `None` when nothing
-/// could be loaded, otherwise whether the overlay is in use.
-fn load_default(magic: &mut Magic) -> Option<bool> {
-    if let (Some(default), Some((overlay, guard))) =
-        (crate::magic::default_path(), compat::overlay_source())
-    {
-        let mut joined = overlay.into_os_string().into_vec();
-        joined.push(b':');
-        joined.extend_from_slice(&default);
-        let (result, _) = capture::with_captured_stderr(|| magic.load(Some(&joined)));
-        drop(guard);
-        if result.is_ok() {
-            return Some(true);
-        }
+/// A stream known only by its content.
+struct ReadOnly<'a>(&'a mut dyn Read);
+
+impl StreamIo for ReadOnly<'_> {
+    fn stat(&mut self) -> Option<(u32, u64)> {
+        None
     }
-    magic.load(None).is_ok().then_some(false)
+
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        read_full(self.0, buf)
+    }
+
+    fn cast_fd(&mut self) -> Option<File> {
+        None
+    }
 }
 
-/// A fresh `MAGIC_MIME_TYPE` cookie on the default database, as
+/// `php_fileinfo_from_path()`'s directory test, `st_mode & S_IFDIR`.
+pub fn is_directory(mode: u32) -> bool {
+    mode & 0o040_000 != 0
+}
+
+/// `php_stream_read()` on a plain file: reads until `buf` is full or EOF.
+fn read_full_at(file: &File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut len = 0;
+    while len < buf.len() {
+        match file.read_at(&mut buf[len..], len as u64) {
+            Ok(0) => break,
+            Ok(n) => len += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(len)
+}
+
+/// Reads until `buf` is full or EOF.
+fn read_full(reader: &mut dyn Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut len = 0;
+    while len < buf.len() {
+        match reader.read(&mut buf[len..]) {
+            Ok(0) => break,
+            Ok(n) => len += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(len)
+}
+
+fn libmagic_path(bytes: &[u8]) -> &std::path::Path {
+    use std::os::unix::ffi::OsStrExt;
+    std::path::Path::new(std::ffi::OsStr::from_bytes(bytes))
+}
+
+/// A fresh `MAGIC_MIME_TYPE` set on the default database, as
 /// `mime_content_type()` opens for every call.
 fn mime_magic(warn: &mut dyn FnMut(Warning)) -> Option<Finfo> {
-    let Some(mut magic) = Magic::open(c_flags(FILEINFO_MIME_TYPE)) else {
+    let Some(mut ms) = libmagic::magic_open(libmagic::MAGIC_MIME_TYPE) else {
         warn(Warning::new("Failed to load magic database"));
         return None;
     };
-    let loaded = match std::env::var_os("MAGIC") {
-        Some(p) => {
-            let (r, _) = capture::with_captured_stderr(|| magic.load(Some(p.as_bytes())));
-            r.is_ok().then_some(false)
-        }
-        None => load_default(&mut magic),
-    };
-    if let Some(overlay) = loaded {
-        Some(Finfo {
-            magic,
-            overlay,
-            plain: None,
-        })
-    } else {
-        warn(Warning::new(format!(
-            "Failed identify data {}",
-            magic.error()
-        )));
-        None
+    let rc = libmagic::magic_load(&mut ms, None);
+    for w in ms.take_warnings() {
+        warn(w);
     }
+    if rc == -1 {
+        warn(failed_identify(&ms));
+        return None;
+    }
+    Some(Finfo { ms })
 }
 
 /// `mime_content_type($filename)` for a local path (already validated with

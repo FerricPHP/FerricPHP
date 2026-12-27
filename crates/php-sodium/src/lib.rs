@@ -1,6 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! PHP's `ext/sodium` for phprust, bound to the system libsodium (1.0.18).
+//! PHP's `ext/sodium` for phprust, over libsodium 1.0.18 ported to safe
+//! Rust ([`sodium`]).
 //!
 //! Every `sodium_*` PHP function maps to a Rust function of the same name
 //! without the `sodium_` prefix, grouped by family:
@@ -49,7 +50,7 @@
 //! constants do not exist.  AES-256-GCM is compiled in (x86-64/aarch64) but
 //! only usable when [`aead::aes256gcm_is_available`] says so.
 
-mod ffi;
+pub mod sodium;
 
 pub mod aead;
 pub mod boxes;
@@ -64,8 +65,6 @@ pub mod sign;
 pub mod util;
 
 pub use error::{Error, Result};
-
-use std::sync::Once;
 
 /// Every PHP function ext/sodium defines against libsodium 1.0.18, in
 /// registration order (as `get_extension_funcs('sodium')` lists them).
@@ -176,66 +175,31 @@ pub const FUNCTIONS: &[&str] = &[
     "sodium_crypto_scalarmult_base",
 ];
 
-/// `sodium_init()` (PHP's `MINIT`), run once before any other call.
-pub fn init() {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        // SAFETY: sodium_init() is thread-safe and idempotent; a negative
-        // result (no entropy source) makes PHP refuse to start.
-        let rc = unsafe { ffi::sodium_init() };
-        assert!(rc >= 0, "sodium_init() failed");
-        // The opaque state strings mirror these C structs byte for byte; a
-        // library with other layouts would make them unsound to use.
-        // SAFETY: plain size queries.
-        let sizes = unsafe {
-            (
-                ffi::crypto_generichash_statebytes(),
-                ffi::crypto_secretstream_xchacha20poly1305_statebytes(),
-            )
-        };
-        assert_eq!(
-            sizes,
-            (hash::GENERICHASH_STATE_BYTES, secretstream::STATE_BYTES),
-            "unexpected libsodium state sizes"
-        );
-    });
-}
+/// `sodium_init()` (PHP's `MINIT`). The Rust port needs no set-up: it
+/// picks AES-256-GCM's availability per call, and its state strings have
+/// libsodium's layout by construction.
+pub fn init() {}
 
 /// `randombytes_buf()` into a fresh buffer of `len` bytes.
 pub(crate) fn random(len: usize) -> Vec<u8> {
-    init();
     let mut buf = vec![0u8; len];
-    // SAFETY: `buf` is valid for `len` writable bytes.
-    unsafe { ffi::randombytes_buf(buf.as_mut_ptr(), len) };
+    sodium::randombytes_buf(&mut buf);
     buf
+}
+
+/// `bytes` as a fixed-size array. Every caller has checked the length
+/// first (with PHP's own error), so the error is unreachable.
+pub(crate) fn fixed<const N: usize>(bytes: &[u8]) -> Result<[u8; N]> {
+    bytes.try_into().map_err(|_| error::internal())
 }
 
 /// `ZSTR_MAX_LEN` on 64-bit builds (the `zend_string` header is 24 bytes).
 pub(crate) const ZSTR_MAX_LEN: usize = usize::MAX - 24 - 8;
 
-/// A pointer for an optional input buffer: libsodium accepts NULL for
-/// zero-length inputs, and `[].as_ptr()` is a dangling (but non-null)
-/// pointer which it never dereferences.
-pub(crate) fn ptr(buf: &[u8]) -> *const u8 {
-    buf.as_ptr()
-}
-
-/// A NUL-terminated copy of `bytes`, cut at the first NUL like a PHP
-/// string handed to a `char *` C API.
-pub(crate) fn c_string(bytes: &[u8]) -> Vec<u8> {
-    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    let mut v = Vec::with_capacity(end + 1);
-    v.extend_from_slice(&bytes[..end]);
-    v.push(0);
-    v
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
     fn helpers() {
-        assert_eq!(super::c_string(b"ab\0cd"), b"ab\0");
-        assert_eq!(super::c_string(b""), b"\0");
         assert_eq!(super::random(17).len(), 17);
         assert_ne!(super::random(32), super::random(32));
         assert_eq!(super::FUNCTIONS.len(), 104);
