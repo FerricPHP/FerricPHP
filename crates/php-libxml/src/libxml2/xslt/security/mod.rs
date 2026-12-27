@@ -305,7 +305,7 @@ mod tests {
         ///   `_ctxt`, `_value`) and never dereferences them, so it is
         ///   callable with any pointer values passed with C ABI
         ///   conventions.
-        unsafe fn forbid(
+        unsafe extern "C" fn forbid(
             _sec: *mut c_void,
             _ctxt: *mut c_void,
             _value: *const c_char,

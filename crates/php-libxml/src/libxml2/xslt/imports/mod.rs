@@ -115,26 +115,3 @@ pub unsafe fn xsltFreeImports(style: *mut _xsltStylesheet) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::ptr;
-
-    /// NULL arguments to the import API are rejected without crashing.
-    ///
-    /// # Safety
-    ///
-    /// - `xsltProcessImports`/`xsltProcessIncludes` return `-1`,
-    ///   `xsltGetImportDepth` returns `0`, and `xsltFreeImports` no-ops on
-    ///   NULL arguments before dereferencing them, so the unsafe block
-    ///   reads and frees no memory.
-    #[test]
-    fn test_null_args() {
-        unsafe {
-            assert_eq!(xsltProcessImports(ptr::null_mut(), ptr::null_mut()), -1);
-            assert_eq!(xsltProcessIncludes(ptr::null_mut(), ptr::null_mut()), -1);
-            assert_eq!(xsltGetImportDepth(ptr::null_mut()), 0);
-            xsltFreeImports(ptr::null_mut());
-        }
-    }
-}

@@ -1211,136 +1211,73 @@ mod tests {
     ///   frees its heap-allocated result.
     #[test]
     fn test_grouping_and_fraction() {
-        unsafe {
-            assert_eq!(to_string(1234567.891, b"#,##0.00"), "1,234,567.89");
-            assert_eq!(to_string(1234.5, b"#,##0.00"), "1,234.50");
-            assert_eq!(to_string(1234.5, b"0,000"), "1,235");
-            assert_eq!(to_string(123.456, b"0.00#"), "123.456");
-        }
+        assert_eq!(to_string(1234567.891, b"#,##0.00"), "1,234,567.89");
+        assert_eq!(to_string(1234.5, b"#,##0.00"), "1,234.50");
+        assert_eq!(to_string(1234.5, b"0,000"), "1,235");
+        assert_eq!(to_string(123.456, b"0.00#"), "123.456");
     }
 
-    /// Verify negative sub-picture handling.
-    ///
-    /// # Safety
-    ///
-    /// - Each picture byte slice is valid; `to_string` NUL-terminates it and
-    ///   frees the heap-allocated result exactly once.
     #[test]
     fn test_negative_patterns() {
-        unsafe {
-            assert_eq!(to_string(-1234.5, b"#,##0.00;(#,##0.00)"), "(1,234.50)");
-            assert_eq!(to_string(-1234.5, b"#,##0.00;-#,##0.00"), "-1,234.50");
-            // No -ve pattern: default sign.
-            assert_eq!(to_string(-42.0, b"0.00"), "-42.00");
-            // Identical -ve pattern is discarded and, because upstream's
-            // `default_sign = 1` else-branch is commented out (numbers.c),
-            // NO minus is emitted for the negative value.
-            assert_eq!(to_string(-1234.5, b"0.00;0.00"), "1234.50");
-        }
+        assert_eq!(to_string(-1234.5, b"#,##0.00;(#,##0.00)"), "(1,234.50)");
+        assert_eq!(to_string(-1234.5, b"#,##0.00;-#,##0.00"), "-1,234.50");
+        // No -ve pattern: default sign.
+        assert_eq!(to_string(-42.0, b"0.00"), "-42.00");
+        // Identical -ve pattern is discarded and, because upstream's
+        // `default_sign = 1` else-branch is commented out (numbers.c),
+        // NO minus is emitted for the negative value.
+        assert_eq!(to_string(-1234.5, b"0.00;0.00"), "1234.50");
     }
 
-    /// Verify percent and permille multiplier handling.
-    ///
-    /// # Safety
-    ///
-    /// - Each picture byte slice is valid; `to_string` NUL-terminates it and
-    ///   frees the heap-allocated result exactly once.
     #[test]
     fn test_multipliers() {
-        unsafe {
-            assert_eq!(to_string(0.055, b"0.00%"), "5.50%");
-            assert_eq!(to_string(0.055, "0.00‰".as_bytes()), "55.00‰");
-            assert_eq!(to_string(1234.0, b"0%"), "123400%");
-        }
+        assert_eq!(to_string(0.055, b"0.00%"), "5.50%");
+        assert_eq!(to_string(0.055, "0.00‰".as_bytes()), "55.00‰");
+        assert_eq!(to_string(1234.0, b"0%"), "123400%");
     }
 
-    /// Verify NaN and infinity rendering.
-    ///
-    /// # Safety
-    ///
-    /// - Each picture byte slice is valid; `to_string` NUL-terminates it and
-    ///   frees the heap-allocated result exactly once.
     #[test]
     fn test_nan_and_infinity() {
-        unsafe {
-            assert_eq!(to_string(f64::NAN, b"0.00"), "NaN");
-            assert_eq!(to_string(f64::INFINITY, b"0.00"), "Infinity");
-            assert_eq!(to_string(f64::NEG_INFINITY, b"0.00"), "-Infinity");
-        }
+        assert_eq!(to_string(f64::NAN, b"0.00"), "NaN");
+        assert_eq!(to_string(f64::INFINITY, b"0.00"), "Infinity");
+        assert_eq!(to_string(f64::NEG_INFINITY, b"0.00"), "-Infinity");
     }
-    /// Verify zero-padding and upstream Java-quirk pictures.
-    ///
-    /// # Safety
-    ///
-    /// - Each picture byte slice is valid; `to_string` NUL-terminates it and
-    ///   frees the heap-allocated result exactly once.
+
     #[allow(clippy::approx_constant)]
     #[test]
     fn test_padding_and_java_quirks() {
-        unsafe {
-            assert_eq!(to_string(42.0, b"0000"), "0042");
-            assert_eq!(to_string(2.0, b"00.00"), "02.00");
-            // '.#' acts like '.0'.
-            assert_eq!(to_string(42.0, b".#"), "42.0");
-            assert_eq!(to_string(3.14159, b"#.##"), "3.14");
-            assert_eq!(to_string(7.0, b"0.############"), "7");
-        }
+        assert_eq!(to_string(42.0, b"0000"), "0042");
+        assert_eq!(to_string(2.0, b"00.00"), "02.00");
+        // '.#' acts like '.0'.
+        assert_eq!(to_string(42.0, b".#"), "42.0");
+        assert_eq!(to_string(3.14159, b"#.##"), "3.14");
+        assert_eq!(to_string(7.0, b"0.############"), "7");
     }
 
-    /// Verify quoted prefix and suffix handling.
-    ///
-    /// # Safety
-    ///
-    /// - Each picture byte slice is valid; `to_string` NUL-terminates it and
-    ///   frees the heap-allocated result exactly once.
     #[test]
     fn test_prefix_suffix_quotes() {
-        unsafe {
-            // Quoted dollar prefix; the quoted special char after the
-            // closing quote is counted in the prefix (upstream quirk).
-            assert_eq!(to_string(1234.5, b"'$'#,##0.00"), "$#1,234.50");
-            assert_eq!(to_string(1234.5, b"#,##0.00 USD"), "1,234.50 USD");
-            assert_eq!(to_string(1234.5, b"'#'#,##0.00"), "##1,234.50");
-            assert_eq!(to_string(1234.5, b"''#,##0.00"), "'1,234.50");
-        }
+        // Quoted dollar prefix; the quoted special char after the
+        // closing quote is counted in the prefix (upstream quirk).
+        assert_eq!(to_string(1234.5, b"'$'#,##0.00"), "$#1,234.50");
+        assert_eq!(to_string(1234.5, b"#,##0.00 USD"), "1,234.50 USD");
+        assert_eq!(to_string(1234.5, b"'#'#,##0.00"), "##1,234.50");
+        assert_eq!(to_string(1234.5, b"''#,##0.00"), "'1,234.50");
     }
 
-    /// Verify malformed pictures fall back to the default format.
-    ///
-    /// # Safety
-    ///
-    /// - Each picture byte slice is valid; `to_string` NUL-terminates it and
-    ///   frees the heap-allocated result exactly once.
     #[test]
     fn test_malformed_fallback() {
-        unsafe {
-            // Malformed pictures fall back to the default format.
-            assert_eq!(to_string(1234.5, b"0.##0"), "1234.5");
-            assert_eq!(to_string(1234.5, b"0;0;0"), "1235");
-            assert_eq!(to_string(1234.5, b"#0#"), "1234.5");
-        }
+        // Malformed pictures fall back to the default format.
+        assert_eq!(to_string(1234.5, b"0.##0"), "1234.5");
+        assert_eq!(to_string(1234.5, b"0;0;0"), "1235");
+        assert_eq!(to_string(1234.5, b"#0#"), "1234.5");
     }
 
-    /// Verify tiny fractional numbers render without rounding loss.
-    ///
-    /// # Safety
-    ///
-    /// - The picture byte slice is valid; `to_string` NUL-terminates it and
-    ///   frees the heap-allocated result exactly once.
     #[test]
     fn test_tiny_numbers() {
-        unsafe {
-            assert_eq!(to_string(0.000000001, b"0.000000000"), "0.000000001");
-        }
+        assert_eq!(to_string(0.000000001, b"0.000000000"), "0.000000001");
     }
 
     /// Verify a custom decimal format with overridden characters.
-    ///
-    /// # Safety
-    ///
-    /// - `make_fmt` returns a heap-allocated format consumed by
-    ///   `to_string_fmt`; the format is freed exactly once by `free_fmt`,
-    ///   and `to_string_fmt` frees its own heap-allocated result.
     #[test]
     fn test_custom_decimal_format() {
         unsafe {
@@ -1358,44 +1295,20 @@ mod tests {
         }
     }
 
-    /// Verify the canonical decimal picture.
-    ///
-    /// # Safety
-    ///
-    /// - The picture byte slice is valid; `to_string` NUL-terminates it and
-    ///   frees the heap-allocated result exactly once.
     #[test]
     fn test_format_decimal() {
-        unsafe {
-            assert_eq!(to_string(1234.0, b"#,##0.00"), "1,234.00");
-        }
+        assert_eq!(to_string(1234.0, b"#,##0.00"), "1,234.00");
     }
 
-    /// Verify zero-padded decimal output.
-    ///
-    /// # Safety
-    ///
-    /// - The picture byte slice is valid; `to_string` NUL-terminates it and
-    ///   frees the heap-allocated result exactly once.
     #[test]
     fn test_format_padded() {
-        unsafe {
-            assert_eq!(to_string(42.0, b"0000"), "0042");
-        }
+        assert_eq!(to_string(42.0, b"0000"), "0042");
     }
 
-    /// Verify NULL-like formats behave like an empty picture.
-    ///
-    /// # Safety
-    ///
-    /// - Each picture byte slice is valid; `to_string` NUL-terminates it and
-    ///   frees the heap-allocated result exactly once.
     #[test]
     fn test_format_null() {
-        unsafe {
-            // NULL format behaves like an empty picture: raw decimal.
-            assert_eq!(to_string(7.0, b""), "7");
-            assert_eq!(to_string(0.0, b"0"), "0");
-        }
+        // NULL format behaves like an empty picture: raw decimal.
+        assert_eq!(to_string(7.0, b""), "7");
+        assert_eq!(to_string(0.0, b"0"), "0");
     }
 }

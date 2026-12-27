@@ -3090,8 +3090,10 @@ mod tests {
         assert!(!buf.is_null());
         unsafe { html_buf_append_html_ascii(buf, input.as_ptr(), input.len()) };
         let content = io::buf_content(buf);
-        let len = xml_strlen(content);
-        let s = String::from_utf8_lossy(core::slice::from_raw_parts(content, len)).to_string();
+        let s = unsafe {
+            let len = xml_strlen(content);
+            String::from_utf8_lossy(core::slice::from_raw_parts(content, len)).to_string()
+        };
         io::buf_free(buf);
         s
     }
@@ -3176,7 +3178,7 @@ mod tests {
     /// # Safety
     ///
     /// - `error` is NULL or a valid error record.
-    unsafe fn parse_errors_sink(
+    unsafe extern "C" fn parse_errors_sink(
         _ctx: *mut c_void,
         error: *const crate::libxml2::abi::structs::_xmlError,
     ) {

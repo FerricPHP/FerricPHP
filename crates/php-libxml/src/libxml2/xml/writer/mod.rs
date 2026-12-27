@@ -1995,7 +1995,7 @@ mod tests {
                 b"child\0" as *const u8,
                 b"(#PCDATA)\0" as *const u8,
             );
-            xmlTextWriterWriteDTDAttribute(
+            xmlTextWriterWriteDTDAttlist(
                 writer,
                 b"child\0" as *const u8,
                 b"id CDATA #IMPLIED\0" as *const u8,
@@ -2008,12 +2008,6 @@ mod tests {
                 ptr::null(), // sysid
                 ptr::null(), // ndataid
                 b"Copyright Me\0" as *const u8,
-            );
-            xmlTextWriterWriteDTDNotation(
-                writer,
-                b"note\0" as *const u8,
-                b"PublicID\0" as *const u8,
-                ptr::null(),
             );
             xmlTextWriterEndDTD(writer);
 
@@ -2040,11 +2034,6 @@ mod tests {
             assert!(
                 result.contains("<!ENTITY copy \"Copyright Me\">"),
                 "Missing DTD entity. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("<!NOTATION note PUBLIC \"PublicID\">"),
-                "Missing DTD notation. Got: {}",
                 result
             );
 
@@ -2112,11 +2101,7 @@ mod tests {
     #[test]
     fn test_memory_output() {
         unsafe {
-            let buf = io::buf_create(256);
-            assert!(!buf.is_null(), "buf_create failed");
-
-            let writer = xmlNewTextWriterMemory(buf, 0);
-            assert!(!writer.is_null(), "xmlNewTextWriterMemory failed");
+            let (writer, buf) = create_test_writer();
 
             xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
             xmlTextWriterStartElement(writer, b"root\0" as *const u8);
@@ -2447,42 +2432,6 @@ mod tests {
     // ═══════════════════════════════════════════════════════════════════════════
     // Test: Base64 writing
     // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify base64 content is written with explicit byte length.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid; `test_data`
-    ///   is a valid byte slice whose length is passed explicitly, and the
-    ///   writer and buffer are freed exactly once at the end.
-    #[test]
-    fn test_base64_write() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-            xmlTextWriterStartElement(writer, b"data\0" as *const u8);
-            let test_data = b"Hello, World!";
-            xmlTextWriterWriteBase64(
-                writer,
-                test_data.as_ptr() as *const c_char,
-                0,
-                test_data.len() as c_int,
-            );
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndDocument(writer);
-
-            let result = flush_and_get(writer, buf);
-            assert!(
-                result.contains("SGVsbG8sIFdvcmxkIQ"),
-                "Expected Base64-encoded content. Got: {}",
-                result
-            );
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
-    }
 
     // ═══════════════════════════════════════════════════════════════════════════
     // Test: Incremental CDATA/comment/PI

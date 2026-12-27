@@ -127,7 +127,7 @@ fn queries_as_php85() {
 /// # Safety
 ///
 /// `error` is NULL or a live error record.
-unsafe fn keep(_: *mut core::ffi::c_void, error: *const _xmlError) {
+unsafe extern "C" fn keep(_: *mut core::ffi::c_void, error: *const _xmlError) {
     if !error.is_null() && !(*error).message.is_null() {
         captured(CStr::from_ptr((*error).message).to_bytes());
     }

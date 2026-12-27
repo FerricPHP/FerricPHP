@@ -25,7 +25,7 @@ pub(crate) enum Want {
 /// # Safety
 ///
 /// Every pointer comes from the call before it and is freed before return.
-pub(crate) fn run(xsl: &str, src: &str) -> Want {
+pub(crate) unsafe fn run(xsl: &str, src: &str) -> Want {
     run_at(xsl, src, None)
 }
 
@@ -35,7 +35,7 @@ pub(crate) fn run(xsl: &str, src: &str) -> Want {
 /// # Safety
 ///
 /// As for [`run`].
-pub(crate) fn run_at(xsl: &str, src: &str, url: Option<&str>) -> Want {
+pub(crate) unsafe fn run_at(xsl: &str, src: &str, url: Option<&str>) -> Want {
     run_with(xsl, src, url, false)
 }
 
@@ -47,7 +47,7 @@ pub(crate) fn run_at(xsl: &str, src: &str, url: Option<&str>) -> Want {
 /// # Safety
 ///
 /// As for [`run`].
-pub(crate) fn run_with(xsl: &str, src: &str, url: Option<&str>, secure: bool) -> Want {
+pub(crate) unsafe fn run_with(xsl: &str, src: &str, url: Option<&str>, secure: bool) -> Want {
     run_full(xsl, src, url, secure, &[], None)
 }
 
@@ -58,7 +58,7 @@ pub(crate) fn run_with(xsl: &str, src: &str, url: Option<&str>, secure: bool) ->
 /// # Safety
 ///
 /// As for [`run`].
-pub(crate) fn run_params(xsl: &str, src: &str, params: &[(&str, &str)]) -> Want {
+pub(crate) unsafe fn run_params(xsl: &str, src: &str, params: &[(&str, &str)]) -> Want {
     run_full(xsl, src, None, true, params, None)
 }
 
@@ -69,7 +69,7 @@ pub(crate) fn run_params(xsl: &str, src: &str, params: &[(&str, &str)]) -> Want 
 /// # Safety
 ///
 /// As for [`run`].
-pub(crate) fn run_limited(xsl: &str, src: &str, url: &str, depth: c_int) -> Want {
+pub(crate) unsafe fn run_limited(xsl: &str, src: &str, url: &str, depth: c_int) -> Want {
     run_full(xsl, src, Some(url), true, &[], Some(depth))
 }
 
@@ -78,7 +78,7 @@ pub(crate) fn run_limited(xsl: &str, src: &str, url: &str, depth: c_int) -> Want
 /// # Safety
 ///
 /// As for [`run`].
-fn run_full(
+unsafe fn run_full(
     xsl: &str,
     src: &str,
     url: Option<&str>,
@@ -90,7 +90,7 @@ fn run_full(
         xsltFreeSecurityPrefs, xsltNewSecurityPrefs, xsltSetSecurityPrefs,
         XSLT_SECPREF_CREATE_DIRECTORY, XSLT_SECPREF_WRITE_FILE, XSLT_SECPREF_WRITE_NETWORK,
     };
-    unsafe fn forbid(_: *mut c_void, _: *mut c_void, _: *const c_char) -> c_int {
+    unsafe extern "C" fn forbid(_: *mut c_void, _: *mut c_void, _: *const c_char) -> c_int {
         0
     }
     use crate::libxml2::abi::exports_xml2::xmlReadMemory;

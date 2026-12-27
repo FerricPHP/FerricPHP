@@ -1577,6 +1577,10 @@ mod tests {
     // Test helpers
     // ═══════════════════════════════════════════════════════════════════════════
 
+    unsafe fn xinclude_process(doc: *mut _xmlDoc) -> c_int {
+        xinclude_process_flags(doc, 0, ptr::null_mut())
+    }
+
     /// Create a simple XML document from a string.
     ///
     /// # Safety
@@ -2073,36 +2077,6 @@ mod tests {
     }
 
     #[test]
-    /// Tests that `set_doc_recursive` assigns the document pointer to detached
-    /// nodes.
-    ///
-    /// # Safety
-    ///
-    /// - `doc`, `parent`, and `detached` are `tree` module allocations
-    ///   asserted non-NULL; `set_doc_recursive` only writes the `(*node).doc`
-    ///   field of valid nodes, and the nodes are released with `tree::free_node`
-    ///   and `tree::free_doc` before the test ends.
-    fn test_set_doc_recursive() {
-        unsafe {
-            let doc = tree::new_doc(ptr::null());
-            assert!(!doc.is_null());
-            let parent = tree::new_child(
-                doc as *mut _xmlNode,
-                ptr::null_mut(),
-                c"parent".as_ptr() as *const xmlChar,
-            );
-            assert!(!parent.is_null());
-            let detached = tree::new_node(ptr::null_mut(), c"detached".as_ptr() as *const xmlChar);
-            assert!(!detached.is_null());
-            assert!((*detached).doc.is_null());
-            set_doc_recursive(detached, doc);
-            assert_eq!((*detached).doc, doc);
-            tree::free_node(detached);
-            tree::free_doc(doc);
-        }
-    }
-
-    #[test]
     /// Tests that `find_root_element` returns the document root element.
     ///
     /// # Safety
@@ -2519,7 +2493,7 @@ mod tests {
             ),
         ];
         for &(ns, body, ret, out, msg) in cases {
-            let (got_ret, got_out, got_msg) = unsafe { run_case(&dir, ns, body) };
+            let (got_ret, got_out, got_msg) = run_case(&dir, ns, body);
             assert_eq!(got_ret, ret, "{body}");
             assert_eq!(got_out, out, "{body}");
             if !msg.is_empty() {

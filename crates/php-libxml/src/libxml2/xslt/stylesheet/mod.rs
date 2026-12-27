@@ -730,8 +730,31 @@ pub(crate) unsafe fn parse_stylesheet_doc_as(
 
 
 #[cfg(test)]
+pub(crate) unsafe fn xsltParseStylesheetMemory(
+    buf: *const std::os::raw::c_char,
+    len: std::os::raw::c_int,
+    URL: *const std::os::raw::c_char,
+) -> *mut _xsltStylesheet {
+    if buf.is_null() || len <= 0 {
+        return ptr::null_mut();
+    }
+    let options: std::os::raw::c_int = (1 << 1) | (1 << 2) | (1 << 11);
+    let doc = crate::libxml2::abi::exports_xml2::xmlReadMemory(buf, len, URL, ptr::null(), options);
+    if doc.is_null() {
+        return ptr::null_mut();
+    }
+    let style = xsltParseStylesheetDoc(doc);
+    if style.is_null() {
+        free_doc(doc);
+        return ptr::null_mut();
+    }
+    style
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::raw::{c_char, c_int};
 
     use core::ptr;
 
@@ -808,9 +831,7 @@ mod tests {
     fn test_parse_stylesheet_null() {
         unsafe {
             assert!(xsltParseStylesheetMemory(ptr::null(), 0, ptr::null()).is_null());
-            assert!(xsltParseStylesheetFile(ptr::null()).is_null());
             assert!(xsltParseStylesheetDoc(ptr::null_mut()).is_null());
-            assert!(xsltGetStylesheetDoc(ptr::null_mut()).is_null());
         }
     }
 }

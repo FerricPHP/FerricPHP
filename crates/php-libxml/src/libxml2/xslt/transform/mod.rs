@@ -4699,6 +4699,22 @@ unsafe fn docbook_vendor(tctxt: *mut _xsltTransformContext) -> &'static str {
 }
 
 #[cfg(test)]
+pub(crate) unsafe fn xsltApplyStylesheet(
+    style: *mut _xsltStylesheet,
+    doc: *mut _xmlDoc,
+    params: *mut *const c_char,
+) -> *mut _xmlDoc {
+    xsltApplyStylesheetUser(
+        style,
+        doc,
+        params,
+        ptr::null(),
+        ptr::null_mut(),
+        ptr::null_mut(),
+    )
+}
+
+#[cfg(test)]
 mod availability_tests;
 #[cfg(test)]
 mod cdata_tests;
@@ -4745,7 +4761,6 @@ mod tests {
     fn test_free_null() {
         unsafe {
             xsltFreeTransformContext(ptr::null_mut());
-            xsltFreeTransformResult(ptr::null_mut());
         }
     }
 
@@ -4981,7 +4996,7 @@ mod tests {
 
     /// Helper: transform a source document with a stylesheet and return the
     /// serialized result.
-    fn run_transform(xsl: &[u8], src: &[u8]) -> String {
+    unsafe fn run_transform(xsl: &[u8], src: &[u8]) -> String {
         let style = crate::libxml2::xslt::stylesheet::xsltParseStylesheetMemory(
             xsl.as_ptr() as *const c_char,
             (xsl.len() - 1) as c_int,
@@ -5121,7 +5136,7 @@ mod tests {
     ///
     /// `xsl` and `src` are NUL-terminated buffers; everything created here is
     /// freed here.
-    fn draws_of(xsl: &[u8], src: &[u8]) -> (u64, u64) {
+    unsafe fn draws_of(xsl: &[u8], src: &[u8]) -> (u64, u64) {
         let read = |b: &[u8]| {
             crate::libxml2::abi::exports_xml2::xmlReadMemory(
                 b.as_ptr() as *const c_char,

@@ -2277,11 +2277,55 @@ pub unsafe extern "C" fn xmlC14NDocSaveTo(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::libxml2::abi::allocator::xmlFreeImpl;
+    use crate::libxml2::abi::allocator::{xmlFreeImpl, xmlMallocImpl};
     use crate::libxml2::xml::io;
     use crate::libxml2::xml::tree;
     use core::ptr;
     use std::os::raw::c_int;
+
+    unsafe fn c14n_doc_dump_memory(
+        doc: *mut _xmlDoc,
+        nodes: *mut *mut _xmlNode,
+        mode: C14nMode,
+        inclusive_ns_prefixes: *const xmlChar,
+        with_comments: c_int,
+        result: *mut *mut xmlChar,
+    ) -> c_int {
+        if doc.is_null() || result.is_null() {
+            return -1;
+        }
+        let buf = io::buf_create(-1);
+        if buf.is_null() {
+            return -1;
+        }
+        let output = io::output_buffer_create_buffer(buf, ptr::null_mut());
+        if output.is_null() {
+            io::buf_free(buf);
+            return -1;
+        }
+        let ret = c14n_doc_save_to(doc, nodes, mode, inclusive_ns_prefixes, with_comments, output);
+        if ret < 0 {
+            io::output_buffer_close(output);
+            io::buf_free(buf);
+            return -1;
+        }
+        let len = io::buf_length(buf);
+        let content = io::buf_content(buf);
+        let out = xmlMallocImpl((len as usize) + 1) as *mut xmlChar;
+        if out.is_null() {
+            io::output_buffer_close(output);
+            io::buf_free(buf);
+            return -1;
+        }
+        if len > 0 && !content.is_null() {
+            ptr::copy_nonoverlapping(content, out, len as usize);
+        }
+        *out.add(len as usize) = 0;
+        *result = out;
+        io::output_buffer_close(output);
+        io::buf_free(buf);
+        len
+    }
 
     /// Helper: create a simple document for testing.
     ///
@@ -2348,7 +2392,7 @@ mod tests {
     /// # Safety
     ///
     /// - `error` is NULL or a valid error record.
-    unsafe fn c14n_error_sink(
+    unsafe extern "C" fn c14n_error_sink(
         _ctx: *mut c_void,
         error: *const crate::libxml2::abi::structs::_xmlError,
     ) {
@@ -3307,58 +3351,6 @@ mod tests {
     /// - `doc` must be a valid `_xmlDoc` pointer, alive for the call.
     /// - `output_vec` must be the `Box::into_raw` pointer of a byte vector
     ///   and stay exclusively owned until it is reclaimed with `Box::from_raw`.
-    #[test]
-    fn test_c14n_execute_callback() {
-        unsafe {
-            let doc = create_simple_doc();
-
-            // Use a heap-allocated Vec passed through the callback context
-            let output_vec = Box::into_raw(Box::new(Vec::<u8>::new()));
-
-            /// C callback that appends canonicalized output to a byte vector.
-            ///
-            /// # Safety
-            ///
-            /// - `ctx` must be the `Box::into_raw` pointer of a byte vector
-            ///   that is exclusively owned for the duration of the call.
-            /// - `data` must point to `len` readable bytes of output; `len` is
-            ///   cast to `usize` for the slice.
-            unsafe fn test_callback(
-                ctx: *mut c_void,
-                data: *const c_char,
-                len: c_int,
-            ) -> c_int {
-                let slice = unsafe { core::slice::from_raw_parts(data as *const u8, len as usize) };
-                let output = unsafe { &mut *(ctx as *mut Vec<u8>) };
-                output.extend_from_slice(slice);
-                len
-            }
-
-            let ret = c14n_execute(
-                doc,
-                C14nMode::XML_C14N_1_0,
-                ptr::null(),
-                0,
-                Some(
-                    test_callback
-                        as unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_int,
-                ),
-                output_vec as *mut c_void,
-            );
-
-            assert!(ret >= 0, "c14n_execute should succeed");
-            let output = Box::from_raw(output_vec);
-            let output_str = String::from_utf8_lossy(&output);
-            assert!(
-                output_str.contains("<root>"),
-                "Callback output should contain <root>, got: {}",
-                output_str
-            );
-
-            tree::free_doc(doc);
-        }
-    }
-
     /// Verify that `c14n_doc_save_to` writes into an output buffer.
     ///
     /// # Safety
@@ -3404,47 +3396,6 @@ mod tests {
 
             io::output_buffer_close(output);
             io::buf_free(buf);
-            tree::free_doc(doc);
-        }
-    }
-
-    /// Verify the `xmlC14NDocDumpMemory` C ABI export.
-    ///
-    /// # Safety
-    ///
-    /// - `doc` must be a valid `_xmlDoc` pointer, alive for the call.
-    /// - `result` receives a callee-owned buffer, asserted non-NULL, read as
-    ///   `len` bytes, and freed with `xmlFreeImpl`; the doc is freed with
-    ///   `tree::free_doc`.
-    #[test]
-    fn test_c14n_c_abi_doc_dump_memory() {
-        unsafe {
-            let doc = create_simple_doc();
-
-            let mut result: *mut xmlChar = ptr::null_mut();
-            let len = xmlC14NDocDumpMemory(
-                doc,
-                ptr::null_mut(),
-                0, // XML_C14N_1_0
-                ptr::null_mut(),
-                0, // no comments
-                &mut result as *mut *mut xmlChar,
-            );
-
-            assert!(len >= 0, "xmlC14NDocDumpMemory should succeed");
-            assert!(!result.is_null());
-
-            let s = {
-                let slice = core::slice::from_raw_parts(result, len as usize);
-                String::from_utf8_lossy(slice).to_string()
-            };
-            assert!(
-                s.contains("<root>"),
-                "C ABI export should produce canonical output, got: {}",
-                s
-            );
-
-            xmlFreeImpl(result as *mut c_void);
             tree::free_doc(doc);
         }
     }

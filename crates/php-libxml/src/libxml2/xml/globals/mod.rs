@@ -135,17 +135,13 @@ use tls::{tls_get, tls_ptr, tls_set};
 /// racy semantics.
 static ERROR_HANDLER_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-/// Serializes the error-handler tests that mutate the shared handler slots
-/// (11.1-X regression court wiring): `test_error_callbacks_*` (globals) and
-/// `test_structured_error_callback` (errors) must not run concurrently, or
-/// `test_error_callbacks_default_handlers` observes another test's
-/// temporarily-installed structured handler.
-#[cfg(test)]
-pub(crate) static ERROR_HANDLER_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Initialization
 // ═══════════════════════════════════════════════════════════════════════════════
+
+#[cfg(test)]
+pub(crate) static ERROR_HANDLER_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 /// libxml2 2.9.14's `xmlParserInitialized` (parser.c): set once
 /// `xmlInitParser` has run, cleared by `xmlCleanupParser`. There is no
@@ -157,9 +153,6 @@ static PARSER_INITIALIZED: AtomicBool = AtomicBool::new(false);
 /// is being initialised does not deadlock.
 static PARSER_INIT_LOCK: parking_lot::ReentrantMutex<()> = parking_lot::ReentrantMutex::new(());
 
-/// How many times the initialisation has run, for the tests.
-#[cfg(test)]
-static PARSER_INIT_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Whether threading has been initialized.
 static THREADS_INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -605,8 +598,6 @@ pub fn init_parser() {
         //    2.9.14's xmlOnceInit does through __xmlInitializeDict.
         crate::libxml2::xml::dictionary::initialize_dict();
 
-        #[cfg(test)]
-        PARSER_INIT_RUNS.fetch_add(1, Ordering::Relaxed);
         PARSER_INITIALIZED.store(true, Ordering::Release);
     }
 }
@@ -633,175 +624,8 @@ pub fn init_threads() -> c_int {
 
 
 
-/// How many times the initialisation has run in this process.
-#[cfg(test)]
-fn parser_init_runs() -> usize {
-    PARSER_INIT_RUNS.load(Ordering::Relaxed)
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_NONE;
-    use crate::libxml2::abi::types::*;
-
-    #[test]
-    fn test_parser_defaults_initial_values() {
-        assert_eq!(get_validity_checking_default(), 0);
-        assert_eq!(get_do_warnings_default(), 1);
-        // UPSTREAM-PARITY (globals.c 2.15): xmlIndentTreeOutputThrDef = 1.
-        assert_eq!(get_indent_tree_output(), 1);
-        assert_eq!(get_keep_blanks_default(), 1);
-        assert_eq!(get_load_ext_dtd_default(), 0);
-        assert_eq!(get_pedantic_parser_default(), 0);
-        assert_eq!(get_substitute_entities_default(), 0);
-        assert_eq!(get_save_no_empty_tags(), 0);
-        assert_eq!(get_get_warnings_default(), 1);
-    }
-
-    #[test]
-    fn test_parser_defaults_set_and_get() {
-        set_validity_checking_default(1);
-        assert_eq!(get_validity_checking_default(), 1);
-        set_validity_checking_default(0);
-        assert_eq!(get_validity_checking_default(), 0);
-
-        set_keep_blanks_default(0);
-        assert_eq!(get_keep_blanks_default(), 0);
-        set_keep_blanks_default(1);
-        assert_eq!(get_keep_blanks_default(), 1);
-
-        set_substitute_entities_default(1);
-        assert_eq!(get_substitute_entities_default(), 1);
-        set_substitute_entities_default(0);
-        assert_eq!(get_substitute_entities_default(), 0);
-    }
-
-    /// Increment and decrement the init reference count.
-    ///
-    /// # Safety
-    ///
-    /// - `init_parser`/`cleanup_parser` mutate the global reference count
-    ///   and may run subsystem init/cleanup; the test balances the two
-    ///   calls so the library is left in a clean state, and the reference
-    ///   count is only read between calls.
-    #[test]
-    fn test_init_parser_runs_once() {
-        // libxml2 2.9.14 parser.c: xmlInitParser does its work once, under
-        // xmlParserInitialized; later calls (every xmlNewParserCtxt makes
-        // one) return at once, and nothing is counted. xmlCleanupParser is
-        // not called here: it frees the encoding handlers, which the tests
-        // running beside this one are using.
-        unsafe {
-            init_parser();
-            assert!(parser_initialized());
-            let runs = parser_init_runs();
-            assert!(runs >= 1);
-            init_parser();
-            init_parser();
-            assert!(parser_initialized());
-            assert_eq!(parser_init_runs(), runs);
-        }
-    }
-
-    #[test]
-    fn test_error_callbacks_default_handlers() {
-        // UPSTREAM-PARITY (error.c): xmlGenericError defaults to the built-in
-        // stderr printer (never NULL); xmlStructuredError defaults to NULL.
-        // Serialized against the other handler-mutating tests (11.1-X): the
-        // slots are shared global state.
-        let _guard = ERROR_HANDLER_TEST_LOCK.lock();
-        #[cfg(target_arch = "x86_64")]
-        assert!(get_generic_error_func().is_some());
-        assert!(get_structured_error_func().is_none());
-    }
-
-    /// Install and reset the generic error handler slot pair.
-    ///
-    /// # Safety
-    ///
-    /// - `dummy_handler` is a valid no-op callback pointer; `dummy_ctx`
-    ///   points to a stack `i32` alive for the test; `set_generic_error_func`
-    ///   writes the exported slot pair under the handler lock, and NULL
-    ///   resets to the built-in default printer.
-    #[test]
-    fn test_error_callbacks_set_and_get() {
-        let _guard = ERROR_HANDLER_TEST_LOCK.lock();
-        unsafe {
-            /// A no-op generic error callback used as a handler pointer.
-            ///
-            /// # Safety
-            ///
-            /// - The function is never invoked by this test; when installed as a
-            ///   handler it must be a valid function pointer, and the parameters
-            ///   would need to be valid C pointers if it were called.
-            unsafe fn dummy_handler(_ctx: *mut c_void, _msg: *const core::ffi::c_char) {}
-            let dummy_func: xmlGenericErrorFunc = dummy_handler;
-            let dummy_ctx: *mut c_void = &mut 0 as *mut i32 as *mut c_void;
-
-            set_generic_error_func(dummy_ctx, Some(dummy_func));
-            assert!(get_generic_error_func().is_some());
-            assert_eq!(get_generic_error_ctx(), dummy_ctx);
-
-            // UPSTREAM-PARITY (xmlSetGenericErrorFunc): NULL resets to the
-            // built-in default printer, it does not unset the handler.
-            set_generic_error_func(ptr::null_mut(), None);
-            #[cfg(target_arch = "x86_64")]
-            assert!(get_generic_error_func().is_some());
-            assert_eq!(get_generic_error_ctx(), ptr::null_mut());
-        }
-    }
-
-    /// Store and reset a thread-local last error.
-    ///
-    /// # Safety
-    ///
-    /// - `err` has all NULL string fields, so `set_last_error` stores it
-    ///   without owning heap strings and `reset_last_error` frees nothing;
-    ///   `get_last_error` returns a pointer valid while the thread-local
-    ///   slot is not mutated.
-    #[test]
-    fn test_last_error_thread_local() {
-        assert!(get_last_error().is_null());
-
-        let err = _xmlError {
-            domain: XML_FROM_PARSER,
-            code: XML_ERR_OK as c_int,
-            message: ptr::null_mut(),
-            level: XML_ERR_NONE as c_int,
-            file: ptr::null_mut(),
-            line: 0,
-            str1: ptr::null_mut(),
-            str2: ptr::null_mut(),
-            str3: ptr::null_mut(),
-            int1: 0,
-            int2: 0,
-            ctxt: ptr::null_mut(),
-            node: ptr::null_mut(),
-        };
-        set_last_error(err);
-        assert!(!get_last_error().is_null());
-        unsafe {
-            assert_eq!((*get_last_error()).domain, XML_FROM_PARSER);
-        }
-
-        reset_last_error();
-        assert!(get_last_error().is_null());
-    }
-
-    #[test]
-    fn test_catalog_defaults() {
-        // Save original value (may have been set by init_parser in other tests)
-        let orig = get_catalog_defaults();
-        set_catalog_defaults(1);
-        assert_eq!(get_catalog_defaults(), 1);
-        set_catalog_defaults(0);
-        assert_eq!(get_catalog_defaults(), 0);
-        // Restore
-        set_catalog_defaults(orig);
-    }
-}

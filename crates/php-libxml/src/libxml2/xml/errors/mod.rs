@@ -1838,7 +1838,7 @@ mod tests {
 
             // SAFETY: The callback writes to captured_ptr which lives on the stack
             // for the duration of this test.
-            fn test_handler(ctx: *mut c_void, _err: *const _xmlError) {
+            extern "C" fn test_handler(ctx: *mut c_void, _err: *const _xmlError) {
                 // SAFETY: ctx is valid for the test duration.
                 unsafe {
                     let captured = &mut *(ctx as *mut c_int);

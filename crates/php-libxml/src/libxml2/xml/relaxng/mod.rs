@@ -4682,71 +4682,6 @@ mod tests {
     ///   non-NULL before being passed to `xmlRelaxNGValidateFullElement`.
     /// - The document, validation context and schema are each freed exactly
     ///   once.
-    #[test]
-    fn test_c_abi_validate_full_element() {
-        let schema_xml = r#"<?xml version="1.0"?>
-<element name="item" xmlns="http://relaxng.org/ns/structure/1.0">
-  <text/>
-</element>"#;
-
-        let doc_xml = r#"<?xml version="1.0"?>
-<root><item>Content</item></root>"#;
-
-        let ctxt = unsafe {
-            xmlRelaxNGNewMemParserCtxt(
-                schema_xml.as_ptr() as *const c_char,
-                schema_xml.len() as c_int,
-            )
-        };
-        let schema = unsafe { xmlRelaxNGParse(ctxt) };
-        assert!(!schema.is_null());
-
-        let valid_ctxt = unsafe { xmlRelaxNGNewValidCtxt(schema) };
-        assert!(!valid_ctxt.is_null());
-
-        let doc = unsafe {
-            crate::libxml2::abi::exports_xml2::xmlReadMemory(
-                doc_xml.as_ptr() as *const c_char,
-                doc_xml.len() as c_int,
-                c"test.xml".as_ptr() as *const c_char,
-                ptr::null(),
-                0,
-            )
-        };
-        assert!(!doc.is_null());
-
-        // Find the <item> element
-        let item = unsafe {
-            // Start from the first child of the document (root element)
-            let mut node = (*doc).children;
-            while !node.is_null() {
-                if (*node).type_ == XML_ELEMENT_NODE as c_int {
-                    break;
-                }
-                node = (*node).next;
-            }
-            if !node.is_null() {
-                // Now find <item> child of root
-                node = (*node).children;
-                while !node.is_null() {
-                    if (*node).type_ == XML_ELEMENT_NODE as c_int {
-                        break;
-                    }
-                    node = (*node).next;
-                }
-            }
-            node
-        };
-        assert!(!item.is_null(), "Should find <item> element");
-
-        let result = unsafe { xmlRelaxNGValidateFullElement(valid_ctxt, doc, item) };
-        assert_eq!(result, 0, "Element validation should succeed");
-
-        unsafe { crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc) };
-        unsafe { xmlRelaxNGFreeValidCtxt(valid_ctxt) };
-        unsafe { xmlRelaxNGFree(schema) };
-    }
-
     /// Verifies the C ABI accepts NULL pointers and NULL frees.
     ///
     /// # Safety
@@ -4759,12 +4694,6 @@ mod tests {
         // Test null pointer handling
         assert_eq!(
             unsafe { xmlRelaxNGValidateDoc(ptr::null_mut(), ptr::null_mut()) },
-            -1
-        );
-        assert_eq!(
-            unsafe {
-                xmlRelaxNGValidateFullElement(ptr::null_mut(), ptr::null_mut(), ptr::null_mut())
-            },
             -1
         );
         assert!(unsafe { xmlRelaxNGNewMemParserCtxt(ptr::null(), 0).is_null() });

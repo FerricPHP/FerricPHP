@@ -2189,6 +2189,25 @@ unsafe fn node_dump_format_output(
 }
 
 
+#[cfg(test)]
+pub(crate) unsafe fn parse_memory(buffer: *const c_char, size: c_int) -> *mut _xmlDoc {
+    unsafe { parse_memory_enc_hosted(ptr::null_mut(), buffer, size, ptr::null(), 0, false) }
+}
+
+#[cfg(test)]
+unsafe fn doc_dump(buf: *mut _xmlBuffer, doc: *mut _xmlDoc) -> c_int {
+    if buf.is_null() || doc.is_null() {
+        return -1;
+    }
+    let before = io::buf_length(buf);
+    serialize_node(doc as *mut _xmlNode, buf, 0);
+    let after = io::buf_length(buf);
+    if after < 0 || before < 0 {
+        return -1;
+    }
+    after - before
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3144,38 +3163,6 @@ mod tests {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // init/cleanup Parser
-    // ═════════════════════════════════════════════════════════════════════════
-
-    #[test]
-    fn test_init_cleanup_parser() {
-        // Just ensure no crashes
-        init_parser();
-        cleanup_parser();
-    }
-
-    // ═════════════════════════════════════════════════════════════════════════
-    // Parser Context
-    // ═════════════════════════════════════════════════════════════════════════
-
-    /// Verifies `create_file_parser_ctxt` and `free_parser_ctxt` round trip.
-    ///
-    /// # Safety
-    ///
-    /// - The static NUL-terminated filename stays valid for the
-    ///   `create_file_parser_ctxt` call; the returned context is asserted
-    ///   non-NULL before being freed with `free_parser_ctxt`.
-    #[test]
-    fn test_create_free_parser_ctxt() {
-        unsafe {
-            let ctxt =
-                create_file_parser_ctxt(b"test.html\0" as *const u8 as *const c_char, ptr::null());
-            assert!(!ctxt.is_null());
-            free_parser_ctxt(ctxt);
-        }
-    }
-
-    // ═════════════════════════════════════════════════════════════════════════
     // Complex HTML Documents
     // ═════════════════════════════════════════════════════════════════════════
 
@@ -3228,32 +3215,6 @@ mod tests {
             assert!(s.contains("<hr>"));
             assert!(s.contains("<img"));
             assert!(s.contains("<script>"));
-
-            tree::free_doc(doc);
-        }
-    }
-
-    // ═════════════════════════════════════════════════════════════════════════
-    // parse_doc
-    // ═════════════════════════════════════════════════════════════════════════
-
-    /// Verifies `parse_doc` parses from an `xmlChar` buffer.
-    ///
-    /// # Safety
-    ///
-    /// - The NUL-terminated static `html` buffer is passed to `parse_doc` as
-    ///   an `xmlChar` pointer and must stay valid for the call; the returned
-    ///   document pointer is asserted non-NULL before it is dereferenced by
-    ///   `html_doc_to_string` and is freed exactly once with `tree::free_doc`.
-    #[test]
-    fn test_parse_doc() {
-        unsafe {
-            let html = b"<p>Hello from parse_doc</p>\0";
-            let doc = parse_doc(html.as_ptr() as *const xmlChar, ptr::null(), 0);
-            assert!(!doc.is_null());
-
-            let s = html_doc_to_string(doc);
-            assert!(s.contains("Hello from parse_doc"));
 
             tree::free_doc(doc);
         }

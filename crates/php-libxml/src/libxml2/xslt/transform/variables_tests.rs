@@ -37,7 +37,7 @@ include!("depth_table.rs");
 /// # Safety
 ///
 /// `error` is NULL or a live error record.
-pub(super) unsafe fn keep(_: *mut c_void, error: *const _xmlError) {
+pub(super) unsafe extern "C" fn keep(_: *mut c_void, error: *const _xmlError) {
     if !error.is_null() && !(*error).message.is_null() {
         captured(std::ffi::CStr::from_ptr((*error).message).to_bytes());
     }

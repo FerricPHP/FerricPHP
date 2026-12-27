@@ -5858,7 +5858,7 @@ mod tests {
             let mut captured: Vec<u8> = Vec::new();
             let captured_ptr = &mut captured as *mut Vec<u8> as *mut c_void;
 
-            unsafe fn record(ctx: *mut c_void, msg: *const c_char) {
+            unsafe extern "C" fn record(ctx: *mut c_void, msg: *const c_char) {
                 if msg.is_null() {
                     return;
                 }
@@ -5879,9 +5879,9 @@ mod tests {
             // so the generic channel is the delivery target.
             (*ctxt).error = None;
 
-            let comp = crate::libxml2::xml::xpath::exports::xmlXPathCtxtCompile(
-                ctxt,
+            let comp = super::xmlXPathEvalExpression(
                 c"**".as_ptr() as *const crate::libxml2::abi::types::xmlChar,
+                ctxt,
             );
             assert!(comp.is_null(), "`**` must fail to compile");
 
@@ -5898,7 +5898,7 @@ mod tests {
     }
 
     /// Structured XPath errors as (code, message), for the context-list test.
-    unsafe fn xpath_error_sink(
+    unsafe extern "C" fn xpath_error_sink(
         data: *mut core::ffi::c_void,
         err: *const crate::libxml2::abi::structs::_xmlError,
     ) {
@@ -6061,7 +6061,7 @@ mod tests {
 
             /// Mirrors PHP's dom_xpath_ext_fetch_intern: read the function
             /// identity the invoker set on the context.
-            unsafe fn capture_identity(ctxt: *mut core::ffi::c_void, _nargs: c_int) {
+            unsafe extern "C" fn capture_identity(ctxt: *mut core::ffi::c_void, _nargs: c_int) {
                 let pc = ctxt as *mut XmlXPathParserContext;
                 let ctx = (*pc).context;
                 assert!(!ctx.is_null());
@@ -6138,7 +6138,7 @@ mod tests {
         use core::ffi::{c_char, c_int, c_void};
         let _guard = crate::libxml2::xml::globals::ERROR_HANDLER_TEST_LOCK.lock();
         unsafe {
-            unsafe fn discard(_ctx: *mut c_void, _msg: *const c_char) {}
+            unsafe extern "C" fn discard(_ctx: *mut c_void, _msg: *const c_char) {}
             super::xmlSetGenericErrorFunc(
                 core::ptr::null_mut(),
                 Some(discard as xmlGenericErrorFunc),
@@ -6214,12 +6214,12 @@ mod tests {
         let _guard = crate::libxml2::xml::globals::ERROR_HANDLER_TEST_LOCK.lock();
         unsafe {
             // The generic channel is called as `channel(ctx, "%s", msg)`.
-            unsafe fn generic(ctx: *mut c_void, fmt: *const c_char, msg: *const c_char) {
+            unsafe extern "C" fn generic(ctx: *mut c_void, fmt: *const c_char, msg: *const c_char) {
                 let out = &mut *(ctx as *mut Vec<Vec<u8>>);
                 assert_eq!(std::ffi::CStr::from_ptr(fmt).to_bytes(), b"%s");
                 out.push(std::ffi::CStr::from_ptr(msg).to_bytes().to_vec());
             }
-            unsafe fn structured(ctx: *mut c_void, err: *const _xmlError) {
+            unsafe extern "C" fn structured(ctx: *mut c_void, err: *const _xmlError) {
                 let out = &mut *(ctx as *mut Vec<(c_int, Vec<u8>)>);
                 let msg = std::ffi::CStr::from_ptr((*err).message).to_bytes().to_vec();
                 out.push(((*err).code, msg));

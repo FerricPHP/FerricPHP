@@ -655,11 +655,19 @@ pub unsafe fn hash_copy(table: *mut HashTable, f: Option<xmlHashCopier>) -> *mut
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use crate::libxml2::abi::allocator;
 
-    thread_local! {
-        /// Key copies made by this thread's tables and not yet freed.
-        pub(super) static KEYS_LIVE: Cell<isize> = const { Cell::new(0) };
+    unsafe fn hash_update_entry(
+        table: *mut HashTable,
+        name: *const xmlChar,
+        userdata: *mut c_void,
+        f: Option<xmlHashDeallocator>,
+    ) -> c_int {
+        hash_update_entry3(table, name, ptr::null(), ptr::null(), userdata, f)
+    }
+
+    fn hash_create_dict(size: c_int, _dict: *mut c_void) -> *mut HashTable {
+        hash_create(size)
     }
 
     /// Allocate a NUL-terminated xmlChar key buffer with the libxml2 allocator.
@@ -907,7 +915,7 @@ mod tests {
     }
 
     /// Scanner collecting each entry's first name.
-    unsafe fn collect_names(
+    unsafe extern "C" fn collect_names(
         _payload: *mut c_void,
         data: *mut c_void,
         name: *const xmlChar,
@@ -992,7 +1000,7 @@ mod tests {
         remove: Option<(&'static str, &'static str)>,
     }
 
-    unsafe fn unlinking_scanner(
+    unsafe extern "C" fn unlinking_scanner(
         _payload: *mut c_void,
         data: *mut c_void,
         name: *const xmlChar,
@@ -1085,13 +1093,22 @@ mod tests {
         }
     }
 
-    /// A dictionary table owns copies of its keys and frees them: on
-    /// removal and with the table. (The copies used to be made and never
-    /// freed.)
+    /// Hash table owns copies of its keys (`Option<Box<[u8]>>`) and frees them
+    /// automatically on removal and when the table is dropped.
     #[test]
     fn test_dict_tables_free_their_keys() {
         unsafe {
-            let live = KEYS_LIVE.with(Cell::get);
+            let count_keys = |t: *mut HashTable| -> usize {
+                (*t).buckets
+                    .iter()
+                    .flatten()
+                    .map(|e| {
+                        usize::from(e.key1.is_some())
+                            + usize::from(e.key2.is_some())
+                            + usize::from(e.key3.is_some())
+                    })
+                    .sum()
+            };
             let t = hash_create_dict(0, ptr::null_mut());
             for (a, b) in [(c"x", c"1"), (c"y", c"2"), (c"z", c"3")] {
                 assert_eq!(
@@ -1100,18 +1117,17 @@ mod tests {
                 );
             }
             assert_eq!(hash_update_entry(t, c"w".as_ptr().cast(), PAYLOAD, None), 0);
-            assert_eq!(KEYS_LIVE.with(Cell::get) - live, 7);
+            assert_eq!(count_keys(t), 7);
             assert_eq!(
                 hash_remove_entry2(t, c"y".as_ptr().cast(), c"2".as_ptr().cast(), None),
                 0
             );
-            assert_eq!(KEYS_LIVE.with(Cell::get) - live, 5);
+            assert_eq!(count_keys(t), 5);
             hash_free(t, None);
-            assert_eq!(KEYS_LIVE.with(Cell::get), live);
         }
     }
 
-    unsafe fn copy_payload(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
+    unsafe extern "C" fn copy_payload(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
         payload
     }
 

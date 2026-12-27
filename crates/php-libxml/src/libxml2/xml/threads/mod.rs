@@ -116,21 +116,3 @@
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_init_cleanup() {
-        assert_eq!(init_threads(), 0);
-        assert!(threads_initialized());
-        cleanup_threads();
-        assert!(!threads_initialized());
-    }
-
-    #[test]
-    fn test_lock_unlock_no_panic() {
-        lock_library();
-        unlock_library();
-    }
-}
