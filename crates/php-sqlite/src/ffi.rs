@@ -2495,19 +2495,30 @@ impl Connection {
                 Ok(None)
             }
             Some(SchemaChange::Texts(change)) if change.edits() => {
-                Ok(self.schema_texts(change.database.as_deref()))
+                let before = self.schema_texts(change.database.as_deref(), false);
+                Ok(before.map(|all| all.into_iter().map(|(_, object)| object).collect()))
             }
             Some(SchemaChange::Texts(_)) => Ok(Some(Vec::new())),
         }
     }
 
-    /// The objects of a database that have a text.
-    fn schema_texts(&self, database: Option<&str>) -> Option<Vec<texts::Object>> {
+    /// The objects of a database that have a text, with their rowids; or the
+    /// `last` one only.
+    fn schema_texts(
+        &self,
+        database: Option<&str>,
+        last: bool,
+    ) -> Option<Vec<(tc::Value, texts::Object)>> {
         let conn = self.engine()?;
         let database = compat::quoted(database.unwrap_or("main"));
+        let which = if last {
+            "ORDER BY rowid DESC LIMIT 1"
+        } else {
+            "WHERE sql IS NOT NULL"
+        };
         let mut stmt = conn
             .prepare_internal(format!(
-                "SELECT type, name, sql FROM {database}.sqlite_schema WHERE sql IS NOT NULL"
+                "SELECT type, name, sql, rowid FROM {database}.sqlite_schema {which}"
             ))
             .ok()?;
         let mut all = Vec::new();
@@ -2526,20 +2537,22 @@ impl Connection {
             return;
         };
         let database = change.database.as_deref();
-        let Some(now) = self.schema_texts(database) else {
+        // What was made is the last object: a schema of many statements would
+        // be read again and again otherwise.
+        let Some(now) = self.schema_texts(database, !change.edits()) else {
             return;
         };
         let update = format!(
-            "UPDATE {}.sqlite_schema SET sql = ?1 WHERE type = ?2 AND name = ?3",
+            "UPDATE {}.sqlite_schema SET sql = ?1 WHERE rowid = ?2 AND name = ?3",
             compat::quoted(database.unwrap_or("main"))
         );
         let writes: Vec<(String, Vec<tc::Value>)> = now
             .into_iter()
-            .filter_map(|[kind, name, sql]| {
+            .filter_map(|(rowid, [kind, name, sql])| {
                 let own = change.text(&kind, &name, before)?;
                 (own != sql && texts::same(&own, &sql)).then(|| {
-                    let values = [own, kind, name].map(tc::Value::build_text);
-                    (update.clone(), values.to_vec())
+                    let [own, name] = [own, name].map(tc::Value::build_text);
+                    (update.clone(), vec![own, rowid, name])
                 })
             })
             .collect();
