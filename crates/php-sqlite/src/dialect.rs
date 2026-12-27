@@ -421,6 +421,12 @@ impl Rules {
         self.functions.borrow().contains_key(name)
     }
 
+    /// Whether the application has a function of this name for `count`
+    /// arguments.
+    pub fn takes(&self, name: &str, count: usize) -> bool {
+        self.function(name, count).is_some()
+    }
+
     /// The functions of this name, if one of them takes `count` arguments.
     fn function(&self, name: &str, count: usize) -> Option<Overloads> {
         let functions = self.functions.borrow();
@@ -834,6 +840,7 @@ impl Dialect for PhpDialect {
                 "sqlite_compileoption_get",
                 "__ferric_cast_text",
                 "__ferric_blob_to_text",
+                "__ferric_text_to_blob",
             ]
             .into_iter()
             .find(|n| name.eq_ignore_ascii_case(n)),
@@ -957,6 +964,12 @@ impl Dialect for PhpDialect {
             }),
             ("__ferric_blob_to_text", [v]) => Ok(match v {
                 tc::Value::Blob(b) => tc::Value::build_text(rawtext::encode_bytes(b).into_owned()),
+                other => other.clone(),
+            }),
+            ("__ferric_text_to_blob", [v]) => Ok(match v {
+                tc::Value::Text(t) if rawtext::has_sentinel_bytes(t.as_str().as_bytes()) => {
+                    tc::Value::Blob(rawtext::decode_str(t.as_str()).into_owned())
+                }
                 other => other.clone(),
             }),
             ("__ferric_concat", [a, b]) => {

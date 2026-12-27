@@ -1380,7 +1380,7 @@ fn arg_value(v: &tc::Value) -> ArgValue {
 
 /// `bytes` as an engine `TEXT` value, preserving arbitrary non-UTF-8 bytes
 /// losslessly via [`crate::rawtext`].
-fn text_value(bytes: &[u8]) -> tc::Value {
+pub(crate) fn text_value(bytes: &[u8]) -> tc::Value {
     tc::Value::build_text(crate::rawtext::encode_bytes(bytes).into_owned())
 }
 

@@ -1,0 +1,111 @@
+create table b(id integer primary key, v blob, n)
+insert into b(v, n) values(x'61ff62', 1), (x'c3a9', 2.5), (x'00ff', null), ('é', 'x'), (12, x'39')
+select bytes(cast(v as text), cast(n as text)) from b
+  ["string:61ff62,string:31"]
+  ["string:c3a9,string:322e35"]
+  ["string:00ff,NULL:"]
+  ["string:c3a9,string:78"]
+  ["string:3132,string:39"]
+select hex(cast(v as text)), hex(cast(n as char(5))) from b
+  ["61FF62", "31"]
+  ["C3A9", "322E35"]
+  ["00FF", ""]
+  ["C3A9", "78"]
+  ["3132", "39"]
+select joined(cast(v as text)) from b
+  ["61ff62c3a900ffc3a93132"]
+select regexp('^a\xFFb$', cast(v as text)) from b
+  [1]
+  [0]
+  [0]
+  [0]
+  [0]
+select cast(v as text) regexp 'a.b' from b
+  [1]
+  [0]
+  [0]
+  [0]
+  [0]
+select hex((cast(x'e9' as text))), hex(coalesce(null, cast(x'e9' as text))), hex(ifnull(cast(x'e9' as varchar), 1)), hex(cast(x'e9' as text) collate nocase)
+  ["E9", "E9", "E9", "E9"]
+select hex(case when 1 then cast(x'e9' as text) else 'a' end), hex(cast(cast(x'e9' as text) as blob))
+  ["E9", "E9"]
+select id from b where bytes(cast(v as text)) = 'string:61ff62'
+  [1]
+select cast(v as text) from b
+  [x'61ff62']
+  ["é"]
+  [x'00ff']
+  ["é"]
+  ["12"]
+select cast(v as text) as t from b where id = 1
+  [x'61ff62']
+select cast(n as text), cast(n as clob) from b
+  ["1", "1"]
+  ["2.5", "2.5"]
+  [null, null]
+  ["x", "x"]
+  ["9", "9"]
+select distinct cast(v as text) from b where v < x'62'
+  [x'61ff62']
+  [x'00ff']
+  ["é"]
+  ["12"]
+select cast(id as text) as t from b where t = 5
+  ["5"]
+select cast(id as text) as t from b where 5 = t
+  ["5"]
+select cast(id as text) as t from b group by id having t = 5
+  ["5"]
+select id from b where cast(id as text) = 5
+  [5]
+select t = 5 from (select cast(id as text) as t from b) where t > 4
+  [1]
+select cast(id as text) t from b where exists (select 1 where t = 5)
+  ["5"]
+select length(cast(x'c3a9ff' as text)), hex(substr(cast(x'c3a9ff' as text), 1, 1)), typeof(cast(x'c3a9' as text)), typeof(cast(12 as text))
+  [2, "C3A9", "text", "text"]
+-- stored
+create table s(a text, b, c integer, d varchar(9))
+insert into s values(cast(x'ff61' as text), cast('é' as text), cast('12' as text), cast(1.50 as text))
+insert into s(a, b) select cast(v as text), cast(id as text) from b order by id
+update s set d = cast(x'fe' as text) where a = 'é'
+select a, b, c, d, typeof(b), typeof(c), typeof(d) from s where rowid <> 5
+  [x'ff61', "é", 12, "1.5", "text", "integer", "text"]
+  [x'61ff62', "1", null, null, "text", "null", "null"]
+  ["é", "2", null, x'fe', "text", "null", "text"]
+  [x'00ff', "3", null, null, "text", "null", "null"]
+  ["12", "5", null, null, "text", "null", "null"]
+insert into s(a) values(cast(x'fd' as text)) returning hex(a)
+  ["FD"]
+create table made as select cast(id as text) as t, cast(v as text) as v from b where id = 4
+select sql from sqlite_schema where name = 'made'
+  ["CREATE TABLE made(t TEXT,v TEXT)"]
+select t, v from made where t = 4
+  ["4", "é"]
+-- names
+cast(v as text)
+CAST( v  AS TEXT )
+hex(cast(v as text))
+bytes( cast(v as text) )
+x y
+(cast(v as text))
+-- indexes on expressions
+create table i(a)
+create unique index i1 on i(hex(cast(a as text)))
+insert into i values('a')
+insert into i values('a') on conflict(hex(cast(a as text))) do update set a = 'b'
+select a from i where hex(cast(a as text)) = '62'
+  ["b"]
+create view w as select cast(v as text) as v, hex(cast(id as text)) as h from b
+select h from w
+  ["31"]
+  ["32"]
+  ["33"]
+  ["34"]
+  ["35"]
+create trigger tr after insert on i begin insert into s(a, b) values('from', cast(new.a as text)); end
+insert into i values(x'6263')
+select b, typeof(b) from s where a = 'from'
+  ["bc", "text"]
+[x'636166e9', "636166E9"]

@@ -42,6 +42,7 @@ macro_rules! gaps {
 
 gaps! {
     // Rows changed, lost or read wrongly, and what the application relies on for safety.
+    cast_to_function,
     cast_keeps_bytes,
     function_results_keep_bytes,
     bytes_are_text,
@@ -80,6 +81,7 @@ gaps! {
     collation_in_schema,
     collation_distinct,
     collation_not_used,
+    collation_inside,
     utf16_database,
     long_conditions,
     foreign_key_in_other_order,

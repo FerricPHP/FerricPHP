@@ -843,6 +843,15 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
 /// A collation nothing is compared with may be unknown: `SQLite` looks for it
 /// only when it needs it. The engine always does, so it gets another one.
 fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
+    /// Of two collations of one value only the outer one counts.
+    struct Inside<'a>(&'a Rules);
+    impl Visit for Inside<'_> {
+        fn expr(&mut self, e: &mut Expr) {
+            if let Expr::Collate(inner, _) = e {
+                unused_collations(inner, self.0);
+            }
+        }
+    }
     struct Unknown<'a>(&'a Rules, Option<String>);
     impl Visit for Unknown<'_> {
         fn expr(&mut self, e: &mut Expr) {
@@ -876,23 +885,12 @@ fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
                     let ResultColumn::Expr(e, _) = c else {
                         continue;
                     };
-                    let mut e = &mut **e;
-                    loop {
-                        e = match e {
-                            Expr::Parenthesized(one) if one.len() == 1 => &mut one[0],
-                            Expr::Collate(inner, collation) => {
-                                if !rules.has_collation(collation.as_str()) {
-                                    *collation = Name::exact("BINARY".to_string());
-                                }
-                                inner
-                            }
-                            _ => break,
-                        };
-                    }
+                    unused_collations(e, rules);
                 }
             }
         }
     }
+    visit(stmt, &mut Inside(rules));
     let mut unknown = Unknown(rules, None);
     visit(stmt, &mut unknown);
     unknown.1.map_or(Ok(()), |name| {
@@ -900,15 +898,52 @@ fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
     })
 }
 
-/// Rewrites `CAST(x AS TEXT)`, `a || b`, and `group_concat(x)` in queries/DML
-/// so arbitrary non-UTF-8 bytes in BLOBs or TEXT are preserved losslessly via
-/// [`crate::rawtext`].
+/// Gives `e` a collation the engine knows where its own isn't used.
+fn unused_collations(mut e: &mut Expr, rules: &Rules) {
+    loop {
+        e = match e {
+            Expr::Parenthesized(one) if one.len() == 1 => &mut one[0],
+            Expr::Collate(inner, collation) => {
+                if !rules.has_collation(collation.as_str()) {
+                    *collation = Name::exact("BINARY".to_string());
+                }
+                inner
+            }
+            _ => return,
+        };
+    }
+}
+
+/// Rewrites `CAST(x AS TEXT)`, `CAST(x AS BLOB)`, `a || b`, and `group_concat(x)`
+/// in queries/DML so arbitrary non-UTF-8 bytes in BLOBs or TEXT are preserved
+/// losslessly via [`crate::rawtext`] while keeping `CAST` affinity and ON CONFLICT
+/// index expressions intact.
 fn rewrite_raw_text_exprs(stmt: &mut Stmt) {
     if !matches!(
         stmt,
-        Stmt::Select(_) | Stmt::Insert { .. } | Stmt::Update(_) | Stmt::Delete { .. }
+        Stmt::Select(_)
+            | Stmt::Insert { .. }
+            | Stmt::Update(_)
+            | Stmt::Delete { .. }
+            | Stmt::CreateTable {
+                body: CreateTableBody::AsSelect(_),
+                ..
+            }
     ) {
         return;
+    }
+    // Preserve ON CONFLICT index-target expressions verbatim so expression indexes still match.
+    let mut indexes = Vec::new();
+    if let Stmt::Insert {
+        body: InsertBody::Select(_, upsert),
+        ..
+    } = stmt
+    {
+        let mut next = upsert.as_deref_mut();
+        while let Some(u) = next {
+            indexes.push(u.index.take());
+            next = u.next.as_deref_mut();
+        }
     }
     struct RawTextRewriter;
     impl Visit for RawTextRewriter {
@@ -917,39 +952,24 @@ fn rewrite_raw_text_exprs(stmt: &mut Stmt) {
                 Expr::Cast {
                     expr,
                     type_name: Some(ty),
-                } => {
+                } if !ty.is_array() => {
                     let up = ty.name.to_ascii_uppercase();
-                    if up.contains("CHAR") || up.contains("CLOB") || up.contains("TEXT") {
-                        let inner = std::mem::replace(expr, Box::new(Expr::Literal(Literal::Null)));
-                        *e = Expr::FunctionCall {
-                            schema_expr: tc::ast::SchemaExprCall(None),
-                            name: Name::exact("__ferric_cast_text".to_string()),
-                            distinctness: None,
-                            args: vec![inner],
-                            order_by: Vec::new(),
-                            within_group: Vec::new(),
-                            filter_over: FunctionTail {
-                                filter_clause: None,
-                                over_clause: None,
-                            },
-                        };
+                    if !up.contains("INT") {
+                        if up.contains("CHAR") || up.contains("CLOB") || up.contains("TEXT") {
+                            let inner =
+                                std::mem::replace(expr, Box::new(Expr::Literal(Literal::Null)));
+                            *expr = Box::new(function_call("__ferric_blob_to_text", vec![inner]));
+                        } else if up.contains("BLOB") {
+                            let inner =
+                                std::mem::replace(expr, Box::new(Expr::Literal(Literal::Null)));
+                            *expr = Box::new(function_call("__ferric_text_to_blob", vec![inner]));
+                        }
                     }
                 }
                 Expr::Binary(lhs, Operator::Concat, rhs) => {
                     let a = std::mem::replace(lhs, Box::new(Expr::Literal(Literal::Null)));
                     let b = std::mem::replace(rhs, Box::new(Expr::Literal(Literal::Null)));
-                    *e = Expr::FunctionCall {
-                        schema_expr: tc::ast::SchemaExprCall(None),
-                        name: Name::exact("__ferric_concat".to_string()),
-                        distinctness: None,
-                        args: vec![a, b],
-                        order_by: Vec::new(),
-                        within_group: Vec::new(),
-                        filter_over: FunctionTail {
-                            filter_clause: None,
-                            over_clause: None,
-                        },
-                    };
+                    *e = function_call("__ferric_concat", vec![a, b]);
                 }
                 Expr::FunctionCall { name, args, .. }
                     if name.as_str().eq_ignore_ascii_case("group_concat")
@@ -958,18 +978,7 @@ fn rewrite_raw_text_exprs(stmt: &mut Stmt) {
                     for arg in args.iter_mut() {
                         let inner =
                             std::mem::replace(arg, Box::new(Expr::Literal(Literal::Null)));
-                        *arg = Box::new(Expr::FunctionCall {
-                            schema_expr: tc::ast::SchemaExprCall(None),
-                            name: Name::exact("__ferric_blob_to_text".to_string()),
-                            distinctness: None,
-                            args: vec![inner],
-                            order_by: Vec::new(),
-                            within_group: Vec::new(),
-                            filter_over: FunctionTail {
-                                filter_clause: None,
-                                over_clause: None,
-                            },
-                        });
+                        *arg = Box::new(function_call("__ferric_blob_to_text", vec![inner]));
                     }
                 }
                 _ => {}
@@ -977,6 +986,20 @@ fn rewrite_raw_text_exprs(stmt: &mut Stmt) {
         }
     }
     visit(stmt, &mut RawTextRewriter);
+    if !indexes.is_empty() {
+        if let Stmt::Insert {
+            body: InsertBody::Select(_, upsert),
+            ..
+        } = stmt
+        {
+            let mut next = upsert.as_deref_mut();
+            for index in indexes {
+                let Some(u) = next else { break };
+                u.index = index;
+                next = u.next.as_deref_mut();
+            }
+        }
+    }
 }
 
 fn is_builtin_collation(name: &str) -> bool {
@@ -1886,6 +1909,22 @@ impl Words {
     }
 }
 
+#[allow(clippy::vec_box)] // what the tree has
+fn function_call(name: &str, args: Vec<Box<Expr>>) -> Expr {
+    Expr::FunctionCall {
+        name: Name::exact(name.to_string()),
+        distinctness: None,
+        args,
+        order_by: Vec::new(),
+        within_group: Vec::new(),
+        filter_over: FunctionTail {
+            filter_clause: None,
+            over_clause: None,
+        },
+        schema_expr: SchemaExprCall::default(),
+    }
+}
+
 /// `x MATCH y` is `match(y, x)`, which the engine only has for its own
 /// index, and `x REGEXP y` is a function `SQLite` doesn't have.
 struct Operators {
@@ -1909,18 +1948,7 @@ impl Visit for Operators {
             LikeOperator::Match => {
                 let mut args = vec![std::mem::take(rhs), std::mem::take(lhs)];
                 args.extend(escape.take());
-                let call = Expr::FunctionCall {
-                    name: Name::exact("match".to_string()),
-                    distinctness: None,
-                    args,
-                    order_by: Vec::new(),
-                    within_group: Vec::new(),
-                    filter_over: FunctionTail {
-                        filter_clause: None,
-                        over_clause: None,
-                    },
-                    schema_expr: SchemaExprCall::default(),
-                };
+                let call = function_call("match", args);
                 *e = if *not {
                     Expr::Unary(UnaryOperator::Not, Box::new(call))
                 } else {
