@@ -1,0 +1,583 @@
+count
+2
+2
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, string given
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, string given
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, string given
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, string given
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, int given
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, int given
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, float given
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, float given
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, null given
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, null given
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, true given
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, true given
+1
+1
+2
+2
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, string given
+ArgumentCountError: count() expects at least 1 argument, 0 given
+ValueError: count(): Argument #2 ($mode) must be either COUNT_NORMAL or COUNT_RECURSIVE
+strlen
+TypeError: strlen(): Argument #1 ($string) must be of type string, array given
+TypeError: strlen(): Argument #1 ($string) must be of type string, array given
+11
+11
+1
+1
+2
+2
+4
+4
+
+Deprecated: strlen(): Passing null to parameter #1 ($string) of type string is deprecated in main.php on line 12
+0
+
+Deprecated: strlen(): Passing null to parameter #1 ($string) of type string is deprecated in main.php on line 12
+0
+1
+1
+TypeError: strlen(): Argument #1 ($string) must be of type string, ArrayObject given
+TypeError: strlen(): Argument #1 ($string) must be of type string, ArrayObject given
+TypeError: strlen(): Argument #1 ($string) must be of type string, array given
+TypeError: strlen(): Argument #1 ($string) must be of type string, array given
+11
+ArgumentCountError: strlen() expects exactly 1 argument, 0 given
+ArgumentCountError: strlen() expects exactly 1 argument, 2 given
+current
+"x"
+"x"
+TypeError: current(): Argument #1 ($array) must be of type array, string given
+TypeError: current(): Argument #1 ($array) must be of type array, string given
+TypeError: current(): Argument #1 ($array) must be of type array, string given
+TypeError: current(): Argument #1 ($array) must be of type array, string given
+TypeError: current(): Argument #1 ($array) must be of type array, int given
+TypeError: current(): Argument #1 ($array) must be of type array, int given
+TypeError: current(): Argument #1 ($array) must be of type array, float given
+TypeError: current(): Argument #1 ($array) must be of type array, float given
+TypeError: current(): Argument #1 ($array) must be of type array, null given
+TypeError: current(): Argument #1 ($array) must be of type array, null given
+TypeError: current(): Argument #1 ($array) must be of type array, true given
+TypeError: current(): Argument #1 ($array) must be of type array, true given
+
+Deprecated: current(): Calling current() on an object is deprecated in main.php on line 12
+false
+
+Deprecated: current(): Calling current() on an object is deprecated in main.php on line 12
+false
+"x"
+"x"
+TypeError: current(): Argument #1 ($array) must be of type array, string given
+ArgumentCountError: current() expects exactly 1 argument, 0 given
+ArgumentCountError: current() expects exactly 1 argument, 2 given
+key
+"b"
+"b"
+TypeError: key(): Argument #1 ($array) must be of type array, string given
+TypeError: key(): Argument #1 ($array) must be of type array, string given
+TypeError: key(): Argument #1 ($array) must be of type array, string given
+TypeError: key(): Argument #1 ($array) must be of type array, string given
+TypeError: key(): Argument #1 ($array) must be of type array, int given
+TypeError: key(): Argument #1 ($array) must be of type array, int given
+TypeError: key(): Argument #1 ($array) must be of type array, float given
+TypeError: key(): Argument #1 ($array) must be of type array, float given
+TypeError: key(): Argument #1 ($array) must be of type array, null given
+TypeError: key(): Argument #1 ($array) must be of type array, null given
+TypeError: key(): Argument #1 ($array) must be of type array, true given
+TypeError: key(): Argument #1 ($array) must be of type array, true given
+
+Deprecated: key(): Calling key() on an object is deprecated in main.php on line 12
+null
+
+Deprecated: key(): Calling key() on an object is deprecated in main.php on line 12
+null
+"b"
+"b"
+TypeError: key(): Argument #1 ($array) must be of type array, string given
+ArgumentCountError: key() expects exactly 1 argument, 0 given
+ArgumentCountError: key() expects exactly 1 argument, 2 given
+array_key_first
+"b"
+"b"
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, string given
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, string given
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, string given
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, string given
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, int given
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, int given
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, float given
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, float given
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, null given
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, null given
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, true given
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, true given
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, ArrayObject given
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, ArrayObject given
+"b"
+"b"
+TypeError: array_key_first(): Argument #1 ($array) must be of type array, string given
+ArgumentCountError: array_key_first() expects exactly 1 argument, 0 given
+ArgumentCountError: array_key_first() expects exactly 1 argument, 2 given
+array_key_last
+"a"
+"a"
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, string given
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, string given
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, string given
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, string given
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, int given
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, int given
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, float given
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, float given
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, null given
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, null given
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, true given
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, true given
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, ArrayObject given
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, ArrayObject given
+"a"
+"a"
+TypeError: array_key_last(): Argument #1 ($array) must be of type array, string given
+ArgumentCountError: array_key_last() expects exactly 1 argument, 0 given
+ArgumentCountError: array_key_last() expects exactly 1 argument, 2 given
+is_array
+true
+true
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+true
+true
+false
+ArgumentCountError: is_array() expects exactly 1 argument, 0 given
+ArgumentCountError: is_array() expects exactly 1 argument, 2 given
+is_countable
+true
+true
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+true
+true
+true
+true
+false
+ArgumentCountError: is_countable() expects exactly 1 argument, 0 given
+ArgumentCountError: is_countable() expects exactly 1 argument, 2 given
+is_iterable
+true
+true
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+true
+true
+true
+true
+false
+ArgumentCountError: is_iterable() expects exactly 1 argument, 0 given
+ArgumentCountError: is_iterable() expects exactly 1 argument, 2 given
+gettype
+"array"
+"array"
+"string"
+"string"
+"string"
+"string"
+"integer"
+"integer"
+"double"
+"double"
+"NULL"
+"NULL"
+"boolean"
+"boolean"
+"object"
+"object"
+"array"
+"array"
+"string"
+ArgumentCountError: gettype() expects exactly 1 argument, 0 given
+ArgumentCountError: gettype() expects exactly 1 argument, 2 given
+intval
+1
+1
+0
+0
+0
+0
+65
+65
+-1
+-1
+0
+0
+1
+1
+
+Warning: Object of class ArrayObject could not be converted to int in main.php on line 12
+1
+
+Warning: Object of class ArrayObject could not be converted to int in main.php on line 12
+1
+1
+1
+0
+ArgumentCountError: intval() expects at least 1 argument, 0 given
+1
+floatval
+1
+1
+0
+0
+0
+0
+65
+65
+-1.5
+-1.5
+0
+0
+1
+1
+
+Warning: Object of class ArrayObject could not be converted to float in main.php on line 12
+1
+
+Warning: Object of class ArrayObject could not be converted to float in main.php on line 12
+1
+1
+1
+0
+ArgumentCountError: floatval() expects exactly 1 argument, 0 given
+ArgumentCountError: floatval() expects exactly 1 argument, 2 given
+boolval
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+false
+false
+true
+true
+true
+true
+true
+true
+true
+ArgumentCountError: boolval() expects exactly 1 argument, 0 given
+ArgumentCountError: boolval() expects exactly 1 argument, 2 given
+abs
+TypeError: abs(): Argument #1 ($num) must be of type int|float, array given
+TypeError: abs(): Argument #1 ($num) must be of type int|float, array given
+TypeError: abs(): Argument #1 ($num) must be of type int|float, string given
+TypeError: abs(): Argument #1 ($num) must be of type int|float, string given
+TypeError: abs(): Argument #1 ($num) must be of type int|float, string given
+TypeError: abs(): Argument #1 ($num) must be of type int|float, string given
+65
+65
+1.5
+1.5
+
+Deprecated: abs(): Passing null to parameter #1 ($num) of type int|float is deprecated in main.php on line 12
+0
+
+Deprecated: abs(): Passing null to parameter #1 ($num) of type int|float is deprecated in main.php on line 12
+0
+1
+1
+TypeError: abs(): Argument #1 ($num) must be of type int|float, ArrayObject given
+TypeError: abs(): Argument #1 ($num) must be of type int|float, ArrayObject given
+TypeError: abs(): Argument #1 ($num) must be of type int|float, array given
+TypeError: abs(): Argument #1 ($num) must be of type int|float, array given
+TypeError: abs(): Argument #1 ($num) must be of type int|float, string given
+ArgumentCountError: abs() expects exactly 1 argument, 0 given
+ArgumentCountError: abs() expects exactly 1 argument, 2 given
+ord
+TypeError: ord(): Argument #1 ($character) must be of type string, array given
+TypeError: ord(): Argument #1 ($character) must be of type string, array given
+
+Deprecated: ord(): Providing a string that is not one byte long is deprecated. Use ord($str[0]) instead in main.php on line 12
+104
+
+Deprecated: ord(): Providing a string that is not one byte long is deprecated. Use ord($str[0]) instead in main.php on line 12
+104
+113
+113
+
+Deprecated: ord(): Providing a string that is not one byte long is deprecated. Use ord($str[0]) instead in main.php on line 12
+54
+
+Deprecated: ord(): Providing a string that is not one byte long is deprecated. Use ord($str[0]) instead in main.php on line 12
+54
+
+Deprecated: ord(): Providing a string that is not one byte long is deprecated. Use ord($str[0]) instead in main.php on line 12
+45
+
+Deprecated: ord(): Providing a string that is not one byte long is deprecated. Use ord($str[0]) instead in main.php on line 12
+45
+
+Deprecated: ord(): Passing null to parameter #1 ($character) of type string is deprecated in main.php on line 12
+
+Deprecated: ord(): Providing an empty string is deprecated in main.php on line 12
+0
+
+Deprecated: ord(): Passing null to parameter #1 ($character) of type string is deprecated in main.php on line 12
+
+Deprecated: ord(): Providing an empty string is deprecated in main.php on line 12
+0
+49
+49
+TypeError: ord(): Argument #1 ($character) must be of type string, ArrayObject given
+TypeError: ord(): Argument #1 ($character) must be of type string, ArrayObject given
+TypeError: ord(): Argument #1 ($character) must be of type string, array given
+TypeError: ord(): Argument #1 ($character) must be of type string, array given
+
+Deprecated: ord(): Providing a string that is not one byte long is deprecated. Use ord($str[0]) instead in main.php on line 14
+104
+ArgumentCountError: ord() expects exactly 1 argument, 0 given
+ArgumentCountError: ord() expects exactly 1 argument, 2 given
+chr
+TypeError: chr(): Argument #1 ($codepoint) must be of type int, array given
+TypeError: chr(): Argument #1 ($codepoint) must be of type int, array given
+TypeError: chr(): Argument #1 ($codepoint) must be of type int, string given
+TypeError: chr(): Argument #1 ($codepoint) must be of type int, string given
+TypeError: chr(): Argument #1 ($codepoint) must be of type int, string given
+TypeError: chr(): Argument #1 ($codepoint) must be of type int, string given
+"A"
+"A"
+
+Deprecated: Implicit conversion from float -1.5 to int loses precision in main.php on line 12
+
+Deprecated: chr(): Providing a value not in-between 0 and 255 is deprecated, this is because a byte value must be in the [0, 255] interval. The value used will be constrained using % 256 in main.php on line 12
+null
+
+Deprecated: Implicit conversion from float -1.5 to int loses precision in main.php on line 12
+
+Deprecated: chr(): Providing a value not in-between 0 and 255 is deprecated, this is because a byte value must be in the [0, 255] interval. The value used will be constrained using % 256 in main.php on line 12
+null
+
+Deprecated: chr(): Passing null to parameter #1 ($codepoint) of type int is deprecated in main.php on line 12
+"\u0000"
+
+Deprecated: chr(): Passing null to parameter #1 ($codepoint) of type int is deprecated in main.php on line 12
+"\u0000"
+"\u0001"
+"\u0001"
+TypeError: chr(): Argument #1 ($codepoint) must be of type int, ArrayObject given
+TypeError: chr(): Argument #1 ($codepoint) must be of type int, ArrayObject given
+TypeError: chr(): Argument #1 ($codepoint) must be of type int, array given
+TypeError: chr(): Argument #1 ($codepoint) must be of type int, array given
+TypeError: chr(): Argument #1 ($codepoint) must be of type int, string given
+ArgumentCountError: chr() expects exactly 1 argument, 0 given
+ArgumentCountError: chr() expects exactly 1 argument, 2 given
+is_numeric
+false
+false
+false
+false
+false
+false
+true
+true
+true
+true
+false
+false
+false
+false
+false
+false
+false
+false
+false
+ArgumentCountError: is_numeric() expects exactly 1 argument, 0 given
+ArgumentCountError: is_numeric() expects exactly 1 argument, 2 given
+array_is_list
+false
+false
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, string given
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, string given
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, string given
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, string given
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, int given
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, int given
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, float given
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, float given
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, null given
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, null given
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, true given
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, true given
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, ArrayObject given
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, ArrayObject given
+false
+false
+TypeError: array_is_list(): Argument #1 ($array) must be of type array, string given
+ArgumentCountError: array_is_list() expects exactly 1 argument, 0 given
+ArgumentCountError: array_is_list() expects exactly 1 argument, 2 given
+[2,2,11,"x","b","b",3,2]
+["y","a","y","y"]
+[false,null]
+[1]
+[1,2]
+released
+~one ~two 2
+~three 0
+held
+~four 
+{"a":1,"0":3}
+{"0":1,"2":3}
+{"0":1,"2":3}
+[]
+{"0":1,"2":3}
+{"0":1,"2":2}
+[3]
+"--x--"
+"x  "
+"hello world.."
+"Hello World"
+"A-B c"
+{"a":[],"5":[]}
+{"1":1,"2":2,"3":3}
+"a<br \/>\nb"
+"a\\'b"
+"dlrow olleh"
+"hello\nworld"
+array_diff
+ArgumentCountError: array_diff() expects at least 1 argument, 0 given
+TypeError: array_diff(): Argument #1 ($array) must be of type array, null given
+TypeError: array_diff(): Argument #2 must be of type array, string given
+TypeError: array_diff(): Argument #1 ($array) must be of type array, string given
+TypeError: array_diff(): Argument #1 ($array) must be of type array, A\D given
+~array_diff []
+
+array_unique
+ArgumentCountError: array_unique() expects at least 1 argument, 0 given
+TypeError: array_unique(): Argument #1 ($array) must be of type array, null given
+TypeError: array_unique(): Argument #2 ($flags) must be of type int, string given
+TypeError: array_unique(): Argument #1 ($array) must be of type array, string given
+TypeError: array_unique(): Argument #1 ($array) must be of type array, A\D given
+~array_unique TypeError: array_unique(): Argument #2 ($flags) must be of type int, array given
+
+str_pad
+ArgumentCountError: str_pad() expects at least 2 arguments, 0 given
+ArgumentCountError: str_pad() expects at least 2 arguments, 1 given
+TypeError: str_pad(): Argument #1 ($string) must be of type string, array given
+"4 "
+TypeError: str_pad(): Argument #1 ($string) must be of type string, A\D given
+~str_pad TypeError: str_pad(): Argument #1 ($string) must be of type string, array given
+
+ucwords
+ArgumentCountError: ucwords() expects at least 1 argument, 0 given
+
+Deprecated: ucwords(): Passing null to parameter #1 ($string) of type string is deprecated in main.php on line 27
+""
+TypeError: ucwords(): Argument #1 ($string) must be of type string, array given
+"4"
+TypeError: ucwords(): Argument #1 ($string) must be of type string, A\D given
+~ucwords TypeError: ucwords(): Argument #1 ($string) must be of type string, array given
+
+array_combine
+ArgumentCountError: array_combine() expects exactly 2 arguments, 0 given
+ArgumentCountError: array_combine() expects exactly 2 arguments, 1 given
+TypeError: array_combine(): Argument #2 ($values) must be of type array, string given
+TypeError: array_combine(): Argument #1 ($keys) must be of type array, string given
+TypeError: array_combine(): Argument #1 ($keys) must be of type array, A\D given
+~array_combine ValueError: array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+
+nl2br
+ArgumentCountError: nl2br() expects at least 1 argument, 0 given
+
+Deprecated: nl2br(): Passing null to parameter #1 ($string) of type string is deprecated in main.php on line 27
+""
+TypeError: nl2br(): Argument #1 ($string) must be of type string, array given
+"4"
+TypeError: nl2br(): Argument #1 ($string) must be of type string, A\D given
+~nl2br TypeError: nl2br(): Argument #1 ($string) must be of type string, array given
+
+strrev
+ArgumentCountError: strrev() expects exactly 1 argument, 0 given
+
+Deprecated: strrev(): Passing null to parameter #1 ($string) of type string is deprecated in main.php on line 27
+""
+ArgumentCountError: strrev() expects exactly 1 argument, 2 given
+ArgumentCountError: strrev() expects exactly 1 argument, 2 given
+ArgumentCountError: strrev() expects exactly 1 argument, 2 given
+~strrev ArgumentCountError: strrev() expects exactly 1 argument, 2 given
+
+str_repeat
+ArgumentCountError: str_repeat() expects exactly 2 arguments, 0 given
+ArgumentCountError: str_repeat() expects exactly 2 arguments, 1 given
+TypeError: str_repeat(): Argument #1 ($string) must be of type string, array given
+"44"
+TypeError: str_repeat(): Argument #1 ($string) must be of type string, A\D given
+~str_repeat TypeError: str_repeat(): Argument #1 ($string) must be of type string, array given
+
+array_product
+ArgumentCountError: array_product() expects exactly 1 argument, 0 given
+TypeError: array_product(): Argument #1 ($array) must be of type array, null given
+ArgumentCountError: array_product() expects exactly 1 argument, 2 given
+ArgumentCountError: array_product() expects exactly 1 argument, 2 given
+ArgumentCountError: array_product() expects exactly 1 argument, 2 given
+~array_product ArgumentCountError: array_product() expects exactly 1 argument, 2 given
+
+trim
+ArgumentCountError: trim() expects at least 1 argument, 0 given
+
+Deprecated: trim(): Passing null to parameter #1 ($string) of type string is deprecated in main.php on line 27
+""
+TypeError: trim(): Argument #1 ($string) must be of type string, array given
+"4"
+TypeError: trim(): Argument #1 ($string) must be of type string, A\D given
+~trim TypeError: trim(): Argument #1 ($string) must be of type string, array given
+
+strtolower
+ArgumentCountError: strtolower() expects exactly 1 argument, 0 given
+
+Deprecated: strtolower(): Passing null to parameter #1 ($string) of type string is deprecated in main.php on line 27
+""
+ArgumentCountError: strtolower() expects exactly 1 argument, 2 given
+ArgumentCountError: strtolower() expects exactly 1 argument, 2 given
+ArgumentCountError: strtolower() expects exactly 1 argument, 2 given
+~strtolower ArgumentCountError: strtolower() expects exactly 1 argument, 2 given
+
+Exception: strrev(): Passing null to parameter #1 ($string) of type string is deprecated
+Exception: ucwords(): Passing null to parameter #1 ($string) of type string is deprecated
+Exception: strlen(): Passing null to parameter #1 ($string) of type string is deprecated
