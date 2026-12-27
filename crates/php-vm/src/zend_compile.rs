@@ -4644,6 +4644,16 @@ impl ZendCompile {
                 self.line = e.span.line;
                 Ok(self.delay_global_fetch(name, delayed, mode, e.span.line))
             }
+            // `unset($GLOBALS->name)` (`zend_compile_simple_var`, not
+            // delayed): `ZEND_FETCH_GLOBALS` into a `VAR`, an array, in which
+            // there is no property to unset.
+            _ if mode == FETCH_UNSET && is_globals_fetch(e) => {
+                self.line = e.span.line;
+                let (at, _) = self.emit_op(op::FETCH_GLOBALS, Znode::Unused, Znode::Unused, false);
+                let r = self.get_temporary_variable();
+                (self.ops[at].result_type, self.ops[at].result) = (crate::zend_op::IS_VAR, r);
+                Ok(Znode::Var(r))
+            }
             // `$$name` (delayed): the name compiled now, fetched in the
             // frame's symbol table.
             ExprKind::Var(VarName::Expr(name)) => {
@@ -8803,38 +8813,18 @@ impl ZendCompile {
                             index: Some(index),
                         } => {
                             // `zend_compile_dim` for `BP_VAR_UNSET` made
-                            // `ZEND_UNSET_DIM`: a deeper container fetched with
-                            // `ZEND_FETCH_DIM_UNSET`/`ZEND_FETCH_OBJ_UNSET` (an
-                            // auto global with `ZEND_FETCH_UNSET`).
-                            let cv = match &base.kind {
-                                ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
-                                    Znode::Cv(self.lookup_cv(&n.name))
-                                }
-                                // (`$this`: `ZEND_FETCH_THIS` into a `VAR`.)
-                                ExprKind::Var(VarName::Name(n))
-                                    if !is_auto_global(&n.name) && &*n.name != b"this" =>
-                                {
-                                    return Err(unsup())
-                                }
-                                ExprKind::Var(VarName::Expr(_)) => return Err(unsup()),
-                                _ => {
-                                    let mut delayed = Vec::new();
-                                    let var = self.delayed_compile_var_w(
-                                        base,
-                                        &mut delayed,
-                                        FETCH_UNSET,
-                                    )?;
-                                    let (dim, orig) = numeric_dim(self.compile_expr(index)?);
-                                    self.emit_delayed_w(delayed);
-                                    // (`zend_compile_dim`: the op keeps the
-                                    // line the offset's compile left.)
-                                    let (at, _) = self.emit_op(op::UNSET_DIM, var, dim, false);
-                                    self.numeric_dim_original(at, orig);
-                                    continue;
-                                }
-                            };
+                            // `ZEND_UNSET_DIM`: its container a compiled
+                            // variable, or fetched (delayed) with
+                            // `ZEND_FETCH_*_UNSET`: an element, a property,
+                            // `$$name`, an auto global.
+                            let mut delayed = Vec::new();
+                            let var =
+                                self.delayed_compile_var_w(base, &mut delayed, FETCH_UNSET)?;
                             let (dim, orig) = numeric_dim(self.compile_expr(index)?);
-                            let (at, _) = self.emit_op(op::UNSET_DIM, cv, dim, false);
+                            self.emit_delayed_w(delayed);
+                            // (The op keeps the line the offset's compile
+                            // left.)
+                            let (at, _) = self.emit_op(op::UNSET_DIM, var, dim, false);
                             self.numeric_dim_original(at, orig);
                         }
                         ExprKind::Prop {
@@ -8843,25 +8833,13 @@ impl ZendCompile {
                             nullsafe: false,
                         } => {
                             // `ZEND_UNSET_OBJ` of a compiled variable's or
-                            // `$this`'s property (a deeper container fetched
-                            // with `ZEND_FETCH_*_UNSET`, delayed): its name a
-                            // literal (three cache slots), or compiled after
-                            // the container (`$o->$name`).
+                            // `$this`'s property (any other container
+                            // fetched with `ZEND_FETCH_*_UNSET`, delayed): its
+                            // name a literal (three cache slots), or compiled
+                            // after the container (`$o->$name`).
                             let mut delayed = Vec::new();
-                            let var = match &object.kind {
-                                ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" => {
-                                    self.delayed_prop_container(object, &mut delayed, FETCH_UNSET)?
-                                }
-                                ExprKind::Var(VarName::Name(n))
-                                    if is_simple_cv(&n.name) && &*n.name != b"this" =>
-                                {
-                                    Znode::Cv(self.lookup_cv(&n.name))
-                                }
-                                ExprKind::Var(_) => return Err(unsup()),
-                                _ => {
-                                    self.delayed_prop_container(object, &mut delayed, FETCH_UNSET)?
-                                }
-                            };
+                            let var =
+                                self.delayed_prop_container(object, &mut delayed, FETCH_UNSET)?;
                             let key = match pname {
                                 php_parser::ast::MemberName::Ident(id) => {
                                     // (`zend_compile_expr` of the name.)
