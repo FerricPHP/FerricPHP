@@ -177,7 +177,7 @@ pub fn memnstr(haystack: &[u8], needle: &[u8]) -> Option<usize> {
             // last byte before comparing the whole needle.
             let (first, last) = (needle[0], needle[n - 1]);
             let end = haystack.len() - n;
-            let mut i = 0;
+            let (mut i, mut misses) = (0, 0);
             while i <= end {
                 i += find_byte(&haystack[i..=end], first)?;
                 // (The first and last bytes matched: only the bytes between
@@ -188,8 +188,73 @@ pub fn memnstr(haystack: &[u8], needle: &[u8]) -> Option<usize> {
                     return Some(i);
                 }
                 i += 1;
+                misses += 1;
+                // A first byte that is everywhere: a call for each costs
+                // more than looking at every sixteen bytes.
+                if misses == 4 && i < 256 {
+                    let mut found = None;
+                    let rest = match_blocks(haystack, needle, i, |at| {
+                        found = Some(at);
+                        false
+                    });
+                    if found.is_some() {
+                        return found;
+                    }
+                    i = rest;
+                }
             }
             None
+        }
+    }
+}
+
+/// Looks at sixteen positions of `hay` at a time from `at` on for `needle`
+/// (two bytes or more), by its first and last byte. `f` gets each match that
+/// starts after the one before ended and says whether to go on. Returns where
+/// the rest, too short for a step, starts.
+#[inline]
+fn match_blocks(
+    hay: &[u8],
+    needle: &[u8],
+    mut at: usize,
+    mut f: impl FnMut(usize) -> bool,
+) -> usize {
+    let n = needle.len();
+    let (first, last) = (needle[0], needle[n - 1]);
+    let mut free = at;
+    while let (Some(a), Some(b)) = (
+        hay.get(at..).and_then(<[u8]>::first_chunk::<16>),
+        hay.get(at + n - 1..).and_then(<[u8]>::first_chunk::<16>),
+    ) {
+        let mut hits = crate::blocks::both(a, first, b, last);
+        while hits != 0 {
+            let i = at + hits.trailing_zeros() as usize;
+            hits &= hits - 1;
+            if i >= free && (n == 2 || hay[i + 1..i + n - 1] == needle[1..n - 1]) {
+                if !f(i) {
+                    return i;
+                }
+                free = i + n;
+            }
+        }
+        at += 16;
+    }
+    at.max(free)
+}
+
+/// Calls `f` with the offset of each occurrence of `needle` (not empty) in
+/// `hay`, from left to right, none overlapping the one before.
+pub fn for_each_match(hay: &[u8], needle: &[u8], mut f: impl FnMut(usize)) {
+    let mut at = 0;
+    while let Some(r) = memnstr(&hay[at..], needle) {
+        f(at + r);
+        at += r + needle.len();
+        // Matches close together: see `memnstr`.
+        if r < 64 && needle.len() > 1 {
+            at = match_blocks(hay, needle, at, |i| {
+                f(i);
+                true
+            });
         }
     }
 }

@@ -17,7 +17,7 @@
 
 use crate::analysis::charmask;
 use crate::error::{Notice, Notices, StdError, StdResult};
-use crate::search::{memnistr, memnstr};
+use crate::search::for_each_match;
 use crate::sink::ByteSink;
 /// Converts a length to `i64` (string lengths always fit).
 pub(crate) fn len_i64(n: usize) -> i64 {
@@ -756,27 +756,30 @@ pub fn strtr_scan_with<'a, V: ?Sized + 'a, R: AsRef<[u8]>, E>(
 /// `haystack`, left to right; returns the result and the replacement count.
 /// Case-insensitive matching is ASCII-only.
 fn replace_all(haystack: &[u8], needle: &[u8], rep: &[u8], ci: bool) -> (Vec<u8>, i64) {
-    let find: fn(&[u8], &[u8]) -> Option<usize> = if ci { memnistr } else { memnstr };
-    let Some(first) = find(haystack, needle) else {
-        return (haystack.to_vec(), 0);
+    let lowered;
+    let folded;
+    let (hay, needle) = if ci {
+        // `php_str_to_str_i_ex()`: both in lower case, once.
+        lowered = haystack.to_ascii_lowercase();
+        folded = needle.to_ascii_lowercase();
+        (&lowered[..], &folded[..])
+    } else {
+        (haystack, needle)
     };
-    let mut out = Vec::with_capacity(haystack.len());
-    let mut count = 1;
-    let mut p = 0;
-    let mut at = first;
-    loop {
-        out.extend_from_slice(&haystack[p..at]);
-        out.extend_from_slice(rep);
-        p = at + needle.len();
-        match find(&haystack[p..], needle) {
-            Some(r) => {
-                at = p + r;
-                count += 1;
-            }
-            None => break,
+    let (mut out, mut count, mut from) = (Vec::new(), 0, 0);
+    for_each_match(hay, needle, |at| {
+        if count == 0 {
+            out.reserve(haystack.len());
         }
+        out.extend_from_slice(&haystack[from..at]);
+        out.extend_from_slice(rep);
+        from = at + needle.len();
+        count += 1;
+    });
+    if count == 0 {
+        return (haystack.to_vec(), 0);
     }
-    out.extend_from_slice(&haystack[p..]);
+    out.extend_from_slice(&haystack[from..]);
     (out, count)
 }
 

@@ -18,6 +18,8 @@
 //! And sites that name a class (`new Name`, `Name::m()`) or a keyword
 //! (`self::`, `parent::`, `static::`), whose name is another class, an
 //! alias or nothing in the next request (`Class::declared_in`).
+//! And properties of `$this` in methods that subclasses inherit, whose class
+//! has another parent, and other slots, in the next request.
 //! And parameters whose type names a class, which a class is by its name,
 //! an ancestor's or, in one request, an alias; and hooked properties.
 //! And sites that read and write static properties, whose values are the
@@ -169,6 +171,14 @@ fn properties_with_a_set_hook_alone_are_read_as_others() {
 }
 
 #[test]
+fn inherited_methods_find_the_request_s_slots() {
+    for env in WAYS {
+        let versions = [1, 1, 2, 2, 1, 3, 3, 4, 1, 2, 3, 1];
+        requests_answer_as_in_php("this_slots_between_requests", &versions, env);
+    }
+}
+
+#[test]
 fn kept_static_properties_have_the_request_s_values() {
     let versions = [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 1, 3, 2, 5, 4, 1, 1];
     for env in WAYS {
@@ -189,6 +199,21 @@ fn kept_class_tests_ask_for_the_request_s_class() {
     let versions = [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 1, 2, 4, 3, 1, 1];
     for env in WAYS {
         requests_answer_as_in_php("kept_tests", &versions, env);
+    }
+}
+
+/// A call by name finds the function the request declared: another file's of
+/// the name, one behind `function_exists()`, a conditional or evaluated one,
+/// a file written anew, none (an `Error`), after the cache was emptied, and
+/// whatever stands before it in the table.
+#[test]
+fn calls_by_name_find_the_request_s_functions() {
+    let versions = [
+        0, 0, 0, 1, 1, 0, 32, 32, 0, 33, 2, 2, 0, 3, 35, 4, 4, 0, 8, 8, 12, 16, 16, 0, 16, 48, 48,
+        64, 0, 0, 128, 0, 0, 65, 33, 1, 130, 2, 2, 0,
+    ];
+    for env in WAYS {
+        requests_answer_as_in_php("functions_between_requests", &versions, env);
     }
 }
 

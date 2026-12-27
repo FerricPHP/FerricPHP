@@ -2355,8 +2355,10 @@ impl HashTable {
             unsafe { self.append_slow(h, key, value) };
             return;
         }
-        // SAFETY: there is room now in a normal hash block.
-        unsafe { self.append_in_room(h, key, value) };
+        let value = std::mem::ManuallyDrop::new(value);
+        // SAFETY: there is room now in a normal hash block, and the value is
+        // the table's.
+        unsafe { self.append_in_room(h, key, &raw const *value) };
     }
 
     /// Out-of-line path of [`Self::append`]: handles first allocation, real
@@ -2376,7 +2378,8 @@ impl HashTable {
                 self.data = Self::hash_alloc(alloc_cap);
                 self.mask = (alloc_cap as i32).wrapping_neg() as u32;
                 self.cap = next_check_cap(0, alloc_cap);
-                self.append_in_room(h, key, value);
+                let value = std::mem::ManuallyDrop::new(value);
+                self.append_in_room(h, key, &raw const *value);
                 return;
             }
             let alloc_cap = self.mask.wrapping_neg();
@@ -2388,7 +2391,8 @@ impl HashTable {
                 }
             }
             let i = self.used;
-            self.append_in_room(h, key, value);
+            let value = std::mem::ManuallyDrop::new(value);
+            self.append_in_room(h, key, &raw const *value);
             let mut at = *b_next(self.bucket(i));
             let mut steps = 0u32;
             while at != INVALID {
@@ -2446,7 +2450,8 @@ impl HashTable {
                 // If `rehash` emptied a table of pure holes, `self` may have
                 // reset to a normal hash block.
                 if self.flags & KEYED == 0 {
-                    self.append_in_room(h, key, value);
+                    let value = std::mem::ManuallyDrop::new(value);
+                    self.append_in_room(h, key, &raw const *value);
                     return;
                 }
             }
@@ -2463,14 +2468,15 @@ impl HashTable {
         }
     }
 
-    /// [`Self::append`] to a hash with room (`used < cap`).
+    /// [`Self::append`] to a hash with room (`used < cap`) of what `value`
+    /// points to, which is the table's from then on.
     #[inline(always)]
-    unsafe fn append_in_room(&mut self, h: u64, key: usize, value: Value) {
+    unsafe fn append_in_room(&mut self, h: u64, key: usize, value: *const Value) {
         let i = self.used;
         // SAFETY: `i` is below `cap`; the bucket is written whole.
         unsafe {
             let b = self.bucket(i);
-            ptr::write(&raw mut (*b).val, value);
+            Value::copy_value(&raw mut (*b).val, value);
             let head = self.head(h as u32);
             *b_next(b) = *head;
             *b_h(b) = h;
@@ -2481,12 +2487,22 @@ impl HashTable {
         self.count += 1;
     }
 
+    /// A key is a counted string (`HASH_FLAG_STATIC_KEYS` off). Written only
+    /// the first time: the compiler makes it a store of one byte, which the
+    /// next reader of the flags' word would wait for.
+    #[inline(always)]
+    fn has_counted_key(&mut self) {
+        if self.flags & STATIC_KEYS != 0 {
+            self.flags &= !STATIC_KEYS;
+        }
+    }
+
     /// Appends a string key that is not in the table.
     #[inline(always)]
     unsafe fn append_str(&mut self, s: ZStr, h: u64, value: Value) {
         let bits = s.identity().0;
         if bits & 3 == 0 {
-            self.flags &= !STATIC_KEYS;
+            self.has_counted_key();
         }
         // The bucket takes the handle over.
         std::mem::forget(s);
@@ -2505,7 +2521,7 @@ impl HashTable {
                 let rc = bits as *mut u32;
                 *rc = (*rc).wrapping_add(1);
             }
-            self.flags &= !STATIC_KEYS;
+            self.has_counted_key();
         }
         // SAFETY: the caller guarantees the key is new.
         unsafe { self.append(h, bits, value) };
@@ -2653,73 +2669,77 @@ impl HashTable {
         Err(value)
     }
 
-    /// Single-probe integer insert for `ZEND_ASSIGN_DIM`: if key `k` already
-    /// holds a `Value::Reference`, returns `Err(value)` without modifying the
-    /// table; otherwise inserts/replaces in place and returns `Ok(old)`.
+    /// `ZEND_ASSIGN_DIM`'s insertion of an integer key: `value` goes in and
+    /// what the element held comes back in its place (`IS_UNDEF` for a new
+    /// element). `false`, and nothing done, when the element is a reference.
+    ///
+    /// (In its place, not as an `Option<Value>`: that is returned through
+    /// memory and read there in other parts than it was written in.)
     #[inline]
-    pub fn insert_int_if_not_ref(&mut self, k: i64, value: Value) -> Result<Option<Value>, Value> {
+    pub fn insert_int_if_not_ref(&mut self, k: i64, value: &mut Value) -> bool {
         if self.flags & PACKED != 0 {
             let used = self.used;
             if (k as u64) < u64::from(used) {
                 // SAFETY: slot `k` is below `used`.
                 let slot = unsafe { &mut *self.slots().add(k as usize) };
                 if slot.is_def() {
-                    if slot.is_reference() {
-                        return Err(value);
-                    }
-                    return Ok(slot.replace(value));
+                    return Self::exchange_if_not_ref(slot, value);
                 }
             } else if k as u64 == u64::from(used) && used < self.cap {
                 // SAFETY: slot `used` is inside the block and holds nothing.
-                unsafe { self.slots().add(used as usize).write(value) };
+                unsafe {
+                    self.slots()
+                        .add(used as usize)
+                        .write(std::mem::replace(value, Value::UNDEF));
+                }
                 self.used = used + 1;
                 self.count += 1;
                 self.next_free = k + 1;
-                return Ok(None);
+                return true;
             }
         } else if let Ok(b) = self.find_int_fast(k) {
             if !b.is_null() {
-                // SAFETY: live bucket; `replace` keeps `u2` intact.
-                let slot = unsafe { &mut (*b).val };
-                if slot.is_reference() {
-                    return Err(value);
-                }
-                return Ok(slot.replace(value));
+                // SAFETY: live bucket; the exchange keeps `u2` intact.
+                return Self::exchange_if_not_ref(unsafe { &mut (*b).val }, value);
             }
             // The probe just missed: `k` is not in this hash.
-            self.insert_int_absent(k, value);
-            return Ok(None);
+            self.insert_int_absent(k, std::mem::replace(value, Value::UNDEF));
+            return true;
         } else {
             return self.insert_int_if_not_ref_keyed(k, value);
         }
-        Ok(self.insert_int_slow(k, value))
+        if let Some(old) = self.insert_int_slow(k, std::mem::replace(value, Value::UNDEF)) {
+            *value = old;
+        }
+        true
     }
 
     /// Cold [`KEYED`] fallback of [`Self::insert_int_if_not_ref`].
     #[cold]
     #[inline(never)]
-    fn insert_int_if_not_ref_keyed(
-        &mut self,
-        k: i64,
-        value: Value,
-    ) -> Result<Option<Value>, Value> {
+    fn insert_int_if_not_ref_keyed(&mut self, k: i64, value: &mut Value) -> bool {
         let b = self.keyed_find_int(k);
         if !b.is_null() {
-            // SAFETY: live bucket; `replace` keeps `u2` intact.
-            let slot = unsafe { &mut (*b).val };
-            if slot.is_reference() {
-                return Err(value);
-            }
-            return Ok(slot.replace(value));
+            // SAFETY: live bucket; the exchange keeps `u2` intact.
+            return Self::exchange_if_not_ref(unsafe { &mut (*b).val }, value);
         }
-        self.insert_int_absent(k, value);
-        Ok(None)
+        self.insert_int_absent(k, std::mem::replace(value, Value::UNDEF));
+        true
     }
 
-    /// Single-probe string/symtab insert for `ZEND_ASSIGN_DIM`: if key `s`
-    /// already holds a `Value::Reference`, returns `Err(value)` without
-    /// modifying the table; otherwise inserts/replaces in place and returns
-    /// `Ok(old)`.
+    /// `slot` and `value` exchanged unless `slot` is a reference; whether
+    /// they were.
+    #[inline(always)]
+    fn exchange_if_not_ref(slot: &mut Value, value: &mut Value) -> bool {
+        if slot.is_reference() {
+            return false;
+        }
+        slot.exchange(value);
+        true
+    }
+
+    /// Single-probe string/symtab insert for `ZEND_ASSIGN_DIM`:
+    /// [`Self::insert_int_if_not_ref`] of key `s`.
     ///
     /// No call on the common path (a key of known hash in a hash with
     /// room), so no register is saved for the rest.
@@ -2728,18 +2748,14 @@ impl HashTable {
         &mut self,
         s: &ZStr,
         numeric_check: bool,
-        value: Value,
-    ) -> Result<Option<Value>, Value> {
+        value: &mut Value,
+    ) -> bool {
         if self.flags & PACKED == 0 {
             if let Some((h, bits, same)) = s.sym_key_fast() {
                 if let Ok(b) = self.find_str_fast_with(s, h, bits, same) {
                     if !b.is_null() {
-                        // SAFETY: live bucket; `replace` keeps `u2` intact.
-                        let slot = unsafe { &mut (*b).val };
-                        if slot.is_reference() {
-                            return Err(value);
-                        }
-                        return Ok(slot.replace(value));
+                        // SAFETY: live bucket; the exchange keeps `u2` intact.
+                        return Self::exchange_if_not_ref(unsafe { &mut (*b).val }, value);
                     }
                     if self.used < self.cap {
                         if bits & 3 == 0 {
@@ -2748,11 +2764,15 @@ impl HashTable {
                                 let rc = bits as *mut u32;
                                 *rc = (*rc).wrapping_add(1);
                             }
-                            self.flags &= !STATIC_KEYS;
+                            self.has_counted_key();
                         }
-                        // SAFETY: key is absent, and there is room.
-                        unsafe { self.append_in_room(h, bits, value) };
-                        return Ok(None);
+                        // SAFETY: key is absent, and there is room; `value` is
+                        // the table's now.
+                        unsafe {
+                            self.append_in_room(h, bits, value);
+                            ptr::write(value, Value::UNDEF);
+                        }
+                        return true;
                     }
                 }
             }
@@ -2766,8 +2786,8 @@ impl HashTable {
         &mut self,
         s: &ZStr,
         numeric_check: bool,
-        value: Value,
-    ) -> Result<Option<Value>, Value> {
+        value: &mut Value,
+    ) -> bool {
         if numeric_check {
             let c = s.first_byte_or_zero();
             if unexpected(c <= b'9' && (c >= b'0' || c == b'-')) {
@@ -2780,22 +2800,16 @@ impl HashTable {
         // A packed or uninitialized table holds no string keys: skip `find_str`.
         if self.flags & PACKED != 0 {
             self.ensure_hash();
-            // SAFETY: packed table contained no string keys.
-            unsafe { self.append_str_ref(s, h, value) };
-            return Ok(None);
-        }
-        let b = self.find_str(s, h);
-        if !b.is_null() {
-            // SAFETY: live bucket; `replace` keeps `u2` intact.
-            let slot = unsafe { &mut (*b).val };
-            if slot.is_reference() {
-                return Err(value);
+        } else {
+            let b = self.find_str(s, h);
+            if !b.is_null() {
+                // SAFETY: live bucket; the exchange keeps `u2` intact.
+                return Self::exchange_if_not_ref(unsafe { &mut (*b).val }, value);
             }
-            return Ok(slot.replace(value));
         }
         // SAFETY: key is absent.
-        unsafe { self.append_str_ref(s, h, value) };
-        Ok(None)
+        unsafe { self.append_str_ref(s, h, std::mem::replace(value, Value::UNDEF)) };
+        true
     }
 
     /// `_zend_hash_add_or_update_i`'s add: `s`, whose hash is `h`, is not
@@ -9755,9 +9769,12 @@ mod tests {
         for (n, k) in (0i64..).zip(keys) {
             // A new block each time: a long key is found by its content.
             let (s, s2) = (ZStr::new(k.as_bytes()), ZStr::new(k.as_bytes()));
-            let a = quick.insert_sym_if_not_ref(&s, true, Value::Int(n));
-            let b = full.insert_sym_if_not_ref_slow(&s2, true, Value::Int(n));
-            assert_eq!(format!("{a:?}"), format!("{b:?}"), "{k}");
+            let (mut v, mut v2) = (Value::Int(n), Value::Int(n));
+            let a = quick.insert_sym_if_not_ref(&s, true, &mut v);
+            let b = full.insert_sym_if_not_ref_slow(&s2, true, &mut v2);
+            // (What was there comes back, or the value itself.)
+            assert_eq!((a, format!("{v:?}")), (b, format!("{v2:?}")), "{k}");
+            assert_eq!(a, *k != *"ref", "{k}");
             assert_eq!(quick.count, full.count, "{k}");
         }
         let list = |t: &HashTable| {

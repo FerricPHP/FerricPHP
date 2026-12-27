@@ -5,7 +5,9 @@
 use php_runtime::{KeyOwned, Kind, KindMut, Owned};
 use std::cell::Cell;
 
-use php_pcre::{limit_from_php, MatchConfig, MatchFailure, PregError, Regex, Replacement};
+use php_pcre::{
+    limit_from_php, MatchConfig, MatchFailure, PregError, Regex, Replacement, PREG_SET_ORDER,
+};
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
 use php_vm::ext::{Args, ModuleBuilder, Throw, VmResult};
 use php_vm::vm::{PendingCall, PlainClosure};
@@ -13,8 +15,8 @@ use php_vm::Vm;
 
 use crate::convert::{
     match_all_flat_table, match_all_named_table, match_all_plain, match_all_plain_table,
-    named_subpats_table, named_subpats_table_with, split_spans_to_zarray, to_zarray,
-    unnamed_subpats, unnamed_subpats_table,
+    match_all_set_table, named_subpats_table, named_subpats_table_with, split_spans_to_zarray,
+    to_zarray, unnamed_subpats, unnamed_subpats_table,
 };
 use crate::memory;
 use crate::state;
@@ -283,13 +285,14 @@ pub(crate) fn match_in_place(
         }
         return in_place_first_any(pattern, subject, flags, offset, utf_known, slot);
     }
-    if flags != 0 || offset != 0 {
+    let sets = flags == PREG_SET_ORDER;
+    if !(flags == 0 || sets) || offset != 0 {
         return None;
     }
     let built = state::try_with_ref(|p| {
         let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
         let cfg = p.config().with_known_valid_utf8(utf_known);
-        in_place_all(re, &cfg, subject)
+        in_place_all(re, &cfg, subject, sets)
     })??;
     if built.valid_utf8 {
         state::remember_valid_utf8(subject);
@@ -437,16 +440,21 @@ fn in_place_first_any(
 }
 
 /// The `$matches` of a plain `preg_match_all()` (pattern order, no named
-/// groups or marks), as [`do_match`]'s `match_all_plain` builds it.
-fn in_place_all(re: &Regex, cfg: &MatchConfig, subject: &ZStr) -> Option<InPlace> {
+/// groups or marks), as [`do_match`]'s `match_all_plain` builds it; with
+/// `sets` in set order, where the way without named groups is the only one
+/// here.
+fn in_place_all(re: &Regex, cfg: &MatchConfig, subject: &ZStr, sets: bool) -> Option<InPlace> {
     let bytes = subject.as_bytes();
     if !memory::match_all_fits(re, cfg, bytes) {
         return None;
     }
     if re.name_count() == 0 {
-        if let Some(found) = in_place_all_flat(re, cfg, bytes) {
+        if let Some(found) = in_place_all_flat(re, cfg, bytes, sets) {
             return Some(found);
         }
+    }
+    if sets {
+        return None;
     }
     let spans = php_pcre::match_all_spans(re, cfg, bytes, true, 0, 0);
     if spans.warning().is_some() || !spans.is_recorded() || spans.has_marks() {
@@ -484,13 +492,20 @@ thread_local! {
 
 /// [`in_place_all`] without named groups, for a result that certainly
 /// fits; `None` leaves the call to the general way.
-fn in_place_all_flat(re: &Regex, cfg: &MatchConfig, subject: &[u8]) -> Option<InPlace> {
+fn in_place_all_flat(re: &Regex, cfg: &MatchConfig, subject: &[u8], sets: bool) -> Option<InPlace> {
     let mut flat = FLAT.try_with(Cell::take).unwrap_or_default();
     flat.clear();
     let found = php_pcre::match_all_flat(re, cfg, subject, &mut flat)
-        .filter(|&(n, _)| memory::matches_fit_cheaply(n, re, subject.len()))
+        .filter(|&(n, _)| {
+            memory::matches_fit_cheaply(n, re, subject.len())
+                && (!sets || memory::sets_fit_cheaply(n, re, subject.len()))
+        })
         .map(|(n, error)| InPlace {
-            matches: match_all_flat_table(&flat, n, subject, re.capture_count() + 1, re.is_utf()),
+            matches: if sets {
+                match_all_set_table(&flat, n, subject, re.capture_count() + 1, re.is_utf())
+            } else {
+                match_all_flat_table(&flat, n, subject, re.capture_count() + 1, re.is_utf())
+            },
             result: if error == PregError::NoError {
                 Value::Int(i64::try_from(n).unwrap_or(i64::MAX))
             } else {

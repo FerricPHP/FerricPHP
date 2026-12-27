@@ -430,6 +430,46 @@ impl Clone for Value {
     }
 }
 
+impl Value {
+    /// `ZVAL_COPY_VALUE(dst, src)`: the value word and `u1.type_info`, `u2`
+    /// neither read nor written.
+    ///
+    /// Two loads, not one of 16 bytes as a move of a `Value` compiles to: a
+    /// value is mostly read right after it was written, in these two parts,
+    /// and a load of both waits until the two stores have left for the
+    /// cache (store forwarding takes a load from one store), a dozen cycles
+    /// each time.
+    ///
+    /// # Safety
+    /// `src` points at a value and `dst` at 16 bytes that are writable and
+    /// hold nothing that needs releasing. What `src` holds is `dst`'s
+    /// afterwards: only one of them may be released.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[allow(clippy::cast_ptr_alignment)] // the type info of an 8-aligned value
+    pub unsafe fn copy_value(dst: *mut Value, src: *const Value) {
+        // SAFETY: the caller's; the word is at 0 and `type_info` at 8 of a
+        // value's 16 bytes, which are 8-aligned.
+        unsafe {
+            let word = src.cast::<u64>().read();
+            let info = src.cast::<u8>().add(TYPE_OFFSET).cast::<u32>().read();
+            dst.cast::<u64>().write(word);
+            dst.cast::<u8>().add(TYPE_OFFSET).cast::<u32>().write(info);
+        }
+    }
+
+    /// What `self` and `with` hold changes places, but for `u2`
+    /// ([`Value::copy_value`] both ways).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn exchange(&mut self, with: &mut Value) {
+        let old = self.assign(std::mem::replace(with, Value::UNDEF));
+        let old = std::mem::ManuallyDrop::new(old);
+        // SAFETY: `with` holds nothing now, and `old` isn't released.
+        unsafe { Value::copy_value(with, &raw const *old) };
+    }
+}
+
 impl Drop for Value {
     /// `i_zval_ptr_dtor` of a value nothing uses again ([`drop_raw`]): the
     /// `Z_REFCOUNTED_P` test, the count decremented in line, and the last
@@ -1006,13 +1046,28 @@ impl Value {
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[cfg_attr(debug_assertions, inline)]
     const fn raw(value: ZendValue, type_info: u32) -> Value {
-        Value {
-            value,
-            ty: TypeCode::of(type_info as u8),
-            flags: (type_info >> FLAGS_SHIFT) as u8,
-            extra: (type_info >> 16) as u16,
-            u2: 0,
+        /// A [`Value`] with `u1.type_info` as the one word it is written as.
+        #[repr(C)]
+        struct Words {
+            value: ZendValue,
+            type_info: u32,
+            u2: u32,
         }
+        // (Only what is a type: the value's own check.)
+        let _ = TypeCode::of(type_info as u8);
+        let words = Words {
+            value,
+            // (The type is the first byte in memory.)
+            type_info: type_info.to_le(),
+            u2: 0,
+        };
+        // Not made of its fields: with flags known only at run time (a
+        // string's) they would be stored one by one, and whoever then reads
+        // the type word (`copy_value`) would wait for all of them to be in
+        // the cache.
+        // SAFETY: the same layout (asserted with `Value`'s): the type byte
+        // is a type's, the bytes behind it any.
+        unsafe { std::mem::transmute::<Words, Value>(words) }
     }
 
     /// `ZVAL_BOOL`: `IS_TRUE` or `IS_FALSE`.

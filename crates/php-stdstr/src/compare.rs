@@ -6,7 +6,7 @@
 //!
 //! The return values follow the C implementation exactly: when two strings
 //! differ at some byte, the result is the difference of those (possibly
-//! ASCII-lowercased) bytes, as glibc's `memcmp` returns it; when one is a
+//! ASCII-lowercased) bytes, as glibc's `memcmp` mostly returns it; when one is a
 //! prefix of the other the result is `-1`/`1` (PHP ≥ 8.2).
 //!
 //! The magnitude of a `memcmp`-based result (`strcmp`, `strncmp`,
@@ -29,14 +29,27 @@ fn three_way(a: usize, b: usize) -> i64 {
 
 #[inline]
 fn cmp_bytes(a: &[u8], b: &[u8]) -> i64 {
+    // The size of the result shows (`echo strcmp($a, $b)`), so the byte that
+    // differs has to be found: in the piece `memcmp` calls different, then in
+    // eight bytes at once.
+    const PIECE: usize = 256;
     let n = a.len().min(b.len());
-    // Fast path: compiles directly to vectorised `memcmp` when equal.
-    if a[..n] == b[..n] {
-        return three_way(a.len(), b.len());
+    let (x, y) = (&a[..n], &b[..n]);
+    let mut at = 0;
+    while n - at > PIECE && x[at..at + PIECE] == y[at..at + PIECE] {
+        at += PIECE;
     }
-    for (&x, &y) in a[..n].iter().zip(&b[..n]) {
-        if x != y {
-            return i64::from(x) - i64::from(y);
+    let (words_x, _) = x[at..].as_chunks::<8>();
+    let (words_y, _) = y[at..].as_chunks::<8>();
+    for (p, q) in words_x.iter().zip(words_y) {
+        if p != q {
+            break;
+        }
+        at += 8;
+    }
+    for (&p, &q) in x[at..].iter().zip(&y[at..]) {
+        if p != q {
+            return i64::from(p) - i64::from(q);
         }
     }
     three_way(a.len(), b.len())
@@ -44,13 +57,24 @@ fn cmp_bytes(a: &[u8], b: &[u8]) -> i64 {
 
 #[inline]
 fn cmp_bytes_ci(a: &[u8], b: &[u8]) -> i64 {
-    for (&x, &y) in a.iter().zip(b) {
+    // Sixteen bytes a step while they are the same but for their case.
+    let n = a.len().min(b.len());
+    let mut at = 0;
+    for (x, y) in a[..n]
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .zip(b[..n].as_chunks::<16>().0)
+    {
+        if x != y && !x.eq_ignore_ascii_case(y) {
+            break;
+        }
+        at += 16;
+    }
+    for (&x, &y) in a[at..].iter().zip(&b[at..]) {
+        let (x, y) = (x.to_ascii_lowercase(), y.to_ascii_lowercase());
         if x != y {
-            let lx = x.to_ascii_lowercase();
-            let ly = y.to_ascii_lowercase();
-            if lx != ly {
-                return i64::from(lx) - i64::from(ly);
-            }
+            return i64::from(x) - i64::from(y);
         }
     }
     three_way(a.len(), b.len())

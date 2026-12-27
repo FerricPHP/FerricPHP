@@ -7822,9 +7822,10 @@ impl ZendCompile {
         self.add_literal(Value::Str(lc));
         if let Some(short) = ns_short {
             self.add_literal(Value::Str(ZStr::from(short)));
-            // (The global function found last, for the next request.)
-            self.ops[init].op1 = self.alloc_kept_slots(2);
         }
+        // (For the next request: of a namespaced name the global function
+        // found last, else the user function, `KeptFunction`.)
+        self.ops[init].op1 = self.alloc_kept_slots(2);
         let slot = self.alloc_cache_slot();
         {
             let o = &mut self.ops[init];
@@ -14729,7 +14730,7 @@ const KEPT_SLOT: u32 = 1 << 31;
 fn kept_slot_of(o: &mut ZendOp) -> Option<&mut u32> {
     match o.opcode {
         op::INIT_METHOD_CALL | op::INIT_FCALL | op::INIT_STATIC_METHOD_CALL => Some(&mut o.result),
-        op::INIT_NS_FCALL_BY_NAME => Some(&mut o.op1),
+        op::INIT_FCALL_BY_NAME | op::INIT_NS_FCALL_BY_NAME => Some(&mut o.op1),
         op::NEW => Some(&mut o.op2),
         op::FETCH_OBJ_R
         | op::FETCH_OBJ_W
@@ -15679,7 +15680,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for o in &mut f.ops {
             let n = match o.opcode {
-                op::INIT_METHOD_CALL => 2,
+                op::INIT_METHOD_CALL | op::INIT_FCALL_BY_NAME | op::INIT_NS_FCALL_BY_NAME => 2,
                 op::RECV | op::RECV_VARIADIC | op::INSTANCEOF | op::CATCH => 1,
                 op::FETCH_CLASS_CONSTANT => 4,
                 _ => 3,
@@ -15692,7 +15693,7 @@ mod tests {
         }
         assert!(words > 0 && words * 8 <= kept);
         // Without such a site nothing is kept.
-        let mut c = compile("<?php g(N);").expect("compiles");
+        let mut c = compile("<?php $a = N;").expect("compiles");
         assert_eq!(c.place_kept_slots(), crate::zend_execute::NO_KEPT);
     }
 

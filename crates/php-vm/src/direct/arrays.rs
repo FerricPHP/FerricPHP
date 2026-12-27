@@ -443,6 +443,7 @@ pub(super) fn array_merge_recursive(_vm: &Vm, args: &[&Value]) -> Option<Value> 
             }
         }
     }
+    // Lists: nothing is merged into anything, whatever the elements are.
     if args.len() <= 4 {
         let mut all_packed_clean = true;
         let mut total = 0usize;
@@ -451,9 +452,6 @@ pub(super) fn array_merge_recursive(_vm: &Vm, args: &[&Value]) -> Option<Value> 
             let Some(t) = a.as_array() else {
                 return None;
             };
-            if !plain_scalars(a, REPLACE_DEPTH) {
-                return None;
-            }
             if !t.is_packed() || !t.is_without_holes() {
                 all_packed_clean = false;
             }
@@ -607,6 +605,28 @@ fn array_search(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if let Kind::Int(n) = needle {
         if let Some(r) = h.find_int_in_ints(*n) {
             return Some(r.unwrap_or(Value::Bool(false)));
+        }
+    }
+    // A needle that starts above '9' is not numeric: `==` of two strings is
+    // that of their bytes, and an integer (written in digits) or `null` is
+    // not equal to it. What else may be is left to the loop below.
+    if let Kind::Str(n) = needle {
+        if n.as_bytes().first().is_some_and(|&c| c > b'9') {
+            let mut plain = true;
+            let at = h.values().position(|v| match v.kind() {
+                Kind::Str(s) => s.as_bytes() == n.as_bytes(),
+                Kind::Int(_) | Kind::Null | Kind::Undef | Kind::Bool(false) => false,
+                _ => {
+                    plain = false;
+                    true
+                }
+            });
+            if plain {
+                return Some(match at.and_then(|i| h.keys().nth(i)) {
+                    Some(k) => k.to_value(),
+                    None => Value::Bool(false),
+                });
+            }
         }
     }
     let mut ctx = CollectingContext::new();

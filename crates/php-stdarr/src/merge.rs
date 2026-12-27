@@ -322,6 +322,26 @@ fn replace_recursive(dest: &mut HashTable, src: &HashTable, guard: &mut Guard) -
             }
             continue;
         }
+        // An array in the slot itself is changed where it is, copied first
+        // only when somebody else holds it (`SEPARATE_ZVAL`).
+        if let (Kind::Array(sa), Some(slot)) = (src_zval.kind(), dest.get_mut(k)) {
+            if let Kind::Array(da) = slot.kind() {
+                if guard.contains(da.addr()) || guard.contains(sa.addr()) {
+                    return Err(RuntimeError::Error("Recursion detected".to_string()));
+                }
+                if let Some(table) = slot.as_array_mut() {
+                    let dk = std::ptr::from_mut(table).addr();
+                    let sk = sa.addr();
+                    guard.push(dk);
+                    guard.push(sk);
+                    let r = replace_recursive(table, sa, guard);
+                    guard.pop(sk);
+                    guard.pop(dk);
+                    r?;
+                    continue;
+                }
+            }
+        }
         let dest_entry = dest.get(k).cloned();
         let (Kind::Array(sa), Some(dest_entry)) = (src_zval.kind(), dest_entry) else {
             dest.insert(k.clone(), copy_elem(src_entry));

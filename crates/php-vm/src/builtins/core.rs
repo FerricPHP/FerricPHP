@@ -930,11 +930,24 @@ fn get_class_methods(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     for lc in &cls.method_order {
         let m = &cls.methods[lc];
-        if vm.can_access_method(m, scope) {
+        if vm.can_access_method(m, scope) && !is_forwarder(&cls, m) {
             let _ = out.push(Value::Str(m.name.clone()));
         }
     }
     Ok(Value::Array(ZArray::from_table(out)))
+}
+
+/// Whether `f` is the `__call()` that stands for the `get_method` handler of
+/// `IteratorIterator` & co.: php-src has no such method.
+pub(crate) fn is_forwarder(cls: &Class, f: &crate::func::Method) -> bool {
+    f.name.as_bytes() == b"__call"
+        && cls
+            .hooks
+            .as_ref()
+            .is_some_and(|h| h.forward_methods_to.is_some())
+        && f.scope
+            .upgrade()
+            .is_some_and(|c| c.flags & crate::class::cflags::INTERNAL != 0)
 }
 
 fn method_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -958,7 +971,10 @@ fn method_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(cls) = cls else {
         return Ok(Value::Bool(false));
     };
-    if let Some(f) = cls.find_method(m.as_bytes()) {
+    if let Some(f) = cls
+        .find_method(m.as_bytes())
+        .filter(|f| !is_forwarder(&cls, f))
+    {
         // `ZEND_FUNCTION(method_exists)`: a private method inherited from a
         // parent is a shadow when checking a class name.
         return Ok(Value::Bool(

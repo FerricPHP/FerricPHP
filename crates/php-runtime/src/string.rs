@@ -2058,10 +2058,9 @@ impl ZStr {
     /// A copy of `bytes` that `f` then changes in place.
     #[must_use]
     pub fn from_slice_mapped(bytes: &[u8], f: impl FnOnce(&mut [u8])) -> ZStr {
-        ZStr::build(bytes.len(), |b| {
-            b.copy_from_slice(bytes);
-            f(b);
-        })
+        let mut s = ZStr::fill_exact(bytes.len(), false, |w| w.push(bytes));
+        f(s.make_mut());
+        s
     }
 
     /// `parts` joined by `glue`, `total` bytes in all (`php_implode` of

@@ -464,47 +464,59 @@ pub(super) fn replace_values(args: &[&Value], ci: bool) -> Option<Value> {
 fn replace_one(subject: &ZStr, sb: &[u8], rb: &[u8], ci: bool) -> Option<ZStr> {
     // The first matches' offsets are kept, so the copy does not search again.
     const KEPT: usize = 32;
-    let find: fn(&[u8], &[u8]) -> Option<usize> = if ci {
-        search::memnistr
-    } else {
-        search::memnstr
-    };
     let hay = subject.as_bytes();
-    let Some(first) = find(hay, sb) else {
+    let first = if ci {
+        search::memnistr(hay, sb)
+    } else {
+        search::memnstr(hay, sb)
+    };
+    let Some(first) = first else {
         return Some(subject.clone());
     };
     if let (&[from], &[to], false) = (sb, rb, ci) {
         // One byte for another (`php_char_to_str_ex()`): the subject
         // copied, and the bytes from the first hit on swapped in one pass.
-        return Some(ZStr::build(hay.len(), |dst| {
-            dst.copy_from_slice(hay);
-            for c in &mut dst[first + 1..] {
+        return Some(ZStr::from_slice_mapped(hay, |dst| {
+            for c in &mut dst[first..] {
                 if *c == from {
                     *c = to;
                 }
             }
-            dst[first] = to;
+        }));
+    }
+    // Case-insensitive: looked for in a copy in lower case
+    // (`php_str_to_str_i_ex()`), made once.
+    let (lowered, folded);
+    let (text, needle): (&[u8], &[u8]) = if ci {
+        if !fits(zstr_size(hay.len())) {
+            return None;
+        }
+        lowered = hay[first..].to_ascii_lowercase();
+        folded = sb.to_ascii_lowercase();
+        (&lowered, &folded)
+    } else {
+        (&hay[first..], sb)
+    };
+    if rb.len() == sb.len() {
+        // Written over in a copy, in one pass.
+        return Some(ZStr::from_slice_mapped(hay, |dst| {
+            search::for_each_match(text, needle, |r| {
+                dst[first + r..first + r + rb.len()].copy_from_slice(rb);
+            });
         }));
     }
     let mut at = [0usize; KEPT];
-    at[0] = first;
-    let mut count = 1usize;
-    // How many of `at` hold offsets.
-    let mut kept = KEPT;
-    if let (&[b], false, true) = (sb, ci, hay.len() <= 512) {
-        // One byte in a short subject: the hits after the first counted
-        // eight bytes a step (the copy finds those past `KEPT` again).
-        count += search::count_byte(&hay[first + 1..], b);
-        kept = 1;
+    let mut count = 0usize;
+    if let &[b] = needle {
+        // One byte: the hits counted eight bytes a step.
+        count = search::count_byte(text, b);
     } else {
-        let mut p = first + sb.len();
-        while let Some(r) = find(&hay[p..], sb) {
+        search::for_each_match(text, needle, |r| {
             if count < KEPT {
-                at[count] = p + r;
+                at[count] = first + r;
             }
             count += 1;
-            p += r + sb.len();
-        }
+        });
     }
     let size = if rb.len() > sb.len() {
         let grown = hay
@@ -518,39 +530,25 @@ fn replace_one(subject: &ZStr, sb: &[u8], rb: &[u8], ci: bool) -> Option<ZStr> {
     } else {
         hay.len() - count * (sb.len() - rb.len())
     };
-    if let (&[from], false, true) = (sb, ci, count * 16 >= hay.len()) {
-        // One byte, hits closer than 16 bytes apart on average: the hits
-        // found in one pass, eight bytes a step, rather than a search each.
-        return Some(ZStr::build(size, |dst| {
-            let (mut src, mut w) = (0, 0);
-            search::for_each_byte(&hay[first..], from, |r| {
-                let m = first + r;
-                let n = m - src;
-                dst[w..w + n].copy_from_slice(&hay[src..m]);
-                w += n;
-                dst[w..w + rb.len()].copy_from_slice(rb);
-                w += rb.len();
-                src = m + 1;
-            });
-            dst[w..].copy_from_slice(&hay[src..]);
-        }));
-    }
-    Some(ZStr::build(size, |dst| {
-        let (mut src, mut w) = (0, 0);
-        for i in 0..count {
-            let m = if i < kept {
-                at[i]
-            } else {
-                src + find(&hay[src..], sb).unwrap_or(0)
-            };
-            let n = m - src;
-            dst[w..w + n].copy_from_slice(&hay[src..m]);
-            w += n;
-            dst[w..w + rb.len()].copy_from_slice(rb);
-            w += rb.len();
+    Some(ZStr::fill_exact(size, false, |w| {
+        let mut src = 0;
+        let mut put = |w: &mut php_runtime::string::ZStrFill<'_>, m: usize| {
+            w.push(&hay[src..m]);
+            w.push(rb);
             src = m + sb.len();
+        };
+        if let (&[b], true) = (needle, count * 16 >= text.len()) {
+            // Hits closer than 16 bytes apart on average: found in one pass
+            // rather than a search each.
+            search::for_each_byte(text, b, |r| put(w, first + r));
+        } else if count <= KEPT && needle.len() > 1 {
+            for &m in &at[..count] {
+                put(w, m);
+            }
+        } else {
+            search::for_each_match(text, needle, |r| put(w, first + r));
         }
-        dst[w..].copy_from_slice(&hay[src..]);
+        w.push(&hay[src..]);
     }))
 }
 

@@ -288,6 +288,14 @@ pub(crate) fn matches_fit_cheaply(n: usize, re: &Regex, subject_len: usize) -> b
     upper <= 1 << 20 && fits(upper)
 }
 
+/// [`matches_fit_cheaply`] in set order: an array of its own for each match.
+pub(crate) fn sets_fit_cheaply(n: usize, re: &Regex, subject_len: usize) -> bool {
+    let groups = (re.capture_count() as u64 + 1).max(8);
+    let per = ARRAY_HEADER + groups.saturating_mul(16 + string_size(subject_len) + 16);
+    let upper = (n as u64 + 2).saturating_mul(per);
+    upper <= 1 << 20 && fits(upper)
+}
+
 /// A matched value of `$matches`: its string, plus the `[string, offset]`
 /// pair array under `PREG_OFFSET_CAPTURE`.
 fn span_value_size(span: Option<(usize, usize)>, flags: i64) -> u64 {

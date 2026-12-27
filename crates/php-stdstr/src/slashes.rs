@@ -4,6 +4,7 @@
 //! `stripslashes()`, `addcslashes()`, `stripcslashes()` and `quotemeta()`.
 
 use crate::analysis::charmask;
+use crate::blocks::any_of4;
 use crate::error::Notices;
 
 /// Returns whether `s` contains any byte that [`addslashes`] escapes
@@ -18,63 +19,65 @@ pub fn needs_addslashes(s: &[u8]) -> bool {
 ///
 /// Prefixes `'`, `"` and `\` with a backslash and turns NUL into `\0`.
 pub fn addslashes(s: &[u8]) -> Vec<u8> {
-    let Some(first) = crate::search::find_any_byte4(s, 0, b'\'', b'"', b'\\') else {
+    let Some(n) = addslashes_len(s) else {
         return s.to_vec();
     };
-    let mut out = Vec::with_capacity(s.len() + s.len() / 8 + 1);
-    let mut pos = 0;
-    let mut i = first;
-    loop {
-        out.extend_from_slice(&s[pos..i]);
-        let c = s[i];
-        out.push(b'\\');
-        out.push(if c == 0 { b'0' } else { c });
-        pos = i + 1;
-        match crate::search::find_any_byte4(&s[pos..], 0, b'\'', b'"', b'\\') {
-            Some(rel) => i = pos + rel,
-            None => {
-                out.extend_from_slice(&s[pos..]);
-                break;
-            }
-        }
-    }
+    let mut out = vec![0; n];
+    addslashes_to_slice(s, &mut out);
     out
 }
+
+/// The bytes `addslashes()` puts a backslash before.
+const SLASHED: [u8; 4] = [0, b'\'', b'"', b'\\'];
 
 /// The length of `addslashes(s)`, or `None` when it is `s` itself.
 #[must_use]
 pub fn addslashes_len(s: &[u8]) -> Option<usize> {
-    let escaped = |c: &&u8| matches!(**c, 0 | b'\'' | b'"' | b'\\');
-    let extra = if s.len() <= 16 {
-        s.iter().filter(escaped).count()
-    } else {
-        // From one escaped byte to the next, eight bytes a step.
-        let (mut extra, mut pos) = (0, 0);
-        while let Some(rel) = crate::search::find_any_byte4(&s[pos..], 0, b'\'', b'"', b'\\') {
-            extra += 1;
-            pos += rel + 1;
-        }
-        extra
-    };
+    let (blocks, rest) = s.as_chunks::<16>();
+    let extra = blocks
+        .iter()
+        .map(|b| any_of4(b, SLASHED).count_ones() as usize)
+        .sum::<usize>()
+        + rest.iter().filter(|c| SLASHED.contains(c)).count();
     (extra > 0).then_some(s.len() + extra)
 }
 
 /// Writes `addslashes(s)` into `dst`, which is exactly [`addslashes_len`]
 /// bytes long.
 pub fn addslashes_to_slice(s: &[u8], dst: &mut [u8]) {
-    let mut at = 0;
-    let mut pos = 0;
-    while let Some(rel) = crate::search::find_any_byte4(&s[pos..], 0, b'\'', b'"', b'\\') {
-        let i = pos + rel;
-        let n = i - pos;
-        dst[at..at + n].copy_from_slice(&s[pos..i]);
-        at += n;
-        dst[at] = b'\\';
-        dst[at + 1] = if s[i] == 0 { b'0' } else { s[i] };
-        at += 2;
-        pos = i + 1;
+    let (mut p, mut at) = (0, 0);
+    // Sixteen bytes a step. What lies between two hits is copied as sixteen
+    // bytes too, whatever its length: with 48 bytes of `s` left, neither
+    // that nor the reading ends past either string (`dst` has at least as
+    // many bytes left as `s`).
+    while s.len() - p >= 48 {
+        let Some(block) = s[p..].first_chunk::<16>() else {
+            break;
+        };
+        let mut hits = any_of4(block, SLASHED);
+        let mut from = p;
+        while hits != 0 {
+            let i = p + hits.trailing_zeros() as usize;
+            dst[at..at + 16].copy_from_slice(&s[from..from + 16]);
+            at += i - from;
+            dst[at] = b'\\';
+            dst[at + 1] = if s[i] == 0 { b'0' } else { s[i] };
+            at += 2;
+            from = i + 1;
+            hits &= hits - 1;
+        }
+        dst[at..at + 16].copy_from_slice(&s[from..from + 16]);
+        p += 16;
+        at += p - from;
     }
-    dst[at..].copy_from_slice(&s[pos..]);
+    for &c in &s[p..] {
+        if SLASHED.contains(&c) {
+            dst[at] = b'\\';
+            at += 1;
+        }
+        dst[at] = if c == 0 { b'0' } else { c };
+        at += 1;
+    }
 }
 
 /// The length of `stripslashes(s)`, or `None` when it is `s` itself.
@@ -320,6 +323,34 @@ mod tests {
     /// `addslashes_len` counts every escaped byte wherever it falls in the
     /// eight-byte steps (and the tail), and the slice writer fills exactly
     /// that length, as `addslashes` does.
+    #[test]
+    fn addslashes_of_every_length_and_place() {
+        // Against a byte at a time, for each length around the steps of 16
+        // and each distance between the escaped bytes.
+        for n in 0..=100 {
+            for step in 1..=20 {
+                let s: Vec<u8> = (0..n)
+                    .map(|i| {
+                        if i % step == 0 {
+                            b"\0'\"\\"[i / step % 4]
+                        } else {
+                            b'a'
+                        }
+                    })
+                    .collect();
+                let mut expect = Vec::new();
+                for &c in &s {
+                    match c {
+                        0 => expect.extend_from_slice(b"\\0"),
+                        b'\'' | b'"' | b'\\' => expect.extend_from_slice(&[b'\\', c]),
+                        _ => expect.push(c),
+                    }
+                }
+                assert_eq!(super::addslashes(&s), expect, "{n} {step}");
+            }
+        }
+    }
+
     #[test]
     fn addslashes_len_counts_every_escaped_byte() {
         for len in [0usize, 1, 7, 8, 9, 15, 16, 17, 64, 300] {
