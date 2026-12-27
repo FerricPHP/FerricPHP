@@ -1,0 +1,76 @@
+pragma cache_size = 100
+pragma cache_size
+  [100]
+pragma cache_size = -500
+pragma cache_size
+  [-500]
+pragma analysis_limit = 100
+  [100]
+pragma analysis_limit
+  [100]
+pragma journal_size_limit
+  [-1]
+pragma journal_size_limit = 1000
+  [1000]
+pragma journal_size_limit
+  [1000]
+pragma read_uncommitted = 1
+pragma read_uncommitted
+  [1]
+pragma threads
+  [0]
+pragma threads = 2
+  [2]
+pragma threads
+  [2]
+pragma fullfsync
+  [0]
+pragma recursive_triggers
+  [0]
+pragma reverse_unordered_selects
+  [0]
+pragma legacy_alter_table
+  [0]
+pragma cell_size_check
+  [0]
+pragma trusted_schema
+  [1]
+pragma writable_schema
+  [0]
+pragma writable_schema = on
+pragma writable_schema
+  [1]
+pragma locking_mode
+  ["normal"]
+pragma wal_checkpoint
+  [0, -1, -1]
+pragma hard_heap_limit
+  [0]
+pragma soft_heap_limit
+  [0]
+pragma database_list
+  [0, "main", ""]
+create temp table x(a)
+pragma database_list
+  [0, "main", ""]
+  [1, "temp", ""]
+attach ':memory:' as "a b"
+pragma database_list
+  [0, "main", ""]
+  [1, "temp", ""]
+  [2, "a b", ""]
+create table "a b".y(Name text default (1 + 1))
+pragma "a b".table_info(y)
+  [0, "Name", "TEXT", 0, "1 + 1", 0]
+select name, dflt_value from pragma_table_info('y')
+  ["Name", "1 + 1"]
+select * from pragma_table_info('y', 'missing')
+  SQLSTATE[HY000]: General error: 1 unknown database 'missing'
+pragma table_info(missing)
+pragma table_info
+pragma case_sensitive_like = on
+select 'a' like 'A', 'a' like 'a', 'abc' like '%C', 'a_c' like 'a!_c' escape '!', null like 'a', 12 like '1%'
+  [0, 1, 0, 1, null, 1]
+pragma case_sensitive_like = off
+select 'a' like 'A'
+  [1]

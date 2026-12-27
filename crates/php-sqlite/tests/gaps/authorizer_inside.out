@@ -1,0 +1,44 @@
+select * from users
+  {"id":1,"name":"a","secret":null}
+  {"id":2,"name":"b","secret":null}
+  hidden
+select u.* from users as u where u.id = 1
+  {"id":1,"name":"a","secret":null}
+  hidden
+select * from shown
+  {"id":1,"name":"a","secret":null}
+  {"id":2,"name":"b","secret":null}
+  hidden
+select name, (select secret from users where id = 1) as x from users
+  {"name":"a","x":null}
+  {"name":"b","x":null}
+  hidden
+with w as (select id, secret from users) select * from w
+  {"id":1,"secret":null}
+  {"id":2,"secret":null}
+  hidden
+select id from users where secret = 's1'
+  hidden
+select id from users where name = 'a' and secret is null
+  {"id":1}
+  hidden
+select name from users order by secret desc, id
+  {"name":"a"}
+  {"name":"b"}
+  hidden
+select id, hex(name) as h from users
+  {"id":1,"h":null}
+  {"id":2,"h":null}
+select random()
+  Unable to prepare statement: not authorized to use function: random
+insert into log values('x')
+select count(*) as n from log
+  {"n":0}
+update plain set a = 5, b = 6
+update plain set k = 7 where a = 5
+delete from users where secret = 's1'
+  hidden
+select * from plain
+  {"k":7,"a":5,"b":3}
+select count(*) as n from users
+  {"n":2}
