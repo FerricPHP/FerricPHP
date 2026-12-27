@@ -43,5 +43,6 @@ compat! {
     hot_journal,
     killed_while_writing,
     reading_does_not_write,
+    schema_lists,
     unreadable_files,
 }

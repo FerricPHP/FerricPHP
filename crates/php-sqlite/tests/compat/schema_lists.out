@@ -1,0 +1,12 @@
+[["table","a","a"],["table","sqlite_sequence","sqlite_sequence"],["table","b","b"]]
+[[1,"a"]]
+[[1]]
+[["a"],["b"],["sqlite_schema"],["sqlite_sequence"],["sqlite_temp_schema"]]
+[["a","table","table"],["b","table","table"]]
+a b sqlite_schema sqlite_sequence sqlite_temp_schema
+{"a":"main","b":"main","sqlite_schema":"main","sqlite_sequence":"main"}
+[["b"],["c"],["sqlite_sequence"]]
+[["c",3]]
+[["c"],["sqlite_sequence"]]
+[["z"]]
+[]

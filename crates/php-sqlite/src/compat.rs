@@ -1,7 +1,161 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Where the engine answers other than `SQLite`, and SQL of its own makes up
-//! for it: [`instead`] gives the SQL to run in place of a statement.
+//! Where the engine answers other than `SQLite`, and SQL of its own or a table
+//! of ours makes up for it:
+//!
+//! * [`extend`] hides the tables the engine keeps for `AUTOINCREMENT` from
+//!   `sqlite_schema`.
+//! * [`instead`] gives the SQL to run in place of a statement.
+
+use crate::ffi::step_blocking;
+use std::sync::Arc;
+use turso_core as tc;
+use turso_core::native_ext::{
+    ConstraintInfo, ConstraintUsage, IndexInfo, OrderByInfo, VirtualTable, VirtualTableCursor,
+    VirtualTableModule,
+};
+use turso_core::types::IOResultOr;
+use turso_core::{IOResult, Numeric};
+use turso_ext::ResultCode;
+
+/// The start of the names of the engine's own tables.
+const INTERNAL: &str = "__turso_internal_";
+
+/// Adds the tables of this module to those of a database.
+pub(crate) fn extend(mut options: tc::OpenOptions) -> tc::OpenOptions {
+    for name in ["sqlite_schema", "sqlite_master"] {
+        options = options.table_overlay(name, SchemaModule);
+    }
+    options
+}
+
+/// A plan that uses none of the constraints: the engine checks them.
+fn every_row(constraints: &[ConstraintInfo]) -> IndexInfo {
+    IndexInfo {
+        constraint_usages: constraints
+            .iter()
+            .map(|_| ConstraintUsage {
+                argv_index: None,
+                omit: false,
+            })
+            .collect(),
+        ..IndexInfo::default()
+    }
+}
+
+/// `sqlite_schema` without the engine's own tables.
+#[derive(Debug)]
+struct SchemaModule;
+
+impl VirtualTableModule for SchemaModule {
+    type Table = SchemaTable;
+
+    fn schema(&self, _args: &[tc::Value]) -> tc::Result<String> {
+        Ok(
+            "CREATE TABLE sqlite_schema(type TEXT, name TEXT, tbl_name TEXT, rootpage INT, sql TEXT)"
+                .to_string(),
+        )
+    }
+
+    fn create(&self, _args: &[tc::Value]) -> tc::Result<SchemaTable> {
+        Ok(SchemaTable)
+    }
+
+    fn innocuous(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Debug)]
+struct SchemaTable;
+
+impl VirtualTable for SchemaTable {
+    type Cursor = SchemaCursor;
+
+    fn open(&self, conn: Arc<tc::Connection>) -> tc::Result<SchemaCursor> {
+        Ok(SchemaCursor {
+            conn,
+            rows: Vec::new(),
+            at: 0,
+        })
+    }
+
+    fn best_index(
+        &self,
+        constraints: &[ConstraintInfo],
+        _order_by: &[OrderByInfo],
+    ) -> Result<IndexInfo, ResultCode> {
+        Ok(every_row(constraints))
+    }
+}
+
+struct SchemaCursor {
+    conn: Arc<tc::Connection>,
+    /// The rowid and the five columns of each row.
+    rows: Vec<Vec<tc::Value>>,
+    at: usize,
+}
+
+/// The text of a column (empty when it has none).
+fn text(row: &[tc::Value], column: usize) -> &str {
+    match row.get(column) {
+        Some(tc::Value::Text(t)) => t.as_str(),
+        _ => "",
+    }
+}
+
+impl VirtualTableCursor for SchemaCursor {
+    fn filter(
+        &mut self,
+        _args: &[tc::Value],
+        _idx_str: Option<&str>,
+        _idx_num: i32,
+    ) -> IOResultOr<bool> {
+        let mut stmt = self.conn.prepare_internal(
+            "SELECT rowid, type, name, tbl_name, rootpage, sql FROM sqlite_schema",
+        )?;
+        self.at = 0;
+        self.rows.clear();
+        while step_blocking(&mut stmt)? {
+            let Some(row) = stmt.row() else { break };
+            let row: Vec<tc::Value> = (0..6).map(|i| row.get_value(i).clone()).collect();
+            if !text(&row, 3).starts_with(INTERNAL) {
+                self.rows.push(row);
+            }
+        }
+        // `SQLite` makes `sqlite_sequence` after the first table that needs
+        // it, the engine before.
+        let counted =
+            |row: &Vec<tc::Value>| text(row, 5).to_ascii_lowercase().contains("autoincrement");
+        if let Some(i) = self
+            .rows
+            .iter()
+            .position(|r| text(r, 2) == "sqlite_sequence")
+        {
+            if !self.rows[..i].iter().any(counted) && self.rows.get(i + 1).is_some_and(counted) {
+                self.rows.swap(i, i + 1);
+            }
+        }
+        Ok(IOResult::Done(!self.rows.is_empty()))
+    }
+
+    fn next(&mut self) -> IOResultOr<bool> {
+        self.at += 1;
+        Ok(IOResult::Done(self.at < self.rows.len()))
+    }
+
+    fn column(&mut self, column: usize) -> IOResultOr<tc::Value> {
+        let value = self.rows.get(self.at).and_then(|r| r.get(column + 1));
+        Ok(IOResult::Done(value.cloned().unwrap_or(tc::Value::Null)))
+    }
+
+    fn rowid(&self) -> i64 {
+        match self.rows.get(self.at).and_then(|r| r.first()) {
+            Some(tc::Value::Numeric(Numeric::Integer(i))) => *i,
+            _ => 0,
+        }
+    }
+}
 
 /// A token of an SQL text: a word, a number or a quoted text as a whole,
 /// anything else byte by byte. Whitespace and comments are left out.
@@ -32,6 +186,11 @@ impl Token {
             [b'[', _, ..] => inner(&text),
             _ => text.into_owned(),
         }
+    }
+
+    fn is_name(self, sql: &[u8]) -> bool {
+        matches!(sql[self.start], b'"' | b'`' | b'[' | b'\'' | b'_' | 0x80..)
+            || sql[self.start].is_ascii_alphabetic()
     }
 }
 
@@ -97,8 +256,12 @@ pub(crate) enum Instead {
 /// What to run in place of the first statement of `sql`, and that
 /// statement's length.
 pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize)> {
+    const FUNCTION: &[u8] = b"pragma_";
+    let functions = sql
+        .windows(FUNCTION.len())
+        .any(|w| w.eq_ignore_ascii_case(FUNCTION));
     let first = sql.iter().find(|b| !b.is_ascii_whitespace())?;
-    if !matches!(first.to_ascii_lowercase(), b'p' | b'-' | b'/') {
+    if !functions && !matches!(first.to_ascii_lowercase(), b'p' | b'-' | b'/') {
         return None;
     }
     let tokens = tokens(sql);
@@ -109,6 +272,8 @@ pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize
     };
     let made = if body.first()?.is(sql, "pragma") {
         pragma(conn, sql, &body[1..])
+    } else if functions {
+        pragma_functions(sql, body)
     } else {
         None
     };
@@ -143,9 +308,76 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
         }
         // The engine does not keep such a file as `SQLite` does.
         ("auto_vacuum", Some(_)) => "PRAGMA auto_vacuum=NONE".to_string(),
+        ("table_list", None) => {
+            let schema = schema.map_or(String::new(), |s| {
+                format!(
+                    " AND tl.schema = '{}' COLLATE NOCASE",
+                    s.replace('\'', "''")
+                )
+            });
+            format!(
+                "SELECT * FROM pragma_table_list AS tl \
+                 WHERE substr(tl.name, 1, {}) <> '{INTERNAL}'{schema}",
+                INTERNAL.len()
+            )
+        }
         _ => return None,
     };
     Some(Instead::Sql(made))
+}
+
+/// A query with `pragma_table_list` without the engine's own tables.
+fn pragma_functions(sql: &[u8], tokens: &[Token]) -> Option<Instead> {
+    /// The words that can follow a table and are not its other name.
+    const AFTER: [&str; 17] = [
+        "where",
+        "order",
+        "group",
+        "having",
+        "limit",
+        "join",
+        "left",
+        "right",
+        "full",
+        "inner",
+        "cross",
+        "natural",
+        "on",
+        "using",
+        "union",
+        "except",
+        "intersect",
+    ];
+    let mut out = String::new();
+    let mut copied = 0;
+    for (i, t) in tokens.iter().enumerate() {
+        let next = tokens.get(i + 1);
+        if !t.name(sql).eq_ignore_ascii_case("pragma_table_list")
+            || next.is_some_and(|n| n.is(sql, "(") || n.is(sql, "."))
+            || i == 0
+            || !["from", "join", ","]
+                .iter()
+                .any(|w| tokens[i - 1].is(sql, w))
+        {
+            continue;
+        }
+        let named = next.is_some_and(|n| n.is_name(sql) && !AFTER.iter().any(|w| n.is(sql, w)));
+        out.push_str(std::str::from_utf8(&sql[copied..t.start]).ok()?);
+        out.push_str("(SELECT * FROM pragma_table_list WHERE substr(name, 1, ");
+        out.push_str(&INTERNAL.len().to_string());
+        out.push_str(") <> '");
+        out.push_str(INTERNAL);
+        out.push_str("')");
+        if !named {
+            out.push_str(" AS pragma_table_list");
+        }
+        copied = t.end;
+    }
+    if copied == 0 {
+        return None;
+    }
+    out.push_str(std::str::from_utf8(&sql[copied..tokens.last()?.end]).ok()?);
+    Some(Instead::Sql(out))
 }
 
 #[cfg(test)]
@@ -186,5 +418,28 @@ mod tests {
         let c = Conn;
         let text = "/* ; */ PRAGMA auto_vacuum='1' ; SELECT 1";
         assert_eq!(run(&c, text).map(|(_, n)| n), Some(text.len() - 9));
+    }
+
+    #[test]
+    fn table_lists() {
+        const LIST: &str = "(SELECT * FROM pragma_table_list \
+                            WHERE substr(name, 1, 17) <> '__turso_internal_')";
+        let c = Conn;
+        for (given, want) in [
+            (
+                "select a from X where b",
+                "select a from X AS pragma_table_list where b",
+            ),
+            ("select a from X as t, u", "select a from X as t, u"),
+            ("select a from u, X t", "select a from u, X t"),
+            (
+                "select 'pragma_table_list' from X",
+                "select 'pragma_table_list' from X AS pragma_table_list",
+            ),
+        ] {
+            let made = sql(&c, &given.replace('X', "pragma_table_list"));
+            assert_eq!(made, want.replace('X', LIST));
+        }
+        assert_eq!(run(&c, "select * from pragma_table_list('t')"), None);
     }
 }
