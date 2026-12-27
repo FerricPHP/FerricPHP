@@ -1,0 +1,58 @@
+Real by alias: Real
+Real by alias: Real
+Real by an alias of the alias: Real
+Real by an alias of the alias: Real
+Real by an interface's alias: not caught, Real
+Real by an interface's alias: not caught, Real
+Real in a list: Real
+Real in a list: Real
+Real by its name after others: real
+Real by its name after others: real
+Sub by alias: Sub
+Sub by alias: Sub
+Sub by an alias of the alias: Sub
+Sub by an alias of the alias: Sub
+Sub by an interface's alias: not caught, Sub
+Sub by an interface's alias: not caught, Sub
+Sub in a list: Sub
+Sub in a list: Sub
+Sub by its name after others: sub
+Sub by its name after others: sub
+Alias by alias: Real
+Alias by alias: Real
+Alias by an alias of the alias: Real
+Alias by an alias of the alias: Real
+Alias by an interface's alias: not caught, Real
+Alias by an interface's alias: not caught, Real
+Alias in a list: Real
+Alias in a list: Real
+Alias by its name after others: real
+Alias by its name after others: real
+Lib\Second by alias: Real
+Lib\Second by alias: Real
+Lib\Second by an alias of the alias: Real
+Lib\Second by an alias of the alias: Real
+Lib\Second by an interface's alias: not caught, Real
+Lib\Second by an interface's alias: not caught, Real
+Lib\Second in a list: Real
+Lib\Second in a list: Real
+Lib\Second by its name after others: real
+Lib\Second by its name after others: real
+Marked by alias: not caught, Marked
+Marked by alias: not caught, Marked
+Marked by an alias of the alias: not caught, Marked
+Marked by an alias of the alias: not caught, Marked
+Marked by an interface's alias: yes
+Marked by an interface's alias: yes
+Marked in a list: Marked
+Marked in a list: Marked
+Marked by its name after others: real
+Marked by its name after others: real
+before the alias: not caught, Marked
+before the alias: not caught, Marked
+after the alias: Marked
+after the alias: Marked
+from a call: [finally]deep
+from a call: [finally]deep
+in a generator: Sub
+in a generator: Sub

@@ -540,7 +540,7 @@ impl Vm {
                 );
             } else if bridge.is_some() {
                 // Called by an internal function: `[internal function]`.
-            } else if let Some((_, file, line)) = attr_site {
+            } else if let Some((_, file, line, _)) = attr_site {
                 entry.insert(ArrayKey::Str(ZStr::from("file")), Value::Str(file.clone()));
                 entry.insert(
                     ArrayKey::Str(ZStr::from("line")),

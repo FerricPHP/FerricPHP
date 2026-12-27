@@ -22,6 +22,7 @@ use crate::script::ScriptCache;
 use bytes::Bytes;
 use php_cli_server::headers::HeaderOp;
 use php_cli_server::parser::Method;
+use php_cli_server::preload;
 use php_cli_server::request::Request;
 use php_cli_server::sapi::{
     router_return, run_request, worker_request_begin, worker_request_end, CgiInfo, CliServerModule,
@@ -545,7 +546,9 @@ fn ini_true(value: &str) -> bool {
 /// was done in another process"). The declarations themselves stay per
 /// thread (`Rc`, not `Send`): each thread builds its own classes from the
 /// image, and a thread that finds none (the image did not fit, or was
-/// compiled under other settings) runs the script itself.
+/// compiled under other settings) runs the script itself. A server that is
+/// root needs an `opcache.preload_user`, as every SAPI but the CLI, and has a
+/// child that became that user run the script.
 fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
     let ini = |name: &str| {
         server
@@ -565,28 +568,39 @@ fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
         eprintln!("php-server: preloading doesn't work in \"file_cache_only\" mode");
         return Ok(None);
     }
-    let script = std::fs::canonicalize(path).map_err(|e| format!("opcache.preload {path}: {e}"))?;
-    let source = std::fs::read(&script).map_err(|e| format!("opcache.preload {path}: {e}"))?;
-    let script = script.to_string_lossy().into_owned();
     let mut cfg = server.clone();
     cfg.ini.push(("open_basedir".to_string(), String::new()));
-    let PreparedVm { mut vm, slot } = new_vm(&cfg);
-    if let Some(declarations) = vm.load_shared_preload() {
-        return Ok(Some(Rc::new(declarations)));
-    }
-    // Taken in the state a thread's VM starts in, as the loader's is.
-    let fingerprint = vm.compile_fingerprint();
-    // The script's output goes to the log, as a worker script's does.
-    *slot.borrow_mut() = Some(log_ctx(&script, &script, &cfg));
-    vm.request_startup();
-    let result = vm.run_preload(&source, &php_runtime::ZStr::from(script.as_str()));
-    // A preload script that fails, or exits, fails the startup
-    // (`accel_preload()`).
-    let declarations = vm
-        .finish_preload(result)
-        .map_err(|status| format!("opcache.preload {path} failed (status {status})"))?;
-    // Best effort: the threads that start later decode it instead.
-    php_vm::publish_shared_preload(fingerprint, &declarations);
+    let PreparedVm { vm, slot } = new_vm(&cfg);
+    let run = |mut vm: Vm| {
+        let script = std::fs::canonicalize(path);
+        let (script, source) = script
+            .and_then(|script| Ok((script.clone(), std::fs::read(script)?)))
+            .map_err(|e| {
+                eprintln!("php-server: opcache.preload {path}: {e}");
+                1
+            })?;
+        let script = script.to_string_lossy().into_owned();
+        // The script's output goes to the log, as a worker script's does.
+        *slot.borrow_mut() = Some(log_ctx(&script, &script, &cfg));
+        vm.request_startup();
+        let result = vm.run_preload(&source, &php_runtime::ZStr::from(script.as_str()));
+        // A preload script that fails, or exits, fails the startup
+        // (`accel_preload()`).
+        vm.finish_preload(result)
+    };
+    let failed = |status| format!("opcache.preload {path} failed (status {status})");
+    let declarations = match preload::subprocess(vm, &run).map_err(failed)? {
+        preload::Preload::Off => return Ok(None),
+        preload::Preload::Done(declarations) => *declarations,
+        preload::Preload::Here(mut vm) => {
+            // Taken in the state a thread's VM starts in, as the loader's is.
+            let fingerprint = vm.compile_fingerprint();
+            let declarations = run(*vm).map_err(failed)?;
+            // Best effort: the threads that start later decode it instead.
+            php_vm::publish_shared_preload(fingerprint, &declarations);
+            declarations
+        }
+    };
     Ok(Some(Rc::new(declarations)))
 }
 

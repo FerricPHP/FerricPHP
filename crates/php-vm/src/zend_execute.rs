@@ -6886,9 +6886,12 @@ unsafe fn zend_catch_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Z
             return Ok(Flow::Jump(op_jmp_addr(opline, (*opline).op2)));
         };
         let lc = rt_constant(opline, (*opline).op1).add(1);
+        // `zend_fetch_class_by_name(..., ZEND_FETCH_CLASS_NO_AUTOLOAD)`: the
+        // name may be an alias of the class; a missing one catches nothing.
         let matches = (*lc)
             .as_str()
-            .is_some_and(|n| vm.instance_of(o, n.as_bytes()));
+            .and_then(|n| vm.find_class_named(n))
+            .is_some_and(|c| crate::object::class_of(o).is_subclass_of(&c));
         if !matches {
             if (*opline).extended_value & 1 != 0 {
                 // Rethrown (`zend_rethrow_exception`).
@@ -21862,7 +21865,7 @@ unsafe fn zend_do_magic_call_handler<const OBS: bool>(
 /// old builtin frame live): the attribute's file and line, which
 /// `zend_get_attribute_object`'s dummy frame gives the constructor it
 /// calls.
-fn attribute_site(vm: &Vm) -> Option<&(usize, ZStr, u32)> {
+fn attribute_site(vm: &Vm) -> Option<&crate::vm::AttributeSite> {
     vm.attribute_call_sites
         .last()
         .filter(|a| a.0 < vm.frames.len())
@@ -28145,6 +28148,30 @@ impl OpBody for ConstExprCheck {
     }
 }
 
+/// [`ConstExprCheck`]'s handler. (One address to set and to compare: a
+/// function's own may differ from one codegen unit to the next.)
+static CONST_EXPR_CHECK: Handler = tc::<ConstExprCheck>;
+
+/// The numbers of the ops with a constant expression's rules
+/// ([`ConstExprCheck`]). Only their handlers tell them from others, which a
+/// script cache does not store.
+pub(crate) fn const_expr_checks(ops: &[ZendOp]) -> Vec<u32> {
+    (0..)
+        .zip(ops)
+        .filter(|(_, o)| o.handler == CONST_EXPR_CHECK as usize)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Gives the ops `checks` ([`const_expr_checks`]) of `ops` those rules again;
+/// `false` when one is no op of `ops`.
+pub(crate) fn set_const_expr_checks(ops: &mut [ZendOp], checks: &[u32]) -> bool {
+    checks.iter().all(|&i| {
+        let o = ops.get_mut(i as usize);
+        o.map(|o| o.handler = CONST_EXPR_CHECK as usize).is_some()
+    })
+}
+
 /// The ops of `ops` in a constant expression's ranges (`ranges`) given
 /// its rules: [`ConstExprCheck`] before their reads and unpacks, and the
 /// mark that makes `::class` of `self`/`parent` without a scope
@@ -28157,7 +28184,7 @@ fn const_expr_handlers(ops: &mut [ZendOp], ranges: &[(u32, u32)]) {
                 | op::FETCH_OBJ_IS
                 | op::FETCH_DIM_R
                 | op::FETCH_DIM_IS
-                | op::ADD_ARRAY_UNPACK => o.handler = tc::<ConstExprCheck> as Handler as usize,
+                | op::ADD_ARRAY_UNPACK => o.handler = CONST_EXPR_CHECK as usize,
                 op::FETCH_CLASS_NAME => o.extended_value |= 1,
                 _ => {}
             }
@@ -29730,6 +29757,38 @@ pub(crate) fn is_bare_constant_op_array(oa: &OpArray) -> bool {
         && ops[1].opcode == op::RETURN
         && ops[1].op1_type == IS_TMP_VAR
         && ops[1].op1 == ops[0].result
+}
+
+/// `zval_update_constant_ex` of the bare constant `oa` is
+/// ([`is_bare_constant_op_array`]): `zend_get_constant_ex` called from
+/// where the expression is needed, so that an error or a deprecation is at
+/// the executed line there, with no frame of the expression's own.
+pub(crate) fn fetch_bare_constant(vm: &mut Vm, oa: &OpArray) -> VmResult<Value> {
+    let opline: *const ZendOp = &raw const oa.block.ops()[0];
+    // SAFETY: the op is a `ZEND_FETCH_CONSTANT` of `oa`, whose literals are
+    // the name as written, the name to look up and, for an unqualified one
+    // in a namespace, the global name (`zend_fetch_constant_handler`).
+    let (shown, mut name, global) = unsafe {
+        let lit = rt_constant(opline, (*opline).op2);
+        let text = |i: usize| (*lit.add(i)).as_str().cloned().unwrap_or_else(ZStr::empty);
+        let unqualified =
+            (*opline).op1 & crate::zend_compile::IS_CONSTANT_UNQUALIFIED_IN_NAMESPACE != 0;
+        (text(0), text(1), unqualified.then(|| text(2)))
+    };
+    if let Some(global) = global {
+        if vm.find_global_constant(name.as_bytes()).is_none() {
+            name = global;
+        }
+    }
+    let Some((k, v)) = vm.find_global_constant(name.as_bytes()) else {
+        let shown = crate::errors::diag(shown.as_bytes());
+        return Err(vm.throw_error("Error", &format!("Undefined constant \"{shown}\"")));
+    };
+    if !vm.const_filter_hit(k) {
+        return Ok(v.clone());
+    }
+    let k = k.clone();
+    vm.fetch_constant_named(&k)
 }
 
 /// The line `EG(lineno_override)` takes for the constant expression `oa`

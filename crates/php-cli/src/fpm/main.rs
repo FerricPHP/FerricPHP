@@ -319,8 +319,11 @@ fn run(argv: &[Vec<u8>]) -> i32 {
     if let Err(status) = startup::module_startup(&cfg) {
         return status;
     }
-    if let Err(status) = preload(&cfg) {
-        return status;
+    // `opcache.preload` runs at module startup, in the master before it forks
+    // the pools' children (which install it in every request VM). Showing the
+    // version, the usage or the modules goes on after a script that failed.
+    if request::preload(&cfg).is_err() && action.is_none() && !a.info {
+        return master::EXIT_SOFTWARE;
     }
     match action {
         Some(b'v') => {
@@ -353,20 +356,6 @@ fn run(argv: &[Vec<u8>]) -> i32 {
         return 0;
     }
     fpm_main(&cfg, &a)
-}
-
-/// `opcache.preload` at module startup, in the master before it forks
-/// the pool's children (which install it in every request VM).
-fn preload(cfg: &config::Config) -> Result<(), i32> {
-    let preload_cfg = php_cli_server::sapi::ServerConfig {
-        document_root: Vec::new(),
-        host: String::new(),
-        port: 0,
-        router: None,
-        ini: request::sapi_ini(cfg),
-        extensions: extensions::all,
-    };
-    php_cli_server::sapi::preload_startup(&preload_cfg)
 }
 
 static ERROR_LOG_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);

@@ -12,6 +12,8 @@
 //! ref: `ext/opcache/zend_accelerator_module.c`, ext/opcache/ZendAccelerator.c,
 //! ext/opcache/opcache.stub.php
 
+pub mod preload;
+
 use php_opcache::blacklist::Blacklist;
 use php_opcache::file_cache;
 use php_opcache::shm::{self, Added, LogEvent, RestartReason, SharedScript, Shm, StartupError};
@@ -271,10 +273,7 @@ impl Extension for Opcache {
                 Ok(shm) => {
                     let _ = SHM.set(shm);
                     ACCEL_STARTUP_OK.store(true, Ordering::Release);
-                    php_vm::set_shared_preload(php_vm::SharedPreload {
-                        load: shared_preload_load,
-                        publish: shared_preload_publish,
-                    });
+                    share_preload();
                 }
                 Err(e) => {
                     accel_log(
@@ -493,10 +492,10 @@ fn ini_atoi(vm: &Vm, name: &str) -> i64 {
 /// (`zend_accel_init_shm`). Runs at module startup (`MINIT`), before any
 /// request or `pcntl_fork()`.
 fn check_startup_ini(vm: &mut Vm) {
-    thread_local! {
-        static CHECKED: Cell<bool> = const { Cell::new(false) };
-    }
-    let first = !CHECKED.with(|c| c.replace(true));
+    // Module startup is the process's: another VM of it, on whatever thread,
+    // does not warn again.
+    static CHECKED: AtomicBool = AtomicBool::new(false);
+    let first = !CHECKED.swap(true, Ordering::Relaxed);
     let warn = |vm: &mut Vm, message: &str| {
         if first {
             accel_log_warning(vm, message);
@@ -619,6 +618,15 @@ fn init_shm_interned_strings(shm: &Shm) {
     php_runtime::string::set_shm_intern_hook(Some(shm_intern_hook));
 }
 
+/// Lets what one process or thread preloads be read by others from the
+/// segment, which is there from now on.
+fn share_preload() {
+    php_vm::set_shared_preload(php_vm::SharedPreload {
+        load: shared_preload_load,
+        publish: shared_preload_publish,
+    });
+}
+
 /// `accel_startup` / `zend_accel_init_shm`: validates file-cache directives
 /// and maps the shared segment once per process.
 fn init_startup_shm(vm: &Vm) {
@@ -664,6 +672,7 @@ fn init_startup_shm(vm: &Vm) {
         Ok(shm) => {
             init_shm_interned_strings(&shm);
             let _ = SHM.set(shm);
+            share_preload();
             ACCEL_STARTUP_OK.store(true, Ordering::Release);
         }
         Err(e) => {
@@ -1891,7 +1900,12 @@ fn lookup_shm_or_file_cache(
     filename: &ZStr,
 ) -> VmResult<Option<Rc<CompiledUnit>>> {
     let (accel_enabled, request_time, root_hash) = ZCG.with(|g| {
-        let g = g.borrow();
+        let mut g = g.borrow_mut();
+        // What is left of an earlier lookup is another script's: an include
+        // that ended without a compile (the file was gone, or the lookup by
+        // its full path found the bytecode another process had stored
+        // meanwhile). The next compile would be kept as that script.
+        g.hydrate_hit = None;
         (g.accelerator_enabled, g.request_time, g.root_hash)
     });
     let file_cache_only = FILE_CACHE_ONLY.load(Ordering::Acquire) || dirs.file_cache_only;
@@ -2151,9 +2165,25 @@ fn opcache_precompiled_hook(vm: &mut Vm, filename: &ZStr) -> VmResult<Option<Rc<
     Ok(unit)
 }
 
-/// The compile hook overriding `compile_source` for files
-/// (`persistent_compile_file`).
+/// The compile hook overriding `compile_source` for files.
 fn opcache_compile_hook(
+    vm: &mut Vm,
+    src: Rc<[u8]>,
+    filename: &ZStr,
+    skip_shebang: bool,
+) -> VmResult<CompileOutcome> {
+    // The key `opcache_resolve_hook` made is of the name an include asks
+    // for. A script that no include loads (the main script, an
+    // `auto_prepend_file`, `spl_autoload()`) finds one only when an include
+    // before it ended without a compile, and is not to be found by it.
+    if !php_vm::include::take_compiling_include() {
+        ZCG.with(|g| g.borrow_mut().pending_key = None);
+    }
+    persistent_compile(vm, src, filename, skip_shebang)
+}
+
+/// `persistent_compile_file`.
+fn persistent_compile(
     vm: &mut Vm,
     src: Rc<[u8]>,
     filename: &ZStr,
@@ -2227,18 +2257,9 @@ fn opcache_compile_hook(
         if let Some(unit) = lookup_shm_or_file_cache(vm, &dirs, filename)? {
             return Ok(CompileOutcome::Ok(unit));
         }
-        // Did lookup_shm_or_file_cache find a cross-process SHM hit to hydrate?
-        let hydrate_id = ZCG.with(|g| {
-            let mut g = g.borrow_mut();
-            match &g.hydrate_hit {
-                Some((_, id)) => {
-                    let id = *id;
-                    g.hydrate_hit = None;
-                    Some(id)
-                }
-                None => None,
-            }
-        });
+        // Did lookup_shm_or_file_cache find a cross-process SHM hit to
+        // hydrate? (The lookup forgot any other: this is `filename`'s.)
+        let hydrate_id = ZCG.with(|g| g.borrow_mut().hydrate_hit.take().map(|(_, id)| id));
         if let Some(id) = hydrate_id {
             vm.keep_next_parse_for_cache();
             let res = vm.with_ignore_other_files(|vm| {
@@ -3100,6 +3121,8 @@ fn opcache_compile_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let real_z = ZStr::from(realpath.as_os_str().as_bytes());
     let dirs = Directives::current(vm);
 
+    // (Not the key of an include that found nothing.)
+    ZCG.with(|g| g.borrow_mut().pending_key = None);
     // Compute relative key if `filename` was relative and `revalidate_path=0`.
     if !dirs.revalidate_path && filename_z.as_bytes() != real_z.as_bytes() {
         if let Some(key) = accel_make_persistent_key(vm, filename_z.as_bytes()) {
@@ -3122,14 +3145,14 @@ fn opcache_compile_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Bool(false));
     };
 
-    // Pass through `opcache_compile_hook` so misses, blacklist,
+    // Pass through `persistent_compile` so misses, blacklist,
     // file_update_protection, max_file_size, SHM and file_cache match
     // `persistent_compile_file`.
     let mtime = script_timestamp(&realpath);
     ZCG.with(|g| {
         g.borrow_mut().lookup_missed = Some((real_z.clone(), mtime));
     });
-    match opcache_compile_hook(vm, Rc::from(src), &real_z, true)? {
+    match persistent_compile(vm, Rc::from(src), &real_z, true)? {
         CompileOutcome::Ok(_) => Ok(Value::Bool(true)),
         CompileOutcome::ParseError(e) => Err(Throw::Exception(e)),
         CompileOutcome::Fatal => Ok(Value::Bool(false)),
