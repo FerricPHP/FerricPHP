@@ -1352,23 +1352,51 @@ unsafe fn zend_coalesce_handler<const T1: u8>(
 /// reference) or `empty()` (`!i_zend_is_true`), branched on or stored.
 #[inline(always)]
 unsafe fn zend_isset_isempty_cv_handler<const EMPTY: bool, const SB: u8>(
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the op's compiled variable and result slot.
+    unsafe {
+        // (The variable's value where it is, its count left alone.)
+        let value = zval_deref(ex_var(ex, (*opline).op1));
+        let t = (*value).ty();
+        if !EMPTY {
+            return smart_branch::<SB>(ex, opline, t > ty::NULL);
+        }
+        // `Z_TYPE_INFO_P(value) == IS_TRUE`, `< IS_TRUE`; then a string and
+        // an array by their length, an int by its value. The rest is
+        // [`zend_empty_cv_full`]'s, tail-called: no call on this path.
+        let truth = match t {
+            ty::UNDEF..=ty::FALSE => false,
+            ty::TRUE => true,
+            ty::STRING => {
+                let s = &*value.cast::<ZStr>();
+                s.len() > 1 || (s.len() == 1 && s.as_bytes()[0] != b'0')
+            }
+            ty::ARRAY => !(*value.cast::<php_runtime::ZArray>()).is_empty(),
+            ty::LONG => ptr::read(value.cast::<i64>()) != 0,
+            _ => return Ok(Flow::Tail(tc_cold::<EmptyCvFull<SB>> as Handler)),
+        };
+        smart_branch::<SB>(ex, opline, !truth)
+    }
+}
+
+/// `empty()` of a compiled variable that holds a float, an object or a
+/// resource (`zend_object_is_true`).
+#[inline(always)]
+unsafe fn zend_empty_cv_full<const SB: u8>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
 ) -> Body {
     // SAFETY: the op's compiled variable and result slot.
     unsafe {
-        let value = ex_var(ex, (*opline).op1);
-        if !EMPTY {
-            return smart_branch::<SB>(ex, opline, (*value).deref().ty() > ty::NULL);
-        }
         (*ex).opline = opline.cast();
-        let v = (*value).deref();
-        let truth = if v.is_undef() {
-            false
-        } else {
-            v.to_bool(vm).map_err(|e| vm.rt_throw(e))?
-        };
+        // (An object's cast may run code of the script's that writes the
+        // variable: a handle of its own.)
+        let v = (*ex_var(ex, (*opline).op1)).deref();
+        let truth = v.to_bool(vm).map_err(|e| vm.rt_throw(e))?;
+        drop(v);
         smart_branch::<SB>(ex, opline, !truth)
     }
 }
@@ -26499,9 +26527,17 @@ impl<const SB: u8> OpBody for IssetIsemptyVar<SB> {
 struct IssetIsemptyCv<const EMPTY: bool, const SB: u8>;
 impl<const EMPTY: bool, const SB: u8> OpBody for IssetIsemptyCv<EMPTY, SB> {
     #[inline(always)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_isset_isempty_cv_handler::<EMPTY, SB>(ex, opline) }
+    }
+}
+struct EmptyCvFull<const SB: u8>;
+impl<const SB: u8> OpBody for EmptyCvFull<SB> {
+    #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_isset_isempty_cv_handler::<EMPTY, SB>(vm, ex, opline) }
+        unsafe { zend_empty_cv_full::<SB>(vm, ex, opline) }
     }
 }
 /// `ZEND_ASSIGN_OP` of a compiled variable, the common case written in
