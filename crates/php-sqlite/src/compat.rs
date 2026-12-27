@@ -341,6 +341,8 @@ pub(crate) trait Settings {
     fn writable_schema(&self) -> bool;
     /// Whether the main database is in memory and no transaction is open.
     fn idle_in_memory(&self) -> bool;
+    /// Whether the table exists, in the named database or in any.
+    fn has_table(&self, schema: Option<&str>, name: &str) -> bool;
 }
 
 /// What to prepare in place of a statement.
@@ -447,6 +449,13 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
         ("writable_schema", Some(value)) => {
             conn.set_writable_schema(safety_level(&value, 0) != 0);
             return None;
+        }
+        ("integrity_check" | "quick_check", Some(table)) => {
+            if table.parse::<i32>().is_ok() || conn.has_table(schema.as_deref(), &table) {
+                return None;
+            }
+            let table = schema.map_or(table.clone(), |s| format!("{s}.{table}"));
+            return Some(Instead::Error(format!("no such table: {table}")));
         }
         ("table_list", None) => {
             let schema = schema.map_or(String::new(), |s| {
@@ -646,6 +655,9 @@ mod tests {
         fn idle_in_memory(&self) -> bool {
             true
         }
+        fn has_table(&self, _schema: Option<&str>, name: &str) -> bool {
+            name == "here"
+        }
     }
 
     fn run(conn: &Conn, sql: &str) -> Option<(Instead, usize)> {
@@ -694,7 +706,15 @@ mod tests {
         let c = Conn::default();
         assert_eq!(sql(&c, "PRAGMA auto_vacuum"), "SELECT 2 AS auto_vacuum");
         assert_eq!(sql(&c, "PRAGMA auto_vacuum(1)"), "PRAGMA auto_vacuum=NONE");
+        let error = |s: &str| Some((Instead::Error(s.to_string()), 0));
         let run = |s: &str| run(&c, s).map(|(i, _)| (i, 0));
+        assert_eq!(run("PRAGMA integrity_check(here)"), None);
+        assert_eq!(run("PRAGMA integrity_check(5)"), None);
+        assert_eq!(run("PRAGMA integrity_check"), None);
+        assert_eq!(
+            run("PRAGMA main.quick_check('gone')"),
+            error("no such table: main.gone")
+        );
         assert_eq!(run("SELECT 1"), None);
         assert_eq!(sql(&c, "vacuum;"), "PRAGMA auto_vacuum=NONE");
         assert_eq!(sql(&c, "vacuum \"main\""), "PRAGMA auto_vacuum=NONE");

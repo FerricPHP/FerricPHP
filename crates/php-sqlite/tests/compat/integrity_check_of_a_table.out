@@ -1,0 +1,12 @@
+integrity_check(5): ok
+main.quick_check(5): ok
+integrity_check('a b'): ok
+main.quick_check('a b'): ok
+integrity_check("A B"): ok
+main.quick_check("A B"): ok
+integrity_check=missing: integrity_check=missing: SQLSTATE[HY000]: General error: 1 no such table: missing
+main.quick_check=missing: main.quick_check=missing: SQLSTATE[HY000]: General error: 1 no such table: main.missing
+integrity_check(missing): integrity_check(missing): SQLSTATE[HY000]: General error: 1 no such table: missing
+main.quick_check(missing): main.quick_check(missing): SQLSTATE[HY000]: General error: 1 no such table: main.missing
+integrity_check(sqlite_master): ok
+main.quick_check(sqlite_master): ok

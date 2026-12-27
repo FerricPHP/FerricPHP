@@ -1181,6 +1181,23 @@ impl compat::Settings for Connection {
     fn idle_in_memory(&self) -> bool {
         self.kind == DbKind::Memory && self.engine().is_some_and(|c| c.get_auto_commit())
     }
+
+    fn has_table(&self, schema: Option<&str>, name: &str) -> bool {
+        let Some(conn) = self.engine() else {
+            return true;
+        };
+        if name.to_ascii_lowercase().starts_with("sqlite_") {
+            return true;
+        }
+        let schema = schema.map_or(String::new(), |s| compat::quoted(s) + ".");
+        let sql = format!(
+            "SELECT 1 FROM {schema}sqlite_schema \
+             WHERE type IN ('table', 'view') AND name = '{}' COLLATE NOCASE",
+            name.replace('\'', "''")
+        );
+        conn.prepare(&sql)
+            .map_or(true, |mut s| !matches!(step_blocking(&mut s), Ok(false)))
+    }
 }
 
 impl std::fmt::Debug for Connection {
