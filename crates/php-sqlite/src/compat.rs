@@ -481,7 +481,7 @@ pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize
         return None;
     }
     let tokens = tokens(sql);
-    let used = tokens.last()?.end;
+    let used = statement_end(sql, &tokens)?;
     let body = match tokens.last() {
         Some(t) if t.is(sql, ";") => &tokens[..tokens.len() - 1],
         _ => &tokens[..],
@@ -504,6 +504,17 @@ pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize
         None
     };
     made.map(|m| (m, used))
+}
+
+/// The length of the statement at the start of `sql` with the tokens `all`: up
+/// to its semicolon, or everything.
+pub(crate) fn statement_end(sql: &[u8], all: &[Token]) -> Option<usize> {
+    let last = all.last()?;
+    Some(if last.is(sql, ";") {
+        last.end
+    } else {
+        sql.len()
+    })
 }
 
 /// The number `getSafetyLevel()` reads (`dflt` for a word it does not know).
