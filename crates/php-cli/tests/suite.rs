@@ -696,6 +696,7 @@ mod php_sqlite_tests {
     mod applications;
     mod compat;
     mod journal_mode;
+    mod open_basedir;
     mod pdo;
     mod pdo_parser;
     mod sqlite3;
