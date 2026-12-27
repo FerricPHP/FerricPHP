@@ -10,7 +10,7 @@
 # perf/bench/cycles.sh do.
 #
 # Measured 26 Dec 2026 on warm Laravel pages (five pages through `php -S`, not trained on),
-# CPU time of the server a round, C PHP 15.86 ms (all with BUZZS_JIT_TEMPLATES=0):
+# CPU time of the server a round, C PHP 15.86 ms:
 #   plain release build                                             35.9 ms
 #   non-PIE                                                         34.7 ms
 #   non-PIE, BOLT trained on the benchmarks alone                   34.5 ms
@@ -65,14 +65,12 @@ echo "bolt-build: 1/3 instrumented copy"
     > "$out.bolt-inst.log" 2>&1 ||
     { echo "bolt-build: instrumenting failed, see $out.bolt-inst.log" >&2; exit 2; }
 echo "bolt-build: 2/3 training"
-# BUZZS_JIT_TEMPLATES=0 (unless set): what runs
-# as a template is not counted, and the handlers it stands for would be laid out as cold.
 # BUZZS_OP_PAIRS: the op handlers count themselves. BOLT gives up on a function that ends in
 # an indirect jump from a block without a `pop` (it might be a jump table it did not
 # recognise; -v 2 says "rejected potential indirect tail call"), and so end two thirds of
 # the handlers: neither counted nor, without a count, moved. (-strict, which trusts such
 # jumps, wants every function of the executable rewritten, assembly too, and crashes.)
-BUZZS_OP_PAIRS=$prof.pairs BUZZS_JIT_TEMPLATES=${BUZZS_JIT_TEMPLATES-0} BOLT_BIN=$inst sh -c "$BOLT_TRAIN"
+BUZZS_OP_PAIRS=$prof.pairs BOLT_BIN=$inst sh -c "$BOLT_TRAIN"
 # The benchmarks' loops must not decide the order of the application's functions.
 scripts/bolt-op-pairs.py --weigh "$prof" "$prof.pairs" ||
     { echo "bolt-build: the training wrote no profile ($prof.<pid>.fdata)" >&2; exit 2; }
