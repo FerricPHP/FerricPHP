@@ -168,4 +168,7 @@ gaps! {
     pragmas_of_databases,
     texts_of_objects,
     update_delete_limit_more,
+
+    // Found with the test suites of Laravel and Doctrine.
+    ends_of_statements,
 }

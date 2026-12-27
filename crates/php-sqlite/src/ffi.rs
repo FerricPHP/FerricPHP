@@ -3401,19 +3401,37 @@ enum StepState {
     Halted,
 }
 
-/// The offset where the next statement of `sql` starts, from the engine's
-/// consumed-bytes position: just past the terminating `;`, without the
-/// whitespace after it.
+/// The offset where the statement at the start of `sql` ends, from the
+/// engine's consumed-bytes position: just past its `;`, without the white
+/// space, comments and empty statements after it, which the engine consumes
+/// too. What is left out here must hold no statement: it would run again.
 fn tail_of(sql: &[u8], consumed: usize) -> usize {
-    let consumed = consumed.min(sql.len());
-    let mut p = consumed;
-    while p > 0 && sql[p - 1].is_ascii_whitespace() {
-        p -= 1;
+    let text = &sql[..consumed.min(sql.len())];
+    let comment = |w: &[u8]| w == b"--" || w == b"/*";
+    if !text.windows(2).any(comment) && text.iter().filter(|b| **b == b';').nth(1).is_none() {
+        let trimmed = text.trim_ascii_end();
+        return if trimmed.ends_with(b";") {
+            trimmed.len()
+        } else {
+            text.len()
+        };
     }
-    if p > 0 && sql[p - 1] == b';' {
-        p
-    } else {
-        consumed
+    // The first `;` after the last token of anything else: a trigger has
+    // more of them inside.
+    let (mut at, mut end) = (0, text.len());
+    loop {
+        let part = &text[at..];
+        let tokens = compat::tokens(part);
+        let Some(last) = tokens.last() else {
+            return end;
+        };
+        if !last.is(part, ";") {
+            return text.len();
+        }
+        at += last.end;
+        if tokens.len() > 1 {
+            end = at;
+        }
     }
 }
 
@@ -4406,6 +4424,26 @@ mod tests {
         assert_eq!(escape_q(b"it's").as_deref(), Some(&b"it''s"[..]));
         assert_eq!(escape_q(b"a\0'b").as_deref(), Some(&b"a"[..]));
         assert_eq!(escape_q(b"").as_deref(), Some(&b""[..]));
+    }
+
+    #[test]
+    fn a_statement_ends_at_its_own_semicolon() {
+        for (sql, rest) in [
+            ("select 1; ", " "),
+            ("select 1; -- two", " -- two"),
+            ("select 1; ; ", " ; "),
+            ("select 1 -- two", ""),
+            ("select ';' /* ; */", ""),
+            ("/* x */ ; insert into t values(3);", ""),
+            ("; -- a\n; select 1 /* b */; -- c\n ; ", " -- c\n ; "),
+            (
+                "create trigger r after insert on t begin -- c\n select 1; select 2; end; -- d",
+                " -- d",
+            ),
+        ] {
+            let end = tail_of(sql.as_bytes(), sql.len());
+            assert_eq!(&sql[end..], rest, "{sql}");
+        }
     }
 
     #[test]
