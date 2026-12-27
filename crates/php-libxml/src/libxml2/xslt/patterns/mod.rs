@@ -57,8 +57,6 @@ const DOCUMENT: c_int = xmlElementType::XML_DOCUMENT_NODE as c_int;
 const HTML_DOCUMENT: c_int = xmlElementType::XML_HTML_DOCUMENT_NODE as c_int;
 const NAMESPACE: c_int = xmlElementType::XML_NAMESPACE_DECL as c_int;
 
-/// `XSLT_STATE_STOPPED` (xsltInternals.h).
-const XSLT_STATE_STOPPED: c_int = 2;
 
 /// `xsltOp` (pattern.c).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -193,8 +191,7 @@ pub type xsltCompMatchPtr = *mut _xsltCompMatch;
 /// # Safety
 ///
 /// `comp` is NULL or a list this module made and nothing else frees.
-#[no_mangle]
-pub unsafe extern "C" fn xsltFreeCompMatchList(comp: xsltCompMatchPtr) {
+pub unsafe fn xsltFreeCompMatchList(comp: xsltCompMatchPtr) {
     let mut comp = comp;
     while !comp.is_null() {
         let cur = comp;
@@ -253,9 +250,8 @@ fn utf8_char_z(s: &[u8], i: usize) -> (i32, usize) {
 }
 
 /// A chvalid.h class test of a decoded character; -1 is in none.
-fn is_class(v: i32, f: unsafe extern "C" fn(c_uint) -> c_int) -> bool {
-    // SAFETY: the chvalid tests read nothing but their argument.
-    v >= 0 && unsafe { f(v.unsigned_abs()) } != 0
+fn is_class(v: i32, f: extern "C" fn(c_uint) -> c_int) -> bool {
+    v >= 0 && f(v.unsigned_abs()) != 0
 }
 
 fn is_char(v: i32) -> bool {
@@ -944,8 +940,7 @@ unsafe fn compile_pattern_internal(
 ///
 /// `pattern` is NULL or NUL-terminated; the other pointers are NULL or
 /// valid.
-#[no_mangle]
-pub unsafe extern "C" fn xsltCompilePattern(
+pub unsafe fn xsltCompilePattern(
     pattern: *const xmlChar,
     doc: *mut _xmlDoc,
     node: *mut _xmlNode,
@@ -1387,8 +1382,7 @@ unsafe fn test_comp_match(
 /// # Safety
 ///
 /// `ctxt` and `node` are NULL or valid; `comp` NULL or a compiled pattern.
-#[no_mangle]
-pub unsafe extern "C" fn xsltTestCompMatchList(
+pub unsafe fn xsltTestCompMatchList(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     comp: xsltCompMatchPtr,
@@ -1412,8 +1406,7 @@ pub unsafe extern "C" fn xsltTestCompMatchList(
 /// # Safety
 ///
 /// `ctxt` and `comp` are NULL or valid.
-#[no_mangle]
-pub unsafe extern "C" fn xsltCompMatchClearCache(
+pub unsafe fn xsltCompMatchClearCache(
     ctxt: *mut _xsltTransformContext,
     comp: xsltCompMatchPtr,
 ) {
@@ -1459,8 +1452,7 @@ unsafe fn insert_by_priority(top: *mut *mut c_void, pat: xsltCompMatchPtr) {
 ///
 /// `style` and `cur` are NULL or valid; `mode` and `mode_uri` NULL or
 /// NUL-terminated.
-#[no_mangle]
-pub unsafe extern "C" fn xsltAddTemplate(
+pub unsafe fn xsltAddTemplate(
     style: *mut _xsltStylesheet,
     cur: *mut _xsltTemplate,
     mode: *const xmlChar,
@@ -1627,8 +1619,7 @@ unsafe fn best_in_list(
 ///
 /// `ctxt` and `node` are NULL or valid; `style` NULL or a stylesheet of
 /// the transformation.
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetTemplate(
+pub unsafe fn xsltGetTemplate(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     style: *mut _xsltStylesheet,
@@ -1734,8 +1725,7 @@ pub unsafe extern "C" fn xsltGetTemplate(
 /// # Safety
 ///
 /// `style` is NULL or valid, its tables made by [`xsltAddTemplate`].
-#[no_mangle]
-pub unsafe extern "C" fn xsltFreeTemplateHashes(style: *mut _xsltStylesheet) {
+pub unsafe fn xsltFreeTemplateHashes(style: *mut _xsltStylesheet) {
     if style.is_null() {
         return;
     }

@@ -246,8 +246,7 @@ pub(crate) mod version {
 
     /// `LIBXSLT_VERSION`.
     pub fn libxslt() -> i64 {
-        // SAFETY: returns a compile-time constant.
-        i64::from(unsafe { ffi::php_xsl_glue_libxslt_version() })
+        i64::from(ffi::php_xsl_glue_libxslt_version())
     }
 
     /// `LIBXSLT_DOTTED_VERSION`.
@@ -260,8 +259,7 @@ pub(crate) mod version {
 
     /// `LIBEXSLT_VERSION`.
     pub fn libexslt() -> i64 {
-        // SAFETY: returns a compile-time constant.
-        i64::from(unsafe { ffi::php_xsl_glue_libexslt_version() })
+        i64::from(ffi::php_xsl_glue_libexslt_version())
     }
 
     /// `LIBEXSLT_DOTTED_VERSION`.
@@ -813,8 +811,7 @@ impl<'c> XPathCall<'c> {
     }
 
     pub(crate) fn push_bool(&mut self, b: bool) {
-        // SAFETY: plain constructor.
-        let obj = unsafe { ffi::xmlXPathNewBoolean(c_int::from(b)) };
+        let obj = ffi::xmlXPathNewBoolean(c_int::from(b));
         self.push(obj);
     }
 

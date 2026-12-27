@@ -90,8 +90,7 @@ impl Share {
 /// `curl_share_strerror()`.
 pub fn strerror(code: i64) -> String {
     #[allow(clippy::cast_possible_truncation)]
-    // SAFETY: accepts any value, returns a static string.
-    let p = unsafe { ffi::curl_share_strerror(code as c_int) };
+    let p = ffi::curl_share_strerror(code as c_int);
     if p.is_null() {
         return String::new();
     }

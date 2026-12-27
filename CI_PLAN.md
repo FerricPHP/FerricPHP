@@ -28,6 +28,7 @@ Start as close to php-src's CI as possible (`modules/php-src/.github` at the pin
 | `workflows/test-suite.yml` | same, the jobs below | |
 | `workflows/unit-tests.yml` (`UNIT_TESTS_LINUX_X64`) | same name | Its C unit tests become `cargo test --workspace`. |
 | none | `workflows/wasm.yml` (`WASM32_EMSCRIPTEN`) | Ours: the build and smoke test of `pages.yml` on pull requests, without the deployment. |
+| none | `workflows/clippy.yml` (`CLIPPY`) | Ours only: the lints the workspace denies, such as an `unsafe` block without a `// SAFETY:` comment. |
 | `actions/apt-x64` | same | The package list minus out-of-scope libraries (PostgreSQL, Firebird, ODBC, FreeTDS, LDAP, SNMP, tidy, enchant, …), plus the Rust toolchain. |
 | `actions/setup-x64` | same | `locale-gen de_DE` kept; slapd, snmpd and the MSSQL logins left out (out of scope). |
 | `actions/setup-caddy` | same | Kept: the HTTP tests use it. |

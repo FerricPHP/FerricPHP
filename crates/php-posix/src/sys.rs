@@ -62,58 +62,47 @@ fn array_bytes(arr: &[libc::c_char]) -> Vec<u8> {
 }
 
 pub fn kill(pid: libc::pid_t, sig: libc::c_int) -> Result<(), i32> {
-    // SAFETY: kill has no memory-safety preconditions.
-    check(unsafe { libc::kill(pid, sig) })
+    check(php_support::process::kill(pid, sig))
 }
 
 pub fn getpid() -> i64 {
-    // SAFETY: no preconditions.
-    i64::from(unsafe { libc::getpid() })
+    i64::from(php_support::process::getpid())
 }
 
 pub fn getppid() -> i64 {
-    // SAFETY: no preconditions.
-    i64::from(unsafe { libc::getppid() })
+    i64::from(php_support::process::getppid())
 }
 
 pub fn getuid() -> i64 {
-    // SAFETY: no preconditions.
-    i64::from(unsafe { libc::getuid() })
+    i64::from(php_support::process::getuid())
 }
 
 pub fn geteuid() -> i64 {
-    // SAFETY: no preconditions.
-    i64::from(unsafe { libc::geteuid() })
+    i64::from(php_support::process::geteuid())
 }
 
 pub fn getgid() -> i64 {
-    // SAFETY: no preconditions.
-    i64::from(unsafe { libc::getgid() })
+    i64::from(php_support::process::getgid())
 }
 
 pub fn getegid() -> i64 {
-    // SAFETY: no preconditions.
-    i64::from(unsafe { libc::getegid() })
+    i64::from(php_support::process::getegid())
 }
 
 pub fn setuid(uid: libc::uid_t) -> Result<(), i32> {
-    // SAFETY: no memory-safety preconditions.
-    check(unsafe { libc::setuid(uid) })
+    check(php_support::process::setuid(uid))
 }
 
 pub fn seteuid(uid: libc::uid_t) -> Result<(), i32> {
-    // SAFETY: no memory-safety preconditions.
-    check(unsafe { libc::seteuid(uid) })
+    check(php_support::process::seteuid(uid))
 }
 
 pub fn setgid(gid: libc::gid_t) -> Result<(), i32> {
-    // SAFETY: no memory-safety preconditions.
-    check(unsafe { libc::setgid(gid) })
+    check(php_support::process::setgid(gid))
 }
 
 pub fn setegid(gid: libc::gid_t) -> Result<(), i32> {
-    // SAFETY: no memory-safety preconditions.
-    check(unsafe { libc::setegid(gid) })
+    check(php_support::process::setegid(gid))
 }
 
 pub fn getgroups() -> Result<Vec<i64>, i32> {
@@ -144,23 +133,19 @@ pub fn getlogin() -> Result<Vec<u8>, i32> {
 }
 
 pub fn getpgrp() -> i64 {
-    // SAFETY: no preconditions.
-    i64::from(unsafe { libc::getpgrp() })
+    i64::from(php_support::process::getpgrp())
 }
 
 pub fn setsid() -> i64 {
-    // SAFETY: no memory-safety preconditions.
-    i64::from(unsafe { libc::setsid() })
+    i64::from(php_support::process::setsid())
 }
 
 pub fn setpgid(pid: libc::pid_t, group: libc::pid_t) -> Result<(), i32> {
-    // SAFETY: no memory-safety preconditions.
-    check(unsafe { libc::setpgid(pid, group) })
+    check(php_support::process::setpgid(pid, group))
 }
 
 pub fn getpgid(pid: libc::pid_t) -> Result<i64, i32> {
-    // SAFETY: no memory-safety preconditions.
-    let r = unsafe { libc::getpgid(pid) };
+    let r = php_support::process::getpgid(pid);
     if r < 0 {
         Err(errno())
     } else {
@@ -169,8 +154,7 @@ pub fn getpgid(pid: libc::pid_t) -> Result<i64, i32> {
 }
 
 pub fn getsid(pid: libc::pid_t) -> Result<i64, i32> {
-    // SAFETY: no memory-safety preconditions.
-    let r = unsafe { libc::getsid(pid) };
+    let r = php_support::process::getsid(pid);
     if r < 0 {
         Err(errno())
     } else {
@@ -243,8 +227,7 @@ pub fn ttyname(fd: libc::c_int) -> Result<Vec<u8>, i32> {
 }
 
 pub fn isatty(fd: libc::c_int) -> Result<(), i32> {
-    // SAFETY: isatty has no memory-safety preconditions.
-    if unsafe { libc::isatty(fd) } == 1 {
+    if php_support::process::isatty(fd) == 1 {
         Ok(())
     } else {
         Err(errno())
@@ -464,8 +447,7 @@ pub fn initgroups(name: &CStr, gid: libc::gid_t) -> Result<(), i32> {
 }
 
 pub fn sysconf(name: libc::c_int) -> i64 {
-    // SAFETY: no memory-safety preconditions.
-    unsafe { libc::sysconf(name) }
+    php_support::process::sysconf(name)
 }
 
 /// `pathconf`; returns the raw value and the errno observed after the call

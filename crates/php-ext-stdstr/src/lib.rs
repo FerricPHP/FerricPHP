@@ -11,6 +11,7 @@
 //! (`default_charset`) and the conversion of library errors/notices into
 //! thrown exceptions and emitted diagnostics.
 
+#![forbid(unsafe_code)]
 // Every handler has the fixed `NativeFn` signature, so infallible ones still
 // return `VmResult`, and the short names (`a` for the arguments, `s`, `n`,
 // `f`, `l`, `r` …) follow php-src's own variable names.

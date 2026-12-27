@@ -22,7 +22,9 @@ pub mod constants;
 pub mod error;
 pub mod ffi;
 pub mod io;
-pub mod libxml2;
+// Vendored libxml2/libxslt C-ABI port (under active Phase 2/3 unsafe removal).
+#[allow(clippy::undocumented_unsafe_blocks)]
+pub(crate) mod libxml2;
 
 /// Runs `f`, a callback from libxml2 into PHP (a SAX handler, an I/O
 /// callback, the entity loader, an error handler, a PHP function called

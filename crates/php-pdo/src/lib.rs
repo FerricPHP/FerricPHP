@@ -54,6 +54,8 @@
 //!   `php_sqlite::pdo::PdoSqliteDbh` behind `Pdo\Sqlite::*()` and the
 //!   legacy `sqlite*()` methods ([`DbhDriver::driver_methods`]).
 
+#![forbid(unsafe_code)]
+
 pub mod classes;
 pub mod consts;
 pub mod dbh;

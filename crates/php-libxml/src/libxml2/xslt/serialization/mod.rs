@@ -551,8 +551,7 @@ unsafe fn convert_bytes_to_encoding(encoding: *const xmlChar, utf8: &[u8]) -> Op
 ///
 /// - `output` must be a valid FILE*.
 /// - `result` must be a valid document.
-#[no_mangle]
-pub unsafe extern "C" fn xsltSaveResultToFile(
+pub unsafe fn xsltSaveResultToFile(
     output: *mut c_void,
     result: *mut _xmlDoc,
     style: *mut _xsltStylesheet,
@@ -645,47 +644,6 @@ pub unsafe extern "C" fn xsltSaveResultToFilename(
     })
 }
 
-/// Save a result document to a file descriptor.
-///
-/// # SAFETY
-///
-/// - `result` must be a valid document.
-#[no_mangle]
-pub unsafe extern "C" fn xsltSaveResultToFd(
-    fd: c_int,
-    result: *mut _xmlDoc,
-    style: *mut _xsltStylesheet,
-) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if fd < 0 || result.is_null() || style.is_null() {
-            return -1;
-        }
-        if result_is_empty(result) {
-            return 0;
-        }
-        let mut txt: *mut xmlChar = ptr::null_mut();
-        let mut len: c_int = 0;
-        let ret = xsltSaveResultToString(&mut txt, &mut len, result, style);
-        if ret != 0 {
-            return -1;
-        }
-        let bytes = core::slice::from_raw_parts(txt, len as usize);
-        let mut written = 0usize;
-        while written < bytes.len() {
-            let n = libc::write(
-                fd,
-                bytes[written..].as_ptr() as *const libc::c_void,
-                bytes.len() - written,
-            );
-            if n < 0 {
-                break;
-            }
-            written += n as usize;
-        }
-        xmlFreeImpl(txt as *mut c_void);
-        written as c_int
-    })
-}
 
 #[cfg(test)]
 mod tests {

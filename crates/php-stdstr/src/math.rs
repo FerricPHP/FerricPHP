@@ -575,30 +575,27 @@ mod libm {
     // libm is the C math library every std binary on this target already
     // links (`f64::sin`, `f64::sinh` & co. call into it).
     #[link(name = "m")]
-    extern "C" {
-        pub fn asinh(x: f64) -> f64;
-        pub fn acosh(x: f64) -> f64;
-        pub fn atanh(x: f64) -> f64;
+    unsafe extern "C" {
+        // `safe fn`: takes no pointer and accepts every argument value.
+        pub safe fn asinh(x: f64) -> f64;
+        pub safe fn acosh(x: f64) -> f64;
+        pub safe fn atanh(x: f64) -> f64;
     }
 }
 
 /// `asinh(float $num): float` (libm `asinh`).
 pub fn asinh(num: f64) -> f64 {
-    // SAFETY: a pure C math function of a double: no pointers, no global
-    // state beyond `errno`, defined for every input (NAN/INF included).
-    unsafe { libm::asinh(num) }
+    libm::asinh(num)
 }
 
 /// `acosh(float $num): float` (libm `acosh`; NAN below 1).
 pub fn acosh(num: f64) -> f64 {
-    // SAFETY: as for `asinh`.
-    unsafe { libm::acosh(num) }
+    libm::acosh(num)
 }
 
 /// `atanh(float $num): float` (libm `atanh`; ±INF at ±1, NAN beyond).
 pub fn atanh(num: f64) -> f64 {
-    // SAFETY: as for `asinh`.
-    unsafe { libm::atanh(num) }
+    libm::atanh(num)
 }
 
 #[cfg(test)]
