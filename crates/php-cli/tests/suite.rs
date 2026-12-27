@@ -214,6 +214,7 @@ mod php_cli_tests {
     mod typed_property_strictness;
     mod uconverter_callbacks;
     mod uncloneable_subclasses;
+    mod undefined_written;
     mod uninit_props;
     mod user_stream_stat_warning;
     mod zend_mm_custom_handlers_startup;

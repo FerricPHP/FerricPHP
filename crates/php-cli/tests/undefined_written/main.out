@@ -1,0 +1,28 @@
+[Undefined variable $a] bool(false)
+[Undefined variable $a] bool(true)
+[Undefined variable $a] bool(false)
+[Undefined variable $a] bool(false)
+[Undefined variable $a] bool(false)
+[Undefined variable $a] bool(true)
+bool(false)
+[Undefined variable $a] bool(true)
+[Undefined variable $a] bool(false)
+[Undefined variable $a] bool(true)
+[Undefined variable $a] bool(false)
+bool(false)
+bool(true)
+string(4) "none"
+[Undefined variable $a] string(2) "p5"
+[Undefined variable $a] string(2) "5-"
+[Undefined variable $a] string(5) "5-x-5"
+[Undefined variable $b] string(2) "x5"
+[Undefined variable $b] string(1) "5"
+[Undefined variable $a] string(1) "k"
+[Undefined variable $a] int(1)
+[Undefined variable $a] string(1) "s"
+[Undefined variable $a] |
+[Undefined variable $a] string(7) "pobject"
+string(14) "object, object"
+Undefined variable $a
+Undefined variable $a
+Undefined variable $a
