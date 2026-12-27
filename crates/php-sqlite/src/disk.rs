@@ -14,6 +14,10 @@
 //! * A file is synced only when it changed since its last sync. An emptied
 //!   log is not synced: what a crash could bring back of it is in the
 //!   database file, which was synced before.
+//! * The rollback journal of a process that died while it wrote to the file is
+//!   rolled back first ([`roll_back`]), as `SQLite` does: the engine does not
+//!   look for one, and the next `SQLite` would put the old pages it holds
+//!   over what the engine wrote.
 
 use crate::ffi::{match_log_mode, sibling};
 use std::path::Path;
@@ -29,6 +33,32 @@ use turso_core::LimboError;
 
 /// The first 16 bytes of every database file.
 pub(crate) const DB_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+
+/// The big-endian number at `at` (0 past the end).
+fn number(bytes: &[u8], at: usize) -> u32 {
+    bytes
+        .get(at..at + 4)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, u32::from_be_bytes)
+}
+
+/// Waits for `c`, which the platform's files complete at once.
+fn finished(c: &Completion) -> tc::Result<()> {
+    match c.get_error() {
+        Some(e) => Err(e.into()),
+        None if c.finished() => Ok(()),
+        None => Err(LimboError::InternalError("the file did not answer".into())),
+    }
+}
+
+fn write_at(file: &dyn File, pos: u64, bytes: Vec<u8>) -> tc::Result<()> {
+    let c = Completion::new_write(|_| {});
+    finished(&file.pwrite(pos, Arc::new(Buffer::new(bytes)), c)?)
+}
+
+fn sync_now(file: &dyn File) -> tc::Result<()> {
+    finished(&file.sync(Completion::new_sync(|_| {}), FileSyncType::Fsync)?)
+}
 
 /// What is known of an open database file.
 #[derive(Default)]
@@ -89,6 +119,79 @@ impl FileState {
     }
 }
 
+/// The first 8 bytes of a rollback journal's headers (`aJournalMagic`).
+const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+
+/// The journal beside the database at `path`, if it was not finished
+/// (`hasHotJournal()`: the process that ends a transaction deletes, empties
+/// or zeroes it).
+fn hot_journal(path: &Path) -> Option<Vec<u8>> {
+    let journal = std::fs::read(sibling(path, "-journal")).ok()?;
+    journal.first().is_some_and(|b| *b != 0).then_some(journal)
+}
+
+/// `pager_playback()` for the locked database `file` at `path`: the pages its
+/// hot journal holds go back, up to the first record that was not written
+/// whole, and the file gets the size it had.
+fn roll_back(file: &dyn File, path: &Path) -> tc::Result<()> {
+    let Some(journal) = hot_journal(path) else {
+        return Ok(());
+    };
+    if journal.ends_with(&JOURNAL_MAGIC) {
+        // It names the journal of a transaction over several databases.
+        return Err(LimboError::InternalError("super-journal".into()));
+    }
+    let done = || {
+        std::fs::remove_file(sibling(path, "-journal"))
+            .map_err(|e| LimboError::InternalError(e.to_string()))
+    };
+    if file.size()? == 0 {
+        // A database that was deleted and made anew: not its journal.
+        return done();
+    }
+    let mut at = 0;
+    let mut size = None;
+    'headers: while journal.get(at..at + 8) == Some(&JOURNAL_MAGIC[..]) {
+        let [count, nonce, pages, sector, page] =
+            [8, 12, 16, 20, 24].map(|o| number(&journal, at + o));
+        if size.is_none() {
+            if page < 512 || sector < 32 {
+                break;
+            }
+            let bytes = u64::from(pages) * u64::from(page);
+            finished(&file.truncate(bytes, Completion::new_trunc(|_| {}))?)?;
+            size = Some((page as usize, sector as usize, pages));
+        }
+        let Some((page, sector, pages)) = size else {
+            break;
+        };
+        let mut record = at + sector;
+        // -1: as many as there are (`SQLITE_IOCAP_SAFE_APPEND`).
+        let mut left = count;
+        while left > 0 && record + page + 8 <= journal.len() {
+            let n = number(&journal, record);
+            let image = &journal[record + 4..record + 4 + page];
+            // `pager_cksum()`
+            let sum = (1..page.div_ceil(200))
+                .map(|i| u32::from(image[page - 200 * i]))
+                .fold(nonce, u32::wrapping_add);
+            if n == 0 || sum != number(&journal, record + 4 + page) {
+                break 'headers;
+            }
+            if n <= pages {
+                let pos = u64::from(n - 1) * page as u64;
+                write_at(file, pos, image.to_vec())?;
+            }
+            record += page + 8;
+            left -= 1;
+        }
+        // The next header starts at a sector.
+        at = record.next_multiple_of(sector);
+    }
+    sync_now(file)?;
+    done()
+}
+
 /// The platform's files, with the database at `path` and its log as the
 /// module says.
 pub(crate) struct DiskIo {
@@ -141,9 +244,17 @@ impl IO for DiskIo {
             return Ok(Arc::new(log));
         }
         let inner = self.inner.open_file(path, flags, direct)?;
-        if path != self.path || !ours {
+        if path != self.path {
             return Ok(inner);
         }
+        if !ours {
+            // It cannot be rolled back, and is not to be read without.
+            return match hot_journal(Path::new(path)) {
+                Some(_) => Err(LimboError::ReadOnly),
+                None => Ok(inner),
+            };
+        }
+        roll_back(&*inner, Path::new(path))?;
         Ok(Arc::new(DbFile {
             inner,
             data: data_of(path),
