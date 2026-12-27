@@ -20,6 +20,7 @@
 //! (`SSL_R_NO_PROTOCOLS_AVAILABLE`).
 
 pub mod provider;
+pub mod session;
 pub mod verify;
 
 #[cfg(test)]
@@ -29,14 +30,16 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 
+use rustls::client::Resumption;
 use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::server::ResolvesServerCert;
+use rustls::server::{NoServerSessionStorage, ResolvesServerCert, ServerSessionMemoryCache};
 use rustls::sign::CertifiedKey;
 use rustls::{
     ClientConfig, ClientConnection, Connection, InvalidMessage, PeerMisbehaved, ServerConfig,
     ServerConnection,
 };
 
+pub use session::{RtlsSession, ServerCacheMode, SessionGetCb, SessionNewCb, StreamIdFn};
 pub use verify::{Trust, TrustStore, VerifySettings};
 
 /// Whether TLS clients and servers run on rustls: unless the `libssl-tls`
@@ -156,7 +159,7 @@ fn queued(e: &rustls::Error, verify_failed: bool) -> u64 {
 }
 
 /// What a client context needs beyond the defaults.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct ClientOptions {
     /// The ALPN protocols, in order.
     pub alpn: Vec<Vec<u8>>,
@@ -170,6 +173,25 @@ pub struct ClientOptions {
     pub tls12: bool,
     /// TLS 1.3 may be negotiated.
     pub tls13: bool,
+    /// Explicit session to resume (`session_data`).
+    pub session_data: Option<Arc<RtlsSession>>,
+    /// Callback invoked when the connection establishes a new resumable session (`session_new_cb`).
+    pub on_new_session: Option<SessionNewCb>,
+    /// Enable TLS 1.3 early data (0-RTT) when resuming a session that permits it (`early_data`).
+    pub enable_early_data: bool,
+}
+
+impl std::fmt::Debug for ClientOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientOptions")
+            .field("alpn", &self.alpn)
+            .field("tls12", &self.tls12)
+            .field("tls13", &self.tls13)
+            .field("has_session_data", &self.session_data.is_some())
+            .field("has_on_new_session", &self.on_new_session.is_some())
+            .field("enable_early_data", &self.enable_early_data)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A client TLS context (`SSL_CTX`): the configuration and the trust
@@ -195,24 +217,6 @@ pub fn sends_sni(name: &str) -> bool {
     !name.ends_with('.') && matches!(ServerName::try_from(name), Ok(ServerName::DnsName(_)))
 }
 
-/// Client certificate resolver for a single configured identity.
-#[derive(Debug)]
-struct OneClientCert(Arc<CertifiedKey>);
-
-impl rustls::client::ResolvesClientCert for OneClientCert {
-    fn resolve(
-        &self,
-        _root_hint_subjects: &[&[u8]],
-        _sigschemes: &[rustls::SignatureScheme],
-    ) -> Option<Arc<CertifiedKey>> {
-        Some(self.0.clone())
-    }
-
-    fn has_certs(&self) -> bool {
-        true
-    }
-}
-
 fn make_certified_key(chain: Vec<Vec<u8>>, pkcs8: &[u8]) -> Option<Arc<CertifiedKey>> {
     let k = provider::SignKey::new(pkcs8)?;
     let chain = chain.into_iter().map(CertificateDer::from).collect();
@@ -229,16 +233,36 @@ impl ClientCtx {
         let client_key = opts
             .cert
             .and_then(|(chain, pkcs8)| make_certified_key(chain, &pkcs8));
-        let builder = ClientConfig::builder_with_provider(Arc::new(provider::provider()))
+        let (slot_verifier, slot_creds) = match opts
+            .session_data
+            .as_deref()
+            .and_then(RtlsSession::client_slots)
+        {
+            Some((sv, sc)) => {
+                sv.set(verifier.clone());
+                sc.set(client_key);
+                (sv, sc)
+            }
+            None => (
+                Arc::new(session::SlotVerifier::new(verifier.clone())),
+                Arc::new(session::SlotClientCert::new(client_key)),
+            ),
+        };
+        let mut config = ClientConfig::builder_with_provider(Arc::new(provider::provider()))
             .with_protocol_versions(&versions)
             .ok()?
             .dangerous()
-            .with_custom_certificate_verifier(verifier.clone());
-        let mut config = match client_key {
-            Some(k) => builder.with_client_cert_resolver(Arc::new(OneClientCert(k))),
-            None => builder.with_no_client_auth(),
-        };
+            .with_custom_certificate_verifier(slot_verifier.clone())
+            .with_client_cert_resolver(slot_creds.clone());
         config.alpn_protocols = opts.alpn;
+        config.enable_early_data = opts.enable_early_data;
+        let store = Arc::new(session::ClientStore::new(
+            opts.session_data,
+            opts.on_new_session,
+            slot_verifier,
+            slot_creds,
+        ));
+        config.resumption = Resumption::store(store);
         Some(ClientCtx {
             config: Arc::new(config),
             verifier,
@@ -331,6 +355,14 @@ pub struct Stream {
     failed: Option<(Code, Vec<u64>)>,
     /// `SSL_shutdown` was called.
     shut: bool,
+    /// Server configured with `max_early_data_size > 0`.
+    early_data_enabled: bool,
+    /// Client actually offered TLS 1.3 early data during the handshake.
+    early_attempted: bool,
+    /// Server or client saw TLS 1.3 early data accepted.
+    early_accepted: bool,
+    /// Plaintext bytes of client `early_data` already submitted to rustls.
+    early_offset: usize,
 }
 
 impl std::fmt::Debug for Stream {
@@ -361,6 +393,10 @@ impl Stream {
                 unsent: None,
                 failed: ctx.refused().map(|e| (e.code, e.errors)),
                 shut: false,
+                early_data_enabled: false,
+                early_attempted: false,
+                early_accepted: false,
+                early_offset: 0,
             }),
             Err(_) => Err(sock),
         }
@@ -380,6 +416,10 @@ impl Stream {
                 unsent: None,
                 failed: ctx.refuse.map(|e| (Code::Ssl, vec![e])),
                 shut: false,
+                early_data_enabled: ctx.early_data_enabled,
+                early_attempted: false,
+                early_accepted: false,
+                early_offset: 0,
             }),
             Err(_) => Err(sock),
         }
@@ -458,8 +498,52 @@ impl Stream {
     ///
     /// As `SSL_get_error` reports it.
     pub fn connect(&mut self) -> Result<(), Error> {
+        self.connect_with_early_data(None, None)
+    }
+
+    /// Handshake with optional client TLS 1.3 early data payload (`early_send`)
+    /// and server early data callback (`on_early_data`).
+    ///
+    /// # Errors
+    ///
+    /// As `SSL_get_error` reports it.
+    pub fn connect_with_early_data(
+        &mut self,
+        early_send: Option<&[u8]>,
+        mut on_early_data: Option<&mut dyn FnMut(&[u8])>,
+    ) -> Result<(), Error> {
         if let Some(e) = self.failed() {
             return Err(e);
+        }
+        // Client 0-RTT: queue early data right after ClientHello (before waiting
+        // for ServerHello), flushing incrementally so large payloads don't stall.
+        if let Some(payload) = early_send {
+            while self.early_offset < payload.len() {
+                let wrote = match &mut self.conn {
+                    Connection::Client(cc) => match cc.early_data() {
+                        Some(mut ed) => {
+                            self.early_attempted = true;
+                            let end = (self.early_offset + 16_384).min(payload.len());
+                            ed.write(&payload[self.early_offset..end]).unwrap_or(0)
+                        }
+                        None => {
+                            self.early_offset = payload.len();
+                            break;
+                        }
+                    },
+                    Connection::Server(_) => break,
+                };
+                if wrote == 0 {
+                    self.early_offset = payload.len();
+                    break;
+                }
+                self.early_offset += wrote;
+                match self.flush() {
+                    Ok(true) => {}
+                    Ok(false) => return Err(Error::code(Code::WantWrite)),
+                    Err(e) => return Err(Error::io(e)),
+                }
+            }
         }
         loop {
             match self.flush() {
@@ -468,12 +552,55 @@ impl Stream {
                 Err(e) => return Err(Error::io(e)),
             }
             if !self.conn.is_handshaking() {
+                self.drain_server_early_data(&mut on_early_data);
+                if let Connection::Client(cc) = &self.conn {
+                    if self.early_attempted {
+                        self.early_accepted = cc.is_early_data_accepted();
+                    }
+                }
                 return Ok(());
             }
             // SSL_OP_IGNORE_UNEXPECTED_EOF: EOF is a close.
             if !self.fill()? {
                 return Err(Error::code(Code::ZeroReturn));
             }
+            self.drain_server_early_data(&mut on_early_data);
+        }
+    }
+
+    fn drain_server_early_data(&mut self, on_early_data: &mut Option<&mut dyn FnMut(&[u8])>) {
+        if let Connection::Server(sc) = &mut self.conn {
+            if let Some(mut ed) = sc.early_data() {
+                self.early_accepted = true;
+                let mut buf = [0u8; 16_384];
+                loop {
+                    match ed.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if let Some(cb) = on_early_data.as_deref_mut() {
+                                cb(&buf[..n]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `SSL_get_early_data_status` for `stream_get_meta_data()["crypto"]["early_data"]`.
+    #[must_use]
+    pub fn early_data_status(&self) -> Option<&'static str> {
+        match &self.conn {
+            Connection::Server(_) => self.early_data_enabled.then_some(if self.early_accepted {
+                "accepted"
+            } else {
+                "not_sent"
+            }),
+            Connection::Client(_) => self.early_attempted.then_some(if self.early_accepted {
+                "accepted"
+            } else {
+                "rejected"
+            }),
         }
     }
 
@@ -782,6 +909,12 @@ pub struct ServerOptions {
     pub verify: Option<(VerifySettings, TrustStore)>,
     /// `SSL_OP_CIPHER_SERVER_PREFERENCE` (`honor_cipher_order`).
     pub server_order: bool,
+    /// Session cache strategy (`session_cache`, `session_new_cb`, `session_get_cb`).
+    pub session_cache: ServerCacheMode,
+    /// Explicit TLS 1.3 ticket count (`num_tickets`); `None` uses OpenSSL's default (2).
+    pub num_tickets: Option<usize>,
+    /// Maximum TLS 1.3 early data size (`max_early_data`); 0 disables 0-RTT.
+    pub max_early_data_size: u32,
 }
 
 /// A server TLS context (`SSL_CTX`).
@@ -789,6 +922,7 @@ pub struct ServerCtx {
     config: Arc<ServerConfig>,
     verifier: Option<Arc<verify::ClientVerifier>>,
     refuse: Option<u64>,
+    early_data_enabled: bool,
 }
 
 impl std::fmt::Debug for ServerCtx {
@@ -859,10 +993,52 @@ impl ServerCtx {
         };
         config.alpn_protocols = opts.alpn;
         config.ignore_client_order = opts.server_order;
+        config.max_early_data_size = opts.max_early_data_size;
+        let disabled = matches!(opts.session_cache, ServerCacheMode::Disabled);
+        config.session_storage = match opts.session_cache {
+            ServerCacheMode::Default => ServerSessionMemoryCache::new(256),
+            ServerCacheMode::Disabled => Arc::new(NoServerSessionStorage {}),
+            ServerCacheMode::Internal {
+                cache_size,
+                timeout_secs,
+                sid_ctx,
+                on_new,
+                explicit_num_tickets,
+                stream_id,
+            } => Arc::new(session::ServerStore::internal(
+                cache_size,
+                timeout_secs,
+                sid_ctx,
+                on_new,
+                explicit_num_tickets,
+                stream_id,
+            )),
+            ServerCacheMode::External {
+                timeout_secs,
+                sid_ctx,
+                on_new,
+                on_get,
+                explicit_num_tickets,
+                stream_id,
+            } => Arc::new(session::ServerStore::external(
+                timeout_secs,
+                sid_ctx,
+                on_new,
+                on_get,
+                explicit_num_tickets,
+                stream_id,
+            )),
+        };
+        config.send_tls13_tickets = if disabled {
+            0
+        } else {
+            opts.num_tickets.unwrap_or(2)
+        };
         Some(ServerCtx {
             config: Arc::new(config),
             verifier,
             refuse,
+            early_data_enabled: opts.max_early_data_size > 0,
         })
     }
 }

@@ -108,14 +108,6 @@ pub(crate) fn setup_server(
     Ok(true)
 }
 
-/// Whether the server context enables early data.
-pub(crate) fn server_enabled(vm: &mut Vm, opts: &SslOpts) -> VmResult<bool> {
-    if opts.get("early_data_cb").is_some() {
-        return Ok(true);
-    }
-    Ok(opts.long(vm, "max_early_data")?.is_some_and(|m| m > 0))
-}
-
 /// The initial state for a new handshake.
 pub(crate) fn initial_state(
     ssl: &SslStream<TcpStream>,

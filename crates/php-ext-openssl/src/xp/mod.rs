@@ -241,20 +241,33 @@ fn create(vm: &mut Vm, req: &XportRequest) -> VmResult<Result<Stream, XportError
         ops.method = method;
         ops.url_name = url_name;
         ops.persistent = req.persistent_id.is_some();
-        // Share one SSL_CTX between accepted connections when a session
-        // cache is configured (`STREAM_XPORT_OP_LISTEN`); rustls servers
-        // keep no sessions (TODO.md row 15).
-        #[cfg(feature = "libssl-tls")]
+        // Share one TLS server context between accepted connections when a
+        // session cache or early data is configured (`STREAM_XPORT_OP_LISTEN`).
         if !plain_tcp
-            && !rtls::ENABLED
             && (sess::cache_enabled(vm, &opts, false)? || early::server_enabled(vm, &opts)?)
         {
-            ops.ctx = ctx::create_ctx(vm, &opts, false, method & !IS_CLIENT, ops.persistent)?;
+            sess::callbacks_set();
+            let created = match ctx::rtls_server(vm, &opts, method & !IS_CLIENT, ops.persistent)? {
+                ctx::ServerTls::Rustls(sctx, early_cb_id) => {
+                    ops.sctx = Some(sctx);
+                    ops.early_cb_id = early_cb_id;
+                    ops.callbacks = sess::callbacks_set();
+                    true
+                }
+                ctx::ServerTls::Failed => false,
+                #[cfg(feature = "libssl-tls")]
+                ctx::ServerTls::Libssl => {
+                    ops.ctx =
+                        ctx::create_ctx(vm, &opts, false, method & !IS_CLIENT, ops.persistent)?;
+                    ops.callbacks = sess::callbacks_set();
+                    ops.ctx.is_some()
+                }
+            };
             flush(vm);
             if let Some(t) = take_exception() {
                 return Err(t);
             }
-            if ops.ctx.is_none() {
+            if !created {
                 return Ok(Err(XportError {
                     errno: 0,
                     message: String::new(),
@@ -333,6 +346,8 @@ pub(crate) struct SessionParent {
     rctx: Option<Arc<rtls::ClientCtx>>,
     /// The server context of a parent on rustls, in place of `ctx`.
     sctx: Option<Arc<rtls::ServerCtx>>,
+    /// The server early-data callback id of a parent on rustls.
+    early_cb_id: Option<usize>,
     /// The session of a parent on libssl.
     #[cfg(feature = "libssl-tls")]
     session: Option<openssl::ssl::SslSession>,
@@ -349,6 +364,7 @@ impl SessionParent {
                 ctx: o.ctx.clone(),
                 rctx: o.rctx.clone(),
                 sctx: o.sctx.clone(),
+                early_cb_id: o.early_cb_id,
                 #[cfg(feature = "libssl-tls")]
                 session: o
                     .tls()
@@ -362,6 +378,7 @@ impl SessionParent {
                 ctx: None,
                 rctx: None,
                 sctx: None,
+                early_cb_id: None,
                 #[cfg(feature = "libssl-tls")]
                 session: None,
                 has_handle: false,
@@ -467,6 +484,8 @@ fn setup(
                 return Ok(attach_rtls(ops, rctx.clone(), sni.as_deref()));
             }
             if let (Some(sctx), false) = (&parent.sctx, ops.is_client) {
+                ops.early_cb_id = parent.early_cb_id;
+                ops.callbacks = parent.callbacks;
                 return Ok(attach_rtls_server(ops, sctx.clone()));
             }
         }
@@ -474,9 +493,9 @@ fn setup(
     sess::callbacks_set();
     if ops.is_client {
         match ctx::rtls_client(vm, opts, method_flags, ops.persistent)? {
-            ctx::ClientTls::Rustls(rctx) => {
-                // rustls takes no session callbacks and no early data.
+            ctx::ClientTls::Rustls(rctx, early_send) => {
                 ops.callbacks = sess::callbacks_set();
+                ops.early_send = early_send;
                 let sni = ctx::client_sni(vm, opts, ops.url_name.as_deref())?;
                 Ok(attach_rtls(ops, rctx, sni.as_deref()))
             }
@@ -486,8 +505,9 @@ fn setup(
         }
     } else {
         match ctx::rtls_server(vm, opts, method_flags, ops.persistent)? {
-            ctx::ServerTls::Rustls(sctx) => {
+            ctx::ServerTls::Rustls(sctx, early_cb_id) => {
                 ops.callbacks = sess::callbacks_set();
+                ops.early_cb_id = early_cb_id;
                 Ok(attach_rtls_server(ops, sctx))
             }
             ctx::ServerTls::Failed => Ok(false),
@@ -533,7 +553,22 @@ fn enable(vm: &mut Vm, ops: &mut TlsOps, opts: &SslOpts, activate: bool) -> VmRe
                     })
                     .map_err(HandshakeError::Ssl)
                 }
-                Conn::Rtls(s) => s.connect().map_err(HandshakeError::Rtls),
+                Conn::Rtls(s) => {
+                    let early_send = ops.early_send.as_deref();
+                    let early_cb_id = ops.early_cb_id;
+                    php_ext_streams::bridge::enter(vm, || {
+                        let mut cb = |chunk: &[u8]| {
+                            if let Some(id) = early_cb_id {
+                                early::invoke_rtls_cb(id, chunk);
+                            }
+                        };
+                        let on_early = early_cb_id
+                            .is_some()
+                            .then_some(&mut cb as &mut dyn FnMut(&[u8]));
+                        s.connect_with_early_data(early_send, on_early)
+                    })
+                    .map_err(HandshakeError::Rtls)
+                }
                 _ => return Ok(-1),
             };
             let elapsed = start.elapsed();
@@ -660,11 +695,21 @@ fn accept(
         return Ok(Ok(conn));
     };
     let (enable_on_connect, method, timeout) = (lops.enable_on_connect, lops.method, lops.timeout);
-    // A libssl server's shared SSL_CTX; rustls servers share none.
+    // A server's shared TLS context (libssl SSL_CTX or rustls ServerCtx).
+    let parent = lops.sctx.clone().map(|sctx| SessionParent {
+        is_tls: true,
+        #[cfg(feature = "libssl-tls")]
+        ctx: None,
+        rctx: None,
+        sctx: Some(sctx),
+        early_cb_id: lops.early_cb_id,
+        #[cfg(feature = "libssl-tls")]
+        session: None,
+        has_handle: true,
+        callbacks: lops.callbacks,
+    });
     #[cfg(feature = "libssl-tls")]
-    let parent = libssl::listener_parent(lops);
-    #[cfg(not(feature = "libssl-tls"))]
-    let parent = None;
+    let parent = parent.or_else(|| libssl::listener_parent(lops));
     let mut conn = conn;
     let number = conn.resource_number();
     let Some(tcp) = dup_socket(&mut conn) else {
@@ -879,6 +924,9 @@ fn rtls_meta(s: &rtls::Stream) -> Value {
         ZStr::from("session_reused"),
         Value::Bool(s.session_reused()),
     );
+    if let Some(ed) = s.early_data_status() {
+        t.insert(ZStr::from("early_data"), Value::string(ed));
+    }
     if let Some(p) = s.alpn() {
         t.insert(ZStr::from("alpn_protocol"), Value::Str(ZStr::from(p)));
     }

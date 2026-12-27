@@ -6,32 +6,18 @@ ext/pdo_sqlite/tests/subclasses/pdo_sqlite_createcollation_trampoline.phpt
 ext/pdo_sqlite/tests/subclasses/pdo_sqlite_getsetattr_explain.phpt
 ext/sqlite3/tests/sqlite3_explain.phpt
 ext/sqlite3/tests/sqlite3_trampoline_create_collation.phpt
-# TLS on rustls (27 Dec 2026, TODO.md §F row 15): SNI_server_certs, mTLS client/server
-# certs and server session_stream are implemented; the remaining 34 ext/openssl tests fail
-# only for features the rustls path leaves out: external session callbacks/serialization,
-# TLS 1.0/1.1, PSK, early data and renegotiation.
+# TLS on rustls (28 Dec 2026, TODO.md §F row 15): SNI_server_certs, mTLS client/server
+# certs, server/client session resumption (internal + external callbacks, Openssl\Session
+# import/export/serialize), and TLS 1.3 early data (0-RTT) are implemented; the remaining
+# 19 ext/openssl tests require protocol features rustls intentionally omits:
+# TLS 1.0/1.1 (10), external TLS PSK ciphersuites (7), and TLS 1.2 renegotiation (2).
 ext/openssl/tests/session_meta_capture.phpt
-ext/openssl/tests/session_resumption_client_basic.phpt
-ext/openssl/tests/session_resumption_get_cb_no_ticket.phpt
-ext/openssl/tests/session_resumption_get_cb_num_tickets_positive.phpt
-ext/openssl/tests/session_resumption_get_cb_throws.phpt
-ext/openssl/tests/session_resumption_import_export_session.phpt
-ext/openssl/tests/session_resumption_require_new_cb.phpt
-ext/openssl/tests/session_resumption_serialize_session.phpt
-ext/openssl/tests/session_resumption_server_external_with_context_id.phpt
-ext/openssl/tests/session_resumption_server_external_with_context_id_tls12.phpt
-ext/openssl/tests/session_resumption_server_external_with_no_verify.phpt
-ext/openssl/tests/session_resumption_server_internal.phpt
-ext/openssl/tests/session_unserialize_repeat.phpt
 ext/openssl/tests/stream_crypto_flags_001.phpt
 ext/openssl/tests/stream_crypto_flags_002.phpt
 ext/openssl/tests/stream_crypto_flags_003.phpt
 ext/openssl/tests/stream_crypto_flags_004.phpt
 ext/openssl/tests/stream_server_reneg_limit.phpt
 ext/openssl/tests/stream_server_reneg_limit_trampoline.phpt
-ext/openssl/tests/tls_early_data_basic.phpt
-ext/openssl/tests/tls_early_data_large.phpt
-ext/openssl/tests/tls_early_data_unsupported.phpt
 ext/openssl/tests/tls_min_v1.0_max_v1.1_wrapper.phpt
 ext/openssl/tests/tls_psk_callback_throws_exception_mode.phpt
 ext/openssl/tests/tls_psk_callback_wrong_type.phpt

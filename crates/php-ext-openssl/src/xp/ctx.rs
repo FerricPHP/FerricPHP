@@ -236,8 +236,8 @@ fn warn_no_cafile_certs(cafile: &str) {
 
 /// Where a client connection runs ([`rtls_client`]).
 pub(crate) enum ClientTls {
-    /// On rustls, with this context.
-    Rustls(Arc<rtls::ClientCtx>),
+    /// On rustls, with this context and optional TLS 1.3 early data payload.
+    Rustls(Arc<rtls::ClientCtx>, Option<Vec<u8>>),
     /// On libssl: the `libssl-tls` feature is on.
     #[cfg(feature = "libssl-tls")]
     Libssl,
@@ -338,26 +338,31 @@ pub(crate) fn rtls_client(
     let Ok(cert) = rtls_local_cert(vm, opts)? else {
         return Ok(ClientTls::Failed);
     };
-    // Sessions, PSK and early data: C's checks of their options, which
-    // rustls then goes without.
-    if !super::sess::check_client(vm, opts, persistent)?
-        || !super::psk::check(vm, opts, "psk_client_cb", persistent)
-        || super::early::client_payload(vm, opts).is_err()
-    {
+    // Sessions, PSK (validation only on rustls), and early data.
+    let Some(sess_setup) = super::sess::setup_rtls_client(vm, opts, persistent)? else {
+        return Ok(ClientTls::Failed);
+    };
+    if !super::psk::check(vm, opts, "psk_client_cb", persistent) {
         return Ok(ClientTls::Failed);
     }
+    let Ok(early_send) = super::early::client_payload(vm, opts) else {
+        return Ok(ClientTls::Failed);
+    };
     let ctx = rtls::ClientCtx::new(rtls::ClientOptions {
         alpn,
         verify,
         cert,
         tls12,
         tls13,
+        session_data: sess_setup.session_data,
+        on_new_session: sess_setup.on_new_session,
+        enable_early_data: early_send.is_some(),
     });
     let Some(ctx) = ctx else {
         warn(Code::CreateFailed, "SSL context creation failure");
         return Ok(ClientTls::Failed);
     };
-    Ok(ClientTls::Rustls(Arc::new(ctx)))
+    Ok(ClientTls::Rustls(Arc::new(ctx), early_send))
 }
 
 /// Policy options read before verifying the peer.
@@ -616,8 +621,8 @@ fn rtls_cipher_opts(vm: &mut Vm, opts: &SslOpts) -> VmResult<bool> {
 
 /// Where a server connection runs ([`rtls_server`]).
 pub(crate) enum ServerTls {
-    /// On rustls, with this context.
-    Rustls(Arc<rtls::ServerCtx>),
+    /// On rustls, with this context and optional `early_data_cb` registry id.
+    Rustls(Arc<rtls::ServerCtx>, Option<usize>),
     /// On libssl: the `libssl-tls` feature is on.
     #[cfg(feature = "libssl-tls")]
     Libssl,
@@ -949,15 +954,33 @@ pub(crate) fn rtls_server(
     let Ok(cert) = rtls_local_cert(vm, opts)? else {
         return Ok(ServerTls::Failed);
     };
+    let num_tickets = match opts.long(vm, "num_tickets")? {
+        Some(n) if n >= 0 => usize::try_from(n).ok(),
+        _ => None,
+    };
     // php_openssl_set_server_specific_opts, with a context only.
     let mut server_order = false;
+    let mut session_cache = rtls::ServerCacheMode::Default;
+    let mut max_early_data_size = 0u32;
+    let mut early_cb_id = None;
     if opts.has_context() {
-        // Sessions, PSK and early data: C's checks of their options, which
-        // rustls then goes without.
-        if !super::sess::check_server(vm, opts, persistent, verify_peer)?
-            || !super::psk::check(vm, opts, "psk_server_cb", persistent)
-            || !super::early::check_server(vm, opts, persistent)?
-        {
+        let Some((max_ed, cb_id)) = super::early::setup_rtls_server(vm, opts, persistent)? else {
+            return Ok(ServerTls::Failed);
+        };
+        max_early_data_size = max_ed;
+        early_cb_id = cb_id;
+        let Some(cache_mode) = super::sess::setup_rtls_server(
+            vm,
+            opts,
+            persistent,
+            verify_peer,
+            max_early_data_size > 0,
+            num_tickets.is_some(),
+        )? else {
+            return Ok(ServerTls::Failed);
+        };
+        session_cache = cache_mode;
+        if !super::psk::check(vm, opts, "psk_server_cb", persistent) {
             return Ok(ServerTls::Failed);
         }
         if opts.get("rsa_key_size").is_some() {
@@ -1001,12 +1024,15 @@ pub(crate) fn rtls_server(
         sni_certs,
         verify,
         server_order,
+        session_cache,
+        num_tickets,
+        max_early_data_size,
     });
     let Some(ctx) = ctx else {
         warn(Code::CreateFailed, "SSL context creation failure");
         return Ok(ServerTls::Failed);
     };
-    Ok(ServerTls::Rustls(Arc::new(ctx)))
+    Ok(ServerTls::Rustls(Arc::new(ctx), early_cb_id))
 }
 
 /// The security level a context runs at: the `security_level` option

@@ -20,8 +20,11 @@
 //! ([`php_openssl::ffi::ssl::Session`], which loads libssl on first use
 //! without `libssl-tls`), so every method behaves as C's.
 
+use std::sync::Arc;
+
 use php_openssl::constants::{OPENSSL_ENCODING_DER, OPENSSL_ENCODING_PEM};
 use php_openssl::ffi::ssl::Session as SslSession;
+use php_openssl::rtls::RtlsSession;
 use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZArray, ZStr};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ClassHooks, ModuleBuilder, VmResult};
@@ -40,18 +43,116 @@ const MAX_IDENTITY_LEN: usize = 128;
 /// `ZEND_ACC_NO_DYNAMIC_PROPERTIES` (see `objects.rs`).
 const NO_DYNAMIC_PROPERTIES: u32 = 1 << 14;
 
+/// Underlying TLS session state of an `Openssl\Session` object.
+#[derive(Clone)]
+pub(crate) enum SessionData {
+    /// An OpenSSL `SSL_SESSION` (from `libssl-tls` or imported OpenSSL PEM/DER).
+    Libssl(SslSession),
+    /// A rustls TLS 1.2 / 1.3 session.
+    Rtls(Arc<RtlsSession>),
+}
+
+impl SessionData {
+    fn from_der(der: &[u8]) -> Option<Self> {
+        if let Some(s) = RtlsSession::from_der(der) {
+            return Some(Self::Rtls(s));
+        }
+        SslSession::from_der(der).map(Self::Libssl)
+    }
+
+    fn from_pem(pem: &[u8]) -> Option<Self> {
+        if let Some(s) = RtlsSession::from_pem(pem) {
+            return Some(Self::Rtls(s));
+        }
+        SslSession::from_pem(pem).map(Self::Libssl)
+    }
+
+    fn to_der(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Libssl(s) => s.to_der(),
+            Self::Rtls(s) => Some(s.to_der()),
+        }
+    }
+
+    fn to_pem(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Libssl(s) => s.to_pem(),
+            Self::Rtls(s) => Some(s.to_pem()),
+        }
+    }
+
+    fn id(&self) -> Vec<u8> {
+        match self {
+            Self::Libssl(s) => s.id(),
+            Self::Rtls(s) => s.id(),
+        }
+    }
+
+    fn is_resumable(&self) -> bool {
+        match self {
+            Self::Libssl(s) => s.is_resumable(),
+            Self::Rtls(s) => s.is_resumable(),
+        }
+    }
+
+    fn timeout(&self) -> i64 {
+        match self {
+            Self::Libssl(s) => s.timeout(),
+            Self::Rtls(s) => s.timeout(),
+        }
+    }
+
+    fn time(&self) -> i64 {
+        match self {
+            Self::Libssl(s) => s.time(),
+            Self::Rtls(s) => s.time(),
+        }
+    }
+
+    fn protocol_version(&self) -> i32 {
+        match self {
+            Self::Libssl(s) => s.protocol_version(),
+            Self::Rtls(s) => s.protocol_version(),
+        }
+    }
+
+    fn cipher_name(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Libssl(s) => s.cipher_name(),
+            Self::Rtls(s) => s.cipher_name(),
+        }
+    }
+
+    fn has_ticket(&self) -> bool {
+        match self {
+            Self::Libssl(s) => s.has_ticket(),
+            Self::Rtls(s) => s.has_ticket(),
+        }
+    }
+
+    fn ticket_lifetime_hint(&self) -> u64 {
+        match self {
+            Self::Libssl(s) => s.ticket_lifetime_hint(),
+            Self::Rtls(s) => s.ticket_lifetime_hint(),
+        }
+    }
+}
+
 /// The session of a libssl callback as the class holds it.
 #[cfg(feature = "libssl-tls")]
-pub(crate) fn from_libssl(s: &openssl::ssl::SslSessionRef) -> Option<SslSession> {
+pub(crate) fn from_libssl(s: &openssl::ssl::SslSessionRef) -> Option<SessionData> {
     use foreign_types::ForeignTypeRef;
     // SAFETY: a live session of the libssl both crates bind.
-    unsafe { SslSession::from_ptr_ref(s.as_ptr().cast()) }
+    unsafe { SslSession::from_ptr_ref(s.as_ptr().cast()) }.map(SessionData::Libssl)
 }
 
 /// The class's session as libssl's TLS path takes it.
 #[cfg(feature = "libssl-tls")]
-pub(crate) fn to_libssl(s: &SslSession) -> Option<openssl::ssl::SslSession> {
+pub(crate) fn to_libssl(s: &SessionData) -> Option<openssl::ssl::SslSession> {
     use foreign_types::ForeignType;
+    let SessionData::Libssl(s) = s else {
+        return None;
+    };
     let p = s.clone().into_ptr();
     // SAFETY: `p` is a live session whose reference `into_ptr` handed over.
     (!p.is_null()).then(|| unsafe { openssl::ssl::SslSession::from_ptr(p.cast()) })
@@ -59,7 +160,7 @@ pub(crate) fn to_libssl(s: &SslSession) -> Option<openssl::ssl::SslSession> {
 
 /// Native state of an `Openssl\Session` (`None` until initialised).
 #[derive(Default)]
-struct SessionObj(Option<SslSession>);
+struct SessionObj(Option<SessionData>);
 
 impl std::fmt::Debug for SessionObj {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -79,7 +180,7 @@ fn exception(vm: &mut Vm, msg: &str) -> php_vm::ext::Throw {
 }
 
 /// `PHP_OPENSSL_SESSION_CHECK`: runs `f` on the session of `$this`.
-fn with_session<R>(vm: &mut Vm, a: &Args, f: impl FnOnce(&SslSession) -> R) -> VmResult<R> {
+fn with_session<R>(vm: &mut Vm, a: &Args, f: impl FnOnce(&SessionData) -> R) -> VmResult<R> {
     let o = a.this_obj();
     object::internal::<SessionObj, _>(&o, |s| s.0.as_ref().map(f))
         .flatten()
@@ -87,7 +188,7 @@ fn with_session<R>(vm: &mut Vm, a: &Args, f: impl FnOnce(&SslSession) -> R) -> V
 }
 
 /// Installs `session` in `o` and fills the `id` property.
-fn init(vm: &mut Vm, o: &Obj, session: SslSession) {
+fn init(vm: &mut Vm, o: &Obj, session: SessionData) {
     let id = bytes(session.id());
     object::set_internal(o, SessionObj(Some(session)));
     vm.set_property_raw(o, "id", id);
@@ -95,7 +196,7 @@ fn init(vm: &mut Vm, o: &Obj, session: SslSession) {
 
 /// A new `Openssl\\Session` object wrapping `session`
 /// (`php_openssl_session_object_init`).
-pub(crate) fn session_value(vm: &mut Vm, session: SslSession) -> VmResult<Value> {
+pub(crate) fn session_value(vm: &mut Vm, session: SessionData) -> VmResult<Value> {
     let Some(cls) = vm.find_class(SESSION.as_bytes()) else {
         return Err(vm.throw("Error", "Class \"Openssl\\Session\" not found"));
     };
@@ -104,10 +205,15 @@ pub(crate) fn session_value(vm: &mut Vm, session: SslSession) -> VmResult<Value>
     Ok(Value::Object(o))
 }
 
+/// A new `Openssl\\Session` object wrapping a rustls [`RtlsSession`].
+pub(crate) fn rtls_session_value(vm: &mut Vm, session: Arc<RtlsSession>) -> VmResult<Value> {
+    session_value(vm, SessionData::Rtls(session))
+}
+
 /// For an `Openssl\\Session` object: its session (`None` when the object
 /// was never initialised). `None` for any other value.
 #[allow(clippy::option_option)]
-pub(crate) fn session_of(v: &Value) -> Option<Option<SslSession>> {
+pub(crate) fn session_of(v: &Value) -> Option<Option<SessionData>> {
     let Kind::Object(o) = v.kind() else {
         return None;
     };
@@ -169,8 +275,8 @@ fn export(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn import(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let data = a.str(0);
     let session = match format_arg(a, 1) {
-        OPENSSL_ENCODING_DER => SslSession::from_der(data.as_bytes()),
-        OPENSSL_ENCODING_PEM => SslSession::from_pem(data.as_bytes()),
+        OPENSSL_ENCODING_DER => SessionData::from_der(data.as_bytes()),
+        OPENSSL_ENCODING_PEM => SessionData::from_pem(data.as_bytes()),
         _ => {
             return Err(method_value_error(
                 vm,
@@ -188,19 +294,23 @@ fn import(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn is_resumable_m(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Bool(with_session(vm, a, SslSession::is_resumable)?))
+    Ok(Value::Bool(with_session(
+        vm,
+        a,
+        SessionData::is_resumable,
+    )?))
 }
 
 fn get_timeout(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Int(with_session(vm, a, SslSession::timeout)?))
+    Ok(Value::Int(with_session(vm, a, SessionData::timeout)?))
 }
 
 fn get_created_at(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Int(with_session(vm, a, SslSession::time)?))
+    Ok(Value::Int(with_session(vm, a, SessionData::time)?))
 }
 
 fn get_protocol(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let v = with_session(vm, a, SslSession::protocol_version)?;
+    let v = with_session(vm, a, SessionData::protocol_version)?;
     Ok(match v {
         0x0304 => Value::string("TLSv1.3"),
         0x0303 => Value::string("TLSv1.2"),
@@ -211,11 +321,11 @@ fn get_protocol(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn get_cipher(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(with_session(vm, a, SslSession::cipher_name)?.map_or(Value::Null, bytes))
+    Ok(with_session(vm, a, SessionData::cipher_name)?.map_or(Value::Null, bytes))
 }
 
 fn has_ticket_m(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Bool(with_session(vm, a, SslSession::has_ticket)?))
+    Ok(Value::Bool(with_session(vm, a, SessionData::has_ticket)?))
 }
 
 fn get_ticket_lifetime_hint(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -226,7 +336,7 @@ fn get_ticket_lifetime_hint(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn serialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Some(pem) = with_session(vm, a, SslSession::to_pem)? else {
+    let Some(pem) = with_session(vm, a, SessionData::to_pem)? else {
         return Err(exception(vm, "Failed to serialize session"));
     };
     let mut out = ZArray::new();
@@ -251,7 +361,7 @@ fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     else {
         return Err(exception(vm, "Invalid serialization data"));
     };
-    let Some(session) = SslSession::from_pem(pem.as_bytes()) else {
+    let Some(session) = SessionData::from_pem(pem.as_bytes()) else {
         return Err(exception(vm, "Failed to unserialize session"));
     };
     init(vm, &o, session);

@@ -113,11 +113,12 @@ pub(crate) struct TlsOps {
     #[cfg(feature = "libssl-tls")]
     pub(crate) early_state: super::early::State,
     /// `early_data_send`.
-    #[cfg(feature = "libssl-tls")]
     pub(crate) early_send: Option<Vec<u8>>,
     /// `early_data_offset`.
     #[cfg(feature = "libssl-tls")]
     pub(crate) early_offset: usize,
+    /// Registered rustls server `early_data_cb` index.
+    pub(crate) early_cb_id: Option<usize>,
     /// The handshake of a connection with crypto enabled on connect, left
     /// for when its stream is a resource ([`super::handshake`]).
     pub(crate) handshake: Option<super::Handshake>,
@@ -296,10 +297,10 @@ impl TlsOps {
             callbacks: false,
             #[cfg(feature = "libssl-tls")]
             early_state: super::early::State::None,
-            #[cfg(feature = "libssl-tls")]
             early_send: None,
             #[cfg(feature = "libssl-tls")]
             early_offset: 0,
+            early_cb_id: None,
             handshake: None,
         }
     }
@@ -606,6 +607,7 @@ impl StreamOps for TlsOps {
             self.ctx = None;
         }
         self.rctx = None;
+        self.sctx = None;
         0
     }
 

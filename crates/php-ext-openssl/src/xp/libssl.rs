@@ -122,6 +122,8 @@ pub(super) fn listener_parent(lops: &TlsOps) -> Option<SessionParent> {
         is_tls: true,
         ctx: Some(ctx),
         rctx: None,
+        sctx: None,
+        early_cb_id: None,
         session: None,
         has_handle: true,
         callbacks: lops.callbacks,
