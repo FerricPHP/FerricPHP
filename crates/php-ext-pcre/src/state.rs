@@ -9,6 +9,7 @@
 //! callbacks may freely re-enter the `preg_*` functions.
 
 use std::cell::{Cell, RefCell};
+use std::ops::{Deref, DerefMut};
 
 use php_pcre::{MatchConfig, Pcre, PregError, Regex};
 use php_runtime::ZStr;
@@ -16,7 +17,7 @@ use php_vm::ext::VmResult;
 use php_vm::Vm;
 
 thread_local! {
-    static STATE: RefCell<Pcre> = RefCell::new(Pcre::new());
+    static STATE: RefCell<State> = RefCell::new(State::new());
     /// Whether the `pcre.*` INI values must be re-read (set by the
     /// on-modify handlers and at request boundaries).
     static CONFIG_STALE: Cell<bool> = const { Cell::new(true) };
@@ -27,6 +28,95 @@ thread_local! {
     /// holds the handle, so an equal handle has the same bytes. Emptied
     /// with the settings it was found under ([`invalidate_config`]).
     static LAST: RefCell<Option<(ZStr, Regex, MatchConfig)>> = const { RefCell::new(None) };
+}
+
+/// The places of [`State::handles`]. A page of an application searches with
+/// 100 to 200 patterns.
+const HANDLES: usize = 256;
+
+/// The request's [`Pcre`] and the patterns found in it by their handles.
+pub(crate) struct State {
+    pcre: Pcre,
+    /// The literal patterns of the request ([`ZStr::is_permanent`]: their
+    /// word stands for them) and what they compiled to, each at the place
+    /// its word gives, the last one to come there. A search with one reads
+    /// neither its bytes nor its hash nor the cache's table. What it holds
+    /// counts as in use in the cache, which so keeps it: the entry here is
+    /// never the last holder. Emptied between requests, as a restart of
+    /// opcache gives the places of its strings to others there.
+    handles: [Option<(ZStr, Regex)>; HANDLES],
+}
+
+impl Deref for State {
+    type Target = Pcre;
+
+    #[inline]
+    fn deref(&self) -> &Pcre {
+        &self.pcre
+    }
+}
+
+impl DerefMut for State {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Pcre {
+        &mut self.pcre
+    }
+}
+
+impl State {
+    fn new() -> State {
+        State {
+            pcre: Pcre::new(),
+            handles: [const { None }; HANDLES],
+        }
+    }
+
+    /// The place of `pattern` in [`Self::handles`].
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)] // eight bits
+    fn place(pattern: &ZStr) -> usize {
+        const { assert!(HANDLES == 1 << 8) };
+        let word = pattern.identity().0 as u64;
+        (word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as usize
+    }
+
+    /// Empties [`Self::handles`].
+    fn forget_handles(&mut self) {
+        self.handles.fill_with(|| None);
+    }
+
+    /// Whether `pattern` is at its place in [`Self::handles`].
+    #[inline]
+    fn knows(&self, pattern: &ZStr) -> bool {
+        matches!(&self.handles[Self::place(pattern)], Some((p, _)) if ZStr::ptr_eq(p, pattern))
+    }
+
+    /// The compiled form of `pattern` when it is in the cache under the C
+    /// locale ([`Pcre::cached_ref`]).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a compare on the way of every search
+    pub(crate) fn regex_of(&mut self, pattern: &ZStr) -> Option<&Regex> {
+        if !self.knows(pattern) {
+            if !pattern.is_permanent() {
+                return self
+                    .pcre
+                    .cached_ref(pattern.as_bytes(), pattern.hash_value());
+            }
+            self.learn(pattern)?;
+        }
+        self.handles[Self::place(pattern)]
+            .as_ref()
+            .map(|(_, re)| re)
+    }
+
+    /// Puts a permanent `pattern` that is in the cache at its place.
+    #[cold]
+    #[inline(never)]
+    fn learn(&mut self, pattern: &ZStr) -> Option<()> {
+        let re = self.pcre.cached(pattern.as_bytes(), pattern.hash_value())?;
+        self.handles[Self::place(pattern)] = Some((pattern.clone(), re));
+        Some(())
+    }
 }
 
 /// [`LAST`]'s regex and config for `pattern`, when it is the handle remembered.
@@ -61,15 +151,16 @@ pub(crate) fn config_for(subject: &ZStr) -> MatchConfig {
 }
 
 /// Marks the cached `pcre.*` settings stale (INI on-modify, request
-/// start).
+/// start and end) and forgets the handles of patterns.
 pub(crate) fn invalidate_config() {
     CONFIG_STALE.with(|c| c.set(true));
     LAST.with(|l| l.borrow_mut().take());
+    STATE.with(|s| s.borrow_mut().forget_handles());
 }
 
 /// Runs `f` with the request's [`Pcre`] state.
 pub(crate) fn with<R>(f: impl FnOnce(&mut Pcre) -> R) -> R {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with(|s| f(&mut s.borrow_mut().pcre))
 }
 
 /// Whether the `pcre.*` INI values must be re-read before the next call.
@@ -85,7 +176,7 @@ pub(crate) fn config_stale() -> bool {
 /// instructions per call for its frame.
 #[inline(always)]
 #[allow(clippy::inline_always)] // an address and a state check, in its callers
-fn state_cell() -> Option<&'static RefCell<Pcre>> {
+fn state_cell() -> Option<&'static RefCell<State>> {
     let cell = STATE.try_with(std::ptr::from_ref).ok()?;
     // SAFETY: `try_with` just found the thread-local alive. It is only
     // destroyed when the thread ends, after every call running on it has
@@ -94,22 +185,12 @@ fn state_cell() -> Option<&'static RefCell<Pcre>> {
     Some(unsafe { &*cell })
 }
 
-/// Runs `f` with a shared borrow of the request's [`Pcre`]; `None` when it
-/// is borrowed for writing (or the thread-local is gone). `f` must not
-/// call back into [`with`] or the setters here.
-#[inline(always)]
-#[allow(clippy::inline_always)] // `f` is a whole `preg_*` call: it runs in its caller's frame
-pub(crate) fn try_with_ref<R>(f: impl FnOnce(&Pcre) -> R) -> Option<R> {
-    let p = state_cell()?.try_borrow().ok()?;
-    Some(f(&p))
-}
-
 /// Runs `f` with the request's [`Pcre`] borrowed for writing; `None` when
 /// it is borrowed already (or the thread-local is gone). `f` must not call
-/// back into [`with`], [`try_with_ref`] or the setters here.
+/// back into [`with`] or the setters here.
 #[inline(always)]
 #[allow(clippy::inline_always)] // `f` is a whole `preg_*` call: it runs in its caller's frame
-pub(crate) fn try_with_mut<R>(f: impl FnOnce(&mut Pcre) -> R) -> Option<R> {
+pub(crate) fn try_with_mut<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     let mut p = state_cell()?.try_borrow_mut().ok()?;
     Some(f(&mut p))
 }
@@ -173,15 +254,14 @@ pub(crate) fn leaf_cached(pattern: &ZStr) -> bool {
     if CONFIG_STALE.with(Cell::get) {
         return false;
     }
-    if last_hit(pattern).is_some() {
-        return true;
-    }
-    // One probe by the hash the pattern string carries (`compile`'s hit),
-    // which takes no copy of the compiled pattern.
+    // The handle of a literal seen before, or one probe by the hash the
+    // pattern string carries (`compile`'s hit), which take no copy of the
+    // compiled pattern.
     STATE
         .try_with(|s| {
-            s.try_borrow()
-                .is_ok_and(|p| p.is_cached(pattern.as_bytes(), pattern.hash_value()))
+            s.try_borrow().is_ok_and(|p| {
+                p.knows(pattern) || p.is_cached(pattern.as_bytes(), pattern.hash_value())
+            })
         })
         .unwrap_or(false)
 }
@@ -317,6 +397,56 @@ mod tests {
         let mut grown = small;
         grown.append(b"\xff");
         assert!(!known_valid_utf8(&grown));
+    }
+
+    /// A permanent pattern is found by its handle until the request ends,
+    /// also after another one took its place, and stays in the cache; a
+    /// counted one is never kept.
+    #[test]
+    fn patterns_are_found_by_their_handles() {
+        reset();
+        CONFIG_STALE.with(|c| c.set(false));
+        let (first, counted) = (
+            ZStr::intern_permanent(b"/handle (a+)/"),
+            ZStr::from("/handle (b+)/"),
+        );
+        for pattern in [&first, &counted] {
+            assert!(!leaf_cached(pattern));
+            assert!(try_with_mut(|p| p.regex_of(pattern).is_none()).unwrap());
+            with(|p| p.compile(pattern.as_bytes())).unwrap();
+            assert!(leaf_cached(pattern));
+        }
+        let of = |pattern: &ZStr| try_with_mut(|p| p.regex_of(pattern).cloned()).unwrap();
+        let cached = |pattern: &ZStr| with(|p| p.cached(pattern.as_bytes(), pattern.hash_value()));
+        for _ in 0..2 {
+            for pattern in [&first, &counted] {
+                let (found, there) = (of(pattern).unwrap(), cached(pattern).unwrap());
+                assert!(Regex::ptr_eq(&found, &there));
+            }
+        }
+        assert!(try_with_mut(|p| p.knows(&first) && !p.knows(&counted)).unwrap());
+        assert_eq!(counted.refcount(), 1, "no handle is kept");
+        // Enough other patterns to take every place, and to clean the cache.
+        let others: Vec<ZStr> = (0..5000)
+            .map(|i| ZStr::intern_permanent(format!("/handle {i}/").as_bytes()))
+            .collect();
+        for pattern in &others {
+            with(|p| p.compile(pattern.as_bytes())).unwrap();
+            assert!(Regex::ptr_eq(
+                &of(pattern).unwrap(),
+                &cached(pattern).unwrap()
+            ));
+        }
+        assert!(try_with_mut(|p| !p.knows(&first)).unwrap());
+        for pattern in &others {
+            // One that the cache dropped is not found, any other is its own.
+            match (of(pattern), cached(pattern)) {
+                (Some(found), Some(there)) => assert!(Regex::ptr_eq(&found, &there)),
+                (found, there) => assert!(found.is_none() && there.is_none()),
+            }
+        }
+        reset();
+        assert!(try_with_mut(|p| p.handles.iter().all(Option::is_none)).unwrap());
     }
 
     #[test]
