@@ -1110,9 +1110,9 @@ impl Value {
             u32::from(ty::STRING)
         };
         let w = std::mem::ManuallyDrop::new(s);
-        // SAFETY: `ZStr` is one word; the value now owns it.
         Value::raw(
             ZendValue {
+                // SAFETY: `ZStr` is one word; the value now owns it.
                 ptr: unsafe { std::mem::transmute_copy(&*w) },
             },
             t,
@@ -1142,9 +1142,9 @@ impl Value {
     #[must_use]
     pub fn Object(o: Obj) -> Value {
         let w = std::mem::ManuallyDrop::new(o);
-        // SAFETY: `Obj` is one word; the value now owns it.
         Value::raw(
             ZendValue {
+                // SAFETY: `Obj` is one word; the value now owns it.
                 ptr: unsafe { std::mem::transmute_copy(&*w) },
             },
             IS_OBJECT_EX,
@@ -1157,9 +1157,9 @@ impl Value {
     #[must_use]
     pub fn Resource(r: Resource) -> Value {
         let w = std::mem::ManuallyDrop::new(r);
-        // SAFETY: `Resource` is one word; the value now owns it.
         Value::raw(
             ZendValue {
+                // SAFETY: `Resource` is one word; the value now owns it.
                 ptr: unsafe { std::mem::transmute_copy(&*w) },
             },
             IS_RESOURCE_EX,
@@ -1172,9 +1172,9 @@ impl Value {
     #[must_use]
     pub fn Reference(r: PhpRef) -> Value {
         let w = std::mem::ManuallyDrop::new(r);
-        // SAFETY: `PhpRef` is one word; the value now owns it.
         Value::raw(
             ZendValue {
+                // SAFETY: `PhpRef` is one word; the value now owns it.
                 ptr: unsafe { std::mem::transmute_copy(&*w) },
             },
             IS_REFERENCE_EX,

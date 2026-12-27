@@ -94,36 +94,12 @@ use std::os::raw::{c_char, c_int, c_void};
 
 use parking_lot::RwLock;
 
-use crate::libxml2::abi::allocator::{xmlFreeImpl, xmlMallocImpl};
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::*;
 
 // ── Registry types (upstream _xsltExtModule, extensions.c) ────────────────
 
-/// `xsltExtInitFunction`: called when a stylesheet first uses the module.
-pub type xsltExtInitFunction =
-    unsafe extern "C" fn(ctxt: *mut _xsltTransformContext, URI: *const xmlChar) -> *mut c_void;
-/// `xsltExtShutdownFunction`: called when the context is freed.
-pub type xsltExtShutdownFunction =
-    unsafe extern "C" fn(ctxt: *mut _xsltTransformContext, URI: *const xmlChar, data: *mut c_void);
-/// `xsltStyleExtInitFunction`: called at stylesheet compile time.
-pub type xsltStyleExtInitFunction =
-    unsafe extern "C" fn(style: *mut _xsltStylesheet, URI: *const xmlChar) -> *mut c_void;
-/// `xsltStyleExtShutdownFunction`: called when the stylesheet is freed.
-pub type xsltStyleExtShutdownFunction =
-    unsafe extern "C" fn(style: *mut _xsltStylesheet, URI: *const xmlChar, data: *mut c_void);
-/// `xsltTopLevelFunction`: handles a top-level extension element.
-pub type xsltTopLevelFunction =
-    unsafe extern "C" fn(style: *mut _xsltStylesheet, node: *mut _xmlNode, data: *mut c_void);
 
-#[derive(Clone, Copy)]
-struct ExtModule {
-    init_func: Option<xsltExtInitFunction>,
-    shutdown_func: Option<xsltExtShutdownFunction>,
-    style_init_func: Option<xsltStyleExtInitFunction>,
-    #[allow(dead_code)]
-    style_shutdown_func: Option<xsltStyleExtShutdownFunction>,
-}
 
 /// `_xsltExtElement` entry: name + URI + precompute + transform handlers.
 /// `_xsltExtElement` entry: name + URI + precompute + transform handlers.
@@ -149,18 +125,12 @@ fn ext_key(name: *const xmlChar, uri: *const xmlChar) -> Option<Vec<u8>> {
     Some(k)
 }
 
-/// Global extension-module registry (upstream `xsltExtModules` hash).
-static EXT_MODULES: once_cell::sync::Lazy<RwLock<HashMap<Vec<u8>, ExtModule>>> =
-    once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
 /// Global extension-element registry (upstream `xsltExtElements` hash).
 /// Fn pointers stored as `usize` (Send + Sync).
 static EXT_ELEMENTS: once_cell::sync::Lazy<RwLock<HashMap<Vec<u8>, ExtElement>>> =
     once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
 /// Global extension-function registry (upstream `xsltExtFunctions` hash).
 static EXT_FUNCTIONS: once_cell::sync::Lazy<RwLock<HashMap<Vec<u8>, usize>>> =
-    once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
-/// Global top-level-element registry (upstream `xsltExtTopLevels` hash).
-static EXT_TOPLEVELS: once_cell::sync::Lazy<RwLock<HashMap<Vec<u8>, usize>>> =
     once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
 
 /// Which of libxslt's global extension registries ([`registry_first_use`]).
@@ -204,77 +174,7 @@ fn registry_first_use(which: Registry) {
     }
 }
 
-/// `xsltRegisterExtModule` (extensions.c): register a module by URI.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xsltRegisterExtModule(const xmlChar *URI,
-///                           xsltExtInitFunction initFunc,
-///                           xsltExtShutdownFunction shutdownFunc);
-/// ```
-///
-/// Returns 0 on success, -1 on error.
-#[no_mangle]
-pub unsafe extern "C" fn xsltRegisterExtModule(
-    URI: *const xmlChar,
-    initFunc: Option<xsltExtInitFunction>,
-    shutdownFunc: Option<xsltExtShutdownFunction>,
-) -> c_int {
-    // Upstream xsltRegisterExtModuleFull: NULL URI or NULL initFunc -> -1.
-    if URI.is_null() || initFunc.is_none() {
-        return -1;
-    }
-    registry_first_use(Registry::Modules);
-    let key = unsafe { CStr::from_ptr(URI as *const c_char).to_bytes().to_vec() };
-    EXT_MODULES.write().insert(
-        key,
-        ExtModule {
-            init_func: initFunc,
-            shutdown_func: shutdownFunc,
-            style_init_func: None,
-            style_shutdown_func: None,
-        },
-    );
-    0
-}
 
-/// `xsltRegisterExtModuleFull` (extensions.c): register a module including
-/// the stylesheet-level init/shutdown hooks.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xsltRegisterExtModuleFull(const xmlChar *URI,
-///                               xsltExtInitFunction initFunc,
-///                               xsltExtShutdownFunction shutdownFunc,
-///                               xsltStyleExtInitFunction styleInitFunc,
-///                               xsltStyleExtShutdownFunction styleShutdownFunc);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltRegisterExtModuleFull(
-    URI: *const xmlChar,
-    initFunc: Option<xsltExtInitFunction>,
-    shutdownFunc: Option<xsltExtShutdownFunction>,
-    styleInitFunc: Option<xsltStyleExtInitFunction>,
-    styleShutdownFunc: Option<xsltStyleExtShutdownFunction>,
-) -> c_int {
-    if URI.is_null() || initFunc.is_none() {
-        return -1;
-    }
-    registry_first_use(Registry::Modules);
-    let key = unsafe { CStr::from_ptr(URI as *const c_char).to_bytes().to_vec() };
-    EXT_MODULES.write().insert(
-        key,
-        ExtModule {
-            init_func: initFunc,
-            shutdown_func: shutdownFunc,
-            style_init_func: styleInitFunc,
-            style_shutdown_func: styleShutdownFunc,
-        },
-    );
-    0
-}
 
 /// `xsltRegisterExtModuleElement` (extensions.c): register an extension
 /// element (name in a module URI) with precompute + transform handlers.
@@ -286,8 +186,7 @@ pub unsafe extern "C" fn xsltRegisterExtModuleFull(
 ///                                  xsltPreComputeFunction precomp,
 ///                                  xsltTransformFunction transform);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltRegisterExtModuleElement(
+pub unsafe fn xsltRegisterExtModuleElement(
     name: *const xmlChar,
     URI: *const xmlChar,
     precomp: Option<crate::libxml2::abi::exports_xslt_compile::xsltPreComputeFunction>,
@@ -338,256 +237,13 @@ pub unsafe extern "C" fn xsltRegisterExtModuleFunction(
     0
 }
 
-/// `xsltRegisterExtModuleTopLevel` (extensions.c): register a top-level
-/// extension element handler.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xsltRegisterExtModuleTopLevel(const xmlChar *name, const xmlChar *URI,
-///                                   xsltTopLevelFunction function);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltRegisterExtModuleTopLevel(
-    name: *const xmlChar,
-    URI: *const xmlChar,
-    function: Option<xsltTopLevelFunction>,
-) -> c_int {
-    let Some(key) = ext_key(name, URI) else {
-        return -1;
-    };
-    if function.is_none() {
-        return -1;
-    }
-    registry_first_use(Registry::TopLevels);
-    EXT_TOPLEVELS
-        .write()
-        .insert(key, function.map_or(0, |f| f as usize));
-    0
-}
 
-/// `xsltUnregisterExtModule` (extensions.c): unregister a module and all of
-/// its elements/functions/top-levels.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xsltUnregisterExtModule(const xmlChar *URI);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltUnregisterExtModule(URI: *const xmlChar) -> c_int {
-    if URI.is_null() {
-        return -1;
-    }
-    let uri_bytes = unsafe { CStr::from_ptr(URI as *const c_char).to_bytes().to_vec() };
-    let mut mods = EXT_MODULES.write();
-    if mods.remove(&uri_bytes).is_none() {
-        return -1;
-    }
-    drop(mods);
-    // Remove every element/function/top-level belonging to the URI.
-    let mut elems = EXT_ELEMENTS.write();
-    let mut funcs = EXT_FUNCTIONS.write();
-    let mut tops = EXT_TOPLEVELS.write();
-    let suffix: Vec<u8> = {
-        let mut s = vec![0];
-        s.extend_from_slice(&uri_bytes);
-        s
-    };
-    elems.retain(|k, _| !k.ends_with(&suffix));
-    funcs.retain(|k, _| !k.ends_with(&suffix));
-    tops.retain(|k, _| !k.ends_with(&suffix));
-    0
-}
 
-/// `xsltUnregisterExtModuleElement` (extensions.c).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xsltUnregisterExtModuleElement(const xmlChar *name, const xmlChar *URI);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltUnregisterExtModuleElement(
-    name: *const xmlChar,
-    URI: *const xmlChar,
-) -> c_int {
-    let Some(key) = ext_key(name, URI) else {
-        return -1;
-    };
-    if EXT_ELEMENTS.write().remove(&key).is_some() {
-        0
-    } else {
-        -1
-    }
-}
 
-/// `xsltUnregisterExtModuleFunction` (extensions.c).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xsltUnregisterExtModuleFunction(const xmlChar *name, const xmlChar *URI);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltUnregisterExtModuleFunction(
-    name: *const xmlChar,
-    URI: *const xmlChar,
-) -> c_int {
-    let Some(key) = ext_key(name, URI) else {
-        return -1;
-    };
-    if EXT_FUNCTIONS.write().remove(&key).is_some() {
-        0
-    } else {
-        -1
-    }
-}
 
-/// `xsltUnregisterExtModuleTopLevel` (extensions.c).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xsltUnregisterExtModuleTopLevel(const xmlChar *name, const xmlChar *URI);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltUnregisterExtModuleTopLevel(
-    name: *const xmlChar,
-    URI: *const xmlChar,
-) -> c_int {
-    let Some(key) = ext_key(name, URI) else {
-        return -1;
-    };
-    if EXT_TOPLEVELS.write().remove(&key).is_some() {
-        0
-    } else {
-        -1
-    }
-}
 
-/// `xsltRegisterExtPrefix` (extensions.c): register a prefix→URI mapping on
-/// the stylesheet so `xsltCheckExtPrefix` recognises it as an extension.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xsltRegisterExtPrefix(xsltStylesheetPtr style,
-///                           const xmlChar *prefix, const xmlChar *URI);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltRegisterExtPrefix(
-    style: *mut _xsltStylesheet,
-    prefix: *const xmlChar,
-    URI: *const xmlChar,
-) -> c_int {
-    if style.is_null() || prefix.is_null() || URI.is_null() {
-        return -1;
-    }
-    // The candidate carries registered extension prefixes as a growable
-    // linked list in the stylesheet (upstream uses style->extInfos hash).
-    let mut cur = (*style).extInfos as *mut ExtPrefixEntry;
-    while !cur.is_null() {
-        if !(*cur).prefix.is_null()
-            && libc::strcmp((*cur).prefix as *const c_char, prefix as *const c_char) == 0
-        {
-            // Re-registration with a different URI updates the mapping.
-            let new_uri = crate::libxml2::abi::allocator::xmlMemStrdupImpl(URI as *const c_char)
-                as *mut c_char;
-            if new_uri.is_null() {
-                return -1;
-            }
-            xmlFreeImpl((*cur).uri as *mut c_void);
-            (*cur).uri = new_uri;
-            return 0;
-        }
-        cur = (*cur).next;
-    }
-    let entry = xmlMallocImpl(size_of::<ExtPrefixEntry>()) as *mut ExtPrefixEntry;
-    if entry.is_null() {
-        return -1;
-    }
-    let p =
-        crate::libxml2::abi::allocator::xmlMemStrdupImpl(prefix as *const c_char) as *mut c_char;
-    let u = crate::libxml2::abi::allocator::xmlMemStrdupImpl(URI as *const c_char) as *mut c_char;
-    if p.is_null() || u.is_null() {
-        if !p.is_null() {
-            xmlFreeImpl(p as *mut c_void);
-        }
-        if !u.is_null() {
-            xmlFreeImpl(u as *mut c_void);
-        }
-        xmlFreeImpl(entry as *mut c_void);
-        return -1;
-    }
-    ptr::write(
-        entry,
-        ExtPrefixEntry {
-            next: (*style).extInfos as *mut ExtPrefixEntry,
-            prefix: p,
-            uri: u,
-        },
-    );
-    (*style).extInfos = entry as *mut c_void;
-    0
-}
 
-/// `xsltCheckExtPrefix` (extensions.c): 1 if `prefix` is registered as an
-/// extension prefix on the stylesheet (or is a literal-result element
-/// prefix), 0 otherwise.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xsltCheckExtPrefix(xsltStylesheetPtr style, const xmlChar *prefix);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltCheckExtPrefix(
-    style: *mut _xsltStylesheet,
-    prefix: *const xmlChar,
-) -> c_int {
-    if style.is_null() || prefix.is_null() {
-        return 0;
-    }
-    let mut cur = (*style).extInfos as *mut ExtPrefixEntry;
-    while !cur.is_null() {
-        if !(*cur).prefix.is_null()
-            && libc::strcmp((*cur).prefix as *const c_char, prefix as *const c_char) == 0
-        {
-            return 1;
-        }
-        cur = (*cur).next;
-    }
-    0
-}
 
-/// `xsltCheckExtURI` (extensions.c): 1 if `URI` is registered as an
-/// extension namespace on the stylesheet, 0 otherwise.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xsltCheckExtURI(xsltStylesheetPtr style, const xmlChar *URI);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltCheckExtURI(
-    style: *mut _xsltStylesheet,
-    URI: *const xmlChar,
-) -> c_int {
-    if style.is_null() || URI.is_null() {
-        return 0;
-    }
-    let mut cur = (*style).extInfos as *mut ExtPrefixEntry;
-    while !cur.is_null() {
-        if !(*cur).uri.is_null()
-            && libc::strcmp((*cur).uri as *const c_char, URI as *const c_char) == 0
-        {
-            return 1;
-        }
-        cur = (*cur).next;
-    }
-    0
-}
 
 /// The XSLT instructions `xsltRegisterAllElement` (transform.c) registers
 /// on every transform context, in the XSLT namespace, with the function
@@ -680,8 +336,7 @@ unsafe fn xslt_instruction(
 ///                                            const xmlChar *name,
 ///                                            const xmlChar *URI);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltExtElementLookup(
+pub unsafe fn xsltExtElementLookup(
     ctxt: *mut _xsltTransformContext,
     name: *const xmlChar,
     URI: *const xmlChar,
@@ -715,8 +370,7 @@ pub unsafe extern "C" fn xsltExtElementLookup(
 /// xsltTransformFunction xsltExtModuleElementLookup(const xmlChar *name,
 ///                                                  const xmlChar *URI);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltExtModuleElementLookup(
+pub unsafe fn xsltExtModuleElementLookup(
     name: *const xmlChar,
     URI: *const xmlChar,
 ) -> Option<crate::libxml2::abi::exports_xslt_compile::xsltTransformFunction> {
@@ -743,8 +397,7 @@ pub unsafe extern "C" fn xsltExtModuleElementLookup(
 /// xmlXPathFunction xsltExtModuleFunctionLookup(const xmlChar *name,
 ///                                              const xmlChar *URI);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltExtModuleFunctionLookup(
+pub unsafe fn xsltExtModuleFunctionLookup(
     name: *const xmlChar,
     URI: *const xmlChar,
 ) -> Option<crate::libxml2::abi::exports_xslt_compile::xmlXPathFunction> {
@@ -763,286 +416,14 @@ pub unsafe extern "C" fn xsltExtModuleFunctionLookup(
     })
 }
 
-/// `xsltExtModuleElementPreComputeLookup` (extensions.c).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xsltPreComputeFunction xsltExtModuleElementPreComputeLookup(
-///     const xmlChar *name, const xmlChar *URI);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltExtModuleElementPreComputeLookup(
-    name: *const xmlChar,
-    URI: *const xmlChar,
-) -> Option<crate::libxml2::abi::exports_xslt_compile::xsltPreComputeFunction> {
-    let key = ext_key(name, URI)?;
-    EXT_ELEMENTS.read().get(&key).and_then(|e| {
-        if e.precomp == 0 {
-            None
-        } else {
-            Some(unsafe {
-                core::mem::transmute::<
-                    usize,
-                    crate::libxml2::abi::exports_xslt_compile::xsltPreComputeFunction,
-                >(e.precomp)
-            })
-        }
-    })
-}
 
-/// `xsltExtModuleTopLevelLookup` (extensions.c).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xsltTopLevelFunction xsltExtModuleTopLevelLookup(const xmlChar *name,
-///                                                  const xmlChar *URI);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltExtModuleTopLevelLookup(
-    name: *const xmlChar,
-    URI: *const xmlChar,
-) -> Option<xsltTopLevelFunction> {
-    let key = ext_key(name, URI)?;
-    EXT_TOPLEVELS.read().get(&key).copied().and_then(|p| {
-        if p == 0 {
-            None
-        } else {
-            Some(unsafe { core::mem::transmute::<usize, xsltTopLevelFunction>(p) })
-        }
-    })
-}
 
-/// `xsltInitCtxtExts` (extensions.c): call the init function of every module
-/// whose URI the stylesheet uses (registered extension prefixes).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xsltInitCtxtExts(xsltTransformContextPtr ctxt);
-/// ```
-///
-/// Returns 0 on success, -1 on error.
-#[no_mangle]
-pub unsafe extern "C" fn xsltInitCtxtExts(ctxt: *mut _xsltTransformContext) -> c_int {
-    if ctxt.is_null() || (*ctxt).style.is_null() {
-        return 0;
-    }
-    let style = (*ctxt).style;
-    let mut cur = (*style).extInfos as *mut ExtPrefixEntry;
-    while !cur.is_null() {
-        if !(*cur).uri.is_null() {
-            let key = CStr::from_ptr((*cur).uri as *const c_char)
-                .to_bytes()
-                .to_vec();
-            if let Some(module) = EXT_MODULES.read().get(&key).copied() {
-                if let Some(init) = module.init_func {
-                    let data = init(ctxt, (*cur).uri as *const xmlChar);
-                    if data.is_null() {
-                        return -1;
-                    }
-                    // Record (URI -> data) in the context's extInfos list.
-                    let entry = xmlMallocImpl(size_of::<ExtDataEntry>()) as *mut ExtDataEntry;
-                    if entry.is_null() {
-                        return -1;
-                    }
-                    let u = crate::libxml2::abi::allocator::xmlMemStrdupImpl(
-                        (*cur).uri as *const c_char,
-                    ) as *mut c_char;
-                    if u.is_null() {
-                        xmlFreeImpl(entry as *mut c_void);
-                        return -1;
-                    }
-                    ptr::write(
-                        entry,
-                        ExtDataEntry {
-                            next: (*ctxt).extInfos as *mut ExtDataEntry,
-                            uri: u,
-                            data,
-                        },
-                    );
-                    (*ctxt).extInfos = entry as *mut c_void;
-                }
-            }
-        }
-        cur = (*cur).next;
-    }
-    0
-}
 
-/// `xsltShutdownCtxtExts` (extensions.c): call the shutdown function of
-/// every initialised module on the context.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xsltShutdownCtxtExts(xsltTransformContextPtr ctxt);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltShutdownCtxtExts(ctxt: *mut _xsltTransformContext) {
-    if ctxt.is_null() {
-        return;
-    }
-    let mut cur = (*ctxt).extInfos as *mut ExtDataEntry;
-    while !cur.is_null() {
-        if !(*cur).uri.is_null() {
-            let key = CStr::from_ptr((*cur).uri as *const c_char)
-                .to_bytes()
-                .to_vec();
-            if let Some(module) = EXT_MODULES.read().get(&key).copied() {
-                if let Some(shutdown) = module.shutdown_func {
-                    shutdown(ctxt, (*cur).uri as *const xmlChar, (*cur).data);
-                }
-            }
-        }
-        cur = (*cur).next;
-    }
-}
 
-/// `xsltFreeCtxtExts` (extensions.c): free the context's extension data.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xsltFreeCtxtExts(xsltTransformContextPtr ctxt);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltFreeCtxtExts(ctxt: *mut _xsltTransformContext) {
-    if ctxt.is_null() {
-        return;
-    }
-    let mut cur = (*ctxt).extInfos as *mut ExtDataEntry;
-    (*ctxt).extInfos = ptr::null_mut();
-    while !cur.is_null() {
-        let next = (*cur).next;
-        if !(*cur).uri.is_null() {
-            xmlFreeImpl((*cur).uri as *mut c_void);
-        }
-        xmlFreeImpl(cur as *mut c_void);
-        cur = next;
-    }
-}
 
-/// `xsltGetExtData` (extensions.c): the per-context data of a module.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void *xsltGetExtData(xsltTransformContextPtr ctxt, const xmlChar *URI);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetExtData(
-    ctxt: *mut _xsltTransformContext,
-    URI: *const xmlChar,
-) -> *mut c_void {
-    if ctxt.is_null() || URI.is_null() {
-        return ptr::null_mut();
-    }
-    let mut cur = (*ctxt).extInfos as *mut ExtDataEntry;
-    while !cur.is_null() {
-        if !(*cur).uri.is_null()
-            && libc::strcmp((*cur).uri as *const c_char, URI as *const c_char) == 0
-        {
-            return (*cur).data;
-        }
-        cur = (*cur).next;
-    }
-    ptr::null_mut()
-}
 
-/// `xsltStyleGetExtData` (extensions.c): the per-stylesheet data of a
-/// module, initialising it on first use via the style init hook.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void *xsltStyleGetExtData(xsltStylesheetPtr style, const xmlChar *URI);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltStyleGetExtData(
-    style: *mut _xsltStylesheet,
-    URI: *const xmlChar,
-) -> *mut c_void {
-    if style.is_null() || URI.is_null() {
-        return ptr::null_mut();
-    }
-    let mut cur = (*style).extInfos as *mut ExtDataEntry;
-    while !cur.is_null() {
-        if !(*cur).uri.is_null()
-            && libc::strcmp((*cur).uri as *const c_char, URI as *const c_char) == 0
-        {
-            return (*cur).data;
-        }
-        cur = (*cur).next;
-    }
-    let key = CStr::from_ptr(URI as *const c_char).to_bytes().to_vec();
-    let module = EXT_MODULES.read().get(&key).copied();
-    let data = match module {
-        Some(m) => match m.style_init_func {
-            Some(init) => init(style, URI),
-            None => ptr::null_mut(),
-        },
-        None => ptr::null_mut(),
-    };
-    let entry = xmlMallocImpl(size_of::<ExtDataEntry>()) as *mut ExtDataEntry;
-    if entry.is_null() {
-        return ptr::null_mut();
-    }
-    let u = crate::libxml2::abi::allocator::xmlMemStrdupImpl(URI as *const c_char) as *mut c_char;
-    if u.is_null() {
-        xmlFreeImpl(entry as *mut c_void);
-        return ptr::null_mut();
-    }
-    ptr::write(
-        entry,
-        ExtDataEntry {
-            next: (*style).extInfos as *mut ExtDataEntry,
-            uri: u,
-            data,
-        },
-    );
-    (*style).extInfos = entry as *mut c_void;
-    data
-}
 
-/// `xsltStyleStylesheetLevelGetExtData` (extensions.c): the stylesheet-level
-/// extension data of a module — the same lookup/init-on-first-use logic as
-/// `xsltStyleGetExtData` (which upstream defines as a thin wrapper of this
-/// function).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void *xsltStyleStylesheetLevelGetExtData(xsltStylesheetPtr style,
-///                                          const xmlChar *URI);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltStyleStylesheetLevelGetExtData(
-    style: *mut _xsltStylesheet,
-    URI: *const xmlChar,
-) -> *mut c_void {
-    unsafe { xsltStyleGetExtData(style, URI) }
-}
 
-/// `xsltGetExtInfo` (extensions.c): the stylesheet's extension-data list
-/// head (upstream returns the `style->extInfos` hash pointer).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlHashTablePtr xsltGetExtInfo(xsltStylesheetPtr style, const xmlChar *URI);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltGetExtInfo(
-    style: *mut _xsltStylesheet,
-    _URI: *const xmlChar,
-) -> *mut c_void {
-    if style.is_null() {
-        return ptr::null_mut();
-    }
-    (*style).extInfos
-}
 
 /// xsltFunctionNodeSet with the registry's `xmlXPathFunction` signature.
 unsafe extern "C" fn xslt_function_node_set(
@@ -1064,8 +445,7 @@ unsafe extern "C" fn xslt_function_node_set(
 /// ```c
 /// void xsltRegisterAllExtras(void);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltRegisterAllExtras() {
+pub unsafe fn xsltRegisterAllExtras() {
     use crate::libxml2::abi::exports_xslt_compile::{
         xsltPreComputeFunction, xsltTransformFunction, xslt_document_comp_fn,
     };
@@ -1106,75 +486,7 @@ pub unsafe extern "C" fn xsltRegisterAllExtras() {
     }
 }
 
-/// `xsltRegisterExtras` (extra.c): register the EXSLT functions into the
-/// context's XPath context (upstream calls xsltRegisterAllFunctions).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xsltRegisterExtras(xsltTransformContextPtr ctxt);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltRegisterExtras(ctxt: *mut _xsltTransformContext) {
-    if ctxt.is_null() || (*ctxt).xpathCtxt.is_null() {
-        return;
-    }
-    crate::libxml2::abi::exports_xslt_functions::xsltRegisterAllFunctions((*ctxt).xpathCtxt);
-}
 
-/// `xsltRegisterAllElement` (transform.c): register the 24 XSLT
-/// instructions on the context as elements of the XSLT namespace. The
-/// static table [`xsltExtElementLookup`] consults after the context's own
-/// registrations holds them for every context, so there is nothing to add.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xsltRegisterAllElement(xsltTransformContextPtr ctxt);
-/// ```
-#[no_mangle]
-pub const unsafe extern "C" fn xsltRegisterAllElement(_ctxt: *mut _xsltTransformContext) {}
 
-/// `xsltRegisterTestModule` (extensions.c): register the libxslt self-test
-/// extension module (a no-op surface in the candidate).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xsltRegisterTestModule(void);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltRegisterTestModule() {
-    xsltRegisterExtModule(
-        c"http://xmlsoft.org/XSLT/".as_ptr() as *const xmlChar,
-        None,
-        None,
-    );
-}
 
-// ── Internal helper structures (not part of the ABI) ───────────────────────
 
-/// Stylesheet extension-prefix registration (upstream style->extInfos hash
-/// entries; the candidate uses a linked list).
-#[derive(Debug)]
-#[repr(C)]
-pub struct ExtPrefixEntry {
-    /// Next entry in the linked list.
-    pub next: *mut ExtPrefixEntry,
-    /// The extension prefix mapped to `uri`.
-    pub prefix: *mut c_char,
-    /// The namespace URI the prefix is registered for.
-    pub uri: *mut c_char,
-}
-
-/// Per-context / per-style extension data record (URI -> init data).
-#[derive(Debug)]
-#[repr(C)]
-pub struct ExtDataEntry {
-    /// Next entry in the linked list.
-    pub next: *mut ExtDataEntry,
-    /// The namespace URI of the extension module.
-    pub uri: *mut c_char,
-    /// Module-specific initialization data.
-    pub data: *mut c_void,
-}

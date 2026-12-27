@@ -94,26 +94,16 @@ pub mod exports_automata;
 pub mod exports_buffer;
 pub mod exports_hash;
 pub mod exports_html;
-#[cfg(test)]
-pub mod exports_legacy;
 pub mod exports_misc;
-#[cfg(test)]
-pub mod exports_nano;
 pub mod exports_parser;
 pub mod exports_parserint;
 pub mod exports_relaxng;
 pub mod exports_schema;
-#[cfg(test)]
-pub mod exports_shell;
 pub mod exports_string;
 pub mod exports_tree;
 pub mod exports_treedump;
 pub mod exports_uri;
-pub mod exports_xinclude;
-#[cfg(test)]
-pub mod exports_xlink;
 pub mod exports_xml2;
-pub mod exports_xptr;
 pub mod exports_xslt;
 pub mod exports_xslt_apply;
 pub mod exports_xslt_avt;
@@ -124,10 +114,7 @@ pub mod exports_xslt_functions;
 pub mod exports_xslt_internals;
 pub mod exports_xslt_util;
 pub mod exports_xslt_vars;
-pub mod ownership;
 pub mod port_bridge;
 pub mod structs;
 pub mod types;
-pub mod ucs_blocks;
-pub mod ucs_cat;
 pub mod versioning;

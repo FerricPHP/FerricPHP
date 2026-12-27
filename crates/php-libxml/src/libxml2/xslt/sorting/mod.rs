@@ -58,25 +58,12 @@ use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
 
-/// Sort data type constants
-pub const XSLT_SORT_TEXT: c_int = 0;
-/// `data-type="number"`: compare values numerically (NaN sorts after all
-/// other values).
-pub const XSLT_SORT_NUMBER: c_int = 1;
 
-/// Sort order constants
-pub const XSLT_SORT_ASCENDING: c_int = 0;
-/// `order="descending"`: invert the comparison result.
-pub const XSLT_SORT_DESCENDING: c_int = 1;
 
 /// `XSLT_MAX_SORT` (xsltInternals.h): the most xsl:sort elements one
 /// instruction sorts by.
 pub(crate) const XSLT_MAX_SORT: usize = 15;
 
-/// Case order constants
-pub const XSLT_SORT_CASE_UPPER_FIRST: c_int = 0;
-/// `case-order="lower-first"`: sort lowercase letters before uppercase ones.
-pub const XSLT_SORT_CASE_LOWER_FIRST: c_int = 1;
 
 /// Compile a sort specification from an xsl:sort instruction node.
 ///
@@ -559,31 +546,6 @@ unsafe fn eval_sort_select(
     obj
 }
 
-/// Evaluate the sort key expression for a node.
-///
-/// Returns the string value, or null on failure.
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid `_xsltTransformContext`.
-/// - `node` must be a valid node.
-/// - `sort` must be a valid `_xsltSort`.
-pub(crate) unsafe fn xsltEvalSortKey(
-    ctxt: *mut _xsltTransformContext,
-    node: *mut _xmlNode,
-    sort: *mut _xsltSort,
-) -> *mut xmlChar {
-    if ctxt.is_null() || node.is_null() || sort.is_null() {
-        return ptr::null_mut();
-    }
-    let obj = eval_sort_select(ctxt, node, sort);
-    if obj.is_null() {
-        return ptr::null_mut();
-    }
-    let result = xmlXPathCastToString(obj);
-    xmlXPathFreeObject(obj);
-    result
-}
 
 /// One node's sort key, upstream `results[i]`: the string value of the
 /// `select` expression (its collation key under a `lang`), or that string
@@ -820,46 +782,3 @@ pub unsafe fn xsltSortNodeSet(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::ptr;
-
-    #[test]
-    fn test_constants() {
-        assert_eq!(XSLT_SORT_TEXT, 0);
-        assert_eq!(XSLT_SORT_NUMBER, 1);
-        assert_eq!(XSLT_SORT_ASCENDING, 0);
-        assert_eq!(XSLT_SORT_DESCENDING, 1);
-        assert_eq!(XSLT_SORT_CASE_UPPER_FIRST, 0);
-        assert_eq!(XSLT_SORT_CASE_LOWER_FIRST, 1);
-    }
-
-    /// Compiling a sort with NULL arguments returns NULL.
-    ///
-    /// # Safety
-    ///
-    /// - `xsltCompileSort` returns NULL on NULL `ctxt`/`node` before
-    ///   dereferencing them, so passing `ptr::null_mut()` reads no memory.
-    #[test]
-    fn test_compile_sort_null() {
-        unsafe {
-            assert!(xsltCompileSort(ptr::null_mut(), ptr::null_mut()).is_null());
-        }
-    }
-
-    /// Freeing NULL sort structures is a no-op.
-    ///
-    /// # Safety
-    ///
-    /// - `xsltFreeSort` and `xsltFreeSortList` return early on NULL
-    ///   pointers before dereferencing, so the unsafe block frees no
-    ///   memory.
-    #[test]
-    fn test_free_sort_null() {
-        unsafe {
-            xsltFreeSort(ptr::null_mut());
-            xsltFreeSortList(ptr::null_mut());
-        }
-    }
-}

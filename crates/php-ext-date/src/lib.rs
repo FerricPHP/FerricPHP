@@ -15,6 +15,7 @@
 //! Native state lives in the objects (see [`objects`]); the per-request
 //! globals (`DATEG(timezone)`, `DATEG(last_errors)`) in [`common`].
 
+#![forbid(unsafe_code)]
 // Native handlers and object hooks have signatures fixed by the VM (they
 // return `VmResult` even when they cannot fail), and the code keeps
 // timelib's one-letter field names (y, m, d, h, i, s).

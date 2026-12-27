@@ -11,6 +11,8 @@
 //! and the by-reference `$errors`/`$softErrors` arguments). The enums are
 //! native unit enums.
 
+#![forbid(unsafe_code)]
+
 mod common;
 pub mod internal_api;
 mod memory;

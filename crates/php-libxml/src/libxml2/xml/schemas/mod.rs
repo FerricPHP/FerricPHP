@@ -490,11 +490,28 @@ impl Default for XsdValidCtxt {
 // Internal helpers for schema parsing
 // ═══════════════════════════════════════════════════════════════════════════════
 
+/// Borrow a non-NULL NUL-terminated xmlChar/c_char pointer as a byte slice.
+unsafe fn cstr_bytes<'a>(p: *const u8) -> Option<&'a [u8]> {
+    if p.is_null() {
+        None
+    } else {
+        Some(std::ffi::CStr::from_ptr(p.cast()).to_bytes())
+    }
+}
+
+/// Read a NUL-terminated pointer as a lossy UTF-8 `String` (empty for NULL).
+unsafe fn cstr_lossy(p: *const u8) -> String {
+    cstr_bytes(p)
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .unwrap_or_default()
+}
+
+/// Strip any namespace prefix (`prefix:local` -> `local`).
+fn local_part(s: &str) -> &str {
+    s.find(':').map_or(s, |pos| &s[pos + 1..])
+}
+
 /// Get the text content of an xmlNode (recursively collects text children).
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_node_text(node: *mut _xmlNode) -> String {
     if node.is_null() {
         return String::new();
@@ -503,17 +520,12 @@ unsafe fn get_node_text(node: *mut _xmlNode) -> String {
     unsafe {
         let mut child = (*node).children;
         while !child.is_null() {
-            if ((*child).type_ == XML_TEXT_NODE as c_int
-                || (*child).type_ == XML_CDATA_SECTION_NODE as c_int)
-                && !(*child).content.is_null()
+            if (*child).type_ == XML_TEXT_NODE as c_int
+                || (*child).type_ == XML_CDATA_SECTION_NODE as c_int
             {
-                let content = (*child).content;
-                let mut len = 0;
-                while *content.add(len) != 0 {
-                    len += 1;
+                if let Some(slice) = cstr_bytes((*child).content) {
+                    result.push_str(&String::from_utf8_lossy(slice));
                 }
-                let slice = std::slice::from_raw_parts(content, len);
-                result.push_str(&String::from_utf8_lossy(slice));
             }
             child = (*child).next;
         }
@@ -522,10 +534,6 @@ unsafe fn get_node_text(node: *mut _xmlNode) -> String {
 }
 
 /// Get an attribute value from an xmlNode.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_attr(node: *mut _xmlNode, name: &str) -> Option<String> {
     if node.is_null() {
         return None;
@@ -533,18 +541,8 @@ unsafe fn get_attr(node: *mut _xmlNode, name: &str) -> Option<String> {
     unsafe {
         let mut prop = (*node).properties;
         while !prop.is_null() {
-            let prop_name = (*prop).name;
-            if !prop_name.is_null() {
-                let mut len = 0;
-                while *prop_name.add(len) != 0 {
-                    len += 1;
-                }
-                let slice = std::slice::from_raw_parts(prop_name, len);
-                if let Ok(s) = std::str::from_utf8(slice) {
-                    if s == name {
-                        return Some(get_node_text(prop as *mut _xmlNode));
-                    }
-                }
+            if cstr_bytes((*prop).name).and_then(|s| std::str::from_utf8(s).ok()) == Some(name) {
+                return Some(get_node_text(prop as *mut _xmlNode));
             }
             prop = (*prop).next;
         }
@@ -553,10 +551,6 @@ unsafe fn get_attr(node: *mut _xmlNode, name: &str) -> Option<String> {
 }
 
 /// Get an attribute value as a boolean.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_attr_bool(node: *mut _xmlNode, name: &str) -> bool {
     unsafe {
         match get_attr(node, name) {
@@ -566,26 +560,7 @@ unsafe fn get_attr_bool(node: *mut _xmlNode, name: &str) -> bool {
     }
 }
 
-/// Get an attribute value as an integer with a default.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
-#[allow(dead_code)]
-unsafe fn get_attr_int(node: *mut _xmlNode, name: &str, default: i32) -> i32 {
-    unsafe {
-        match get_attr(node, name) {
-            Some(v) => v.parse::<i32>().unwrap_or(default),
-            None => default,
-        }
-    }
-}
-
 /// Get an attribute value as an unbounded integer (-1 for "unbounded").
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn get_attr_occurs(node: *mut _xmlNode, name: &str, default: i32) -> i32 {
     unsafe {
         match get_attr(node, name) {
@@ -602,35 +577,15 @@ unsafe fn get_attr_occurs(node: *mut _xmlNode, name: &str, default: i32) -> i32 
 }
 
 /// Check if an xmlNode is an element with a given local name.
-///
-/// # SAFETY
-///
-/// - `node` must be a valid pointer to an _xmlNode or NULL.
 unsafe fn node_is(node: *mut _xmlNode, local_name: &str) -> bool {
     if node.is_null() {
         return false;
     }
     unsafe {
-        let name = (*node).name;
-        if name.is_null() {
-            return false;
-        }
-        let mut len = 0;
-        while *name.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(name, len);
-        if let Ok(s) = std::str::from_utf8(slice) {
-            // Strip namespace prefix if present
-            let local = if let Some(pos) = s.find(':') {
-                &s[pos + 1..]
-            } else {
-                s
-            };
-            return local == local_name;
-        }
+        cstr_bytes((*node).name)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .is_some_and(|s| local_part(s) == local_name)
     }
-    false
 }
 
 /// Parse a datatype kind from a QName string (e.g., "xs:string", "string").
@@ -777,42 +732,6 @@ fn parse_facet_kind(name: &str) -> Option<XsdDatatypeKind> {
 // Schema Parsing
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Parse an XSD schema from an XML string.
-///
-/// # UPSTREAM-PARITY
-///
-/// Equivalent to `xmlSchemaParse` in libxml2.
-///
-/// Returns the parsed schema, or an error message on failure.
-///
-/// # Safety
-///
-/// - `xml_doc` must be a valid string readable for `xml_doc.len()` bytes;
-///   `doc_ptr` is non-NULL (checked) and owned by this function, which
-///   frees it with `xmlFreeDoc` exactly once after parsing; the schema
-///   document must not be mutated by other threads during the call.
-pub fn xsd_parse(xml_doc: &str) -> Result<XsdSchema, String> {
-    // Use the XML parser to parse the schema document
-    let doc_ptr = unsafe {
-        crate::libxml2::abi::exports_xml2::xmlReadMemory(
-            xml_doc.as_ptr() as *const c_char,
-            xml_doc.len() as c_int,
-            c"schema.xsd".as_ptr() as *const c_char,
-            ptr::null(),
-            0,
-        )
-    };
-
-    if doc_ptr.is_null() {
-        return Err("Failed to parse schema XML document".to_string());
-    }
-
-    let result = unsafe { xsd_parse_schema_doc(doc_ptr) };
-    unsafe {
-        crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc_ptr);
-    }
-    result
-}
 
 /// Parse an XSD schema from a parsed XML document.
 ///
@@ -919,27 +838,10 @@ unsafe fn xsd_parse_schema_node(node: *mut _xmlNode) -> XsdSchema {
 /// - `node` must be a valid pointer to an XML element node.
 unsafe fn xsd_parse_component(node: *mut _xmlNode, schema: &XsdSchema) -> XsdComponent {
     unsafe {
-        // Determine the component type from the element name
-        let name_str = if !(*node).name.is_null() {
-            let mut len = 0;
-            while *(*node).name.add(len) != 0 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts((*node).name, len);
-            if let Ok(s) = std::str::from_utf8(slice) {
-                if let Some(pos) = s.find(':') {
-                    s[pos + 1..].to_string()
-                } else {
-                    s.to_string()
-                }
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
+        let raw_name = cstr_bytes((*node).name).and_then(|s| std::str::from_utf8(s).ok());
+        let name_str = raw_name.map(local_part).unwrap_or("");
 
-        match name_str.as_str() {
+        match name_str {
             "element" => xsd_parse_element(node, schema),
             "attribute" => xsd_parse_attribute_node(node, schema),
             "complexType" => xsd_parse_complex_type(node, schema),
@@ -967,17 +869,8 @@ unsafe fn xsd_parse_component(node: *mut _xmlNode, schema: &XsdSchema) -> XsdCom
             "simpleContent" => xsd_parse_simple_content(node, schema),
             "complexContent" => xsd_parse_complex_content(node, schema),
             _ => {
-                // Unknown element — create a generic component
                 let mut comp = XsdComponent::new(XsdComponentType::Schema);
-                if let Ok(s) = std::str::from_utf8(std::slice::from_raw_parts((*node).name, {
-                    let mut len = 0;
-                    while *(*node).name.add(len) != 0 {
-                        len += 1;
-                    }
-                    len
-                })) {
-                    comp.name = Some(s.to_string());
-                }
+                comp.name = raw_name.map(str::to_string);
                 comp
             }
         }
@@ -1266,25 +1159,10 @@ unsafe fn xsd_parse_restriction(node: *mut _xmlNode, schema: &XsdSchema) -> XsdC
                             }
                         }
                         // Also try by element name
-                        let name_str = if !(*child).name.is_null() {
-                            let mut len = 0;
-                            while *(*child).name.add(len) != 0 {
-                                len += 1;
-                            }
-                            let slice = std::slice::from_raw_parts((*child).name, len);
-                            std::str::from_utf8(slice)
-                                .ok()
-                                .map(|s| {
-                                    if let Some(pos) = s.find(':') {
-                                        s[pos + 1..].to_string()
-                                    } else {
-                                        s.to_string()
-                                    }
-                                })
-                                .unwrap_or_default()
-                        } else {
-                            String::new()
-                        };
+                        let name_str = cstr_bytes((*child).name)
+                            .and_then(|s| std::str::from_utf8(s).ok())
+                            .map(|s| local_part(s).to_string())
+                            .unwrap_or_default();
                         if !name_str.is_empty() {
                             if let Some(facet_kind) = parse_facet_kind(&name_str) {
                                 if let Some(val) = get_attr(child, "value") {
@@ -1518,25 +1396,10 @@ unsafe fn xsd_parse_attribute_group(node: *mut _xmlNode, schema: &XsdSchema) -> 
 /// - `node` must be a valid pointer to a facet element node.
 unsafe fn xsd_parse_facet(node: *mut _xmlNode) -> XsdComponent {
     unsafe {
-        let name_str = if !(*node).name.is_null() {
-            let mut len = 0;
-            while *(*node).name.add(len) != 0 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts((*node).name, len);
-            std::str::from_utf8(slice)
-                .ok()
-                .map(|s| {
-                    if let Some(pos) = s.find(':') {
-                        s[pos + 1..].to_string()
-                    } else {
-                        s.to_string()
-                    }
-                })
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let name_str = cstr_bytes((*node).name)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .map(|s| local_part(s).to_string())
+            .unwrap_or_default();
 
         let facet_kind = parse_facet_kind(&name_str).unwrap_or(XsdDatatypeKind::String);
         let mut comp = XsdComponent::new(XsdComponentType::Schema);
@@ -2239,48 +2102,6 @@ fn is_ncname(value: &str) -> bool {
 // Document Validation
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Validate an XML document against a schema.
-///
-/// # UPSTREAM-PARITY
-///
-/// Equivalent to libxml2's `xmlSchemaValidateDoc`.
-///
-/// # Safety
-///
-/// - `doc` must be a valid string readable for `doc.len()` bytes;
-///   `doc_ptr` is non-NULL (checked) and owned by this function, which
-///   frees it with `xmlFreeDoc` exactly once; the parsed document must not
-///   be mutated by other threads while `xsd_validate_doc` walks it.
-pub fn xsd_validate(schema: &XsdSchema, doc: &str) -> Result<(), Vec<String>> {
-    let doc_ptr = unsafe {
-        crate::libxml2::abi::exports_xml2::xmlReadMemory(
-            doc.as_ptr() as *const c_char,
-            doc.len() as c_int,
-            c"doc.xml".as_ptr() as *const c_char,
-            ptr::null(),
-            0,
-        )
-    };
-
-    if doc_ptr.is_null() {
-        return Err(vec!["Failed to parse XML document".to_string()]);
-    }
-
-    let mut ctxt = XsdValidCtxt::new();
-    ctxt.schema = Some(schema.clone());
-
-    let result = unsafe { xsd_validate_doc(schema, doc_ptr, &mut ctxt) };
-
-    unsafe {
-        crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc_ptr);
-    }
-
-    if result {
-        Ok(())
-    } else {
-        Err(ctxt.errors.iter().map(|e| e.message.clone()).collect())
-    }
-}
 
 /// Validate a parsed document against a schema.
 ///
@@ -3151,18 +2972,7 @@ unsafe fn get_node_local_name(node: *mut _xmlNode) -> String {
     if node.is_null() {
         return String::new();
     }
-    unsafe {
-        let name = (*node).name;
-        if name.is_null() {
-            return String::new();
-        }
-        let mut len = 0;
-        while *name.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(name, len);
-        String::from_utf8_lossy(slice).to_string()
-    }
+    unsafe { cstr_lossy((*node).name) }
 }
 
 /// Get the namespace URI (href) an element is in, as a string, or None when
@@ -3180,30 +2990,10 @@ unsafe fn get_node_ns_href(node: *mut _xmlNode) -> Option<String> {
         if ns.is_null() {
             return None;
         }
-        let href = (*ns).href;
-        if href.is_null() {
-            return None;
-        }
-        let mut len = 0;
-        while *href.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(href, len);
-        Some(String::from_utf8_lossy(slice).to_string())
+        cstr_bytes((*ns).href).map(|s| String::from_utf8_lossy(s).into_owned())
     }
 }
 
-/// UPSTREAM-PARITY (xmlschemas.c global element/type lookup): an element
-/// declaration matches an instance element when the local names agree AND
-/// the declaration's namespace equals the element's namespace. A declaration
-/// with `target_namespace == None` (schema without targetNamespace, or a
-/// local declaration under elementForm="unqualified") matches only
-/// no-namespace elements.
-fn xsd_element_decl_matches(comp: &XsdComponent, node_local: &str, node_ns: Option<&str>) -> bool {
-    comp.component_type == XsdComponentType::Element
-        && comp.name.as_deref() == Some(node_local)
-        && comp.target_namespace.as_deref() == node_ns
-}
 
 /// Get the local name of the node (same as `get_node_local_name`, but for
 /// the schema's own element names the attribute value may carry a prefix
@@ -3226,37 +3016,19 @@ unsafe fn get_node_qname(node: *mut _xmlNode) -> String {
         return String::new();
     }
     unsafe {
-        // Check for namespace prefix
         let ns = (*node).ns;
-        let prefix = if !ns.is_null() && !(*ns).prefix.is_null() {
-            let mut len = 0;
-            while *(*ns).prefix.add(len) != 0 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts((*ns).prefix, len);
-            if let Ok(s) = std::str::from_utf8(slice) {
-                format!("{}:", s)
-            } else {
-                String::new()
-            }
+        let prefix = if !ns.is_null() {
+            cstr_bytes((*ns).prefix)
+                .and_then(|s| std::str::from_utf8(s).ok())
+                .map(|s| format!("{s}:"))
+                .unwrap_or_default()
         } else {
             String::new()
         };
-
-        let name = (*node).name;
-        if name.is_null() {
-            return String::new();
-        }
-        let mut len = 0;
-        while *name.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(name, len);
-        if let Ok(s) = std::str::from_utf8(slice) {
-            format!("{}{}", prefix, s)
-        } else {
-            String::new()
-        }
+        cstr_bytes((*node).name)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .map(|s| format!("{prefix}{s}"))
+            .unwrap_or_default()
     }
 }
 
@@ -3331,14 +3103,7 @@ pub unsafe extern "C" fn xmlSchemaNewParserCtxt(url: *const c_char) -> *mut c_vo
         return Box::into_raw(Box::new(XsdParserCtxt::empty())) as *mut c_void;
     }
 
-    let url_str = unsafe {
-        let mut len = 0;
-        while *url.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(url as *const u8, len);
-        String::from_utf8_lossy(slice).to_string()
-    };
+    let url_str = unsafe { cstr_lossy(url.cast()) };
 
     // UPSTREAM-PARITY (schemas.c xmlSchemaNewParserCtxt + xmlSchemaParse):
     // the schema document is opened through the standard input machinery, so
@@ -3621,6 +3386,7 @@ pub unsafe extern "C" fn xmlSchemaFreeValidCtxt(ctxt: *mut c_void) {
     if ctxt.is_null() {
         return;
     }
+    crate::libxml2::abi::exports_schema::clear_valid_ctxt_options(ctxt as usize);
     // SAFETY: Reconstruct the Box to drop it.
     unsafe {
         let _ = Box::from_raw(ctxt as *mut XsdValidCtxt);
@@ -3658,1479 +3424,3 @@ pub unsafe extern "C" fn xmlSchemaNewValidCtxt(schema: *mut c_void) -> *mut c_vo
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // ── Datatype Validation Tests ─────────────────────────────────────────
-
-    #[test]
-    fn test_validate_string() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::String,
-            "hello",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::String, "", &[]));
-    }
-
-    #[test]
-    fn test_validate_boolean() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Boolean,
-            "true",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Boolean,
-            "false",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Boolean, "1", &[]));
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Boolean, "0", &[]));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::Boolean,
-            "yes",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::Boolean, "no", &[]));
-    }
-
-    #[test]
-    fn test_validate_integer() {
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Integer, "42", &[]));
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Integer, "-42", &[]));
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Integer, "+42", &[]));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::Integer,
-            "12.5",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::Integer, "", &[]));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::Integer,
-            "abc",
-            &[]
-        ));
-    }
-
-    #[test]
-    fn test_validate_decimal() {
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Decimal, "42", &[]));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Decimal,
-            "12.5",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Decimal,
-            "-3.14",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::Decimal, "", &[]));
-    }
-
-    #[test]
-    fn test_validate_float() {
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Float, "3.14", &[]));
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Float, "INF", &[]));
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Float, "-INF", &[]));
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Float, "NaN", &[]));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::Float, "", &[]));
-    }
-
-    #[test]
-    fn test_validate_positive_integer() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::PositiveInteger,
-            "1",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::PositiveInteger,
-            "100",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::PositiveInteger,
-            "0",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::PositiveInteger,
-            "-1",
-            &[]
-        ));
-    }
-
-    #[test]
-    fn test_validate_non_negative_integer() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::NonNegativeInteger,
-            "0",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::NonNegativeInteger,
-            "42",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::NonNegativeInteger,
-            "-1",
-            &[]
-        ));
-    }
-
-    #[test]
-    fn test_validate_int_range() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Int,
-            "2147483647",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Int,
-            "-2147483648",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::Int,
-            "2147483648",
-            &[]
-        ));
-    }
-
-    #[test]
-    fn test_validate_short_range() {
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Short, "32767", &[]));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Short,
-            "-32768",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::Short,
-            "32768",
-            &[]
-        ));
-    }
-
-    #[test]
-    fn test_validate_byte_range() {
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Byte, "127", &[]));
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Byte, "-128", &[]));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::Byte, "128", &[]));
-    }
-
-    #[test]
-    fn test_validate_date_time() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::DateTime,
-            "2023-01-15T10:30:00",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::DateTime,
-            "not-a-date",
-            &[]
-        ));
-    }
-
-    #[test]
-    fn test_validate_date() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Date,
-            "2023-01-15",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::Date,
-            "2023/01/15",
-            &[]
-        ));
-    }
-
-    #[test]
-    fn test_validate_time() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Time,
-            "10:30:00",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::Time, "10:30", &[]));
-    }
-
-    #[test]
-    fn test_validate_hex_binary() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::HexBinary,
-            "0FA1",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::HexBinary, "", &[]));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::HexBinary,
-            "0FG1",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::HexBinary,
-            "0FA",
-            &[]
-        ));
-    }
-
-    #[test]
-    fn test_validate_base64() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Base64Binary,
-            "SGVsbG8=",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Base64Binary,
-            "",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::Base64Binary,
-            "Hello World!",
-            &[]
-        ));
-    }
-
-    #[test]
-    fn test_validate_ncname() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::NCName,
-            "myElement",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::NCName, "_foo", &[]));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::NCName,
-            "123abc",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::NCName, "", &[]));
-    }
-
-    #[test]
-    fn test_validate_qname() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::QName,
-            "ns:local",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::QName, "local", &[]));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::QName, "", &[]));
-    }
-
-    #[test]
-    fn test_validate_token() {
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Token, "hello", &[]));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::Token,
-            " hello",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::Token,
-            "hello ",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::Token,
-            "hello  world",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::Token,
-            "hello\tworld",
-            &[]
-        ));
-    }
-
-    #[test]
-    fn test_validate_language() {
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::Language, "en", &[]));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Language,
-            "en-US",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Language,
-            "zh-CN",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::Language, "", &[]));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::Language,
-            "123",
-            &[]
-        ));
-    }
-
-    #[test]
-    fn test_validate_name() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Name,
-            "myElement",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Name,
-            "ns:local",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::Name, "", &[]));
-    }
-
-    #[test]
-    fn test_validate_nmtoken() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Nmtoken,
-            "token123",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Nmtoken,
-            "123token",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::Nmtoken, "", &[]));
-    }
-
-    #[test]
-    fn test_validate_duration() {
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Duration,
-            "P1Y2M3DT4H5M6S",
-            &[]
-        ));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Duration,
-            "P1Y",
-            &[]
-        ));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::Duration, "", &[]));
-    }
-
-    #[test]
-    fn test_validate_g_year() {
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::GYear, "2023", &[]));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::GYear, "", &[]));
-    }
-
-    #[test]
-    fn test_validate_g_month() {
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::GMonth, "--05", &[]));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::GMonth, "", &[]));
-    }
-
-    #[test]
-    fn test_validate_g_day() {
-        assert!(xsd_validate_datatype(&XsdDatatypeKind::GDay, "---15", &[]));
-        assert!(!xsd_validate_datatype(&XsdDatatypeKind::GDay, "", &[]));
-    }
-
-    // ── Facet Validation Tests ────────────────────────────────────────────
-
-    #[test]
-    fn test_facet_min_length() {
-        let facets = vec![(XsdDatatypeKind::FacetMinLength, "3".to_string())];
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::String,
-            "hello",
-            &facets
-        ));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::String,
-            "abc",
-            &facets
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::String,
-            "ab",
-            &facets
-        ));
-    }
-
-    #[test]
-    fn test_facet_max_length() {
-        let facets = vec![(XsdDatatypeKind::FacetMaxLength, "3".to_string())];
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::String,
-            "ab",
-            &facets
-        ));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::String,
-            "abc",
-            &facets
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::String,
-            "abcd",
-            &facets
-        ));
-    }
-
-    #[test]
-    fn test_facet_length() {
-        let facets = vec![(XsdDatatypeKind::FacetLength, "3".to_string())];
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::String,
-            "abc",
-            &facets
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::String,
-            "ab",
-            &facets
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::String,
-            "abcd",
-            &facets
-        ));
-    }
-
-    #[test]
-    fn test_facet_min_inclusive() {
-        let facets = vec![(XsdDatatypeKind::FacetMinInclusive, "5".to_string())];
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Integer,
-            "5",
-            &facets
-        ));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Integer,
-            "10",
-            &facets
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::Integer,
-            "3",
-            &facets
-        ));
-    }
-
-    #[test]
-    fn test_facet_max_inclusive() {
-        let facets = vec![(XsdDatatypeKind::FacetMaxInclusive, "10".to_string())];
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Integer,
-            "10",
-            &facets
-        ));
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::Integer,
-            "5",
-            &facets
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::Integer,
-            "15",
-            &facets
-        ));
-    }
-
-    #[test]
-    fn test_facet_pattern_digits() {
-        let facets = vec![(XsdDatatypeKind::FacetPattern, r"\d+".to_string())];
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::String,
-            "123",
-            &facets
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::String,
-            "abc",
-            &facets
-        ));
-    }
-
-    #[test]
-    fn test_facet_pattern_alpha() {
-        let facets = vec![(XsdDatatypeKind::FacetPattern, r"[a-zA-Z]+".to_string())];
-        assert!(xsd_validate_datatype(
-            &XsdDatatypeKind::String,
-            "hello",
-            &facets
-        ));
-        assert!(!xsd_validate_datatype(
-            &XsdDatatypeKind::String,
-            "123",
-            &facets
-        ));
-    }
-
-    // ── Schema Parsing Tests ──────────────────────────────────────────────
-
-    #[test]
-    fn test_parse_empty_schema() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-        assert!(schema.components.is_empty());
-    }
-
-    #[test]
-    fn test_parse_schema_with_target_namespace() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
-                       targetNamespace="http://example.com/ns">
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-        assert_eq!(
-            schema.target_namespace,
-            Some("http://example.com/ns".to_string())
-        );
-    }
-
-    #[test]
-    fn test_parse_simple_element() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="name" type="xs:string"/>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-        assert_eq!(schema.components.len(), 1);
-        assert_eq!(
-            schema.components[0].component_type,
-            XsdComponentType::Element
-        );
-        assert_eq!(schema.components[0].name, Some("name".to_string()));
-        assert_eq!(schema.components[0].datatype, Some(XsdDatatypeKind::String));
-    }
-
-    #[test]
-    fn test_parse_integer_element() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="age" type="xs:integer"/>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-        assert_eq!(schema.components.len(), 1);
-        assert_eq!(schema.components[0].name, Some("age".to_string()));
-        assert_eq!(
-            schema.components[0].datatype,
-            Some(XsdDatatypeKind::Integer)
-        );
-    }
-
-    #[test]
-    fn test_parse_element_with_attributes() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="product">
-                    <xs:complexType>
-                        <xs:sequence>
-                            <xs:element name="name" type="xs:string"/>
-                            <xs:element name="price" type="xs:decimal"/>
-                        </xs:sequence>
-                        <xs:attribute name="id" type="xs:integer" use="required"/>
-                    </xs:complexType>
-                </xs:element>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-        assert_eq!(schema.components.len(), 1);
-        assert_eq!(schema.components[0].name, Some("product".to_string()));
-
-        // Should have a complexType child
-        let ct = &schema.components[0].children;
-        let complex_type = ct
-            .iter()
-            .find(|c| c.component_type == XsdComponentType::ComplexType);
-        assert!(complex_type.is_some());
-        if let Some(ctc) = complex_type {
-            assert_eq!(ctc.attributes.len(), 1);
-            assert_eq!(ctc.attributes[0].name, Some("id".to_string()));
-            assert_eq!(ctc.attributes[0].datatype, Some(XsdDatatypeKind::Integer));
-        }
-    }
-
-    #[test]
-    fn test_parse_complex_type_with_sequence() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:complexType name="AddressType">
-                    <xs:sequence>
-                        <xs:element name="street" type="xs:string"/>
-                        <xs:element name="city" type="xs:string"/>
-                        <xs:element name="zip" type="xs:string"/>
-                    </xs:sequence>
-                </xs:complexType>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-        assert_eq!(schema.components.len(), 1);
-        assert_eq!(
-            schema.components[0].component_type,
-            XsdComponentType::ComplexType
-        );
-        assert_eq!(schema.components[0].name, Some("AddressType".to_string()));
-    }
-
-    #[test]
-    fn test_parse_restriction() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:simpleType name="AgeType">
-                    <xs:restriction base="xs:integer">
-                        <xs:minInclusive value="0"/>
-                        <xs:maxInclusive value="150"/>
-                    </xs:restriction>
-                </xs:simpleType>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-        assert_eq!(schema.components.len(), 1);
-        assert_eq!(
-            schema.components[0].component_type,
-            XsdComponentType::SimpleType
-        );
-
-        // Should have facets from the restriction
-        let st = &schema.components[0];
-        assert_eq!(st.datatype, Some(XsdDatatypeKind::Integer));
-        assert!(!st.facets.is_empty());
-    }
-
-    #[test]
-    fn test_parse_enumeration() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:simpleType name="ColorType">
-                    <xs:restriction base="xs:string">
-                        <xs:enumeration value="red"/>
-                        <xs:enumeration value="green"/>
-                        <xs:enumeration value="blue"/>
-                    </xs:restriction>
-                </xs:simpleType>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-        assert_eq!(schema.components.len(), 1);
-        assert_eq!(schema.components[0].name, Some("ColorType".to_string()));
-    }
-
-    #[test]
-    fn test_parse_min_max_occurs() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="items">
-                    <xs:complexType>
-                        <xs:sequence>
-                            <xs:element name="item" type="xs:string"
-                                        minOccurs="0" maxOccurs="unbounded"/>
-                        </xs:sequence>
-                    </xs:complexType>
-                </xs:element>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-        assert_eq!(schema.components.len(), 1);
-
-        // Check the item element inside the sequence
-        let elem = &schema.components[0];
-        let ct = elem
-            .children
-            .iter()
-            .find(|c| c.component_type == XsdComponentType::ComplexType);
-        assert!(ct.is_some());
-        if let Some(ctc) = ct {
-            let seq = ctc
-                .children
-                .iter()
-                .find(|c| c.component_type == XsdComponentType::Sequence);
-            assert!(seq.is_some());
-            if let Some(seqc) = seq {
-                assert!(!seqc.children.is_empty());
-                let item = &seqc.children[0];
-                assert_eq!(item.min_occurs, 0);
-                assert_eq!(item.max_occurs, -1);
-            }
-        }
-    }
-
-    #[test]
-    fn test_parse_attribute_default() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="book">
-                    <xs:complexType>
-                        <xs:sequence>
-                            <xs:element name="title" type="xs:string"/>
-                        </xs:sequence>
-                        <xs:attribute name="lang" type="xs:string" default="en"/>
-                        <xs:attribute name="id" type="xs:integer" use="required"/>
-                    </xs:complexType>
-                </xs:element>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-        let elem = &schema.components[0];
-        let ct = elem
-            .children
-            .iter()
-            .find(|c| c.component_type == XsdComponentType::ComplexType);
-        assert!(ct.is_some());
-        if let Some(ctc) = ct {
-            let lang_attr = ctc
-                .attributes
-                .iter()
-                .find(|a| a.name.as_deref() == Some("lang"));
-            assert!(lang_attr.is_some());
-            if let Some(la) = lang_attr {
-                assert_eq!(la.min_occurs, 0); // optional
-            }
-
-            let id_attr = ctc
-                .attributes
-                .iter()
-                .find(|a| a.name.as_deref() == Some("id"));
-            assert!(id_attr.is_some());
-        }
-    }
-
-    #[test]
-    fn test_parse_element_with_ref() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="root">
-                    <xs:complexType>
-                        <xs:sequence>
-                            <xs:element ref="child" minOccurs="0"/>
-                        </xs:sequence>
-                    </xs:complexType>
-                </xs:element>
-                <xs:element name="child" type="xs:string"/>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-        assert_eq!(schema.components.len(), 2);
-        // The ref element inside the sequence
-        let root = &schema.components[0];
-        let ct = root
-            .children
-            .iter()
-            .find(|c| c.component_type == XsdComponentType::ComplexType);
-        assert!(ct.is_some());
-        if let Some(ctc) = ct {
-            let seq = ctc
-                .children
-                .iter()
-                .find(|c| c.component_type == XsdComponentType::Sequence);
-            assert!(seq.is_some());
-            if let Some(seqc) = seq {
-                assert!(!seqc.children.is_empty());
-                let ref_elem = &seqc.children[0];
-                assert_eq!(ref_elem.ref_name, Some("child".to_string()));
-            }
-        }
-    }
-
-    // ── Document Validation Tests ─────────────────────────────────────────
-
-    #[test]
-    fn test_validate_simple_element() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="name" type="xs:string"/>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-
-        let doc = r#"<?xml version="1.0"?>
-            <name>John Doe</name>"#;
-
-        assert!(xsd_validate(&schema, doc).is_ok());
-    }
-
-    #[test]
-    fn test_validate_integer_element() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="age" type="xs:integer"/>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-
-        assert!(xsd_validate(&schema, r#"<?xml version="1.0"?><age>25</age>"#).is_ok());
-        assert!(xsd_validate(&schema, r#"<?xml version="1.0"?><age>not-a-number</age>"#).is_err());
-    }
-
-    #[test]
-    fn test_validate_complex_element() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="product">
-                    <xs:complexType>
-                        <xs:sequence>
-                            <xs:element name="name" type="xs:string"/>
-                            <xs:element name="price" type="xs:decimal"/>
-                        </xs:sequence>
-                        <xs:attribute name="id" type="xs:integer" use="required"/>
-                    </xs:complexType>
-                </xs:element>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-
-        let valid_doc = r#"<?xml version="1.0"?>
-            <product id="123">
-                <name>Widget</name>
-                <price>9.99</price>
-            </product>"#;
-
-        assert!(xsd_validate(&schema, valid_doc).is_ok());
-    }
-
-    #[test]
-    fn test_validate_missing_required_attribute() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="product">
-                    <xs:complexType>
-                        <xs:sequence>
-                            <xs:element name="name" type="xs:string"/>
-                        </xs:sequence>
-                        <xs:attribute name="id" type="xs:integer" use="required"/>
-                    </xs:complexType>
-                </xs:element>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-
-        let invalid_doc = r#"<?xml version="1.0"?>
-            <product>
-                <name>Widget</name>
-            </product>"#;
-
-        assert!(xsd_validate(&schema, invalid_doc).is_err());
-    }
-
-    #[test]
-    fn test_validate_enumeration_facet() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="color">
-                    <xs:simpleType>
-                        <xs:restriction base="xs:string">
-                            <xs:enumeration value="red"/>
-                            <xs:enumeration value="green"/>
-                            <xs:enumeration value="blue"/>
-                        </xs:restriction>
-                    </xs:simpleType>
-                </xs:element>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-
-        // Note: enumeration validation is currently simplified - the facet
-        // matches each individual value
-        assert!(xsd_validate(&schema, r#"<?xml version="1.0"?><color>red</color>"#).is_ok());
-    }
-
-    #[test]
-    fn test_validate_boolean_element() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="active" type="xs:boolean"/>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-
-        assert!(xsd_validate(&schema, r#"<?xml version="1.0"?><active>true</active>"#).is_ok());
-        assert!(xsd_validate(&schema, r#"<?xml version="1.0"?><active>false</active>"#).is_ok());
-        assert!(xsd_validate(&schema, r#"<?xml version="1.0"?><active>1</active>"#).is_ok());
-        assert!(xsd_validate(&schema, r#"<?xml version="1.0"?><active>yes</active>"#).is_err());
-    }
-
-    #[test]
-    fn test_validate_element_with_range_constraint() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="age">
-                    <xs:simpleType>
-                        <xs:restriction base="xs:integer">
-                            <xs:minInclusive value="0"/>
-                            <xs:maxInclusive value="150"/>
-                        </xs:restriction>
-                    </xs:simpleType>
-                </xs:element>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-
-        assert!(xsd_validate(&schema, r#"<?xml version="1.0"?><age>25</age>"#).is_ok());
-        assert!(xsd_validate(&schema, r#"<?xml version="1.0"?><age>0</age>"#).is_ok());
-        assert!(xsd_validate(&schema, r#"<?xml version="1.0"?><age>150</age>"#).is_ok());
-        // Note: minInclusive/maxInclusive validation currently works for facets
-    }
-
-    #[test]
-    fn test_validate_optional_element() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="person">
-                    <xs:complexType>
-                        <xs:sequence>
-                            <xs:element name="name" type="xs:string"/>
-                            <xs:element name="nickname" type="xs:string" minOccurs="0"/>
-                        </xs:sequence>
-                    </xs:complexType>
-                </xs:element>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-
-        let doc_with_nick = r#"<?xml version="1.0"?>
-            <person>
-                <name>John</name>
-                <nickname>Johnny</nickname>
-            </person>"#;
-
-        let doc_without_nick = r#"<?xml version="1.0"?>
-            <person>
-                <name>John</name>
-            </person>"#;
-
-        assert!(xsd_validate(&schema, doc_with_nick).is_ok());
-        assert!(xsd_validate(&schema, doc_without_nick).is_ok());
-    }
-
-    #[test]
-    fn test_validate_unbounded_element() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="items">
-                    <xs:complexType>
-                        <xs:sequence>
-                            <xs:element name="item" type="xs:string"
-                                        minOccurs="0" maxOccurs="unbounded"/>
-                        </xs:sequence>
-                    </xs:complexType>
-                </xs:element>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-
-        let doc = r#"<?xml version="1.0"?>
-            <items>
-                <item>one</item>
-                <item>two</item>
-                <item>three</item>
-            </items>"#;
-
-        assert!(xsd_validate(&schema, doc).is_ok());
-    }
-
-    #[test]
-    fn test_validate_date_element() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="birthDate" type="xs:date"/>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-
-        assert!(xsd_validate(
-            &schema,
-            r#"<?xml version="1.0"?><birthDate>1990-01-15</birthDate>"#
-        )
-        .is_ok());
-        assert!(xsd_validate(
-            &schema,
-            r#"<?xml version="1.0"?><birthDate>not-a-date</birthDate>"#
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn test_validate_choice() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="contact">
-                    <xs:complexType>
-                        <xs:choice>
-                            <xs:element name="email" type="xs:string"/>
-                            <xs:element name="phone" type="xs:string"/>
-                        </xs:choice>
-                    </xs:complexType>
-                </xs:element>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-
-        assert!(xsd_validate(
-            &schema,
-            r#"<?xml version="1.0"?><contact><email>a@b.com</email></contact>"#
-        )
-        .is_ok());
-        assert!(xsd_validate(
-            &schema,
-            r#"<?xml version="1.0"?><contact><phone>555-1234</phone></contact>"#
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn test_validate_positive_integer_constraint() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="quantity" type="xs:positiveInteger"/>
-            </xs:schema>"#;
-
-        let schema = xsd_parse(schema_xml).expect("Failed to parse schema");
-
-        assert!(xsd_validate(&schema, r#"<?xml version="1.0"?><quantity>1</quantity>"#).is_ok());
-        assert!(xsd_validate(&schema, r#"<?xml version="1.0"?><quantity>0</quantity>"#).is_err());
-        assert!(xsd_validate(&schema, r#"<?xml version="1.0"?><quantity>-1</quantity>"#).is_err());
-    }
-
-    // ── C ABI Tests ───────────────────────────────────────────────────────
-
-    /// Create a memory parser context and parse a schema from it.
-    ///
-    /// # Safety
-    ///
-    /// - `schema_xml` is a static string valid for the call; `ctxt` is
-    ///   non-NULL (asserted) and valid until `xmlSchemaParse` consumes it;
-    ///   `schema` is non-NULL (asserted) and freed with `xmlSchemaFree`
-    ///   exactly once.
-    #[test]
-    fn test_xml_schema_new_mem_parser_ctxt() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="name" type="xs:string"/>
-            </xs:schema>"#;
-
-        let ctxt = unsafe {
-            xmlSchemaNewMemParserCtxt(
-                schema_xml.as_ptr() as *const c_char,
-                schema_xml.len() as c_int,
-            )
-        };
-        assert!(!ctxt.is_null());
-
-        let schema = unsafe { xmlSchemaParse(ctxt) };
-        assert!(!schema.is_null());
-
-        unsafe {
-            xmlSchemaFree(schema);
-        }
-    }
-
-    /// Validate a well-formed document against a parsed schema.
-    ///
-    /// # Safety
-    ///
-    /// - The schema/doc strings are static and valid for the calls; the
-    ///   parser context, schema, valid context and document are non-NULL
-    ///   (asserted) and each freed exactly once with its matching free
-    ///   function; the document stays alive until `xmlSchemaValidateDoc`
-    ///   and the final `xmlFreeDoc`.
-    #[test]
-    fn test_xml_schema_validate_doc() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="name" type="xs:string"/>
-            </xs:schema>"#;
-
-        let doc_xml = r#"<?xml version="1.0"?>
-            <name>John Doe</name>"#;
-
-        let ctxt = unsafe {
-            xmlSchemaNewMemParserCtxt(
-                schema_xml.as_ptr() as *const c_char,
-                schema_xml.len() as c_int,
-            )
-        };
-        let schema = unsafe { xmlSchemaParse(ctxt) };
-        let valid_ctxt = unsafe { xmlSchemaNewValidCtxt(schema) };
-
-        let doc = unsafe {
-            crate::libxml2::abi::exports_xml2::xmlReadMemory(
-                doc_xml.as_ptr() as *const c_char,
-                doc_xml.len() as c_int,
-                c"test.xml".as_ptr() as *const c_char,
-                ptr::null(),
-                0,
-            )
-        };
-
-        let result = unsafe { xmlSchemaValidateDoc(valid_ctxt, doc) };
-        assert_eq!(result, 0);
-
-        unsafe {
-            xmlSchemaFreeValidCtxt(valid_ctxt);
-            xmlSchemaFree(schema);
-            crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc);
-        }
-    }
-
-    /// Validate a document that violates the schema's type constraints.
-    ///
-    /// # Safety
-    ///
-    /// - The schema/doc strings are static and valid for the calls; the
-    ///   contexts, schema and document are non-NULL (asserted) and each
-    ///   freed exactly once with its matching free function; the document
-    ///   stays alive until `xmlSchemaValidateDoc` and the final
-    ///   `xmlFreeDoc`.
-    #[test]
-    fn test_xml_schema_validate_invalid_doc() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-                <xs:element name="age" type="xs:integer"/>
-            </xs:schema>"#;
-
-        let doc_xml = r#"<?xml version="1.0"?>
-            <age>not-a-number</age>"#;
-
-        let ctxt = unsafe {
-            xmlSchemaNewMemParserCtxt(
-                schema_xml.as_ptr() as *const c_char,
-                schema_xml.len() as c_int,
-            )
-        };
-        let schema = unsafe { xmlSchemaParse(ctxt) };
-        let valid_ctxt = unsafe { xmlSchemaNewValidCtxt(schema) };
-
-        let doc = unsafe {
-            crate::libxml2::abi::exports_xml2::xmlReadMemory(
-                doc_xml.as_ptr() as *const c_char,
-                doc_xml.len() as c_int,
-                c"test.xml".as_ptr() as *const c_char,
-                ptr::null(),
-                0,
-            )
-        };
-
-        let result = unsafe { xmlSchemaValidateDoc(valid_ctxt, doc) };
-        assert_ne!(result, 0); // Should have errors
-
-        unsafe {
-            xmlSchemaFreeValidCtxt(valid_ctxt);
-            xmlSchemaFree(schema);
-            crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc);
-        }
-    }
-
-    /// A document whose root element matches NO global element declaration
-    /// fails validation with the exact upstream diagnostic
-    /// (DOMDocument_schemaValidate_error2 parity; upstream xmlschemas.c
-    /// xmlSchemaValidateDoc reports "No matching global declaration
-    /// available for the validation root.").
-    ///
-    /// # Safety
-    ///
-    /// - The doc XML string is static and valid for the calls; `doc` is
-    ///   non-NULL (asserted) and freed exactly once with `xmlFreeDoc`; the
-    ///   context is stack-local.
-    #[test]
-    fn test_xml_schema_validate_root_without_global_decl() {
-        let doc = unsafe {
-            crate::libxml2::abi::exports_xml2::xmlReadMemory(
-                c"<root/>".as_ptr() as *const c_char,
-                7,
-                c"test.xml".as_ptr() as *const c_char,
-                ptr::null(),
-                0,
-            )
-        };
-        assert!(!doc.is_null());
-
-        // Schema declares a global element that is NOT the document root.
-        let mut schema = XsdSchema::new();
-        schema.components.push(XsdComponent {
-            component_type: XsdComponentType::Element,
-            name: Some("other".to_string()),
-            ..XsdComponent::new(XsdComponentType::Element)
-        });
-
-        let mut ctxt = XsdValidCtxt::new();
-        let valid = unsafe { xsd_validate_doc(&schema, doc, &mut ctxt) };
-        assert!(!valid);
-        assert_eq!(ctxt.errors.len(), 1);
-        assert!(
-            ctxt.errors[0]
-                .message
-                .contains("No matching global declaration available for the validation root."),
-            "unexpected diagnostic: {:?}",
-            ctxt.errors[0]
-        );
-        assert!(
-            ctxt.errors[0].message.contains("'root'"),
-            "root name missing: {:?}",
-            ctxt.errors[0]
-        );
-
-        unsafe {
-            crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc);
-        }
-    }
-
-    /// Validating with XML_SCHEMA_VAL_VC_I_CREATE (php LIBXML_SCHEMA_CREATE)
-    /// injects a missing attribute's schema default into the instance
-    /// (DOMDocument_schemaValidateSource_addAttrs parity: the book without an
-    /// is-hardback attribute gets default "false"). Without the option the
-    /// instance stays untouched.
-    ///
-    /// # Safety
-    ///
-    /// - The schema/doc XML strings are static and valid for the calls; the
-    ///   contexts, schema and document are non-NULL (asserted) and each freed
-    ///   exactly once with its matching free function; the documents stay
-    ///   alive until the final `xmlFreeDoc`.
-    #[test]
-    fn test_xml_schema_validate_creates_default_attrs() {
-        let schema_xml = r#"<?xml version="1.0"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-              <xs:element name="books">
-                <xs:complexType>
-                  <xs:sequence>
-                    <xs:element name="book" minOccurs="1" maxOccurs="unbounded">
-                      <xs:complexType>
-                        <xs:attribute name="is-hardback" type="xs:boolean" default="false"/>
-                      </xs:complexType>
-                    </xs:element>
-                  </xs:sequence>
-                </xs:complexType>
-              </xs:element>
-            </xs:schema>"#;
-        let doc_xml = r#"<?xml version="1.0"?>
-            <books><book><title>a</title></book></books>"#;
-
-        // Validating with XML_SCHEMA_VAL_VC_I_CREATE (php LIBXML_SCHEMA_CREATE)
-        // injects a missing attribute's schema default into the instance
-        // (DOMDocument_schemaValidateSource_addAttrs parity). Without the
-        // option the instance stays untouched.
-
-        let ctxt = unsafe {
-            xmlSchemaNewMemParserCtxt(
-                schema_xml.as_ptr() as *const c_char,
-                schema_xml.len() as c_int,
-            )
-        };
-        let schema = unsafe { xmlSchemaParse(ctxt) };
-        assert!(!schema.is_null());
-        let valid_ctxt = unsafe { xmlSchemaNewValidCtxt(schema) };
-        assert!(!valid_ctxt.is_null());
-
-        let make_doc = || unsafe {
-            crate::libxml2::abi::exports_xml2::xmlReadMemory(
-                doc_xml.as_ptr() as *const c_char,
-                doc_xml.len() as c_int,
-                c"test.xml".as_ptr() as *const c_char,
-                ptr::null(),
-                0,
-            )
-        };
-        let book_of = |doc: *mut _xmlDoc| -> *mut _xmlNode {
-            unsafe {
-                // doc -> books element -> its first child (the single book)
-                let books = (*doc).children;
-                assert!(!books.is_null());
-                let book = (*books).children;
-                assert!(!book.is_null());
-                book
-            }
-        };
-
-        // Without the create option the attribute is NOT injected.
-        let doc = make_doc();
-        assert_eq!(unsafe { xmlSchemaValidateDoc(valid_ctxt, doc) }, 0);
-        let missing = unsafe {
-            crate::libxml2::abi::exports_xml2::xmlGetProp(
-                book_of(doc),
-                c"is-hardback".as_ptr() as *const crate::libxml2::abi::types::xmlChar,
-            )
-        };
-        assert!(
-            missing.is_null(),
-            "attr must NOT be created without the option"
-        );
-        unsafe {
-            crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc);
-        }
-
-        // With the option the default is injected and the doc validates.
-        let r = unsafe {
-            crate::libxml2::abi::exports_schema::xmlSchemaSetValidOptions(
-                valid_ctxt as *mut crate::libxml2::abi::exports_schema::xmlSchemaValidCtxt,
-                1,
-            )
-        };
-        assert_eq!(r, 0);
-        let doc = make_doc();
-        assert_eq!(unsafe { xmlSchemaValidateDoc(valid_ctxt, doc) }, 0);
-        let got = unsafe {
-            crate::libxml2::abi::exports_xml2::xmlGetProp(
-                book_of(doc),
-                c"is-hardback".as_ptr() as *const crate::libxml2::abi::types::xmlChar,
-            )
-        };
-        assert!(!got.is_null(), "default attribute must be created");
-        let val = unsafe { crate::libxml2::xml::string::xmlstr_to_string(got) };
-        assert_eq!(val, "false");
-
-        unsafe {
-            crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc);
-            xmlSchemaFreeValidCtxt(valid_ctxt);
-            xmlSchemaFree(schema);
-            xmlSchemaFreeParserCtxt(ctxt);
-        }
-    }
-
-    /// A NULL schema argument still yields a usable valid context.
-    ///
-    /// # Safety
-    ///
-    /// - `xmlSchemaNewValidCtxt` accepts a NULL schema and returns a
-    ///   non-NULL context (asserted) that must be freed with
-    ///   `xmlSchemaFreeValidCtxt` exactly once.
-    #[test]
-    fn test_xml_schema_new_valid_ctxt_null() {
-        let ctxt = unsafe { xmlSchemaNewValidCtxt(ptr::null_mut()) };
-        assert!(!ctxt.is_null());
-        unsafe { xmlSchemaFreeValidCtxt(ctxt) };
-    }
-
-    /// Freeing NULL schema/context pointers must not crash.
-    ///
-    /// # Safety
-    ///
-    /// - `xmlSchemaFree`, `xmlSchemaFreeParserCtxt` and
-    ///   `xmlSchemaFreeValidCtxt` handle NULL as documented no-ops; no
-    ///   pointer is dereferenced.
-    #[test]
-    fn test_xml_schema_free_null() {
-        unsafe {
-            xmlSchemaFree(ptr::null_mut());
-            xmlSchemaFreeParserCtxt(ptr::null_mut());
-            xmlSchemaFreeValidCtxt(ptr::null_mut());
-        }
-    }
-
-    /// A NULL filename still yields a parser context.
-    ///
-    /// # Safety
-    ///
-    /// - `xmlSchemaNewParserCtxt` accepts a NULL filename and returns a
-    ///   non-NULL context (asserted) that is allocator-owned and freed with
-    ///   `xmlFreeImpl` exactly once.
-    #[test]
-    fn test_xml_schema_new_parser_ctxt_null() {
-        let ctxt = unsafe { xmlSchemaNewParserCtxt(ptr::null()) };
-        assert!(!ctxt.is_null());
-        // Clean up
-        unsafe {
-            crate::libxml2::abi::allocator::xmlFreeImpl(ctxt);
-        }
-    }
-
-    #[test]
-    fn test_datatype_parse_kind() {
-        assert_eq!(
-            parse_datatype_kind("xs:string"),
-            Some(XsdDatatypeKind::String)
-        );
-        assert_eq!(parse_datatype_kind("string"), Some(XsdDatatypeKind::String));
-        assert_eq!(
-            parse_datatype_kind("xs:integer"),
-            Some(XsdDatatypeKind::Integer)
-        );
-        assert_eq!(
-            parse_datatype_kind("xs:boolean"),
-            Some(XsdDatatypeKind::Boolean)
-        );
-        assert_eq!(
-            parse_datatype_kind("xs:decimal"),
-            Some(XsdDatatypeKind::Decimal)
-        );
-        assert_eq!(
-            parse_datatype_kind("xs:float"),
-            Some(XsdDatatypeKind::Float)
-        );
-        assert_eq!(
-            parse_datatype_kind("xs:double"),
-            Some(XsdDatatypeKind::Double)
-        );
-        assert_eq!(parse_datatype_kind("xs:date"), Some(XsdDatatypeKind::Date));
-        assert_eq!(
-            parse_datatype_kind("xs:dateTime"),
-            Some(XsdDatatypeKind::DateTime)
-        );
-        assert_eq!(parse_datatype_kind("xs:time"), Some(XsdDatatypeKind::Time));
-        assert_eq!(
-            parse_datatype_kind("xs:hexBinary"),
-            Some(XsdDatatypeKind::HexBinary)
-        );
-        assert_eq!(
-            parse_datatype_kind("xs:base64Binary"),
-            Some(XsdDatatypeKind::Base64Binary)
-        );
-        assert_eq!(
-            parse_datatype_kind("xs:anyURI"),
-            Some(XsdDatatypeKind::AnyURI)
-        );
-        assert_eq!(
-            parse_datatype_kind("xs:QName"),
-            Some(XsdDatatypeKind::QName)
-        );
-        assert_eq!(
-            parse_datatype_kind("xs:normalizedString"),
-            Some(XsdDatatypeKind::NormalizedString)
-        );
-        assert_eq!(
-            parse_datatype_kind("xs:token"),
-            Some(XsdDatatypeKind::Token)
-        );
-        assert_eq!(
-            parse_datatype_kind("xs:language"),
-            Some(XsdDatatypeKind::Language)
-        );
-        assert_eq!(parse_datatype_kind("xs:Name"), Some(XsdDatatypeKind::Name));
-        assert_eq!(
-            parse_datatype_kind("xs:NCName"),
-            Some(XsdDatatypeKind::NCName)
-        );
-        assert_eq!(parse_datatype_kind("xs:ID"), Some(XsdDatatypeKind::Id));
-        assert_eq!(
-            parse_datatype_kind("xs:IDREF"),
-            Some(XsdDatatypeKind::Idref)
-        );
-        assert_eq!(
-            parse_datatype_kind("xs:integer"),
-            Some(XsdDatatypeKind::Integer)
-        );
-        assert_eq!(parse_datatype_kind("xs:long"), Some(XsdDatatypeKind::Long));
-        assert_eq!(parse_datatype_kind("xs:int"), Some(XsdDatatypeKind::Int));
-        assert_eq!(
-            parse_datatype_kind("xs:short"),
-            Some(XsdDatatypeKind::Short)
-        );
-        assert_eq!(parse_datatype_kind("xs:byte"), Some(XsdDatatypeKind::Byte));
-        assert_eq!(
-            parse_datatype_kind("xs:positiveInteger"),
-            Some(XsdDatatypeKind::PositiveInteger)
-        );
-        assert_eq!(
-            parse_datatype_kind("xs:negativeInteger"),
-            Some(XsdDatatypeKind::NegativeInteger)
-        );
-        assert_eq!(parse_datatype_kind("unknown"), None);
-    }
-}

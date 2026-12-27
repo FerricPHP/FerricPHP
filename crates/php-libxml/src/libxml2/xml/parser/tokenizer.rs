@@ -652,7 +652,6 @@ impl XmlTokenizer {
     }
 
     /// Get a mutable reference to the input stack.
-    #[allow(dead_code)]
     pub const fn input_mut(&mut self) -> &mut InputStack {
         &mut self.input
     }
@@ -662,11 +661,6 @@ impl XmlTokenizer {
         &self.input
     }
 
-    /// Consume the tokenizer and return the input stack.
-    #[allow(dead_code)]
-    pub fn into_input(self) -> InputStack {
-        self.input
-    }
 
     /// Push a new input onto the input stack (for entity expansion).
     pub fn push_input(&mut self, buf: InputBuffer) {
@@ -674,7 +668,6 @@ impl XmlTokenizer {
     }
 
     /// Pop the current input from the stack.
-    #[allow(dead_code)]
     pub fn pop_input(&mut self) -> Option<InputBuffer> {
         self.input.pop()
     }
@@ -705,16 +698,6 @@ impl XmlTokenizer {
         self.input.current_pos()
     }
 
-    /// §16.5.3: resolve a token payload ([`XmlText`]) to its bytes — an
-    /// owned payload returns the Vec; a span reads the base input's data
-    /// range. Valid while the token is alive (see [`XmlText`]'s safety
-    /// contract).
-    pub(crate) fn text_bytes<'a>(&'a self, t: &'a XmlText) -> &'a [u8] {
-        match t {
-            XmlText::Owned(v) => v,
-            XmlText::Span { start, end } => self.input.base_input_range(*start, *end),
-        }
-    }
 
     // ── Error recording ─────────────────────────────────────────────────────
 
@@ -870,7 +853,6 @@ impl XmlTokenizer {
     /// consuming them. The push driver uses this to distinguish two failures
     /// that present identically as an unterminated start tag but end in
     /// different upstream states (see `pushdrive::open_start_tag`).
-    #[allow(dead_code)]
     pub(crate) fn peek_error_codes(&self) -> Vec<c_int> {
         self.errors.iter().map(|e| e.code).collect()
     }
