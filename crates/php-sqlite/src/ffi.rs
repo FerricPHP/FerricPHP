@@ -42,7 +42,7 @@ use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use turso_core as tc;
 use turso_core::types::IOResultOr;
 use turso_core::{IOResult, LimboError, Numeric};
@@ -388,6 +388,41 @@ fn after_keyword<'a>(sql: &'a [u8], kw: &[u8]) -> Option<&'a [u8]> {
 /// and comments.
 fn starts_with_keyword(sql: &[u8], kw: &[u8]) -> bool {
     after_keyword(sql, kw).is_some()
+}
+
+/// Whether `sql` starts with `BEGIN EXCLUSIVE`.
+fn is_begin_exclusive(sql: &[u8]) -> bool {
+    after_keyword(sql, b"begin").is_some_and(|rest| starts_with_keyword(rest, b"exclusive"))
+}
+
+/// Tracks which connection currently holds a `BEGIN EXCLUSIVE` transaction on
+/// each shared in-memory database (`cache=shared`), so another connection
+/// contending with it receives `SQLite`'s `"database schema is locked: main"`.
+static SHARED_EXCLUSIVE: LazyLock<Mutex<HashMap<String, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn set_shared_exclusive(name: &str, owner: usize) {
+    SHARED_EXCLUSIVE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(name.to_string(), owner);
+}
+
+fn clear_shared_exclusive(name: &str, owner: usize) {
+    let mut map = SHARED_EXCLUSIVE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if map.get(name) == Some(&owner) {
+        map.remove(name);
+    }
+}
+
+fn shared_exclusive_held_by_other(name: &str, me: usize) -> bool {
+    SHARED_EXCLUSIVE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(name)
+        .is_some_and(|&owner| owner != me)
 }
 
 /// `sql` without the `EXPLAIN` or `EXPLAIN QUERY PLAN` it starts with.
@@ -1254,9 +1289,9 @@ pub(crate) struct Connection {
     /// deleted on close.
     temp_path: Option<std::path::PathBuf>,
     authorizer: RefCell<Option<Rc<dyn AuthorizerFunction>>>,
-    /// Whether the database is a shared in-memory one (`cache=shared`):
+    /// The shared in-memory database name (`cache=shared`), if any:
     /// lock conflicts there are `SQLITE_LOCKED` and never wait.
-    shared: bool,
+    shared: Option<String>,
     /// The canonical path of a named file database ([`OPEN_FILES`]).
     file: Option<PathBuf>,
     /// What the main database is to `PRAGMA journal_mode`.
@@ -2011,7 +2046,7 @@ impl Connection {
             extended: Cell::new(false),
             temp_path,
             authorizer: RefCell::new(None),
-            shared: target.shared.is_some(),
+            shared: target.shared,
             file: key,
             kind,
             journal: Cell::new(journal),
@@ -2107,6 +2142,11 @@ impl Connection {
     /// is open stays empty. A reader in the way leaves the rest to the next
     /// commit; the log keeps it.
     fn settle(&self) {
+        if let Some(name) = &self.shared {
+            if self.engine().is_none_or(|c| c.get_auto_commit()) {
+                clear_shared_exclusive(name, std::ptr::from_ref(self) as usize);
+            }
+        }
         if !self.unsettled.get() || self.kind != DbKind::File {
             return;
         }
@@ -2239,11 +2279,14 @@ impl Connection {
         {
             message = Some(format!("wrong number of arguments to function {name}()").into_bytes());
         }
-        if self.shared && code & 0xff == SQLITE_BUSY {
-            (SQLITE_LOCKED, None)
-        } else {
-            (code, message)
+        if let Some(name) = &self.shared {
+            if code & 0xff == SQLITE_BUSY {
+                let msg = shared_exclusive_held_by_other(name, std::ptr::from_ref(self) as usize)
+                    .then(|| b"database schema is locked: main".to_vec());
+                return (SQLITE_LOCKED, msg);
+            }
         }
+        (code, message)
     }
 
     /// `sqlite3_close()` (fails with `SQLITE_BUSY` while statements or blobs
@@ -2272,6 +2315,9 @@ impl Connection {
     /// The last connection to a file database checkpoints it whole first and
     /// leaves it as `SQLite` does ([`finish_file`]).
     fn shut(&self) {
+        if let Some(name) = &self.shared {
+            clear_shared_exclusive(name, std::ptr::from_ref(self) as usize);
+        }
         if let Some(conn) = self.conn.borrow_mut().take() {
             let alive = engine_tls_alive();
             let mut files = self.file.as_ref().map(|_| open_files());
@@ -2361,6 +2407,7 @@ impl Connection {
                 .filter(|_| self.as_written.get())
                 .and_then(|_| journal_pragma(&rest[..used]));
             let text = &rest[..used];
+            let exclusive = stmt.is_some() && is_begin_exclusive(text);
             let change = stmt
                 .as_ref()
                 .filter(|_| self.as_written.get())
@@ -2420,6 +2467,13 @@ impl Connection {
             if let Err((rc, message)) = done {
                 self.set_error(rc, message);
                 return Err((rc, Some(self.errmsg())));
+            }
+            if exclusive {
+                if let Some(name) = &self.shared {
+                    if !self.get_autocommit() {
+                        set_shared_exclusive(name, std::ptr::from_ref(self) as usize);
+                    }
+                }
             }
             self.settle();
             while rest.first().is_some_and(u8::is_ascii_whitespace) {
@@ -2880,7 +2934,7 @@ impl Connection {
         };
         #[allow(clippy::cast_possible_truncation)]
         let ms = ms as c_int;
-        let ms = if self.shared {
+        let ms = if self.shared.is_some() {
             0
         } else {
             u64::try_from(ms).unwrap_or(0)
@@ -3655,7 +3709,10 @@ impl RawStatement {
             return None;
         }
         let v = row.get_value(col);
-        if self.isexplain() == 1 && col == 5 {
+        let is_explain = guard
+            .as_ref()
+            .is_some_and(|s| matches!(s.get_query_mode(), tc::QueryMode::Explain));
+        if is_explain && col == 5 {
             if let tc::Value::Text(t) = v {
                 if t.as_str().is_empty() {
                     return Some(f(&tc::Value::Null));
@@ -3831,6 +3888,13 @@ impl RawStatement {
         }
         drop(guard);
         if matches!(res, Ok(false)) {
+            if is_begin_exclusive(self.text()) {
+                if let Some(name) = &self.conn.shared {
+                    if !self.conn.get_autocommit() {
+                        set_shared_exclusive(name, std::ptr::from_ref(&*self.conn) as usize);
+                    }
+                }
+            }
             self.conn.settle();
         }
         let rc = match res {

@@ -1,5 +1,5 @@
 <?php
-$d = sys_get_temp_dir() . '/short_merges_' . getmypid(); mkdir($d); chdir($d);
+$d = sys_get_temp_dir() . '/short_merges_' . getmypid(); mkdir($d); chmod($d, 0755); chdir($d);
 file_put_contents("$d/f", 'hello'); chmod("$d/f", 0640); touch("$d/f", 1000000000, 1100000000); symlink("$d/f", "$d/l"); symlink("$d/none", "$d/broken");
 $long = $d . str_repeat('/.', 150) . '/f'; $edge = $d . str_repeat('/', 255 - strlen($d) - 1) . 'f'; $edge2 = $d . str_repeat('/', 256 - strlen($d) - 1) . 'f';
 $paths = ['file' => "$d/f", 'relative' => 'f', 'dir' => $d, 'link' => "$d/l", 'broken' => "$d/broken", 'none' => "$d/none", 'long' => $long, '255' => $edge, '256' => $edge2, 'empty' => '', 'under a file' => "$d/f/x", 'url' => "file://$d/f", 'too long' => '/' . str_repeat('x', 300)];

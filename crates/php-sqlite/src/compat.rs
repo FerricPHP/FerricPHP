@@ -502,12 +502,30 @@ fn names_pragma(sql: &[u8]) -> bool {
     found
 }
 
+/// Whether the first statement of `sql` contains a `COLLATE` keyword.
+fn names_collate(sql: &[u8]) -> bool {
+    const WORD: &[u8] = b"collate";
+    let mut found = false;
+    unquoted(sql, |part| {
+        let ended = part.first() == Some(&b';');
+        found = !ended
+            && part
+                .windows(WORD.len())
+                .any(|w| w.eq_ignore_ascii_case(WORD));
+        ended || found
+    });
+    found
+}
+
 /// What to run in place of the first statement of `sql`, and that
 /// statement's length.
 pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize)> {
     let first = sql.iter().find(|b| !b.is_ascii_whitespace())?;
-    let other = !matches!(first.to_ascii_lowercase(), b'p' | b'c' | b'v' | b'-' | b'/');
-    if other && !names_pragma(sql) {
+    let first_lower = first.to_ascii_lowercase();
+    let other = !matches!(first_lower, b'p' | b'c' | b'v' | b'-' | b'/');
+    let has_pragma = other && names_pragma(sql);
+    let has_collate = matches!(first_lower, b's' | b'v' | b'-' | b'/') && names_collate(sql);
+    if other && !has_pragma && !has_collate {
         return None;
     }
     let tokens = tokens(sql);
@@ -530,10 +548,15 @@ pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize
             None => false,
         };
         nothing.then(|| Instead::Sql(NOTHING.to_string()))
-    } else if other || names_pragma(sql) {
-        pragma_functions(sql, body)
     } else {
-        None
+        let pragma_made = (has_pragma || (!other && names_pragma(sql)))
+            .then(|| pragma_functions(sql, body))
+            .flatten();
+        pragma_made.or_else(|| {
+            (has_collate && (body[0].is(sql, "select") || body[0].is(sql, "values")))
+                .then(|| compound_order_by_collate(sql, body))
+                .flatten()
+        })
     };
     made.map(|m| (m, used))
 }
@@ -558,6 +581,66 @@ pub(crate) fn vacuumed(sql: &[u8], tokens: &[Token]) -> Option<String> {
         [_, name, end] if end.is(sql, ";") => Some(name.name(sql)),
         _ => None,
     }
+}
+
+/// The engine's compound `SELECT` `ORDER BY` resolves `COLLATE` with
+/// `TextCollation::new()` instead of the connection's custom-collation
+/// catalog, whereas a plain `SELECT` uses the catalog. Wrapping the
+/// compound body as a subquery keeps column names, ordering, and `LIMIT`
+/// intact while letting custom collations resolve.
+fn compound_order_by_collate(sql: &[u8], body: &[Token]) -> Option<Instead> {
+    let mut depth = 0usize;
+    let mut saw_compound = false;
+    let mut order_idx = None;
+    for (i, t) in body.iter().enumerate() {
+        match t.bytes(sql) {
+            b"(" => depth += 1,
+            b")" => depth = depth.saturating_sub(1),
+            _ if depth == 0 => {
+                if t.is(sql, "union") || t.is(sql, "intersect") || t.is(sql, "except") {
+                    saw_compound = true;
+                } else if saw_compound
+                    && t.is(sql, "order")
+                    && body.get(i + 1).is_some_and(|n| n.is(sql, "by"))
+                {
+                    order_idx = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let order_idx = order_idx?;
+    let mut has_custom_collate = false;
+    let mut depth = 0usize;
+    for i in (order_idx + 2)..body.len() {
+        match body[i].bytes(sql) {
+            b"(" => depth += 1,
+            b")" => depth = depth.saturating_sub(1),
+            _ if depth == 0 && body[i].is(sql, "limit") => break,
+            _ if depth == 0 && body[i].is(sql, "collate") => {
+                if let Some(name) = body.get(i + 1) {
+                    let n = name.name(sql);
+                    if !n.eq_ignore_ascii_case("binary")
+                        && !n.eq_ignore_ascii_case("nocase")
+                        && !n.eq_ignore_ascii_case("rtrim")
+                    {
+                        has_custom_collate = true;
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !has_custom_collate {
+        return None;
+    }
+    let prefix = std::str::from_utf8(&sql[body[0].start..body[order_idx].start])
+        .ok()?
+        .trim_end();
+    let tail = std::str::from_utf8(&sql[body[order_idx].start..body.last()?.end]).ok()?;
+    Some(Instead::Sql(format!("SELECT * FROM ({prefix}) {tail}")))
 }
 
 /// The number `getSafetyLevel()` reads (`dflt` for a word it does not know).
@@ -1164,5 +1247,26 @@ mod tests {
             schema_delete(&c, b"delete from sqlite_master where name = ?"),
             None
         );
+    }
+
+    #[test]
+    fn compound_order_by_custom_collation() {
+        let c = Conn::default();
+        assert_eq!(
+            sql(&c, "SELECT 'a' UNION SELECT 'b' ORDER BY 1 COLLATE reverse"),
+            "SELECT * FROM (SELECT 'a' UNION SELECT 'b') ORDER BY 1 COLLATE reverse"
+        );
+        assert_eq!(
+            sql(
+                &c,
+                "SELECT 'a' UNION ALL SELECT 'b' ORDER BY 1 COLLATE reverse LIMIT 1;"
+            ),
+            "SELECT * FROM (SELECT 'a' UNION ALL SELECT 'b') ORDER BY 1 COLLATE reverse LIMIT 1"
+        );
+        assert_eq!(
+            run(&c, "SELECT 'a' UNION SELECT 'b' ORDER BY 1 COLLATE nocase"),
+            None
+        );
+        assert_eq!(run(&c, "SELECT 'a' ORDER BY 1 COLLATE reverse"), None);
     }
 }

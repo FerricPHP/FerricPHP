@@ -257,7 +257,7 @@ fn locale_series() -> Vec<String> {
                 locale::ctype_name(),
             ));
         }
-        sys::setlocale(libc::LC_ALL, Some(b"C"));
+        let _ = sys::setlocale(libc::LC_ALL, Some(b"C"));
     }
     seen
 }
@@ -272,7 +272,7 @@ fn a_threads_own_locale() {
         std::thread::spawn(|| {
             assert!(sys::own_locale() && sys::own_locale());
             let seen = locale_series();
-            sys::setlocale(libc::LC_ALL, Some(b"de_DE.utf8"));
+            let _ = sys::setlocale(libc::LC_ALL, Some(b"de_DE.utf8"));
             (seen, sys::setlocale(libc::LC_ALL, None))
         })
     };
@@ -295,7 +295,7 @@ fn a_threads_own_locale() {
     assert_eq!(sys::setlocale(libc::LC_ALL, None), before);
 
     // A new thread's locale starts as the process's.
-    sys::setlocale(libc::LC_CTYPE, Some(b"C.UTF-8"));
+    let _ = sys::setlocale(libc::LC_CTYPE, Some(b"C.UTF-8"));
     let names = || {
         (
             sys::setlocale(libc::LC_ALL, None),
@@ -307,7 +307,7 @@ fn a_threads_own_locale() {
         names()
     });
     assert_eq!(started.join().unwrap(), names());
-    sys::setlocale(libc::LC_ALL, Some(b"C"));
+    let _ = sys::setlocale(libc::LC_ALL, Some(b"C"));
 }
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
