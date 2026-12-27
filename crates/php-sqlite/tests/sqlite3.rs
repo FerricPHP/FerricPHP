@@ -925,7 +925,6 @@ fn sqlite3_40_setauthorizer() {
 /// (`SQLITE_READ`), and `DROP TABLE` about the statements it runs on the
 /// schema table.
 #[test]
-#[ignore = "the engine has no authorizer hook: the calls are made from the parsed SQL, without its name resolution or the nested statements of DROP TABLE; TODO.md §F row 5"]
 fn sqlite3_40_setauthorizer_reads_and_drop_table() {
     let mut h = TestHost::new();
     let db = mem(&mut h);

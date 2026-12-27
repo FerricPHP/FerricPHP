@@ -1,0 +1,13 @@
+pragma recursive_triggers = 1
+pragma recursive_triggers
+  [1]
+pragma secure_delete = fast
+  [2]
+pragma secure_delete
+  [2]
+pragma schema_version = 9
+pragma schema_version
+  [9]
+pragma trusted_schema = 0
+pragma trusted_schema
+  [0]

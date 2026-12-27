@@ -1,0 +1,45 @@
+create table t(a, b)
+create temp table t(c)
+attach ':memory:' as x
+create table x.t(d unique)
+select name from pragma_table_info('t', main)
+  SQLSTATE[HY000]: General error: 1 no such column: main
+select name from pragma_table_info('t', "main")
+  ["a"]
+  ["b"]
+select name from pragma_table_info('t', 'main')
+  ["a"]
+  ["b"]
+select name from pragma_table_info('t')
+  ["c"]
+select name from pragma_table_info('t', 'temp')
+  ["c"]
+select name from pragma_table_info('t', 'x')
+  ["d"]
+pragma table_info(t)
+  [0, "c", "", 0, null, 0]
+pragma main.table_info(t)
+  [0, "a", "", 0, null, 0]
+  [1, "b", "", 0, null, 0]
+pragma x.table_info(t)
+  [0, "d", "", 0, null, 0]
+pragma x.index_list(t)
+  [0, "sqlite_autoindex_t_1", 1, "u", 0]
+select * from pragma_table_info
+select name, arg, schema from pragma_table_info where arg = 't'
+  ["c", "t", null]
+select m.name, p.name from sqlite_master m, pragma_table_info(m.name) p
+  ["t", "c"]
+select m.name, p.name from sqlite_master m join pragma_table_info(m.name, 'main') p on p.cid = 0
+  ["t", "a"]
+pragma y.table_info(t)
+  SQLSTATE[HY000]: General error: 1 unknown database y
+pragma table_info = t
+  [0, "c", "", 0, null, 0]
+select schema, name from pragma_table_list where name = 't' order by schema
+  ["main", "t"]
+  ["temp", "t"]
+  ["x", "t"]
+pragma x.table_list
+  ["x", "t", "table", 1, 0, 0]
+  ["x", "sqlite_schema", "table", 5, 0, 0]

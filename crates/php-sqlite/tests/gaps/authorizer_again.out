@@ -1,0 +1,41 @@
+before
+  {"id":2,"name":"b"}
+only set
+  {"id":2,"name":"b"}
+only set
+  {"name":"a"}
+  {"name":"b"}
+ignored
+  {"id":2,"name":null}
+ignored
+  {"name":null}
+  {"name":null}
+a new column
+  {"id":2,"name":null,"late":null}
+a column that is denied
+  Unable to execute statement: access to t.never is prohibited
+the other one
+  {"name":null}
+  {"name":null}
+removed
+  {"id":2,"name":"b","late":"x","never":"y"}
+without
+  {"id":2,"name":"b","late":"x","never":"y"}
+without
+  {"name":"a"}
+  {"name":"b"}
+not authorized
+before
+  [{"name":"a"}]
+IGNORE set
+  [{"name":"a"}]
+IGNORE asked
+  [{"name":null}]
+DENY set
+  [{"name":null}]
+DENY asked
+  SQLSTATE[HY000]: General error: 23 access to t.name is prohibited
+OK set
+  [{"name":"a"}]
+OK asked
+  [{"name":"a"}]

@@ -1,0 +1,10 @@
+pragma reverse_unordered_selects = 1
+select a from t
+  [2]
+  [1]
+pragma page_size
+  [1024]
+pragma page_size = 8192
+vacuum
+pragma page_size
+  [8192]
