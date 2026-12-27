@@ -3,8 +3,8 @@
 //! The words of `SQLite` for errors the engine words otherwise. Only an
 //! error comes here, so a statement that runs pays nothing.
 
-use crate::compat::{tokens, Token};
-use crate::dialect::find;
+use crate::compat::{statement_end, tokens, Token};
+use crate::dialect::{find, rules};
 use std::sync::Arc;
 use turso_core as tc;
 
@@ -64,6 +64,65 @@ fn wrong_term(sql: &[u8], tokens: &[Token], count: usize) -> Option<usize> {
     (length == 1 && number.is_some_and(|n| n == 0 || n > count)).then_some(term)
 }
 
+/// The tokens after `EXPLAIN` or `EXPLAIN QUERY PLAN`.
+fn unexplained<'a>(all: &'a [Token], sql: &[u8]) -> &'a [Token] {
+    match all {
+        [a, b, c, rest @ ..] if a.is(sql, "explain") && b.is(sql, "query") && c.is(sql, "plan") => {
+            rest
+        }
+        [a, rest @ ..] if a.is(sql, "explain") => rest,
+        _ => all,
+    }
+}
+
+/// The object a statement that starts with `DROP`, `ALTER` or `CREATE` is
+/// about: its kind, and its name as `(database, object)` if it has both.
+fn object(all: &[Token], sql: &[u8]) -> Option<(String, Option<(String, String)>)> {
+    let kinds = ["table", "index", "view", "trigger"];
+    let at = all
+        .iter()
+        .take(4)
+        .position(|t| kinds.iter().any(|k| t.is(sql, k)))?;
+    let rest = match all.get(at + 1..)? {
+        [i, n, e, rest @ ..] if i.is(sql, "if") && n.is(sql, "not") && e.is(sql, "exists") => rest,
+        [i, e, rest @ ..] if i.is(sql, "if") && e.is(sql, "exists") => rest,
+        rest => rest,
+    };
+    let name = match rest {
+        [database, dot, name, ..] if dot.is(sql, ".") => Some((database.name(sql), name.name(sql))),
+        _ => None,
+    };
+    Some((all[at].name(sql).to_ascii_lowercase(), name))
+}
+
+/// What to prepare in place of a `DROP ... IF EXISTS` in a database that isn't
+/// there, and the statement's length: `SQLite` only looks for the object, the
+/// engine (`message`) for the database too.
+pub(crate) fn nothing_to_drop(message: &str, sql: &[u8]) -> Option<(String, usize)> {
+    message.strip_prefix("no such database: ")?;
+    let all = tokens(sql);
+    let used = statement_end(sql, &all)?;
+    let words = unexplained(&all, sql);
+    let [drop, kind, word, exists, ..] = words else {
+        return None;
+    };
+    if !drop.is(sql, "drop") || !word.is(sql, "if") || !exists.is(sql, "exists") {
+        return None;
+    }
+    let explain: Vec<&str> = ["EXPLAIN ", "QUERY ", "PLAN "]
+        .into_iter()
+        .take(all.len() - words.len())
+        .collect();
+    // No object can have a name that starts so. For `SQLite` a DROP TRIGGER
+    // that finds nothing is one that only reads.
+    let nothing = match kind.name(sql).to_ascii_lowercase().as_str() {
+        kind @ ("table" | "index" | "view") => format!("DROP {kind} IF EXISTS main.sqlite_none"),
+        "trigger" => "PRAGMA auto_vacuum=NONE".to_string(),
+        _ => return None,
+    };
+    Some((explain.concat() + &nothing, used))
+}
+
 /// What `SQLite` says where the engine says `message` about `sql`; none
 /// where it says the same.
 #[allow(clippy::too_many_lines)] // one message after the other
@@ -74,12 +133,26 @@ pub(crate) fn of_sqlite(
 ) -> Option<String> {
     let bytes = sql.as_bytes();
     let all = tokens(bytes);
+    let all = unexplained(&all, bytes);
     let after = |start: &str| message.strip_prefix(start);
     let between = |start: &str, end: &str| after(start)?.strip_suffix(end);
     let first = |word: &str| all.first().is_some_and(|t| t.is(bytes, word));
-    let is_view = |name: &str| {
-        let object = conn.and_then(|c| find(c, None, name));
-        object.map(|o| o.view.is_some())
+    // The table or view the engine calls `name`, maybe with its database.
+    let known = |name: &str| {
+        let conn = conn?;
+        find(conn, None, name).or_else(|| {
+            let (database, name) = name.split_once('.')?;
+            find(conn, Some(database), name)
+        })
+    };
+    let is_view = |name: &str| known(name).map(|o| o.view.is_some());
+    // What `DROP` and `ALTER` don't find has its database in front if given.
+    let missing = || {
+        if !first("drop") && !first("alter") {
+            return None;
+        }
+        let (kind, name) = object(all, bytes)?;
+        name.map(|(database, name)| format!("no such {kind}: {database}.{name}"))
     };
     let writes = ["insert", "replace", "update", "delete", "with"]
         .iter()
@@ -123,7 +196,8 @@ pub(crate) fn of_sqlite(
 
     // Names.
     if let Some(name) = after("no such table: ") {
-        return if is_view(name) == Some(true) {
+        return if let Some(view) = known(name).filter(|o| o.view.is_some()) {
+            let name = view.name;
             if first("drop") {
                 Some(format!("use DROP VIEW to delete view {name}"))
             } else {
@@ -137,8 +211,11 @@ pub(crate) fn of_sqlite(
         };
     }
     if let Some(name) = after("no such view: ") {
-        return (is_view(name) == Some(false))
-            .then(|| format!("use DROP TABLE to delete table {name}"));
+        if let Some(table) = known(name).filter(|o| o.view.is_none()) {
+            let name = table.name;
+            return Some(format!("use DROP TABLE to delete table {name}"));
+        }
+        return missing();
     }
     if let Some(name) = after("no such column: ") {
         let (_, column) = name.split_once('.').filter(|_| first("update"))?;
@@ -149,7 +226,25 @@ pub(crate) fn of_sqlite(
         return Some(format!("no such column: {column}"));
     }
     if let Some(name) = after("no such database: ") {
-        return (!first("detach")).then(|| format!("unknown database {name}"));
+        if first("detach") {
+            return None;
+        }
+        return missing().or_else(|| Some(format!("unknown database {name}")));
+    }
+    if message == "temporary table name must be unqualified"
+        || (after("no such module: ").is_some() && first("create"))
+    {
+        // `SQLite` looks for the database first.
+        let (database, _) = object(all, bytes)?.1?;
+        let conn = conn?;
+        let plain = rules(conn).and_then(|r| r.attached_as(&database));
+        let plain = plain.as_deref().unwrap_or(&database);
+        let known = plain.eq_ignore_ascii_case("temp")
+            || conn
+                .list_all_databases()
+                .iter()
+                .any(|(_, n, _)| n.eq_ignore_ascii_case(plain));
+        return (!known).then(|| format!("unknown database {database}"));
     }
     if let Some(name) = between("reserved name ", " is already in use") {
         return Some(format!("database {name} is already in use"));
@@ -178,7 +273,10 @@ pub(crate) fn of_sqlite(
         return Some(format!("unknown database {name}"));
     }
     if let Some(name) = after("No such index: ") {
-        return Some(format!("no such index: {name}"));
+        return missing().or_else(|| Some(format!("no such index: {name}")));
+    }
+    if after("no such index: ").is_some() || after("no such trigger: ").is_some() {
+        return missing();
     }
     if let Some(name) = after("no such table or index: ") {
         return Some(format!("no such table: {name}"));
@@ -287,7 +385,7 @@ pub(crate) fn of_sqlite(
     if let Some((_, count)) =
         message.split_once(" GROUP BY term out of range - should be between 1 and ")
     {
-        let term = wrong_term(bytes, &all, count.parse().ok()?)?;
+        let term = wrong_term(bytes, all, count.parse().ok()?)?;
         return Some(format!(
             "{} GROUP BY term out of range - should be between 1 and {count}",
             ordinal(term)

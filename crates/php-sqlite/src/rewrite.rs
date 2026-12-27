@@ -673,6 +673,7 @@ fn compound_word(name: Option<&As>) -> bool {
 
 /// Refuses what the engine takes and `SQLite` doesn't, and changes what the
 /// engine reads otherwise.
+#[allow(clippy::too_many_lines)] // one arm per statement kind
 fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
     let stmt = statement(cmd);
     match stmt {
@@ -689,6 +690,15 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
         }
         Stmt::Update(u) if u.sets.iter().any(|s| is_default(&s.expr)) => {
             return Err(syntax_error_at(sql, "default"));
+        }
+        Stmt::CreateTrigger {
+            temporary: true,
+            trigger_name,
+            ..
+        } if trigger_name.namespace.is_some() => {
+            return Err(error(
+                "temporary trigger may not have qualified name".to_string(),
+            ));
         }
         Stmt::CreateView { select, .. } => {
             visit_select(select, &mut ViewNames);

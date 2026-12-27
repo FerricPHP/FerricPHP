@@ -1,0 +1,84 @@
+== drop, if exists
+writes drop table if exists x.t: ok
+writes DROP INDEX IF EXISTS x.i;: ok
+writes drop view if exists x.v: ok
+reads  drop trigger if exists x.r: ok
+writes drop table if exists "a b"."c d": ok
+writes drop table if exists [x].`t`: ok
+writes /* one */ drop table if exists x.t -- two: ok
+writes drop table if exists x.sqlite_master: ok
+writes drop table if exists x: ok
+writes drop table if exists main.nosuch: ok
+writes drop view if exists x.t;: ok
+bool(true)
+int(1)
+int(1)
+int(0)
+int(1)
+== drop
+drop table x.t: 1 Unable to prepare statement: no such table: x.t
+drop index x.i: 1 Unable to prepare statement: no such index: x.i
+drop view x.v: 1 Unable to prepare statement: no such view: x.v
+drop trigger x.r: 1 Unable to prepare statement: no such trigger: x.r
+drop table "a b"."c d": 1 Unable to prepare statement: no such table: a b.c d
+explain drop table x.t: 1 Unable to prepare statement: no such table: x.t
+explain query plan drop view x.v: 1 Unable to prepare statement: no such view: x.v
+drop table x.sqlite_master: 1 Unable to prepare statement: no such table: x.sqlite_master
+drop table main.nosuch: 1 Unable to prepare statement: no such table: main.nosuch
+drop index main.nosuch: 1 Unable to prepare statement: no such index: main.nosuch
+drop view main.nosuch: 1 Unable to prepare statement: no such view: main.nosuch
+drop trigger main.nosuch: 1 Unable to prepare statement: no such trigger: main.nosuch
+drop index temp.nosuch: 1 Unable to prepare statement: no such index: temp.nosuch
+drop index o.nosuch: 1 Unable to prepare statement: no such index: o.nosuch
+drop table nosuch: 1 Unable to prepare statement: no such table: nosuch
+drop index nosuch: 1 Unable to prepare statement: no such index: nosuch
+drop view nosuch: 1 Unable to prepare statement: no such view: nosuch
+drop trigger nosuch: 1 Unable to prepare statement: no such trigger: nosuch
+drop view main.t: 1 Unable to prepare statement: use DROP TABLE to delete table t
+drop table main.v: 1 Unable to prepare statement: use DROP VIEW to delete view v
+== alter
+alter table x.t add column b: 1 Unable to prepare statement: no such table: x.t
+alter table x.t rename to u: 1 Unable to prepare statement: no such table: x.t
+alter table x.t rename column a to b: 1 Unable to prepare statement: no such table: x.t
+alter table x.t drop column a: 1 Unable to prepare statement: no such table: x.t
+alter table main.nosuch add column b: 1 Unable to prepare statement: no such table: main.nosuch
+== create
+create table x.n(a): 1 Unable to prepare statement: unknown database x
+create table if not exists x.n(a): 1 Unable to prepare statement: unknown database x
+create table x.n as select 1: 1 Unable to prepare statement: unknown database x
+create index x.n on t(a): 1 Unable to prepare statement: unknown database x
+create index if not exists x.n on t(a): 1 Unable to prepare statement: unknown database x
+create view x.n as select 1: 1 Unable to prepare statement: unknown database x
+create trigger x.n after insert on t begin select 1; end: 1 Unable to prepare statement: unknown database x
+create temp table x.n(a): 1 Unable to prepare statement: unknown database x
+create temp table if not exists x.n(a): 1 Unable to prepare statement: unknown database x
+create temp view x.n as select 1: 1 Unable to prepare statement: unknown database x
+create temp table main.n(a): 1 Unable to prepare statement: temporary table name must be unqualified
+create temp table o.n(a): 1 Unable to prepare statement: temporary table name must be unqualified
+create temp view main.n as select 1: 1 Unable to prepare statement: temporary table name must be unqualified
+create temp trigger x.n after insert on t begin select 1; end: 1 Unable to prepare statement: temporary trigger may not have qualified name
+create temp trigger main.n after insert on t begin select 1; end: 1 Unable to prepare statement: temporary trigger may not have qualified name
+create virtual table x.n using nosuch(a): 1 Unable to prepare statement: unknown database x
+create view n as select * from x.t: 1 Unable to prepare statement: view n cannot reference objects in database x
+== the rest
+select * from x.t: 1 Unable to prepare statement: no such table: x.t
+select x.t.a from t: 1 Unable to prepare statement: no such column: x.t.a
+select (select 1 from x.t): 1 Unable to prepare statement: no such table: x.t
+insert into x.t values(1): 1 Unable to prepare statement: no such table: x.t
+update x.t set a=1: 1 Unable to prepare statement: no such table: x.t
+delete from x.t: 1 Unable to prepare statement: no such table: x.t
+insert into t select * from x.t: 1 Unable to prepare statement: no such table: x.t
+with c as (select 1) select * from x.c: 1 Unable to prepare statement: no such table: x.c
+reindex x.t: 1 Unable to prepare statement: unknown database x
+analyze x.t: 1 Unable to prepare statement: unknown database x
+analyze x: 1 Unable to prepare statement: no such table: x
+vacuum x: 1 Unable to prepare statement: unknown database x
+reads  detach x: detach x: 1 Unable to execute statement: no such database: x
+pragma x.user_version: 1 Unable to prepare statement: unknown database x
+reads  select * from pragma_table_info('t','x'): select * from pragma_table_info('t','x'): 1 Unable to execute statement: unknown database 'x'
+== the authorizer isn't asked about what isn't there
+writes drop table if exists x.t: ok
+writes drop table if exists nosuch: ok
+writes drop view if exists x.v: ok
+writes drop index if exists x.i: ok
+reads  drop trigger if exists x.r: ok

@@ -172,4 +172,5 @@ gaps! {
     // Found with the test suites of Laravel and Doctrine.
     ends_of_statements,
     vacuum_empty,
+    unknown_database,
 }
