@@ -513,7 +513,7 @@ fn register_test_class(vm: &mut Vm) {
             takes_union_type,
         )
         .method(
-            "test(mixed ...$args): string",
+            "test(@named mixed ...$args): string",
             pub_ | acc::STATIC | acc::STATIC_KEEPS_THIS,
             trampoline_test,
         )
@@ -1130,11 +1130,15 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
     register_namespaced(vm);
     register_enums(vm);
     ClassBuilder::new("_ZendTestMagicCall")
-        .method("__call(mixed ...$args): mixed", acc::PUBLIC, magic_call)
+        .method(
+            "__call(@named mixed ...$args): mixed",
+            acc::PUBLIC,
+            magic_call,
+        )
         .register(vm);
     ClassBuilder::new("_ZendTestMagicCallForward")
         .method(
-            "__call(mixed ...$args): mixed",
+            "__call(@named mixed ...$args): mixed",
             acc::PUBLIC,
             magic_call_forward,
         )

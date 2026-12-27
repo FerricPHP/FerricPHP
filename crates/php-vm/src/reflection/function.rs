@@ -1303,7 +1303,7 @@ pub(crate) fn register_function(vm: &mut Vm) {
         .method("__toString(): string", PUB, rf_to_string)
         .method("isAnonymous(): bool", PUB, rf_is_anonymous)
         .method("isDisabled(): bool", PUB, rf_is_disabled)
-        .method("invoke(mixed ...$args): mixed", PUB, rf_invoke)
+        .method("invoke(@named mixed ...$args): mixed", PUB, rf_invoke)
         .method("invokeArgs(array $args): mixed", PUB, rf_invoke_args)
         .method("getClosure(): Closure", PUB, rf_get_closure)
         .register(vm);
@@ -1374,7 +1374,7 @@ pub(crate) fn register_method(vm: &mut Vm) {
             rm_get_modifiers,
         )
         .method(
-            "invoke(@unchecked @self-counted ?object $object, mixed ...$args): mixed",
+            "invoke(@unchecked @self-counted ?object $object, @named mixed ...$args): mixed",
             PUB,
             rm_invoke,
         )

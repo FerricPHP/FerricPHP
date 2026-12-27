@@ -136,6 +136,7 @@ mod php_cli_tests {
     mod made_objects;
     mod memory_size_classes;
     mod multibyte;
+    mod named_arguments_callbacks;
     mod native_method_calls;
     mod native_prop_handlers;
     mod new_dynamic;

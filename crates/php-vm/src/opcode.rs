@@ -144,10 +144,19 @@ pub const ZPP_OBJECT: u32 = 1 << 25;
 /// `<required>`), but the handler checks the argument count itself.
 pub const SELF_COUNTED: u32 = 1 << 27;
 
+/// `@named mixed ...$args`: a variadic parameter that takes named arguments
+/// too (`Z_PARAM_VARIADIC_WITH_NAMED`). Any other one refuses them.
+pub const NAMED_VARIADIC: u32 = 1 << 26;
+
 /// The [`ParamInfo::promote`] bits that mark native parameters rather than
 /// constructor promotion.
-pub const NATIVE_PARAM_BITS: u32 =
-    PREFER_REF | UNCHECKED_TYPE | ZPP_NUMBER | ZPP_NOT_NULL | ZPP_OBJECT | SELF_COUNTED;
+pub const NATIVE_PARAM_BITS: u32 = PREFER_REF
+    | UNCHECKED_TYPE
+    | ZPP_NUMBER
+    | ZPP_NOT_NULL
+    | ZPP_OBJECT
+    | SELF_COUNTED
+    | NAMED_VARIADIC;
 
 /// Information about one declared parameter.
 #[derive(Clone, Debug)]

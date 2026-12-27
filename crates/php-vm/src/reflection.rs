@@ -200,7 +200,7 @@ impl FnRef {
                     ty: Some(TypeDecl::mixed()),
                     has_default: false,
                     default_text: None,
-                    promote: 0,
+                    promote: crate::opcode::NAMED_VARIADIC,
                     sensitive: false,
                     default_expr: None,
                     doc_comment: None,

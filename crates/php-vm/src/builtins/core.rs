@@ -1921,7 +1921,6 @@ fn cufa_args(vm: &mut Vm, arr: &ZArray) -> VmResult<(Vec<Value>, Vec<(ZStr, Valu
 fn forward_static_call(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cb = a.at(0);
     let args: Vec<Value> = a.values.iter().skip(1).map(Value::deref).collect();
-    let named = std::mem::take(&mut a.named);
     let call = fsc_resolve(vm, &cb)?;
     let caller_has_scope = vm.caller_scope().is_some();
     if !caller_has_scope {
@@ -1931,7 +1930,7 @@ fn forward_static_call(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         ));
     }
     let call = fsc_forward_called_scope(vm, call);
-    vm.call_resolved_named(call, args, named)
+    vm.call_resolved_named(call, args, Vec::new())
 }
 
 /// `PHP_FUNCTION(forward_static_call_array)`: [`forward_static_call`] with
@@ -3007,7 +3006,7 @@ pub(crate) fn register(vm: &mut Vm) {
     );
     reg(
         vm,
-        "call_user_func(callable $callback, mixed ...$args): mixed",
+        "call_user_func(callable $callback, @named mixed ...$args): mixed",
         call_user_func,
     );
     reg(

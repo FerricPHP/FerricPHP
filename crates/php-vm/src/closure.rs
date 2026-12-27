@@ -1220,6 +1220,7 @@ impl Vm {
             .map(|p| ParamInfo {
                 ty: None,
                 has_default: true,
+                promote: p.promote | crate::opcode::NAMED_VARIADIC,
                 ..p.clone()
             })
             .collect();
@@ -1231,7 +1232,7 @@ impl Vm {
                 ty: None,
                 has_default: true,
                 default_text: None,
-                promote: 0,
+                promote: crate::opcode::NAMED_VARIADIC,
                 sensitive: false,
                 default_expr: None,
                 doc_comment: None,
@@ -1820,7 +1821,7 @@ pub(crate) fn register(vm: &mut Vm) {
             flags::PUBLIC,
             closure_bind_to,
         )
-        .method("call(object $newThis, mixed ...$args): mixed", flags::PUBLIC, closure_call_method)
+        .method("call(object $newThis, @named mixed ...$args): mixed", flags::PUBLIC, closure_call_method)
         // Declared `callable`, but checked by the handler (zpp `Z_PARAM_ZVAL`)
         // to report "Failed to create closure from callable".
         .method(
