@@ -1,0 +1,3 @@
+pragma secure_delete
+  [1]
+bool(false)

@@ -952,7 +952,6 @@ fn authorizer() {
 /// The authorizer is asked about each column a statement reads
 /// (`SQLITE_READ`), once for each reference.
 #[test]
-#[ignore = "the engine has no authorizer hook: the calls are made from the parsed SQL, without its name resolution, so no SQLITE_READ is reported; TODO.md §F row 5"]
 fn authorizer_reads_each_column() {
     let mut h = TestHost::new();
     let db = mem(&mut h);

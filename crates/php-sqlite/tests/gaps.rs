@@ -130,12 +130,15 @@ gaps! {
     writable_schema,
 
     // Pragmas.
-    #[ignore = "17 pragmas have no answer"]
     pragma_answers,
-    #[ignore = "values that are set aren't kept"]
+    #[ignore = "deleted content stays in the file, so PRAGMA secure_delete answers 0"]
+    pragma_answers_engine,
     pragma_settings,
-    #[ignore = "page_size, ignore_check_constraints and temp in database_list"]
+    #[ignore = "recursive_triggers, secure_delete, schema_version and trusted_schema can't be set"]
+    pragma_settings_engine,
     pragma_effects,
+    #[ignore = "reverse_unordered_selects does nothing, VACUUM keeps the page size"]
+    pragma_effects_engine,
 
     // The classes of PHP.
     exception_codes,
@@ -154,9 +157,11 @@ gaps! {
     messages_files,
 
     // Closed in part: what works of the scripts above, and more cases.
+    authorizer_again,
     authorizer_inside,
     chains_of_conditions,
     pragmas_kept,
+    pragmas_of_databases,
     texts_of_objects,
     update_delete_limit_more,
 }

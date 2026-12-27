@@ -18,8 +18,6 @@ pragma recursive_triggers
   [0]
 pragma reverse_unordered_selects
   [0]
-pragma secure_delete
-  [1]
 pragma threads
   [0]
 pragma trusted_schema
