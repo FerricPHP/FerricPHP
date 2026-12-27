@@ -344,6 +344,13 @@ pub enum Inst {
     Cref(u16),
     /// php-pcre: the end of a `Cond`.
     CondKet,
+    /// php-pcre: `OP_REF` and `OP_REFI`, a back reference without a repeat.
+    Ref {
+        /// The number of the capture.
+        group: u16,
+        /// Whether the case does not matter, as the tables have it.
+        caseless: bool,
+    },
 }
 
 impl Inst {
@@ -352,7 +359,7 @@ impl Inst {
     pub fn is_alone(&self) -> bool {
         matches!(
             self,
-            Inst::Once { .. } | Inst::Possessive { .. } | Inst::Cond { .. }
+            Inst::Once { .. } | Inst::Possessive { .. } | Inst::Cond { .. } | Inst::Ref { .. }
         )
     }
 }
@@ -749,6 +756,25 @@ impl Program {
                     }
                     Inst::Cref(u16::try_from(number).ok()?)
                 }
+                // php-pcre: a back reference, which matches nothing when its
+                // group is not set. The cases of Unicode stay on the engine
+                // of the frames, and so does a repeat, whose opcode comes
+                // next.
+                OP_REF | OP_REFI => {
+                    let number = reader::imm2(code, p + 1);
+                    let caseless = op == OP_REFI;
+                    if number == 0
+                        || number > u32::from(re.top_bracket)
+                        || re.overall_options & PCRE2_MATCH_UNSET_BACKREF != 0
+                        || caseless && (unicode_case || reader::op(code, p + 3) != 0)
+                    {
+                        return None;
+                    }
+                    Inst::Ref {
+                        group: u16::try_from(number).ok()?,
+                        caseless,
+                    }
+                }
                 OP_REVERSE => Inst::Reverse(reader::imm2(code, p + 1)),
                 OP_FAIL => Inst::Fail,
                 _ => return None,
@@ -949,6 +975,9 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
         OP_ONCE | OP_BRAPOS | OP_SBRAPOS | OP_KETRPOS | OP_COND | OP_CREF => 3,
         OP_CBRAPOS | OP_SCBRAPOS => 5,
         OP_BRAPOSZERO => 1,
+        // php-pcre: back references.
+        OP_REF => 3,
+        OP_REFI => 4,
         OP_CBRA | OP_SCBRA => 5,
         _ => return None,
     })
@@ -1104,7 +1133,9 @@ mod tests {
     #[test]
     fn other_opcodes_and_options_leave_no_program() {
         for pattern in [
-            "(a)\\1",
+            // php-pcre: a back reference has a program unless it repeats;
+            // the original's test had "(a)\\1" here.
+            "(a)\\1+",
             // php-pcre: an assertion has a program unless it is not
             // atomic, or a branch of a lookbehind has a length that varies;
             // the original's test had "(?=a)" here.
@@ -1139,8 +1170,12 @@ mod tests {
             ("(?>a)b", PCRE2_UTF),
             ("(?:a|b)*+c", PCRE2_UTF),
             ("(?(?=a)a|b)", PCRE2_UTF),
+            (r"(a)\1", PCRE2_UTF),
             ("(?i)\\xe9", PCRE2_UCP),
             ("(?i)[^\\xe9]", PCRE2_UCP),
+            ("(?i)(a)\\1", PCRE2_UCP),
+            ("(a)|b\\1", PCRE2_MATCH_UNSET_BACKREF),
+            ("(?J)(?<n>a)|(?<n>b)\\k<n>", 0),
         ] {
             assert!(program(pattern, options).is_none(), "{pattern}");
         }
@@ -1266,6 +1301,9 @@ mod tests {
             ]
         );
         assert_eq!(prog.insts()[16], CondKet);
+        let prog = program("(a)\\1(?i)\\1", 0).unwrap();
+        let of = |caseless| Ref { group: 1, caseless };
+        assert_eq!(prog.insts()[4..6], [of(false), of(true)]);
         // One that may be left out has the instruction of any other group.
         assert_eq!(
             program("(?>a)?", 0).unwrap().insts()[1],

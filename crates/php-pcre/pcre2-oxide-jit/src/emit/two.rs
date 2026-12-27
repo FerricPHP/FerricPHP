@@ -16,7 +16,7 @@ use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use pcre2_oxide::raw::internal::{
     FirstUnits, Inst, Item, Program, RepMode, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET, LCC_OFFSET,
-    NATIVE_MATCH, NATIVE_NOMATCH, NONE, OP_KET, OP_KETRMAX, UNLIMITED,
+    NATIVE_MATCH, NATIVE_NOMATCH, NONE, OP_KET, OP_KETRMAX, OP_KETRMIN, UNLIMITED,
 };
 
 use super::{Emitter, Entry, Newline, Place, Vars, NEAR_STARTS};
@@ -59,6 +59,17 @@ fn sets(inst: &Inst) -> Option<u16> {
         Inst::Ket { cap, .. } | Inst::CutKet { cap } if cap != 0 => Some(cap),
         _ => None,
     }
+}
+
+/// php-pcre: what is before a group that may be left out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Zero {
+    /// Nothing, as the group has to match.
+    No,
+    /// `OP_BRAZERO`, the group first.
+    Greedy,
+    /// `OP_BRAMINZERO`, the way without the group first.
+    Lazy,
 }
 
 struct Two<'p, 'f> {
@@ -242,7 +253,9 @@ pub(crate) fn second(
         nested: false,
         looped: false,
         sure: false,
-        reads: insts.iter().any(|inst| matches!(inst, Inst::Cref(_))),
+        reads: insts
+            .iter()
+            .any(|inst| matches!(inst, Inst::Cref(_) | Inst::Ref { .. })),
         leads: Vec::new(),
         used,
         one_branch: false,
@@ -872,11 +885,11 @@ impl<'p> Two<'p, '_> {
                     i += 1;
                 }
                 Inst::Bra { .. } | Inst::Group { .. } => {
-                    (fail, i) = self.group(i, false, fail)?;
+                    (fail, i) = self.group(i, Zero::No, fail)?;
                 }
                 // php-pcre: an atomic or a conditional group is the one
                 // branch of a group of its own here.
-                Inst::BraZero { after }
+                Inst::BraZero { after } | Inst::BraMinZero { after }
                     if matches!(
                         self.insts().get(i + 1),
                         Some(Inst::Once { .. } | Inst::Cond { .. })
@@ -884,10 +897,15 @@ impl<'p> Two<'p, '_> {
                 {
                     self.count();
                     let after = after as usize;
-                    fail = self.optional(&[(i + 1, after)], false, 0, fail)?;
+                    let one = [(i + 1, after)];
+                    fail = match self.insts()[i] {
+                        Inst::BraZero { .. } => self.optional(&one, false, 0, fail)?,
+                        _ => self.optional_lazily(&one, false, 0, fail)?,
+                    };
                     i = after;
                 }
-                Inst::BraZero { .. } => (fail, i) = self.group(i + 1, true, fail)?,
+                Inst::BraZero { .. } => (fail, i) = self.group(i + 1, Zero::Greedy, fail)?,
+                Inst::BraMinZero { .. } => (fail, i) = self.group(i + 1, Zero::Lazy, fail)?,
                 Inst::SkipZero { after } => i = after as usize,
                 // php-pcre: assertions, `OP_REVERSE` and `OP_FAIL`.
                 Inst::Assert { ket, not, .. } => {
@@ -911,6 +929,10 @@ impl<'p> Two<'p, '_> {
                 Inst::Cond { next, ket } => {
                     fail = self.cond(i, next, ket as usize, fail)?;
                     i = ket as usize + 1;
+                }
+                Inst::Ref { group, caseless } => {
+                    self.reference(group, caseless, fail);
+                    i += 1;
                 }
                 Inst::Reverse(count) => {
                     let e = self.get(self.eptr);
@@ -1206,6 +1228,41 @@ impl<'p> Two<'p, '_> {
         self.br(n, fails[1], fails[0]);
         self.at(joined);
         Some(back)
+    }
+
+    /// php-pcre: a back reference, the text of a capture once more. One that
+    /// is not set matches nothing.
+    fn reference(&mut self, group: u16, caseless: bool, fail: Block) {
+        let at = 16 * (i32::from(group) - 1);
+        let (from, to) = (self.load(self.buf, at), self.load(self.buf, at + 8));
+        let unset = self.em.int(-1);
+        let set = self.cmp(IntCC::NotEqual, from, unset);
+        self.need(set, fail);
+        let (e, len) = (self.get(self.eptr), self.em.e.len);
+        let on = self.em.b.ins().isub(e, from);
+        let after = self.em.b.ins().iadd(to, on);
+        let ok = self.cmp(IntCC::UnsignedLessThanOrEqual, after, len);
+        self.need(ok, fail);
+        let (head, look, done) = (self.with_param(), self.block(), self.block());
+        self.jump_with(head, from);
+        self.at(head);
+        let p = self.param(head);
+        let more = self.cmp(IntCC::UnsignedLessThan, p, to);
+        self.br(more, look, done);
+        self.at(look);
+        let here = self.em.b.ins().iadd(p, on);
+        let mut units = [self.em.unit(p), self.em.unit(here)];
+        if caseless {
+            units = units.map(|unit| self.em.table(LCC_OFFSET, unit));
+        }
+        let ok = self.cmp(IntCC::Equal, units[0], units[1]);
+        let next = self.add(p, 1);
+        self.em
+            .b
+            .ins()
+            .brif(ok, head, &[BlockArg::Value(next)], fail, &[]);
+        self.at(done);
+        self.set(self.eptr, after);
     }
 
     /// php-pcre: a character as a code unit and a mask: a unit matches when
@@ -1720,7 +1777,7 @@ impl<'p> Two<'p, '_> {
 
     /// A bracket. Returns the block that goes back into it and the index
     /// after its ket.
-    fn group(&mut self, bra: usize, zero: bool, fail: Block) -> Option<(Block, usize)> {
+    fn group(&mut self, bra: usize, zero: Zero, fail: Block) -> Option<(Block, usize)> {
         let ket = *self.kets.get(bra)?;
         let Inst::Ket {
             kind, cap, pops, ..
@@ -1731,21 +1788,26 @@ impl<'p> Two<'p, '_> {
         let counts_all = matches!(self.insts().get(bra)?, Inst::Group { .. });
         let branches = self.branches(bra, ket)?;
         let choice = self.has_choice(bra + 1, ket);
-        if zero {
+        if zero != Zero::No {
             self.count();
         }
-        let back = if kind == OP_KET && !zero {
-            self.plain(&branches, counts_all, cap, choice, fail)?
-        } else if kind == OP_KET {
-            self.optional(&branches, counts_all, cap, fail)?
-        } else if kind == OP_KETRMAX {
-            let captures = self.has_capture(bra + 1, ket + 1);
-            self.repeated(
-                &branches, counts_all, cap, pops, choice, captures, zero, fail,
-            )?
-        } else {
-            // Lazy groups stay on the first scheme.
-            return None;
+        let greedy = zero == Zero::Greedy;
+        let back = match (kind, zero) {
+            (OP_KET, Zero::No) => self.plain(&branches, counts_all, cap, choice, fail)?,
+            (OP_KET, Zero::Greedy) => self.optional(&branches, counts_all, cap, fail)?,
+            (OP_KET, Zero::Lazy) => self.optional_lazily(&branches, counts_all, cap, fail)?,
+            (OP_KETRMAX, Zero::No | Zero::Greedy) => {
+                let captures = self.has_capture(bra + 1, ket + 1);
+                self.repeated(
+                    &branches, counts_all, cap, pops, choice, captures, greedy, fail,
+                )?
+            }
+            // php-pcre: the original leaves lazy groups to the first scheme.
+            (OP_KETRMIN, Zero::No | Zero::Lazy) => {
+                let zero = zero == Zero::Lazy;
+                self.repeated_lazily(&branches, counts_all, cap, pops, choice, zero, fail)?
+            }
+            _ => return None,
         };
         Some((back, ket + 1))
     }
@@ -1935,6 +1997,160 @@ impl<'p> Two<'p, '_> {
         Some(back)
     }
 
+    /// php-pcre: a bracket that matches once or not at all, the second
+    /// rather.
+    fn optional_lazily(
+        &mut self,
+        branches: &[(usize, usize)],
+        counts_all: bool,
+        cap: u16,
+        fail: Block,
+    ) -> Option<Block> {
+        let (gstart, mark, nested) = (self.var(), self.var(), self.nested);
+        if nested {
+            let old = self.get(gstart);
+            self.push(&[old]);
+        }
+        let e = self.get(self.eptr);
+        self.set(gstart, e);
+        let (enter, none, after, back) = (self.block(), self.block(), self.block(), self.block());
+        let (live, low) = (self.live, self.low);
+        self.mark(mark, 0);
+        let least = self.low;
+        self.jump(after);
+
+        // The way without the group failed.
+        self.at(enter);
+        let e = self.get(gstart);
+        self.set(self.eptr, e);
+        self.low = low;
+        let sure = std::mem::replace(&mut self.sure, false);
+        let into = self.body(branches, counts_all, gstart, none)?;
+        let into = self.capture(cap, gstart, into);
+        self.sure = sure;
+        self.mark(mark, 1);
+        self.jump(after);
+
+        self.at(none);
+        if nested {
+            let [old] = self.pop::<1>();
+            self.set(gstart, old);
+        }
+        self.jump(fail);
+        self.at(back);
+        let m = if nested {
+            self.pop::<1>()[0]
+        } else {
+            self.get(mark)
+        };
+        self.br(m, into, enter);
+        self.at(after);
+        (self.live, self.low) = (live.max(self.live), least);
+        Some(back)
+    }
+
+    /// php-pcre: a bracket with a lazy repeat without an upper limit. A word
+    /// for each way on, after an iteration or before the first, has the
+    /// place of it and says how it ends: 1 when nothing is before it, and 2
+    /// after an empty iteration, which starts no other.
+    #[allow(clippy::too_many_arguments)]
+    fn repeated_lazily(
+        &mut self,
+        branches: &[(usize, usize)],
+        counts_all: bool,
+        cap: u16,
+        pops: bool,
+        choice: bool,
+        zero: bool,
+        fail: Block,
+    ) -> Option<Block> {
+        let needs = cap != 0 || branches.len() > 1 || pops;
+        let save = needs && choice;
+        let gstart = self.var();
+        let (enter, enter_fail) = (self.block(), self.block());
+        let (after, back) = (self.block(), self.block());
+        let e = self.get(self.eptr);
+        let word = self.em.b.ins().ishl_imm_u(e, 2);
+        let word = self.add(word, 1);
+        self.push(&[word]);
+        let least = self.low;
+        self.jump(if zero { after } else { enter });
+
+        self.at(enter);
+        let sp = self.get(self.sp);
+        let top = self.add(sp, self.reserve);
+        let ok = self.cmp(IntCC::UnsignedLessThanOrEqual, top, self.stack_end);
+        self.need(ok, self.room);
+        self.room_used = true;
+        let (live, low) = (self.live, self.low);
+        let outer = std::mem::replace(&mut self.nested, true);
+        let looped = std::mem::replace(&mut self.looped, true);
+        let sure = std::mem::replace(&mut self.sure, false);
+        if save {
+            let old = self.get(gstart);
+            self.push(&[old]);
+        }
+        if needs {
+            let e = self.get(self.eptr);
+            self.set(gstart, e);
+        }
+        let into = self.body(branches, counts_all, gstart, enter_fail)?;
+        let into = self.capture(cap, gstart, into);
+        let words = self.low - low + 1;
+        let e = self.get(self.eptr);
+        if pops {
+            let s = self.get(gstart);
+            let (empty, more) = (self.block(), self.block());
+            let is = self.cmp(IntCC::Equal, e, s);
+            self.br(is, empty, more);
+            self.at(empty);
+            let none = self.em.int(2);
+            self.push(&[none]);
+            self.jump(after);
+            self.at(more);
+        }
+        self.count();
+        let frames = self.live - live;
+        if frames * self.iteration.1 > self.iteration.0 * words {
+            self.iteration = (frames, words);
+        }
+        let word = self.em.b.ins().ishl_imm_u(e, 2);
+        self.push(&[word]);
+        self.jump(after);
+        self.nested = outer;
+        self.looped = looped;
+        self.sure = sure;
+
+        // No iteration matches there. The one before goes on instead.
+        self.at(enter_fail);
+        if save {
+            let [old] = self.pop::<1>();
+            self.set(gstart, old);
+        }
+        let [word] = self.pop::<1>();
+        let first = self.em.b.ins().band_imm_u(word, 1);
+        self.br(first, fail, into);
+
+        // The way on failed.
+        self.at(back);
+        let sp = self.get(self.sp);
+        let word = self.load(sp, -8);
+        let empty = self.em.b.ins().band_imm_u(word, 2);
+        let (drop, more) = (self.block(), self.block());
+        self.br(empty, drop, more);
+        self.at(drop);
+        let sp = self.add(sp, -8);
+        self.set(self.sp, sp);
+        self.jump(into);
+        self.at(more);
+        let e = self.em.b.ins().ushr_imm_u(word, 2);
+        self.set(self.eptr, e);
+        self.jump(enter);
+        self.at(after);
+        self.low = least;
+        Some(back)
+    }
+
     /// A bracket with a greedy repeat without an upper limit.
     #[allow(clippy::too_many_arguments)]
     fn repeated(
@@ -2072,6 +2288,10 @@ impl<'p> Two<'p, '_> {
     /// The repeats that branches begin with, when a failed try rules out
     /// the starts inside their runs.
     fn find_leads(&self) -> Option<Vec<usize>> {
+        // php-pcre: a later start gives a capture another text.
+        if self.reads {
+            return None;
+        }
         let ket = *self.kets.first()?;
         let branches = self.branches(0, ket)?;
         let insts = self.insts();

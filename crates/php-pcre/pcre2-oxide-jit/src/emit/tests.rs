@@ -501,6 +501,24 @@ const CUTS: &[&str] = &[
     "(?(?=(?:a|b)*c)a|b(?=a))(?:a|b)*",
     "(<(?(?=!--)!(?:-(?!->)[^-]*+)*+(?:-->)?|[^>]*>?))",
     "a(?(?=b)b|(?(?=c)c+|a))$",
+    "(a)?(?(1)b)??c",
+    r"(a|b)\1",
+    r"(a+)b?\1(?:c|$)",
+    r"(?:(a|b)(?:\1)?+c?)+",
+    r"\1(a)|(b)\2",
+    r"(?:(a)|b\1)+",
+    r"(?:(ab?)(?!\1).)+",
+    r"((a)|b)*?\2c?",
+    r"(?>(a+))\1",
+    r"(a*)\1b",
+    "(?:a|ab)*?c",
+    "(a|b)*?(?:c|$)",
+    "(?:(a)|(b)c?)+?b",
+    "(?:a?b?)*?c",
+    "(?:(?:(a)|b)*?c)+",
+    "(?:(?:ab)??a)+?b",
+    "(a(b)??)+c",
+    r"\[(a|b)(?![\w-])[^\]\/]*(?:\/(?!\])[^\]\/]*)*?(?:\/\]|\](?:[^\[]*+(?:\[(?!\/\1\])[^\[]*+)*+\[\/\1\])?)",
 ];
 
 #[test]
@@ -526,6 +544,11 @@ fn groups_without_a_way_back_match_as_in_the_interpreter() {
         b"<!-- a - b --> <a b>",
         b"<!-",
         b"xabbbc",
+        b"abAB",
+        b"aaBbaA",
+        b"[a b/c]b[x][/a]",
+        b"[b /]",
+        b"[a][b][/a",
     ];
     for options in [
         0,
@@ -773,6 +796,11 @@ const DEEP: &[(&str, u32)] = &[
     ("(?:(?>(a)|b)(?=(?:ab)*))+c", 0),
     ("(?:(?:x|a|b)*?b)*+c?", 0),
     ("(?:(a)?(?(1)b|c))+$", 0),
+    // php-pcre: lazy groups and back references.
+    ("(?:a|ab)*?c", 0),
+    ("(?:x|(a)(b)?)+?$", 0),
+    (r"(?:(a|b)(?:\1|b)?)+c", 0),
+    ("(?:(?:ab)??(?:x|a|b))*c", 0),
 ];
 
 #[test]
@@ -1387,7 +1415,7 @@ fn random_assertions_match_as_in_the_interpreter() {
 #[test]
 fn random_groups_match_as_in_the_interpreter() {
     const ATOMS: &[&str] = &[
-        "a", "b", ".", "[ab]", r"\w", "a*", "b+?", "a+", "[ab]*+", r"\b", "$", "ab",
+        "a", "b", ".", "[ab]", r"\w", "a*", "b+?", "a+", "[ab]*+", r"\b", "$", "ab", r"\1", r"\2",
     ];
     const OPENS: &[&str] = &[
         "(", "(", "(?:", "(?:", "(?>", "(?=", "(?!", "(?(1)", "(?(?=a)", "(?(?!a.)", "(?(?<=b)",
@@ -1422,8 +1450,8 @@ fn random_groups_match_as_in_the_interpreter() {
     let mut rng = Rng(0x6a09_e667_f3bc_c908);
     let mut jitted = 0;
     for _ in 0..4000 {
-        // The conditions on a capture need one.
-        let pattern = sequence(&mut rng, 3) + "(b)?";
+        // The conditions on captures and the references need them.
+        let pattern = sequence(&mut rng, 3) + "(b)?(a)??";
         let options = *rng.pick(&[0, PCRE2_CASELESS, PCRE2_NO_AUTO_POSSESS]);
         let Some(code) = try_code(pattern.as_bytes(), options, 2) else {
             continue;

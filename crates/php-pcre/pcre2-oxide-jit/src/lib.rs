@@ -22,8 +22,8 @@
 //! use pcre2_oxide::Regex;
 //! use pcre2_oxide_jit::{JitError, JitExt};
 //!
-//! let re = Regex::new(r"(\w+) \1").unwrap();
-//! // Back references are left to the interpreter.
+//! let re = Regex::new(r"(\w+) \1+").unwrap();
+//! // Back references that repeat are left to the interpreter.
 //! assert!(matches!(re.jit(), Err(JitError::Unsupported)));
 //! assert!(!re.is_jit());
 //! assert!(re.is_match(b"hey hey").unwrap());
@@ -305,7 +305,7 @@ mod tests {
         // with a capture inside; the original had `(?=a)b` here.
         // php-pcre: properties and UTF mode have native code; the original
         // had `\p{L}` here, and UTF mode alone. `\C` of UTF mode has none.
-        for pattern in [r"(a)\1", r"(?(?=(a))a|b)c", r"\X", r"a(*THEN)b"] {
+        for pattern in [r"(a)\1+", r"(?(?=(a))a|b)c", r"\X", r"a(*THEN)b"] {
             let re = Regex::new(pattern).unwrap();
             assert_eq!(re.jit(), Err(JitError::Unsupported), "{pattern}");
             assert!(!re.is_jit());
@@ -472,7 +472,9 @@ mod tests {
 
     #[test]
     fn a_promise_of_native_code_fails_where_jit_fails() {
-        let re = Regex::new(r"(a)\1").unwrap();
+        // php-pcre: a back reference without a repeat has native code; the
+        // original had `(a)\1` here.
+        let re = Regex::new(r"(a)\1+").unwrap();
         assert_eq!(re.jit_when_hot(), Err(JitError::Unsupported));
         let re = Regex::new("(*NO_JIT)a+b").unwrap();
         assert_eq!(re.jit_when_hot(), Ok(()));

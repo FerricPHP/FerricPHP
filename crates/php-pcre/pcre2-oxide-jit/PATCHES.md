@@ -80,6 +80,15 @@ Changes:
   `the_limits_stop_groups_without_a_way_back_where_they_stop_the_interpreter`
   and `random_groups_match_as_in_the_interpreter`, and patterns of them in
   the tests of code with and without a stack.
+- The second scheme makes the code of back references (`reference()`) and
+  of lazy groups (`optional_lazily()` and `repeated_lazily()`), which the
+  original leaves to the interpreter and to the first scheme. A pattern
+  that reads its captures undoes each of them after a failed try
+  (`Two::reads`), and skips no starts by its leading run, as a later start
+  gives a capture another text. WordPress's `shortcode_unautop()` has a
+  back reference in a lookahead inside a lazy group. The tests of the groups
+  above have patterns of them, and `a_pattern_without_a_program_stays_on_the_interpreter`
+  takes `(a)\1+` in place of `(a)\1`.
 - The code is smaller, so Cranelift takes less time to make it, which a
   pattern pays for inside the search that makes it hot (WordPress's
   plugins page makes the code of fourteen `get_file_data()` header
