@@ -1384,6 +1384,27 @@ pub(crate) fn text_value(bytes: &[u8]) -> tc::Value {
     tc::Value::build_text(crate::rawtext::encode_bytes(bytes).into_owned())
 }
 
+fn has_hash_join(stmt: &tc::Statement) -> bool {
+    let insns = &stmt.get_program().insns;
+    insns
+        .iter()
+        .any(|i| matches!(i, tc::Insn::HashBuild { .. }))
+}
+
+/// `stmt`, prepared from `sql`, with the rows of its joins in `SQLite`'s order
+/// ([`rewrite::joins_in_order`]).
+fn in_order(conn: &Arc<tc::Connection>, sql: &str, stmt: tc::Statement) -> tc::Statement {
+    if !has_hash_join(&stmt) {
+        return stmt;
+    }
+    let sql = sql.trim_end();
+    let sql = sql.strip_suffix(';').unwrap_or(sql);
+    // In the text, for the engine prepares it again after a change of the
+    // schema. A FULL JOIN can't do without the hash table.
+    conn.prepare(format!("{sql}{};", rewrite::IN_ORDER))
+        .unwrap_or(stmt)
+}
+
 /// Where the quoted text or comment that starts at `sql[at]` ends, and
 /// whether it was closed; `None` where neither starts.
 fn quoted_end(sql: &[u8], at: usize) -> Option<(usize, bool)> {
@@ -4947,7 +4968,12 @@ impl Connection {
                 }
                 self.set_error(SQLITE_OK, None);
                 let _busy = BusyGuard::new(&self.busy);
-                let stmt = conn.prepare_ast_stmt(*stmt);
+                let mut again = stmt.clone();
+                let mut stmt = conn.prepare_ast_stmt(*stmt);
+                if stmt.as_ref().is_ok_and(has_hash_join) {
+                    rewrite::joins_in_order(&mut again);
+                    stmt = conn.prepare_ast_stmt(*again).or(stmt);
+                }
                 return match stmt {
                     Ok(stmt) => Ok((Some(stmt), used)),
                     Err(err) => Err(self.fail_in(err, sql)),
@@ -4969,7 +4995,7 @@ impl Connection {
             if let Ok(text) = std::str::from_utf8(sql) {
                 let stmt = conn.prepare(text);
                 let used = stmt.as_ref().map_or(0, |s| tail_of(sql, s.tail_offset()));
-                (stmt, used)
+                (stmt.map(|s| in_order(&conn, &text[..used], s)), used)
             } else {
                 let (mut text, mut map) = engine_sql(sql, true);
                 let mut stmt = conn.prepare(&*text);
@@ -4978,10 +5004,11 @@ impl Connection {
                     (text, map) = engine_sql(sql, false);
                     stmt = conn.prepare(&*text);
                 }
-                let used = stmt.as_ref().map_or(0, |s| {
-                    sql_position(&map, tail_of(text.as_bytes(), s.tail_offset()))
-                });
-                (stmt, used)
+                let end = stmt
+                    .as_ref()
+                    .map_or(0, |s| tail_of(text.as_bytes(), s.tail_offset()));
+                let stmt = stmt.map(|s| in_order(&conn, &text[..end], s));
+                (stmt, sql_position(&map, end))
             }
         };
         match prepared {
@@ -7204,11 +7231,17 @@ impl RawStatement {
     /// whitespace around it comes from the text as given.
     pub fn expanded_sql(&self) -> Vec<u8> {
         self.with(|s| {
-            let expanded = turso_sqlite::expanded_sql(s);
-            let trimmed = s.get_sql();
+            // As [`in_order`] left it.
+            let given = |sql: &str| {
+                let end = sql.strip_suffix(';').unwrap_or(sql);
+                let end = end.strip_suffix(rewrite::IN_ORDER);
+                end.unwrap_or(sql).to_string()
+            };
+            let expanded = given(&turso_sqlite::expanded_sql(s));
+            let trimmed = given(s.get_sql());
             match std::str::from_utf8(self.text())
                 .ok()
-                .and_then(|raw| raw.find(trimmed).map(|at| (raw, at)))
+                .and_then(|raw| raw.find(&trimmed).map(|at| (raw, at)))
             {
                 Some((raw, at)) => {
                     let mut out = raw.as_bytes()[..at].to_vec();
