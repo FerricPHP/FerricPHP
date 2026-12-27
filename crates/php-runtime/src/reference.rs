@@ -58,6 +58,9 @@ pub type PropRefSource = Rc<dyn Any>;
 /// JIT reads directly.
 pub const CELL_OFFSET: usize = std::mem::offset_of!(RefBox, value);
 const _: () = assert!(CELL_OFFSET == 8);
+/// `GC_INFO` is where an array's block has it
+/// ([`block_is_buffered`](crate::ref_roots::block_is_buffered)).
+const _: () = assert!(std::mem::offset_of!(RefBox, gc) == crate::array::ZArray::GC_ROOT_OFFSET);
 
 #[cfg(debug_assertions)]
 const WRITING: u32 = u32::MAX;

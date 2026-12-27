@@ -1,0 +1,30 @@
+~unused1 |
+~a ~b ~c1 ~c2 |
+~local 1|
+~p ~local ~e1 ~e2 3|
+~local 4|
+~nl ~x ~y ~v0 0,x,y|
+3|
+~arg ~temp 1|
+~more ~temp2 3|
+~temp3 |
+2q|
+0q|
+~q |
+~in closure |
+~bound bound|
+!var from var prev=- line 14
+!extra from extra prev=- line 14
+!this from this prev=- line 14
+!first !second from second prev=from first line 14
+~d0 ~d1 ~d2 deep|
+~var1 ~var2 |
+~ex ~dyn ~table extra bool(true)
+|
+~cycle ~o1 ~o2 collected|
+1|
+30000 4|
+ga ~gen local ~gx ~ga |
+~never run |
+end
+~kept 
