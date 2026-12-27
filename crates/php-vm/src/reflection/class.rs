@@ -1320,7 +1320,11 @@ pub(crate) fn register(vm: &mut Vm) {
             rc_get_modifiers,
         )
         .method("isInstance(object $object): bool", PUB, rc_is_instance)
-        .method("newInstance(mixed ...$args): object", PUB, rc_new_instance)
+        .method(
+            "newInstance(@named mixed ...$args): object",
+            PUB,
+            rc_new_instance,
+        )
         .method(
             "newInstanceWithoutConstructor(): object",
             PUB,

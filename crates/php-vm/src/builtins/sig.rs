@@ -555,6 +555,9 @@ fn split_param(p: &str) -> ParamParts<'_> {
         } else if let Some(r) = decl.strip_prefix("@self-counted") {
             native |= crate::opcode::SELF_COUNTED;
             decl = r.trim_start();
+        } else if let Some(r) = decl.strip_prefix("@named") {
+            native |= crate::opcode::NAMED_VARIADIC;
+            decl = r.trim_start();
         } else {
             break;
         }

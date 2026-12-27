@@ -849,7 +849,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
         call_method,
     );
     m.function_static(
-        "zend_object_init_with_constructor($class, mixed ...$args): mixed",
+        "zend_object_init_with_constructor($class, @named mixed ...$args): mixed",
         object_init_with_constructor,
     );
     m.function_static(

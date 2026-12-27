@@ -3283,6 +3283,17 @@ impl Vm {
         // The display name is only needed for error messages: build it lazily.
         let fname =
             |vm: &Self| vm.func_display(&Func::Builtin(b.clone()), vm.frames[depth - 1].scope());
+        // Named arguments its variadic parameter does not take.
+        let refused = !call.named().is_empty()
+            && b.params
+                .last()
+                .is_some_and(|p| p.variadic && p.promote & crate::opcode::NAMED_VARIADIC == 0);
+        if refused && refuses_names_first(b.name.as_bytes()) {
+            self.builtin_before_args(b);
+            let name = fname(self);
+            let e = self.names_refused(&name);
+            return self.builtin_arg_error(depth, e);
+        }
         // Arity.
         if npassed < b.required as usize && (!call.has_named || !call.named().is_empty()) {
             self.builtin_before_args(b);
@@ -3437,19 +3448,16 @@ impl Vm {
             if let Some(f) = self.frames.get_mut(depth - 1) {
                 frame_args(&values[..nframe_args], f.args_mut());
             }
-            // Array variadics use Z_PARAM_VARIADIC, not Z_PARAM_VARIADIC_WITH_NAMED.
-            if !call.named().is_empty() && b.name.as_bytes().starts_with(b"array_") {
-                let e = self.make_throw(
-                    "ArgumentCountError",
-                    &format!(
-                        "Internal function {}() does not accept named variadic arguments",
-                        fname(self)
-                    ),
-                );
-                return self.builtin_arg_error(depth, e);
-            }
             // Type coercion.
-            for i in 0..values.len() {
+            // (Before it refuses named arguments, a function checks the
+            // parameters before its variadic one, `Z_PARAM_VARIADIC`, which
+            // for these takes the first argument too.)
+            let checked = match b.name.as_bytes() {
+                _ if !refused => values.len(),
+                b"array_diff" | b"array_replace" | b"array_replace_recursive" => 0,
+                _ => values.len().min(nparams - 1),
+            };
+            for i in 0..checked {
                 if !passed[i] {
                     continue;
                 }
@@ -3479,6 +3487,13 @@ impl Vm {
                 {
                     return self.builtin_arg_error(depth, e);
                 }
+            }
+            if refused {
+                self.builtin_before_args(b);
+                let earlier = self.earlier_arg_error(b, &call, checked, &values[..checked]);
+                let name = fname(self);
+                let e = earlier.unwrap_or_else(|| self.names_refused(&name));
+                return self.builtin_arg_error(depth, e);
             }
         }
         if call.dynamic && self.frames[depth - 1].scope().is_none() {
@@ -5107,6 +5122,15 @@ impl Vm {
         self.call_pending(call)
     }
 
+    /// `zend_unexpected_extra_named_error`.
+    #[cold]
+    fn names_refused(&mut self, function: &str) -> Throw {
+        self.make_throw(
+            "ArgumentCountError",
+            &format!("Internal function {function}() does not accept named variadic arguments"),
+        )
+    }
+
     /// The op array of method `m` when a call of it from native code needs
     /// nothing but its frame (`zend_call_known_function`): a user's
     /// instance method that takes nothing by reference and is not
@@ -6040,6 +6064,20 @@ fn builtin_param_type_name(ty: &crate::types::TypeDecl) -> String {
         return if ty.allows_null() { "?array" } else { "array" }.to_owned();
     }
     ty.to_php_string()
+}
+
+/// Whether the function `name` refuses named arguments before it counts the
+/// others: those that hand all of them to `zend_parse_parameters()`, or need
+/// none.
+fn refuses_names_first(name: &[u8]) -> bool {
+    const PREFIXES: [&[u8]; 5] = [
+        b"array_diff_",
+        b"array_intersect",
+        b"array_udiff",
+        b"array_uintersect",
+        b"register_",
+    ];
+    PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
 /// `zend_unknown_named_arg`: suggests the declared parameter name when an

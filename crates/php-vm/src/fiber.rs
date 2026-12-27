@@ -1264,7 +1264,11 @@ pub(crate) fn register(vm: &mut Vm) {
             flags::PUBLIC,
             fiber_construct,
         )
-        .method("start(mixed ...$args): mixed", flags::PUBLIC, fiber_start)
+        .method(
+            "start(@named mixed ...$args): mixed",
+            flags::PUBLIC,
+            fiber_start,
+        )
         .method(
             "resume(mixed $value = null): mixed",
             flags::PUBLIC,
@@ -1405,7 +1409,7 @@ pub fn register_zend_test_fiber(vm: &mut Vm) {
             test_fiber_construct,
         )
         .method(
-            "start(mixed ...$args): mixed",
+            "start(@named mixed ...$args): mixed",
             flags::PUBLIC,
             test_fiber_start,
         )
