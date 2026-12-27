@@ -30,7 +30,7 @@ use crate::authorize::{self, Stop};
 use crate::compat::{self, Instead};
 use crate::disk::{self, DiskIo, FileState, DB_MAGIC};
 use crate::host::Cx;
-use crate::{dialect, messages, rewrite, texts};
+use crate::{dialect, messages, pragmas, rewrite, texts};
 use php_runtime::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -2524,7 +2524,8 @@ impl Connection {
         let mut all = Vec::new();
         while step_blocking(&mut stmt).ok()? {
             let row = stmt.row()?;
-            all.push([0, 1, 2].map(|i| row.get_value(i).to_string()));
+            let object = [0, 1, 2].map(|i| row.get_value(i).to_string());
+            all.push((row.get_value(3).clone(), object));
         }
         Some(all)
     }
@@ -3723,16 +3724,55 @@ impl RawStatement {
     /// `sqlite3_column_decltype()`.
     pub fn column_decltype(&self, col: i32) -> Option<Vec<u8>> {
         let col = self.column_index(col)?;
-        self.with(|s| s.get_column_decltype(col).map(String::into_bytes))
+        if self.isexplain() != 0 {
+            return None;
+        }
+        self.with(|s| self.decltype(s, col))
             .flatten()
-            .or_else(|| self.of_query(col, |s| s.get_column_decltype(0).map(String::into_bytes)))
+            .or_else(|| self.of_query(col, |s| self.decltype(s, 0)))
+            .map(String::into_bytes)
+    }
+
+    /// The type of a column as its table has it. The engine writes the
+    /// parentheses anew: `DECIMAL(10, 2)` has its blank from the table's text.
+    fn decltype(&self, s: &tc::Statement, col: usize) -> Option<String> {
+        let kind = s.get_column_decltype(col)?;
+        let written = || {
+            let origin = s.get_column_origin(col)?;
+            let conn = self.conn.engine()?;
+            let database = compat::quoted(&origin.database);
+            let sql = pragmas::table_text(&conn, &database, &origin.table).ok()?;
+            let mut all = texts::types(&sql).into_iter();
+            let own = |n: &str| n.eq_ignore_ascii_case(&origin.column);
+            all.find(|(name, _)| own(name)).map(|(_, kind)| kind)
+        };
+        let own = kind.contains(',').then(written).flatten();
+        Some(own.filter(|k| !k.is_empty()).unwrap_or(kind))
     }
 
     /// `sqlite3_column_table_name()`.
     pub fn column_table_name(&self, col: i32) -> Option<Vec<u8>> {
+        /// The engine has one name for the tables of all schemas.
+        fn name(s: &tc::Statement, col: usize) -> Option<Vec<u8>> {
+            let name = s.get_column_table_name(col)?;
+            if name != "sqlite_schema" {
+                return Some(name.as_bytes().to_vec());
+            }
+            let temp = s
+                .get_column_origin(col)
+                .is_some_and(|o| o.database == "temp");
+            let name = if temp {
+                "sqlite_temp_master"
+            } else {
+                "sqlite_master"
+            };
+            Some(name.as_bytes().to_vec())
+        }
         let col = self.column_index(col)?;
-        let name =
-            |s: &tc::Statement, col| s.get_column_table_name(col).map(|t| t.as_bytes().to_vec());
+        if starts_with_keyword(&self.sql, b"pragma") {
+            // Its rows are of a query that stands for it.
+            return None;
+        }
         self.with(|s| name(s, col))
             .flatten()
             .or_else(|| self.of_query(col, |s| name(s, 0)))

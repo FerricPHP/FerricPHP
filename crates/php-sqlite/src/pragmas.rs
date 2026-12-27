@@ -389,7 +389,19 @@ fn rows(
         conn.with_schema(id, |s| {
             let root = tc::NamespaceId::ROOT;
             let table = if of_index {
-                s.get_index_by_name(root, arg)?.table_name.clone()
+                if let Some(index) = s.get_index_by_name(root, arg) {
+                    index.table_name.clone()
+                } else {
+                    // The primary key of a table WITHOUT ROWID has no index
+                    // of its own: it is asked for by its name or the table's.
+                    let arg = arg.to_ascii_lowercase();
+                    let of = arg
+                        .strip_prefix("sqlite_autoindex_")
+                        .and_then(|a| a.strip_suffix("_1"));
+                    let table = of.unwrap_or(&arg);
+                    s.get_btree_table(root, table).filter(|t| !t.has_rowid)?;
+                    table.to_string()
+                }
             } else {
                 arg.to_string()
             };
@@ -440,29 +452,32 @@ fn rows(
         }
         "table_info" | "table_xinfo" => {
             if let Some(view) = view {
-                for (i, undeclared) in undeclared(conn, &view).into_iter().enumerate() {
-                    if let Some(cell) = rows.get_mut(i).and_then(|r| r.get_mut(2)) {
-                        if undeclared && text(Some(cell)).is_empty() {
-                            *cell = Value::build_text("BLOB".to_string());
-                        }
+                for (row, declared) in rows.iter_mut().zip(declared(conn, &view)) {
+                    if let (Some(kind), Some(cell)) = (declared, row.get_mut(2)) {
+                        let kind = if kind.is_empty() {
+                            "BLOB".to_string()
+                        } else {
+                            kind
+                        };
+                        *cell = Value::build_text(kind);
                     }
                 }
-            } else if rows.iter().any(|r| !matches!(r.get(4), Some(Value::Null))) {
-                let sql = query(
-                    conn,
-                    &format!(
-                        "SELECT sql FROM {database}.sqlite_schema \
-                         WHERE type = 'table' AND name = {} COLLATE NOCASE",
-                        literal(&table)
-                    ),
-                )?;
-                let defaults = texts::defaults(text(sql.first().and_then(|r| r.first())));
+            } else if rows
+                .iter()
+                .any(|r| !matches!(r.get(4), Some(Value::Null)) || text(r.get(2)).contains('('))
+            {
+                let sql = table_text(conn, &database, &table)?;
+                let (defaults, types) = (texts::defaults(&sql), texts::types(&sql));
                 for row in &mut rows {
-                    let default = defaults
-                        .iter()
-                        .find(|(n, _)| n.eq_ignore_ascii_case(text(row.get(1))));
-                    if let (Some((_, value)), Some(cell)) = (default, row.get_mut(4)) {
-                        *cell = Value::build_text(value.clone());
+                    let name = text(row.get(1)).to_string();
+                    let of = |all: &[(String, String)]| {
+                        let found = all.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name));
+                        found.map(|(_, value)| Value::build_text(value.clone()))
+                    };
+                    for (at, written) in [(2, of(&types)), (4, of(&defaults))] {
+                        if let (Some(written), Some(cell)) = (written, row.get_mut(at)) {
+                            *cell = written;
+                        }
                     }
                 }
             }
@@ -472,10 +487,36 @@ fn rows(
     Ok(rows)
 }
 
-/// Which columns of a view are columns of a table that have no type: the view
-/// shows them as `BLOB` (`sqlite3SubqueryColumnTypes()`), and an expression
-/// without a type. Empty where the columns aren't certain.
-fn undeclared(conn: &Arc<tc::Connection>, view: &View) -> Vec<bool> {
+/// The text of a table of a database (whose name comes in quotes).
+pub(crate) fn table_text(
+    conn: &Arc<tc::Connection>,
+    database: &str,
+    table: &str,
+) -> tc::Result<String> {
+    let table = table.replace('\'', "''");
+    let sql = query(
+        conn,
+        &format!(
+            "SELECT sql FROM {database}.sqlite_schema \
+             WHERE type = 'table' AND name = '{table}' COLLATE NOCASE"
+        ),
+    )?;
+    Ok(text(sql.first().and_then(|r| r.first())).to_string())
+}
+
+/// The types of the columns of a view that are columns of tables, as they
+/// were written there; none for the others.
+fn declared(conn: &Arc<tc::Connection>, view: &View) -> Vec<Option<String>> {
+    /// `x` of `(x)`.
+    fn bare(e: &Expr) -> &Expr {
+        match e {
+            Expr::Parenthesized(one) if one.len() == 1 => bare(&one[0]),
+            _ => e,
+        }
+    }
+    if !view.select_stmt.body.compounds.is_empty() {
+        return Vec::new();
+    }
     let OneSelect::Select {
         columns,
         from: Some(from),
@@ -484,25 +525,31 @@ fn undeclared(conn: &Arc<tc::Connection>, view: &View) -> Vec<bool> {
     else {
         return Vec::new();
     };
-    let mut sources: Vec<(String, Vec<(String, bool)>)> = Vec::new();
+    let mut sources: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for t in std::iter::once(&from.select).chain(from.joins.iter().map(|j| &j.table)) {
         let SelectTable::Table(q, alias, _) = &**t else {
             return Vec::new();
         };
         let database = q.namespace.as_ref().map(Name::as_str);
-        let of = find_all(conn, database, |id, _| {
+        let of = find_all(conn, database, |id, database| {
             conn.with_schema(id, |s| {
                 let t = s.get_table(tc::NamespaceId::ROOT, q.name.as_str())?;
                 let of = t.columns().iter().filter(|c| !c.hidden());
-                Some(
-                    of.map(|c| (c.name.clone().unwrap_or_default(), c.ty_str.is_empty()))
-                        .collect::<Vec<_>>(),
-                )
+                let of: Vec<(String, String)> = of
+                    .map(|c| (c.name.clone().unwrap_or_default(), c.ty_str.clone()))
+                    .collect();
+                Some((compat::quoted(database), of))
             })
         });
-        let Some(of) = of else {
+        let Some((database, mut of)) = of else {
             return Vec::new();
         };
+        let sql = table_text(conn, &database, q.name.as_str()).unwrap_or_default();
+        for (name, kind) in texts::types(&sql) {
+            if let Some(c) = of.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+                c.1 = kind;
+            }
+        }
         let name = alias
             .as_ref()
             .map_or(q.name.as_str(), |a| a.name().as_str());
@@ -512,23 +559,27 @@ fn undeclared(conn: &Arc<tc::Connection>, view: &View) -> Vec<bool> {
     for c in columns {
         let (table, column) = match c {
             ResultColumn::Star => {
-                out.extend(sources.iter().flat_map(|(_, of)| of.iter().map(|c| c.1)));
+                out.extend(
+                    sources
+                        .iter()
+                        .flat_map(|(_, of)| of.iter().map(|c| Some(c.1.clone()))),
+                );
                 continue;
             }
             ResultColumn::TableStar(n) => {
                 let of = sources
                     .iter()
                     .filter(|(name, _)| name.eq_ignore_ascii_case(n.as_str()));
-                out.extend(of.flat_map(|(_, of)| of.iter().map(|c| c.1)));
+                out.extend(of.flat_map(|(_, of)| of.iter().map(|c| Some(c.1.clone()))));
                 continue;
             }
-            ResultColumn::Expr(e, _) => match &**e {
+            ResultColumn::Expr(e, _) => match bare(e) {
                 Expr::Id(n) => (None, n.as_str()),
                 Expr::Qualified(t, n) | Expr::DoublyQualified(_, t, n) => {
                     (Some(t.as_str()), n.as_str())
                 }
                 _ => {
-                    out.push(false);
+                    out.push(None);
                     continue;
                 }
             },
@@ -538,7 +589,7 @@ fn undeclared(conn: &Arc<tc::Connection>, view: &View) -> Vec<bool> {
             .filter(|(name, _)| table.is_none_or(|t| t.eq_ignore_ascii_case(name)))
             .flat_map(|(_, of)| of)
             .filter(|(name, _)| name.eq_ignore_ascii_case(column));
-        out.push(of.next().is_some_and(|c| c.1));
+        out.push(of.next().map(|c| c.1.clone()));
     }
     out
 }

@@ -1,0 +1,62 @@
+create table if not exists user(id integer primary key, name varchar(255), price NUMERIC(10, 2))
+create index if not exists i1 on user(name)
+CREATE INDEX IF NOT EXISTS i1 ON user ( name )
+create view if not exists v as select 1
+CREATE VIEW IF NOT EXISTS v AS SELECT 1
+create trigger if not exists tr after insert on user begin select 1; end
+select name, sql from sqlite_master order by name
+  ["i1", "CREATE INDEX i1 on user(name)"]
+  ["tr", "CREATE TRIGGER tr after insert on user begin select 1; end"]
+  ["user", "CREATE TABLE user(id integer primary key, name varchar(255), price NUMERIC(10, 2))"]
+  ["v", "CREATE VIEW v as select 1"]
+select sql from sqlite_master where name in ('user', 'i1') order by name
+  ["CREATE INDEX i1 on user(nick)"]
+  ["CREATE TABLE user(id integer primary key, nick varchar(255), price NUMERIC(10, 2), role varchar check (\"role\" in ('a', 'b')) not null default 'a')"]
+pragma table_info(user)
+  [0, "id", "INTEGER", 0, null, 1]
+  [1, "nick", "varchar(255)", 0, null, 0]
+  [2, "price", "NUMERIC(10, 2)", 0, null, 0]
+  [3, "role", "varchar", 1, "'a'", 0]
+create table w(a, b, c, primary key(b, a)) without rowid
+pragma index_info(sqlite_autoindex_w_1)
+  [0, 1, "b"]
+  [1, 0, "a"]
+pragma index_info(w)
+  [0, 1, "b"]
+  [1, 0, "a"]
+pragma index_info(user)
+select name from pragma_index_info('sqlite_autoindex_w_1')
+  ["b"]
+  ["a"]
+create table without(a) without rowid
+  SQLSTATE[HY000]: General error: 1 PRIMARY KEY missing on table without
+create table "w x"(a) without rowid
+  SQLSTATE[HY000]: General error: 1 PRIMARY KEY missing on table w x
+detach nosuch
+  SQLSTATE[HY000]: General error: 1 no such database: nosuch
+attach ':memory:' as main
+  SQLSTATE[HY000]: General error: 1 database main is already in use
+attach ':memory:' as x
+create table x.t(a)
+create view "a v" as select * from x.t
+  SQLSTATE[HY000]: General error: 1 view "a v" cannot reference objects in database x
+pragma locking_mode
+  ["normal"]
+pragma main.locking_mode
+  ["exclusive"]
+pragma locking_mode = normal
+  ["exclusive"]
+pragma locking_mode = exclusive
+  ["exclusive"]
+pragma locking_mode
+  ["exclusive"]
+pragma main.locking_mode = normal
+  ["exclusive"]
+pragma locking_mode
+  ["exclusive"]
+pragma locking_mode = normal
+  ["exclusive"]
+pragma locking_mode
+  ["normal"]
+pragma locking_mode = nosuch
+  ["normal"]
