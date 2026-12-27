@@ -1467,7 +1467,9 @@ pub(super) fn zend_ops_in_range(
     use crate::zend_op::{op, IS_CONST, IS_CV, IS_TMP_VAR, IS_VAR};
     const OP: u64 = size_of::<ZendOp>() as u64;
     const SLOT: u64 = size_of::<Value>() as u64;
-    const { assert!(OP.is_power_of_two() && SLOT.is_power_of_two()) };
+    // (For the remainders below to be masks. An op with a handler of 4 bytes
+    // has 28: right as well, by a multiplication.)
+    const { assert!(usize::BITS < 64 || (OP.is_power_of_two() && SLOT.is_power_of_two())) };
     let last = ops.len() as i64;
     // (Every op of every script a process compiles comes by here: offsets are
     // compared in bytes and without a sign, one below 0 being past any end.)
