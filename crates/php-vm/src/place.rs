@@ -1749,21 +1749,13 @@ impl Vm {
             std::hint::cold_path();
             return Err(self.walk_err(WalkErr::StringOffsetObject));
         };
-        let owner = take_string_owner();
-        let gone = || owner.as_ref().is_some_and(VariableOwner::gone);
         let s = self.to_zstr(&val.deref())?;
-        if gone() {
-            return Ok(Value::Null);
-        }
         let first = match s.as_bytes() {
             [] => ZStr::empty(),
             [c] => ZStr::from_byte(*c),
             [c, ..] => {
                 let c = *c;
                 self.warning("Only the first byte will be assigned to the string offset")?;
-                if gone() {
-                    return Ok(Value::Null);
-                }
                 ZStr::from_byte(c)
             }
         };
@@ -1925,6 +1917,7 @@ impl Vm {
     /// written by walking the same container again (`walk`) silently.
     fn finish_native(
         &mut self,
+        at: &Operand,
         step: Step,
         segs: &[RSeg],
         wop: WOp,
@@ -1940,6 +1933,9 @@ impl Vm {
         }
         if matches!(step, Step::Err(WalkErr::StringOffsetObject)) {
             return self.assign_string_offset_object(&wop, |vm, mut w| {
+                if at.gone() {
+                    return Ok(Value::Null);
+                }
                 let s = walk(segs, &mut w, &mut Vec::new());
                 vm.finish_step(s, segs, w)
             });
@@ -2010,7 +2006,7 @@ impl Vm {
         if changed {
             return Ok(Value::Null);
         }
-        self.finish_native(s, segs, w, appended, walk)
+        self.finish_native(at, s, segs, w, appended, walk)
     }
 
     /// Whether a write walk over `segs` doing `wop` runs live: an error
@@ -2176,10 +2172,6 @@ impl Vm {
             value,
             undef_value,
         } = p;
-        // Taken before anything of the script runs: it is this
-        // assignment's, not one's a handler makes.
-        let owner = take_string_owner();
-        let owner = owner.as_ref();
         let offset = if let Some(i) = dim.as_int() {
             i
         } else {
@@ -2190,7 +2182,7 @@ impl Vm {
             }
             let off = string_offset(&dim, &mut d, false);
             self.flush_diags(d)?;
-            if self.held_string_gone(owner, seg, &held, segs, walk) {
+            if self.held_string_gone(seg, &held, segs, walk) {
                 return Ok(Value::Null);
             }
             match off {
@@ -2220,7 +2212,7 @@ impl Vm {
                 Kind::Object(_) => self.to_zstr(&value)?.as_bytes().to_vec(),
                 _ => string_offset_value_bytes(&value),
             };
-            if self.held_string_gone(owner, seg, &held, segs, walk) {
+            if self.held_string_gone(seg, &held, segs, walk) {
                 return Ok(Value::Null);
             }
             bytes
@@ -2233,7 +2225,7 @@ impl Vm {
         };
         if bytes.len() > 1 {
             self.warning("Only the first byte will be assigned to the string offset")?;
-            if self.held_string_gone(owner, seg, &held, segs, walk) {
+            if self.held_string_gone(seg, &held, segs, walk) {
                 return Ok(Value::Null);
             }
         }
@@ -2258,15 +2250,11 @@ impl Vm {
     /// magic methods) it is taken as not freed.
     fn held_string_gone(
         &mut self,
-        owner: Option<&VariableOwner>,
         seg: usize,
         held: &ZStr,
         segs: &[RSeg],
         walk: &mut dyn FnMut(&[RSeg], &mut WOp, &mut Diags) -> Step,
     ) -> bool {
-        if owner.is_some_and(VariableOwner::gone) {
-            return true;
-        }
         if held.is_counted() {
             return held.refcount() == 1;
         }
@@ -3912,58 +3900,7 @@ pub(crate) mod propcache;
 #[cfg(test)]
 mod tests;
 
-/// What keeps the variable alive that a `ZEND_ASSIGN_DIM` writes a string
-/// offset of (`$a[0][$i] = 'b'`), or a `ZEND_ASSIGN_REF` a call's result to
-/// (`$a[0] = &f()`), when it is an array element or a property: an error
-/// handler or a `__toString()` the assignment runs can free the array or the
-/// object, or move its elements. (C may then read or write a freed zval; here
-/// the write is given up when the variable is gone, as C gives up one to a
-/// string that is.)
-#[derive(Debug)]
-pub(crate) enum VariableOwner {
-    /// The element, made a reference for the assignment. Two handles of it
-    /// are the assignment's own: this one and the one it writes through.
-    Element(php_runtime::TemporaryRef),
-    /// The same for one that was a reference already.
-    Reference(PhpRef),
-    /// The object whose declared property it is.
-    Object(php_runtime::Obj),
-}
-
-impl VariableOwner {
-    /// The variable, when it is a reference.
-    pub(crate) fn reference(&self) -> Option<&PhpRef> {
-        match self {
-            VariableOwner::Element(r) => Some(r.get()),
-            VariableOwner::Reference(r) => Some(r),
-            VariableOwner::Object(_) => None,
-        }
-    }
-
-    /// Whether nothing but the assignment holds the variable any more.
-    pub(crate) fn gone(&self) -> bool {
-        match self {
-            VariableOwner::Element(r) => r.get().refcount() <= 2,
-            VariableOwner::Reference(r) => r.refcount() <= 2,
-            VariableOwner::Object(o) => o.refcount() <= 1,
-        }
-    }
-}
-
-/// Sets the owner of the string the next walk assigns to, which takes it.
-pub(crate) fn set_string_owner(owner: Option<VariableOwner>) {
-    let old = STRING_OWNER.with(|o| o.replace(owner));
-    drop(old);
-}
-
-fn take_string_owner() -> Option<VariableOwner> {
-    STRING_OWNER.with(std::cell::RefCell::take)
-}
-
 thread_local! {
-    /// [`set_string_owner`].
-    static STRING_OWNER: std::cell::RefCell<Option<VariableOwner>> =
-        const { std::cell::RefCell::new(None) };
     /// The string the repeated walk of a string-offset assignment
     /// (`Vm::live_string_assign`) must find as the container of segment
     /// `.0`, set for that walk only.

@@ -85,6 +85,11 @@ impl Operand {
         }
     }
 
+    /// Whether the value was there when it was held and is no more.
+    pub(crate) fn gone(&self) -> bool {
+        self.find(ptr::null_mut()).is_none()
+    }
+
     /// [`find`](Self::find), and the operand pointed there (at nothing when
     /// the value is gone), for the ops that use it after this one.
     pub(crate) fn settle(&self, p: *mut Value) -> Option<*mut Value> {

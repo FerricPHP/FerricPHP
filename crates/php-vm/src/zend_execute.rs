@@ -2865,32 +2865,19 @@ unsafe fn fetch_dim_w_of_false<const T1: u8, const T2: u8, const RW: bool>(
     op1: *mut Value,
     c: *mut Value,
 ) -> Body {
-    // SAFETY: the caller's; `c`, when it is an element the handler may free,
-    // is replaced by a handle of its own.
+    // SAFETY: the caller's; `c` is looked for again after the handler ran.
     unsafe {
-        let owner = if T1 == IS_VAR {
-            variable_owner(ex, opline, c)
-        } else {
-            None
-        };
-        let mut own = Value::UNDEF;
-        let mut c = c;
-        if let Some(r) = owner.as_ref().and_then(|o| o.reference()) {
-            own = Value::Reference(r.clone());
-            c = &raw mut own;
-        }
+        let at = operand1::<T1>(ex, opline);
+        at.hold(vm);
         let array = php_runtime::ZArray::new_mutable(8, false);
         php_runtime::Slot::from_mut(&mut *zval_deref(c)).set(Value::Array(array.clone()));
         let raised = vm.raise(
             crate::errors::level::DEPRECATED,
             "Automatic conversion of false to array is deprecated",
         );
-        let freed = array.refcount() == 1
-            || owner
-                .as_ref()
-                .is_some_and(crate::place::VariableOwner::gone);
+        let now = at.settle(c).filter(|_| array.refcount() > 1);
         drop(array);
-        let r = if freed {
+        let Some(c) = now else {
             if !RW && (*opline).extended_value == 1 {
                 vm.zend_dim_obj = None;
             }
@@ -2904,30 +2891,26 @@ unsafe fn fetch_dim_w_of_false<const T1: u8, const T2: u8, const RW: bool>(
             if T2 != IS_UNUSED {
                 free_op::<T2>(operand::<T2>(ex, opline, (*opline).op2));
             }
-            raised.map(|()| Flow::Next(opline.add(1)))
-        } else {
-            match raised {
-                Ok(()) => fetch_dim_w_body::<T1, T2, RW>(vm, ex, opline, op1, c),
-                // (With the exception pending, an undefined key makes no
-                // element.)
-                Err(t)
-                    if RW
-                        || (T2 == IS_CV
-                            && (*operand::<T2>(ex, opline, (*opline).op2)).is_undef()) =>
-                {
-                    ptr::write(ex_var(ex, (*opline).result), Value::Null);
-                    if T2 != IS_UNUSED {
-                        free_op::<T2>(operand::<T2>(ex, opline, (*opline).op2));
-                    }
-                    Err(t)
-                }
-                Err(t) => Err(vm.go_on_after_throw(t, |vm| {
-                    fetch_dim_w_body::<T1, T2, RW>(vm, ex, opline, op1, c)
-                })),
-            }
+            return raised.map(|()| Flow::Next(opline.add(1)));
         };
-        drop(own);
-        r
+        match raised {
+            Ok(()) => fetch_dim_w_body::<T1, T2, RW>(vm, ex, opline, op1, c),
+            // (With the exception pending, an undefined key makes no
+            // element.)
+            Err(t)
+                if RW
+                    || (T2 == IS_CV && (*operand::<T2>(ex, opline, (*opline).op2)).is_undef()) =>
+            {
+                ptr::write(ex_var(ex, (*opline).result), Value::Null);
+                if T2 != IS_UNUSED {
+                    free_op::<T2>(operand::<T2>(ex, opline, (*opline).op2));
+                }
+                Err(t)
+            }
+            Err(t) => Err(vm.go_on_after_throw(t, |vm| {
+                fetch_dim_w_body::<T1, T2, RW>(vm, ex, opline, op1, c)
+            })),
+        }
     }
 }
 
@@ -4659,7 +4642,7 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
-    c: *mut Value,
+    mut c: *mut Value,
 ) -> Body {
     // SAFETY: the op's operands, its `OP_DATA`'s, and result slot.
     unsafe {
@@ -4841,7 +4824,9 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
             (*vp).deref()
         };
         if undef_data && T2 == IS_UNUSED {
-            if let Some(flow) = assign_dim_append_undef(vm, ex, opline, c)? {
+            if let Some(flow) =
+                assign_dim_append_undef(vm, ex, opline, &operand1::<T1>(ex, opline), c)?
+            {
                 return Ok(flow);
             }
         }
@@ -4857,22 +4842,6 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
                 _ => None,
             }
         };
-        // Such a string in an array or object, which what the assignment
-        // runs may free: kept alive, `c` then a handle of its own.
-        let mut own = Value::UNDEF;
-        let mut c = c;
-        let owner = if T1 == IS_VAR
-            && held.is_some()
-            && !assigns_offset_quietly::<T2>(vm, ex, opline, &value, undef_data)
-        {
-            variable_owner(ex, opline, c)
-        } else {
-            None
-        };
-        if let Some(r) = owner.as_ref().and_then(|o| o.reference()) {
-            own = Value::Reference(r.clone());
-            c = &raw mut own;
-        }
         // An undefined variable offset of a container that is not a
         // string: read by the walk once it has the container (a `false`
         // container's deprecation first), with `OP_DATA` after it.
@@ -4902,10 +4871,12 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
                 (*t).set_extra(STR_OFFSET_HELD);
                 orig
             });
+            let at = operand1::<T1>(ex, opline);
             let warned = (|| -> VmResult<Value> {
                 if undef_dim && held.is_none() && !by_ref_data {
                     pending_dim = Some(cv_name(ex, (*opline).op2));
                 } else if undef_dim {
+                    at.hold(vm);
                     zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
                 }
                 Ok(match (&held, d.kind()) {
@@ -4923,22 +4894,24 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
                             php_runtime::Kind::Bool(true) => 1,
                             _ => 0,
                         };
+                        at.hold(vm);
                         vm.error(crate::errors::level::WARNING, "String offset cast occurred")?;
                         Value::Int(off)
                     }
                     _ => d,
                 })
             })();
+            let now = at.settle(c);
             if let (Some(s), Some(orig)) = (&held, mark) {
-                let t = zval_deref(c);
-                let still = !owner
-                    .as_ref()
-                    .is_some_and(crate::place::VariableOwner::gone)
-                    && (*t).extra() == STR_OFFSET_HELD
-                    && matches!((*t).kind(), php_runtime::Kind::Str(c) if ZStr::ptr_eq(c, s));
-                if still {
-                    (*t).set_extra(orig);
-                }
+                let still = now.is_some_and(|c| {
+                    let t = zval_deref(c);
+                    let still = (*t).extra() == STR_OFFSET_HELD
+                        && matches!((*t).kind(), php_runtime::Kind::Str(c) if ZStr::ptr_eq(c, s));
+                    if still {
+                        (*t).set_extra(orig);
+                    }
+                    still
+                });
                 // (`GC_DELREF(s) == 0`: the result `null`, before the
                 // exception's return.)
                 if !still {
@@ -4950,7 +4923,16 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
                     return Ok(Flow::Next(opline.add(2)));
                 }
             }
-            crate::place::RSeg::Dim(warned?)
+            let d = warned?;
+            // (The container went while an undefined variable was reported.)
+            let Some(now) = now else {
+                if (*opline).result_type != IS_UNUSED {
+                    ptr::write(ex_var(ex, (*opline).result), Value::Null);
+                }
+                return Ok(Flow::Next(opline.add(2)));
+            };
+            c = now;
+            crate::place::RSeg::Dim(d)
         };
         drop(held);
         let pending_value =
@@ -4974,13 +4956,9 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
         } else {
             None
         };
-        let has_owner = owner.is_some();
-        if has_owner {
-            crate::place::set_string_owner(owner);
-        }
         let r = if let Some(src) = deferred {
             drop(value);
-            vm.descend_slot_deref(slot, std::slice::from_ref(&seg), src)
+            vm.descend_slot_deref(slot, std::slice::from_ref(&seg), src)?
         } else if pending_dim.is_some() || pending_value.is_some() {
             vm.zend_walk_slot(
                 &operand1::<T1>(ex, opline),
@@ -4989,19 +4967,15 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
                 pending_dim.map(|n| (0, n)),
                 pending_value,
                 crate::place::WOp::Assign(value),
-            )
+            )?
         } else {
-            vm.descend_slot(
+            vm.descend_operand(
+                &operand1::<T1>(ex, opline),
                 slot,
                 std::slice::from_ref(&seg),
                 crate::place::WOp::Assign(value),
-            )
+            )?
         };
-        if has_owner {
-            crate::place::set_string_owner(None);
-            drop(own);
-        }
-        let r = r?;
         if (*opline).result_type != IS_UNUSED {
             ptr::write(ex_var(ex, (*opline).result), r);
         } else {
@@ -5013,115 +4987,6 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
         // the next interrupt check.)
         poll_destructors(vm)?;
         Ok(Flow::Next(opline.add(2)))
-    }
-}
-
-/// Whether the string offset assignment `opline` cannot run any of the
-/// script's code: an int offset and a one-byte value raise nothing, and
-/// without an error handler or an output callback (the message may flush the
-/// buffer) only an object's `__toString()` runs.
-unsafe fn assigns_offset_quietly<const T2: u8>(
-    vm: &Vm,
-    ex: *mut ExecuteData,
-    opline: *const ZendOp,
-    value: &Value,
-    undef_data: bool,
-) -> bool {
-    if matches!(value.kind(), php_runtime::Kind::Object(_)) {
-        return false;
-    }
-    if vm.error_handlers.is_empty() && vm.output.level() == 0 {
-        return true;
-    }
-    // SAFETY: the op's operand.
-    let d = unsafe { zval_deref(operand::<T2>(ex, opline, (*opline).op2)) };
-    // SAFETY: as above; an undefined variable is not an int.
-    let int = unsafe { (*d).ty() } == ty::LONG;
-    int && !undef_data && matches!(value.kind(), php_runtime::Kind::Str(s) if s.len() == 1)
-}
-
-/// What to keep while `c`, the variable a fetch for writing gave `opline`
-/// (`IS_VAR`), or an offset of the string in it, is assigned to: see
-/// [`VariableOwner`](crate::place::VariableOwner). `None` for a variable
-/// nothing the script does can free (a static property, a compiled variable,
-/// a temporary).
-///
-/// # Safety
-/// `c` is the live container operand of `opline`, run by `ex`.
-#[cold]
-#[inline(never)]
-#[allow(clippy::cast_ptr_alignment)] // a frame on C's ops: `func` is its op array
-unsafe fn variable_owner(
-    ex: *mut ExecuteData,
-    opline: *const ZendOp,
-    c: *mut Value,
-) -> Option<crate::place::VariableOwner> {
-    use crate::place::VariableOwner;
-    // SAFETY: the caller's; the ops before `opline` are in its block.
-    unsafe {
-        let var = (*opline).op1;
-        if ptr::eq(c, ex_var(ex, var)) {
-            return None;
-        }
-        // A compiled variable (`$GLOBALS['x']`, `$$x`): in a frame, which
-        // outlives the op.
-        let mut f = ex;
-        while !f.is_null() {
-            let func = (*f).func;
-            if !func.is_null() && *func == ZEND_USER_FUNCTION {
-                let first = ExecuteData::var_num(f, 0);
-                let cvs = (*func.cast::<OpArray>()).last_var as usize;
-                if (first..first.wrapping_add(cvs)).contains(&c) {
-                    return None;
-                }
-            }
-            f = (*f).prev_execute_data;
-        }
-        if let Some(r) = (*c).as_php_ref() {
-            // (One nothing else holds is a plain element to the script.)
-            let lone = r.refcount() == 1;
-            let r = r.clone();
-            return Some(if lone {
-                VariableOwner::Element(php_runtime::TemporaryRef::new(r))
-            } else {
-                VariableOwner::Reference(r)
-            });
-        }
-        // The fetch that made the operand.
-        let ops = (*(*ex).func.cast::<OpArray>()).block.ops().as_ptr();
-        let mut at = opline;
-        let mut fetch = op::NOP;
-        while at > ops {
-            at = at.sub(1);
-            if (*at).result_type == IS_VAR && (*at).result == var {
-                fetch = (*at).opcode;
-                break;
-            }
-        }
-        match fetch {
-            op::FETCH_STATIC_PROP_W | op::FETCH_STATIC_PROP_RW | op::FETCH_STATIC_PROP_FUNC_ARG => {
-                return None
-            }
-            op::FETCH_OBJ_W | op::FETCH_OBJ_RW | op::FETCH_OBJ_FUNC_ARG => {
-                // A declared property's place lasts as long as its object,
-                // and may have a type: no reference is made of it. The
-                // fetch may not have kept the object, so the one whose
-                // place it is is looked for.
-                let holds = |o: &php_runtime::Obj| crate::object::data(o).slots.contains(c);
-                if let Some(o) = frame_this(ex).filter(|o| holds(o)) {
-                    return Some(VariableOwner::Object(o.clone()));
-                }
-                let found = (0..crate::object::store_len())
-                    .filter_map(crate::object::live_obj_at)
-                    .find(holds);
-                if let Some(o) = found {
-                    return Some(VariableOwner::Object(o));
-                }
-            }
-            _ => {}
-        }
-        let r = php_runtime::Slot::from_mut(&mut *c).make_ref();
-        Some(VariableOwner::Element(php_runtime::TemporaryRef::new(r)))
     }
 }
 
@@ -5224,7 +5089,8 @@ unsafe fn assign_dim_append_undef(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
-    c: *mut Value,
+    at: &Operand,
+    mut c: *mut Value,
 ) -> VmResult<Option<Flow>> {
     // SAFETY: the op's operands, its `OP_DATA`'s and result slot; `c` the
     // container's live slot.
@@ -5253,12 +5119,15 @@ unsafe fn assign_dim_append_undef(
                 php_runtime::Slot::from_mut(&mut *target).set(Value::Array(a));
                 if was_false {
                     let held = (*target).as_array().cloned();
+                    at.hold(vm);
                     let r = vm.raise(
                         crate::errors::level::DEPRECATED,
                         "Automatic conversion of false to array is deprecated",
                     );
-                    let alone = held.as_ref().is_some_and(|h| h.refcount() == 1);
+                    let now = at.settle(c);
+                    let alone = now.is_none() || held.as_ref().is_some_and(|h| h.refcount() == 1);
                     drop(held);
+                    c = now.unwrap_or(c);
                     match r {
                         Ok(()) if alone => return Ok(done(ex)),
                         Ok(()) => {}
@@ -5290,12 +5159,17 @@ unsafe fn assign_dim_append_undef(
         let Some(held) = (*target).as_array().cloned() else {
             return Ok(None);
         };
+        at.hold(vm);
         let r = zval_undefined_cv(vm, ex, opline, (*data).op1);
         if matches!(r, Err(ref t) if !matches!(t, Throw::Exception(_))) {
             return r.map(|()| None);
         }
         let alone = held.refcount() == 1;
         drop(held);
+        let Some(c) = at.settle(c) else {
+            r?;
+            return Ok(done(ex));
+        };
         // (The handler may have put something else in the variable: the
         // value goes to an array still there.)
         let target = zval_deref(c);
@@ -14729,33 +14603,20 @@ unsafe fn zend_assign_ref_handler<const T1: u8, const T2: u8>(
         if T2 == IS_VAR && (*opline).extended_value == 1 && !(*value_ptr).is_reference() {
             // `zend_wrong_assign_to_variable_reference`: a call's result that
             // is no reference: the notice, then an assignment by value.
-            // (The notice's handler may free an array element or move it.)
-            let owner = if T1 == IS_VAR {
-                variable_owner(ex, opline, variable_ptr)
-            } else {
-                None
-            };
-            let own = owner.as_ref().and_then(|o| o.reference()).cloned();
-            let raised = vm.error(
-                crate::errors::level::NOTICE,
-                "Only variables should be assigned by reference",
-            );
+            let raised = beside_op1::<T1, _>(vm, ex, opline, |vm| {
+                vm.error(
+                    crate::errors::level::NOTICE,
+                    "Only variables should be assigned by reference",
+                )
+            });
             let v = zval_take(value_ptr);
             free_var_ptr(op2);
             if let Err(t) = raised {
-                // (A freed element first, then `FREE_OP2()`.)
-                drop((own, owner));
                 zval_ptr_dtor(v);
                 return Err(t);
             }
-            let r = if owner
-                .as_ref()
-                .is_some_and(crate::place::VariableOwner::gone)
-            {
-                Ok(v)
-            } else if let Some(rf) = own {
-                vm.assign_ref(&rf, v)
-            } else if let php_runtime::Kind::Reference(rf) = (*variable_ptr).kind() {
+            let variable_ptr = assign_target::<T1>(ex, opline);
+            let r = if let php_runtime::Kind::Reference(rf) = (*variable_ptr).kind() {
                 let rf = rf.clone();
                 vm.assign_ref(&rf, v)
             } else {

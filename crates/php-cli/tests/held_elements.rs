@@ -105,6 +105,7 @@ fn code_that_takes_the_container_away_harms_nothing_else() {
         r#"grown pre: "a-c" | {"k":"a-c","l":1,"m":2}"#,
         r#"grown list: "a-c" | ["a-c",1,2]"#,
         r#"grown proxy: "abd" | "#,
+        r#"grown call by reference: 5 | {"k":{"k":5,"l":1,"m":2},"l":1,"m":2}"#,
         r#"grown property undefined: null | {"k":{"k":null,"l":1},"l":1,"m":2}"#,
         r#"grown property named: 5 | {"k":{"k":"abc","l":1,"ts":5},"l":1,"m":2}"#,
         r#"grown append: "abcts" | {"k":{"k":"abcts","l":1,"m":2},"l":1,"m":2}"#,
@@ -201,7 +202,11 @@ $a = ['k' => ['k' => 5], 'l' => 1]; show('add undefined', $a['k']['k'] += $undef
 $a = ['k' => ['k' => 5.5], 'l' => 1]; show('modulo', $a['k']['k'] %= 2);
 $a = ['k' => ['k' => 5], 'l' => 1]; show('undefined key', $a['k'][$undefined] = 1);
 $a = ['k' => ['k' => 5], 'l' => 1]; show('null key', $a['k'][null]['x'] = 1);
+$a = ['k' => 'abcdef', 'l' => 1]; show('offset', $a['k'][1.5] = 'Z');
+$a = ['k' => 'abcdef', 'l' => 1]; show('offset two', $a['k'][1] = 'ZZ');
 $a = ['k' => false, 'l' => 1]; show('false', $a['k']['n'] = 1);
+$a = ['k' => false, 'l' => 1]; show('false append', $a['k'][] = $undefined);
+$a = ['k' => null, 'l' => 1]; show('append undefined', $a['k'][] = $undefined);
 $a = ['k' => ['k' => 5, '' => 6], 'l' => 1]; unset($a['k'][$undefined]); show('unset undefined', 0);
 $a = ['k' => new Box, 'l' => 1]; show('property undefined', $a['k']->k = $undefined);
 $a = ['k' => new Box, 'l' => 1]; show('property named', $a['k']->{new Text} = 5);
@@ -211,6 +216,7 @@ $a = ['k' => new Box, 'l' => 1]; show('property named inside', $a['k']->{new Tex
 $a = ['k' => new Box, 'l' => 1]; $v = 5; $a['k']->{new Text} = &$v; $v = 6; show('property named reference', $v); unset($v);
 $a = ['k' => new Box, 'l' => 1]; $a['k']->ts = [5, 6]; unset($a['k']->{new Text}[0]); show('property named unset', 0);
 function value() { return 5; }
+$a = ['k' => ['k' => 1], 'l' => 1]; show('call by reference', $a['k']['k'] = &value());
 
 function &text(&$a): string { return $a['k']; }
 function &whole(&$a): int { return $a['k']; }
@@ -262,7 +268,11 @@ add undefined: 5 {"k":{"k":5},"l":1,"beside":1} {"k":{"k":5},"l":1}
 modulo: 1 {"k":{"k":1},"l":1,"beside":1} {"k":{"k":5.5},"l":1}
 undefined key: 1 {"k":{"k":5,"":1},"l":1,"beside":1} {"k":{"k":5},"l":1} {"k":{"k":5},"l":1,"beside":1}
 null key: 1 {"k":{"k":5,"":{"x":1}},"l":1,"beside":1} {"k":{"k":5},"l":1}
+offset: "Z" {"k":"aZcdef","l":1,"beside":1} {"k":"abcdef","l":1}
+offset two: "Z" {"k":"aZcdef","l":1,"beside":1} {"k":"abcdef","l":1}
 false: 1 {"k":{"n":1},"l":1,"beside":1} {"k":[],"l":1}
+false append: null {"k":[null],"l":1,"beside":1} {"k":[],"l":1} {"k":[],"l":1,"beside":1}
+append undefined: null {"k":[null],"l":1,"beside":1} {"k":[],"l":1}
 unset undefined: 0 {"k":{"k":5},"l":1,"beside":1} {"k":{"k":5,"":6},"l":1}
 property undefined: null {"k":{"list":null,"k":null,"s":"x","n":5},"l":1,"beside":1} {"k":{"list":null,"k":"a-b","s":"x","n":5},"l":1}
 property named: 5 {"k":{"list":null,"k":"a-b","s":"x","n":5,"ts":5},"l":1,"beside":1} {"k":{"list":null,"k":"a-b","s":"x","n":5},"l":1}
@@ -271,6 +281,7 @@ property named up: 5 {"k":{"list":null,"k":"a-b","s":"x","n":5,"ts":6},"l":1,"be
 property named inside: 5 {"k":{"list":null,"k":"a-b","s":"x","n":5,"ts":{"x":5}},"l":1,"beside":1} {"k":{"list":null,"k":"a-b","s":"x","n":5},"l":1}
 property named reference: 6 {"k":{"list":null,"k":"a-b","s":"x","n":5,"ts":6},"l":1,"beside":1} {"k":{"list":null,"k":"a-b","s":"x","n":5},"l":1}
 property named unset: 0 {"k":{"list":null,"k":"a-b","s":"x","n":5,"ts":{"1":6}},"l":1,"beside":1} {"k":{"list":null,"k":"a-b","s":"x","n":5,"ts":[5,6]},"l":1}
+call by reference: 5 {"k":{"k":5},"l":1,"beside":1} {"k":{"k":1},"l":1}
 return text: "ts" {"k":"ts","l":1,"beside":1} {"k":{},"l":1}
 bound: "new" {"k":"new","l":1,"beside":1} 
 return whole: 5 {"k":5,"l":1,"beside":1} {"k":5.5,"l":1}
@@ -383,7 +394,11 @@ foreach (['freed', 'unset', 'emptied', 'grown'] as $way) {
     $a = named(named(5)); show('undefined key', function () { global $a; return $a['k'][$undefined] = 1; });
     $a = named(named(named(5))); show('undefined key inside', function () { global $a; return $a['k'][$undefined]['k'] = 1; });
     $a = named(row(named('a-b'))); show('two', function () { global $a; return ++$a['k'][0.5]['k']; });
+    $a = named('abcdef'); show('offset', function () { global $a; return $a['k'][1.5] = 'Z'; });
+    $a = named('abcdef'); show('offset two', function () { global $a; return $a['k'][1] = 'ZZ'; });
     $a = named(false); show('false', function () { global $a; return $a['k']['n'] = 1; });
+    $a = named(false); show('false append', function () { global $a; return $a['k'][] = $undefined; });
+    $a = named(null); show('append undefined', function () { global $a; return $a['k'][] = $undefined; });
     $a = named(new Last); show('old value', function () { global $a; return $a['k'] = 5; });
     $a = named(named(new Last)); show('old value inside', function () { global $a; return $a['k']['k'] = 5; });
     $a = named(new Text); show('return text', function () { global $a; $r = &text($a); return $r; });
@@ -409,6 +424,7 @@ foreach (['freed', 'unset', 'emptied', 'grown'] as $way) {
     $a = named(box('abc')); $v = 5; show('property named reference', function () { global $a, $v; $a['k']->{new Text} = &$v; });
     $a = named(box(named(5))); show('property named unset', function () { global $a; unset($a['k']->{new Text}['x']); });
     $a = named(box(box('abc'))); show('object in a property', function () { global $a; return $a['k']->k->k = $undefined; });
+    $a = named(named(5)); show('call by reference', function () { global $a; return $a['k']['k'] = &value(); });
     $a = 'a-b'; show('by name', function () { $n = 'a'; return [++$GLOBALS[$n]]; });
     $a = 'abc'; show('by name append', function () { $n = 'a'; return $GLOBALS[$n] .= new Text; });
 }
