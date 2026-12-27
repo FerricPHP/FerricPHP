@@ -999,7 +999,8 @@ mod tests {
         let c = Conn::default();
         let sql = b"delete from \"main\".sqlite_master where type in ('view');";
         assert_eq!(schema_delete(&c, sql), None);
-        assert_eq!(run(&c, "PRAGMA writable_schema = 1"), None);
+        let made = run(&c, "PRAGMA writable_schema = 1").map(|(made, _)| made);
+        assert_eq!(made, Some(Instead::Sql(NOTHING.to_string())));
         assert_eq!(
             schema_delete(&c, sql),
             Some((
