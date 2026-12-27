@@ -1,0 +1,40 @@
+create table t(id integer primary key autoincrement, 'single...
+select sql from sqlite_schema where name = 't'
+  ["CREATE TABLE t(id integer primary key autoincrement, 'single_''quotes' integer, \"double_\"\"quotes\" integer, `tick_``quotes` integer, [bracket_[quotes] integer, foo integer, bar integer, constraint 'single_''quotes_idx' unique ('single_''quotes')\nconstraint \"double_\"\"quotes_idx\" unique (\"double_\"\"quotes\"), constraint `tick_``quotes_idx` unique (`tick_``quotes`)\nCONSTRAINT [bracket_[quotes_idx] UNIQUE ([bracket_[quotes]), constraint both unique(foo, 'bar'))"]
+pragma index_list(t)
+  [0, "sqlite_autoindex_t_5", 1, "u", 0]
+  [1, "sqlite_autoindex_t_4", 1, "u", 0]
+  [2, "sqlite_autoindex_t_3", 1, "u", 0]
+  [3, "sqlite_autoindex_t_2", 1, "u", 0]
+  [4, "sqlite_autoindex_t_1", 1, "u", 0]
+pragma index_info(sqlite_autoindex_t_1)
+  [0, 1, "single_'quotes"]
+pragma index_info(sqlite_autoindex_t_2)
+  [0, 2, "double_\"quotes"]
+pragma index_xinfo(sqlite_autoindex_t_5)
+  [0, 5, "foo", 0, "BINARY", 1]
+  [1, 6, "bar", 0, "BINARY", 1]
+  [2, -1, null, 0, "BINARY", 0]
+pragma table_info(t)
+  [0, "id", "INTEGER", 0, null, 1]
+  [1, "single_'quotes", "INTEGER", 0, null, 0]
+  [2, "double_\"quotes", "INTEGER", 0, null, 0]
+  [3, "tick_`quotes", "INTEGER", 0, null, 0]
+  [4, "bracket_[quotes", "INTEGER", 0, null, 0]
+  [5, "foo", "INTEGER", 0, null, 0]
+  [6, "bar", "INTEGER", 0, null, 0]
+insert into t('single_''quotes', foo, bar) values(1, 2, 3)
+insert into t('single_''quotes') values(1)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.single_'quotes
+insert into t(foo, bar) values(2, 3)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.foo, t.bar
+create unique index 'i''x' on t('foo')
+select name, sql from sqlite_schema where name like 'i%'
+  ["i'x", "CREATE UNIQUE INDEX 'i''x' on t('foo')"]
+pragma index_info('i''x')
+  [0, 5, "foo"]
+create table k(a int, 'b''c' int, constraint 'f''k' foreign key('b''c') references t('single_''quotes'))
+pragma foreign_key_list(k)
+  [0, 0, "t", "b'c", "single_'quotes", "NO ACTION", "NO ACTION", "NONE"]
+select sql from sqlite_schema where name = 'k'
+  ["CREATE TABLE k(a int, 'b''c' int, constraint 'f''k' foreign key('b''c') references t('single_''quotes'))"]

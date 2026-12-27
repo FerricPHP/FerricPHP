@@ -106,6 +106,7 @@ gaps! {
     collation_distinct,
     collation_not_used,
     collation_inside,
+    order_of_joins,
     #[ignore = "no databases in UTF-16"]
     utf16_database,
     long_conditions,
@@ -130,6 +131,8 @@ gaps! {
     one_transaction,
     default_values_text,
     index_column_names,
+    quotes_in_constraints,
+    foreign_key_names,
     view_column_types,
     names_of_columns,
     schema_words,

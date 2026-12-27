@@ -1,0 +1,31 @@
+create table "Par Ent"("C_id_1" int, C_Id_2 int, unique("C_id_1", C_Id_2))
+create table Kid(ID integer primary key, "A b" int reference...
+pragma foreign_key_list(Kid)
+  [0, 0, "Par Ent", "d", "C_id_1", "NO ACTION", "NO ACTION", "NONE"]
+  [1, 0, "Par Ent", "d", "c_ID_1", "CASCADE", "RESTRICT", "NONE"]
+  [1, 1, "Par Ent", "e", "C_Id_2", "CASCADE", "RESTRICT", "NONE"]
+  [2, 0, "PARent", "c", null, "NO ACTION", "SET NULL", "NONE"]
+  [3, 0, "Par Ent", "A b", "C_id_1", "NO ACTION", "NO ACTION", "NONE"]
+select "table", "from", "to" from pragma_foreign_key_list('kid') order by id desc
+  ["Par Ent", "A b", "C_id_1"]
+  ["PARent", "c", null]
+  ["Par Ent", "d", "c_ID_1"]
+  ["Par Ent", "e", "C_Id_2"]
+  ["Par Ent", "d", "C_id_1"]
+alter table "Par Ent" rename column "C_id_1" to NewOne
+pragma foreign_key_list(kid)
+  [0, 0, "Par Ent", "d", "NewOne", "NO ACTION", "NO ACTION", "NONE"]
+  [1, 0, "Par Ent", "d", "NewOne", "CASCADE", "RESTRICT", "NONE"]
+  [1, 1, "Par Ent", "e", "C_Id_2", "CASCADE", "RESTRICT", "NONE"]
+  [2, 0, "PARent", "c", null, "NO ACTION", "SET NULL", "NONE"]
+  [3, 0, "Par Ent", "A b", "NewOne", "NO ACTION", "NO ACTION", "NONE"]
+create temp table T(a references X(Yy))
+pragma temp.foreign_key_list(t)
+  [0, 0, "X", "a", "Yy", "NO ACTION", "NO ACTION", "NONE"]
+pragma foreign_key_list(nosuch)
+attach ':memory:' as o
+create table o.K2(a references X(ZZ))
+pragma foreign_key_list(k2)
+  [0, 0, "X", "a", "ZZ", "NO ACTION", "NO ACTION", "NONE"]
+pragma o.foreign_key_list('K2')
+  [0, 0, "X", "a", "ZZ", "NO ACTION", "NO ACTION", "NONE"]

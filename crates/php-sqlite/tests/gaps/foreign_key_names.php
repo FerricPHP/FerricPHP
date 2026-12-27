@@ -1,0 +1,5 @@
+<?php // PRAGMA foreign_key_list names the columns of the other table as the constraint does.
+require __DIR__ . '/ask.php';
+$d = new PDO('sqlite::memory:');
+ask($d, 'create table "Par Ent"("C_id_1" int, C_Id_2 int, unique("C_id_1", C_Id_2))', 'create table Kid(ID integer primary key, "A b" int references "Par Ent"("C_id_1"), c int constraint x references PARent on delete set null, d int, e int, constraint fk foreign key (D, "E") references "Par Ent"(c_ID_1, "C_Id_2") on update cascade on delete restrict deferrable initially deferred, foreign key(D) references [Par Ent](\'C_id_1\'))',
+ 'pragma foreign_key_list(Kid)', "select \"table\", \"from\", \"to\" from pragma_foreign_key_list('kid') order by id desc", 'alter table "Par Ent" rename column "C_id_1" to NewOne', 'pragma foreign_key_list(kid)', 'create temp table T(a references X(Yy))', 'pragma temp.foreign_key_list(t)', 'pragma foreign_key_list(nosuch)', 'attach \':memory:\' as o', 'create table o.K2(a references X(ZZ))', 'pragma foreign_key_list(k2)', 'pragma o.foreign_key_list(\'K2\')');

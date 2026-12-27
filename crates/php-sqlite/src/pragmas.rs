@@ -7,7 +7,7 @@
 
 use crate::dialect::{self, find_all, COMPILE_OPTIONS};
 use crate::ffi::step_blocking;
-use crate::{compat, texts};
+use crate::{compat, rewrite, texts};
 use std::sync::{Arc, OnceLock};
 use turso_core as tc;
 use turso_core::ast::{Expr, Name, OneSelect, ResultColumn, SelectTable};
@@ -447,6 +447,25 @@ fn rows(
                     .find(|c| c.eq_ignore_ascii_case(text(Some(cell))));
                 if let Some(name) = own.cloned() {
                     *cell = Value::build_text(name);
+                }
+            }
+            // The engine has the names of the other table in lower case.
+            if rows.iter().any(|r| !matches!(r.get(4), Some(Value::Null))) {
+                let keys = rewrite::foreign_columns(&table_text(conn, &database, &table)?);
+                let number = |v: Option<&Value>| match v {
+                    Some(Value::Numeric(Numeric::Integer(i))) => usize::try_from(*i).ok(),
+                    _ => None,
+                };
+                for row in &mut rows {
+                    let written = number(row.first())
+                        .and_then(|key| keys.get(key))
+                        .zip(number(row.get(1)))
+                        .and_then(|(names, at)| names.get(at));
+                    if let (Some(name), Some(cell)) = (written, row.get_mut(4)) {
+                        if name.eq_ignore_ascii_case(text(Some(cell))) {
+                            *cell = Value::build_text(name.clone());
+                        }
+                    }
                 }
             }
         }
