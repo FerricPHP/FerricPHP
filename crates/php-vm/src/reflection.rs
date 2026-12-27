@@ -311,6 +311,26 @@ pub(crate) enum Refl {
     Constant(ConstRef),
 }
 
+impl Refl {
+    /// Whether the state holds an object (`intern->obj`), the one thing its
+    /// `get_gc` reports ([`crate::gc::traverse`]).
+    #[inline]
+    pub(crate) fn holds_object(&self) -> bool {
+        match self {
+            Refl::Class { obj, .. } => obj.is_some(),
+            Refl::Function(f) | Refl::Param { f, .. } => f.closure.is_some(),
+            Refl::Generator(..) | Refl::Fiber(_) => true,
+            Refl::Prop(_)
+            | Refl::Const { .. }
+            | Refl::Type { .. }
+            | Refl::Attr(_)
+            | Refl::Extension(_)
+            | Refl::Reference(_)
+            | Refl::Constant(_) => false,
+        }
+    }
+}
+
 /// The reflection state of an object, if initialized.
 /// The array a reflection getter returns: php-src's shared empty array
 /// (`RETURN_EMPTY_ARRAY`) when there is nothing to list, else `t`.

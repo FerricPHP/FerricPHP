@@ -56,15 +56,49 @@ const SAFE: [u8; 256] = {
 /// `urlencode()` no space), so that the caller can return its argument.
 #[must_use]
 pub fn url_encoded_len(s: &[u8], raw: bool) -> Option<usize> {
-    let mask = if raw { 2 } else { 1 };
-    // The passed-through prefix (often the whole string) in a tight scan,
-    // then the escapes counted in the rest.
-    let first = s.iter().position(|&c| SAFE[usize::from(c)] & mask == 0)?;
-    let escaped = s[first..]
-        .iter()
-        .filter(|&&c| SAFE[usize::from(c)] & mask == 0 && (raw || c != b' '))
-        .count();
-    Some(s.len() + escaped * 2)
+    let (changed, spaces) = if raw {
+        count_changed::<true>(s)
+    } else {
+        count_changed::<false>(s)
+    };
+    // (`urlencode()` turns a space into one byte.)
+    (changed != 0).then(|| s.len() + (changed - spaces) * 2)
+}
+
+/// [`SAFE`] by comparisons alone, for loops the compiler makes vector code
+/// of: whether `rawurlencode()` (`RAW`) or `urlencode()` keeps `c`.
+#[inline(always)]
+#[allow(clippy::inline_always)] // part of the loops over fixed blocks below
+const fn keeps<const RAW: bool>(c: u8) -> bool {
+    // (`|`, not `||`: no branches.)
+    ((c | 0x20).wrapping_sub(b'a') < 26)
+        | (c.wrapping_sub(b'0') < 10)
+        | (c == b'-')
+        | (c == b'.')
+        | (c == b'_')
+        | (RAW & (c == b'~'))
+}
+
+/// How many bytes of `s` do not stay as they are, and how many of those
+/// are written as one byte: the spaces of `urlencode()`.
+fn count_changed<const RAW: bool>(s: &[u8]) -> (usize, usize) {
+    let mask = if RAW { 2 } else { 1 };
+    let (mut changed, mut spaces) = (0usize, 0usize);
+    let (blocks, rest) = s.as_chunks::<32>();
+    for block in blocks {
+        let (mut n, mut sp) = (0u8, 0u8);
+        for &c in block {
+            n += u8::from(!keeps::<RAW>(c));
+            sp += u8::from(!RAW & (c == b' '));
+        }
+        changed += usize::from(n);
+        spaces += usize::from(sp);
+    }
+    for &c in rest {
+        changed += usize::from(SAFE[usize::from(c)] & mask == 0);
+        spaces += usize::from(!RAW & (c == b' '));
+    }
+    (changed, spaces)
 }
 
 /// Single-pass URL encoder into `dst` (which must have `dst.len() >= s.len() * 3`).
@@ -97,27 +131,50 @@ pub fn url_encode_one_pass(s: &[u8], raw: bool, dst: &mut [u8]) -> Option<usize>
 /// Writes `urlencode(s)` / `rawurlencode(s)` into `dst`, which is exactly
 /// [`url_encoded_len`] bytes long.
 pub fn url_encode_to_slice(s: &[u8], raw: bool, dst: &mut [u8]) {
-    let mask = if raw { 2 } else { 1 };
-    let (mut run, mut at) = (0, 0);
-    for (i, &c) in s.iter().enumerate() {
-        if SAFE[usize::from(c)] & mask != 0 {
-            continue;
+    if raw {
+        encode_blocks::<true>(s, dst);
+    } else {
+        encode_blocks::<false>(s, dst);
+    }
+}
+
+/// [`url_encode_to_slice`]: sixteen bytes at a time where none of them
+/// changes (most of a base64 text, a path or a word), else one by one.
+fn encode_blocks<const RAW: bool>(s: &[u8], dst: &mut [u8]) {
+    let mut at = 0;
+    let (blocks, rest) = s.as_chunks::<16>();
+    for block in blocks {
+        if block.iter().fold(true, |all, &c| all & keeps::<RAW>(c)) {
+            dst[at..at + 16].copy_from_slice(block);
+            at += 16;
+        } else {
+            at = encode_bytes::<RAW>(block, dst, at);
         }
-        let n = i - run;
-        dst[at..at + n].copy_from_slice(&s[run..i]);
-        at += n;
-        run = i + 1;
-        if c == b' ' && !raw {
+    }
+    at = encode_bytes::<RAW>(rest, dst, at);
+    debug_assert_eq!(at, dst.len());
+}
+
+/// Encodes `s` to `dst` from `at` on; where the next byte goes.
+fn encode_bytes<const RAW: bool>(s: &[u8], dst: &mut [u8], mut at: usize) -> usize {
+    let mask = if RAW { 2 } else { 1 };
+    for &c in s {
+        if SAFE[usize::from(c)] & mask != 0 {
+            dst[at] = c;
+            at += 1;
+        } else if !RAW && c == b' ' {
             dst[at] = b'+';
             at += 1;
         } else {
-            dst[at] = b'%';
-            dst[at + 1] = HEXCHARS[usize::from(c >> 4)];
-            dst[at + 2] = HEXCHARS[usize::from(c & 15)];
+            dst[at..at + 3].copy_from_slice(&[
+                b'%',
+                HEXCHARS[usize::from(c >> 4)],
+                HEXCHARS[usize::from(c & 15)],
+            ]);
             at += 3;
         }
     }
-    dst[at..].copy_from_slice(&s[run..]);
+    at
 }
 
 /// `php_htoi_single()`: only called on ASCII hex digits.
@@ -634,6 +691,50 @@ pub fn parse_url_spans(str: &[u8]) -> Option<UrlSpans> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The block-wise encoder against the definition, byte by byte: every
+    /// byte value at every place of a block, and every length around the
+    /// blocks' sizes.
+    #[test]
+    fn url_encoding_in_blocks_is_the_bytewise_one() {
+        fn plain(s: &[u8], raw: bool) -> Vec<u8> {
+            let mut out = Vec::new();
+            for &c in s {
+                if c.is_ascii_alphanumeric() || b"-_.".contains(&c) || (raw && c == b'~') {
+                    out.push(c);
+                } else if c == b' ' && !raw {
+                    out.push(b'+');
+                } else {
+                    out.extend_from_slice(format!("%{c:02X}").as_bytes());
+                }
+            }
+            out
+        }
+        let check = |s: &[u8]| {
+            for raw in [false, true] {
+                let want = plain(s, raw);
+                assert_eq!(super::url_encode_impl(s, raw), want, "{s:?} {raw}");
+                let len = super::url_encoded_len(s, raw);
+                assert_eq!(len.is_none(), want == s, "{s:?} {raw}");
+                assert_eq!(len.unwrap_or(s.len()), want.len(), "{s:?} {raw}");
+            }
+        };
+        for c in 0..=255u8 {
+            for at in [0, 7, 15, 16, 31, 32, 40] {
+                let mut s = vec![b'a'; 41];
+                s[at] = c;
+                check(&s);
+            }
+        }
+        let mixed: Vec<u8> = (0..200u8)
+            .map(|i| b"aZ09-_.~ /=%\xff"[usize::from(i % 13)])
+            .collect();
+        for n in 0..mixed.len() {
+            check(&mixed[..n]);
+            check(&vec![b'x'; n]);
+            check(&vec![b' '; n]);
+        }
+    }
 
     /// `urldecode()` / `rawurldecode()` edge cases as `/usr/bin/php8.5`
     /// gives them: a lone, incomplete or non-hex `%` is kept; a valid

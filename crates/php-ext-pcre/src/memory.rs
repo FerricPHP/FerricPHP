@@ -149,18 +149,6 @@ pub(crate) fn precheck_replace(
     check(vm, string_size_u64(n.saturating_mul(literal)))
 }
 
-/// Bytes of the literal pieces of `replacement`.
-pub(crate) fn literal_len(replacement: &Replacement) -> u64 {
-    replacement
-        .pieces()
-        .iter()
-        .map(|p| match p {
-            ReplacementPiece::Literal(l) => l.len() as u64,
-            ReplacementPiece::Group(_) => 0,
-        })
-        .sum()
-}
-
 /// Whether [`precheck_replace`] has nothing to do (or raise) for a
 /// replacement of `literal` bytes in all (the sum of its literal pieces)
 /// over a subject of `len` bytes: the in-place path declines when not.

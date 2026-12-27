@@ -1175,23 +1175,8 @@ fn str_repeat(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         // (`zend_string_safe_alloc(len, mult, 0, 0)`): a vector wrapped
         // into a string costs a second, small allocation, which
         // `memory_get_usage()` shows (ext/pcre/tests/bug81243.phpt compares
-        // the usage around `str_repeat($s, 1)`). It is filled as php-src
-        // does (`memset` for one byte, else copies doubling in size).
-        let bytes = s.as_bytes();
-        let out = ZStr::build(total, |buf| {
-            if bytes.len() == 1 {
-                buf.fill(bytes[0]);
-                return;
-            }
-            // Copies doubling in size, as php-src's.
-            buf[..bytes.len()].copy_from_slice(bytes);
-            let mut done = bytes.len();
-            while done < total {
-                let n = done.min(total - done);
-                buf.copy_within(..n, done);
-                done += n;
-            }
-        });
+        // the usage around `str_repeat($s, 1)`).
+        let out = ZStr::repeat(s.as_bytes(), count);
         // `ZSTR_COPY_CONCAT_PROPERTIES(result, input_str)`.
         if s.is_valid_utf8() {
             out.mark_valid_utf8();

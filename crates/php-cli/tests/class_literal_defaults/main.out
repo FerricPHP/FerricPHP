@@ -1,0 +1,143 @@
+object(Child)#1 (14) {
+  ["i"]=>
+  int(10)
+  ["f"]=>
+  float(0)
+  ["nf"]=>
+  NULL
+  ["n"]=>
+  int(3)
+  ["it"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  ["a"]=>
+  NULL
+  ["s":protected]=>
+  string(4) "text"
+  ["b":"Base":private]=>
+  bool(false)
+  ["plain"]=>
+  NULL
+  ["list"]=>
+  array(1) {
+    ["k"]=>
+    array(1) {
+      [0]=>
+      int(1)
+    }
+  }
+  ["computed"]=>
+  float(4)
+  ["me"]=>
+  NULL
+  ["m"]=>
+  int(5)
+  ["unset"]=>
+  uninitialized(int)
+  ["sfl"]=>
+  float(6)
+}
+object(Base)#2 (13) {
+  ["i"]=>
+  int(1)
+  ["f"]=>
+  float(2)
+  ["nf"]=>
+  NULL
+  ["n"]=>
+  int(3)
+  ["it"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  ["a"]=>
+  NULL
+  ["s":protected]=>
+  string(4) "text"
+  ["b":"Base":private]=>
+  bool(false)
+  ["plain"]=>
+  NULL
+  ["list"]=>
+  array(1) {
+    ["k"]=>
+    array(1) {
+      [0]=>
+      int(1)
+    }
+  }
+  ["computed"]=>
+  float(4)
+  ["me"]=>
+  NULL
+  ["m"]=>
+  int(5)
+  ["unset"]=>
+  uninitialized(int)
+}
+bool(true)
+float(7.5)
+int(0)
+NULL
+int(1)
+array(1) {
+  ["k"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+array(16) {
+  ["sf"]=>
+  float(7.5)
+  ["count"]=>
+  int(0)
+  ["cache"]=>
+  NULL
+  ["i"]=>
+  int(10)
+  ["f"]=>
+  float(0)
+  ["sfl"]=>
+  float(6)
+  ["nf"]=>
+  NULL
+  ["n"]=>
+  int(3)
+  ["it"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  ["a"]=>
+  NULL
+  ["s"]=>
+  string(4) "text"
+  ["plain"]=>
+  NULL
+  ["list"]=>
+  array(1) {
+    ["k"]=>
+    array(1) {
+      [0]=>
+      int(1)
+    }
+  }
+  ["computed"]=>
+  float(4)
+  ["me"]=>
+  NULL
+  ["m"]=>
+  int(5)
+}
+Cannot assign string to property Late::$bad of type int
+Cannot assign string to property Late::$bad of type int

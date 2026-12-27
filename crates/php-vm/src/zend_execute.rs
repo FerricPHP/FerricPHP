@@ -9315,58 +9315,115 @@ unsafe fn zend_do_mcall_lean(
         let o = &*ptr::addr_of!((*call).this.word).cast::<php_runtime::Obj>();
         // (Written over `None`s, which hold nothing to drop; the frame's
         // `This` is an object of this VM.)
+        // Its class lent too: an object keeps the class it was made of.
+        // Neither is taken back below: `args` is never dropped.
         ptr::write(&raw mut args.this, Some(ptr::read(o)));
-        let class = std::rc::Rc::clone(&crate::object::data_unchecked(o).class);
-        ptr::write(&raw mut args.called, Some(class));
+        let class = &raw const crate::object::data_unchecked(o).class;
+        ptr::write(&raw mut args.called, Some(ptr::read(class)));
         let saved = std::mem::replace(&mut vm.zend_direct_icall_ex, call);
         let mut r = (b.handler)(vm, &mut args);
         vm.zend_direct_icall_ex = saved;
-        std::mem::forget(args.this.take());
-        drop(args.called.take());
         crate::func::Args::finish_borrowed(&mut args);
         if total > n {
             // The defaults released, the stack's top put back.
             (*vm.vm_stack).set_top(slots.add(n).cast());
             Vm::free_icall_slots(slots.add(n), total - n);
         }
-        // (A violation raises the safe point's flag.)
-        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due())
-            && php_memlimit::is_pending()
-        {
-            // (From `ZEND_DO_FCALL`: the VM's interrupt check.)
-            r = vm.oom_after_builtin(r, true);
-        }
-        if r.is_ok() {
-            if let Err(e) = vm.check_interrupt() {
-                r = Err(e);
-            }
-        }
-        if php_runtime::hint::unexpected(vm.checked_callable.is_some()) {
-            vm.forget_checked_callable();
+        // One test for all that is seldom due before the arguments go: a
+        // `memory_limit` violation and an interrupt raise the safe point's
+        // flag.
+        if php_runtime::hint::unexpected(
+            crate::interrupt::safe_point_due() | r.is_err() | vm.checked_callable.is_some(),
+        ) {
+            r = mcall_returned_due(vm, call, r);
         }
         vm.current_execute_data = ex;
-        if php_runtime::hint::unexpected(r.is_err())
-            && (*call).call_info() & crate::vm_stack::call_info::NEW_CTOR != 0
-        {
-            mark_ctor_failed(call);
-        }
         for i in 0..n {
             ptr::drop_in_place(slots.add(i));
         }
         release_this(call);
         (*vm.vm_stack).free_call_frame(call);
-        // (So does a queued destructor.)
-        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due())
-            && crate::object::has_pending_destructors()
-        {
-            r = icall_run_pending_destructors(vm, r);
+        // And one for all that the releases can leave to do; what a
+        // discarded result's release leaves has its own.
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+            return mcall_released_due(vm, ex, opline, r);
         }
-        let mut v = r?;
+        let v = match r {
+            Ok(v) => v,
+            Err(t) => return Err(t),
+        };
+        if (*opline).result_type == IS_UNUSED {
+            if v.is_refcounted() {
+                drop(v);
+                poll_oom(vm)?;
+            }
+        } else if (*opline).result_type == IS_TMP_VAR && v.is_reference() {
+            return mcall_released_due(vm, ex, opline, Ok(v));
+        } else {
+            ptr::write(ex_var(ex, (*opline).result), v);
+        }
+        next(opline)
+    }
+}
+
+/// What [`zend_do_mcall_lean`] has to do before it releases the arguments
+/// when the handler threw or left something due: the `memory_limit`
+/// violation, the interrupt (`ZEND_DO_FCALL`'s check), a resolved callable
+/// the handler had no use for, and a failed constructor's mark.
+///
+/// # Safety
+/// `call` is the frame of the call that returned `r`.
+#[cold]
+#[inline(never)]
+unsafe fn mcall_returned_due(
+    vm: &mut Vm,
+    call: *mut ExecuteData,
+    mut r: VmResult<Value>,
+) -> VmResult<Value> {
+    if php_memlimit::is_pending() {
+        r = vm.oom_after_builtin(r, true);
+    }
+    if r.is_ok() {
+        if let Err(e) = vm.check_interrupt() {
+            r = Err(e);
+        }
+    }
+    if vm.checked_callable.is_some() {
+        vm.forget_checked_callable();
+    }
+    // SAFETY: the caller's.
+    unsafe {
+        if r.is_err() && (*call).call_info() & crate::vm_stack::call_info::NEW_CTOR != 0 {
+            mark_ctor_failed(call);
+        }
+    }
+    r
+}
+
+/// The end of [`zend_do_mcall_lean`] with its frame freed and something
+/// due: the queued destructors, then the result `r` stored (dereferenced
+/// for a temporary) or discarded, then [`poll_oom`].
+///
+/// # Safety
+/// As [`zend_do_mcall_lean`]'s, of `ex` and `opline`.
+#[cold]
+#[inline(never)]
+unsafe fn mcall_released_due(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    mut r: VmResult<Value>,
+) -> Body {
+    if crate::object::has_pending_destructors() {
+        r = icall_run_pending_destructors(vm, r);
+    }
+    let mut v = r?;
+    // SAFETY: the caller's; the op's result slot holds nothing.
+    unsafe {
         if (*opline).result_type == IS_UNUSED {
             drop(v);
         } else {
             if (*opline).result_type == IS_TMP_VAR && v.is_reference() {
-                std::hint::cold_path();
                 v = v.deref();
             }
             ptr::write(ex_var(ex, (*opline).result), v);
@@ -14117,7 +14174,8 @@ unsafe fn static_store<'o>(
                 crate::func::Func::User(u) => u.uses.len(),
                 crate::func::Func::Builtin(_) => 0,
             };
-            return Some((&*d.statics, uses));
+            // (A closure whose function binds a static variable has a store.)
+            return Some((d.statics.as_deref()?, uses));
         }
         if oa.statics_of.is_null() {
             return None;
@@ -14562,7 +14620,10 @@ unsafe fn zend_declare_lambda_function_handler(
         let Some(f) = oa
             .decls
             .as_ref()
-            .and_then(|t| t.functions.borrow().get((*opline).op2 as usize).cloned())
+            // (Read without counting a borrow: the table is written while
+            // its file is compiled only.)
+            .and_then(|t| t.functions.try_borrow_unguarded().ok())
+            .and_then(|t| t.get((*opline).op2 as usize).cloned())
         else {
             std::hint::cold_path();
             return Err(vm.throw_error("Error", "closure declaration not found"));
@@ -19414,7 +19475,7 @@ unsafe fn zend_icall_strcmp(
             if (*p0).ty() == ty::STRING && (*p1).ty() == ty::STRING {
                 let s0 = &*p0.cast::<ZStr>();
                 let s1 = &*p1.cast::<ZStr>();
-                let ord = s0.as_bytes().cmp(s1.as_bytes()) as i64;
+                let ord = php_stdstr::compare::strcmp(s0.as_bytes(), s1.as_bytes());
                 Vm::free_icall_slots(slots, 2);
                 return icall_done(vm, Value::Int(ord), ret);
             }
@@ -20807,18 +20868,25 @@ unsafe fn zend_icall_array_merge(
     // SAFETY: forwarded contract.
     unsafe {
         if n == 2 {
-            let v0 = &*slots;
-            let v1 = &*slots.add(1);
-            if v0.ty() == ty::ARRAY && v1.ty() == ty::ARRAY {
-                let len =
-                    v0.as_array().map_or(0, |a| a.len()) + v1.as_array().map_or(0, |a| a.len());
-                if len == 0
-                    || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16))
-                {
-                    if let Some(res) = crate::direct::arrays::array_merge(vm, &[v0, v1]) {
-                        Vm::free_icall_slots(slots, 2);
-                        return icall_done(vm, res, ret);
-                    }
+            if let (php_runtime::Kind::Array(a), php_runtime::Kind::Array(b)) =
+                ((*slots).kind(), (*slots.add(1)).kind())
+            {
+                // One of them empty (every second call): the other one, no
+                // memory to ask for.
+                let res = if let Some(whole) = php_stdarr::merge::merge_two_shared(a, b) {
+                    Some(Value::Array(whole.clone()))
+                } else if php_memlimit::would_fit(
+                    (a.len() + b.len())
+                        .saturating_mul(256)
+                        .saturating_add(1 << 16),
+                ) {
+                    crate::direct::arrays::array_merge_two(a, b)
+                } else {
+                    None
+                };
+                if let Some(res) = res {
+                    Vm::free_icall_slots(slots, 2);
+                    return icall_done(vm, res, ret);
                 }
             }
         } else if n <= 4 {
@@ -21521,9 +21589,51 @@ unsafe fn zend_icall_array_map(
                     return Some(res.and_then(|v| icall_finish(vm, v)));
                 }
             }
+        } else if n == 3 {
+            if let (php_runtime::Kind::Array(a), php_runtime::Kind::Array(b)) =
+                ((*slots.add(1)).kind(), (*slots.add(2)).kind())
+            {
+                if let Some(callee) = resolve_fast_callable(vm, &*slots) {
+                    let res = icall_array_map2(vm, callee, a, b);
+                    Vm::free_icall_slots(slots, 3);
+                    return Some(res.and_then(|v| icall_finish(vm, v)));
+                }
+            }
         }
         None
     }
+}
+
+/// [`zend_icall_array_map`] of two arrays (`array_map($f, $values, $keys)`):
+/// a list as long as the longer of them, the shorter one read as `null`
+/// past its end.
+///
+/// # Safety
+/// `callee` is [`resolve_fast_callable`]'s answer for a callable the call
+/// keeps, as it keeps `a` and `b` (they are arguments in its frame).
+#[inline(never)]
+unsafe fn icall_array_map2(
+    vm: &mut Vm,
+    (oa, this_word, has_this): (*const OpArray, u64, bool),
+    a: &php_runtime::ZArray,
+    b: &php_runtime::ZArray,
+) -> VmResult<Value> {
+    let n = a.len().max(b.len());
+    if n == 0 {
+        return Ok(Value::Array(php_runtime::ZArray::new()));
+    }
+    let mut out = php_runtime::HashTable::with_capacity(n);
+    let (mut a, mut b) = (a.values(), b.values());
+    for _ in 0..n {
+        let mut args = [
+            a.next().map_or(Value::Null, icall_clone_val),
+            b.next().map_or(Value::Null, icall_clone_val),
+        ];
+        // SAFETY: the caller's; no parameter of `oa` is by reference.
+        let r = unsafe { call_plain_fast(vm, &*oa, this_word, has_this, &mut args)? };
+        let _ = out.push(r);
+    }
+    Ok(Value::Array(php_runtime::ZArray::from_table(out)))
 }
 
 /// Direct `ZEND_DO_ICALL` handler for 2-arg `array_filter($arr, $cb)` on plain
@@ -22550,11 +22660,108 @@ unsafe fn zend_do_icall_general(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
     // SAFETY: the caller's.
     unsafe {
         let call = (*ex).call;
+        if icall_frame_weak_strings(vm, ex, call) {
+            return Ok(Flow::Tail(tc::<DoIcall> as Handler));
+        }
         (*ex).opline = opline.cast();
         (*ex).call = (*call).prev_execute_data;
         (*call).prev_execute_data = ex;
         vm.current_execute_data = call;
         zend_do_icall_slow(vm, ex, call, opline)
+    }
+}
+
+/// [`icall_weak_strings`] of pending builtin call `call`: whether the call
+/// can be made again on its converted arguments.
+///
+/// # Safety
+/// `call` is the pending call of frame `ex`, an internal function's.
+unsafe fn icall_frame_weak_strings(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    call: *mut ExecuteData,
+) -> bool {
+    use crate::func::flags;
+    use crate::vm_stack::call_info;
+    // SAFETY: the caller's; the frame's first slots are its arguments.
+    unsafe {
+        let b = &(*(*call).func.cast::<InternalFunction>()).builtin;
+        (*call).call_info() & (call_info::MAY_HAVE_UNDEF | call_info::HAS_EXTRA_NAMED_PARAMS) == 0
+            && !vm.observer.enabled
+            && b.flags & (flags::DEPRECATED | flags::NODISCARD) == 0
+            && !frame_strict(ex)
+            && icall_weak_strings(
+                vm,
+                b,
+                ExecuteData::var_num(call, 0),
+                (*call).num_args() as usize,
+                true,
+            )
+    }
+}
+
+/// `zend_parse_arg_str_weak` ahead of the handler, for a caller without
+/// `strict_types`: when all that keeps a call of `b` from the usual path is
+/// integers and booleans at `string` parameters (`htmlspecialchars($id)`),
+/// they become strings in the call's slots, where C converts them too.
+/// `false` for any other call: a `null` is deprecated, a float has its
+/// precision and other types their errors, in the order of the parameters.
+/// Nothing is changed then, but for a call with a frame (`framed`) the
+/// arguments before the first of those: C has converted them when it comes
+/// to that one, and a backtrace shows it.
+///
+/// # Safety
+/// `slots` are the `n` arguments of the call, owned by it.
+unsafe fn icall_weak_strings(
+    vm: &mut Vm,
+    b: &crate::func::Builtin,
+    slots: *mut Value,
+    n: usize,
+    framed: bool,
+) -> bool {
+    use crate::types::mask;
+    // SAFETY: the caller's.
+    unsafe {
+        let meta = b.direct_meta_ref();
+        if n < meta.quick_min as usize || n > meta.quick_max as usize {
+            return false;
+        }
+        let mut weak = 0u32;
+        let mut all = true;
+        for i in 0..n {
+            let v = &*slots.add(i);
+            let takes = if i < 4 {
+                meta.accepts_inline[i]
+            } else {
+                meta.accepts_last
+            };
+            if !v.is_undef() && crate::func::accept_bit(v) & takes != 0 {
+                continue;
+            }
+            // (`string`, `?string` or `array|string`: with another scalar
+            // in the union that one could be the conversion's.)
+            let other = mask::LONG | mask::DOUBLE | mask::BOOL | mask::CALLABLE;
+            if !v.ty_in(php_runtime::tymask::LONG | php_runtime::tymask::BOOL)
+                || takes & mask::STRING == 0
+                || takes & other != 0
+            {
+                all = false;
+                break;
+            }
+            weak |= 1 << i;
+        }
+        if weak == 0 || !(all || framed) {
+            return false;
+        }
+        for i in (0..n).filter(|i| weak & (1 << i) != 0) {
+            let p = slots.add(i);
+            let Ok(s) = (*p).to_zstr(vm) else {
+                return false;
+            };
+            // (An integer or a boolean: nothing to release.)
+            ptr::write(p, Value::Str(s));
+        }
+        all
     }
 }
 
@@ -30863,7 +31070,30 @@ pub fn set_handlers(ops: &mut [ZendOp]) -> bool {
             None => return false,
         }
     }
+    if crate::op_pairs::wanted() {
+        std::hint::cold_path();
+        for o in ops {
+            o.handler = zend_count_pair_handler as Handler as usize;
+        }
+    }
     true
+}
+
+/// The handler of every op while the pairs of ops are counted
+/// ([`crate::op_pairs`]): the op's own, found anew, counted and gone on to.
+#[cold]
+#[inline(never)]
+extern "rust-preserve-none" fn zend_count_pair_handler(
+    vm: *mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> usize {
+    // SAFETY: the chain's contract: `opline` is the op about to run.
+    let Some(h) = zend_vm_get_opcode_handler(unsafe { &*opline }) else {
+        unreachable!("set_handlers found the op's handler");
+    };
+    crate::op_pairs::note(h as usize);
+    become h(vm, ex, opline)
 }
 
 /// `execute_ex` of a frame whose op array is C's ops (every op with its
@@ -32533,12 +32763,15 @@ unsafe fn flf_copy_path<const N: u8>(
                 } else {
                     let b = flf_func(vm, (*opline).extended_value);
                     let mut out = std::mem::MaybeUninit::<Value>::uninit();
-                    match vm.zend_icall_direct_ex::<true>(
-                        &*b,
-                        args.as_mut_ptr(),
-                        n,
-                        out.as_mut_ptr(),
-                    ) {
+                    let slots = args.as_mut_ptr();
+                    let mut done = vm.zend_icall_direct_ex::<true>(&*b, slots, n, out.as_mut_ptr());
+                    if matches!(done, IcallRet::Declined)
+                        && !frame_strict(ex)
+                        && icall_weak_strings(vm, &*b, slots, n, false)
+                    {
+                        done = vm.zend_icall_direct_ex::<true>(&*b, slots, n, out.as_mut_ptr());
+                    }
+                    match done {
                         // The arguments released by the call.
                         IcallRet::Done => r = Ok(out.assume_init()),
                         IcallRet::Threw => r = Err(icall_take_throw(vm)),
@@ -36646,6 +36879,8 @@ unsafe fn zend_handle_undef_args_internal(vm: &mut Vm, call: *mut ExecuteData) -
             }
         };
         let params = &b.signature().params;
+        // Whether an argument stays undefined.
+        let mut gaps = false;
         for i in 0..(*call).num_args() as usize {
             let arg = ExecuteData::var_num(call, i);
             if !(*arg).is_undef() {
@@ -36670,6 +36905,8 @@ unsafe fn zend_handle_undef_args_internal(vm: &mut Vm, call: *mut ExecuteData) -
                             d
                         },
                     );
+                } else {
+                    gaps = true;
                 }
                 None
             };
@@ -36687,6 +36924,11 @@ unsafe fn zend_handle_undef_args_internal(vm: &mut Vm, call: *mut ExecuteData) -
                 (*call).prev_execute_data = old_prev;
                 return Err(t);
             }
+        }
+        // Every skipped parameter has its default, as if it had been
+        // passed: a call like any other from here on.
+        if !gaps && *(*call).func == ZEND_INTERNAL_FUNCTION {
+            (*call).del_call_flag(crate::vm_stack::call_info::MAY_HAVE_UNDEF);
         }
         Ok(())
     }

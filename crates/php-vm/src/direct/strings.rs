@@ -60,8 +60,9 @@ pub(super) fn with_default_charset<R>(vm: &Vm, f: impl FnOnce(Option<&[u8]>) -> 
 /// is escaped (`php_url_encode`).
 fn url_encode(s: &ZStr, raw: bool) -> Value {
     let src = s.as_bytes();
-    if src.len() <= 85 {
-        let mut buf = [0u8; 256];
+    // (A longer one is counted and written in blocks.)
+    if src.len() <= 32 {
+        let mut buf = [0u8; 96];
         return match php_stdstr::url::url_encode_one_pass(src, raw, &mut buf) {
             None => Value::Str(ZStr::new(src)),
             Some(n) => Value::Str(ZStr::from(&buf[..n])),

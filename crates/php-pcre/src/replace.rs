@@ -5,7 +5,7 @@
 //! `php_pcre_replace_func_impl`, `php_pcre_replace_array`).
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::sync::Arc;
 
 use crate::cache::{MatchConfig, Pcre};
@@ -294,6 +294,31 @@ impl Substitute for Static<'_> {
     }
 }
 
+/// A replacement string parsed when the first match asks for it:
+/// `php_pcre_replace_impl` reads it under `matched:` only, and most calls
+/// of `preg_replace()` match nothing.
+struct Lazy<'r> {
+    text: &'r [u8],
+    parsed: OnceCell<Replacement<'r>>,
+}
+
+impl Lazy<'_> {
+    fn get(&self) -> &Replacement<'_> {
+        self.parsed.get_or_init(|| Replacement::parse(self.text))
+    }
+}
+
+impl Substitute for Lazy<'_> {
+    fn substitute(&mut self, ex: &Exec<'_>, count: usize, out: &mut Vec<u8>) -> bool {
+        self.get().expand(out, ex.subject, ex.ov(), count);
+        true
+    }
+
+    fn len_hint(&self, ex: &Exec<'_>, count: usize) -> usize {
+        self.get().expanded_len(ex.ov(), count)
+    }
+}
+
 struct Callback<'n, F> {
     f: F,
     names: Option<&'n [Option<Arc<[u8]>>]>,
@@ -334,8 +359,9 @@ impl<F: FnMut(MatchRef<'_>, &mut Vec<u8>) -> bool> Substitute for RefCallback<F>
 
 /// The loop shared by `php_pcre_replace_impl` and `php_pcre_replace_func_impl`.
 ///
-/// One copy for a replacement string ([`Static`], its expansion inline),
-/// and one for every callback (`dyn Substitute`).
+/// One copy for a replacement string parsed on demand ([`Lazy`], its
+/// expansion inline), and one for a parsed one and every callback
+/// (`dyn Substitute`).
 fn replace_loop<S: Substitute + ?Sized>(
     re: &Regex,
     cfg: &MatchConfig,
@@ -454,29 +480,28 @@ pub fn replace_split(
     replacement: &Replacement,
     limit: usize,
 ) -> ReplaceSplit {
-    replace_loop(
-        re,
-        cfg,
-        subject,
-        limit,
-        &mut Static(replacement),
-        &Cell::new(Vec::new()),
-    )
+    let sub: &mut dyn Substitute = &mut Static(replacement);
+    replace_loop(re, cfg, subject, limit, sub, &Cell::new(Vec::new()))
 }
 
-/// [`replace_split`] building its head in the buffer it takes out of
-/// `spare` at the first match (cleared first; its capacity is reused, so a
+/// [`replace_split`] by a replacement string not parsed yet, which a
+/// subject without a match never is, building its head in the buffer it
+/// takes out of `spare` at the first match (cleared first; its capacity is reused, so a
 /// caller that puts the head back after the call allocates none for it).
 /// A call without a match leaves `spare` alone.
 pub fn replace_split_with(
     re: &Regex,
     cfg: &MatchConfig,
     subject: &[u8],
-    replacement: &Replacement,
+    replacement: &[u8],
     limit: usize,
     spare: &Cell<Vec<u8>>,
 ) -> ReplaceSplit {
-    replace_loop(re, cfg, subject, limit, &mut Static(replacement), spare)
+    let mut sub = Lazy {
+        text: replacement,
+        parsed: OnceCell::new(),
+    };
+    replace_loop(re, cfg, subject, limit, &mut sub, spare)
 }
 
 /// `php_pcre_replace_func_impl`: like [`replace`] but each replacement comes

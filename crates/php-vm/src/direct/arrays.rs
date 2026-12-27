@@ -294,6 +294,29 @@ fn range(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     ctx.diagnostics.is_empty().then_some(Value::Array(r))
 }
 
+/// `array_merge()` of two arrays [`sa::merge::merge_two_shared`] has no
+/// answer for.
+pub(crate) fn array_merge_two(a: &ZArray, b: &ZArray) -> Option<Value> {
+    if !(a.is_packed() && b.is_packed()) {
+        return sa::merge::merge_two_mixed(a, b).map(Value::Array);
+    }
+    if sa::merge::merges_as_lists([a.table(), b.table()].into_iter(), a.len() + b.len())
+        && (a.is_empty() || a.is_without_holes())
+        && (b.is_empty() || b.is_without_holes())
+    {
+        let total = a.len() + b.len();
+        if (total as u64) < u64::from(sa::HT_MAX_SIZE) {
+            return Some(Value::Array(ZArray::from_table(HashTable::concat_lists(
+                total,
+                [a.table(), b.table()].into_iter(),
+            ))));
+        }
+    }
+    sa::merge::array_merge_tables(&[a, b])
+        .ok()
+        .map(Value::Array)
+}
+
 pub(crate) fn array_merge(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if args.len() == 2 {
         let a = args[0].as_array()?;
@@ -301,24 +324,7 @@ pub(crate) fn array_merge(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         if let Some(ret) = sa::merge::merge_two_shared(a, b) {
             return Some(Value::Array(ret.clone()));
         }
-        if !(a.is_packed() && b.is_packed()) {
-            return sa::merge::merge_two_mixed(a, b).map(Value::Array);
-        }
-        if sa::merge::merges_as_lists([a.table(), b.table()].into_iter(), a.len() + b.len())
-            && (a.is_empty() || a.is_without_holes())
-            && (b.is_empty() || b.is_without_holes())
-        {
-            let total = a.len() + b.len();
-            if (total as u64) < u64::from(sa::HT_MAX_SIZE) {
-                return Some(Value::Array(ZArray::from_table(HashTable::concat_lists(
-                    total,
-                    [a.table(), b.table()].into_iter(),
-                ))));
-            }
-        }
-        return sa::merge::array_merge_tables(&[a, b])
-            .ok()
-            .map(Value::Array);
+        return array_merge_two(a, b);
     }
     // Lists (or empty arrays) only: the values are copied straight from
     // the arguments, whose handles are not cloned for the library.

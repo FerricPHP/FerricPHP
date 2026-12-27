@@ -35,6 +35,7 @@ mod php_cli_tests {
     mod attribute_argument_text;
     mod autoload_direct_calls;
     mod built_keys;
+    mod builtin_argument_ways;
     mod builtin_constant_defaults;
     mod builtin_function_short_ways;
     mod builtin_method_short_ways;
@@ -52,12 +53,14 @@ mod php_cli_tests {
     mod cgi_startup_errors;
     mod class_const_folding;
     mod class_defaults_between_requests;
+    mod class_literal_defaults;
     mod class_operand;
     mod cli_options;
     mod closure_binds;
     mod closure_call_kept;
     mod closure_constructor;
     mod closure_frameless_branch;
+    mod closure_lives;
     mod closure_static_variables;
     mod collator_composite_locale;
     mod concat_empty_literal;
@@ -70,6 +73,7 @@ mod php_cli_tests {
     mod date_interval_props;
     mod debug_zval_dump_prop_refs;
     mod debug_zval_dump_references;
+    mod declared_values;
     mod dimension_exceptions;
     mod dom_read_only_nodes;
     mod dom_register_node_class;
@@ -134,6 +138,7 @@ mod php_cli_tests {
     mod observer_memory_usage;
     mod oom_builtin_trace;
     mod oom_location;
+    mod op_pairs;
     mod opcache_echo_merge;
     mod opcache_multiprocess;
     mod opcache_revalidate;
