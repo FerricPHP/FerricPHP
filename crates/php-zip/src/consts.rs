@@ -168,6 +168,11 @@ pub enum ConstValue {
     Int(i64),
     /// A `string` constant.
     Str(&'static str),
+    /// The `string` [`libzip_version()`] gives, which only the loaded
+    /// libzip knows: computed when the constant is first read, so that
+    /// declaring `ZipArchive` loads no libzip (C's, linked, is loaded
+    /// anyway; its `MINIT` stores `zip_libzip_version()`).
+    LibzipVersion,
 }
 
 /// One class constant of `ZipArchive`.
@@ -330,7 +335,7 @@ pub fn class_constants() -> Vec<ClassConstant> {
         int("EM_UNKNOWN", EM_UNKNOWN),
         ClassConstant {
             name: "LIBZIP_VERSION",
-            value: ConstValue::Str(libzip_version()),
+            value: ConstValue::LibzipVersion,
             deprecated_since: None,
         },
         int("LENGTH_TO_END", LENGTH_TO_END),
@@ -404,8 +409,12 @@ mod tests {
         );
         assert_eq!(
             class_constant("LIBZIP_VERSION").map(|c| c.value),
-            Some(ConstValue::Str(libzip_version()))
+            Some(ConstValue::LibzipVersion)
         );
+        // The loaded library's version (C's `LIBZIP_VERSION_STR`), which
+        // may be newer than the headers'.
+        let v = libzip_version();
+        assert!(!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
         let mut names: Vec<_> = all.iter().map(|c| c.name).collect();
         names.sort_unstable();
         names.dedup();

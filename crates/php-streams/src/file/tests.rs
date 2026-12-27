@@ -85,7 +85,7 @@ fn get_contents_and_lines() {
         .unwrap();
     assert_eq!(lines, vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]);
     assert!(file(&f, 64, None).is_err());
-    assert!(split_lines(b"", b'\n', true, false).is_empty());
+    assert_eq!(split_lines(b"", b'\n', true, false), Vec::<Vec<u8>>::new());
     assert_eq!(
         split_lines(b"\n\n", b'\n', false, true),
         Vec::<Vec<u8>>::new()
@@ -245,7 +245,7 @@ fn stat_family_and_cache() {
         panic!()
     };
     assert_eq!(sb.size, 0);
-    assert!(sb.to_value().as_array().unwrap().len() == 26);
+    assert_eq!(sb.to_value().as_array().unwrap().len(), 26);
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn stream_level_functions() {
         flock(&mut m, 0).unwrap_err().message,
         "($operation) must be one of LOCK_SH, LOCK_EX, or LOCK_UN"
     );
-    assert!(stream_is_local(&m) || m.wrapper.is_none());
+    assert!(stream_is_local(&m) || m.wrapper().is_none());
     assert!(url_is_local(b"/tmp"));
     assert!(!url_is_local(b"data:,x"));
 }

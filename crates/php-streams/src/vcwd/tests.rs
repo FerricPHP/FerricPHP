@@ -15,7 +15,7 @@ fn key_is_fnv1() {
     assert_eq!(cache_key(b""), 2_166_136_261);
     assert_eq!(
         cache_key(b"a"),
-        2_166_136_261_u64.wrapping_mul(16_777_619) ^ 97
+        2_166_136_261_u64.wrapping_mul(16_777_619) ^ 0x61
     );
 }
 
@@ -88,7 +88,7 @@ fn cache_keeps_resolved_symlinks_until_cleared() {
 
     cache_clean();
     assert_eq!(cache_size(), 0);
-    assert!(cache_entries().is_empty());
+    assert_eq!(cache_entries(), Vec::new());
 }
 
 #[test]

@@ -8,13 +8,21 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-bundled = ["libsqlite3-sys/bundled"]
+# The engine is Rust (Turso), so there is no C library to bundle; the
+# feature stays for crates that ask for bundled dependencies.
+bundled = []
 
 [dependencies]
 php-support = { path = "../php-support", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-streams = { path = "../php-streams", default-features = false }
-libsqlite3-sys = { version = "0.41", default-features = false, features = ["min_sqlite_version_3_45_3"] }
+turso_core = { version = "=0.9.0-pre.10", default-features = false, features = ["fs", "json", "autovacuum", "pure-rust-crypto"] }
+turso_sqlite = { version = "=0.9.0-pre.10", default-features = false }
+turso_parser = { version = "=0.9.0-pre.10", default-features = false }
+# turso_core builds `branches` without `std`, whose nightly `abort()` calls
+# `core::intrinsics::abort`, gone from current nightlies; with `std` it calls
+# `std::process::abort()`.
+branches = { version = "0.4.6", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

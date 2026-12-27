@@ -138,13 +138,16 @@ pub unsafe extern "C" fn php_xsl_rs_error_sink(replace: c_int, msg: *const c_cha
         return;
     }
     // SAFETY: guaranteed by the caller (the glue passes a formatted buffer).
-    let bytes = unsafe { std::slice::from_raw_parts(msg.cast::<u8>(), len) }.to_vec();
-    let bytes = if replace != 0 {
-        replace_option_names(bytes)
-    } else {
-        bytes
-    };
-    report_fragment(&bytes);
+    let msg = unsafe { std::slice::from_raw_parts(msg.cast::<u8>(), len) };
+    php_libxml::php_heap(|| {
+        let bytes = msg.to_vec();
+        let bytes = if replace != 0 {
+            replace_option_names(bytes)
+        } else {
+            bytes
+        };
+        report_fragment(&bytes);
+    });
 }
 
 /// Routes libxml2's generic error channel (`xmlGenericError`, used e.g.
@@ -234,10 +237,7 @@ unsafe fn take_xml_string(p: *mut u8) -> Option<Vec<u8>> {
 
 /// `xmlValidateNCName(name, 0) == 0`.
 pub(crate) fn is_ncname(name: &[u8]) -> bool {
-    ensure_init();
-    let c = c_string(name);
-    // SAFETY: c is a valid C string for the call.
-    unsafe { ffi::xmlValidateNCName(c.as_ptr().cast(), 0) == 0 }
+    php_libxml::port::tree::validate_ncname(name, false)
 }
 
 /// Compile-time and runtime library versions.
@@ -315,14 +315,14 @@ pub(crate) unsafe fn node_name(node: NonNull<ffi::xmlNode>) -> Vec<u8> {
 /// `node` must be a live node.
 pub(crate) unsafe fn node_content(node: NonNull<ffi::xmlNode>) -> Vec<u8> {
     // SAFETY: forwarded; the result is a fresh allocation.
-    unsafe { take_xml_string(ffi::xmlNodeGetContent(node.as_ptr())) }.unwrap_or_default()
+    unsafe { php_libxml::raw::tree::node_get_content(node.as_ptr().cast()) }.unwrap_or_default()
 }
 
 /// # Safety
 /// `node` must be a live node.
 pub(crate) unsafe fn node_path(node: NonNull<ffi::xmlNode>) -> Option<Vec<u8>> {
-    // SAFETY: forwarded; the result is a fresh allocation.
-    unsafe { take_xml_string(ffi::xmlGetNodePath(node.as_ptr())) }
+    // SAFETY: forwarded.
+    unsafe { php_libxml::raw::tree::node_path(node.as_ptr().cast()) }
 }
 
 /// # Safety
@@ -431,7 +431,7 @@ unsafe fn sheet_uses_keys(sheet: NonNull<ffi::xsltStylesheet>) -> bool {
         if doc.is_null() {
             return false;
         }
-        let root = php_libxml::ffi::xmlDocGetRootElement(doc);
+        let root = php_libxml::raw::tree::doc_root_element(doc);
         if root.is_null() {
             return false;
         }
@@ -895,17 +895,17 @@ impl<'c> XPathCall<'c> {
 
 unsafe extern "C" fn ext_function_string(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
     // SAFETY: called by libxslt with a live parser context.
-    unsafe { ext_function(ctxt, nargs, CallKind::PhpString) }
+    php_libxml::php_heap(|| unsafe { ext_function(ctxt, nargs, CallKind::PhpString) })
 }
 
 unsafe extern "C" fn ext_function_object(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
     // SAFETY: called by libxslt with a live parser context.
-    unsafe { ext_function(ctxt, nargs, CallKind::PhpNodeset) }
+    php_libxml::php_heap(|| unsafe { ext_function(ctxt, nargs, CallKind::PhpNodeset) })
 }
 
 unsafe extern "C" fn ext_function_trampoline(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
     // SAFETY: called by libxslt with a live parser context.
-    unsafe { ext_function(ctxt, nargs, CallKind::Namespaced) }
+    php_libxml::php_heap(|| unsafe { ext_function(ctxt, nargs, CallKind::Namespaced) })
 }
 
 /// `xsl_ext_function_php` / `xsl_ext_function_trampoline`.

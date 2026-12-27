@@ -141,10 +141,15 @@ pub type ErrorCb = fn(&mut Vm, &ErrorCbCall<'_>) -> VmResult<()>;
 
 impl Vm {
     /// The file and line of the currently executing user code ("Unknown"
-    /// on line 0 when none is: `php_error_cb`'s).
+    /// on line 0 when none is: `php_error_cb`'s), or those a constant
+    /// expression of a class scope being evaluated sets
+    /// (`EG(filename_override)`, `EG(lineno_override)`, which
+    /// `zend_get_executed_filename_ex()` and `zend_get_executed_lineno()`
+    /// give first).
     pub fn current_location(&self) -> (ZStr, u32) {
-        // `php_error_cb` with nothing executing.
-        self.executed_location()
+        self.filename_override()
+            .or_else(|| self.executed_location())
+            // `php_error_cb` with nothing executing.
             .unwrap_or_else(|| (ZStr::from("Unknown"), 0))
     }
 
@@ -164,14 +169,19 @@ impl Vm {
             // Old frames run above the frames on C's ops: theirs.
             ex = std::ptr::null_mut();
         }
-        // `zend_get_executed_lineno`: the innermost frame of user code.
+        // `zend_get_executed_lineno`: the innermost frame of user code. (A
+        // constant expression has no frame in C: `zend_ast_evaluate` runs
+        // in its caller's, at the op that asked for the value.)
         // SAFETY: the chain of live frames on C's ops.
         while !ex.is_null() {
             // `zend_get_attribute_object`'s dummy frame, pushed above `ex`.
             if let Some(site) = self.attribute_call_sites.iter().rev().find(|s| s.3 == ex) {
                 return Some((site.1.clone(), site.2));
             }
-            if unsafe { crate::zend_execute::is_user_code((*ex).func) } {
+            if unsafe {
+                crate::zend_execute::is_user_code((*ex).func)
+                    && !crate::zend_execute::is_const_expr_frame(ex)
+            } {
                 break;
             }
             ex = unsafe { (*ex).prev_execute_data };
@@ -186,7 +196,7 @@ impl Vm {
                 return Some((oa.filename.clone(), op.lineno));
             }
         }
-        self.old_frames_location(|f| f.kind() == FrameKind::Builtin)
+        self.old_frames_location(|f| matches!(f.kind(), FrameKind::Builtin | FrameKind::ConstExpr))
     }
 
     /// The innermost user code's location from the old frames down: the
@@ -259,8 +269,7 @@ impl Vm {
     /// Calls from internal code are never strict.
     #[must_use]
     pub fn zend_arg_uses_strict_types(&self) -> bool {
-        let (b, depth, _, _) = self.zend_bare_icall;
-        if !b.is_null() && depth == self.frames.len() && !self.current_execute_data.is_null() {
+        if self.running_bare_icall().is_some() && !self.current_execute_data.is_null() {
             // SAFETY: `current_execute_data` is the calling user frame.
             return unsafe { crate::zend_execute::frame_strict_pub(self.current_execute_data) };
         }
@@ -270,6 +279,29 @@ impl Vm {
             return !prev.is_null() && unsafe { crate::zend_execute::frame_strict_pub(prev) };
         }
         let n = self.frames.len();
+        if n == self.zend_old_base + 1
+            && !self.current_execute_data.is_null()
+            && self
+                .frames
+                .last()
+                .is_some_and(|f| f.kind() == FrameKind::Builtin)
+        {
+            // A builtin the frames on C's ops called through the old
+            // frames' protocol (an enum's `from()`): its caller is the
+            // frame on C's ops that made the call, not the old frame below
+            // them. While a prepared call runs, `EG(current_execute_data)`
+            // is the call's own frame, whose `prev_execute_data` is that
+            // caller (`ZEND_DO_FCALL`).
+            // SAFETY: `current_execute_data` is a live `ExecuteData` frame,
+            // a prepared call's linked to its caller.
+            return unsafe {
+                let mut ex = self.current_execute_data;
+                if *(*ex).func == crate::zend_execute::PREPARED_CALL {
+                    ex = (*ex).prev_execute_data;
+                }
+                crate::zend_execute::frame_strict_pub(ex)
+            };
+        }
         n >= 2
             && self
                 .frames
@@ -305,8 +337,7 @@ impl Vm {
     /// (not through `call_user_func()` or another internal function).
     #[must_use]
     pub fn called_directly_from_user_code(&self) -> bool {
-        let (b, depth, _, _) = self.zend_bare_icall;
-        if !b.is_null() && depth == self.frames.len() {
+        if self.running_bare_icall().is_some() {
             return true;
         }
         if let Some(ex) = self.zend_internal_on_top() {
@@ -323,8 +354,7 @@ impl Vm {
     /// the top frame is not one.
     #[must_use]
     pub fn top_zend_builtin_name(&self) -> Option<ZStr> {
-        let (b, depth, _, _) = self.zend_bare_icall;
-        if !b.is_null() && depth == self.frames.len() {
+        if let Some(crate::vm::BareIcall { func: b, .. }) = self.running_bare_icall() {
             // SAFETY: the function outlives its call.
             return Some(unsafe { (*b).name.clone() });
         }
@@ -372,9 +402,8 @@ impl Vm {
     #[must_use]
     pub fn docref_function_name(&self) -> Option<String> {
         // A frameless call running bare is the active function while no
-        // frame was pushed since it began.
-        let (b, depth, _, _) = self.zend_bare_icall;
-        if !b.is_null() && depth == self.frames.len() {
+        // frame was pushed since it began, its caller's frame current.
+        if let Some(crate::vm::BareIcall { func: b, .. }) = self.running_bare_icall() {
             // SAFETY: the function outlives its call.
             return Some(unsafe { (*b).name.to_string_lossy() });
         }
@@ -444,8 +473,7 @@ impl Vm {
         if !self.ini.get_bool("error_include_args") {
             return String::new();
         }
-        let (b, depth, args, n) = self.zend_bare_icall;
-        if !b.is_null() && depth == self.frames.len() {
+        if let Some(crate::vm::BareIcall { args, n, .. }) = self.running_bare_icall() {
             // SAFETY: the call's arguments, alive while it runs.
             let args = php_runtime::ZArray::from_values(
                 unsafe { std::slice::from_raw_parts(args, n) }

@@ -137,6 +137,12 @@ struct ZendState {
     current_execute_data: *mut crate::vm_stack::ExecuteData,
     bridges: Vec<(usize, *mut crate::vm_stack::ExecuteData)>,
     old_base: usize,
+    /// [`Vm::zend_bare_icall`]: the builtin the fiber suspended inside of
+    /// (from a callback it made), running without a frame. It is part of
+    /// the context as the internal function's frame is in C
+    /// (`EG(current_execute_data)`): the fiber's while it runs, its
+    /// resumer's otherwise.
+    bare_icall: crate::vm::BareIcall,
 }
 
 /// Runs `run` with a suspended fiber's frames current, as
@@ -153,7 +159,7 @@ pub(crate) fn with_suspended_frames<R>(vm: &mut Vm, f: &Obj, run: impl FnOnce(&m
     })
     .unwrap_or((Vec::new(), None, 0, std::ptr::null_mut()));
     let outer_frames = std::mem::replace(&mut vm.frames, frames.into());
-    let (ced, bridges, old_base) = match &zend {
+    let (ced, bridges, old_base, icall) = match &zend {
         // No frame of the fiber's on C's ops (its bottom frame current):
         // the walk is its old frames'.
         Some(z) if z.current_execute_data == bottom => (
@@ -163,6 +169,7 @@ pub(crate) fn with_suspended_frames<R>(vm: &mut Vm, f: &Obj, run: impl FnOnce(&m
                 .map(|&(i, ex)| (i.saturating_sub(base), ex))
                 .collect(),
             0,
+            rebased_bare_icall(z.bare_icall, base),
         ),
         Some(z) => (
             z.current_execute_data,
@@ -171,13 +178,21 @@ pub(crate) fn with_suspended_frames<R>(vm: &mut Vm, f: &Obj, run: impl FnOnce(&m
                 .map(|&(i, ex)| (i.saturating_sub(base), ex))
                 .collect(),
             z.old_base.saturating_sub(base),
+            rebased_bare_icall(z.bare_icall, base),
         ),
-        None => (std::ptr::null_mut(), Vec::new(), 0),
+        None => (
+            std::ptr::null_mut(),
+            Vec::new(),
+            0,
+            crate::vm::BareIcall::NONE,
+        ),
     };
     let outer_ced = std::mem::replace(&mut vm.current_execute_data, ced);
     let outer_bridges = std::mem::replace(&mut vm.zend_bridges, bridges);
     let outer_old_base = std::mem::replace(&mut vm.zend_old_base, old_base);
+    let outer_icall = std::mem::replace(&mut vm.zend_bare_icall, icall);
     let r = run(vm);
+    vm.zend_bare_icall = outer_icall;
     vm.zend_old_base = outer_old_base;
     vm.zend_bridges = outer_bridges;
     vm.current_execute_data = outer_ced;
@@ -187,6 +202,15 @@ pub(crate) fn with_suspended_frames<R>(vm: &mut Vm, f: &Obj, run: impl FnOnce(&m
         d.zend = zend;
     });
     r
+}
+
+/// A suspended fiber's [`ZendState::bare_icall`] with its old frames
+/// counted from `base` (where they start while it runs) as from 0.
+fn rebased_bare_icall(icall: crate::vm::BareIcall, base: usize) -> crate::vm::BareIcall {
+    match icall.depth.checked_sub(base) {
+        Some(depth) if !icall.func.is_null() => crate::vm::BareIcall { depth, ..icall },
+        _ => crate::vm::BareIcall::NONE,
+    }
 }
 
 /// `ReflectionFiber::getTrace()` of a running fiber `f` whose old frames
@@ -637,16 +661,22 @@ impl Vm {
             // SAFETY: the fiber's own frame, boxed (its address stable).
             unsafe { (*b).func = crate::zend_execute::zend_fiber_function(self).cast() };
         }
+        let mut fiber_icall = crate::vm::BareIcall::NONE;
         if let Some(z) = with(fiber, |d| d.zend.take()).flatten() {
             self.current_execute_data = z.current_execute_data;
             self.zend_bridges.extend(z.bridges);
             self.gc_aliases.extend(z.aliases);
             self.zend_old_base = z.old_base;
+            fiber_icall = z.bare_icall;
         } else if let Some(b) = bottom {
             // `zend_fiber_execute`: `EG(current_execute_data)` the bottom
             // frame.
             self.current_execute_data = b;
         }
+        // The builtin running bare: the fiber's (none at its start), the
+        // resumer's (`Fiber::resume()`, or a builtin whose callback
+        // resumes) set aside.
+        let resumer_icall = std::mem::replace(&mut self.zend_bare_icall, fiber_icall);
         let finished = co.resume();
         // Suspended or finished: `stack_bottom->prev_execute_data = NULL`.
         if let Some(b) = bottom {
@@ -662,6 +692,7 @@ impl Vm {
                 .gc_aliases
                 .split_off(resumer_aliases.min(self.gc_aliases.len())),
             old_base: std::mem::replace(&mut self.zend_old_base, resumer_old_base),
+            bare_icall: std::mem::replace(&mut self.zend_bare_icall, resumer_icall),
         };
         if !finished {
             with(fiber, |d| d.zend = Some(fiber_zend));

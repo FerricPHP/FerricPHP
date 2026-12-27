@@ -39,14 +39,14 @@ fn transfer_encoded_size(tmp: &[u8], base64: bool) -> usize {
 fn transfer_encode(tmp: &mut ConvertBuf, out: &mut Vec<u8>, base64: bool) {
     let data = &tmp.out;
     if base64 {
-        let mut chunks = data.chunks_exact(3);
-        for c in &mut chunks {
+        let (chunks, rest) = data.as_chunks::<3>();
+        for c in chunks {
             let bits = (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]);
             for sh in [18, 12, 6, 0] {
                 out.push(BASE64_TABLE[((bits >> sh) & 0x3F) as usize]);
             }
         }
-        match *chunks.remainder() {
+        match *rest {
             [a] => {
                 let bits = u32::from(a);
                 out.extend([

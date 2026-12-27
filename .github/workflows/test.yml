@@ -38,7 +38,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Generate Matrix
         id: set-matrix
-        run: php .github/matrix.php "${{ github.event_name }}" "${{ github.run_attempt }}" "${{ github.event_name == 'pull_request' && github.ref || github.ref_name }}" '${{ toJSON(github.event.pull_request.labels) }}' "${{ github.repository }}"
+        # Varied: the labels and the ref come as variables. Written into the command, a
+        # label's text is part of the shell script: the quote in the description of
+        # GitHub's own label `invalid` ("This doesn't seem right") ended it.
+        env:
+          REF: ${{ github.event_name == 'pull_request' && github.ref || github.ref_name }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels) }}
+        run: php .github/matrix.php "${{ github.event_name }}" "${{ github.run_attempt }}" "$REF" "$LABELS" "${{ github.repository }}"
   TEST:
     needs: GENERATE_MATRIX
     if: ${{ needs.GENERATE_MATRIX.outputs.branches != '[]' }}

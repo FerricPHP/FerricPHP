@@ -1824,8 +1824,7 @@ fn quick_include_first(
             local.unfiltered.set(Some(is));
             is
         });
-        // (The number of its first anonymous class may be another now.)
-        if !unfiltered || local.unit.anon_end != local.unit.meta.anon_base {
+        if !unfiltered {
             return None;
         }
         quick_timestamp_good(vm, script, path, once, dirs, g.request_time)
@@ -2214,37 +2213,33 @@ fn lookup_shm_or_file_cache(
                             });
                             if let Some(unit) = local {
                                 unit.clear_runtime_caches();
-                                if vm.install_cached_unit(&unit, &script_path) {
-                                    shm.count_hit();
-                                    script.record_hit(request_time);
-                                    if dirs.record_warnings {
-                                        vm.emit_compile_warnings(&unit, &script_path)?;
-                                    }
-                                    return Ok(Some(unit));
+                                vm.install_persistent_unit(&unit, &script_path);
+                                shm.count_hit();
+                                script.record_hit(request_time);
+                                if dirs.record_warnings {
+                                    vm.emit_compile_warnings(&unit, &script_path)?;
                                 }
-                                // Cannot reuse anonymous class counter; recompile below.
-                                return Ok(None);
+                                return Ok(Some(unit));
                             }
                             // Cached by another process or thread: its bytecode
                             // image in the segment is decoded instead of
                             // compiling the source again (O6).
                             if let Some(unit) = unit_from_shm_payload(vm, script) {
-                                if vm.install_cached_unit(&unit, &script_path) {
-                                    ZCG.with(|g| {
-                                        g.borrow_mut().keep_unit(script.id, &unit);
-                                    });
-                                    shm.count_hit();
-                                    script.record_hit(request_time);
-                                    if dirs.record_warnings {
-                                        vm.emit_compile_warnings(&unit, &script_path)?;
-                                    }
-                                    return Ok(Some(unit));
+                                vm.install_persistent_unit(&unit, &script_path);
+                                ZCG.with(|g| {
+                                    g.borrow_mut().keep_unit(script.id, &unit);
+                                });
+                                shm.count_hit();
+                                script.record_hit(request_time);
+                                if dirs.record_warnings {
+                                    vm.emit_compile_warnings(&unit, &script_path)?;
                                 }
+                                return Ok(Some(unit));
                             }
-                            // No usable image (none stored, another compile
-                            // fingerprint, or an anonymous class counter that
-                            // differs): count the SHM hit now and compile
-                            // locally into `local_units` without counting a miss.
+                            // No usable image (none stored, or another
+                            // compile fingerprint): count the SHM hit now and
+                            // compile locally into `local_units` without
+                            // counting a miss.
                             shm.count_hit();
                             script.record_hit(request_time);
                             ZCG.with(|g| {
@@ -2611,6 +2606,12 @@ fn persistent_compile(
                     };
                     s.touch(request_time);
                     if stored {
+                        // `ZendAccelerator.c:2037`: a script just compiled
+                        // is not checked again before `revalidate_freq`
+                        // seconds after this request's start.
+                        if dirs.validate_timestamps {
+                            s.set_revalidate(request_time + dirs.revalidate_freq);
+                        }
                         store_shm_payload(vm, shm, s, unit);
                     }
                     ZCG.with(|g| {
@@ -2729,7 +2730,8 @@ fn load_cached_unit(
         return None;
     }
     let unit = Rc::new(php_vm::bytecode_cache::decode(image).ok()?);
-    vm.install_cached_unit(&unit, filename).then_some(unit)
+    vm.install_persistent_unit(&unit, filename);
+    Some(unit)
 }
 
 /// `ZCSG(preload_script)`, the load half: the declarations another process
@@ -2864,9 +2866,7 @@ fn opcache_cached_include(vm: &mut Vm, name: &[u8]) -> VmResult<Option<(ZStr, Rc
         ZCG.with(|g| g.borrow_mut().keep_unit(script.id, &unit));
         unit
     };
-    if !vm.install_cached_unit(&unit, &filename) {
-        return Ok(None);
-    }
+    vm.install_persistent_unit(&unit, &filename);
     shm.count_hit();
     script.record_hit(request_time);
     if vm.ini_bool("opcache.record_warnings") {

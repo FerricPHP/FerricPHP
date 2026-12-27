@@ -214,7 +214,7 @@ impl DomHost for VmHost {
         else {
             return Ok(None);
         };
-        let plain = stream.wrapper.as_ref().is_some_and(|w| w.is_plain_files);
+        let plain = stream.wrapper().is_some_and(|w| w.is_plain_files);
         let plain_file_path = if plain {
             opened.or_else(|| {
                 std::fs::canonicalize(

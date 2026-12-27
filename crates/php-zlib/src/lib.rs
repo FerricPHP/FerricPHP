@@ -2,9 +2,10 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! PHP's `ext/zlib` for phprust.
 //!
-//! Bound to the system zlib through `libz-sys` (the library PHP itself
-//! links), so every compressed byte matches PHP's output. All `unsafe` code
-//! lives in the private `ffi` module.
+//! Compression runs on [`zlib`], a safe Rust port of the zlib 1.3 that PHP
+//! links, so every compressed byte matches PHP's output. The only `unsafe`
+//! code (`dup()` and `strerror()` for gzFile streams) lives in the private
+//! `ffi` module.
 //!
 //! * [`codec`] — `gzcompress()`/`gzuncompress()`, `gzdeflate()`/`gzinflate()`,
 //!   `gzencode()`/`gzdecode()`, `zlib_encode()`/`zlib_decode()`.
@@ -26,6 +27,7 @@
 
 mod conv;
 mod ffi;
+pub mod zlib;
 
 pub mod codec;
 pub mod constants;
@@ -42,3 +44,8 @@ pub use codec::{
 pub use constants::{constants, z_error, zlib_vernum, zlib_version, ConstValue};
 pub use context::{DeflateContext, InflateContext};
 pub use error::{Error, Result};
+
+// The unit tests measure what PHP's allocator is charged, as the binaries
+// count it.
+#[cfg(test)]
+php_memlimit::install_global_allocator!();

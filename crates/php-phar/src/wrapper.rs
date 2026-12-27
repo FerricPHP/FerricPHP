@@ -579,12 +579,11 @@ impl PharWrapper {
             })?;
             let mut data = data;
             if let Some(ctx) = context {
-                let c = ctx.borrow();
+                let c = ctx;
                 let empty = data
                     .with_entry(|e| e.uncompressed_filesize == 0 && e.compressed_filesize == 0)
                     .unwrap_or(false);
                 if let Some(php_streams::value::Value::Int(comp)) = c.get("phar", "compress") {
-                    let comp = *comp;
                     if empty && comp & !i64::from(ENT_COMPRESSION_MASK) == 0 {
                         data.with_entry_mut(|e| {
                             e.flags &= !ENT_COMPRESSION_MASK;
@@ -593,7 +592,7 @@ impl PharWrapper {
                     }
                 }
                 if let Some(meta) = c.get("phar", "metadata") {
-                    if let Some((value, bytes)) = serialize_context_value(meta) {
+                    if let Some((value, bytes)) = serialize_context_value(&meta) {
                         data.with_entry_mut(|e| {
                             e.metadata = crate::archive::Metadata {
                                 serialized: Some(bytes),

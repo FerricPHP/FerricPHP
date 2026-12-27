@@ -246,7 +246,7 @@ mod tests {
         assert_eq!(events[2].name.as_deref(), Some("b.js".as_ref()));
         // A cut-off event is dropped, not misread.
         assert_eq!(parse_events(&buf[..buf.len() - 3]).len(), 2);
-        assert!(parse_events(&[1, 2, 3]).is_empty());
+        assert_eq!(parse_events(&[1, 2, 3]), Vec::<RawEvent>::new());
     }
 
     #[test]

@@ -130,6 +130,16 @@ missing_panics_doc = "allow"
 [profile.release]
 lto = "fat"
 codegen-units = 1
+strip = "symbols"
+# Unwinding is required by php-server, mod_php, and pcre JIT recovery.
+panic = "unwind"
+
+# Faster local release builds when iterating (trades cross-CGU optimisation
+# for shorter link times; use `--release` for shipping/benchmark binaries).
+[profile.release-fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 50
 
 # Stripped, size-optimised WebAssembly release profile (`ferricphp.wasm`).
 [profile.wasm-release]
@@ -189,6 +199,17 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.php-gmp]
 opt-level = 3
+# libsodium's port: its std::arch kernels (BLAKE2b, Argon2, ChaCha20, Salsa20,
+# Poly1305) are out-of-line calls per intrinsic at opt-level 0, which puts
+# ext/sodium's argon2 password_hash() tests over the 60 s timeout.
+[profile.dev.package.php-sodium]
+opt-level = 3
+# php-openssl's RSA and DH key generation runs on these bignum and prime crates;
+# unoptimised, a 2048-bit openssl_pkey_new() takes tens of seconds.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.crypto-primes]
+opt-level = 3
 [profile.dev.package.php-bcmath]
 opt-level = 3
 [profile.dev.package.php-mbstring]
@@ -206,6 +227,13 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.php-ext-pcre]
 opt-level = 2
+# The regex engine under preg_*, built as in release: with its debug assertions
+# and overflow checks, ext/pcre's bug72685 (65,536 `/\G\w/u` matches, timed to
+# under 0.5 s) took 0.72 s on a debug build; without them, 0.04 s.
+[profile.dev.package.pcre2-oxide]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false
 # The interpreter itself: at opt-level 0 every Option/Vec/RefCell helper is
 # an out-of-line call (≈4 000 instructions per empty loop iteration). Level 1
 # cuts per-call overhead 2–3× (with perf/0*.diff ≈4.6×) for ~20 s more per

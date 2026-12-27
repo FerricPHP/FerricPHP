@@ -2,17 +2,17 @@
 
 **FerricPHP** (formerly `buzzs-rust-php-project`) is an independent, from-scratch re-implementation of PHP 8.5+ in Rust whose goal is 100% `php-src` `.phpt` conformance and runtime performance matching or beating the classic C implementation.
 
-- **Conformance:** **22,491 / 22,492** in-scope `php-src` `.phpt` tests passing (**1 failure**, `Zend/tests/bug43128.phpt` over its memory limit; **0 warnings**), plus **5,767 of 5,835** Rust workspace unit/integration tests passing (68 failing, across 219 binaries) — recorded in [20-DEC-2026.full-test-run.log](20-DEC-2026.full-test-run.log).
-- **Script speed (no JIT):** **0.999× C PHP 8.5.13** total wall time (1.000× CPU time) across 281 benchmarks (`perf/bench/timing.py`, 222/281 within `1.10×` C) using a pure C-layout bytecode interpreter with zero JIT.
-- **Real applications (25 WordPress & MediaWiki pages):** **1.29× C** first request (**1.58×** vs C without JIT) and **1.58× C** cached repeat against C PHP 8.5.13 with JIT enabled (`apps/wordpress/home` at **0.36× / 1.09× C**).
-- **WebAssembly:** compiles to `site/wasm/ferricphp.wasm` (with bundled SQLite3, PCRE2, libxml2/DOM/HTML5, Oniguruma, zlib, and OPcache) powering live client-side WordPress, MediaWiki, `phpinfo()`, and a PHP Playground in `site/try.html`.
+- **Conformance:** **22,468+ / 22,547** in-scope `php-src` `.phpt` tests passing (**65** known baseline failures across Turso SQLite, `rustls` TLS cuts, and remaining `php-intl` gaps; **0 warnings**, **0 unexpected passes**), with nine C libraries replaced by Rust engines — latest full-run archive in [27-DEC-2026.full-test-run.log](27-DEC-2026.full-test-run.log) (earlier logs archived under `logs/`).
+- **Script speed (no JIT):** **0.949× C PHP 8.5** total wall time (**0.950×** CPU time) across the `perf/bench/timing.py` suite using a pure C-layout bytecode interpreter with zero JIT (`lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`).
+- **Real applications (25 WordPress & MediaWiki pages):** **1.11× C** first request (**1.46×** vs C without JIT) and **1.30× C** cached repeat against C PHP 8.5 with JIT enabled (`apps/wordpress/home` at **0.32× / 0.92× C**, `apps/mediawiki/main-page` at **0.87× / 1.10× C**).
+- **WebAssembly:** compiles to `site/wasm/ferricphp.wasm` powering live client-side WordPress, MediaWiki, `phpinfo()`, and a PHP Playground in `site/try.html`.
 
-| Benchmark suite (20 Dec 2026, `e61829e3b`) | C PHP 8.5.13 (`/usr/bin/php8.5`) | FerricPHP (release, no JIT) | Ratio |
+| Benchmark suite (27 Dec 2026, `fat` LTO release) | C PHP 8.5 (`/usr/bin/php8.5`) | FerricPHP (release, no JIT) | Ratio |
 | --- | --- | --- | --- |
-| 281 scripts wall-clock (`perf/bench/timing.py`) | 15.66 s | 15.65 s | **0.999×** |
-| 281 scripts CPU (user + system) | 15.59 s | 15.58 s | **1.000×** |
-| 25 WP + MW pages, 1st request (C JIT on / off) | 2,036 ms / 1,658 ms | 2,622 ms | **1.29× / 1.58×** |
-| 25 WP + MW pages, repeat request (C JIT on) | 1,131 ms | 1,789 ms | **1.58×** |
+| Scripts wall-clock (`perf/bench/timing.py`) | 13.15 s | 12.48 s | **0.949×** |
+| Scripts CPU (user + system) | 13.07 s | 12.42 s | **0.950×** |
+| 25 WP + MW pages, 1st request (C JIT on / off) | 2,138 ms / 1,665 ms | 2,381 ms | **1.11× / 1.46×** |
+| 25 WP + MW pages, repeat request (C JIT on) | 1,151 ms | 1,499 ms | **1.30×** |
 
 The original PHP is written in C. This project ports it to idiomatic, best-practice Rust
 (clippy-pedantic clean, `unsafe` only in audited FFI modules), matching PHP's observable
@@ -34,41 +34,11 @@ list with the php-src files each one ports is in [CLAUDE.md](CLAUDE.md). The imp
 | `phpt-runner` | Rust port of `run-tests.php`; runs `.phpt` files and reports pass rates |
 | `php-*` (the rest) | one library per extension, each with its own oracle-driven test suite |
 
-## Installing Rust
+## Installing
 
-The project builds with the latest stable Rust. These are the steps of the official install
-page, https://rust-lang.org/tools/install/.
-
-Install (macOS, Linux, or another Unix-like OS):
-
-```sh
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-```
-
-Update an existing installation to the latest stable:
-
-```sh
-rustup --version
-rustup update
-```
-
-All tools are installed to the `~/.cargo/bin` directory: `rustc`, `cargo` and `rustup`.
-`rustup` tries to add that directory to your `PATH` during installation. The change may not
-take effect until the console is restarted or you log out and in again, and on some systems it
-does not succeed at all. If `rustc --version` fails after installing, this is the most likely
-reason.
-
-Versions:
-
-- **Minimum:** Rust 1.88 (`rust-version` in `Cargo.toml`; `cargo` refuses to build with an
-  older compiler).
-- **Maximum:** none.
-- **What CI builds with:** 1.95.0 in the gating jobs (`.github/matrix.php`), and the latest
-  stable in a nightly job of its own (`LATEST_STABLE_RUST`), so that a compiler change shows
-  up there first.
-
-The extension crates also link system C libraries (libxml2, ICU, libgd, OpenSSL and others);
-the package list CI installs on Ubuntu 24.04 is `.github/actions/apt-x64/action.yml`.
+[INSTALL.md](INSTALL.md) lists everything a build needs, and what some tasks need on top:
+rustup, which installs the project's pinned nightly Rust by itself, and one `apt install` line
+for the system libraries that the extension crates link.
 
 ## Building and running
 
@@ -77,6 +47,10 @@ cargo build -p php-cli -p php-shims -p phpt-runner # builds target/debug/{php,ph
 target/debug/php -r 'echo 1+2, "\n";'           # 3
 target/debug/php script.php
 ```
+
+`target/debug/php-server` is a web server with PHP inside, in place of nginx and php-fpm, with
+static files, HTTP/2, TLS, a worker mode and WebSockets: see
+[high-performance-server.md](high-performance-server.md), and try `target/debug/php-server -t site_demo_ws`.
 
 Run the php-src suite (or any subdirectory of it) against our binary:
 
@@ -108,11 +82,9 @@ full in-scope PHPT suite on the release `php` (every PASS/FAIL line, a diff for 
 checked against `phpt-baseline.txt`) and `perf/bench/timing.py` against `/usr/bin/php8.5`. All of
 the output goes to `<DD-MON-YYYY>.full-test-run.log` in the repository root, ending in a summary
 of the four phases, and the script commits that file locally (it never pushes).
-The latest is `20-DEC-2026.full-test-run.log`.
+The latest is `27-DEC-2026.full-test-run.log` (older historical runs live in `logs/`).
 
-Use these incremental dev-profile builds for correctness checks and scoped PHPT
-runs. Reserve `--release` for performance measurements: the release profile uses
-thin LTO and one codegen unit, which makes rebuilding test executables expensive.
+Use incremental dev-profile builds (`cargo build`) or `--profile release-fast` (thin LTO, 50 codegen units) for correctness checks and scoped PHPT runs. Reserve `--release` for production builds and performance measurements: `[profile.release]` uses `lto = "fat"`, `codegen-units = 1`, and `strip = "symbols"`, which produces the fastest and smallest binary (~101 MB) at the cost of a longer final link.
 Keep build directories consistent and avoid `cargo clean` during edit/test loops.
 For multiple affected crates, combine their `-p` selectors in one command.
 
@@ -157,8 +129,8 @@ out for now: the libxml family (dom, simplexml, xml, xmlreader, xmlwriter, soap,
 no static libxslt), zip (no static libzip), curl and gd (not tried: large dependency
 trees), iconv and gettext (glibc loads their data from the host). Extensions are Cargo
 features of `php-cli` (`ext-*`); `STATIC_FEATURES` chooses them. What still comes from
-the host at run time: `/etc/resolv.conf` and friends for DNS, CA certificates for TLS,
-and libmagic's database for fileinfo (without it everything is `text/plain`).
+the host at run time: `/etc/resolv.conf` and friends for DNS, and CA certificates for
+TLS (fileinfo's libmagic database is built into the binary).
 
 ## Performance
 

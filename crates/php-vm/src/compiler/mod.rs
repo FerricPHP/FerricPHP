@@ -4,6 +4,7 @@
 
 pub(crate) mod attrs;
 mod constexpr;
+pub(crate) mod ct_eval;
 pub(crate) mod decl;
 #[cfg(test)]
 mod decl_tree_tests;
@@ -14,10 +15,10 @@ pub(crate) mod stack;
 
 pub use stack::CompileStackLimit;
 
-use crate::ast::{self, BinaryOp as AB, Expr, ExprKind};
+use crate::ast::{self, Expr, ExprKind};
 use crate::func::UserFunction;
 use crate::opcode::DeclTable;
-use php_runtime::{BinaryOp, KeyRef, Kind, KindMut, Value, ZStr};
+use php_runtime::{KeyRef, Kind, KindMut, Value, ZStr};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -39,27 +40,6 @@ pub type FxMap<K, V> = HashMap<K, V, rustc_hash::FxBuildHasher>;
 /// once the compilation finishes (see `crate::auto_globals`).
 pub(crate) fn is_superglobal(name: &[u8]) -> bool {
     name.first() == Some(&b'_') && crate::auto_globals::note_compiled(name)
-}
-
-/// Maps a parser binary operator to the runtime [`BinaryOp`] for compile-time
-/// constant folding.
-pub(crate) fn map_binop(op: AB) -> Option<BinaryOp> {
-    Some(match op {
-        AB::Add => BinaryOp::Add,
-        AB::Sub => BinaryOp::Sub,
-        AB::Mul => BinaryOp::Mul,
-        AB::Div => BinaryOp::Div,
-        AB::Mod => BinaryOp::Mod,
-        AB::Pow => BinaryOp::Pow,
-        AB::Concat => BinaryOp::Concat,
-        AB::ShiftLeft => BinaryOp::ShiftLeft,
-        AB::ShiftRight => BinaryOp::ShiftRight,
-        AB::BitOr => BinaryOp::BitOr,
-        AB::BitAnd => BinaryOp::BitAnd,
-        AB::BitXor => BinaryOp::BitXor,
-        AB::BoolXor => BinaryOp::BoolXor,
-        _ => return None,
-    })
 }
 
 /// `zend_ast_is_short_circuited` (`Zend/zend_compile.c`): whether `e` ends a
@@ -178,13 +158,17 @@ pub struct CompiledUnit {
     /// Compile-time warnings (level bits, message, line) to emit before
     /// execution.
     pub warnings: Vec<(i64, String, u32)>,
+    /// What its declarations' constant expressions found in the class table
+    /// ([`ct_eval::CtAsked`]), for a cache serving it again to check.
+    pub(crate) ct_asked: Vec<ct_eval::CtAsked>,
 }
 
 /// The side effects of compiling a file that a cache hit has to repeat.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UnitMeta {
-    /// The anonymous class counter the unit was compiled from
-    /// ([`CompileOptions::anon_base`]); anonymous class names embed it.
+    /// `CG(rtd_key_counter)` the unit was compiled from
+    /// ([`CompileOptions::anon_base`]): anonymous class names embed it.
+    /// The unit took the numbers up to [`CompiledUnit::anon_end`].
     pub anon_base: u32,
     /// `__COMPILER_HALT_OFFSET__` of the file, if it calls
     /// `__halt_compiler()`.
@@ -192,17 +176,34 @@ pub struct UnitMeta {
     /// The auto-globals (`$_SERVER`, `$_ENV`, ... by registration index)
     /// the code names, whose just-in-time callbacks compiling armed.
     pub auto_globals: Vec<u8>,
+    /// Compiled by opcache (`ZEND_COMPILE_DELAYED_BINDING`): the classes
+    /// with a parent it did not bind as it compiled them are bound before
+    /// the file runs where their parent is declared by then
+    /// (`zend_accel_do_delayed_early_binding`).
+    pub delayed_binding: bool,
 }
 
 /// The global constants `zend_try_ct_eval_const` (`Zend/zend_compile.c`)
 /// may substitute while compiling: the persistent internal constants with
 /// scalar values that are not deprecated (`can_ct_eval_const`), by their
-/// case-sensitive name. Shared by every compilation of a request.
+/// case-sensitive name, shared by every compilation of a request; and,
+/// for a compilation without `ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`, the
+/// user constants defined before it ([`CtUserConstants`]).
 #[derive(Clone, Default)]
 pub struct CtConstants(
     Rc<crate::class::NameMap<Value>>,
     Option<Rc<std::cell::RefCell<Vec<CtLookup>>>>,
+    Option<CtUserConstants>,
 );
+
+/// The value of a user constant (by its table key) the compiler may
+/// substitute (`can_ct_eval_const`: not deprecated, a scalar or an array of
+/// scalars), as [`crate::vm::Vm::ct_user_constant`] gives it.
+#[derive(Clone)]
+pub(crate) struct CtUserConstants(pub(crate) UserConstantLookup);
+
+/// [`CtUserConstants`]' lookup, by the constant's table key.
+pub(crate) type UserConstantLookup = Rc<dyn Fn(&[u8]) -> Option<Value>>;
 
 /// A constant a compilation asked for, and what it was if it may be
 /// substituted.
@@ -211,22 +212,34 @@ pub(crate) type CtLookup = (Box<[u8]>, Option<Value>);
 impl CtConstants {
     /// Wraps a name → value table.
     pub(crate) fn new(constants: crate::class::NameMap<Value>) -> Self {
-        Self(Rc::new(constants), None)
+        Self(Rc::new(constants), None, None)
     }
 
     /// The same table, noting what is asked of it in the list returned.
     pub(crate) fn recording(&self) -> (Self, Rc<std::cell::RefCell<Vec<CtLookup>>>) {
         let log = Rc::default();
-        (Self(self.0.clone(), Some(Rc::clone(&log))), log)
+        (
+            Self(self.0.clone(), Some(Rc::clone(&log)), self.2.clone()),
+            log,
+        )
+    }
+
+    /// The same table, with the user constants `user` gives.
+    pub(crate) fn with_user(&self, user: CtUserConstants) -> Self {
+        Self(self.0.clone(), self.1.clone(), Some(user))
     }
 
     /// The value of the constant `name`, if it may be substituted.
-    pub fn get(&self, name: &[u8]) -> Option<&Value> {
-        let found = self.0.get(name);
+    pub fn get(&self, name: &[u8]) -> Option<Value> {
+        let found = match self.0.get(name) {
+            Some(v) => Some(v.clone()),
+            None => self.2.as_ref().and_then(|user| (user.0)(name)),
+        };
         if let Some(log) = &self.1 {
             let mut log = log.borrow_mut();
             if !log.iter().any(|(n, _)| **n == *name) {
-                log.push((name.into(), found.cloned()));
+                // (No holder of the constant's value: `ct_eval::detached`.)
+                log.push((name.into(), found.as_ref().map(ct_eval::detached)));
             }
         }
         found
@@ -401,6 +414,12 @@ pub struct CompileOptions {
     pub anon_base: u32,
     /// Internal constants substituted at compile time.
     pub ct_constants: Option<CtConstants>,
+    /// The values the bodies substituted for fetches of a class's own
+    /// constants, by the class declaration's first source byte and the
+    /// constant's name: the declaration's constant takes the body's value
+    /// where they are the same, so that each literal holds the constant's
+    /// own array, as C's `zend_try_ct_eval_class_const` shares it.
+    pub body_class_consts: Vec<(u32, Vec<u8>, Value)>,
     /// The C stack model of compile-time `zend_check_stack_limit()`.
     pub stack_limit: Option<CompileStackLimit>,
     /// Zend opcodes with a `zend_set_user_opcode_handler()` hook.
@@ -427,8 +446,10 @@ pub(crate) struct ClassCtx {
     #[allow(dead_code)]
     pub is_interface: bool,
     pub is_anon: bool,
-    /// The class's constants declared so far whose value is a scalar or a
-    /// string and that are not deprecated.
+    /// The class's constants declared so far that a fetch of them is
+    /// substituted by (`zend_try_ct_eval_class_const` of the active
+    /// class): not deprecated, the expression folded to a scalar or a
+    /// constant array ([`ct_eval::substitutable`]).
     pub ct_consts: Vec<(ZStr, Value)>,
 }
 
@@ -677,6 +698,7 @@ pub fn compile_with_functions(
         None,
         None,
         None,
+        None,
     )
     .unwrap_or_else(|| {
         let line = crate::zend_compile::unsupported_line();
@@ -693,10 +715,13 @@ pub fn compile_with_functions(
 }
 
 /// Whether a folded array holds an empty or one-byte string that is not
-/// the shared interned instance, or a string key that is not interned.
+/// the shared interned instance, or a counted string key.
 fn has_uninterned_strings(a: &php_runtime::ZArray) -> bool {
+    // (A key in the word, which is not counted, is as good as interned: no
+    // one sees a key's refcount, and copying the array for it would take a
+    // folded constant's array from the literal, as C's does not.)
     a.keys()
-        .any(|k| matches!(k.kind(), KeyRef::Str(s) if !s.is_interned()))
+        .any(|k| matches!(k.kind(), KeyRef::Str(s) if s.is_counted()))
         || a.values().any(|v| match v.kind() {
             Kind::Str(s) => s.len() <= 1 && !s.is_interned(),
             Kind::Array(inner) => has_uninterned_strings(inner),

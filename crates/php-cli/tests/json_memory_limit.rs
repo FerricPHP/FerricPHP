@@ -151,3 +151,15 @@ fn encoded_result_is_trimmed() {
     );
     assert_eq!(stdout(&out), "int(6291458)\nbool(true)\n");
 }
+
+/// php-src guards an array being encoded with a flag on the array itself
+/// (`GC_PROTECT_RECURSION`): the first `json_encode()` of nested arrays
+/// leaves no memory behind (`/usr/bin/php8.5 -n`: 0).
+#[test]
+fn the_recursion_guard_keeps_no_memory() {
+    let out = php(
+        "recursion_guard",
+        "$m0 = memory_get_usage();\njson_encode([[1], ['a' => [2]]]);\necho memory_get_usage() - $m0;",
+    );
+    assert_eq!(stdout(&out), "0");
+}

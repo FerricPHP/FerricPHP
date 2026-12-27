@@ -1,0 +1,6 @@
+# buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# The project's name is a word in doc comments, not code: doc_markdown leaves it unquoted.
+# ".." keeps clippy's default list (GitHub, JavaScript, ...).
+doc-valid-idents = ["FerricPHP", ".."]

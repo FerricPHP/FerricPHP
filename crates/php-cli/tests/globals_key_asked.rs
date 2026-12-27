@@ -68,3 +68,39 @@ fn a_key_of_globals_is_asked_as_of_a_copy() {
         .expect("run php");
     assert_eq!(String::from_utf8_lossy(&out.stdout), EXPECTED);
 }
+
+/// `$GLOBALS` sent second to a call that is no internal function's: a
+/// static method called with `->`, a constructor, a static call, a
+/// callable array or string, a `__call` trampoline called with `->` or
+/// dynamically. The call frame's function was read as an internal
+/// function's to see whether it is `array_key_exists`; a prepared call's
+/// or a trampoline's record segfaulted (WordPress's
+/// `$this->assertArrayHasKey('link', $GLOBALS)`). Expected: `php8.5 -n`.
+#[test]
+fn globals_sent_second_to_a_method_call() {
+    const CALLS: &str = r#"
+namespace N;
+class A {
+    public static function has($key, $array) { return \array_key_exists($key, $array) ? 'y' : 'n'; }
+    public function __call($name, $args) { return \array_key_exists($args[0], $args[1]) ? 'Y' : 'N'; }
+    public function t() {
+        return $this->has('link', $GLOBALS) . $this->has('nope', $GLOBALS)
+            . static::has('link', $GLOBALS) . $this->magic('link', $GLOBALS) . $this->magic('nope', $GLOBALS);
+    }
+}
+class B { public $r; public function __construct($k, $a) { $this->r = \array_key_exists($k, $a) ? 'y' : 'n'; } }
+$link = 1;
+$f = 'array_key_exists';
+echo (new A)->t(), ' ', (new B('link', $GLOBALS))->r, (new B('nope', $GLOBALS))->r, A::has('link', $GLOBALS),
+    [new A, 'has']('link', $GLOBALS), 'N\A::has'('link', $GLOBALS), [new A, 'magic']('link', $GLOBALS),
+    [new A, 'magic']('nope', $GLOBALS), ' ', array_key_exists('link', $GLOBALS) ? 'y' : 'n',
+    array_key_exists('nope', $GLOBALS) ? 'y' : 'n', $f('link', $GLOBALS) ? 'y' : 'n',
+    \array_key_exists('link', $GLOBALS) ? 'y' : 'n', "\n";
+"#;
+    let out = Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-r", CALLS])
+        .output()
+        .expect("run php");
+    assert!(out.status.success(), "status {:?}", out.status);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ynyYN ynyyyYN ynyy\n");
+}

@@ -1285,7 +1285,7 @@ mod tests {
         // phar_dotted_path.phpt: `default_charset=` is not an unknown
         // encoding (php_get_internal_encoding() returns "UTF-8").
         let s = MbState::with_ini(&[("default_charset", b"")]);
-        assert!(s.diagnostics.is_empty());
+        assert_eq!(s.diagnostics, Vec::<crate::error::Diagnostic>::new());
         assert_eq!(s.mb_internal_encoding_get(), "UTF-8");
         assert_eq!(s.mb_http_output_get(), "UTF-8");
     }

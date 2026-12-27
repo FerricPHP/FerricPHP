@@ -21,6 +21,13 @@ usage: php-server [options]
                             (auto-generates self-signed certs via openssl if
                             missing)
   -t, --docroot DIR         document root (default: the current directory)
+  -u, --user USER[:GROUP]   started as root: the user (and group) PHP runs as,
+                            after the port is bound and the TLS files read
+                            (default under sudo: the user who ran sudo;
+                            plain root defaults to nobody; pass --user=root:root
+                            to keep running as root)
+      --server-name NAME    the SERVER_NAME scripts get (default: the address
+                            the connection came in on; never the Host header)
   -d NAME=VALUE             an INI setting (repeatable)
       --index-page F        script for paths that are no file (default index.php;
                             'none' answers 404 instead)
@@ -41,7 +48,9 @@ usage: php-server [options]
                             replaced (default 0: no limit)
       --network-threads N   network threads (default: available CPUs)
       --queue N             requests waiting for a PHP thread before 503 (default 512)
-      --max-body BYTES      largest request body (default 64 MiB; 413 above it)
+      --max-body BYTES      largest request body (default: PHP's post_max_size,
+                            8 MiB unless -d sets it, or 64 MiB when that is 0;
+                            413 above it)
       --header-timeout SEC  seconds a client has to send a request's head
                             (default 30)
       --body-timeout SEC    seconds a client may be silent while sending a request's
@@ -70,9 +79,24 @@ usage: php-server [options]
                             Expires (and max-age) for static files: 30s, 10m,
                             2h, 7d, 1w, 1y, plain seconds, or 'off'
                             (repeatable; the first match wins)
-      --serve-hidden        serve dot files, what lies below dot directories, and
-                            php.ini as static files (default: 404, except for
-                            .well-known; with --router the script decides)
+      --no-symlinks-out     serve and run nothing whose real path, symbolic links
+                            followed, lies outside the document root (404;
+                            default: links are followed wherever they point)
+      --serve-hidden        serve dot files, what lies below dot directories,
+                            php.ini and copies of files (name~, #name#, .bak,
+                            .orig, .old, .save, .swp, .swo, *.php.*) as static
+                            files (default: 404, except for .well-known; with
+                            --router the script decides)
+      --ws-root DIR         WebSocket handlers: a request asking for a WebSocket
+                            upgrade runs the handler file its path maps to under
+                            DIR (/chat: chat.php or chat/index.php), relative to
+                            the document root (default: its ws directory, when
+                            there is one; 'none': no WebSockets). Plain HTTP
+                            requests into DIR are answered 404
+      --ws-threads N        PHP threads for WebSocket events, for each handler
+                            lifetime (per-event and persistent), each started
+                            when its first connection comes (default:
+                            available CPUs)
   -h, --help                this text
 ";
 
@@ -89,13 +113,17 @@ pub fn usage() -> String {
 
 /// The configuration.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // one per on/off option
 pub struct Config {
     /// The address to listen on.
     pub listen: SocketAddr,
     /// The document root, absolute.
     pub document_root: PathBuf,
-    /// `--serve-hidden`: static files may be dot files and `php.ini`.
+    /// `--serve-hidden`: static files may be dot files, `php.ini` and
+    /// copies of files.
     pub serve_hidden: bool,
+    /// `--no-symlinks-out`: no file whose real path is outside the root.
+    pub no_symlinks_out: bool,
     /// Files never served, absolute: the TLS key and certificate.
     pub private_files: Vec<PathBuf>,
     /// The script, relative to the document root, for a path that is no
@@ -158,10 +186,22 @@ pub struct Config {
     pub static_expires: Vec<statics::ExtRule<Option<statics::Expiry>>>,
     /// `-d` settings, after the SAPI's defaults.
     pub ini: Vec<(String, String)>,
+    /// `--user`: whom PHP runs as when the server starts as root.
+    pub user: Option<String>,
+    /// `--server-name`: `SERVER_NAME`; the local address when `None`.
+    pub server_name: Option<String>,
+    /// The WebSocket handlers' root, absolute; `None`: no WebSockets.
+    pub ws_root: Option<PathBuf>,
+    /// `--ws-root` as given: `None` for the default (`ws` under the document
+    /// root, when it exists), `Some(None)` for `none`.
+    pub ws_root_arg: Option<Option<PathBuf>>,
+    /// PHP threads for WebSocket events, for each handler lifetime.
+    pub ws_threads: usize,
 }
 
 /// The command line's outcome.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // made once, at startup
 pub enum Parsed {
     /// Serve with this configuration.
     Run(Config),
@@ -188,6 +228,7 @@ impl Default for Config {
             listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
             document_root: PathBuf::from("."),
             serve_hidden: false,
+            no_symlinks_out: false,
             private_files: Vec::new(),
             index_page: Some("index.php".to_string()),
             index_files: vec!["index.php".to_string(), "index.html".to_string()],
@@ -204,7 +245,7 @@ impl Default for Config {
             tls: crate::tls::TlsConfig::default(),
             secure: false,
             queue: 512,
-            max_body: 64 << 20,
+            max_body: 8 << 20,
             header_timeout: 30,
             body_timeout: 30,
             grace: 10,
@@ -217,6 +258,11 @@ impl Default for Config {
             static_cache_control: Vec::new(),
             static_expires: Vec::new(),
             ini: Vec::new(),
+            user: None,
+            server_name: None,
+            ws_root: None,
+            ws_root_arg: None,
+            ws_threads: cpus(),
         }
     }
 }
@@ -227,9 +273,11 @@ impl Config {
     /// # Errors
     /// A message for an unknown option, a missing or invalid value, or a
     /// document root that does not exist.
+    #[allow(clippy::too_many_lines)] // one arm per option
     pub fn from_args(args: &[OsString]) -> Result<Parsed, String> {
         let mut cfg = Config::default();
         let mut listen_explicit = false;
+        let mut max_body_given = false;
         let mut it = args.iter().map(|a| a.to_string_lossy().into_owned());
         while let Some(raw_arg) = it.next() {
             let (arg, mut inline_val) = if raw_arg.starts_with("--") {
@@ -256,6 +304,14 @@ impl Config {
                 }
                 "--secure" => cfg.secure = true,
                 "-t" | "--docroot" => cfg.document_root = PathBuf::from(value(&arg)?),
+                "-u" | "--user" => cfg.user = Some(value(&arg)?),
+                "--server-name" => {
+                    let v = value(&arg)?;
+                    if v.is_empty() || v.bytes().any(|b| b.is_ascii_control()) {
+                        return Err(format!("invalid {arg}: {v:?}"));
+                    }
+                    cfg.server_name = Some(v);
+                }
                 "-d" => {
                     let v = value(&arg)?;
                     let (k, val) = v.split_once('=').unwrap_or((v.as_str(), "1"));
@@ -297,7 +353,10 @@ impl Config {
                 }
                 "--network-threads" => cfg.network_threads = count(&arg, &value(&arg)?)?,
                 "--queue" => cfg.queue = count(&arg, &value(&arg)?)?,
-                "--max-body" => cfg.max_body = count(&arg, &value(&arg)?)?,
+                "--max-body" => {
+                    cfg.max_body = count(&arg, &value(&arg)?)?;
+                    max_body_given = true;
+                }
                 "--header-timeout" => {
                     cfg.header_timeout =
                         u64::try_from(count(&arg, &value(&arg)?)?).unwrap_or(u64::MAX);
@@ -320,6 +379,7 @@ impl Config {
                         u64::try_from(count(&arg, &value(&arg)?)?).unwrap_or(u64::MAX);
                 }
                 "--serve-hidden" => cfg.serve_hidden = true,
+                "--no-symlinks-out" => cfg.no_symlinks_out = true,
                 "--no-static-watch" => cfg.static_watch = false,
                 "--static-revalidate" => {
                     let v = value(&arg)?;
@@ -327,6 +387,14 @@ impl Config {
                         .parse()
                         .map_err(|_| format!("{arg} needs a number, got {v}"))?;
                 }
+                "--ws-root" => {
+                    let v = value(&arg)?;
+                    if v.is_empty() {
+                        return Err(format!("{arg} needs a directory or 'none'"));
+                    }
+                    cfg.ws_root_arg = Some((v != "none").then(|| PathBuf::from(v)));
+                }
+                "--ws-threads" => cfg.ws_threads = count(&arg, &value(&arg)?)?,
                 "--static-precompressed" => cfg.static_precompressed = true,
                 "--static-gzip" => cfg.static_gzip = true,
                 "--static-cache-control" => {
@@ -397,7 +465,34 @@ impl Config {
                 }
             }
         }
+        if !max_body_given {
+            cfg.max_body = default_max_body(&cfg.ini);
+        }
         cfg.php_threads = cfg.php_threads.min(php_memlimit::MAX_THREADS);
+        cfg.ws_root = match &cfg.ws_root_arg {
+            Some(None) => None,
+            // The default: `ws` under the document root, when it exists.
+            None => std::fs::canonicalize(cfg.document_root.join("ws"))
+                .ok()
+                .filter(|p| p.is_dir()),
+            Some(Some(dir)) => {
+                let dir = std::fs::canonicalize(cfg.document_root.join(dir))
+                    .map_err(|e| format!("--ws-root {}: {e}", dir.to_string_lossy()))?;
+                if !dir.is_dir() {
+                    return Err(format!(
+                        "--ws-root {} is not a directory",
+                        dir.to_string_lossy()
+                    ));
+                }
+                Some(dir)
+            }
+        };
+        if cfg.ws_root.as_deref() == Some(cfg.document_root.as_path()) {
+            return Err(
+                "--ws-root cannot be the document root: its scripts would stop being pages"
+                    .to_string(),
+            );
+        }
         cfg.tls.validate()?;
         Ok(Parsed::Run(cfg))
     }
@@ -448,6 +543,24 @@ fn count(name: &str, v: &str) -> Result<usize, String> {
     }
 }
 
+/// `--max-body` when it is not given: PHP's `post_max_size` (the last
+/// `-d` that sets it, else 8M, read as `zend_ini_parse_quantity()` reads
+/// it). PHP would drop a larger body anyway, and bodies are held in memory.
+/// `post_max_size=0` sets no limit in PHP: 64 MiB here.
+fn default_max_body(ini: &[(String, String)]) -> usize {
+    let post_max = ini
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "post_max_size")
+        .map_or(8 << 20, |(_, v)| {
+            php_support::ini::parse_quantity(v.as_bytes()).0
+        });
+    match usize::try_from(post_max) {
+        Ok(n) if n > 0 => n,
+        _ => 64 << 20,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,6 +588,8 @@ mod tests {
             "--error-page=404.html",
             "--static-cache",
             "1000",
+            "--server-name",
+            "www.example.com",
         ])) else {
             panic!("not parsed");
         };
@@ -497,6 +612,25 @@ mod tests {
         assert_eq!(cfg.static_max, 16 << 20);
         assert_eq!(cfg.router, None);
         assert_eq!(cfg.body_timeout, 30);
+        assert_eq!(cfg.server_name.as_deref(), Some("www.example.com"));
+    }
+
+    #[test]
+    fn the_body_limit_follows_post_max_size_unless_given() {
+        let max_body = |a: &[&str]| {
+            let Ok(Parsed::Run(cfg)) = Config::from_args(&args(a)) else {
+                panic!("not parsed");
+            };
+            cfg.max_body
+        };
+        assert_eq!(max_body(&["-t", "/"]), 8 << 20);
+        assert_eq!(max_body(&["-t", "/", "-d", "post_max_size=2M"]), 2 << 20);
+        assert_eq!(max_body(&["-t", "/", "-d", "post_max_size=1g"]), 1 << 30);
+        assert_eq!(max_body(&["-t", "/", "-d", "post_max_size=0"]), 64 << 20);
+        assert_eq!(
+            max_body(&["-t", "/", "-d", "post_max_size=2M", "--max-body", "100"]),
+            100
+        );
     }
 
     #[test]
@@ -514,7 +648,6 @@ mod tests {
         assert_eq!(cfg.router_arg.as_deref(), Some(script.as_path()));
         assert_eq!(cfg.body_timeout, 5);
         assert!(Config::from_args(&args(&["--walk-paths"])).is_err());
-        assert!(Config::from_args(&args(&["--front-controller", "index.php"])).is_err());
         assert!(Config::from_args(&args(&["--error-page=../secret"])).is_err());
         assert!(Config::from_args(&args(&["--index-files="])).is_err());
         assert!(
@@ -617,6 +750,8 @@ mod tests {
         assert!(Config::from_args(&args(&["-t", "/no/such/dir/here"])).is_err());
         assert!(Config::from_args(&args(&["--worker", "/no/such/worker.php"])).is_err());
         assert!(Config::from_args(&args(&["--max-requests", "x"])).is_err());
+        assert!(Config::from_args(&args(&["--server-name", ""])).is_err());
+        assert!(Config::from_args(&args(&["--server-name", "a\nb"])).is_err());
         assert!(matches!(
             Config::from_args(&args(&["--help"])),
             Ok(Parsed::Help)
