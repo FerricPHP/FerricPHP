@@ -15535,7 +15535,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for o in &mut f.ops {
             let n = match o.opcode {
-                op::INIT_METHOD_CALL => 2,
+                op::INIT_METHOD_CALL | op::INIT_FCALL_BY_NAME | op::INIT_NS_FCALL_BY_NAME => 2,
                 op::RECV | op::RECV_VARIADIC | op::INSTANCEOF | op::CATCH => 1,
                 op::FETCH_CLASS_CONSTANT => 4,
                 _ => 3,
