@@ -1,0 +1,67 @@
+ArrayObject: ArrayObject, int
+ArrayObject, element 0 a reference: UnexpectedValueException: Incomplete or ill-typed serialization data
+ArrayObject, element 1 a reference: InvalidArgumentException: Passed variable is not an array or object
+ArrayObject, element 2 a reference: UnexpectedValueException: Incomplete or ill-typed serialization data
+ArrayObject, element 3 a reference: UnexpectedValueException: Incomplete or ill-typed serialization data
+ArrayIterator: ArrayIterator, int
+ArrayIterator, element 0 a reference: UnexpectedValueException: Incomplete or ill-typed serialization data
+ArrayIterator, element 1 a reference: InvalidArgumentException: Passed variable is not an array or object
+ArrayIterator, element 2 a reference: UnexpectedValueException: Incomplete or ill-typed serialization data
+SplObjectStorage: SplObjectStorage, int
+SplObjectStorage, element 0 a reference: UnexpectedValueException: Incomplete or ill-typed serialization data
+SplObjectStorage, element 1 a reference: UnexpectedValueException: Incomplete or ill-typed serialization data
+SplDoublyLinkedList: SplDoublyLinkedList, int
+SplDoublyLinkedList, element 0 a reference: UnexpectedValueException: Incomplete or ill-typed serialization data
+SplDoublyLinkedList, element 1 a reference: UnexpectedValueException: Incomplete or ill-typed serialization data
+SplDoublyLinkedList, element 2 a reference: UnexpectedValueException: Incomplete or ill-typed serialization data
+SplQueue: SplQueue, int
+SplQueue, element 0 a reference: UnexpectedValueException: Incomplete or ill-typed serialization data
+SplQueue, element 1 a reference: UnexpectedValueException: Incomplete or ill-typed serialization data
+SplQueue, element 2 a reference: UnexpectedValueException: Incomplete or ill-typed serialization data
+SplMinHeap: SplMinHeap, int
+SplMinHeap, element 0 a reference: Exception: Invalid serialization data for SplMinHeap object
+SplMinHeap, element 1 a reference: Exception: Invalid serialization data for SplMinHeap object
+SplPriorityQueue: SplPriorityQueue, int
+SplPriorityQueue, element 0 a reference: Exception: Invalid serialization data for SplPriorityQueue object
+SplPriorityQueue, element 1 a reference: Exception: Invalid serialization data for SplPriorityQueue object
+SplMinHeap, flags a reference: Exception: Invalid serialization data for SplMinHeap object
+SplMinHeap, elements a reference: Exception: Invalid serialization data for SplMinHeap object
+SplMinHeap, an element a reference: SplMinHeap, int
+SplObjectStorage, key a reference: UnexpectedValueException: Non-object key
+SplObjectStorage, value a reference: SplObjectStorage, int
+SplQueue, value a reference: SplQueue, int
+DateTimeZone, value 3 a reference: Error: Invalid serialization data for DateTimeZone object
+DateTimeZone, value 4 a reference: Error: Invalid serialization data for DateTimeZone object
+DateTimeImmutable, value 3 a reference: Error: Invalid serialization data for DateTimeImmutable object
+DateTimeImmutable, value 4 a reference: Error: Invalid serialization data for DateTimeImmutable object
+DateTimeImmutable, value 5 a reference: Error: Invalid serialization data for DateTimeImmutable object
+DateTime, value 3 a reference: Error: Invalid serialization data for DateTime object
+DateTime, value 4 a reference: Error: Invalid serialization data for DateTime object
+DateTime, value 5 a reference: Error: Invalid serialization data for DateTime object
+DatePeriod, value 3 a reference: Error: Invalid serialization data for DatePeriod object
+DatePeriod, value 4 a reference: Error: Invalid serialization data for DateTime object
+DatePeriod, value 5 a reference: Error: Invalid serialization data for DateTime object
+DatePeriod, value 6 a reference: Error: Invalid serialization data for DateTime object
+DatePeriod, value 7 a reference: Error: Invalid serialization data for DatePeriod object
+DatePeriod, value 8 a reference: Error: Invalid serialization data for DatePeriod object
+DatePeriod, value 9 a reference: Error: Invalid serialization data for DatePeriod object
+DatePeriod, value 10 a reference: DatePeriod, int
+DatePeriod, value 11 a reference: DatePeriod, int
+DatePeriod, value 12 a reference: DatePeriod, int
+DatePeriod, value 13 a reference: DatePeriod, int
+DatePeriod, value 14 a reference: DatePeriod, int
+DatePeriod, value 15 a reference: DatePeriod, int
+DatePeriod, value 16 a reference: DatePeriod, float
+Random\Engine\Mt19937, value 3 a reference: Exception: Invalid serialization data for Random\Engine\Mt19937 object
+Random\Engine\Mt19937, value 4 a reference: Exception: Invalid serialization data for Random\Engine\Mt19937 object
+Random\Engine\Mt19937, value 5 a reference: Exception: Invalid serialization data for Random\Engine\Mt19937 object
+Random\Engine\Mt19937, value 6 a reference: Exception: Invalid serialization data for Random\Engine\Mt19937 object
+Random\Engine\PcgOneseq128XslRr64, value 3 a reference: Exception: Invalid serialization data for Random\Engine\PcgOneseq128XslRr64 object
+Random\Engine\PcgOneseq128XslRr64, value 4 a reference: Exception: Invalid serialization data for Random\Engine\PcgOneseq128XslRr64 object
+Random\Engine\PcgOneseq128XslRr64, value 5 a reference: Exception: Invalid serialization data for Random\Engine\PcgOneseq128XslRr64 object
+Random\Engine\PcgOneseq128XslRr64, value 6 a reference: Exception: Invalid serialization data for Random\Engine\PcgOneseq128XslRr64 object
+Random\Randomizer, value 3 a reference: Exception: Invalid serialization data for Random\Randomizer object
+Random\Randomizer, value 4 a reference: Exception: Invalid serialization data for Random\Randomizer object
+Random\Randomizer, value 5 a reference: Exception: Invalid serialization data for Random\Engine\Mt19937 object
+Random\Randomizer, value 6 a reference: Exception: Invalid serialization data for Random\Engine\Mt19937 object
+Random\Randomizer, value 7 a reference: Exception: Invalid serialization data for Random\Engine\Mt19937 object

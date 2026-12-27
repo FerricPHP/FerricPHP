@@ -382,7 +382,8 @@ fn add_period_props(vm: &mut Vm, props: &mut ZArray, p: &PeriodObj) -> VmResult<
 /// A date entry of the restore hash: `Ok(None)` for null, `Err(())` for
 /// invalid data.
 fn hash_date(h: &ZArray, key: &str) -> Result<Option<(Time, Rc<Class>)>, ()> {
-    match get_str(h, key).map(Value::deref) {
+    match get_str(h, key).cloned() {
+        Some(v) if v.as_php_ref().is_some() => Err(()),
         Some(v) if v.is_null() => Ok(None),
         Some(v) => match value_instance_of(&v, b"datetimeinterface") {
             Some(o) => match time_of(&o) {
@@ -423,10 +424,7 @@ fn from_hash(p: &mut PeriodObj, h: &ZArray) -> bool {
         }
         p.current = Some(t);
     }
-    match get_str(h, "interval")
-        .map(Value::deref)
-        .map(Value::into_owned)
-    {
+    match get_str(h, "interval").cloned().map(Value::into_owned) {
         Some(Owned::Object(o)) if object::class_of(&o).lc_name.as_bytes() == b"dateinterval" => {
             match interval_of(&o) {
                 Some(iv) => p.interval = Some(iv.rel),
@@ -435,22 +433,19 @@ fn from_hash(p: &mut PeriodObj, h: &ZArray) -> bool {
         }
         _ => return false,
     }
-    match get_str(h, "recurrences")
-        .map(Value::deref)
-        .map(Value::into_owned)
-    {
+    match get_str(h, "recurrences").cloned().map(Value::into_owned) {
         Some(Owned::Int(r)) if (0..=i64::from(i32::MAX)).contains(&r) => p.recurrences = r,
         _ => return false,
     }
     match get_str(h, "include_start_date")
-        .map(Value::deref)
+        .cloned()
         .map(Value::into_owned)
     {
         Some(Owned::Bool(b)) => p.include_start_date = b,
         _ => return false,
     }
     match get_str(h, "include_end_date")
-        .map(Value::deref)
+        .cloned()
         .map(Value::into_owned)
     {
         Some(Owned::Bool(b)) => p.include_end_date = b,

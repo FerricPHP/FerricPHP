@@ -1,0 +1,8 @@
+ArrayObject: ArrayObject {"0":7}
+ArrayObject: UnexpectedValueException: Incomplete or ill-typed serialization data
+SplObjectStorage: ArrayObject {"0":7}
+SplObjectStorage: ArrayObject {"0":7}
+SplQueue: ArrayObject {"0":7}
+SplQueue: ArrayObject {"0":7}
+SplQueue: ArrayObject {"0":7}
+C: ArrayObject {"0":7}

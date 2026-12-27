@@ -547,8 +547,8 @@ pub(crate) fn call(
             "__unserialize" => {
                 let a = Args::new(func, args, &["data"], 1, Some(1))?;
                 let data = a.array(0)?;
-                let storage = data.get_int(0).map(Value::deref);
-                let members = data.get_int(1).map(Value::deref);
+                let storage = data.get_int(0).cloned();
+                let members = data.get_int(1).cloned();
                 let (Some(Kind::Array(storage)), Some(Kind::Array(members))) = (
                     storage.as_ref().map(Value::kind),
                     members.as_ref().map(Value::kind),
@@ -564,7 +564,7 @@ pub(crate) fn call(
                 for v in storage.values() {
                     match key.take() {
                         Some(k) => {
-                            let Owned::Object(o) = k.deref().into_owned() else {
+                            let Owned::Object(o) = k.into_owned() else {
                                 return Err(unexpected_value("Non-object key"));
                             };
                             attach(host, this, &st, &o, Some(v.deref()))?;

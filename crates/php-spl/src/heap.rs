@@ -698,7 +698,7 @@ fn unserialize(
     if data.len() != 2 {
         return Err(invalid());
     }
-    let Some(Owned::Array(props)) = data.get_int(0).map(Value::deref).map(Value::into_owned) else {
+    let Some(Owned::Array(props)) = data.get_int(0).cloned().map(Value::into_owned) else {
         return Err(invalid());
     };
     for (k, v) in &props {
@@ -706,13 +706,10 @@ fn unserialize(
             return Err(invalid());
         }
     }
-    let Some(Owned::Array(state)) = data.get_int(1).map(Value::deref).map(Value::into_owned) else {
+    let Some(Owned::Array(state)) = data.get_int(1).cloned().map(Value::into_owned) else {
         return Err(invalid());
     };
-    let Some(Owned::Int(mut flags)) = state
-        .get_str(b"flags")
-        .map(Value::deref)
-        .map(Value::into_owned)
+    let Some(Owned::Int(mut flags)) = state.get_str(b"flags").cloned().map(Value::into_owned)
     else {
         return Err(invalid());
     };
@@ -727,7 +724,7 @@ fn unserialize(
     st.heap(|h| h.flags = flags)?;
     let Some(Owned::Array(elements)) = state
         .get_str(b"heap_elements")
-        .map(Value::deref)
+        .cloned()
         .map(Value::into_owned)
     else {
         return Err(invalid());

@@ -316,9 +316,9 @@ pub(crate) fn add_date_props(props: &mut ZArray, t: &Time) {
 /// `php_date_initialize_from_hash()`.
 fn init_from_hash(vm: &mut Vm, o: &Obj, h: &ZArray) -> VmResult<bool> {
     let (gd, gt, gz) = (
-        get_str(h, "date").map(Value::deref),
-        get_str(h, "timezone_type").map(Value::deref),
-        get_str(h, "timezone").map(Value::deref),
+        get_str(h, "date").cloned(),
+        get_str(h, "timezone_type").cloned(),
+        get_str(h, "timezone").cloned(),
     );
     let (
         Some(php_runtime::Kind::Str(date)),

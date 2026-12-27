@@ -71,16 +71,10 @@ fn construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `php_date_timezone_initialize_from_hash()`.
 fn from_hash(h: &ZArray) -> Option<TimezoneSpec> {
-    let Some(Owned::Int(tt)) = get_str(h, "timezone_type")
-        .map(Value::deref)
-        .map(Value::into_owned)
-    else {
+    let Some(Owned::Int(tt)) = get_str(h, "timezone_type").cloned().map(Value::into_owned) else {
         return None;
     };
-    let Some(Owned::Str(name)) = get_str(h, "timezone")
-        .map(Value::deref)
-        .map(Value::into_owned)
-    else {
+    let Some(Owned::Str(name)) = get_str(h, "timezone").cloned().map(Value::into_owned) else {
         return None;
     };
     api::timezone_from_hash(tt, name.as_bytes())

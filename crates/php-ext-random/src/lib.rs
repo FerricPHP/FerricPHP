@@ -73,7 +73,7 @@ pub(crate) fn throw_random(vm: &mut Vm, e: &RandomError, pending: Option<Throw>)
 
 /// Element `i` of an `__unserialize()` payload (dereferenced).
 pub(crate) fn payload_at(data: &ZArray, i: i64) -> Option<Value> {
-    data.get_int(i).map(Value::deref)
+    data.get_int(i).cloned()
 }
 
 /// The own properties of an object as an array (`zend_std_get_properties`).

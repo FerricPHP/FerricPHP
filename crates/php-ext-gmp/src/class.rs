@@ -303,7 +303,7 @@ fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let element = |i: i64| {
         data.get_int(i)
             .or_else(|| data.get_str(i.to_string().as_bytes()))
-            .map(Value::deref)
+            .cloned()
     };
     let num = match element(0).map(Value::into_owned) {
         Some(Owned::Str(s)) => Some(s),

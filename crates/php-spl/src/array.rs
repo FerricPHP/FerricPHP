@@ -1984,10 +1984,11 @@ fn unserialize(
     st: &Rc<SplObject>,
     data: &ZArray,
 ) -> RtResult<()> {
-    let flags = data.get_int(0).map(Value::deref);
-    let storage = data.get_int(1).map(Value::deref);
-    let members = data.get_int(2).map(Value::deref);
-    let iterator_class = data.get_int(3).map(Value::deref);
+    // (None of them is dereferenced: a reference is ill-typed.)
+    let flags = data.get_int(0).cloned();
+    let storage = data.get_int(1).cloned();
+    let members = data.get_int(2).cloned();
+    let iterator_class = data.get_int(3).cloned();
     let (Some(Kind::Int(&flags)), Some(storage), Some(Kind::Array(members))) = (
         flags.as_ref().map(Value::kind),
         storage,

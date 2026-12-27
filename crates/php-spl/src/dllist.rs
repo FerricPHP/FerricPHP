@@ -652,9 +652,9 @@ fn list_method(
         "__unserialize" => {
             let a = Args::new(func, args, &["data"], 1, Some(1))?;
             let data = a.array(0)?;
-            let flags = data.get_int(0).map(Value::deref);
-            let storage = data.get_int(1).map(Value::deref);
-            let members = data.get_int(2).map(Value::deref);
+            let flags = data.get_int(0).cloned();
+            let storage = data.get_int(1).cloned();
+            let members = data.get_int(2).cloned();
             let (Some(Kind::Int(&flags)), Some(Kind::Array(storage)), Some(Kind::Array(members))) = (
                 flags.as_ref().map(Value::kind),
                 storage.as_ref().map(Value::kind),

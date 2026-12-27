@@ -1,0 +1,10 @@
+GMP: '1f' | GMP 31
+GMP, the number a reference: Exception: Could not unserialize number
+GMP, referred to later: Exception: Could not unserialize number
+GMP, its properties: array (
+) | GMP 5
+GMP, its properties a reference: Exception: Could not unserialize properties
+Number: '1.50' | BcMath\Number 1.50
+Number, the value a reference: Exception: Invalid serialization data for BcMath\Number object
+Number, referred to later: Exception: Invalid serialization data for BcMath\Number object
+Number without a value: Exception: Invalid serialization data for BcMath\Number object

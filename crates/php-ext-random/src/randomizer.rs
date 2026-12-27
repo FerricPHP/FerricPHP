@@ -269,7 +269,7 @@ fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let mut engine = None;
     for (k, v) in &members {
-        let (k, v) = (k.to_zstr(), v.deref());
+        let k = k.to_zstr();
         match (k.as_bytes(), v.kind()) {
             (b"engine", Kind::Object(o))
                 if object::class_of(o).instance_of_name(b"random\\engine") =>

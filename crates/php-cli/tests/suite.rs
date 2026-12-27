@@ -244,6 +244,7 @@ mod php_cli_tests {
     mod uncloneable_subclasses;
     mod undefined_written;
     mod uninit_props;
+    mod unserialize_references;
     mod unset_variable_variable;
     mod user_stream_stat_warning;
     mod xmlreader_empty_element;

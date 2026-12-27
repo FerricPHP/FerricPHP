@@ -197,9 +197,9 @@ fn state_to_value(v: &StateValue) -> Value {
 }
 
 fn value_to_state(v: &Value) -> StateValue {
-    match v.deref().into_owned() {
-        Owned::Int(i) => StateValue::Int(i),
-        Owned::Str(s) => StateValue::Str(s.as_bytes().to_vec()),
+    match v.kind() {
+        Kind::Int(i) => StateValue::Int(*i),
+        Kind::Str(s) => StateValue::Str(s.as_bytes().to_vec()),
         _ => StateValue::Other,
     }
 }

@@ -277,11 +277,7 @@ fn serialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let data = a.array(0);
-    let value = match data
-        .get_str(b"value")
-        .map(Value::deref)
-        .map(Value::into_owned)
-    {
+    let value = match data.get_str(b"value").cloned().map(Value::into_owned) {
         Some(Owned::Str(s)) => Some(s),
         _ => None,
     };
