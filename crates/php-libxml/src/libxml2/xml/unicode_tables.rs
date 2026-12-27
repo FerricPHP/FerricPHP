@@ -16,31 +16,10 @@
 // match the upstream `const xmlChRangeGroup xmlIs*Group` and
 // `const unsigned char xmlIsPubidChar_tab[256]` symbols (data ABI).
 
-use crate::libxml2::abi::structs::{xmlChLRange, xmlChRangeGroup, xmlChSRange};
+use crate::libxml2::abi::structs::xmlChSRange;
 
-/// Upstream `const unsigned char xmlIsPubidChar_tab[256]`.
-#[no_mangle]
-pub static xmlIsPubidChar_tab: [u8; 256] = [
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x01, 0x01, 0x00, 0x01, 0x01, 0x01, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x01, 0x00, 0x01,
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01,
-    0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-];
 
 /// Upstream `xmlIsBaseChar_srng[]` — 197 xmlChSRange ranges (2.15.0).
-#[no_mangle]
 pub static xmlIsBaseChar_srng: [xmlChSRange; 197] = [
     xmlChSRange {
         low: 0x100,
@@ -832,46 +811,11 @@ pub static xmlIsBaseChar_srng: [xmlChSRange; 197] = [
     },
 ];
 
-/// Upstream `const xmlChRangeGroup xmlIsBaseCharGroup`.
-#[no_mangle]
-pub static xmlIsBaseCharGroup: xmlChRangeGroup = xmlChRangeGroup {
-    nbShortRange: 197,
-    nbLongRange: 0,
-    shortRange: &xmlIsBaseChar_srng as *const xmlChSRange,
-    longRange: core::ptr::null(),
-};
 
-/// Upstream `xmlIsChar_srng[]` — 2 xmlChSRange ranges (2.15.0).
-#[no_mangle]
-pub static xmlIsChar_srng: [xmlChSRange; 2] = [
-    xmlChSRange {
-        low: 0x100,
-        high: 0xd7ff,
-    },
-    xmlChSRange {
-        low: 0xe000,
-        high: 0xfffd,
-    },
-];
 
-/// Upstream `xmlIsChar_lrng[]` — 1 xmlChLRange ranges (2.15.0).
-#[no_mangle]
-pub static xmlIsChar_lrng: [xmlChLRange; 1] = [xmlChLRange {
-    low: 0x10000,
-    high: 0x10ffff,
-}];
 
-/// Upstream `const xmlChRangeGroup xmlIsCharGroup`.
-#[no_mangle]
-pub static xmlIsCharGroup: xmlChRangeGroup = xmlChRangeGroup {
-    nbShortRange: 2,
-    nbLongRange: 1,
-    shortRange: &xmlIsChar_srng as *const xmlChSRange,
-    longRange: &xmlIsChar_lrng as *const xmlChLRange,
-};
 
 /// Upstream `xmlIsCombining_srng[]` — 95 xmlChSRange ranges (2.15.0).
-#[no_mangle]
 pub static xmlIsCombining_srng: [xmlChSRange; 95] = [
     xmlChSRange {
         low: 0x300,
@@ -1255,17 +1199,8 @@ pub static xmlIsCombining_srng: [xmlChSRange; 95] = [
     },
 ];
 
-/// Upstream `const xmlChRangeGroup xmlIsCombiningGroup`.
-#[no_mangle]
-pub static xmlIsCombiningGroup: xmlChRangeGroup = xmlChRangeGroup {
-    nbShortRange: 95,
-    nbLongRange: 0,
-    shortRange: &xmlIsCombining_srng as *const xmlChSRange,
-    longRange: core::ptr::null(),
-};
 
 /// Upstream `xmlIsDigit_srng[]` — 14 xmlChSRange ranges (2.15.0).
-#[no_mangle]
 pub static xmlIsDigit_srng: [xmlChSRange; 14] = [
     xmlChSRange {
         low: 0x660,
@@ -1325,17 +1260,8 @@ pub static xmlIsDigit_srng: [xmlChSRange; 14] = [
     },
 ];
 
-/// Upstream `const xmlChRangeGroup xmlIsDigitGroup`.
-#[no_mangle]
-pub static xmlIsDigitGroup: xmlChRangeGroup = xmlChRangeGroup {
-    nbShortRange: 14,
-    nbLongRange: 0,
-    shortRange: &xmlIsDigit_srng as *const xmlChSRange,
-    longRange: core::ptr::null(),
-};
 
 /// Upstream `xmlIsExtender_srng[]` — 10 xmlChSRange ranges (2.15.0).
-#[no_mangle]
 pub static xmlIsExtender_srng: [xmlChSRange; 10] = [
     xmlChSRange {
         low: 0x2d0,
@@ -1379,37 +1305,5 @@ pub static xmlIsExtender_srng: [xmlChSRange; 10] = [
     },
 ];
 
-/// Upstream `const xmlChRangeGroup xmlIsExtenderGroup`.
-#[no_mangle]
-pub static xmlIsExtenderGroup: xmlChRangeGroup = xmlChRangeGroup {
-    nbShortRange: 10,
-    nbLongRange: 0,
-    shortRange: &xmlIsExtender_srng as *const xmlChSRange,
-    longRange: core::ptr::null(),
-};
 
-/// Upstream `xmlIsIdeographic_srng[]` — 3 xmlChSRange ranges (2.15.0).
-#[no_mangle]
-pub static xmlIsIdeographic_srng: [xmlChSRange; 3] = [
-    xmlChSRange {
-        low: 0x3007,
-        high: 0x3007,
-    },
-    xmlChSRange {
-        low: 0x3021,
-        high: 0x3029,
-    },
-    xmlChSRange {
-        low: 0x4e00,
-        high: 0x9fa5,
-    },
-];
 
-/// Upstream `const xmlChRangeGroup xmlIsIdeographicGroup`.
-#[no_mangle]
-pub static xmlIsIdeographicGroup: xmlChRangeGroup = xmlChRangeGroup {
-    nbShortRange: 3,
-    nbLongRange: 0,
-    shortRange: &xmlIsIdeographic_srng as *const xmlChSRange,
-    longRange: core::ptr::null(),
-};

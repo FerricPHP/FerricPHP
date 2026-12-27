@@ -31,7 +31,7 @@ use crate::libxml2::abi::exports_xml2::{object_to_xpathvalue_pub, xmlXPathNewCSt
 use crate::libxml2::abi::structs::{
     _xmlDoc, _xmlNode, _xmlXPathObject, _xsltStackElem, _xsltStylesheet, _xsltTransformContext,
 };
-use crate::libxml2::abi::types::{xmlChar, xmlElementType, xmlXPathObjectType};
+use crate::libxml2::abi::types::{xmlChar, xmlXPathObjectType};
 use crate::libxml2::xml::hash::{self, HashTable};
 use crate::libxml2::xml::xpath::types::XPathValue;
 use crate::libxml2::xslt::errors::transform_error_msg;
@@ -638,36 +638,7 @@ pub(crate) unsafe fn xpath_variable_lookup(
     lookup(ctxt, name, uri, true)
 }
 
-/// `xsltVariableLookup`: the same lookup without the report, as a new
-/// object the caller frees.
-///
-/// # Safety
-///
-/// `ctxt` is a live transformation.
-pub(crate) unsafe fn variable_lookup_object(
-    ctxt: *mut _xsltTransformContext,
-    name: &[u8],
-    uri: Option<&[u8]>,
-) -> *mut _xmlXPathObject {
-    lookup(ctxt, name, uri, false).map_or(ptr::null_mut(), |v| {
-        crate::libxml2::abi::exports_xml2::xpath_arg_to_object(v)
-    })
-}
 
-/// The same lookup for the C API: a new object the caller frees.
-///
-/// # Safety
-///
-/// `ctxt` is a live transformation.
-pub(crate) unsafe fn xpath_variable_lookup_object(
-    ctxt: *mut _xsltTransformContext,
-    name: &[u8],
-    uri: Option<&[u8]>,
-) -> *mut _xmlXPathObject {
-    xpath_variable_lookup(ctxt, name, uri).map_or(ptr::null_mut(), |v| {
-        crate::libxml2::abi::exports_xml2::xpath_arg_to_object(v)
-    })
-}
 
 /// Scanner of xsltEvalGlobalVariables: compute one global.
 unsafe extern "C" fn eval_global_wrapper(
@@ -859,12 +830,3 @@ pub(crate) unsafe fn eval_global_variables(ctxt: *mut _xsltTransformContext) -> 
     0
 }
 
-/// Whether `node` is an element, for the callers that walk a template's
-/// leading `xsl:param` elements.
-///
-/// # Safety
-///
-/// `node` is a live node.
-pub(crate) unsafe fn is_element(node: *mut _xmlNode) -> bool {
-    (*node).type_ == xmlElementType::XML_ELEMENT_NODE as c_int
-}

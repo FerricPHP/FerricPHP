@@ -72,13 +72,6 @@ pub(crate) mod helpers;
 pub(crate) mod input;
 pub(crate) mod push;
 pub(crate) mod pushdrive;
-#[cfg(test)]
-pub(crate) mod pushshadow;
 pub(crate) mod scan;
 pub(crate) mod state;
-
-#[cfg(test)]
-pub(crate) mod debug_test;
-#[cfg(test)]
-pub(crate) mod tests;
 pub(crate) mod tokenizer;

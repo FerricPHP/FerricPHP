@@ -61,7 +61,7 @@ fn at_comment(ctxt: &HtmlParserCtxt) -> bool {
 
 /// `SKIP(n)`: `n` known bytes, none a newline.
 fn skip(ctxt: &mut HtmlParserCtxt, n: usize) {
-    ctxt.input_pos = (ctxt.input_pos + n).min(ctxt.input_len.max(ctxt.input_pos));
+    ctxt.input_pos = (ctxt.input_pos + n).min(ctxt.input.len().max(ctxt.input_pos));
 }
 
 /// `IS_BLANK_CH`.
@@ -71,7 +71,7 @@ const fn is_blank(c: u8) -> bool {
 
 /// `htmlSkipBlankChars`.
 fn skip_blanks(ctxt: &mut HtmlParserCtxt) {
-    while ctxt.input_pos < ctxt.input_len && is_blank(cur(ctxt)) {
+    while ctxt.input_pos < ctxt.input.len() && is_blank(cur(ctxt)) {
         if cur(ctxt) == b'\n' {
             ctxt.line += 1;
         }
@@ -84,7 +84,7 @@ fn next_l(ctxt: &mut HtmlParserCtxt, l: usize) {
     if cur(ctxt) == b'\n' {
         ctxt.line += 1;
     }
-    ctxt.input_pos = (ctxt.input_pos + l).min(ctxt.input_len.max(ctxt.input_pos));
+    ctxt.input_pos = (ctxt.input_pos + l).min(ctxt.input.len().max(ctxt.input_pos));
 }
 
 /// Raise a fatal parser error (`__xmlErrEncoding`, `xmlFatalErrMsgStr`):
@@ -92,7 +92,7 @@ fn next_l(ctxt: &mut HtmlParserCtxt, l: usize) {
 /// disabled.
 fn fatal_err(ctxt: &mut HtmlParserCtxt, code: c_int, msg: &[u8]) {
     // SAFETY: `ctxt.host` is NULL or the live host context.
-    unsafe {
+    {
         raise_parser_error(
             ctxt,
             crate::libxml2::abi::types::XML_FROM_PARSER,
@@ -117,7 +117,7 @@ fn set_disable_sax(ctxt: &mut HtmlParserCtxt) {
 
 /// The "Bytes: 0x.." text of an encoding error, 4 bytes when there are.
 fn bytes_text(ctxt: &HtmlParserCtxt) -> String {
-    if ctxt.input_len - ctxt.input_pos.min(ctxt.input_len) >= 4 {
+    if ctxt.input.len() - ctxt.input_pos.min(ctxt.input.len()) >= 4 {
         format!(
             "Bytes: 0x{:02X} 0x{:02X} 0x{:02X} 0x{:02X}\n",
             cur(ctxt),
@@ -189,7 +189,7 @@ pub(super) fn next_char(ctxt: &mut HtmlParserCtxt) {
 /// `xmlNextChar`'s `encoding_error`.
 fn next_char_encoding_error(ctxt: &mut HtmlParserCtxt) {
     let mut msg = b"Input is not proper UTF-8, indicate encoding !\n".to_vec();
-    if ctxt.input_len - ctxt.input_pos.min(ctxt.input_len) >= 4 {
+    if ctxt.input.len() - ctxt.input_pos.min(ctxt.input.len()) >= 4 {
         msg.extend_from_slice(bytes_text(ctxt).as_bytes());
     }
     fatal_err(ctxt, XML_ERR_INVALID_CHAR, &msg);
@@ -210,7 +210,7 @@ pub(super) fn cur_char(ctxt: &mut HtmlParserCtxt) -> (u32, usize) {
     if ctxt.charset_pending || ctxt.charset_latin1 {
         let c = cur(ctxt);
         if c < 0x80 {
-            if c == 0 && ctxt.input_pos < ctxt.input_len {
+            if c == 0 && ctxt.input_pos < ctxt.input.len() {
                 html_err(
                     ctxt,
                     XML_ERR_INVALID_CHAR,
@@ -225,7 +225,7 @@ pub(super) fn cur_char(ctxt: &mut HtmlParserCtxt) -> (u32, usize) {
     }
     let c = cur(ctxt);
     if c & 0x80 == 0 {
-        if c == 0 && ctxt.input_pos < ctxt.input_len {
+        if c == 0 && ctxt.input_pos < ctxt.input.len() {
             html_err(
                 ctxt,
                 XML_ERR_INVALID_CHAR,
@@ -366,7 +366,7 @@ fn tag_desc(name: &[u8]) -> Option<&'static crate::libxml2::abi::exports_html::_
 
 /// `htmlAutoCloseOnClose`: an end tag closes the elements opened inside the
 /// element it names, unless one of them has a higher end priority.
-unsafe fn auto_close_on_close(ctxt: &mut HtmlParserCtxt, newtag: &[u8]) {
+fn auto_close_on_close(ctxt: &mut HtmlParserCtxt, newtag: &[u8]) {
     let priority = end_priority(newtag);
     let mut found = false;
     for n in ctxt.name_tab.iter().rev() {
@@ -389,7 +389,7 @@ unsafe fn auto_close_on_close(ctxt: &mut HtmlParserCtxt, newtag: &[u8]) {
             let msg = mismatch_msg(newtag, &name);
             html_err(ctxt, XML_ERR_TAG_NAME_MISMATCH, &msg);
         }
-        unsafe { sax_end_element(ctxt, &name) };
+        { sax_end_element(ctxt, &name) };
         name_pop(ctxt);
     }
 }
@@ -405,34 +405,34 @@ fn mismatch_msg(a: &[u8], b: &[u8]) -> Vec<u8> {
 }
 
 /// `htmlAutoCloseOnEnd`: close every open element.
-pub(super) unsafe fn auto_close_on_end(ctxt: &mut HtmlParserCtxt) {
+pub(super) fn auto_close_on_end(ctxt: &mut HtmlParserCtxt) {
     while let Some(name) = cur_name(ctxt) {
-        unsafe { sax_end_element(ctxt, &name) };
+        { sax_end_element(ctxt, &name) };
         name_pop(ctxt);
     }
 }
 
 /// `htmlAutoClose`: a start tag closes the open elements `htmlStartClose`
 /// says it ends.
-unsafe fn auto_close(ctxt: &mut HtmlParserCtxt, newtag: &[u8]) {
+fn auto_close(ctxt: &mut HtmlParserCtxt, newtag: &[u8]) {
     while let Some(name) = cur_name(ctxt) {
         if !crate::libxml2::abi::exports_html::html_start_closes(&name, newtag) {
             break;
         }
-        unsafe { sax_end_element(ctxt, &name) };
+        { sax_end_element(ctxt, &name) };
         name_pop(ctxt);
     }
 }
 
 /// `htmlCheckImplied`: open the html, head or body element a new tag
 /// implies.
-unsafe fn check_implied(ctxt: &mut HtmlParserCtxt, newtag: &[u8]) {
+fn check_implied(ctxt: &mut HtmlParserCtxt, newtag: &[u8]) {
     if ctxt.options & HTML_PARSE_NOIMPLIED != 0 || newtag == b"html" {
         return;
     }
     if ctxt.name_tab.is_empty() {
         name_push(ctxt, b"html");
-        unsafe { sax_start_element(ctxt, b"html", &[]) };
+        { sax_start_element(ctxt, b"html", &[]) };
     }
     if newtag == b"body" || newtag == b"head" {
         return;
@@ -448,7 +448,7 @@ unsafe fn check_implied(ctxt: &mut HtmlParserCtxt, newtag: &[u8]) {
             return;
         }
         name_push(ctxt, b"head");
-        unsafe { sax_start_element(ctxt, b"head", &[]) };
+        { sax_start_element(ctxt, b"head", &[]) };
     } else if !matches!(newtag, b"noframes" | b"frame" | b"frameset") {
         // We already saw or generated a body before.
         if ctxt.html_level >= 10 {
@@ -458,24 +458,24 @@ unsafe fn check_implied(ctxt: &mut HtmlParserCtxt, newtag: &[u8]) {
             return;
         }
         name_push(ctxt, b"body");
-        unsafe { sax_start_element(ctxt, b"body", &[]) };
+        { sax_start_element(ctxt, b"body", &[]) };
     }
 }
 
 /// `htmlCheckParagraph`: character data outside any element, or directly
 /// in html or head, gets an implied p.
-unsafe fn check_paragraph(ctxt: &mut HtmlParserCtxt) {
+fn check_paragraph(ctxt: &mut HtmlParserCtxt) {
     let implied = match ctxt.name_tab.last() {
         None => true,
         Some(tag) => tag == b"html" || tag == b"head",
     };
     if implied {
-        unsafe {
+        {
             auto_close(ctxt, b"p");
             check_implied(ctxt, b"p");
         }
         name_push(ctxt, b"p");
-        unsafe { sax_start_element(ctxt, b"p", &[]) };
+        { sax_start_element(ctxt, b"p", &[]) };
     }
 }
 
@@ -537,7 +537,7 @@ const ALLOW_PCDATA: &[&[u8]] = &[
 ];
 
 /// `areBlanks`: whether blank character data can be ignored.
-unsafe fn are_blanks(ctxt: &HtmlParserCtxt, s: &[u8]) -> bool {
+fn are_blanks(ctxt: &HtmlParserCtxt, s: &[u8]) -> bool {
     if !s.iter().all(|&c| is_blank(c)) {
         return false;
     }
@@ -623,10 +623,10 @@ unsafe fn sax_name(ctxt: &HtmlParserCtxt, name: &[u8]) -> (*const xmlChar, bool)
 }
 
 /// `sax->startElement(ctxt->userData, name, atts)`.
-pub(super) unsafe fn sax_start_element(ctxt: &mut HtmlParserCtxt, name: &[u8], attrs: &[HtmlAttr]) {
+pub(super) fn sax_start_element(ctxt: &mut HtmlParserCtxt, name: &[u8], attrs: &[HtmlAttr]) {
     let sax = unsafe { dispatch_sax(ctxt) };
     if !ctxt.dispatch_sax {
-        unsafe { sax2_start_element(ctxt, name, attrs) };
+        { sax2_start_element(ctxt, name, attrs) };
         return;
     }
     let Some(cb) = (if sax.is_null() {
@@ -640,7 +640,7 @@ pub(super) unsafe fn sax_start_element(ctxt: &mut HtmlParserCtxt, name: &[u8], a
     if name_c.is_null() {
         return;
     }
-    let mut holder = unsafe { Sax1Attrs::build(attrs) };
+    let mut holder = { Sax1Attrs::build(attrs) };
     let atts = holder.ptr();
     unsafe {
         cb((*ctxt.host).userData, name_c, atts);
@@ -652,9 +652,9 @@ pub(super) unsafe fn sax_start_element(ctxt: &mut HtmlParserCtxt, name: &[u8], a
 }
 
 /// `sax->endElement(ctxt->userData, name)`.
-pub(super) unsafe fn sax_end_element(ctxt: &mut HtmlParserCtxt, name: &[u8]) {
+pub(super) fn sax_end_element(ctxt: &mut HtmlParserCtxt, name: &[u8]) {
     if !ctxt.dispatch_sax {
-        unsafe { sax2_end_element(ctxt) };
+        { sax2_end_element(ctxt) };
         return;
     }
     let sax = unsafe { dispatch_sax(ctxt) };
@@ -703,16 +703,16 @@ unsafe fn dispatch_chars(
 }
 
 /// `sax->characters(ctxt->userData, s, len)`.
-pub(super) unsafe fn sax_characters(ctxt: &mut HtmlParserCtxt, s: &[u8]) {
+pub(super) fn sax_characters(ctxt: &mut HtmlParserCtxt, s: &[u8]) {
     if !ctxt.dispatch_sax {
-        unsafe { sax2_text(ctxt, s, XML_TEXT_NODE as c_int) };
+        { sax2_text(ctxt, s, XML_TEXT_NODE as c_int) };
         return;
     }
     unsafe { dispatch_chars(ctxt, |h| h.characters, s) };
 }
 
 /// `sax->ignorableWhitespace`: the default handler drops it.
-unsafe fn sax_ignorable(ctxt: &mut HtmlParserCtxt, s: &[u8]) {
+fn sax_ignorable(ctxt: &mut HtmlParserCtxt, s: &[u8]) {
     if ctxt.dispatch_sax {
         unsafe { dispatch_chars(ctxt, |h| h.ignorableWhitespace, s) };
     }
@@ -720,9 +720,9 @@ unsafe fn sax_ignorable(ctxt: &mut HtmlParserCtxt, s: &[u8]) {
 
 /// `sax->cdataBlock`, or `sax->characters` without one: script and style
 /// content.
-pub(super) unsafe fn sax_cdata(ctxt: &mut HtmlParserCtxt, s: &[u8]) {
+pub(super) fn sax_cdata(ctxt: &mut HtmlParserCtxt, s: &[u8]) {
     if !ctxt.dispatch_sax {
-        unsafe { sax2_text(ctxt, s, XML_CDATA_SECTION_NODE as c_int) };
+        { sax2_text(ctxt, s, XML_CDATA_SECTION_NODE as c_int) };
         return;
     }
     if !unsafe { dispatch_chars(ctxt, |h| h.cdataBlock, s) } {
@@ -746,7 +746,7 @@ unsafe fn node_push(ctxt: &mut HtmlParserCtxt, node: *mut _xmlNode) {
 }
 
 /// `nodePop`.
-pub(super) unsafe fn node_pop(ctxt: &mut HtmlParserCtxt) {
+pub(super) fn node_pop(ctxt: &mut HtmlParserCtxt) {
     if ctxt.dispatch_sax {
         ctxt.current = unsafe { html_node_pop(ctxt.host) };
     } else {
@@ -774,7 +774,7 @@ fn split_qname(ctxt: &mut HtmlParserCtxt, fullname: &[u8]) -> Vec<u8> {
             .ok()
             .and_then(|s| s.chars().next())
             .map_or(u32::from(c), u32::from);
-        let letter = unsafe {
+        let letter = {
             crate::libxml2::xml::chvalid::xmlIsBaseChar(first) != 0
                 || crate::libxml2::xml::chvalid::xmlIsIdeographic(first) != 0
         };
@@ -820,7 +820,7 @@ unsafe fn link_misc(ctxt: &mut HtmlParserCtxt, node: *mut _xmlNode) {
 /// insertion point, of the document's first child: a sibling of it unless
 /// it is an element), and becomes the insertion point. An attribute without
 /// a value has none, except a boolean one, whose value is its name.
-pub(super) unsafe fn sax2_start_element(
+pub(super) fn sax2_start_element(
     ctxt: &mut HtmlParserCtxt,
     fullname: &[u8],
     attrs: &[HtmlAttr],
@@ -898,14 +898,14 @@ fn is_boolean_attr(name: &[u8]) -> bool {
 }
 
 /// `xmlSAX2EndElement`: the insertion point moves back up.
-pub(super) unsafe fn sax2_end_element(ctxt: &mut HtmlParserCtxt) {
-    unsafe { node_pop(ctxt) };
+pub(super) fn sax2_end_element(ctxt: &mut HtmlParserCtxt) {
+    { node_pop(ctxt) };
 }
 
 /// libxml2 2.9.14 `xmlSAX2Text`: character data joins the insertion
 /// point's last child when that is of the same kind, else it is a new
 /// child; with no insertion point it is dropped.
-unsafe fn sax2_text(ctxt: &mut HtmlParserCtxt, s: &[u8], type_: c_int) {
+fn sax2_text(ctxt: &mut HtmlParserCtxt, s: &[u8], type_: c_int) {
     let node = ctxt.current;
     if node.is_null() || s.is_empty() {
         return;
@@ -936,12 +936,12 @@ unsafe fn sax2_text(ctxt: &mut HtmlParserCtxt, s: &[u8], type_: c_int) {
 }
 
 /// `sax->comment`, gated on `disableSAX`.
-pub(super) unsafe fn sax_comment(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
+pub(super) fn sax_comment(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
     if ctxt.disable_sax {
         return;
     }
     if ctxt.dispatch_sax {
-        unsafe { dispatch_comment(ctxt, text) };
+        { dispatch_comment(ctxt, text) };
         return;
     }
     let content = unsafe { bytes_to_xmlstr(text) };
@@ -953,12 +953,12 @@ pub(super) unsafe fn sax_comment(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
 }
 
 /// `sax->processingInstruction`, gated on `disableSAX`.
-pub(super) unsafe fn sax_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: Option<&[u8]>) {
+pub(super) fn sax_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: Option<&[u8]>) {
     if ctxt.disable_sax {
         return;
     }
     if ctxt.dispatch_sax {
-        unsafe { dispatch_pi(ctxt, target, data) };
+        { dispatch_pi(ctxt, target, data) };
         return;
     }
     let t = unsafe { bytes_to_xmlstr(target) };
@@ -977,7 +977,7 @@ pub(super) unsafe fn sax_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: Opti
 
 /// `sax->internalSubset` (xmlSAX2InternalSubset): an HTML document keeps
 /// the first DOCTYPE.
-pub(super) unsafe fn sax_internal_subset(
+pub(super) fn sax_internal_subset(
     ctxt: &mut HtmlParserCtxt,
     name: Option<&[u8]>,
     public_id: Option<&[u8]>,
@@ -987,7 +987,7 @@ pub(super) unsafe fn sax_internal_subset(
         return;
     }
     if ctxt.dispatch_sax {
-        unsafe { dispatch_doctype(ctxt, name, public_id, system_id) };
+        { dispatch_doctype(ctxt, name, public_id, system_id) };
         return;
     }
     let doc = ctxt.doc;
@@ -1218,7 +1218,7 @@ fn parse_external_id(ctxt: &mut HtmlParserCtxt) -> (Option<Vec<u8>>, Option<Vec<
 }
 
 /// `htmlParseDocTypeDecl`, at `<!DOCTYPE`.
-pub(super) unsafe fn parse_doctype_decl(ctxt: &mut HtmlParserCtxt) {
+pub(super) fn parse_doctype_decl(ctxt: &mut HtmlParserCtxt) {
     skip(ctxt, 9);
     skip_blanks(ctxt);
     let name = html_parse_name(ctxt);
@@ -1246,7 +1246,7 @@ pub(super) unsafe fn parse_doctype_decl(ctxt: &mut HtmlParserCtxt) {
     if cur(ctxt) == b'>' {
         next_char(ctxt);
     }
-    unsafe {
+    {
         sax_internal_subset(
             ctxt,
             name.as_deref(),
@@ -1258,7 +1258,7 @@ pub(super) unsafe fn parse_doctype_decl(ctxt: &mut HtmlParserCtxt) {
 
 /// libxml2 2.9.14 `htmlParseComment`, at `<!--`: a comment ends at `-->`,
 /// or, after an error, at `--!>`.
-pub(super) unsafe fn parse_comment(ctxt: &mut HtmlParserCtxt) {
+pub(super) fn parse_comment(ctxt: &mut HtmlParserCtxt) {
     if !at_comment(ctxt) {
         return;
     }
@@ -1307,7 +1307,7 @@ pub(super) unsafe fn parse_comment(ctxt: &mut HtmlParserCtxt) {
         }
         if c == u32::from(b'>') {
             next_char(ctxt);
-            unsafe { sax_comment(ctxt, &buf) };
+            { sax_comment(ctxt, &buf) };
             return;
         }
     }
@@ -1318,20 +1318,20 @@ pub(super) unsafe fn parse_comment(ctxt: &mut HtmlParserCtxt) {
 }
 
 /// `htmlParsePI`, at `<?`.
-unsafe fn parse_pi(ctxt: &mut HtmlParserCtxt) {
+fn parse_pi(ctxt: &mut HtmlParserCtxt) {
     if cur(ctxt) != b'<' || nxt(ctxt, 1) != b'?' {
         return;
     }
     next_char(ctxt);
     if let Some((target, data)) = html_parse_pi(ctxt) {
-        unsafe { sax_pi(ctxt, &target, data.as_deref()) };
+        { sax_pi(ctxt, &target, data.as_deref()) };
     }
 }
 
 /// libxml2 2.9.14 `htmlParseScript`: script or style content, up to `</`
 /// and a letter (in recovery mode, up to the end tag of the element), as
 /// CDATA.
-unsafe fn parse_script(ctxt: &mut HtmlParserCtxt) {
+fn parse_script(ctxt: &mut HtmlParserCtxt) {
     let mut buf: Vec<u8> = Vec::new();
     let (mut c, mut l) = cur_char(ctxt);
     while c != 0 {
@@ -1358,32 +1358,32 @@ unsafe fn parse_script(ctxt: &mut HtmlParserCtxt) {
             html_err(ctxt, XML_ERR_INVALID_CHAR, msg.as_bytes());
         }
         if buf.len() >= HTML_PARSER_BIG_BUFFER_SIZE {
-            unsafe { sax_cdata(ctxt, &buf) };
+            { sax_cdata(ctxt, &buf) };
             buf.clear();
         }
         next_l(ctxt, l);
         (c, l) = cur_char(ctxt);
     }
     if !buf.is_empty() && !ctxt.disable_sax {
-        unsafe { sax_cdata(ctxt, &buf) };
+        { sax_cdata(ctxt, &buf) };
     }
 }
 
 /// Hand on a run of character data (htmlParseCharDataInternal): blanks
 /// that can be ignored are characters with `keepBlanks`, ignorable
 /// whitespace otherwise; other text may need an implied p first.
-unsafe fn flush_char_data(ctxt: &mut HtmlParserCtxt, buf: &[u8]) {
+fn flush_char_data(ctxt: &mut HtmlParserCtxt, buf: &[u8]) {
     if ctxt.disable_sax {
         return;
     }
-    if unsafe { are_blanks(ctxt, buf) } {
+    if are_blanks(ctxt, buf) {
         if ctxt.options & (XML_PARSE_NOBLANKS as c_int) == 0 {
-            unsafe { sax_characters(ctxt, buf) };
+            { sax_characters(ctxt, buf) };
         } else {
-            unsafe { sax_ignorable(ctxt, buf) };
+            { sax_ignorable(ctxt, buf) };
         }
     } else {
-        unsafe {
+        {
             check_paragraph(ctxt);
             sax_characters(ctxt, buf);
         }
@@ -1391,7 +1391,7 @@ unsafe fn flush_char_data(ctxt: &mut HtmlParserCtxt, buf: &[u8]) {
 }
 
 /// libxml2 2.9.14 `htmlParseCharData`: text up to `<`, `&` or the end.
-pub(super) unsafe fn parse_char_data(ctxt: &mut HtmlParserCtxt) {
+pub(super) fn parse_char_data(ctxt: &mut HtmlParserCtxt) {
     let mut buf: Vec<u8> = Vec::new();
     let (mut c, mut l) = cur_char(ctxt);
     while c != u32::from(b'<') && c != u32::from(b'&') && c != 0 {
@@ -1402,14 +1402,14 @@ pub(super) unsafe fn parse_char_data(ctxt: &mut HtmlParserCtxt) {
             html_err(ctxt, XML_ERR_INVALID_CHAR, msg.as_bytes());
         }
         if buf.len() >= HTML_PARSER_BIG_BUFFER_SIZE {
-            unsafe { flush_char_data(ctxt, &buf) };
+            { flush_char_data(ctxt, &buf) };
             buf.clear();
         }
         next_l(ctxt, l);
         (c, l) = cur_char(ctxt);
     }
     if !buf.is_empty() {
-        unsafe { flush_char_data(ctxt, &buf) };
+        { flush_char_data(ctxt, &buf) };
     } else if c == 0 {
         // Loop detection.
         set_instate(ctxt, XML_PARSER_EOF);
@@ -1417,7 +1417,7 @@ pub(super) unsafe fn parse_char_data(ctxt: &mut HtmlParserCtxt) {
 }
 
 /// libxml2 2.9.14 `htmlParseReference`, at `&`.
-pub(super) unsafe fn parse_reference(ctxt: &mut HtmlParserCtxt) {
+pub(super) fn parse_reference(ctxt: &mut HtmlParserCtxt) {
     if cur(ctxt) != b'&' {
         return;
     }
@@ -1428,23 +1428,23 @@ pub(super) unsafe fn parse_reference(ctxt: &mut HtmlParserCtxt) {
             return;
         }
         push_c_utf8(&mut out, c);
-        unsafe {
+        {
             check_paragraph(ctxt);
             sax_characters(ctxt, &out);
         }
         return;
     }
     let (name, value) = html_parse_entity_ref(ctxt);
-    unsafe { check_paragraph(ctxt) };
+    { check_paragraph(ctxt) };
     match (name, value) {
-        (None, _) => unsafe { sax_characters(ctxt, b"&") },
-        (Some(name), None) => unsafe {
+        (None, _) => { sax_characters(ctxt, b"&") },
+        (Some(name), None) => {
             sax_characters(ctxt, b"&");
             sax_characters(ctxt, &name);
         },
         (Some(_), Some(v)) => {
             push_c_utf8(&mut out, v);
-            unsafe { sax_characters(ctxt, &out) };
+            { sax_characters(ctxt, &out) };
         }
     }
 }
@@ -1452,7 +1452,7 @@ pub(super) unsafe fn parse_reference(ctxt: &mut HtmlParserCtxt) {
 /// libxml2 2.9.14 `htmlParseStartTag`, at `<`: -1 when there is no tag, 1
 /// when the tag is a misplaced html, head or body, which is dropped (its
 /// end tag is then dropped too), 0 when the element was started.
-unsafe fn parse_start_tag(ctxt: &mut HtmlParserCtxt) -> c_int {
+fn parse_start_tag(ctxt: &mut HtmlParserCtxt) -> c_int {
     if ctxt.instate == XML_PARSER_EOF || cur(ctxt) != b'<' {
         return -1;
     }
@@ -1470,7 +1470,7 @@ unsafe fn parse_start_tag(ctxt: &mut HtmlParserCtxt) -> c_int {
         return -1;
     };
     // Check for auto-closure of HTML elements, then for implied ones.
-    unsafe {
+    {
         auto_close(ctxt, &name);
         check_implied(ctxt, &name);
     }
@@ -1532,14 +1532,14 @@ unsafe fn parse_start_tag(ctxt: &mut HtmlParserCtxt) -> c_int {
     }
     if !discard {
         name_push(ctxt, &name);
-        unsafe { sax_start_element(ctxt, &name, &attrs) };
+        { sax_start_element(ctxt, &name, &attrs) };
     }
     c_int::from(discard)
 }
 
 /// The end of an element named by an end tag (htmlParseEndTag after the
 /// tag is read): true when the current element was closed.
-pub(super) unsafe fn end_tag_named(ctxt: &mut HtmlParserCtxt, name: &[u8]) -> bool {
+pub(super) fn end_tag_named(ctxt: &mut HtmlParserCtxt, name: &[u8]) -> bool {
     // If we ignored misplaced tags in htmlParseStartTag don't pop them out
     // now.
     if ctxt.depth > 0 && matches!(name, b"html" | b"body" | b"head") {
@@ -1554,7 +1554,7 @@ pub(super) unsafe fn end_tag_named(ctxt: &mut HtmlParserCtxt, name: &[u8]) -> bo
         html_err(ctxt, XML_ERR_TAG_NAME_MISMATCH, &msg);
         return false;
     }
-    unsafe { auto_close_on_close(ctxt, name) };
+    { auto_close_on_close(ctxt, name) };
     if let Some(open) = ctxt.name_tab.last() {
         if open != name {
             let msg = mismatch_msg(name, &open.clone());
@@ -1562,7 +1562,7 @@ pub(super) unsafe fn end_tag_named(ctxt: &mut HtmlParserCtxt, name: &[u8]) -> bo
         }
     }
     if cur_name_is(ctxt, name) {
-        unsafe { sax_end_element(ctxt, name) };
+        { sax_end_element(ctxt, name) };
         name_pop(ctxt);
         true
     } else {
@@ -1571,7 +1571,7 @@ pub(super) unsafe fn end_tag_named(ctxt: &mut HtmlParserCtxt, name: &[u8]) -> bo
 }
 
 /// libxml2 2.9.14 `htmlParseEndTag`, at `</`.
-pub(super) unsafe fn parse_end_tag(ctxt: &mut HtmlParserCtxt) -> bool {
+pub(super) fn parse_end_tag(ctxt: &mut HtmlParserCtxt) -> bool {
     if cur(ctxt) != b'<' || nxt(ctxt, 1) != b'/' {
         html_err(
             ctxt,
@@ -1596,23 +1596,23 @@ pub(super) unsafe fn parse_end_tag(ctxt: &mut HtmlParserCtxt) -> bool {
     if cur(ctxt) == b'>' {
         next_char(ctxt);
     }
-    unsafe { end_tag_named(ctxt, &name) }
+    end_tag_named(ctxt, &name)
 }
 
 /// `htmlParserFinishElementParsing`.
-unsafe fn finish_element_parsing(ctxt: &mut HtmlParserCtxt) {
+fn finish_element_parsing(ctxt: &mut HtmlParserCtxt) {
     if cur(ctxt) == 0 {
-        unsafe { auto_close_on_end(ctxt) };
+        { auto_close_on_end(ctxt) };
     }
 }
 
 /// libxml2 2.9.14 `htmlParseElementInternal`, at `<` and a letter: the
 /// start tag, ended at once when it is `/>` or the element is empty.
-pub(super) unsafe fn parse_element_internal(ctxt: &mut HtmlParserCtxt) {
+pub(super) fn parse_element_internal(ctxt: &mut HtmlParserCtxt) {
     if ctxt.instate == XML_PARSER_EOF {
         return;
     }
-    let failed = unsafe { parse_start_tag(ctxt) };
+    let failed = { parse_start_tag(ctxt) };
     let name = cur_name(ctxt);
     let Some(name) = name.filter(|_| failed != -1) else {
         if cur(ctxt) == b'>' {
@@ -1631,7 +1631,7 @@ pub(super) unsafe fn parse_element_internal(ctxt: &mut HtmlParserCtxt) {
     // Check for an Empty Element labeled the XML/SGML way.
     if cur(ctxt) == b'/' && nxt(ctxt, 1) == b'>' {
         skip(ctxt, 2);
-        unsafe { sax_end_element(ctxt, &name) };
+        { sax_end_element(ctxt, &name) };
         name_pop(ctxt);
         return;
     }
@@ -1644,22 +1644,22 @@ pub(super) unsafe fn parse_element_internal(ctxt: &mut HtmlParserCtxt) {
         html_err(ctxt, XML_ERR_GT_REQUIRED, &msg);
         // End of parsing of this node.
         if cur_name_is(ctxt, &name) {
-            unsafe { node_pop(ctxt) };
+            { node_pop(ctxt) };
             name_pop(ctxt);
         }
-        unsafe { finish_element_parsing(ctxt) };
+        { finish_element_parsing(ctxt) };
         return;
     }
     // Check for an Empty Element from DTD definition.
     if info.is_some_and(|i| i.empty != 0) {
-        unsafe { sax_end_element(ctxt, &name) };
+        { sax_end_element(ctxt, &name) };
         name_pop(ctxt);
     }
 }
 
 /// libxml2 2.9.14 `htmlParseContentInternal`: the content of the document,
 /// to its end.
-unsafe fn parse_content_internal(ctxt: &mut HtmlParserCtxt) {
+fn parse_content_internal(ctxt: &mut HtmlParserCtxt) {
     let mut current_node = cur_name(ctxt);
     let mut depth = ctxt.name_tab.len();
     loop {
@@ -1668,7 +1668,7 @@ unsafe fn parse_content_internal(ctxt: &mut HtmlParserCtxt) {
         }
         // Our tag or one of its parents or children is ending.
         if cur(ctxt) == b'<' && nxt(ctxt, 1) == b'/' {
-            if unsafe { parse_end_tag(ctxt) }
+            if { parse_end_tag(ctxt) }
                 && (current_node.is_some() || ctxt.name_tab.is_empty())
             {
                 current_node = cur_name(ctxt);
@@ -1685,7 +1685,7 @@ unsafe fn parse_content_internal(ctxt: &mut HtmlParserCtxt) {
                         XML_ERR_NAME_REQUIRED,
                         b"htmlParseStartTag: invalid element name\n",
                     );
-                    unsafe { finish_element_parsing(ctxt) };
+                    { finish_element_parsing(ctxt) };
                     current_node = cur_name(ctxt);
                     depth = ctxt.name_tab.len();
                     continue;
@@ -1693,7 +1693,7 @@ unsafe fn parse_content_internal(ctxt: &mut HtmlParserCtxt) {
                 Some(name) => {
                     if let Some(open) = ctxt.name_tab.last() {
                         if crate::libxml2::abi::exports_html::html_start_closes(open, &name) {
-                            unsafe { auto_close(ctxt, &name) };
+                            { auto_close(ctxt, &name) };
                             continue;
                         }
                     }
@@ -1705,14 +1705,14 @@ unsafe fn parse_content_internal(ctxt: &mut HtmlParserCtxt) {
             && depth >= ctxt.name_tab.len()
             && current_node.as_deref() != ctxt.name_tab.last().map(Vec::as_slice)
         {
-            unsafe { finish_element_parsing(ctxt) };
+            { finish_element_parsing(ctxt) };
             current_node = cur_name(ctxt);
             depth = ctxt.name_tab.len();
             continue;
         }
         let in_script = matches!(current_node.as_deref(), Some(b"script" | b"style"));
         if cur(ctxt) != 0 && in_script {
-            unsafe { parse_script(ctxt) };
+            { parse_script(ctxt) };
         } else {
             // Sometimes DOCTYPE arrives in the middle of the document.
             if at_doctype(ctxt) {
@@ -1721,28 +1721,28 @@ unsafe fn parse_content_internal(ctxt: &mut HtmlParserCtxt) {
                     XML_HTML_STRUCURE_ERROR,
                     b"Misplaced DOCTYPE declaration\n",
                 );
-                unsafe { parse_doctype_decl(ctxt) };
+                { parse_doctype_decl(ctxt) };
             }
             if at_comment(ctxt) {
-                unsafe { parse_comment(ctxt) };
+                { parse_comment(ctxt) };
             } else if cur(ctxt) == b'<' && nxt(ctxt, 1) == b'?' {
-                unsafe { parse_pi(ctxt) };
+                { parse_pi(ctxt) };
             } else if cur(ctxt) == b'<' && nxt(ctxt, 1).is_ascii_alphabetic() {
-                unsafe { parse_element_internal(ctxt) };
+                { parse_element_internal(ctxt) };
                 current_node = cur_name(ctxt);
                 depth = ctxt.name_tab.len();
             } else if cur(ctxt) == b'<' {
                 if !ctxt.disable_sax {
-                    unsafe { sax_characters(ctxt, b"<") };
+                    { sax_characters(ctxt, b"<") };
                 }
                 next_char(ctxt);
             } else if cur(ctxt) == b'&' {
-                unsafe { parse_reference(ctxt) };
+                { parse_reference(ctxt) };
             } else if cur(ctxt) == 0 {
-                unsafe { auto_close_on_end(ctxt) };
+                { auto_close_on_end(ctxt) };
                 break;
             } else {
-                unsafe { parse_char_data(ctxt) };
+                { parse_char_data(ctxt) };
             }
         }
     }
@@ -1753,7 +1753,7 @@ unsafe fn parse_content_internal(ctxt: &mut HtmlParserCtxt) {
 /// comments and processing instructions before a DOCTYPE, the DOCTYPE,
 /// more of them, and the content. A document without a DOCTYPE gets the
 /// HTML 4.0 Transitional one, unless `HTML_PARSE_NODEFDTD`.
-pub(super) unsafe fn parse_document(ctxt: &mut HtmlParserCtxt) {
+pub(super) fn parse_document(ctxt: &mut HtmlParserCtxt) {
     ctxt.html_level = 1;
     skip_blanks(ctxt);
     if cur(ctxt) == 0 {
@@ -1761,7 +1761,7 @@ pub(super) unsafe fn parse_document(ctxt: &mut HtmlParserCtxt) {
     }
     // Parse possible comments and PIs before any content.
     while at_comment(ctxt) || (cur(ctxt) == b'<' && nxt(ctxt, 1) == b'?') {
-        unsafe {
+        {
             parse_comment(ctxt);
             parse_pi(ctxt);
         }
@@ -1769,20 +1769,20 @@ pub(super) unsafe fn parse_document(ctxt: &mut HtmlParserCtxt) {
     }
     // Then possibly doc type declaration(s) and more Misc.
     if at_doctype(ctxt) {
-        unsafe { parse_doctype_decl(ctxt) };
+        { parse_doctype_decl(ctxt) };
     }
     skip_blanks(ctxt);
     while at_comment(ctxt) || (cur(ctxt) == b'<' && nxt(ctxt, 1) == b'?') {
-        unsafe {
+        {
             parse_comment(ctxt);
             parse_pi(ctxt);
         }
         skip_blanks(ctxt);
     }
     // Time to start parsing the tree itself.
-    unsafe { parse_content_internal(ctxt) };
+    { parse_content_internal(ctxt) };
     if cur(ctxt) == 0 {
-        unsafe { auto_close_on_end(ctxt) };
+        { auto_close_on_end(ctxt) };
     }
     let doc = ctxt.doc;
     if ctxt.options & HTML_PARSE_NODEFDTD == 0

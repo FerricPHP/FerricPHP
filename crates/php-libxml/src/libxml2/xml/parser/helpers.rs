@@ -375,7 +375,7 @@ unsafe fn push_persistent_chunk(ctxt: *mut _xmlParserCtxt, chunk: &[u8], termina
         // `xmlBufUpdateInput` keeps the cursor; only `end` moves).
         session.parser.base_input_mut().push_bytes_ex(b"\r", false);
         // SAFETY: ctxt is a valid, initialised context.
-        unsafe { session.parser.publish_input_window() };
+        { session.parser.publish_input_window() };
     }
 
     let started_unwellformed = session.started_unwellformed;
@@ -832,62 +832,7 @@ pub(crate) unsafe fn input_from_memory(buffer: *const c_char, size: c_int) -> In
     InputBuffer::from_memory(slice, None)
 }
 
-/// Create an `InputBuffer` from memory with a source URI recorded as the
-/// input's filename (upstream `xmlCtxtReadMemory` sets `input->filename` from
-/// the URL, which feeds the `file:line:` error prefix). Non-UTF-8 URIs are
-/// dropped (documented divergence — the candidate's input layer stores
-/// filenames as UTF-8).
-///
-/// # Safety
-///
-/// - `buffer` must be valid for reads of at least `size` bytes, or NULL.
-/// - `uri` must be a valid NUL-terminated C string, or NULL.
-pub(crate) unsafe fn input_from_memory_named(
-    buffer: *const c_char,
-    size: c_int,
-    uri: *const c_char,
-) -> InputBuffer {
-    let slice = if size > 0 && !buffer.is_null() {
-        // SAFETY: Caller guarantees `buffer` points to at least `size` readable bytes.
-        unsafe { std::slice::from_raw_parts(buffer as *const u8, size as usize) }
-    } else {
-        &[]
-    };
-    let uri_str = if !uri.is_null() {
-        // SAFETY: Caller guarantees `uri` is a valid C string.
-        unsafe { std::ffi::CStr::from_ptr(uri) }
-            .to_str()
-            .ok()
-            .map(|s| s.to_string())
-    } else {
-        None
-    };
-    InputBuffer::from_memory(slice, uri_str.as_deref())
-}
 
-/// §16.5.2 zero-copy variant of [`input_from_memory`]: the returned
-/// `InputBuffer` BORROWS the caller's `buffer` instead of copying it.
-/// Only the one-call synchronous front-ends (`xmlReadMemory`, `xmlReadDoc`,
-/// `xmlSAXParseMemory`, …) may use this — they create, parse and free the
-/// parser context inside one exported call, so the borrow (and the C-visible
-/// `_xmlParserInput` pointers into it) never outlives the call.
-///
-/// # Safety
-///
-/// - `buffer` must be valid for reads of at least `size` bytes and must stay
-///   valid until the parse consuming the returned buffer has finished.
-/// - If `size` is negative or `buffer` is NULL, no borrow happens (an empty
-///   owned buffer is returned).
-pub(crate) unsafe fn input_from_memory_borrowed(buffer: *const c_char, size: c_int) -> InputBuffer {
-    let slice = if size > 0 && !buffer.is_null() {
-        // SAFETY: Caller guarantees `buffer` points to at least `size` readable bytes.
-        unsafe { std::slice::from_raw_parts(buffer as *const u8, size as usize) }
-    } else {
-        &[]
-    };
-    // SAFETY: see fn docs — the caller's buffer outlives the synchronous parse.
-    unsafe { InputBuffer::from_memory_borrowed(slice, None) }
-}
 
 /// §16.5.2 zero-copy variant of [`input_from_memory_named`] — see
 /// [`input_from_memory_borrowed`] for the lifetime contract.

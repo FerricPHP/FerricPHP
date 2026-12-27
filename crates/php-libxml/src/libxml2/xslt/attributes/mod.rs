@@ -49,7 +49,6 @@ const XMLNS_NAMESPACE: &[u8] = b"http://www.w3.org/2000/xmlns/";
 /// `XSLT_FUNC_ATTRIBUTE` of the non-refactored `xsltStyleType` enum.
 pub(crate) const XSLT_FUNC_ATTRIBUTE: c_int = 5;
 
-const ATTRSET_UNRESOLVED: c_int = 0;
 const ATTRSET_RESOLVING: c_int = 1;
 const ATTRSET_RESOLVED: c_int = 2;
 

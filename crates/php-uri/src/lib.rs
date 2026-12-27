@@ -8,6 +8,8 @@
 //! method with plain Rust types, and failures are described by
 //! [`UriError`] values carrying the PHP class name and message.
 
+#![forbid(unsafe_code)]
+
 pub mod api;
 pub mod error;
 pub mod rfc3986;

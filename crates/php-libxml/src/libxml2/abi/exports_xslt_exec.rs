@@ -93,14 +93,13 @@
 use core::ptr;
 use std::os::raw::{c_char, c_double, c_int, c_uint, c_void};
 
-use crate::libxml2::abi::allocator::{xmlFreeImpl, xmlMallocImpl};
+use crate::libxml2::abi::allocator::xmlFreeImpl;
 use crate::libxml2::abi::exports_buffer::xmlBufferCCat;
 use crate::libxml2::abi::exports_html::{htmlNewDoc, htmlNewDocNoDtD};
 use crate::libxml2::abi::exports_uri::xmlBuildURI;
 use crate::libxml2::abi::exports_xml2::{
     xmlBufferCat, xmlBufferContent, xmlBufferCreate, xmlBufferFree, xmlCreateIntSubset,
-    xmlDocGetRootElement, xmlNewDoc, xmlStrEqual, xmlStrdup, xmlStrndup,
-    xmlXPathCastStringToNumber, xmlXPathCastToString, xmlXPathCmpNodes, xmlXPathFreeObject,
+    xmlDocGetRootElement, xmlNewDoc, xmlStrEqual, xmlStrdup, xmlStrndup, xmlXPathCastToString, xmlXPathFreeObject,
 };
 use crate::libxml2::abi::exports_xslt_avt::{xsltEvalAttrValueTemplate, xsltGetQNameURI};
 use crate::libxml2::abi::structs::*;
@@ -128,29 +127,12 @@ const XSLT_SAXON_NAMESPACE: &[u8] = b"http://icl.com/saxon\0";
 /// extra.h XSLT_XALAN_NAMESPACE: the Redirect extension class, not a URL.
 const XSLT_XALAN_NAMESPACE: &[u8] = b"org.apache.xalan.xslt.extensions.Redirect\0";
 
-/// `XSLT_MAX_SORT` (upstream xsltInternals.h): max xsl:sort instructions.
-const XSLT_MAX_SORT: c_int = 15;
 
 /// `XSLT_FUNC_*` enum values used by `xsltDebug` (upstream xsltInternals.h).
 const XSLT_FUNC_PARAM: c_int = 19;
 const XSLT_FUNC_VARIABLE: c_int = 20;
 
-/// Signature of the sort function used during sorting (upstream
-/// `xsltSortFunc` in xsltInternals.h):
-///
-/// ```c
-/// typedef void (*xsltSortFunc)(xsltTransformContextPtr ctxt,
-///                              xmlNodePtr *sorts, int nbsorts);
-/// ```
-///
-/// The handler is exposed as `Option<xsltSortFunc>` so that a NULL C
-/// function pointer can be represented (the `Option` is null-pointer
-/// optimized and ABI-identical to the raw function pointer).
-pub type xsltSortFunc = unsafe extern "C" fn(*mut _xsltTransformContext, *mut *mut _xmlNode, c_int);
 
-/// The global sort function (upstream `static xsltSortFunction`,
-/// xsltutils.c) — `None` stands for the default handler.
-static mut XSLT_SORT_FUNCTION: Option<xsltSortFunc> = None;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Common helpers
@@ -161,18 +143,10 @@ static mut XSLT_SORT_FUNCTION: Option<xsltSortFunc> = None;
 /// calls: the text goes as the argument of a format, so a '%' in a
 /// template's name or match pattern stays literal. A trailing NUL is
 /// dropped.
-unsafe fn emit_generic_error(msg: &[u8]) {
+fn emit_generic_error(msg: &[u8]) {
     crate::libxml2::xslt::errors::generic_error_msg(msg.strip_suffix(&[0]).unwrap_or(msg));
 }
 
-/// Compare two NUL-terminated xmlChar strings for equality.
-#[allow(dead_code)]
-unsafe fn xml_chars_equal(a: *const xmlChar, b: *const xmlChar) -> bool {
-    if a.is_null() || b.is_null() {
-        return false;
-    }
-    libc::strcmp(a as *const libc::c_char, b as *const libc::c_char) == 0
-}
 
 /// Read one UTF-8 char from a NUL-terminated string (upstream
 /// `xsltGetUTF8CharZ`, xsltutils.c).  Returns the char value or -1 in case
@@ -226,7 +200,7 @@ unsafe fn xslt_get_utf8_char_z(utf: *const xmlChar, len: *mut c_int) -> c_int {
 }
 
 /// `xsltIsDigitZero` (numbers.c): is `ch` a Unicode digit-zero character?
-const unsafe fn xslt_is_digit_zero(ch: c_int) -> c_int {
+const fn xslt_is_digit_zero(ch: c_int) -> c_int {
     match ch {
         0x0030 | 0x0660 | 0x06f0 | 0x0966 | 0x09e6 | 0x0a66 | 0x0ae6 | 0x0b66 | 0x0c66 | 0x0ce6
         | 0x0d66 | 0x0e50 | 0x0ed0 | 0x0f20 => 1,
@@ -235,13 +209,13 @@ const unsafe fn xslt_is_digit_zero(ch: c_int) -> c_int {
 }
 
 /// `IS_DIGIT_ONE(x)` = `xsltIsDigitZero(x - 1)` (numbers.c).
-const unsafe fn xslt_is_digit_one(ch: c_int) -> c_int {
+const fn xslt_is_digit_one(ch: c_int) -> c_int {
     xslt_is_digit_zero(ch - 1)
 }
 
 /// `xsltIsLetterDigit` (numbers.c): `xmlIsBaseCharQ || xmlIsIdeographicQ ||
 /// xmlIsDigitQ`.
-unsafe fn xslt_is_letter_digit(val: c_int) -> bool {
+fn xslt_is_letter_digit(val: c_int) -> bool {
     if crate::libxml2::xml::chvalid::xmlIsLetter(val) != 0 {
         return true;
     }
@@ -694,7 +668,7 @@ unsafe fn xslt_number_format_tokenize(format: *const xmlChar, tokens: *mut xsltF
 }
 
 /// The default format token (upstream `default_token`, numbers.c).
-unsafe fn default_token() -> xsltFormatToken {
+fn default_token() -> xsltFormatToken {
     static DEFAULT_SEPARATOR: [u8; 2] = *b".\0";
     xsltFormatToken {
         separator: DEFAULT_SEPARATOR.as_ptr() as *mut xmlChar,
@@ -996,7 +970,6 @@ unsafe fn xslt_number_format_get_value(
 /// # SAFETY
 ///
 /// - `ctxt`, `contextNode` and `inst` must be valid pointers.
-#[no_mangle]
 pub unsafe extern "C" fn xsltAttribute(
     ctxt: *mut _xsltTransformContext,
     contextNode: *mut _xmlNode,
@@ -1024,7 +997,6 @@ pub unsafe extern "C" fn xsltAttribute(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-#[no_mangle]
 pub unsafe extern "C" fn xsltElement(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
@@ -1063,7 +1035,6 @@ pub unsafe extern "C" fn xsltElement(
 /// # SAFETY
 ///
 /// - `ctxt` and `inst` must be valid pointers.
-#[no_mangle]
 pub unsafe extern "C" fn xsltText(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
@@ -1099,7 +1070,6 @@ pub unsafe extern "C" fn xsltText(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-#[no_mangle]
 pub unsafe extern "C" fn xsltComment(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
@@ -1132,7 +1102,6 @@ pub unsafe extern "C" fn xsltComment(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-#[no_mangle]
 pub unsafe extern "C" fn xsltProcessingInstruction(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
@@ -1169,7 +1138,6 @@ pub unsafe extern "C" fn xsltProcessingInstruction(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-#[no_mangle]
 pub unsafe extern "C" fn xsltCopy(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
@@ -1203,7 +1171,6 @@ pub unsafe extern "C" fn xsltCopy(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-#[no_mangle]
 pub unsafe extern "C" fn xsltCopyOf(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
@@ -1236,7 +1203,6 @@ pub unsafe extern "C" fn xsltCopyOf(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-#[no_mangle]
 pub unsafe extern "C" fn xsltValueOf(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
@@ -1274,7 +1240,6 @@ pub unsafe extern "C" fn xsltValueOf(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-#[no_mangle]
 pub unsafe extern "C" fn xsltNumber(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
@@ -1308,7 +1273,6 @@ pub unsafe extern "C" fn xsltNumber(
 /// # SAFETY
 ///
 /// - `ctxt`, `contextNode` and `inst` must be valid pointers.
-#[no_mangle]
 pub unsafe extern "C" fn xsltChoose(
     ctxt: *mut _xsltTransformContext,
     contextNode: *mut _xmlNode,
@@ -1341,7 +1305,6 @@ pub unsafe extern "C" fn xsltChoose(
 /// # SAFETY
 ///
 /// - `ctxt`, `contextNode` and `inst` must be valid pointers.
-#[no_mangle]
 pub unsafe extern "C" fn xsltIf(
     ctxt: *mut _xsltTransformContext,
     contextNode: *mut _xmlNode,
@@ -1378,7 +1341,6 @@ pub unsafe extern "C" fn xsltIf(
 /// # SAFETY
 ///
 /// - `ctxt`, `contextNode` and `inst` must be valid pointers.
-#[no_mangle]
 pub unsafe extern "C" fn xsltForEach(
     ctxt: *mut _xsltTransformContext,
     contextNode: *mut _xmlNode,
@@ -1411,8 +1373,7 @@ pub unsafe extern "C" fn xsltForEach(
 /// # SAFETY
 ///
 /// - `ctxt` and `inst` must be valid pointers; `node` may be NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltMessage(
+pub unsafe fn xsltMessage(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -1452,8 +1413,7 @@ pub unsafe extern "C" fn xsltMessage(
 /// # SAFETY
 ///
 /// - `ctxt`, `data` and `node` must be valid pointers.
-#[no_mangle]
-pub unsafe extern "C" fn xsltNumberFormat(
+pub unsafe fn xsltNumberFormat(
     ctxt: *mut _xsltTransformContext,
     data: xsltNumberDataPtr,
     node: *mut _xmlNode,
@@ -1584,99 +1544,7 @@ unsafe fn cleanup_tokens(tokens: *mut xsltFormat) {
     }
 }
 
-/// Implement the JDK 1.1 `DecimalFormat` algorithm used by `format-number()`
-/// (upstream `xsltFormatNumberConversion`, numbers.c).
-///
-/// Ported faithfully from numbers.c 1.1.45: the positive subpattern is
-/// parsed (prefix, integer `#`/`0` run, fraction `0`/`#` run, suffix), the
-/// negative subpattern (after `patternSeparator`) is applied for negative
-/// numbers, the multiplier from `%`/`permille` is applied, the number is
-/// rounded to the fraction width and the result is assembled with the
-/// decimal format's characters (grouping, decimal point, minus sign,
-/// infinity, NaN).
-///
-/// When `self` is NULL a default ASCII decimal format is substituted (the
-/// same character set upstream's default `xsltDecimalFormat` carries), so
-/// the NULL case behaves like upstream-with-default instead of crashing.
-/// `*result` is allocated with `xmlStrdup` (caller frees with `xmlFree`).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlXPathError
-/// xsltFormatNumberConversion(xsltDecimalFormatPtr self, xmlChar *format,
-///                            double number, xmlChar **result);
-/// ```
-///
-/// # SAFETY
-///
-/// - `format` and `result` must be valid pointers; `self` may be NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltFormatNumberConversion(
-    self_: *mut _xsltDecimalFormat,
-    format: *mut xmlChar,
-    number: f64,
-    result: *mut *mut xmlChar,
-) -> c_int {
-    if result.is_null() {
-        return XPATH_MEMORY_ERROR as c_int;
-    }
-    // Canonical implementation lives in src/xslt/numbering/mod.rs; this
-    // ABI export delegates so all decimal-format picture handling shares
-    // exactly one code path (the port of numbers.c xsltFormatNumberConversion).
-    crate::libxml2::xslt::numbering::xslt_format_number_conversion(self_, format, number, result)
-}
 
-/// Find a named decimal format in a stylesheet (upstream
-/// `xsltDecimalFormatGetByName`, xslt.c).
-///
-/// With a NULL `name` the default format (the head of the chain) is
-/// returned.  Otherwise the `decimalFormat` chain of the stylesheet and its
-/// imports is walked; the first entry with a matching name and a NULL
-/// namespace URI wins.  Returns NULL when no match exists.  (The candidate's
-/// compiler only creates decimal-format entries for explicit
-/// `xsl:decimal-format` elements, so a stylesheet without any may have a
-/// NULL chain — the walk handles that by returning NULL, where upstream
-/// assumes a default entry exists.)
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xsltDecimalFormatPtr
-/// xsltDecimalFormatGetByName(xsltStylesheetPtr style, xmlChar *name);
-/// ```
-///
-/// # SAFETY
-///
-/// - `style` must be a valid stylesheet; `name` may be NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltDecimalFormatGetByName(
-    style: *mut _xsltStylesheet,
-    name: *mut xmlChar,
-) -> *mut _xsltDecimalFormat {
-    if style.is_null() {
-        return ptr::null_mut();
-    }
-    if name.is_null() {
-        return (*style).decimalFormat;
-    }
-    let mut cur_style = style;
-    while !cur_style.is_null() {
-        if !(*cur_style).decimalFormat.is_null() {
-            let mut result = (*(*cur_style).decimalFormat).next;
-            while !result.is_null() {
-                if (*result).nsUri.is_null()
-                    && xmlStrEqual(name as *const xmlChar, (*result).name) != 0
-                {
-                    return result;
-                }
-                result = (*result).next;
-            }
-        }
-        cur_style = crate::libxml2::abi::exports_xslt_apply::xsltNextImport(cur_style);
-    }
-    ptr::null_mut()
-}
 
 /// Find a decimal format by expanded-name (upstream
 /// `xsltDecimalFormatGetByQName`, xslt.c).
@@ -1695,8 +1563,7 @@ pub unsafe extern "C" fn xsltDecimalFormatGetByName(
 /// # SAFETY
 ///
 /// - `style` must be a valid stylesheet; `nsUri` and `name` may be NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltDecimalFormatGetByQName(
+pub unsafe fn xsltDecimalFormatGetByQName(
     style: *mut _xsltStylesheet,
     nsUri: *const xmlChar,
     name: *const xmlChar,
@@ -1747,7 +1614,6 @@ pub unsafe extern "C" fn xsltDecimalFormatGetByQName(
 /// # SAFETY
 ///
 /// - `ctxt` and `inst` must be valid pointers; `comp` may be NULL.
-#[no_mangle]
 pub unsafe extern "C" fn xsltSort(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
@@ -1775,333 +1641,11 @@ pub unsafe extern "C" fn xsltSort(
     );
 }
 
-/// The default sort function: reorder `ctxt->nodeList` in place according
-/// to the sort keys of the `sorts` array of `xsl:sort` instruction nodes
-/// (upstream `xsltDefaultSortFunction`, xsltutils.c).
-///
-/// The candidate compiles each `xsl:sort` node on the fly with the engine's
-/// `xsltCompileSort` and delegates the actual reordering to the engine's
-/// `xsltSortNodeSet` (which implements the same comparison semantics as the
-/// upstream shell sort: text/number data-type, ascending/descending order,
-/// multi-key tie-breaking).  Simplifications: `data-type`/`order` are read
-/// as static attribute values (upstream additionally evaluates them as AVTs
-/// when the compiled record marks them dynamic), and locale-aware key
-/// generation (`lang`/`case-order`) is not applied.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void
-/// xsltDefaultSortFunction(xsltTransformContextPtr ctxt, xmlNodePtr *sorts,
-///                         int nbsorts);
-/// ```
-///
-/// # SAFETY
-///
-/// - `ctxt` and `sorts` must be valid pointers; `sorts` must hold
-///   `nbsorts` entries (0 < nbsorts < XSLT_MAX_SORT).
-#[no_mangle]
-pub unsafe extern "C" fn xsltDefaultSortFunction(
-    ctxt: *mut _xsltTransformContext,
-    sorts: *mut *mut _xmlNode,
-    nbsorts: c_int,
-) {
-    if ctxt.is_null() || sorts.is_null() || nbsorts <= 0 || nbsorts >= XSLT_MAX_SORT {
-        return;
-    }
-    if (*sorts).is_null() {
-        return;
-    }
-    let list = (*ctxt).nodeList;
-    if list.is_null() || (*list).nodeNr <= 1 {
-        return; /* nothing to do */
-    }
 
-    // Compile the sort key chain (primary = sorts[0]).
-    let style = (*ctxt).style;
-    let mut chain_head: *mut _xsltSort = ptr::null_mut();
-    let mut chain_tail: *mut _xsltSort = ptr::null_mut();
-    let mut j: c_int = 0;
-    while j < nbsorts {
-        let inst = *sorts.offset(j as isize);
-        if !inst.is_null() {
-            let s = crate::libxml2::xslt::sorting::xsltCompileSort(style, inst);
-            if !s.is_null() {
-                if chain_tail.is_null() {
-                    chain_head = s;
-                    chain_tail = s;
-                } else {
-                    (*chain_tail).next = s;
-                    chain_tail = s;
-                }
-            }
-        }
-        j += 1;
-    }
-    if chain_head.is_null() {
-        return; /* sorts[0] failed to compile (upstream: psvi == NULL) */
-    }
 
-    crate::libxml2::xslt::sorting::xsltSortNodeSet(ctxt, list, chain_head);
-    crate::libxml2::xslt::sorting::xsltFreeSortList(chain_head);
-}
 
-/// Dispatcher for sorting (upstream `xsltDoSortFunction`, xsltutils.c):
-/// call the context-specific sort function if set, otherwise the global
-/// sort function (defaulting to [`xsltDefaultSortFunction`]).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void
-/// xsltDoSortFunction(xsltTransformContextPtr ctxt, xmlNodePtr *sorts,
-///                    int nbsorts);
-/// ```
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid pointer; `sorts` may be NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltDoSortFunction(
-    ctxt: *mut _xsltTransformContext,
-    sorts: *mut *mut _xmlNode,
-    nbsorts: c_int,
-) {
-    // (Upstream dereferences ctxt unconditionally; the null guard is a
-    // defensive divergence.)
-    if ctxt.is_null() {
-        return;
-    }
-    let sf = (*ctxt).sortfunc;
-    if !sf.is_null() {
-        let f: xsltSortFunc = core::mem::transmute(sf);
-        f(ctxt, sorts, nbsorts);
-        return;
-    }
-    let global = unsafe { XSLT_SORT_FUNCTION };
-    if let Some(f) = global {
-        f(ctxt, sorts, nbsorts);
-    } else {
-        xsltDefaultSortFunction(ctxt, sorts, nbsorts);
-    }
-}
 
-/// Reorder a node-set into document order (upstream
-/// `xsltDocumentSortFunction`, xsltutils.c).
-///
-/// Upstream bubble-sorts by `xmlXPathCmpNodes`, swapping whenever the first
-/// node follows the second (`xmlXPathCmpNodes` returns -1 then, using the
-/// upstream convention: 1 = node1 precedes node2).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void
-/// xsltDocumentSortFunction(xmlNodeSetPtr list);
-/// ```
-///
-/// # SAFETY
-///
-/// - `list` must be a valid node-set or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltDocumentSortFunction(list: *mut _xmlNodeSet) {
-    if list.is_null() {
-        return;
-    }
-    let len = (*list).nodeNr;
-    if len <= 1 {
-        return;
-    }
-    let tab = (*list).nodeTab;
-    if tab.is_null() {
-        return;
-    }
-    /* TODO: sort is really not optimized, does it need to be? */
-    let mut i: c_int = 0;
-    while i < len - 1 {
-        let mut j = i + 1;
-        while j < len {
-            let tst = xmlXPathCmpNodes(*tab.offset(i as isize), *tab.offset(j as isize));
-            // -1 ⇒ nodeTab[i] follows nodeTab[j] in document order ⇒ swap
-            // (ascending order; upstream xsltutils.c uses `tst == -1`).
-            if tst == -1 {
-                let node = *tab.offset(i as isize);
-                *tab.offset(i as isize) = *tab.offset(j as isize);
-                *tab.offset(j as isize) = node;
-            }
-            j += 1;
-        }
-        i += 1;
-    }
-}
 
-/// Compute the sort-key results for the current node-set (upstream
-/// `xsltComputeSortResult`, xsltutils.c).
-///
-/// Evaluates the sort key of the `sort` instruction for every node of
-/// `ctxt->nodeList` and returns an array of `len` XPath objects
-/// (`XPATH_STRING` for text sorts, `XPATH_NUMBER` for numeric sorts), each
-/// carrying its original position in `index`.  The array is allocated with
-/// `xmlMalloc`; the caller frees each object with `xmlXPathFreeObject` and
-/// the array with `xmlFree`.  Returns NULL on failure (including when the
-/// node-set has at most one node, or the sort key has no `select`).
-///
-/// The candidate compiles the sort key on the fly (`xsltCompileSort`) and
-/// evaluates it with the engine's `xsltEvalSortKey` (which evaluates the
-/// `select` expression per node with the correct context position/size).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlXPathObjectPtr *
-/// xsltComputeSortResult(xsltTransformContextPtr ctxt, xmlNodePtr sort);
-/// ```
-///
-/// # SAFETY
-///
-/// - `ctxt` and `sort` must be valid pointers.
-#[no_mangle]
-pub unsafe extern "C" fn xsltComputeSortResult(
-    ctxt: *mut _xsltTransformContext,
-    sort: *mut _xmlNode,
-) -> *mut *mut _xmlXPathObject {
-    if ctxt.is_null() || sort.is_null() {
-        return ptr::null_mut();
-    }
-    let style = (*ctxt).style;
-    let compiled = crate::libxml2::xslt::sorting::xsltCompileSort(style, sort);
-    if compiled.is_null() {
-        emit_generic_error(b"xsl:sort : compilation failed\n\0");
-        return ptr::null_mut();
-    }
-    if (*compiled).select.is_null() {
-        crate::libxml2::xslt::sorting::xsltFreeSortList(compiled);
-        return ptr::null_mut();
-    }
-
-    let list = (*ctxt).nodeList;
-    if list.is_null() || (*list).nodeNr <= 1 {
-        crate::libxml2::xslt::sorting::xsltFreeSortList(compiled);
-        return ptr::null_mut();
-    }
-    let len = (*list).nodeNr;
-    let is_number = (*compiled).isText == 0;
-
-    let results = xmlMallocImpl(len as usize * core::mem::size_of::<*mut _xmlXPathObject>())
-        as *mut *mut _xmlXPathObject;
-    if results.is_null() {
-        emit_generic_error(b"xsltComputeSortResult: memory allocation failure\n\0");
-        crate::libxml2::xslt::sorting::xsltFreeSortList(compiled);
-        return ptr::null_mut();
-    }
-
-    let xpath_ctxt = (*ctxt).xpathCtxt;
-    let old_node = (*ctxt).node;
-    let (old_pos, old_size) = if xpath_ctxt.is_null() {
-        (0, 0)
-    } else {
-        ((*xpath_ctxt).proximityPosition, (*xpath_ctxt).contextSize)
-    };
-
-    let mut i: c_int = 0;
-    while i < len {
-        let node = *(*list).nodeTab.offset(i as isize);
-        (*ctxt).node = node;
-        if !xpath_ctxt.is_null() {
-            (*xpath_ctxt).node = node;
-            (*xpath_ctxt).contextSize = len;
-            (*xpath_ctxt).proximityPosition = i + 1;
-        }
-        let key = crate::libxml2::xslt::sorting::xsltEvalSortKey(ctxt, node, compiled);
-        if key.is_null() {
-            (*ctxt).state = crate::libxml2::xslt::transform::XSLT_STATE_STOPPED;
-            *results.offset(i as isize) = ptr::null_mut();
-        } else {
-            let obj =
-                libc::calloc(1, core::mem::size_of::<_xmlXPathObject>()) as *mut _xmlXPathObject;
-            if obj.is_null() {
-                // Recover: record a NULL slot like upstream does on
-                // evaluation failure.
-                *results.offset(i as isize) = ptr::null_mut();
-                xmlFreeImpl(key as *mut c_void);
-            } else if is_number {
-                (*obj).type_ = xmlXPathObjectType::XPATH_NUMBER as c_int;
-                (*obj).floatval = xmlXPathCastStringToNumber(key);
-                (*obj).index = i;
-                *results.offset(i as isize) = obj;
-                xmlFreeImpl(key as *mut c_void);
-            } else {
-                (*obj).type_ = xmlXPathObjectType::XPATH_STRING as c_int;
-                (*obj).stringval = key;
-                (*obj).index = i;
-                *results.offset(i as isize) = obj;
-            }
-        }
-        i += 1;
-    }
-
-    (*ctxt).node = old_node;
-    if !xpath_ctxt.is_null() {
-        (*xpath_ctxt).node = old_node;
-        (*xpath_ctxt).proximityPosition = old_pos;
-        (*xpath_ctxt).contextSize = old_size;
-    }
-    crate::libxml2::xslt::sorting::xsltFreeSortList(compiled);
-    results
-}
-
-/// Set the global sort handler (upstream `xsltSetSortFunc`, xsltutils.c).
-///
-/// A NULL handler restores the default sort function.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void
-/// xsltSetSortFunc(xsltSortFunc handler);
-/// ```
-///
-/// # SAFETY
-///
-/// - `handler` must be a valid function pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltSetSortFunc(handler: Option<xsltSortFunc>) {
-    unsafe {
-        XSLT_SORT_FUNCTION = if handler.is_some() {
-            handler
-        } else {
-            Some(xsltDefaultSortFunction)
-        };
-    }
-}
-
-/// Set the context-specific sort handler (upstream `xsltSetCtxtSortFunc`,
-/// xsltutils.c).  A NULL handler makes [`xsltDoSortFunction`] fall back to
-/// the global sort function.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void
-/// xsltSetCtxtSortFunc(xsltTransformContextPtr ctxt, xsltSortFunc handler);
-/// ```
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid transform context; `handler` may be NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltSetCtxtSortFunc(
-    ctxt: *mut _xsltTransformContext,
-    handler: Option<xsltSortFunc>,
-) {
-    if ctxt.is_null() {
-        return;
-    }
-    (*ctxt).sortfunc = match handler {
-        Some(f) => f as *const c_void as *mut c_void,
-        None => ptr::null_mut(),
-    };
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Multi-document output (transform.c)
@@ -2141,7 +1685,6 @@ pub unsafe extern "C" fn xsltSetCtxtSortFunc(
 ///
 /// - `ctxt`, `node`, `inst` must be valid pointers; `castedComp` may be
 ///   NULL.
-#[no_mangle]
 pub unsafe extern "C" fn xsltDocumentElem(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
@@ -2796,7 +2339,6 @@ unsafe fn goto_error(
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid transform context.
-#[no_mangle]
 pub unsafe extern "C" fn xsltDebug(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,

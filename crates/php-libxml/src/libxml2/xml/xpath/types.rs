@@ -85,31 +85,6 @@ use std::ptr;
 // XPath Value Types
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// XPath type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum XPathType {
-    /// A node-set: an ordered, deduplicated collection of document nodes
-    NodeSet,
-    /// A string
-    String,
-    /// A number (IEEE 754 double)
-    Number,
-    /// A boolean
-    Boolean,
-    /// A single point in the tree: a node plus a position within it
-    Point,
-    /// A range of nodes in the tree
-    Range,
-    /// A set of points and ranges
-    LocationSet,
-    /// A user-defined value type
-    Users,
-    /// An XSLT tree fragment (result tree fragment)
-    XsltTree,
-    /// No type assigned yet (uninitialized value)
-    Undefined,
-}
-
 /// A node in a node-set, identified by pointer.
 ///
 /// We use raw pointers because:
@@ -186,20 +161,12 @@ impl NodeSet {
         self.nodes.iter().map(|n| n.0)
     }
 
-    /// Return the node at `index` in document order, or `None` if out of bounds.
-    pub fn get(&self, index: usize) -> Option<*mut _xmlNode> {
-        self.nodes.get(index).map(|n| n.0)
-    }
 
     /// Return the first node in document order.
     pub fn first(&self) -> Option<*mut _xmlNode> {
         self.nodes.first().map(|n| n.0)
     }
 
-    /// Return the last node in document order.
-    pub fn last(&self) -> Option<*mut _xmlNode> {
-        self.nodes.last().map(|n| n.0)
-    }
 
     /// Return `true` if the given node is in the node-set.
     pub fn contains(&self, node: *mut _xmlNode) -> bool {
@@ -244,7 +211,7 @@ impl NodeSet {
         // oracle-observed symptom was reordered extension-function results.
         //
         // SAFETY: the node-set entries are live nodes owned by their documents.
-        unsafe { sort_nodeset_upstream(&mut self.nodes) };
+        { sort_nodeset_upstream(&mut self.nodes) };
     }
 
     /// Convert to raw C ABI node-set.
@@ -319,15 +286,6 @@ pub enum XPathValue {
 }
 
 impl XPathValue {
-    /// Get the XPath type of this value.
-    pub const fn xpath_type(&self) -> XPathType {
-        match self {
-            XPathValue::NodeSet(_) => XPathType::NodeSet,
-            XPathValue::String(_) => XPathType::String,
-            XPathValue::Number(_) => XPathType::Number,
-            XPathValue::Boolean(_) => XPathType::Boolean,
-        }
-    }
 
     /// Convert to boolean (XPath 1.0 §3.4).
     pub fn as_boolean(&self) -> bool {
@@ -375,21 +333,7 @@ impl XPathValue {
         }
     }
 
-    /// Get node-set reference (panics if not a node-set).
-    pub fn as_node_set(&self) -> &NodeSet {
-        match self {
-            XPathValue::NodeSet(ns) => ns,
-            _ => panic!("XPathValue is not a node-set"),
-        }
-    }
 
-    /// Get mutable node-set reference.
-    pub fn as_node_set_mut(&mut self) -> &mut NodeSet {
-        match self {
-            XPathValue::NodeSet(ns) => ns,
-            _ => panic!("XPathValue is not a node-set"),
-        }
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -696,173 +640,7 @@ pub fn number_to_string(n: f64) -> String {
 // Node comparison for document order
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Compare two nodes in document order.
-///
-/// Returns:
-/// - `Ordering::Less` if `a` comes before `b` in document order
-/// - `Ordering::Greater` if `a` comes after `b`
-/// - `Ordering::Equal` if `a == b`
-///
-/// UPSTREAM-PARITY: Uses the `xmlXPathCmpNodes` algorithm.
-///
-/// # SAFETY
-///
-/// - `a`, `b` must be valid pointers (or NULL
-///   where the upstream C contract allows), obtained from the
-///   matching constructor/owner and not yet freed; the callee may
-///   take or keep ownership exactly as the C API specifies.
-///
-/// The caller must not race this call with concurrent mutation of the
-/// same objects from other threads (per-object state is not internally
-/// synchronized). Violating any of the above is undefined behavior.
-///
-/// Exercised by the C-API differential courts
-/// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
-/// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe fn compare_document_order(a: *mut _xmlNode, b: *mut _xmlNode) -> Ordering {
-    if a.is_null() && b.is_null() {
-        return Ordering::Equal;
-    }
-    if a.is_null() {
-        return Ordering::Less;
-    }
-    if b.is_null() {
-        return Ordering::Greater;
-    }
-    if a == b {
-        return Ordering::Equal;
-    }
 
-    // UPSTREAM-PARITY (xpath.c xmlXPathCmpNodes): a namespace node in a
-    // node-set is an independent `_xmlNs` copy — its fields are NOT tree
-    // links (the xmlXPathNodeSetDupNs copy has no parent/children), so any
-    // tree walk on it is invalid. Upstream returns 1 for every comparison
-    // involving a namespace node; reporting Equal keeps a stable sort in the
-    // axis emission order (the php-visible contract for `//namespace::*`,
-    // which lists each element's namespace nodes xml-first then reverse
-    // declaration order) and never dereferences the copy's non-node fields.
-    let ta = unsafe { (*a).type_ };
-    let tb = unsafe { (*b).type_ };
-    if ta == xmlElementType::XML_NAMESPACE_DECL as c_int
-        || tb == xmlElementType::XML_NAMESPACE_DECL as c_int
-    {
-        return Ordering::Equal;
-    }
-
-    // Find depths of both nodes
-    let depth_a = node_depth(a);
-    let depth_b = node_depth(b);
-
-    // If one is an ancestor of the other, the ancestor comes first
-    if depth_a < depth_b {
-        let mut n = b;
-        for _ in 0..(depth_b - depth_a) {
-            n = (*n).parent;
-            if n.is_null() {
-                break;
-            }
-        }
-        if n == a {
-            return Ordering::Less;
-        }
-    } else if depth_b < depth_a {
-        let mut n = a;
-        for _ in 0..(depth_a - depth_b) {
-            n = (*n).parent;
-            if n.is_null() {
-                break;
-            }
-        }
-        if n == b {
-            return Ordering::Greater;
-        }
-    }
-
-    // Find the common ancestor and the first differing child
-    let mut parent_a = a;
-    let mut parent_b = b;
-
-    // Move both up to the same depth
-    let mut d_a = depth_a;
-    let mut d_b = depth_b;
-    while d_a > d_b {
-        parent_a = (*parent_a).parent;
-        d_a -= 1;
-    }
-    while d_b > d_a {
-        parent_b = (*parent_b).parent;
-        d_b -= 1;
-    }
-
-    // Move both up until they share the same parent
-    while (*parent_a).parent != (*parent_b).parent {
-        parent_a = (*parent_a).parent;
-        parent_b = (*parent_b).parent;
-        if parent_a.is_null() || parent_b.is_null() {
-            // Fallback: compare by pointer
-            return a.cmp(&b);
-        }
-    }
-
-    // Now parent_a and parent_b are siblings. Find which comes first.
-    let n = (*parent_a).parent;
-    if n.is_null() {
-        return a.cmp(&b);
-    }
-    // UPSTREAM-PARITY (xpath.c xmlXPathCmpNodes): in document order an
-    // ELEMENT's attribute nodes precede its child nodes (so a `node()|@*`
-    // union sorts the attributes first — the XSLT identity copy depends on
-    // copying attributes onto a still childless result element). The
-    // children-list walk below cannot order attributes (they are not in the
-    // list), so resolve attribute siblings explicitly first.
-    let attr_a = (*parent_a).type_ == xmlElementType::XML_ATTRIBUTE_NODE as c_int;
-    let attr_b = (*parent_b).type_ == xmlElementType::XML_ATTRIBUTE_NODE as c_int;
-    if attr_a || attr_b {
-        if attr_a && !attr_b {
-            return Ordering::Less;
-        }
-        if !attr_a && attr_b {
-            return Ordering::Greater;
-        }
-        // Both are attributes of the same element: order by their position in
-        // the properties list.
-        let mut prop = (*n).properties;
-        while !prop.is_null() {
-            if prop as usize == parent_a as usize {
-                return Ordering::Less;
-            }
-            if prop as usize == parent_b as usize {
-                return Ordering::Greater;
-            }
-            prop = (*prop).next;
-        }
-        return a.cmp(&b);
-    }
-    let mut child = (*n).children;
-    while !child.is_null() {
-        if child == parent_a {
-            return Ordering::Less;
-        }
-        if child == parent_b {
-            return Ordering::Greater;
-        }
-        child = (*child).next;
-    }
-
-    // Fallback
-    a.cmp(&b)
-}
-
-/// Compute the depth of a node (root = 0).
-unsafe fn node_depth(node: *mut _xmlNode) -> usize {
-    let mut depth = 0;
-    let mut n = node;
-    while !(*n).parent.is_null() {
-        depth += 1;
-        n = (*n).parent;
-    }
-    depth
-}
 
 /// Upstream `xmlXPathCmpNodes` (xpath.c) as a raw `int` result.
 ///
@@ -1116,7 +894,7 @@ fn rebuild_doc_order(nodes: &[XPathNode]) -> Option<Vec<XPathNode>> {
 /// # SAFETY
 ///
 /// - every entry must be a valid `_xmlNode` pointer or NULL.
-pub unsafe fn sort_nodeset_upstream(nodes: &mut Vec<XPathNode>) {
+pub fn sort_nodeset_upstream(nodes: &mut Vec<XPathNode>) {
     let mut seen: HashSet<usize> = HashSet::with_capacity(nodes.len());
     nodes.retain(|n| seen.insert(n.0 as usize));
     let len = nodes.len();

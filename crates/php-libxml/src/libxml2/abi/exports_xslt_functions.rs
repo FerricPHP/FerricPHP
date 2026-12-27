@@ -241,22 +241,16 @@ unsafe fn is_real_node(node: *mut _xmlNode) -> bool {
 /// Returns `(prefix, local)`: `prefix` is NULL when `name` has no prefix
 /// (or starts with ':'), otherwise it points at the prefix inside `name`;
 /// `local` points at the local part.
-const unsafe fn split_qname_ref(name: *const xmlChar) -> (*const xmlChar, *const xmlChar) {
+unsafe fn split_qname_ref(name: *const xmlChar) -> (*const xmlChar, *const xmlChar) {
     if name.is_null() {
         return (ptr::null(), ptr::null());
     }
     unsafe {
-        if *name == b':' {
-            return (ptr::null(), name);
+        let bytes = core::ffi::CStr::from_ptr(name as *const std::os::raw::c_char).to_bytes();
+        match bytes.iter().position(|&b| b == b':') {
+            None | Some(0) => (ptr::null(), name),
+            Some(pos) => (name, name.add(pos + 1)),
         }
-        let mut len: usize = 0;
-        while *name.add(len) != 0 && *name.add(len) != b':' {
-            len += 1;
-        }
-        if *name.add(len) == 0 {
-            return (ptr::null(), name);
-        }
-        (name, name.add(len + 1))
     }
 }
 
@@ -438,29 +432,6 @@ pub(crate) unsafe fn cleanup_source_doc(doc: *mut _xmlDoc) {
     }
 }
 
-/// `xsltNextImport` (imports.c).
-#[allow(dead_code)]
-unsafe fn next_import(cur: *mut _xsltStylesheet) -> *mut _xsltStylesheet {
-    if cur.is_null() {
-        return ptr::null_mut();
-    }
-    unsafe {
-        if !(*cur).imports.is_null() {
-            return (*cur).imports;
-        }
-        if !(*cur).next.is_null() {
-            return (*cur).next;
-        }
-        let mut c = (*cur).parent;
-        while !c.is_null() {
-            if !(*c).next.is_null() {
-                return (*c).next;
-            }
-            c = (*c).parent;
-        }
-    }
-    ptr::null_mut()
-}
 
 /// Report an XSLT error with a static format string (variadic arguments are
 /// not expanded; the raw format string is recorded, matching the candidate's
@@ -638,7 +609,6 @@ unsafe fn xslt_document_function_load_document(
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-#[no_mangle]
 pub unsafe extern "C" fn xsltDocumentFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
@@ -895,7 +865,6 @@ pub unsafe extern "C" fn xsltDocumentFunction(ctxt: *mut c_void, nargs: c_int) {
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-#[no_mangle]
 pub unsafe extern "C" fn xsltKeyFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
@@ -1092,7 +1061,6 @@ pub unsafe extern "C" fn xsltKeyFunction(ctxt: *mut c_void, nargs: c_int) {
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-#[no_mangle]
 pub unsafe extern "C" fn xsltUnparsedEntityURIFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
@@ -1901,7 +1869,6 @@ unsafe fn decimal_format_get_by_qname(
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-#[no_mangle]
 pub unsafe extern "C" fn xsltFormatNumberFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
@@ -2035,7 +2002,6 @@ pub unsafe extern "C" fn xsltFormatNumberFunction(ctxt: *mut c_void, nargs: c_in
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-#[no_mangle]
 pub unsafe extern "C" fn xsltGenerateIdFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
@@ -2208,7 +2174,6 @@ pub unsafe extern "C" fn xsltGenerateIdFunction(ctxt: *mut c_void, nargs: c_int)
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-#[no_mangle]
 pub unsafe extern "C" fn xsltSystemPropertyFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
@@ -2342,7 +2307,6 @@ pub unsafe extern "C" fn xsltSystemPropertyFunction(ctxt: *mut c_void, nargs: c_
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-#[no_mangle]
 pub unsafe extern "C" fn xsltElementAvailableFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
@@ -2432,7 +2396,6 @@ pub unsafe extern "C" fn xsltElementAvailableFunction(ctxt: *mut c_void, nargs: 
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-#[no_mangle]
 pub unsafe extern "C" fn xsltFunctionAvailableFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
@@ -2549,8 +2512,7 @@ unsafe extern "C" fn xslt_current_function(ctxt: *mut c_void, nargs: c_int) {
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-#[no_mangle]
-pub unsafe extern "C" fn xsltFunctionNodeSet(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xsltFunctionNodeSet(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
         return;
@@ -2659,8 +2621,7 @@ unsafe fn mirror_context_for_eval(
 ///
 /// - `ctxt` must be a valid transform context; `comp` a compiled expression
 ///   or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltEvalXPathPredicate(
+pub unsafe fn xsltEvalXPathPredicate(
     ctxt: *mut _xsltTransformContext,
     comp: *mut c_void,
     nsList: *mut *mut _xmlNs,
@@ -2719,284 +2680,15 @@ pub unsafe extern "C" fn xsltEvalXPathPredicate(
     ret
 }
 
-/// Evaluate a compiled XPath expression with an explicit namespace mapping
-/// and return its string value.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar * xsltEvalXPathStringNs(xsltTransformContextPtr ctxt,
-///                                 xmlXPathCompExprPtr comp,
-///                                 int nsNr, xmlNsPtr *nsList);
-/// ```
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid transform context; `comp` a compiled expression
-///   or NULL. The returned string is xmlMalloc'd and must be freed by the
-///   caller with `xmlFree`.
-#[no_mangle]
-pub unsafe extern "C" fn xsltEvalXPathStringNs(
-    ctxt: *mut _xsltTransformContext,
-    comp: *mut c_void,
-    nsNr: c_int,
-    nsList: *mut *mut _xmlNs,
-) -> *mut xmlChar {
-    if ctxt.is_null() || (*ctxt).inst.is_null() {
-        xslt_error(
-            ctxt,
-            b"xsltEvalXPathStringNs: No context or instruction\n\0",
-        );
-        return ptr::null_mut();
-    }
-    let xpath_ctxt = (*ctxt).xpathCtxt;
-    if xpath_ctxt.is_null() {
-        return ptr::null_mut();
-    }
 
-    let old_inst = (*ctxt).inst;
-    let old_node = (*xpath_ctxt).node;
-    let old_pos = (*xpath_ctxt).proximityPosition;
-    let old_size = (*xpath_ctxt).contextSize;
-    let old_ns_nr = (*xpath_ctxt).nsNr;
-    let old_namespaces = (*xpath_ctxt).namespaces;
 
-    (*xpath_ctxt).node = (*ctxt).node;
-    (*xpath_ctxt).namespaces = nsList;
-    (*xpath_ctxt).nsNr = nsNr;
-    let saved_ns = mirror_context_for_eval(ctxt, nsList, nsNr);
 
-    let mut ret: *mut xmlChar = ptr::null_mut();
-    let mut res = crate::libxml2::xml::xpath::exports::xmlXPathCompiledEval(comp, xpath_ctxt);
-    if !res.is_null() {
-        if (*res).type_ != xmlXPathObjectType::XPATH_STRING as c_int {
-            res = crate::libxml2::xml::xpath::exports::xmlXPathConvertString(res);
-        }
-        if !res.is_null() && (*res).type_ == xmlXPathObjectType::XPATH_STRING as c_int {
-            ret = (*res).stringval;
-            (*res).stringval = ptr::null_mut();
-        } else {
-            xslt_error(
-                ctxt,
-                b"xpath : string() function didn't return a String\n\0",
-            );
-        }
-        crate::libxml2::abi::exports_xml2::xmlXPathFreeObject(res);
-    } else {
-        (*ctxt).state = XSLT_STATE_STOPPED;
-    }
-
-    (*ctxt).inst = old_inst;
-    (*xpath_ctxt).node = old_node;
-    (*xpath_ctxt).contextSize = old_size;
-    (*xpath_ctxt).proximityPosition = old_pos;
-    (*xpath_ctxt).nsNr = old_ns_nr;
-    (*xpath_ctxt).namespaces = old_namespaces;
-    let internal = internal_xpath_ctxt(xpath_ctxt);
-    if !internal.is_null() {
-        (*internal).namespaces = saved_ns;
-        (*internal).context_node = old_node;
-        (*internal).context_size = old_size;
-        (*internal).context_position = old_pos;
-        (*internal).proximity_position = old_pos;
-    }
-
-    ret
-}
-
-/// Evaluate a compiled XPath expression and return its string value.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlChar * xsltEvalXPathString(xsltTransformContextPtr ctxt,
-///                               xmlXPathCompExprPtr comp);
-/// ```
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid transform context; `comp` a compiled expression
-///   or NULL. The returned string is xmlMalloc'd and must be freed by the
-///   caller with `xmlFree`.
-#[no_mangle]
-pub unsafe extern "C" fn xsltEvalXPathString(
-    ctxt: *mut _xsltTransformContext,
-    comp: *mut c_void,
-) -> *mut xmlChar {
-    unsafe { xsltEvalXPathStringNs(ctxt, comp, 0, ptr::null_mut()) }
-}
-
-/// Compile an XPath expression with extra compilation flags, using the
-/// stylesheet's XPath context (or a fresh one when `style` is NULL).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlXPathCompExprPtr xsltXPathCompileFlags(xsltStylesheetPtr style,
-///                                           const xmlChar *str, int flags);
-/// ```
-///
-/// # SAFETY
-///
-/// - `style` must be a valid stylesheet or NULL; `str` a valid string or
-///   NULL. The caller frees the result with `xmlXPathFreeCompExpr`.
-#[no_mangle]
-pub unsafe extern "C" fn xsltXPathCompileFlags(
-    style: *mut _xsltStylesheet,
-    str_: *const xmlChar,
-    flags: c_int,
-) -> *mut c_void {
-    if str_.is_null() {
-        return ptr::null_mut();
-    }
-    let xpath_ctxt: *mut _xmlXPathContext;
-    let mut free_ctxt: bool = false;
-    if !style.is_null() {
-        // UPSTREAM-PARITY: upstream uses `style->principal->xpathCtxt`
-        // (principal is the top-level stylesheet for imports).
-        let principal = if (*style).principal.is_null() {
-            style
-        } else {
-            (*style).principal
-        };
-        xpath_ctxt = (*principal).xpathCtxt;
-        if xpath_ctxt.is_null() {
-            return ptr::null_mut();
-        }
-        (*xpath_ctxt).dict = (*style).dict;
-    } else {
-        xpath_ctxt = crate::libxml2::abi::exports_xml2::xmlXPathNewContext(ptr::null_mut());
-        if xpath_ctxt.is_null() {
-            return ptr::null_mut();
-        }
-        free_ctxt = true;
-    }
-    (*xpath_ctxt).flags = flags;
-
-    let ret = crate::libxml2::xml::xpath::exports::xmlXPathCtxtCompile(xpath_ctxt, str_);
-
-    if free_ctxt {
-        crate::libxml2::abi::exports_xml2::xmlXPathFreeContext(xpath_ctxt);
-    }
-    ret
-}
-
-/// Compile an XPath expression.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlXPathCompExprPtr xsltXPathCompile(xsltStylesheetPtr style,
-///                                      const xmlChar *str);
-/// ```
-///
-/// # SAFETY
-///
-/// - `style` must be a valid stylesheet or NULL; `str` a valid string or
-///   NULL. The caller frees the result with `xmlXPathFreeCompExpr`.
-#[no_mangle]
-pub unsafe extern "C" fn xsltXPathCompile(
-    style: *mut _xsltStylesheet,
-    str_: *const xmlChar,
-) -> *mut c_void {
-    unsafe { xsltXPathCompileFlags(style, str_, 0) }
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 4. XPath-context hooks (functions.c / variables.c / extensions.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Look up an XPath extension function for the XPath interpreter
-/// (registered as the context's `funcLookupFunc`; `vctxt` is the XPath
-/// context).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlXPathFunction xsltXPathFunctionLookup(void *vctxt,
-///                                          const xmlChar *name,
-///                                          const xmlChar *ns_uri);
-/// ```
-///
-/// # SAFETY
-///
-/// - `vctxt` must be a valid XPath context; `name`/`ns_uri` valid strings.
-#[no_mangle]
-pub unsafe extern "C" fn xsltXPathFunctionLookup(
-    vctxt: *mut c_void,
-    name: *const xmlChar,
-    ns_uri: *const xmlChar,
-) -> Option<unsafe extern "C" fn(*mut c_void, c_int)> {
-    if vctxt.is_null() || name.is_null() || ns_uri.is_null() {
-        return None;
-    }
-    let xpath_ctxt = vctxt as *mut _xmlXPathContext;
-    // Give priority to context-level functions (upstream
-    // xmlHashLookup2(ctxt->funcHash, name, ns_uri)).
-    let name_str = match CStr::from_ptr(name as *const c_char).to_str() {
-        Ok(s) => s,
-        Err(_) => return None,
-    };
-    let qualified = if ns_uri.is_null() {
-        name_str.to_string()
-    } else {
-        let ns = match CStr::from_ptr(ns_uri as *const c_char).to_str() {
-            Ok(s) => s,
-            Err(_) => return None,
-        };
-        format!("{{{}}}{}", ns, name_str)
-    };
-    if let Some(f) =
-        crate::libxml2::abi::exports_xml2::xpath_cfunc_lookup((*xpath_ctxt).extra, &qualified)
-    {
-        return Some(f);
-    }
-    // Module registry fallback — UPSTREAM-PARITY (functions.c
-    // xsltXPathFunctionLookup): when the per-context function hash misses,
-    // consult the process-wide extension-module registry
-    // (extensions.c xsltExtModuleFunctionLookup), where php registers its
-    // php:function / php:functionString dispatchers at MINIT.
-    if let Some(modfn) =
-        crate::libxml2::abi::exports_xslt_ext::xsltExtModuleFunctionLookup(name, ns_uri)
-    {
-        // SAFETY: xmlXPathFunction and the opaque callback share the C ABI
-        // (parser context + argc); the registered handler expects exactly
-        // the synthesized parser-context protocol.
-        let f: Option<unsafe extern "C" fn(*mut c_void, c_int)> =
-            unsafe { core::mem::transmute(modfn) };
-        return f;
-    }
-    None
-}
 
-/// Look up a variable for the XPath interpreter (registered as the
-/// context's `varLookupFunc`; `ctxt` is the transform context).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlXPathObjectPtr xsltXPathVariableLookup(void *ctxt,
-///                                           const xmlChar *name,
-///                                           const xmlChar *ns_uri);
-/// ```
-///
-/// # SAFETY
-///
-/// - `ctxt` must be a valid transform context; `name`/`ns_uri` valid
-///   strings. The returned object is owned by the caller.
-#[no_mangle]
-pub unsafe extern "C" fn xsltXPathVariableLookup(
-    ctxt: *mut c_void,
-    name: *const xmlChar,
-    ns_uri: *const xmlChar,
-) -> *mut _xmlXPathObject {
-    if ctxt.is_null() || name.is_null() {
-        return ptr::null_mut();
-    }
-    let name = CStr::from_ptr(name.cast()).to_bytes();
-    let uri = (!ns_uri.is_null()).then(|| CStr::from_ptr(ns_uri.cast()).to_bytes());
-    crate::libxml2::xslt::variables::runtime::xpath_variable_lookup_object(ctxt.cast(), name, uri)
-}
 
 /// Provide the XSLT transformation context from the XPath parser context.
 ///
@@ -3031,8 +2723,7 @@ pub unsafe extern "C" fn xsltXPathGetTransformContext(
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid XPath context.
-#[no_mangle]
-pub unsafe extern "C" fn xsltRegisterAllFunctions(ctxt: *mut _xmlXPathContext) {
+pub unsafe fn xsltRegisterAllFunctions(ctxt: *mut _xmlXPathContext) {
     if ctxt.is_null() {
         return;
     }

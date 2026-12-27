@@ -7,6 +7,7 @@
 //! this crate only converts PHP values and turns [`GettextError`]s into
 //! thrown `ValueError`s / `Error`s.
 
+#![forbid(unsafe_code)]
 // Native handlers share one signature (`fn(&mut Vm, &mut Args) ->
 // VmResult<Value>`).
 #![allow(clippy::unnecessary_wraps)]
