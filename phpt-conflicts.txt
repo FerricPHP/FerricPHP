@@ -20,3 +20,19 @@ ext/openssl/tests/stream_server_reneg_limit_trampoline.phpt  stream_server_reneg
 # Both write, load and delete ext/dom/tests/80268.html.
 ext/dom/tests/bug80268.phpt    80268.html
 ext/dom/tests/bug80268_2.phpt  80268.html
+
+# Each holds a string of 2 GiB or more (gmp_setbit_long: numbers of up to 2^30 bits and more), and
+# their --SKIPIF-- sections look at the free memory only when they start. On a CI machine of 16 GB
+# gh20807 (8 GiB of output, up to twice that while the buffer moves) and
+# parentnode_childnode_too_long_text ran side by side: the machine swapped, gh20807 timed out, or the
+# job ended with "The runner has received a shutdown signal" (four jobs on 27 Dec 2026).
+ext/bz2/tests/gh20807.phpt                                               memory
+ext/curl/tests/curl_post_large_string.phpt                               memory
+ext/dom/tests/parentnode_childnode_too_long_text.phpt                    memory
+ext/gd/tests/imagecreatefromstring_too_long.phpt                         memory
+ext/gmp/tests/gmp_setbit_long.phpt                                       memory
+ext/pdo_sqlite/tests/bug81740.phpt                                       memory
+ext/soap/tests/soap_qname_crash.phpt                                     memory
+ext/standard/tests/GHSA-96wq-48vp-hh57.phpt                              memory
+ext/standard/tests/file/file_get_contents_file_put_contents_5gb.phpt     memory
+ext/standard/tests/strings/gh15613.phpt                                  memory
