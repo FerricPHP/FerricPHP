@@ -6073,7 +6073,21 @@ impl Connection {
         }) {
             return SQLITE_BUSY;
         }
-        match backup_copy(self, &src_schema, dest, &dst_schema) {
+        // The source is read in one transaction: what others commit meanwhile
+        // is in the copy as a whole or not at all.
+        let alone = !Rc::ptr_eq(self, dest) && self.get_autocommit();
+        if alone {
+            if let Err(e) = self.transaction("BEGIN") {
+                let rc = self.fail(e);
+                dest.set_error(rc, Some(self.errmsg()));
+                return rc;
+            }
+        }
+        let copied = backup_copy(self, &src_schema, dest, &dst_schema);
+        if alone {
+            let _ = self.transaction("ROLLBACK");
+        }
+        match copied {
             Ok(()) => {
                 dest.set_error(SQLITE_OK, None);
                 SQLITE_OK
