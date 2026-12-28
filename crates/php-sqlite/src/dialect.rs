@@ -13,7 +13,7 @@
 use crate::collations;
 use crate::compat::quoted;
 use crate::ffi::{call_function, step_blocking, CollationFunction, Overloads};
-use crate::{pragmas, rawtext, rewrite, texts, vtabs};
+use crate::{norowid, pragmas, rawtext, rewrite, texts, vtabs};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -468,6 +468,44 @@ impl Rules {
         Some((object.database, columns))
     }
 
+    /// The tables of all databases, and the number of the database of each.
+    pub fn tables(&self) -> Vec<(usize, Arc<BTreeTable>)> {
+        let Some(conn) = self.conn.upgrade() else {
+            return Vec::new();
+        };
+        let databases = conn.list_all_databases().into_iter();
+        let tables = databases.map(|(id, _, _)| {
+            conn.with_schema(id, |schema| {
+                let tables = schema.tables(NamespaceId::ROOT);
+                let tables = tables.filter_map(|t| Some((id, t.btree()?)));
+                tables.collect::<Vec<_>>()
+            })
+        });
+        tables.flatten().collect()
+    }
+
+    /// Whether `VACUUM` can write the database with that number anew. The
+    /// engine can't make a trigger with `INSTEAD OF`.
+    pub fn can_vacuum(&self, database: usize) -> bool {
+        let Some(conn) = self.conn.upgrade() else {
+            return false;
+        };
+        let instead = conn.with_schema(database, |schema| {
+            let mut triggers = schema.triggers(NamespaceId::ROOT);
+            triggers.any(|t| t.time == tc::ast::TriggerTime::InsteadOf)
+        });
+        !instead && !conn.is_readonly(database) && !conn.get_query_only()
+    }
+
+    /// `sql`, prepared beside the statement that runs.
+    pub fn prepared(&self, sql: &str) -> Option<tc::Statement> {
+        let conn = self.conn.upgrade()?;
+        let running = self.running.replace(false);
+        let prepared = conn.prepare(sql);
+        self.running.set(running);
+        prepared.ok()
+    }
+
     /// A name of the rowid that is no column of the table; `None` without
     /// one. The engine reports a table that isn't there.
     pub fn rowid_name(&self, database: Option<&str>, table: &str) -> Option<&'static str> {
@@ -721,6 +759,11 @@ impl Dialect for PhpDialect {
             }
         }
         let read = rewrite::parse(sql, rules.as_deref())?;
+        if let Some(rules) = rules.as_ref().filter(|r| r.running.get()) {
+            if let Some(e) = norowid::refuses_again(sql, read.0.as_ref(), rules) {
+                return Err(e);
+            }
+        }
         let opens = match &read.0 {
             Some(Cmd::Stmt(Stmt::Attach { .. })) => Opens::Attached,
             Some(Cmd::Stmt(Stmt::Vacuum { into: Some(_), .. })) => Opens::VacuumInto,
@@ -738,10 +781,12 @@ impl Dialect for PhpDialect {
 
     fn parse_table_sql(&self, sql: &str, root_page: i64) -> tc::Result<BTreeTable> {
         reject_postgres_table_sql(sql)?;
-        if let Some(table) = collations::table(sql, root_page, self.ident_rules())? {
-            return Ok(table);
-        }
-        BTreeTable::from_stored_sql(self, sql, root_page, false)
+        let mut table = match collations::table(sql, root_page, self.ident_rules())? {
+            Some(table) => table,
+            None => BTreeTable::from_stored_sql(self, sql, root_page, false)?,
+        };
+        norowid::adapt(&mut table);
+        Ok(table)
     }
 
     fn parse_table_sql_ast(&self, sql: &str) -> tc::Result<Stmt> {

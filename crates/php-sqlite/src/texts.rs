@@ -7,7 +7,9 @@
 
 use crate::compat::{quoted, tokens, Token};
 use crate::rewrite::{self, Visit};
-use turso_core::ast::{As, Cmd, ColumnConstraint, CreateTableBody, ResultColumn, Stmt};
+use turso_core::ast::{
+    As, Cmd, ColumnConstraint, CreateTableBody, ResultColumn, Stmt, TableConstraint,
+};
 
 /// The tokens of all of `sql`, also those after a `;`.
 fn all_tokens(sql: &str) -> Vec<Token> {
@@ -124,22 +126,40 @@ fn plain(sql: &str) -> Option<Stmt> {
         *if_not_exists = false;
     }
     if let Stmt::CreateTable {
-        body: CreateTableBody::ColumnsAndConstraints {
-            columns, options, ..
-        },
+        body:
+            CreateTableBody::ColumnsAndConstraints {
+                columns,
+                constraints,
+                options,
+            },
         ..
     } = &mut stmt
     {
-        // The engine writes the constraints of a column in its own order, and
-        // leaves out BINARY and NULL.
+        let key: Vec<&str> = constraints
+            .iter()
+            .filter_map(|c| match &c.constraint {
+                TableConstraint::PrimaryKey { columns, .. } => Some(columns),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|c| Some(crate::collations::column_of(c)?.0.as_str()))
+            .filter(|_| options.contains_without_rowid())
+            .collect();
+        // The engine writes the constraints of a column in its own order,
+        // leaves out BINARY and NULL, and adds NOT NULL to the key of a table
+        // WITHOUT ROWID, which it has in any case.
         for c in columns {
-            c.constraints.retain(|c| {
-                !matches!(&c.constraint, ColumnConstraint::Collate { collation_name }
-                    if collation_name.as_str().eq_ignore_ascii_case("binary"))
-                    && !matches!(
-                        &c.constraint,
-                        ColumnConstraint::NotNull { nullable: true, .. }
-                    )
+            let name = c.col_name.as_str();
+            let is_key = key.iter().any(|k| k.eq_ignore_ascii_case(name));
+            c.constraints.retain(|c| match &c.constraint {
+                ColumnConstraint::Collate { collation_name } => {
+                    !collation_name.as_str().eq_ignore_ascii_case("binary")
+                }
+                ColumnConstraint::NotNull {
+                    nullable,
+                    conflict_clause,
+                } => !(*nullable || is_key && conflict_clause.is_none()),
+                _ => true,
             });
             c.constraints.sort_by_cached_key(|c| format!("{c:?}"));
         }

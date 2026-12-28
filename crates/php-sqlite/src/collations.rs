@@ -313,7 +313,7 @@ fn collated(key: &SortedColumn) -> Option<(Name, Name)> {
 }
 
 /// The column a key names, and the collation given with it.
-fn column_of(key: &SortedColumn) -> Option<(&Name, Option<&Name>)> {
+pub(crate) fn column_of(key: &SortedColumn) -> Option<(&Name, Option<&Name>)> {
     let mut e = &*key.expr;
     let mut collation = None;
     loop {
