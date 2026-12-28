@@ -2255,6 +2255,74 @@ fn temp_database_path() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("phprust-sqlite-{}-{n}.db", std::process::id()))
 }
 
+/// The image `VACUUM INTO` makes of the database of `conn`.
+fn compacted(conn: &Arc<tc::Connection>) -> Result<Vec<u8>, LimboError> {
+    let tmp = temp_database_path();
+    let _ = std::fs::remove_file(&tmp);
+    let into = format!(
+        "VACUUM INTO '{}'",
+        tmp.to_string_lossy().replace('\'', "''")
+    );
+    let image = conn
+        .prepare(&into)
+        .and_then(|mut stmt| {
+            while step_blocking(&mut stmt)? {}
+            Ok(())
+        })
+        .and_then(|()| {
+            std::fs::read(&tmp).map_err(|e| LimboError::InternalError(format!("vacuum: {e}")))
+        });
+    if let Some(tshm) = disk::tshm_path(&tmp) {
+        let _ = std::fs::remove_file(tshm);
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_file(sibling(&tmp, "-wal"));
+    image
+}
+
+/// The page size in the header of the database file `image`.
+fn page_size_of(image: &[u8]) -> usize {
+    match u16::from_be_bytes([image[16], image[17]]) {
+        1 => 65536,
+        n => usize::from(n).max(512),
+    }
+}
+
+/// Writes all pages of the database file `image` to the log of `conn`, which is
+/// in a write transaction, the last one with the commit. The schema cookie goes
+/// up as in `sqlite3RunVacuum()`: the tables have other root pages.
+fn write_image(conn: &Arc<tc::Connection>, mut image: Vec<u8>) -> Result<(), LimboError> {
+    let corrupt = || LimboError::Corrupt("the vacuumed image is no database".into());
+    if image.len() < 512 || !image.starts_with(DB_MAGIC) {
+        return Err(corrupt());
+    }
+    let size = page_size_of(&image);
+    let count = u32::try_from(image.len() / size).map_err(|_| corrupt())?;
+    let mut cookie = conn.prepare("PRAGMA main.schema_version")?;
+    let mut now = 0;
+    while step_blocking(&mut cookie)? {
+        now = cookie
+            .row()
+            .and_then(|r| r.get_value(0).as_int())
+            .unwrap_or(now);
+    }
+    drop(cookie);
+    let next = u32::try_from(now).unwrap_or(0).wrapping_add(1);
+    image[18..20].fill(2);
+    image[40..44].copy_from_slice(&next.to_be_bytes());
+    let first = conn.wal_state()?.max_frame + 1;
+    let mut frame = vec![0; 24 + size];
+    for (no, page) in (1..=count).zip(image.chunks_exact(size)) {
+        frame[..4].copy_from_slice(&no.to_be_bytes());
+        frame[4..8].copy_from_slice(&(if no == count { count } else { 0 }).to_be_bytes());
+        frame[24..].copy_from_slice(page);
+        // The log has the pages as the engine is shown them.
+        crate::rawtext::transcode_btree_page(&mut frame[24..], if no == 1 { 100 } else { 0 }, true);
+        conn.wal_insert_frame(first + u64::from(no) - 1, &frame)?;
+    }
+    Ok(())
+}
+
 /// The engine features a `SQLite` database has.
 fn database_opts() -> tc::DatabaseOpts {
     tc::DatabaseOpts::new()
@@ -5702,8 +5770,11 @@ impl Connection {
         }
     }
 
-    /// Runs `VACUUM` on a multiprocess-WAL file database via `VACUUM INTO` a
-    /// temporary file and copying the compacted image back in place.
+    /// Runs `VACUUM` on a file database. `VACUUM INTO` a temporary file makes
+    /// the compacted image, whose pages are then one transaction in the log: a
+    /// process that dies or a power failure leaves the old database or the new
+    /// one. A second connection holds the write lock all the time, so nobody
+    /// commits what the image would not have.
     fn vacuum_multiprocess_main(&self) -> Result<(), Failure> {
         let Some(conn) = self.engine() else {
             return Err((SQLITE_MISUSE, None));
@@ -5726,39 +5797,42 @@ impl Connection {
         if pages <= 1 && freelist == 0 {
             return Ok(());
         }
-        let tmp = temp_database_path();
-        let _ = std::fs::remove_file(&tmp);
-        let escaped = tmp.to_string_lossy().replace('\'', "''");
-        let into_sql = format!("VACUUM INTO '{escaped}'");
-        let run = (|| -> Result<(), LimboError> {
-            let mut stmt = conn.prepare(&into_sql)?;
-            while step_blocking(&mut stmt)? {}
-            Ok(())
-        })();
-        let clean_tmp = || {
-            if let Some(tshm) = disk::tshm_path(&tmp) {
-                let _ = std::fs::remove_file(tshm);
-            }
-            let _ = std::fs::remove_file(&tmp);
-            let _ = std::fs::remove_file(sibling(&tmp, "-wal"));
+        let writer = Connection::open(key.as_os_str().as_encoded_bytes(), 0x2)
+            .map_err(|_| (SQLITE_CANTOPEN, None))?;
+        writer.busy_timeout(i64::try_from(self.busy_ms.get()).unwrap_or(i64::MAX));
+        let Some(log) = writer.engine() else {
+            return Err((SQLITE_MISUSE, None));
         };
-        if let Err(e) = run {
-            clean_tmp();
-            return Err(self.error_in(e, b"VACUUM"));
-        }
-        let mut bytes = std::fs::read(&tmp)
-            .map_err(|_| (SQLITE_ERROR, Some(b"cannot read vacuum output".to_vec())))?;
-        clean_tmp();
-        if bytes.len() >= 100 && bytes.starts_with(DB_MAGIC) {
-            let wal_mode = self.journal.get() == JOURNAL_WAL;
-            bytes[18..20].fill(if wal_mode { 2 } else { 1 });
-            let counter = self.state.change_counter().wrapping_add(1);
-            bytes[24..28].copy_from_slice(&counter.to_be_bytes());
-            bytes[92..96].copy_from_slice(&counter.to_be_bytes());
-        }
+        log.set_sync_mode(conn.get_sync_mode());
+        writer
+            .transaction("BEGIN IMMEDIATE")
+            .map_err(|e| self.error_in(e, b"VACUUM"))?;
+        let image = compacted(&conn);
+        let size = writer.pragma_value("\"main\"", "page_size").unwrap_or(0);
+        // A log has pages of one size: `PRAGMA page_size` before the `VACUUM`
+        // still replaces the file.
+        let resized = image
+            .as_ref()
+            .is_ok_and(|i| i.len() >= 100 && i64::try_from(page_size_of(i)) != Ok(size));
+        let written = match image {
+            Ok(image) if resized => Ok(Some(image)),
+            Ok(image) => write_image(&log, image).map(|()| None),
+            Err(e) => Err(e),
+        };
+        // Ends the transaction, and takes away frames without a commit.
+        let ended = log.wal_insert_end(false);
+        let image = written
+            .and_then(|image| ended.map(|()| image))
+            .map_err(|e| self.error_in(e, b"VACUUM"))?;
         checkpoint_truncate(&conn);
-        std::fs::write(key, &bytes)
-            .map_err(|_| (SQLITE_READONLY, None))?;
+        if let Some(mut image) = image {
+            let wal_mode = self.journal.get() == JOURNAL_WAL;
+            image[18..20].fill(if wal_mode { 2 } else { 1 });
+            let counter = self.state.change_counter().wrapping_add(1).to_be_bytes();
+            image[24..28].copy_from_slice(&counter);
+            image[92..96].copy_from_slice(&counter);
+            std::fs::write(key, &image).map_err(|_| (SQLITE_READONLY, None))?;
+        }
         self.state.refresh_version();
         let open: Vec<Rc<Connection>> = LIVE_FILES.with(|l| {
             l.borrow()
@@ -5774,6 +5848,8 @@ impl Connection {
             c.get_pager().clear_page_cache(false);
             c.get_pager().set_schema_cookie(None);
         }
+        checkpoint_truncate(&conn);
+        self.state.refresh_version();
         let _ = conn.maybe_reparse_schema();
         self.unsettled.set(true);
         Ok(())

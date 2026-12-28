@@ -347,3 +347,32 @@ echo "integrity=", $p->query('PRAGMA integrity_check')->fetchColumn(), "\n";
         "worker_ok\nboot:queued\nsend_mail:done\nintegrity=ok\n"
     );
 }
+
+/// `VACUUM` in a process that is killed the moment the file gets smaller:
+/// nothing that was committed is lost.
+#[test]
+fn vacuum_loses_nothing() {
+    let dir = temp_dir("vacuum");
+    let db = dir.join("a.db");
+    let count = "echo (new SQLite3($argv[1] . '/a.db'))->querySingle(\"SELECT count(*) || ' ' || \
+                 (SELECT integrity_check FROM pragma_integrity_check) FROM t\");";
+    let fill = r#"<?php
+$d = new SQLite3($argv[1] . '/a.db');
+$d->exec('CREATE TABLE t(a, b); INSERT INTO t WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 4000) SELECT x, zeroblob(3000) FROM r; DELETE FROM t WHERE a > 3000');
+"#;
+    assert_eq!(run_php(&dir, fill), (true, String::new(), String::new()));
+    let len = || std::fs::metadata(&db).map_or(0, |m| m.len());
+    let full = len();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-r", "(new SQLite3($argv[1]))->exec('VACUUM');"])
+        .arg(&db)
+        .spawn()
+        .expect("spawn php");
+    while len() >= full && child.try_wait().expect("wait").is_none() {}
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(len() < full, "the file was not vacuumed");
+    let (_, out, _) = run_php(&dir, &format!("<?php {count}"));
+    assert_eq!(out, "3000 ok");
+    let _ = std::fs::remove_dir_all(&dir);
+}
