@@ -688,6 +688,7 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
             if let Some(rules) = rules {
                 reorder_foreign_keys(tbl_name, body, rules);
                 strip_table_custom_collations(tbl_name, body, rules);
+                adapt_without_rowid(tbl_name, body, rules)?;
             }
         }
         Stmt::DropTable { tbl_name, .. } => {
@@ -899,6 +900,92 @@ fn is_builtin_collation(name: &str) -> bool {
     name.eq_ignore_ascii_case("binary")
         || name.eq_ignore_ascii_case("nocase")
         || name.eq_ignore_ascii_case("rtrim")
+}
+
+/// Emulates `WITHOUT ROWID` tables on top of ordinary Turso B-tree tables
+/// (where UPDATE, DELETE, REPLACE, UPSERT, secondary UNIQUE indexes, and
+/// FOREIGN KEY actions all work) while enforcing SQLite's `WITHOUT ROWID`
+/// constraints (PRIMARY KEY required, no AUTOINCREMENT, PK columns NOT NULL).
+fn adapt_without_rowid(
+    tbl_name: &QualifiedName,
+    body: &mut CreateTableBody,
+    rules: &Rules,
+) -> tc::Result<()> {
+    let CreateTableBody::ColumnsAndConstraints {
+        columns,
+        constraints,
+        options,
+    } = body
+    else {
+        return Ok(());
+    };
+    if options.without_rowid_text.is_none() {
+        return Ok(());
+    }
+    let mut pk_cols: Vec<String> = Vec::new();
+    let mut has_autoinc = false;
+    for col in columns.iter() {
+        for nc in &col.constraints {
+            if let ColumnConstraint::PrimaryKey { auto_increment, .. } = nc.constraint {
+                pk_cols.push(col.col_name.as_str().to_string());
+                has_autoinc |= auto_increment;
+            }
+        }
+    }
+    for nc in constraints.iter() {
+        if let TableConstraint::PrimaryKey {
+            columns: pkc,
+            auto_increment,
+            ..
+        } = &nc.constraint
+        {
+            has_autoinc |= *auto_increment;
+            for sc in pkc {
+                if let Expr::Id(n) | Expr::Name(n) = &*sc.expr {
+                    pk_cols.push(n.as_str().to_string());
+                }
+            }
+        }
+    }
+    if pk_cols.is_empty() {
+        return Err(error(format!(
+            "PRIMARY KEY missing on table {}",
+            tbl_name.name.as_str()
+        )));
+    }
+    if has_autoinc {
+        return Err(error(
+            "AUTOINCREMENT not allowed on WITHOUT ROWID tables".to_string(),
+        ));
+    }
+    for col in columns.iter_mut() {
+        if pk_cols
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(col.col_name.as_str()))
+        {
+            let has_nn = col.constraints.iter().any(|nc| {
+                matches!(
+                    nc.constraint,
+                    ColumnConstraint::NotNull {
+                        nullable: false,
+                        ..
+                    }
+                )
+            });
+            if !has_nn {
+                col.constraints.push(tc::ast::NamedColumnConstraint {
+                    name: None,
+                    constraint: ColumnConstraint::NotNull {
+                        nullable: false,
+                        conflict_clause: None,
+                    },
+                });
+            }
+        }
+    }
+    options.without_rowid_text = None;
+    rules.mark_without_rowid(tbl_name.name.as_str());
+    Ok(())
 }
 
 /// Reorders composite `FOREIGN KEY(y, x) REFERENCES p(b, a)` column lists to

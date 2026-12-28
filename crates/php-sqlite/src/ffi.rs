@@ -2874,6 +2874,458 @@ impl Connection {
         })
     }
 
+    /// Handles `CREATE TRIGGER ... INSTEAD OF`, `DROP TRIGGER` for an `INSTEAD OF`
+    /// trigger, and `INSERT`/`UPDATE`/`DELETE` targeting a view with `INSTEAD OF` triggers.
+    /// Returns `Some(Ok(used))` if handled via a no-op prepared statement, or `Some(Err(rc))`.
+    fn prepare_instead_of(&self, sql: &[u8]) -> Option<Result<(Option<tc::Statement>, usize), i32>> {
+        use turso_core::ast::{Cmd, Stmt, TriggerTime};
+        let is_create = starts_with_keyword(sql, b"create");
+        let is_drop = starts_with_keyword(sql, b"drop");
+        let is_dml = self.rules.has_instead_of_triggers()
+            && (starts_with_keyword(sql, b"insert")
+                || starts_with_keyword(sql, b"replace")
+                || starts_with_keyword(sql, b"update")
+                || starts_with_keyword(sql, b"delete"));
+        if !is_create && !is_drop && !is_dml {
+            return None;
+        }
+        let mut parser = turso_parser::parser::Parser::new(sql);
+        let Ok(Some(Cmd::Stmt(stmt))) = parser.next_cmd() else {
+            return None;
+        };
+        let used = tail_of(sql, parser.offset());
+        match stmt {
+            Stmt::CreateTrigger {
+                if_not_exists,
+                trigger_name,
+                time: Some(TriggerTime::InsteadOf),
+                event,
+                tbl_name,
+                when_clause,
+                commands,
+                ..
+            } => {
+                let conn = self.engine()?;
+                let view = tbl_name.name.as_str().to_string();
+                let is_view = dialect::find(&conn, None, &view)
+                    .is_some_and(|o| o.view.is_some());
+                if !is_view {
+                    let msg = format!("cannot create INSTEAD OF trigger on table: {view}");
+                    self.set_error(SQLITE_ERROR, Some(msg.into_bytes()));
+                    return Some(Err(SQLITE_ERROR));
+                }
+                let tname = trigger_name.name.as_str().to_string();
+                let added = self.rules.add_instead_of_trigger(dialect::InsteadOfTrigger {
+                    name: tname.clone(),
+                    view_name: view,
+                    event,
+                    when_clause: when_clause.map(|b| *b),
+                    commands,
+                });
+                if !added && !if_not_exists {
+                    let msg = format!("trigger {tname} already exists");
+                    self.set_error(SQLITE_ERROR, Some(msg.into_bytes()));
+                    return Some(Err(SQLITE_ERROR));
+                }
+                self.set_error(SQLITE_OK, None);
+                Some(
+                    self.prepare_internal("PRAGMA auto_vacuum=NONE")
+                        .map(|s| (Some(s), used)),
+                )
+            }
+            Stmt::DropTrigger { trigger_name, .. } => {
+                if self
+                    .rules
+                    .remove_instead_of_trigger(trigger_name.name.as_str())
+                {
+                    self.set_error(SQLITE_OK, None);
+                    return Some(
+                        self.prepare_internal("PRAGMA auto_vacuum=NONE")
+                            .map(|s| (Some(s), used)),
+                    );
+                }
+                None
+            }
+            Stmt::Insert { tbl_name, .. } if is_dml => {
+                if self
+                    .rules
+                    .instead_of_triggers_for(tbl_name.name.as_str(), "insert")
+                    .is_empty()
+                {
+                    return None;
+                }
+                self.set_error(SQLITE_OK, None);
+                Some(
+                    self.prepare_internal("PRAGMA auto_vacuum=NONE")
+                        .map(|s| (Some(s), used)),
+                )
+            }
+            Stmt::Delete { tbl_name, .. } if is_dml => {
+                if self
+                    .rules
+                    .instead_of_triggers_for(tbl_name.name.as_str(), "delete")
+                    .is_empty()
+                {
+                    return None;
+                }
+                self.set_error(SQLITE_OK, None);
+                Some(
+                    self.prepare_internal("PRAGMA auto_vacuum=NONE")
+                        .map(|s| (Some(s), used)),
+                )
+            }
+            Stmt::Update(u) if is_dml => {
+                if self
+                    .rules
+                    .instead_of_triggers_for(u.tbl_name.name.as_str(), "update")
+                    .is_empty()
+                {
+                    return None;
+                }
+                self.set_error(SQLITE_OK, None);
+                Some(
+                    self.prepare_internal("PRAGMA auto_vacuum=NONE")
+                        .map(|s| (Some(s), used)),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// Executes `INSTEAD OF` triggers for an `INSERT`/`UPDATE`/`DELETE` on a view.
+    /// Returns `Ok(true)` if handled by `INSTEAD OF` triggers.
+    fn exec_instead_of(&self, sql: &[u8]) -> Result<bool, Failure> {
+        if !self.rules.has_instead_of_triggers() {
+            return Ok(false);
+        }
+        if !starts_with_keyword(sql, b"insert")
+            && !starts_with_keyword(sql, b"replace")
+            && !starts_with_keyword(sql, b"update")
+            && !starts_with_keyword(sql, b"delete")
+        {
+            return Ok(false);
+        }
+        let Some(conn) = self.engine() else {
+            return Ok(false);
+        };
+        use turso_core::ast::{Cmd, InsertBody, Stmt};
+        let Some(Ok(Cmd::Stmt(stmt))) = turso_parser::parser::Parser::new(sql).next() else {
+            return Ok(false);
+        };
+        let eval_when = |when: &Option<tc::ast::Expr>,
+                         old_pairs: &[(String, tc::Value)],
+                         new_pairs: &[(String, tc::Value)]|
+         -> bool {
+            let Some(expr) = when else { return true };
+            let mut expr = expr.clone();
+            if !old_pairs.is_empty() {
+                substitute_trigger_expr(&mut expr, "old", 0, old_pairs);
+            }
+            if !new_pairs.is_empty() {
+                substitute_trigger_expr(&mut expr, "new", 0, new_pairs);
+            }
+            let q = format!("SELECT ({expr})");
+            let Ok(mut s) = conn.prepare_internal(&q) else {
+                return false;
+            };
+            if matches!(step_blocking(&mut s), Ok(true)) {
+                if let Some(v) = s.row().map(|r| r.get_value(0)) {
+                    return match v {
+                        tc::Value::Null => false,
+                        tc::Value::Numeric(Numeric::Integer(i)) => *i != 0,
+                        tc::Value::Numeric(Numeric::Float(f)) => f64::from(*f) != 0.0,
+                        tc::Value::Text(t) => t.as_str().parse::<f64>().unwrap_or(0.0) != 0.0,
+                        tc::Value::Blob(_) => false,
+                    };
+                }
+            }
+            false
+        };
+        match stmt {
+            Stmt::Insert {
+                tbl_name,
+                columns,
+                body,
+                ..
+            } => {
+                let view = tbl_name.name.as_str().to_string();
+                let triggers = self.rules.instead_of_triggers_for(&view, "insert");
+                if triggers.is_empty() {
+                    return Ok(false);
+                }
+                let Some(obj) = dialect::find(&conn, None, &view) else {
+                    return Ok(false);
+                };
+                let view_cols: Vec<String> = obj.columns.into_iter().map(|(n, _)| n).collect();
+                let target_cols: Vec<String> = if columns.is_empty() {
+                    view_cols.clone()
+                } else {
+                    columns.iter().map(|c| c.as_str().to_string()).collect()
+                };
+                let mut rows = Vec::new();
+                match &body {
+                    InsertBody::Select(sel, _) => {
+                        let q = sel.to_string();
+                        let mut s = conn
+                            .prepare(&q)
+                            .map_err(|e| self.error_in(e, q.as_bytes()))?;
+                        while step_blocking(&mut s)
+                            .map_err(|e| self.error_in(e, q.as_bytes()))?
+                        {
+                            if let Some(r) = s.row() {
+                                rows.push(
+                                    (0..r.len())
+                                        .map(|i| r.get_value(i).clone())
+                                        .collect::<Vec<_>>(),
+                                );
+                            }
+                        }
+                    }
+                    InsertBody::DefaultValues => {
+                        rows.push(vec![tc::Value::Null; target_cols.len()]);
+                    }
+                }
+                let guard = self.begin_unique_guard();
+                let mut err = None;
+                for row_vals in &rows {
+                    let mut new_pairs: Vec<(String, tc::Value)> = view_cols
+                        .iter()
+                        .map(|c| (c.clone(), tc::Value::Null))
+                        .collect();
+                    for (col, val) in target_cols.iter().zip(row_vals.iter()) {
+                        if let Some(slot) = new_pairs
+                            .iter_mut()
+                            .find(|(n, _)| n.eq_ignore_ascii_case(col))
+                        {
+                            slot.1 = val.clone();
+                        }
+                    }
+                    for trig in &triggers {
+                        if !eval_when(&trig.when_clause, &[], &new_pairs) {
+                            continue;
+                        }
+                        for cmd in &trig.commands {
+                            let mut cmd = cmd.clone();
+                            substitute_trigger_cmd(&mut cmd, "new", 0, &new_pairs);
+                            let cmd_sql = cmd.to_string();
+                            let r = conn.prepare(&cmd_sql).and_then(|mut s| {
+                                while step_blocking(&mut s)? {}
+                                Ok(())
+                            });
+                            if let Err(e) = r {
+                                err = Some(self.error_in(e, cmd_sql.as_bytes()));
+                                break;
+                            }
+                        }
+                        if err.is_some() {
+                            break;
+                        }
+                    }
+                    if err.is_some() {
+                        break;
+                    }
+                }
+                if let Some(auto) = guard {
+                    self.finish_unique_guard(auto, err.is_none());
+                }
+                if let Some(e) = err {
+                    return Err(e);
+                }
+                self.changed.set(i64::try_from(rows.len()).ok());
+                self.unsettled.set(true);
+                Ok(true)
+            }
+            Stmt::Delete {
+                tbl_name,
+                where_clause,
+                ..
+            } => {
+                let view = tbl_name.name.as_str().to_string();
+                let triggers = self.rules.instead_of_triggers_for(&view, "delete");
+                if triggers.is_empty() {
+                    return Ok(false);
+                }
+                let Some(obj) = dialect::find(&conn, None, &view) else {
+                    return Ok(false);
+                };
+                let view_cols: Vec<String> = obj.columns.into_iter().map(|(n, _)| n).collect();
+                let q = match where_clause {
+                    Some(w) => format!("SELECT * FROM {} WHERE {w}", compat::quoted(&view)),
+                    None => format!("SELECT * FROM {}", compat::quoted(&view)),
+                };
+                let mut rows = Vec::new();
+                let mut s = conn
+                    .prepare(&q)
+                    .map_err(|e| self.error_in(e, q.as_bytes()))?;
+                while step_blocking(&mut s).map_err(|e| self.error_in(e, q.as_bytes()))? {
+                    if let Some(r) = s.row() {
+                        rows.push(
+                            (0..r.len())
+                                .map(|i| r.get_value(i).clone())
+                                .collect::<Vec<_>>(),
+                        );
+                    }
+                }
+                let guard = self.begin_unique_guard();
+                let mut err = None;
+                for row_vals in &rows {
+                    let old_pairs: Vec<(String, tc::Value)> = view_cols
+                        .iter()
+                        .cloned()
+                        .zip(row_vals.iter().cloned())
+                        .collect();
+                    for trig in &triggers {
+                        if !eval_when(&trig.when_clause, &old_pairs, &[]) {
+                            continue;
+                        }
+                        for cmd in &trig.commands {
+                            let mut cmd = cmd.clone();
+                            substitute_trigger_cmd(&mut cmd, "old", 0, &old_pairs);
+                            let cmd_sql = cmd.to_string();
+                            let r = conn.prepare(&cmd_sql).and_then(|mut s| {
+                                while step_blocking(&mut s)? {}
+                                Ok(())
+                            });
+                            if let Err(e) = r {
+                                err = Some(self.error_in(e, cmd_sql.as_bytes()));
+                                break;
+                            }
+                        }
+                        if err.is_some() {
+                            break;
+                        }
+                    }
+                    if err.is_some() {
+                        break;
+                    }
+                }
+                if let Some(auto) = guard {
+                    self.finish_unique_guard(auto, err.is_none());
+                }
+                if let Some(e) = err {
+                    return Err(e);
+                }
+                self.changed.set(i64::try_from(rows.len()).ok());
+                self.unsettled.set(true);
+                Ok(true)
+            }
+            Stmt::Update(u) => {
+                let view = u.tbl_name.name.as_str().to_string();
+                let triggers = self.rules.instead_of_triggers_for(&view, "update");
+                if triggers.is_empty() {
+                    return Ok(false);
+                }
+                let Some(obj) = dialect::find(&conn, None, &view) else {
+                    return Ok(false);
+                };
+                let view_cols: Vec<String> = obj.columns.into_iter().map(|(n, _)| n).collect();
+                let q = match &u.where_clause {
+                    Some(w) => format!("SELECT * FROM {} WHERE {w}", compat::quoted(&view)),
+                    None => format!("SELECT * FROM {}", compat::quoted(&view)),
+                };
+                let mut rows = Vec::new();
+                let mut s = conn
+                    .prepare(&q)
+                    .map_err(|e| self.error_in(e, q.as_bytes()))?;
+                while step_blocking(&mut s).map_err(|e| self.error_in(e, q.as_bytes()))? {
+                    if let Some(r) = s.row() {
+                        rows.push(
+                            (0..r.len())
+                                .map(|i| r.get_value(i).clone())
+                                .collect::<Vec<_>>(),
+                        );
+                    }
+                }
+                let guard = self.begin_unique_guard();
+                let mut err = None;
+                for row_vals in &rows {
+                    let old_pairs: Vec<(String, tc::Value)> = view_cols
+                        .iter()
+                        .cloned()
+                        .zip(row_vals.iter().cloned())
+                        .collect();
+                    let mut new_pairs = old_pairs.clone();
+                    for set in &u.sets {
+                        let mut expr = (*set.expr).clone();
+                        let _ = tc::walk_expr_mut(&mut expr, &mut |e: &mut tc::ast::Expr| {
+                            if let tc::ast::Expr::Id(n) | tc::ast::Expr::Name(n) = e {
+                                if let Some((_, v)) = old_pairs
+                                    .iter()
+                                    .find(|(c, _)| c.eq_ignore_ascii_case(n.as_str()))
+                                {
+                                    *e = match v {
+                                        tc::Value::Null => tc::ast::Expr::Literal(tc::ast::Literal::Null),
+                                        tc::Value::Numeric(Numeric::Integer(i)) => {
+                                            tc::ast::Expr::Literal(tc::ast::Literal::Numeric(i.to_string()))
+                                        }
+                                        tc::Value::Numeric(Numeric::Float(f)) => {
+                                            tc::ast::Expr::Literal(tc::ast::Literal::Numeric(format!("{:?}", f64::from(*f))))
+                                        }
+                                        tc::Value::Text(t) => tc::ast::Expr::Literal(
+                                            tc::ast::Literal::String(format!("'{}'", t.as_str().replace('\'', "''"))),
+                                        ),
+                                        tc::Value::Blob(_) => tc::ast::Expr::Literal(tc::ast::Literal::Null),
+                                    };
+                                }
+                            }
+                            Ok(tc::WalkControl::Continue)
+                        });
+                        let eq = format!("SELECT ({expr})");
+                        if let Ok(mut es) = conn.prepare_internal(&eq) {
+                            if matches!(step_blocking(&mut es), Ok(true)) {
+                                if let Some(v) = es.row().map(|r| r.get_value(0).clone()) {
+                                    for col in &set.col_names {
+                                        if let Some(slot) = new_pairs
+                                            .iter_mut()
+                                            .find(|(c, _)| c.eq_ignore_ascii_case(col.as_str()))
+                                        {
+                                            slot.1 = v.clone();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for trig in &triggers {
+                        if !eval_when(&trig.when_clause, &old_pairs, &new_pairs) {
+                            continue;
+                        }
+                        for cmd in &trig.commands {
+                            let mut cmd = cmd.clone();
+                            substitute_trigger_cmd(&mut cmd, "old", 0, &old_pairs);
+                            substitute_trigger_cmd(&mut cmd, "new", 0, &new_pairs);
+                            let cmd_sql = cmd.to_string();
+                            let r = conn.prepare(&cmd_sql).and_then(|mut s| {
+                                while step_blocking(&mut s)? {}
+                                Ok(())
+                            });
+                            if let Err(e) = r {
+                                err = Some(self.error_in(e, cmd_sql.as_bytes()));
+                                break;
+                            }
+                        }
+                        if err.is_some() {
+                            break;
+                        }
+                    }
+                    if err.is_some() {
+                        break;
+                    }
+                }
+                if let Some(auto) = guard {
+                    self.finish_unique_guard(auto, err.is_none());
+                }
+                if let Some(e) = err {
+                    return Err(e);
+                }
+                self.changed.set(i64::try_from(rows.len()).ok());
+                self.unsettled.set(true);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     fn recursive_triggers_on(&self) -> bool {
         self.kept
             .borrow()
@@ -4012,11 +4464,15 @@ impl Connection {
                 return Err((rc, Some(self.errmsg())));
             }
             self.rules.clear_distinct_seen();
-            let mut done = loop {
-                match step_blocking(&mut stmt) {
-                    Ok(true) => {}
-                    done => break done.map_err(|e| self.error_in(e, text)),
-                }
+            let mut done = match self.exec_instead_of(text) {
+                Ok(true) => Ok(false),
+                Ok(false) => loop {
+                    match step_blocking(&mut stmt) {
+                        Ok(true) => {}
+                        done => break done.map_err(|e| self.error_in(e, text)),
+                    }
+                },
+                Err(e) => Err(e),
             };
             if done.is_ok() {
                 self.ran(&stmt);
@@ -4096,6 +4552,9 @@ impl Connection {
         // A statement that is not to run as it is has no other effect either.
         self.as_written
             .set(matches!(asked, Asked::Run | Asked::Unread));
+        if let Some(handled) = self.prepare_instead_of(sql) {
+            return handled;
+        }
         let instead = if matches!(asked, Asked::Nothing(_)) {
             None
         } else {
@@ -5119,6 +5578,13 @@ impl Connection {
             return Err(SQLITE_ERROR);
         }
         let column = text_of(until_nul(column));
+        if self.rules.is_without_rowid(&table) {
+            self.set_error(
+                SQLITE_ERROR,
+                Some(format!("cannot open table without rowid: {table}").into_bytes()),
+            );
+            return Err(SQLITE_ERROR);
+        }
         match conn.blob_open(&table, &column, rowid, writable) {
             Ok(blob) => {
                 self.set_error(SQLITE_OK, None);
@@ -5729,6 +6195,21 @@ impl RawStatement {
             }
         }
         if self.state.get() == StepState::Ready {
+            match self.conn.exec_instead_of(self.text()) {
+                Ok(true) => {
+                    drop(guard);
+                    self.state.set(StepState::Halted);
+                    *self.result.borrow_mut() = LastError::default();
+                    self.conn.set_error(SQLITE_DONE, None);
+                    self.conn.settle();
+                    return SQLITE_DONE;
+                }
+                Err((code, message)) => {
+                    drop(guard);
+                    return self.failed(code, message);
+                }
+                Ok(false) => {}
+            }
             if let Err((code, message)) = self.conn.prepare_vacuum(self.text()) {
                 drop(guard);
                 return self.failed(code, message);

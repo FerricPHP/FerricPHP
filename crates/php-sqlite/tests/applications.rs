@@ -48,9 +48,7 @@ applications! {
     two_processes,
     schema_argument,
     schema_text,
-    #[ignore = "the engine only inserts into WITHOUT ROWID tables"]
     without_rowid,
-    #[ignore = "the engine has no INSTEAD OF triggers (turso#13955)"]
     instead_of_trigger,
     #[ignore = "the engine has no FTS5 (turso#12507)"]
     full_text_search,

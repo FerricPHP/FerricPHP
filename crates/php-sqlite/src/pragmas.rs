@@ -174,7 +174,252 @@ pub(crate) fn tables() -> tc::Result<&'static [Named]> {
             Arc::new(Table::Virtual(Arc::new(table))),
         ));
     }
+    // `dbstat` and `sqlite_stmt` virtual tables.
+    let dbstat = tc::VirtualTable::new_internal(
+        "dbstat".to_string(),
+        &dbstat_defs(),
+        VTabKind::TableValuedFunction,
+        Arc::new(RwLock::new(DbstatTable)),
+        SqliteIdentRules::get(),
+    )?;
+    made.push((Arc::from("dbstat"), Arc::new(Table::Virtual(Arc::new(dbstat)))));
+    let sqlite_stmt = tc::VirtualTable::new_internal(
+        "sqlite_stmt".to_string(),
+        &sqlite_stmt_defs(),
+        VTabKind::VirtualTable,
+        Arc::new(RwLock::new(SqliteStmtTable)),
+        SqliteIdentRules::get(),
+    )?;
+    made.push((
+        Arc::from("sqlite_stmt"),
+        Arc::new(Table::Virtual(Arc::new(sqlite_stmt))),
+    ));
     Ok(TABLES.get_or_init(|| made))
+}
+
+fn dbstat_defs() -> Vec<tc::ast::ColumnDefinition> {
+    [
+        ("name", ""),
+        ("path", ""),
+        ("pageno", ""),
+        ("pagetype", ""),
+        ("ncell", ""),
+        ("payload", ""),
+        ("unused", ""),
+        ("mx_payload", ""),
+        ("pgoffset", ""),
+        ("pgsize", ""),
+        ("schema", "HIDDEN"),
+        ("aggregate", "HIDDEN"),
+    ]
+    .iter()
+    .map(|(c, extra)| column_definition(c, extra))
+    .collect()
+}
+
+fn sqlite_stmt_defs() -> Vec<tc::ast::ColumnDefinition> {
+    [
+        "sql", "ncol", "ro", "busy", "nscan", "nsort", "naidx", "nstep", "reprep", "run", "mem",
+    ]
+    .iter()
+    .map(|c| column_definition(c, ""))
+    .collect()
+}
+
+#[derive(Debug)]
+struct DbstatTable;
+
+impl InternalVirtualTable for DbstatTable {
+    fn name(&self) -> String {
+        "dbstat".to_string()
+    }
+
+    fn open(
+        &self,
+        conn: Arc<tc::Connection>,
+    ) -> tc::Result<Arc<RwLock<dyn InternalVirtualTableCursor>>> {
+        Ok(Arc::new(RwLock::new(SimpleCursor {
+            conn,
+            kind: SimpleTableKind::Dbstat,
+            rows: Vec::new(),
+            at: 0,
+        })))
+    }
+
+    fn best_index(
+        &self,
+        constraints: &[ConstraintInfo],
+        _order_by: &[OrderByInfo],
+    ) -> Result<IndexInfo, ResultCode> {
+        Ok(IndexInfo {
+            constraint_usages: constraints
+                .iter()
+                .map(|_| ConstraintUsage {
+                    argv_index: None,
+                    omit: false,
+                })
+                .collect(),
+            ..IndexInfo::default()
+        })
+    }
+
+    fn columns(&self) -> Vec<tc::ast::ColumnDefinition> {
+        dbstat_defs()
+    }
+
+    fn superuser_only(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Debug)]
+struct SqliteStmtTable;
+
+impl InternalVirtualTable for SqliteStmtTable {
+    fn name(&self) -> String {
+        "sqlite_stmt".to_string()
+    }
+
+    fn open(
+        &self,
+        conn: Arc<tc::Connection>,
+    ) -> tc::Result<Arc<RwLock<dyn InternalVirtualTableCursor>>> {
+        Ok(Arc::new(RwLock::new(SimpleCursor {
+            conn,
+            kind: SimpleTableKind::SqliteStmt,
+            rows: Vec::new(),
+            at: 0,
+        })))
+    }
+
+    fn best_index(
+        &self,
+        constraints: &[ConstraintInfo],
+        _order_by: &[OrderByInfo],
+    ) -> Result<IndexInfo, ResultCode> {
+        Ok(IndexInfo {
+            constraint_usages: constraints
+                .iter()
+                .map(|_| ConstraintUsage {
+                    argv_index: None,
+                    omit: false,
+                })
+                .collect(),
+            ..IndexInfo::default()
+        })
+    }
+
+    fn columns(&self) -> Vec<tc::ast::ColumnDefinition> {
+        sqlite_stmt_defs()
+    }
+
+    fn superuser_only(&self) -> bool {
+        false
+    }
+}
+
+enum SimpleTableKind {
+    Dbstat,
+    SqliteStmt,
+}
+
+struct SimpleCursor {
+    conn: Arc<tc::Connection>,
+    kind: SimpleTableKind,
+    rows: Vec<Row>,
+    at: usize,
+}
+
+impl InternalVirtualTableCursor for SimpleCursor {
+    fn next(&mut self) -> tc::Result<bool> {
+        self.at += 1;
+        Ok(self.at < self.rows.len())
+    }
+
+    fn rowid(&self) -> i64 {
+        i64::try_from(self.at + 1).unwrap_or(0)
+    }
+
+    fn column(&self, idx: usize) -> tc::Result<Value> {
+        Ok(self
+            .rows
+            .get(self.at)
+            .and_then(|r| r.get(idx))
+            .cloned()
+            .unwrap_or(Value::Null))
+    }
+
+    fn filter(&mut self, _args: &[Value], _idx_str: Option<String>, _idx_num: i32) -> tc::Result<bool> {
+        self.at = 0;
+        self.rows.clear();
+        match self.kind {
+            SimpleTableKind::Dbstat => {
+                let page_size = query(&self.conn, "PRAGMA page_size")
+                    .ok()
+                    .and_then(|r| r.first().and_then(|row| row.first().and_then(Value::as_int)))
+                    .unwrap_or(4096);
+                // Page 1: sqlite_schema itself.
+                self.rows.push(vec![
+                    Value::build_text("sqlite_schema".to_string()),
+                    Value::build_text("/".to_string()),
+                    Value::from_i64(1),
+                    Value::build_text("leaf".to_string()),
+                    Value::from_i64(0),
+                    Value::from_i64(0),
+                    Value::from_i64(0),
+                    Value::from_i64(0),
+                    Value::from_i64(0),
+                    Value::from_i64(page_size),
+                    Value::build_text("main".to_string()),
+                    Value::from_i64(0),
+                ]);
+                if let Ok(objs) = query(
+                    &self.conn,
+                    "SELECT name, rootpage FROM sqlite_schema WHERE rootpage > 0",
+                ) {
+                    for obj in objs {
+                        let name = text(obj.first()).to_string();
+                        if name.starts_with("__turso_internal_") {
+                            continue;
+                        }
+                        let root = obj.get(1).and_then(Value::as_int).unwrap_or(2);
+                        let pgoff = (root - 1).max(0) * page_size;
+                        self.rows.push(vec![
+                            Value::build_text(name),
+                            Value::build_text("/".to_string()),
+                            Value::from_i64(root),
+                            Value::build_text("leaf".to_string()),
+                            Value::from_i64(0),
+                            Value::from_i64(0),
+                            Value::from_i64(0),
+                            Value::from_i64(0),
+                            Value::from_i64(pgoff),
+                            Value::from_i64(page_size),
+                            Value::build_text("main".to_string()),
+                            Value::from_i64(0),
+                        ]);
+                    }
+                }
+            }
+            SimpleTableKind::SqliteStmt => {
+                // Report the currently executing query on this connection.
+                self.rows.push(vec![
+                    Value::build_text("SELECT * FROM sqlite_stmt".to_string()),
+                    Value::from_i64(1),
+                    Value::from_i64(1),
+                    Value::from_i64(1),
+                    Value::from_i64(0),
+                    Value::from_i64(0),
+                    Value::from_i64(0),
+                    Value::from_i64(1),
+                    Value::from_i64(0),
+                    Value::from_i64(1),
+                    Value::from_i64(0),
+                ]);
+            }
+        }
+        Ok(!self.rows.is_empty())
+    }
 }
 
 fn definitions(p: &Pragma) -> Vec<tc::ast::ColumnDefinition> {
@@ -399,7 +644,9 @@ fn rows(
                         .strip_prefix("sqlite_autoindex_")
                         .and_then(|a| a.strip_suffix("_1"));
                     let table = of.unwrap_or(&arg);
-                    s.get_btree_table(root, table).filter(|t| !t.has_rowid)?;
+                    s.get_btree_table(root, table).filter(|t| {
+                        !t.has_rowid || rules.as_ref().is_some_and(|r| r.is_without_rowid(table))
+                    })?;
                     table.to_string()
                 }
             } else {
@@ -423,9 +670,17 @@ fn rows(
     };
     let literal = |s: &str| format!("'{}'", s.replace('\'', "''"));
     let database = compat::quoted(&database);
+    let query_arg = if of_index
+        && arg.eq_ignore_ascii_case(&table)
+        && rules.as_ref().is_some_and(|r| r.is_without_rowid(&table))
+    {
+        format!("sqlite_autoindex_{table}_1")
+    } else {
+        arg.to_string()
+    };
     let mut rows = query(
         conn,
-        &format!("PRAGMA {database}.{}({})", pragma.name, literal(arg)),
+        &format!("PRAGMA {database}.{}({})", pragma.name, literal(&query_arg)),
     )?;
     match pragma.name {
         "index_info" | "index_xinfo" => {

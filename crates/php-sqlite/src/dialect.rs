@@ -32,6 +32,17 @@ thread_local! {
     static OTHER_LIKE: Cell<usize> = const { Cell::new(0) };
 }
 
+/// An `INSTEAD OF` trigger on a view (handled by [`crate::ffi::Connection`]
+/// since the engine does not yet compile `INSTEAD OF` triggers).
+#[derive(Clone, Debug)]
+pub(crate) struct InsteadOfTrigger {
+    pub name: String,
+    pub view_name: String,
+    pub event: tc::ast::TriggerEvent,
+    pub when_clause: Option<tc::ast::Expr>,
+    pub commands: Vec<tc::ast::TriggerCmd>,
+}
+
 /// What a connection has of its own.
 #[derive(Default)]
 pub(crate) struct Rules {
@@ -52,6 +63,11 @@ pub(crate) struct Rules {
     column_collations: RefCell<HashMap<(String, String), String>>,
     /// Custom-collation UNIQUE constraints to verify on writes: `table_lower -> [(cols, colls)]`.
     unique_custom_cols: RefCell<HashMap<String, Vec<(Vec<String>, Vec<String>)>>>,
+    /// Tables created with `WITHOUT ROWID` (stored as ordinary B-tree tables in Turso
+    /// so UPDATE/DELETE/UNIQUE/FK all work, while preserving SQLite WITHOUT ROWID rules).
+    without_rowid_tables: RefCell<std::collections::HashSet<String>>,
+    /// `INSTEAD OF` triggers on views.
+    instead_of_triggers: RefCell<Vec<InsteadOfTrigger>>,
     /// `PRAGMA case_sensitive_like`.
     case_sensitive_like: Cell<bool>,
     /// Whether this connection counts in [`OTHER_LIKE`].
@@ -206,6 +222,66 @@ impl Rules {
             .borrow_mut()
             .retain(|(t, _), _| *t != key);
         self.unique_custom_cols.borrow_mut().remove(&key);
+        self.without_rowid_tables.borrow_mut().remove(&key);
+    }
+
+    pub fn mark_without_rowid(&self, table: &str) {
+        self.without_rowid_tables
+            .borrow_mut()
+            .insert(table.to_ascii_lowercase());
+    }
+
+    pub fn is_without_rowid(&self, table: &str) -> bool {
+        self.without_rowid_tables
+            .borrow()
+            .contains(&table.to_ascii_lowercase())
+    }
+
+    pub fn add_instead_of_trigger(&self, trig: InsteadOfTrigger) -> bool {
+        let mut all = self.instead_of_triggers.borrow_mut();
+        if all
+            .iter()
+            .any(|t| t.name.eq_ignore_ascii_case(&trig.name))
+        {
+            return false;
+        }
+        all.push(trig);
+        true
+    }
+
+    pub fn remove_instead_of_trigger(&self, name: &str) -> bool {
+        let mut all = self.instead_of_triggers.borrow_mut();
+        let before = all.len();
+        all.retain(|t| !t.name.eq_ignore_ascii_case(name));
+        all.len() != before
+    }
+
+    pub fn has_instead_of_triggers(&self) -> bool {
+        !self.instead_of_triggers.borrow().is_empty()
+    }
+
+    pub fn instead_of_triggers_for(
+        &self,
+        view: &str,
+        event_kind: &str,
+    ) -> Vec<InsteadOfTrigger> {
+        self.instead_of_triggers
+            .borrow()
+            .iter()
+            .filter(|t| {
+                t.view_name.eq_ignore_ascii_case(view)
+                    && match (&t.event, event_kind) {
+                        (tc::ast::TriggerEvent::Insert, "insert")
+                        | (tc::ast::TriggerEvent::Delete, "delete")
+                        | (
+                            tc::ast::TriggerEvent::Update | tc::ast::TriggerEvent::UpdateOf(_),
+                            "update",
+                        ) => true,
+                        _ => false,
+                    }
+            })
+            .cloned()
+            .collect()
     }
 
     /// Candidate primary-key and unique-index column lists of `table`.

@@ -77,15 +77,12 @@ gaps! {
 
     // SQL.
     update_delete_limit,
-    #[ignore = "no UNIQUE columns in WITHOUT ROWID tables"]
     without_rowid_unique,
-    #[ignore = "no foreign keys with WITHOUT ROWID tables"]
     without_rowid_foreign_keys,
     #[ignore = "no FTS3 and FTS4"]
     full_text_search_3_4,
     #[ignore = "no R*Tree"]
     rtree,
-    #[ignore = "no dbstat and sqlite_stmt"]
     dbstat,
     collation_in_schema,
     collation_distinct,
