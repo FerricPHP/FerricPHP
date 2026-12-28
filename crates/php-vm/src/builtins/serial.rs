@@ -12,11 +12,13 @@
 //! `var_hash`; calls made from `__sleep()`, `__serialize()`, `__wakeup()`,
 //! `__unserialize()` and autoloaders get a fresh one (`serialize_lock`).
 //!
-//! Plain data (no object, no reference) is built from the inside out, without
-//! a `var_hash` ([`PlainParser`]). Otherwise user code can see what is there
-//! so far: [`Unserializer`] reads the text as php-src does, each value in its
-//! place ([`Spot`]).
+//! Most texts are built from the inside out, without a `var_hash`
+//! ([`Direct`]). When something has to be said about a text, or the call is
+//! inside another one, user code can see what is there so far: then
+//! [`Unserializer`] reads it as php-src does, each value in its place
+//! ([`Spot`]).
 
+mod direct;
 mod places;
 
 use super::util::{arr, s, sv};
@@ -25,6 +27,7 @@ use crate::func::{flags, Args};
 use crate::object;
 use crate::typecheck::{given_type, TypeCtx};
 use crate::vm::{Throw, Vm, VmResult};
+use direct::{Answer, Answers, Direct, Scalars};
 use php_runtime::dump::{broken_property_name, unmangle_property_name};
 use php_runtime::float::zend_gcvt;
 use php_runtime::numeric::{handle_numeric_str, strtod};
@@ -923,27 +926,37 @@ type Step = VmResult<Option<Value>>;
 struct Unserializer<'a> {
     cur: Cursor<'a>,
     d: UnserRc,
+    /// What [`Direct`] learned about classes before it gave up on the text.
+    answers: Answers,
     /// What a handler threw ([`Self::say`]).
     pending: Option<Obj>,
 }
 
 impl<'a> Unserializer<'a> {
-    fn new(data: &'a [u8], pos: usize, d: UnserRc) -> Self {
+    fn new(data: &'a [u8], pos: usize, d: UnserRc, answers: Answers) -> Self {
         Self {
             cur: Cursor { data, pos },
             d,
+            answers,
             pending: None,
         }
     }
 
     /// The reader of usual scalars, at `pos` of the same text.
     #[inline]
-    fn scalars_at(&self, pos: usize) -> PlainParser<'a> {
-        PlainParser {
+    fn scalars_at(&self, pos: usize) -> Scalars<'a> {
+        Scalars {
             data: self.cur.data,
             pos,
-            max_depth: 0,
         }
+    }
+
+    /// What [`Direct`] was told about the class the text names at `at`.
+    fn answer(&mut self, at: usize) -> Option<Answer> {
+        if self.answers.first()?.0 != at {
+            return None;
+        }
+        Some(self.answers.remove(0).1)
     }
 
     /// `N;`, `b:`, `i:`, `d:` and `s:` in their usual forms; the rest (and
@@ -951,7 +964,7 @@ impl<'a> Unserializer<'a> {
     #[inline]
     fn quick_scalar(&mut self) -> Option<Value> {
         let mut p = self.scalars_at(self.cur.pos);
-        let v = p.value(0)?;
+        let v = p.scalar()?;
         self.cur.pos = p.pos;
         Some(v)
     }
@@ -1398,7 +1411,13 @@ impl Unserializer<'_> {
     }
 
     /// Resolves the class of an `O:`/`C:` entry; `(class, incomplete)`.
-    fn resolve_class(&mut self, vm: &mut Vm, name: &ZStr) -> VmResult<Option<(Rc<Class>, bool)>> {
+    /// `at` is where the text has the name.
+    fn resolve_class(
+        &mut self,
+        vm: &mut Vm,
+        name: &ZStr,
+        at: usize,
+    ) -> VmResult<Option<(Rc<Class>, bool)>> {
         let lc = name.as_bytes().to_ascii_lowercase();
         // A huge class name: the lowercase copy may already have crossed
         // `memory_limit`; php-src's lookup fails the same way
@@ -1420,20 +1439,27 @@ impl Unserializer<'_> {
             }
             return Ok(incomplete(vm));
         }
-        if let Some(c) = vm.find_class(&lc) {
-            if c.flags & cflags::ANON == 0 {
-                return Ok(Some((c, false)));
+        match self.answer(at) {
+            Some(Answer::Threw(t)) => return Err(t),
+            Some(Answer::Incomplete) => return Ok(incomplete(vm)),
+            Some(Answer::Missing) => {}
+            None => {
+                if let Some(c) = vm.find_class(&lc) {
+                    if c.flags & cflags::ANON == 0 {
+                        return Ok(Some((c, false)));
+                    }
+                }
+                if !valid_class_name(name.as_bytes()) {
+                    return Ok(None);
+                }
+                // (With an exception pending no loader is asked.)
+                if self.pending.is_some() {
+                    return Ok(None);
+                }
+                if let Some(c) = locked(|| vm.lookup_class(name))? {
+                    return Ok(Some((c, false)));
+                }
             }
-        }
-        if !valid_class_name(name.as_bytes()) {
-            return Ok(None);
-        }
-        // (With an exception pending no loader is asked.)
-        if self.pending.is_some() {
-            return Ok(None);
-        }
-        if let Some(c) = locked(|| vm.lookup_class(name))? {
-            return Ok(Some((c, false)));
         }
         let func = vm
             .ini_string("unserialize_callback_func")
@@ -1504,7 +1530,7 @@ impl Unserializer<'_> {
             return Ok(false);
         }
         let name = ZStr::from(name_bytes);
-        let Some((cls, incomplete)) = self.resolve_class(vm, &name)? else {
+        let Some((cls, incomplete)) = self.resolve_class(vm, &name, body)? else {
             return Ok(false);
         };
         self.cur.pos = end;
@@ -2110,10 +2136,11 @@ impl Unserializer<'_> {
         if !valid_class_name(enum_name.as_bytes()) {
             return Ok(None);
         }
-        let found = if self.pending.is_some() {
-            vm.find_class(enum_name.as_bytes())
-        } else {
-            locked(|| vm.lookup_class(&enum_name))?
+        let found = match self.answer(body) {
+            Some(Answer::Threw(t)) => return Err(t),
+            Some(_) => None,
+            None if self.pending.is_some() => vm.find_class(enum_name.as_bytes()),
+            None => locked(|| vm.lookup_class(&enum_name))?,
         };
         let Some(cls) = found else {
             self.say(|| {
@@ -2553,236 +2580,26 @@ fn apply_options(vm: &mut Vm, d: &UnserRc, opts: &ZArray, func: &str) -> VmResul
     Ok(())
 }
 
-/// The deepest array nesting [`PlainParser`] takes.
-const PLAIN_MAX_DEPTH: u32 = 64;
-/// The longest text [`PlainParser`] takes. The `oom_unserialize_*`
-/// tests' payloads (megabytes) stay with `Unserializer`, whose `var_hash`
-/// memory counts as php-src's does; MediaWiki's localisation message
-/// list (~300 KB) is below it.
-const PLAIN_MAX_LEN: usize = 1024 * 1024;
+/// What php-src allocates at most for each byte of a serialized array: 38.4
+/// bytes for `i:0;a:1:{}` (an array of its own, a table of eight buckets, a
+/// `var_hash` entry), and some room.
+const MAX_GROWTH: usize = 48;
 
-/// Parses data made only of `N;`, `b:`, `i:`, `d:`, `s:` and `a:` with
-/// well-formed, in-range payloads and no duplicate keys, straight into
-/// values: such data has no `R:`/`r:` back-reference, object or warning to
-/// serve, so no `var_hash` is kept. Anything else (an error, a warning, an
-/// object, a reference, trailing data) is `None` and the caller parses the
-/// whole text again with [`Unserializer`], which reports it.
-struct PlainParser<'a> {
-    data: &'a [u8],
-    pos: usize,
-    max_depth: u32,
-}
+/// Up to this length nothing is asked: the memory of its `var_hash` is one
+/// block, and a parser that crosses the limit notices it.
+const SHORT: usize = 1024;
 
-impl<'a> PlainParser<'a> {
-    #[inline]
-    fn at(&self, i: usize) -> u8 {
-        self.data.get(i).copied().unwrap_or(0)
-    }
-
-    /// `[+-]? [0-9]+ ";"` of at most 18 digits, from `self.pos`.
-    fn int(&mut self) -> Option<i64> {
-        let mut j = self.pos;
-        let neg = self.at(j) == b'-';
-        if matches!(self.at(j), b'+' | b'-') {
-            j += 1;
-        }
-        let start = j;
-        let mut v: i64 = 0;
-        loop {
-            let d = self.at(j).wrapping_sub(b'0');
-            if d > 9 {
-                break;
-            }
-            if j - start == 18 {
-                return None;
-            }
-            v = v * 10 + i64::from(d);
-            j += 1;
-        }
-        if j == start || self.at(j) != b';' {
-            return None;
-        }
-        self.pos = j + 1;
-        Some(if neg { -v } else { v })
-    }
-
-    /// `uiv ":" ["]` payload of an `s:` entry, then the string and `";`.
-    fn string(&mut self) -> Option<&'a [u8]> {
-        let mut j = self.pos;
-        let start = j;
-        let mut len: usize = 0;
-        loop {
-            let d = self.at(j).wrapping_sub(b'0');
-            if d > 9 {
-                break;
-            }
-            if j - start == 9 {
-                return None;
-            }
-            len = len * 10 + usize::from(d);
-            j += 1;
-        }
-        if j == start || self.at(j) != b':' || self.at(j + 1) != b'"' {
-            return None;
-        }
-        let body = j + 2;
-        let end = body.checked_add(len)?;
-        let bytes = self.data.get(body..end)?;
-        if self.at(end) != b'"' || self.at(end + 1) != b';' {
-            return None;
-        }
-        self.pos = end + 2;
-        Some(bytes)
-    }
-
-    fn key(&mut self) -> Option<ArrayKey> {
-        if self.at(self.pos + 1) != b':' {
-            return None;
-        }
-        match self.at(self.pos) {
-            b'i' => {
-                self.pos += 2;
-                self.int().map(ArrayKey::Int)
-            }
-            b's' => {
-                self.pos += 2;
-                let b = self.string()?;
-                Some(match handle_numeric_str(b) {
-                    Some(i) => ArrayKey::Int(i),
-                    None => ArrayKey::Str(ZStr::from(b)),
-                })
-            }
-            _ => None,
-        }
-    }
-
-    fn value(&mut self, depth: u32) -> Option<Value> {
-        let start = self.pos;
-        let tag = self.at(start);
-        if tag == b'N' {
-            if self.at(start + 1) != b';' {
-                return None;
-            }
-            self.pos = start + 2;
-            return Some(Value::Null);
-        }
-        if self.at(start + 1) != b':' {
-            return None;
-        }
-        self.pos = start + 2;
-        match tag {
-            b'i' => self.int().map(Value::Int),
-            b'b' => {
-                let c = self.at(start + 2);
-                if !matches!(c, b'0' | b'1') || self.at(start + 3) != b';' {
-                    return None;
-                }
-                self.pos = start + 4;
-                Some(Value::Bool(c == b'1'))
-            }
-            b'd' => {
-                let cur = Cursor {
-                    data: self.data,
-                    pos: 0,
-                };
-                let end = cur.float_end(start + 2)?;
-                if self.at(end) != b';' {
-                    return None;
-                }
-                self.pos = end + 1;
-                Some(Value::Float(strtod(&self.data[start + 2..end]).0))
-            }
-            b's' => {
-                let b = self.string()?;
-                Some(Value::Str(match b {
-                    [] => ZStr::empty(),
-                    [c] => ZStr::from_byte(*c),
-                    _ => ZStr::from(b),
-                }))
-            }
-            b'a' => self.array(depth),
-            _ => None,
-        }
-    }
-
-    /// `uiv ":{"` entries `"}"`, after `a:`.
-    fn array(&mut self, depth: u32) -> Option<Value> {
-        if depth >= self.max_depth {
-            return None;
-        }
-        let mut j = self.pos;
-        let start = j;
-        let mut n: usize = 0;
-        loop {
-            let d = self.at(j).wrapping_sub(b'0');
-            if d > 9 {
-                break;
-            }
-            if j - start == 9 {
-                return None;
-            }
-            n = n * 10 + usize::from(d);
-            j += 1;
-        }
-        if j == start || self.at(j) != b':' || self.at(j + 1) != b'{' {
-            return None;
-        }
-        self.pos = j + 2;
-        if n > (self.data.len() - self.pos.min(self.data.len())) / 2 {
-            return None;
-        }
-        if n == 0 {
-            if self.at(self.pos) != b'}' {
-                return None;
-            }
-            self.pos += 1;
-            return Some(Value::Array(ZArray::new()));
-        }
-        let mut t = HashTable::with_capacity_mixed(n);
-        for _ in 0..n {
-            let key = self.key()?;
-            let v = self.value(depth + 1)?;
-            if t.insert(key, v).is_some() {
-                return None;
-            }
-            // Over `memory_limit`: given up at once (what was built is
-            // freed), so that `Unserializer` reports the fatal error where
-            // php-src does, before the allocations reach the hard limit.
-            if php_memlimit::is_pending() {
-                return None;
-            }
-        }
-        if self.at(self.pos) != b'}' {
-            return None;
-        }
-        self.pos += 1;
-        Some(Value::Array(ZArray::from_table(t)))
-    }
-}
-
-/// [`PlainParser`] over the whole of `buf`, outside any `unserialize()`
-/// context.
-fn unserialize_plain(vm: &Vm, buf: &[u8]) -> Option<Value> {
-    // A large text is left to `Unserializer`: its `var_hash` memory counts
-    // against `memory_limit` (the OOM tests) and this parser keeps none.
-    if buf.len() > PLAIN_MAX_LEN
-        || !matches!(buf.first(), Some(b'a' | b'i' | b's' | b'b' | b'd' | b'N'))
-    {
-        return None;
-    }
-    let ini = vm.ini_long("unserialize_max_depth");
-    let max_depth = if ini > 0 {
-        u32::try_from(ini).map_or(PLAIN_MAX_DEPTH, |m| m.min(PLAIN_MAX_DEPTH))
-    } else {
-        PLAIN_MAX_DEPTH
-    };
-    let mut p = PlainParser {
-        data: buf,
-        pos: 0,
-        max_depth,
-    };
-    let v = p.value(0)?;
-    (p.pos == buf.len() && !php_memlimit::is_pending()).then_some(v)
+/// Whether unserializing `len` bytes stays below `memory_limit` whatever
+/// they are. Only then may a parser do without the `var_hash`, whose memory
+/// counts: near the limit (the `oom_unserialize_*` tests) [`Unserializer`]
+/// reports the fatal error where php-src does.
+#[inline]
+fn stays_below_limit(len: usize) -> bool {
+    len <= SHORT
+        || php_memlimit::is_unlimited()
+        || len
+            .checked_mul(MAX_GROWTH)
+            .is_some_and(|n| php_memlimit::would_fit(n.saturating_add(1 << 20)))
 }
 
 /// `php_unserialize_with_options()`; `func` names the caller in option
@@ -2793,11 +2610,24 @@ fn unserialize_with_options(
     opts: Option<&ZArray>,
     func: &str,
 ) -> VmResult<Value> {
-    if opts.is_none() && !is_locked() && !vm.unserialize_context_active() {
-        if let Some(v) = unserialize_plain(vm, buf) {
-            // The outermost call's result (see below).
-            crate::gc::root_live_value(&v);
-            return Ok(v);
+    // (A call that joins another's `var_hash` has to fill it.)
+    let direct = (is_locked() || !vm.unserialize_context_active()) && stays_below_limit(buf.len());
+    let mut answers = Answers::new();
+    if direct && opts.is_none() {
+        match Direct::parse(vm, buf, None, vm.ini_long("unserialize_max_depth")) {
+            Ok((v, delayed)) => {
+                root_result(&v);
+                if !delayed.is_empty() {
+                    let (d, outermost) = unser_init(vm);
+                    d.borrow_mut().dtors = delayed;
+                    if let Err(t) = unser_destroy(vm, &d, outermost, true) {
+                        crate::gc::possible_root(&v);
+                        return Err(t);
+                    }
+                }
+                return Ok(unwrapped(v));
+            }
+            Err(a) => answers = a,
         }
     }
     let (d, outermost) = unser_init(vm);
@@ -2818,12 +2648,63 @@ fn unserialize_with_options(
             return Err(t);
         }
     }
+    if direct && opts.is_some() {
+        let (allowed, max_depth) = {
+            let b = d.borrow();
+            (b.allowed.clone(), b.max_depth)
+        };
+        match Direct::parse(vm, buf, allowed.as_ref(), max_depth) {
+            Ok((v, delayed)) => {
+                root_result(&v);
+                d.borrow_mut().dtors = delayed;
+                if let Err(t) = unser_destroy(vm, &d, outermost, true) {
+                    crate::gc::possible_root(&v);
+                    return Err(t);
+                }
+                return Ok(unwrapped(v));
+            }
+            Err(a) => answers = a,
+        }
+    }
+    let (value, mut done) = with_var_hash(vm, buf, &d, outermost, answers)?;
+    restore(&d);
+    if done.is_err() {
+        destroy_after_throw(vm, &d, outermost, &mut done)?;
+        value.inspect(crate::gc::possible_root);
+        return done.map(|()| Value::Bool(false));
+    }
+    if outermost {
+        // `gc_check_possible_root()` of the outermost call's result, before
+        // `PHP_VAR_UNSERIALIZE_DESTROY` runs the delayed calls.
+        if let Some(v) = value.as_ref() {
+            root_result(v);
+        }
+    }
+    if let Err(t) = unser_destroy(vm, &d, outermost, true) {
+        value.inspect(crate::gc::possible_root);
+        return Err(t);
+    }
+    Ok(match value {
+        Some(v) => unwrapped(v),
+        None => Value::Bool(false),
+    })
+}
+
+/// Reads `buf` as php-src does. The value (`None`: the text is broken), and
+/// the exception there is by then; an error here ends the script.
+fn with_var_hash(
+    vm: &mut Vm,
+    buf: &[u8],
+    d: &UnserRc,
+    outermost: bool,
+    answers: Answers,
+) -> VmResult<(Option<Value>, VmResult<()>)> {
     let at = d.borrow_mut().place_for_result(outermost);
     let first = d.borrow().values.len();
-    let mut u = Unserializer::new(buf, 0, d.clone());
+    let mut u = Unserializer::new(buf, 0, d.clone(), answers);
     let parsed = u.value(vm, &at);
     if matches!(parsed, Err(Throw::Fatal)) {
-        ABANDONED_UNSER.with(|u| u.borrow_mut().push(d));
+        ABANDONED_UNSER.with(|u| u.borrow_mut().push(d.clone()));
         return Err(Throw::Fatal);
     }
     let pos = u.cur.pos;
@@ -2831,9 +2712,9 @@ fn unserialize_with_options(
     if !complete {
         d.borrow_mut().forget(first);
     }
-    // (A handler that throws must not skip the restore and the destroy
-    // below: the context would stay open, and every later call would join it
-    // and inherit this call's options.)
+    // (A handler that throws must not skip what the caller does next: the
+    // context would stay open, and every later call would join it and
+    // inherit this call's options.)
     let mut done = parsed.and_then(|complete| {
         if !complete {
             let what = format!("Error at offset {pos} of {} bytes", buf.len());
@@ -2864,27 +2745,7 @@ fn unserialize_with_options(
     } else {
         None
     };
-    restore(&d);
-    if done.is_err() {
-        destroy_after_throw(vm, &d, outermost, &mut done)?;
-        value.inspect(crate::gc::possible_root);
-        return done.map(|()| Value::Bool(false));
-    }
-    if outermost {
-        // `gc_check_possible_root()` of the outermost call's result, before
-        // `PHP_VAR_UNSERIALIZE_DESTROY` runs the delayed calls.
-        if let Some(v) = value.as_ref() {
-            root_result(v);
-        }
-    }
-    if let Err(t) = unser_destroy(vm, &d, outermost, true) {
-        value.inspect(crate::gc::possible_root);
-        return Err(t);
-    }
-    Ok(match value {
-        Some(v) => unwrapped(v),
-        None => Value::Bool(false),
-    })
+    Ok((value, done))
 }
 
 /// `gc_check_possible_root()` of a result: of a reference its value.
@@ -3036,7 +2897,7 @@ fn unserialize_one(
     let (d, outermost) = unser_init(vm);
     let at = d.borrow_mut().place_for_result(false);
     let first = d.borrow().values.len();
-    let mut u = Unserializer::new(data, offset, d.clone());
+    let mut u = Unserializer::new(data, offset, d.clone(), Answers::new());
     let parsed = u.value(vm, &at);
     if matches!(parsed, Err(Throw::Fatal)) {
         ABANDONED_UNSER.with(|u| u.borrow_mut().push(d));
