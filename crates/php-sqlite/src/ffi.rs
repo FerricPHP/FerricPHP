@@ -2342,6 +2342,14 @@ fn remove_unused_tshm(tshm: &Path) {
     }
 }
 
+/// Whether the engine shares the log of a file between processes here (its
+/// `host_shared_wal`). Elsewhere, as on 32-bit WebAssembly, it takes no notice
+/// of the option and makes no `.tshm`.
+const SHARES_LOG: bool = cfg!(all(
+    any(unix, target_os = "windows"),
+    target_pointer_width = "64"
+));
+
 /// The engine database `sqlite3_open_v2()` opens for `target` (made
 /// read-only when its file or directory is).
 fn open_engine(
@@ -2500,7 +2508,8 @@ impl Connection {
             state.touch();
         }
         let mut deferred_error = None;
-        let db = match open_engine(&mut target, flags, &state, kind == DbKind::File) {
+        let shares_log = SHARES_LOG && kind == DbKind::File;
+        let db = match open_engine(&mut target, flags, &state, shares_log) {
             Ok(db) => db,
             Err(OpenError {
                 code: SQLITE_NOTADB,
