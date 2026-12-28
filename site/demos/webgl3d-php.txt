@@ -1,0 +1,567 @@
+<?php
+/**
+ * FerricPHP 8.5 -> WebAssembly -> WebGL2 Real-Time 3D Engine
+ *
+ * Executed every animation frame inside ferricphp.wasm (zero backend server!).
+ * Computes 3D procedural meshes, analytical normals, vertex colors, dynamic
+ * lights, and Newtonian N-body physics in pure PHP 8.5, then packs raw
+ * IEEE-754 little-endian Float32 + Uint32 buffers directly for WebGL2.
+ *
+ * Try editing the parameters or math below and click "Hot-Reload PHP"!
+ */
+
+declare(strict_types=1);
+
+header('Content-Type: application/octet-stream');
+
+$scene  = (string)($_GET['scene'] ?? 'torus');
+$t      = (float)($_GET['t'] ?? 0.0);
+$dt     = max(0.001, min(0.05, (float)($_GET['dt'] ?? 0.016)));
+$detail = max(1, min(3, (int)($_GET['detail'] ?? 2)));
+$morph  = (float)($_GET['morph'] ?? 1.0);   // 0.0 .. 2.0 deformation intensity
+$reset  = (int)($_GET['reset'] ?? 0);
+
+// Output buffers packed at the end into raw binary for WebGL2
+$verts  = []; // stride 9 floats: x, y, z, nx, ny, nz, r, g, b
+$idxs   = []; // triangle uint32 indices
+$points = []; // stride 7 floats: x, y, z, r, g, b, size
+
+// Dynamic orbiting dual lights (computed in PHP!)
+$l1x = cos($t * 0.9) * 5.2;
+$l1y = 2.8 + sin($t * 1.3) * 1.2;
+$l1z = sin($t * 0.9) * 5.2;
+
+$l2x = cos($t * -0.65 + 2.4) * 5.0;
+$l2y = -1.8 + cos($t * 0.8) * 1.4;
+$l2z = sin($t * -0.65 + 2.4) * 5.0;
+
+$light1Col = [1.0, 0.56, 0.24];   // Ferric Rust-Orange
+$light2Col = [0.22, 0.88, 0.72];  // Emerald-Cyan rim
+$ambient   = [0.10, 0.14, 0.22];
+$specPow   = 48.0;
+
+/**
+ * Helper: append a rotated 3D box (12 triangles, crisp flat face normals).
+ */
+function addCube(
+    array &$verts,
+    array &$idxs,
+    float $cx, float $cy, float $cz,
+    float $size,
+    float $rx, float $ry,
+    float $cr, float $cg, float $cb
+): void {
+    $h = $size * 0.5;
+    $cxR = cos($rx); $sxR = sin($rx);
+    $cyR = cos($ry); $syR = sin($ry);
+
+    // 6 faces: normal + 4 local corners
+    static $faces = [
+        [[ 0,  0,  1], [[-1,-1, 1], [ 1,-1, 1], [ 1, 1, 1], [-1, 1, 1]]],
+        [[ 0,  0, -1], [[ 1,-1,-1], [-1,-1,-1], [-1, 1,-1], [ 1, 1,-1]]],
+        [[ 1,  0,  0], [[ 1,-1, 1], [ 1,-1,-1], [ 1, 1,-1], [ 1, 1, 1]]],
+        [[-1,  0,  0], [[-1,-1,-1], [-1,-1, 1], [-1, 1, 1], [-1, 1,-1]]],
+        [[ 0,  1,  0], [[-1, 1, 1], [ 1, 1, 1], [ 1, 1,-1], [-1, 1,-1]]],
+        [[ 0, -1,  0], [[-1,-1,-1], [ 1,-1,-1], [ 1,-1, 1], [-1,-1, 1]]],
+    ];
+
+    foreach ($faces as $face) {
+        $base = intdiv(count($verts), 9);
+        [$fnx, $fny, $fnz] = $face[0];
+        // Rotate normal (X then Y)
+        $ny1 = $fny * $cxR - $fnz * $sxR;
+        $nz1 = $fny * $sxR + $fnz * $cxR;
+        $rnx = $fnx * $cyR + $nz1 * $syR;
+        $rny = $ny1;
+        $rnz = -$fnx * $syR + $nz1 * $cyR;
+
+        foreach ($face[1] as $c) {
+            $px = $c[0] * $h; $py = $c[1] * $h; $pz = $c[2] * $h;
+            $py1 = $py * $cxR - $pz * $sxR;
+            $pz1 = $py * $sxR + $pz * $cxR;
+            $x = $px * $cyR + $pz1 * $syR + $cx;
+            $y = $py1 + $cy;
+            $z = -$px * $syR + $pz1 * $cyR + $cz;
+
+            $verts[] = $x;   $verts[] = $y;   $verts[] = $z;
+            $verts[] = $rnx; $verts[] = $rny; $verts[] = $rnz;
+            $verts[] = $cr;  $verts[] = $cg;  $verts[] = $cb;
+        }
+        $idxs[] = $base;     $idxs[] = $base + 1; $idxs[] = $base + 2;
+        $idxs[] = $base;     $idxs[] = $base + 2; $idxs[] = $base + 3;
+    }
+}
+
+/**
+ * Helper: append a smooth UV sphere.
+ */
+function addSphere(
+    array &$verts,
+    array &$idxs,
+    float $cx, float $cy, float $cz,
+    float $rad,
+    int $rings,
+    int $segs,
+    float $cr, float $cg, float $cb
+): void {
+    $base = intdiv(count($verts), 9);
+    for ($r = 0; $r <= $rings; $r++) {
+        $phi = M_PI * $r / $rings;
+        $sp = sin($phi); $cp = cos($phi);
+        for ($s = 0; $s <= $segs; $s++) {
+            $th = 2.0 * M_PI * $s / $segs;
+            $nx = $sp * cos($th);
+            $ny = $cp;
+            $nz = $sp * sin($th);
+            $verts[] = $cx + $nx * $rad;
+            $verts[] = $cy + $ny * $rad;
+            $verts[] = $cz + $nz * $rad;
+            $verts[] = $nx; $verts[] = $ny; $verts[] = $nz;
+            $verts[] = $cr; $verts[] = $cg; $verts[] = $cb;
+        }
+    }
+    $stride = $segs + 1;
+    for ($r = 0; $r < $rings; $r++) {
+        for ($s = 0; $s < $segs; $s++) {
+            $a = $base + $r * $stride + $s;
+            $b = $a + $stride;
+            $idxs[] = $a;     $idxs[] = $b;     $idxs[] = $a + 1;
+            $idxs[] = $a + 1; $idxs[] = $b;     $idxs[] = $b + 1;
+        }
+    }
+}
+
+// ============================================================================
+// SCENE 1: FERRIC TORUS KNOT + ORBITING METALLIC CUBES + EMBER HALO
+// ============================================================================
+if ($scene === 'torus') {
+    $segU = $detail === 1 ? 48 : ($detail === 2 ? 72 : 96);
+    $segV = $detail === 1 ? 14 : ($detail === 2 ? 20 : 26);
+
+    $p = 2.0; // Torus knot winding p
+    $q = 3.0; // Torus knot winding q
+    $R = 1.48;
+    $tubeBase = 0.40;
+    $twoPi = 2.0 * M_PI;
+    $du = 0.002;
+
+    // Precompute spine points + Frenet frames
+    for ($i = 0; $i < $segU; $i++) {
+        $u = ($i / $segU) * $twoPi;
+        $pu = $p * $u;
+        $qu = $q * $u;
+
+        $r0 = $R + 0.56 * cos($qu + $t * 0.45 * $morph);
+        $sx = $r0 * cos($pu);
+        $sy = 0.62 * sin($qu + $t * 0.45 * $morph);
+        $sz = $r0 * sin($pu);
+
+        // Numerical tangent along spine
+        $u2 = $u + $du;
+        $r1 = $R + 0.56 * cos($q * $u2 + $t * 0.45 * $morph);
+        $tx = $r1 * cos($p * $u2) - $sx;
+        $ty = 0.62 * sin($q * $u2 + $t * 0.45 * $morph) - $sy;
+        $tz = $r1 * sin($p * $u2) - $sz;
+        $tLen = sqrt($tx * $tx + $ty * $ty + $tz * $tz) + 1e-9;
+        $tx /= $tLen; $ty /= $tLen; $tz /= $tLen;
+
+        // Orthonormal frame (N, B) via cross with radial vector
+        $nx0 = -$sx; $ny0 = -$sy; $nz0 = -$sz;
+        $bx = $ty * $nz0 - $tz * $ny0;
+        $by = $tz * $nx0 - $tx * $nz0;
+        $bz = $tx * $ny0 - $ty * $nx0;
+        $bLen = sqrt($bx * $bx + $by * $by + $bz * $bz) + 1e-9;
+        $bx /= $bLen; $by /= $bLen; $bz /= $bLen;
+
+        $nnx = $by * $tz - $bz * $ty;
+        $nny = $bz * $tx - $bx * $tz;
+        $nnz = $bx * $ty - $by * $tx;
+
+        // Harmonic color gradient around the knot (Rust-Orange -> Gold -> Emerald -> Sky)
+        $hue = 0.5 + 0.5 * sin($u * 2.0 - $t * 1.1);
+        $cr = 0.96 - 0.72 * $hue;
+        $cg = 0.44 + 0.42 * $hue;
+        $cb = 0.14 + 0.62 * $hue;
+
+        for ($j = 0; $j < $segV; $j++) {
+            $v = ($j / $segV) * $twoPi;
+            $ripple = 1.0 + 0.22 * $morph * sin($u * 6.0 + $v * 3.0 - $t * 2.6);
+            $rad = $tubeBase * $ripple;
+
+            $cv = cos($v);
+            $sv = sin($v);
+            $dirX = $nnx * $cv + $bx * $sv;
+            $dirY = $nny * $cv + $by * $sv;
+            $dirZ = $nnz * $cv + $bz * $sv;
+
+            $verts[] = $sx + $dirX * $rad;
+            $verts[] = $sy + $dirY * $rad;
+            $verts[] = $sz + $dirZ * $rad;
+            $verts[] = $dirX;
+            $verts[] = $dirY;
+            $verts[] = $dirZ;
+            $verts[] = $cr;
+            $verts[] = $cg;
+            $verts[] = $cb;
+        }
+    }
+
+    // Closed seamless indexed triangles
+    for ($i = 0; $i < $segU; $i++) {
+        $ni = ($i + 1) % $segU;
+        $rowA = $i * $segV;
+        $rowB = $ni * $segV;
+        for ($j = 0; $j < $segV; $j++) {
+            $nj = ($j + 1) % $segV;
+            $a = $rowA + $j;
+            $b = $rowB + $j;
+            $c = $rowB + $nj;
+            $d = $rowA + $nj;
+            $idxs[] = $a; $idxs[] = $b; $idxs[] = $c;
+            $idxs[] = $a; $idxs[] = $c; $idxs[] = $d;
+        }
+    }
+
+    // 6 orbiting metallic cubes around the torus knot
+    for ($k = 0; $k < 6; $k++) {
+        $ang = $t * 0.75 + $k * (M_PI / 3.0);
+        $radOrb = 2.95 + 0.28 * sin($t * 1.8 + $k);
+        $cx = cos($ang) * $radOrb;
+        $cy = sin($t * 1.2 + $k * 1.3) * 1.15;
+        $cz = sin($ang) * $radOrb;
+        $isRust = ($k % 2) === 0;
+        addCube(
+            $verts, $idxs,
+            $cx, $cy, $cz,
+            0.44,
+            $t * 1.4 + $k, $t * 1.1 - $k,
+            $isRust ? 0.98 : 0.16,
+            $isRust ? 0.50 : 0.86,
+            $isRust ? 0.15 : 0.64
+        );
+    }
+
+    // 160 orbiting glowing ember/plasma sparks
+    for ($s = 0; $s < 160; $s++) {
+        $phi = $s * 2.3999632 + $t * (0.28 + ($s % 7) * 0.04);
+        $ring = 2.2 + (($s * 17) % 100) * 0.022;
+        $elev = sin($s * 0.73 + $t * 0.9) * 1.75;
+        $points[] = cos($phi) * $ring;
+        $points[] = $elev;
+        $points[] = sin($phi) * $ring;
+        if (($s % 3) === 0) {
+            $points[] = 1.0; $points[] = 0.58; $points[] = 0.18; $points[] = 6.5;
+        } elseif (($s % 3) === 1) {
+            $points[] = 0.22; $points[] = 0.92; $points[] = 0.68; $points[] = 5.5;
+        } else {
+            $points[] = 0.35; $points[] = 0.76; $points[] = 1.0;  $points[] = 4.5;
+        }
+    }
+
+// ============================================================================
+// SCENE 2: CYBER WAVE OCEAN (PROCEDURAL 3D HEIGHTFIELD + ANALYTICAL NORMALS)
+// ============================================================================
+} elseif ($scene === 'ocean') {
+    $grid = $detail === 1 ? 28 : ($detail === 2 ? 38 : 48);
+    $extent = 4.6;
+    $step = (2.0 * $extent) / ($grid - 1);
+    $amp = 0.58 * max(0.25, $morph);
+
+    // Heightfield grid computed directly in PHP
+    $H = [];
+    for ($z = 0; $z < $grid; $z++) {
+        $wz = -$extent + $z * $step;
+        for ($x = 0; $x < $grid; $x++) {
+            $wx = -$extent + $x * $step;
+            $r = sqrt($wx * $wx + $wz * $wz);
+            $h = sin($wx * 1.15 + $t * 1.8) * 0.45
+               + cos($wz * 1.05 - $t * 1.45) * 0.42
+               + sin(($wx + $wz) * 0.85 + $t * 2.2) * 0.28
+               + cos($r * 1.7 - $t * 2.8) * (0.45 / (1.0 + $r * 0.25));
+            $H[$z * $grid + $x] = $h * $amp;
+        }
+    }
+
+    for ($z = 0; $z < $grid; $z++) {
+        $wz = -$extent + $z * $step;
+        $zm = max(0, $z - 1);
+        $zp = min($grid - 1, $z + 1);
+        for ($x = 0; $x < $grid; $x++) {
+            $wx = -$extent + $x * $step;
+            $xm = max(0, $x - 1);
+            $xp = min($grid - 1, $x + 1);
+
+            $y = $H[$z * $grid + $x];
+            // Central-difference surface normal
+            $dhdx = ($H[$z * $grid + $xp] - $H[$z * $grid + $xm]) / (2.0 * $step);
+            $dhdz = ($H[$zp * $grid + $x] - $H[$zm * $grid + $x]) / (2.0 * $step);
+            $nx = -$dhdx; $ny = 1.0; $nz = -$dhdz;
+            $nLen = sqrt($nx * $nx + $ny * $ny + $nz * $nz);
+            $nx /= $nLen; $ny /= $nLen; $nz /= $nLen;
+
+            // Elevation color ramp: Deep Blue -> Emerald -> Molten Rust crest
+            $u = max(0.0, min(1.0, ($y + 1.05) / 2.1));
+            if ($u < 0.5) {
+                $k = $u * 2.0;
+                $cr = 0.06 + 0.08 * $k;
+                $cg = 0.16 + 0.62 * $k;
+                $cb = 0.42 + 0.24 * $k;
+            } else {
+                $k = ($u - 0.5) * 2.0;
+                $cr = 0.14 + 0.85 * $k;
+                $cg = 0.78 - 0.30 * $k;
+                $cb = 0.66 - 0.54 * $k;
+            }
+
+            $verts[] = $wx; $verts[] = $y; $verts[] = $wz;
+            $verts[] = $nx; $verts[] = $ny; $verts[] = $nz;
+            $verts[] = $cr; $verts[] = $cg; $verts[] = $cb;
+        }
+    }
+
+    for ($z = 0; $z < $grid - 1; $z++) {
+        for ($x = 0; $x < $grid - 1; $x++) {
+            $a = $z * $grid + $x;
+            $b = $a + 1;
+            $c = $a + $grid;
+            $d = $c + 1;
+            $idxs[] = $a; $idxs[] = $c; $idxs[] = $b;
+            $idxs[] = $b; $idxs[] = $c; $idxs[] = $d;
+        }
+    }
+
+    // Floating hovering monolith crystal above the waves
+    $monoY = 1.55 + sin($t * 2.1) * 0.24;
+    addCube($verts, $idxs, 0.0, $monoY, 0.0, 0.78, $t * 0.9, $t * 1.25, 0.98, 0.52, 0.16);
+
+    // Glowing spray particles hovering above wave peaks
+    for ($s = 0; $s < 120; $s++) {
+        $px = sin($s * 12.989 + $t * 0.3) * 4.2;
+        $pz = cos($s * 78.233 - $t * 0.25) * 4.2;
+        $py = 0.9 + fmod($s * 0.37 + $t * 0.55, 2.4);
+        $points[] = $px; $points[] = $py; $points[] = $pz;
+        $points[] = 0.35; $points[] = 0.92; $points[] = 0.82; $points[] = 5.0;
+    }
+
+// ============================================================================
+// SCENE 3: 3D N-BODY GRAVITY GALAXY (PERSISTENT NEWTONIAN PHYSICS IN MEMFS!)
+// ============================================================================
+} elseif ($scene === 'galaxy') {
+    $statePath = '/tmp/ferric_nbody_v2.bin';
+    $numStars  = $detail === 1 ? 260 : ($detail === 2 ? 420 : 620);
+    $expectedFloats = 1 + $numStars * 6;
+
+    $buf = null;
+    if (!$reset && is_file($statePath)) {
+        $raw = @file_get_contents($statePath);
+        if ($raw !== false && strlen($raw) === $expectedFloats * 4) {
+            $buf = array_values(unpack('f*', $raw));
+        }
+    }
+
+    // Initialize spiral 3D galaxy orbiting twin gravitating cores
+    if ($buf === null) {
+        $buf = [0.0]; // index 0 = binary core orbital angle
+        mt_srand(42085);
+        for ($i = 0; $i < $numStars; $i++) {
+            $arm = ($i % 3) * (2.0 * M_PI / 3.0);
+            $rad = 0.85 + (mt_rand(0, 10000) / 10000.0) ** 0.75 * 3.1;
+            $ang = $arm + $rad * 1.35 + (mt_rand(-1000, 1000) / 1000.0) * 0.38;
+            $x = cos($ang) * $rad;
+            $z = sin($ang) * $rad;
+            $y = (mt_rand(-1000, 1000) / 1000.0) * (0.28 / (0.4 + $rad * 0.25));
+
+            // Circular Keplerian orbital velocity around combined mass M=5.2
+            $vMag = sqrt(5.2 / ($rad + 0.15));
+            $vx = -sin($ang) * $vMag;
+            $vz =  cos($ang) * $vMag;
+            $vy = (mt_rand(-100, 100) / 1000.0) * 0.2;
+
+            $buf[] = $x;  $buf[] = $y;  $buf[] = $z;
+            $buf[] = $vx; $buf[] = $vy; $buf[] = $vz;
+        }
+    }
+
+    // Advance binary core orbit + Newtonian gravity for every star in PHP
+    $G = 2.6 * max(0.3, $morph);
+    $stepDt = min(0.025, $dt * 1.15);
+    $buf[0] += $stepDt * 1.15;
+    $a = $buf[0];
+
+    $c1x = cos($a) * 0.52;  $c1y = sin($a * 1.7) * 0.12;  $c1z = sin($a) * 0.52;
+    $c2x = -$c1x;           $c2y = -$c1y;                  $c2z = -$c1z;
+
+    for ($i = 0; $i < $numStars; $i++) {
+        $o = 1 + $i * 6;
+        $sx = $buf[$o];     $sy = $buf[$o + 1]; $sz = $buf[$o + 2];
+        $vx = $buf[$o + 3]; $vy = $buf[$o + 4]; $vz = $buf[$o + 5];
+
+        $dx1 = $c1x - $sx; $dy1 = $c1y - $sy; $dz1 = $c1z - $sz;
+        $d1sq = $dx1 * $dx1 + $dy1 * $dy1 + $dz1 * $dz1 + 0.18;
+        $f1 = $G / ($d1sq * sqrt($d1sq));
+
+        $dx2 = $c2x - $sx; $dy2 = $c2y - $sy; $dz2 = $c2z - $sz;
+        $d2sq = $dx2 * $dx2 + $dy2 * $dy2 + $dz2 * $dz2 + 0.18;
+        $f2 = $G / ($d2sq * sqrt($d2sq));
+
+        $vx += ($dx1 * $f1 + $dx2 * $f2) * $stepDt;
+        $vy += ($dy1 * $f1 + $dy2 * $f2) * $stepDt;
+        $vz += ($dz1 * $f1 + $dz2 * $f2) * $stepDt;
+
+        $sx += $vx * $stepDt;
+        $sy += $vy * $stepDt;
+        $sz += $vz * $stepDt;
+
+        if ($sx * $sx + $sy * $sy + $sz * $sz > 38.0) {
+            $vx *= 0.92; $vy *= 0.92; $vz *= 0.92;
+        }
+
+        $buf[$o] = $sx;     $buf[$o + 1] = $sy; $buf[$o + 2] = $sz;
+        $buf[$o + 3] = $vx; $buf[$o + 4] = $vy; $buf[$o + 5] = $vz;
+
+        $spd = sqrt($vx * $vx + $vy * $vy + $vz * $vz);
+        $k = min(1.0, max(0.0, ($spd - 0.7) / 2.2));
+        $points[] = $sx; $points[] = $sy; $points[] = $sz;
+        $points[] = 1.0 - 0.55 * $k;
+        $points[] = 0.45 + 0.52 * $k;
+        $points[] = 0.18 + 0.82 * $k;
+        $points[] = 5.5 + 4.5 * $k;
+    }
+
+    @file_put_contents($statePath, pack('f*', ...$buf));
+
+    // Render the twin binary cores as glowing 3D spheres
+    addSphere($verts, $idxs, $c1x, $c1y, $c1z, 0.34, 10, 16, 1.0, 0.54, 0.16);
+    addSphere($verts, $idxs, $c2x, $c2y, $c2z, 0.28, 10, 16, 0.22, 0.92, 0.74);
+
+    // Render 8 heavy asteroid/planet cubes orbiting in the outer ring
+    for ($k = 0; $k < 8; $k++) {
+        $oa = $t * 0.45 + $k * (M_PI * 0.25);
+        $or = 2.6 + ($k % 2) * 0.65;
+        addCube(
+            $verts, $idxs,
+            cos($oa) * $or, sin($oa * 2.0 + $k) * 0.32, sin($oa) * $or,
+            0.22,
+            $t + $k, $t * 0.8 - $k,
+            0.78, 0.86, 0.96
+        );
+    }
+
+// ============================================================================
+// SCENE 4: DNA DOUBLE HELIX (PROCEDURAL TUBULAR STRANDS + BASE-PAIR RUNGS)
+// ============================================================================
+} else {
+    $steps   = $detail === 1 ? 40 : ($detail === 2 ? 56 : 78);
+    $radSegs = $detail === 1 ? 8  : 10;
+    $height  = 5.2;
+    $helixR  = 1.25;
+    $turns   = 2.2 * max(0.4, $morph);
+    $tubeR   = 0.17;
+    $twoPi   = 2.0 * M_PI;
+
+    // Two helical backbone tubes
+    for ($strand = 0; $strand < 2; $strand++) {
+        $phase = $strand * M_PI + $t * 0.9;
+        $cr = $strand === 0 ? 0.98 : 0.18;
+        $cg = $strand === 0 ? 0.48 : 0.88;
+        $cb = $strand === 0 ? 0.16 : 0.68;
+
+        $base = intdiv(count($verts), 9);
+        for ($i = 0; $i <= $steps; $i++) {
+            $f = $i / $steps;
+            $ang = $f * $turns * $twoPi + $phase;
+            $cx = cos($ang) * $helixR;
+            $cy = ($f - 0.5) * $height;
+            $cz = sin($ang) * $helixR;
+
+            $tx = -sin($ang) * $helixR * $turns * $twoPi;
+            $ty = $height;
+            $tz =  cos($ang) * $helixR * $turns * $twoPi;
+            $tLen = sqrt($tx * $tx + $ty * $ty + $tz * $tz);
+            $tx /= $tLen; $ty /= $tLen; $tz /= $tLen;
+
+            $nx = cos($ang); $ny = 0.0; $nz = sin($ang);
+            $bx = $ty * $nz - $tz * $ny;
+            $by = $tz * $nx - $tx * $nz;
+            $bz = $tx * $ny - $ty * $nx;
+
+            for ($j = 0; $j < $radSegs; $j++) {
+                $v = ($j / $radSegs) * $twoPi;
+                $cv = cos($v); $sv = sin($v);
+                $dnx = $nx * $cv + $bx * $sv;
+                $dny = $ny * $cv + $by * $sv;
+                $dnz = $nz * $cv + $bz * $sv;
+
+                $verts[] = $cx + $dnx * $tubeR;
+                $verts[] = $cy + $dny * $tubeR;
+                $verts[] = $cz + $dnz * $tubeR;
+                $verts[] = $dnx; $verts[] = $dny; $verts[] = $dnz;
+                $verts[] = $cr;  $verts[] = $cg;  $verts[] = $cb;
+            }
+        }
+        for ($i = 0; $i < $steps; $i++) {
+            $rA = $base + $i * $radSegs;
+            $rB = $base + ($i + 1) * $radSegs;
+            for ($j = 0; $j < $radSegs; $j++) {
+                $nj = ($j + 1) % $radSegs;
+                $idxs[] = $rA + $j;  $idxs[] = $rB + $j;  $idxs[] = $rB + $nj;
+                $idxs[] = $rA + $j;  $idxs[] = $rB + $nj; $idxs[] = $rA + $nj;
+            }
+        }
+    }
+
+    // 16 base-pair molecular rungs (3 crisp crystal nodes per rung)
+    $rungs = 16;
+    for ($k = 0; $k < $rungs; $k++) {
+        $f = ($k + 0.5) / $rungs;
+        $ang = $f * $turns * $twoPi + $t * 0.9;
+        $y = ($f - 0.5) * $height;
+        $ca = cos($ang); $sa = sin($ang);
+        foreach ([-0.68, 0.0, 0.68] as $pos) {
+            $dist = $pos * ($helixR - 0.16);
+            $rCol = $pos < 0 ? [0.35, 0.78, 1.0] : ($pos > 0 ? [0.96, 0.80, 0.28] : [0.92, 0.95, 1.0]);
+            addCube(
+                $verts, $idxs,
+                $ca * $dist, $y, $sa * $dist,
+                $pos === 0.0 ? 0.20 : 0.26,
+                0.0, -$ang,
+                $rCol[0], $rCol[1], $rCol[2]
+            );
+        }
+    }
+
+    // Orbiting electron field
+    for ($s = 0; $s < 120; $s++) {
+        $f = ($s / 120.0);
+        $ang = $f * 16.0 - $t * 1.4;
+        $r = 1.9 + 0.45 * sin($s * 0.9 + $t);
+        $points[] = cos($ang) * $r;
+        $points[] = ($f - 0.5) * 5.6;
+        $points[] = sin($ang) * $r;
+        $points[] = 0.42; $points[] = 0.85; $points[] = 1.0; $points[] = 5.0;
+    }
+}
+
+// ============================================================================
+// PACK BINARY FRAME DIRECTLY FOR WEBGL2 (ZERO JSON OVERHEAD!)
+// ============================================================================
+$vertCount  = intdiv(count($verts), 9);
+$idxCount   = count($idxs);
+$pointCount = intdiv(count($points), 7);
+
+$header = pack('VVVV', 0x33445048, $vertCount, $idxCount, $pointCount);
+$uniforms = pack(
+    'f16',
+    $l1x, $l1y, $l1z,
+    $light1Col[0], $light1Col[1], $light1Col[2],
+    $l2x, $l2y, $l2z,
+    $light2Col[0], $light2Col[1], $light2Col[2],
+    $ambient[0], $ambient[1], $ambient[2],
+    $specPow
+);
+
+echo $header;
+echo $uniforms;
+if ($vertCount > 0)  echo pack('f*', ...$verts);
+if ($idxCount > 0)   echo pack('V*', ...$idxs);
+if ($pointCount > 0) echo pack('f*', ...$points);

@@ -1,0 +1,539 @@
+<?php
+/**
+ * RUSTY JUMP — Complete 2D Side-Scrolling Platformer Engine in PHP 8.5 (ferricphp.wasm)
+ *
+ * 100% of platformer physics, AABB collision resolution, coyote time, jump buffering,
+ * double-jump, moving platforms, bounce springs, patrolling enemies (stomp to defeat!),
+ * collectibles, particles, camera scrolling, 3 levels, and SQLite3 speedrun records
+ * run live in PHP 8.5 inside WebAssembly!
+ *
+ * Try editing GRAVITY, JUMP_VEL, or RUN_SPEED below and click "Hot-Reload PHP"!
+ */
+
+declare(strict_types=1);
+
+header('Content-Type: application/json; charset=utf-8');
+
+const VIEW_W = 800;
+const VIEW_H = 480;
+const PW = 26.0;
+const PH = 34.0;
+const GRAVITY = 1520.0;
+const RUN_SPEED = 295.0;
+const JUMP_VEL = -565.0;
+const DOUBLE_JUMP_VEL = -495.0;
+const SPRING_VEL = -820.0;
+
+const STATE_FILE = '/tmp/ferric_platformer_v1.state';
+const DB_FILE    = '/tmp/ferric_platformer_scores.sqlite';
+
+function openDb(): PDO {
+    $pdo = new PDO('sqlite:' . DB_FILE);
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            score INTEGER NOT NULL,
+            time_ms INTEGER NOT NULL,
+            level INTEGER NOT NULL
+        )'
+    );
+    if ((int)$pdo->query('SELECT COUNT(*) FROM runs')->fetchColumn() === 0) {
+        $st = $pdo->prepare('INSERT INTO runs (name, score, time_ms, level) VALUES (?, ?, ?, ?)');
+        foreach ([
+            ['FERRIC', 2950, 26400, 3],
+            ['TOKIO',  2350, 31800, 3],
+            ['LLVM',   1600, 39200, 2],
+        ] as $row) {
+            $st->execute($row);
+        }
+    }
+    return $pdo;
+}
+
+function getRuns(PDO $pdo): array {
+    return $pdo->query('SELECT name, score, time_ms, level FROM runs ORDER BY score DESC, time_ms ASC LIMIT 8')
+        ->fetchAll(PDO::FETCH_ASSOC);
+}
+
+function buildLevel(int $num): array {
+    if ($num === 1) {
+        return [
+            'name' => '1 · Iron Foundry',
+            'w'    => 2050,
+            'spawn'=> [70.0, 350.0],
+            'goal' => [1920.0, 240.0],
+            // [x, y, w, h, kind]  kind: 0=solid, 1=lava
+            'solids' => [
+                [0, 420, 440, 70, 0],
+                [210, 336, 130, 18, 0],
+                [440, 456, 120, 34, 1], // lava pit
+                [560, 420, 320, 70, 0],
+                [650, 320, 140, 18, 0],
+                [880, 456, 170, 34, 1], // lava pit
+                [1050, 380, 240, 110, 0],
+                [1140, 270, 120, 18, 0],
+                [1290, 456, 210, 34, 1], // wide lava gap (crossed by moving platform)
+                [1500, 380, 240, 110, 0],
+                [1740, 310, 290, 180, 0],
+            ],
+            // Moving platforms: [x, y, w, h, ax, ay, bx, by, speed, phase]
+            'movers' => [
+                [1340.0, 340.0, 105.0, 18.0, 1305.0, 340.0, 1405.0, 275.0, 1.5, 0.0],
+            ],
+            // Bounce springs: [x, y]
+            'springs' => [
+                [810.0, 408.0],
+                [1670.0, 368.0],
+            ],
+            // Patrolling enemies: [x, y, minX, maxX, vx, alive]
+            'enemies' => [
+                [640.0, 392.0, 580.0, 845.0, 82.0, 1],
+                [1110.0, 352.0, 1065.0, 1265.0, -90.0, 1],
+                [1580.0, 352.0, 1515.0, 1710.0, 95.0, 1],
+            ],
+            // Spinning Ferric gears: [x, y, taken]
+            'coins' => [
+                [250.0, 302.0, 0], [295.0, 302.0, 0],
+                [498.0, 345.0, 0], [700.0, 282.0, 0], [745.0, 282.0, 0],
+                [955.0, 255.0, 0], [1185.0, 232.0, 0], [1395.0, 238.0, 0],
+                [1600.0, 336.0, 0], [1815.0, 265.0, 0],
+            ],
+        ];
+    }
+
+    if ($num === 2) {
+        return [
+            'name' => '2 · Opcache Skybridge',
+            'w'    => 2250,
+            'spawn'=> [65.0, 350.0],
+            'goal' => [2120.0, 180.0],
+            'solids' => [
+                [0, 420, 300, 70, 0],
+                [300, 456, 1750, 34, 1], // full skybridge abyss
+                [360, 350, 130, 18, 0],
+                [560, 290, 130, 18, 0],
+                [770, 360, 210, 20, 0],
+                [1080, 260, 140, 18, 0],
+                [1310, 345, 220, 20, 0],
+                [1680, 295, 130, 18, 0],
+                [1980, 250, 260, 240, 0],
+            ],
+            'movers' => [
+                [960.0, 310.0, 96.0, 18.0, 955.0, 350.0, 1030.0, 265.0, 1.9, 0.2],
+                [1545.0, 315.0, 100.0, 18.0, 1545.0, 335.0, 1630.0, 265.0, 2.1, 1.5],
+                [1830.0, 270.0, 100.0, 18.0, 1820.0, 285.0, 1900.0, 225.0, 2.0, 0.7],
+            ],
+            'springs' => [
+                [445.0, 338.0],
+                [920.0, 348.0],
+                [1485.0, 333.0],
+            ],
+            'enemies' => [
+                [830.0, 332.0, 780.0, 950.0, 95.0, 1],
+                [1370.0, 317.0, 1320.0, 1500.0, -110.0, 1],
+                [2020.0, 222.0, 1995.0, 2100.0, 88.0, 1],
+            ],
+            'coins' => [
+                [410.0, 312.0, 0], [600.0, 250.0, 0], [645.0, 250.0, 0],
+                [855.0, 318.0, 0], [1135.0, 218.0, 0], [1180.0, 218.0, 0],
+                [1385.0, 305.0, 0], [1430.0, 305.0, 0], [1740.0, 252.0, 0],
+                [1880.0, 195.0, 0], [2040.0, 190.0, 0],
+            ],
+        ];
+    }
+
+    // Level 3: Zero-Unsafe Citadel
+    return [
+        'name' => '3 · Zero-Unsafe Citadel',
+        'w'    => 2360,
+        'spawn'=> [65.0, 350.0],
+        'goal' => [2230.0, 155.0],
+        'solids' => [
+            [0, 420, 260, 70, 0],
+            [260, 456, 1900, 34, 1],
+            [330, 360, 110, 18, 0],
+            [520, 305, 110, 18, 0],
+            [700, 250, 160, 18, 0],
+            [950, 350, 210, 20, 0],
+            [1250, 275, 130, 18, 0],
+            [1470, 215, 130, 18, 0],
+            [1680, 340, 200, 20, 0],
+            [2080, 225, 270, 265, 0],
+        ],
+        'movers' => [
+            [880.0, 290.0, 90.0, 18.0, 870.0, 250.0, 915.0, 345.0, 2.3, 0.0],
+            [1170.0, 310.0, 90.0, 18.0, 1165.0, 345.0, 1215.0, 260.0, 2.4, 1.2],
+            [1910.0, 285.0, 100.0, 18.0, 1900.0, 330.0, 2010.0, 215.0, 2.2, 0.5],
+        ],
+        'springs' => [
+            [405.0, 348.0],
+            [1110.0, 338.0],
+            [1835.0, 328.0],
+        ],
+        'enemies' => [
+            [745.0, 222.0, 710.0, 840.0, 105.0, 1],
+            [1010.0, 322.0, 960.0, 1135.0, -118.0, 1],
+            [1735.0, 312.0, 1690.0, 1855.0, 125.0, 1],
+            [2120.0, 197.0, 2090.0, 2200.0, -95.0, 1],
+        ],
+        'coins' => [
+            [375.0, 320.0, 0], [565.0, 265.0, 0], [775.0, 205.0, 0],
+            [1020.0, 305.0, 0], [1065.0, 305.0, 0], [1305.0, 232.0, 0],
+            [1525.0, 172.0, 0], [1565.0, 172.0, 0], [1770.0, 295.0, 0],
+            [1965.0, 185.0, 0], [2150.0, 168.0, 0],
+        ],
+    ];
+}
+
+function startLevel(array $prev, int $lvlNum): array {
+    $lvl = buildLevel($lvlNum);
+    return [
+        'mode'       => 'playing', // playing | victory | gameover
+        'level'      => $lvlNum,
+        'levelName'  => $lvl['name'],
+        'levelW'     => $lvl['w'],
+        'goal'       => $lvl['goal'],
+        'solids'     => $lvl['solids'],
+        'movers'     => $lvl['movers'],
+        'springs'    => $lvl['springs'],
+        'enemies'    => $lvl['enemies'],
+        'coins'      => $lvl['coins'],
+        'spawn'      => $lvl['spawn'],
+        'px'         => $lvl['spawn'][0],
+        'py'         => $lvl['spawn'][1],
+        'vx'         => 0.0,
+        'vy'         => 0.0,
+        'facing'     => 1,
+        'onGround'   => false,
+        'coyote'     => 0.0,
+        'jumpBuf'    => 0.0,
+        'jumpsLeft'  => 2,
+        'prevJump'   => 0,
+        'camX'       => 0.0,
+        'time'       => $prev['time'] ?? 0.0,
+        'score'      => $prev['score'] ?? 0,
+        'lives'      => $prev['lives'] ?? 3,
+        'invuln'     => 0.4,
+        'shake'      => 0.0,
+        'particles'  => [],
+        'popups'     => [],
+        'banner'     => 1.7,
+        'saved'      => false,
+    ];
+}
+
+function addParts(array &$s, float $x, float $y, string $col, int $n = 10): void {
+    for ($i = 0; $i < $n; $i++) {
+        $a = mt_rand(0, 628) / 100.0;
+        $sp = mt_rand(55, 230);
+        $life = 0.22 + mt_rand(0, 28) / 100.0;
+        $s['particles'][] = [$x, $y, cos($a) * $sp, sin($a) * $sp - 40.0, $life, $life, $col];
+    }
+}
+
+$action = (string)($_GET['action'] ?? 'tick');
+
+if ($action === 'scores') {
+    $pdo = openDb();
+    echo json_encode(['scores' => getRuns($pdo)]);
+    exit;
+}
+
+if ($action === 'save_score') {
+    $pdo = openDb();
+    $name = strtoupper(preg_replace('/[^A-Za-z0-9_\-]/', '', (string)($_GET['name'] ?? 'RUNNER')));
+    $name = substr($name === '' ? 'RUNNER' : $name, 0, 10);
+    $st = is_file(STATE_FILE) ? @unserialize((string)@file_get_contents(STATE_FILE)) : null;
+    if (is_array($st) && empty($st['saved']) && ($st['score'] ?? 0) > 0) {
+        $ins = $pdo->prepare('INSERT INTO runs (name, score, time_ms, level) VALUES (?, ?, ?, ?)');
+        $ins->execute([$name, (int)$st['score'], (int)round($st['time'] * 1000.0), (int)$st['level']]);
+        $st['saved'] = true;
+        @file_put_contents(STATE_FILE, serialize($st));
+    }
+    echo json_encode(['ok' => true, 'scores' => getRuns($pdo)]);
+    exit;
+}
+
+$reset = (int)($_GET['reset'] ?? 0);
+$s = null;
+if (!$reset && is_file(STATE_FILE)) {
+    $loaded = @unserialize((string)@file_get_contents(STATE_FILE));
+    if (is_array($loaded) && isset($loaded['solids'])) {
+        $s = $loaded;
+    }
+}
+if ($s === null) {
+    $s = startLevel(['score' => 0, 'lives' => 3, 'time' => 0.0], 1);
+}
+
+$dt   = max(0.004, min(0.04, (float)($_GET['dt'] ?? 0.016)));
+$left = (int)($_GET['l'] ?? 0);
+$right= (int)($_GET['r'] ?? 0);
+$jump = (int)($_GET['j'] ?? 0);
+$sounds = [];
+
+if ($s['mode'] === 'playing') {
+    $s['time'] += $dt;
+    $s['invuln'] = max(0.0, $s['invuln'] - $dt);
+    $s['shake']  = max(0.0, $s['shake'] - $dt * 26.0);
+    $s['banner'] = max(0.0, $s['banner'] - $dt);
+
+    // 1. Update moving platforms and compute their frame delta (dx, dy)
+    $moverDeltas = [];
+    foreach ($s['movers'] as $mi => &$m) {
+        $oldX = $m[0]; $oldY = $m[1];
+        $m[9] += $dt * $m[8];
+        $u = 0.5 - 0.5 * cos($m[9]);
+        $m[0] = $m[4] + ($m[6] - $m[4]) * $u;
+        $m[1] = $m[5] + ($m[7] - $m[5]) * $u;
+        $moverDeltas[$mi] = [$m[0] - $oldX, $m[1] - $oldY];
+    }
+    unset($m);
+
+    // 2. Horizontal movement with crisp acceleration & friction
+    $inp = ($right ? 1.0 : 0.0) - ($left ? 1.0 : 0.0);
+    if ($inp !== 0.0) {
+        $s['facing'] = $inp > 0 ? 1 : -1;
+        $accel = $s['onGround'] ? 2100.0 : 1450.0;
+        $s['vx'] += $inp * $accel * $dt;
+        $s['vx'] = max(-RUN_SPEED, min(RUN_SPEED, $s['vx']));
+    } else {
+        $fric = $s['onGround'] ? 2200.0 : 450.0;
+        if (abs($s['vx']) <= $fric * $dt) $s['vx'] = 0.0;
+        else $s['vx'] -= ($s['vx'] > 0 ? 1.0 : -1.0) * $fric * $dt;
+    }
+
+    // 3. Coyote time, jump buffering & double jump
+    $jumpJustPressed = ($jump === 1 && $s['prevJump'] === 0);
+    $s['prevJump'] = $jump;
+    if ($jumpJustPressed) $s['jumpBuf'] = 0.12;
+    else $s['jumpBuf'] = max(0.0, $s['jumpBuf'] - $dt);
+
+    if ($s['onGround']) {
+        $s['coyote'] = 0.11;
+        $s['jumpsLeft'] = 2;
+    } else {
+        $s['coyote'] = max(0.0, $s['coyote'] - $dt);
+    }
+
+    if ($s['jumpBuf'] > 0.0) {
+        if ($s['coyote'] > 0.0) {
+            $s['vy'] = JUMP_VEL;
+            $s['onGround'] = false;
+            $s['coyote'] = 0.0;
+            $s['jumpBuf'] = 0.0;
+            $s['jumpsLeft'] = 1;
+            addParts($s, $s['px'] + PW * 0.5, $s['py'] + PH, '#fb923c', 6);
+            $sounds[] = 'jump';
+        } elseif ($s['jumpsLeft'] > 0) {
+            $s['vy'] = DOUBLE_JUMP_VEL;
+            $s['jumpBuf'] = 0.0;
+            $s['jumpsLeft'] = 0;
+            addParts($s, $s['px'] + PW * 0.5, $s['py'] + PH, '#34d399', 10);
+            $sounds[] = 'double_jump';
+        }
+    }
+    // Variable jump height if jump button released early
+    if (!$jump && $s['vy'] < -220.0) {
+        $s['vy'] *= 0.86;
+    }
+
+    $s['vy'] = min(860.0, $s['vy'] + GRAVITY * $dt);
+
+    // Build combined solid boxes for AABB collision
+    $boxes = [];
+    foreach ($s['solids'] as $b) {
+        if ($b[4] === 0) $boxes[] = [$b[0], $b[1], $b[2], $b[3], -1];
+    }
+    foreach ($s['movers'] as $mi => $m) {
+        $boxes[] = [$m[0], $m[1], $m[2], $m[3], $mi];
+    }
+
+    // 4. Horizontal AABB resolution
+    $s['px'] += $s['vx'] * $dt;
+    $s['px'] = max(0.0, min($s['levelW'] - PW, $s['px']));
+    foreach ($boxes as $b) {
+        if ($s['px'] + PW > $b[0] && $s['px'] < $b[0] + $b[2] && $s['py'] + PH > $b[1] + 2 && $s['py'] < $b[1] + $b[3] - 2) {
+            if ($s['vx'] > 0) $s['px'] = $b[0] - PW;
+            elseif ($s['vx'] < 0) $s['px'] = $b[0] + $b[2];
+            $s['vx'] = 0.0;
+        }
+    }
+
+    // 5. Vertical AABB resolution + moving platform carry
+    $s['py'] += $s['vy'] * $dt;
+    $s['onGround'] = false;
+    foreach ($boxes as $b) {
+        if ($s['px'] + PW - 2 > $b[0] && $s['px'] + 2 < $b[0] + $b[2] && $s['py'] + PH > $b[1] && $s['py'] < $b[1] + $b[3]) {
+            if ($s['vy'] >= 0) {
+                $s['py'] = $b[1] - PH;
+                $s['vy'] = 0.0;
+                $s['onGround'] = true;
+                if ($b[4] >= 0) {
+                    $s['px'] += $moverDeltas[$b[4]][0];
+                    $s['py'] += $moverDeltas[$b[4]][1];
+                }
+            } else {
+                $s['py'] = $b[1] + $b[3];
+                $s['vy'] = 0.0;
+            }
+        }
+    }
+
+    // 6. Bounce springs
+    foreach ($s['springs'] as $sp) {
+        if ($s['px'] + PW > $sp[0] - 4 && $s['px'] < $sp[0] + 32 && $s['py'] + PH >= $sp[1] - 4 && $s['py'] + PH <= $sp[1] + 18 && $s['vy'] >= -50) {
+            $s['vy'] = SPRING_VEL;
+            $s['onGround'] = false;
+            $s['jumpsLeft'] = 1;
+            addParts($s, $sp[0] + 14, $sp[1], '#38bdf8', 14);
+            $sounds[] = 'spring';
+        }
+    }
+
+    // 7. Collect spinning Ferric gears
+    foreach ($s['coins'] as &$c) {
+        if ($c[2]) continue;
+        $dx = ($s['px'] + PW * 0.5) - $c[0];
+        $dy = ($s['py'] + PH * 0.5) - $c[1];
+        if ($dx * $dx + $dy * $dy < 26.0 * 26.0) {
+            $c[2] = 1;
+            $s['score'] += 100;
+            addParts($s, $c[0], $c[1], '#fbbf24', 10);
+            $s['popups'][] = [$c[0], $c[1] - 10.0, '+100', 0.65];
+            $sounds[] = 'coin';
+        }
+    }
+    unset($c);
+
+    // 8. Patrolling enemies (stomp from above, or hurt from side!)
+    $hurt = false;
+    foreach ($s['enemies'] as &$en) {
+        if (!$en[5]) continue;
+        $en[0] += $en[4] * $dt;
+        if ($en[0] < $en[2]) { $en[0] = $en[2]; $en[4] = abs($en[4]); }
+        if ($en[0] > $en[3]) { $en[0] = $en[3]; $en[4] = -abs($en[4]); }
+
+        // AABB against player (enemy is 28x28)
+        if ($s['px'] + PW > $en[0] && $s['px'] < $en[0] + 28 && $s['py'] + PH > $en[1] && $s['py'] < $en[1] + 28) {
+            if ($s['vy'] > 40.0 && ($s['py'] + PH - $s['vy'] * $dt) <= $en[1] + 14.0) {
+                // Stomp!
+                $en[5] = 0;
+                $s['vy'] = -430.0;
+                $s['jumpsLeft'] = 1;
+                $s['score'] += 150;
+                $s['shake'] = 5.0;
+                addParts($s, $en[0] + 14, $en[1] + 14, '#f43f5e', 18);
+                $s['popups'][] = [$en[0] + 14, $en[1], 'STOMP +150', 0.75];
+                $sounds[] = 'stomp';
+            } elseif ($s['invuln'] <= 0.0) {
+                $hurt = true;
+            }
+        }
+    }
+    unset($en);
+
+    // 9. Lava / pit hazard
+    if ($s['py'] > VIEW_H + 35) {
+        $hurt = true;
+    } else {
+        foreach ($s['solids'] as $b) {
+            if ($b[4] !== 1) continue;
+            if ($s['px'] + PW - 4 > $b[0] && $s['px'] + 4 < $b[0] + $b[2] && $s['py'] + PH > $b[1] + 6 && $s['py'] < $b[1] + $b[3]) {
+                $hurt = true;
+                break;
+            }
+        }
+    }
+
+    if ($hurt) {
+        $s['lives']--;
+        $s['shake'] = 10.0;
+        addParts($s, $s['px'] + PW * 0.5, $s['py'] + PH * 0.5, '#f97316', 24);
+        $sounds[] = 'player_hit';
+        if ($s['lives'] <= 0) {
+            $s['mode'] = 'gameover';
+            $sounds[] = 'gameover';
+        } else {
+            $s['px'] = $s['spawn'][0];
+            $s['py'] = $s['spawn'][1];
+            $s['vx'] = 0.0; $s['vy'] = 0.0;
+            $s['invuln'] = 1.4;
+        }
+    }
+
+    // 10. Goal portal reached -> next level or victory!
+    $gx = $s['goal'][0]; $gy = $s['goal'][1];
+    if ($s['px'] + PW > $gx - 12 && $s['px'] < $gx + 34 && $s['py'] + PH > $gy - 10 && $s['py'] < $gy + 76) {
+        $s['score'] += 400;
+        $sounds[] = 'win';
+        if ($s['level'] < 3) {
+            $s = startLevel($s, $s['level'] + 1);
+            $s['popups'][] = [$s['px'] + 40, $s['py'] - 20, 'LEVEL CLEAR +400!', 1.2];
+        } else {
+            $s['mode'] = 'victory';
+            $s['score'] += max(0, (int)round(500 - $s['time'] * 5));
+        }
+    }
+
+    // Smooth camera follow
+    $targetCam = max(0.0, min($s['levelW'] - VIEW_W, $s['px'] - VIEW_W * 0.38));
+    $s['camX'] += ($targetCam - $s['camX']) * min(1.0, $dt * 9.5);
+}
+
+// Particles & popups
+$nextP = [];
+foreach ($s['particles'] as $p) {
+    $l = $p[4] - $dt;
+    if ($l <= 0.0) continue;
+    $nextP[] = [$p[0] + $p[2] * $dt, $p[1] + $p[3] * $dt, $p[2] * 0.96, $p[3] + 460.0 * $dt, $l, $p[5], $p[6]];
+}
+$s['particles'] = $nextP;
+
+$nextPop = [];
+foreach ($s['popups'] as $pop) {
+    $l = $pop[3] - $dt;
+    if ($l <= 0.0) continue;
+    $nextPop[] = [$pop[0], $pop[1] - 34.0 * $dt, $pop[2], $l];
+}
+$s['popups'] = $nextPop;
+
+@file_put_contents(STATE_FILE, serialize($s));
+
+echo json_encode([
+    'mode'      => $s['mode'],
+    'level'     => $s['level'],
+    'levelName' => $s['levelName'],
+    'score'     => $s['score'],
+    'lives'     => $s['lives'],
+    'time'      => round($s['time'], 2),
+    'camX'      => round($s['camX'], 1),
+    'px'        => round($s['px'], 1),
+    'py'        => round($s['py'], 1),
+    'vx'        => round($s['vx'], 1),
+    'vy'        => round($s['vy'], 1),
+    'facing'    => $s['facing'],
+    'onGround'  => $s['onGround'],
+    'invuln'    => round($s['invuln'], 2),
+    'shake'     => round($s['shake'], 2),
+    'banner'    => round($s['banner'], 2),
+    'goal'      => $s['goal'],
+    'solids'    => $s['solids'],
+    'movers'    => array_map(static fn($m) => [round($m[0], 1), round($m[1], 1), $m[2], $m[3]], $s['movers']),
+    'springs'   => $s['springs'],
+    'enemies'   => array_values(array_map(
+        static fn($e) => [round($e[0], 1), round($e[1], 1), $e[4] >= 0 ? 1 : -1],
+        array_filter($s['enemies'], static fn($e) => $e[5] === 1)
+    )),
+    'coins'     => array_values(array_map(
+        static fn($c) => [$c[0], $c[1]],
+        array_filter($s['coins'], static fn($c) => $c[2] === 0)
+    )),
+    'particles' => array_map(static fn($p) => [round($p[0], 1), round($p[1], 1), round($p[4] / $p[5], 2), $p[6]], $s['particles']),
+    'popups'    => array_map(static fn($p) => [round($p[0], 1), round($p[1], 1), $p[2], round($p[3], 2)], $s['popups']),
+    'sounds'    => $sounds,
+    'saved'     => $s['saved'],
+    'scores'    => ($s['mode'] === 'gameover' || $s['mode'] === 'victory') ? getRuns(openDb()) : null,
+]);

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Try FerricPHP Live in Your Browser (WebAssembly)</title>
-  <meta name="description" content="Run WordPress, MediaWiki, phpinfo(), and arbitrary PHP 8.5 code 100% client-side inside your browser via FerricPHP WebAssembly." />
+  <meta name="description" content="Run a real-time 60 FPS 3D WebGL2 renderer, Space Invaders, 2D Platformer, php-server WebSockets, real WordPress &amp; MediaWiki, phpinfo(), and arbitrary PHP 8.5 code 100% client-side in your browser via ferricphp.wasm." />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="icon" href="favicon.ico" sizes="any" />
   <link rel="stylesheet" href="styles.css" />
@@ -19,8 +19,8 @@
       <nav class="nav-links">
         <a href="index.html">← Benchmarks &amp; Overview</a>
         <a href="webservers.html">Web Servers</a>
-        <a class="active" href="try.html">Try in Browser (WASM)</a>
         <a href="https://github.com/FerricPHP/FerricPHP" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-primary btn-sm" href="try.html">Try WordPress, MediaWiki, WebGL, Games, WebSockets!</a>
       </nav>
     </div>
   </header>
@@ -29,12 +29,11 @@
     <div class="wrap">
       <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;">
         <strong>FerricPHP — Live Client-Side PHP 8.5 in WebAssembly (Zero Backend Server)</strong>
-        <span class="pill pill-green" id="wasm-pill">ferricphp.wasm</span>
+        <span class="pill pill-green" id="wasm-pill">ferricphp.wasm • OPcache ON</span>
       </div>
       <p>
-        Your browser downloads FerricPHP's stripped, size-optimised <code>ferricphp.wasm</code> binary (Rust PHP 8.5 VM +
-        bundled SQLite3, PCRE2, libxml2/DOM, zlib, OPcache). Pick an app below — a local Service Worker routes iframe
-        requests straight into the WASM Web Worker and renders real WordPress, MediaWiki, or your own PHP right here.
+        One stripped <code>ferricphp.wasm</code> binary (Rust PHP 8.5 VM + bundled SQLite3, PCRE2, libxml2/DOM, zlib, OPcache) runs everything below right inside your browser on static GitHub Pages —
+        from 60 FPS <strong>PHP → WebGL2 3D</strong>, playable arcade games &amp; <code>php-server</code> WebSockets, to full <strong>WordPress</strong>, <strong>MediaWiki</strong>, and an interactive PHP editor.
       </p>
     </div>
   </div>
@@ -42,7 +41,19 @@
   <div class="try-controls">
     <div class="wrap try-controls-row">
       <div class="app-buttons">
-        <button class="app-btn active" data-app="wordpress">
+        <button class="app-btn active" data-app="webgl3d">
+          🧊 3D WebGL <span class="sub">PHP→GL2</span>
+        </button>
+        <button class="app-btn" data-app="invaders">
+          👾 Space Invaders <span class="sub">SQLite</span>
+        </button>
+        <button class="app-btn" data-app="platformer">
+          🕹️ 2D Platformer <span class="sub">SQLite</span>
+        </button>
+        <button class="app-btn" data-app="ws">
+          ⚡ WebSockets <span class="sub">php-server</span>
+        </button>
+        <button class="app-btn" data-app="wordpress">
           WordPress <span class="sub">SQLite</span>
         </button>
         <button class="app-btn" data-app="mediawiki">
@@ -52,21 +63,413 @@
           phpinfo() <span class="sub">instant</span>
         </button>
         <button class="app-btn" data-app="playground">
-          PHP Playground <span class="sub">live editor</span>
+          Playground <span class="sub">editor</span>
         </button>
       </div>
       <div class="status-bar">
         <span class="status-dot" id="status-dot"></span>
         <span id="status-text">Initializing WASM engine…</span>
         <span class="pill pill-blue" id="render-time">—</span>
+        <button class="btn btn-secondary btn-sm" id="btn-mute" title="Toggle retro audio">🔊 Sound</button>
         <button class="btn btn-secondary btn-sm" id="toggle-log">Console</button>
       </div>
     </div>
   </div>
 
   <main class="try-main">
-    <!-- App iframe view (WordPress / MediaWiki / phpinfo) -->
-    <div class="viewport-wrap" id="app-viewport">
+    <!-- Shared boot banner until ferricphp.wasm is warm -->
+    <div class="card" id="wasm-boot-banner" style="display:flex; align-items:center; gap:14px; padding:16px 20px;">
+      <div class="spinner" style="flex-shrink:0;"></div>
+      <div>
+        <strong id="boot-title">Downloading &amp; pre-warming ferricphp.wasm…</strong>
+        <div id="boot-detail" style="color:var(--muted); font-size:0.88rem;">
+          Compiling the stripped Rust PHP 8.5 engine + SQLite3 + OPcache once; switching between all 8 live demos is instant.
+        </div>
+      </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- TAB 1: PHP -> WASM -> WEBGL2 3D RENDERER                            -->
+    <!-- =================================================================== -->
+    <section class="demo-panel active" id="panel-webgl3d" style="padding:0; border:0;">
+      <div class="demo-layout">
+        <div class="stage-card">
+          <div class="stage-bar">
+            <div class="hud-strip">
+              <span class="hud-chip good">FPS: <strong id="gl-fps">—</strong></span>
+              <span class="hud-chip rust">PHP 8.5 frame: <strong id="gl-php-ms">—</strong></span>
+              <span class="hud-chip blue">Geometry: <strong id="gl-tris">—</strong></span>
+              <span class="hud-chip">Binary stream: <strong id="gl-bytes">—</strong></span>
+            </div>
+            <span style="font-size:0.78rem; color:var(--dim); font-family:var(--mono);">Drag to orbit • Scroll to zoom</span>
+          </div>
+          <div class="stage-canvas-wrap">
+            <canvas id="webgl-canvas" class="webgl-stage"></canvas>
+            <div id="webgl-fallback" style="display:none; position:absolute; inset:0; align-items:center; justify-content:center; padding:24px; text-align:center; color:var(--muted);">
+              WebGL2 is unavailable in this browser context. Try Space Invaders, 2D Platformer, WebSockets, or WordPress above!
+            </div>
+          </div>
+        </div>
+
+        <div class="side-stack">
+          <div class="side-card">
+            <h3>3D Scene (Generated in PHP)</h3>
+            <div class="scene-pills">
+              <button class="scene-btn active" data-gl-scene="torus">🍩 Ferric Torus Knot</button>
+              <button class="scene-btn" data-gl-scene="ocean">🌊 Cyber Wave Ocean</button>
+              <button class="scene-btn" data-gl-scene="galaxy">🌌 3D N-Body Galaxy</button>
+              <button class="scene-btn" data-gl-scene="dna">🧬 DNA Double Helix</button>
+            </div>
+
+            <div class="control-row">
+              <label for="gl-detail">PHP Mesh Detail</label>
+              <select id="gl-detail">
+                <option value="1">Low (Ultra-Fast)</option>
+                <option value="2" selected>Medium (Balanced)</option>
+                <option value="3">High (Dense)</option>
+              </select>
+            </div>
+            <div class="control-row">
+              <label for="gl-morph">Wave / Gravity Factor</label>
+              <input type="range" id="gl-morph" min="0.2" max="2.0" step="0.05" value="1.0" />
+            </div>
+            <div class="control-row">
+              <label for="gl-wireframe">Wireframe Overlay</label>
+              <input type="checkbox" id="gl-wireframe" />
+            </div>
+            <div class="control-row" style="margin-bottom:0;">
+              <label for="gl-autospin">Auto-Orbit Camera</label>
+              <input type="checkbox" id="gl-autospin" checked />
+            </div>
+          </div>
+
+          <div class="side-card">
+            <h3>PHP Frame Time (ms) • 16.6ms line</h3>
+            <canvas id="webgl-sparkline" width="286" height="68" style="width:100%; height:68px; border-radius:6px; border:1px solid var(--border); display:block;"></canvas>
+            <p style="margin:10px 0 0; font-size:0.81rem; color:var(--muted); line-height:1.48;">
+              Every frame, PHP 8.5 computes vertices, surface normals, orbiting cubes, lights, or Newtonian N-body gravity, packs raw IEEE-754 floats via <code>pack('f*', ...)</code>, and transfers the <code>ArrayBuffer</code> zero-copy to WebGL2.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div class="php-err" id="gl-php-error"></div>
+
+      <details class="php-drawer">
+        <summary>
+          <span>⚡ Inspect &amp; Live-Edit PHP 8.5 3D Engine (<code>site/demos/webgl3d-php.txt</code>)</span>
+          <span class="pill pill-blue">Click to expand &amp; hot-reload</span>
+        </summary>
+        <div class="php-drawer-body">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;">
+            <span style="font-size:0.84rem; color:var(--muted);">
+              Try changing <code>$p = 2.0; $q = 3.0;</code> to <code>$p = 3.0; $q = 5.0;</code> or tweaking RGB colors, then hit Hot-Reload!
+            </span>
+            <div style="display:flex; gap:8px;">
+              <button class="btn btn-secondary btn-sm" id="gl-reset-php">Reset</button>
+              <button class="btn btn-primary btn-sm" id="gl-apply-php">▶ Hot-Reload PHP</button>
+            </div>
+          </div>
+          <textarea id="gl-php-editor" spellcheck="false"></textarea>
+        </div>
+      </details>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 2: FERRIC INVADERS (SPACE INVADERS IN PHP 8.5 + SQLITE3)        -->
+    <!-- =================================================================== -->
+    <section class="demo-panel" id="panel-invaders" style="padding:0; border:0;">
+      <div class="demo-layout">
+        <div class="stage-card">
+          <div class="stage-bar">
+            <div class="hud-strip">
+              <span class="hud-chip rust">Score: <strong id="inv-score">0</strong></span>
+              <span class="hud-chip blue"><strong id="inv-wave">Wave 1</strong></span>
+              <span class="hud-chip good">Lives: <strong id="inv-lives">♥♥♥</strong></span>
+              <span class="hud-chip">PHP tick: <strong id="inv-php-ms">—</strong></span>
+              <span class="hud-chip"><strong id="inv-fps">—</strong></span>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="inv-restart">↻ New Game (R)</button>
+          </div>
+
+          <div class="stage-canvas-wrap">
+            <canvas id="inv-canvas" class="arcade-stage" width="800" height="540"></canvas>
+          </div>
+
+          <div class="score-save-bar" id="inv-save-wrap">
+            <strong style="font-size:0.86rem; color:#6ee7b7;">Save High Score to WASM SQLite3:</strong>
+            <input type="text" id="inv-name" maxlength="10" value="FERRIC" placeholder="CALLSIGN" />
+            <button class="btn btn-primary btn-sm" id="inv-save-btn">Save to SQLite3</button>
+          </div>
+
+          <div class="touch-pad">
+            <div style="display:flex; gap:8px;">
+              <button class="pad-btn" id="inv-btn-left">◀ LEFT</button>
+              <button class="pad-btn" id="inv-btn-right">RIGHT ▶</button>
+            </div>
+            <span style="font-size:0.8rem; color:var(--dim); font-family:var(--mono);">Keys: ←/→ or A/D • Space to fire • R restart</span>
+            <button class="pad-btn" id="inv-btn-fire" style="border-color:var(--rust); color:#fed7aa;">🔥 FIRE</button>
+          </div>
+        </div>
+
+        <div class="side-stack">
+          <div class="side-card">
+            <h3>SQLite3 Leaderboard (in WASM)</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th class="num">#</th><th>Pilot</th><th class="num">Score</th><th class="num">Wave</th></tr>
+                </thead>
+                <tbody id="inv-scores-body"></tbody>
+              </table>
+            </div>
+            <p style="margin:10px 0 0; font-size:0.8rem; color:var(--muted);">
+              Queried directly from <code>PDO('sqlite:/tmp/ferric_invaders_scores.sqlite')</code> inside <code>ferricphp.wasm</code>.
+            </p>
+          </div>
+
+          <div class="side-card">
+            <h3>100% PHP 8.5 Game Loop</h3>
+            <ul style="margin:0; padding-left:18px; color:var(--muted); font-size:0.83rem; line-height:1.55;">
+              <li>55 animated invaders with classic accelerating march cadence</li>
+              <li>Mystery UFO bonus saucer (150–300 pts)</li>
+              <li>4 bunkers = <strong>160 destructible shield blocks</strong></li>
+              <li>Collision detection, particles &amp; AI computed in PHP every tick</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="php-err" id="inv-php-error"></div>
+
+      <details class="php-drawer">
+        <summary>
+          <span>👾 Inspect &amp; Live-Edit PHP 8.5 Space Invaders Engine (<code>site/demos/invaders-php.txt</code>)</span>
+          <span class="pill pill-blue">Click to mod live</span>
+        </summary>
+        <div class="php-drawer-body">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;">
+            <span style="font-size:0.84rem; color:var(--muted);">
+              Try lowering <code>FIRE_COOLDOWN = 0.06;</code> for rapid-fire laser cannon, then hit Hot-Reload!
+            </span>
+            <div style="display:flex; gap:8px;">
+              <button class="btn btn-secondary btn-sm" id="inv-reset-php">Reset</button>
+              <button class="btn btn-primary btn-sm" id="inv-apply-php">▶ Hot-Reload PHP</button>
+            </div>
+          </div>
+          <textarea id="inv-php-editor" spellcheck="false"></textarea>
+        </div>
+      </details>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 3: RUSTY JUMP (2D SIDE-SCROLLING PLATFORMER IN PHP 8.5)         -->
+    <!-- =================================================================== -->
+    <section class="demo-panel" id="panel-platformer" style="padding:0; border:0;">
+      <div class="demo-layout">
+        <div class="stage-card">
+          <div class="stage-bar">
+            <div class="hud-strip">
+              <span class="hud-chip rust">Score: <strong id="plat-score">0</strong></span>
+              <span class="hud-chip blue"><strong id="plat-level">1 · Iron Foundry</strong></span>
+              <span class="hud-chip good">Lives: <strong id="plat-lives">♥♥♥</strong></span>
+              <span class="hud-chip">Time: <strong id="plat-time">0.0s</strong></span>
+              <span class="hud-chip">PHP tick: <strong id="plat-php-ms">—</strong></span>
+              <span class="hud-chip"><strong id="plat-fps">—</strong></span>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="plat-restart">↻ Restart Run (R)</button>
+          </div>
+
+          <div class="stage-canvas-wrap">
+            <canvas id="plat-canvas" class="arcade-stage" width="800" height="480"></canvas>
+          </div>
+
+          <div class="score-save-bar" id="plat-save-wrap">
+            <strong style="font-size:0.86rem; color:#6ee7b7;">Save Speedrun to WASM SQLite3:</strong>
+            <input type="text" id="plat-name" maxlength="10" value="RUNNER" placeholder="NAME" />
+            <button class="btn btn-primary btn-sm" id="plat-save-btn">Save Run</button>
+          </div>
+
+          <div class="touch-pad">
+            <div style="display:flex; gap:8px;">
+              <button class="pad-btn" id="plat-btn-left">◀ LEFT</button>
+              <button class="pad-btn" id="plat-btn-right">RIGHT ▶</button>
+            </div>
+            <span style="font-size:0.8rem; color:var(--dim); font-family:var(--mono);">←/→ Move • Space/↑ Jump + Double-Jump • Stomp red bugs!</span>
+            <button class="pad-btn" id="plat-btn-jump" style="border-color:var(--green); color:#6ee7b7;">⬆ JUMP</button>
+          </div>
+        </div>
+
+        <div class="side-stack">
+          <div class="side-card">
+            <h3>SQLite3 Speedrun Board</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th class="num">#</th><th>Runner</th><th class="num">Score</th><th class="num">Time</th></tr>
+                </thead>
+                <tbody id="plat-scores-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="side-card">
+            <h3>PHP 8.5 Platformer Physics</h3>
+            <ul style="margin:0; padding-left:18px; color:var(--muted); font-size:0.83rem; line-height:1.55;">
+              <li><strong>3 hand-crafted levels</strong> (Iron Foundry, Opcache Skybridge, Zero-Unsafe Citadel)</li>
+              <li>Coyote time, jump buffering, variable jump &amp; double-jump</li>
+              <li>Moving platforms that carry player momentum</li>
+              <li>Bounce springs, spinning Ferric gears &amp; stompable bug enemies</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="php-err" id="plat-php-error"></div>
+
+      <details class="php-drawer">
+        <summary>
+          <span>🕹️ Inspect &amp; Live-Edit PHP 8.5 Platformer Engine (<code>site/demos/platformer-php.txt</code>)</span>
+          <span class="pill pill-blue">Click to mod physics</span>
+        </summary>
+        <div class="php-drawer-body">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;">
+            <span style="font-size:0.84rem; color:var(--muted);">
+              Try moon gravity (<code>GRAVITY = 750.0;</code>) or turbo run speed (<code>RUN_SPEED = 450.0;</code>) and Hot-Reload!
+            </span>
+            <div style="display:flex; gap:8px;">
+              <button class="btn btn-secondary btn-sm" id="plat-reset-php">Reset</button>
+              <button class="btn btn-primary btn-sm" id="plat-apply-php">▶ Hot-Reload PHP</button>
+            </div>
+          </div>
+          <textarea id="plat-php-editor" spellcheck="false"></textarea>
+        </div>
+      </details>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 4: PHP-SERVER WEBSOCKETS SANDBOX (PERSISTENT + PER-EVENT)       -->
+    <!-- =================================================================== -->
+    <section class="demo-panel" id="panel-ws" style="padding:0; border:0;">
+      <div class="card" style="padding:14px 18px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
+        <div style="max-width:780px;">
+          <strong style="color:#6ee7b7;">Why this works on static GitHub Pages:</strong>
+          <span style="color:var(--muted); font-size:0.88rem;">
+            GitHub Pages has no backend server, so we shimmed <code>php-server</code>'s exact <code>php_server_ws_*</code> API inside <code>ferricphp.wasm</code>.
+            Every open, message, room switch, and HTTP <code>announce.php</code> broadcast executes real PHP 8.5 locally!
+            Run <code>php-server -t site_demo_ws</code> locally for real Tokio+Hyper RFC 6455 WebSockets (10,000+ idle sockets = 0 PHP threads).
+          </span>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="hud-chip rust">Last PHP event: <strong id="ws-php-ms">—</strong></span>
+          <button class="btn btn-secondary btn-sm" id="ws-reset-btn">↻ Reset Sockets</button>
+        </div>
+      </div>
+
+      <div class="ws-clients-grid">
+        <div class="ws-box">
+          <div class="ws-box-head">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <strong>Client #1 · Alice</strong>
+              <span class="pill pill-green" id="ws-c1-status">Connecting…</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; font-size:0.82rem;">
+              <span id="ws-c1-users" style="color:var(--muted); font-family:var(--mono);"></span>
+              <select id="ws-c1-room" style="background:var(--bg);color:var(--text);border:1px solid var(--border-hi);border-radius:6px;padding:3px 7px;font-family:var(--mono);font-size:0.78rem;">
+                <option value="lobby">#lobby</option>
+                <option value="rust">#rust</option>
+                <option value="webgl">#webgl</option>
+              </select>
+            </div>
+          </div>
+          <div class="ws-log" id="ws-c1-log"></div>
+          <div class="ws-input-row">
+            <input type="text" id="ws-c1-input" placeholder="Message as Alice (Persistent ws/chat.php)…" />
+            <button class="btn btn-primary btn-sm" id="ws-c1-send">Send</button>
+          </div>
+        </div>
+
+        <div class="ws-box">
+          <div class="ws-box-head">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <strong>Client #2 · Bob</strong>
+              <span class="pill pill-green" id="ws-c2-status">Connecting…</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; font-size:0.82rem;">
+              <span id="ws-c2-users" style="color:var(--muted); font-family:var(--mono);"></span>
+              <select id="ws-c2-room" style="background:var(--bg);color:var(--text);border:1px solid var(--border-hi);border-radius:6px;padding:3px 7px;font-family:var(--mono);font-size:0.78rem;">
+                <option value="lobby">#lobby</option>
+                <option value="rust">#rust</option>
+                <option value="webgl">#webgl</option>
+              </select>
+            </div>
+          </div>
+          <div class="ws-log" id="ws-c2-log"></div>
+          <div class="ws-input-row">
+            <input type="text" id="ws-c2-input" placeholder="Message as Bob (Switch rooms to test history replay!)…" />
+            <button class="btn btn-primary btn-sm" id="ws-c2-send">Send</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="ws-clients-grid">
+        <div class="ws-box">
+          <div class="ws-box-head">
+            <strong>📢 Ordinary HTTP Page → <code>announce.php</code></strong>
+            <span class="pill pill-rust">php_server_ws_publish('all', ...)</span>
+          </div>
+          <div style="padding:12px 14px; color:var(--muted); font-size:0.85rem;">
+            In <code>php-server</code>, <strong>any regular HTTP PHP script</strong> (a webhook, cron job, or admin form) can broadcast straight into active WebSocket rooms without Redis or a separate WS daemon! Also syncs across browser tabs via <code>BroadcastChannel</code>.
+          </div>
+          <div class="ws-input-row" style="margin-top:auto;">
+            <input type="text" id="ws-announce-input" placeholder="System announcement to all rooms…" value="🚀 Release v8.5 deployed via php-server!" />
+            <button class="btn btn-primary btn-sm" id="ws-announce-btn">POST announce.php</button>
+          </div>
+        </div>
+
+        <div class="ws-box">
+          <div class="ws-box-head">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <strong>Per-Event Clean-VM Mode · <code>ws/echo.php</code></strong>
+              <span class="pill pill-blue" id="ws-echo-status">Connecting…</span>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="ws-echo-reopen">Reconnect</button>
+          </div>
+          <div class="ws-log" id="ws-echo-log" style="height:130px;"></div>
+          <div class="ws-input-row">
+            <input type="text" id="ws-echo-input" placeholder="Send text (or 'bye' for server close 1000)…" />
+            <button class="btn btn-primary btn-sm" id="ws-echo-send">Send</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="ws-clients-grid">
+        <div class="ws-box">
+          <div class="ws-box-head">
+            <strong>Exact <code>php-server</code> PHP Handler Code</strong>
+            <div class="tabs">
+              <button class="tab active" data-ws-code="chat">ws/chat.php</button>
+              <button class="tab" data-ws-code="echo">ws/echo.php</button>
+              <button class="tab" data-ws-code="announce">announce.php</button>
+            </div>
+          </div>
+          <pre id="ws-code-preview" style="margin:0; padding:12px 14px; background:#090d14; color:#cbd5e1; font-size:0.78rem; line-height:1.5; max-height:260px; overflow:auto;"></pre>
+        </div>
+
+        <div class="ws-box">
+          <div class="ws-box-head">
+            <strong>Live PHP-WASM Event Dispatch Log</strong>
+            <a class="btn btn-secondary btn-sm" href="webservers.html">See Web Server Benchmarks →</a>
+          </div>
+          <pre id="ws-wire-log" style="margin:0; padding:12px 14px; background:#090d14; color:#93c5fd; font-size:0.78rem; line-height:1.55; height:260px; overflow:auto;"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TABS 5-7: APP IFRAME VIEW (WORDPRESS / MEDIAWIKI / PHPINFO)         -->
+    <!-- =================================================================== -->
+    <div class="viewport-wrap" id="app-viewport" style="display:none;">
       <div class="browser-chrome">
         <button class="btn btn-secondary btn-sm" id="btn-back" title="Back">←</button>
         <button class="btn btn-secondary btn-sm" id="btn-reload" title="Reload">↻</button>
@@ -78,14 +481,16 @@
           <div class="spinner"></div>
           <div id="overlay-title" style="font-weight:700; font-size:1.05rem;">Booting ferricphp.wasm…</div>
           <div id="overlay-detail" style="color:var(--muted); font-size:0.88rem; max-width:480px;">
-            Downloading the stripped Rust PHP 8.5 WebAssembly binary and registering the local Service Worker.
+            Downloading the trimmed SQLite bundle and routing requests through the local Service Worker.
           </div>
         </div>
         <iframe id="app-frame" title="WASM PHP rendered output"></iframe>
       </div>
     </div>
 
-    <!-- Interactive PHP Playground view -->
+    <!-- =================================================================== -->
+    <!-- TAB 8: INTERACTIVE PHP PLAYGROUND VIEW                              -->
+    <!-- =================================================================== -->
     <div class="playground-grid" id="playground-viewport" style="display:none;">
       <div class="editor-pane">
         <div class="editor-bar">
@@ -96,7 +501,7 @@
             <button class="btn btn-secondary btn-sm" data-preset="dom">HTML5 DOM + PCRE2</button>
             <button class="btn btn-secondary btn-sm" data-preset="bench">Microbench</button>
           </div>
-          <button class="btn btn-primary btn-sm" id="btn-run-php">▶ Run in WASM</button>
+          <button class="btn btn-primary btn-sm" id="btn-run-php">▶ Run PHP</button>
         </div>
         <textarea id="php-editor" spellcheck="false"></textarea>
       </div>
@@ -113,13 +518,24 @@
     <div class="console-box hidden" id="console-box"></div>
   </main>
 
-  <script>
+  <div class="toast" id="toast"></div>
+
+  <script type="module">
+    import { retroAudio } from './demos/audio.js';
+    import { createWebGL3DDemo } from './demos/webgl3d.js';
+    import { createInvadersDemo } from './demos/invaders.js';
+    import { createPlatformerDemo } from './demos/platformer.js';
+    import { createWsSandboxDemo } from './demos/ws-sandbox.js';
+
     const SCOPE_PATH = new URL('./', window.location.href).pathname.replace(/\/$/, '');
     const MOUNT_PREFIX = `${SCOPE_PATH}/wasm-app/`;
 
     const statusDot = document.getElementById('status-dot');
     const statusText = document.getElementById('status-text');
     const renderTime = document.getElementById('render-time');
+    const bootBanner = document.getElementById('wasm-boot-banner');
+    const bootTitle = document.getElementById('boot-title');
+    const bootDetail = document.getElementById('boot-detail');
     const overlay = document.getElementById('loading-overlay');
     const overlayTitle = document.getElementById('overlay-title');
     const overlayDetail = document.getElementById('overlay-detail');
@@ -130,12 +546,18 @@
     const urlBar = document.getElementById('url-bar');
     const editor = document.getElementById('php-editor');
     const consoleBox = document.getElementById('console-box');
+    const toastEl = document.getElementById('toast');
+    const muteBtn = document.getElementById('btn-mute');
 
     let worker = null;
     let reqSeq = 1;
     const pending = new Map();
     let swReady = false;
-    let activeApp = 'wordpress';
+    let wasmReady = false;
+    let activeApp = 'webgl3d';
+    let toastTimer = 0;
+
+    const VALID_APPS = new Set(['webgl3d', 'invaders', 'platformer', 'ws', 'wordpress', 'mediawiki', 'phpinfo', 'playground']);
 
     const PRESETS = {
       welcome: `<?php
@@ -158,10 +580,10 @@ $pdo = new PDO('sqlite::memory:');
 $pdo->exec('CREATE TABLE bench (name TEXT, ratio REAL)');
 $stmt = $pdo->prepare('INSERT INTO bench VALUES (?, ?)');
 foreach ([
-  ['timing.py scripts (291 total)', 0.978],
-  ['apps/wordpress/home (1st hit)', 0.37],
-  ['apps/wordpress/home (repeat)', 0.99],
-  ['apps/mediawiki/main-page (1st)', 0.88],
+  ['timing.py scripts (291 total)', 0.949],
+  ['apps/wordpress/home (1st hit)', 0.32],
+  ['apps/wordpress/home (repeat)', 0.92],
+  ['apps/mediawiki/main-page (1st)', 0.87],
 ] as $row) {
   $stmt->execute($row);
 }
@@ -204,6 +626,13 @@ echo "</div>";`,
     };
     editor.value = PRESETS.welcome;
 
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+    }
+
     function appendLog(line) {
       consoleBox.textContent += `${line}\n`;
       consoleBox.scrollTop = consoleBox.scrollHeight;
@@ -232,6 +661,30 @@ echo "</div>";`,
       });
     }
 
+    const demoHost = {
+      mountFiles(files) {
+        return callWorker({ type: 'mountFiles', files });
+      },
+      async execScript(script, query = '', method = 'GET', body = null) {
+        const res = await callWorker({ type: 'execScript', script, docroot: '/www/demos', query, method, body });
+        if (renderTime) renderTime.textContent = `${res.elapsed_ms.toFixed(1)} ms`;
+        return res;
+      },
+      toast: showToast,
+    };
+
+    const demos = {
+      webgl3d: createWebGL3DDemo(demoHost),
+      invaders: createInvadersDemo(demoHost),
+      platformer: createPlatformerDemo(demoHost),
+      ws: createWsSandboxDemo(demoHost),
+    };
+    const initedDemos = new Set();
+
+    function stopAllDemos() {
+      for (const d of Object.values(demos)) d.stop();
+    }
+
     function initWorker() {
       worker = new Worker('./php-worker.js');
       worker.onmessage = (ev) => {
@@ -239,6 +692,7 @@ echo "</div>";`,
         if (msg.type === 'status') {
           setStatus(msg.phase === 'ready' ? 'ready' : 'busy', msg.detail);
           overlayDetail.textContent = msg.detail;
+          if (bootDetail) bootDetail.textContent = msg.detail;
           return;
         }
         if (msg.type === 'log') {
@@ -262,7 +716,6 @@ echo "</div>";`,
       try {
         const reg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
         await navigator.serviceWorker.ready;
-        // Wait until this page is controlled (handles first-load hard refresh cleanly).
         if (!navigator.serviceWorker.controller) {
           await new Promise((resolve) => {
             const onCtrl = () => {
@@ -321,22 +774,66 @@ echo "</div>";`,
       hideOverlay();
     }
 
+    async function runPlayground() {
+      setStatus('busy', 'Running PHP in ferricphp.wasm…');
+      try {
+        const res = await callWorker({ type: 'eval', code: editor.value });
+        const html = new TextDecoder().decode(new Uint8Array(res.body));
+        renderTime.textContent = `${res.meta.elapsed_ms.toFixed(1)} ms (${res.meta.status})`;
+        if (res.meta.stderr) appendLog(`[php stderr] ${res.meta.stderr.trim()}`);
+        playgroundFrame.srcdoc = html;
+        setStatus('ready', 'ferricphp.wasm ready');
+      } catch (err) {
+        setStatus('error', err.message);
+        playgroundFrame.srcdoc = `<pre style="color:#b91c1c;padding:16px;">${err.message}</pre>`;
+      }
+    }
+
     async function switchApp(app) {
+      if (!VALID_APPS.has(app)) app = 'webgl3d';
+      stopAllDemos();
       activeApp = app;
+
       document.querySelectorAll('.app-btn').forEach((b) => {
         b.classList.toggle('active', b.dataset.app === app);
       });
+      document.querySelectorAll('.demo-panel').forEach((p) => {
+        p.classList.toggle('active', p.id === `panel-${app}`);
+      });
 
-      if (app === 'playground') {
+      if (window.location.hash !== `#${app}`) {
+        history.replaceState(null, '', `#${app}`);
+      }
+
+      if (!wasmReady) {
         appViewport.style.display = 'none';
-        playgroundViewport.style.display = 'grid';
+        playgroundViewport.style.display = 'none';
+        return;
+      }
+
+      const isDemo = Boolean(demos[app]);
+      appViewport.style.display = (!isDemo && app !== 'playground') ? 'flex' : 'none';
+      playgroundViewport.style.display = app === 'playground' ? 'grid' : 'none';
+
+      // 1. Live WASM interactive demos (3D WebGL, Invaders, Platformer, WebSockets)
+      if (isDemo) {
+        if (!initedDemos.has(app)) {
+          setStatus('busy', `Mounting ${app} PHP 8.5 engine…`);
+          await demos[app].init();
+          initedDemos.add(app);
+          setStatus('ready', 'ferricphp.wasm ready');
+        }
+        await demos[app].start();
+        return;
+      }
+
+      // 2. Interactive PHP Playground
+      if (app === 'playground') {
         await runPlayground();
         return;
       }
 
-      playgroundViewport.style.display = 'none';
-      appViewport.style.display = 'flex';
-
+      // 3. phpinfo()
       if (app === 'phpinfo') {
         showOverlay('Running phpinfo() in ferricphp.wasm…', '');
         const res = await callWorker({ type: 'eval', code: '<?php phpinfo();' });
@@ -349,6 +846,7 @@ echo "</div>";`,
         return;
       }
 
+      // 4. Full WordPress / MediaWiki in MEMFS via Service Worker
       try {
         showOverlay(
           `Loading ${app === 'wordpress' ? 'WordPress' : 'MediaWiki'} into WASM MEMFS…`,
@@ -376,24 +874,12 @@ echo "</div>";`,
       }
     }
 
-    async function runPlayground() {
-      setStatus('busy', 'Running PHP in ferricphp.wasm…');
-      try {
-        const res = await callWorker({ type: 'eval', code: editor.value });
-        const html = new TextDecoder().decode(new Uint8Array(res.body));
-        renderTime.textContent = `${res.meta.elapsed_ms.toFixed(1)} ms (${res.meta.status})`;
-        if (res.meta.stderr) appendLog(`[php stderr] ${res.meta.stderr.trim()}`);
-        playgroundFrame.srcdoc = html;
-        setStatus('ready', 'ferricphp.wasm ready');
-      } catch (err) {
-        setStatus('error', err.message);
-        playgroundFrame.srcdoc = `<pre style="color:#b91c1c;padding:16px;">${err.message}</pre>`;
-      }
-    }
-
     // Wire UI controls
     document.querySelectorAll('.app-btn').forEach((btn) => {
-      btn.addEventListener('click', () => switchApp(btn.dataset.app));
+      btn.addEventListener('click', () => {
+        retroAudio.unlock();
+        switchApp(btn.dataset.app);
+      });
     });
     document.querySelectorAll('[data-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -405,6 +891,13 @@ echo "</div>";`,
     document.getElementById('toggle-log').addEventListener('click', () => {
       consoleBox.classList.toggle('hidden');
     });
+    if (muteBtn) {
+      muteBtn.addEventListener('click', () => {
+        retroAudio.setMuted(!retroAudio.muted);
+        muteBtn.textContent = retroAudio.muted ? '🔇 Muted' : '🔊 Sound';
+        if (!retroAudio.muted) retroAudio.unlock();
+      });
+    }
     document.getElementById('btn-back').addEventListener('click', () => {
       try { appFrame.contentWindow.history.back(); } catch (_) {}
     });
@@ -421,16 +914,30 @@ echo "</div>";`,
     urlBar.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') document.getElementById('btn-go').click();
     });
+    window.addEventListener('hashchange', () => {
+      const h = window.location.hash.replace(/^#/, '');
+      if (VALID_APPS.has(h) && h !== activeApp) switchApp(h);
+    });
 
     (async () => {
+      const initial = window.location.hash.replace(/^#/, '') || 'webgl3d';
+      switchApp(VALID_APPS.has(initial) ? initial : 'webgl3d');
       initWorker();
-      const [swOk] = await Promise.all([
-        registerServiceWorker(),
-        callWorker({ type: 'init' }),
-      ]);
-      swReady = swOk;
-      setStatus('ready', 'ferricphp.wasm ready');
-      await switchApp('wordpress');
+      try {
+        const [swOk] = await Promise.all([
+          registerServiceWorker(),
+          callWorker({ type: 'init' }),
+        ]);
+        swReady = swOk;
+        wasmReady = true;
+        if (bootBanner) bootBanner.style.display = 'none';
+        setStatus('ready', 'ferricphp.wasm ready');
+        await switchApp(activeApp);
+      } catch (err) {
+        setStatus('error', err.message);
+        if (bootTitle) bootTitle.textContent = 'WASM boot failed';
+        if (bootDetail) bootDetail.textContent = err.message;
+      }
     })();
   </script>
 </body>

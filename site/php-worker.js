@@ -327,6 +327,55 @@ function handleAppRequest(msg) {
   };
 }
 
+function execScript(msg) {
+  const docroot = msg.docroot || '/www/demos';
+  const script = msg.script;
+  const reqObj = {
+    method: msg.method || 'GET',
+    uri: msg.uri || script,
+    query: msg.query || '',
+    docroot,
+    script,
+    script_name: msg.scriptName || script,
+    path_info: msg.pathInfo || '',
+    host: 'wasm.local',
+    port: 443,
+    https: true,
+    headers: msg.headers || [],
+  };
+
+  const reqJsonBytes = enc.encode(JSON.stringify(reqObj));
+  let bodyBytes;
+  if (typeof msg.body === 'string') {
+    bodyBytes = enc.encode(msg.body);
+  } else if (msg.body instanceof ArrayBuffer) {
+    bodyBytes = new Uint8Array(msg.body);
+  } else if (ArrayBuffer.isView(msg.body)) {
+    bodyBytes = new Uint8Array(msg.body.buffer, msg.body.byteOffset, msg.body.byteLength);
+  } else {
+    bodyBytes = new Uint8Array(0);
+  }
+
+  const reqPtr = mod._malloc(reqJsonBytes.length || 1);
+  mod.HEAPU8.set(reqJsonBytes, reqPtr);
+  const bodyPtr = bodyBytes.length ? mod._malloc(bodyBytes.length) : 0;
+  if (bodyBytes.length) mod.HEAPU8.set(bodyBytes, bodyPtr);
+
+  const respPtr = mod._php_wasm_request(reqPtr, reqJsonBytes.length, bodyPtr, bodyBytes.length);
+  mod._free(reqPtr);
+  if (bodyPtr) mod._free(bodyPtr);
+
+  const { meta, bodyBytes: outBody } = readResponseEnvelope(respPtr);
+  return {
+    status: meta.status,
+    headers: meta.headers || [],
+    body: outBody,
+    elapsed_ms: meta.elapsed_ms,
+    stderr: meta.stderr || '',
+    php_version: meta.php_version,
+  };
+}
+
 self.onmessage = async (ev) => {
   const msg = ev.data || {};
   const id = msg.id;
@@ -337,6 +386,41 @@ self.onmessage = async (ev) => {
     } else if (msg.type === 'mount') {
       await mountApp(msg.app);
       self.postMessage({ id, ok: true, app: msg.app });
+    } else if (msg.type === 'mountFiles') {
+      await ensureWasm();
+      const files = msg.files || {};
+      let count = 0;
+      for (const [path, content] of Object.entries(files)) {
+        const slash = path.lastIndexOf('/');
+        if (slash > 0) mkdirp(mod.FS, path.slice(0, slash));
+        const bytes = typeof content === 'string' ? enc.encode(content) : new Uint8Array(content);
+        mod.FS.writeFile(path, bytes);
+        count++;
+      }
+      self.postMessage({ id, ok: true, count });
+    } else if (msg.type === 'deleteFile') {
+      await ensureWasm();
+      for (const p of (msg.paths || [msg.path]).filter(Boolean)) {
+        try { mod.FS.unlink(p); } catch (_) {}
+      }
+      self.postMessage({ id, ok: true });
+    } else if (msg.type === 'execScript') {
+      await ensureWasm();
+      const res = execScript(msg);
+      const buf = res.body.buffer.slice(res.body.byteOffset, res.body.byteOffset + res.body.byteLength);
+      self.postMessage(
+        {
+          id,
+          ok: true,
+          status: res.status,
+          headers: res.headers,
+          body: buf,
+          elapsed_ms: res.elapsed_ms,
+          stderr: res.stderr,
+          php_version: res.php_version,
+        },
+        [buf]
+      );
     } else if (msg.type === 'eval') {
       await ensureWasm();
       const { meta, bodyBytes } = evalPhp(msg.code || '');

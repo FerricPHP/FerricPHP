@@ -23,7 +23,7 @@
         <a href="#micro-ops">Fastest Micro-Ops</a>
         <a href="webservers.html">Web Servers</a>
         <a href="https://github.com/FerricPHP/FerricPHP" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-primary btn-sm" href="try.html">Try in Browser (WASM) →</a>
+        <a class="btn btn-primary btn-sm" href="try.html">Try WordPress, MediaWiki, WebGL, Games, WebSockets!</a>
       </nav>
     </div>
   </header>
@@ -31,7 +31,7 @@
   <main>
     <section class="hero" style="border-top:none;">
       <div class="wrap">
-        <span class="eyebrow">FERRICPHP • PHP 8.5 ENGINE IN RUST • NO JIT • 0 PHPT FAILURES • <a href="try.html" style="color:inherit;text-decoration:underline;">TRY THE DEMO LIVE NOW (wasm)</a></span>
+        <span class="eyebrow">FERRICPHP • PHP 8.5 ENGINE IN RUST • NO JIT • 0 PHPT FAILURES • <a href="try.html" style="color:inherit;text-decoration:underline;">TRY IT LIVE IN YOUR BROWSER</a></span>
         <h1>
           <span class="accent">FerricPHP: Faster than C PHP and Safer</span><br />
           Rebuilt from scratch in Rust.
@@ -40,7 +40,7 @@
           Full PHP 8.5 parser, C-layout VM, opcache optimizer, 52+ extensions, and 6 SAPIs —
           beating upstream C PHP 8.5 on script runtime (<strong class="hero-shout">2.2% faster than C</strong>, no JIT), passing
           <strong>22,161 / 22,161</strong> official <code>php-src</code> conformance tests (<strong class="hero-shout">100.0% pass rate</strong>, zero failures),
-          and running real <strong>WordPress</strong> &amp; <strong>MediaWiki</strong> right inside your browser. (wasm for live demo)
+          and running real <strong>WordPress</strong>, <strong>MediaWiki</strong>, <strong>3D WebGL</strong>, games &amp; WebSockets right inside your browser.
         </p>
         <ul class="safety-list">
           <li><strong>Mostly safe Rust:</strong> 83% of source files (1,042 / 1,256) and 47 of 106 crates (lexer, date, exif, filter, session, bcmath, and more) use zero <code>unsafe</code>, confining <code>unsafe</code> to C FFI and the 16-byte VM inner loop.</li>
@@ -52,7 +52,8 @@
           <li><strong>Debug integer overflow checks:</strong> Dev and test builds trap integer overflow automatically, backed by 916 explicit <code>checked_*</code> / <code>saturating_*</code> operations active in release builds too.</li>
         </ul>
         <div class="hero-actions">
-          <a class="btn btn-primary" href="try.html">▶ Try WordPress &amp; MediaWiki in WASM</a>
+          <a class="btn btn-primary" href="try.html#webgl3d">🧊 Try 3D WebGL &amp; Games</a>
+          <a class="btn btn-secondary" href="try.html#wordpress">▶ Try WordPress &amp; MediaWiki</a>
           <a class="btn btn-secondary" href="https://github.com/FerricPHP/FerricPHP" target="_blank" rel="noopener">GitHub Repository</a>
           <a class="btn btn-secondary" id="latest-log-link" href="https://github.com/FerricPHP/FerricPHP/blob/master/27-DEC-2026.full-test-run.log" target="_blank" rel="noopener">Verify Raw Test Log</a>
         </div>
@@ -78,6 +79,79 @@
             <div class="kpi-value good" id="kpi-wp-home">63% faster</div>
             <div class="kpi-note" id="kpi-wp-home-note"><span class="kpi-shout">Faster than C</span><br />63% faster 1st hit • 1% faster repeat</div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="live-demos">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Try FerricPHP Live in Your Browser — Zero Backend Server</h2>
+            <p>
+              This entire website is static GitHub Pages — yet real <strong>PHP 8.5</strong> runs locally inside your browser.
+              Stream live PHP-computed 3D geometry straight to WebGL2, play 60 FPS arcade games backed by SQLite3, test <code>php-server</code>'s WebSocket API, or click through real WordPress &amp; MediaWiki.
+            </p>
+          </div>
+          <a class="btn btn-primary btn-sm" href="try.html">Try WordPress, MediaWiki, WebGL, Games, WebSockets!</a>
+        </div>
+
+        <div class="showcase-grid">
+          <a class="showcase-card" href="try.html#webgl3d">
+            <div>
+              <div class="showcase-icon">🧊</div>
+              <h3 style="margin-top:12px;">PHP → WebGL2 3D Engine</h3>
+              <p>
+                Real PHP 8.5 computes 3D Torus Knots, Wave Oceans, Newtonian N-Body Galaxies &amp; DNA Helices every frame, packing raw Float32 buffers for WebGL2. Edit the PHP live!
+              </p>
+            </div>
+            <div class="showcase-foot">
+              <span>Launch 3D Engine →</span>
+              <span class="pill pill-rust">60 FPS</span>
+            </div>
+          </a>
+
+          <a class="showcase-card" href="try.html#invaders">
+            <div>
+              <div class="showcase-icon green">👾</div>
+              <h3 style="margin-top:12px;">Ferric Invaders</h3>
+              <p>
+                Full Space Invaders arcade game simulated 100% in PHP 8.5: 55 animated aliens, Mystery UFO, 160 destructible shield blocks, synth audio &amp; real SQLite3 high scores.
+              </p>
+            </div>
+            <div class="showcase-foot">
+              <span>Play Space Invaders →</span>
+              <span class="pill pill-green">SQLite3</span>
+            </div>
+          </a>
+
+          <a class="showcase-card" href="try.html#platformer">
+            <div>
+              <div class="showcase-icon blue">🕹️</div>
+              <h3 style="margin-top:12px;">Rusty Jump Platformer</h3>
+              <p>
+                3-level 2D side-scrolling platformer in PHP 8.5: double-jump, coyote time, moving platforms, springs, stompable enemies &amp; SQLite3 speedrun records.
+              </p>
+            </div>
+            <div class="showcase-foot">
+              <span>Play 2D Platformer →</span>
+              <span class="pill pill-blue">3 Levels</span>
+            </div>
+          </a>
+
+          <a class="showcase-card" href="try.html#ws">
+            <div>
+              <div class="showcase-icon purple">⚡</div>
+              <h3 style="margin-top:12px;">php-server WebSockets</h3>
+              <p>
+                Test <code>php-server</code>'s persistent (<code>ws/chat.php</code> + HTTP <code>announce.php</code>) and per-event clean-VM (<code>ws/echo.php</code>) WebSocket handlers right in your browser!
+              </p>
+            </div>
+            <div class="showcase-foot">
+              <span>Launch WS Sandbox →</span>
+              <span class="pill pill-green">WebSockets</span>
+            </div>
+          </a>
         </div>
       </div>
     </section>
@@ -137,7 +211,7 @@
             <p>
               Real full-stack HTTP page renders verified response-for-response against C PHP 8.5.13
               (including HTML, admin dashboards, REST APIs, and search). Want to see them run right now?
-              <a href="try.html">Launch both live in your browser via WASM →</a>
+              <a href="try.html#wordpress">Launch both live in your browser →</a>
             </p>
           </div>
           <div class="tabs" id="app-filter-tabs">
@@ -237,7 +311,7 @@
               Works with <strong>Nginx</strong> and <strong>Caddy</strong> (<code>php-fpm</code>),
               <strong>Apache</strong> (native <code>mod_php</code>), <code>php-cgi</code>, and
               <code>php</code> CLI — plus a new high-performance single-process <code>php-server</code>
-              (HTTP/2 &amp; TLS) that gives Nginx a run for its money.
+              (HTTP/2, TLS, worker mode &amp; WebSockets) that gives Nginx a run for its money.
               <a href="webservers.html">See Web Server Benchmarks →</a>
             </p>
           </div>
@@ -296,7 +370,7 @@
       </div>
       <div style="display:flex; gap:16px;">
         <a href="webservers.html">Web Servers</a>
-        <a href="try.html">Try in WASM</a>
+        <a href="try.html">Try in Browser</a>
         <a href="https://github.com/FerricPHP/FerricPHP" target="_blank" rel="noopener">GitHub</a>
         <a href="https://github.com/FerricPHP/FerricPHP/issues/35" target="_blank" rel="noopener">Performance Log (#35)</a>
       </div>

@@ -1,0 +1,266 @@
+<?php
+/**
+ * FerricPHP php-server WebSocket Runtime Shim for Browser WASM (GitHub Pages).
+ *
+ * Implements php-server's exact `php_server_ws_*` PHP functions in Emscripten
+ * MEMFS so visitors can test BOTH WebSocket modes right on GitHub Pages with
+ * zero backend server:
+ *   1. Persistent mode ('persistent' => true) — exact logic of site_demo_ws/ws/chat.php
+ *      plus ordinary HTTP page broadcast (site_demo_ws/announce.php)
+ *   2. Per-event mode (clean VM per event)    — exact logic of site_demo_ws/ws/echo.php
+ *
+ * Locally, run: `php-server -t site_demo_ws` for real Tokio+Hyper RFC 6455 WebSockets.
+ */
+
+declare(strict_types=1);
+
+header('Content-Type: application/json; charset=utf-8');
+
+const WS_BROKER_FILE = '/tmp/ferric_ws_broker.state';
+const WS_CHAT_STATE  = '/tmp/ferric_ws_chat_persistent.state';
+
+// Load broker state (rooms, per-connection KV store, active connections)
+$GLOBALS['__ws_broker'] = [
+    'rooms'  => [], // room => [connId => true]
+    'kv'     => [], // connId => [key => val]
+    'conns'  => [], // connId => ['handler' => 'chat'|'echo', 'open' => true]
+];
+$GLOBALS['__ws_outbox'] = []; // [['to' => int, 'data' => string, 'binary' => bool, 'close' => ?array]]
+
+if (is_file(WS_BROKER_FILE)) {
+    $loaded = @unserialize((string)@file_get_contents(WS_BROKER_FILE));
+    if (is_array($loaded) && isset($loaded['rooms'])) {
+        $GLOBALS['__ws_broker'] = $loaded;
+    }
+}
+
+// ============================================================================
+// Exact php-server WebSocket Built-in Function API (shimmed for WASM MEMFS)
+// ============================================================================
+function php_server_ws_send(int $id, string $data, bool $binary = false): bool {
+    if (empty($GLOBALS['__ws_broker']['conns'][$id]['open'])) return false;
+    $GLOBALS['__ws_outbox'][] = ['to' => $id, 'data' => $data, 'binary' => $binary, 'close' => null];
+    return true;
+}
+
+function php_server_ws_join(int $id, string $room): bool {
+    if (empty($GLOBALS['__ws_broker']['conns'][$id]['open'])) return false;
+    $GLOBALS['__ws_broker']['rooms'][$room][$id] = true;
+    return true;
+}
+
+function php_server_ws_leave(int $id, string $room): bool {
+    unset($GLOBALS['__ws_broker']['rooms'][$room][$id]);
+    return true;
+}
+
+function php_server_ws_members(string $room): array {
+    return array_map('intval', array_keys($GLOBALS['__ws_broker']['rooms'][$room] ?? []));
+}
+
+function php_server_ws_publish(string $room, string $data, bool $binary = false): int {
+    $sent = 0;
+    foreach (php_server_ws_members($room) as $id) {
+        if (php_server_ws_send($id, $data, $binary)) $sent++;
+    }
+    return $sent;
+}
+
+function php_server_ws_set(int $id, string $key, string $val): bool {
+    $GLOBALS['__ws_broker']['kv'][$id][$key] = $val;
+    return true;
+}
+
+function php_server_ws_get(int $id, string $key): ?string {
+    return $GLOBALS['__ws_broker']['kv'][$id][$key] ?? null;
+}
+
+function php_server_ws_close(int $id, int $code = 1000, string $reason = ''): bool {
+    if (empty($GLOBALS['__ws_broker']['conns'][$id]['open'])) return false;
+    $GLOBALS['__ws_broker']['conns'][$id]['open'] = false;
+    foreach ($GLOBALS['__ws_broker']['rooms'] as $r => &$members) {
+        unset($members[$id]);
+    }
+    unset($members);
+    $GLOBALS['__ws_outbox'][] = ['to' => $id, 'data' => '', 'binary' => false, 'close' => [$code, $reason]];
+    return true;
+}
+
+// ============================================================================
+// Dispatch Incoming Sandbox Event
+// ============================================================================
+$rawBody = file_get_contents('php://input');
+$req = $rawBody !== '' ? json_decode($rawBody, true) : [];
+if (!is_array($req)) $req = [];
+
+$handler = (string)($req['handler'] ?? $_GET['handler'] ?? 'chat');
+$event   = (string)($req['event'] ?? $_GET['event'] ?? 'status');
+$connId  = (int)($req['id'] ?? 1);
+$payload = (string)($req['data'] ?? '');
+$name    = trim((string)($req['name'] ?? 'Guest'));
+$room    = trim((string)($req['room'] ?? 'lobby'));
+
+if ($event === 'reset') {
+    @unlink(WS_BROKER_FILE);
+    @unlink(WS_CHAT_STATE);
+    echo json_encode(['ok' => true, 'outbox' => [], 'rooms' => []]);
+    exit;
+}
+
+// ----------------------------------------------------------------------------
+// HANDLER 1: PERSISTENT CHAT (mirrors site_demo_ws/ws/chat.php)
+// ----------------------------------------------------------------------------
+if ($handler === 'chat') {
+    // Load persistent PHP closure state ($users, $history)
+    $chatState = ['users' => [], 'history' => []];
+    if (is_file(WS_CHAT_STATE)) {
+        $loaded = @unserialize((string)@file_get_contents(WS_CHAT_STATE));
+        if (is_array($loaded) && isset($loaded['users'])) {
+            $chatState = $loaded;
+        }
+    }
+    $users   = &$chatState['users'];
+    $history = &$chatState['history'];
+    $keep    = 50;
+    $maxText = 500;
+
+    $json = static fn(array $m): string => json_encode($m, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    $send = static fn(int $id, array $m): bool => php_server_ws_send($id, $json($m));
+    $publish = static fn(string $r, array $m): int => php_server_ws_publish("chat:$r", $json($m));
+    $validName = static fn(string $s): bool => preg_match('/^[\p{L}\p{N} _.\-]{1,20}$/u', $s) === 1;
+    $validRoom = static fn(string $s): bool => preg_match('/^[a-z0-9_\-]{1,20}$/', $s) === 1;
+
+    $names = static function (string $r) use (&$users): array {
+        $list = [];
+        foreach (php_server_ws_members("chat:$r") as $id) {
+            $list[] = $users[$id]['name'] ?? '?';
+        }
+        natcasesort($list);
+        return array_values($list);
+    };
+
+    $say = static function (string $r, array $m) use (&$history, $keep, $publish): void {
+        $history[$r][] = $m;
+        if (count($history[$r]) > $keep) array_shift($history[$r]);
+        $publish($r, $m);
+    };
+
+    $enter = static function (int $id, string $r) use (&$users, &$history, $send, $publish, $say, $names): void {
+        $users[$id]['room'] = $r;
+        php_server_ws_join($id, "chat:$r");
+        $send($id, [
+            'type'    => 'welcome',
+            'id'      => $id,
+            'name'    => $users[$id]['name'],
+            'room'    => $r,
+            'history' => $history[$r] ?? [],
+            'users'   => $names($r),
+        ]);
+        $say($r, ['type' => 'system', 'text' => $users[$id]['name'] . ' joined #' . $r, 'time' => time()]);
+        $publish($r, ['type' => 'users', 'users' => $names($r)]);
+    };
+
+    $leave = static function (int $id) use (&$users, $publish, $say, $names): void {
+        $r = $users[$id]['room'];
+        php_server_ws_leave($id, "chat:$r");
+        $say($r, ['type' => 'system', 'text' => $users[$id]['name'] . ' left #' . $r, 'time' => time()]);
+        $publish($r, ['type' => 'users', 'users' => $names($r)]);
+    };
+
+    if ($event === 'open') {
+        if (!$validName($name) || !$validRoom($room)) {
+            echo json_encode(['ok' => false, 'error' => 'Invalid name or room (use a-z, 0-9, _, -).', 'outbox' => []]);
+            exit;
+        }
+        $GLOBALS['__ws_broker']['conns'][$connId] = ['handler' => 'chat', 'open' => true];
+        $users[$connId] = ['name' => $name, 'room' => $room];
+        php_server_ws_join($connId, 'all');
+        $enter($connId, $room);
+    } elseif ($event === 'message') {
+        $msg = json_decode($payload, true);
+        if (is_array($msg) && isset($users[$connId])) {
+            switch ($msg['type'] ?? '') {
+                case 'say':
+                    $text = trim(mb_substr((string)($msg['text'] ?? ''), 0, $maxText));
+                    if ($text !== '') {
+                        $say($users[$connId]['room'], [
+                            'type' => 'message',
+                            'name' => $users[$connId]['name'],
+                            'text' => $text,
+                            'time' => time(),
+                        ]);
+                    }
+                    break;
+                case 'join':
+                    $newRoom = (string)($msg['room'] ?? '');
+                    if ($validRoom($newRoom) && $newRoom !== $users[$connId]['room']) {
+                        $leave($connId);
+                        $enter($connId, $newRoom);
+                    }
+                    break;
+            }
+        }
+    } elseif ($event === 'close') {
+        if (isset($users[$connId])) {
+            $leave($connId);
+            unset($users[$connId]);
+        }
+        php_server_ws_leave($connId, 'all');
+        unset($GLOBALS['__ws_broker']['conns'][$connId]);
+    } elseif ($event === 'announce') {
+        // Exact logic of site_demo_ws/announce.php — an ordinary HTTP page pushing to WebSockets!
+        $text = trim(mb_substr($payload, 0, 500));
+        $delivered = 0;
+        if ($text !== '') {
+            $delivered = php_server_ws_publish('all', $json([
+                'type' => 'announce',
+                'text' => $text,
+                'time' => time(),
+            ]));
+        }
+        @file_put_contents(WS_BROKER_FILE, serialize($GLOBALS['__ws_broker']));
+        echo json_encode([
+            'ok'        => true,
+            'delivered' => $delivered,
+            'outbox'    => $GLOBALS['__ws_outbox'],
+            'mode'      => 'http-to-ws (announce.php)',
+        ]);
+        exit;
+    }
+
+    @file_put_contents(WS_CHAT_STATE, serialize($chatState));
+
+// ----------------------------------------------------------------------------
+// HANDLER 2: PER-EVENT ECHO (mirrors site_demo_ws/ws/echo.php — clean VM each event!)
+// ----------------------------------------------------------------------------
+} elseif ($handler === 'echo') {
+    if ($event === 'open') {
+        $GLOBALS['__ws_broker']['conns'][$connId] = ['handler' => 'echo', 'open' => true];
+        php_server_ws_set($connId, 'count', '0');
+        php_server_ws_send($connId, "Connected as #$connId (per-event clean VM). Send anything; send 'bye' to close.");
+    } elseif ($event === 'message') {
+        // Demonstrates clean per-event VM isolation: static $calls is ALWAYS 1!
+        static $calls = 0;
+        $calls++;
+        $count = (int)(php_server_ws_get($connId, 'count') ?? '0') + 1;
+        php_server_ws_set($connId, 'count', (string)$count);
+
+        if (trim($payload) === 'bye') {
+            php_server_ws_send($connId, "Server closing #$connId after $count messages (code 1000).");
+            php_server_ws_close($connId, 1000, 'bye from the server');
+        } else {
+            php_server_ws_send($connId, "echo #$count: $payload  (static \$calls = $calls — fresh VM!)");
+        }
+    } elseif ($event === 'close') {
+        unset($GLOBALS['__ws_broker']['conns'][$connId], $GLOBALS['__ws_broker']['kv'][$connId]);
+    }
+}
+
+@file_put_contents(WS_BROKER_FILE, serialize($GLOBALS['__ws_broker']));
+
+echo json_encode([
+    'ok'     => true,
+    'outbox' => $GLOBALS['__ws_outbox'],
+    'rooms'  => array_map(static fn($m) => array_keys($m), $GLOBALS['__ws_broker']['rooms']),
+    'mode'   => $handler === 'chat' ? "persistent ('persistent' => true)" : 'per-event (clean VM)',
+]);

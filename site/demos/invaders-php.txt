@@ -1,0 +1,466 @@
+<?php
+/**
+ * FERRIC INVADERS — Complete Space Invaders Engine in PHP 8.5 (ferricphp.wasm)
+ *
+ * 100% of the game simulation runs inside PHP 8.5 in WebAssembly:
+ *  - 55-alien armada formation AI, accelerating march cadence & animations
+ *  - Mystery UFO bonus saucer
+ *  - 4 destructible pixel-block shields (160 individual destructible cells)
+ *  - Laser physics, AABB collision detection, particles & wave progression
+ *  - Persistent SQLite3 high-score leaderboard via PDO('sqlite:...')
+ *
+ * Edit constants below (e.g. PLAYER_SPEED, FIRE_COOLDOWN, ALIEN_POINTS) and
+ * click "Hot-Reload PHP" while playing!
+ */
+
+declare(strict_types=1);
+
+header('Content-Type: application/json; charset=utf-8');
+
+const W = 800;
+const H = 540;
+const PLAYER_W = 44;
+const PLAYER_H = 22;
+const PLAYER_Y = 492;
+const PLAYER_SPEED = 360.0;
+const FIRE_COOLDOWN = 0.24;
+const BULLET_SPEED = 560.0;
+const ENEMY_BULLET_SPEED = 245.0;
+
+const STATE_FILE = '/tmp/ferric_invaders_v1.state';
+const DB_FILE    = '/tmp/ferric_invaders_scores.sqlite';
+
+function openScoreDb(): PDO {
+    $pdo = new PDO('sqlite:' . DB_FILE);
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS scores (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            score INTEGER NOT NULL,
+            wave INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        )'
+    );
+    $count = (int)$pdo->query('SELECT COUNT(*) FROM scores')->fetchColumn();
+    if ($count === 0) {
+        $seed = [
+            ['FERRIC',  2850, 3],
+            ['OPCACHE', 1940, 2],
+            ['ZVAL16',  1280, 2],
+            ['RUSTVM',   820, 1],
+        ];
+        $st = $pdo->prepare('INSERT INTO scores (name, score, wave, created_at) VALUES (?, ?, ?, ?)');
+        foreach ($seed as [$n, $s, $w]) {
+            $st->execute([$n, $s, $w, gmdate('Y-m-d')]);
+        }
+    }
+    return $pdo;
+}
+
+function getLeaderboard(PDO $pdo): array {
+    return $pdo->query('SELECT name, score, wave FROM scores ORDER BY score DESC, id ASC LIMIT 8')
+        ->fetchAll(PDO::FETCH_ASSOC);
+}
+
+function createShields(): array {
+    // 4 bunkers, each an 8x5 grid of 9x8 destructible blocks
+    $shields = [];
+    $centers = [148, 316, 484, 652];
+    $mask = [
+        '01111110',
+        '11111111',
+        '11111111',
+        '11100111',
+        '11000011',
+    ];
+    foreach ($centers as $cx) {
+        $ox = $cx - 36;
+        $oy = 420;
+        for ($r = 0; $r < 5; $r++) {
+            for ($c = 0; $c < 8; $c++) {
+                if ($mask[$r][$c] === '1') {
+                    $shields[] = [$ox + $c * 9, $oy + $r * 8, 2]; // x, y, hp
+                }
+            }
+        }
+    }
+    return $shields;
+}
+
+function createWave(int $wave): array {
+    $aliens = [];
+    $startY = min(135, 68 + ($wave - 1) * 14);
+    for ($row = 0; $row < 5; $row++) {
+        $kind = $row === 0 ? 0 : ($row <= 2 ? 1 : 2); // 0=squid, 1=crab, 2=octopus
+        for ($col = 0; $col < 11; $col++) {
+            $aliens[] = [
+                'x' => 112.0 + $col * 52.0,
+                'y' => $startY + $row * 40.0,
+                'k' => $kind,
+                'a' => 1, // alive
+            ];
+        }
+    }
+    return $aliens;
+}
+
+function newGame(): array {
+    return [
+        'mode'       => 'playing', // playing | gameover
+        'score'      => 0,
+        'wave'       => 1,
+        'lives'      => 3,
+        'px'         => W / 2.0,
+        'fireCd'     => 0.0,
+        'invuln'     => 0.0,
+        'shake'      => 0.0,
+        'dir'        => 1,
+        'anim'       => 0,
+        'marchTimer' => 0.0,
+        'marchBeat'  => 0,
+        'enemyFireT' => 1.1,
+        'ufoTimer'   => 9.0,
+        'ufo'        => null, // ['x' => float, 'dir' => int, 'pts' => int]
+        'aliens'     => createWave(1),
+        'shields'    => createShields(),
+        'pBullets'   => [], // [x, y]
+        'eBullets'   => [], // [x, y, vx]
+        'particles'  => [], // [x, y, vx, vy, life, maxLife, color]
+        'popups'     => [], // [x, y, text, life]
+        'waveBanner' => 1.6,
+        'saved'      => false,
+    ];
+}
+
+function spawnBurst(array &$state, float $x, float $y, string $col, int $n = 12): void {
+    for ($i = 0; $i < $n; $i++) {
+        $ang = (mt_rand(0, 628) / 100.0);
+        $spd = mt_rand(45, 220);
+        $life = 0.25 + mt_rand(0, 30) / 100.0;
+        $state['particles'][] = [$x, $y, cos($ang) * $spd, sin($ang) * $spd, $life, $life, $col];
+    }
+}
+
+$action = (string)($_GET['action'] ?? 'tick');
+
+if ($action === 'scores') {
+    $pdo = openScoreDb();
+    echo json_encode(['scores' => getLeaderboard($pdo)]);
+    exit;
+}
+
+if ($action === 'save_score') {
+    $pdo = openScoreDb();
+    $name = strtoupper(preg_replace('/[^A-Za-z0-9_\-]/', '', (string)($_GET['name'] ?? 'PILOT')));
+    $name = substr($name === '' ? 'PILOT' : $name, 0, 10);
+    $st = is_file(STATE_FILE) ? @unserialize((string)@file_get_contents(STATE_FILE)) : null;
+    $score = is_array($st) ? (int)($st['score'] ?? 0) : (int)($_GET['score'] ?? 0);
+    $wave  = is_array($st) ? (int)($st['wave'] ?? 1)  : (int)($_GET['wave'] ?? 1);
+    if ($score > 0 && (!is_array($st) || empty($st['saved']))) {
+        $ins = $pdo->prepare('INSERT INTO scores (name, score, wave, created_at) VALUES (?, ?, ?, ?)');
+        $ins->execute([$name, $score, $wave, gmdate('Y-m-d')]);
+        if (is_array($st)) {
+            $st['saved'] = true;
+            @file_put_contents(STATE_FILE, serialize($st));
+        }
+    }
+    echo json_encode(['ok' => true, 'scores' => getLeaderboard($pdo)]);
+    exit;
+}
+
+$reset = (int)($_GET['reset'] ?? 0);
+$state = null;
+if (!$reset && is_file(STATE_FILE)) {
+    $loaded = @unserialize((string)@file_get_contents(STATE_FILE));
+    if (is_array($loaded) && isset($loaded['aliens'])) {
+        $state = $loaded;
+    }
+}
+if ($state === null) {
+    $state = newGame();
+}
+
+$dt   = max(0.004, min(0.045, (float)($_GET['dt'] ?? 0.016)));
+$left = (int)($_GET['l'] ?? 0);
+$right = (int)($_GET['r'] ?? 0);
+$fire = (int)($_GET['f'] ?? 0);
+$sounds = [];
+
+if ($state['mode'] === 'playing') {
+    // 1. Player movement & shooting
+    $move = ($right ? 1.0 : 0.0) - ($left ? 1.0 : 0.0);
+    $state['px'] = max(36.0, min(W - 36.0, $state['px'] + $move * PLAYER_SPEED * $dt));
+
+    $state['fireCd'] = max(0.0, $state['fireCd'] - $dt);
+    $state['invuln'] = max(0.0, $state['invuln'] - $dt);
+    $state['shake']  = max(0.0, $state['shake'] - $dt * 28.0);
+    $state['waveBanner'] = max(0.0, $state['waveBanner'] - $dt);
+
+    if ($fire && $state['fireCd'] <= 0.0 && count($state['pBullets']) < 3) {
+        $state['pBullets'][] = [$state['px'], PLAYER_Y - 14.0];
+        $state['fireCd'] = FIRE_COOLDOWN;
+        $sounds[] = 'laser';
+    }
+
+    // 2. Count alive aliens + dynamic march cadence
+    $aliveCount = 0;
+    foreach ($state['aliens'] as $al) {
+        if ($al['a']) $aliveCount++;
+    }
+
+    if ($aliveCount === 0) {
+        $state['wave']++;
+        $state['score'] += 250;
+        $state['aliens'] = createWave($state['wave']);
+        $state['shields'] = createShields();
+        $state['pBullets'] = [];
+        $state['eBullets'] = [];
+        $state['dir'] = 1;
+        $state['waveBanner'] = 1.8;
+        $state['popups'][] = [W / 2.0, 220.0, 'WAVE ' . $state['wave'] . ' (+250)', 1.5];
+        $sounds[] = 'win';
+        $aliveCount = count($state['aliens']);
+    }
+
+    // Classic Space Invaders speed curve: dramatically faster as aliens thin out
+    $ratio = $aliveCount / 55.0;
+    $waveSpeedup = max(0.45, 1.0 - ($state['wave'] - 1) * 0.10);
+    $stepInterval = max(0.055, (0.06 + 0.56 * ($ratio ** 1.35)) * $waveSpeedup);
+    $state['marchTimer'] += $dt;
+
+    if ($state['marchTimer'] >= $stepInterval) {
+        $state['marchTimer'] -= $stepInterval;
+        $state['anim'] = 1 - $state['anim'];
+        $sounds[] = 'march' . ($state['marchBeat'] % 4);
+        $state['marchBeat']++;
+
+        $stepX = (10.0 + (1.0 - $ratio) * 14.0) * $state['dir'];
+        $hitEdge = false;
+        foreach ($state['aliens'] as $al) {
+            if (!$al['a']) continue;
+            $nx = $al['x'] + $stepX;
+            if ($nx < 34.0 || $nx > W - 34.0) {
+                $hitEdge = true;
+                break;
+            }
+        }
+        if ($hitEdge) {
+            $state['dir'] = -$state['dir'];
+            foreach ($state['aliens'] as &$al) {
+                if ($al['a']) {
+                    $al['y'] += 18.0;
+                    if ($al['y'] >= PLAYER_Y - 26.0) {
+                        $state['mode'] = 'gameover';
+                        $sounds[] = 'gameover';
+                    }
+                }
+            }
+            unset($al);
+        } else {
+            foreach ($state['aliens'] as &$al) {
+                if ($al['a']) $al['x'] += $stepX;
+            }
+            unset($al);
+        }
+    }
+
+    // 3. Mystery UFO saucer
+    if ($state['ufo'] === null) {
+        $state['ufoTimer'] -= $dt;
+        if ($state['ufoTimer'] <= 0.0) {
+            $d = mt_rand(0, 1) ? 1 : -1;
+            $ptsTable = [150, 200, 250, 300];
+            $state['ufo'] = [
+                'x'   => $d === 1 ? -34.0 : (W + 34.0),
+                'dir' => $d,
+                'pts' => $ptsTable[mt_rand(0, 3)],
+                'snd' => 0.0,
+            ];
+            $state['ufoTimer'] = 13.0 + mt_rand(0, 7);
+        }
+    } else {
+        $state['ufo']['x'] += $state['ufo']['dir'] * 145.0 * $dt;
+        $state['ufo']['snd'] -= $dt;
+        if ($state['ufo']['snd'] <= 0.0) {
+            $sounds[] = 'ufo';
+            $state['ufo']['snd'] = 0.28;
+        }
+        if ($state['ufo']['x'] < -55.0 || $state['ufo']['x'] > W + 55.0) {
+            $state['ufo'] = null;
+        }
+    }
+
+    // 4. Enemy firing AI (bottom-most alive alien per column can fire)
+    $state['enemyFireT'] -= $dt;
+    if ($state['enemyFireT'] <= 0.0 && count($state['eBullets']) < (4 + $state['wave'])) {
+        $shooters = [];
+        for ($col = 0; $col < 11; $col++) {
+            for ($row = 4; $row >= 0; $row--) {
+                $idx = $row * 11 + $col;
+                if ($state['aliens'][$idx]['a']) {
+                    $shooters[] = $state['aliens'][$idx];
+                    break;
+                }
+            }
+        }
+        if (!empty($shooters)) {
+            $pick = $shooters[mt_rand(0, count($shooters) - 1)];
+            // Slight aimed drift on higher waves
+            $aim = ($state['wave'] >= 2 && mt_rand(0, 2) === 0)
+                ? max(-45.0, min(45.0, ($state['px'] - $pick['x']) * 0.16))
+                : 0.0;
+            $state['eBullets'][] = [$pick['x'], $pick['y'] + 16.0, $aim];
+        }
+        $state['enemyFireT'] = max(0.30, (1.05 - ($state['wave'] - 1) * 0.12) * (0.6 + mt_rand(0, 70) / 100.0));
+    }
+
+    // 5. Update player bullets & check collisions (aliens, UFO, shields)
+    $nextPB = [];
+    foreach ($state['pBullets'] as $b) {
+        $bx = $b[0];
+        $by = $b[1] - BULLET_SPEED * $dt;
+        if ($by < 18.0) continue;
+        $hit = false;
+
+        // Hit shield?
+        foreach ($state['shields'] as $si => &$sh) {
+            if ($bx >= $sh[0] - 2 && $bx <= $sh[0] + 11 && $by >= $sh[1] - 4 && $by <= $sh[1] + 10) {
+                $sh[2]--;
+                if ($sh[2] <= 0) unset($state['shields'][$si]);
+                spawnBurst($state, $bx, $by, '#34d399', 5);
+                $hit = true;
+                break;
+            }
+        }
+        unset($sh);
+        if ($hit) {
+            $state['shields'] = array_values($state['shields']);
+            continue;
+        }
+
+        // Hit UFO?
+        if ($state['ufo'] !== null && abs($bx - $state['ufo']['x']) < 28.0 && abs($by - 38.0) < 15.0) {
+            $pts = $state['ufo']['pts'];
+            $state['score'] += $pts;
+            $state['shake'] = 7.0;
+            spawnBurst($state, $state['ufo']['x'], 38.0, '#f43f5e', 24);
+            $state['popups'][] = [$state['ufo']['x'], 38.0, "+$pts UFO!", 1.1];
+            $state['ufo'] = null;
+            $sounds[] = 'ufo_hit';
+            continue;
+        }
+
+        // Hit alien?
+        $ptsByKind = [30, 20, 10];
+        $colByKind = ['#fbbf24', '#fb923c', '#34d399'];
+        foreach ($state['aliens'] as &$al) {
+            if (!$al['a']) continue;
+            if (abs($bx - $al['x']) < 19.0 && abs($by - $al['y']) < 14.0) {
+                $al['a'] = 0;
+                $pts = $ptsByKind[$al['k']];
+                $state['score'] += $pts;
+                $state['shake'] = max($state['shake'], 2.8);
+                spawnBurst($state, $al['x'], $al['y'], $colByKind[$al['k']], 13);
+                $state['popups'][] = [$al['x'], $al['y'] - 8.0, "+$pts", 0.55];
+                $sounds[] = 'alien_hit';
+                $hit = true;
+                break;
+            }
+        }
+        unset($al);
+
+        if (!$hit) $nextPB[] = [$bx, $by];
+    }
+    $state['pBullets'] = $nextPB;
+
+    // 6. Update enemy bullets & check collisions (shields, player)
+    $nextEB = [];
+    foreach ($state['eBullets'] as $eb) {
+        $ex = $eb[0] + $eb[2] * $dt;
+        $ey = $eb[1] + (ENEMY_BULLET_SPEED + ($state['wave'] - 1) * 20.0) * $dt;
+        if ($ey > H - 14.0) continue;
+        $hit = false;
+
+        foreach ($state['shields'] as $si => &$sh) {
+            if ($ex >= $sh[0] - 2 && $ex <= $sh[0] + 11 && $ey >= $sh[1] - 3 && $ey <= $sh[1] + 10) {
+                $sh[2]--;
+                if ($sh[2] <= 0) unset($state['shields'][$si]);
+                spawnBurst($state, $ex, $ey, '#fb923c', 6);
+                $hit = true;
+                break;
+            }
+        }
+        unset($sh);
+        if ($hit) {
+            $state['shields'] = array_values($state['shields']);
+            continue;
+        }
+
+        // Hit player?
+        if ($state['invuln'] <= 0.0 && abs($ex - $state['px']) < (PLAYER_W * 0.48) && abs($ey - PLAYER_Y) < 15.0) {
+            $state['lives']--;
+            $state['invuln'] = 1.6;
+            $state['shake'] = 11.0;
+            spawnBurst($state, $state['px'], PLAYER_Y, '#f97316', 28);
+            $sounds[] = 'player_hit';
+            if ($state['lives'] <= 0) {
+                $state['mode'] = 'gameover';
+                $sounds[] = 'gameover';
+            }
+            continue;
+        }
+
+        $nextEB[] = [$ex, $ey, $eb[2]];
+    }
+    $state['eBullets'] = $nextEB;
+}
+
+// 7. Particles & score popups always animate smoothly
+$nextParts = [];
+foreach ($state['particles'] as $p) {
+    $life = $p[4] - $dt;
+    if ($life <= 0.0) continue;
+    $nextParts[] = [$p[0] + $p[2] * $dt, $p[1] + $p[3] * $dt, $p[2] * 0.96, $p[3] * 0.96 + 140.0 * $dt, $life, $p[5], $p[6]];
+}
+$state['particles'] = $nextParts;
+
+$nextPops = [];
+foreach ($state['popups'] as $pop) {
+    $life = $pop[3] - $dt;
+    if ($life <= 0.0) continue;
+    $nextPops[] = [$pop[0], $pop[1] - 32.0 * $dt, $pop[2], $life];
+}
+$state['popups'] = $nextPops;
+
+@file_put_contents(STATE_FILE, serialize($state));
+
+// Compact render payload sent back to canvas
+$aliveAliens = [];
+foreach ($state['aliens'] as $al) {
+    if ($al['a']) {
+        $aliveAliens[] = [(int)round($al['x']), (int)round($al['y']), $al['k']];
+    }
+}
+
+echo json_encode([
+    'mode'       => $state['mode'],
+    'score'      => $state['score'],
+    'wave'       => $state['wave'],
+    'lives'      => $state['lives'],
+    'px'         => round($state['px'], 1),
+    'invuln'     => round($state['invuln'], 2),
+    'shake'      => round($state['shake'], 2),
+    'anim'       => $state['anim'],
+    'waveBanner' => round($state['waveBanner'], 2),
+    'ufo'        => $state['ufo'] ? [round($state['ufo']['x'], 1), $state['ufo']['pts']] : null,
+    'aliens'     => $aliveAliens,
+    'shields'    => $state['shields'],
+    'pBullets'   => array_map(static fn($b) => [round($b[0], 1), round($b[1], 1)], $state['pBullets']),
+    'eBullets'   => array_map(static fn($b) => [round($b[0], 1), round($b[1], 1)], $state['eBullets']),
+    'particles'  => array_map(static fn($p) => [round($p[0], 1), round($p[1], 1), round($p[4] / $p[5], 2), $p[6]], $state['particles']),
+    'popups'     => array_map(static fn($p) => [round($p[0], 1), round($p[1], 1), $p[2], round($p[3], 2)], $state['popups']),
+    'sounds'     => $sounds,
+    'saved'      => $state['saved'],
+    'scores'     => $state['mode'] === 'gameover' ? getLeaderboard(openScoreDb()) : null,
+]);

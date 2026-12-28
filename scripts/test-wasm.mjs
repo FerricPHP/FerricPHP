@@ -182,4 +182,67 @@ if (fs.existsSync(mwBundle)) {
   }
 }
 
+// 4. Interactive WASM demos (3D WebGL, Space Invaders, Rusty Jump Platformer, php-server WebSockets)
+const demosDir = path.join(root, 'site', 'demos');
+if (fs.existsSync(demosDir)) {
+  mkdirp(mod.FS, '/www/demos');
+  for (const name of ['webgl3d', 'invaders', 'platformer', 'ws_sandbox']) {
+    const src = path.join(demosDir, `${name}-php.txt`);
+    if (fs.existsSync(src)) {
+      mod.FS.writeFile(`/www/demos/${name}.php`, fs.readFileSync(src));
+    }
+  }
+  const runDemo = (script, query = '', method = 'GET', bodyStr = '') => {
+    const rbytes = enc.encode(JSON.stringify({
+      method,
+      uri: script,
+      query,
+      docroot: '/www/demos',
+      script,
+      script_name: script,
+      host: 'wasm.local',
+      port: 443,
+      https: true,
+      headers: [],
+    }));
+    const bbytes = bodyStr ? enc.encode(bodyStr) : new Uint8Array(0);
+    const rp = mod._malloc(rbytes.length);
+    mod.HEAPU8.set(rbytes, rp);
+    const bp = bbytes.length ? mod._malloc(bbytes.length) : 0;
+    if (bbytes.length) mod.HEAPU8.set(bbytes, bp);
+    const ptr = mod._php_wasm_request(rp, rbytes.length, bp, bbytes.length);
+    mod._free(rp);
+    if (bp) mod._free(bp);
+    const dv = new DataView(mod.HEAPU8.buffer, ptr);
+    const tot = dv.getUint32(0, true);
+    const ml = dv.getUint32(4, true);
+    const meta = JSON.parse(dec.decode(mod.HEAPU8.slice(ptr + 8, ptr + 8 + ml)));
+    const rawBody = mod.HEAPU8.slice(ptr + 8 + ml, ptr + 4 + tot);
+    mod._php_wasm_free_buf(ptr);
+    if (meta.status !== 200 || meta.stderr) {
+      throw new Error(`Demo ${script}?${query} failed: status=${meta.status} stderr=${meta.stderr}`);
+    }
+    return { meta, rawBody };
+  };
+
+  for (const sc of ['torus', 'ocean', 'galaxy', 'dna']) {
+    const { rawBody } = runDemo('/www/demos/webgl3d.php', `scene=${sc}&t=0.5&dt=0.016&detail=2&reset=1`);
+    const dv = new DataView(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength);
+    if (dv.getUint32(0, true) !== 0x33445048) throw new Error(`webgl3d.php bad magic for ${sc}`);
+  }
+  const inv = JSON.parse(dec.decode(runDemo('/www/demos/invaders.php', 'action=tick&dt=0.016&r=1&f=1&reset=1').rawBody));
+  if (!inv.aliens || inv.aliens.length !== 55 || inv.pBullets.length !== 1) {
+    throw new Error('invaders.php smoke test failed');
+  }
+  const plat = JSON.parse(dec.decode(runDemo('/www/demos/platformer.php', 'action=tick&dt=0.016&r=1&j=1&reset=1').rawBody));
+  if (!plat.solids || plat.level !== 1) {
+    throw new Error('platformer.php smoke test failed');
+  }
+  runDemo('/www/demos/ws_sandbox.php', '', 'POST', JSON.stringify({ handler: 'chat', event: 'reset' }));
+  runDemo('/www/demos/ws_sandbox.php', '', 'POST', JSON.stringify({ handler: 'chat', event: 'open', id: 1, name: 'Alice', room: 'lobby' }));
+  const wsAnn = JSON.parse(dec.decode(runDemo('/www/demos/ws_sandbox.php', '', 'POST', JSON.stringify({ handler: 'chat', event: 'announce', data: 'hi' })).rawBody));
+  if (wsAnn.delivered !== 1) throw new Error('ws_sandbox.php announce test failed');
+  console.log('Interactive WASM demos (3D WebGL, Invaders, Platformer, WS Sandbox): OK');
+}
+
 console.log('ALL WASM SMOKE TESTS PASSED!');
