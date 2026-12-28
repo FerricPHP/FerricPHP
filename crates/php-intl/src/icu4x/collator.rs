@@ -1109,6 +1109,13 @@ impl Collator {
         Some([&k[..levels_end(&k)], &id[levels_end(&id)..]].concat())
     }
 
+    /// The primary weights of `s`, as its sort key has them.
+    fn primaries(&self, s: &[u16]) -> Vec<u8> {
+        let mut k = self.key(s);
+        k.truncate(k.iter().position(|&b| b == 1).unwrap_or(k.len()));
+        k
+    }
+
     fn key(&self, s: &[u16]) -> Vec<u8> {
         let mut k = Vec::new();
         let Ok(()) = self.coll.as_borrowed().write_sort_key_utf16_to(s, &mut k);
@@ -1125,9 +1132,197 @@ impl Collator {
     }
 }
 
+/// Which texts can be equal to a needle, by the character they begin with.
+#[derive(Debug)]
+pub struct Beginnings<'a> {
+    coll: &'a Collator,
+    needle: &'a [u16],
+    /// The primary weights of the needle, once asked for.
+    weights: Option<Vec<u8>>,
+    /// The answers so far, by the character.
+    known: Vec<(char, bool)>,
+}
+
+impl<'a> Beginnings<'a> {
+    pub fn new(coll: &'a Collator, needle: &'a [u16]) -> Self {
+        Self {
+            coll,
+            needle,
+            weights: None,
+            known: Vec::new(),
+        }
+    }
+
+    /// False if [`Collator::strcoll`] finds no text that begins as `s` does
+    /// equal to the needle.
+    pub fn may_be(&mut self, s: &[u16]) -> bool {
+        let (Some(&a), Some(&b)) = (s.first(), self.needle.first()) else {
+            return true;
+        };
+        let fast = self.coll.fast.as_ref();
+        if fast.is_some_and(|fast| fast.begin_apart(a, b)) {
+            return false;
+        }
+        let Some(Ok(c)) = char::decode_utf16(s.iter().copied()).next() else {
+            return true;
+        };
+        // What follows may change the weights of `c`.
+        let unsafe_backward = self.coll.unsafe_backward;
+        let numeric = self.coll.set.numeric == Some(true);
+        if s.get(c.len_utf16())
+            .is_some_and(|&u| matches!(u, 0xD800..=0xDFFF) || unsafe_backward.contains(u, numeric))
+        {
+            return true;
+        }
+        match self.known.binary_search_by_key(&c, |&(c, _)| c) {
+            Ok(i) => self.known[i].1,
+            Err(i) => {
+                let own = self.coll.primaries(c.encode_utf16(&mut [0; 2]));
+                let (coll, needle) = (self.coll, self.needle);
+                let weights = self.weights.get_or_insert_with(|| coll.primaries(needle));
+                let may = weights.starts_with(&own);
+                self.known.insert(i, (c, may));
+                may
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where [`Beginnings`] says no, the comparison does too, at every
+    /// length of the text.
+    #[test]
+    fn beginnings_leave_out_only_what_differs() {
+        // Letters with their marks apart and together, contractions of
+        // Czech, Danish, Hungarian and Spanish, digits, characters without
+        // weights, Greek, Cyrillic with a breve apart, Thai vowels, jamo,
+        // syllables, kana with the length mark, ideographs, emoji.
+        const PARTS: &[&str] = &[
+            "a",
+            "A",
+            "b",
+            "c",
+            "h",
+            "ch",
+            "Ch",
+            "l",
+            "ll",
+            "aa",
+            "å",
+            "a\u{30A}",
+            "ä",
+            "e",
+            "é",
+            "e\u{301}",
+            "\u{301}",
+            "\u{327}\u{301}",
+            "ß",
+            "ss",
+            "s",
+            "z",
+            "dzs",
+            "æ",
+            "ﬁ",
+            "ı",
+            "0",
+            "1",
+            "10",
+            "٣",
+            " ",
+            "-",
+            "’",
+            "'",
+            "\u{AD}",
+            "\u{0}",
+            "\u{200D}",
+            "\u{34F}",
+            "α",
+            "ά",
+            "σ",
+            "ς",
+            "и",
+            "й",
+            "и\u{306}",
+            "ж",
+            "เ",
+            "ก",
+            "เก",
+            "ᄀ",
+            "ᅡ",
+            "각",
+            "가",
+            "か",
+            "が",
+            "カ",
+            "ー",
+            "ｶ",
+            "日",
+            "本",
+            "語",
+            "\u{20000}",
+            "😀",
+            "👍🏽",
+            "א",
+            "ب",
+            "क्ष",
+            "\u{FFFE}",
+        ];
+        let locales = [
+            "",
+            "da",
+            "sv",
+            "de@collation=phonebook",
+            "cs",
+            "hu",
+            "es@collation=traditional",
+            "fr_CA",
+            "th",
+            "ja",
+            "zh",
+            "ko",
+            "ru",
+            "ar",
+            "vi",
+            "en-u-ka-shifted",
+            "en-u-kn-true",
+            "en-u-kk-true",
+            "en-u-ks-level1",
+        ];
+        let mut x = 7u32;
+        let mut random = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as usize % n
+        };
+        let mut left_out = 0;
+        for l in locales {
+            let (mut coll, _) = Collator::open(l).unwrap();
+            for round in 0..240 {
+                if round == 120 {
+                    coll.set_strength(SECONDARY);
+                }
+                let mut text = |most: usize| -> Vec<u16> {
+                    let parts = (0..=random(most)).map(|_| PARTS[random(PARTS.len())]);
+                    parts.flat_map(str::encode_utf16).collect()
+                };
+                let (needle, s) = (text(2), text(8));
+                let mut beginnings = Beginnings::new(&coll, &needle);
+                for p in 0..s.len() {
+                    if !beginnings.may_be(&s[p..]) {
+                        left_out += 1;
+                        for q in p + 1..=s.len() {
+                            assert_ne!(coll.strcoll(&s[p..q], &needle), 0, "{l} {s:x?} {p} {q}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(left_out > 10_000, "{left_out}");
+    }
 
     fn loc(l: &str) -> (i32, String, String) {
         let (c, st) = Collator::open(l).unwrap();

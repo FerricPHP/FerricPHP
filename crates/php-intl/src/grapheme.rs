@@ -8,7 +8,7 @@
 
 use crate::brk::{self, Graphemes};
 use crate::error::{Error, Result, UErrorCode};
-use crate::icu4x::collator::Collator;
+use crate::icu4x::collator::{Beginnings, Collator};
 use crate::ustr;
 
 /// `GRAPHEME_EXTR_*`.
@@ -191,7 +191,9 @@ fn strpos_utf16(
     }
     let bounds = boundaries(&uh);
     let starts = 0..bounds.len().saturating_sub(1);
-    let hit = |&i: &usize| matches_at(&coll, &uh, &bounds, i, &un);
+    let mut beginnings = Beginnings::new(&coll, &un);
+    let hit =
+        |&i: &usize| beginnings.may_be(&uh[bounds[i]..]) && matches_at(&coll, &uh, &bounds, i, &un);
     let found = if last {
         if offset >= 0 {
             starts.rev().find(hit).filter(|&i| bounds[i] >= offset_pos)

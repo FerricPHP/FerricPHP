@@ -370,6 +370,14 @@ enum Level {
 }
 
 impl Fast {
+    /// Whether [`Self::compare`] finds different primary weights at once in
+    /// texts that begin with `a` and with `b`.
+    pub(super) fn begin_apart(&self, a: u16, b: u16) -> bool {
+        let primary = |c: u16| self.primaries.get(usize::from(c)).copied().unwrap_or(0);
+        let (a, b) = (primary(a), primary(b));
+        a != 0 && b != 0 && a != b
+    }
+
     /// `CollationFastLatin::compareUTF16()`: -1, 0 or 1, or `None` where
     /// it bails out (`BAIL_OUT_RESULT`).
     #[allow(clippy::too_many_lines)]
