@@ -7,9 +7,9 @@
 //! asynchronous connect (`STREAM_CLIENT_ASYNC_CONNECT`). Servers and crypto
 //! (`ssl://`, `tls://`) live in the extension crates.
 
+use std::io;
 #[cfg(test)]
-use std::io::Write;
-use std::io::{self, Read};
+use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixDatagram, UnixStream};
@@ -46,30 +46,12 @@ impl Sock {
         }
     }
 
-    fn set_read_timeout(&self, t: Option<Duration>) -> io::Result<()> {
-        match self {
-            Sock::Tcp(s) => s.set_read_timeout(t),
-            Sock::Udp(s) => s.set_read_timeout(t),
-            Sock::Unix(s) => s.set_read_timeout(t),
-            Sock::Udg(s) => s.set_read_timeout(t),
-        }
-    }
-
     fn set_nonblocking(&self, nb: bool) -> io::Result<()> {
         match self {
             Sock::Tcp(s) => s.set_nonblocking(nb),
             Sock::Udp(s) => s.set_nonblocking(nb),
             Sock::Unix(s) => s.set_nonblocking(nb),
             Sock::Udg(s) => s.set_nonblocking(nb),
-        }
-    }
-
-    fn recv(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Sock::Tcp(s) => s.read(buf),
-            Sock::Udp(s) => s.recv(buf),
-            Sock::Unix(s) => s.read(buf),
-            Sock::Udg(s) => s.recv(buf),
         }
     }
 }
@@ -90,49 +72,17 @@ impl StreamOps for SocketOps {
     }
 
     fn read(&mut self, st: &mut StreamState, buf: &mut [u8]) -> Result<usize, OpFailed> {
-        let Some(sock) = self.sock.as_mut() else {
-            return Err(OpFailed);
-        };
-        self.timed_out = false;
-        // With data already returned by this read, a blocking socket does
-        // not wait for more (`php_sockop_read` checks has_buffered_data).
-        let dont_wait = self.is_blocked && st.has_buffered_data;
-        if dont_wait {
-            let _ = sock.set_nonblocking(true);
-        } else if self.is_blocked {
-            let _ = sock.set_read_timeout(self.timeout);
-        }
-        let r = sock.recv(buf);
-        if dont_wait {
-            let _ = sock.set_nonblocking(false);
-            if matches!(&r, Err(e) if e.kind() == io::ErrorKind::WouldBlock) {
-                return Ok(0);
-            }
-        }
-        match r {
-            Ok(0) => {
-                st.eof = true;
-                Ok(0)
-            }
-            Ok(n) => Ok(n),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                if self.is_blocked {
-                    self.timed_out = true;
-                    Err(OpFailed)
-                } else {
-                    Ok(0)
-                }
-            }
-            Err(_) => {
-                st.eof = true;
-                Err(OpFailed)
-            }
-        }
+        let fd = self.sock.as_ref().ok_or(OpFailed)?.fd();
+        sys::sock_recv(
+            fd,
+            buf,
+            self.is_blocked,
+            st.has_buffered_data,
+            self.timeout,
+            &mut self.timed_out,
+            &mut st.eof,
+        )
+        .ok_or(OpFailed)
     }
 
     fn write(&mut self, st: &mut StreamState, buf: &[u8]) -> Result<usize, OpFailed> {
@@ -167,10 +117,7 @@ impl StreamOps for SocketOps {
             }
             StreamOption::ReadTimeout(sec, usec) => {
                 let micros = sec.saturating_mul(1_000_000).saturating_add(*usec);
-                self.timeout = u64::try_from(micros)
-                    .ok()
-                    .filter(|m| *m > 0)
-                    .map(Duration::from_micros);
+                self.timeout = u64::try_from(micros).ok().map(Duration::from_micros);
                 self.timed_out = false;
                 OPT_OK
             }
@@ -508,10 +455,9 @@ pub fn socket_client_ex(
     } else {
         ("tcp", remote_s.as_str())
     };
-    let default = Duration::from_secs(
-        u64::try_from(crate::state::with_settings(|s| s.default_socket_timeout)).unwrap_or(60),
-    );
-    let timeout = timeout.unwrap_or(default);
+    let default_secs = crate::state::with_settings(|s| s.default_socket_timeout);
+    let default_timeout = u64::try_from(default_secs).ok().map(Duration::from_secs);
+    let connect_timeout = timeout.or(default_timeout);
     let (sock, label) = match proto {
         "tcp" | "udp" => {
             let (host, port) = parse_host_port(name)?;
@@ -538,7 +484,7 @@ pub fn socket_client_ex(
             } else {
                 libc::SOCK_DGRAM
             };
-            let fd = connect_to_host(&addrs, ty, asynchronous, Some(timeout), bindto)?;
+            let fd = connect_to_host(&addrs, ty, asynchronous, connect_timeout, bindto)?;
             let _ = sys::set_blocking(fd.as_raw_fd(), true);
             if proto == "tcp" {
                 (Sock::Tcp(TcpStream::from(fd)), "tcp_socket")
@@ -577,7 +523,7 @@ pub fn socket_client_ex(
     let ops = SocketOps {
         sock: Some(sock),
         label,
-        timeout: Some(timeout).filter(|t| !t.is_zero()),
+        timeout: default_timeout,
         timed_out: false,
         is_blocked: true,
     };
@@ -773,5 +719,58 @@ mod tests {
         assert!(s.read_vec(10).is_none());
         let meta = s.meta_data();
         assert_eq!(meta[0].1, Value::Bool(true));
+    }
+
+    /// php8.5: after `stream_set_timeout($s, 0, 0)` with nothing to read,
+    /// `fread()` returns `""` immediately with `timed_out = false` and
+    /// `eof = false`; `(0, 500)` times out with `false` and `timed_out = true`;
+    /// a non-blocking read after a timeout leaves `timed_out = true`.
+    #[test]
+    fn zero_read_timeout_returns_empty_without_timing_out() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let mut s = socket_client(format!("127.0.0.1:{port}").as_bytes(), None).unwrap();
+        let (mut peer, _) = l.accept().unwrap();
+        // Keep a safety writer so a regression that blocks forever fails
+        // instead of hanging the test runner.
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = peer.write_all(b"late");
+            std::thread::sleep(Duration::from_millis(250));
+            peer
+        });
+
+        assert!(crate::file::stream_set_timeout(&mut s, 0, 0));
+        assert_eq!(s.read_vec(10), Some(Vec::new()));
+        let meta = s.meta_data();
+        assert_eq!(meta[0], ("timed_out".to_string(), Value::Bool(false)));
+        assert_eq!(meta[2], ("eof".to_string(), Value::Bool(false)));
+
+        // Non-zero sub-millisecond timeout polls with 0ms and sets timed_out.
+        assert!(crate::file::stream_set_timeout(&mut s, 0, 500));
+        assert_eq!(s.read_vec(10), None);
+        let meta = s.meta_data();
+        assert_eq!(meta[0], ("timed_out".to_string(), Value::Bool(true)));
+        assert_eq!(meta[2], ("eof".to_string(), Value::Bool(false)));
+
+        // Switching to non-blocking and reading does not clear timed_out.
+        assert!(crate::file::stream_set_blocking(&mut s, false));
+        assert_eq!(s.read_vec(10), Some(Vec::new()));
+        let meta = s.meta_data();
+        assert_eq!(meta[0], ("timed_out".to_string(), Value::Bool(true)));
+
+        let peer = writer.join().unwrap();
+        assert!(crate::file::stream_set_blocking(&mut s, true));
+        assert!(crate::file::stream_set_timeout(&mut s, 0, 0));
+        assert_eq!(s.read_vec(10), Some(b"late".to_vec()));
+        let meta = s.meta_data();
+        assert_eq!(meta[0], ("timed_out".to_string(), Value::Bool(false)));
+        assert_eq!(meta[2], ("eof".to_string(), Value::Bool(false)));
+
+        drop(peer);
+        assert_eq!(s.read_vec(10), Some(Vec::new()));
+        let meta = s.meta_data();
+        assert_eq!(meta[0], ("timed_out".to_string(), Value::Bool(false)));
+        assert_eq!(meta[2], ("eof".to_string(), Value::Bool(true)));
     }
 }

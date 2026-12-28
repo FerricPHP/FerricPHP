@@ -783,6 +783,70 @@ pub fn tcp_uncork(fd: RawFd) {
     }
 }
 
+/// The `recv` of a socket stream's read (`php_sockop_read()` and
+/// `php_sock_stream_wait_for_data()` in `main/streams/xp_socket.c`).
+///
+/// A blocking socket skips waiting when `has_buffered_data` is true or
+/// `timeout` is `Some(Duration::ZERO)`, reading with `MSG_DONTWAIT` so
+/// `EAGAIN`/`EWOULDBLOCK` returns `Some(0)` without setting `*timed_out`.
+/// Otherwise a blocking socket clears `*timed_out` and polls for `POLLIN`
+/// (retrying on `EINTR`): a timeout sets `*timed_out = true` and returns
+/// `None`; a ready socket then reads with `MSG_DONTWAIT` when a finite
+/// timeout is set (`timeout.is_some()`). A non-blocking socket never waits
+/// and leaves `*timed_out` untouched.
+///
+/// Returns `Some(n)` for `n` bytes read (`Some(0)` on peer EOF with
+/// `*eof = true`, or on transient `EAGAIN`/`EWOULDBLOCK` with `*eof`
+/// unchanged), and `None` on poll timeout or non-transient error (setting
+/// `*eof = true` on a non-transient `recv` error).
+pub fn sock_recv(
+    fd: RawFd,
+    buf: &mut [u8],
+    blocked: bool,
+    has_buffered_data: bool,
+    timeout: Option<std::time::Duration>,
+    timed_out: &mut bool,
+    eof: &mut bool,
+) -> Option<usize> {
+    let mut flags = 0;
+    if blocked {
+        let dont_wait = has_buffered_data || timeout.is_some_and(|t| t.is_zero());
+        if dont_wait || timeout.is_some() {
+            flags = libc::MSG_DONTWAIT;
+        }
+        if !dont_wait {
+            *timed_out = false;
+            let ms = timeout.map_or(-1, |t| i32::try_from(t.as_millis()).unwrap_or(i32::MAX));
+            loop {
+                match poll_fds(&[(fd, libc::POLLIN)], ms) {
+                    Ok(events) if events.first().is_some_and(|&e| e != 0) => break,
+                    Ok(_) => {
+                        *timed_out = true;
+                        return None;
+                    }
+                    Err(libc::EINTR) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+    // SAFETY: `buf` is a valid writable buffer of `buf.len()` bytes.
+    let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), flags) };
+    if n < 0 {
+        let e = last_errno();
+        // `PHP_IS_TRANSIENT_ERROR`.
+        if e == libc::EAGAIN || e == libc::EWOULDBLOCK {
+            return Some(0);
+        }
+        *eof = true;
+        return None;
+    }
+    if n == 0 {
+        *eof = true;
+    }
+    Some(usize::try_from(n).unwrap_or(0))
+}
+
 /// The `send` of a socket stream's write (`php_sockop_write()` in
 /// `main/streams/xp_socket.c`). A blocking socket with a timeout sends
 /// without waiting (`MSG_DONTWAIT`) and, when there is no room, waits for
@@ -1187,6 +1251,123 @@ mod tests {
         let mut flag = false;
         assert_eq!(sock_send(fd, &data, false, wait, &mut flag), Ok(0));
         assert!(!flag);
+    }
+
+    /// Expected values from php8.5: a zero read timeout returns 0 without
+    /// setting `timed_out` or `eof`; a positive sub-millisecond timeout
+    /// polls with 0 ms and sets `timed_out`; a non-blocking read leaves
+    /// `timed_out` as it was; peer close sets `eof`.
+    #[test]
+    fn sock_recv_zero_and_positive_timeouts() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::time::Duration;
+
+        let (a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let fd = a.as_raw_fd();
+        let mut buf = [0u8; 16];
+        let mut timed_out = false;
+        let mut eof = false;
+
+        // Zero timeout: no wait, returns 0, timed_out stays false, eof false.
+        assert_eq!(
+            sock_recv(
+                fd,
+                &mut buf,
+                true,
+                false,
+                Some(Duration::ZERO),
+                &mut timed_out,
+                &mut eof
+            ),
+            Some(0)
+        );
+        assert!(!timed_out);
+        assert!(!eof);
+
+        // Non-zero sub-millisecond timeout: polls 0ms, returns None, timed_out true.
+        assert_eq!(
+            sock_recv(
+                fd,
+                &mut buf,
+                true,
+                false,
+                Some(Duration::from_micros(500)),
+                &mut timed_out,
+                &mut eof
+            ),
+            None
+        );
+        assert!(timed_out);
+        assert!(!eof);
+
+        // Non-blocking read after timeout: returns 0 and leaves timed_out true.
+        set_blocking(fd, false).unwrap();
+        assert_eq!(
+            sock_recv(
+                fd,
+                &mut buf,
+                false,
+                false,
+                Some(Duration::from_millis(50)),
+                &mut timed_out,
+                &mut eof
+            ),
+            Some(0)
+        );
+        assert!(timed_out);
+        assert!(!eof);
+
+        // Blocking again with data available and buffered supplemental read.
+        set_blocking(fd, true).unwrap();
+        b.write_all(b"hi").unwrap();
+        assert_eq!(
+            sock_recv(
+                fd,
+                &mut buf,
+                true,
+                false,
+                Some(Duration::from_secs(5)),
+                &mut timed_out,
+                &mut eof
+            ),
+            Some(2)
+        );
+        assert_eq!(&buf[..2], b"hi");
+        assert!(!timed_out);
+        assert!(!eof);
+        // Supplemental read (`has_buffered_data = true`) does not wait.
+        assert_eq!(
+            sock_recv(
+                fd,
+                &mut buf,
+                true,
+                true,
+                Some(Duration::from_secs(5)),
+                &mut timed_out,
+                &mut eof
+            ),
+            Some(0)
+        );
+        assert!(!timed_out);
+        assert!(!eof);
+
+        // Peer closes: returns Some(0) with eof = true, timed_out = false.
+        drop(b);
+        assert_eq!(
+            sock_recv(
+                fd,
+                &mut buf,
+                true,
+                false,
+                Some(Duration::ZERO),
+                &mut timed_out,
+                &mut eof
+            ),
+            Some(0)
+        );
+        assert!(!timed_out);
+        assert!(eof);
     }
 
     #[test]

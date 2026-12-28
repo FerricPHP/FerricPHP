@@ -11,7 +11,7 @@
 //! through `php_openssl::rtls`), with PHP's blocking/timeout emulation over
 //! a non-blocking descriptor.
 
-use std::io::{self, Read, Write};
+use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
@@ -343,66 +343,30 @@ impl TlsOps {
         write: &[u8],
     ) -> Result<usize, OpFailed> {
         let fd = self.fd().ok_or(OpFailed)?;
-        let blocked = self.is_blocked;
-        let timeout = self.timeout;
-        let sock: &mut TcpStream = match &mut self.conn {
-            Conn::Plain(s) => s,
-            #[cfg(feature = "libssl-tls")]
-            Conn::Tls(s) => s.get_mut(),
-            Conn::Rtls(s) => s.get_mut(),
-            Conn::None | Conn::Listener(_) => return Err(OpFailed),
-        };
-        self.timed_out = false;
         if let Some(buf) = read {
-            // `php_sockop_read`: no wait once this read returned data
-            // (`has_buffered_data`) or with a zero timeout; the descriptor
-            // is non-blocking, so the read then returns what is there.
-            let dont_wait = st.has_buffered_data || timeout.is_some_and(|t| t.is_zero());
-            if blocked && !dont_wait && !poll_fd(fd, libc::POLLIN | libc::POLLPRI, timeout) {
-                self.timed_out = true;
-                return Err(OpFailed);
-            }
-            return match sock.read(buf) {
-                Ok(0) => {
-                    st.eof = true;
-                    Ok(0)
-                }
-                Ok(n) => Ok(n),
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    Ok(0)
-                }
-                Err(_) => {
-                    st.eof = true;
-                    Err(OpFailed)
-                }
-            };
+            return php_streams::sys::sock_recv(
+                fd,
+                buf,
+                self.is_blocked,
+                st.has_buffered_data,
+                self.timeout,
+                &mut self.timed_out,
+                &mut st.eof,
+            )
+            .ok_or(OpFailed);
         }
-        loop {
-            match sock.write(write) {
-                Ok(n) => return Ok(n),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if !blocked {
-                        return Ok(0);
-                    }
-                    if !poll_fd(fd, libc::POLLOUT, timeout) {
-                        self.timed_out = true;
-                        // C falls through to the warning with the
-                        // transient errno.
-                        st.send_failed(write.len(), libc::EAGAIN);
-                        return Err(OpFailed);
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => {
-                    // `php_sockop_write()`'s warning.
-                    st.send_failed(write.len(), e.raw_os_error().unwrap_or(0));
-                    return Err(OpFailed);
-                }
+        match php_streams::sys::sock_send(
+            fd,
+            write,
+            self.is_blocked,
+            self.timeout,
+            &mut self.timed_out,
+        ) {
+            Ok(n) => Ok(n),
+            Err(errno) => {
+                // `php_sockop_write()`'s warning.
+                st.send_failed(write.len(), errno);
+                Err(OpFailed)
             }
         }
     }

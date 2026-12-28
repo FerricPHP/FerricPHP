@@ -102,8 +102,10 @@ pub(crate) fn register() {
     });
 }
 
-fn default_timeout(vm: &Vm) -> Duration {
-    Duration::from_secs(u64::try_from(vm.ini_long("default_socket_timeout")).unwrap_or(60))
+fn default_timeout(vm: &Vm) -> Option<Duration> {
+    u64::try_from(vm.ini_long("default_socket_timeout"))
+        .ok()
+        .map(Duration::from_secs)
 }
 
 /// Emits the queued stream warnings (`func(): msg`).
@@ -236,7 +238,7 @@ fn create(vm: &mut Vm, req: &XportRequest) -> VmResult<Result<Stream, XportError
             Err(e) => return Ok(Err(io_error(&e))),
         };
         let _ = listener.set_nonblocking(true);
-        let mut ops = TlsOps::new(Conn::Listener(listener), Some(default_timeout(vm)));
+        let mut ops = TlsOps::new(Conn::Listener(listener), default_timeout(vm));
         ops.enable_on_connect = !plain_tcp;
         ops.method = method;
         ops.url_name = url_name;
@@ -286,7 +288,7 @@ fn create(vm: &mut Vm, req: &XportRequest) -> VmResult<Result<Stream, XportError
         let Some(tcp) = unconnected_socket() else {
             return Ok(Err(io_error(&std::io::Error::last_os_error())));
         };
-        let mut ops = TlsOps::new(Conn::Plain(tcp), Some(default_timeout(vm)));
+        let mut ops = TlsOps::new(Conn::Plain(tcp), default_timeout(vm));
         ops.method = method;
         ops.url_name = url_name;
         let mut s = new_stream(ops);
@@ -298,7 +300,7 @@ fn create(vm: &mut Vm, req: &XportRequest) -> VmResult<Result<Stream, XportError
         Err(e) => return Ok(Err(e)),
     };
     let _ = tcp.set_nonblocking(true);
-    let mut ops = TlsOps::new(Conn::Plain(tcp), Some(default_timeout(vm)));
+    let mut ops = TlsOps::new(Conn::Plain(tcp), default_timeout(vm));
     ops.connect_timeout = req.timeout;
     ops.enable_on_connect = !plain_tcp;
     ops.method = method;
@@ -869,7 +871,7 @@ fn enable_hook(
     let Some(tcp) = dup_socket(stream) else {
         return Ok((Value::Bool(false), None));
     };
-    let mut ops = TlsOps::new(Conn::Plain(tcp), Some(default_timeout(vm)));
+    let mut ops = TlsOps::new(Conn::Plain(tcp), default_timeout(vm));
     ops.is_blocked = blocked;
     let m = method.unwrap_or(0);
     ops.method = m;
@@ -934,4 +936,109 @@ fn rtls_meta(s: &rtls::Stream) -> Value {
         t.insert(ZStr::from("alpn_protocol"), Value::Str(ZStr::from(p)));
     }
     Value::Array(arr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::io::Write;
+    use std::rc::Rc;
+
+    use php_vm::ext::Extension;
+    use php_vm::VmOptions;
+
+    #[derive(Clone, Default)]
+    struct Sink(Rc<RefCell<Vec<u8>>>);
+
+    impl Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn run(code: &str) -> String {
+        let sink = Sink::default();
+        let streams = php_ext_streams::Streams;
+        let ssl = crate::OpenSsl;
+        let exts: [&dyn Extension; 2] = [&streams, &ssl];
+        let mut vm = Vm::with_extensions(&VmOptions::default(), Box::new(sink.clone()), &exts);
+        vm.run_script(format!("<?php {code}").as_bytes(), "test.php");
+        drop(vm);
+        let out = sink.0.borrow().clone();
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// Expected output from php8.5 for `tcp://` (`tcp_socket/ssl` through
+    /// `TlsOps::plain_io`): zero timeout returns `""` with `timed_out=false`,
+    /// `(0, 500)` times out with `false`/`timed_out=true`, non-blocking read
+    /// and subsequent successful write both leave `timed_out=true`, and
+    /// `default_socket_timeout = -1` maps to `None` (no timeout).
+    #[test]
+    fn tcp_plain_io_timeout_and_flag_semantics() {
+        let out = run(r#"
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+$addr = stream_socket_get_name($srv, false);
+$c = stream_socket_client("tcp://$addr", $e, $m, 1);
+$a = stream_socket_accept($srv, 1);
+echo stream_get_meta_data($c)["stream_type"], "\n";
+
+stream_set_timeout($c, 0, 0);
+$r0 = fread($c, 10);
+$m0 = stream_get_meta_data($c);
+var_dump($r0, $m0["timed_out"], $m0["eof"]);
+
+stream_set_timeout($c, 0, 500);
+$r1 = fread($c, 10);
+$m1 = stream_get_meta_data($c);
+var_dump($r1, $m1["timed_out"], $m1["eof"]);
+
+// Non-blocking read after a timeout keeps timed_out = true.
+stream_set_blocking($c, false);
+$r2 = fread($c, 10);
+$m2 = stream_get_meta_data($c);
+var_dump($r2, $m2["timed_out"]);
+
+// A successful write after a timeout also keeps timed_out = true.
+stream_set_blocking($c, true);
+var_dump(fwrite($c, "hi"), stream_get_meta_data($c)["timed_out"]);
+var_dump(fread($a, 10));
+
+fclose($c);
+fclose($a);
+fclose($srv);
+"#);
+        assert_eq!(
+            out,
+            "tcp_socket/ssl\n\
+             string(0) \"\"\nbool(false)\nbool(false)\n\
+             bool(false)\nbool(true)\nbool(false)\n\
+             string(0) \"\"\nbool(true)\n\
+             int(2)\nbool(true)\n\
+             string(2) \"hi\"\n"
+        );
+    }
+
+    #[test]
+    fn negative_default_socket_timeout_is_unlimited() {
+        let streams = php_ext_streams::Streams;
+        let ssl = crate::OpenSsl;
+        let exts: [&dyn Extension; 2] = [&streams, &ssl];
+        let opts = VmOptions {
+            ini: vec![("default_socket_timeout".into(), "-1".into())],
+        };
+        let vm = Vm::with_extensions(&opts, Box::new(Sink::default()), &exts);
+        assert_eq!(default_timeout(&vm), None);
+
+        let opts0 = VmOptions {
+            ini: vec![("default_socket_timeout".into(), "0".into())],
+        };
+        let vm0 = Vm::with_extensions(&opts0, Box::new(Sink::default()), &exts);
+        assert_eq!(default_timeout(&vm0), Some(Duration::ZERO));
+    }
 }

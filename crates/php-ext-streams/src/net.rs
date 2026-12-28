@@ -77,31 +77,16 @@ impl StreamOps for FdSockOps {
 
     fn read(&mut self, st: &mut StreamState, buf: &mut [u8]) -> Result<usize, OpFailed> {
         let fd = self.raw().ok_or(OpFailed)?;
-        self.timed_out = false;
-        let buffered = st.has_buffered_data;
-        let mut flags = 0;
-        if self.blocked {
-            if buffered {
-                flags = libc::MSG_DONTWAIT;
-            } else if !wait_fd(fd, libc::POLLIN, self.timeout) {
-                self.timed_out = true;
-                return Err(OpFailed);
-            }
-        }
-        // SAFETY: `buf` is a valid writable buffer of `buf.len()` bytes.
-        let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), flags) };
-        if n < 0 {
-            let e = errno();
-            if e == libc::EAGAIN || e == libc::EWOULDBLOCK || e == libc::EINTR {
-                return Ok(0);
-            }
-            st.eof = true;
-            return Err(OpFailed);
-        }
-        if n == 0 {
-            st.eof = true;
-        }
-        Ok(usize::try_from(n).unwrap_or(0))
+        php_streams::sys::sock_recv(
+            fd,
+            buf,
+            self.blocked,
+            st.has_buffered_data,
+            self.timeout,
+            &mut self.timed_out,
+            &mut st.eof,
+        )
+        .ok_or(OpFailed)
     }
 
     fn can_write(&self) -> bool {
@@ -191,8 +176,10 @@ fn sock_stream(fd: OwnedFd, label: &'static str, timeout: Option<Duration>) -> S
     s
 }
 
-fn default_timeout(vm: &Vm) -> Duration {
-    Duration::from_secs(u64::try_from(vm.ini_long("default_socket_timeout")).unwrap_or(60))
+fn default_timeout(vm: &Vm) -> Option<Duration> {
+    u64::try_from(vm.ini_long("default_socket_timeout"))
+        .ok()
+        .map(Duration::from_secs)
 }
 
 /// `PHP_TIMEOUT_ULL_MAX / 1000000.0`.
@@ -211,7 +198,7 @@ fn to_duration(t: f64) -> Option<Duration> {
 /// `stream_socket_accept()` ("must be a finite value").
 fn finite_timeout(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Option<Duration>> {
     if a.opt(n).is_none() {
-        return Ok(Some(default_timeout(vm)));
+        return Ok(default_timeout(vm));
     }
     let t = a.float(n);
     if !t.is_finite() {
@@ -502,7 +489,7 @@ fn xport_create_inner(
                 "unix" => "unix_socket",
                 _ => "tcp_socket",
             };
-            let mut s = sock_stream(owned, label, timeout);
+            let mut s = sock_stream(owned, label, default_timeout(vm));
             s.context = ctx;
             return Ok(Ok(s));
         }
@@ -532,7 +519,7 @@ fn fsockopen_impl(vm: &mut Vm, a: &mut Args, persistent: bool) -> VmResult<Value
     let host = str_arg(a, 0);
     let port = a.int(1);
     let timeout = if a.opt(4).is_none() {
-        Some(default_timeout(vm))
+        default_timeout(vm)
     } else {
         {
             let t = a.float(4);
@@ -879,7 +866,7 @@ fn stream_socket_accept(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             o.for_accepted().apply(nfd);
         }
     }
-    let mut conn = sock_stream(owned, label, Some(default_timeout(vm)));
+    let mut conn = sock_stream(owned, label, default_timeout(vm));
     let transport = xport::server_transport(cell.id());
     if let Some(hook) = transport.and_then(|t| t.accept) {
         let Some(mut listener) = cell.take() else {
@@ -976,7 +963,7 @@ fn stream_socket_pair(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         // SAFETY: fresh descriptors from socketpair.
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
         let _ = arr.make_mut().push(res::new_stream(
-            sock_stream(owned, "generic_socket", Some(default_timeout(vm))),
+            sock_stream(owned, "generic_socket", default_timeout(vm)),
             None,
         ));
     }
@@ -1206,5 +1193,80 @@ pub fn register(m: &mut ModuleBuilder<'_>) {
         ("STREAM_SHUT_RDWR", 2),
     ] {
         m.constant(n, Value::Int(v));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    /// php8.5: after `stream_set_timeout($pair[0], 0, 0)` with nothing to
+    /// read, `fread()` returns `""` with `timed_out = false` and `eof = false`;
+    /// `(0, 500)` times out with `false` and `timed_out = true`.
+    #[test]
+    fn fdsock_zero_and_positive_read_timeouts() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let mut s = sock_stream(
+            OwnedFd::from(a),
+            "unix_socket",
+            Some(Duration::from_secs(60)),
+        );
+
+        assert!(php_streams::file::stream_set_timeout(&mut s, 0, 0));
+        assert_eq!(s.read_vec(10), Some(Vec::new()));
+        let meta = s.meta_data();
+        assert_eq!(meta[0], ("timed_out".to_string(), SValue::Bool(false)));
+        assert_eq!(meta[2], ("eof".to_string(), SValue::Bool(false)));
+
+        assert!(php_streams::file::stream_set_timeout(&mut s, 0, 500));
+        assert_eq!(s.read_vec(10), None);
+        let meta = s.meta_data();
+        assert_eq!(meta[0], ("timed_out".to_string(), SValue::Bool(true)));
+        assert_eq!(meta[2], ("eof".to_string(), SValue::Bool(false)));
+
+        assert!(php_streams::file::stream_set_blocking(&mut s, false));
+        assert_eq!(s.read_vec(10), Some(Vec::new()));
+        let meta = s.meta_data();
+        assert_eq!(meta[0], ("timed_out".to_string(), SValue::Bool(true)));
+
+        assert!(php_streams::file::stream_set_blocking(&mut s, true));
+        assert!(php_streams::file::stream_set_timeout(&mut s, 0, 0));
+        b.write_all(b"hi").unwrap();
+        assert_eq!(s.read_vec(10), Some(b"hi".to_vec()));
+        assert_eq!(s.read_vec(10), Some(Vec::new()));
+        let meta = s.meta_data();
+        assert_eq!(meta[0], ("timed_out".to_string(), SValue::Bool(false)));
+        assert_eq!(meta[2], ("eof".to_string(), SValue::Bool(false)));
+
+        drop(b);
+        assert_eq!(s.read_vec(10), Some(Vec::new()));
+        let meta = s.meta_data();
+        assert_eq!(meta[0], ("timed_out".to_string(), SValue::Bool(false)));
+        assert_eq!(meta[2], ("eof".to_string(), SValue::Bool(true)));
+    }
+
+    #[test]
+    fn negative_default_socket_timeout_is_unlimited() {
+        let streams = crate::Streams;
+        let exts: [&dyn php_vm::ext::Extension; 1] = [&streams];
+        let vm = Vm::with_extensions(
+            &php_vm::VmOptions {
+                ini: vec![("default_socket_timeout".into(), "-1".into())],
+            },
+            Box::new(std::io::sink()),
+            &exts,
+        );
+        assert_eq!(default_timeout(&vm), None);
+
+        let vm0 = Vm::with_extensions(
+            &php_vm::VmOptions {
+                ini: vec![("default_socket_timeout".into(), "0".into())],
+            },
+            Box::new(std::io::sink()),
+            &exts,
+        );
+        assert_eq!(default_timeout(&vm0), Some(Duration::ZERO));
     }
 }

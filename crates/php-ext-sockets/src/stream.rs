@@ -23,23 +23,6 @@ pub(crate) struct SocketStreamOps {
     blocked: bool,
 }
 
-fn errno() -> i32 {
-    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
-}
-
-/// Waits until `fd` is ready for `events`; `None` waits forever.
-fn wait_fd(fd: RawFd, events: i16, timeout: Option<Duration>) -> bool {
-    let ms = timeout.map_or(-1, |t| i32::try_from(t.as_millis()).unwrap_or(i32::MAX));
-    let mut p = libc::pollfd {
-        fd,
-        events,
-        revents: 0,
-    };
-    // SAFETY: `p` is a valid pollfd for the duration of the call.
-    let rc = unsafe { libc::poll(&raw mut p, 1, ms) };
-    rc > 0
-}
-
 /// A stream for `fd`; `protocol` is the library's
 /// [`php_sockets::Socket::export_protocol`].
 pub(crate) fn socket_stream(
@@ -85,45 +68,40 @@ impl StreamOps for SocketStreamOps {
         if self.fd < 0 {
             return Err(OpFailed);
         }
-        self.timed_out = false;
-        if self.blocked && !wait_fd(self.fd, libc::POLLIN, self.timeout) {
-            self.timed_out = true;
-            return Err(OpFailed);
-        }
-        // SAFETY: `buf` is a valid writable buffer of `buf.len()` bytes.
-        let n = unsafe { libc::recv(self.fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
-        if n < 0 {
-            let e = errno();
-            if e == libc::EAGAIN || e == libc::EWOULDBLOCK || e == libc::EINTR {
-                return Ok(0);
-            }
-            st.eof = true;
-            return Err(OpFailed);
-        }
-        if n == 0 {
-            st.eof = true;
-        }
-        Ok(usize::try_from(n).unwrap_or(0))
+        php_streams::sys::sock_recv(
+            self.fd,
+            buf,
+            self.blocked,
+            st.has_buffered_data,
+            self.timeout,
+            &mut self.timed_out,
+            &mut st.eof,
+        )
+        .ok_or(OpFailed)
     }
 
     fn can_write(&self) -> bool {
         true
     }
 
-    fn write(&mut self, _st: &mut StreamState, buf: &[u8]) -> Result<usize, OpFailed> {
+    fn write(&mut self, st: &mut StreamState, buf: &[u8]) -> Result<usize, OpFailed> {
         if self.fd < 0 {
             return Err(OpFailed);
         }
-        // SAFETY: `buf` is a valid readable buffer of `buf.len()` bytes.
-        let n = unsafe { libc::send(self.fd, buf.as_ptr().cast(), buf.len(), libc::MSG_NOSIGNAL) };
-        if n < 0 {
-            let e = errno();
-            if e == libc::EAGAIN || e == libc::EWOULDBLOCK {
-                return Ok(0);
+        match php_streams::sys::sock_send(
+            self.fd,
+            buf,
+            self.blocked,
+            self.timeout,
+            &mut self.timed_out,
+        ) {
+            Ok(n) => Ok(n),
+            Err(errno) => {
+                // `php_sockop_write()`'s warning.
+                st.send_failed(buf.len(), errno);
+                Err(OpFailed)
             }
-            return Err(OpFailed);
         }
-        Ok(usize::try_from(n).unwrap_or(0))
     }
 
     fn close(&mut self, _st: &mut StreamState, preserve: bool) -> i32 {
@@ -175,5 +153,44 @@ impl StreamOps for SocketStreamOps {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::fd::IntoRawFd;
+    use std::os::unix::net::UnixStream;
+
+    /// php8.5: `socket_export_stream()` with `stream_set_timeout($s, 0, 0)`
+    /// returns `""` with `timed_out = false`; `(0, 500)` returns `false` with
+    /// `timed_out = true`; a partial read returns immediately without waiting.
+    #[test]
+    fn exported_socket_zero_and_positive_read_timeouts() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let mut s = socket_stream(a.into_raw_fd(), Some("unix://"), true, 60);
+
+        assert!(php_streams::file::stream_set_timeout(&mut s, 0, 0));
+        assert_eq!(s.read_vec(10), Some(Vec::new()));
+        let meta = s.meta_data();
+        assert_eq!(meta[0], ("timed_out".to_string(), SValue::Bool(false)));
+        assert_eq!(meta[2], ("eof".to_string(), SValue::Bool(false)));
+
+        assert!(php_streams::file::stream_set_timeout(&mut s, 0, 500));
+        assert_eq!(s.read_vec(10), None);
+        let meta = s.meta_data();
+        assert_eq!(meta[0], ("timed_out".to_string(), SValue::Bool(true)));
+        assert_eq!(meta[2], ("eof".to_string(), SValue::Bool(false)));
+
+        // Partial read with a long timeout does not stall on the supplemental read.
+        assert!(php_streams::file::stream_set_timeout(&mut s, 5, 0));
+        b.write_all(b"hi").unwrap();
+        let t0 = std::time::Instant::now();
+        assert_eq!(s.read_vec(10), Some(b"hi".to_vec()));
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        let meta = s.meta_data();
+        assert_eq!(meta[0], ("timed_out".to_string(), SValue::Bool(false)));
+        assert_eq!(meta[2], ("eof".to_string(), SValue::Bool(false)));
     }
 }
