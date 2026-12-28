@@ -223,6 +223,12 @@ pub(crate) struct FileState {
     counter: Mutex<Option<u32>>,
     /// Whether there is something to tidy up when it is closed.
     touched: AtomicBool,
+    /// Whether a connection has had it open that may write to it: those that
+    /// may not leave it as it is.
+    writable: AtomicBool,
+    /// Whether this process made or wrote the log, as a connection that only
+    /// reads does by `BEGIN IMMEDIATE`: it goes with the last one then.
+    logged: AtomicBool,
     /// Set while the file still has the pointer map the engine is not shown.
     mapped: AtomicBool,
     map: Mutex<Option<PointerMap>>,
@@ -296,6 +302,16 @@ impl FileState {
 
     pub fn touched(&self) -> bool {
         self.touched.load(Ordering::Relaxed)
+            && (self.may_write() || self.logged.load(Ordering::Relaxed))
+    }
+
+    /// Notes that a connection opens it that may write to it.
+    pub fn set_writable(&self) {
+        self.writable.store(true, Ordering::Relaxed);
+    }
+
+    pub fn may_write(&self) -> bool {
+        self.writable.load(Ordering::Relaxed)
     }
 
     pub fn written(&self) -> bool {
@@ -576,6 +592,12 @@ const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
 fn hot_journal(path: &Path) -> Option<Vec<u8>> {
     let journal = std::fs::read(sibling(path, "-journal")).ok()?;
     journal.first().is_some_and(|b| *b != 0).then_some(journal)
+}
+
+/// Whether the database at `path` can't be read before a journal is rolled
+/// back.
+pub(crate) fn has_hot_journal(path: &Path) -> bool {
+    hot_journal(path).is_some()
 }
 
 /// `pager_playback()` for the locked database `file` at `path`: the pages its
@@ -1612,7 +1634,9 @@ impl LogFile {
                 other => other,
             })?;
         self.fresh.store(fresh, Ordering::Release);
-        if !fresh {
+        if fresh {
+            self.state.logged.store(true, Ordering::Relaxed);
+        } else {
             self.frames.store(true, Ordering::Release);
             self.changed.store(true, Ordering::Release);
         }
@@ -1651,6 +1675,7 @@ impl LogFile {
 
     /// The file, for a write at `pos`.
     fn written(&self, pos: u64) -> tc::Result<&Arc<dyn File>> {
+        self.state.logged.store(true, Ordering::Relaxed);
         let file = self.file()?;
         if pos == 0 && self.state.mapped.load(Ordering::Relaxed) {
             self.sync_name();
@@ -1759,34 +1784,6 @@ mod tests {
         h
     }
 
-    #[test]
-    fn a_pointer_map_becomes_free_pages() {
-        // 512 bytes a page: 102 entries, so pages 2, 105 and 208.
-        let map = PointerMap::of(&header(512, 7, 210, 3, [9, 4]), 0).expect("a map");
-        assert_eq!((map.mode, map.count), (1, 210));
-        assert_eq!(map.pages, [2, 105, 208]);
-        let mut first = header(512, 7, 210, 3, [9, 4]);
-        map.apply(0, &mut first);
-        assert_eq!([number(&first, 32), number(&first, 36)], [2, 7]);
-        assert_eq!([number(&first, 52), number(&first, 64)], [0, 0]);
-        assert_eq!(number(&first, 28), 210);
-        let mut page = vec![0xff; 512];
-        map.apply(207 * 512, &mut page);
-        assert_eq!([number(&page, 0), number(&page, 4)], [9, 0]);
-        let mut other = vec![0xff; 512];
-        map.apply(3 * 512, &mut other);
-        assert!(other.iter().all(|b| *b == 0xff));
-    }
-
-    #[test]
-    fn a_page_count_of_another_change_is_not_used() {
-        let mut h = header(512, 7, 210, 3, [0, 0]);
-        h[92] = 1;
-        let map = PointerMap::of(&h, 512 * 50).expect("a map");
-        assert_eq!((map.count, map.pages), (50, vec![2]));
-        assert!(PointerMap::of(&header(512, 7, 210, 0, [0, 0]), 0).is_none());
-    }
-
     /// Who may write to the database may use the file by which processes agree on
     /// that, whatever the umask of the one that made it.
     #[test]
@@ -1814,6 +1811,34 @@ mod tests {
         let link = std::fs::symlink_metadata(&tshm).expect("there");
         assert!(!is_trusted(&link, &std::fs::metadata(&db).expect("there")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pointer_map_becomes_free_pages() {
+        // 512 bytes a page: 102 entries, so pages 2, 105 and 208.
+        let map = PointerMap::of(&header(512, 7, 210, 3, [9, 4]), 0).expect("a map");
+        assert_eq!((map.mode, map.count), (1, 210));
+        assert_eq!(map.pages, [2, 105, 208]);
+        let mut first = header(512, 7, 210, 3, [9, 4]);
+        map.apply(0, &mut first);
+        assert_eq!([number(&first, 32), number(&first, 36)], [2, 7]);
+        assert_eq!([number(&first, 52), number(&first, 64)], [0, 0]);
+        assert_eq!(number(&first, 28), 210);
+        let mut page = vec![0xff; 512];
+        map.apply(207 * 512, &mut page);
+        assert_eq!([number(&page, 0), number(&page, 4)], [9, 0]);
+        let mut other = vec![0xff; 512];
+        map.apply(3 * 512, &mut other);
+        assert!(other.iter().all(|b| *b == 0xff));
+    }
+
+    #[test]
+    fn a_page_count_of_another_change_is_not_used() {
+        let mut h = header(512, 7, 210, 3, [0, 0]);
+        h[92] = 1;
+        let map = PointerMap::of(&h, 512 * 50).expect("a map");
+        assert_eq!((map.count, map.pages), (50, vec![2]));
+        assert!(PointerMap::of(&header(512, 7, 210, 0, [0, 0]), 0).is_none());
     }
 
     #[test]

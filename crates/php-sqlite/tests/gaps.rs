@@ -55,6 +55,7 @@ gaps! {
     functions_replace_builtins,
     removed_file,
     attach_read_only,
+    open_after_read_only,
     auto_vacuum_kept,
     persistent_beside_another,
     authorizer_ignore,

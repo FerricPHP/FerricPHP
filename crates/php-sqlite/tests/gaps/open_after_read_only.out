@@ -1,0 +1,214 @@
+== delete, it has read
+select a from t
+  [1]
+insert into t values(0)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+pragma journal_mode
+  ["delete"]
+pragma journal_mode = wal
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+  the file is as it was
+select a from t
+  [1]
+insert into t values(2)
+create table u(b)
+select a from t
+  [1]
+  [2]
+select count(*) from u
+  [0]
+insert into t values(0)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+create table v(a)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+select a from t
+  [1]
+  [2]
+select a from t
+  [1]
+  [2]
+  [3]
+  other process:
+    insert into t values(4)
+select a from t
+  [1]
+  [2]
+  [3]
+  [4]
+select count(*) from t
+  [4]
+insert into t values(0)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+insert into t values(5)
+select a from t
+  [1]
+  [2]
+  [3]
+  [4]
+  [5]
+pragma journal_mode
+  ["delete"]
+pragma integrity_check
+  ["ok"]
+== delete, it has not
+insert into t values(0)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+pragma journal_mode
+  ["delete"]
+pragma journal_mode = wal
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+  the file is as it was
+insert into t values(2)
+create table u(b)
+select a from t
+  [1]
+  [2]
+select count(*) from u
+  [0]
+insert into t values(0)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+create table v(a)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+select a from t
+  [1]
+  [2]
+select a from t
+  [1]
+  [2]
+  [3]
+  other process:
+    insert into t values(4)
+select a from t
+  [1]
+  [2]
+  [3]
+  [4]
+select count(*) from t
+  [4]
+insert into t values(0)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+insert into t values(5)
+select a from t
+  [1]
+  [2]
+  [3]
+  [4]
+  [5]
+pragma journal_mode
+  ["delete"]
+pragma integrity_check
+  ["ok"]
+== wal, it has read
+select a from t
+  [1]
+insert into t values(0)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+pragma journal_mode
+  ["wal"]
+  the file is as it was
+select a from t
+  [1]
+insert into t values(2)
+create table u(b)
+select a from t
+  [1]
+  [2]
+select count(*) from u
+  [0]
+insert into t values(0)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+create table v(a)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+select a from t
+  [1]
+  [2]
+select a from t
+  [1]
+  [2]
+  [3]
+  other process:
+    insert into t values(4)
+select a from t
+  [1]
+  [2]
+  [3]
+  [4]
+select count(*) from t
+  [4]
+insert into t values(0)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+insert into t values(5)
+select a from t
+  [1]
+  [2]
+  [3]
+  [4]
+  [5]
+pragma journal_mode
+  ["wal"]
+pragma integrity_check
+  ["ok"]
+== wal, it has not
+insert into t values(0)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+pragma journal_mode
+  ["wal"]
+  the file is as it was
+insert into t values(2)
+create table u(b)
+select a from t
+  [1]
+  [2]
+select count(*) from u
+  [0]
+insert into t values(0)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+create table v(a)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+select a from t
+  [1]
+  [2]
+select a from t
+  [1]
+  [2]
+  [3]
+  other process:
+    insert into t values(4)
+select a from t
+  [1]
+  [2]
+  [3]
+  [4]
+select count(*) from t
+  [4]
+insert into t values(0)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+insert into t values(5)
+select a from t
+  [1]
+  [2]
+  [3]
+  [4]
+  [5]
+pragma journal_mode
+  ["wal"]
+pragma integrity_check
+  ["ok"]
+== alone, while another process writes
+select count(*) from t
+  [5]
+  other process:
+    insert into t values(6)
+select count(*) from t
+  [6]
+== what it leaves
+begin immediate
+select count(*) from t
+  [6]
+commit
+begin immediate
+commit
+  as it was, 1 file
+  opened by a name with mode=ro: attached
+  opened by the flag: SQLSTATE[HY000]: General error: 14 unable to open database: DIR/new.db
+  ["0.db"]
