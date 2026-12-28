@@ -32,6 +32,9 @@ echo count($z), "|\n";
 echo (new D('temp'))->hold(new D('arg')), "|\n";
 echo (new D('temp2'))->two(1, 2, new D('more')), "|\n";
 (new D('temp3'))->same()->same(); echo "|\n";
+// $this held elsewhere too, once not a possible root yet and once one already.
+$r = new D('root'); echo $r->two(1), $r->two(1, 2), ' '; $s = $r; unset($s); echo $r->two(1), $r->two(1, $r), ' '; $r = null; echo "|\n";
+$r = new D('ring'); $r->o = $r; $r->two(1); $s = $r->same(); unset($s); $r->two(1, 'x'); $r = null; echo gc_collect_cycles(), "|\n";
 $f = (function () { $q = new D('q'); return static function (...$x) use ($q) { return count($x) . $q->n; }; })();
 echo $f(1, 2), "|\n"; echo $f(), "|\n"; $f = null; echo "|\n";
 (function () { $in = new D('in closure'); })(); echo "|\n";
