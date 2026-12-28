@@ -201,7 +201,21 @@ pub(crate) fn hex_of_text(s: &str, enc: DbEncoding) -> String {
 // SQLite Leaf B-Tree Page Transcoding (Disk <-> Engine)
 // ============================================================================
 
+/// The number at `pos` and how many bytes it has: nearly always one or two.
+#[inline]
 fn read_varint(data: &[u8], pos: usize) -> Option<(u64, usize)> {
+    let first = *data.get(pos)?;
+    if first < 0x80 {
+        return Some((u64::from(first), 1));
+    }
+    let second = *data.get(pos + 1)?;
+    if second < 0x80 {
+        return Some((u64::from(first & 0x7f) << 7 | u64::from(second), 2));
+    }
+    read_long_varint(data, pos)
+}
+
+fn read_long_varint(data: &[u8], pos: usize) -> Option<(u64, usize)> {
     let mut val = 0u64;
     for i in 0..9 {
         let b = *data.get(pos + i)?;
@@ -254,6 +268,7 @@ fn varint_len(v: u64) -> usize {
     tmp.len()
 }
 
+#[inline]
 fn serial_type_len(st: u64) -> Option<usize> {
     match st {
         0 | 8 | 9 => Some(0),
@@ -267,6 +282,49 @@ fn serial_type_len(st: u64) -> Option<usize> {
         n if n >= 12 => usize::try_from((n - 12) / 2).ok(),
         _ => None,
     }
+}
+
+/// Whether [`transcode_record`] may have a text of `payload` to change: its walk
+/// over the fields without a copy. None for a record that is damaged before such
+/// a text, which it leaves as it is.
+#[inline]
+fn record_may_change(payload: &[u8], to_pua: bool) -> Option<bool> {
+    let (header, mut pos) = read_varint(payload, 0)?;
+    let header = usize::try_from(header).ok()?;
+    let mut start = header;
+    while pos < header {
+        let (serial, n) = read_varint(payload, pos)?;
+        pos += n;
+        let end = start.checked_add(serial_type_len(serial)?)?;
+        if serial > 13 && serial % 2 == 1 && text_may_change(payload.get(start..end)?, to_pua) {
+            return Some(true);
+        }
+        start = end;
+    }
+    Some(false)
+}
+
+fn text_may_change(text: &[u8], to_pua: bool) -> bool {
+    if to_pua {
+        !text.is_ascii() && (std::str::from_utf8(text).is_err() || has_sentinel_bytes(text))
+    } else {
+        has_sentinel_bytes(text)
+    }
+}
+
+/// The record whose size is at `at` in a page (`table`: with a row number after
+/// it), if all of it is on the page.
+#[inline]
+fn inline_record(page: &[u8], at: usize, table: bool, max_local: usize) -> Option<&[u8]> {
+    let (size, n) = read_varint(page, at)?;
+    let rowid = if table {
+        read_varint(page, at + n)?.1
+    } else {
+        0
+    };
+    let size = usize::try_from(size).ok().filter(|&s| s <= max_local)?;
+    let start = at + n + rowid;
+    page.get(start..start + size)
 }
 
 /// Transcodes a single inline SQLite record's TEXT fields (`to_pua = true`:
@@ -375,7 +433,7 @@ pub(crate) fn transcode_btree_page(
     };
     // Quick scan: skip pages without relevant bytes.
     if to_pua {
-        if !page[hdr_off + 8..].iter().any(|&b| b >= 0x80) {
+        if page[hdr_off + 8..].is_ascii() {
             return false;
         }
     } else if !has_sentinel_bytes(&page[hdr_off + 8..]) {
@@ -392,6 +450,17 @@ pub(crate) fn transcode_btree_page(
     } else {
         ((usable.saturating_sub(12)) * 64 / 255).saturating_sub(23)
     };
+    // Hardly any page has such a text, and every page that is read comes here:
+    // the cells are only copied for one that has.
+    let has_one = page[ptr_start..ptr_end].chunks_exact(2).any(|p| {
+        let at = usize::from(u16::from_be_bytes([p[0], p[1]]));
+        inline_record(page, at + child, page_type == 0x0d, max_local)
+            .and_then(|record| record_may_change(record, to_pua))
+            .unwrap_or(false)
+    });
+    if !has_one {
+        return false;
+    }
     let mut cells: Vec<Vec<u8>> = Vec::with_capacity(cell_count);
     let mut any_changed = false;
     for i in 0..cell_count {
@@ -570,5 +639,108 @@ mod tests {
         assert_eq!(page[992..], file[992..], "the reserved bytes");
         assert!(transcode_btree_page(&mut page, 0, 32, false));
         assert_eq!(page, file);
+    }
+
+    /// Numbers for the tests that try many records (xorshift).
+    struct Numbers(u64);
+
+    impl Numbers {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 >> 20).unwrap_or(0) % n
+        }
+    }
+
+    /// Texts of all kinds: ASCII, UTF-8, other bytes, the characters that stand
+    /// for them, and one that only begins like those.
+    const TEXTS: [&[u8]; 8] = [
+        b"",
+        b"plain",
+        "caf\u{e9} \u{1f680}".as_bytes(),
+        b"caf\xe9",
+        b"\xff\xf3\xb0",
+        "\u{F00E9}".as_bytes(),
+        "a\u{F0100}b".as_bytes(),
+        "\u{F0001}".as_bytes(),
+    ];
+
+    /// A record of up to five fields, and whether one is a text that is to be changed.
+    fn record(random: &mut Numbers, to_pua: bool) -> (Vec<u8>, bool) {
+        let (mut header, mut body, mut odd) = (Vec::new(), Vec::new(), false);
+        for _ in 0..random.below(6) {
+            let bytes = TEXTS[random.below(TEXTS.len())];
+            match random.below(4) {
+                0 => {
+                    header.push(1);
+                    body.push(0xe9);
+                }
+                1 => {
+                    write_varint(bytes.len() as u64 * 2 + 12, &mut header);
+                    body.extend_from_slice(bytes);
+                }
+                _ => {
+                    // The engine's form of a text is valid UTF-8.
+                    let bytes = if to_pua {
+                        Cow::Borrowed(bytes)
+                    } else {
+                        Cow::Owned(encode_bytes(bytes).into_owned().into_bytes())
+                    };
+                    odd |= if to_pua {
+                        encode_bytes(&bytes).as_bytes() != &*bytes
+                    } else {
+                        std::str::from_utf8(&bytes).is_ok_and(|s| *decode_str(s) != *bytes)
+                    };
+                    write_varint(bytes.len() as u64 * 2 + 13, &mut header);
+                    body.extend_from_slice(&bytes);
+                }
+            }
+        }
+        let mut record = vec![u8::try_from(header.len() + 1).expect("a short header")];
+        record.extend_from_slice(&header);
+        record.extend_from_slice(&body);
+        (record, odd)
+    }
+
+    #[test]
+    fn no_text_to_change_is_missed() {
+        let mut random = Numbers(0x2545_f491_4f6c_dd1d);
+        let (mut odd_ones, mut damaged_ones) = (0, 0);
+        for i in 0..20_000 {
+            let to_pua = i % 2 == 0;
+            let (mut bytes, odd) = record(&mut random, to_pua);
+            assert_eq!(
+                transcode_record(&bytes, to_pua).is_some(),
+                odd,
+                "{bytes:x?}"
+            );
+            assert!(
+                record_may_change(&bytes, to_pua) == Some(true) || !odd,
+                "{bytes:x?}"
+            );
+            odd_ones += usize::from(odd);
+            // And of a damaged one: cut off, or with another byte somewhere.
+            let at = random.below(bytes.len());
+            if random.below(2) == 0 {
+                bytes.truncate(at);
+            } else {
+                bytes[at] = u8::try_from(random.below(256)).unwrap_or(0);
+            }
+            if transcode_record(&bytes, to_pua).is_some() {
+                damaged_ones += 1;
+                assert_eq!(record_may_change(&bytes, to_pua), Some(true), "{bytes:x?}");
+            }
+        }
+        assert!(
+            odd_ones > 5_000 && damaged_ones > 2_000,
+            "{odd_ones} {damaged_ones}"
+        );
+        for text in [&b"plain"[..], "caf\u{e9}".as_bytes()] {
+            let mut plain = vec![2, u8::try_from(text.len() * 2 + 13).expect("short")];
+            plain.extend_from_slice(text);
+            assert_eq!(record_may_change(&plain, true), Some(false));
+            assert_eq!(record_may_change(&plain, false), Some(false));
+        }
     }
 }
