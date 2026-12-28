@@ -5127,10 +5127,16 @@ pub(crate) unsafe fn parse_entity_chunk(
         (*input).id = 0;
         (*input).parentConsumed = 0;
         (*input).entity = ptr::null_mut();
-        ENTITY_NS_SCOPE.with(|s| s.borrow_mut().push((*old).node));
+        let scope = (*old).node;
+        ENTITY_NS_SCOPE.with(|s| s.borrow_mut().push(scope));
         let list = pi_parse_content_node_list(ctxt, input, 0);
+        // Its own, not the last one: an entity loader of PHP's may have
+        // suspended its fiber, and another document's parse be under way.
         ENTITY_NS_SCOPE.with(|s| {
-            s.borrow_mut().pop();
+            let mut s = s.borrow_mut();
+            if let Some(i) = s.iter().rposition(|n| *n == scope) {
+                s.remove(i);
+            }
         });
         let ret = if (*ctxt).wellFormed != 0 {
             Ok(list)
