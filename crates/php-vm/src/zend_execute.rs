@@ -507,6 +507,35 @@ unsafe fn zval_deref(p: *mut Value) -> *mut Value {
     }
 }
 
+/// The object a property op works on: `$this`, or the one its first operand
+/// of type `t1` holds, itself or by reference (`Z_REFVAL_P(container)`:
+/// `global $o`, a parameter by reference).
+///
+/// # Safety
+/// `opline` is a property op of the frame `ex` whose first operand has type
+/// `t1`, no `IS_VAR` that is `IS_INDIRECT`; the operand outlives the use.
+#[inline(always)]
+unsafe fn prop_container<'a>(
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    t1: u8,
+) -> Option<&'a php_runtime::Obj> {
+    // SAFETY: the caller's.
+    unsafe {
+        if t1 == IS_UNUSED {
+            return frame_this(ex);
+        }
+        let mut c = operand_dyn(ex, opline, t1, (*opline).op1);
+        if (*c).ty() != ty::OBJECT {
+            c = zval_deref(c);
+        }
+        match (*c).kind() {
+            php_runtime::Kind::Object(o) => Some(o),
+            _ => None,
+        }
+    }
+}
+
 /// The bits of object `o`'s handle (`Z_OBJ`), without a reference.
 #[inline(always)]
 pub(crate) fn obj_word(o: &php_runtime::Obj) -> u64 {
@@ -12052,15 +12081,7 @@ unsafe fn zend_fetch_obj_handler<const T1: u8, const T2: u8, const IS: bool>(
         // object's class resolved the literal name to, read directly when
         // set (the container borrowed where it is).
         if T2 == IS_CONST {
-            let obj = if T1 == IS_UNUSED {
-                frame_this(ex)
-            } else {
-                match (*cp).kind() {
-                    php_runtime::Kind::Object(o) => Some(o),
-                    _ => None,
-                }
-            };
-            if let Some(o) = obj {
+            if let Some(o) = prop_container(ex, opline, T1) {
                 if let Some(v) = match prop_cache_read(vm, ex, opline, o, IS) {
                     Ok(Some(v)) => Some(v),
                     // A `__get` that throws: this op still releases its
@@ -12177,15 +12198,7 @@ unsafe fn zend_isset_isempty_prop_handler<
         // not `null`, `empty` it not true. Unset (`__isset`) and the rest
         // the slow path.
         if T2 == IS_CONST && (T1 == IS_UNUSED || T1 == IS_CV) {
-            let obj = if T1 == IS_UNUSED {
-                frame_this(ex)
-            } else {
-                match (*ex_var(ex, (*opline).op1)).kind() {
-                    php_runtime::Kind::Object(o) => Some(o),
-                    _ => None,
-                }
-            };
-            if let Some(o) = obj {
+            if let Some(o) = prop_container(ex, opline, T1) {
                 let pair = prop_cache_pair(ex, opline);
                 let data = crate::object::data_unchecked(o);
                 let slot = if *pair
@@ -12247,11 +12260,7 @@ unsafe fn isset_isempty_prop_slow(
         // An object's plain property by a name, both held elsewhere:
         // answered in place, nothing runs and nothing is freed.
         if (t1 | t2) & (IS_TMP_VAR | IS_VAR) == 0 {
-            let o = if t1 == IS_UNUSED {
-                frame_this(ex)
-            } else {
-                (*cp).as_object()
-            };
+            let o = prop_container(ex, opline, t1);
             if let (Some(o), php_runtime::Kind::Str(name)) = (o, (*np).kind()) {
                 if let Some(r) = Vm::has_plain_property(crate::object::data(o), name, empty) {
                     return Ok(r);
@@ -12361,7 +12370,7 @@ unsafe fn zend_assign_obj_to<const T1: u8, const T2: u8, const T3: u8>(
         let target = if T1 == IS_UNUSED {
             frame_this(ex)
         } else {
-            match (*c).kind() {
+            match (*zval_deref(c)).kind() {
                 php_runtime::Kind::Object(o) => Some(o),
                 _ => None,
             }
@@ -27071,7 +27080,13 @@ impl<const T1: u8, const T2: u8, const RW: bool> OpBody for FetchObjW<T1, T2, RW
                     let op1 = ex_var(ex, (*opline).op1);
                     (*op1).as_indirect().unwrap_or(ptr::null_mut())
                 } else {
-                    ex_var(ex, (*opline).op1)
+                    // (`ZVAL_DEREF(container)`: `global $o`.)
+                    let c = ex_var(ex, (*opline).op1);
+                    if (*c).ty() == ty::OBJECT {
+                        c
+                    } else {
+                        zval_deref(c)
+                    }
                 };
                 if (T1 != IS_VAR || !c.is_null()) && (*c).ty() == ty::OBJECT {
                     let data = crate::object::data_unchecked(&*c.cast::<php_runtime::Obj>());
@@ -27281,15 +27296,7 @@ impl<const T1: u8, const T3: u8> OpBody for AssignObjOpFast<T1, T3> {
         // SAFETY: the trait's contract: the op's operands, its `OP_DATA`'s
         // and cache slot.
         unsafe {
-            let obj = if T1 == IS_UNUSED {
-                frame_this(ex)
-            } else {
-                match (*ex_var(ex, (*opline).op1)).kind() {
-                    php_runtime::Kind::Object(o) => Some(o),
-                    _ => None,
-                }
-            };
-            if let Some(o) = obj {
+            if let Some(o) = prop_container(ex, opline, T1) {
                 let pair = prop_cache_pair(ex, opline.add(1));
                 let d = crate::object::data_unchecked(o);
                 if *pair

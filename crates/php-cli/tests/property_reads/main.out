@@ -1,0 +1,332 @@
+  [8192] Creation of dynamic property P::$dyn is deprecated on line 39
+value 0
+  'A'
+  NULL
+  [2] Undefined property: P::$none on line 23
+  NULL
+  'no dyn'
+  true
+  false
+  true
+  false
+  list
+  no none
+  empty n
+  id
+  'A'
+  'first'
+  true
+  'no ab'
+  Cannot access protected property P::$pro
+  Cannot access private property P::$pri
+  Typed property P::$typed must not be accessed before initialization
+  Cannot access private property P::$pri
+  Typed property P::$typed must not be accessed before initialization
+  'hook of A'
+  'ro'
+  2
+  false
+  'A'
+  1
+value 1
+  'AA'
+  NULL
+  [2] Undefined property: P::$none on line 23
+  NULL
+  'dynamic'
+  true
+  false
+  true
+  false
+  list
+  no none
+  empty n
+  id
+  'AA'
+  'second'
+  true
+  'no ab'
+  Cannot access protected property P::$pro
+  Cannot access private property P::$pri
+  Typed property P::$typed must not be accessed before initialization
+  Cannot access private property P::$pri
+  Typed property P::$typed must not be accessed before initialization
+  'hook of AA'
+  'ro'
+  2
+  false
+  'AA'
+  1
+value 2
+  'A'
+  NULL
+  [2] Undefined property: P::$none on line 23
+  NULL
+  'no dyn'
+  true
+  false
+  true
+  false
+  list
+  no none
+  empty n
+  id
+  'A'
+  'first'
+  true
+  'no ab'
+  Cannot access protected property P::$pro
+  Cannot access private property P::$pri
+  Typed property P::$typed must not be accessed before initialization
+  Cannot access private property P::$pri
+  Typed property P::$typed must not be accessed before initialization
+  'hook of A'
+  'ro'
+  2
+  false
+  'A'
+  1
+reference 0
+  'AA'
+  NULL
+  [2] Undefined property: P::$none on line 32
+  NULL
+  'dynamic'
+  true
+  false
+  true
+  false
+  list
+  no none
+  empty n
+  id
+  'AA'
+  'second'
+  true
+  'no ab'
+  Cannot access private property P::$pri
+  Typed property P::$typed must not be accessed before initialization
+  'hook of AA'
+  'ro'
+  2
+  false
+  'AA'
+  1
+reference 1
+  'A'
+  NULL
+  [2] Undefined property: P::$none on line 32
+  NULL
+  'no dyn'
+  true
+  false
+  true
+  false
+  list
+  no none
+  empty n
+  id
+  'A'
+  'first'
+  true
+  'no ab'
+  Cannot access private property P::$pri
+  Typed property P::$typed must not be accessed before initialization
+  'hook of A'
+  'ro'
+  2
+  false
+  'A'
+  1
+reference 2
+  'AA'
+  NULL
+  [2] Undefined property: P::$none on line 32
+  NULL
+  'dynamic'
+  true
+  false
+  true
+  false
+  list
+  no none
+  empty n
+  id
+  'AA'
+  'second'
+  true
+  'no ab'
+  Cannot access private property P::$pri
+  Typed property P::$typed must not be accessed before initialization
+  'hook of AA'
+  'ro'
+  2
+  false
+  'AA'
+  1
+$this
+  array (
+  0 => 'A',
+  1 => 'pri',
+  2 => 'null',
+  3 => false,
+  4 => true,
+  5 => 'none',
+  6 => 'A',
+)
+  array (
+  0 => 'AA',
+  1 => 'pri',
+  2 => 'null',
+  3 => false,
+  4 => true,
+  5 => 'none',
+  6 => 'AA',
+)
+global
+  'Afirstunset-Afirstunset-Afirstset1'
+classes by one line
+  'A'
+  true
+  false
+  false
+  'magic a'
+  true
+  false
+  false
+  'AA'
+  true
+  false
+  false
+  'magic a'
+  true
+  false
+  false
+  array (
+  0 => 'a',
+  1 => 'no',
+  2 => 'id',
+  3 => 'a',
+  4 => 'no',
+  5 => 'id',
+)
+no objects
+  [2] Attempt to read property "x" on null on line 47
+  NULL
+  'd'
+  false
+  true
+  [2] Attempt to read property "x" on null on line 48
+  NULL
+  false
+  [2] Attempt to read property "x" on int on line 47
+  NULL
+  'd'
+  false
+  true
+  [2] Attempt to read property "x" on int on line 48
+  NULL
+  false
+  [2] Attempt to read property "x" on string on line 47
+  NULL
+  'd'
+  false
+  true
+  [2] Attempt to read property "x" on string on line 48
+  NULL
+  false
+  [2] Attempt to read property "x" on array on line 47
+  NULL
+  'd'
+  false
+  true
+  [2] Attempt to read property "x" on array on line 48
+  NULL
+  false
+  [2] Attempt to read property "x" on float on line 47
+  NULL
+  'd'
+  false
+  true
+  [2] Attempt to read property "x" on float on line 48
+  NULL
+  false
+  [2] Attempt to read property "x" on true on line 47
+  NULL
+  'd'
+  false
+  true
+  [2] Attempt to read property "x" on true on line 48
+  NULL
+  false
+  [2] Undefined variable $u on line 49
+  [2] Attempt to read property "x" on null on line 49
+  NULL
+  'd'
+  false
+  true
+  [2] Undefined variable $u on line 49
+  [2] Undefined variable $w on line 49
+  [2] Attempt to read property "" on null on line 49
+  NULL
+  [2] Undefined variable $w on line 49
+  false
+temporaries
+  destroyed
+  'x of D'
+  destroyed
+  true
+  destroyed
+  false
+  destroyed
+  'x of D'
+  [2] Undefined property: D::$nope on line 50
+  destroyed
+  NULL
+  destroyed
+  'x of D'
+  destroyed
+  'x of D'
+  destroyed
+  destroyed
+  'x of D'
+  destroyed
+  'x of D'
+__get
+  'magic a'
+  true
+  'magic a'
+  'magic hidden'
+  true
+  'magic hidden'
+  'magic gone'
+  true
+  'magic gone'
+  get throw
+  'magic no'
+  false
+  'default'
+  get throw
+  'magic hidden'
+  'magic gone'
+  'magic drop'
+  'dropped'
+  'magic drop'
+  'dropped'
+  'magic drop'
+  'dropped'
+  'magic drop'
+  'dropped'
+arguments
+  'A'
+  'changed'
+  [8192] Creation of dynamic property P::$fresh is deprecated on line 57
+  NULL
+  'changed'
+  'changed'
+  'changed'
+  'changed'
+  [2] Undefined property: P::$none on line 57
+  NULL
+  [2] Undefined property: P::$no on line 57
+  NULL

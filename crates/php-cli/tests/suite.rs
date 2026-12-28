@@ -177,7 +177,9 @@ mod php_cli_tests {
     mod pfa_const_args_opt;
     mod preg_in_place;
     mod preload_as_another_user;
+    mod property_reads;
     mod property_unset;
+    mod property_writes;
     mod preload_declared_classes;
     mod preload_user;
     mod prop_redeclare_order;
