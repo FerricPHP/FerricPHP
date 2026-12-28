@@ -1,0 +1,892 @@
+date:date('2001-10-26T19:32:52Z')
+  = <o>string: 2001-10-26Z</o>
+date:date('2001-10-26')
+  = <o>string: 2001-10-26</o>
+date:date('2001-10')
+  = <o>string: </o>
+date:date('2001Z')
+  = <o>string: </o>
+date:date('--10-26')
+  = <o>string: </o>
+date:date('---26')
+  = <o>string: </o>
+date:date('19:32:52Z')
+  = <o>string: </o>
+date:date('1900-02-29')
+  = <o>string: </o>
+date:date('2001-12-31')
+  = <o>string: 2001-12-31</o>
+date:date('2001-13-01')
+  = <o>string: </o>
+date:date('0001-01-01')
+  = <o>string: 0001-01-01</o>
+date:date('2001-10-26T19:32:60')
+  = <o>string: </o>
+date:date('2001-10-26 ')
+  = <o>string: </o>
+date:date('abc')
+  = <o>string: </o>
+date:date(2001)
+  = <o>string: </o>
+date:date('P1D')
+  = <o>string: </o>
+date:date('2008-12-29')
+  = <o>string: 2008-12-29</o>
+date:time('2001-10-26T19:32:52+02:00')
+  = <o>string: 19:32:52+02:00</o>
+date:time('2001-10-26T19:32:52-14:00')
+  = <o>string: 19:32:52-14:00</o>
+date:time('2001-10-26Z')
+  = <o>string: </o>
+date:time('2001')
+  = <o>string: </o>
+date:time('12001-10-26')
+  = <o>string: </o>
+date:time('--10--')
+  = <o>string: </o>
+date:time('19:32:52')
+  = <o>string: 19:32:52</o>
+date:time('2000-02-29')
+  = <o>string: </o>
+date:time('2000-12-31')
+  = <o>string: </o>
+date:time('1999-12-31T24:00:00')
+  = <o>string: </o>
+date:time('0000-01-01')
+  = <o>string: </o>
+date:time('2001-10-26T19:32')
+  = <o>string: </o>
+date:time(' 2001-10-26')
+  = <o>string: </o>
+date:time('')
+  = <o>string: </o>
+date:time(nosuch)
+  = <o>string: </o>
+date:time('2001-10-26T19:32:52+14:01')
+  = <o>string: 19:32:52+14:01</o>
+date:time('2010-01-03')
+  = <o>string: </o>
+date:year('2001-10-26T19:32:52')
+  = <o>number: 2001</o>
+date:year('2001-10-26T19:32:52.12679')
+  = <o>number: 2001</o>
+date:year('2001-10-26-05:00')
+  = <o>number: 2001</o>
+date:year('2001-10Z')
+  = <o>number: 2001</o>
+date:year('-0045-01-01')
+  = <o>number: -45</o>
+date:year('--10')
+  = <o>number: NaN</o>
+date:year('---26Z')
+  = <o>number: NaN</o>
+date:year('19:32:52.5+01:30')
+  = <o>number: NaN</o>
+date:year('2001-02-29')
+  = <o>number: NaN</o>
+date:year('2001-01-01')
+  = <o>number: 2001</o>
+date:year('2001-1-1')
+  = <o>number: NaN</o>
+date:year('2001-10-26T')
+  = <o>number: NaN</o>
+date:year('2001-10-26T25:00:00')
+  = <o>number: NaN</o>
+date:year('20011026')
+  = <o>number: 20011026</o>
+date:year(s)
+  = <o>number: NaN</o>
+date:year('2004-04-31')
+  = <o>number: NaN</o>
+date:year('2009-01-01')
+  = <o>number: 2009</o>
+date:year(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+date:leap-year('2001-10-26T19:32:52Z')
+  = <o>boolean: false</o>
+date:leap-year('2001-10-26')
+  = <o>boolean: false</o>
+date:leap-year('2001-10')
+  = <o>boolean: false</o>
+date:leap-year('2001Z')
+  = <o>boolean: false</o>
+date:leap-year('--10-26')
+  = <o>number: NaN</o>
+date:leap-year('---26')
+  = <o>number: NaN</o>
+date:leap-year('19:32:52Z')
+  = <o>number: NaN</o>
+date:leap-year('1900-02-29')
+  = <o>number: NaN</o>
+date:leap-year('2001-12-31')
+  = <o>boolean: false</o>
+date:leap-year('2001-13-01')
+  = <o>number: NaN</o>
+date:leap-year('0001-01-01')
+  = <o>boolean: false</o>
+date:leap-year('2001-10-26T19:32:60')
+  = <o>number: NaN</o>
+date:leap-year('2001-10-26 ')
+  = <o>number: NaN</o>
+date:leap-year('abc')
+  = <o>number: NaN</o>
+date:leap-year(2001)
+  = <o>boolean: false</o>
+date:leap-year('P1D')
+  = <o>number: NaN</o>
+date:leap-year('2008-12-29')
+  = <o>boolean: true</o>
+date:month-in-year('2001-10-26T19:32:52+02:00')
+  = <o>number: 10</o>
+date:month-in-year('2001-10-26T19:32:52-14:00')
+  = <o>number: 10</o>
+date:month-in-year('2001-10-26Z')
+  = <o>number: 10</o>
+date:month-in-year('2001')
+  = <o>number: NaN</o>
+date:month-in-year('12001-10-26')
+  = <o>number: 10</o>
+date:month-in-year('--10--')
+  = <o>number: 10</o>
+date:month-in-year('19:32:52')
+  = <o>number: NaN</o>
+date:month-in-year('2000-02-29')
+  = <o>number: 2</o>
+date:month-in-year('2000-12-31')
+  = <o>number: 12</o>
+date:month-in-year('1999-12-31T24:00:00')
+  = <o>number: NaN</o>
+date:month-in-year('0000-01-01')
+  = <o>number: NaN</o>
+date:month-in-year('2001-10-26T19:32')
+  = <o>number: NaN</o>
+date:month-in-year(' 2001-10-26')
+  = <o>number: NaN</o>
+date:month-in-year('')
+  = <o>number: NaN</o>
+date:month-in-year(nosuch)
+  = <o>number: NaN</o>
+date:month-in-year('2001-10-26T19:32:52+14:01')
+  = <o>number: 10</o>
+date:month-in-year('2010-01-03')
+  = <o>number: 1</o>
+date:month-name('2001-10-26T19:32:52')
+  = <o>string: October</o>
+date:month-name('2001-10-26T19:32:52.12679')
+  = <o>string: October</o>
+date:month-name('2001-10-26-05:00')
+  = <o>string: October</o>
+date:month-name('2001-10Z')
+  = <o>string: October</o>
+date:month-name('-0045-01-01')
+  = <o>string: January</o>
+date:month-name('--10')
+  = <o>string: </o>
+date:month-name('---26Z')
+  = <o>string: </o>
+date:month-name('19:32:52.5+01:30')
+  = <o>string: </o>
+date:month-name('2001-02-29')
+  = <o>string: </o>
+date:month-name('2001-01-01')
+  = <o>string: January</o>
+date:month-name('2001-1-1')
+  = <o>string: </o>
+date:month-name('2001-10-26T')
+  = <o>string: </o>
+date:month-name('2001-10-26T25:00:00')
+  = <o>string: </o>
+date:month-name('20011026')
+  = <o>string: </o>
+date:month-name(s)
+  = <o>string: </o>
+date:month-name('2004-04-31')
+  = <o>string: </o>
+date:month-name('2009-01-01')
+  = <o>string: January</o>
+date:month-name(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+date:month-abbreviation('2001-10-26T19:32:52Z')
+  = <o>string: Oct</o>
+date:month-abbreviation('2001-10-26')
+  = <o>string: Oct</o>
+date:month-abbreviation('2001-10')
+  = <o>string: Oct</o>
+date:month-abbreviation('2001Z')
+  = <o>string: </o>
+date:month-abbreviation('--10-26')
+  = <o>string: Oct</o>
+date:month-abbreviation('---26')
+  = <o>string: </o>
+date:month-abbreviation('19:32:52Z')
+  = <o>string: </o>
+date:month-abbreviation('1900-02-29')
+  = <o>string: </o>
+date:month-abbreviation('2001-12-31')
+  = <o>string: Dec</o>
+date:month-abbreviation('2001-13-01')
+  = <o>string: </o>
+date:month-abbreviation('0001-01-01')
+  = <o>string: Jan</o>
+date:month-abbreviation('2001-10-26T19:32:60')
+  = <o>string: </o>
+date:month-abbreviation('2001-10-26 ')
+  = <o>string: </o>
+date:month-abbreviation('abc')
+  = <o>string: </o>
+date:month-abbreviation(2001)
+  = <o>string: </o>
+date:month-abbreviation('P1D')
+  = <o>string: </o>
+date:month-abbreviation('2008-12-29')
+  = <o>string: Dec</o>
+date:week-in-year('2001-10-26T19:32:52+02:00')
+  = <o>number: 43</o>
+date:week-in-year('2001-10-26T19:32:52-14:00')
+  = <o>number: 43</o>
+date:week-in-year('2001-10-26Z')
+  = <o>number: 43</o>
+date:week-in-year('2001')
+  = <o>number: NaN</o>
+date:week-in-year('12001-10-26')
+  = <o>number: 43</o>
+date:week-in-year('--10--')
+  = <o>number: NaN</o>
+date:week-in-year('19:32:52')
+  = <o>number: NaN</o>
+date:week-in-year('2000-02-29')
+  = <o>number: 9</o>
+date:week-in-year('2000-12-31')
+  = <o>number: 52</o>
+date:week-in-year('1999-12-31T24:00:00')
+  = <o>number: NaN</o>
+date:week-in-year('0000-01-01')
+  = <o>number: NaN</o>
+date:week-in-year('2001-10-26T19:32')
+  = <o>number: NaN</o>
+date:week-in-year(' 2001-10-26')
+  = <o>number: NaN</o>
+date:week-in-year('')
+  = <o>number: NaN</o>
+date:week-in-year(nosuch)
+  = <o>number: NaN</o>
+date:week-in-year('2001-10-26T19:32:52+14:01')
+  = <o>number: 43</o>
+date:week-in-year('2010-01-03')
+  = <o>number: 53</o>
+date:week-in-month('2001-10-26T19:32:52')
+  = <o>number: 4</o>
+date:week-in-month('2001-10-26T19:32:52.12679')
+  = <o>number: 4</o>
+date:week-in-month('2001-10-26-05:00')
+  = <o>number: 4</o>
+date:week-in-month('2001-10Z')
+  = <o>number: NaN</o>
+date:week-in-month('-0045-01-01')
+  = <o>number: 1</o>
+date:week-in-month('--10')
+  = <o>number: NaN</o>
+date:week-in-month('---26Z')
+  = <o>number: NaN</o>
+date:week-in-month('19:32:52.5+01:30')
+  = <o>number: NaN</o>
+date:week-in-month('2001-02-29')
+  = <o>number: NaN</o>
+date:week-in-month('2001-01-01')
+  = <o>number: 1</o>
+date:week-in-month('2001-1-1')
+  = <o>number: NaN</o>
+date:week-in-month('2001-10-26T')
+  = <o>number: NaN</o>
+date:week-in-month('2001-10-26T25:00:00')
+  = <o>number: NaN</o>
+date:week-in-month('20011026')
+  = <o>number: NaN</o>
+date:week-in-month(s)
+  = <o>number: NaN</o>
+date:week-in-month('2004-04-31')
+  = <o>number: NaN</o>
+date:week-in-month('2009-01-01')
+  = <o>number: 1</o>
+date:week-in-month(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+date:day-in-year('2001-10-26T19:32:52Z')
+  = <o>number: 299</o>
+date:day-in-year('2001-10-26')
+  = <o>number: 299</o>
+date:day-in-year('2001-10')
+  = <o>number: NaN</o>
+date:day-in-year('2001Z')
+  = <o>number: NaN</o>
+date:day-in-year('--10-26')
+  = <o>number: NaN</o>
+date:day-in-year('---26')
+  = <o>number: NaN</o>
+date:day-in-year('19:32:52Z')
+  = <o>number: NaN</o>
+date:day-in-year('1900-02-29')
+  = <o>number: NaN</o>
+date:day-in-year('2001-12-31')
+  = <o>number: 365</o>
+date:day-in-year('2001-13-01')
+  = <o>number: NaN</o>
+date:day-in-year('0001-01-01')
+  = <o>number: 1</o>
+date:day-in-year('2001-10-26T19:32:60')
+  = <o>number: NaN</o>
+date:day-in-year('2001-10-26 ')
+  = <o>number: NaN</o>
+date:day-in-year('abc')
+  = <o>number: NaN</o>
+date:day-in-year(2001)
+  = <o>number: NaN</o>
+date:day-in-year('P1D')
+  = <o>number: NaN</o>
+date:day-in-year('2008-12-29')
+  = <o>number: 364</o>
+date:day-in-month('2001-10-26T19:32:52+02:00')
+  = <o>number: 26</o>
+date:day-in-month('2001-10-26T19:32:52-14:00')
+  = <o>number: 26</o>
+date:day-in-month('2001-10-26Z')
+  = <o>number: 26</o>
+date:day-in-month('2001')
+  = <o>number: NaN</o>
+date:day-in-month('12001-10-26')
+  = <o>number: 26</o>
+date:day-in-month('--10--')
+  = <o>number: NaN</o>
+date:day-in-month('19:32:52')
+  = <o>number: NaN</o>
+date:day-in-month('2000-02-29')
+  = <o>number: 29</o>
+date:day-in-month('2000-12-31')
+  = <o>number: 31</o>
+date:day-in-month('1999-12-31T24:00:00')
+  = <o>number: NaN</o>
+date:day-in-month('0000-01-01')
+  = <o>number: NaN</o>
+date:day-in-month('2001-10-26T19:32')
+  = <o>number: NaN</o>
+date:day-in-month(' 2001-10-26')
+  = <o>number: NaN</o>
+date:day-in-month('')
+  = <o>number: NaN</o>
+date:day-in-month(nosuch)
+  = <o>number: NaN</o>
+date:day-in-month('2001-10-26T19:32:52+14:01')
+  = <o>number: 26</o>
+date:day-in-month('2010-01-03')
+  = <o>number: 3</o>
+date:day-of-week-in-month('2001-10-26T19:32:52')
+  = <o>number: 4</o>
+date:day-of-week-in-month('2001-10-26T19:32:52.12679')
+  = <o>number: 4</o>
+date:day-of-week-in-month('2001-10-26-05:00')
+  = <o>number: 4</o>
+date:day-of-week-in-month('2001-10Z')
+  = <o>number: NaN</o>
+date:day-of-week-in-month('-0045-01-01')
+  = <o>number: 1</o>
+date:day-of-week-in-month('--10')
+  = <o>number: NaN</o>
+date:day-of-week-in-month('---26Z')
+  = <o>number: NaN</o>
+date:day-of-week-in-month('19:32:52.5+01:30')
+  = <o>number: NaN</o>
+date:day-of-week-in-month('2001-02-29')
+  = <o>number: NaN</o>
+date:day-of-week-in-month('2001-01-01')
+  = <o>number: 1</o>
+date:day-of-week-in-month('2001-1-1')
+  = <o>number: NaN</o>
+date:day-of-week-in-month('2001-10-26T')
+  = <o>number: NaN</o>
+date:day-of-week-in-month('2001-10-26T25:00:00')
+  = <o>number: NaN</o>
+date:day-of-week-in-month('20011026')
+  = <o>number: NaN</o>
+date:day-of-week-in-month(s)
+  = <o>number: NaN</o>
+date:day-of-week-in-month('2004-04-31')
+  = <o>number: NaN</o>
+date:day-of-week-in-month('2009-01-01')
+  = <o>number: 1</o>
+date:day-of-week-in-month(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+date:day-in-week('2001-10-26T19:32:52Z')
+  = <o>number: 6</o>
+date:day-in-week('2001-10-26')
+  = <o>number: 6</o>
+date:day-in-week('2001-10')
+  = <o>number: NaN</o>
+date:day-in-week('2001Z')
+  = <o>number: NaN</o>
+date:day-in-week('--10-26')
+  = <o>number: NaN</o>
+date:day-in-week('---26')
+  = <o>number: NaN</o>
+date:day-in-week('19:32:52Z')
+  = <o>number: NaN</o>
+date:day-in-week('1900-02-29')
+  = <o>number: NaN</o>
+date:day-in-week('2001-12-31')
+  = <o>number: 2</o>
+date:day-in-week('2001-13-01')
+  = <o>number: NaN</o>
+date:day-in-week('0001-01-01')
+  = <o>number: 2</o>
+date:day-in-week('2001-10-26T19:32:60')
+  = <o>number: NaN</o>
+date:day-in-week('2001-10-26 ')
+  = <o>number: NaN</o>
+date:day-in-week('abc')
+  = <o>number: NaN</o>
+date:day-in-week(2001)
+  = <o>number: NaN</o>
+date:day-in-week('P1D')
+  = <o>number: NaN</o>
+date:day-in-week('2008-12-29')
+  = <o>number: 2</o>
+date:day-name('2001-10-26T19:32:52+02:00')
+  = <o>string: Friday</o>
+date:day-name('2001-10-26T19:32:52-14:00')
+  = <o>string: Friday</o>
+date:day-name('2001-10-26Z')
+  = <o>string: Friday</o>
+date:day-name('2001')
+  = <o>string: </o>
+date:day-name('12001-10-26')
+  = <o>string: Friday</o>
+date:day-name('--10--')
+  = <o>string: </o>
+date:day-name('19:32:52')
+  = <o>string: </o>
+date:day-name('2000-02-29')
+  = <o>string: Tuesday</o>
+date:day-name('2000-12-31')
+  = <o>string: Sunday</o>
+date:day-name('1999-12-31T24:00:00')
+  = <o>string: </o>
+date:day-name('0000-01-01')
+  = <o>string: </o>
+date:day-name('2001-10-26T19:32')
+  = <o>string: </o>
+date:day-name(' 2001-10-26')
+  = <o>string: </o>
+date:day-name('')
+  = <o>string: </o>
+date:day-name(nosuch)
+  = <o>string: </o>
+date:day-name('2001-10-26T19:32:52+14:01')
+  = <o>string: Friday</o>
+date:day-name('2010-01-03')
+  = <o>string: Sunday</o>
+date:day-abbreviation('2001-10-26T19:32:52')
+  = <o>string: Fri</o>
+date:day-abbreviation('2001-10-26T19:32:52.12679')
+  = <o>string: Fri</o>
+date:day-abbreviation('2001-10-26-05:00')
+  = <o>string: Fri</o>
+date:day-abbreviation('2001-10Z')
+  = <o>string: </o>
+date:day-abbreviation('-0045-01-01')
+  = <o>string: Sun</o>
+date:day-abbreviation('--10')
+  = <o>string: </o>
+date:day-abbreviation('---26Z')
+  = <o>string: </o>
+date:day-abbreviation('19:32:52.5+01:30')
+  = <o>string: </o>
+date:day-abbreviation('2001-02-29')
+  = <o>string: </o>
+date:day-abbreviation('2001-01-01')
+  = <o>string: Mon</o>
+date:day-abbreviation('2001-1-1')
+  = <o>string: </o>
+date:day-abbreviation('2001-10-26T')
+  = <o>string: </o>
+date:day-abbreviation('2001-10-26T25:00:00')
+  = <o>string: </o>
+date:day-abbreviation('20011026')
+  = <o>string: </o>
+date:day-abbreviation(s)
+  = <o>string: </o>
+date:day-abbreviation('2004-04-31')
+  = <o>string: </o>
+date:day-abbreviation('2009-01-01')
+  = <o>string: Thu</o>
+date:day-abbreviation(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+date:hour-in-day('2001-10-26T19:32:52Z')
+  = <o>number: 19</o>
+date:hour-in-day('2001-10-26')
+  = <o>number: NaN</o>
+date:hour-in-day('2001-10')
+  = <o>number: NaN</o>
+date:hour-in-day('2001Z')
+  = <o>number: NaN</o>
+date:hour-in-day('--10-26')
+  = <o>number: NaN</o>
+date:hour-in-day('---26')
+  = <o>number: NaN</o>
+date:hour-in-day('19:32:52Z')
+  = <o>number: 19</o>
+date:hour-in-day('1900-02-29')
+  = <o>number: NaN</o>
+date:hour-in-day('2001-12-31')
+  = <o>number: NaN</o>
+date:hour-in-day('2001-13-01')
+  = <o>number: NaN</o>
+date:hour-in-day('0001-01-01')
+  = <o>number: NaN</o>
+date:hour-in-day('2001-10-26T19:32:60')
+  = <o>number: NaN</o>
+date:hour-in-day('2001-10-26 ')
+  = <o>number: NaN</o>
+date:hour-in-day('abc')
+  = <o>number: NaN</o>
+date:hour-in-day(2001)
+  = <o>number: NaN</o>
+date:hour-in-day('P1D')
+  = <o>number: NaN</o>
+date:hour-in-day('2008-12-29')
+  = <o>number: NaN</o>
+date:minute-in-hour('2001-10-26T19:32:52+02:00')
+  = <o>number: 32</o>
+date:minute-in-hour('2001-10-26T19:32:52-14:00')
+  = <o>number: 32</o>
+date:minute-in-hour('2001-10-26Z')
+  = <o>number: NaN</o>
+date:minute-in-hour('2001')
+  = <o>number: NaN</o>
+date:minute-in-hour('12001-10-26')
+  = <o>number: NaN</o>
+date:minute-in-hour('--10--')
+  = <o>number: NaN</o>
+date:minute-in-hour('19:32:52')
+  = <o>number: 32</o>
+date:minute-in-hour('2000-02-29')
+  = <o>number: NaN</o>
+date:minute-in-hour('2000-12-31')
+  = <o>number: NaN</o>
+date:minute-in-hour('1999-12-31T24:00:00')
+  = <o>number: NaN</o>
+date:minute-in-hour('0000-01-01')
+  = <o>number: NaN</o>
+date:minute-in-hour('2001-10-26T19:32')
+  = <o>number: NaN</o>
+date:minute-in-hour(' 2001-10-26')
+  = <o>number: NaN</o>
+date:minute-in-hour('')
+  = <o>number: NaN</o>
+date:minute-in-hour(nosuch)
+  = <o>number: NaN</o>
+date:minute-in-hour('2001-10-26T19:32:52+14:01')
+  = <o>number: 32</o>
+date:minute-in-hour('2010-01-03')
+  = <o>number: NaN</o>
+date:second-in-minute('2001-10-26T19:32:52')
+  = <o>number: 52</o>
+date:second-in-minute('2001-10-26T19:32:52.12679')
+  = <o>number: 52.12679</o>
+date:second-in-minute('2001-10-26-05:00')
+  = <o>number: NaN</o>
+date:second-in-minute('2001-10Z')
+  = <o>number: NaN</o>
+date:second-in-minute('-0045-01-01')
+  = <o>number: NaN</o>
+date:second-in-minute('--10')
+  = <o>number: NaN</o>
+date:second-in-minute('---26Z')
+  = <o>number: NaN</o>
+date:second-in-minute('19:32:52.5+01:30')
+  = <o>number: 52.5</o>
+date:second-in-minute('2001-02-29')
+  = <o>number: NaN</o>
+date:second-in-minute('2001-01-01')
+  = <o>number: NaN</o>
+date:second-in-minute('2001-1-1')
+  = <o>number: NaN</o>
+date:second-in-minute('2001-10-26T')
+  = <o>number: NaN</o>
+date:second-in-minute('2001-10-26T25:00:00')
+  = <o>number: NaN</o>
+date:second-in-minute('20011026')
+  = <o>number: NaN</o>
+date:second-in-minute(s)
+  = <o>number: NaN</o>
+date:second-in-minute('2004-04-31')
+  = <o>number: NaN</o>
+date:second-in-minute('2009-01-01')
+  = <o>number: NaN</o>
+date:second-in-minute(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+date:seconds('2001-10-26T19:32:52Z')
+  = <o>number: 1004124772</o>
+date:seconds('2001-10-26')
+  = <o>number: 1004054400</o>
+date:seconds('2001-10')
+  = <o>number: 1001894400</o>
+date:seconds('2001Z')
+  = <o>number: 978307200</o>
+date:seconds('--10-26')
+  = <o>number: NaN</o>
+date:seconds('---26')
+  = <o>number: NaN</o>
+date:seconds('19:32:52Z')
+  = <o>number: NaN</o>
+date:seconds('1900-02-29')
+  = <o>number: NaN</o>
+date:seconds('2001-12-31')
+  = <o>number: 1009756800</o>
+date:seconds('2001-13-01')
+  = <o>number: NaN</o>
+date:seconds('0001-01-01')
+  = <o>number: -6.21355968e+10</o>
+date:seconds('2001-10-26T19:32:60')
+  = <o>number: NaN</o>
+date:seconds('2001-10-26 ')
+  = <o>number: NaN</o>
+date:seconds('abc')
+  = <o>number: NaN</o>
+date:seconds(2001)
+  = <o>number: 978307200</o>
+date:seconds('P1D')
+  = <o>number: 86400</o>
+date:seconds('2008-12-29')
+  = <o>number: 1230508800</o>
+date:seconds('-P1D')
+  = <o>number: -86400</o>
+date:seconds('P14M')
+  = <o>number: NaN</o>
+date:seconds('P0D')
+  = <o>number: 0</o>
+date:seconds('P')
+  = <o>number: NaN</o>
+date:seconds('1D')
+  = <o>number: NaN</o>
+date:seconds('PT100000000S')
+  = <o>number: 100000000</o>
+date:seconds('P1.5D')
+  = <o>number: NaN</o>
+date:seconds('P1000000000000000000000Y')
+  = <o>number: NaN</o>
+date:duration(0)
+  = <o>string: P0D</o>
+date:duration(86400)
+  = <o>string: P1D</o>
+date:duration(31536000)
+  = <o>string: P365D</o>
+date:duration(1 div 0)
+  = <o>string: </o>
+date:duration(1e20)
+  = <o>string: P1157407407407407DT9H6M8S</o>
+date:duration('100')
+  = <o>string: PT1M40S</o>
+date:add('2001-01-31', '-P1M')
+  = <o>string: 2000-12-31</o>
+date:add('2001-01-31', '-PT0.5S')
+  = <o>string: 2001-01-30T23:59:59.5Z</o>
+date:add('2001-01-31', '-P400D')
+  = <o>string: 1999-12-28</o>
+date:add('2001-10-26T19:32:52', '-P1M')
+  = <o>string: 2001-09-26T19:32:52Z</o>
+date:add('2001-10-26T19:32:52', '-PT0.5S')
+  = <o>string: 2001-10-26T19:32:51.5Z</o>
+date:add('2001-10-26T19:32:52', '-P400D')
+  = <o>string: 2000-09-21T19:32:52Z</o>
+date:add('2001-10-26T19:32:52+02:00', '-P1M')
+  = <o>string: 2001-09-26T19:32:52+02:00</o>
+date:add('2001-10-26T19:32:52+02:00', '-PT0.5S')
+  = <o>string: 2001-10-26T19:32:51.5+02:00</o>
+date:add('2001-10-26T19:32:52+02:00', '-P400D')
+  = <o>string: 2000-09-21T19:32:52+02:00</o>
+date:add('2001-10', '-P1M')
+  = <o>string: 2001-09</o>
+date:add('2001-10', '-PT0.5S')
+  = <o>string: 2001-09-30T23:59:59.5Z</o>
+date:add('2001-10', '-P400D')
+  = <o>string: 2000-08-27</o>
+date:add('2001', '-P1M')
+  = <o>string: 2000-12</o>
+date:add('2001', '-PT0.5S')
+  = <o>string: 2000-12-31T23:59:59.5Z</o>
+date:add('2001', '-P400D')
+  = <o>string: 1999-11-28</o>
+date:add('2000-02-29', '-P1M')
+  = <o>string: 2000-01-29</o>
+date:add('2000-02-29', '-PT0.5S')
+  = <o>string: 2000-02-28T23:59:59.5Z</o>
+date:add('2000-02-29', '-P400D')
+  = <o>string: 1999-01-25</o>
+date:add('19:32:52', '-P1M')
+  = <o>string: </o>
+date:add('19:32:52', '-PT0.5S')
+  = <o>string: </o>
+date:add('19:32:52', '-P400D')
+  = <o>string: </o>
+date:add('-0001-12-31', '-P1M')
+  = <o>string: -0001-11-30</o>
+date:add('-0001-12-31', '-PT0.5S')
+  = <o>string: -0001-12-30T23:59:59.5Z</o>
+date:add('-0001-12-31', '-P400D')
+  = <o>string: -0002-11-27</o>
+date:add('0001-01-01', '-P1M')
+  = <o>string: -0001-12-01</o>
+date:add('0001-01-01', '-PT0.5S')
+  = <o>string: -0001-12-31T23:59:59.5Z</o>
+date:add('0001-01-01', '-P400D')
+  = <o>string: -0002-11-28</o>
+date:add('abc', '-P1M')
+  = <o>string: </o>
+date:add('abc', '-PT0.5S')
+  = <o>string: </o>
+date:add('abc', '-P400D')
+  = <o>string: </o>
+date:add()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+date:add-duration('P1Y2M3DT4H5M6S', 'P1M')
+  = <o>string: P1Y3M3DT4H5M6S</o>
+date:add-duration('P1D', '-P2D')
+  = <o>string: -P1D</o>
+date:add-duration('-P1D', 'P1D')
+  = <o>string: P0D</o>
+date:add-duration('-P1D', 'PT0.5S')
+  = <o>string: -PT23H59M59.5S</o>
+date:add-duration('PT36H', 'P1M')
+  = <o>string: P1M1DT12H</o>
+date:add-duration('P1Y', '-P2D')
+  = <o>string: </o>
+date:add-duration('P14M', 'P1D')
+  = <o>string: P1Y2M1D</o>
+date:add-duration('P14M', 'PT0.5S')
+  = <o>string: P1Y2MT0.5S</o>
+date:add-duration('-P14M', 'P1M')
+  = <o>string: -P1Y1M</o>
+date:add-duration('PT0S', '-P2D')
+  = <o>string: -P2D</o>
+date:add-duration('P0D', 'P1D')
+  = <o>string: P1D</o>
+date:add-duration('P0D', 'PT0.5S')
+  = <o>string: PT0.5S</o>
+date:add-duration('PT1.5S', 'P1M')
+  = <o>string: P1MT1.5S</o>
+date:add-duration('-PT1.25S', '-P2D')
+  = <o>string: -P2DT1.25S</o>
+date:add-duration('P', 'P1D')
+  = <o>string: </o>
+date:add-duration('P', 'PT0.5S')
+  = <o>string: </o>
+date:add-duration('PT', 'P1M')
+  = <o>string: </o>
+date:add-duration('P1S', '-P2D')
+  = <o>string: </o>
+date:add-duration('1D', 'P1D')
+  = <o>string: </o>
+date:add-duration('1D', 'PT0.5S')
+  = <o>string: </o>
+date:add-duration('P1Y2D', 'P1M')
+  = <o>string: P1Y1M2D</o>
+date:add-duration('P-1D', '-P2D')
+  = <o>string: </o>
+date:add-duration('PT100000000S', 'P1D')
+  = <o>string: P1158DT9H46M40S</o>
+date:add-duration('PT100000000S', 'PT0.5S')
+  = <o>string: P1157DT9H46M40.5S</o>
+date:add-duration('P1M1M', 'P1M')
+  = <o>string: </o>
+date:add-duration('P1DT', '-P2D')
+  = <o>string: </o>
+date:add-duration('', 'P1D')
+  = <o>string: </o>
+date:add-duration('', 'PT0.5S')
+  = <o>string: </o>
+date:add-duration('P1.5D', 'P1M')
+  = <o>string: </o>
+date:add-duration('P1W', '-P2D')
+  = <o>string: </o>
+date:add-duration('PT90061S', 'P1D')
+  = <o>string: P2DT1H1M1S</o>
+date:add-duration('PT90061S', 'PT0.5S')
+  = <o>string: P1DT1H1M1.5S</o>
+date:add-duration('P1000000000000000000000Y', 'P1M')
+  = <o>string: </o>
+date:add-duration(' P1D', '-P2D')
+  = <o>string: </o>
+date:add-duration('+P1D', 'P1D')
+  = <o>string: </o>
+date:add-duration('+P1D', 'PT0.5S')
+  = <o>string: </o>
+date:difference('2001-10-26', '2002-03-01T00:00:00')
+  = <o>string: P126D</o>
+date:difference('2001-10-26', '2000-02')
+  = <o>string: -P1Y8M</o>
+date:difference('2001-10-26T19:32:52', '2001-10-26')
+  = <o>string: P0D</o>
+date:difference('2001-10-26T19:32:52', '2004')
+  = <o>string: P3Y</o>
+date:difference('2001-10-26T19:32:52', '0002-01-01')
+  = <o>string: -P730418D</o>
+date:difference('2001-10-26T19:32:52Z', '1999-12-31T23:59:59-05:00')
+  = <o>string: -P664DT14H32M53S</o>
+date:difference('2001-10-26T19:32:52Z', '--10-26')
+  = <o>string: </o>
+date:difference('2001-10', '2002-03-01T00:00:00')
+  = <o>string: P5M</o>
+date:difference('2001-10', '2000-02')
+  = <o>string: -P1Y8M</o>
+date:difference('2001', '2001-10-26')
+  = <o>string: P0D</o>
+date:difference('2001', '2004')
+  = <o>string: P3Y</o>
+date:difference('2001', '0002-01-01')
+  = <o>string: -P1999Y</o>
+date:difference('19:32:52', '1999-12-31T23:59:59-05:00')
+  = <o>string: </o>
+date:difference('19:32:52', '--10-26')
+  = <o>string: </o>
+date:difference('2003-01-01+02:00', '2002-03-01T00:00:00')
+  = <o>string: -P305DT22H</o>
+date:difference('2003-01-01+02:00', '2000-02')
+  = <o>string: -P2Y11M</o>
+date:difference('abc', '2001-10-26')
+  = <o>string: </o>
+date:difference('abc', '2004')
+  = <o>string: </o>
+date:difference('abc', '0002-01-01')
+  = <o>string: </o>
+date:difference('-0002-01-01', '1999-12-31T23:59:59-05:00')
+  = <o>string: P730849DT5H</o>
+date:difference('-0002-01-01', '--10-26')
+  = <o>string: </o>
+date:sum(dur)
+  = <o>string: -PT12H</o>
+date:sum(nosuch)
+  = <o>string: </o>
+date:sum()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+date:sum(dur|bad)
+  = <o>string: </o>
+date:month-in-year() > 0
+  = <o>boolean: true</o>
+string-length(date:day-name()) > 5
+  = <o>boolean: true</o>
+date:duration() != ""
+  = <o>boolean: true</o>
