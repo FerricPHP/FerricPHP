@@ -23798,14 +23798,15 @@ unsafe fn zend_do_magic_call_handler<const OBS: bool>(
     }
 }
 
-/// The innermost `ReflectionAttribute::newInstance()` still running (its
-/// old builtin frame live): the attribute's file and line, which
-/// `zend_get_attribute_object`'s dummy frame gives the constructor it
-/// calls.
-fn attribute_site(vm: &Vm) -> Option<&crate::vm::AttributeSite> {
+/// The `ReflectionAttribute::newInstance()` still running (its old builtin
+/// frame live) that calls from right above the frame `ex`: the attribute's
+/// file and line, which `zend_get_attribute_object`'s dummy frame gives the
+/// constructor it calls. Not one that runs further out: what the
+/// constructor calls, or another fiber's code, has call sites of its own.
+fn attribute_site(vm: &Vm, ex: *mut ExecuteData) -> Option<&crate::vm::AttributeSite> {
     vm.attribute_call_sites
         .last()
-        .filter(|a| a.0 < vm.frames.len())
+        .filter(|a| a.0 < vm.frames.len() && std::ptr::eq(a.3, ex))
 }
 
 /// The call site an argument error names (`EX(prev_execute_data)` when it
@@ -23823,7 +23824,7 @@ unsafe fn caller_site(vm: &Vm, ex: *mut ExecuteData) -> Option<(ZStr, u32)> {
         if !prev.is_null() && is_user_code((*prev).func) {
             return Some(frame_location(prev));
         }
-        if let Some(a) = attribute_site(vm) {
+        if let Some(a) = attribute_site(vm, prev) {
             return Some((a.1.clone(), a.2));
         }
         if !prev.is_null() {
@@ -32087,7 +32088,7 @@ pub fn fetch_debug_backtrace_from(
                         if !is_const_expr_frame(ex) {
                             break Some(frame_location(ex));
                         }
-                    } else if let Some(a) = attribute_site(vm) {
+                    } else if let Some(a) = attribute_site(vm, ex) {
                         // An attribute's argument, evaluated for
                         // `ReflectionAttribute::newInstance()`: the frame
                         // below the expression is
@@ -32165,7 +32166,7 @@ pub fn fetch_debug_backtrace_from(
                 Some(pf.filename.clone())
             } else if let Some(a) = (!prev.is_null()
                 && (*call).call_info() & crate::vm_stack::call_info::TOP != 0)
-                .then(|| attribute_site(vm))
+                .then(|| attribute_site(vm, prev))
                 .flatten()
             {
                 // A constructor `ReflectionAttribute::newInstance()` calls:

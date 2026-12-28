@@ -50,3 +50,9 @@ fn xml_parsers_suspended_by_the_entity_loader() {
 fn a_backtrace_shows_converted_arguments() {
     compare("arguments");
 }
+
+/// The line of an attribute is the call site of its constructor only.
+#[test]
+fn an_attribute_is_the_call_site_of_its_constructor() {
+    compare("attributes");
+}
