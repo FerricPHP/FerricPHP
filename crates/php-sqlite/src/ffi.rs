@@ -63,6 +63,8 @@ pub(crate) const SQLITE_NOMEM: i32 = 7;
 const SQLITE_READONLY: i32 = 8;
 /// `SQLITE_INTERRUPT`.
 pub(crate) const SQLITE_INTERRUPT: i32 = 9;
+/// `SQLITE_CORRUPT`.
+const SQLITE_CORRUPT: i32 = 11;
 /// `SQLITE_NOTFOUND`.
 pub(crate) const SQLITE_NOTFOUND: i32 = 12;
 /// `SQLITE_CANTOPEN`.
@@ -323,7 +325,11 @@ fn error_state(err: LimboError) -> (i32, Option<Vec<u8>>) {
         _ => {}
     }
     let code = err.sqlite_extended_result_code();
-    (code, Some(err.into_sqlite_error().to_string().into_bytes()))
+    let msg = err.into_sqlite_error().to_string();
+    if msg.starts_with("I/O error: short read on page ") {
+        return (SQLITE_CORRUPT, None);
+    }
+    (code, Some(msg.into_bytes()))
 }
 
 /// Runs `stmt` to its next row (`true`) or its end (`false`), driving the
@@ -415,6 +421,20 @@ fn is_end_tx(sql: &[u8]) -> bool {
     starts_with_keyword(sql, b"commit")
         || starts_with_keyword(sql, b"end")
         || starts_with_keyword(sql, b"rollback")
+}
+
+/// Whether `sql` is `PRAGMA [schema.]integrity_check` or `quick_check`.
+fn is_integrity_pragma(sql: &[u8]) -> bool {
+    let Some(rest) = after_keyword(sql, b"pragma") else {
+        return false;
+    };
+    let toks = compat::tokens(rest);
+    let name = match toks.as_slice() {
+        [_, dot, n, ..] if dot.is(rest, ".") => n.name(rest),
+        [n, ..] => n.name(rest),
+        _ => return false,
+    };
+    name.eq_ignore_ascii_case("integrity_check") || name.eq_ignore_ascii_case("quick_check")
 }
 
 /// Tracks which connection currently holds a `BEGIN EXCLUSIVE` transaction on
@@ -1365,6 +1385,9 @@ pub(crate) struct Connection {
     readonly_attached: RefCell<HashSet<String>>,
     /// Whether this connection was opened read-only (including read-only directory fallback).
     is_readonly: Cell<bool>,
+    /// Deferred open error (e.g. `SQLITE_NOTADB`) reported on the first statement,
+    /// matching C SQLite's lazy file-header validation.
+    deferred_error: Cell<Option<i32>>,
 }
 
 /// What a statement does to the schema beside what the engine does.
@@ -2255,7 +2278,31 @@ impl Connection {
         if open.is_none() && key.is_some() && !target.readonly && recover_log(&target.path) {
             state.touch();
         }
-        let db = open_engine(&mut target, flags, &state, kind == DbKind::File)?;
+        let mut deferred_error = None;
+        let db = match open_engine(&mut target, flags, &state, kind == DbKind::File) {
+            Ok(db) => db,
+            Err(OpenError {
+                code: SQLITE_NOTADB,
+                ..
+            }) if kind == DbKind::File => {
+                // C SQLite opens non-database files lazily and reports
+                // SQLITE_NOTADB (26) on the first query rather than open().
+                deferred_error = Some(SQLITE_NOTADB);
+                let mut mem = Target {
+                    path: ":memory:".to_string(),
+                    memory: true,
+                    shared: None,
+                    readonly: false,
+                };
+                open_engine(&mut mem, 0, &state, false)?
+            }
+            Err(err) => return Err(err),
+        };
+        let (key, kind) = if deferred_error.is_some() {
+            (None, DbKind::Memory)
+        } else {
+            (key, kind)
+        };
         let conn = db
             .connect(tc::ConnectOpts::new(tc::SessionRole::Superuser))
             .map_err(|_| OpenError::new(SQLITE_CANTOPEN))?;
@@ -2332,6 +2379,7 @@ impl Connection {
             opened_id,
             readonly_attached: RefCell::default(),
             is_readonly: Cell::new(target.readonly),
+            deferred_error: Cell::new(deferred_error),
         });
         if c.file.is_some() {
             LIVE_FILES.with(|l| {
@@ -3136,6 +3184,12 @@ impl Connection {
         let Some(conn) = self.engine() else {
             return Err(SQLITE_MISUSE);
         };
+        if let Some(code) = self.deferred_error.get() {
+            if !skip_space(sql).is_empty() {
+                self.set_error(code, None);
+                return Err(code);
+            }
+        }
         self.rules.names_file.set(None);
         let _preparing = dialect::preparing(&conn);
         self.read_again(&conn).map_err(|e| self.fail(e))?;
@@ -3908,6 +3962,35 @@ impl Connection {
                 };
             }
         }
+        if !vacuum && !name.is_empty() && name != ":memory:" {
+            if let Ok(target) = resolve_target(name, SQLITE_OPEN_URI) {
+                if !target.memory && !target.path.is_empty() {
+                    let resolved = PathBuf::from(full_name(&target.path));
+                    let cant_open = || {
+                        Err((
+                            SQLITE_CANTOPEN,
+                            format!("unable to open database: {name}").into_bytes(),
+                        ))
+                    };
+                    if resolved.is_dir() {
+                        return cant_open();
+                    }
+                    if !resolved.exists() {
+                        if target.readonly {
+                            return cant_open();
+                        }
+                        if let Some(parent) = resolved
+                            .parent()
+                            .filter(|d| !d.as_os_str().is_empty())
+                        {
+                            if !parent.is_dir() {
+                                return cant_open();
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if **expr == full {
             return Ok(None);
         }
@@ -4192,6 +4275,25 @@ impl Connection {
         SQLITE_ERROR
     }
 
+    /// Resolves a schema name (`main`, `temp`, or an attached alias) to the
+    /// engine's schema name for [`Self::backup_to`].
+    fn resolve_backup_schema(&self, name: &str) -> Option<String> {
+        if name.eq_ignore_ascii_case("main") {
+            return Some("main".to_string());
+        }
+        if name.eq_ignore_ascii_case("temp") {
+            return Some("temp".to_string());
+        }
+        let plain = self
+            .rules
+            .attached_as(name)
+            .unwrap_or_else(|| name.to_string());
+        let all = self.engine()?.list_all_databases();
+        all.into_iter()
+            .find(|(id, known, _)| *id != 0 && known.eq_ignore_ascii_case(&plain))
+            .map(|(_, known, _)| known)
+    }
+
     /// Copies database `source_name` of `self` into `dest_name` of `dest`,
     /// returning the result code `SQLite3::backup()` reports. The engine has
     /// no backup API, so the copy is made in SQL: within one transaction of
@@ -4207,19 +4309,23 @@ impl Connection {
         if self.conn.borrow().is_none() || dest.conn.borrow().is_none() {
             return SQLITE_MISUSE;
         }
-        let main = |n: &[u8]| until_nul(n).eq_ignore_ascii_case(b"main");
-        if !main(dest_name) || !main(source_name) {
-            let bad = if main(source_name) {
-                dest_name
-            } else {
-                source_name
-            };
-            let msg = format!("unknown database {}", text_of(until_nul(bad)));
-            let rc = SQLITE_ERROR;
-            dest.set_error(rc, Some(msg.into_bytes()));
-            return rc;
+        if let Some(code) = self.deferred_error.get().or_else(|| dest.deferred_error.get()) {
+            dest.set_error(code, None);
+            return code;
         }
-        if Rc::ptr_eq(self, dest) {
+        let src_given = text_of(until_nul(source_name));
+        let dst_given = text_of(until_nul(dest_name));
+        let Some(src_schema) = self.resolve_backup_schema(&src_given) else {
+            let msg = format!("unknown database {src_given}");
+            dest.set_error(SQLITE_ERROR, Some(msg.into_bytes()));
+            return SQLITE_ERROR;
+        };
+        let Some(dst_schema) = dest.resolve_backup_schema(&dst_given) else {
+            let msg = format!("unknown database {dst_given}");
+            dest.set_error(SQLITE_ERROR, Some(msg.into_bytes()));
+            return SQLITE_ERROR;
+        };
+        if Rc::ptr_eq(self, dest) && src_schema.eq_ignore_ascii_case(&dst_schema) {
             dest.set_error(
                 SQLITE_ERROR,
                 Some(b"source and destination must be distinct".to_vec()),
@@ -4242,7 +4348,7 @@ impl Connection {
         }) {
             return SQLITE_BUSY;
         }
-        match backup_copy(self, dest) {
+        match backup_copy(self, &src_schema, dest, &dst_schema) {
             Ok(()) => {
                 dest.set_error(SQLITE_OK, None);
                 SQLITE_OK
@@ -4258,14 +4364,24 @@ impl Connection {
     }
 }
 
-/// The schema objects of the main database of `conn`, as (type, name,
+/// The schema objects of database `schema` of `conn`, as (type, name,
 /// table, SQL), tables first.
-fn schema_objects(conn: &Rc<Connection>) -> Result<Vec<[Vec<u8>; 4]>, i32> {
-    let stmt = conn.prepare(
-        b"SELECT type, name, tbl_name, sql FROM sqlite_schema \
-          WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
-          ORDER BY type <> 'table', rowid",
-    )?;
+fn schema_objects(conn: &Rc<Connection>, schema: &str) -> Result<Vec<[Vec<u8>; 4]>, i32> {
+    let query = if schema.eq_ignore_ascii_case("main") {
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema \
+         WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+         ORDER BY type <> 'table', rowid"
+            .to_string()
+    } else {
+        let q = compat::quoted(schema);
+        format!(
+            "SELECT type, name, tbl_name, sql FROM {q}.sqlite_schema \
+             WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+             AND tbl_name NOT LIKE '\\_\\_turso\\_internal\\_%' ESCAPE '\\' \
+             ORDER BY type <> 'table', rowid"
+        )
+    };
+    let stmt = conn.prepare(query.as_bytes())?;
     let mut out = Vec::new();
     loop {
         match stmt.step() {
@@ -4293,18 +4409,71 @@ fn quote_ident(name: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Inserts `"{schema}".` before the object name in a `CREATE TABLE/VIEW/INDEX/TRIGGER`
+/// statement when copying into an attached database.
+fn qualify_create_ddl(sql: &[u8], schema: &str) -> Vec<u8> {
+    if schema.eq_ignore_ascii_case("main") {
+        return sql.to_vec();
+    }
+    let toks = compat::tokens(sql);
+    let kinds = ["table", "view", "index", "trigger"];
+    let Some(at) = toks
+        .iter()
+        .take(4)
+        .position(|t| kinds.iter().any(|k| t.is(sql, k)))
+    else {
+        return sql.to_vec();
+    };
+    let mut name_idx = at + 1;
+    if toks.get(name_idx).is_some_and(|t| t.is(sql, "if"))
+        && toks.get(name_idx + 1).is_some_and(|t| t.is(sql, "not"))
+        && toks.get(name_idx + 2).is_some_and(|t| t.is(sql, "exists"))
+    {
+        name_idx += 3;
+    }
+    let Some(name_tok) = toks.get(name_idx) else {
+        return sql.to_vec();
+    };
+    if toks.get(name_idx + 1).is_some_and(|t| t.is(sql, ".")) {
+        return sql.to_vec();
+    }
+    let prefix = format!("{}.", compat::quoted(schema));
+    let mut out = Vec::with_capacity(sql.len() + prefix.len());
+    out.extend_from_slice(&sql[..name_tok.start]);
+    out.extend_from_slice(prefix.as_bytes());
+    out.extend_from_slice(&sql[name_tok.start..]);
+    out
+}
+
 /// The body of [`Connection::backup_to`]; on failure the result code and
 /// the message of the connection that failed.
-fn backup_copy(src: &Rc<Connection>, dest: &Rc<Connection>) -> Result<(), (i32, Vec<u8>)> {
+fn backup_copy(
+    src: &Rc<Connection>,
+    src_schema: &str,
+    dest: &Rc<Connection>,
+    dst_schema: &str,
+) -> Result<(), (i32, Vec<u8>)> {
     let on_src = |rc: i32| (rc, src.errmsg());
     let on_dest = |rc: i32| (rc, dest.errmsg());
     let exec = |sql: &[u8]| {
         dest.exec(sql)
             .map_err(|(rc, m)| (rc, m.unwrap_or_default()))
     };
-    let source = schema_objects(src).map_err(on_src)?;
+    let src_qual = |name: &[u8]| -> Vec<u8> {
+        let mut out = quote_ident(src_schema.as_bytes());
+        out.push(b'.');
+        out.extend(quote_ident(name));
+        out
+    };
+    let dst_qual = |name: &[u8]| -> Vec<u8> {
+        let mut out = quote_ident(dst_schema.as_bytes());
+        out.push(b'.');
+        out.extend(quote_ident(name));
+        out
+    };
+    let source = schema_objects(src, src_schema).map_err(on_src)?;
     exec(b"BEGIN")?;
-    for [kind, name, _, _] in schema_objects(dest).map_err(on_dest)? {
+    for [kind, name, _, _] in schema_objects(dest, dst_schema).map_err(on_dest)? {
         if kind == b"table" || kind == b"view" {
             let mut sql = b"DROP ".to_vec();
             sql.extend_from_slice(if kind == b"table" {
@@ -4312,7 +4481,7 @@ fn backup_copy(src: &Rc<Connection>, dest: &Rc<Connection>) -> Result<(), (i32, 
             } else {
                 b"VIEW "
             });
-            sql.extend(quote_ident(&name));
+            sql.extend(dst_qual(&name));
             exec(&sql)?;
         }
     }
@@ -4320,13 +4489,13 @@ fn backup_copy(src: &Rc<Connection>, dest: &Rc<Connection>) -> Result<(), (i32, 
         if kind.as_slice() != b"table" {
             continue;
         }
-        exec(sql)?;
+        exec(&qualify_create_ddl(sql, dst_schema))?;
         let mut select = b"SELECT * FROM ".to_vec();
-        select.extend(quote_ident(name));
+        select.extend(src_qual(name));
         let rows = src.prepare(&select).map_err(on_src)?;
         let n = rows.column_count();
         let mut insert = b"INSERT INTO ".to_vec();
-        insert.extend(quote_ident(name));
+        insert.extend(dst_qual(name));
         insert.extend_from_slice(b" VALUES (");
         for i in 0..n {
             if i > 0 {
@@ -4364,7 +4533,7 @@ fn backup_copy(src: &Rc<Connection>, dest: &Rc<Connection>) -> Result<(), (i32, 
     }
     for [kind, _, _, sql] in &source {
         if kind.as_slice() != b"table" {
-            exec(sql)?;
+            exec(&qualify_create_ddl(sql, dst_schema))?;
         }
     }
     exec(b"COMMIT")
@@ -4765,6 +4934,19 @@ impl RawStatement {
             while begun.is_some() && matches!(res, Ok(true)) {
                 // It has no rows for the caller, and its transaction ends here.
                 res = step_blocking(stmt);
+            }
+            if let Err(ref err) = res {
+                if self.state.get() == StepState::Ready
+                    && is_integrity_pragma(self.text())
+                    && (matches!(err, LimboError::Corrupt(_))
+                        || err.sqlite_extended_result_code() & 0xff == SQLITE_CORRUPT)
+                {
+                    *self.buffered.borrow_mut() = Some(BufferedRows {
+                        rows: vec![vec![tc::Value::build_text(err.to_string())]],
+                        cursor: 0,
+                    });
+                    res = Ok(true);
+                }
             }
             res
         };

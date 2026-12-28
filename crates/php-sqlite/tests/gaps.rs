@@ -136,10 +136,8 @@ gaps! {
 
     // The classes of PHP.
     exception_codes,
-    #[ignore = "backup() knows only main"]
     backup_databases,
     column_meta,
-    #[ignore = "opening the file already fails"]
     not_a_database,
     read_only_statements,
 
@@ -147,7 +145,6 @@ gaps! {
     messages_schema,
     messages_data,
     messages_syntax,
-    #[ignore = "other messages and codes for files that can't be used"]
     messages_files,
 
     // Closed in part: what works of the scripts above, and more cases.
