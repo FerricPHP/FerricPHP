@@ -1,0 +1,83 @@
+select * from t order by id
+  [1, "b", "x", 1]
+  [2, "A", "y", 2]
+  [3, "B", "z", 3]
+  [4, "a", "x", 4]
+  [5, "C", "y", 5]
+select id from t where a = 'b' order by id
+  [1]
+select id from t where a = 'b' collate ci order by id
+  [1]
+  [3]
+select id, a from t order by a collate ci, id
+  [2, "A"]
+  [4, "a"]
+  [1, "b"]
+  [3, "B"]
+  [5, "C"]
+select id from t where n > 1 and a > 'a' collate ci order by n
+  [3]
+  [5]
+select count(*) from t
+  [5]
+select t.id, u.y from t join u on t.a = u.x
+  [2, 1]
+select t.id, u.y from t join u on t.a = u.x collate ci order by t.id
+  [2, 1]
+  [4, 1]
+  [5, 2]
+pragma index_list(t)
+  [0, "k", 0, "c", 1]
+  [1, "i", 0, "c", 0]
+  [2, "sqlite_autoindex_t_1", 1, "u", 0]
+pragma index_info(i)
+  [0, 1, "a"]
+pragma index_xinfo(i)
+  [0, 1, "a", 0, "ci", 1]
+  [1, -1, null, 0, "BINARY", 0]
+pragma index_xinfo(k)
+  [0, 3, "n", 0, "BINARY", 1]
+  [1, 1, "a", 1, "CI", 1]
+  [2, -1, null, 0, "BINARY", 0]
+select name, sql from sqlite_schema order by name
+  ["i", "CREATE INDEX i on t(a collate ci)"]
+  ["k", "CREATE INDEX k on t(n, a collate CI desc) where n > 1"]
+  ["sqlite_autoindex_t_1", null]
+  ["t", "CREATE TABLE t(id integer primary key, a text, b text, n int, unique(b, a collate ci))"]
+  ["u", "CREATE TABLE u(x text, y)"]
+  ["w", "CREATE TABLE w(a, n, primary key(a collate nocase)) without rowid"]
+insert into u values('b', 3)
+update u set y = y + 1
+select * from u
+  ["A", 2]
+  ["c", 3]
+  ["b", 4]
+drop index i
+drop index k
+insert into t(a, b, n) values('D', 'x', 6)
+insert into t(a, b, n) values('d', 'x', 7)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.b, t.a
+update t set a = 'E' where id = 1
+delete from t where id = 2
+select * from t order by id
+  [1, "E", "x", 1]
+  [3, "B", "z", 3]
+  [4, "a", "x", 4]
+  [5, "C", "y", 5]
+  [6, "D", "x", 6]
+drop table w
+pragma integrity_check
+  ["ok"]
+alter table u add column z
+select * from u
+  ["A", 2, null]
+  ["c", 3, null]
+  ["b", 4, null]
+select id from t where a = 'E'
+  [1]
+select id from t order by id
+  [1]
+  [3]
+  [4]
+  [5]
+  [6]

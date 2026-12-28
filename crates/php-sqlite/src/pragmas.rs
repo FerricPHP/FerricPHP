@@ -5,6 +5,7 @@
 //! the name of a database as in `SQLite`, `pragma_database_list` and the
 //! lists of options, pragmas and modules.
 
+use crate::collations;
 use crate::dialect::{self, find_all, COMPILE_OPTIONS};
 use crate::ffi::step_blocking;
 use crate::{compat, rewrite, texts};
@@ -704,6 +705,41 @@ fn rows(
                     *cell = Value::build_text(name.clone());
                 }
             }
+            // The names of collations as they are written, and the columns of
+            // an index the engine knows by something else.
+            let find = format!(
+                "SELECT sql FROM {database}.sqlite_schema WHERE type = 'index' AND name = {} COLLATE NOCASE",
+                literal(arg)
+            );
+            let index = query(conn, &find)?;
+            let keys = collations::index_keys(text(index.first().and_then(|r| r.first())));
+            let own = collations::of_columns(&table_text(conn, &database, &table)?);
+            for (at, row) in rows.iter_mut().enumerate() {
+                let key = keys.get(at).cloned().flatten();
+                let name = key.as_ref().map_or(text(row.get(2)), |k| &k.0).to_string();
+                let cid = columns.iter().position(|c| c.eq_ignore_ascii_case(&name));
+                let Some(cid) = cid.filter(|_| !name.is_empty()) else {
+                    continue;
+                };
+                let given = key.and_then(|k| k.1);
+                let known = given.or_else(|| own.get(cid).cloned().flatten());
+                if let (Some(name), Some(cell)) = (known, row.get_mut(4)) {
+                    let same = name.eq_ignore_ascii_case(text(Some(cell)));
+                    if same || keys.get(at).is_some_and(Option::is_some) {
+                        *cell = Value::build_text(name);
+                    }
+                }
+                if keys.get(at).is_some_and(Option::is_some) {
+                    let id = i64::try_from(cid).unwrap_or(-1);
+                    for (cell, value) in row
+                        .iter_mut()
+                        .skip(1)
+                        .zip([Value::from_i64(id), Value::build_text(columns[cid].clone())])
+                    {
+                        *cell = value;
+                    }
+                }
+            }
         }
         "foreign_key_list" => {
             for cell in rows.iter_mut().filter_map(|r| r.get_mut(3)) {
@@ -769,6 +805,15 @@ fn rows(
         _ => {}
     }
     Ok(rows)
+}
+
+/// The texts of a schema, in the order of its objects.
+pub(crate) fn schema_texts(conn: &Arc<tc::Connection>, database: &str) -> Vec<String> {
+    let database = compat::quoted(database);
+    let sql =
+        format!("SELECT sql FROM {database}.sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid");
+    let rows = query(conn, &sql).unwrap_or_default();
+    rows.iter().map(|r| text(r.first()).to_string()).collect()
 }
 
 /// The text of a table of a database (whose name comes in quotes).

@@ -2577,6 +2577,11 @@ fn open_engine(
         }
         res.map_err(|e| match e {
             LimboError::NotADB => OpenError::new(SQLITE_NOTADB),
+            // Something of the schema that can't be read at all.
+            LimboError::ParseError(message) if collations::any() => OpenError {
+                message: message.into_bytes(),
+                ..OpenError::new(SQLITE_CANTOPEN)
+            },
             _ => OpenError::new(SQLITE_CANTOPEN),
         })
     }
@@ -4905,8 +4910,8 @@ impl Connection {
                     }
                 }
                 return match stmt {
-                    Ok(stmt) => match collations::lacking(&stmt, &self.rules) {
-                        Some(name) => Err(self.fail(collations::unknown(&name))),
+                    Ok(stmt) => match collations::refuses(&stmt, &self.rules) {
+                        Some(e) => Err(self.fail(e)),
                         None => Ok((Some(stmt), used)),
                     },
                     Err(err) => Err(self.fail_in(err, sql)),
@@ -4957,8 +4962,8 @@ impl Connection {
                 Err(self.not_authorized())
             }
             Ok(stmt) => {
-                if let Some(name) = collations::lacking(&stmt, &self.rules) {
-                    return Err(self.fail(collations::unknown(&name)));
+                if let Some(e) = collations::refuses(&stmt, &self.rules) {
+                    return Err(self.fail(e));
                 }
                 self.set_error(SQLITE_OK, None);
                 Ok((Some(stmt), used))
@@ -5178,15 +5183,18 @@ impl Connection {
         let SchemaChange::Texts(change) = change else {
             return Ok(());
         };
-        if !collations::any() || !change.edits() || begun.is_some_and(|b| b.alone) {
+        if !collations::any() || !change.edits() {
             return Ok(());
         }
+        let alone = begun.is_some_and(|b| b.alone);
         let texts = self.schema_texts(change.database.as_deref(), false);
         let mut texts = texts.into_iter().flatten();
-        if texts.any(|(_, [_, _, sql])| collations::count(&sql) > 0) {
-            return Err(collations::unsupported());
-        }
-        Ok(())
+        // Of an index it can't keep it would write what stands for it.
+        let refused = texts.find_map(|(_, [_, name, sql])| {
+            collations::changes_text("ALTER TABLE", &name, &sql)
+                .or_else(|| (!alone && collations::count(&sql) > 0).then(collations::unsupported))
+        });
+        refused.map_or(Ok(()), Err)
     }
 
     /// Runs `sql`, which begins or ends a transaction: every one this crate
@@ -5742,6 +5750,13 @@ impl Connection {
         let refuse = |why: String| Err((SQLITE_ERROR, Some(why.into_bytes())));
         if !self.get_autocommit() {
             return refuse("cannot VACUUM from within a transaction".to_string());
+        }
+        let texts = collations::any().then(|| self.schema_texts(Some(&name), false));
+        let mut texts = texts.flatten().into_iter().flatten();
+        let own =
+            texts.find_map(|(_, [_, name, sql])| collations::changes_text("VACUUM", &name, &sql));
+        if let Some(e) = own {
+            return Err(self.error_in(e, sql));
         }
         let main = name.eq_ignore_ascii_case("main");
         let in_memory = if main {
@@ -6638,7 +6653,13 @@ impl RawStatement {
                     begun = b;
                     if let Err(e) = self.conn.keeps_collations(change, begun.as_ref()) {
                         drop(guard);
-                        let (code, message) = self.conn.error_in(e, self.text());
+                        let failure = self.conn.error_in(e, self.text());
+                        let (code, message) = match &begun {
+                            Some(b) => self.conn.end_change(change, b, Err(failure.clone())),
+                            None => Err(failure.clone()),
+                        }
+                        .err()
+                        .unwrap_or(failure);
                         return self.failed(code, message);
                     }
                 }
@@ -7428,6 +7449,80 @@ mod tests {
         }
         assert_eq!(db.errcode(), SQLITE_DONE, "{sql}");
         rows.join(" ")
+    }
+
+    /// The file is `SQLite`'s: two indexes of `t` and the key of `w`, a table
+    /// without rowid, name a collation the columns don't have.
+    #[test]
+    fn what_is_sorted_by_another_collation_is_not_written() {
+        struct Ci;
+        impl CollationFunction for Ci {
+            fn compare(&self, a: &[u8], b: &[u8]) -> i32 {
+                a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()) as i32
+            }
+        }
+        let own = include_bytes!("../tests/gaps/collation_in_indexes.db");
+        let name = format!("collation_in_indexes_{}.db", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, own).unwrap();
+        let file = path.to_str().unwrap().as_bytes();
+        let db = Connection::open(file, 0x2).unwrap();
+        db.create_collation(b"ci", Some(Box::new(Ci)));
+        assert_eq!(rows_of(&db, "SELECT count(*) FROM t"), "5");
+        let read_only = "can only be read: its index";
+        let changes = "is not possible in this database: the";
+        for (sql, why) in [
+            ("INSERT INTO t(a) VALUES ('d')", read_only),
+            ("REPLACE INTO t(id, a) VALUES (1, 'd')", read_only),
+            ("UPDATE t SET a = 'd' WHERE id = 1", read_only),
+            ("DELETE FROM t WHERE id = 1", read_only),
+            ("REINDEX", read_only),
+            ("PRAGMA integrity_check", read_only),
+            ("VACUUM", changes),
+            ("ALTER TABLE u ADD COLUMN z", changes),
+            ("SELECT * FROM w", "table w can't be used: its PRIMARY KEY"),
+            (
+                "INSERT INTO w VALUES ('d', 1)",
+                "table w can't be used: its PRIMARY KEY",
+            ),
+            (
+                "CREATE INDEX j ON t(a COLLATE ci)",
+                "not supported in indexes",
+            ),
+            (
+                "CREATE TABLE v(a, PRIMARY KEY (a COLLATE NOCASE)) WITHOUT ROWID",
+                "is not supported",
+            ),
+            (
+                "CREATE TABLE v(a, UNIQUE (a), UNIQUE (a COLLATE NOCASE))",
+                "two keys that differ only by collation is not supported",
+            ),
+        ] {
+            let rc = db
+                .prepare(sql.as_bytes())
+                .map_or_else(|rc| rc, |s| s.step());
+            assert_eq!(rc, SQLITE_ERROR, "{sql}");
+            let message = String::from_utf8_lossy(&db.errmsg()).into_owned();
+            assert!(message.contains(why), "{sql}: {message}");
+            // Nothing of it is left open.
+            assert!(db.get_autocommit(), "{sql}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), own);
+        for sql in [
+            "DROP INDEX i",
+            "DROP INDEX k",
+            "INSERT INTO t(a) VALUES ('d')",
+        ] {
+            assert_eq!(
+                db.prepare(sql.as_bytes()).unwrap().step(),
+                SQLITE_DONE,
+                "{sql}"
+            );
+        }
+        assert_eq!(rows_of(&db, "SELECT count(*) FROM t"), "6");
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
     }
 
     #[test]
