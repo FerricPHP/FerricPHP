@@ -19,6 +19,7 @@
 //! 1.0/1.1, whose handshake fails as libssl's does at security level 2
 //! (`SSL_R_NO_PROTOCOLS_AVAILABLE`).
 
+pub mod legacy;
 pub mod provider;
 pub mod psk;
 pub mod session;
@@ -173,6 +174,10 @@ pub struct ClientOptions {
     /// Client certificate chain (DER, leaf first) and PKCS#8 private key
     /// for mTLS (`local_cert` / `local_pk`).
     pub cert: Option<(Vec<Vec<u8>>, Vec<u8>)>,
+    /// TLS 1.0 may be negotiated (`security_level < 2`).
+    pub tls10: bool,
+    /// TLS 1.1 may be negotiated (`security_level < 2`).
+    pub tls11: bool,
     /// TLS 1.2 may be negotiated.
     pub tls12: bool,
     /// TLS 1.3 may be negotiated.
@@ -191,6 +196,8 @@ impl std::fmt::Debug for ClientOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClientOptions")
             .field("alpn", &self.alpn)
+            .field("tls10", &self.tls10)
+            .field("tls11", &self.tls11)
             .field("tls12", &self.tls12)
             .field("tls13", &self.tls13)
             .field("has_session_data", &self.session_data.is_some())
@@ -209,8 +216,12 @@ pub struct ClientCtx {
     /// The error every handshake fails with: no protocol version left.
     refuse: Option<u64>,
     psk_client: Option<PskClientCb>,
+    tls10: bool,
+    tls11: bool,
     tls12: bool,
     tls13: bool,
+    alpn: Vec<Vec<u8>>,
+    legacy_cert: Option<(Vec<Vec<u8>>, Vec<u8>)>,
 }
 
 impl std::fmt::Debug for ClientCtx {
@@ -238,8 +249,13 @@ impl ClientCtx {
     /// handshake fails as libssl's does (`ssl_get_min_max_version`).
     #[must_use]
     pub fn new(opts: ClientOptions) -> Option<ClientCtx> {
-        let (versions, refuse) = versions(opts.tls12, opts.tls13);
+        let (versions, refuse) = versions(opts.tls10, opts.tls11, opts.tls12, opts.tls13);
         let verifier = Arc::new(verify::ServerVerifier::new(opts.verify));
+        let legacy_cert = if opts.tls10 || opts.tls11 {
+            opts.cert.clone()
+        } else {
+            None
+        };
         let client_key = opts
             .cert
             .and_then(|(chain, pkcs8)| make_certified_key(chain, &pkcs8));
@@ -264,7 +280,7 @@ impl ClientCtx {
             .dangerous()
             .with_custom_certificate_verifier(slot_verifier.clone())
             .with_client_cert_resolver(slot_creds.clone());
-        config.alpn_protocols = opts.alpn;
+        config.alpn_protocols.clone_from(&opts.alpn);
         config.enable_early_data = opts.enable_early_data;
         let store = Arc::new(session::ClientStore::new(
             opts.session_data,
@@ -278,8 +294,12 @@ impl ClientCtx {
             verifier,
             refuse,
             psk_client: opts.psk_client,
+            tls10: opts.tls10,
+            tls11: opts.tls11,
             tls12: opts.tls12,
             tls13: opts.tls13,
+            alpn: opts.alpn,
+            legacy_cert,
         })
     }
 
@@ -295,6 +315,8 @@ impl ClientCtx {
 /// The protocol versions of a context, and the error every handshake
 /// fails with when none is left (`ssl_get_min_max_version`).
 fn versions(
+    tls10: bool,
+    tls11: bool,
     tls12: bool,
     tls13: bool,
 ) -> (Vec<&'static rustls::SupportedProtocolVersion>, Option<u64>) {
@@ -306,10 +328,8 @@ fn versions(
         v.push(&rustls::version::TLS12);
     }
     if v.is_empty() {
-        return (
-            vec![&rustls::version::TLS13],
-            Some(ssl_err(reason::NO_PROTOCOLS_AVAILABLE)),
-        );
+        let refuse = (!tls10 && !tls11).then_some(ssl_err(reason::NO_PROTOCOLS_AVAILABLE));
+        return (vec![&rustls::version::TLS13], refuse);
     }
     (v, None)
 }
@@ -358,6 +378,7 @@ impl PeerVerifier {
 enum ConnKind {
     Rustls(Connection),
     Psk(Box<psk::PskConn>),
+    Legacy(Box<legacy::LegacyConn>),
 }
 
 impl ConnKind {
@@ -365,6 +386,7 @@ impl ConnKind {
         match self {
             ConnKind::Rustls(c) => c.is_handshaking(),
             ConnKind::Psk(p) => p.is_handshaking(),
+            ConnKind::Legacy(l) => l.is_handshaking(),
         }
     }
 }
@@ -431,6 +453,31 @@ impl Stream {
                 early_offset: 0,
             });
         }
+        if ctx.tls10 || ctx.tls11 {
+            return Ok(Stream {
+                conn: ConnKind::Legacy(Box::new(legacy::LegacyConn::client(
+                    legacy::LegacyClientInit {
+                        tls10: ctx.tls10,
+                        tls11: ctx.tls11,
+                        tls12: ctx.tls12,
+                        tls13: ctx.tls13,
+                        sni: sni.map(str::to_string),
+                        alpn: ctx.alpn.clone(),
+                        verifier: ctx.verifier.clone(),
+                        cert: ctx.legacy_cert.clone(),
+                    },
+                ))),
+                sock,
+                verifier: Some(PeerVerifier::Server(ctx.verifier.clone())),
+                unsent: None,
+                failed: ctx.refused().map(|e| (e.code, e.errors)),
+                shut: false,
+                early_data_enabled: false,
+                early_attempted: false,
+                early_accepted: false,
+                early_offset: 0,
+            });
+        }
         match ClientConnection::new(ctx.config.clone(), server_name(sni)) {
             Ok(conn) => Ok(Stream {
                 conn: ConnKind::Rustls(Connection::Client(conn)),
@@ -467,6 +514,31 @@ impl Stream {
                 failed: ctx.refuse.map(|e| (Code::Ssl, vec![e])),
                 shut: false,
                 early_data_enabled: false,
+                early_attempted: false,
+                early_accepted: false,
+                early_offset: 0,
+            });
+        }
+        if ctx.tls10 || ctx.tls11 {
+            return Ok(Stream {
+                conn: ConnKind::Legacy(Box::new(legacy::LegacyConn::server(
+                    legacy::LegacyServerInit {
+                        tls10: ctx.tls10,
+                        tls11: ctx.tls11,
+                        tls12: ctx.tls12,
+                        tls13: ctx.tls13,
+                        alpn: ctx.alpn.clone(),
+                        default_cert: ctx.legacy_default_cert.clone(),
+                        sni_certs: ctx.legacy_sni_certs.clone(),
+                        rustls_config: ctx.config.clone(),
+                    },
+                ))),
+                sock,
+                verifier: ctx.verifier.clone().map(PeerVerifier::Client),
+                unsent: None,
+                failed: ctx.refuse.map(|e| (Code::Ssl, vec![e])),
+                shut: false,
+                early_data_enabled: ctx.early_data_enabled,
                 early_attempted: false,
                 early_accepted: false,
                 early_offset: 0,
@@ -615,6 +687,19 @@ impl Stream {
         if let ConnKind::Psk(psk) = &mut self.conn {
             return psk.connect(&mut self.sock);
         }
+        if let ConnKind::Legacy(leg) = &mut self.conn {
+            match leg.connect(&mut self.sock)? {
+                legacy::LegacyStep::Done => return Ok(()),
+                legacy::LegacyStep::UpgradeToRustls(mut sc) => {
+                    if let Err(e) = sc.process_new_packets() {
+                        self.conn = ConnKind::Rustls(Connection::Server(*sc));
+                        return Err(self.fail(&e));
+                    }
+                    self.conn = ConnKind::Rustls(Connection::Server(*sc));
+                    self.drain_server_early_data(&mut on_early_data);
+                }
+            }
+        }
         // Client 0-RTT: queue early data right after ClientHello (before waiting
         // for ServerHello), flushing incrementally so large payloads don't stall.
         if let Some(payload) = early_send {
@@ -705,7 +790,7 @@ impl Stream {
                     "rejected"
                 })
             }
-            ConnKind::Psk(_) => None,
+            ConnKind::Psk(_) | ConnKind::Legacy(_) => None,
         }
     }
 
@@ -721,10 +806,13 @@ impl Stream {
         if let ConnKind::Psk(psk) = &mut self.conn {
             return psk.read(&mut self.sock, buf);
         }
+        if let ConnKind::Legacy(leg) = &mut self.conn {
+            return leg.read(&mut self.sock, buf);
+        }
         loop {
             let read_res = match &mut self.conn {
                 ConnKind::Rustls(c) => c.reader().read(buf),
-                ConnKind::Psk(_) => unreachable!(),
+                ConnKind::Psk(_) | ConnKind::Legacy(_) => unreachable!(),
             };
             match read_res {
                 Ok(0) if !buf.is_empty() => return Err(Error::code(Code::ZeroReturn)),
@@ -743,7 +831,7 @@ impl Stream {
                 // EOF: the reader reports it (UnexpectedEof or a close).
                 let eof_res = match &mut self.conn {
                     ConnKind::Rustls(c) => c.reader().read(buf),
-                    ConnKind::Psk(_) => unreachable!(),
+                    ConnKind::Psk(_) | ConnKind::Legacy(_) => unreachable!(),
                 };
                 if let Ok(0) | Err(_) = eof_res {
                     return Err(Error::code(Code::ZeroReturn));
@@ -761,6 +849,9 @@ impl Stream {
         if let ConnKind::Psk(psk) = &mut self.conn {
             return psk.alive(&mut self.sock);
         }
+        if let ConnKind::Legacy(leg) = &mut self.conn {
+            return leg.alive(&mut self.sock);
+        }
         loop {
             let status = match &mut self.conn {
                 ConnKind::Rustls(c) => match std::io::BufRead::fill_buf(&mut c.reader()) {
@@ -768,7 +859,7 @@ impl Stream {
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
                     Ok(_) | Err(_) => Some(false),
                 },
-                ConnKind::Psk(_) => unreachable!(),
+                ConnKind::Psk(_) | ConnKind::Legacy(_) => unreachable!(),
             };
             if let Some(alive) = status {
                 return alive;
@@ -788,6 +879,7 @@ impl Stream {
                 std::io::BufRead::fill_buf(&mut c.reader()).map_or(0, <[u8]>::len)
             }
             ConnKind::Psk(p) => p.pending(),
+            ConnKind::Legacy(l) => l.pending(),
         }
     }
 
@@ -804,11 +896,14 @@ impl Stream {
         if let ConnKind::Psk(psk) = &mut self.conn {
             return psk.write(&mut self.sock, buf);
         }
+        if let ConnKind::Legacy(leg) = &mut self.conn {
+            return leg.write(&mut self.sock, buf);
+        }
         let mut n = self.unsent.take().unwrap_or(0).min(buf.len());
         while n < buf.len() {
             let write_res = match &mut self.conn {
                 ConnKind::Rustls(c) => c.writer().write(&buf[n..]),
-                ConnKind::Psk(_) => unreachable!(),
+                ConnKind::Psk(_) | ConnKind::Legacy(_) => unreachable!(),
             };
             match write_res {
                 // rustls' buffer is full: send, then go on.
@@ -845,6 +940,7 @@ impl Stream {
                     let _ = self.flush();
                 }
                 ConnKind::Psk(p) => p.shutdown(&mut self.sock),
+                ConnKind::Legacy(l) => l.shutdown(&mut self.sock),
             }
         }
     }
@@ -859,6 +955,7 @@ impl Stream {
                 _ => "unknown",
             },
             ConnKind::Psk(p) => p.version_str(),
+            ConnKind::Legacy(l) => l.version_str(),
         }
     }
 
@@ -877,6 +974,7 @@ impl Stream {
                 Some((name, bits, version))
             }
             ConnKind::Psk(p) => p.cipher(),
+            ConnKind::Legacy(l) => l.cipher(),
         }
     }
 
@@ -885,7 +983,7 @@ impl Stream {
     pub fn session_reused(&self) -> bool {
         match &self.conn {
             ConnKind::Rustls(c) => c.handshake_kind() == Some(rustls::HandshakeKind::Resumed),
-            ConnKind::Psk(_) => false,
+            ConnKind::Psk(_) | ConnKind::Legacy(_) => false,
         }
     }
 
@@ -895,6 +993,7 @@ impl Stream {
         match &self.conn {
             ConnKind::Rustls(c) => c.alpn_protocol(),
             ConnKind::Psk(_) => None,
+            ConnKind::Legacy(l) => l.alpn(),
         }
     }
 
@@ -913,6 +1012,17 @@ impl Stream {
                     .unwrap_or_default(),
             },
             ConnKind::Psk(_) => Vec::new(),
+            ConnKind::Legacy(l) => {
+                let c = l.peer_chain();
+                if !c.is_empty() {
+                    c
+                } else {
+                    self.verifier
+                        .as_ref()
+                        .map(PeerVerifier::last_chain)
+                        .unwrap_or_default()
+                }
+            }
         }
     }
 
@@ -1052,6 +1162,10 @@ impl<S: Read + Write> Write for Blocking<S> {
 pub struct ServerOptions {
     /// The ALPN protocols, in the server's order of preference.
     pub alpn: Vec<Vec<u8>>,
+    /// TLS 1.0 may be negotiated (`security_level < 2`).
+    pub tls10: bool,
+    /// TLS 1.1 may be negotiated (`security_level < 2`).
+    pub tls11: bool,
     /// TLS 1.2 may be negotiated.
     pub tls12: bool,
     /// TLS 1.3 may be negotiated.
@@ -1082,6 +1196,8 @@ impl std::fmt::Debug for ServerOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ServerOptions")
             .field("alpn", &self.alpn)
+            .field("tls10", &self.tls10)
+            .field("tls11", &self.tls11)
             .field("tls12", &self.tls12)
             .field("tls13", &self.tls13)
             .field("server_order", &self.server_order)
@@ -1099,8 +1215,14 @@ pub struct ServerCtx {
     refuse: Option<u64>,
     early_data_enabled: bool,
     psk_server: Option<PskServerCb>,
+    tls10: bool,
+    tls11: bool,
     tls12: bool,
     tls13: bool,
+    alpn: Vec<Vec<u8>>,
+    legacy_default_cert: Option<(Vec<Vec<u8>>, Vec<u8>)>,
+    #[allow(clippy::type_complexity)]
+    legacy_sni_certs: Vec<(String, (Vec<Vec<u8>>, Vec<u8>))>,
 }
 
 impl std::fmt::Debug for ServerCtx {
@@ -1141,7 +1263,17 @@ impl ServerCtx {
     /// certificate verification.
     #[must_use]
     pub fn new(opts: ServerOptions) -> Option<ServerCtx> {
-        let (versions, refuse) = versions(opts.tls12, opts.tls13);
+        let (versions, refuse) = versions(opts.tls10, opts.tls11, opts.tls12, opts.tls13);
+        let legacy_default_cert = if opts.tls10 || opts.tls11 {
+            opts.cert.clone()
+        } else {
+            None
+        };
+        let legacy_sni_certs = if opts.tls10 || opts.tls11 {
+            opts.sni_certs.clone()
+        } else {
+            Vec::new()
+        };
         let default = opts
             .cert
             .and_then(|(chain, pkcs8)| make_certified_key(chain, &pkcs8));
@@ -1169,7 +1301,7 @@ impl ServerCtx {
                 None,
             ),
         };
-        config.alpn_protocols = opts.alpn;
+        config.alpn_protocols.clone_from(&opts.alpn);
         config.ignore_client_order = opts.server_order;
         config.max_early_data_size = opts.max_early_data_size;
         let disabled = matches!(opts.session_cache, ServerCacheMode::Disabled);
@@ -1218,8 +1350,13 @@ impl ServerCtx {
             refuse,
             early_data_enabled: opts.max_early_data_size > 0,
             psk_server: opts.psk_server,
+            tls10: opts.tls10,
+            tls11: opts.tls11,
             tls12: opts.tls12,
             tls13: opts.tls13,
+            alpn: opts.alpn,
+            legacy_default_cert,
+            legacy_sni_certs,
         })
     }
 }

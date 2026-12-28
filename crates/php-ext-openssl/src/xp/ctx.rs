@@ -32,6 +32,7 @@ pub(crate) use libssl::{create_ctx, peer_chain};
 
 /// `STREAM_CRYPTO_METHOD_TLSv1_0` … `TLSv1_3` bits.
 const TLS1_0: i64 = 1 << 3;
+const TLS1_1: i64 = 1 << 4;
 const TLS1_2: i64 = 1 << 5;
 const TLS1_3: i64 = 1 << 6;
 /// `PHP_OPENSSL_MIN_PROTO_VERSION` (no `SSLv3` in the linked library).
@@ -287,9 +288,13 @@ pub(crate) fn rtls_client(
     let min = opts.long(vm, "min_proto_version")?.unwrap_or(0);
     let max = opts.long(vm, "max_proto_version")?.unwrap_or(0);
     let flags = proto_version_flags(method_flags, min, max);
+    let level = security_level(vm, opts)?;
     // SSL_CTX_set_min/max_proto_version: the range between the two; below
-    // TLS 1.2, security level 2 takes TLS 1.0 and 1.1 out of it.
+    // TLS 1.2, security level >= 2 takes TLS 1.0 and 1.1 out of it.
     let (lo, hi) = (min_proto_flag(flags), max_proto_flag(flags));
+    let legacy_ok = level < 2;
+    let tls10 = legacy_ok && lo <= TLS1_0 && TLS1_0 <= hi;
+    let tls11 = legacy_ok && lo <= TLS1_1 && TLS1_1 <= hi;
     let tls12 = lo <= TLS1_2 && TLS1_2 <= hi;
     let tls13 = hi >= TLS1_3;
     let verify = if opts.bool(vm, "verify_peer")? == Some(false) {
@@ -352,6 +357,8 @@ pub(crate) fn rtls_client(
         alpn,
         verify,
         cert,
+        tls10,
+        tls11,
         tls12,
         tls13,
         session_data: sess_setup.session_data,
@@ -934,7 +941,11 @@ pub(crate) fn rtls_server(
     let min = opts.long(vm, "min_proto_version")?.unwrap_or(0);
     let max = opts.long(vm, "max_proto_version")?.unwrap_or(0);
     let flags = proto_version_flags(method_flags, min, max);
+    let level = security_level(vm, opts)?;
     let (lo, hi) = (min_proto_flag(flags), max_proto_flag(flags));
+    let legacy_ok = level < 2;
+    let tls10 = legacy_ok && lo <= TLS1_0 && TLS1_0 <= hi;
+    let tls11 = legacy_ok && lo <= TLS1_1 && TLS1_1 <= hi;
     let tls12 = lo <= TLS1_2 && TLS1_2 <= hi;
     let tls13 = hi >= TLS1_3;
     let verify_peer = opts.bool(vm, "verify_peer")? != Some(false);
@@ -1015,12 +1026,13 @@ pub(crate) fn rtls_server(
         }
         server_order = opts.bool(vm, "honor_cipher_order")?.unwrap_or(true);
     }
-    let level = security_level(vm, opts)?;
     let Ok(sni_certs) = rtls_sni_certs(vm, opts, level)? else {
         return Ok(ServerTls::Failed);
     };
     let ctx = rtls::ServerCtx::new(rtls::ServerOptions {
         alpn,
+        tls10,
+        tls11,
         tls12,
         tls13,
         cert,

@@ -914,7 +914,7 @@ fn rtls_meta(s: &rtls::Stream) -> Value {
     let mut arr = ZArray::new();
     let t = arr.make_mut();
     let proto = match s.version_str() {
-        v @ ("TLSv1.3" | "TLSv1.2") => v,
+        v @ ("TLSv1.3" | "TLSv1.2" | "TLSv1.1" | "TLSv1") => v,
         _ => "UNKNOWN",
     };
     t.insert(ZStr::from("protocol"), Value::string(proto));

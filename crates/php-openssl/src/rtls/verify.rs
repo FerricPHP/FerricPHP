@@ -542,15 +542,16 @@ fn peer_key(cert: &[u8]) -> Option<Pkey> {
 
 /// `tls12_check_peer_sigalg` and the signature check of
 /// `tls_process_key_exchange` / `tls_process_cert_verify`.
-fn verify_signature(
+pub(super) fn verify_signature_raw(
     message: &[u8],
     cert: &[u8],
-    dss: &DigitallySignedStruct,
+    scheme: SignatureScheme,
+    sig: &[u8],
     tls13: bool,
 ) -> Result<HandshakeSignatureValid, Error> {
     let misbehaved =
         || Error::PeerMisbehaved(PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme);
-    let lk = lookup(dss.scheme).ok_or_else(misbehaved)?;
+    let lk = lookup(scheme).ok_or_else(misbehaved)?;
     if tls13 && !lk.tls13 {
         return Err(misbehaved());
     }
@@ -566,7 +567,6 @@ fn verify_signature(
         }
     }
     let mark = err::set_mark();
-    let sig = dss.signature();
     let ok = match (key.key(), lk.md) {
         (Key::Rsa(k), Some(md)) if lk.pss => {
             let h = md.digest_of(&[message]);
@@ -581,6 +581,15 @@ fn verify_signature(
     } else {
         Err(Error::InvalidCertificate(CertificateError::BadSignature))
     }
+}
+
+fn verify_signature(
+    message: &[u8],
+    cert: &[u8],
+    dss: &DigitallySignedStruct,
+    tls13: bool,
+) -> Result<HandshakeSignatureValid, Error> {
+    verify_signature_raw(message, cert, dss.scheme, dss.signature(), tls13)
 }
 
 impl ServerCertVerifier for ServerVerifier {

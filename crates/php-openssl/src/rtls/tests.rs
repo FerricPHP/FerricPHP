@@ -720,3 +720,48 @@ fn our_server_alpn_and_failures() {
     );
     assert!(seen.is_none());
 }
+
+#[test]
+fn legacy_tls10_and_tls11_against_libssl() {
+    let rsa = rsa_key();
+    let cert = self_signed(&rsa, "legacy.test");
+    for (ssl_ver, label, is_tls10) in [
+        (SslVersion::TLS1, "TLSv1", true),
+        (SslVersion::TLS1_1, "TLSv1.1", false),
+    ] {
+        // Our client against libssl server (multiple writes verify TLS 1.0 IV chaining).
+        let (port, h) = server(&cert, &rsa, |b| {
+            b.set_cipher_list("DEFAULT:@SECLEVEL=0").unwrap();
+            b.set_min_proto_version(Some(ssl_ver)).unwrap();
+            b.set_max_proto_version(Some(ssl_ver)).unwrap();
+        });
+        let cctx = ClientCtx::new(ClientOptions {
+            tls10: is_tls10,
+            tls11: !is_tls10,
+            ..ClientOptions::default()
+        })
+        .unwrap();
+        let mut s = connect(port, &cctx, Some("legacy.test"));
+        echo(&mut s).unwrap_or_else(|e| panic!("{label} client: {:?}", e.lines()));
+        assert_eq!(s.version_str(), label);
+        let seen = h.join().unwrap().unwrap();
+        assert_eq!(seen.version.as_deref(), Some(label));
+        assert_eq!(seen.sni.as_deref(), Some("legacy.test"));
+
+        // Our server against libssl client.
+        let sctx = ServerCtx::new(ServerOptions {
+            tls10: is_tls10,
+            tls11: !is_tls10,
+            cert: Some((vec![cert.to_der().unwrap()], pkcs8(&rsa))),
+            ..ServerOptions::default()
+        })
+        .unwrap();
+        let (r, seen) = serve(&sctx, move |b| {
+            b.set_cipher_list("DEFAULT:@SECLEVEL=0").unwrap();
+            b.set_min_proto_version(Some(ssl_ver)).unwrap();
+            b.set_max_proto_version(Some(ssl_ver)).unwrap();
+        });
+        r.unwrap_or_else(|e| panic!("{label} server: {:?}", e.lines()));
+        assert_eq!(seen.unwrap().version, label);
+    }
+}
