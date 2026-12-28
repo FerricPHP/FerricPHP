@@ -1,0 +1,9 @@
+select typeof(cast(x'fe' as text))
+  ["text"]
+create table t(a, b text)
+insert into t values(cast(x'fe' as text), cast(x'61ff' as text))
+select typeof(a), typeof(b), a, b from t
+  ["text", "text", x'fe', x'61ff']
+update t set a = cast(x'ff' as text)
+select typeof(a) from t
+  ["text"]

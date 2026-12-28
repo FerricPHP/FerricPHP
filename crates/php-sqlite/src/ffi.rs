@@ -7593,12 +7593,27 @@ mod tests {
 
     #[test]
     fn casts_to_text_keep_bytes_where_no_sql_reads_them() {
+        struct Same;
+        impl ScalarFunction for Same {
+            fn call(&self, args: Vec<ArgValue>) -> FnResult {
+                let same = matches!(&args[..], [ArgValue::Text(a), ArgValue::Text(b)] if a == b);
+                FnResult::Int(i64::from(same))
+            }
+        }
         let db = open();
         db.exec(b"create table t(id integer primary key, b, c integer)")
             .expect("table");
         db.exec(b"insert into t(b, c) values(cast(x'61ff' as text), cast('12' as text))")
             .expect("row");
+        for name in [&b"regexp"[..], b"glob"] {
+            let made = db.create_function(name, 2, 0, Some(UserFunction::Scalar(Box::new(Same))));
+            assert_eq!(made, SQLITE_OK);
+        }
         for (sql, want) in [
+            (
+                "select cast(x'ff' as text) regexp cast(x'ff' as text), cast(x'fe' as text) not glob cast(x'ff' as text)",
+                "1,1",
+            ),
             (
                 "select cast(x'ff62' as text), hex(cast(x'e9' as varchar(3)))",
                 "\\xffb,E9",

@@ -43,6 +43,7 @@ macro_rules! gaps {
 gaps! {
     // Rows changed, lost or read wrongly, and what the application relies on for safety.
     cast_to_function,
+    cast_typeof,
     cast_keeps_bytes,
     function_results_keep_bytes,
     bytes_are_text,

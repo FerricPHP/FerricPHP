@@ -14,6 +14,15 @@ select hex(cast(v as text)), hex(cast(n as char(5))) from b
   ["3132", "39"]
 select joined(cast(v as text)) from b
   ["61ff62c3a900ffc3a93132"]
+select cast(v as text) not regexp 'a.b' from b
+  [0]
+  [1]
+  [1]
+  [1]
+  [1]
+select id from b where cast(v as text) regexp '\xff'
+  [1]
+  [3]
 select regexp('^a\xFFb$', cast(v as text)) from b
   [1]
   [0]
@@ -70,12 +79,12 @@ create table s(a text, b, c integer, d varchar(9))
 insert into s values(cast(x'ff61' as text), cast('é' as text), cast('12' as text), cast(1.50 as text))
 insert into s(a, b) select cast(v as text), cast(id as text) from b order by id
 update s set d = cast(x'fe' as text) where a = 'é'
-select a, b, c, d, typeof(b), typeof(c), typeof(d) from s where rowid <> 5
-  [x'ff61', "é", 12, "1.5", "text", "integer", "text"]
-  [x'61ff62', "1", null, null, "text", "null", "null"]
-  ["é", "2", null, x'fe', "text", "null", "text"]
-  [x'00ff', "3", null, null, "text", "null", "null"]
-  ["12", "5", null, null, "text", "null", "null"]
+select a, b, c, d, typeof(b), typeof(c) from s where rowid <> 5
+  [x'ff61', "é", 12, "1.5", "text", "integer"]
+  [x'61ff62', "1", null, null, "text", "null"]
+  ["é", "2", null, x'fe', "text", "null"]
+  [x'00ff', "3", null, null, "text", "null"]
+  ["12", "5", null, null, "text", "null"]
 insert into s(a) values(cast(x'fd' as text)) returning hex(a)
   ["FD"]
 create table made as select cast(id as text) as t, cast(v as text) as v from b where id = 4
