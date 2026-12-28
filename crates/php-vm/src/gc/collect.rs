@@ -513,23 +513,20 @@ impl Vm {
         let t = Instant::now();
         let quiet = Quiet::new(providers);
         let mut trash: Vec<Value> = Vec::new();
-        let mut states: Vec<Box<dyn Any>> = Vec::new();
         // "Destroying zvals": each garbage object still there, in buffer
         // order, under a count of the collector's (`GC_ADDREF` around
         // `free_obj`): what it holds is released in `free_obj`'s order,
         // which frees every object that was its last holder's, then its
         // handle goes on the free list (`ZEND_OBJECTS_STORE_ADD_TO_FREE_LIST`),
         // whoever still points at the emptied object.
-        for w in &obj_order {
-            let Some(o) = w.upgrade() else {
-                continue;
-            };
-            clear_object(object::data(&o), &mut trash, &mut states);
-            drop(std::mem::take(&mut trash));
-            drop(std::mem::take(&mut states));
-            object::gc_retire(&o);
+        for w in obj_order {
+            if let Some(o) = w.upgrade() {
+                // (The block goes with the object's last handle then.)
+                drop(w);
+                clear_object(object::data(&o), &mut trash);
+                object::gc_retire(&o);
+            }
         }
-        drop(obj_order);
         for v in &to_free {
             match v.kind() {
                 Kind::Reference(r) => {
@@ -557,7 +554,6 @@ impl Vm {
             }
         }
         drop(to_free);
-        drop(states);
         drop(trash);
         drop(quiet);
         // The garbage slots are released and the buffer compacted (the
@@ -631,29 +627,37 @@ impl Vm {
     }
 }
 
-/// `free_obj` for a garbage object: empties its properties and traversed
-/// native state into `trash`, and drops the `WeakMap` entries keyed by it
-/// (which may hold the object itself).
-fn clear_object(d: &ObjectData, trash: &mut Vec<Value>, states: &mut Vec<Box<dyn Any>>) {
+/// `free_obj` for a garbage object: releases its properties and traversed
+/// native state and drops the `WeakMap` entries keyed by it (which may hold
+/// the object itself). All of it is taken out before any of it is released
+/// (`trash`, empty before and after, is the room for the values).
+fn clear_object(d: &ObjectData, trash: &mut Vec<Value>) {
     // `zend_object_std_dtor`: the dynamic property table, then the
-    // declared slots in order.
+    // declared slots in order. What owns nothing can stay: nobody reads
+    // the object any more.
     if let Ok(mut dynamic) = d.dynamic.try_borrow_mut() {
         if let Some(t) = dynamic.take() {
             trash.push(Value::Array(t));
         }
     }
     if let Ok(mut slots) = d.slots.try_borrow_mut() {
-        trash.extend(slots.iter_mut().filter_map(Value::take));
-    }
-    if let Some(cell) = d.state_cell() {
-        if let Ok(mut state) = cell.try_borrow_mut() {
-            if state.as_ref().is_some_and(|s| is_traversed(&**s)) {
-                states.extend(state.take());
-            }
+        for v in slots.iter_mut().filter(|v| v.is_refcounted()) {
+            trash.extend(v.take());
         }
     }
-    crate::object::clear_inline_native(d, states);
-    crate::weakref::object_freed(d.handle.get());
+    let mut state: Option<Box<dyn Any>> = d.state_cell().and_then(|cell| {
+        let mut state = cell.try_borrow_mut().ok()?;
+        state.take_if(|s| is_traversed(&**s))
+    });
+    object::clear_inline_native(d, &mut || {
+        if d.flags.get() & oflags::WEAKLY_REF != 0 {
+            crate::weakref::object_freed(d.handle.get());
+        }
+        for v in trash.drain(..) {
+            v.release();
+        }
+        drop(state.take());
+    });
 }
 
 /// `gc_remove_nested_data_from_buffer`: removes the garbage reachable from

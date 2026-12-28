@@ -965,7 +965,7 @@ struct InlineNativeOps {
     type_id: TypeId,
     has_state: unsafe fn(*const ObjectData) -> bool,
     visit_gc: unsafe fn(*const ObjectData, &mut dyn FnMut(&dyn Any)) -> bool,
-    clear_gc: unsafe fn(*const ObjectData, &mut Vec<Box<dyn Any>>),
+    clear_gc: unsafe fn(*const ObjectData, &mut dyn FnMut()),
     clear_shutdown: unsafe fn(*const ObjectData),
 }
 
@@ -1012,16 +1012,20 @@ impl<T: 'static> NativeBlock<T> {
         }
     }
 
-    unsafe fn clear_gc_raw(d: *const ObjectData, states: &mut Vec<Box<dyn Any>>) {
+    unsafe fn clear_gc_raw(d: *const ObjectData, release: &mut dyn FnMut()) {
         // SAFETY: the caller's: `d` is the `data` field of a `NativeBlock<T>`.
         let b = unsafe { Self::from_data(d) };
-        if let Ok(mut s) = b.state.try_borrow_mut() {
-            if s.as_ref().is_some_and(|v| crate::gc::is_traversed(v)) {
-                if let Some(v) = s.take() {
-                    states.push(Box::new(v));
-                }
-            }
-        }
+        // (A type test per `T`, folded away.)
+        let traversed = |v: &T| {
+            TypeId::of::<T>() == TypeId::of::<crate::closure::ClosureData>()
+                || crate::gc::is_traversed(v)
+        };
+        let state = match b.state.try_borrow_mut() {
+            Ok(mut s) if s.as_ref().is_some_and(traversed) => s.take(),
+            _ => None,
+        };
+        release();
+        drop(state);
     }
 
     unsafe fn clear_shutdown_raw(d: *const ObjectData) {
@@ -1143,15 +1147,17 @@ pub(crate) fn visit_inline_native(d: &ObjectData, f: &mut dyn FnMut(&dyn Any)) -
     }
 }
 
-/// Moves a traversed inline native state into `states` during GC collection.
-pub(crate) fn clear_inline_native(d: &ObjectData, states: &mut Vec<Box<dyn Any>>) {
+/// Takes the traversed inline native state out of a garbage object, if it
+/// has one, runs `release` (what else the object held goes first), then
+/// drops the state.
+pub(crate) fn clear_inline_native(d: &ObjectData, release: &mut dyn FnMut()) {
     if d.flags.get() & (oflags::INLINE_NATIVE | oflags::NATIVE_NO_GC) != oflags::INLINE_NATIVE {
-        return;
+        return release();
     }
     // SAFETY: as in `visit_inline_native`.
     unsafe {
         let ops = &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>();
-        (ops.clear_gc)(d, states);
+        (ops.clear_gc)(d, release);
     }
 }
 
