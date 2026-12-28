@@ -127,6 +127,7 @@ mod php_cli_tests {
     mod internal_callbacks;
     mod intl_error_reset_before_args;
     mod intl_timezone_param_type;
+    mod intl_transliterator_ids;
     mod isset_by_name;
     mod isset_globals_free_shared;
     mod json_memory_limit;

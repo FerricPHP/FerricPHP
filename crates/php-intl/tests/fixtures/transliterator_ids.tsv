@@ -1,0 +1,1045 @@
+s:text	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NFKD; [:Nonspacing Mark:] Remove; NFKC	i:0	s:NFKD;[:Nonspacing Mark:] Remove;NFKC	s:NFKD;[:Nonspacing Mark:] Null;NFKC	s:NFKD;[:Nonspacing Mark:] Null;NFKC	s:Arger, L'ete; ΟΔΟΣ Ψυχη Привет カカ カ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:NFKD; [:Nonspacing Mark:] Remove; NFKC	i:1	s:NFKD;[:Nonspacing Mark:] Null;NFKC	s:NFKD;[:Nonspacing Mark:] Null;NFKC	s:NFKD;[:Nonspacing Mark:] Null;NFKC	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ガ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:de-ASCII	i:0	s:de-ASCII	s:ASCII-de	s:de-ASCII	s:Aerger, L'ete; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:de-ASCII	i:1	s:ASCII-de	s:de-ASCII	s:ASCII-de	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NFD; [\\u0300-\\u036f] remove; NFC	i:0	s:NFD;[\\u0300-\\u036f] remove;NFC	s:NFD;[\\u0300-\\u036f] Null;NFC	s:NFD;[\\u0300-\\u036f] Null;NFC	s:Arger, L'ete; ΟΔΟΣ Ψυχη Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:NFD; [\\u0300-\\u036f] remove; NFC	i:1	s:NFD;[\\u0300-\\u036f] Null;NFC	s:NFD;[\\u0300-\\u036f] Null;NFC	s:NFD;[\\u0300-\\u036f] Null;NFC	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NFD; [:Nonspacing Mark:] Remove; NFC	i:0	s:NFD;[:Nonspacing Mark:] Remove;NFC	s:NFD;[:Nonspacing Mark:] Null;NFC	s:NFD;[:Nonspacing Mark:] Null;NFC	s:Arger, L'ete; ΟΔΟΣ Ψυχη Привет カカ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:NFD; [:Nonspacing Mark:] Remove; NFC	i:1	s:NFD;[:Nonspacing Mark:] Null;NFC	s:NFD;[:Nonspacing Mark:] Null;NFC	s:NFD;[:Nonspacing Mark:] Null;NFC	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NFD; [:Nonspacing Mark:] Remove; NFC; Lower	i:0	s:NFD;[:Nonspacing Mark:] Remove;NFC;Lower	s:Upper;NFD;[:Nonspacing Mark:] Null;NFC	s:NFD;[:Nonspacing Mark:] Null;NFC;Lower	s:arger, l'ete; οδος ψυχη привет カカ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:NFD; [:Nonspacing Mark:] Remove; NFC; Lower	i:1	s:Upper;NFD;[:Nonspacing Mark:] Null;NFC	s:NFD;[:Nonspacing Mark:] Null;NFC;Lower	s:Upper;NFD;[:Nonspacing Mark:] Null;NFC	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:NFD; [:Mn:] Remove; NFC	i:0	s:NFD;[:Mn:] Remove;NFC	s:NFD;[:Mn:] Null;NFC	s:NFD;[:Mn:] Null;NFC	s:Arger, L'ete; ΟΔΟΣ Ψυχη Привет カカ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:NFD; [:Mn:] Remove; NFC	i:1	s:NFD;[:Mn:] Null;NFC	s:NFD;[:Mn:] Null;NFC	s:NFD;[:Mn:] Null;NFC	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NFD; [:M:] Remove; NFC	i:0	s:NFD;[:M:] Remove;NFC	s:NFD;[:M:] Null;NFC	s:NFD;[:M:] Null;NFC	s:Arger, L'ete; ΟΔΟΣ Ψυχη Привет カカ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:NFD; [:M:] Remove; NFC	i:1	s:NFD;[:M:] Null;NFC	s:NFD;[:M:] Null;NFC	s:NFD;[:M:] Null;NFC	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NFD; [:Mark:] Remove; NFC	i:0	s:NFD;[:Mark:] Remove;NFC	s:NFD;[:Mark:] Null;NFC	s:NFD;[:Mark:] Null;NFC	s:Arger, L'ete; ΟΔΟΣ Ψυχη Привет カカ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:NFD; [:Mark:] Remove; NFC	i:1	s:NFD;[:Mark:] Null;NFC	s:NFD;[:Mark:] Null;NFC	s:NFD;[:Mark:] Null;NFC	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NFKD; [:M:] Remove; NFKC; Lower	i:0	s:NFKD;[:M:] Remove;NFKC;Lower	s:Upper;NFKD;[:M:] Null;NFKC	s:NFKD;[:M:] Null;NFKC;Lower	s:arger, l'ete; οδος ψυχη привет カカ カ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:NFKD; [:M:] Remove; NFKC; Lower	i:1	s:Upper;NFKD;[:M:] Null;NFKC	s:NFKD;[:M:] Null;NFKC;Lower	s:Upper;NFKD;[:M:] Null;NFKC	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ガ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:NFD; [^\\p{ASCII}] Remove	i:0	s:NFD;[^\\p{ASCII}] Remove	s:[^\\p{ASCII}] Null;NFC	s:NFD;[^\\p{ASCII}] Null	s:Arger, L'ete;      ab\\u0041 &#x42; e 1_2-3 
+s:create	s:NFD; [^\\p{ASCII}] Remove	i:1	s:[^\\p{ASCII}] Null;NFC	s:NFD;[^\\p{ASCII}] Null	s:[^\\p{ASCII}] Null;NFC	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NFKD; [^\\u0020-\\u007e] Remove	i:0	s:NFKD;[^\\u0020-\\u007e] Remove	s:[^\\u0020-\\u007e] Null;NFKC	s:NFKD;[^\\u0020-\\u007e] Null	s:Arger, L'ete;      ab\\u0041 &#x42; e 1_2-3 
+s:create	s:NFKD; [^\\u0020-\\u007e] Remove	i:1	s:[^\\u0020-\\u007e] Null;NFKC	s:NFKD;[^\\u0020-\\u007e] Null	s:[^\\u0020-\\u007e] Null;NFKC	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ガ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s::: Any-Latin; :: Latin-ASCII; :: NFD; :: [:Nonspacing Mark:] Remove; :: Lower(); :: NFC;	i:0	s:!U_INVALID_ID
+s:create	s::: Any-Latin; :: Latin-ASCII; :: NFD; :: [:Nonspacing Mark:] Remove; :: Lower(); :: NFC;	i:1	s:!U_INVALID_ID
+s:create	s:Latin-ASCII; Lower	i:0	s:Latin-ASCII;Lower	s:Upper;ASCII-Latin	s:Latin-ASCII;Lower	s:arger, l'ete; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:Latin-ASCII; Lower	i:1	s:Upper;ASCII-Latin	s:Latin-ASCII;Lower	s:Upper;ASCII-Latin	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Latin-ASCII; Any-Lower	i:0	s:Latin-ASCII;Any-Lower	s:Any-Upper;ASCII-Latin	s:Latin-ASCII;Any-Lower	s:arger, l'ete; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:Latin-ASCII; Any-Lower	i:1	s:Any-Upper;ASCII-Latin	s:Latin-ASCII;Any-Lower	s:Any-Upper;ASCII-Latin	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Latin-ASCII;[\\u0080-\\u7fff] remove	i:0	s:Latin-ASCII;[\\u0080-\\u7fff] remove	s:[\\u0080-\\u7fff] Null;ASCII-Latin	s:Latin-ASCII;[\\u0080-\\u7fff] Null	s:Arger, L'ete;     ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:Latin-ASCII;[\\u0080-\\u7fff] remove	i:1	s:[\\u0080-\\u7fff] Null;ASCII-Latin	s:Latin-ASCII;[\\u0080-\\u7fff] Null	s:[\\u0080-\\u7fff] Null;ASCII-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Latin-ASCII; [:^ASCII:] Remove	i:0	s:Latin-ASCII;[:^ASCII:] Remove	s:[:^ASCII:] Null;ASCII-Latin	s:Latin-ASCII;[:^ASCII:] Null	s:Arger, L'ete;      ab\\u0041 &#x42; e 1_2-3 
+s:create	s:Latin-ASCII; [:^ASCII:] Remove	i:1	s:[:^ASCII:] Null;ASCII-Latin	s:Latin-ASCII;[:^ASCII:] Null	s:[:^ASCII:] Null;ASCII-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Title	i:0	s:Any-Title	s:Any-Lower	s:Any-Upper	s:Ärger, L'été; Οδος Ψυχή Привет カガ ｶﾞ Ab\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Any-Title	i:1	s:Any-Lower	s:Any-Upper	s:Any-Lower	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Title; Latin-ASCII	i:0	s:Title;Latin-ASCII	s:ASCII-Latin;Lower	s:Upper;Latin-ASCII	s:Arger, L'ete; Οδος Ψυχή Привет カガ ｶﾞ Ab\\U0041 &#X42; E 1_2-3 😀
+s:create	s:Title; Latin-ASCII	i:1	s:ASCII-Latin;Lower	s:Upper;Latin-ASCII	s:ASCII-Latin;Lower	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Lower; Title	i:0	s:Lower;Title	s:Lower;Upper	s:Lower;Upper	s:Ärger, L'été; Οδος Ψυχή Привет カガ ｶﾞ Ab\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Lower; Title	i:1	s:Lower;Upper	s:Lower;Upper	s:Lower;Upper	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:de-ASCII; Lower	i:0	s:de-ASCII;Lower	s:Upper;ASCII-de	s:de-ASCII;Lower	s:aerger, l'ete; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:de-ASCII; Lower	i:1	s:Upper;ASCII-de	s:de-ASCII;Lower	s:Upper;ASCII-de	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:de-ASCII; Latin-ASCII; [^a-z] Remove	i:0	s:de-ASCII;Latin-ASCII;[^a-z] Remove	s:[^a-z] Null;ASCII-Latin;ASCII-de	s:de-ASCII;Latin-ASCII;[^a-z] Null	s:ergereteabuxe
+s:create	s:de-ASCII; Latin-ASCII; [^a-z] Remove	i:1	s:[^a-z] Null;ASCII-Latin;ASCII-de	s:de-ASCII;Latin-ASCII;[^a-z] Null	s:[^a-z] Null;ASCII-Latin;ASCII-de	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Russian-Latin/BGN	i:0	s:Russian-Latin/BGN	s:Latin-Russian/BGN	s:Russian-Latin/BGN	s:Ärger, L'été; ΟΔΟΣ Ψυχή Privet カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Russian-Latin/BGN	i:1	s:Latin-Russian/BGN	s:Russian-Latin/BGN	s:Latin-Russian/BGN	s:Äргер, Л'éтé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ аб\\у0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Russian-Latin/BGN; Latin-ASCII	i:0	s:Russian-Latin/BGN;Latin-ASCII	s:ASCII-Latin;Latin-Russian/BGN	s:Russian-Latin/BGN;Latin-ASCII	s:Arger, L'ete; ΟΔΟΣ Ψυχή Privet カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:Russian-Latin/BGN; Latin-ASCII	i:1	s:ASCII-Latin;Latin-Russian/BGN	s:Russian-Latin/BGN;Latin-ASCII	s:ASCII-Latin;Latin-Russian/BGN	s:Äргер, Л'éтé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ аб\\у0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Ukrainian-Latin/BGN	i:0	s:Ukrainian-Latin/BGN	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Pryvet カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Ukrainian-Latin/BGN	i:1	s:!U_INVALID_ID
+s:create	s:Bulgarian-Latin/BGN	i:0	s:Bulgarian-Latin/BGN	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Privet カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Bulgarian-Latin/BGN	i:1	s:!U_INVALID_ID
+s:create	s:Serbian-Latin/BGN	i:0	s:Serbian-Latin/BGN	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Privet カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Serbian-Latin/BGN	i:1	s:!U_INVALID_ID
+s:create	s:Greek-Latin	i:0	s:Greek-Latin	s:Latin-Greek	s:Greek-Latin	s:Ärger, L'été? ODOS Psychḗ Привет カガ ｶﾞ ab\\u0041 &#x42? é̂ 1_2-3 😀
+s:create	s:Greek-Latin	i:1	s:Latin-Greek	s:Greek-Latin	s:Latin-Greek	s:Ἀ̈ργερ, Λ'ἔτέ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ἀβ\\ὐ0041 &#ξ42; ἔ͂ 1_2-3 😀
+s:create	s:Greek-Latin/UNGEGN	i:0	s:Greek-Latin/UNGEGN	s:Latin-Greek/UNGEGN	s:Greek-Latin/UNGEGN	s:Ärger, L'été? ODOS Psychí̱ Привет カガ ｶﾞ ab\\u0041 &#x42? é́ 1_2-3 😀
+s:create	s:Greek-Latin/UNGEGN	i:1	s:Latin-Greek/UNGEGN	s:Greek-Latin/UNGEGN	s:Latin-Greek/UNGEGN	s:Α̈ργερ, Λ'έτέ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ αμπ\\υ0041 &#ξ42; έ̂ 1_2-3 😀
+s:create	s:Greek-Latin/UNGEGN; Latin-ASCII	i:0	s:Greek-Latin/UNGEGN;Latin-ASCII	s:ASCII-Latin;Latin-Greek/UNGEGN	s:Greek-Latin/UNGEGN;Latin-ASCII	s:Arger, L'ete? ODOS Psychi Привет カガ ｶﾞ ab\\u0041 &#x42? e 1_2-3 😀
+s:create	s:Greek-Latin/UNGEGN; Latin-ASCII	i:1	s:ASCII-Latin;Latin-Greek/UNGEGN	s:Greek-Latin/UNGEGN;Latin-ASCII	s:ASCII-Latin;Latin-Greek/UNGEGN	s:Α̈ργερ, Λ'έτέ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ αμπ\\υ0041 &#ξ42; έ̂ 1_2-3 😀
+s:create	s:Greek-Latin; Latin-ASCII; Lower	i:0	s:Greek-Latin;Latin-ASCII;Lower	s:Upper;ASCII-Latin;Latin-Greek	s:Greek-Latin;Latin-ASCII;Lower	s:arger, l'ete? odos psyche привет カガ ｶﾞ ab\\u0041 &#x42? e 1_2-3 😀
+s:create	s:Greek-Latin; Latin-ASCII; Lower	i:1	s:Upper;ASCII-Latin;Latin-Greek	s:Greek-Latin;Latin-ASCII;Lower	s:Upper;ASCII-Latin;Latin-Greek	s:Ἀ̈ΡΓΕΡ, Λ'ἜΤΈ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ ἈΒ\\Υ̓0041 &#Ξ42; Ἔ͂ 1_2-3 😀
+s:create	s:el-Latin	i:0	s:el-Latin	s:Latin-el	s:el-Latin	s:Ärger, L'été? ODOS Psychí̱ Привет カガ ｶﾞ ab\\u0041 &#x42? é́ 1_2-3 😀
+s:create	s:el-Latin	i:1	s:Latin-el	s:el-Latin	s:Latin-el	s:Α̈ργερ, Λ'έτέ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ αμπ\\υ0041 &#ξ42; έ̂ 1_2-3 😀
+s:create	s:ru-Latin	i:0	s:ru-Latin	s:Latin-ru	s:ru-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Privet カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:ru-Latin	i:1	s:Latin-ru	s:ru-Latin	s:Latin-ru	s:Ӓргер, Л'этэ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ аб\\у0041 &#кс42; э̂ 1_2-3 😀
+s:create	s:ru-ru_Latn/BGN	i:0	s:ru-ru_Latn/BGN	s:ru_Latn-ru/BGN	s:ru-ru_Latn/BGN	s:Ärger, L'été; ΟΔΟΣ Ψυχή Privet カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:ru-ru_Latn/BGN	i:1	s:ru_Latn-ru/BGN	s:ru-ru_Latn/BGN	s:ru_Latn-ru/BGN	s:Äргер, Л'éтé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ аб\\у0041 &#x42; é̂ 1_2-3 😀
+s:create	s:uk-uk_Latn/BGN; Latin-ASCII	i:0	s:uk-uk_Latn/BGN;Latin-ASCII	s:ASCII-Latin;uk_Latn-uk/BGN	s:uk-uk_Latn/BGN;Latin-ASCII	s:Arger, L'ete; ΟΔΟΣ Ψυχή Pryvet カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:uk-uk_Latn/BGN; Latin-ASCII	i:1	s:ASCII-Latin;uk_Latn-uk/BGN	s:uk-uk_Latn/BGN;Latin-ASCII	s:ASCII-Latin;uk_Latn-uk/BGN	s:Ӓргер, Л'этэ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ аб\\у0041 &#кс42; э̂ 1_2-3 😀
+s:create	s:Cyrillic-Latin	i:0	s:Cyrillic-Latin	s:Latin-Cyrillic	s:Cyrillic-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Privet カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Cyrillic-Latin	i:1	s:Latin-Cyrillic	s:Cyrillic-Latin	s:Latin-Cyrillic	s:Ӓргер, Л'этэ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ аб\\у0041 &#кс42; э̂ 1_2-3 😀
+s:create	s:Cyrillic-Latin; Latin-ASCII; Lower()	i:0	s:Cyrillic-Latin;Latin-ASCII;Lower()	s:(Lower);ASCII-Latin;Latin-Cyrillic	s:Cyrillic-Latin;Latin-ASCII;Lower()	s:arger, l'ete; οδος ψυχή privet カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:Cyrillic-Latin; Latin-ASCII; Lower()	i:1	s:(Lower);ASCII-Latin;Latin-Cyrillic	s:Cyrillic-Latin;Latin-ASCII;Lower()	s:(Lower);ASCII-Latin;Latin-Cyrillic	s:Ӓргер, Л'этэ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ аб\\у0041 &#кс42; э̂ 1_2-3 😀
+s:create	s:Latin-Cyrillic	i:0	s:Latin-Cyrillic	s:Cyrillic-Latin	s:Latin-Cyrillic	s:Ӓргер, Л'этэ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ аб\\у0041 &#кс42; э̂ 1_2-3 😀
+s:create	s:Latin-Cyrillic	i:1	s:Cyrillic-Latin	s:Latin-Cyrillic	s:Cyrillic-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Privet カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Latin-Cyrillic; Upper	i:0	s:Latin-Cyrillic;Upper	s:Lower;Cyrillic-Latin	s:Latin-Cyrillic;Upper	s:ӒРГЕР, Л'ЭТЭ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ АБ\\У0041 &#КС42; Э̂ 1_2-3 😀
+s:create	s:Latin-Cyrillic; Upper	i:1	s:Lower;Cyrillic-Latin	s:Latin-Cyrillic;Upper	s:Lower;Cyrillic-Latin	s:ärger, l'été; οδος ψυχή privet カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Cyrl-Latn	i:0	s:Cyrl-Latn	s:Latn-Cyrl	s:Cyrl-Latn	s:Ärger, L'été; ΟΔΟΣ Ψυχή Privet カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Cyrl-Latn	i:1	s:Latn-Cyrl	s:Cyrl-Latn	s:Latn-Cyrl	s:Ӓргер, Л'этэ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ аб\\у0041 &#кс42; э̂ 1_2-3 😀
+s:create	s:Grek-Latn; NFD; [:Mn:] Remove	i:0	s:Grek-Latn;NFD;[:Mn:] Remove	s:[:Mn:] Null;NFC;Latn-Grek	s:Grek-Latn;NFD;[:Mn:] Null	s:Arger, L'ete? ODOS Psyche Привет カカ ｶﾞ ab\\u0041 &#x42? e 1_2-3 😀
+s:create	s:Grek-Latn; NFD; [:Mn:] Remove	i:1	s:[:Mn:] Null;NFC;Latn-Grek	s:Grek-Latn;NFD;[:Mn:] Null	s:[:Mn:] Null;NFC;Latn-Grek	s:Ἀ̈ργερ, Λ'ἔτέ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ἀβ\\ὐ0041 &#ξ42; ἔ͂ 1_2-3 😀
+s:create	s:Latn-ASCII	i:0	s:Latn-ASCII	s:ASCII-Latn	s:Latn-ASCII	s:Arger, L'ete; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:Latn-ASCII	i:1	s:ASCII-Latn	s:Latn-ASCII	s:ASCII-Latn	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Hans-Hant	i:0	s:Hans-Hant	s:Hant-Hans	s:Hans-Hant	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Hans-Hant	i:1	s:Hant-Hans	s:Hans-Hant	s:Hant-Hans	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Hant-Hans	i:0	s:Hant-Hans	s:Hans-Hant	s:Hant-Hans	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Hant-Hans	i:1	s:Hans-Hant	s:Hant-Hans	s:Hans-Hant	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Traditional-Simplified	i:0	s:Traditional-Simplified	s:Simplified-Traditional	s:Traditional-Simplified	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Traditional-Simplified	i:1	s:Simplified-Traditional	s:Traditional-Simplified	s:Simplified-Traditional	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Simplified-Traditional	i:0	s:Simplified-Traditional	s:Traditional-Simplified	s:Simplified-Traditional	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Simplified-Traditional	i:1	s:Traditional-Simplified	s:Simplified-Traditional	s:Traditional-Simplified	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Halfwidth-Fullwidth	i:0	s:Halfwidth-Fullwidth	s:Fullwidth-Halfwidth	s:Halfwidth-Fullwidth	s:Äｒｇｅｒ，　Ｌ＇éｔé；　ΟΔΟΣ　Ψυχή　Привет　カガ　ガ　ａｂ＼ｕ００４１　＆＃ｘ４２；　ｅ́̂　１＿２－３　😀
+s:create	s:Halfwidth-Fullwidth	i:1	s:Fullwidth-Halfwidth	s:Halfwidth-Fullwidth	s:Fullwidth-Halfwidth	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет ｶｶﾞ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Fullwidth-Halfwidth	i:0	s:Fullwidth-Halfwidth	s:Halfwidth-Fullwidth	s:Fullwidth-Halfwidth	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет ｶｶﾞ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Fullwidth-Halfwidth	i:1	s:Halfwidth-Fullwidth	s:Fullwidth-Halfwidth	s:Halfwidth-Fullwidth	s:Äｒｇｅｒ，　Ｌ＇éｔé；　ΟΔΟΣ　Ψυχή　Привет　カガ　ガ　ａｂ＼ｕ００４１　＆＃ｘ４２；　ｅ́̂　１＿２－３　😀
+s:create	s:Fullwidth-Halfwidth; NFKC	i:0	s:Fullwidth-Halfwidth;NFKC	s:NFKD;Halfwidth-Fullwidth	s:Fullwidth-Halfwidth;NFKC	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ガ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Fullwidth-Halfwidth; NFKC	i:1	s:NFKD;Halfwidth-Fullwidth	s:Fullwidth-Halfwidth;NFKC	s:NFKD;Halfwidth-Fullwidth	s:Ａ̈ｒｇｅｒ，　Ｌ＇ｅ́ｔｅ́；　ΟΔΟΣ　Ψυχή　Привет　カガ　ガ　ａｂ＼ｕ００４１　＆＃ｘ４２；　ｅ́̂　１＿２－３　😀
+s:create	s:Halfwidth-Fullwidth; Hiragana-Katakana	i:0	s:Halfwidth-Fullwidth;Hiragana-Katakana	s:Katakana-Hiragana;Fullwidth-Halfwidth	s:Halfwidth-Fullwidth;Hiragana-Katakana	s:Äｒｇｅｒ，　Ｌ＇éｔé；　ΟΔΟΣ　Ψυχή　Привет　カガ　ガ　ａｂ＼ｕ００４１　＆＃ｘ４２；　ｅ́̂　１＿２－３　😀
+s:create	s:Halfwidth-Fullwidth; Hiragana-Katakana	i:1	s:Katakana-Hiragana;Fullwidth-Halfwidth	s:Halfwidth-Fullwidth;Hiragana-Katakana	s:Katakana-Hiragana;Fullwidth-Halfwidth	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет かが が ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Hiragana-Katakana	i:0	s:Hiragana-Katakana	s:Katakana-Hiragana	s:Hiragana-Katakana	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ガ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Hiragana-Katakana	i:1	s:Katakana-Hiragana	s:Hiragana-Katakana	s:Katakana-Hiragana	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет かが が ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Katakana-Hiragana	i:0	s:Katakana-Hiragana	s:Hiragana-Katakana	s:Katakana-Hiragana	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет かが が ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Katakana-Hiragana	i:1	s:Hiragana-Katakana	s:Katakana-Hiragana	s:Hiragana-Katakana	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ガ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Hiragana-Latin	i:0	s:Hiragana-Latin	s:Latin-Hiragana	s:Hiragana-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カga ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Hiragana-Latin	i:1	s:Latin-Hiragana	s:Hiragana-Latin	s:Latin-Hiragana	s:あ̈るげる、 るえ́て́; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ あぶ\\う0041 &#くす42; え́̂ 1_2-3 😀
+s:create	s:Katakana-Latin	i:0	s:Katakana-Latin	s:Latin-Katakana	s:Katakana-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет kaga ga ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Katakana-Latin	i:1	s:Latin-Katakana	s:Katakana-Latin	s:Latin-Katakana	s:ア̈ルゲル、 ルエ́テ́; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ アブ\\ウ0041 &#クス42; エ́̂ 1_2-3 😀
+s:create	s:Latin-Katakana	i:0	s:Latin-Katakana	s:Katakana-Latin	s:Latin-Katakana	s:ア̈ルゲル、 ルエ́テ́; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ アブ\\ウ0041 &#クス42; エ́̂ 1_2-3 😀
+s:create	s:Latin-Katakana	i:1	s:Katakana-Latin	s:Latin-Katakana	s:Katakana-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет kaga ga ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Latin-Hiragana	i:0	s:Latin-Hiragana	s:Hiragana-Latin	s:Latin-Hiragana	s:あ̈るげる、 るえ́て́; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ あぶ\\う0041 &#くす42; え́̂ 1_2-3 😀
+s:create	s:Latin-Hiragana	i:1	s:Hiragana-Latin	s:Latin-Hiragana	s:Hiragana-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カga ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Katakana-Hiragana; Hiragana-Latin	i:0	s:Katakana-Hiragana;Hiragana-Latin	s:Latin-Hiragana;Hiragana-Katakana	s:Katakana-Hiragana;Hiragana-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет kaga ga ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Katakana-Hiragana; Hiragana-Latin	i:1	s:Latin-Hiragana;Hiragana-Katakana	s:Katakana-Hiragana;Hiragana-Latin	s:Latin-Hiragana;Hiragana-Katakana	s:ア̈ルゲル、 ルエ́テ́; ΟΔΟΣ Ψυχή Привет カガ ガ アブ\\ウ0041 &#クス42; エ́̂ 1_2-3 😀
+s:create	s:[:^Katakana:]; Fullwidth-Halfwidth	i:0	s:[:^Katakana:];Fullwidth-Halfwidth	s:([:^Katakana:]);Halfwidth-Fullwidth	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:^Katakana:]; Fullwidth-Halfwidth	i:1	s:([:^Katakana:]);Halfwidth-Fullwidth	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Äｒｇｅｒ，　Ｌ＇éｔé；　ΟΔΟΣ　Ψυχή　Привет　カガ　ガ　ａｂ＼ｕ００４１　＆＃ｘ４２；　ｅ́̂　１＿２－３　😀
+s:create	s:[:Katakana:]; Katakana-Hiragana	i:0	s:[:Katakana:];Katakana-Hiragana	s:([:Katakana:]);Hiragana-Katakana	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет かが かﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Katakana:]; Katakana-Hiragana	i:1	s:([:Katakana:]);Hiragana-Katakana	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ガ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NFKC; [:Hiragana:] Hiragana-Katakana	i:0	s:NFKC;[:Hiragana:] Hiragana-Katakana	s:[:Hiragana:] Katakana-Hiragana;NFKD	s:NFKC;[:Hiragana:] Hiragana-Katakana	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ガ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NFKC; [:Hiragana:] Hiragana-Katakana	i:1	s:[:Hiragana:] Katakana-Hiragana;NFKD	s:NFKC;[:Hiragana:] Hiragana-Katakana	s:[:Hiragana:] Katakana-Hiragana;NFKD	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ガ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Hangul-Latin	i:0	s:Hangul-Latin	s:Latin-Hangul	s:Hangul-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Hangul-Latin	i:1	s:Latin-Hangul	s:Hangul-Latin	s:Latin-Hangul	s:아̈르겔, 르'에́테́; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ 압\\우0041 &#큿42; 에́̂ 1_23 😀
+s:create	s:Hangul-Latin; Latin-ASCII	i:0	s:Hangul-Latin;Latin-ASCII	s:ASCII-Latin;Latin-Hangul	s:Hangul-Latin;Latin-ASCII	s:Arger, L'ete; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:Hangul-Latin; Latin-ASCII	i:1	s:ASCII-Latin;Latin-Hangul	s:Hangul-Latin;Latin-ASCII	s:ASCII-Latin;Latin-Hangul	s:아̈르겔, 르'에́테́; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ 압\\우0041 &#큿42; 에́̂ 1_23 😀
+s:create	s:Any-Arabic	i:0	s:Any-Arabic	s:Any-Null	s:Any-Null	s:َ̈رگِر، ل'ِ́تِ́؛ ΟΔΟΣ Ψυχή Привет カガ ｶﾞ َب\\ُ٠٠٤١ &#كس٤٢؛ ِ́ٓ ١_٢-٣ 😀
+s:create	s:Any-Arabic	i:1	s:Any-Null	s:Any-Null	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Greek	i:0	s:Any-Greek	s:Any-Null	s:Any-Null	s:Ἀ̈ργερ, Λ'ἔτέ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ἀβ\\ὐ0041 &#ξ42; ἔ͂ 1_2-3 😀
+s:create	s:Any-Greek	i:1	s:Any-Null	s:Any-Null	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Cyrillic	i:0	s:Any-Cyrillic	s:Any-Null	s:Any-Null	s:Ӓргер, Л'этэ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ аб\\у0041 &#кс42; э̂ 1_2-3 😀
+s:create	s:Any-Cyrillic	i:1	s:Any-Null	s:Any-Null	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Hiragana	i:0	s:Any-Hiragana	s:Any-Null	s:Any-Null	s:あ̈るげる、 るえ́て́; ΟΔΟΣ Ψυχή Привет かが が あぶ\\う0041 &#くす42; え́̂ 1_2-3 😀
+s:create	s:Any-Hiragana	i:1	s:Any-Null	s:Any-Null	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Katakana	i:0	s:Any-Katakana	s:Any-Null	s:Any-Null	s:ア̈ルゲル、 ルエ́テ́; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ アブ\\ウ0041 &#クス42; エ́̂ 1_2-3 😀
+s:create	s:Any-Katakana	i:1	s:Any-Null	s:Any-Null	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Hangul	i:0	s:Any-Hangul	s:Any-Null	s:Any-Null	s:아̈르겔, 르'에́테́; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ 압\\우0041 &#큿42; 에́̂ 1_23 😀
+s:create	s:Any-Hangul	i:1	s:Any-Null	s:Any-Null	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Devanagari-Latin	i:0	s:Devanagari-Latin	s:Latin-Devanagari	s:Devanagari-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Devanagari-Latin	i:1	s:Latin-Devanagari	s:Devanagari-Latin	s:Latin-Devanagari	s:अ̈र्गॆर्, लऎ́तॆ́; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ अब्\\उ००४१ &#क्स४२; ऎ́̂ १_२-३ 😀
+s:create	s:Any-Devanagari	i:0	s:Any-Devanagari	s:Any-Null	s:Any-Null	s:अ̈र्गॆर्, लऎ́तॆ́; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ अब्\\उ००४१ &#क्स४२; ऎ́̂ १_२-३ 😀
+s:create	s:Any-Devanagari	i:1	s:Any-Null	s:Any-Null	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Bengali-Latin	i:0	s:Bengali-Latin	s:Latin-Bengali	s:Bengali-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Bengali-Latin	i:1	s:Latin-Bengali	s:Bengali-Latin	s:Latin-Bengali	s:অ̈র্গের্, লএ́তে́; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ অব্\\উ০০৪১ &#ক্স৪২; এ́̂ ১_২-৩ 😀
+s:create	s:Any-Accents	i:0	s:Any-Accents	s:Accents-Any	s:Any-Accents	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Accents	i:1	s:Accents-Any	s:Any-Accents	s:Accents-Any	s:A←"→rger, L'e←'→te←'→; ΟΔΟΣ Ψυχη←'→ Привет カガ ｶﾞ ab\\u0041 &#x42; e←'→←^→ 1_2-3 😀
+s:create	s:Any-Publishing	i:0	s:Any-Publishing	s:Publishing-Any	s:Any-Publishing	s:Ärger, L’été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Publishing	i:1	s:Publishing-Any	s:Any-Publishing	s:Publishing-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Publishing-Any	i:0	s:Publishing-Any	s:Any-Publishing	s:Publishing-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Publishing-Any	i:1	s:Any-Publishing	s:Publishing-Any	s:Any-Publishing	s:Ärger, L’été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Accents-Any	i:0	s:Accents-Any	s:Any-Accents	s:Accents-Any	s:A←"→rger, L'e←'→te←'→; ΟΔΟΣ Ψυχη←'→ Привет カガ ｶﾞ ab\\u0041 &#x42; e←'→←^→ 1_2-3 😀
+s:create	s:Accents-Any	i:1	s:Any-Accents	s:Accents-Any	s:Any-Accents	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Hex	i:0	s:Any-Hex	s:Hex-Any	s:Any-Hex	s:\\u00C4\\u0072\\u0067\\u0065\\u0072\\u002C\\u0020\\u004C\\u0027\\u00E9\\u0074\\u00E9\\u003B\\u0020\\u039F\\u0394\\u039F\\u03A3\\u0020\\u03A8\\u03C5\\u03C7\\u03AE\\u0020\\u041F\\u0440\\u0438\\u0432\\u0435\\u0442\\u0020\\u30AB\\u30AC\\u0020\\uFF76\\uFF9E\\u0020\\u0061\\u0062\\u005C\\u0075\\u0030\\u0030\\u0034\\u0031\\u0020\\u0026\\u0023\\u0078\\u0034\\u0032\\u003B\\u0020\\u0065\\u0301\\u0302\\u0020\\u0031\\u005F\\u0032\\u002D\\u0033\\u0020\\uD83D\\uDE00
+s:create	s:Any-Hex	i:1	s:Hex-Any	s:Any-Hex	s:Hex-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abA B é̂ 1_2-3 😀
+s:create	s:Any-Hex/Unicode	i:0	s:Any-Hex/Unicode	s:Hex-Any/Unicode	s:Any-Hex/Unicode	s:U+00C4U+0072U+0067U+0065U+0072U+002CU+0020U+004CU+0027U+00E9U+0074U+00E9U+003BU+0020U+039FU+0394U+039FU+03A3U+0020U+03A8U+03C5U+03C7U+03AEU+0020U+041FU+0440U+0438U+0432U+0435U+0442U+0020U+30ABU+30ACU+0020U+FF76U+FF9EU+0020U+0061U+0062U+005CU+0075U+0030U+0030U+0034U+0031U+0020U+0026U+0023U+0078U+0034U+0032U+003BU+0020U+0065U+0301U+0302U+0020U+0031U+005FU+0032U+002DU+0033U+0020U+1F600
+s:create	s:Any-Hex/Unicode	i:1	s:Hex-Any/Unicode	s:Any-Hex/Unicode	s:Hex-Any/Unicode	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Hex/C	i:0	s:Any-Hex/C	s:Hex-Any/C	s:Any-Hex/C	s:\\u00C4\\u0072\\u0067\\u0065\\u0072\\u002C\\u0020\\u004C\\u0027\\u00E9\\u0074\\u00E9\\u003B\\u0020\\u039F\\u0394\\u039F\\u03A3\\u0020\\u03A8\\u03C5\\u03C7\\u03AE\\u0020\\u041F\\u0440\\u0438\\u0432\\u0435\\u0442\\u0020\\u30AB\\u30AC\\u0020\\uFF76\\uFF9E\\u0020\\u0061\\u0062\\u005C\\u0075\\u0030\\u0030\\u0034\\u0031\\u0020\\u0026\\u0023\\u0078\\u0034\\u0032\\u003B\\u0020\\u0065\\u0301\\u0302\\u0020\\u0031\\u005F\\u0032\\u002D\\u0033\\u0020\\U0001F600
+s:create	s:Any-Hex/C	i:1	s:Hex-Any/C	s:Any-Hex/C	s:Hex-Any/C	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abA &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Hex/XML	i:0	s:Any-Hex/XML	s:Hex-Any/XML	s:Any-Hex/XML	s:&#xC4;&#x72;&#x67;&#x65;&#x72;&#x2C;&#x20;&#x4C;&#x27;&#xE9;&#x74;&#xE9;&#x3B;&#x20;&#x39F;&#x394;&#x39F;&#x3A3;&#x20;&#x3A8;&#x3C5;&#x3C7;&#x3AE;&#x20;&#x41F;&#x440;&#x438;&#x432;&#x435;&#x442;&#x20;&#x30AB;&#x30AC;&#x20;&#xFF76;&#xFF9E;&#x20;&#x61;&#x62;&#x5C;&#x75;&#x30;&#x30;&#x34;&#x31;&#x20;&#x26;&#x23;&#x78;&#x34;&#x32;&#x3B;&#x20;&#x65;&#x301;&#x302;&#x20;&#x31;&#x5F;&#x32;&#x2D;&#x33;&#x20;&#x1F600;
+s:create	s:Any-Hex/XML	i:1	s:Hex-Any/XML	s:Any-Hex/XML	s:Hex-Any/XML	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 B é̂ 1_2-3 😀
+s:create	s:Any-Hex/XML10	i:0	s:Any-Hex/XML10	s:Hex-Any/XML10	s:Any-Hex/XML10	s:&#196;&#114;&#103;&#101;&#114;&#44;&#32;&#76;&#39;&#233;&#116;&#233;&#59;&#32;&#927;&#916;&#927;&#931;&#32;&#936;&#965;&#967;&#942;&#32;&#1055;&#1088;&#1080;&#1074;&#1077;&#1090;&#32;&#12459;&#12460;&#32;&#65398;&#65438;&#32;&#97;&#98;&#92;&#117;&#48;&#48;&#52;&#49;&#32;&#38;&#35;&#120;&#52;&#50;&#59;&#32;&#101;&#769;&#770;&#32;&#49;&#95;&#50;&#45;&#51;&#32;&#128512;
+s:create	s:Any-Hex/XML10	i:1	s:Hex-Any/XML10	s:Any-Hex/XML10	s:Hex-Any/XML10	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Hex/Perl	i:0	s:Any-Hex/Perl	s:Hex-Any/Perl	s:Any-Hex/Perl	s:\\x{C4}\\x{72}\\x{67}\\x{65}\\x{72}\\x{2C}\\x{20}\\x{4C}\\x{27}\\x{E9}\\x{74}\\x{E9}\\x{3B}\\x{20}\\x{39F}\\x{394}\\x{39F}\\x{3A3}\\x{20}\\x{3A8}\\x{3C5}\\x{3C7}\\x{3AE}\\x{20}\\x{41F}\\x{440}\\x{438}\\x{432}\\x{435}\\x{442}\\x{20}\\x{30AB}\\x{30AC}\\x{20}\\x{FF76}\\x{FF9E}\\x{20}\\x{61}\\x{62}\\x{5C}\\x{75}\\x{30}\\x{30}\\x{34}\\x{31}\\x{20}\\x{26}\\x{23}\\x{78}\\x{34}\\x{32}\\x{3B}\\x{20}\\x{65}\\x{301}\\x{302}\\x{20}\\x{31}\\x{5F}\\x{32}\\x{2D}\\x{33}\\x{20}\\x{1F600}
+s:create	s:Any-Hex/Perl	i:1	s:Hex-Any/Perl	s:Any-Hex/Perl	s:Hex-Any/Perl	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Hex/Java	i:0	s:Any-Hex/Java	s:Hex-Any/Java	s:Any-Hex/Java	s:\\u00C4\\u0072\\u0067\\u0065\\u0072\\u002C\\u0020\\u004C\\u0027\\u00E9\\u0074\\u00E9\\u003B\\u0020\\u039F\\u0394\\u039F\\u03A3\\u0020\\u03A8\\u03C5\\u03C7\\u03AE\\u0020\\u041F\\u0440\\u0438\\u0432\\u0435\\u0442\\u0020\\u30AB\\u30AC\\u0020\\uFF76\\uFF9E\\u0020\\u0061\\u0062\\u005C\\u0075\\u0030\\u0030\\u0034\\u0031\\u0020\\u0026\\u0023\\u0078\\u0034\\u0032\\u003B\\u0020\\u0065\\u0301\\u0302\\u0020\\u0031\\u005F\\u0032\\u002D\\u0033\\u0020\\uD83D\\uDE00
+s:create	s:Any-Hex/Java	i:1	s:Hex-Any/Java	s:Any-Hex/Java	s:Hex-Any/Java	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abA &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Hex/Plain	i:0	s:!U_INVALID_ID
+s:create	s:Any-Hex/Plain	i:1	s:!U_INVALID_ID
+s:create	s:Hex-Any	i:0	s:Hex-Any	s:Any-Hex	s:Hex-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abA B é̂ 1_2-3 😀
+s:create	s:Hex-Any	i:1	s:Any-Hex	s:Hex-Any	s:Any-Hex	s:\\u00C4\\u0072\\u0067\\u0065\\u0072\\u002C\\u0020\\u004C\\u0027\\u00E9\\u0074\\u00E9\\u003B\\u0020\\u039F\\u0394\\u039F\\u03A3\\u0020\\u03A8\\u03C5\\u03C7\\u03AE\\u0020\\u041F\\u0440\\u0438\\u0432\\u0435\\u0442\\u0020\\u30AB\\u30AC\\u0020\\uFF76\\uFF9E\\u0020\\u0061\\u0062\\u005C\\u0075\\u0030\\u0030\\u0034\\u0031\\u0020\\u0026\\u0023\\u0078\\u0034\\u0032\\u003B\\u0020\\u0065\\u0301\\u0302\\u0020\\u0031\\u005F\\u0032\\u002D\\u0033\\u0020\\uD83D\\uDE00
+s:create	s:Hex-Any/XML	i:0	s:Hex-Any/XML	s:Any-Hex/XML	s:Hex-Any/XML	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 B é̂ 1_2-3 😀
+s:create	s:Hex-Any/XML	i:1	s:Any-Hex/XML	s:Hex-Any/XML	s:Any-Hex/XML	s:&#xC4;&#x72;&#x67;&#x65;&#x72;&#x2C;&#x20;&#x4C;&#x27;&#xE9;&#x74;&#xE9;&#x3B;&#x20;&#x39F;&#x394;&#x39F;&#x3A3;&#x20;&#x3A8;&#x3C5;&#x3C7;&#x3AE;&#x20;&#x41F;&#x440;&#x438;&#x432;&#x435;&#x442;&#x20;&#x30AB;&#x30AC;&#x20;&#xFF76;&#xFF9E;&#x20;&#x61;&#x62;&#x5C;&#x75;&#x30;&#x30;&#x34;&#x31;&#x20;&#x26;&#x23;&#x78;&#x34;&#x32;&#x3B;&#x20;&#x65;&#x301;&#x302;&#x20;&#x31;&#x5F;&#x32;&#x2D;&#x33;&#x20;&#x1F600;
+s:create	s:Hex-Any/Unicode	i:0	s:Hex-Any/Unicode	s:Any-Hex/Unicode	s:Hex-Any/Unicode	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Hex-Any/Unicode	i:1	s:Any-Hex/Unicode	s:Hex-Any/Unicode	s:Any-Hex/Unicode	s:U+00C4U+0072U+0067U+0065U+0072U+002CU+0020U+004CU+0027U+00E9U+0074U+00E9U+003BU+0020U+039FU+0394U+039FU+03A3U+0020U+03A8U+03C5U+03C7U+03AEU+0020U+041FU+0440U+0438U+0432U+0435U+0442U+0020U+30ABU+30ACU+0020U+FF76U+FF9EU+0020U+0061U+0062U+005CU+0075U+0030U+0030U+0034U+0031U+0020U+0026U+0023U+0078U+0034U+0032U+003BU+0020U+0065U+0301U+0302U+0020U+0031U+005FU+0032U+002DU+0033U+0020U+1F600
+s:create	s:Any-Name	i:0	s:Any-Name	s:Name-Any	s:Any-Name	s:\\N{LATIN CAPITAL LETTER A WITH DIAERESIS}\\N{LATIN SMALL LETTER R}\\N{LATIN SMALL LETTER G}\\N{LATIN SMALL LETTER E}\\N{LATIN SMALL LETTER R}\\N{COMMA}\\N{SPACE}\\N{LATIN CAPITAL LETTER L}\\N{APOSTROPHE}\\N{LATIN SMALL LETTER E WITH ACUTE}\\N{LATIN SMALL LETTER T}\\N{LATIN SMALL LETTER E WITH ACUTE}\\N{SEMICOLON}\\N{SPACE}\\N{GREEK CAPITAL LETTER OMICRON}\\N{GREEK CAPITAL LETTER DELTA}\\N{GREEK CAPITAL LETTER OMICRON}\\N{GREEK CAPITAL LETTER SIGMA}\\N{SPACE}\\N{GREEK CAPITAL LETTER PSI}\\N{GREEK SMALL LETTER UPSILON}\\N{GREEK SMALL LETTER CHI}\\N{GREEK SMALL LETTER ETA WITH TONOS}\\N{SPACE}\\N{CYRILLIC CAPITAL LETTER PE}\\N{CYRILLIC SMALL LETTER ER}\\N{CYRILLIC SMALL LETTER I}\\N{CYRILLIC SMALL LETTER VE}\\N{CYRILLIC SMALL LETTER IE}\\N{CYRILLIC SMALL LETTER TE}\\N{SPACE}\\N{KATAKANA LETTER KA}\\N{KATAKANA LETTER GA}\\N{SPACE}\\N{HALFWIDTH KATAKANA LETTER KA}\\N{HALFWIDTH KATAKANA VOICED SOUND MARK}\\N{SPACE}\\N{LATIN SMALL LETTER A}\\N{LATIN SMALL LETTER B}\\N{REVERSE SOLIDUS}\\N{LATIN SMALL LETTER U}\\N{DIGIT ZERO}\\N{DIGIT ZERO}\\N{DIGIT FOUR}\\N{DIGIT ONE}\\N{SPACE}\\N{AMPERSAND}\\N{NUMBER SIGN}\\N{LATIN SMALL LETTER X}\\N{DIGIT FOUR}\\N{DIGIT TWO}\\N{SEMICOLON}\\N{SPACE}\\N{LATIN SMALL LETTER E}\\N{COMBINING ACUTE ACCENT}\\N{COMBINING CIRCUMFLEX ACCENT}\\N{SPACE}\\N{DIGIT ONE}\\N{LOW LINE}\\N{DIGIT TWO}\\N{HYPHEN-MINUS}\\N{DIGIT THREE}\\N{SPACE}\\N{GRINNING FACE}
+s:create	s:Any-Name	i:1	s:Name-Any	s:Any-Name	s:Name-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Name-Any	i:0	s:Name-Any	s:Any-Name	s:Name-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Name-Any	i:1	s:Any-Name	s:Name-Any	s:Any-Name	s:\\N{LATIN CAPITAL LETTER A WITH DIAERESIS}\\N{LATIN SMALL LETTER R}\\N{LATIN SMALL LETTER G}\\N{LATIN SMALL LETTER E}\\N{LATIN SMALL LETTER R}\\N{COMMA}\\N{SPACE}\\N{LATIN CAPITAL LETTER L}\\N{APOSTROPHE}\\N{LATIN SMALL LETTER E WITH ACUTE}\\N{LATIN SMALL LETTER T}\\N{LATIN SMALL LETTER E WITH ACUTE}\\N{SEMICOLON}\\N{SPACE}\\N{GREEK CAPITAL LETTER OMICRON}\\N{GREEK CAPITAL LETTER DELTA}\\N{GREEK CAPITAL LETTER OMICRON}\\N{GREEK CAPITAL LETTER SIGMA}\\N{SPACE}\\N{GREEK CAPITAL LETTER PSI}\\N{GREEK SMALL LETTER UPSILON}\\N{GREEK SMALL LETTER CHI}\\N{GREEK SMALL LETTER ETA WITH TONOS}\\N{SPACE}\\N{CYRILLIC CAPITAL LETTER PE}\\N{CYRILLIC SMALL LETTER ER}\\N{CYRILLIC SMALL LETTER I}\\N{CYRILLIC SMALL LETTER VE}\\N{CYRILLIC SMALL LETTER IE}\\N{CYRILLIC SMALL LETTER TE}\\N{SPACE}\\N{KATAKANA LETTER KA}\\N{KATAKANA LETTER GA}\\N{SPACE}\\N{HALFWIDTH KATAKANA LETTER KA}\\N{HALFWIDTH KATAKANA VOICED SOUND MARK}\\N{SPACE}\\N{LATIN SMALL LETTER A}\\N{LATIN SMALL LETTER B}\\N{REVERSE SOLIDUS}\\N{LATIN SMALL LETTER U}\\N{DIGIT ZERO}\\N{DIGIT ZERO}\\N{DIGIT FOUR}\\N{DIGIT ONE}\\N{SPACE}\\N{AMPERSAND}\\N{NUMBER SIGN}\\N{LATIN SMALL LETTER X}\\N{DIGIT FOUR}\\N{DIGIT TWO}\\N{SEMICOLON}\\N{SPACE}\\N{LATIN SMALL LETTER E}\\N{COMBINING ACUTE ACCENT}\\N{COMBINING CIRCUMFLEX ACCENT}\\N{SPACE}\\N{DIGIT ONE}\\N{LOW LINE}\\N{DIGIT TWO}\\N{HYPHEN-MINUS}\\N{DIGIT THREE}\\N{SPACE}\\N{GRINNING FACE}
+s:create	s:Any-Name; Name-Any	i:0	s:Any-Name;Name-Any	s:Any-Name;Name-Any	s:Any-Name;Name-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Name; Name-Any	i:1	s:Any-Name;Name-Any	s:Any-Name;Name-Any	s:Any-Name;Name-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Hex; Hex-Any	i:0	s:Any-Hex;Hex-Any	s:Any-Hex;Hex-Any	s:Any-Hex;Hex-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Hex; Hex-Any	i:1	s:Any-Hex;Hex-Any	s:Any-Hex;Hex-Any	s:Any-Hex;Hex-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^\\u0000-\\u007F] Any-Hex/XML	i:0	s:[^\\u0000-\\u007F] Any-Hex/XML	s:[^\\u0000-\\u007F] Hex-Any/XML	s:[^\\u0000-\\u007F] Any-Hex/XML	s:&#xC4;rger, L'&#xE9;t&#xE9;; &#x39F;&#x394;&#x39F;&#x3A3; &#x3A8;&#x3C5;&#x3C7;&#x3AE; &#x41F;&#x440;&#x438;&#x432;&#x435;&#x442; &#x30AB;&#x30AC; &#xFF76;&#xFF9E; ab\\u0041 &#x42; e&#x301;&#x302; 1_2-3 &#x1F600;
+s:create	s:[^\\u0000-\\u007F] Any-Hex/XML	i:1	s:[^\\u0000-\\u007F] Hex-Any/XML	s:[^\\u0000-\\u007F] Any-Hex/XML	s:[^\\u0000-\\u007F] Hex-Any/XML	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^[:ASCII:]] Any-Hex/Unicode	i:0	s:[^[:ASCII:]] Any-Hex/Unicode	s:[^[:ASCII:]] Hex-Any/Unicode	s:[^[:ASCII:]] Any-Hex/Unicode	s:U+00C4rger, L'U+00E9tU+00E9; U+039FU+0394U+039FU+03A3 U+03A8U+03C5U+03C7U+03AE U+041FU+0440U+0438U+0432U+0435U+0442 U+30ABU+30AC U+FF76U+FF9E ab\\u0041 &#x42; eU+0301U+0302 1_2-3 U+1F600
+s:create	s:[^[:ASCII:]] Any-Hex/Unicode	i:1	s:[^[:ASCII:]] Hex-Any/Unicode	s:[^[:ASCII:]] Any-Hex/Unicode	s:[^[:ASCII:]] Hex-Any/Unicode	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:^ASCII:]-[é]] Any-Hex	i:0	s:[[:^ASCII:]-[é]] Any-Hex	s:[[:^ASCII:]-[é]] Hex-Any	s:[[:^ASCII:]-[é]] Any-Hex	s:\\u00C4rger, L'été; \\u039F\\u0394\\u039F\\u03A3 \\u03A8\\u03C5\\u03C7\\u03AE \\u041F\\u0440\\u0438\\u0432\\u0435\\u0442 \\u30AB\\u30AC \\uFF76\\uFF9E ab\\u0041 &#x42; e\\u0301\\u0302 1_2-3 \\uD83D\\uDE00
+s:create	s:[[:^ASCII:]-[é]] Any-Hex	i:1	s:[[:^ASCII:]-[é]] Hex-Any	s:[[:^ASCII:]-[é]] Any-Hex	s:[[:^ASCII:]-[é]] Hex-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:^L:] Any-Hex/Perl	i:0	s:[:^L:] Any-Hex/Perl	s:[:^L:] Hex-Any/Perl	s:[:^L:] Any-Hex/Perl	s:Ärger\\x{2C}\\x{20}L\\x{27}été\\x{3B}\\x{20}ΟΔΟΣ\\x{20}Ψυχή\\x{20}Привет\\x{20}カガ\\x{20}ｶﾞ\\x{20}ab\\x{5C}u\\x{30}\\x{30}\\x{34}\\x{31}\\x{20}\\x{26}\\x{23}x\\x{34}\\x{32}\\x{3B}\\x{20}e\\x{301}\\x{302}\\x{20}\\x{31}\\x{5F}\\x{32}\\x{2D}\\x{33}\\x{20}\\x{1F600}
+s:create	s:[:^L:] Any-Hex/Perl	i:1	s:[:^L:] Hex-Any/Perl	s:[:^L:] Any-Hex/Perl	s:[:^L:] Hex-Any/Perl	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^a-zA-Z] Any-Hex	i:0	s:[^a-zA-Z] Any-Hex	s:[^a-zA-Z] Hex-Any	s:[^a-zA-Z] Any-Hex	s:\\u00C4rger\\u002C\\u0020L\\u0027\\u00E9t\\u00E9\\u003B\\u0020\\u039F\\u0394\\u039F\\u03A3\\u0020\\u03A8\\u03C5\\u03C7\\u03AE\\u0020\\u041F\\u0440\\u0438\\u0432\\u0435\\u0442\\u0020\\u30AB\\u30AC\\u0020\\uFF76\\uFF9E\\u0020ab\\u005Cu\\u0030\\u0030\\u0034\\u0031\\u0020\\u0026\\u0023x\\u0034\\u0032\\u003B\\u0020e\\u0301\\u0302\\u0020\\u0031\\u005F\\u0032\\u002D\\u0033\\u0020\\uD83D\\uDE00
+s:create	s:[^a-zA-Z] Any-Hex	i:1	s:[^a-zA-Z] Hex-Any	s:[^a-zA-Z] Any-Hex	s:[^a-zA-Z] Hex-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Cc:] Any-Hex	i:0	s:[:Cc:] Any-Hex	s:[:Cc:] Hex-Any	s:[:Cc:] Any-Hex	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Cc:] Any-Hex	i:1	s:[:Cc:] Hex-Any	s:[:Cc:] Any-Hex	s:[:Cc:] Hex-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[<>&\\"'] Any-Hex/XML	i:0	s:!U_INVALID_ID
+s:create	s:[<>&\\"'] Any-Hex/XML	i:1	s:!U_INVALID_ID
+s:create	s:[:S:] Any-Name	i:0	s:[:S:] Any-Name	s:[:S:] Name-Any	s:[:S:] Any-Name	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 \\N{GRINNING FACE}
+s:create	s:[:S:] Any-Name	i:1	s:[:S:] Name-Any	s:[:S:] Any-Name	s:[:S:] Name-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^ -~] Any-Name	i:0	s:[^ -~] Any-Name	s:[^ -~] Name-Any	s:[^ -~] Any-Name	s:\\N{LATIN CAPITAL LETTER A WITH DIAERESIS}\\N{LATIN SMALL LETTER R}\\N{LATIN SMALL LETTER G}\\N{LATIN SMALL LETTER E}\\N{LATIN SMALL LETTER R}\\N{COMMA}\\N{SPACE}\\N{LATIN CAPITAL LETTER L}\\N{APOSTROPHE}\\N{LATIN SMALL LETTER E WITH ACUTE}\\N{LATIN SMALL LETTER T}\\N{LATIN SMALL LETTER E WITH ACUTE}\\N{SEMICOLON}\\N{SPACE}\\N{GREEK CAPITAL LETTER OMICRON}\\N{GREEK CAPITAL LETTER DELTA}\\N{GREEK CAPITAL LETTER OMICRON}\\N{GREEK CAPITAL LETTER SIGMA}\\N{SPACE}\\N{GREEK CAPITAL LETTER PSI}\\N{GREEK SMALL LETTER UPSILON}\\N{GREEK SMALL LETTER CHI}\\N{GREEK SMALL LETTER ETA WITH TONOS}\\N{SPACE}\\N{CYRILLIC CAPITAL LETTER PE}\\N{CYRILLIC SMALL LETTER ER}\\N{CYRILLIC SMALL LETTER I}\\N{CYRILLIC SMALL LETTER VE}\\N{CYRILLIC SMALL LETTER IE}\\N{CYRILLIC SMALL LETTER TE}\\N{SPACE}\\N{KATAKANA LETTER KA}\\N{KATAKANA LETTER GA}\\N{SPACE}\\N{HALFWIDTH KATAKANA LETTER KA}\\N{HALFWIDTH KATAKANA VOICED SOUND MARK}\\N{SPACE}\\N{LATIN SMALL LETTER A}\\N{LATIN SMALL LETTER B}\\N{REVERSE SOLIDUS}\\N{LATIN SMALL LETTER U}\\N{DIGIT ZERO}\\N{DIGIT ZERO}\\N{DIGIT FOUR}\\N{DIGIT ONE}\\N{SPACE}\\N{AMPERSAND}\\N{NUMBER SIGN}\\N{LATIN SMALL LETTER X}\\N{DIGIT FOUR}\\N{DIGIT TWO}\\N{SEMICOLON}\\N{SPACE}\\N{LATIN SMALL LETTER E}\\N{COMBINING ACUTE ACCENT}\\N{COMBINING CIRCUMFLEX ACCENT}\\N{SPACE}\\N{DIGIT ONE}\\N{LOW LINE}\\N{DIGIT TWO}-\\N{DIGIT THREE}\\N{SPACE}\\N{GRINNING FACE}
+s:create	s:[^ -~] Any-Name	i:1	s:[^ -~] Name-Any	s:[^ -~] Any-Name	s:[^ -~] Name-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^\\x00-\\x7F] Remove	i:0	s:[^\\x00-\\x7F] Remove	s:[^\\x00-\\x7F] Null	s:[^\\x00-\\x7F] Null	s:rger, L't;      ab\\u0041 &#x42; e 1_2-3 
+s:create	s:[^\\x00-\\x7F] Remove	i:1	s:[^\\x00-\\x7F] Null	s:[^\\x00-\\x7F] Null	s:[^\\x00-\\x7F] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^\\x20-\\x7e] Remove	i:0	s:[^\\x20-\\x7e] Remove	s:[^\\x20-\\x7e] Null	s:[^\\x20-\\x7e] Null	s:rger, L't;      ab\\u0041 &#x42; e 1_2-3 
+s:create	s:[^\\x20-\\x7e] Remove	i:1	s:[^\\x20-\\x7e] Null	s:[^\\x20-\\x7e] Null	s:[^\\x20-\\x7e] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\x00-\\x1f\\x7f] Remove	i:0	s:[\\x00-\\x1f\\x7f] Remove	s:[\\x00-\\x1f\\x7f] Null	s:[\\x00-\\x1f\\x7f] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\x00-\\x1f\\x7f] Remove	i:1	s:[\\x00-\\x1f\\x7f] Null	s:[\\x00-\\x1f\\x7f] Null	s:[\\x00-\\x1f\\x7f] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:Cc:]-[\\n\\r\\t]] Remove	i:0	s:[[:Cc:]-[\\n\\r\\t]] Remove	s:[[:Cc:]-[\\n\\r\\t]] Null	s:[[:Cc:]-[\\n\\r\\t]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:Cc:]-[\\n\\r\\t]] Remove	i:1	s:[[:Cc:]-[\\n\\r\\t]] Null	s:[[:Cc:]-[\\n\\r\\t]] Null	s:[[:Cc:]-[\\n\\r\\t]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:Cc:][:Cf:]] Remove	i:0	s:[[:Cc:][:Cf:]] Remove	s:[[:Cc:][:Cf:]] Null	s:[[:Cc:][:Cf:]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:Cc:][:Cf:]] Remove	i:1	s:[[:Cc:][:Cf:]] Null	s:[[:Cc:][:Cf:]] Null	s:[[:Cc:][:Cf:]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Other:] Remove	i:0	s:[:Other:] Remove	s:[:Other:] Null	s:[:Other:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Other:] Remove	i:1	s:[:Other:] Null	s:[:Other:] Null	s:[:Other:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:C:] Remove	i:0	s:[:C:] Remove	s:[:C:] Null	s:[:C:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:C:] Remove	i:1	s:[:C:] Null	s:[:C:] Null	s:[:C:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Control:] Remove	i:0	s:[:Control:] Remove	s:[:Control:] Null	s:[:Control:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Control:] Remove	i:1	s:[:Control:] Null	s:[:Control:] Null	s:[:Control:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Format:] Remove	i:0	s:[:Format:] Remove	s:[:Format:] Null	s:[:Format:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Format:] Remove	i:1	s:[:Format:] Null	s:[:Format:] Null	s:[:Format:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\u200b-\\u200d\\ufeff] Remove	i:0	s:[\\u200b-\\u200d\\ufeff] Remove	s:[\\u200b-\\u200d\\ufeff] Null	s:[\\u200b-\\u200d\\ufeff] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\u200b-\\u200d\\ufeff] Remove	i:1	s:[\\u200b-\\u200d\\ufeff] Null	s:[\\u200b-\\u200d\\ufeff] Null	s:[\\u200b-\\u200d\\ufeff] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Default_Ignorable_Code_Point:] Remove	i:0	s:[:Default_Ignorable_Code_Point:] Remove	s:[:Default_Ignorable_Code_Point:] Null	s:[:Default_Ignorable_Code_Point:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Default_Ignorable_Code_Point:] Remove	i:1	s:[:Default_Ignorable_Code_Point:] Null	s:[:Default_Ignorable_Code_Point:] Null	s:[:Default_Ignorable_Code_Point:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Emoji:] Remove	i:0	s:[:Emoji:] Remove	s:[:Emoji:] Null	s:[:Emoji:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u &x; é̂ _- 
+s:create	s:[:Emoji:] Remove	i:1	s:[:Emoji:] Null	s:[:Emoji:] Null	s:[:Emoji:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:Emoji:]-[0-9#*]] Remove	i:0	s:[[:Emoji:]-[0-9#*]] Remove	s:[[:Emoji:]-[0-9#*]] Null	s:[[:Emoji:]-[0-9#*]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 
+s:create	s:[[:Emoji:]-[0-9#*]] Remove	i:1	s:[[:Emoji:]-[0-9#*]] Null	s:[[:Emoji:]-[0-9#*]] Null	s:[[:Emoji:]-[0-9#*]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Emoji_Presentation:] Remove	i:0	s:[:Emoji_Presentation:] Remove	s:[:Emoji_Presentation:] Null	s:[:Emoji_Presentation:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 
+s:create	s:[:Emoji_Presentation:] Remove	i:1	s:[:Emoji_Presentation:] Null	s:[:Emoji_Presentation:] Null	s:[:Emoji_Presentation:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Extended_Pictographic:] Remove	i:0	s:[:Extended_Pictographic:] Remove	s:[:Extended_Pictographic:] Null	s:[:Extended_Pictographic:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 
+s:create	s:[:Extended_Pictographic:] Remove	i:1	s:[:Extended_Pictographic:] Null	s:[:Extended_Pictographic:] Null	s:[:Extended_Pictographic:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:So:] Remove	i:0	s:[:So:] Remove	s:[:So:] Null	s:[:So:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 
+s:create	s:[:So:] Remove	i:1	s:[:So:] Null	s:[:So:] Null	s:[:So:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Sc:] Remove	i:0	s:[:Sc:] Remove	s:[:Sc:] Null	s:[:Sc:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Sc:] Remove	i:1	s:[:Sc:] Null	s:[:Sc:] Null	s:[:Sc:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Symbol:] Remove	i:0	s:[:Symbol:] Remove	s:[:Symbol:] Null	s:[:Symbol:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 
+s:create	s:[:Symbol:] Remove	i:1	s:[:Symbol:] Null	s:[:Symbol:] Null	s:[:Symbol:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Currency Symbol:] Remove	i:0	s:[:Currency Symbol:] Remove	s:[:Currency Symbol:] Null	s:[:Currency Symbol:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Currency Symbol:] Remove	i:1	s:[:Currency Symbol:] Null	s:[:Currency Symbol:] Null	s:[:Currency Symbol:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Math_Symbol:] Remove	i:0	s:[:Math_Symbol:] Remove	s:[:Math_Symbol:] Null	s:[:Math_Symbol:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Math_Symbol:] Remove	i:1	s:[:Math_Symbol:] Null	s:[:Math_Symbol:] Null	s:[:Math_Symbol:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:P:][:S:]] Remove	i:0	s:[[:P:][:S:]] Remove	s:[[:P:][:S:]] Null	s:[[:P:][:S:]] Null	s:Ärger Lété ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abu0041 x42 é̂ 123 
+s:create	s:[[:P:][:S:]] Remove	i:1	s:[[:P:][:S:]] Null	s:[[:P:][:S:]] Null	s:[[:P:][:S:]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:P:]-[-_.]] Remove	i:0	s:[[:P:]-[-_.]] Remove	s:[[:P:]-[-_.]] Null	s:[[:P:]-[-_.]] Null	s:Ärger Lété ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abu0041 x42 é̂ 1_2-3 😀
+s:create	s:[[:P:]-[-_.]] Remove	i:1	s:[[:P:]-[-_.]] Null	s:[[:P:]-[-_.]] Null	s:[[:P:]-[-_.]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:P:]-[\\-]] Remove	i:0	s:[[:P:]-[\\-]] Remove	s:[[:P:]-[\\-]] Null	s:[[:P:]-[\\-]] Null	s:Ärger Lété ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abu0041 x42 é̂ 12-3 😀
+s:create	s:[[:P:]-[\\-]] Remove	i:1	s:[[:P:]-[\\-]] Null	s:[[:P:]-[\\-]] Null	s:[[:P:]-[\\-]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Punct:] Remove	i:0	s:[:Punct:] Remove	s:[:Punct:] Null	s:[:Punct:] Null	s:Ärger Lété ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abu0041 x42 é̂ 123 😀
+s:create	s:[:Punct:] Remove	i:1	s:[:Punct:] Null	s:[:Punct:] Null	s:[:Punct:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Dash:] Remove	i:0	s:[:Dash:] Remove	s:[:Dash:] Null	s:[:Dash:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_23 😀
+s:create	s:[:Dash:] Remove	i:1	s:[:Dash:] Null	s:[:Dash:] Null	s:[:Dash:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Pd:] Remove	i:0	s:[:Pd:] Remove	s:[:Pd:] Null	s:[:Pd:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_23 😀
+s:create	s:[:Pd:] Remove	i:1	s:[:Pd:] Null	s:[:Pd:] Null	s:[:Pd:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Quotation_Mark:] Remove	i:0	s:[:Quotation_Mark:] Remove	s:[:Quotation_Mark:] Null	s:[:Quotation_Mark:] Null	s:Ärger, Lété; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Quotation_Mark:] Remove	i:1	s:[:Quotation_Mark:] Null	s:[:Quotation_Mark:] Null	s:[:Quotation_Mark:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Zs:] Remove	i:0	s:[:Zs:] Remove	s:[:Zs:] Null	s:[:Zs:] Null	s:Ärger,L'été;ΟΔΟΣΨυχήПриветカガｶﾞab\\u0041&#x42;é̂1_2-3😀
+s:create	s:[:Zs:] Remove	i:1	s:[:Zs:] Null	s:[:Zs:] Null	s:[:Zs:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Z:] Remove	i:0	s:[:Z:] Remove	s:[:Z:] Null	s:[:Z:] Null	s:Ärger,L'été;ΟΔΟΣΨυχήПриветカガｶﾞab\\u0041&#x42;é̂1_2-3😀
+s:create	s:[:Z:] Remove	i:1	s:[:Z:] Null	s:[:Z:] Null	s:[:Z:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Separator:] Remove	i:0	s:[:Separator:] Remove	s:[:Separator:] Null	s:[:Separator:] Null	s:Ärger,L'été;ΟΔΟΣΨυχήПриветカガｶﾞab\\u0041&#x42;é̂1_2-3😀
+s:create	s:[:Separator:] Remove	i:1	s:[:Separator:] Null	s:[:Separator:] Null	s:[:Separator:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:space:] Remove	i:0	s:[:space:] Remove	s:[:space:] Null	s:[:space:] Null	s:Ärger,L'été;ΟΔΟΣΨυχήПриветカガｶﾞab\\u0041&#x42;é̂1_2-3😀
+s:create	s:[:space:] Remove	i:1	s:[:space:] Null	s:[:space:] Null	s:[:space:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:blank:] Remove	i:0	s:[:blank:] Remove	s:[:blank:] Null	s:[:blank:] Null	s:Ärger,L'été;ΟΔΟΣΨυχήПриветカガｶﾞab\\u0041&#x42;é̂1_2-3😀
+s:create	s:[:blank:] Remove	i:1	s:[:blank:] Null	s:[:blank:] Null	s:[:blank:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:Space:]-[ ]] Remove	i:0	s:[[:Space:]-[ ]] Remove	s:[[:Space:]-[ ]] Null	s:[[:Space:]-[ ]] Null	s:Ärger,L'été;ΟΔΟΣΨυχήПриветカガｶﾞab\\u0041&#x42;é̂1_2-3😀
+s:create	s:[[:Space:]-[ ]] Remove	i:1	s:[[:Space:]-[ ]] Null	s:[[:Space:]-[ ]] Null	s:[[:Space:]-[ ]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:White Space:] Remove	i:0	s:[:White Space:] Remove	s:[:White Space:] Null	s:[:White Space:] Null	s:Ärger,L'été;ΟΔΟΣΨυχήПриветカガｶﾞab\\u0041&#x42;é̂1_2-3😀
+s:create	s:[:White Space:] Remove	i:1	s:[:White Space:] Null	s:[:White Space:] Null	s:[:White Space:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:WSpace=Y:] Remove	i:0	s:[:WSpace=Y:] Remove	s:[:WSpace=Y:] Null	s:[:WSpace=Y:] Null	s:Ärger,L'été;ΟΔΟΣΨυχήПриветカガｶﾞab\\u0041&#x42;é̂1_2-3😀
+s:create	s:[:WSpace=Y:] Remove	i:1	s:[:WSpace=Y:] Null	s:[:WSpace=Y:] Null	s:[:WSpace=Y:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:digit:] Remove	i:0	s:[:digit:] Remove	s:[:digit:] Null	s:[:digit:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u &#x; é̂ _- 😀
+s:create	s:[:digit:] Remove	i:1	s:[:digit:] Null	s:[:digit:] Null	s:[:digit:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:N:] Remove	i:0	s:[:N:] Remove	s:[:N:] Null	s:[:N:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u &#x; é̂ _- 😀
+s:create	s:[:N:] Remove	i:1	s:[:N:] Null	s:[:N:] Null	s:[:N:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Number:] Remove	i:0	s:[:Number:] Remove	s:[:Number:] Null	s:[:Number:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u &#x; é̂ _- 😀
+s:create	s:[:Number:] Remove	i:1	s:[:Number:] Null	s:[:Number:] Null	s:[:Number:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^0-9] Remove	i:0	s:[^0-9] Remove	s:[^0-9] Null	s:[^0-9] Null	s:004142123
+s:create	s:[^0-9] Remove	i:1	s:[^0-9] Null	s:[^0-9] Null	s:[^0-9] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^[:Nd:]] Remove	i:0	s:[^[:Nd:]] Remove	s:[^[:Nd:]] Null	s:[^[:Nd:]] Null	s:004142123
+s:create	s:[^[:Nd:]] Remove	i:1	s:[^[:Nd:]] Null	s:[^[:Nd:]] Null	s:[^[:Nd:]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:^N:] Remove	i:0	s:[:^N:] Remove	s:[:^N:] Null	s:[:^N:] Null	s:004142123
+s:create	s:[:^N:] Remove	i:1	s:[:^N:] Null	s:[:^N:] Null	s:[:^N:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:numeric type=decimal:] Remove	i:0	s:[:numeric type=decimal:] Remove	s:[:numeric type=decimal:] Null	s:[:numeric type=decimal:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u &#x; é̂ _- 😀
+s:create	s:[:numeric type=decimal:] Remove	i:1	s:[:numeric type=decimal:] Null	s:[:numeric type=decimal:] Null	s:[:numeric type=decimal:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^0-9.,] Remove	i:0	s:[^0-9.,] Remove	s:[^0-9.,] Null	s:[^0-9.,] Null	s:,004142123
+s:create	s:[^0-9.,] Remove	i:1	s:[^0-9.,] Null	s:[^0-9.,] Null	s:[^0-9.,] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:alpha:] Remove	i:0	s:[:alpha:] Remove	s:[:alpha:] Null	s:[:alpha:] Null	s:, ';      \\0041 &#42; ́̂ 1_2-3 😀
+s:create	s:[:alpha:] Remove	i:1	s:[:alpha:] Null	s:[:alpha:] Null	s:[:alpha:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:^alpha:] Remove	i:0	s:[:^alpha:] Remove	s:[:^alpha:] Null	s:[:^alpha:] Null	s:ÄrgerLétéΟΔΟΣΨυχήПриветカガｶﾞabuxe
+s:create	s:[:^alpha:] Remove	i:1	s:[:^alpha:] Null	s:[:^alpha:] Null	s:[:^alpha:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^[:L:][:N:]] Remove	i:0	s:[^[:L:][:N:]] Remove	s:[^[:L:][:N:]] Null	s:[^[:L:][:N:]] Null	s:ÄrgerLétéΟΔΟΣΨυχήПриветカガｶﾞabu0041x42e123
+s:create	s:[^[:L:][:N:]] Remove	i:1	s:[^[:L:][:N:]] Null	s:[^[:L:][:N:]] Null	s:[^[:L:][:N:]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^[:L:][:N:]\\ _-] Remove	i:0	s:[^[:L:][:N:]\\ _-] Remove	s:[^[:L:][:N:]\\ _-] Null	s:[^[:L:][:N:]\\ _-] Null	s:Ärger Lété ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abu0041 x42 e 1_2-3 
+s:create	s:[^[:L:][:N:]\\ _-] Remove	i:1	s:[^[:L:][:N:]\\ _-] Null	s:[^[:L:][:N:]\\ _-] Null	s:[^[:L:][:N:]\\ _-] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^[:L:][:Nd:] ] Remove	i:0	s:[^[:L:][:Nd:] ] Remove	s:[^[:L:][:Nd:] ] Null	s:[^[:L:][:Nd:] ] Null	s:ÄrgerLétéΟΔΟΣΨυχήПриветカガｶﾞabu0041x42e123
+s:create	s:[^[:L:][:Nd:] ] Remove	i:1	s:[^[:L:][:Nd:] ] Null	s:[^[:L:][:Nd:] ] Null	s:[^[:L:][:Nd:] ] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^\\p{L}\\p{Nd}\\-] Remove	i:0	s:[^\\p{L}\\p{Nd}\\-] Remove	s:[^\\p{L}\\p{Nd}\\-] Null	s:[^\\p{L}\\p{Nd}\\-] Null	s:ÄrgerLétéΟΔΟΣΨυχήПриветカガｶﾞabu0041x42e12-3
+s:create	s:[^\\p{L}\\p{Nd}\\-] Remove	i:1	s:[^\\p{L}\\p{Nd}\\-] Null	s:[^\\p{L}\\p{Nd}\\-] Null	s:[^\\p{L}\\p{Nd}\\-] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^\\p{Latin}] Remove	i:0	s:[^\\p{Latin}] Remove	s:[^\\p{Latin}] Null	s:[^\\p{Latin}] Null	s:ÄrgerLétéabuxe
+s:create	s:[^\\p{Latin}] Remove	i:1	s:[^\\p{Latin}] Null	s:[^\\p{Latin}] Null	s:[^\\p{Latin}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^\\p{Latin}\\p{Common}] Remove	i:0	s:[^\\p{Latin}\\p{Common}] Remove	s:[^\\p{Latin}\\p{Common}] Null	s:[^\\p{Latin}\\p{Common}] Null	s:Ärger, L'été;     ﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:[^\\p{Latin}\\p{Common}] Remove	i:1	s:[^\\p{Latin}\\p{Common}] Null	s:[^\\p{Latin}\\p{Common}] Null	s:[^\\p{Latin}\\p{Common}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\p{Cyrillic}\\p{Greek}] Remove	i:0	s:[\\p{Cyrillic}\\p{Greek}] Remove	s:[\\p{Cyrillic}\\p{Greek}] Null	s:[\\p{Cyrillic}\\p{Greek}] Null	s:Ärger, L'été;    カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\p{Cyrillic}\\p{Greek}] Remove	i:1	s:[\\p{Cyrillic}\\p{Greek}] Null	s:[\\p{Cyrillic}\\p{Greek}] Null	s:[\\p{Cyrillic}\\p{Greek}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[\\p{L}]-[\\p{Latin}]] Remove	i:0	s:[[\\p{L}]-[\\p{Latin}]] Remove	s:[[\\p{L}]-[\\p{Latin}]] Null	s:[[\\p{L}]-[\\p{Latin}]] Null	s:Ärger, L'été;      ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[\\p{L}]-[\\p{Latin}]] Remove	i:1	s:[[\\p{L}]-[\\p{Latin}]] Null	s:[[\\p{L}]-[\\p{Latin}]] Null	s:[[\\p{L}]-[\\p{Latin}]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:L:]&[:Latin:]] Remove	i:0	s:[[:L:]&[:Latin:]] Remove	s:[[:L:]&[:Latin:]] Null	s:[[:L:]&[:Latin:]] Null	s:, '; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ \\0041 &#42; ́̂ 1_2-3 😀
+s:create	s:[[:L:]&[:Latin:]] Remove	i:1	s:[[:L:]&[:Latin:]] Null	s:[[:L:]&[:Latin:]] Null	s:[[:L:]&[:Latin:]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\p{Lu}\\p{Lt}] Lower	i:0	s:[\\p{Lu}\\p{Lt}] Lower	s:[\\p{Lu}\\p{Lt}] Upper	s:[\\p{Lu}\\p{Lt}] Lower	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\p{Lu}\\p{Lt}] Lower	i:1	s:[\\p{Lu}\\p{Lt}] Upper	s:[\\p{Lu}\\p{Lt}] Lower	s:[\\p{Lu}\\p{Lt}] Upper	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\p{Lu}&&\\p{Latin}] Lower	i:0	s:!U_INVALID_ID
+s:create	s:[\\p{Lu}&&\\p{Latin}] Lower	i:1	s:!U_INVALID_ID
+s:create	s:[[\\p{Lu}]&[\\p{Latin}]] Lower	i:0	s:[[\\p{Lu}]&[\\p{Latin}]] Lower	s:[[\\p{Lu}]&[\\p{Latin}]] Upper	s:[[\\p{Lu}]&[\\p{Latin}]] Lower	s:ärger, l'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[\\p{Lu}]&[\\p{Latin}]] Lower	i:1	s:[[\\p{Lu}]&[\\p{Latin}]] Upper	s:[[\\p{Lu}]&[\\p{Latin}]] Lower	s:[[\\p{Lu}]&[\\p{Latin}]] Upper	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Uppercase:] Lower	i:0	s:[:Uppercase:] Lower	s:[:Uppercase:] Upper	s:[:Uppercase:] Lower	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Uppercase:] Lower	i:1	s:[:Uppercase:] Upper	s:[:Uppercase:] Lower	s:[:Uppercase:] Upper	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Lowercase:] Upper	i:0	s:[:Lowercase:] Upper	s:[:Lowercase:] Lower	s:[:Lowercase:] Upper	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[:Lowercase:] Upper	i:1	s:[:Lowercase:] Lower	s:[:Lowercase:] Upper	s:[:Lowercase:] Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:^Lowercase:] Lower	i:0	s:[:^Lowercase:] Lower	s:[:^Lowercase:] Upper	s:[:^Lowercase:] Lower	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:^Lowercase:] Lower	i:1	s:[:^Lowercase:] Upper	s:[:^Lowercase:] Lower	s:[:^Lowercase:] Upper	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Latin:] Lower	i:0	s:[:Latin:] Lower	s:[:Latin:] Upper	s:[:Latin:] Lower	s:ärger, l'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Latin:] Lower	i:1	s:[:Latin:] Upper	s:[:Latin:] Lower	s:[:Latin:] Upper	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[:Greek:] Upper	i:0	s:[:Greek:] Upper	s:[:Greek:] Lower	s:[:Greek:] Upper	s:Ärger, L'été; ΟΔΟΣ ΨΥΧΉ Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Greek:] Upper	i:1	s:[:Greek:] Lower	s:[:Greek:] Upper	s:[:Greek:] Lower	s:Ärger, L'été; οδος ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Cyrillic:] Cyrillic-Latin	i:0	s:[:Cyrillic:] Cyrillic-Latin	s:[:Cyrillic:] Latin-Cyrillic	s:[:Cyrillic:] Cyrillic-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Privet カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Cyrillic:] Cyrillic-Latin	i:1	s:[:Cyrillic:] Latin-Cyrillic	s:[:Cyrillic:] Cyrillic-Latin	s:[:Cyrillic:] Latin-Cyrillic	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Greek:] Greek-Latin; [:Cyrillic:] Cyrillic-Latin	i:0	s:[:Greek:] Greek-Latin;[:Cyrillic:] Cyrillic-Latin	s:[:Cyrillic:] Latin-Cyrillic;[:Greek:] Latin-Greek	s:[:Greek:] Greek-Latin;[:Cyrillic:] Cyrillic-Latin	s:Ärger, L'été; ODOS Psychḗ Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Greek:] Greek-Latin; [:Cyrillic:] Cyrillic-Latin	i:1	s:[:Cyrillic:] Latin-Cyrillic;[:Greek:] Latin-Greek	s:[:Greek:] Greek-Latin;[:Cyrillic:] Cyrillic-Latin	s:[:Cyrillic:] Latin-Cyrillic;[:Greek:] Latin-Greek	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Hiragana:] Any-Latin	i:0	s:[:Hiragana:] Any-Latin	s:[:Hiragana:] Any-Null	s:[:Hiragana:] Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Hiragana:] Any-Latin	i:1	s:[:Hiragana:] Any-Null	s:[:Hiragana:] Any-Null	s:[:Hiragana:] Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:Hiragana:][:Katakana:]] Any-Latin	i:0	s:[[:Hiragana:][:Katakana:]] Any-Latin	s:[[:Hiragana:][:Katakana:]] Any-Null	s:[[:Hiragana:][:Katakana:]] Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет kaga kaﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:Hiragana:][:Katakana:]] Any-Latin	i:1	s:[[:Hiragana:][:Katakana:]] Any-Null	s:[[:Hiragana:][:Katakana:]] Any-Null	s:[[:Hiragana:][:Katakana:]] Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Common:] Any-Hex	i:0	s:[:Common:] Any-Hex	s:[:Common:] Hex-Any	s:[:Common:] Any-Hex	s:Ärger\\u002C\\u0020L\\u0027été\\u003B\\u0020ΟΔΟΣ\\u0020Ψυχή\\u0020Привет\\u0020カガ\\u0020ｶ\\uFF9E\\u0020ab\\u005Cu\\u0030\\u0030\\u0034\\u0031\\u0020\\u0026\\u0023x\\u0034\\u0032\\u003B\\u0020é̂\\u0020\\u0031\\u005F\\u0032\\u002D\\u0033\\u0020\\uD83D\\uDE00
+s:create	s:[:Common:] Any-Hex	i:1	s:[:Common:] Hex-Any	s:[:Common:] Any-Hex	s:[:Common:] Hex-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Inherited:] Remove	i:0	s:[:Inherited:] Remove	s:[:Inherited:] Null	s:[:Inherited:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:[:Inherited:] Remove	i:1	s:[:Inherited:] Null	s:[:Inherited:] Null	s:[:Inherited:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:script=Han:] Remove	i:0	s:[:script=Han:] Remove	s:[:script=Han:] Null	s:[:script=Han:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:script=Han:] Remove	i:1	s:[:script=Han:] Null	s:[:script=Han:] Null	s:[:script=Han:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Script_Extensions=Hira:] Remove	i:0	s:[:Script_Extensions=Hira:] Remove	s:[:Script_Extensions=Hira:] Null	s:[:Script_Extensions=Hira:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Script_Extensions=Hira:] Remove	i:1	s:[:Script_Extensions=Hira:] Null	s:[:Script_Extensions=Hira:] Null	s:[:Script_Extensions=Hira:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:scx=Deva:] Any-Hex	i:0	s:[:scx=Deva:] Any-Hex	s:[:scx=Deva:] Hex-Any	s:[:scx=Deva:] Any-Hex	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:scx=Deva:] Any-Hex	i:1	s:[:scx=Deva:] Hex-Any	s:[:scx=Deva:] Any-Hex	s:[:scx=Deva:] Hex-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Block=Basic Latin:] Remove	i:0	s:[:Block=Basic Latin:] Remove	s:[:Block=Basic Latin:] Null	s:[:Block=Basic Latin:] Null	s:ÄééΟΔΟΣΨυχήПриветカガｶﾞ́̂😀
+s:create	s:[:Block=Basic Latin:] Remove	i:1	s:[:Block=Basic Latin:] Null	s:[:Block=Basic Latin:] Null	s:[:Block=Basic Latin:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:blk=Latin_1_Sup:] Upper	i:0	s:[:blk=Latin_1_Sup:] Upper	s:[:blk=Latin_1_Sup:] Lower	s:[:blk=Latin_1_Sup:] Upper	s:Ärger, L'ÉtÉ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:blk=Latin_1_Sup:] Upper	i:1	s:[:blk=Latin_1_Sup:] Lower	s:[:blk=Latin_1_Sup:] Upper	s:[:blk=Latin_1_Sup:] Lower	s:ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Age=6.0:] Remove	i:0	s:[:Age=6.0:] Remove	s:[:Age=6.0:] Null	s:[:Age=6.0:] Null	s:😀
+s:create	s:[:Age=6.0:] Remove	i:1	s:[:Age=6.0:] Null	s:[:Age=6.0:] Null	s:[:Age=6.0:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:^Age=3.0:] Any-Hex	i:0	s:[:^Age=3.0:] Any-Hex	s:[:^Age=3.0:] Hex-Any	s:[:^Age=3.0:] Any-Hex	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 \\uD83D\\uDE00
+s:create	s:[:^Age=3.0:] Any-Hex	i:1	s:[:^Age=3.0:] Hex-Any	s:[:^Age=3.0:] Any-Hex	s:[:^Age=3.0:] Hex-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:ccc=230:] Remove	i:0	s:[:ccc=230:] Remove	s:[:ccc=230:] Null	s:[:ccc=230:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:[:ccc=230:] Remove	i:1	s:[:ccc=230:] Null	s:[:ccc=230:] Null	s:[:ccc=230:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:ccc=Above:] Remove	i:0	s:[:ccc=Above:] Remove	s:[:ccc=Above:] Null	s:[:ccc=Above:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:[:ccc=Above:] Remove	i:1	s:[:ccc=Above:] Null	s:[:ccc=Above:] Null	s:[:ccc=Above:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:^ccc=0:] Remove	i:0	s:[:^ccc=0:] Remove	s:[:^ccc=0:] Null	s:[:^ccc=0:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:[:^ccc=0:] Remove	i:1	s:[:^ccc=0:] Null	s:[:^ccc=0:] Null	s:[:^ccc=0:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:East_Asian_Width=Wide:] Remove	i:0	s:[:East_Asian_Width=Wide:] Remove	s:[:East_Asian_Width=Wide:] Null	s:[:East_Asian_Width=Wide:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет  ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 
+s:create	s:[:East_Asian_Width=Wide:] Remove	i:1	s:[:East_Asian_Width=Wide:] Null	s:[:East_Asian_Width=Wide:] Null	s:[:East_Asian_Width=Wide:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:ea=F:] Fullwidth-Halfwidth	i:0	s:[:ea=F:] Fullwidth-Halfwidth	s:[:ea=F:] Halfwidth-Fullwidth	s:[:ea=F:] Fullwidth-Halfwidth	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:ea=F:] Fullwidth-Halfwidth	i:1	s:[:ea=F:] Halfwidth-Fullwidth	s:[:ea=F:] Fullwidth-Halfwidth	s:[:ea=F:] Halfwidth-Fullwidth	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Bidi_Class=R:] Remove	i:0	s:[:Bidi_Class=R:] Remove	s:[:Bidi_Class=R:] Null	s:[:Bidi_Class=R:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Bidi_Class=R:] Remove	i:1	s:[:Bidi_Class=R:] Null	s:[:Bidi_Class=R:] Null	s:[:Bidi_Class=R:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:bc=AL:] Any-Latin	i:0	s:[:bc=AL:] Any-Latin	s:[:bc=AL:] Any-Null	s:[:bc=AL:] Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:bc=AL:] Any-Latin	i:1	s:[:bc=AL:] Any-Null	s:[:bc=AL:] Any-Null	s:[:bc=AL:] Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Line_Break=ID:] Any-Hex	i:0	s:[:Line_Break=ID:] Any-Hex	s:[:Line_Break=ID:] Hex-Any	s:[:Line_Break=ID:] Any-Hex	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет \\u30AB\\u30AC \\uFF76ﾞ ab\\u0041 &#x42; é̂ 1_2-3 \\uD83D\\uDE00
+s:create	s:[:Line_Break=ID:] Any-Hex	i:1	s:[:Line_Break=ID:] Hex-Any	s:[:Line_Break=ID:] Any-Hex	s:[:Line_Break=ID:] Hex-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:dt=canonical:] NFD	i:0	s:[:dt=canonical:] NFD	s:[:dt=canonical:] NFC	s:[:dt=canonical:] NFD	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:dt=canonical:] NFD	i:1	s:[:dt=canonical:] NFC	s:[:dt=canonical:] NFD	s:[:dt=canonical:] NFC	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:NFC_Quick_Check=No:] NFC	i:0	s:[:NFC_Quick_Check=No:] NFC	s:[:NFC_Quick_Check=No:] NFD	s:[:NFC_Quick_Check=No:] NFC	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:NFC_Quick_Check=No:] NFC	i:1	s:[:NFC_Quick_Check=No:] NFD	s:[:NFC_Quick_Check=No:] NFC	s:[:NFC_Quick_Check=No:] NFD	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:ID_Continue:] Upper	i:0	s:[:ID_Continue:] Upper	s:[:ID_Continue:] Lower	s:[:ID_Continue:] Upper	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[:ID_Continue:] Upper	i:1	s:[:ID_Continue:] Lower	s:[:ID_Continue:] Upper	s:[:ID_Continue:] Lower	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^[:ID_Continue:]] Any-Hex	i:0	s:[^[:ID_Continue:]] Any-Hex	s:[^[:ID_Continue:]] Hex-Any	s:[^[:ID_Continue:]] Any-Hex	s:Ärger\\u002C\\u0020L\\u0027été\\u003B\\u0020ΟΔΟΣ\\u0020Ψυχή\\u0020Привет\\u0020カガ\\u0020ｶﾞ\\u0020ab\\u005Cu0041\\u0020\\u0026\\u0023x42\\u003B\\u0020é̂\\u00201_2\\u002D3\\u0020\\uD83D\\uDE00
+s:create	s:[^[:ID_Continue:]] Any-Hex	i:1	s:[^[:ID_Continue:]] Hex-Any	s:[^[:ID_Continue:]] Any-Hex	s:[^[:ID_Continue:]] Hex-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Any:] Lower	i:0	s:[:Any:] Lower	s:[:Any:] Upper	s:[:Any:] Lower	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Any:] Lower	i:1	s:[:Any:] Upper	s:[:Any:] Lower	s:[:Any:] Upper	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[:Assigned:] Upper	i:0	s:[:Assigned:] Upper	s:[:Assigned:] Lower	s:[:Assigned:] Upper	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[:Assigned:] Upper	i:1	s:[:Assigned:] Lower	s:[:Assigned:] Upper	s:[:Assigned:] Lower	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Unassigned:] Remove	i:0	s:[:Unassigned:] Remove	s:[:Unassigned:] Null	s:[:Unassigned:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Unassigned:] Remove	i:1	s:[:Unassigned:] Null	s:[:Unassigned:] Null	s:[:Unassigned:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^\\p{Any}] Remove	i:0	s:[^\\p{Any}] Remove	s:[^\\p{Any}] Null	s:[^\\p{Any}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^\\p{Any}] Remove	i:1	s:[^\\p{Any}] Null	s:[^\\p{Any}] Null	s:[^\\p{Any}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:nv=5:] Remove	i:0	s:[:nv=5:] Remove	s:[:nv=5:] Null	s:[:nv=5:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:nv=5:] Remove	i:1	s:[:nv=5:] Null	s:[:nv=5:] Null	s:[:nv=5:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:name=LATIN SMALL LETTER A:] Remove	i:0	s:[:name=LATIN SMALL LETTER A:] Remove	s:[:name=LATIN SMALL LETTER A:] Null	s:[:name=LATIN SMALL LETTER A:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ b\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:name=LATIN SMALL LETTER A:] Remove	i:1	s:[:name=LATIN SMALL LETTER A:] Null	s:[:name=LATIN SMALL LETTER A:] Null	s:[:name=LATIN SMALL LETTER A:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\N{EM DASH}\\N{en dash}] Remove	i:0	s:[\\N{EM DASH}\\N{en dash}] Remove	s:[\\N{EM DASH}\\N{en dash}] Null	s:[\\N{EM DASH}\\N{en dash}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\N{EM DASH}\\N{en dash}] Remove	i:1	s:[\\N{EM DASH}\\N{en dash}] Null	s:[\\N{EM DASH}\\N{en dash}] Null	s:[\\N{EM DASH}\\N{en dash}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:\\p{Mn} Remove	i:0	s:\\p{Mn} Remove	s:\\p{Mn} Null	s:\\p{Mn} Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:\\p{Mn} Remove	i:1	s:\\p{Mn} Null	s:\\p{Mn} Null	s:\\p{Mn} Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:\\p{L} Any-Hex	i:0	s:\\p{L} Any-Hex	s:\\p{L} Hex-Any	s:\\p{L} Any-Hex	s:\\u00C4\\u0072\\u0067\\u0065\\u0072, \\u004C'\\u00E9\\u0074\\u00E9; \\u039F\\u0394\\u039F\\u03A3 \\u03A8\\u03C5\\u03C7\\u03AE \\u041F\\u0440\\u0438\\u0432\\u0435\\u0442 \\u30AB\\u30AC \\uFF76\\uFF9E \\u0061\\u0062\\\\u00750041 &#\\u007842; \\u0065́̂ 1_2-3 😀
+s:create	s:\\p{L} Any-Hex	i:1	s:\\p{L} Hex-Any	s:\\p{L} Any-Hex	s:\\p{L} Hex-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:\\P{L} Remove	i:0	s:\\P{L} Remove	s:\\P{L} Null	s:\\P{L} Null	s:ÄrgerLétéΟΔΟΣΨυχήПриветカガｶﾞabuxe
+s:create	s:\\P{L} Remove	i:1	s:\\P{L} Null	s:\\P{L} Null	s:\\P{L} Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:\\N{SPACE} Remove	i:0	s:\\N{SPACE} Remove	s:\\N{SPACE} Null	s:\\N{SPACE} Null	s:Ärger,L'été;ΟΔΟΣΨυχήПриветカガｶﾞab\\u0041&#x42;é̂1_2-3😀
+s:create	s:\\N{SPACE} Remove	i:1	s:\\N{SPACE} Null	s:\\N{SPACE} Null	s:\\N{SPACE} Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\ ] Remove	i:0	s:[\\ ] Remove	s:[\\ ] Null	s:[\\ ] Null	s:Ärger,L'été;ΟΔΟΣΨυχήПриветカガｶﾞab\\u0041&#x42;é̂1_2-3😀
+s:create	s:[\\ ] Remove	i:1	s:[\\ ] Null	s:[\\ ] Null	s:[\\ ] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[ ] Remove	i:0	s:[ ] Remove	s:[ ] Null	s:[ ] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[ ] Remove	i:1	s:[ ] Null	s:[ ] Null	s:[ ] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\u0020] Remove	i:0	s:[\\u0020] Remove	s:[\\u0020] Null	s:[\\u0020] Null	s:Ärger,L'été;ΟΔΟΣΨυχήПриветカガｶﾞab\\u0041&#x42;é̂1_2-3😀
+s:create	s:[\\u0020] Remove	i:1	s:[\\u0020] Null	s:[\\u0020] Null	s:[\\u0020] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\t\\n\\r\\ ] Remove	i:0	s:[\\t\\n\\r\\ ] Remove	s:[\\t\\n\\r\\ ] Null	s:[\\t\\n\\r\\ ] Null	s:Ärger,L'été;ΟΔΟΣΨυχήПриветカガｶﾞab\\u0041&#x42;é̂1_2-3😀
+s:create	s:[\\t\\n\\r\\ ] Remove	i:1	s:[\\t\\n\\r\\ ] Null	s:[\\t\\n\\r\\ ] Null	s:[\\t\\n\\r\\ ] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[aeiou] Remove	i:0	s:[aeiou] Remove	s:[aeiou] Null	s:[aeiou] Null	s:Ärgr, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ b\\0041 &#x42; ́̂ 1_2-3 😀
+s:create	s:[aeiou] Remove	i:1	s:[aeiou] Null	s:[aeiou] Null	s:[aeiou] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^aeiou] Remove	i:0	s:[^aeiou] Remove	s:[^aeiou] Null	s:[^aeiou] Null	s:eaue
+s:create	s:[^aeiou] Remove	i:1	s:[^aeiou] Null	s:[^aeiou] Null	s:[^aeiou] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[aeiouAEIOU] Upper	i:0	s:[aeiouAEIOU] Upper	s:[aeiouAEIOU] Lower	s:[aeiouAEIOU] Upper	s:ÄrgEr, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ Ab\\U0041 &#x42; É̂ 1_2-3 😀
+s:create	s:[aeiouAEIOU] Upper	i:1	s:[aeiouAEIOU] Lower	s:[aeiouAEIOU] Upper	s:[aeiouAEIOU] Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a b c] Upper	i:0	s:[a b c] Upper	s:[a b c] Lower	s:[a b c] Upper	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ AB\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a b c] Upper	i:1	s:[a b c] Lower	s:[a b c] Upper	s:[a b c] Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-cx-z] Upper	i:0	s:[a-cx-z] Upper	s:[a-cx-z] Lower	s:[a-cx-z] Upper	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ AB\\u0041 &#X42; é̂ 1_2-3 😀
+s:create	s:[a-cx-z] Upper	i:1	s:[a-cx-z] Lower	s:[a-cx-z] Upper	s:[a-cx-z] Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-c-] Upper	i:0	s:[a-c-] Upper	s:[a-c-] Lower	s:[a-c-] Upper	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ AB\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-c-] Upper	i:1	s:[a-c-] Lower	s:[a-c-] Upper	s:[a-c-] Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[_-] Remove	i:0	s:[_-] Remove	s:[_-] Null	s:[_-] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 123 😀
+s:create	s:[_-] Remove	i:1	s:[_-] Null	s:[_-] Null	s:[_-] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[-_] Remove	i:0	s:[-_] Remove	s:[-_] Null	s:[-_] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 123 😀
+s:create	s:[-_] Remove	i:1	s:[-_] Null	s:[-_] Null	s:[-_] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\-_.!~*'()] Remove	i:0	s:[\\-_.!~*'()] Remove	s:[\\-_.!~*'()] Null	s:[\\-_.!~*'()] Null	s:Ärger, Lété; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 123 😀
+s:create	s:[\\-_.!~*'()] Remove	i:1	s:[\\-_.!~*'()] Null	s:[\\-_.!~*'()] Null	s:[\\-_.!~*'()] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[/\\\\] Remove	i:0	s:[/\\\\] Remove	s:[/\\\\] Null	s:[/\\\\] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abu0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[/\\\\] Remove	i:1	s:[/\\\\] Null	s:[/\\\\] Null	s:[/\\\\] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\[\\]] Remove	i:0	s:[\\[\\]] Remove	s:[\\[\\]] Null	s:[\\[\\]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\[\\]] Remove	i:1	s:[\\[\\]] Null	s:[\\[\\]] Null	s:[\\[\\]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[(){}] Remove	i:0	s:[(){}] Remove	s:[(){}] Null	s:[(){}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[(){}] Remove	i:1	s:[(){}] Null	s:[(){}] Null	s:[(){}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\{\\}] Remove	i:0	s:[\\{\\}] Remove	s:[\\{\\}] Null	s:[\\{\\}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\{\\}] Remove	i:1	s:[\\{\\}] Null	s:[\\{\\}] Null	s:[\\{\\}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[.] Remove	i:0	s:[.] Remove	s:[.] Null	s:[.] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[.] Remove	i:1	s:[.] Null	s:[.] Null	s:[.] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[.,;:!?] Remove	i:0	s:[.,;:!?] Remove	s:[.,;:!?] Null	s:[.,;:!?] Null	s:Ärger L'été ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42 é̂ 1_2-3 😀
+s:create	s:[.,;:!?] Remove	i:1	s:[.,;:!?] Null	s:[.,;:!?] Null	s:[.,;:!?] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[;] Remove	i:0	s:[;] Remove	s:[;] Null	s:[;] Null	s:Ärger, L'été ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42 é̂ 1_2-3 😀
+s:create	s:[;] Remove	i:1	s:[;] Null	s:[;] Null	s:[;] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[;];Remove	i:0	s:[;];Remove	s:([;]);Null	s:!U_INVALID_ID	s:Ärger, L'été ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42 é̂ 1_2-3 😀
+s:create	s:[;];Remove	i:1	s:([;]);Null	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[$] Remove	i:0	s:[$] Remove	s:[$] Null	s:[$] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[$] Remove	i:1	s:[$] Null	s:[$] Null	s:[$] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\$] Remove	i:0	s:[\\$] Remove	s:[\\$] Null	s:[\\$] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\$] Remove	i:1	s:[\\$] Null	s:[\\$] Null	s:[\\$] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[$€£¥] Remove	i:0	s:[$€£¥] Remove	s:[$€£¥] Null	s:[$€£¥] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[$€£¥] Remove	i:1	s:[$€£¥] Null	s:[$€£¥] Null	s:[$€£¥] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[#@] Remove	i:0	s:[#@] Remove	s:[#@] Null	s:[#@] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &x42; é̂ 1_2-3 😀
+s:create	s:[#@] Remove	i:1	s:[#@] Null	s:[#@] Null	s:[#@] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[*] Remove	i:0	s:[*] Remove	s:[*] Null	s:[*] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[*] Remove	i:1	s:[*] Null	s:[*] Null	s:[*] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[%] Remove	i:0	s:[%] Remove	s:[%] Null	s:[%] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[%] Remove	i:1	s:[%] Null	s:[%] Null	s:[%] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[=] Remove	i:0	s:[=] Remove	s:[=] Null	s:[=] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[=] Remove	i:1	s:[=] Null	s:[=] Null	s:[=] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[<>] Remove	i:0	s:[<>] Remove	s:[<>] Null	s:[<>] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[<>] Remove	i:1	s:[<>] Null	s:[<>] Null	s:[<>] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[|] Remove	i:0	s:[|] Remove	s:[|] Null	s:[|] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[|] Remove	i:1	s:[|] Null	s:[|] Null	s:[|] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[~`] Remove	i:0	s:[~`] Remove	s:[~`] Null	s:[~`] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[~`] Remove	i:1	s:[~`] Null	s:[~`] Null	s:[~`] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:["] Remove	i:0	s:["] Remove	s:["] Null	s:["] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:["] Remove	i:1	s:["] Null	s:["] Null	s:["] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[+] Remove	i:0	s:[+] Remove	s:[+] Null	s:[+] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[+] Remove	i:1	s:[+] Null	s:[+] Null	s:[+] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\^] Remove	i:0	s:[\\^] Remove	s:[\\^] Null	s:[\\^] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\^] Remove	i:1	s:[\\^] Null	s:[\\^] Null	s:[\\^] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\&] Remove	i:0	s:[\\&] Remove	s:[\\&] Null	s:[\\&] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 #x42; é̂ 1_2-3 😀
+s:create	s:[\\&] Remove	i:1	s:[\\&] Null	s:[\\&] Null	s:[\\&] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[&] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[&] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[ßẞ] Upper	i:0	s:[ßẞ] Upper	s:[ßẞ] Lower	s:[ßẞ] Upper	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[ßẞ] Upper	i:1	s:[ßẞ] Lower	s:[ßẞ] Upper	s:[ßẞ] Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[äöüß] de-ASCII	i:0	s:[äöüß] de-ASCII	s:[äöüß] ASCII-de	s:[äöüß] de-ASCII	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[äöüß] de-ASCII	i:1	s:[äöüß] ASCII-de	s:[äöüß] de-ASCII	s:[äöüß] ASCII-de	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[ÄÖÜäöüß] de-ASCII; Latin-ASCII	i:0	s:[ÄÖÜäöüß] de-ASCII;Latin-ASCII	s:ASCII-Latin;[ÄÖÜäöüß] ASCII-de	s:[ÄÖÜäöüß] de-ASCII;Latin-ASCII	s:Aerger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[ÄÖÜäöüß] de-ASCII; Latin-ASCII	i:1	s:ASCII-Latin;[ÄÖÜäöüß] ASCII-de	s:[ÄÖÜäöüß] de-ASCII;Latin-ASCII	s:ASCII-Latin;[ÄÖÜäöüß] ASCII-de	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^äöüÄÖÜß] Latin-ASCII	i:0	s:[^äöüÄÖÜß] Latin-ASCII	s:[^äöüÄÖÜß] ASCII-Latin	s:[^äöüÄÖÜß] Latin-ASCII	s:Ärger, L'ete; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:[^äöüÄÖÜß] Latin-ASCII	i:1	s:[^äöüÄÖÜß] ASCII-Latin	s:[^äöüÄÖÜß] Latin-ASCII	s:[^äöüÄÖÜß] ASCII-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[{ch}{ll}] Remove	i:0	s:[{ch}{ll}] Remove	s:[{ch}{ll}] Null	s:[{ch}{ll}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[{ch}{ll}] Remove	i:1	s:[{ch}{ll}] Null	s:[{ch}{ll}] Null	s:[{ch}{ll}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[c{ch}] Remove	i:0	s:[c{ch}] Remove	s:[c{ch}] Null	s:[c{ch}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[c{ch}] Remove	i:1	s:[c{ch}] Null	s:[c{ch}] Null	s:[c{ch}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[é{e\\u0301}] Latin-ASCII	i:0	s:[é{e\\u0301}] Latin-ASCII	s:[é{e\\u0301}] ASCII-Latin	s:[é{e\\u0301}] Latin-ASCII	s:Ärger, L'ete; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[é{e\\u0301}] Latin-ASCII	i:1	s:[é{e\\u0301}] ASCII-Latin	s:[é{e\\u0301}] Latin-ASCII	s:[é{e\\u0301}] ASCII-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z]; Upper	i:0	s:[a-z];Upper	s:([a-z]);Lower	s:!U_INVALID_ID	s:ÄRGER, L'éTé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z]; Upper	i:1	s:([a-z]);Lower	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z]; NFD	i:0	s:[a-z];NFD	s:([a-z]);NFC	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z]; NFD	i:1	s:([a-z]);NFC	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Latin:]; Title	i:0	s:[:Latin:];Title	s:([:Latin:]);Lower	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ Ab\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[:Latin:]; Title	i:1	s:([:Latin:]);Lower	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Latin:]; Any-Hex	i:0	s:[:Latin:];Any-Hex	s:([:Latin:]);Hex-Any	s:!U_INVALID_ID	s:\\u00C4\\u0072\\u0067\\u0065\\u0072, \\u004C'\\u00E9\\u0074\\u00E9; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ \\u0061\\u0062\\\\u00750041 &#\\u007842; \\u0065́̂ 1_2-3 😀
+s:create	s:[:Latin:]; Any-Hex	i:1	s:([:Latin:]);Hex-Any	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abA B é̂ 1_2-3 😀
+s:create	s:[^a-z]; Remove	i:0	s:[^a-z];Remove	s:([^a-z]);Null	s:!U_INVALID_ID	s:rgertabuxe
+s:create	s:[^a-z]; Remove	i:1	s:([^a-z]);Null	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:L:]; NFD; [:Mn:] Remove; NFC	i:0	s:[:L:];NFD;[:Mn:] Remove;NFC	s:([:L:]);NFD;[:Mn:] Null;NFC	s:!U_INVALID_ID	s:Arger, L'ete; ΟΔΟΣ Ψυχη Привет カカ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:L:]; NFD; [:Mn:] Remove; NFC	i:1	s:([:L:]);NFD;[:Mn:] Null;NFC	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^[:Mn:]]; NFD	i:0	s:[^[:Mn:]];NFD	s:([^[:Mn:]]);NFC	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^[:Mn:]]; NFD	i:1	s:([^[:Mn:]]);NFC	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Latin:]; NFD; [:Mn:] Remove; NFC; Upper	i:0	s:[:Latin:];NFD;[:Mn:] Remove;NFC;Upper	s:([:Latin:]);Lower;NFD;[:Mn:] Null;NFC	s:!U_INVALID_ID	s:ARGER, L'ETE; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[:Latin:]; NFD; [:Mn:] Remove; NFC; Upper	i:1	s:([:Latin:]);Lower;NFD;[:Mn:] Null;NFC	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-m]; Upper; [N-Z] Remove	i:0	s:[a-m];Upper;[N-Z] Remove	s:([a-m]);[N-Z] Null;Lower	s:!U_INVALID_ID	s:ÄrGEr, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ AB\\u0041 &#x42; É̂ 1_2-3 😀
+s:create	s:[a-m]; Upper; [N-Z] Remove	i:1	s:([a-m]);[N-Z] Null;Lower	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-m] Upper; [n-z] Remove	i:0	s:[a-m] Upper;[n-z] Remove	s:[n-z] Null;[a-m] Lower	s:[a-m] Upper;[n-z] Null	s:ÄrGEr, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ AB\\u0041 &#x42; É̂ 1_2-3 😀
+s:create	s:[a-m] Upper; [n-z] Remove	i:1	s:[n-z] Null;[a-m] Lower	s:[a-m] Upper;[n-z] Null	s:[n-z] Null;[a-m] Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^ß]; Upper	i:0	s:[^ß];Upper	s:([^ß]);Lower	s:!U_INVALID_ID	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[^ß]; Upper	i:1	s:([^ß]);Lower	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^ß]; Latin-ASCII; Lower	i:0	s:[^ß];Latin-ASCII;Lower	s:([^ß]);Upper;ASCII-Latin	s:!U_INVALID_ID	s:arger, l'ete; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:[^ß]; Latin-ASCII; Lower	i:1	s:([^ß]);Upper;ASCII-Latin	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[:Cyrillic:]; Any-Latin; Latin-ASCII	i:0	s:[:Cyrillic:];Any-Latin;Latin-ASCII	s:([:Cyrillic:]);ASCII-Latin;Any-Null	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Privet カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Cyrillic:]; Any-Latin; Latin-ASCII	i:1	s:([:Cyrillic:]);ASCII-Latin;Any-Null	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[Σσς] Lower	i:0	s:[Σσς] Lower	s:[Σσς] Upper	s:[Σσς] Lower	s:Ärger, L'été; ΟΔΟς Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[Σσς] Lower	i:1	s:[Σσς] Upper	s:[Σσς] Lower	s:[Σσς] Upper	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[α-ω]; Title	i:0	s:[α-ω];Title	s:([α-ω]);Lower	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[α-ω]; Title	i:1	s:([α-ω]);Lower	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[А-Я]; Lower	i:0	s:[А-Я];Lower	s:([А-Я]);Upper	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[А-Я]; Lower	i:1	s:([А-Я]);Upper	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[а-я]; Cyrillic-Latin	i:0	s:[а-я];Cyrillic-Latin	s:([а-я]);Latin-Cyrillic	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Пrivet カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[а-я]; Cyrillic-Latin	i:1	s:([а-я]);Latin-Cyrillic	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ӓргер, Л'этэ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ аб\\у0041 &#кс42; э̂ 1_2-3 😀
+s:create	s:[а-яё]; Any-Latin; Upper	i:0	s:[а-яё];Any-Latin;Upper	s:([а-яё]);Lower;Any-Null	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή ПRIVET カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[а-яё]; Any-Latin; Upper	i:1	s:([а-яё]);Lower;Any-Null	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[ьъ] Remove; Cyrillic-Latin	i:0	s:[ьъ] Remove;Cyrillic-Latin	s:Latin-Cyrillic;[ьъ] Null	s:[ьъ] Null;Cyrillic-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[ьъ] Remove; Cyrillic-Latin	i:1	s:Latin-Cyrillic;[ьъ] Null	s:[ьъ] Null;Cyrillic-Latin	s:Latin-Cyrillic;[ьъ] Null	s:Ӓргер, Л'этэ; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ аб\\у0041 &#кс42; э̂ 1_2-3 😀
+s:create	s:[нк] Hangul-Latin	i:0	s:[нк] Hangul-Latin	s:[нк] Latin-Hangul	s:[нк] Hangul-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[нк] Hangul-Latin	i:1	s:[нк] Latin-Hangul	s:[нк] Hangul-Latin	s:[нк] Latin-Hangul	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[aeiou];Title	i:0	s:[aeiou];Title	s:([aeiou]);Lower	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ Ab\\U0041 &#x42; É̂ 1_2-3 😀
+s:create	s:[aeiou];Title	i:1	s:([aeiou]);Lower	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[b-z] Title	i:0	s:[b-z] Title	s:[b-z] Lower	s:[b-z] Upper	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[b-z] Title	i:1	s:[b-z] Lower	s:[b-z] Upper	s:[b-z] Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^e] Title	i:0	s:[^e] Title	s:[^e] Lower	s:[^e] Upper	s:Ärger, L'été; Οδος Ψυχή Привет カガ ｶﾞ Ab\\U0041 &#X42; é̂ 1_2-3 😀
+s:create	s:[^e] Title	i:1	s:[^e] Lower	s:[^e] Upper	s:[^e] Lower	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:^P:] Title	i:0	s:[:^P:] Title	s:[:^P:] Lower	s:[:^P:] Upper	s:Ärger, L'été; Οδος Ψυχή Привет カガ ｶﾞ Ab\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[:^P:] Title	i:1	s:[:^P:] Lower	s:[:^P:] Upper	s:[:^P:] Lower	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[ａ-ｚ] Fullwidth-Halfwidth	i:0	s:[ａ-ｚ] Fullwidth-Halfwidth	s:[ａ-ｚ] Halfwidth-Fullwidth	s:[ａ-ｚ] Fullwidth-Halfwidth	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[ａ-ｚ] Fullwidth-Halfwidth	i:1	s:[ａ-ｚ] Halfwidth-Fullwidth	s:[ａ-ｚ] Fullwidth-Halfwidth	s:[ａ-ｚ] Halfwidth-Fullwidth	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[ァ-ヴ] Katakana-Hiragana	i:0	s:[ァ-ヴ] Katakana-Hiragana	s:[ァ-ヴ] Hiragana-Katakana	s:[ァ-ヴ] Katakana-Hiragana	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет かが ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[ァ-ヴ] Katakana-Hiragana	i:1	s:[ァ-ヴ] Hiragana-Katakana	s:[ァ-ヴ] Katakana-Hiragana	s:[ァ-ヴ] Hiragana-Katakana	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[カキク]; Katakana-Latin	i:0	s:[カキク];Katakana-Latin	s:([カキク]);Latin-Katakana	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет kaガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[カキク]; Katakana-Latin	i:1	s:([カキク]);Latin-Katakana	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ア̈ルゲル、 ルエ́テ́; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ アブ\\ウ0041 &#クス42; エ́̂ 1_2-3 😀
+s:create	s:[ンア] Katakana-Latin	i:0	s:[ンア] Katakana-Latin	s:[ンア] Latin-Katakana	s:[ンア] Katakana-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[ンア] Katakana-Latin	i:1	s:[ンア] Latin-Katakana	s:[ンア] Katakana-Latin	s:[ンア] Latin-Katakana	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Latin-Katakana	i:0	s:[a-z] Latin-Katakana	s:[a-z] Katakana-Latin	s:[a-z] Latin-Katakana	s:Äルゲル, L'éテé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ アブ\\ウ0041 &#クス42; エ́̂ 1_2-3 😀
+s:create	s:[a-z] Latin-Katakana	i:1	s:[a-z] Katakana-Latin	s:[a-z] Latin-Katakana	s:[a-z] Katakana-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^aeiou] Latin-Hiragana	i:0	s:[^aeiou] Latin-Hiragana	s:[^aeiou] Hiragana-Latin	s:[^aeiou] Latin-Hiragana	s:あ̈るぐeる、 るえ́て́; οδος ψυχή привет かが が aぶ\\u0041 &#くす42; é̂ 1_2-3 😀
+s:create	s:[^aeiou] Latin-Hiragana	i:1	s:[^aeiou] Hiragana-Latin	s:[^aeiou] Latin-Hiragana	s:[^aeiou] Hiragana-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет kaga ga ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-y] Latin-Greek	i:0	s:[a-y] Latin-Greek	s:[a-y] Greek-Latin	s:[a-y] Latin-Greek	s:Äργερ, L'éτé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ἀβ\\ὐ0041 &#ξ42; ἔ̂ 1_2-3 😀
+s:create	s:[a-y] Latin-Greek	i:1	s:[a-y] Greek-Latin	s:[a-y] Latin-Greek	s:[a-y] Greek-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Latin-Cyrillic	i:0	s:[a-z] Latin-Cyrillic	s:[a-z] Cyrillic-Latin	s:[a-z] Latin-Cyrillic	s:Äргер, L'éтé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ аб\\у0041 &#кс42; е́̂ 1_2-3 😀
+s:create	s:[a-z] Latin-Cyrillic	i:1	s:[a-z] Cyrillic-Latin	s:[a-z] Latin-Cyrillic	s:[a-z] Cyrillic-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^h] Latin-Cyrillic; Upper	i:0	s:[^h] Latin-Cyrillic;Upper	s:Lower;[^h] Cyrillic-Latin	s:[^h] Latin-Cyrillic;Upper	s:ӒРГЕР, Л'ЭТЭ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ АБ\\У0041 &#КС42; Э̂ 1_2-3 😀
+s:create	s:[^h] Latin-Cyrillic; Upper	i:1	s:Lower;[^h] Cyrillic-Latin	s:[^h] Latin-Cyrillic;Upper	s:Lower;[^h] Cyrillic-Latin	s:ärger, l'été; οδος ψυχή privet カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Any-Greek	i:0	s:[a-z] Any-Greek	s:[a-z] Any-Null	s:[a-z] Any-Null	s:Äργερ, L'éτé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ἀβ\\ὐ0041 &#ξ42; ἔ̂ 1_2-3 😀
+s:create	s:[a-z] Any-Greek	i:1	s:[a-z] Any-Null	s:[a-z] Any-Null	s:[a-z] Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[s] Latin-Greek	i:0	s:[s] Latin-Greek	s:[s] Greek-Latin	s:[s] Latin-Greek	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[s] Latin-Greek	i:1	s:[s] Greek-Latin	s:[s] Latin-Greek	s:[s] Greek-Latin	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:L:] Any-Accents	i:0	s:[:L:] Any-Accents	s:[:L:] Accents-Any	s:[:L:] Any-Accents	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:L:] Any-Accents	i:1	s:[:L:] Accents-Any	s:[:L:] Any-Accents	s:[:L:] Accents-Any	s:A←"→rger, L'e←'→te←'→; ΟΔΟΣ Ψυχη←'→ Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^-] Any-Publishing	i:0	s:[^-] Any-Publishing	s:[^-] Publishing-Any	s:[^-] Any-Publishing	s:Ärger, L’été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^-] Any-Publishing	i:1	s:[^-] Publishing-Any	s:[^-] Any-Publishing	s:[^-] Publishing-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:["] Any-Publishing	i:0	s:["] Any-Publishing	s:["] Publishing-Any	s:["] Any-Publishing	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:["] Any-Publishing	i:1	s:["] Publishing-Any	s:["] Any-Publishing	s:["] Publishing-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^"] Any-Publishing	i:0	s:[^"] Any-Publishing	s:[^"] Publishing-Any	s:[^"] Any-Publishing	s:Ärger, L’été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^"] Any-Publishing	i:1	s:[^"] Publishing-Any	s:[^"] Any-Publishing	s:[^"] Publishing-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Lower()	i:0	s:Lower()	s:(Lower)	s:Lower()	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Lower()	i:1	s:(Lower)	s:Lower()	s:(Lower)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Lower)	i:0	s:(Lower)	s:Lower()	s:(Lower)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Lower)	i:1	s:Lower()	s:(Lower)	s:Lower()	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Lower (Upper)	i:0	s:[a-z] Lower(Upper)	s:Upper([a-z] Lower)	s:[a-z] Lower(Upper)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Lower (Upper)	i:1	s:Upper([a-z] Lower)	s:[a-z] Lower(Upper)	s:Upper([a-z] Lower)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Lower ([A-Z] NFD); Lower	i:0	s:[a-z] Lower([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Lower)	s:[a-z] Lower([A-Z] NFD);Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Lower ([A-Z] NFD); Lower	i:1	s:Upper;[A-Z] NFD([a-z] Lower)	s:[a-z] Lower([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Lower)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Any-Lower()	i:0	s:Any-Lower()	s:(Any-Lower)	s:Any-Lower()	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Lower()	i:1	s:(Any-Lower)	s:Any-Lower()	s:(Any-Lower)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Any-Lower)	i:0	s:(Any-Lower)	s:Any-Lower()	s:(Any-Lower)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Any-Lower)	i:1	s:Any-Lower()	s:(Any-Lower)	s:Any-Lower()	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Any-Lower (Upper)	i:0	s:[a-z] Any-Lower(Upper)	s:Upper([a-z] Any-Lower)	s:[a-z] Any-Lower(Upper)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Any-Lower (Upper)	i:1	s:Upper([a-z] Any-Lower)	s:[a-z] Any-Lower(Upper)	s:Upper([a-z] Any-Lower)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Any-Lower ([A-Z] NFD); Lower	i:0	s:[a-z] Any-Lower([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Any-Lower)	s:[a-z] Any-Lower([A-Z] NFD);Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Any-Lower ([A-Z] NFD); Lower	i:1	s:Upper;[A-Z] NFD([a-z] Any-Lower)	s:[a-z] Any-Lower([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Any-Lower)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:NFC()	i:0	s:NFC()	s:(NFC)	s:NFC()	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NFC()	i:1	s:(NFC)	s:NFC()	s:(NFC)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(NFC)	i:0	s:(NFC)	s:NFC()	s:(NFC)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(NFC)	i:1	s:NFC()	s:(NFC)	s:NFC()	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] NFC (Upper)	i:0	s:[a-z] NFC(Upper)	s:Upper([a-z] NFC)	s:[a-z] NFC(Upper)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] NFC (Upper)	i:1	s:Upper([a-z] NFC)	s:[a-z] NFC(Upper)	s:Upper([a-z] NFC)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] NFC ([A-Z] NFD); Lower	i:0	s:[a-z] NFC([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] NFC)	s:[a-z] NFC([A-Z] NFD);Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] NFC ([A-Z] NFD); Lower	i:1	s:Upper;[A-Z] NFD([a-z] NFC)	s:[a-z] NFC([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] NFC)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Any-NFKD()	i:0	s:Any-NFKD()	s:(Any-NFKD)	s:Any-NFKD()	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ガ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-NFKD()	i:1	s:(Any-NFKD)	s:Any-NFKD()	s:(Any-NFKD)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Any-NFKD)	i:0	s:(Any-NFKD)	s:Any-NFKD()	s:(Any-NFKD)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Any-NFKD)	i:1	s:Any-NFKD()	s:(Any-NFKD)	s:Any-NFKD()	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ガ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Any-NFKD (Upper)	i:0	s:[a-z] Any-NFKD(Upper)	s:Upper([a-z] Any-NFKD)	s:[a-z] Any-NFKD(Upper)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Any-NFKD (Upper)	i:1	s:Upper([a-z] Any-NFKD)	s:[a-z] Any-NFKD(Upper)	s:Upper([a-z] Any-NFKD)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Any-NFKD ([A-Z] NFD); Lower	i:0	s:[a-z] Any-NFKD([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Any-NFKD)	s:[a-z] Any-NFKD([A-Z] NFD);Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Any-NFKD ([A-Z] NFD); Lower	i:1	s:Upper;[A-Z] NFD([a-z] Any-NFKD)	s:[a-z] Any-NFKD([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Any-NFKD)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Title()	i:0	s:Title()	s:(Title)	s:Title()	s:Ärger, L'été; Οδος Ψυχή Привет カガ ｶﾞ Ab\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Title()	i:1	s:(Title)	s:Title()	s:(Title)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Title)	i:0	s:(Title)	s:Title()	s:(Title)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Title)	i:1	s:Title()	s:(Title)	s:Title()	s:Ärger, L'été; Οδος Ψυχή Привет カガ ｶﾞ Ab\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Title (Upper)	i:0	s:[a-z] Title(Upper)	s:Upper([a-z] Title)	s:[a-z] Title(Upper)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ Ab\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Title (Upper)	i:1	s:Upper([a-z] Title)	s:[a-z] Title(Upper)	s:Upper([a-z] Title)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Title ([A-Z] NFD); Lower	i:0	s:[a-z] Title([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Title)	s:[a-z] Title([A-Z] NFD);Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Title ([A-Z] NFD); Lower	i:1	s:Upper;[A-Z] NFD([a-z] Title)	s:[a-z] Title([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Title)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Hex()	i:0	s:Hex()	s:(Hex)	s:Hex()	s:\\u00C4\\u0072\\u0067\\u0065\\u0072\\u002C\\u0020\\u004C\\u0027\\u00E9\\u0074\\u00E9\\u003B\\u0020\\u039F\\u0394\\u039F\\u03A3\\u0020\\u03A8\\u03C5\\u03C7\\u03AE\\u0020\\u041F\\u0440\\u0438\\u0432\\u0435\\u0442\\u0020\\u30AB\\u30AC\\u0020\\uFF76\\uFF9E\\u0020\\u0061\\u0062\\u005C\\u0075\\u0030\\u0030\\u0034\\u0031\\u0020\\u0026\\u0023\\u0078\\u0034\\u0032\\u003B\\u0020\\u0065\\u0301\\u0302\\u0020\\u0031\\u005F\\u0032\\u002D\\u0033\\u0020\\uD83D\\uDE00
+s:create	s:Hex()	i:1	s:(Hex)	s:Hex()	s:(Hex)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Hex)	i:0	s:(Hex)	s:Hex()	s:(Hex)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Hex)	i:1	s:Hex()	s:(Hex)	s:Hex()	s:\\u00C4\\u0072\\u0067\\u0065\\u0072\\u002C\\u0020\\u004C\\u0027\\u00E9\\u0074\\u00E9\\u003B\\u0020\\u039F\\u0394\\u039F\\u03A3\\u0020\\u03A8\\u03C5\\u03C7\\u03AE\\u0020\\u041F\\u0440\\u0438\\u0432\\u0435\\u0442\\u0020\\u30AB\\u30AC\\u0020\\uFF76\\uFF9E\\u0020\\u0061\\u0062\\u005C\\u0075\\u0030\\u0030\\u0034\\u0031\\u0020\\u0026\\u0023\\u0078\\u0034\\u0032\\u003B\\u0020\\u0065\\u0301\\u0302\\u0020\\u0031\\u005F\\u0032\\u002D\\u0033\\u0020\\uD83D\\uDE00
+s:create	s:[a-z] Hex (Upper)	i:0	s:[a-z] Hex(Upper)	s:Upper([a-z] Hex)	s:[a-z] Hex(Upper)	s:Ä\\u0072\\u0067\\u0065\\u0072, L'é\\u0074é; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ \\u0061\\u0062\\\\u00750041 &#\\u007842; \\u0065́̂ 1_2-3 😀
+s:create	s:[a-z] Hex (Upper)	i:1	s:Upper([a-z] Hex)	s:[a-z] Hex(Upper)	s:Upper([a-z] Hex)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Hex ([A-Z] NFD); Lower	i:0	s:[a-z] Hex([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Hex)	s:[a-z] Hex([A-Z] NFD);Lower	s:Ä\\u0072\\u0067\\u0065\\u0072, L'é\\u0074é; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ \\u0061\\u0062\\\\u00750041 &#\\u007842; \\u0065́̂ 1_2-3 😀
+s:create	s:[a-z] Hex ([A-Z] NFD); Lower	i:1	s:Upper;[A-Z] NFD([a-z] Hex)	s:[a-z] Hex([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Hex)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Any-Hex/C()	i:0	s:Any-Hex/C()	s:(Any-Hex/C)	s:Any-Hex/C()	s:\\u00C4\\u0072\\u0067\\u0065\\u0072\\u002C\\u0020\\u004C\\u0027\\u00E9\\u0074\\u00E9\\u003B\\u0020\\u039F\\u0394\\u039F\\u03A3\\u0020\\u03A8\\u03C5\\u03C7\\u03AE\\u0020\\u041F\\u0440\\u0438\\u0432\\u0435\\u0442\\u0020\\u30AB\\u30AC\\u0020\\uFF76\\uFF9E\\u0020\\u0061\\u0062\\u005C\\u0075\\u0030\\u0030\\u0034\\u0031\\u0020\\u0026\\u0023\\u0078\\u0034\\u0032\\u003B\\u0020\\u0065\\u0301\\u0302\\u0020\\u0031\\u005F\\u0032\\u002D\\u0033\\u0020\\U0001F600
+s:create	s:Any-Hex/C()	i:1	s:(Any-Hex/C)	s:Any-Hex/C()	s:(Any-Hex/C)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Any-Hex/C)	i:0	s:(Any-Hex/C)	s:Any-Hex/C()	s:(Any-Hex/C)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Any-Hex/C)	i:1	s:Any-Hex/C()	s:(Any-Hex/C)	s:Any-Hex/C()	s:\\u00C4\\u0072\\u0067\\u0065\\u0072\\u002C\\u0020\\u004C\\u0027\\u00E9\\u0074\\u00E9\\u003B\\u0020\\u039F\\u0394\\u039F\\u03A3\\u0020\\u03A8\\u03C5\\u03C7\\u03AE\\u0020\\u041F\\u0440\\u0438\\u0432\\u0435\\u0442\\u0020\\u30AB\\u30AC\\u0020\\uFF76\\uFF9E\\u0020\\u0061\\u0062\\u005C\\u0075\\u0030\\u0030\\u0034\\u0031\\u0020\\u0026\\u0023\\u0078\\u0034\\u0032\\u003B\\u0020\\u0065\\u0301\\u0302\\u0020\\u0031\\u005F\\u0032\\u002D\\u0033\\u0020\\U0001F600
+s:create	s:[a-z] Any-Hex/C (Upper)	i:0	s:[a-z] Any-Hex/C(Upper)	s:Upper([a-z] Any-Hex/C)	s:[a-z] Any-Hex/C(Upper)	s:Ä\\u0072\\u0067\\u0065\\u0072, L'é\\u0074é; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ \\u0061\\u0062\\\\u00750041 &#\\u007842; \\u0065́̂ 1_2-3 😀
+s:create	s:[a-z] Any-Hex/C (Upper)	i:1	s:Upper([a-z] Any-Hex/C)	s:[a-z] Any-Hex/C(Upper)	s:Upper([a-z] Any-Hex/C)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Any-Hex/C ([A-Z] NFD); Lower	i:0	s:[a-z] Any-Hex/C([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Any-Hex/C)	s:[a-z] Any-Hex/C([A-Z] NFD);Lower	s:Ä\\u0072\\u0067\\u0065\\u0072, L'é\\u0074é; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ \\u0061\\u0062\\\\u00750041 &#\\u007842; \\u0065́̂ 1_2-3 😀
+s:create	s:[a-z] Any-Hex/C ([A-Z] NFD); Lower	i:1	s:Upper;[A-Z] NFD([a-z] Any-Hex/C)	s:[a-z] Any-Hex/C([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Any-Hex/C)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Hex-Any()	i:0	s:Hex-Any()	s:(Hex-Any)	s:Hex-Any()	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abA B é̂ 1_2-3 😀
+s:create	s:Hex-Any()	i:1	s:(Hex-Any)	s:Hex-Any()	s:(Hex-Any)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Hex-Any)	i:0	s:(Hex-Any)	s:Hex-Any()	s:(Hex-Any)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Hex-Any)	i:1	s:Hex-Any()	s:(Hex-Any)	s:Hex-Any()	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abA B é̂ 1_2-3 😀
+s:create	s:[a-z] Hex-Any (Upper)	i:0	s:[a-z] Hex-Any(Upper)	s:Upper([a-z] Hex-Any)	s:[a-z] Hex-Any(Upper)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Hex-Any (Upper)	i:1	s:Upper([a-z] Hex-Any)	s:[a-z] Hex-Any(Upper)	s:Upper([a-z] Hex-Any)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Hex-Any ([A-Z] NFD); Lower	i:0	s:[a-z] Hex-Any([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Hex-Any)	s:[a-z] Hex-Any([A-Z] NFD);Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Hex-Any ([A-Z] NFD); Lower	i:1	s:Upper;[A-Z] NFD([a-z] Hex-Any)	s:[a-z] Hex-Any([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Hex-Any)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Null()	i:0	s:Null()	s:(Null)	s:Null()	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Null()	i:1	s:(Null)	s:Null()	s:(Null)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Null)	i:0	s:(Null)	s:Null()	s:(Null)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Null)	i:1	s:Null()	s:(Null)	s:Null()	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Null (Upper)	i:0	s:[a-z] Null(Upper)	s:Upper([a-z] Null)	s:[a-z] Null(Upper)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Null (Upper)	i:1	s:Upper([a-z] Null)	s:[a-z] Null(Upper)	s:Upper([a-z] Null)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Null ([A-Z] NFD); Lower	i:0	s:[a-z] Null([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Null)	s:[a-z] Null([A-Z] NFD);Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Null ([A-Z] NFD); Lower	i:1	s:Upper;[A-Z] NFD([a-z] Null)	s:[a-z] Null([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Null)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Remove()	i:0	s:Remove()	s:(Remove)	s:Remove()	s:
+s:create	s:Remove()	i:1	s:(Remove)	s:Remove()	s:(Remove)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Remove)	i:0	s:(Remove)	s:Remove()	s:(Remove)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Remove)	i:1	s:Remove()	s:(Remove)	s:Remove()	s:
+s:create	s:[a-z] Remove (Upper)	i:0	s:[a-z] Remove(Upper)	s:Upper([a-z] Remove)	s:[a-z] Remove(Upper)	s:Ä, L'éé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ \\0041 &#42; ́̂ 1_2-3 😀
+s:create	s:[a-z] Remove (Upper)	i:1	s:Upper([a-z] Remove)	s:[a-z] Remove(Upper)	s:Upper([a-z] Remove)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Remove ([A-Z] NFD); Lower	i:0	s:[a-z] Remove([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Remove)	s:[a-z] Remove([A-Z] NFD);Lower	s:Ä, L'éé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ \\0041 &#42; ́̂ 1_2-3 😀
+s:create	s:[a-z] Remove ([A-Z] NFD); Lower	i:1	s:Upper;[A-Z] NFD([a-z] Remove)	s:[a-z] Remove([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Remove)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Latin-ASCII()	i:0	s:Latin-ASCII()	s:(Latin-ASCII)	s:Latin-ASCII()	s:Arger, L'ete; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:Latin-ASCII()	i:1	s:(Latin-ASCII)	s:Latin-ASCII()	s:(Latin-ASCII)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Latin-ASCII)	i:0	s:(Latin-ASCII)	s:Latin-ASCII()	s:(Latin-ASCII)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Latin-ASCII)	i:1	s:Latin-ASCII()	s:(Latin-ASCII)	s:Latin-ASCII()	s:Arger, L'ete; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:[a-z] Latin-ASCII (Upper)	i:0	s:[a-z] Latin-ASCII(Upper)	s:Upper([a-z] Latin-ASCII)	s:[a-z] Latin-ASCII(Upper)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Latin-ASCII (Upper)	i:1	s:Upper([a-z] Latin-ASCII)	s:[a-z] Latin-ASCII(Upper)	s:Upper([a-z] Latin-ASCII)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Latin-ASCII ([A-Z] NFD); Lower	i:0	s:[a-z] Latin-ASCII([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Latin-ASCII)	s:[a-z] Latin-ASCII([A-Z] NFD);Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Latin-ASCII ([A-Z] NFD); Lower	i:1	s:Upper;[A-Z] NFD([a-z] Latin-ASCII)	s:[a-z] Latin-ASCII([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Latin-ASCII)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Any-Latin (Upper)	i:0	s:[a-z] Any-Latin(Upper)	s:Upper([a-z] Any-Latin)	s:[a-z] Any-Latin(Upper)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Any-Latin (Upper)	i:1	s:Upper([a-z] Any-Latin)	s:[a-z] Any-Latin(Upper)	s:Upper([a-z] Any-Latin)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Any-Latin ([A-Z] NFD); Lower	i:0	s:[a-z] Any-Latin([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Any-Latin)	s:[a-z] Any-Latin([A-Z] NFD);Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Any-Latin ([A-Z] NFD); Lower	i:1	s:Upper;[A-Z] NFD([a-z] Any-Latin)	s:[a-z] Any-Latin([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Any-Latin)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Greek-Latin/UNGEGN()	i:0	s:Greek-Latin/UNGEGN()	s:(Greek-Latin/UNGEGN)	s:Greek-Latin/UNGEGN()	s:Ärger, L'été? ODOS Psychí̱ Привет カガ ｶﾞ ab\\u0041 &#x42? é́ 1_2-3 😀
+s:create	s:Greek-Latin/UNGEGN()	i:1	s:(Greek-Latin/UNGEGN)	s:Greek-Latin/UNGEGN()	s:(Greek-Latin/UNGEGN)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Greek-Latin/UNGEGN)	i:0	s:(Greek-Latin/UNGEGN)	s:Greek-Latin/UNGEGN()	s:(Greek-Latin/UNGEGN)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Greek-Latin/UNGEGN)	i:1	s:Greek-Latin/UNGEGN()	s:(Greek-Latin/UNGEGN)	s:Greek-Latin/UNGEGN()	s:Ärger, L'été? ODOS Psychí̱ Привет カガ ｶﾞ ab\\u0041 &#x42? é́ 1_2-3 😀
+s:create	s:[a-z] Greek-Latin/UNGEGN (Upper)	i:0	s:[a-z] Greek-Latin/UNGEGN(Upper)	s:Upper([a-z] Greek-Latin/UNGEGN)	s:[a-z] Greek-Latin/UNGEGN(Upper)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Greek-Latin/UNGEGN (Upper)	i:1	s:Upper([a-z] Greek-Latin/UNGEGN)	s:[a-z] Greek-Latin/UNGEGN(Upper)	s:Upper([a-z] Greek-Latin/UNGEGN)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Greek-Latin/UNGEGN ([A-Z] NFD); Lower	i:0	s:[a-z] Greek-Latin/UNGEGN([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Greek-Latin/UNGEGN)	s:[a-z] Greek-Latin/UNGEGN([A-Z] NFD);Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Greek-Latin/UNGEGN ([A-Z] NFD); Lower	i:1	s:Upper;[A-Z] NFD([a-z] Greek-Latin/UNGEGN)	s:[a-z] Greek-Latin/UNGEGN([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Greek-Latin/UNGEGN)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Publishing()	i:0	s:Publishing()	s:(Publishing)	s:Publishing()	s:Ärger, L’été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Publishing()	i:1	s:(Publishing)	s:Publishing()	s:(Publishing)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Publishing)	i:0	s:(Publishing)	s:Publishing()	s:(Publishing)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Publishing)	i:1	s:Publishing()	s:(Publishing)	s:Publishing()	s:Ärger, L’été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Publishing (Upper)	i:0	s:[a-z] Publishing(Upper)	s:Upper([a-z] Publishing)	s:[a-z] Publishing(Upper)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Publishing (Upper)	i:1	s:Upper([a-z] Publishing)	s:[a-z] Publishing(Upper)	s:Upper([a-z] Publishing)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z] Publishing ([A-Z] NFD); Lower	i:0	s:[a-z] Publishing([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Publishing)	s:[a-z] Publishing([A-Z] NFD);Lower	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z] Publishing ([A-Z] NFD); Lower	i:1	s:Upper;[A-Z] NFD([a-z] Publishing)	s:[a-z] Publishing([A-Z] NFD);Lower	s:Upper;[A-Z] NFD([a-z] Publishing)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:[a-z]; Lower; ([A-Z])	i:0	s:[a-z];Lower([A-Z]);	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z]; Lower; ([A-Z])	i:1	s:[A-Z];([a-z]);Upper	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z]; Lower; ([A-Z]);	i:0	s:[a-z];Lower([A-Z]);	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z]; Lower; ([A-Z]);	i:1	s:[A-Z];([a-z]);Upper	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Lower; ([A-Z]);	i:0	s:Lower([A-Z]);	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Lower; ([A-Z]);	i:1	s:[A-Z];Upper	s:([A-Z]);Lower	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NFD (NFC)	i:0	s:NFD(NFC)	s:NFC(NFD)	s:NFD(NFC)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NFD (NFC)	i:1	s:NFC(NFD)	s:NFD(NFC)	s:NFC(NFD)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NFD (NFC); [:Mn:] Remove; NFC (NFD)	i:0	s:NFD(NFC);[:Mn:] Remove;NFC(NFD)	s:NFD(NFC);[:Mn:] Null;NFC(NFD)	s:NFD(NFC);[:Mn:] Null;NFC(NFD)	s:Arger, L'ete; ΟΔΟΣ Ψυχη Привет カカ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:NFD (NFC); [:Mn:] Remove; NFC (NFD)	i:1	s:NFD(NFC);[:Mn:] Null;NFC(NFD)	s:NFD(NFC);[:Mn:] Null;NFC(NFD)	s:NFD(NFC);[:Mn:] Null;NFC(NFD)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:([a-z] Upper)	i:0	s:([a-z] Upper)	s:[a-z] Upper()	s:([a-z] Upper)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:([a-z] Upper)	i:1	s:[a-z] Upper()	s:([a-z] Upper)	s:[a-z] Upper()	s:ÄRGER, L'éTé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:(Upper); (Lower)	i:0	s:(Upper);(Lower)	s:Lower();Upper()	s:(Upper);(Lower)	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Upper); (Lower)	i:1	s:Lower();Upper()	s:(Upper);(Lower)	s:Lower();Upper()	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Upper; (Lower)	i:0	s:Upper;(Lower)	s:Lower();Lower	s:Upper;(Lower)	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Upper; (Lower)	i:1	s:Lower();Lower	s:Upper;(Lower)	s:Lower();Lower	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Lower ( [a-z] Upper )	i:0	s:Lower([a-z] Upper)	s:[a-z] Upper(Lower)	s:Lower([a-z] Upper)	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Lower ( [a-z] Upper )	i:1	s:[a-z] Upper(Lower)	s:Lower([a-z] Upper)	s:[a-z] Upper(Lower)	s:ÄRGER, L'éTé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Lower([a-z]Upper)	i:0	s:Lower([a-z]Upper)	s:[a-z]Upper(Lower)	s:Lower([a-z]Upper)	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Lower([a-z]Upper)	i:1	s:[a-z]Upper(Lower)	s:Lower([a-z]Upper)	s:[a-z]Upper(Lower)	s:ÄRGER, L'éTé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:()	i:0	s:()	s:()	s:()	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:()	i:1	s:()	s:()	s:()	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:();Upper	i:0	s:();Upper	s:Lower;()	s:();Upper	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:();Upper	i:1	s:Lower;()	s:();Upper	s:Lower;()	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Upper;()	i:0	s:Upper;()	s:();Lower	s:Upper;()	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Upper;()	i:1	s:();Lower	s:Upper;()	s:();Lower	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a](Upper)	i:0	s:!U_INVALID_ID
+s:create	s:[a](Upper)	i:1	s:!U_INVALID_ID
+s:create	s:Any-Latin; Latin-ASCII; [^A-Za-z0-9_ remove	i:0	s:!U_INVALID_ID
+s:create	s:Any-Latin; Latin-ASCII; [^A-Za-z0-9_ remove	i:1	s:!U_INVALID_ID
+s:create	s:Any-Latin; Latin-ASCII; ^A-Za-z0-9_] remove	i:0	s:!U_INVALID_ID
+s:create	s:Any-Latin; Latin-ASCII; ^A-Za-z0-9_] remove	i:1	s:!U_INVALID_ID
+s:create	s:Any-Latin, Latin-ASCII	i:0	s:!U_INVALID_ID
+s:create	s:Any-Latin, Latin-ASCII	i:1	s:!U_INVALID_ID
+s:create	s:Any-Latin Latin-ASCII	i:0	s:!U_INVALID_ID
+s:create	s:Any-Latin Latin-ASCII	i:1	s:!U_INVALID_ID
+s:create	s:Any-Latin;; Latin-ASCII	i:0	s:!U_INVALID_ID
+s:create	s:Any-Latin;; Latin-ASCII	i:1	s:!U_INVALID_ID
+s:create	s:;Any-Latin	i:0	s:!U_INVALID_ID
+s:create	s:;Any-Latin	i:1	s:!U_INVALID_ID
+s:create	s:Any-Latin; ;	i:0	s:!U_INVALID_ID
+s:create	s:Any-Latin; ;	i:1	s:!U_INVALID_ID
+s:create	s:Any-Latin; Latin_ASCII	i:0	s:!U_INVALID_ID
+s:create	s:Any-Latin; Latin_ASCII	i:1	s:!U_INVALID_ID
+s:create	s:Any_Latin	i:0	s:!U_INVALID_ID
+s:create	s:Any_Latin	i:1	s:!U_INVALID_ID
+s:create	s:AnyLatin	i:0	s:!U_INVALID_ID
+s:create	s:AnyLatin	i:1	s:!U_INVALID_ID
+s:create	s:Latin-ASCII; Foo	i:0	s:!U_INVALID_ID
+s:create	s:Latin-ASCII; Foo	i:1	s:!U_INVALID_ID
+s:create	s:Foo	i:0	s:!U_INVALID_ID
+s:create	s:Foo	i:1	s:!U_INVALID_ID
+s:create	s:Foo-Bar	i:0	s:!U_INVALID_ID
+s:create	s:Foo-Bar	i:1	s:!U_INVALID_ID
+s:create	s:Any-Foo	i:0	s:!U_INVALID_ID
+s:create	s:Any-Foo	i:1	s:!U_INVALID_ID
+s:create	s:Latin-Foo	i:0	s:!U_INVALID_ID
+s:create	s:Latin-Foo	i:1	s:!U_INVALID_ID
+s:create	s:Lower;Uper	i:0	s:!U_INVALID_ID
+s:create	s:Lower;Uper	i:1	s:!U_INVALID_ID
+s:create	s:utf8	i:0	s:!U_INVALID_ID
+s:create	s:utf8	i:1	s:!U_INVALID_ID
+s:create	s:UTF-8	i:0	s:!U_INVALID_ID
+s:create	s:UTF-8	i:1	s:!U_INVALID_ID
+s:create	s:ASCII//TRANSLIT	i:0	s:!U_INVALID_ID
+s:create	s:ASCII//TRANSLIT	i:1	s:!U_INVALID_ID
+s:create	s:ascii	i:0	s:ascii	s:ascii-Any	s:Any-ascii	s:Arger, L'ete; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:ascii	i:1	s:ascii-Any	s:Any-ascii	s:ascii-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[a-z]	i:0	s:!U_INVALID_ID
+s:create	s:[a-z]	i:1	s:!U_INVALID_ID
+s:create	s:[a-z];	i:0	s:!U_INVALID_ID
+s:create	s:[a-z];	i:1	s:!U_INVALID_ID
+s:create	s:[z-a] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[z-a] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[a--z] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[a--z] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[a-z Remove	i:0	s:!U_INVALID_ID
+s:create	s:[a-z Remove	i:1	s:!U_INVALID_ID
+s:create	s:a-z] Remove	i:0	s:!U_INVALID_ID
+s:create	s:a-z] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[[a-z] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[[a-z] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[a-z]] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[a-z]] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[:Nonspacing Mark] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[:Nonspacing Mark] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[Nonspacing Mark:] Remove	i:0	s:[Nonspacing Mark:] Remove	s:[Nonspacing Mark:] Null	s:[Nonspacing Mark:] Null	s:Äe, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ b\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[Nonspacing Mark:] Remove	i:1	s:[Nonspacing Mark:] Null	s:[Nonspacing Mark:] Null	s:[Nonspacing Mark:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[: Nonspacing Mark :] Remove	i:0	s:[: Nonspacing Mark :] Remove	s:[: Nonspacing Mark :] Null	s:[: Nonspacing Mark :] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:[: Nonspacing Mark :] Remove	i:1	s:[: Nonspacing Mark :] Null	s:[: Nonspacing Mark :] Null	s:[: Nonspacing Mark :] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Non Spacing Marks:] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[:Non Spacing Marks:] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[:NonspacingMark:] Remove	i:0	s:[:NonspacingMark:] Remove	s:[:NonspacingMark:] Null	s:[:NonspacingMark:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:[:NonspacingMark:] Remove	i:1	s:[:NonspacingMark:] Null	s:[:NonspacingMark:] Null	s:[:NonspacingMark:] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[:Bogus:] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[:Bogus:] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[\\p{Bogus}] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[\\p{Bogus}] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[\\p{Lu] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[\\p{Lu] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[\\pL] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[\\pL] Remove	i:1	s:!U_INVALID_ID
+s:create	s:\\pL Remove	i:0	s:!U_INVALID_ID
+s:create	s:\\pL Remove	i:1	s:!U_INVALID_ID
+s:create	s:[^\\w] Remove	i:0	s:[^\\w] Remove	s:[^\\w] Null	s:[^\\w] Null	s:
+s:create	s:[^\\w] Remove	i:1	s:[^\\w] Null	s:[^\\w] Null	s:[^\\w] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\W] Remove	i:0	s:[\\W] Remove	s:[\\W] Null	s:[\\W] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\W] Remove	i:1	s:[\\W] Null	s:[\\W] Null	s:[\\W] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^\\w\\s-] Remove	i:0	s:[^\\w\\s-] Remove	s:[^\\w\\s-] Null	s:[^\\w\\s-] Null	s:-
+s:create	s:[^\\w\\s-] Remove	i:1	s:[^\\w\\s-] Null	s:[^\\w\\s-] Null	s:[^\\w\\s-] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:alpha:]|[:digit:]] Remove	i:0	s:[[:alpha:]|[:digit:]] Remove	s:[[:alpha:]|[:digit:]] Null	s:[[:alpha:]|[:digit:]] Null	s:, ';      \\ &#; ́̂ _- 😀
+s:create	s:[[:alpha:]|[:digit:]] Remove	i:1	s:[[:alpha:]|[:digit:]] Null	s:[[:alpha:]|[:digit:]] Null	s:[[:alpha:]|[:digit:]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:alpha:]+[:digit:]] Remove	i:0	s:[[:alpha:]+[:digit:]] Remove	s:[[:alpha:]+[:digit:]] Null	s:[[:alpha:]+[:digit:]] Null	s:, ';      \\ &#; ́̂ _- 😀
+s:create	s:[[:alpha:]+[:digit:]] Remove	i:1	s:[[:alpha:]+[:digit:]] Null	s:[[:alpha:]+[:digit:]] Null	s:[[:alpha:]+[:digit:]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[:alpha:][:digit:]]+ Remove	i:0	s:!U_INVALID_ID
+s:create	s:[[:alpha:][:digit:]]+ Remove	i:1	s:!U_INVALID_ID
+s:create	s:[a-z]+ Remove	i:0	s:!U_INVALID_ID
+s:create	s:[a-z]+ Remove	i:1	s:!U_INVALID_ID
+s:create	s:[a-z]* Upper	i:0	s:!U_INVALID_ID
+s:create	s:[a-z]* Upper	i:1	s:!U_INVALID_ID
+s:create	s:[a-z][0-9] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[a-z][0-9] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[^] Remove	i:0	s:[^] Remove	s:[^] Null	s:[^] Null	s:
+s:create	s:[^] Remove	i:1	s:[^] Null	s:[^] Null	s:[^] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[^^] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[^^] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[a^b] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[a^b] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[a&b] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[a&b] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[[a-z]&[a-f]&[b-z]] Remove	i:0	s:[[a-z]&[a-f]&[b-z]] Remove	s:[[a-z]&[a-f]&[b-z]] Null	s:[[a-z]&[a-f]&[b-z]] Null	s:Ärgr, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ a\\u0041 &#x42; ́̂ 1_2-3 😀
+s:create	s:[[a-z]&[a-f]&[b-z]] Remove	i:1	s:[[a-z]&[a-f]&[b-z]] Null	s:[[a-z]&[a-f]&[b-z]] Null	s:[[a-z]&[a-f]&[b-z]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[a-z]&[^aeiou]] Remove	i:0	s:[[a-z]&[^aeiou]] Remove	s:[[a-z]&[^aeiou]] Null	s:[[a-z]&[^aeiou]] Null	s:Äe, L'éé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ a\\u0041 &#42; é̂ 1_2-3 😀
+s:create	s:[[a-z]&[^aeiou]] Remove	i:1	s:[[a-z]&[^aeiou]] Null	s:[[a-z]&[^aeiou]] Null	s:[[a-z]&[^aeiou]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[a-z]-[aeiou]-[x-z]] Remove	i:0	s:[[a-z]-[aeiou]-[x-z]] Remove	s:[[a-z]-[aeiou]-[x-z]] Null	s:[[a-z]-[aeiou]-[x-z]] Null	s:Äe, L'éé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ a\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[a-z]-[aeiou]-[x-z]] Remove	i:1	s:[[a-z]-[aeiou]-[x-z]] Null	s:[[a-z]-[aeiou]-[x-z]] Null	s:[[a-z]-[aeiou]-[x-z]] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[[a-z]-aeiou] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[[a-z]-aeiou] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[[a-z]&aeiou] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[[a-z]&aeiou] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[\\u12] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[\\u12] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[\\xZZ] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[\\xZZ] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[\\x{110000}] Remove	i:0	s:!U_INVALID_ID
+s:create	s:[\\x{110000}] Remove	i:1	s:!U_INVALID_ID
+s:create	s:[\\uD800] Remove	i:0	s:[\\uD800] Remove	s:[\\uD800] Null	s:[\\uD800] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\uD800] Remove	i:1	s:[\\uD800] Null	s:[\\uD800] Null	s:[\\uD800] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\uD83D] Remove	i:0	s:[\\uD83D] Remove	s:[\\uD83D] Null	s:[\\uD83D] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\uD83D] Remove	i:1	s:[\\uD83D] Null	s:[\\uD83D] Null	s:[\\uD83D] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\uDE00] Remove	i:0	s:[\\uDE00] Remove	s:[\\uDE00] Null	s:[\\uDE00] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\uDE00] Remove	i:1	s:[\\uDE00] Null	s:[\\uDE00] Null	s:[\\uDE00] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\ud83d\\ude00] Remove	i:0	s:[\\ud83d\\ude00] Remove	s:[\\ud83d\\ude00] Null	s:[\\ud83d\\ude00] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 
+s:create	s:[\\ud83d\\ude00] Remove	i:1	s:[\\ud83d\\ude00] Null	s:[\\ud83d\\ude00] Null	s:[\\ud83d\\ude00] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\U0001F600-\\U0001F64F] Remove	i:0	s:[\\U0001F600-\\U0001F64F] Remove	s:[\\U0001F600-\\U0001F64F] Null	s:[\\U0001F600-\\U0001F64F] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 
+s:create	s:[\\U0001F600-\\U0001F64F] Remove	i:1	s:[\\U0001F600-\\U0001F64F] Null	s:[\\U0001F600-\\U0001F64F] Null	s:[\\U0001F600-\\U0001F64F] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[\\x{1F600}-\\x{1F64F}] Remove	i:0	s:[\\x{1F600}-\\x{1F64F}] Remove	s:[\\x{1F600}-\\x{1F64F}] Null	s:[\\x{1F600}-\\x{1F64F}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 
+s:create	s:[\\x{1F600}-\\x{1F64F}] Remove	i:1	s:[\\x{1F600}-\\x{1F64F}] Null	s:[\\x{1F600}-\\x{1F64F}] Null	s:[\\x{1F600}-\\x{1F64F}] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[😀-🙏] Remove	i:0	s:[😀-🙏] Remove	s:[😀-🙏] Null	s:[😀-🙏] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 
+s:create	s:[😀-🙏] Remove	i:1	s:[😀-🙏] Null	s:[😀-🙏] Null	s:[😀-🙏] Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:[😀😁] Any-Hex	i:0	s:[😀😁] Any-Hex	s:[😀😁] Hex-Any	s:[😀😁] Any-Hex	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 \\uD83D\\uDE00
+s:create	s:[😀😁] Any-Hex	i:1	s:[😀😁] Hex-Any	s:[😀😁] Any-Hex	s:[😀😁] Hex-Any	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Upper(	i:0	s:!U_INVALID_ID
+s:create	s:Upper(	i:1	s:!U_INVALID_ID
+s:create	s:Upper)	i:0	s:!U_INVALID_ID
+s:create	s:Upper)	i:1	s:!U_INVALID_ID
+s:create	s:Upper;(	i:0	s:Upper	s:Lower	s:Upper	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Upper;(	i:1	s:Lower	s:Upper	s:Lower	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Upper	i:0	s:!U_INVALID_ID
+s:create	s:(Upper	i:1	s:!U_INVALID_ID
+s:create	s:Upper()()	i:0	s:!U_INVALID_ID
+s:create	s:Upper()()	i:1	s:!U_INVALID_ID
+s:create	s:Upper(Lower)Title	i:0	s:!U_INVALID_ID
+s:create	s:Upper(Lower)Title	i:1	s:!U_INVALID_ID
+s:create	s:Upper(Foo)	i:0	s:Upper(Foo)	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:Upper(Foo)	i:1	s:!U_INVALID_ID
+s:create	s:Foo(Upper)	i:0	s:!U_INVALID_ID
+s:create	s:Foo(Upper)	i:1	s:Upper(Foo)	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:(Foo)	i:0	s:(Foo)	s:!U_INVALID_ID	s:!U_INVALID_ID	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:(Foo)	i:1	s:!U_INVALID_ID
+s:create	s:[a](b)	i:0	s:!U_INVALID_ID
+s:create	s:[a](b)	i:1	s:!U_INVALID_ID
+s:create	s:/	i:0	s:!U_INVALID_ID
+s:create	s:/	i:1	s:!U_INVALID_ID
+s:create	s:-	i:0	s:!U_INVALID_ID
+s:create	s:-	i:1	s:!U_INVALID_ID
+s:create	s:/BGN	i:0	s:!U_INVALID_ID
+s:create	s:/BGN	i:1	s:!U_INVALID_ID
+s:create	s:Latin/BGN	i:0	s:!U_INVALID_ID
+s:create	s:Latin/BGN	i:1	s:!U_INVALID_ID
+s:create	s:Upper/Foo	i:0	s:!U_INVALID_ID
+s:create	s:Upper/Foo	i:1	s:!U_INVALID_ID
+s:create	s:Latin-ASCII/Foo	i:0	s:Latin-ASCII/Foo	s:ASCII-Latin/Foo	s:Latin-ASCII/Foo	s:Arger, L'ete; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:create	s:Latin-ASCII/Foo	i:1	s:ASCII-Latin/Foo	s:Latin-ASCII/Foo	s:ASCII-Latin/Foo	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:x-Latin	i:0	s:!U_INVALID_ID
+s:create	s:x-Latin	i:1	s:!U_INVALID_ID
+s:create	s:Any-Latin-ASCII	i:0	s:!U_INVALID_ID
+s:create	s:Any-Latin-ASCII	i:1	s:!U_INVALID_ID
+s:create	s:Any-Latin/BGN	i:0	s:!U_INVALID_ID
+s:create	s:Any-Latin/BGN	i:1	s:!U_INVALID_ID
+s:create	s:Null	i:0	s:Null	s:Null	s:Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Null	i:1	s:Null	s:Null	s:Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:null	i:0	s:null	s:Null	s:Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:null	i:1	s:Null	s:Null	s:Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Null	i:0	s:Any-Null	s:Any-Null	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:Any-Null	i:1	s:Any-Null	s:Any-Null	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NULL; NULL	i:0	s:NULL;NULL	s:Null;Null	s:Null;Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:NULL; NULL	i:1	s:Null;Null	s:Null;Null	s:Null;Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s: 	i:0	s:!U_INVALID_ID
+s:create	s: 	i:1	s:!U_INVALID_ID
+s:create	s:	i:0	s:!U_INVALID_ID
+s:create	s:	i:1	s:!U_INVALID_ID
+s:create	s:Any-Latin; # comment	i:0	s:!U_INVALID_ID
+s:create	s:Any-Latin; # comment	i:1	s:!U_INVALID_ID
+s:create	s:$a = b;	i:0	s:!U_INVALID_ID
+s:create	s:$a = b;	i:1	s:!U_INVALID_ID
+s:create	s:a > b;	i:0	s:!U_INVALID_ID
+s:create	s:a > b;	i:1	s:!U_INVALID_ID
+s:create	s:::Lower;	i:0	s:!U_INVALID_ID
+s:create	s:::Lower;	i:1	s:!U_INVALID_ID
+s:create	s:az-Upper	i:0	s:az-Upper	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:az-Upper	i:1	s:!U_INVALID_ID
+s:create	s:lt-Lower	i:0	s:lt-Lower	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:create	s:lt-Lower	i:1	s:!U_INVALID_ID
+s:create	s:el-Upper	i:0	s:el-Upper	s:!U_INVALID_ID	s:!U_INVALID_ID	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΗ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:create	s:el-Upper	i:1	s:!U_INVALID_ID
+s:rules	s:a <> b;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ bb\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a <> b;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ aa\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::Upper;	i:0	s:RulesTransPHP	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:rules	s:::Upper;	i:1	s:RulesTransPHP	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[a-z];::Upper;	i:0	s:RulesTransPHP	s:ÄRGER, L'éTé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:rules	s:::[a-z];::Upper;	i:1	s:RulesTransPHP	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[a-z] Upper; ::Lower();	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[a-z] Upper; ::Lower();	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::Upper(Lower);	i:0	s:RulesTransPHP	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:rules	s:::Upper(Lower);	i:1	s:RulesTransPHP	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::(Lower);	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::(Lower);	i:1	s:RulesTransPHP	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[a-z]; a > b; z > y;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ bb\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[a-z]; a > b; z > y;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:$x = [\\u0061]; $x > q;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ qb\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:$x = [\\u0061]; $x > q;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:$x = [\\u0061-\\u0063 \\x{7a}]; $x > q;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ qq\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:$x = [\\u0061-\\u0063 \\x{7a}]; $x > q;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[:Nonspacing Mark:] > ;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:rules	s:[:Nonspacing Mark:] > ;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:$l=[:Latin:]; [$l-[a]] > z;	i:0	s:RulesTransPHP	s:zzzzz, z'zzz; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ az\\z0041 &#z42; ź̂ 1_2-3 😀
+s:rules	s:$l=[:Latin:]; [$l-[a]] > z;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[[:L:]-[a]] > z;	i:0	s:RulesTransPHP	s:zzzzz, z'zzz; zzzz zzzz zzzzzz zz zz az\\z0041 &#z42; ź̂ 1_2-3 😀
+s:rules	s:[[:L:]-[a]] > z;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:\\p{Lu} > U;	i:0	s:RulesTransPHP	s:Urger, U'été; UUUU Uυχή Uривет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:\\p{Lu} > U;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[^\\u0061] > ';';	i:0	s:RulesTransPHP	s:;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;a;;;;;;;;;;;;;;;;;;;;;;;;;;
+s:rules	s:[^\\u0061] > ';';	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[\\x{61}\\x{62}] > c;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ cc\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[\\x{61}\\x{62}] > c;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::NFD; [:Mn:] > ; ::NFC;	i:0	s:RulesTransPHP	s:Arger, L'ete; ΟΔΟΣ Ψυχη Привет カカ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:rules	s:::NFD; [:Mn:] > ; ::NFC;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::NFD; ::[:Nonspacing Mark:] Remove; ::NFC;	i:0	s:RulesTransPHP	s:Arger, L'ete; ΟΔΟΣ Ψυχη Привет カカ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:rules	s:::NFD; ::[:Nonspacing Mark:] Remove; ::NFC;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[:Latin:]; ::NFD; ::Lower;	i:0	s:RulesTransPHP	s:ärger, l'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[:Latin:]; ::NFD; ::Lower;	i:1	s:RulesTransPHP	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:rules	s:a > b; ::[b] Upper;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ BB\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > b; ::[b] Upper;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[;a] Upper;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ Ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[;a] Upper;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:# c\n::Upper; # d;\n ::[A];	i:0	s:refused
+s:rules	s:# c\n::Upper; # d;\n ::[A];	i:1	s:RulesTransPHP	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::Upper; ::([a]);	i:0	s:RulesTransPHP	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:rules	s:::Upper; ::([a]);	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[a];::[b];	i:0	s:refused
+s:rules	s:::[a];::[b];	i:1	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[a-c] } x > y;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[a-c] } x > y;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[a$] > q;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ qb\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[a$] > q;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[z-a] > b;	i:0	s:refused
+s:rules	s:[z-a] > b;	i:1	s:refused
+s:rules	s:[:Foo:] > b;	i:0	s:refused
+s:rules	s:[:Foo:] > b;	i:1	s:refused
+s:rules	s:::[ab;	i:0	s:refused
+s:rules	s:::[ab;	i:1	s:refused
+s:rules	s:::Foo;	i:0	s:refused
+s:rules	s:::Foo;	i:1	s:refused
+s:rules	s:::Latin-ASCII; ::Lower; [^[:L:][:N:]]+ > '-';	i:0	s:RulesTransPHP	s:arger-l-ete-οδος-ψυχή-привет-カガ-ｶﾞ-ab-u0041-x42-e-1-2-3-
+s:rules	s:::Latin-ASCII; ::Lower; [^[:L:][:N:]]+ > '-';	i:1	s:RulesTransPHP	s:ÄRGER, L'ÉTÉ; ΟΔΟΣ ΨΥΧΉ ПРИВЕТ カガ ｶﾞ AB\\U0041 &#X42; É̂ 1_2-3 😀
+s:rules	s:ä > ae; ö > oe; ü > ue; ß > ss; Ä > Ae; Ö > Oe; Ü > Ue; ::Latin-ASCII;	i:0	s:RulesTransPHP	s:Aerger, L'ete; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; e 1_2-3 😀
+s:rules	s:ä > ae; ö > oe; ü > ue; ß > ss; Ä > Ae; Ö > Oe; Ü > Ue; ::Latin-ASCII;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:ä <> ae; ::NFC;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:ä <> ae; ::NFC;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[a-z] ; a > b;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ bb\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[a-z] ; a > b;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[\\u0061-c]; [a-z] > x;	i:0	s:RulesTransPHP	s:Äxxxx, L'éxé; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ xx\\x0041 &#x42; x́̂ 1_2-3 😀
+s:rules	s:::[\\u0061-c]; [a-z] > x;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[:P:] > ' '; [:Z:]+ > ' ';	i:0	s:RulesTransPHP	s:Ärger  L été  ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab u0041   x42  é̂ 1 2 3 😀
+s:rules	s:[:P:] > ' '; [:Z:]+ > ' ';	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[\\p{P}\\p{S}] > ;	i:0	s:RulesTransPHP	s:Ärger Lété ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abu0041 x42 é̂ 123 
+s:rules	s:[\\p{P}\\p{S}] > ;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[[:P:]-[-]] > ;	i:0	s:RulesTransPHP	s:Ärger Lété ΟΔΟΣ Ψυχή Привет カガ ｶﾞ abu0041 x42 é̂ 12-3 😀
+s:rules	s:[[:P:]-[-]] > ;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[^\\p{ASCII}] > ;	i:0	s:RulesTransPHP	s:rger, L't;      ab\\u0041 &#x42; e 1_2-3 
+s:rules	s:[^\\p{ASCII}] > ;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[^\\x00-\\x7f] > '?';	i:0	s:RulesTransPHP	s:?rger, L'?t?; ???? ???? ?????? ?? ?? ab\\u0041 &#x42; e?? 1_2-3 ?
+s:rules	s:[^\\x00-\\x7f] > '?';	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:$v = [aeiou]; $c = [[a-z]-$v]; $c } $v > X;	i:0	s:RulesTransPHP	s:ÄrXer, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:$v = [aeiou]; $c = [[a-z]-$v]; $c } $v > X;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:$v = [aeiou]; $v { l } $v > L;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:$v = [aeiou]; $v { l } $v > L;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:^ a > A;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:^ a > A;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:c $ > K;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:c $ > K;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:([a-c]) > $1 $1;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ aabb\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:([a-c]) > $1 $1;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:([:Lu:]) > &Any-Lower($1);	i:0	s:RulesTransPHP	s:ärger, l'été; οδοσ ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:([:Lu:]) > &Any-Lower($1);	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:([^a-z]) > &Any-Hex($1);	i:0	s:RulesTransPHP	s:\\u00C4rger\\u002C\\u0020\\u004C\\u0027\\u00E9t\\u00E9\\u003B\\u0020\\u039F\\u0394\\u039F\\u03A3\\u0020\\u03A8\\u03C5\\u03C7\\u03AE\\u0020\\u041F\\u0440\\u0438\\u0432\\u0435\\u0442\\u0020\\u30AB\\u30AC\\u0020\\uFF76\\uFF9E\\u0020ab\\u005Cu\\u0030\\u0030\\u0034\\u0031\\u0020\\u0026\\u0023x\\u0034\\u0032\\u003B\\u0020e\\u0301\\u0302\\u0020\\u0031\\u005F\\u0032\\u002D\\u0033\\u0020\\uD83D\\uDE00
+s:rules	s:([^a-z]) > &Any-Hex($1);	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[a b] > X;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ XX\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[a b] > X;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[\\ ] > _;	i:0	s:refused
+s:rules	s:[\\ ] > _;	i:1	s:refused
+s:rules	s:[:White_Space:] > _;	i:0	s:refused
+s:rules	s:[:White_Space:] > _;	i:1	s:refused
+s:rules	s:[{ab}c] > X;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ X\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[{ab}c] > X;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[é] > e; [É] > E;	i:0	s:RulesTransPHP	s:Ärger, L'ete; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[é] > e; [É] > E;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[é É] > X;	i:0	s:RulesTransPHP	s:Ärger, L'XtX; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[é É] > X;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:\\u00e9 > e;	i:0	s:RulesTransPHP	s:Ärger, L'ete; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:\\u00e9 > e;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:\\x{e9} > e;	i:0	s:RulesTransPHP	s:Ärger, L'ete; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:\\x{e9} > e;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[\\u00e9\\u00c9] > e;	i:0	s:RulesTransPHP	s:Ärger, L'ete; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[\\u00e9\\u00c9] > e;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > b	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ bb\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > b	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:; ;	i:0	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:; ;	i:1	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:	i:0	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:	i:1	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:# nothing	i:0	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:# nothing	i:1	s:Any-Null	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a b c > d	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a b c > d	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > b > c;	i:0	s:refused
+s:rules	s:a > b > c;	i:1	s:refused
+s:rules	s:a = b;	i:0	s:refused
+s:rules	s:a = b;	i:1	s:refused
+s:rules	s:[a > b;	i:0	s:refused
+s:rules	s:[a > b;	i:1	s:refused
+s:rules	s:(a > b;	i:0	s:refused
+s:rules	s:(a > b;	i:1	s:refused
+s:rules	s:::Lower	i:0	s:refused
+s:rules	s:::Lower	i:1	s:refused
+s:rules	s:::Lower;::	i:0	s:refused
+s:rules	s:::Lower;::	i:1	s:refused
+s:rules	s:::[a-z] Foo;	i:0	s:refused
+s:rules	s:::[a-z] Foo;	i:1	s:refused
+s:rules	s:[] > x;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[] > x;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[^] > x;	i:0	s:RulesTransPHP	s:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+s:rules	s:[^] > x;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[:Greek:] > g; [:^Greek:] > n;	i:0	s:RulesTransPHP	s:nnnnnnnnnnnnnnggggnggggnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+s:rules	s:[:Greek:] > g; [:^Greek:] > n;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[:Script=Latin:] > l;	i:0	s:RulesTransPHP	s:lllll, l'lll; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ll\\l0041 &#l42; ĺ̂ 1_2-3 😀
+s:rules	s:[:Script=Latin:] > l;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[[:Latin:]&[:Lu:]] > U;	i:0	s:RulesTransPHP	s:Urger, U'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:[[:Latin:]&[:Lu:]] > U;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:'[a]' > q;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:'[a]' > q;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:\\[ > q;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:\\[ > q;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[:Lu:] Lower; ::[c] Any-Hex;	i:0	s:RulesTransPHP	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::[:Lu:] Lower; ::[c] Any-Hex;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::Upper; a > b; ::Lower;	i:0	s:RulesTransPHP	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::Upper; a > b; ::Lower;	i:1	s:RulesTransPHP	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:::NFKD; [\\u0300-\\u036f] > ;	i:0	s:RulesTransPHP	s:Arger, L'ete; ΟΔΟΣ Ψυχη Привет カガ ガ ab\\u0041 &#x42; e 1_2-3 😀
+s:rules	s:::NFKD; [\\u0300-\\u036f] > ;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ガ ab\\u0041 &#x42; é̂ 1_2-3 😀
