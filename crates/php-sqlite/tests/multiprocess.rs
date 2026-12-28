@@ -376,3 +376,35 @@ $d->exec('CREATE TABLE t(a, b); INSERT INTO t WITH RECURSIVE r(x) AS (SELECT 1 U
     assert_eq!(out, "3000 ok");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `SQLite3::backup()` of a file while another process writes to it: each copy
+/// has whole transactions, and everything that was committed before it.
+#[test]
+fn backup_beside_a_writer_is_whole() {
+    let dir = temp_dir("backup");
+    let script = r#"<?php
+$f = $argv[1] . '/a.db';
+$d = new SQLite3($f);
+$d->busyTimeout(60000);
+$d->exec('CREATE TABLE t(i, b); CREATE TABLE c(v); INSERT INTO c VALUES (0)');
+$write = '$d = new SQLite3($argv[1]); $d->busyTimeout(60000); $d->enableExceptions(true); for ($i = 1; $i <= 600; $i++) $d->exec("BEGIN IMMEDIATE; INSERT INTO t VALUES ($i, zeroblob(700)); UPDATE c SET v = $i; COMMIT");';
+$writer = proc_open([PHP_BINARY, '-n', '-r', $write, $f], [], $pipes);
+[$copies, $bad, $last] = [0, 0, 0];
+do {
+    $running = proc_get_status($writer)['running'];
+    @unlink("$f.copy");
+    $to = new SQLite3("$f.copy");
+    if (!$d->backup($to)) { echo 'backup: ', $d->lastErrorMsg(), "\n"; break; }
+    ["a" => $rows, "b" => $count] = $to->querySingle('SELECT (SELECT count(*) FROM t) AS a, (SELECT v FROM c) AS b', true);
+    $to->close();
+    $copies++;
+    $bad += $rows !== $count || $rows < $last;
+    $last = $rows;
+} while ($running);
+echo "bad: $bad, the last has $last, several: ", $copies > 3 ? 'yes' : "no, $copies", "\n";
+"#;
+    let (ok, stdout, stderr) = run_php(&dir, script);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout, "bad: 0, the last has 600, several: yes\n");
+}
