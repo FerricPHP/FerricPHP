@@ -1104,7 +1104,7 @@ fn register_handler(
                 inputCtxt: ptr::null_mut(),
                 outputCtxt: ptr::null_mut(),
                 ctxtDtor: None,
-                flags: 0,
+                flags: XML_HANDLER_STATIC,
             },
         );
     }
@@ -1229,7 +1229,9 @@ pub(crate) fn clone_encoding_handler_for_find(
                 inputCtxt: (*src).inputCtxt,
                 outputCtxt: (*src).outputCtxt,
                 ctxtDtor: (*src).ctxtDtor,
-                flags: (*src).flags,
+                // The clone is caller-owned and must be released by
+                // xmlCharEncCloseFunc, whereas the registry entry stays static.
+                flags: (*src).flags & !XML_HANDLER_STATIC,
             },
         );
     }
@@ -1298,6 +1300,12 @@ pub(crate) fn xmlFindCharEncodingHandler_owned(
 pub(crate) fn add_encoding_handler(handler: *mut _xmlCharEncodingHandler) -> c_int {
     if handler.is_null() {
         return -1;
+    }
+    // Registry entries live for the process lifetime and must never be freed
+    // by xmlCharEncCloseFunc when a caller or failed output-buffer factory
+    // closes a borrowed registry handler.
+    unsafe {
+        (*handler).flags |= XML_HANDLER_STATIC;
     }
 
     let mut handlers = ENCODING_HANDLERS.write();
@@ -2684,4 +2692,65 @@ pub(crate) fn xmlGetCharEncodingHandler(enc: c_int) -> *mut c_void {
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::libxml2::abi::exports_xml2::xmlCharEncCloseFunc;
+    use std::ffi::CString;
+
+    #[test]
+    fn closing_registry_handlers_does_not_uaf_or_corrupt_registry() {
+        let encodings = [
+            "UTF-8",
+            "ISO-8859-1",
+            "windows-1252",
+            "US-ASCII",
+            "UTF-16",
+            "UTF-16LE",
+            "UTF-16BE",
+            "Shift_JIS",
+            "EUC-JP",
+            "ISO-8859-2",
+        ];
+        for enc in encodings {
+            let c_enc = CString::new(enc).unwrap();
+            for _ in 0..3 {
+                let reg = xmlFindCharEncodingHandler(c_enc.as_ptr());
+                assert!(!reg.is_null(), "missing registry handler for {enc}");
+                unsafe {
+                    assert_ne!(
+                        (*reg).flags & XML_HANDLER_STATIC,
+                        0,
+                        "registry handler for {enc} must be XML_HANDLER_STATIC"
+                    );
+                }
+                // Closing a borrowed registry handler must be a safe no-op.
+                assert_eq!(xmlCharEncCloseFunc(reg as *mut c_void), 0);
+
+                // Owned lookup returns a non-static clone for non-UTF-8 encodings
+                // (and the static entry for UTF-8) that closes cleanly without
+                // disturbing the registry.
+                let owned = xmlFindCharEncodingHandler_owned(c_enc.as_ptr() as *const xmlChar);
+                assert!(!owned.is_null(), "missing owned handler for {enc}");
+                if enc != "UTF-8" {
+                    assert_ne!(owned, reg);
+                    unsafe {
+                        assert_eq!(
+                            (*owned).flags & XML_HANDLER_STATIC,
+                            0,
+                            "owned clone for {enc} must not be marked static"
+                        );
+                    }
+                }
+                assert_eq!(xmlCharEncCloseFunc(owned as *mut c_void), 0);
+            }
+            // Subsequent lookup still resolves a valid name.
+            let again = xmlFindCharEncodingHandler(c_enc.as_ptr());
+            assert!(!again.is_null());
+            let name = unsafe { CStr::from_ptr((*again).name).to_str().unwrap() };
+            assert!(!name.is_empty(), "corrupted name for {enc}");
+        }
+    }
+}
 
