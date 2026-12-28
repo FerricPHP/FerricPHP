@@ -8735,6 +8735,25 @@ impl ZArray {
         }
     }
 
+    /// The block's address as a pointer ([`Obj::as_raw`](crate::Obj::as_raw)),
+    /// for an array that is counted.
+    #[inline]
+    #[must_use]
+    pub fn as_raw(&self) -> NonNull<()> {
+        self.0.cast()
+    }
+
+    /// Sets `GC_INFO` of an array that is in no root buffer: the cycle
+    /// collector keeps the array's node number there while it looks at the
+    /// graph ([`GC_NODE`](crate::ref_roots::GC_NODE)), and puts the 0 back.
+    #[inline]
+    pub fn set_gc_info(&self, info: u32) {
+        if !self.is_uncounted() {
+            // SAFETY: the block lives while a handle does.
+            unsafe { ZArray::set_block_mark(self.box_ptr(), info) };
+        }
+    }
+
     /// The block, as the root buffer records it.
     #[inline(always)]
     pub(crate) fn block(&self) -> *const ArrBox {

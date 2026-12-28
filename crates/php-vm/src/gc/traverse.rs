@@ -173,35 +173,13 @@ pub(crate) fn root_frame(f: &Frame) {
 /// never offered to the collector once a run had seen it alive: a callback
 /// (`function () use ($parser)`) kept in a registry and dropped later.
 pub(crate) fn root_native_state(state: &dyn Any) {
-    // The traversal runs without the registry's lock held (it registers
-    // nothing): a thread's snapshot of the table is read, so an object with
-    // native state freed costs no atomic read-modify-write.
-    let t = state.type_id();
-    let run = |f: &TraverseFn| {
-        let mut v = GcVisitor {
+    traverse(
+        state,
+        &mut GcVisitor {
             graph: None,
             from: super::graph::NONE,
-        };
-        f(state, &mut v);
-    };
-    // (A type without a traversal is absent from the snapshot as well: the
-    // locked read is for a snapshot that cannot be used only.)
-    if with_snapshot(t, |f| {
-        if let Some(f) = f {
-            run(f);
-        }
-    })
-    .is_some()
-    {
-        return;
-    }
-    if let Some(reg) = REGISTRY.get() {
-        if let Ok(r) = reg.read() {
-            if let Some(f) = r.get(&t) {
-                run(f);
-            }
-        }
-    }
+        },
+    );
 }
 
 /// [`root_native_state`] of a closure's state, the commonest native state
@@ -349,11 +327,33 @@ fn insert<T: Any>(f: fn(&T, &mut GcVisitor<'_>), replace: bool) {
     GENERATION.fetch_add(1, Ordering::Release);
 }
 
-pub(super) fn lookup(t: TypeId) -> Option<TraverseFn> {
-    if let Some(r) = with_snapshot(t, |f| f.cloned()) {
-        return r;
+/// Reports what `state` owns to `v`, with the traversal registered for its
+/// type, if there is one. A closure's (the commonest by far) is called
+/// directly.
+///
+/// The traversal runs without the registry's lock held (it registers
+/// nothing): a thread's snapshot of the table is read, so an object with
+/// native state costs no atomic read-modify-write.
+pub(super) fn traverse(state: &dyn Any, v: &mut GcVisitor<'_>) {
+    if let Some(c) = state.downcast_ref::<ClosureData>() {
+        return c.gc_traverse(v);
     }
-    REGISTRY.get()?.read().ok().and_then(|r| r.get(&t).cloned())
+    let t = state.type_id();
+    let run = |f: Option<&TraverseFn>| {
+        if let Some(f) = f {
+            f(state, v);
+        }
+    };
+    if with_snapshot(t, run).is_some() {
+        return;
+    }
+    // (A type without a traversal is absent from the snapshot as well: the
+    // locked read is for a snapshot that cannot be used only.)
+    if let Some(r) = REGISTRY.get().and_then(|reg| reg.read().ok()) {
+        if let Some(f) = r.get(&t) {
+            f(state, v);
+        }
+    }
 }
 
 /// Whether native state of this type is traversed (and hence dropped when

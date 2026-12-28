@@ -318,6 +318,20 @@ impl PhpRef {
         self.inner().gc.set(mark);
     }
 
+    /// The block's address as a pointer ([`Obj::as_raw`](crate::Obj::as_raw)).
+    #[inline]
+    #[must_use]
+    pub fn as_raw(&self) -> NonNull<()> {
+        self.0.cast()
+    }
+
+    /// Sets `GC_INFO` of a reference that is in no root buffer
+    /// ([`ZArray::set_gc_info`](crate::ZArray::set_gc_info)).
+    #[inline]
+    pub fn set_gc_info(&self, info: u32) {
+        self.set_gc_mark(info);
+    }
+
     /// The block, as the root buffer records it.
     #[inline(always)]
     pub(crate) fn block(&self) -> *const RefBox {

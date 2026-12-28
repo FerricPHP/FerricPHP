@@ -99,6 +99,13 @@ impl Hot {
     }
 }
 
+/// The bit of an array's or a reference's `GC_INFO` that says that the rest
+/// of it is no slot of a root buffer but the block's number in the graph of
+/// the collection that is running (slots stay below it: php-src's buffer
+/// has `GC_MAX_BUF_SIZE`, as many, at most). The collector sets it on
+/// blocks that are in no buffer, and clears it before anything is released.
+pub const GC_NODE: u32 = 1 << 30;
+
 /// The two root buffers, and the positions all roots share.
 struct Buffers {
     refs: Roots<RefBox>,
