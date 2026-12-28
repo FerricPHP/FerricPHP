@@ -2508,13 +2508,41 @@ fn remove_unused_tshm(tshm: &Path) {
     }
 }
 
+/// Empties the `.tshm` file `tshm` if nobody has the database open. A process
+/// that was killed leaves in it what it knew of the log, and the engine goes by
+/// that where it is newer than the log itself. It is out of date when `SQLite`
+/// or a copy wrote to the database since, or the file is another one that got the
+/// number of the old one. The first who opens a database finds out from the log
+/// alone what is in it, as in `SQLite`.
+///
+/// It isn't removed: whoever opens the database at the same time may have it
+/// open already, and finds it empty then.
+fn forget_log_state(tshm: &Path) {
+    if !MULTIPROCESS_WAL || !tshm.exists() {
+        return;
+    }
+    let Ok(io) = tc::PlatformIO::new() else {
+        return;
+    };
+    let Ok(f) = io.open_file(&tshm.to_string_lossy(), tc::OpenFlags::NoLock, false) else {
+        return;
+    };
+    let kind = shared_wal_lock_kind();
+    if let Ok(true) = f.shared_wal_try_lock_byte(0, true, kind) {
+        let _ = f.shared_wal_set_len(0);
+        let _ = f.shared_wal_unlock_byte(0, kind);
+    }
+}
+
 /// The engine database `sqlite3_open_v2()` opens for `target` (made
-/// read-only when its file or directory is).
+/// read-only when its file or directory is). `first`: this process doesn't
+/// have the file open.
 fn open_engine(
     target: &mut Target,
     flags: i32,
     state: &Arc<FileState>,
     multiprocess: bool,
+    first: bool,
 ) -> Result<Arc<tc::Database>, OpenError> {
     let dialect: Arc<dyn tc::dialect::Dialect> = Arc::new(dialect::PhpDialect::new());
     if let Some(shared) = &target.shared {
@@ -2572,6 +2600,14 @@ fn open_engine(
             }
             opened
         };
+        if let Some(tshm) = tshm_file.as_deref().filter(|_| first) {
+            if target.readonly {
+                // A reader does without, but not with an empty one.
+                remove_unused_tshm(tshm);
+            } else {
+                forget_log_state(tshm);
+            }
+        }
         let mut res = try_open(target.readonly, multiprocess);
         if multiprocess {
             // Two processes opening simultaneously can briefly collide on
@@ -2676,6 +2712,7 @@ impl Connection {
             flags,
             &state,
             MULTIPROCESS_WAL && kind == DbKind::File,
+            open.is_none(),
         ) {
             Ok(db) => db,
             Err(OpenError {
@@ -2691,7 +2728,7 @@ impl Connection {
                     shared: None,
                     readonly: false,
                 };
-                open_engine(&mut mem, 0, &state, false)?
+                open_engine(&mut mem, 0, &state, false, true)?
             }
             Err(err) => return Err(err),
         };
@@ -7577,6 +7614,39 @@ mod tests {
         }
         assert_eq!(db.errcode(), SQLITE_DONE, "{sql}");
         rows.join(" ")
+    }
+
+    /// What a process knew of the log when it was killed is no part of another
+    /// database that got the number of its file.
+    #[test]
+    fn what_a_killed_process_knew_of_the_log_is_forgotten() {
+        let name = format!("php_sqlite_left_{}.db", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let name = path.to_string_lossy().into_owned();
+        let open = |flags| Connection::open(name.as_bytes(), flags).expect("open");
+        let run = |db: &Rc<Connection>, sql: &str| assert_eq!(db.exec(sql.as_bytes()), Ok(()));
+        let old = open(0x6);
+        run(&old, "pragma page_size = 1024; create table old(a)");
+        run(&old, "begin; insert into old values(1)");
+        let tshm = disk::tshm_path(&path).expect("a name");
+        let left = std::fs::read(&tshm).expect("a file");
+        run(&old, "rollback");
+        drop(old);
+        std::fs::write(&path, b"").expect("emptied");
+        std::fs::write(&tshm, &left).expect("left");
+
+        let new = open(0x6);
+        run(&new, "pragma page_size = 4096; create table t(a)");
+        run(&new, "insert into t values(1), (2)");
+        drop(new);
+        // Nor of one that is only read.
+        std::fs::write(&tshm, &left).expect("left");
+        let read = open(SQLITE_OPEN_READONLY);
+        assert_eq!(rows_of(&read, "select a from t"), "1 2");
+        assert_eq!(rows_of(&read, "pragma integrity_check"), "ok");
+        drop(read);
+        let _ = std::fs::remove_file(&path);
+        assert!(!tshm.exists());
     }
 
     /// The file is `SQLite`'s: two indexes of `t` and the key of `w`, a table

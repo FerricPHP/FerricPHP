@@ -54,6 +54,7 @@ gaps! {
     case_sensitive_like,
     functions_replace_builtins,
     removed_file,
+    killed_process,
     attach_read_only,
     auto_vacuum_kept,
     persistent_beside_another,

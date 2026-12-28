@@ -1,0 +1,80 @@
+delete, 0 commits, 1024 then 4096, empty
+  written: [1,11,6000] ok
+delete, 0 commits, 1024 then 4096, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+delete, 5 commits, 1024 then 4096, empty
+  written: [1,11,6000] ok
+delete, 5 commits, 1024 then 4096, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+delete, 0 commits, 4096 then 1024, empty
+  written: [1,11,6000] ok
+delete, 0 commits, 4096 then 1024, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+delete, 5 commits, 4096 then 1024, empty
+  written: [1,11,6000] ok
+delete, 5 commits, 4096 then 1024, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+delete, 0 commits, 4096 then 4096, empty
+  written: [1,11,6000] ok
+delete, 0 commits, 4096 then 4096, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+delete, 5 commits, 4096 then 4096, empty
+  written: [1,11,6000] ok
+delete, 5 commits, 4096 then 4096, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+delete, 0 commits, 512 then 65536, empty
+  written: [1,11,6000] ok
+delete, 0 commits, 512 then 65536, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+delete, 5 commits, 512 then 65536, empty
+  written: [1,11,6000] ok
+delete, 5 commits, 512 then 65536, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+wal, 0 commits, 1024 then 4096, empty
+  written: [1,11,6000] ok
+wal, 0 commits, 1024 then 4096, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+wal, 5 commits, 1024 then 4096, empty
+  written: [1,11,6000] ok
+wal, 5 commits, 1024 then 4096, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+wal, 0 commits, 4096 then 1024, empty
+  written: [1,11,6000] ok
+wal, 0 commits, 4096 then 1024, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+wal, 5 commits, 4096 then 1024, empty
+  written: [1,11,6000] ok
+wal, 5 commits, 4096 then 1024, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+wal, 0 commits, 4096 then 4096, empty
+  written: [1,11,6000] ok
+wal, 0 commits, 4096 then 4096, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+wal, 5 commits, 4096 then 4096, empty
+  written: [1,11,6000] ok
+wal, 5 commits, 4096 then 4096, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+wal, 0 commits, 512 then 65536, empty
+  written: [1,11,6000] ok
+wal, 0 commits, 512 then 65536, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
+wal, 5 commits, 512 then 65536, empty
+  written: [1,11,6000] ok
+wal, 5 commits, 512 then 65536, copy
+  read: [2,3,2806] ok
+  written: [3,16,8806] ok
