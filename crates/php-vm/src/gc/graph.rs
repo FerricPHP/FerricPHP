@@ -97,6 +97,12 @@ impl Node {
         }
     }
 
+    /// Whether this is an object.
+    #[inline]
+    fn is_obj(self) -> bool {
+        self.0.addr().get() & KIND == OBJ
+    }
+
     /// Whether this is a reference.
     #[inline]
     fn is_ref(self) -> bool {
@@ -107,6 +113,12 @@ impl Node {
 /// [`Graph::marks`]: must be considered live whatever the counts say
 /// (contents could not be enumerated).
 const PINNED: u32 = 2;
+/// [`Graph::marks`] of garbage, once the graph is analysed: visited by
+/// [`Graph::white_order`].
+const SEEN: u32 = 1;
+/// [`Graph::marks`] of garbage, once the graph is analysed: a root in the
+/// buffer (a pinned node is live).
+const ROOT: u32 = PINNED;
 /// [`Graph::marks`]: scanned black.
 const LIVE: u32 = 4;
 /// [`Graph::marks`]: one reference from a candidate node (or the pass);
@@ -235,11 +247,7 @@ impl Graph {
     /// The edges of node `i` (none once they are dropped).
     #[inline]
     fn edges_of(&self, i: usize) -> &[u32] {
-        let range = match (self.starts.get(i), self.starts.get(i + 1)) {
-            (Some(&s), Some(&e)) => s as usize..e as usize,
-            _ => 0..0,
-        };
-        self.edges.get(range).unwrap_or_default()
+        edges_in(&self.starts, &self.edges, i)
     }
 
     /// The leaf arrays node `i` holds (none once the edges are dropped).
@@ -259,11 +267,24 @@ impl Graph {
         Some(i)
     }
 
-    /// [`Graph::add_root`] of an object handle the pass holds.
-    pub fn add_root_obj(&mut self, o: &Obj) -> Option<u32> {
-        let i = self.intern_obj(o)?;
-        self.held(i);
-        Some(i)
+    /// Adds the `n` object roots, given by their blocks and handles in slot
+    /// order, to the empty graph: the root in slot `i` is node `i`. The
+    /// buffer holds them weakly and the pass takes no handle of them, so
+    /// all their references are the program's.
+    ///
+    /// # Safety
+    /// The blocks are those of live objects of the VM's, each given once.
+    pub unsafe fn add_root_objs(
+        &mut self,
+        n: usize,
+        roots: impl Iterator<Item = (NonNull<()>, u32)>,
+    ) {
+        self.nodes.reserve(n);
+        self.marks.reserve(n);
+        self.starts.reserve(n + 1);
+        for (p, h) in roots {
+            self.push_obj(p, h);
+        }
     }
 
     /// [`Graph::add_root`] of an array handle the pass holds.
@@ -649,12 +670,7 @@ impl Graph {
     fn spread(&mut self, work: &mut Vec<u32>) -> usize {
         let mut found = 0;
         while let Some(i) = work.pop() {
-            let i = i as usize;
-            let (Some(&start), Some(&end)) = (self.starts.get(i), self.starts.get(i + 1)) else {
-                continue;
-            };
-            let edges = self.edges.get(start as usize..end as usize);
-            for &t in edges.unwrap_or_default() {
+            for &t in edges_in(&self.starts, &self.edges, i as usize) {
                 // (A leaf's number is past every node.)
                 let Some(mark) = self.marks.get_mut(t as usize) else {
                     continue;
@@ -688,19 +704,101 @@ impl Graph {
         self.edges_of(i as usize)
             .iter()
             .map(move |&t| if t & LEAF != 0 { base + (t & !LEAF) } else { t })
-            .chain(self.cond_values_of(i).iter().map(|&(_, v)| v))
+            .chain(values_in(&self.cond_values, i).iter().map(|&(_, v)| v))
     }
 
-    /// The `WeakMap` values node `i` holds or keys.
-    #[inline]
-    fn cond_values_of(&self, i: u32) -> &[(u32, u32)] {
-        if self.cond_values.is_empty() {
-            return &[];
+    /// The order in which `gc_collect_white` adds garbage to the root
+    /// buffer after the garbage roots (`roots`, in slot order): walking
+    /// from each root in turn, a node is added when visited, its first
+    /// unvisited garbage child is visited next and the others are stacked
+    /// (popped last first); references take no slot. Garbage no object root
+    /// reaches (held by a root array or reference) follows, walked the same
+    /// way.
+    ///
+    /// Only the objects of it unless `all`: the arrays' places matter to
+    /// the destructor phase alone.
+    pub fn white_order(&mut self, roots: &[u32], all: bool) -> Vec<u32> {
+        let nodes = u32::try_from(self.nodes.len()).unwrap_or(LEAF);
+        for &r in roots {
+            self.marks[r as usize] |= ROOT;
         }
-        let from = self.cond_values.partition_point(|&(node, _)| node < i);
-        let past = self.cond_values.partition_point(|&(node, _)| node <= i);
-        &self.cond_values[from..past]
+        let mut added = Vec::new();
+        let mut stack: Vec<u32> = Vec::new();
+        for start in roots.iter().copied().chain(0..nodes) {
+            let mark = &mut self.marks[start as usize];
+            if *mark & (LIVE | SEEN) != 0 {
+                continue;
+            }
+            *mark |= SEEN;
+            let mut x = start;
+            loop {
+                let i = x as usize;
+                let adds = match self.nodes.get(i) {
+                    Some(_) if self.marks[i] & ROOT != 0 => false,
+                    Some(n) if all => !n.is_ref(),
+                    Some(n) => n.is_obj(),
+                    None => true,
+                };
+                if adds {
+                    added.push(x);
+                }
+                let (mut next, mut first) = (None, true);
+                let values = values_in(&self.cond_values, x).iter().map(|&(_, v)| v);
+                let edges = edges_in(&self.starts, &self.edges, i).iter().copied();
+                for t in edges.chain(values) {
+                    let child = if t & LEAF == 0 {
+                        let mark = &mut self.marks[t as usize];
+                        if *mark & (LIVE | SEEN) != 0 {
+                            continue;
+                        }
+                        *mark |= SEEN;
+                        t
+                    } else if all {
+                        nodes + (t & !LEAF)
+                    } else {
+                        // Visited next if it is the first (the others are
+                        // stacked then), it leads nowhere.
+                        first = false;
+                        continue;
+                    };
+                    if first {
+                        next = Some(child);
+                        first = false;
+                    } else {
+                        stack.push(child);
+                    }
+                }
+                match next.or_else(|| stack.pop()) {
+                    Some(c) => x = c,
+                    None => break,
+                }
+            }
+        }
+        added
     }
+}
+
+/// The edges of node `i` ([`Graph::starts`]): none for a leaf's id, or once
+/// they are dropped.
+#[inline]
+fn edges_in<'a>(starts: &[u32], edges: &'a [u32], i: usize) -> &'a [u32] {
+    let range = match (starts.get(i), starts.get(i + 1)) {
+        (Some(&start), Some(&end)) => start as usize..end as usize,
+        _ => 0..0,
+    };
+    edges.get(range).unwrap_or_default()
+}
+
+/// The entries of node `i` in [`Graph::cond_values`]: the `WeakMap` values
+/// it holds or keys.
+#[inline]
+fn values_in(cond_values: &[(u32, u32)], i: u32) -> &[(u32, u32)] {
+    if cond_values.is_empty() {
+        return &[];
+    }
+    let from = cond_values.partition_point(|&(node, _)| node < i);
+    let past = cond_values.partition_point(|&(node, _)| node <= i);
+    &cond_values[from..past]
 }
 
 /// Whether `a`'s elements are all scalars and strings (see
