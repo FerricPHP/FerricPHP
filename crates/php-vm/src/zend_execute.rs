@@ -12148,10 +12148,9 @@ unsafe fn zend_fetch_obj_handler<const T1: u8, const T2: u8, const IS: bool>(
         }
         free_op::<T2>(np);
         ptr::write(ex_var(ex, (*opline).result), r?);
-        if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
-            // `FREE_OP1()`: a released object's destructor runs here.
-            poll_destructors(vm)?;
-        }
+        // `FREE_OP1()`: a released object's destructor runs here (that of a
+        // variable's object as well, which `__get` may have let go of).
+        poll_destructors(vm)?;
         next(opline)
     }
 }
@@ -12294,14 +12293,15 @@ unsafe fn isset_isempty_prop_slow(
             None => Ok(empty),
         };
         // `isset_object_finish`: `FREE_OP2()`, `FREE_OP1()` (the handle
-        // held here first), then the answer, a released temporary's
-        // destructor run before it.
+        // held here first), then the answer, the destructor of an object
+        // released run before it: a temporary's, or a variable's that
+        // `__isset` let go of.
         drop(c);
         free_op_dyn(t2, np);
         if t1 != IS_UNUSED {
             free_op_dyn(t1, cp);
         }
-        poll_after_free(vm, (t1 | t2) & (IS_TMP_VAR | IS_VAR) != 0, r)
+        poll_after_free(vm, true, r)
     }
 }
 
@@ -13401,7 +13401,13 @@ unsafe fn prop_cache_read_magic(
         if !vm.has_magic(o, name, crate::props::G_GET) {
             return Ok(None);
         }
-        Ok(Some(vm.call_magic_get(o, name)?.deref()))
+        // (`GC_ADDREF(zobj)`: `__get` may let go of the variable the object
+        // is in.)
+        let o = o.clone();
+        let v = vm.call_magic_get(&o, name);
+        // `OBJ_RELEASE(zobj)`: its destructor runs before the op is over.
+        drop(o);
+        Ok(Some(poll_after_free(vm, true, v)?.deref()))
     }
 }
 
@@ -13825,7 +13831,10 @@ unsafe fn prop_cache_write_magic(
         if !vm.has_magic(o, &name, crate::props::G_SET) {
             return Ok(Err(value));
         }
-        let v = vm.magic_write(o, &name, value)?;
+        // (`GC_ADDREF(zobj)`: `__set` may let go of the variable the object
+        // is in.)
+        let o = o.clone();
+        let v = vm.magic_write(&o, &name, value)?;
         Ok(Ok(if used { Some(v) } else { None }))
     }
 }
@@ -29349,8 +29358,10 @@ impl<const T1: u8, const T2: u8> OpBody for UnsetObj<T1, T2> {
             if let Some(o) = o {
                 // (A computed name: `zval_try_get_tmp_string`.)
                 let name = prop_name_operand::<T2>(vm, ex, opline)?;
-                vm.unset_property(&o, &name)?;
-                poll_destructors(vm)?;
+                let r = vm.unset_property(&o, &name);
+                // (Its last handle, when `__unset` let go of the variable.)
+                drop(o);
+                poll_after_free(vm, true, r)?;
             } else if T2 != IS_CONST {
                 // `GET_OP2_ZVAL_PTR(BP_VAR_R)`, then `FREE_OP2()`.
                 let p = operand::<T2>(ex, opline, (*opline).op2);
