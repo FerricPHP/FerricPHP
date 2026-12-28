@@ -503,7 +503,7 @@ fn names_pragma(sql: &[u8]) -> bool {
 }
 
 /// Whether the first statement of `sql` contains a `COLLATE` keyword.
-fn names_collate(sql: &[u8]) -> bool {
+pub(crate) fn names_collate(sql: &[u8]) -> bool {
     const WORD: &[u8] = b"collate";
     let mut found = false;
     unquoted(sql, |part| {

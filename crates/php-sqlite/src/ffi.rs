@@ -31,7 +31,7 @@ use crate::compat::{self, Instead};
 use crate::dialect::Opens;
 use crate::disk::{self, DiskIo, FileState, DB_MAGIC};
 use crate::host::Cx;
-use crate::{dialect, messages, pragmas, rewrite, texts};
+use crate::{dialect, explain, messages, pragmas, rewrite, sorter, texts};
 use php_runtime::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -1307,6 +1307,9 @@ pub(crate) struct Connection {
     temp_open: Cell<bool>,
     /// The functions, collations and settings the SQL depends on.
     rules: dialect::Handle,
+    /// User-registered collations by lower-cased name, shared with Turso and
+    /// [`sorter`] so `ORDER BY ... COLLATE` matches `SQLite`'s merge sort.
+    collations: RefCell<HashMap<String, Rc<dyn CollationFunction>>>,
     /// Whether the statement prepared last runs as it was written: the
     /// authorizer has nothing against it.
     as_written: Cell<bool>,
@@ -2054,6 +2057,7 @@ impl Connection {
             defensive: Cell::new(false),
             temp_open: Cell::new(false),
             rules,
+            collations: RefCell::default(),
             as_written: Cell::new(true),
             kept: RefCell::default(),
             unsettled: Cell::new(false),
@@ -2628,6 +2632,20 @@ impl Connection {
         if journal.is_some() {
             stmt = Some(self.prepare_internal(JOURNAL_ROW)?);
         }
+        let sort = if stmt.is_some()
+            && self.as_written.get()
+            && journal.is_none()
+            && change.is_none()
+        {
+            if let Some((stripped, plan)) = self.prepare_sorted(&text[..used]) {
+                stmt = Some(stripped);
+                Some(plan)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         if stmt.is_some() {
             self.live.set(self.live.get() + 1);
         }
@@ -2644,7 +2662,26 @@ impl Connection {
             finalize_pending: Cell::new(false),
             state: Cell::new(StepState::Ready),
             result: RefCell::new(LastError::default()),
+            sort: RefCell::new(sort),
+            buffered: RefCell::new(None),
         })
+    }
+
+    /// If `sql` is a `SELECT` with top-level `ORDER BY ... COLLATE <custom>`,
+    /// prepares the stripped query and returns it with its resolved sort plan
+    /// so [`RawStatement::step`] can sort rows using `SQLite`'s merge sort.
+    fn prepare_sorted(&self, sql: &[u8]) -> Option<(tc::Statement, sorter::ResolvedSortPlan)> {
+        if self.collations.borrow().is_empty() {
+            return None;
+        }
+        let plan = sorter::plan(sql, |name| {
+            self.collations
+                .borrow()
+                .contains_key(&name.to_ascii_lowercase())
+        })?;
+        let stripped = self.prepare_internal(&plan.stripped_sql).ok()?;
+        let resolved = sorter::resolve(&plan, &stripped)?;
+        Some((stripped, resolved))
     }
 
     /// `sqlite3_changes()`.
@@ -3045,12 +3082,16 @@ impl Connection {
             return SQLITE_MISUSE;
         };
         let name = text_of(until_nul(name));
+        let key = name.to_ascii_lowercase();
         self.rules.set_collation(&name, func.is_some());
         let Some(func) = func else {
+            self.collations.borrow_mut().remove(&key);
             conn.unregister_external_collation(&name);
             return SQLITE_OK;
         };
-        let data = Box::into_raw(Box::new(func));
+        let shared: Rc<dyn CollationFunction> = Rc::from(func);
+        self.collations.borrow_mut().insert(key, Rc::clone(&shared));
+        let data = Box::into_raw(Box::new(shared));
         // The engine owns `data` from here on and releases it through
         // `destroy_collation` when the collation is replaced or removed or
         // the connection goes away.
@@ -3649,6 +3690,13 @@ fn tail_of(sql: &[u8], consumed: usize) -> usize {
     }
 }
 
+/// Buffered rows served by [`RawStatement::step`] for normalized `EXPLAIN` /
+/// `EXPLAIN QUERY PLAN` output and `SQLite`-compatible custom-collation sorts.
+struct BufferedRows {
+    rows: Vec<Vec<tc::Value>>,
+    cursor: usize,
+}
+
 /// A prepared statement. A NULL statement (SQL without any statement) is
 /// represented too; it behaves like the C API with a NULL pointer.
 pub(crate) struct RawStatement {
@@ -3674,6 +3722,11 @@ pub(crate) struct RawStatement {
     /// The outcome of the last run (`p->rc`, `p->zErrMsg`), reported again
     /// by `reset` and `finalize`.
     result: RefCell<LastError>,
+    /// External-collation `ORDER BY` plan when sorted in `SQLite` merge order.
+    sort: RefCell<Option<sorter::ResolvedSortPlan>>,
+    /// Materialized rows for the current execution (normalized `EXPLAIN` or
+    /// custom-collation `ORDER BY`).
+    buffered: RefCell<Option<BufferedRows>>,
 }
 
 impl std::fmt::Debug for RawStatement {
@@ -3703,22 +3756,17 @@ impl RawStatement {
             return None;
         }
         let col = usize::try_from(col).ok()?;
+        if let Some(buf) = self.buffered.borrow().as_ref() {
+            let row = buf.rows.get(buf.cursor)?;
+            let v = row.get(col)?;
+            return Some(f(v));
+        }
         let guard = self.stmt.try_borrow().ok()?;
         let row = guard.as_ref()?.row()?;
         if col >= row.len() {
             return None;
         }
         let v = row.get_value(col);
-        let is_explain = guard
-            .as_ref()
-            .is_some_and(|s| matches!(s.get_query_mode(), tc::QueryMode::Explain));
-        if is_explain && col == 5 {
-            if let tc::Value::Text(t) = v {
-                if t.as_str().is_empty() {
-                    return Some(f(&tc::Value::Null));
-                }
-            }
-        }
         Some(f(v))
     }
 
@@ -3774,9 +3822,19 @@ impl RawStatement {
         let Some(mut fresh) = self.conn.prepare_engine(&text)?.0 else {
             return Err(SQLITE_ERROR);
         };
+        let mut new_sort = None;
         if self.journal.is_some() && mode == 0 {
             // See [`Connection::prepare`].
             fresh = self.conn.prepare_internal(JOURNAL_ROW)?;
+        } else if mode == 0
+            && self.conn.as_written.get()
+            && self.journal.is_none()
+            && self.change.is_none()
+        {
+            if let Some((stripped, plan)) = self.conn.prepare_sorted(without_explain(self.text())) {
+                fresh = stripped;
+                new_sort = Some(plan);
+            }
         }
         let Ok(mut guard) = self.stmt.try_borrow_mut() else {
             return Err(SQLITE_MISUSE);
@@ -3790,6 +3848,8 @@ impl RawStatement {
             }
         }
         *guard = Some(fresh);
+        *self.sort.borrow_mut() = new_sort;
+        *self.buffered.borrow_mut() = None;
         self.state.set(StepState::Ready);
         Ok(())
     }
@@ -3815,7 +3875,24 @@ impl RawStatement {
         // auto-reset).
         if self.state.get() == StepState::Halted {
             let _ = stmt.reset();
+            *self.buffered.borrow_mut() = None;
             self.state.set(StepState::Ready);
+        }
+        // Advancing through already-buffered rows (normalized EXPLAIN or
+        // SQLite-compatible custom-collation ORDER BY).
+        if self.state.get() == StepState::Row {
+            if let Some(buf) = self.buffered.borrow_mut().as_mut() {
+                drop(guard);
+                buf.cursor += 1;
+                if buf.cursor < buf.rows.len() {
+                    self.conn.set_error(SQLITE_ROW, None);
+                    return SQLITE_ROW;
+                }
+                self.state.set(StepState::Halted);
+                *self.result.borrow_mut() = LastError::default();
+                self.conn.set_error(SQLITE_DONE, None);
+                return SQLITE_DONE;
+            }
         }
         if let (Some(p), StepState::Ready) = (&self.journal, self.state.get()) {
             let row = self.conn.journal_mode(p).and_then(|mode| {
@@ -3872,11 +3949,77 @@ impl RawStatement {
         }
         let _busy = BusyGuard::new(&self.conn.busy);
         self.stepping.set(self.stepping.get() + 1);
-        let mut res = step_blocking(stmt);
-        while begun.is_some() && matches!(res, Ok(true)) {
-            // It has no rows for the caller, and its transaction ends here.
-            res = step_blocking(stmt);
-        }
+        let query_mode = stmt.get_query_mode();
+        let sort_plan = if self.state.get() == StepState::Ready
+            && matches!(query_mode, tc::QueryMode::Normal)
+        {
+            self.sort.borrow().clone()
+        } else {
+            None
+        };
+        let buffer_explain = self.state.get() == StepState::Ready
+            && matches!(
+                query_mode,
+                tc::QueryMode::Explain | tc::QueryMode::ExplainQueryPlan { .. }
+            );
+        let res = if buffer_explain || sort_plan.is_some() {
+            let mut rows: Vec<Vec<tc::Value>> = Vec::new();
+            let drain = loop {
+                match step_blocking(stmt) {
+                    Ok(true) => {
+                        if let Some(row) = stmt.row() {
+                            rows.push((0..row.len()).map(|i| row.get_value(i).clone()).collect());
+                        }
+                    }
+                    Ok(false) => break Ok(()),
+                    Err(e) => break Err(e),
+                }
+            };
+            match drain {
+                Ok(()) => {
+                    let final_rows = if buffer_explain {
+                        match query_mode {
+                            tc::QueryMode::Explain => {
+                                if let Some(engine) = self.conn.engine() {
+                                    explain::normalize_explain(&engine, rows)
+                                } else {
+                                    rows
+                                }
+                            }
+                            tc::QueryMode::ExplainQueryPlan { .. } => explain::normalize_eqp(rows),
+                            tc::QueryMode::Normal => rows,
+                        }
+                    } else if let Some(plan) = &sort_plan {
+                        sorter::sort_rows(
+                            rows,
+                            plan,
+                            |name| self.conn.collations.borrow().get(name).cloned(),
+                            || with_scope(|cx| cx.is_some_and(|c| c.has_exception())),
+                        )
+                    } else {
+                        rows
+                    };
+                    if final_rows.is_empty() {
+                        *self.buffered.borrow_mut() = None;
+                        Ok(false)
+                    } else {
+                        *self.buffered.borrow_mut() = Some(BufferedRows {
+                            rows: final_rows,
+                            cursor: 0,
+                        });
+                        Ok(true)
+                    }
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            let mut res = step_blocking(stmt);
+            while begun.is_some() && matches!(res, Ok(true)) {
+                // It has no rows for the caller, and its transaction ends here.
+                res = step_blocking(stmt);
+            }
+            res
+        };
         self.stepping.set(self.stepping.get() - 1);
         self.conn.ran(stmt);
         let mut res = res.map_err(|e| self.conn.error_in(e, self.text()));
@@ -3950,6 +4093,7 @@ impl RawStatement {
             return SQLITE_MISUSE;
         }
         let _busy = BusyGuard::new(&self.conn.busy);
+        *self.buffered.borrow_mut() = None;
         let Some(res) = self.with(tc::Statement::reset) else {
             return SQLITE_MISUSE;
         };
@@ -3976,6 +4120,7 @@ impl RawStatement {
         };
         let stmt = guard.take();
         drop(guard);
+        *self.buffered.borrow_mut() = None;
         self.finalize_pending.set(false);
         if let Some(mut stmt) = stmt {
             let _busy = BusyGuard::new(&self.conn.busy);
@@ -4451,9 +4596,9 @@ unsafe extern "C" fn collation_trampoline(
     right_ptr: *const u8,
     right_len: usize,
 ) -> i32 {
-    // SAFETY: `context` is the Box registered in `create_collation`, alive
+    // SAFETY: `context` is the Rc registered in `create_collation`, alive
     // until `destroy_collation`.
-    let func = unsafe { &*(context as *const Box<dyn CollationFunction>) };
+    let func = unsafe { &*(context as *const Rc<dyn CollationFunction>) };
     let bytes = |p: *const u8, len: usize| {
         if p.is_null() || len == 0 {
             &[][..]
@@ -4473,8 +4618,8 @@ unsafe extern "C" fn collation_trampoline(
 /// calls this once.
 unsafe extern "C" fn destroy_collation(context: usize) {
     if context != 0 {
-        // SAFETY: the Box leaked in `create_collation`, released once.
-        drop(unsafe { Box::from_raw(context as *mut Box<dyn CollationFunction>) });
+        // SAFETY: the Box<Rc> leaked in `create_collation`, released once.
+        drop(unsafe { Box::from_raw(context as *mut Rc<dyn CollationFunction>) });
     }
 }
 

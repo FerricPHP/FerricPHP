@@ -42,12 +42,14 @@ mod conv;
 mod dialect;
 mod disk;
 pub mod error;
+mod explain;
 mod ffi;
 pub mod host;
 mod messages;
 pub mod pdo;
 mod pragmas;
 mod rewrite;
+mod sorter;
 pub mod sqlite3;
 mod texts;
 
