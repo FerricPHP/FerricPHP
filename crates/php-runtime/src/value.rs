@@ -2547,6 +2547,15 @@ impl Obj {
         self.head().meta.type_id == TypeId::of::<T>()
     }
 
+    /// The block's address as a pointer: what a table that packs the kind
+    /// of a block into a tagged word holds (the address is a multiple of
+    /// 4 at least). A handle is this pointer and nothing else.
+    #[inline]
+    #[must_use]
+    pub fn as_raw(&self) -> NonNull<()> {
+        self.0.cast()
+    }
+
     /// Whether the two handles are the same object.
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[cfg_attr(debug_assertions, inline)]

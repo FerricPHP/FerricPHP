@@ -1060,3 +1060,45 @@ fn roots_follow_their_compacted_positions() {
     }
     assert_eq!(b.compact_by_position(&mut []), Some(vec![3, 0, 1, 2]));
 }
+
+/// An array or a reference with several handles is one node, found through
+/// its `GC_INFO`, or by its address when a root buffer uses that word (a
+/// root buffered since the run became due); the word is as it was once the
+/// graph is gone.
+#[test]
+fn a_shared_block_is_one_node() {
+    use php_runtime::{PhpRef, Value, ZArray};
+    let array = ZArray::from_values([Value::Int(1)]);
+    let buffered = ZArray::from_values([Value::Int(2)]);
+    let reference = PhpRef::new(Value::Int(3));
+    buffered.set_gc_info(7);
+    let handles = || {
+        [
+            Value::Array(array.clone()),
+            Value::Array(buffered.clone()),
+            Value::Reference(reference.clone()),
+        ]
+    };
+    let root = Value::Array(ZArray::from_values(handles().into_iter().chain(handles())));
+    let info = || {
+        (
+            array.gc_root_mark(),
+            buffered.gc_root_mark(),
+            reference.gc_mark(),
+        )
+    };
+    let mut g = super::graph::Graph::default();
+    assert_eq!(g.add_root(&root), Some(0));
+    g.build();
+    let children: Vec<u32> = g.children(0).collect();
+    assert_eq!(children, [1, 2, 3, 1, 2, 3]);
+    assert_eq!((g.len(), g.visited()), (4, 4));
+    let node = php_runtime::ref_roots::GC_NODE;
+    assert_eq!(info(), (node | 1, 7, node | 3));
+    // The pass holds the root alone; the others have a handle here too.
+    assert_eq!(g.analyze(), 1);
+    assert!(!g.live(0) && g.live(1) && g.live(2) && g.live(3));
+    drop(g);
+    assert_eq!(info(), (0, 7, 0));
+    buffered.set_gc_info(0);
+}
