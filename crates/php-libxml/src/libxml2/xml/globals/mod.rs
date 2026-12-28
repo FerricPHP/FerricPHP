@@ -252,12 +252,12 @@ pub fn get_tree_indent_string() -> *const xmlChar {
 }
 
 /// Get `xmlRegisterNodeDefaultValue` (thread-local, upstream 2.15).
-pub fn get_register_node_default() -> Option<unsafe extern "C" fn(*mut _xmlNode)> {
+pub fn get_register_node_default() -> Option<unsafe fn(*mut _xmlNode)> {
     tls_get(&tls::REGISTER_NODE)
 }
 
 /// Get `xmlDeregisterNodeDefaultValue` (thread-local, upstream 2.15).
-pub fn get_deregister_node_default() -> Option<unsafe extern "C" fn(*mut _xmlNode)> {
+pub fn get_deregister_node_default() -> Option<unsafe fn(*mut _xmlNode)> {
     tls_get(&tls::DEREGISTER_NODE)
 }
 
@@ -265,21 +265,21 @@ pub fn get_deregister_node_default() -> Option<unsafe extern "C" fn(*mut _xmlNod
 /// Get `xmlParserInputBufferCreateFilenameValue` (thread-local, upstream
 /// 2.15).
 pub fn get_parser_input_buffer_create_filename_value(
-) -> Option<unsafe extern "C" fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer> {
+) -> Option<unsafe fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer> {
     tls_get(&tls::PARSER_INPUT_CREATE_FILENAME)
 }
 
 /// Set `xmlParserInputBufferCreateFilenameValue` (thread-local, upstream
 /// 2.15).
 pub fn set_parser_input_buffer_create_filename_value(
-    val: Option<unsafe extern "C" fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer>,
+    val: Option<unsafe fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer>,
 ) {
     tls_set(&tls::PARSER_INPUT_CREATE_FILENAME, val);
 }
 
 /// Get `xmlOutputBufferCreateFilenameValue` (thread-local, upstream 2.15).
 pub fn get_output_buffer_create_filename_value() -> Option<
-    unsafe extern "C" fn(
+    unsafe fn(
         *const c_char,
         crate::libxml2::abi::structs::xmlCharEncodingHandlerPtr,
         c_int,
@@ -291,7 +291,7 @@ pub fn get_output_buffer_create_filename_value() -> Option<
 /// Set `xmlOutputBufferCreateFilenameValue` (thread-local, upstream 2.15).
 pub fn set_output_buffer_create_filename_value(
     val: Option<
-        unsafe extern "C" fn(
+        unsafe fn(
             *const c_char,
             crate::libxml2::abi::structs::xmlCharEncodingHandlerPtr,
             c_int,
@@ -307,10 +307,10 @@ pub fn set_output_buffer_create_filename_value(
 
 /// The `xmlParserInputBufferCreateFilenameFunc` loader signature.
 pub(crate) type ParserInputCreateFilenameFunc =
-    unsafe extern "C" fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer;
+    unsafe fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer;
 
 /// The `xmlOutputBufferCreateFilenameFunc` loader signature.
-pub(crate) type OutputCreateFilenameFunc = unsafe extern "C" fn(
+pub(crate) type OutputCreateFilenameFunc = unsafe fn(
     *const c_char,
     crate::libxml2::abi::structs::xmlCharEncodingHandlerPtr,
     c_int,

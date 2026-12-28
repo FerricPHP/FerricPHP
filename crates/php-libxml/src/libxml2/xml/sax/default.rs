@@ -1084,7 +1084,7 @@ pub(crate) mod default_sax_handler {
     /// # SAFETY
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
-    pub unsafe extern "C" fn startDocument(ctx: *mut c_void) {
+    pub unsafe fn startDocument(ctx: *mut c_void) {
         // SAFETY: Caller guarantees `ctx` is a valid parser context.
         let ctxt = unsafe { ctxt_from_ctx(ctx) };
         if ctxt.is_null() {
@@ -1141,7 +1141,7 @@ pub(crate) mod default_sax_handler {
     /// # SAFETY
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
-    pub unsafe extern "C" fn endDocument(ctx: *mut c_void) {
+    pub unsafe fn endDocument(ctx: *mut c_void) {
         // SAFETY: Caller guarantees `ctx` is a valid parser context.
         let ctxt = unsafe { ctxt_from_ctx(ctx) };
         if ctxt.is_null() {
@@ -1214,7 +1214,7 @@ pub(crate) mod default_sax_handler {
     /// - `namespaces` points to an array of `2 * nb_namespaces` pointers, or NULL.
     /// - `attributes` points to an array of `5 * nb_attributes` pointers, or NULL.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe extern "C" fn startElementNs(
+    pub unsafe fn startElementNs(
         ctx: *mut c_void,
         localname: *const xmlChar,
         prefix: *const xmlChar,
@@ -1597,7 +1597,7 @@ pub(crate) mod default_sax_handler {
     /// # SAFETY
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
-    pub unsafe extern "C" fn endElementNs(
+    pub unsafe fn endElementNs(
         ctx: *mut c_void,
         _localname: *const xmlChar,
         _prefix: *const xmlChar,
@@ -1740,7 +1740,7 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - `ch` must be a valid pointer to a buffer of at least `len` bytes.
-    pub unsafe extern "C" fn characters(ctx: *mut c_void, ch: *const xmlChar, len: c_int) {
+    pub unsafe fn characters(ctx: *mut c_void, ch: *const xmlChar, len: c_int) {
         let ctxt = unsafe { ctxt_from_ctx(ctx) };
         if ctxt.is_null() || ch.is_null() || len <= 0 {
             return;
@@ -1900,7 +1900,7 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - `value` must be a valid null-terminated string or NULL.
-    pub unsafe extern "C" fn comment(ctx: *mut c_void, value: *const xmlChar) {
+    pub unsafe fn comment(ctx: *mut c_void, value: *const xmlChar) {
         let ctxt = unsafe { ctxt_from_ctx(ctx) };
         if ctxt.is_null() {
             return;
@@ -1937,7 +1937,7 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - `target` and `data` must be valid null-terminated strings or NULL.
-    pub unsafe extern "C" fn processingInstruction(
+    pub unsafe fn processingInstruction(
         ctx: *mut c_void,
         target: *const xmlChar,
         data: *const xmlChar,
@@ -1982,7 +1982,7 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - `value` must be a valid pointer to a buffer of at least `len` bytes.
-    pub unsafe extern "C" fn cdataBlock(ctx: *mut c_void, value: *const xmlChar, len: c_int) {
+    pub unsafe fn cdataBlock(ctx: *mut c_void, value: *const xmlChar, len: c_int) {
         let ctxt = unsafe { ctxt_from_ctx(ctx) };
         if ctxt.is_null() || value.is_null() || len <= 0 {
             return;
@@ -2043,7 +2043,7 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - `name`, `ext_id`, `sys_id` must be valid null-terminated strings or NULL.
-    pub unsafe extern "C" fn internalSubset(
+    pub unsafe fn internalSubset(
         ctx: *mut c_void,
         name: *const xmlChar,
         ext_id: *const xmlChar,
@@ -2084,7 +2084,7 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - `name`, `ext_id`, `sys_id` must be valid null-terminated strings or NULL.
-    pub unsafe extern "C" fn externalSubset(
+    pub unsafe fn externalSubset(
         ctx: *mut c_void,
         name: *const xmlChar,
         ext_id: *const xmlChar,
@@ -2126,7 +2126,7 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - All pointer arguments must be valid null-terminated strings or NULL.
-    pub unsafe extern "C" fn entityDecl(
+    pub unsafe fn entityDecl(
         ctx: *mut c_void,
         name: *const xmlChar,
         type_: c_int,
@@ -2167,7 +2167,7 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - All pointer arguments must be valid null-terminated strings or NULL.
-    pub const unsafe extern "C" fn attributeDecl(
+    pub const unsafe fn attributeDecl(
         _ctx: *mut c_void,
         _elem: *const xmlChar,
         _fullname: *const xmlChar,
@@ -2196,7 +2196,7 @@ pub(crate) mod default_sax_handler {
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - `name` must be a valid null-terminated string.
     /// - `content` must be a valid pointer or NULL.
-    pub const unsafe extern "C" fn elementDecl(
+    pub const unsafe fn elementDecl(
         _ctx: *mut c_void,
         _name: *const xmlChar,
         _type_: c_int,
@@ -2214,7 +2214,7 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - All pointer arguments must be valid null-terminated strings or NULL.
-    pub const unsafe extern "C" fn notationDecl(
+    pub const unsafe fn notationDecl(
         _ctx: *mut c_void,
         _name: *const xmlChar,
         _pub_id: *const xmlChar,
@@ -2232,7 +2232,7 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - All pointer arguments must be valid null-terminated strings or NULL.
-    pub const unsafe extern "C" fn unparsedEntityDecl(
+    pub const unsafe fn unparsedEntityDecl(
         _ctx: *mut c_void,
         _name: *const xmlChar,
         _pub_id: *const xmlChar,
@@ -2255,7 +2255,7 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - `pub_id` and `sys_id` must be valid null-terminated strings or NULL.
-    pub const unsafe extern "C" fn resolveEntity(
+    pub const unsafe fn resolveEntity(
         _ctx: *mut c_void,
         _pub_id: *const xmlChar,
         _sys_id: *const xmlChar,
@@ -2275,7 +2275,7 @@ pub(crate) mod default_sax_handler {
     /// # SAFETY
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
-    pub const unsafe extern "C" fn isStandalone(_ctx: *mut c_void) -> c_int {
+    pub const unsafe fn isStandalone(_ctx: *mut c_void) -> c_int {
         -1
     }
 
@@ -2286,7 +2286,7 @@ pub(crate) mod default_sax_handler {
     /// # SAFETY
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
-    pub unsafe extern "C" fn hasInternalSubset(ctx: *mut c_void) -> c_int {
+    pub unsafe fn hasInternalSubset(ctx: *mut c_void) -> c_int {
         let ctxt = unsafe { ctxt_from_ctx(ctx) };
         if ctxt.is_null() {
             return 0;
@@ -2312,7 +2312,7 @@ pub(crate) mod default_sax_handler {
     /// # SAFETY
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
-    pub unsafe extern "C" fn hasExternalSubset(ctx: *mut c_void) -> c_int {
+    pub unsafe fn hasExternalSubset(ctx: *mut c_void) -> c_int {
         let ctxt = unsafe { ctxt_from_ctx(ctx) };
         if ctxt.is_null() {
             return 0;
@@ -2339,7 +2339,7 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - `name` must be a valid null-terminated string.
-    pub unsafe extern "C" fn getEntity(ctx: *mut c_void, name: *const xmlChar) -> *mut _xmlEntity {
+    pub unsafe fn getEntity(ctx: *mut c_void, name: *const xmlChar) -> *mut _xmlEntity {
         let ctxt = unsafe { ctxt_from_ctx(ctx) };
         if ctxt.is_null() || name.is_null() {
             return ptr::null_mut();
@@ -2362,7 +2362,7 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - `name` must be a valid null-terminated string.
-    pub unsafe extern "C" fn getParameterEntity(
+    pub unsafe fn getParameterEntity(
         ctx: *mut c_void,
         name: *const xmlChar,
     ) -> *mut _xmlEntity {
@@ -2388,7 +2388,7 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctx` must be a valid pointer to an `_xmlParserCtxt`.
     /// - `loc` must be a valid pointer to an `_xmlSAXLocator`.
-    pub const unsafe extern "C" fn setDocumentLocator(
+    pub const unsafe fn setDocumentLocator(
         _ctx: *mut c_void,
         _loc: *mut _xmlSAXLocator,
     ) {
@@ -2415,13 +2415,13 @@ pub(crate) mod default_sax_handler {
     /// SAX locator callback: public ID (upstream SAX2.c
     ///
     /// `xmlSAX2GetPublicId` returns NULL).
-    pub const unsafe extern "C" fn getPublicId(_ctx: *mut c_void) -> *const xmlChar {
+    pub const unsafe fn getPublicId(_ctx: *mut c_void) -> *const xmlChar {
         ptr::null()
     }
 
     /// SAX locator callback: system ID (upstream SAX2.c
     /// `xmlSAX2GetSystemId` returns the input filename).
-    pub unsafe extern "C" fn getSystemId(ctx: *mut c_void) -> *const xmlChar {
+    pub unsafe fn getSystemId(ctx: *mut c_void) -> *const xmlChar {
         if ctx.is_null() {
             return ptr::null();
         }
@@ -2442,7 +2442,7 @@ pub(crate) mod default_sax_handler {
 
     /// SAX locator callback: current line (upstream SAX2.c
     /// `xmlSAX2GetLineNumber` returns the input stream's line).
-    pub unsafe extern "C" fn getLineNumber(ctx: *mut c_void) -> c_int {
+    pub unsafe fn getLineNumber(ctx: *mut c_void) -> c_int {
         if ctx.is_null() {
             return 0;
         }
@@ -2459,7 +2459,7 @@ pub(crate) mod default_sax_handler {
 
     /// SAX locator callback: current column (upstream SAX2.c
     /// `xmlSAX2GetColumnNumber` returns the input stream's column).
-    pub unsafe extern "C" fn getColumnNumber(ctx: *mut c_void) -> c_int {
+    pub unsafe fn getColumnNumber(ctx: *mut c_void) -> c_int {
         if ctx.is_null() {
             return 0;
         }
@@ -2483,7 +2483,7 @@ pub(crate) mod default_sax_handler {
     ///   NUL-terminated string; the context's `nodeTab`, `myDoc` and entity
     ///   table must be consistent while the reference node is created and
     ///   linked into the tree.
-    pub unsafe extern "C" fn reference(ctx: *mut c_void, name: *const xmlChar) {
+    pub unsafe fn reference(ctx: *mut c_void, name: *const xmlChar) {
         let ctxt = unsafe { ctxt_from_ctx(ctx) };
         if ctxt.is_null() || name.is_null() {
             return;

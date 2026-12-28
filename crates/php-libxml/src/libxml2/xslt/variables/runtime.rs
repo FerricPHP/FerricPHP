@@ -641,7 +641,7 @@ pub(crate) unsafe fn xpath_variable_lookup(
 
 
 /// Scanner of xsltEvalGlobalVariables: compute one global.
-unsafe extern "C" fn eval_global_wrapper(
+unsafe fn eval_global_wrapper(
     payload: *mut c_void,
     data: *mut c_void,
     _name: *const xmlChar,

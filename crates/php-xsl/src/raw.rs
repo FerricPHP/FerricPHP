@@ -868,17 +868,17 @@ impl<'c> XPathCall<'c> {
     }
 }
 
-unsafe extern "C" fn ext_function_string(ctxt: *mut std::ffi::c_void, nargs: c_int) {
+unsafe fn ext_function_string(ctxt: *mut std::ffi::c_void, nargs: c_int) {
     // SAFETY: called by libxslt with a live parser context.
     php_libxml::php_heap(|| unsafe { ext_function(ctxt.cast(), nargs, CallKind::PhpString) })
 }
 
-unsafe extern "C" fn ext_function_object(ctxt: *mut std::ffi::c_void, nargs: c_int) {
+unsafe fn ext_function_object(ctxt: *mut std::ffi::c_void, nargs: c_int) {
     // SAFETY: called by libxslt with a live parser context.
     php_libxml::php_heap(|| unsafe { ext_function(ctxt.cast(), nargs, CallKind::PhpNodeset) })
 }
 
-unsafe extern "C" fn ext_function_trampoline(ctxt: *mut std::ffi::c_void, nargs: c_int) {
+unsafe fn ext_function_trampoline(ctxt: *mut std::ffi::c_void, nargs: c_int) {
     // SAFETY: called by libxslt with a live parser context.
     php_libxml::php_heap(|| unsafe { ext_function(ctxt.cast(), nargs, CallKind::Namespaced) })
 }

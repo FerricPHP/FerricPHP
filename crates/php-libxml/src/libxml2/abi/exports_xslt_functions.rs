@@ -609,7 +609,7 @@ unsafe fn xslt_document_function_load_document(
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-pub unsafe extern "C" fn xsltDocumentFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xsltDocumentFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
         return;
@@ -865,7 +865,7 @@ pub unsafe extern "C" fn xsltDocumentFunction(ctxt: *mut c_void, nargs: c_int) {
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-pub unsafe extern "C" fn xsltKeyFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xsltKeyFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
         return;
@@ -1061,7 +1061,7 @@ pub unsafe extern "C" fn xsltKeyFunction(ctxt: *mut c_void, nargs: c_int) {
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-pub unsafe extern "C" fn xsltUnparsedEntityURIFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xsltUnparsedEntityURIFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
         return;
@@ -1869,7 +1869,7 @@ unsafe fn decimal_format_get_by_qname(
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-pub unsafe extern "C" fn xsltFormatNumberFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xsltFormatNumberFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
         return;
@@ -2002,7 +2002,7 @@ pub unsafe extern "C" fn xsltFormatNumberFunction(ctxt: *mut c_void, nargs: c_in
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-pub unsafe extern "C" fn xsltGenerateIdFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xsltGenerateIdFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
         return;
@@ -2174,7 +2174,7 @@ pub unsafe extern "C" fn xsltGenerateIdFunction(ctxt: *mut c_void, nargs: c_int)
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-pub unsafe extern "C" fn xsltSystemPropertyFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xsltSystemPropertyFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
         return;
@@ -2307,7 +2307,7 @@ pub unsafe extern "C" fn xsltSystemPropertyFunction(ctxt: *mut c_void, nargs: c_
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-pub unsafe extern "C" fn xsltElementAvailableFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xsltElementAvailableFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
         return;
@@ -2396,7 +2396,7 @@ pub unsafe extern "C" fn xsltElementAvailableFunction(ctxt: *mut c_void, nargs: 
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context.
-pub unsafe extern "C" fn xsltFunctionAvailableFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xsltFunctionAvailableFunction(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
         return;
@@ -2465,7 +2465,7 @@ pub unsafe extern "C" fn xsltFunctionAvailableFunction(ctxt: *mut c_void, nargs:
 
 /// Upstream `xsltCurrentFunction` (functions.c, static): the XSLT `current()`
 /// function, registered by `xsltRegisterAllFunctions`.
-unsafe extern "C" fn xslt_current_function(ctxt: *mut c_void, nargs: c_int) {
+unsafe fn xslt_current_function(ctxt: *mut c_void, nargs: c_int) {
     let pc = ctxt as *mut XmlXPathParserContext;
     if pc.is_null() {
         return;

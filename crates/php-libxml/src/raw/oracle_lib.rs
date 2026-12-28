@@ -174,8 +174,9 @@ pub(crate) fn errors_of<R>(f: impl FnOnce() -> R) -> R {
     // SAFETY: plain calls into 2.9.14's per-thread state; its last-error
     // record has our layout, and xmlCopyError copies its strings.
     unsafe {
+        type CStructuredErrorFunc = Option<unsafe extern "C" fn(*mut c_void, *mut ffi::xmlError)>;
         c_call!(lib, xmlResetLastError());
-        c_call!(lib, xmlSetStructuredErrorFunc(std::ptr::null_mut() => *mut c_void, Some(trampoline) => ffi::xmlStructuredErrorFunc));
+        c_call!(lib, xmlSetStructuredErrorFunc(std::ptr::null_mut() => *mut c_void, Some(trampoline) => CStructuredErrorFunc));
         let r = f();
         let e = c_call!(lib, xmlGetLastError() -> *mut ffi::xmlError);
         if e.is_null() || (*e).code == ffi::XML_ERR_OK {

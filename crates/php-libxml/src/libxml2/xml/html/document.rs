@@ -680,7 +680,7 @@ pub(super) fn sax_end_element(ctxt: &mut HtmlParserCtxt, name: &[u8]) {
 /// Hand `s` to a SAX character callback of the host's handler.
 unsafe fn dispatch_chars(
     ctxt: &HtmlParserCtxt,
-    pick: impl Fn(&_xmlSAXHandler) -> Option<unsafe extern "C" fn(*mut c_void, *const xmlChar, c_int)>,
+    pick: impl Fn(&_xmlSAXHandler) -> Option<unsafe fn(*mut c_void, *const xmlChar, c_int)>,
     s: &[u8],
 ) -> bool {
     let sax = unsafe { dispatch_sax(ctxt) };

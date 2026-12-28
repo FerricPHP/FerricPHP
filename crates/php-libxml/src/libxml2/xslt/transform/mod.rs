@@ -4564,7 +4564,7 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
         }
         // SAFETY: fnptr was stored by xsltRegisterExtFunction as the C
         // xmlXPathFunction callback.
-        let f: Option<unsafe extern "C" fn(*mut c_void, c_int)> =
+        let f: Option<unsafe fn(*mut c_void, c_int)> =
             unsafe { std::mem::transmute(fnptr) };
         let tctxt_addr = tctxt as usize;
         let local_owned = local.to_string();

@@ -330,7 +330,7 @@ unsafe fn parse_string_char_ref(str: &mut *const xmlChar) -> u32 {
 /// # SAFETY
 ///
 /// - `str` and `val` must be valid null-terminated byte strings or NULL.
-pub unsafe extern "C" fn xmlStrstr(str: *const xmlChar, val: *const xmlChar) -> *const xmlChar {
+pub unsafe fn xmlStrstr(str: *const xmlChar, val: *const xmlChar) -> *const xmlChar {
     if str.is_null() || val.is_null() {
         return ptr::null();
     }

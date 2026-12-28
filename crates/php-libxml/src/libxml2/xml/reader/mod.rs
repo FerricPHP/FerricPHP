@@ -3761,7 +3761,7 @@ pub struct XmlTextReaderLocator {
 }
 
 /// Reader error callback (upstream `xmlTextReaderErrorFunc`).
-pub type xmlTextReaderErrorFunc = unsafe extern "C" fn(
+pub type xmlTextReaderErrorFunc = unsafe fn(
     arg: *mut c_void,
     msg: *const c_char,
     severity: c_int,

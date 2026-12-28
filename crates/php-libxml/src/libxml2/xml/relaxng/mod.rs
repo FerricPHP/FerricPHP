@@ -2832,7 +2832,7 @@ unsafe fn ref_list_has_attr(
         attr: *mut crate::libxml2::abi::structs::_xmlAttr,
         found: bool,
     }
-    extern "C" fn walk(ref_ptr: *mut c_void, data: *mut c_void) -> c_int {
+    fn walk(ref_ptr: *mut c_void, data: *mut c_void) -> c_int {
         if ref_ptr.is_null() || data.is_null() {
             return 1;
         }

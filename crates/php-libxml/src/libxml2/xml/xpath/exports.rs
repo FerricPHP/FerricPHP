@@ -869,7 +869,7 @@ pub unsafe fn xmlXPathEvalPredicate(
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathBooleanFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathBooleanFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -908,7 +908,7 @@ pub unsafe extern "C" fn xmlXPathBooleanFunction(ctxt: *mut c_void, _nargs: c_in
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathNotFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathNotFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -943,7 +943,7 @@ pub unsafe extern "C" fn xmlXPathNotFunction(ctxt: *mut c_void, _nargs: c_int) {
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathTrueFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathTrueFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -970,7 +970,7 @@ pub unsafe extern "C" fn xmlXPathTrueFunction(ctxt: *mut c_void, _nargs: c_int) 
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathFalseFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathFalseFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1022,7 +1022,7 @@ const unsafe fn lang_matches(lang: *const xmlChar, the_lang: *const xmlChar) -> 
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathLangFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathLangFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1092,7 +1092,7 @@ pub unsafe extern "C" fn xmlXPathLangFunction(ctxt: *mut c_void, _nargs: c_int) 
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathNumberFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xmlXPathNumberFunction(ctxt: *mut c_void, nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1136,7 +1136,7 @@ pub unsafe extern "C" fn xmlXPathNumberFunction(ctxt: *mut c_void, nargs: c_int)
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathSumFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathSumFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1197,7 +1197,7 @@ pub unsafe extern "C" fn xmlXPathSumFunction(ctxt: *mut c_void, _nargs: c_int) {
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathFloorFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathFloorFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1232,7 +1232,7 @@ pub unsafe extern "C" fn xmlXPathFloorFunction(ctxt: *mut c_void, _nargs: c_int)
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathCeilingFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathCeilingFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1267,7 +1267,7 @@ pub unsafe extern "C" fn xmlXPathCeilingFunction(ctxt: *mut c_void, _nargs: c_in
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathRoundFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathRoundFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1312,7 +1312,7 @@ pub unsafe extern "C" fn xmlXPathRoundFunction(ctxt: *mut c_void, _nargs: c_int)
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathLastFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathLastFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1349,7 +1349,7 @@ pub unsafe extern "C" fn xmlXPathLastFunction(ctxt: *mut c_void, _nargs: c_int) 
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathPositionFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathPositionFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1387,7 +1387,7 @@ pub unsafe extern "C" fn xmlXPathPositionFunction(ctxt: *mut c_void, _nargs: c_i
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathCountFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathCountFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1487,7 +1487,7 @@ unsafe fn get_elements_by_ids(doc: *mut _xmlDoc, ids: *const xmlChar) -> *mut _x
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathIdFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathIdFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1652,7 +1652,7 @@ pub(crate) unsafe fn node_qname(node: *mut _xmlNode) -> String {
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathLocalNameFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xmlXPathLocalNameFunction(ctxt: *mut c_void, nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1713,7 +1713,7 @@ pub unsafe extern "C" fn xmlXPathLocalNameFunction(ctxt: *mut c_void, nargs: c_i
 ///
 /// - `ctxt` must be a valid parser-context pointer (or NULL) obtained from
 ///   the matching constructor/owner and not yet freed.
-pub unsafe extern "C" fn xmlXPathNameFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xmlXPathNameFunction(ctxt: *mut c_void, nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1807,7 +1807,7 @@ pub(crate) unsafe fn node_namespace_uri(node: *mut _xmlNode) -> String {
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathNamespaceURIFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xmlXPathNamespaceURIFunction(ctxt: *mut c_void, nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1875,7 +1875,7 @@ pub unsafe extern "C" fn xmlXPathNamespaceURIFunction(ctxt: *mut c_void, nargs: 
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathStringFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xmlXPathStringFunction(ctxt: *mut c_void, nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1919,7 +1919,7 @@ pub unsafe extern "C" fn xmlXPathStringFunction(ctxt: *mut c_void, nargs: c_int)
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathStringLengthFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xmlXPathStringLengthFunction(ctxt: *mut c_void, nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -1980,7 +1980,7 @@ pub unsafe extern "C" fn xmlXPathStringLengthFunction(ctxt: *mut c_void, nargs: 
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathConcatFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xmlXPathConcatFunction(ctxt: *mut c_void, nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -2030,7 +2030,7 @@ pub unsafe extern "C" fn xmlXPathConcatFunction(ctxt: *mut c_void, nargs: c_int)
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathContainsFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathContainsFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -2083,7 +2083,7 @@ pub unsafe extern "C" fn xmlXPathContainsFunction(ctxt: *mut c_void, _nargs: c_i
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathStartsWithFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathStartsWithFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -2141,7 +2141,7 @@ pub unsafe extern "C" fn xmlXPathStartsWithFunction(ctxt: *mut c_void, _nargs: c
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathSubstringFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xmlXPathSubstringFunction(ctxt: *mut c_void, nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -2257,7 +2257,7 @@ pub unsafe extern "C" fn xmlXPathSubstringFunction(ctxt: *mut c_void, nargs: c_i
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathSubstringBeforeFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathSubstringBeforeFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -2322,7 +2322,7 @@ pub unsafe extern "C" fn xmlXPathSubstringBeforeFunction(ctxt: *mut c_void, _nar
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathSubstringAfterFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathSubstringAfterFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -2389,7 +2389,7 @@ pub unsafe extern "C" fn xmlXPathSubstringAfterFunction(ctxt: *mut c_void, _narg
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathNormalizeFunction(ctxt: *mut c_void, nargs: c_int) {
+pub unsafe fn xmlXPathNormalizeFunction(ctxt: *mut c_void, nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -2473,7 +2473,7 @@ pub unsafe extern "C" fn xmlXPathNormalizeFunction(ctxt: *mut c_void, nargs: c_i
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-pub unsafe extern "C" fn xmlXPathTranslateFunction(ctxt: *mut c_void, _nargs: c_int) {
+pub unsafe fn xmlXPathTranslateFunction(ctxt: *mut c_void, _nargs: c_int) {
     crate::libxml2::c_heap(|| {
         let pc = pc_from(ctxt);
         if pc.is_null() {
@@ -2561,8 +2561,8 @@ pub unsafe extern "C" fn xmlXPathTranslateFunction(ctxt: *mut c_void, _nargs: c_
 /// `xmlXPathStandardFunctions` table).
 fn standard_function_pointer(
     name: &str,
-) -> Option<unsafe extern "C" fn(*mut c_void, c_int)> {
-    let f: unsafe extern "C" fn(*mut c_void, c_int) = match name {
+) -> Option<unsafe fn(*mut c_void, c_int)> {
+    let f: unsafe fn(*mut c_void, c_int) = match name {
         "boolean" => xmlXPathBooleanFunction,
         "not" => xmlXPathNotFunction,
         "true" => xmlXPathTrueFunction,
@@ -2605,7 +2605,7 @@ pub unsafe fn xmlXPathFunctionLookupNS(
     ctxt: *mut _xmlXPathContext,
     name: *const xmlChar,
     ns_uri: *const xmlChar,
-) -> Option<unsafe extern "C" fn(*mut c_void, c_int)> {
+) -> Option<unsafe fn(*mut c_void, c_int)> {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() || name.is_null() {
             return None;
@@ -2624,7 +2624,7 @@ pub unsafe fn xmlXPathFunctionLookupNS(
             let ret = f((*ctxt).funcLookupData, name, ns_uri);
             if !ret.is_null() {
                 // The callback stores an xmlXPathFunction (fn pointer) as void*.
-                let fp = std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, c_int)>(
+                let fp = std::mem::transmute::<*mut c_void, unsafe fn(*mut c_void, c_int)>(
                     ret,
                 );
                 return Some(fp);

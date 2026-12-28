@@ -115,15 +115,15 @@ use crate::libxml2::xml::{encoding, errors, globals, io, string, tree};
 
 /// `xmlInputMatchCallback` — decide whether a filename is handled by the
 /// registered input callback pair.
-type xmlInputMatchCallback = unsafe extern "C" fn(filename: *const c_char) -> c_int;
+type xmlInputMatchCallback = unsafe fn(filename: *const c_char) -> c_int;
 
 /// `xmlInputOpenCallback` — open a resource and return an I/O context.
-type xmlInputOpenCallback = unsafe extern "C" fn(filename: *const c_char) -> *mut c_void;
+type xmlInputOpenCallback = unsafe fn(filename: *const c_char) -> *mut c_void;
 
 
 
 /// `xmlExternalEntityLoader` — resolve an external entity to a parser input.
-type xmlExternalEntityLoader = unsafe extern "C" fn(
+type xmlExternalEntityLoader = unsafe fn(
     URL: *const c_char,
     ID: *const c_char,
     ctxt: *mut _xmlParserCtxt,
@@ -1647,7 +1647,7 @@ pub(crate) unsafe fn read_uri_via_input_callbacks(uri: *const c_char) -> Option<
 /// # Safety
 ///
 /// `url`/`publicId` must be valid C strings or NULL; `ctxt` may be NULL.
-unsafe extern "C" fn default_external_entity_loader(
+unsafe fn default_external_entity_loader(
     url: *const c_char,
     public_id: *const c_char,
     ctxt: *mut _xmlParserCtxt,

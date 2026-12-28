@@ -113,7 +113,7 @@ use crate::libxml2::abi::types::*;
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltApplyTemplates(
+pub unsafe fn xsltApplyTemplates(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -152,7 +152,7 @@ pub unsafe extern "C" fn xsltApplyTemplates(
 /// # SAFETY
 ///
 /// - `ctxt` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltApplyImports(
+pub unsafe fn xsltApplyImports(
     ctxt: *mut _xsltTransformContext,
     contextNode: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -184,7 +184,7 @@ pub unsafe extern "C" fn xsltApplyImports(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltCallTemplate(
+pub unsafe fn xsltCallTemplate(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,

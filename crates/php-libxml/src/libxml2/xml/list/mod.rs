@@ -80,13 +80,13 @@ use std::os::raw::c_int;
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Deallocator function for list data.
-pub type xmlListDeallocator = unsafe extern "C" fn(*mut c_void);
+pub type xmlListDeallocator = unsafe fn(*mut c_void);
 
 /// Data comparator function. Returns 0 if equal, non-zero if different.
-pub type xmlListDataCompare = unsafe extern "C" fn(*const c_void, *const c_void) -> c_int;
+pub type xmlListDataCompare = unsafe fn(*const c_void, *const c_void) -> c_int;
 
 /// Walker function for xmlListWalk.
-pub type xmlListWalker = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+pub type xmlListWalker = unsafe fn(*mut c_void, *mut c_void) -> c_int;
 
 /// A list entry wrapper (passed to `deallocator` so `link_get_data` can read it).
 #[repr(C)]

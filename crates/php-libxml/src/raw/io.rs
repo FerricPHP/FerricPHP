@@ -18,7 +18,7 @@ const NUL_URI_WARNING: &[u8] = b"URI must not contain percent-encoded NUL bytes"
 // ---------------------------------------------------------------------------
 
 /// Read callback over a `Box<Box<dyn Read>>` context.
-unsafe extern "C" fn read_callback(ctx: *mut c_void, buffer: *mut c_char, len: c_int) -> c_int {
+unsafe fn read_callback(ctx: *mut c_void, buffer: *mut c_char, len: c_int) -> c_int {
     if ctx.is_null() || buffer.is_null() || len <= 0 {
         return 0;
     }
@@ -40,7 +40,7 @@ unsafe extern "C" fn read_callback(ctx: *mut c_void, buffer: *mut c_char, len: c
     })
 }
 
-unsafe extern "C" fn read_close_callback(ctx: *mut c_void) -> c_int {
+unsafe fn read_close_callback(ctx: *mut c_void) -> c_int {
     if !ctx.is_null() {
         // SAFETY: ctx was produced by Box::into_raw in `input_buffer_from_reader`
         // and libxml2 closes it exactly once.
@@ -70,7 +70,7 @@ pub(crate) fn input_buffer_from_reader(
 }
 
 /// Write callback over a `Box<Box<dyn Write>>` context.
-pub(crate) unsafe extern "C" fn write_callback(
+pub(crate) unsafe fn write_callback(
     ctx: *mut c_void,
     buffer: *const c_char,
     len: c_int,
@@ -95,7 +95,7 @@ pub(crate) unsafe extern "C" fn write_callback(
     })
 }
 
-pub(crate) unsafe extern "C" fn write_close_callback(ctx: *mut c_void) -> c_int {
+pub(crate) unsafe fn write_close_callback(ctx: *mut c_void) -> c_int {
     if ctx.is_null() {
         return 0;
     }
@@ -146,7 +146,7 @@ fn contains_percent_nul(s: &[u8]) -> bool {
 }
 
 /// `php_libxml_input_buffer_create_filename`.
-pub(crate) unsafe extern "C" fn input_buffer_trampoline(
+pub(crate) unsafe fn input_buffer_trampoline(
     uri_ptr: *const c_char,
     enc: c_int,
 ) -> *mut ffi::xmlParserInputBuffer {
@@ -210,7 +210,7 @@ fn open_input(
 }
 
 /// `php_libxml_output_buffer_create_filename`.
-pub(crate) unsafe extern "C" fn output_buffer_trampoline(
+pub(crate) unsafe fn output_buffer_trampoline(
     uri_ptr: *const c_char,
     encoder: *mut ffi::xmlCharEncodingHandler,
     compression: c_int,
@@ -327,7 +327,7 @@ fn bytes_to_path(b: &[u8]) -> std::path::PathBuf {
 // External entity loader (php_libxml_external_entity_loader)
 // ---------------------------------------------------------------------------
 
-pub(crate) unsafe extern "C" fn entity_loader_trampoline(
+pub(crate) unsafe fn entity_loader_trampoline(
     url: *const c_char,
     id: *const c_char,
     ctxt: *mut ffi::xmlParserCtxt,

@@ -1838,16 +1838,16 @@ unsafe fn free_dtd_internal(dtd: *mut _xmlDtd) {
             xmlFreeImpl((*dtd).SystemID as *mut c_void);
         }
 
-        unsafe extern "C" fn free_notation_wrapper(payload: *mut c_void, _name: *mut u8) {
+        unsafe fn free_notation_wrapper(payload: *mut c_void, _name: *mut u8) {
             crate::libxml2::xml::dtd::free_notation(payload as *mut _xmlNotation);
         }
-        unsafe extern "C" fn free_element_wrapper(payload: *mut c_void, _name: *mut u8) {
+        unsafe fn free_element_wrapper(payload: *mut c_void, _name: *mut u8) {
             crate::libxml2::xml::dtd::free_element(payload as *mut _xmlElement);
         }
-        unsafe extern "C" fn free_attribute_wrapper(payload: *mut c_void, _name: *mut u8) {
+        unsafe fn free_attribute_wrapper(payload: *mut c_void, _name: *mut u8) {
             crate::libxml2::xml::dtd::free_attribute(payload as *mut _xmlAttribute);
         }
-        unsafe extern "C" fn free_entity_wrapper(payload: *mut c_void, _name: *mut u8) {
+        unsafe fn free_entity_wrapper(payload: *mut c_void, _name: *mut u8) {
             crate::libxml2::xml::entities::free_entity(payload as *mut _xmlEntity);
         }
 
@@ -1892,19 +1892,19 @@ unsafe fn free_dtd_internal(dtd: *mut _xmlDtd) {
 /// Hash copier callbacks wrapping the crate's declaration copiers (upstream
 /// valid.c `xmlCopyElement`/`xmlCopyAttribute`/`xmlCopyNotation`,
 /// entities.c `xmlCopyEntity`).
-unsafe extern "C" fn copy_element_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
+unsafe fn copy_element_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
     crate::libxml2::xml::dtd::copy_element(payload as *mut _xmlElement) as *mut c_void
 }
 
-unsafe extern "C" fn copy_attribute_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
+unsafe fn copy_attribute_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
     crate::libxml2::xml::dtd::copy_attribute_decl(payload as *mut _xmlAttribute) as *mut c_void
 }
 
-unsafe extern "C" fn copy_notation_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
+unsafe fn copy_notation_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
     crate::libxml2::xml::dtd::copy_notation(payload as *mut _xmlNotation) as *mut c_void
 }
 
-unsafe extern "C" fn copy_entity_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
+unsafe fn copy_entity_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
     crate::libxml2::xml::entities::copy_entity(payload as *mut _xmlEntity) as *mut c_void
 }
 

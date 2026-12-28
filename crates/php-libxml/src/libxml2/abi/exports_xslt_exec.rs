@@ -986,7 +986,7 @@ unsafe fn xslt_number_format_get_value(
 /// # SAFETY
 ///
 /// - `ctxt`, `contextNode` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltAttribute(
+pub unsafe fn xsltAttribute(
     ctxt: *mut _xsltTransformContext,
     contextNode: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -1013,7 +1013,7 @@ pub unsafe extern "C" fn xsltAttribute(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltElement(
+pub unsafe fn xsltElement(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -1051,7 +1051,7 @@ pub unsafe extern "C" fn xsltElement(
 /// # SAFETY
 ///
 /// - `ctxt` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltText(
+pub unsafe fn xsltText(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -1086,7 +1086,7 @@ pub unsafe extern "C" fn xsltText(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltComment(
+pub unsafe fn xsltComment(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -1118,7 +1118,7 @@ pub unsafe extern "C" fn xsltComment(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltProcessingInstruction(
+pub unsafe fn xsltProcessingInstruction(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -1154,7 +1154,7 @@ pub unsafe extern "C" fn xsltProcessingInstruction(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltCopy(
+pub unsafe fn xsltCopy(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -1187,7 +1187,7 @@ pub unsafe extern "C" fn xsltCopy(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltCopyOf(
+pub unsafe fn xsltCopyOf(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -1219,7 +1219,7 @@ pub unsafe extern "C" fn xsltCopyOf(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltValueOf(
+pub unsafe fn xsltValueOf(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -1256,7 +1256,7 @@ pub unsafe extern "C" fn xsltValueOf(
 /// # SAFETY
 ///
 /// - `ctxt`, `node` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltNumber(
+pub unsafe fn xsltNumber(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -1289,7 +1289,7 @@ pub unsafe extern "C" fn xsltNumber(
 /// # SAFETY
 ///
 /// - `ctxt`, `contextNode` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltChoose(
+pub unsafe fn xsltChoose(
     ctxt: *mut _xsltTransformContext,
     contextNode: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -1321,7 +1321,7 @@ pub unsafe extern "C" fn xsltChoose(
 /// # SAFETY
 ///
 /// - `ctxt`, `contextNode` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltIf(
+pub unsafe fn xsltIf(
     ctxt: *mut _xsltTransformContext,
     contextNode: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -1357,7 +1357,7 @@ pub unsafe extern "C" fn xsltIf(
 /// # SAFETY
 ///
 /// - `ctxt`, `contextNode` and `inst` must be valid pointers.
-pub unsafe extern "C" fn xsltForEach(
+pub unsafe fn xsltForEach(
     ctxt: *mut _xsltTransformContext,
     contextNode: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -1630,7 +1630,7 @@ pub unsafe fn xsltDecimalFormatGetByQName(
 /// # SAFETY
 ///
 /// - `ctxt` and `inst` must be valid pointers; `comp` may be NULL.
-pub unsafe extern "C" fn xsltSort(
+pub unsafe fn xsltSort(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -1701,7 +1701,7 @@ pub unsafe extern "C" fn xsltSort(
 ///
 /// - `ctxt`, `node`, `inst` must be valid pointers; `castedComp` may be
 ///   NULL.
-pub unsafe extern "C" fn xsltDocumentElem(
+pub unsafe fn xsltDocumentElem(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -2355,7 +2355,7 @@ unsafe fn goto_error(
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid transform context.
-pub unsafe extern "C" fn xsltDebug(
+pub unsafe fn xsltDebug(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,

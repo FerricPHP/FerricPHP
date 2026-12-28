@@ -30,29 +30,29 @@ pub type xmlChar = u8;
 // ---------------------------------------------------------------------------
 
 /// `void (*)(void *userData, xmlErrorPtr error)` (non-const in 2.9.x).
-pub type xmlStructuredErrorFunc = Option<unsafe extern "C" fn(*mut c_void, *mut xmlError)>;
+pub type xmlStructuredErrorFunc = Option<unsafe fn(*mut c_void, *mut xmlError)>;
 /// `void (*)(void *ctx, const char *msg, ...)` — only ever stored as NULL by us.
 pub type xmlGenericErrorFunc = Option<unsafe extern "C" fn(*mut c_void, *const c_char, ...)>;
 pub type xmlExternalEntityLoader = Option<
-    unsafe extern "C" fn(*const c_char, *const c_char, *mut xmlParserCtxt) -> *mut xmlParserInput,
+    unsafe fn(*const c_char, *const c_char, *mut xmlParserCtxt) -> *mut xmlParserInput,
 >;
 pub type xmlInputReadCallback =
-    Option<unsafe extern "C" fn(*mut c_void, *mut c_char, c_int) -> c_int>;
-pub type xmlInputCloseCallback = Option<unsafe extern "C" fn(*mut c_void) -> c_int>;
+    Option<unsafe fn(*mut c_void, *mut c_char, c_int) -> c_int>;
+pub type xmlInputCloseCallback = Option<unsafe fn(*mut c_void) -> c_int>;
 pub type xmlOutputWriteCallback =
-    Option<unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_int>;
-pub type xmlOutputCloseCallback = Option<unsafe extern "C" fn(*mut c_void) -> c_int>;
+    Option<unsafe fn(*mut c_void, *const c_char, c_int) -> c_int>;
+pub type xmlOutputCloseCallback = Option<unsafe fn(*mut c_void) -> c_int>;
 pub type xmlParserInputBufferCreateFilenameFunc =
-    Option<unsafe extern "C" fn(*const c_char, c_int) -> *mut xmlParserInputBuffer>;
+    Option<unsafe fn(*const c_char, c_int) -> *mut xmlParserInputBuffer>;
 pub type xmlOutputBufferCreateFilenameFunc = Option<
-    unsafe extern "C" fn(*const c_char, *mut xmlCharEncodingHandler, c_int) -> *mut xmlOutputBuffer,
+    unsafe fn(*const c_char, *mut xmlCharEncodingHandler, c_int) -> *mut xmlOutputBuffer,
 >;
 pub type xmlFreeFunc = Option<unsafe extern "C" fn(*mut c_void)>;
 pub type xmlMallocFunc = Option<unsafe extern "C" fn(usize) -> *mut c_void>;
-pub type xmlHashScanner = Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *const xmlChar)>;
-pub type xmlXPathFunction = Option<unsafe extern "C" fn(*mut xmlXPathParserContext, c_int)>;
+pub type xmlHashScanner = Option<unsafe fn(*mut c_void, *mut c_void, *const xmlChar)>;
+pub type xmlXPathFunction = Option<unsafe fn(*mut xmlXPathParserContext, c_int)>;
 pub type xmlXPathFuncLookupFunc =
-    Option<unsafe extern "C" fn(*mut c_void, *const xmlChar, *const xmlChar) -> xmlXPathFunction>;
+    Option<unsafe fn(*mut c_void, *const xmlChar, *const xmlChar) -> xmlXPathFunction>;
 
 /// Opaque hash table.
 pub type xmlHashTable = c_void;
@@ -61,11 +61,11 @@ pub type xmlDict = c_void;
 
 // SAX callbacks used by the expat-compatibility layer.
 pub type getEntitySAXFunc =
-    Option<unsafe extern "C" fn(*mut c_void, *const xmlChar) -> *mut xmlEntity>;
+    Option<unsafe fn(*mut c_void, *const xmlChar) -> *mut xmlEntity>;
 pub type notationDeclSAXFunc =
-    Option<unsafe extern "C" fn(*mut c_void, *const xmlChar, *const xmlChar, *const xmlChar)>;
+    Option<unsafe fn(*mut c_void, *const xmlChar, *const xmlChar, *const xmlChar)>;
 pub type unparsedEntityDeclSAXFunc = Option<
-    unsafe extern "C" fn(
+    unsafe fn(
         *mut c_void,
         *const xmlChar,
         *const xmlChar,
@@ -74,14 +74,14 @@ pub type unparsedEntityDeclSAXFunc = Option<
     ),
 >;
 pub type startElementSAXFunc =
-    Option<unsafe extern "C" fn(*mut c_void, *const xmlChar, *mut *const xmlChar)>;
-pub type endElementSAXFunc = Option<unsafe extern "C" fn(*mut c_void, *const xmlChar)>;
-pub type charactersSAXFunc = Option<unsafe extern "C" fn(*mut c_void, *const xmlChar, c_int)>;
+    Option<unsafe fn(*mut c_void, *const xmlChar, *mut *const xmlChar)>;
+pub type endElementSAXFunc = Option<unsafe fn(*mut c_void, *const xmlChar)>;
+pub type charactersSAXFunc = Option<unsafe fn(*mut c_void, *const xmlChar, c_int)>;
 pub type processingInstructionSAXFunc =
-    Option<unsafe extern "C" fn(*mut c_void, *const xmlChar, *const xmlChar)>;
-pub type commentSAXFunc = Option<unsafe extern "C" fn(*mut c_void, *const xmlChar)>;
+    Option<unsafe fn(*mut c_void, *const xmlChar, *const xmlChar)>;
+pub type commentSAXFunc = Option<unsafe fn(*mut c_void, *const xmlChar)>;
 pub type startElementNsSAX2Func = Option<
-    unsafe extern "C" fn(
+    unsafe fn(
         *mut c_void,
         *const xmlChar,
         *const xmlChar,
@@ -94,9 +94,9 @@ pub type startElementNsSAX2Func = Option<
     ),
 >;
 pub type endElementNsSAX2Func =
-    Option<unsafe extern "C" fn(*mut c_void, *const xmlChar, *const xmlChar, *const xmlChar)>;
+    Option<unsafe fn(*mut c_void, *const xmlChar, *const xmlChar, *const xmlChar)>;
 /// Any SAX slot we never fill: typed as an opaque nullable function pointer.
-pub type unusedSAXFunc = Option<unsafe extern "C" fn()>;
+pub type unusedSAXFunc = Option<unsafe fn()>;
 
 // ---------------------------------------------------------------------------
 // Structures
@@ -136,7 +136,7 @@ pub struct xmlParserInput {
     pub line: c_int,
     pub col: c_int,
     pub consumed: c_ulong,
-    pub free: Option<unsafe extern "C" fn(*mut xmlChar)>,
+    pub free: Option<unsafe fn(*mut xmlChar)>,
     pub encoding: *const xmlChar,
     pub version: *const xmlChar,
     pub standalone: c_int,

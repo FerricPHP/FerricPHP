@@ -353,7 +353,7 @@ pub(crate) unsafe fn free_sort_comp(comp: *mut XsltSortComp) {
     libc::free(comp.cast());
 }
 
-unsafe extern "C" fn free_sort_comp_entry(comp: *mut c_void) {
+unsafe fn free_sort_comp_entry(comp: *mut c_void) {
     free_sort_comp(comp.cast());
 }
 

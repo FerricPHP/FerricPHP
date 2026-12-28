@@ -170,7 +170,7 @@ struct HashIter {
     node: *mut std::ffi::c_void,
 }
 
-unsafe extern "C" fn item_hash_scanner(
+unsafe fn item_hash_scanner(
     payload: *mut std::ffi::c_void,
     data: *mut std::ffi::c_void,
     _name: *const u8,

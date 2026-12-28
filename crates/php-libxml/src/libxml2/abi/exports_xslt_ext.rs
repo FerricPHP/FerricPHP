@@ -301,7 +301,7 @@ static XSLT_INSTRUCTIONS: [(
 
 /// `xsltMessageWrapper` (transform.c, static): xsltMessage with the
 /// transform-function signature.
-unsafe extern "C" fn xslt_message_wrapper(
+unsafe fn xslt_message_wrapper(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -436,7 +436,7 @@ pub unsafe fn xsltExtModuleFunctionLookup(
 
 
 /// xsltFunctionNodeSet with the registry's `xmlXPathFunction` signature.
-unsafe extern "C" fn xslt_function_node_set(
+unsafe fn xslt_function_node_set(
     ctxt: *mut crate::libxml2::xml::xpath::parser_context::XmlXPathParserContext,
     nargs: c_int,
 ) -> *mut crate::libxml2::abi::structs::_xmlXPathObject {

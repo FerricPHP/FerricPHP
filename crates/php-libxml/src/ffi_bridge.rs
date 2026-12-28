@@ -32,20 +32,34 @@ use crate::ffi::{
 pub use crate::libxml2::abi::allocator::{xmlFree, xmlMalloc};
 pub use crate::libxml2::abi::data_globals::{xmlParserVersion, xmlStringText};
 
-#[inline]
-pub unsafe fn __xmlGenericErrorContext() -> *mut *mut c_void {
-    unsafe { crate::libxml2::abi::data_globals::__xmlGenericErrorContext() }
-}
+pub use crate::libxml2::abi::data_globals::__xmlGenericErrorContext;
+pub use crate::libxml2::abi::data_globals::__xmlIndentTreeOutput;
+pub use crate::libxml2::abi::data_globals::__xmlKeepBlanksDefaultValue;
+pub use crate::libxml2::abi::data_globals::__xmlSaveNoEmptyTags;
+pub use crate::libxml2::abi::data_globals::__xmlStructuredErrorContext;
+pub use crate::libxml2::abi::exports_html::htmlIsBooleanAttr;
+pub use crate::libxml2::abi::exports_xml2::xmlGetCharEncodingName;
+pub use crate::libxml2::abi::exports_misc::xmlGetUTF8Char;
+pub use crate::libxml2::abi::exports_xml2::xmlNormalizeURIPath;
+pub use crate::libxml2::abi::exports_xml2::xmlSplitQName2;
+pub use crate::libxml2::abi::exports_xml2::xmlStrEqual;
+pub use crate::libxml2::abi::exports_xml2::xmlStrcat;
+pub use crate::libxml2::abi::exports_xml2::xmlStrdup;
+pub use crate::libxml2::abi::exports_xml2::xmlStrlen;
+pub use crate::libxml2::abi::exports_xml2::xmlStrndup;
+pub use crate::libxml2::abi::exports_xml2::xmlURIEscapeStr;
+pub use crate::libxml2::abi::exports_xml2::xmlURIUnescapeString;
+pub use crate::libxml2::abi::exports_xml2::xmlUTF8Strlen;
+pub use crate::libxml2::abi::exports_string::xmlUTF8Strndup;
+pub use crate::libxml2::abi::exports_string::xmlUTF8Strpos;
+pub use crate::libxml2::abi::exports_string::xmlUTF8Strsize;
+pub use crate::libxml2::abi::exports_string::xmlUTF8Strsub;
+pub use crate::libxml2::abi::exports_xml2::xmlValidateNCName;
+pub use crate::libxml2::abi::exports_xml2::xmlValidateName;
+pub use crate::libxml2::abi::exports_xml2::xmlValidateQName;
 
-#[inline]
-pub unsafe fn __xmlIndentTreeOutput() -> *mut c_int {
-    unsafe { crate::libxml2::abi::data_globals::__xmlIndentTreeOutput() }
-}
 
-#[inline]
-pub unsafe fn __xmlKeepBlanksDefaultValue() -> *mut c_int {
-    unsafe { crate::libxml2::abi::data_globals::__xmlKeepBlanksDefaultValue() }
-}
+
 
 #[inline]
 pub unsafe fn __xmlLastError() -> *mut xmlError {
@@ -62,20 +76,12 @@ pub unsafe fn __xmlParserInputBufferCreateFilename(uri: *const c_char, enc: c_in
     unsafe { crate::libxml2::abi::exports_misc::__xmlParserInputBufferCreateFilename(uri, enc).cast() }
 }
 
-#[inline]
-pub unsafe fn __xmlSaveNoEmptyTags() -> *mut c_int {
-    unsafe { crate::libxml2::abi::data_globals::__xmlSaveNoEmptyTags() }
-}
 
 #[inline]
 pub unsafe fn __xmlStructuredError() -> *mut xmlStructuredErrorFunc {
     unsafe { crate::libxml2::abi::data_globals::__xmlStructuredError().cast() }
 }
 
-#[inline]
-pub unsafe fn __xmlStructuredErrorContext() -> *mut *mut c_void {
-    unsafe { crate::libxml2::abi::data_globals::__xmlStructuredErrorContext() }
-}
 
 #[inline]
 pub unsafe fn __xmlTreeIndentString() -> *mut *const c_char {
@@ -117,10 +123,6 @@ pub unsafe fn htmlGetMetaEncoding(doc: *mut xmlDoc) -> *const xmlChar {
     unsafe { crate::libxml2::abi::exports_html::htmlGetMetaEncoding(doc.cast()) }
 }
 
-#[inline]
-pub unsafe fn htmlIsBooleanAttr(name: *const xmlChar) -> c_int {
-    unsafe { crate::libxml2::abi::exports_html::htmlIsBooleanAttr(name) }
-}
 
 #[inline]
 pub unsafe fn htmlNewDoc(uri: *const xmlChar, external_id: *const xmlChar) -> *mut xmlDoc {
@@ -223,7 +225,7 @@ pub unsafe fn xmlC14NDocSaveTo(doc: *mut xmlDoc, nodes: *mut xmlNodeSet, mode: c
 }
 
 #[inline]
-pub unsafe fn xmlC14NExecute(doc: *mut xmlDoc, cb: Option<unsafe extern "C" fn(*mut c_void, *mut xmlNode, *mut xmlNode) -> c_int>, user_data: *mut c_void, mode: c_int, inclusive_ns_prefixes: *mut *mut xmlChar, with_comments: c_int, buf: *mut xmlOutputBuffer,) -> c_int {
+pub unsafe fn xmlC14NExecute(doc: *mut xmlDoc, cb: Option<unsafe fn(*mut c_void, *mut xmlNode, *mut xmlNode) -> c_int>, user_data: *mut c_void, mode: c_int, inclusive_ns_prefixes: *mut *mut xmlChar, with_comments: c_int, buf: *mut xmlOutputBuffer,) -> c_int {
     unsafe { crate::libxml2::xml::c14n::xmlC14NExecute(doc.cast(), core::mem::transmute(cb), user_data, mode, inclusive_ns_prefixes, with_comments, buf.cast()) }
 }
 
@@ -452,10 +454,6 @@ pub unsafe fn xmlFreeValidCtxt(ctxt: *mut xmlValidCtxt) {
     unsafe { crate::libxml2::abi::exports_xml2::xmlFreeValidCtxt(ctxt.cast()) }
 }
 
-#[inline]
-pub fn xmlGetCharEncodingName(enc: c_int) -> *const c_char {
-    crate::libxml2::abi::exports_xml2::xmlGetCharEncodingName(enc)
-}
 
 #[inline]
 pub unsafe fn xmlGetDocEntity(doc: *const xmlDoc, name: *const xmlChar) -> *mut xmlEntity {
@@ -532,10 +530,6 @@ pub unsafe fn xmlGetProp(node: *const xmlNode, name: *const xmlChar) -> *mut xml
     unsafe { crate::libxml2::abi::exports_xml2::xmlGetProp(node.cast(), name) }
 }
 
-#[inline]
-pub unsafe fn xmlGetUTF8Char(utf: *const u8, len: *mut c_int) -> c_int {
-    unsafe { crate::libxml2::abi::exports_misc::xmlGetUTF8Char(utf, len) }
-}
 
 #[inline]
 pub unsafe fn xmlHasNsProp(node: *const xmlNode, name: *const xmlChar, ns: *const xmlChar,) -> *mut xmlAttr {
@@ -553,13 +547,13 @@ pub unsafe fn xmlHashLookup(table: *mut xmlHashTable, name: *const xmlChar) -> *
 }
 
 #[inline]
-pub unsafe fn xmlHashRemoveEntry(table: *mut xmlHashTable, name: *const xmlChar, f: Option<unsafe extern "C" fn(*mut c_void, *const xmlChar)>,) -> c_int {
+pub unsafe fn xmlHashRemoveEntry(table: *mut xmlHashTable, name: *const xmlChar, f: Option<unsafe fn(*mut c_void, *const xmlChar)>,) -> c_int {
     unsafe { crate::libxml2::abi::exports_xml2::xmlHashRemoveEntry(table.cast(), name, core::mem::transmute(f)) }
 }
 
 #[inline]
 pub unsafe fn xmlHashScan(table: *mut xmlHashTable, f: xmlHashScanner, data: *mut c_void) {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlHashScan(table.cast(), core::mem::transmute(f), data) }
+    crate::libxml2::abi::exports_xml2::xmlHashScan(table.cast(), f, data)
 }
 
 #[inline]
@@ -802,10 +796,6 @@ pub unsafe fn xmlNodeSetName(node: *mut xmlNode, name: *const xmlChar) {
     unsafe { crate::libxml2::abi::exports_tree::xmlNodeSetName(node.cast(), name) }
 }
 
-#[inline]
-pub unsafe fn xmlNormalizeURIPath(path: *mut c_char) -> c_int {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlNormalizeURIPath(path) }
-}
 
 #[inline]
 pub unsafe fn xmlOutputBufferClose(out: *mut xmlOutputBuffer) -> c_int {
@@ -824,7 +814,7 @@ pub unsafe fn xmlOutputBufferCreateFilenameDefault(f: xmlOutputBufferCreateFilen
 
 #[inline]
 pub unsafe fn xmlOutputBufferCreateIO(iowrite: xmlOutputWriteCallback, ioclose: xmlOutputCloseCallback, ioctx: *mut c_void, encoder: *mut xmlCharEncodingHandler,) -> *mut xmlOutputBuffer {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlOutputBufferCreateIO(core::mem::transmute(iowrite), core::mem::transmute(ioclose), ioctx, encoder.cast()).cast() }
+    unsafe { crate::libxml2::abi::exports_xml2::xmlOutputBufferCreateIO(iowrite, ioclose, ioctx, encoder.cast()).cast() }
 }
 
 #[inline]
@@ -894,7 +884,7 @@ pub unsafe fn xmlParserInputBufferCreateFilenameDefault(f: xmlParserInputBufferC
 
 #[inline]
 pub unsafe fn xmlParserInputBufferCreateIO(ioread: xmlInputReadCallback, ioclose: xmlInputCloseCallback, ioctx: *mut c_void, enc: c_int,) -> *mut xmlParserInputBuffer {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlParserInputBufferCreateIO(core::mem::transmute(ioread), core::mem::transmute(ioclose), ioctx, enc).cast() }
+    unsafe { crate::libxml2::abi::exports_xml2::xmlParserInputBufferCreateIO(ioread, ioclose, ioctx, enc).cast() }
 }
 
 #[inline]
@@ -1009,7 +999,7 @@ pub unsafe fn xmlSaveFormatFileTo(buf: *mut xmlOutputBuffer, cur: *mut xmlDoc, e
 
 #[inline]
 pub unsafe fn xmlSaveToIO(iowrite: xmlOutputWriteCallback, ioclose: xmlOutputCloseCallback, ioctx: *mut c_void, encoding: *const c_char, options: c_int,) -> *mut xmlSaveCtxt {
-    unsafe { crate::libxml2::xml::save::xmlSaveToIO(core::mem::transmute(iowrite), core::mem::transmute(ioclose), ioctx, encoding, options).cast() }
+    unsafe { crate::libxml2::xml::save::xmlSaveToIO(iowrite, ioclose, ioctx, encoding, options).cast() }
 }
 
 #[inline]
@@ -1117,10 +1107,6 @@ pub unsafe fn xmlSetTreeDoc(tree: *mut xmlNode, doc: *mut xmlDoc) {
     unsafe { let _ = crate::libxml2::abi::exports_tree::xmlSetTreeDoc(tree.cast(), doc.cast()); }
 }
 
-#[inline]
-pub unsafe fn xmlSplitQName2(name: *const xmlChar, prefix: *mut *mut xmlChar) -> *mut xmlChar {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlSplitQName2(name, prefix) }
-}
 
 #[inline]
 pub unsafe fn xmlSplitQName3(name: *const xmlChar, len: *mut c_int) -> *const xmlChar {
@@ -1132,35 +1118,15 @@ pub unsafe fn xmlStopParser(ctxt: *mut xmlParserCtxt) {
     unsafe { crate::libxml2::abi::exports_parser::xmlStopParser(ctxt.cast()) }
 }
 
-#[inline]
-pub unsafe fn xmlStrEqual(a: *const xmlChar, b: *const xmlChar) -> c_int {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlStrEqual(a, b) }
-}
 
-#[inline]
-pub unsafe fn xmlStrcat(a: *mut xmlChar, b: *const xmlChar) -> *mut xmlChar {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlStrcat(a, b) }
-}
 
-#[inline]
-pub unsafe fn xmlStrdup(cur: *const xmlChar) -> *mut xmlChar {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlStrdup(cur) }
-}
 
 #[inline]
 pub unsafe fn xmlStringGetNodeList(doc: *const xmlDoc, value: *const xmlChar) -> *mut xmlNode {
     unsafe { crate::libxml2::abi::exports_treedump::xmlStringGetNodeList(doc.cast(), value).cast() }
 }
 
-#[inline]
-pub unsafe fn xmlStrlen(s: *const xmlChar) -> c_int {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlStrlen(s) }
-}
 
-#[inline]
-pub unsafe fn xmlStrndup(s: *const xmlChar, len: c_int) -> *mut xmlChar {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlStrndup(s, len) }
-}
 
 #[inline]
 pub unsafe fn xmlSwitchToEncoding(ctxt: *mut xmlParserCtxt, handler: *mut xmlCharEncodingHandler,) -> c_int {
@@ -1177,40 +1143,12 @@ pub unsafe fn xmlTextMerge(first: *mut xmlNode, second: *mut xmlNode) -> *mut xm
     unsafe { crate::libxml2::abi::exports_xml2::xmlTextMerge(first.cast(), second.cast()).cast() }
 }
 
-#[inline]
-pub unsafe fn xmlURIEscapeStr(s: *const xmlChar, list: *const xmlChar) -> *mut xmlChar {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlURIEscapeStr(s, list) }
-}
 
-#[inline]
-pub unsafe fn xmlURIUnescapeString(s: *const c_char, len: c_int, target: *mut c_char) -> *mut c_char {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlURIUnescapeString(s, len, target) }
-}
 
-#[inline]
-pub unsafe fn xmlUTF8Strlen(utf: *const xmlChar) -> c_int {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlUTF8Strlen(utf) }
-}
 
-#[inline]
-pub unsafe fn xmlUTF8Strndup(utf: *const xmlChar, len: c_int) -> *mut xmlChar {
-    unsafe { crate::libxml2::abi::exports_string::xmlUTF8Strndup(utf, len) }
-}
 
-#[inline]
-pub unsafe fn xmlUTF8Strpos(utf: *const xmlChar, pos: c_int) -> *const xmlChar {
-    unsafe { crate::libxml2::abi::exports_string::xmlUTF8Strpos(utf, pos) }
-}
 
-#[inline]
-pub unsafe fn xmlUTF8Strsize(utf: *const xmlChar, len: c_int) -> c_int {
-    unsafe { crate::libxml2::abi::exports_string::xmlUTF8Strsize(utf, len) }
-}
 
-#[inline]
-pub unsafe fn xmlUTF8Strsub(utf: *const xmlChar, start: c_int, len: c_int) -> *mut xmlChar {
-    unsafe { crate::libxml2::abi::exports_string::xmlUTF8Strsub(utf, start, len) }
-}
 
 #[inline]
 pub unsafe fn xmlUnlinkNode(node: *mut xmlNode) {
@@ -1227,20 +1165,8 @@ pub unsafe fn xmlValidateDocument(ctxt: *mut xmlValidCtxt, doc: *mut xmlDoc) -> 
     unsafe { crate::libxml2::abi::exports_xml2::xmlValidateDocument(ctxt.cast(), doc.cast()) }
 }
 
-#[inline]
-pub unsafe fn xmlValidateNCName(value: *const xmlChar, space: c_int) -> c_int {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlValidateNCName(value, space) }
-}
 
-#[inline]
-pub unsafe fn xmlValidateName(value: *const xmlChar, space: c_int) -> c_int {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlValidateName(value, space) }
-}
 
-#[inline]
-pub unsafe fn xmlValidateQName(value: *const xmlChar, space: c_int) -> c_int {
-    unsafe { crate::libxml2::abi::exports_xml2::xmlValidateQName(value, space) }
-}
 
 #[inline]
 pub unsafe fn xmlXIncludeProcessFlags(doc: *mut xmlDoc, flags: c_int) -> c_int {

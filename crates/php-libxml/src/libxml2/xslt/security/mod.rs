@@ -86,7 +86,7 @@ pub const XSLT_SECPREF_WRITE_NETWORK: c_int = 5;
 /// Security check callback (upstream `xsltSecurityCheck`):
 /// `int (*)(xsltSecurityPrefsPtr sec, xsltTransformContextPtr ctxt,
 ///           const char *value)` — returns non-zero to allow, 0 to deny.
-pub type xsltSecurityCheck = unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char) -> c_int;
+pub type xsltSecurityCheck = unsafe fn(*mut c_void, *mut c_void, *const c_char) -> c_int;
 
 /// Internal security preferences structure — five check callbacks, one per
 /// controllable option (upstream `xsltSecurityPrefs` in security.c).
@@ -302,7 +302,7 @@ mod tests {
         ///   `_ctxt`, `_value`) and never dereferences them, so it is
         ///   callable with any pointer values passed with C ABI
         ///   conventions.
-        unsafe extern "C" fn forbid(
+        unsafe fn forbid(
             _sec: *mut c_void,
             _ctxt: *mut c_void,
             _value: *const c_char,

@@ -615,7 +615,7 @@ fn invoke_c_extension_function(
     if fp.is_null() {
         return None;
     }
-    let func: unsafe extern "C" fn(*mut c_void, c_int) = unsafe { std::mem::transmute(fp) };
+    let func: unsafe fn(*mut c_void, c_int) = unsafe { std::mem::transmute(fp) };
 
     unsafe {
         let saved_function = (*c_ctxt).function;

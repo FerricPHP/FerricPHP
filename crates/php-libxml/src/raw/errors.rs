@@ -281,7 +281,7 @@ unsafe fn report_segments(e: &ffi::xmlError, ctxt: *mut ffi::xmlParserCtxt) -> V
 }
 
 /// The structured error handler installed on every thread.
-pub(crate) unsafe extern "C" fn structured_trampoline(_user: *mut c_void, err: *mut ffi::xmlError) {
+pub(crate) unsafe fn structured_trampoline(_user: *mut c_void, err: *mut ffi::xmlError) {
     if err.is_null() {
         return;
     }

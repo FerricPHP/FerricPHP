@@ -134,7 +134,7 @@ pub type FunctionLookupFn =
 /// Returns a pointer to an `_xmlXPathObject` that the caller takes ownership
 /// of, or null if the variable is not found.
 pub type VarLookupFunc =
-    unsafe extern "C" fn(*mut c_void, *const xmlChar, *const xmlChar) -> *mut _xmlXPathObject;
+    unsafe fn(*mut c_void, *const xmlChar, *const xmlChar) -> *mut _xmlXPathObject;
 
 /// C callback for function lookup.
 ///
@@ -149,7 +149,7 @@ pub type VarLookupFunc =
 /// function is not found. The interpretation of the returned pointer is
 /// defined by the caller that registered the callback.
 pub type FuncLookupFunc =
-    unsafe extern "C" fn(*mut c_void, *const xmlChar, *const xmlChar) -> *mut c_void;
+    unsafe fn(*mut c_void, *const xmlChar, *const xmlChar) -> *mut c_void;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // XPathContext

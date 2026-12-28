@@ -152,7 +152,7 @@ pub(crate) fn is_ext_marker(psvi: *const c_void) -> bool {
 
 /// `xsltTransformFunction` (xsltInternals.h): the handling function of a
 /// compiled instruction/extension element.
-pub type xsltTransformFunction = unsafe extern "C" fn(
+pub type xsltTransformFunction = unsafe fn(
     ctxt: *mut _xsltTransformContext,
     node: *mut _xmlNode,
     inst: *mut _xmlNode,
@@ -160,29 +160,29 @@ pub type xsltTransformFunction = unsafe extern "C" fn(
 );
 
 /// `xsltElemPreCompDeallocator` (xsltInternals.h): frees a precomp.
-pub type xsltElemPreCompDeallocator = unsafe extern "C" fn(comp: *mut c_void);
+pub type xsltElemPreCompDeallocator = unsafe fn(comp: *mut c_void);
 
 /// `xmlXPathFunction` (xpath.h): an XPath extension function callback.
 pub type xmlXPathFunction =
-    unsafe extern "C" fn(
+    unsafe fn(
         ctxt: *mut crate::libxml2::xml::xpath::parser_context::XmlXPathParserContext,
         nargs: c_int,
     ) -> *mut crate::libxml2::abi::structs::_xmlXPathObject;
 
 /// `xsltNewLocaleFunc` (xsltutils.h): allocate a locale object.
 pub type xsltNewLocaleFunc =
-    unsafe extern "C" fn(lang: *const xmlChar, lower_first: c_int) -> *mut c_void;
+    unsafe fn(lang: *const xmlChar, lower_first: c_int) -> *mut c_void;
 
 /// `xsltFreeLocaleFunc` (xsltutils.h): free a locale object.
-pub type xsltFreeLocaleFunc = unsafe extern "C" fn(locale: *mut c_void);
+pub type xsltFreeLocaleFunc = unsafe fn(locale: *mut c_void);
 
 /// `xsltGenSortKeyFunc` (xsltutils.h): generate a sort key for a locale.
 pub type xsltGenSortKeyFunc =
-    unsafe extern "C" fn(locale: *mut c_void, lang: *const xmlChar) -> *mut xmlChar;
+    unsafe fn(locale: *mut c_void, lang: *const xmlChar) -> *mut xmlChar;
 
 /// `xsltDocLoaderFunc` (documents.h): the document loader callback —
 /// returns the loaded document (owned by the engine), NULL on error.
-pub type xsltDocLoaderFunc = unsafe extern "C" fn(
+pub type xsltDocLoaderFunc = unsafe fn(
     URI: *const xmlChar,
     dict: *mut c_void, /* xmlDictPtr (opaque) */
     options: c_int,
@@ -192,7 +192,7 @@ pub type xsltDocLoaderFunc = unsafe extern "C" fn(
 
 /// `xsltPreComputeFunction` (extensions.h): precomputation callback of an
 /// extension element.
-pub type xsltPreComputeFunction = unsafe extern "C" fn(
+pub type xsltPreComputeFunction = unsafe fn(
     style: *mut _xsltStylesheet,
     inst: *mut _xmlNode,
     function: Option<xsltTransformFunction>,
@@ -814,7 +814,7 @@ pub unsafe fn xsltDocumentComp(
 /// # SAFETY
 ///
 /// As for [`xsltDocumentComp`].
-pub(crate) unsafe extern "C" fn xslt_document_comp_fn(
+pub(crate) unsafe fn xslt_document_comp_fn(
     style: *mut _xsltStylesheet,
     inst: *mut _xmlNode,
     function: Option<xsltTransformFunction>,

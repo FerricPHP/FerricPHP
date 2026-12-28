@@ -1664,7 +1664,7 @@ fn utf8_identity_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c
 }
 
 /// UTF-8 input function: identity (input is already UTF-8).
-unsafe extern "C" fn utf8_input_func(
+unsafe fn utf8_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -1674,7 +1674,7 @@ unsafe extern "C" fn utf8_input_func(
 }
 
 /// UTF-8 output function: identity (output is already UTF-8).
-unsafe extern "C" fn utf8_output_func(
+unsafe fn utf8_output_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -1699,7 +1699,7 @@ fn copy_vec_result(
 }
 
 /// UTF-16LE input function: convert UTF-16LE to UTF-8.
-unsafe extern "C" fn utf16le_input_func(
+unsafe fn utf16le_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -1711,7 +1711,7 @@ unsafe extern "C" fn utf16le_input_func(
 }
 
 /// UTF-16LE output function: convert UTF-8 to UTF-16LE.
-unsafe extern "C" fn utf16le_output_func(
+unsafe fn utf16le_output_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -1723,7 +1723,7 @@ unsafe extern "C" fn utf16le_output_func(
 }
 
 /// UTF-16BE input function: convert UTF-16BE to UTF-8.
-unsafe extern "C" fn utf16be_input_func(
+unsafe fn utf16be_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -1735,7 +1735,7 @@ unsafe extern "C" fn utf16be_input_func(
 }
 
 /// UTF-16BE output function: convert UTF-8 to UTF-16BE.
-unsafe extern "C" fn utf16be_output_func(
+unsafe fn utf16be_output_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -1810,7 +1810,7 @@ fn latin1_output_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c
 }
 
 /// Latin-1 input function: convert ISO-8859-1 to UTF-8.
-unsafe extern "C" fn latin1_input_func(
+unsafe fn latin1_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -1820,7 +1820,7 @@ unsafe extern "C" fn latin1_input_func(
 }
 
 /// Latin-1 output function: convert UTF-8 to ISO-8859-1.
-unsafe extern "C" fn latin1_output_func(
+unsafe fn latin1_output_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -1967,7 +1967,7 @@ fn cp1252_output_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c
 }
 
 /// Windows-1252 input function: convert CP1252 bytes to UTF-8.
-unsafe extern "C" fn cp1252_input_func(
+unsafe fn cp1252_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -1977,7 +1977,7 @@ unsafe extern "C" fn cp1252_input_func(
 }
 
 /// Windows-1252 output function: convert UTF-8 to CP1252 bytes.
-unsafe extern "C" fn cp1252_output_func(
+unsafe fn cp1252_output_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -2001,7 +2001,7 @@ fn ascii_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c_int) {
 }
 
 /// ASCII input function: verify and pass through ASCII data to UTF-8.
-unsafe extern "C" fn ascii_input_func(
+unsafe fn ascii_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -2011,7 +2011,7 @@ unsafe extern "C" fn ascii_input_func(
 }
 
 /// ASCII output function: verify and pass through UTF-8 data that is ASCII.
-unsafe extern "C" fn ascii_output_func(
+unsafe fn ascii_output_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -2127,7 +2127,7 @@ unsafe fn enc_rs_input(
 }
 
 /// Shift_JIS input function (CP932-compatible WHATWG Shift_JIS → UTF-8).
-unsafe extern "C" fn shift_jis_input_func(
+unsafe fn shift_jis_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -2137,7 +2137,7 @@ unsafe extern "C" fn shift_jis_input_func(
 }
 
 /// Shift_JIS output function (UTF-8 → CP932-compatible WHATWG Shift_JIS).
-unsafe extern "C" fn shift_jis_output_func(
+unsafe fn shift_jis_output_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -2147,7 +2147,7 @@ unsafe extern "C" fn shift_jis_output_func(
 }
 
 /// EUC-JP input function (EUC-JP → UTF-8).
-unsafe extern "C" fn euc_jp_input_func(
+unsafe fn euc_jp_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -2157,7 +2157,7 @@ unsafe extern "C" fn euc_jp_input_func(
 }
 
 /// EUC-JP output function (UTF-8 → EUC-JP).
-unsafe extern "C" fn euc_jp_output_func(
+unsafe fn euc_jp_output_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -2172,7 +2172,7 @@ unsafe extern "C" fn euc_jp_output_func(
 /// stateful legacy encoding served by name (upstream: iconv).
 macro_rules! define_enc_rs_codec {
     ($input_fn:ident, $output_fn:ident, $enc:expr) => {
-        unsafe extern "C" fn $input_fn(
+        unsafe fn $input_fn(
             out: *mut c_uchar,
             outlen: *mut c_int,
             in_: *const c_uchar,
@@ -2180,7 +2180,7 @@ macro_rules! define_enc_rs_codec {
         ) -> c_int {
             enc_rs_input($enc, out, outlen, in_, inlen)
         }
-        unsafe extern "C" fn $output_fn(
+        unsafe fn $output_fn(
             out: *mut c_uchar,
             outlen: *mut c_int,
             in_: *const c_uchar,
@@ -2366,7 +2366,7 @@ unsafe fn fixed_width_output(
 /// UCS-2 input (2-byte units → UTF-8). glibc iconv "UCS-2" uses the host
 /// byte order (little-endian on the executed x86-64 oracle), so the codec
 /// is little-endian to match.
-unsafe extern "C" fn ucs2_input_func(
+unsafe fn ucs2_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -2376,7 +2376,7 @@ unsafe extern "C" fn ucs2_input_func(
 }
 
 /// UCS-2 output (UTF-8 → 2-byte little-endian units).
-unsafe extern "C" fn ucs2_output_func(
+unsafe fn ucs2_output_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -2386,7 +2386,7 @@ unsafe extern "C" fn ucs2_output_func(
 }
 
 /// UCS-4LE input (4-byte little-endian units → UTF-8).
-unsafe extern "C" fn ucs4le_input_func(
+unsafe fn ucs4le_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -2396,7 +2396,7 @@ unsafe extern "C" fn ucs4le_input_func(
 }
 
 /// UCS-4LE output (UTF-8 → 4-byte little-endian units).
-unsafe extern "C" fn ucs4le_output_func(
+unsafe fn ucs4le_output_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -2406,7 +2406,7 @@ unsafe extern "C" fn ucs4le_output_func(
 }
 
 /// UCS-4BE input (4-byte big-endian units → UTF-8).
-unsafe extern "C" fn ucs4be_input_func(
+unsafe fn ucs4be_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -2416,7 +2416,7 @@ unsafe extern "C" fn ucs4be_input_func(
 }
 
 /// UCS-4BE output (UTF-8 → 4-byte big-endian units).
-unsafe extern "C" fn ucs4be_output_func(
+unsafe fn ucs4be_output_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -2510,7 +2510,7 @@ fn ebcdic_output_slice(in_data: &[u8], out_slice: &mut [u8]) -> (usize, usize, c
 }
 
 /// EBCDIC (IBM037) input: bytes → UTF-8 via the 037 table.
-unsafe extern "C" fn ebcdic_input_func(
+unsafe fn ebcdic_input_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -2521,7 +2521,7 @@ unsafe extern "C" fn ebcdic_input_func(
 
 /// EBCDIC (IBM037) output: UTF-8 → 037 bytes. Unmappable code points
 /// (> U+00FF) stop with the -2 input-error convention (charref).
-unsafe extern "C" fn ebcdic_output_func(
+unsafe fn ebcdic_output_func(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,

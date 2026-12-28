@@ -129,7 +129,7 @@ pub unsafe fn xsltRegisterExtFunction(
     ctxt: *mut _xsltTransformContext,
     name: *const xmlChar,
     NS_uri: *const xmlChar,
-    f: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    f: Option<unsafe fn(*mut c_void, c_int)>,
 ) -> c_int {
     if ctxt.is_null() || name.is_null() || NS_uri.is_null() {
         return -1;

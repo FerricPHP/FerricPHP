@@ -12,7 +12,7 @@ use crate::node::C14nXPath;
 use crate::object::{Handlers, Node};
 use crate::raw::{cs, N};
 
-pub(crate) unsafe extern "C" fn write_vec(
+pub(crate) unsafe fn write_vec(
     ctx: *mut c_void,
     buf: *const c_char,
     len: c_int,
@@ -330,7 +330,7 @@ pub(crate) enum C14nOut {
     Failed,
 }
 
-unsafe extern "C" fn c14n_parent_lookup(
+unsafe fn c14n_parent_lookup(
     user: *mut c_void,
     node: *mut ffi::xmlNode,
     parent: *mut ffi::xmlNode,

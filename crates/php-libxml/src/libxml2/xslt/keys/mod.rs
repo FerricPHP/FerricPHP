@@ -191,7 +191,7 @@ pub(crate) unsafe fn xsltNewKeyTable(
 }
 
 /// xsltFreeNodeSetEntry: the deallocator of a key table's entries.
-unsafe extern "C" fn free_node_set_entry(payload: *mut c_void, _name: *mut xmlChar) {
+unsafe fn free_node_set_entry(payload: *mut c_void, _name: *mut xmlChar) {
     xmlXPathFreeNodeSet(payload.cast::<_xmlNodeSet>());
 }
 

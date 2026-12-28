@@ -206,7 +206,7 @@ pub unsafe fn create_int_subset(
 /// - `payload` must be NULL or a valid pointer to an `_xmlElement` owned by
 ///   the hash table being copied; it is forwarded to `copy_element`.
 /// - `_name` is unused.
-unsafe extern "C" fn copy_elem_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
+unsafe fn copy_elem_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
     unsafe { copy_element(payload as *mut _xmlElement) as *mut c_void }
 }
 
@@ -217,7 +217,7 @@ unsafe extern "C" fn copy_elem_cb(payload: *mut c_void, _name: *const xmlChar) -
 /// - `payload` must be NULL or a valid pointer to an `_xmlAttribute` owned by
 ///   the hash table being copied; it is forwarded to `copy_attribute_decl`.
 /// - `_name` is unused.
-unsafe extern "C" fn copy_attr_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
+unsafe fn copy_attr_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
     unsafe { copy_attribute_decl(payload as *mut _xmlAttribute) as *mut c_void }
 }
 
@@ -228,7 +228,7 @@ unsafe extern "C" fn copy_attr_cb(payload: *mut c_void, _name: *const xmlChar) -
 /// - `payload` must be NULL or a valid pointer to an `_xmlEntity` owned by
 ///   the hash table being copied; it is forwarded to `copy_entity`.
 /// - `_name` is unused.
-unsafe extern "C" fn copy_ent_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
+unsafe fn copy_ent_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
     unsafe { crate::libxml2::xml::entities::copy_entity(payload as *mut _xmlEntity) as *mut c_void }
 }
 
@@ -239,7 +239,7 @@ unsafe extern "C" fn copy_ent_cb(payload: *mut c_void, _name: *const xmlChar) ->
 /// - `payload` must be NULL or a valid pointer to an `_xmlNotation` owned by
 ///   the hash table being copied; it is forwarded to `copy_notation`.
 /// - `_name` is unused.
-unsafe extern "C" fn copy_notation_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
+unsafe fn copy_notation_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
     unsafe { copy_notation(payload as *mut _xmlNotation) as *mut c_void }
 }
 
@@ -388,7 +388,7 @@ pub unsafe fn free_dtd(dtd: *mut _xmlDtd) {
 ///   exclusively by the hash table being freed; it is freed with
 ///   `free_notation`.
 /// - `_name` is unused.
-unsafe extern "C" fn notation_deallocator(payload: *mut c_void, _name: *mut u8) {
+unsafe fn notation_deallocator(payload: *mut c_void, _name: *mut u8) {
     if !payload.is_null() {
         free_notation(payload as *mut _xmlNotation);
     }
@@ -402,7 +402,7 @@ unsafe extern "C" fn notation_deallocator(payload: *mut c_void, _name: *mut u8) 
 ///   exclusively by the hash table being freed; it is freed with
 ///   `free_element`.
 /// - `_name` is unused.
-unsafe extern "C" fn element_deallocator(payload: *mut c_void, _name: *mut u8) {
+unsafe fn element_deallocator(payload: *mut c_void, _name: *mut u8) {
     if !payload.is_null() {
         free_element(payload as *mut _xmlElement);
     }
@@ -416,7 +416,7 @@ unsafe extern "C" fn element_deallocator(payload: *mut c_void, _name: *mut u8) {
 ///   exclusively by the hash table being freed; it is freed with
 ///   `free_attribute`.
 /// - `_name` is unused.
-unsafe extern "C" fn attribute_deallocator(payload: *mut c_void, _name: *mut u8) {
+unsafe fn attribute_deallocator(payload: *mut c_void, _name: *mut u8) {
     if !payload.is_null() {
         free_attribute(payload as *mut _xmlAttribute);
     }
@@ -430,7 +430,7 @@ unsafe extern "C" fn attribute_deallocator(payload: *mut c_void, _name: *mut u8)
 ///   exclusively by the hash table being freed; it is freed with
 ///   `free_entity`.
 /// - `_name` is unused.
-unsafe extern "C" fn entity_deallocator(payload: *mut c_void, _name: *mut u8) {
+unsafe fn entity_deallocator(payload: *mut c_void, _name: *mut u8) {
     if !payload.is_null() {
         crate::libxml2::xml::entities::free_entity(payload as *mut _xmlEntity);
     }

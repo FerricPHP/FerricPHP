@@ -520,7 +520,7 @@ pub unsafe fn hash_scan(table: *mut HashTable, f: Option<xmlHashScanner>, data: 
         data: *mut c_void,
     }
     /// Upstream `stubHashScannerFull`.
-    unsafe extern "C" fn stub(
+    unsafe fn stub(
         payload: *mut c_void,
         data: *mut c_void,
         name: *const xmlChar,
@@ -915,7 +915,7 @@ mod tests {
     }
 
     /// Scanner collecting each entry's first name.
-    unsafe extern "C" fn collect_names(
+    unsafe fn collect_names(
         _payload: *mut c_void,
         data: *mut c_void,
         name: *const xmlChar,
@@ -1000,7 +1000,7 @@ mod tests {
         remove: Option<(&'static str, &'static str)>,
     }
 
-    unsafe extern "C" fn unlinking_scanner(
+    unsafe fn unlinking_scanner(
         _payload: *mut c_void,
         data: *mut c_void,
         name: *const xmlChar,
@@ -1127,7 +1127,7 @@ mod tests {
         }
     }
 
-    unsafe extern "C" fn copy_payload(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
+    unsafe fn copy_payload(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
         payload
     }
 
@@ -1156,7 +1156,7 @@ mod tests {
     #[test]
     fn test_free_skips_null_payloads() {
         static FREED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        unsafe extern "C" fn count(_p: *mut c_void, _n: *mut xmlChar) {
+        unsafe fn count(_p: *mut c_void, _n: *mut xmlChar) {
             FREED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         unsafe {

@@ -3156,7 +3156,7 @@ mod tests {
     /// # Safety
     ///
     /// - `error` is NULL or a valid error record.
-    unsafe extern "C" fn parse_errors_sink(
+    unsafe fn parse_errors_sink(
         _ctx: *mut c_void,
         error: *const crate::libxml2::abi::structs::_xmlError,
     ) {

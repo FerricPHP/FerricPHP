@@ -191,7 +191,7 @@ struct StreamCtx {
     reader: Box<dyn Read>,
 }
 
-unsafe extern "C" fn stream_read(ctx: *mut c_void, buf: *mut c_char, len: c_int) -> c_int {
+unsafe fn stream_read(ctx: *mut c_void, buf: *mut c_char, len: c_int) -> c_int {
     if ctx.is_null() || buf.is_null() || len <= 0 {
         return 0;
     }
@@ -211,7 +211,7 @@ unsafe extern "C" fn stream_read(ctx: *mut c_void, buf: *mut c_char, len: c_int)
     }
 }
 
-unsafe extern "C" fn stream_close(ctx: *mut c_void) -> c_int {
+unsafe fn stream_close(ctx: *mut c_void) -> c_int {
     if !ctx.is_null() {
         // SAFETY: ctx is the leaked StreamCtx box; libxml2 closes it once.
         let boxed = unsafe { Box::from_raw(ctx.cast::<StreamCtx>()) };

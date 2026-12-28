@@ -751,7 +751,7 @@ fn unlink_entity_decl(n: N) {
     }
 }
 
-unsafe extern "C" fn unlink_entity_scanner(
+unsafe fn unlink_entity_scanner(
     payload: *mut c_void,
     table: *mut c_void,
     name: *const u8,

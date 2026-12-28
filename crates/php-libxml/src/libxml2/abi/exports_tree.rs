@@ -1378,7 +1378,7 @@ unsafe fn new_doc_raw_node(
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// `xmlDOMWrapAcquireNsFunction` from tree.h.
-pub type xmlDOMWrapAcquireNsFunction = unsafe extern "C" fn(
+pub type xmlDOMWrapAcquireNsFunction = unsafe fn(
     ctxt: *mut _xmlDOMWrapCtxt,
     node: *mut _xmlNode,
     nsName: *const xmlChar,

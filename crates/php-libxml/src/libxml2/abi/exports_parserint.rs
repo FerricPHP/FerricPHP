@@ -5436,7 +5436,7 @@ pub unsafe fn xmlParseDTD(
 
 /// Local stand-in for upstream `__xmlParserInputBufferCreateFilename` (the
 /// default filename→buffer factory used when no custom loader is installed).
-unsafe extern "C" fn pi_default_input_buffer_create_filename(
+unsafe fn pi_default_input_buffer_create_filename(
     _uri: *const c_char,
     _enc: c_int,
 ) -> *mut _xmlParserInputBuffer {
@@ -5459,9 +5459,9 @@ unsafe extern "C" fn pi_default_input_buffer_create_filename(
     unpredictable_function_pointer_comparisons
 )]
 pub unsafe fn xmlParserInputBufferCreateFilenameDefault(
-    func: Option<unsafe extern "C" fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer>,
-) -> Option<unsafe extern "C" fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer> {
-    let default_fn: unsafe extern "C" fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer =
+    func: Option<unsafe fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer>,
+) -> Option<unsafe fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer> {
+    let default_fn: unsafe fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer =
         pi_default_input_buffer_create_filename;
     let old = crate::libxml2::xml::globals::get_parser_input_buffer_create_filename_value();
     crate::libxml2::xml::globals::set_parser_input_buffer_create_filename_value(

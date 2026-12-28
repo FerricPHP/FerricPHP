@@ -195,7 +195,7 @@ fn emit_default_start(state: &CompatState, sink: &mut dyn ExpatSink) {
     sink.default_data(&bytes);
 }
 
-unsafe extern "C" fn start_element_handler(
+unsafe fn start_element_handler(
     user: *mut c_void,
     name: *const u8,
     attributes: *mut *const u8,
@@ -227,7 +227,7 @@ unsafe extern "C" fn start_element_handler(
 }
 
 #[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn start_element_handler_ns(
+unsafe fn start_element_handler_ns(
     user: *mut c_void,
     name: *const u8,
     _prefix: *const u8,
@@ -285,7 +285,7 @@ unsafe extern "C" fn start_element_handler_ns(
     }
 }
 
-unsafe extern "C" fn end_element_handler(user: *mut c_void, name: *const u8) {
+unsafe fn end_element_handler(user: *mut c_void, name: *const u8) {
     // SAFETY: name is a C string per the SAX contract.
     unsafe {
         with_sink(user, |state, sink| {
@@ -304,7 +304,7 @@ unsafe extern "C" fn end_element_handler(user: *mut c_void, name: *const u8) {
     }
 }
 
-unsafe extern "C" fn end_element_handler_ns(
+unsafe fn end_element_handler_ns(
     user: *mut c_void,
     name: *const u8,
     prefix: *const u8,
@@ -333,7 +333,7 @@ unsafe extern "C" fn end_element_handler_ns(
     }
 }
 
-unsafe extern "C" fn cdata_handler(user: *mut c_void, data: *const u8, len: c_int) {
+unsafe fn cdata_handler(user: *mut c_void, data: *const u8, len: c_int) {
     // SAFETY: data is valid for len bytes per the SAX contract.
     unsafe {
         with_sink(user, |state, sink| {
@@ -353,7 +353,7 @@ unsafe extern "C" fn cdata_handler(user: *mut c_void, data: *const u8, len: c_in
     }
 }
 
-unsafe extern "C" fn pi_handler(user: *mut c_void, target: *const u8, data: *const u8) {
+unsafe fn pi_handler(user: *mut c_void, target: *const u8, data: *const u8) {
     // SAFETY: target/data are NULL or C strings.
     unsafe {
         with_sink(user, |state, sink| {
@@ -376,7 +376,7 @@ unsafe extern "C" fn pi_handler(user: *mut c_void, target: *const u8, data: *con
     }
 }
 
-unsafe extern "C" fn unparsed_entity_decl_handler(
+unsafe fn unparsed_entity_decl_handler(
     user: *mut c_void,
     name: *const u8,
     pub_id: *const u8,
@@ -399,7 +399,7 @@ unsafe extern "C" fn unparsed_entity_decl_handler(
     }
 }
 
-unsafe extern "C" fn notation_decl_handler(
+unsafe fn notation_decl_handler(
     user: *mut c_void,
     notation: *const u8,
     pub_id: *const u8,
@@ -420,7 +420,7 @@ unsafe extern "C" fn notation_decl_handler(
     }
 }
 
-unsafe extern "C" fn comment_handler(user: *mut c_void, comment: *const u8) {
+unsafe fn comment_handler(user: *mut c_void, comment: *const u8) {
     // SAFETY: comment is a C string.
     unsafe {
         with_sink(user, |state, sink| {
@@ -463,7 +463,7 @@ fn build_entity(name: &[u8]) -> Vec<u8> {
     out
 }
 
-unsafe extern "C" fn get_entity(user: *mut c_void, name: *const u8) -> *mut ffi::xmlEntity {
+unsafe fn get_entity(user: *mut c_void, name: *const u8) -> *mut ffi::xmlEntity {
     if user.is_null() {
         return std::ptr::null_mut();
     }

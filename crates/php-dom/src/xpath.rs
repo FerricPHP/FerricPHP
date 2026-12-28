@@ -1012,15 +1012,15 @@ fn call_php_ns(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int, mode: Nodese
     }
 }
 
-unsafe extern "C" fn ext_function_string_php(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
+unsafe fn ext_function_string_php(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
     crate::parse::guard((), || call_php_ns(ctxt, nargs, NodesetMode::ToString));
 }
 
-unsafe extern "C" fn ext_function_object_php(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
+unsafe fn ext_function_object_php(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
     crate::parse::guard((), || call_php_ns(ctxt, nargs, NodesetMode::ToNodeset));
 }
 
-unsafe extern "C" fn ext_function_trampoline(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
+unsafe fn ext_function_trampoline(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
     crate::parse::guard((), || {
         let Some(ev) = current_eval(ctxt) else {
             clean_argument_stack(ctxt, nargs);

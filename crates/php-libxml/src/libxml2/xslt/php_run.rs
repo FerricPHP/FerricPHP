@@ -77,7 +77,7 @@ unsafe fn run_full_inner(
         xsltFreeSecurityPrefs, xsltNewSecurityPrefs, xsltSetSecurityPrefs,
         XSLT_SECPREF_CREATE_DIRECTORY, XSLT_SECPREF_WRITE_FILE, XSLT_SECPREF_WRITE_NETWORK,
     };
-    unsafe extern "C" fn forbid(_: *mut c_void, _: *mut c_void, _: *const c_char) -> c_int {
+    unsafe fn forbid(_: *mut c_void, _: *mut c_void, _: *const c_char) -> c_int {
         0
     }
     use crate::libxml2::abi::exports_xml2::xmlReadMemory;

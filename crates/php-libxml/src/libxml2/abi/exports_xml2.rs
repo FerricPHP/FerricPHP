@@ -2244,14 +2244,14 @@ pub unsafe fn xmlOutputBufferGetSize(out: *mut _xmlOutputBuffer) -> usize {
 /// - The previous value (NULL when none was registered) is returned.
 pub unsafe fn xmlOutputBufferCreateFilenameDefault(
     func: Option<
-        unsafe extern "C" fn(
+        unsafe fn(
             *const c_char,
             *mut crate::libxml2::abi::structs::_xmlCharEncodingHandler,
             c_int,
         ) -> *mut _xmlOutputBuffer,
     >,
 ) -> Option<
-    unsafe extern "C" fn(
+    unsafe fn(
         *const c_char,
         *mut crate::libxml2::abi::structs::_xmlCharEncodingHandler,
         c_int,
@@ -2419,9 +2419,9 @@ pub fn xmlHashCreate(size: c_int) -> *mut c_void {
 /// ```c
 /// void xmlHashFree(xmlHashTablePtr table, xmlHashDeallocator f);
 /// ```
-pub extern "C" fn xmlHashFree(
+pub fn xmlHashFree(
     table: *mut c_void,
-    f: Option<unsafe extern "C" fn(*mut c_void, *mut xmlChar)>,
+    f: Option<unsafe fn(*mut c_void, *mut xmlChar)>,
 ) {
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::xml::hash::hash_free(table as *mut crate::libxml2::xml::hash::HashTable, f)
@@ -2508,7 +2508,7 @@ pub unsafe fn xmlHashUpdateEntry3(
     name2: *const xmlChar,
     name3: *const xmlChar,
     userdata: *mut c_void,
-    f: Option<unsafe extern "C" fn(*mut c_void, *mut xmlChar)>,
+    f: Option<unsafe fn(*mut c_void, *mut xmlChar)>,
 ) -> c_int {
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::xml::hash::hash_update_entry3(
@@ -2594,7 +2594,7 @@ pub fn xmlHashSize(table: *mut c_void) -> c_int {
 pub unsafe fn xmlHashRemoveEntry(
     table: *mut c_void,
     name: *const xmlChar,
-    f: Option<unsafe extern "C" fn(*mut c_void, *mut xmlChar)>,
+    f: Option<unsafe fn(*mut c_void, *mut xmlChar)>,
 ) -> c_int {
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::xml::hash::hash_remove_entry(
@@ -2610,7 +2610,7 @@ pub unsafe fn xmlHashRemoveEntry2(
     table: *mut c_void,
     name: *const xmlChar,
     name2: *const xmlChar,
-    f: Option<unsafe extern "C" fn(*mut c_void, *mut xmlChar)>,
+    f: Option<unsafe fn(*mut c_void, *mut xmlChar)>,
 ) -> c_int {
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::xml::hash::hash_remove_entry2(
@@ -3274,7 +3274,7 @@ pub(crate) fn xpath_compiled_registry() -> &'static Mutex<HashMap<u64, Box<Compi
 // stored faithfully; invoking registered C functions from within the Rust
 // evaluator requires a bridge that is not yet implemented.
 
-type CXPathFunc = unsafe extern "C" fn(*mut c_void, c_int);
+type CXPathFunc = unsafe fn(*mut c_void, c_int);
 
 /// Wrapper around `*mut c_void` that implements `Send` + `Sync` so it can
 /// be used as a key in a `Mutex`-protected global `HashMap`.
@@ -3401,7 +3401,7 @@ unsafe fn c_function_result(
 /// - `name`/`ns_uri` must be the function's local name / namespace being
 ///   invoked, valid for the duration of the call.
 pub(crate) unsafe fn call_c_xpath_function(
-    fnptr: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    fnptr: Option<unsafe fn(*mut c_void, c_int)>,
     c_ctxt: *mut _xmlXPathContext,
     name: &str,
     ns_uri: Option<&str>,
@@ -3488,7 +3488,7 @@ pub(crate) unsafe fn call_c_xpath_function(
 /// - `tctxt` / `xpath_ctxt` must be the live transform context pair.
 /// - `xpath_ctxt` must be the transform context's own `xpathCtxt`.
 pub(crate) unsafe fn call_xslt_ext_function(
-    fnptr: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    fnptr: Option<unsafe fn(*mut c_void, c_int)>,
     tctxt: *mut crate::libxml2::abi::structs::_xsltTransformContext,
     xpath_ctxt: *mut _xmlXPathContext,
     name: &str,
@@ -3643,7 +3643,7 @@ pub unsafe fn xmlXPathNewContext(doc: *mut _xmlDoc) -> *mut _xmlXPathContext {
 /// Deallocator for `xmlXPathContext.nsHash` payloads (strdup'd namespace
 /// URIs; upstream `xmlXPathFreeContext` / `xmlXPathRegisteredNsCleanup` pass
 /// `xmlFree`).
-pub(crate) unsafe extern "C" fn free_ns_uri_payload(payload: *mut c_void, _key: *mut xmlChar) {
+pub(crate) unsafe fn free_ns_uri_payload(payload: *mut c_void, _key: *mut xmlChar) {
     if !payload.is_null() {
         crate::libxml2::abi::allocator::xmlFreeImpl(payload);
     }
@@ -4662,7 +4662,7 @@ pub unsafe fn xmlXPathRegisterNs(
 pub unsafe fn xmlXPathRegisterFunc(
     ctxt: *mut _xmlXPathContext,
     name: *const xmlChar,
-    f: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    f: Option<unsafe fn(*mut c_void, c_int)>,
 ) -> c_int {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() || name.is_null() {
@@ -4706,7 +4706,7 @@ pub unsafe fn xmlXPathRegisterFuncNS(
     ctxt: *mut _xmlXPathContext,
     name: *const xmlChar,
     ns_uri: *const xmlChar,
-    f: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    f: Option<unsafe fn(*mut c_void, c_int)>,
 ) -> c_int {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() || name.is_null() {
@@ -5109,14 +5109,14 @@ pub unsafe fn xmlGetDtdQAttrDesc(
 // upstream names is required for ABI parity (R-000136 closure).
 
 /// Upstream SAX2.c `xmlSAX2StartDocument` — public entry point of the default handler.
-pub unsafe extern "C" fn xmlSAX2StartDocument(ctx: *mut c_void) {
+pub unsafe fn xmlSAX2StartDocument(ctx: *mut c_void) {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::sax::default::default_sax_handler::startDocument(ctx)
     })
 }
 
 /// Upstream SAX2.c `xmlSAX2EndDocument` — public entry point of the default handler.
-pub unsafe extern "C" fn xmlSAX2EndDocument(ctx: *mut c_void) {
+pub unsafe fn xmlSAX2EndDocument(ctx: *mut c_void) {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::sax::default::default_sax_handler::endDocument(ctx)
     })
@@ -5125,7 +5125,7 @@ pub unsafe extern "C" fn xmlSAX2EndDocument(ctx: *mut c_void) {
 
 
 /// Upstream SAX2.c `xmlSAX2Characters` — public entry point of the default handler.
-pub unsafe extern "C" fn xmlSAX2Characters(ctx: *mut c_void, ch: *const xmlChar, len: c_int) {
+pub unsafe fn xmlSAX2Characters(ctx: *mut c_void, ch: *const xmlChar, len: c_int) {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::sax::default::default_sax_handler::characters(ctx, ch, len)
     })
@@ -5152,7 +5152,7 @@ pub unsafe extern "C" fn xmlSAX2Characters(ctx: *mut c_void, ch: *const xmlChar,
 /// only invokes the `ignorableWhitespace` slot when it differs from
 /// `characters`, so delegating to `characters` here (as an earlier revision
 /// did) would resurrect exactly the text the sentinel exists to drop.
-pub unsafe extern "C" fn xmlSAX2IgnorableWhitespace(
+pub unsafe fn xmlSAX2IgnorableWhitespace(
     _ctx: *mut c_void,
     _ch: *const xmlChar,
     _len: c_int,
@@ -5161,14 +5161,14 @@ pub unsafe extern "C" fn xmlSAX2IgnorableWhitespace(
 }
 
 /// Upstream SAX2.c `xmlSAX2Comment` — public entry point of the default handler.
-pub unsafe extern "C" fn xmlSAX2Comment(ctx: *mut c_void, value: *const xmlChar) {
+pub unsafe fn xmlSAX2Comment(ctx: *mut c_void, value: *const xmlChar) {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::sax::default::default_sax_handler::comment(ctx, value)
     })
 }
 
 /// Upstream SAX2.c `xmlSAX2ProcessingInstruction` — public entry point of the default handler.
-pub unsafe extern "C" fn xmlSAX2ProcessingInstruction(
+pub unsafe fn xmlSAX2ProcessingInstruction(
     ctx: *mut c_void,
     target: *const xmlChar,
     data: *const xmlChar,
@@ -5181,14 +5181,14 @@ pub unsafe extern "C" fn xmlSAX2ProcessingInstruction(
 }
 
 /// Upstream SAX2.c `xmlSAX2CDataBlock` — public entry point of the default handler.
-pub unsafe extern "C" fn xmlSAX2CDataBlock(ctx: *mut c_void, value: *const xmlChar, len: c_int) {
+pub unsafe fn xmlSAX2CDataBlock(ctx: *mut c_void, value: *const xmlChar, len: c_int) {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::sax::default::default_sax_handler::cdataBlock(ctx, value, len)
     })
 }
 
 /// Upstream SAX2.c `xmlSAX2InternalSubset` — public entry point of the default handler.
-pub unsafe extern "C" fn xmlSAX2InternalSubset(
+pub unsafe fn xmlSAX2InternalSubset(
     ctx: *mut c_void,
     name: *const xmlChar,
     ExternalID: *const xmlChar,
@@ -5202,7 +5202,7 @@ pub unsafe extern "C" fn xmlSAX2InternalSubset(
 }
 
 /// Upstream SAX2.c `xmlSAX2ExternalSubset` — public entry point of the default handler.
-pub unsafe extern "C" fn xmlSAX2ExternalSubset(
+pub unsafe fn xmlSAX2ExternalSubset(
     ctx: *mut c_void,
     name: *const xmlChar,
     ExternalID: *const xmlChar,
@@ -5216,7 +5216,7 @@ pub unsafe extern "C" fn xmlSAX2ExternalSubset(
 }
 
 /// Upstream SAX2.c `xmlSAX2EntityDecl` — public entry point of the default handler.
-pub unsafe extern "C" fn xmlSAX2EntityDecl(
+pub unsafe fn xmlSAX2EntityDecl(
     ctx: *mut c_void,
     name: *const xmlChar,
     type_: c_int,
@@ -5232,7 +5232,7 @@ pub unsafe extern "C" fn xmlSAX2EntityDecl(
 }
 
 /// Upstream SAX2.c `xmlSAX2AttributeDecl` — public entry point of the default handler.
-pub const unsafe extern "C" fn xmlSAX2AttributeDecl(
+pub const unsafe fn xmlSAX2AttributeDecl(
     ctx: *mut c_void,
     elem: *const xmlChar,
     fullname: *const xmlChar,
@@ -5253,7 +5253,7 @@ pub const unsafe extern "C" fn xmlSAX2AttributeDecl(
 }
 
 /// Upstream SAX2.c `xmlSAX2ElementDecl` — public entry point of the default handler.
-pub const unsafe extern "C" fn xmlSAX2ElementDecl(
+pub const unsafe fn xmlSAX2ElementDecl(
     ctx: *mut c_void,
     name: *const xmlChar,
     type_: c_int,
@@ -5263,7 +5263,7 @@ pub const unsafe extern "C" fn xmlSAX2ElementDecl(
 }
 
 /// Upstream SAX2.c `xmlSAX2NotationDecl` — public entry point of the default handler.
-pub const unsafe extern "C" fn xmlSAX2NotationDecl(
+pub const unsafe fn xmlSAX2NotationDecl(
     ctx: *mut c_void,
     name: *const xmlChar,
     publicId: *const xmlChar,
@@ -5275,7 +5275,7 @@ pub const unsafe extern "C" fn xmlSAX2NotationDecl(
 }
 
 /// Upstream SAX2.c `xmlSAX2UnparsedEntityDecl` — public entry point of the default handler.
-pub const unsafe extern "C" fn xmlSAX2UnparsedEntityDecl(
+pub const unsafe fn xmlSAX2UnparsedEntityDecl(
     ctx: *mut c_void,
     name: *const xmlChar,
     publicId: *const xmlChar,
@@ -5292,7 +5292,7 @@ pub const unsafe extern "C" fn xmlSAX2UnparsedEntityDecl(
 }
 
 /// Upstream SAX2.c `xmlSAX2ResolveEntity` — public entry point of the default handler.
-pub const unsafe extern "C" fn xmlSAX2ResolveEntity(
+pub const unsafe fn xmlSAX2ResolveEntity(
     ctx: *mut c_void,
     publicId: *const xmlChar,
     systemId: *const xmlChar,
@@ -5301,26 +5301,26 @@ pub const unsafe extern "C" fn xmlSAX2ResolveEntity(
 }
 
 /// Upstream SAX2.c `xmlSAX2IsStandalone` — public entry point of the default handler.
-pub const unsafe extern "C" fn xmlSAX2IsStandalone(ctx: *mut c_void) -> c_int {
+pub const unsafe fn xmlSAX2IsStandalone(ctx: *mut c_void) -> c_int {
     crate::libxml2::xml::sax::default::default_sax_handler::isStandalone(ctx)
 }
 
 /// Upstream SAX2.c `xmlSAX2HasInternalSubset` — public entry point of the default handler.
-pub unsafe extern "C" fn xmlSAX2HasInternalSubset(ctx: *mut c_void) -> c_int {
+pub unsafe fn xmlSAX2HasInternalSubset(ctx: *mut c_void) -> c_int {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::sax::default::default_sax_handler::hasInternalSubset(ctx)
     })
 }
 
 /// Upstream SAX2.c `xmlSAX2HasExternalSubset` — public entry point of the default handler.
-pub unsafe extern "C" fn xmlSAX2HasExternalSubset(ctx: *mut c_void) -> c_int {
+pub unsafe fn xmlSAX2HasExternalSubset(ctx: *mut c_void) -> c_int {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::sax::default::default_sax_handler::hasExternalSubset(ctx)
     })
 }
 
 /// Upstream SAX2.c `xmlSAX2GetEntity` — public entry point of the default handler.
-pub unsafe extern "C" fn xmlSAX2GetEntity(
+pub unsafe fn xmlSAX2GetEntity(
     ctx: *mut c_void,
     name: *const xmlChar,
 ) -> *mut crate::libxml2::abi::structs::_xmlEntity {
@@ -5330,7 +5330,7 @@ pub unsafe extern "C" fn xmlSAX2GetEntity(
 }
 
 /// Upstream SAX2.c `xmlSAX2GetParameterEntity` — public entry point of the default handler.
-pub unsafe extern "C" fn xmlSAX2GetParameterEntity(
+pub unsafe fn xmlSAX2GetParameterEntity(
     ctx: *mut c_void,
     name: *const xmlChar,
 ) -> *mut crate::libxml2::abi::structs::_xmlEntity {
@@ -5341,26 +5341,26 @@ pub unsafe extern "C" fn xmlSAX2GetParameterEntity(
 
 /// Upstream SAX2.c `xmlSAX2GetLineNumber` — public entry point of the
 /// default handler (SAX locator callback).
-pub unsafe extern "C" fn xmlSAX2GetLineNumber(ctx: *mut c_void) -> c_int {
+pub unsafe fn xmlSAX2GetLineNumber(ctx: *mut c_void) -> c_int {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::sax::default::default_sax_handler::getLineNumber(ctx)
     })
 }
 
 /// Upstream SAX2.c `xmlSAX2GetColumnNumber`.
-pub unsafe extern "C" fn xmlSAX2GetColumnNumber(ctx: *mut c_void) -> c_int {
+pub unsafe fn xmlSAX2GetColumnNumber(ctx: *mut c_void) -> c_int {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::sax::default::default_sax_handler::getColumnNumber(ctx)
     })
 }
 
 /// Upstream SAX2.c `xmlSAX2GetPublicId`.
-pub const unsafe extern "C" fn xmlSAX2GetPublicId(ctx: *mut c_void) -> *const xmlChar {
+pub const unsafe fn xmlSAX2GetPublicId(ctx: *mut c_void) -> *const xmlChar {
     crate::libxml2::xml::sax::default::default_sax_handler::getPublicId(ctx)
 }
 
 /// Upstream SAX2.c `xmlSAX2GetSystemId`.
-pub unsafe extern "C" fn xmlSAX2GetSystemId(ctx: *mut c_void) -> *const xmlChar {
+pub unsafe fn xmlSAX2GetSystemId(ctx: *mut c_void) -> *const xmlChar {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::sax::default::default_sax_handler::getSystemId(ctx)
     })
@@ -5369,7 +5369,7 @@ pub unsafe extern "C" fn xmlSAX2GetSystemId(ctx: *mut c_void) -> *const xmlChar 
 /// Upstream SAX2.c `xmlSAX2StartElement` — SAX1 start-element entry point.
 /// The candidate parser dispatches through the SAX2 (namespaced) callbacks;
 /// this wrapper maps to the SAX1 handler when installed.
-pub unsafe extern "C" fn xmlSAX2StartElement(
+pub unsafe fn xmlSAX2StartElement(
     ctx: *mut c_void,
     name: *const xmlChar,
     atts: *mut *const xmlChar,
@@ -5392,7 +5392,7 @@ pub unsafe extern "C" fn xmlSAX2StartElement(
 }
 
 /// Upstream SAX2.c `xmlSAX2EndElement` — SAX1 end-element entry point.
-pub unsafe extern "C" fn xmlSAX2EndElement(ctx: *mut c_void, name: *const xmlChar) {
+pub unsafe fn xmlSAX2EndElement(ctx: *mut c_void, name: *const xmlChar) {
     crate::libxml2::c_heap(|| {
         let ctxt = ctx as *mut crate::libxml2::abi::structs::_xmlParserCtxt;
         if !ctxt.is_null() && unsafe { (*ctxt).html } != 0 {
@@ -5405,7 +5405,7 @@ pub unsafe extern "C" fn xmlSAX2EndElement(ctx: *mut c_void, name: *const xmlCha
 }
 
 /// Upstream SAX2.c `xmlSAX2SetDocumentLocator` — public entry point of the default handler.
-pub const unsafe extern "C" fn xmlSAX2SetDocumentLocator(
+pub const unsafe fn xmlSAX2SetDocumentLocator(
     ctx: *mut c_void,
     loc: *mut crate::libxml2::abi::callbacks::_xmlSAXLocator,
 ) {
@@ -5413,7 +5413,7 @@ pub const unsafe extern "C" fn xmlSAX2SetDocumentLocator(
 }
 
 /// Upstream SAX2.c `xmlSAX2Reference` — public entry point of the default handler.
-pub unsafe extern "C" fn xmlSAX2Reference(ctx: *mut c_void, name: *const xmlChar) {
+pub unsafe fn xmlSAX2Reference(ctx: *mut c_void, name: *const xmlChar) {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::sax::default::default_sax_handler::reference(ctx, name)
     })
@@ -5780,7 +5780,7 @@ mod tests {
     }
 
     /// Structured XPath errors as (code, message), for the context-list test.
-    unsafe extern "C" fn xpath_error_sink(
+    unsafe fn xpath_error_sink(
         data: *mut core::ffi::c_void,
         err: *const crate::libxml2::abi::structs::_xmlError,
     ) {
@@ -5943,7 +5943,7 @@ mod tests {
 
             /// Mirrors PHP's dom_xpath_ext_fetch_intern: read the function
             /// identity the invoker set on the context.
-            unsafe extern "C" fn capture_identity(ctxt: *mut core::ffi::c_void, _nargs: c_int) {
+            unsafe fn capture_identity(ctxt: *mut core::ffi::c_void, _nargs: c_int) {
                 let pc = ctxt as *mut XmlXPathParserContext;
                 let ctx = (*pc).context;
                 assert!(!ctx.is_null());
@@ -6101,7 +6101,7 @@ mod tests {
                 assert_eq!(std::ffi::CStr::from_ptr(fmt).to_bytes(), b"%s");
                 out.push(std::ffi::CStr::from_ptr(msg).to_bytes().to_vec());
             }
-            unsafe extern "C" fn structured(ctx: *mut c_void, err: *const _xmlError) {
+            unsafe fn structured(ctx: *mut c_void, err: *const _xmlError) {
                 let out = &mut *(ctx as *mut Vec<(c_int, Vec<u8>)>);
                 let msg = std::ffi::CStr::from_ptr((*err).message).to_bytes().to_vec();
                 out.push(((*err).code, msg));

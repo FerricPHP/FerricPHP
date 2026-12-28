@@ -3490,7 +3490,7 @@ unsafe fn free_dtd(dtd: *mut _xmlDtd) {
     ///   exclusively by the hash table being freed; it is freed with
     ///   `free_notation`.
     /// - `_name` is unused.
-    unsafe extern "C" fn free_notation_wrapper(payload: *mut c_void, _name: *mut u8) {
+    unsafe fn free_notation_wrapper(payload: *mut c_void, _name: *mut u8) {
         crate::libxml2::xml::dtd::free_notation(payload as *mut _xmlNotation);
     }
     /// Hash-table deallocator shim that frees an `_xmlElement` payload.
@@ -3501,7 +3501,7 @@ unsafe fn free_dtd(dtd: *mut _xmlDtd) {
     ///   exclusively by the hash table being freed; it is freed with
     ///   `free_element`.
     /// - `_name` is unused.
-    unsafe extern "C" fn free_element_wrapper(payload: *mut c_void, _name: *mut u8) {
+    unsafe fn free_element_wrapper(payload: *mut c_void, _name: *mut u8) {
         crate::libxml2::xml::dtd::free_element(payload as *mut _xmlElement);
     }
     /// Hash-table deallocator shim that frees an `_xmlAttribute` payload.
@@ -3512,7 +3512,7 @@ unsafe fn free_dtd(dtd: *mut _xmlDtd) {
     ///   exclusively by the hash table being freed; it is freed with
     ///   `free_attribute`.
     /// - `_name` is unused.
-    unsafe extern "C" fn free_attribute_wrapper(payload: *mut c_void, _name: *mut u8) {
+    unsafe fn free_attribute_wrapper(payload: *mut c_void, _name: *mut u8) {
         crate::libxml2::xml::dtd::free_attribute(payload as *mut _xmlAttribute);
     }
     /// Hash-table deallocator shim that frees an `_xmlEntity` payload.
@@ -3523,7 +3523,7 @@ unsafe fn free_dtd(dtd: *mut _xmlDtd) {
     ///   exclusively by the hash table being freed; it is freed with
     ///   `free_entity`.
     /// - `_name` is unused.
-    unsafe extern "C" fn free_entity_wrapper(payload: *mut c_void, _name: *mut u8) {
+    unsafe fn free_entity_wrapper(payload: *mut c_void, _name: *mut u8) {
         crate::libxml2::xml::entities::free_entity(payload as *mut _xmlEntity);
     }
 
@@ -4824,7 +4824,7 @@ unsafe fn dtd_dump_output(
 }
 
 /// Hash-scan callback for notation declarations.
-unsafe extern "C" fn dump_notation_decl_cb(
+unsafe fn dump_notation_decl_cb(
     payload: *mut c_void,
     data: *mut c_void,
     _name: *const crate::libxml2::abi::types::xmlChar,

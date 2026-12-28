@@ -309,7 +309,7 @@ pub fn xsltCalibrateAdjust(delta: c_long) {
 /// ```c
 /// void *xsltNewLocale(const xmlChar *languageTag, int lowerFirst);
 /// ```
-pub unsafe extern "C" fn xsltNewLocale(
+pub unsafe fn xsltNewLocale(
     languageTag: *const xmlChar,
     _lowerFirst: c_int,
 ) -> *mut c_void {
@@ -449,7 +449,7 @@ fn xslt_default_region(c0: u8, c: u8) -> Option<&'static [u8]> {
 /// ```c
 /// void xsltFreeLocale(void *locale);
 /// ```
-pub unsafe extern "C" fn xsltFreeLocale(locale: *mut c_void) {
+pub unsafe fn xsltFreeLocale(locale: *mut c_void) {
     if !locale.is_null() {
         libc::freelocale(locale as libc::locale_t);
     }
@@ -476,7 +476,7 @@ extern "C" {
 /// ```c
 /// xmlChar *xsltStrxfrm(void *locale, const xmlChar *string);
 /// ```
-pub unsafe extern "C" fn xsltStrxfrm(locale: *mut c_void, string: *const xmlChar) -> *mut xmlChar {
+pub unsafe fn xsltStrxfrm(locale: *mut c_void, string: *const xmlChar) -> *mut xmlChar {
     if string.is_null() {
         return ptr::null_mut();
     }

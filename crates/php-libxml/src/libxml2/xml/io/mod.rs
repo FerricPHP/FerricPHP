@@ -918,7 +918,7 @@ pub(crate) fn input_buffer_set_encoder(
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Write callback for file descriptor-based output.
-unsafe extern "C" fn file_write_callback(
+unsafe fn file_write_callback(
     context: *mut c_void,
     buffer: *const c_char,
     len: c_int,
@@ -945,7 +945,7 @@ unsafe extern "C" fn file_write_callback(
 }
 
 /// Close callback for file descriptor-based output.
-unsafe extern "C" fn file_close_output_callback(context: *mut c_void) -> c_int {
+unsafe fn file_close_output_callback(context: *mut c_void) -> c_int {
     if context.is_null() {
         return -1;
     }
@@ -955,7 +955,7 @@ unsafe extern "C" fn file_close_output_callback(context: *mut c_void) -> c_int {
 }
 
 /// Write callback for buffer-based output (writes into an xmlBuffer).
-unsafe extern "C" fn buffer_write_callback(
+unsafe fn buffer_write_callback(
     context: *mut c_void,
     buffer: *const c_char,
     len: c_int,

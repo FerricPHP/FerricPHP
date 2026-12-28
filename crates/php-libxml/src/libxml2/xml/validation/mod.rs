@@ -648,7 +648,7 @@ unsafe fn scan_id_attribute_decls(elem: *mut _xmlElement) -> c_int {
 /// Upstream `xmlValidateAttributeIdCallback` under
 /// `xmlHashScan3(table, NULL, NULL, elem, ...)`: counts the ID attribute
 /// declarations of one element. `data` is a `(count, element name)` pair.
-extern "C" fn count_id_attribute_decls(
+fn count_id_attribute_decls(
     payload: *mut c_void,
     data: *mut c_void,
     _name: *const xmlChar,
@@ -1031,7 +1031,7 @@ pub unsafe fn validate_document_final(ctxt: *mut _xmlValidCtxt, doc: *mut _xmlDo
             name: *const xmlChar,
         }
 
-        extern "C" fn walk_ref(ref_ptr: *mut c_void, data: *mut c_void) -> c_int {
+        fn walk_ref(ref_ptr: *mut c_void, data: *mut c_void) -> c_int {
             if !ref_ptr.is_null() && !data.is_null() {
                 // SAFETY: list_walk passes an xmlRef of a doc->refs list and
                 // the RefWalk below.
@@ -1043,7 +1043,7 @@ pub unsafe fn validate_document_final(ctxt: *mut _xmlValidCtxt, doc: *mut _xmlDo
             1
         }
 
-        extern "C" fn check_ref_callback(
+        fn check_ref_callback(
             payload: *mut c_void,
             data: *mut c_void,
             name: *const xmlChar,
@@ -1348,7 +1348,7 @@ pub unsafe fn validate_dtd_final(ctxt: *mut _xmlValidCtxt, doc: *mut _xmlDoc) ->
 
 /// Upstream `xmlValidateAttributeCallback` (valid.c, libxml2 2.9.14): the
 /// [`validate_dtd_final`] check of one attribute declaration.
-extern "C" fn validate_attribute_callback(
+fn validate_attribute_callback(
     payload: *mut c_void,
     data: *mut c_void,
     _name: *const xmlChar,
@@ -1454,7 +1454,7 @@ extern "C" fn validate_attribute_callback(
 
 /// Upstream `xmlValidateNotationCallback` (valid.c, libxml2 2.9.14): an
 /// unparsed entity must name a declared notation.
-extern "C" fn validate_notation_callback(
+fn validate_notation_callback(
     payload: *mut c_void,
     data: *mut c_void,
     _name: *const xmlChar,
@@ -1818,7 +1818,7 @@ unsafe fn free_id(id: *mut _xmlID) {
 
 /// Hash-table deallocator for ID entries (name is *mut per
 /// xmlHashDeallocator).
-unsafe extern "C" fn free_id_entry(payload: *mut c_void, _name: *mut xmlChar) {
+unsafe fn free_id_entry(payload: *mut c_void, _name: *mut xmlChar) {
     free_id(payload as *mut _xmlID);
 }
 
@@ -1980,19 +1980,19 @@ unsafe fn free_ref(r: *mut _xmlRef) {
 
 /// xmlList deallocator for REF entries (upstream xmlFreeRef): it receives
 /// the list's link, whose data is the xmlRef.
-unsafe extern "C" fn free_ref_list_entry(link: *mut c_void) {
+unsafe fn free_ref_list_entry(link: *mut c_void) {
     unsafe { free_ref(crate::libxml2::xml::list::link_get_data(link).cast()) }
 }
 
 /// xmlList comparator (upstream xmlDummyCompare, libxml2 2.9.14: always
 /// equal), so a list of references keeps them in the order they were added
 /// and xmlListRemoveFirst takes the head.
-const unsafe extern "C" fn dummy_compare(_a: *const c_void, _b: *const c_void) -> c_int {
+const unsafe fn dummy_compare(_a: *const c_void, _b: *const c_void) -> c_int {
     0
 }
 
 /// Hash-table deallocator for REF lists.
-unsafe extern "C" fn free_ref_table_entry(payload: *mut c_void, _name: *mut xmlChar) {
+unsafe fn free_ref_table_entry(payload: *mut c_void, _name: *mut xmlChar) {
     crate::libxml2::xml::list::list_delete(payload as *mut crate::libxml2::xml::list::List);
 }
 

@@ -453,7 +453,7 @@ pub(crate) unsafe fn free_attribute_comp(comp: *mut XsltAttributeComp) {
     libc::free(comp.cast());
 }
 
-unsafe extern "C" fn free_attribute_comp_entry(comp: *mut c_void) {
+unsafe fn free_attribute_comp_entry(comp: *mut c_void) {
     free_attribute_comp(comp.cast());
 }
 
@@ -723,7 +723,7 @@ unsafe fn resolve_attr_set(
 }
 
 /// xsltResolveSASCallback.
-unsafe extern "C" fn resolve_sas_callback(
+unsafe fn resolve_sas_callback(
     payload: *mut c_void,
     data: *mut c_void,
     name: *const xmlChar,
@@ -1099,7 +1099,7 @@ pub unsafe fn xslt_apply_attribute_set(
     }
 }
 
-unsafe extern "C" fn free_attribute_sets_entry(payload: *mut c_void, _name: *mut xmlChar) {
+unsafe fn free_attribute_sets_entry(payload: *mut c_void, _name: *mut xmlChar) {
     free_attr_set(payload.cast());
 }
 

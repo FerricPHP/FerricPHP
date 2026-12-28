@@ -39,7 +39,7 @@ use crate::libxml2::xslt::transform::{
 };
 
 /// `xmlXPathFunction` callback signature.
-pub type XPathFunction = Option<unsafe extern "C" fn(*mut c_void, c_int)>;
+pub type XPathFunction = Option<unsafe fn(*mut c_void, c_int)>;
 
 /// Registers all built-in EXSLT extension functions.
 pub fn exslt_register_all() {
@@ -136,7 +136,7 @@ pub unsafe fn free_security_prefs(sec: *mut c_void) {
     unsafe { xsltFreeSecurityPrefs(sec) };
 }
 
-unsafe extern "C" fn security_forbid(
+unsafe fn security_forbid(
     _sec: *mut c_void,
     _ctxt: *mut c_void,
     _value: *const c_char,

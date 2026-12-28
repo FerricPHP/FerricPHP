@@ -439,7 +439,7 @@ pub struct _xmlParserInput {
     pub line: c_int,                     // Current line (deprecated)
     pub col: c_int,                      // Current column (deprecated)
     pub consumed: c_ulong,               // How many xmlChars consumed (deprecated)
-    pub free: Option<unsafe extern "C" fn(*mut c_char)>, // Deallocation func (deprecated)
+    pub free: Option<unsafe fn(*mut c_char)>, // Deallocation func (deprecated)
     pub encoding: *const xmlChar,        // Unused (deprecated)
     pub version: *const xmlChar,         // The version string for entity (deprecated)
     pub flags: c_int,                    // Flags (deprecated)

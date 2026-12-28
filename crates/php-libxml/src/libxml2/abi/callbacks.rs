@@ -99,7 +99,7 @@ use crate::libxml2::abi::structs::*;
 ///
 /// Oracle behavior: Called when `<!DOCTYPE ... [ ... ]>` internal subset is parsed.
 /// Parameters are the DOCTYPE name, external ID (or NULL), system ID (or NULL).
-pub type internalSubsetSAXFunc = unsafe extern "C" fn(
+pub type internalSubsetSAXFunc = unsafe fn(
     ctx: *mut c_void,
     name: *const crate::libxml2::abi::types::xmlChar,
     ExternalID: *const crate::libxml2::abi::types::xmlChar,
@@ -109,13 +109,13 @@ pub type internalSubsetSAXFunc = unsafe extern "C" fn(
 /// Callback for standalone document declaration.
 ///
 /// Returns 1 if standalone="yes", 0 if standalone="no", -1 if not declared.
-pub type isStandaloneSAXFunc = unsafe extern "C" fn(ctx: *mut c_void) -> c_int;
+pub type isStandaloneSAXFunc = unsafe fn(ctx: *mut c_void) -> c_int;
 
 /// Callback: does the document have an internal subset?
-pub type hasInternalSubsetSAXFunc = unsafe extern "C" fn(ctx: *mut c_void) -> c_int;
+pub type hasInternalSubsetSAXFunc = unsafe fn(ctx: *mut c_void) -> c_int;
 
 /// Callback: does the document have an external subset?
-pub type hasExternalSubsetSAXFunc = unsafe extern "C" fn(ctx: *mut c_void) -> c_int;
+pub type hasExternalSubsetSAXFunc = unsafe fn(ctx: *mut c_void) -> c_int;
 
 /// Callback to resolve an external entity.
 ///
@@ -124,7 +124,7 @@ pub type hasExternalSubsetSAXFunc = unsafe extern "C" fn(ctx: *mut c_void) -> c_
 /// # UPSTREAM-PARITY
 ///
 /// Ownership: The returned `xmlParserInputPtr` is owned by the parser context.
-pub type resolveEntitySAXFunc = unsafe extern "C" fn(
+pub type resolveEntitySAXFunc = unsafe fn(
     ctx: *mut c_void,
     publicId: *const crate::libxml2::abi::types::xmlChar,
     systemId: *const crate::libxml2::abi::types::xmlChar,
@@ -138,13 +138,13 @@ pub type resolveEntitySAXFunc = unsafe extern "C" fn(
 ///
 /// Ownership: The returned entity is owned by the document's entity table.
 /// The caller must not free it.
-pub type getEntitySAXFunc = unsafe extern "C" fn(
+pub type getEntitySAXFunc = unsafe fn(
     ctx: *mut c_void,
     name: *const crate::libxml2::abi::types::xmlChar,
 ) -> *mut _xmlEntity;
 
 /// Callback for entity declaration.
-pub type entityDeclSAXFunc = unsafe extern "C" fn(
+pub type entityDeclSAXFunc = unsafe fn(
     ctx: *mut c_void,
     name: *const crate::libxml2::abi::types::xmlChar,
     type_: c_int,
@@ -154,7 +154,7 @@ pub type entityDeclSAXFunc = unsafe extern "C" fn(
 );
 
 /// Callback for notation declaration.
-pub type notationDeclSAXFunc = unsafe extern "C" fn(
+pub type notationDeclSAXFunc = unsafe fn(
     ctx: *mut c_void,
     name: *const crate::libxml2::abi::types::xmlChar,
     publicId: *const crate::libxml2::abi::types::xmlChar,
@@ -162,7 +162,7 @@ pub type notationDeclSAXFunc = unsafe extern "C" fn(
 );
 
 /// Callback for attribute declaration.
-pub type attributeDeclSAXFunc = unsafe extern "C" fn(
+pub type attributeDeclSAXFunc = unsafe fn(
     ctx: *mut c_void,
     elem: *const crate::libxml2::abi::types::xmlChar,
     name: *const crate::libxml2::abi::types::xmlChar,
@@ -173,7 +173,7 @@ pub type attributeDeclSAXFunc = unsafe extern "C" fn(
 );
 
 /// Callback for element declaration.
-pub type elementDeclSAXFunc = unsafe extern "C" fn(
+pub type elementDeclSAXFunc = unsafe fn(
     ctx: *mut c_void,
     name: *const crate::libxml2::abi::types::xmlChar,
     type_: c_int,
@@ -181,7 +181,7 @@ pub type elementDeclSAXFunc = unsafe extern "C" fn(
 );
 
 /// Callback for unparsed entity declaration.
-pub type unparsedEntityDeclSAXFunc = unsafe extern "C" fn(
+pub type unparsedEntityDeclSAXFunc = unsafe fn(
     ctx: *mut c_void,
     name: *const crate::libxml2::abi::types::xmlChar,
     publicId: *const crate::libxml2::abi::types::xmlChar,
@@ -195,20 +195,20 @@ pub type unparsedEntityDeclSAXFunc = unsafe extern "C" fn(
 ///
 /// The locator is an opaque structure that provides line/column information.
 pub type setDocumentLocatorSAXFunc =
-    unsafe extern "C" fn(ctx: *mut c_void, loc: *mut _xmlSAXLocator);
+    unsafe fn(ctx: *mut c_void, loc: *mut _xmlSAXLocator);
 
 /// Callback for document start.
-pub type startDocumentSAXFunc = unsafe extern "C" fn(ctx: *mut c_void);
+pub type startDocumentSAXFunc = unsafe fn(ctx: *mut c_void);
 
 /// Callback for document end.
-pub type endDocumentSAXFunc = unsafe extern "C" fn(ctx: *mut c_void);
+pub type endDocumentSAXFunc = unsafe fn(ctx: *mut c_void);
 
 /// Callback for element start (SAX1).
 ///
 /// # Parameters
 /// - `name`: element name
 /// - `atts`: NULL-terminated array of [name, value, name, value, ..., NULL]
-pub type startElementSAXFunc = unsafe extern "C" fn(
+pub type startElementSAXFunc = unsafe fn(
     ctx: *mut c_void,
     name: *const crate::libxml2::abi::types::xmlChar,
     atts: *mut *const crate::libxml2::abi::types::xmlChar,
@@ -216,28 +216,28 @@ pub type startElementSAXFunc = unsafe extern "C" fn(
 
 /// Callback for element end (SAX1).
 pub type endElementSAXFunc =
-    unsafe extern "C" fn(ctx: *mut c_void, name: *const crate::libxml2::abi::types::xmlChar);
+    unsafe fn(ctx: *mut c_void, name: *const crate::libxml2::abi::types::xmlChar);
 
 /// Callback for entity reference.
 pub type referenceSAXFunc =
-    unsafe extern "C" fn(ctx: *mut c_void, name: *const crate::libxml2::abi::types::xmlChar);
+    unsafe fn(ctx: *mut c_void, name: *const crate::libxml2::abi::types::xmlChar);
 
 /// Callback for character data.
-pub type charactersSAXFunc = unsafe extern "C" fn(
+pub type charactersSAXFunc = unsafe fn(
     ctx: *mut c_void,
     ch: *const crate::libxml2::abi::types::xmlChar,
     len: c_int,
 );
 
 /// Callback for ignorable whitespace.
-pub type ignorableWhitespaceSAXFunc = unsafe extern "C" fn(
+pub type ignorableWhitespaceSAXFunc = unsafe fn(
     ctx: *mut c_void,
     ch: *const crate::libxml2::abi::types::xmlChar,
     len: c_int,
 );
 
 /// Callback for processing instructions.
-pub type processingInstructionSAXFunc = unsafe extern "C" fn(
+pub type processingInstructionSAXFunc = unsafe fn(
     ctx: *mut c_void,
     target: *const crate::libxml2::abi::types::xmlChar,
     data: *const crate::libxml2::abi::types::xmlChar,
@@ -245,7 +245,7 @@ pub type processingInstructionSAXFunc = unsafe extern "C" fn(
 
 /// Callback for comments.
 pub type commentSAXFunc =
-    unsafe extern "C" fn(ctx: *mut c_void, value: *const crate::libxml2::abi::types::xmlChar);
+    unsafe fn(ctx: *mut c_void, value: *const crate::libxml2::abi::types::xmlChar);
 
 /// Callback for warnings (printf-style, variadic at C call site).
 ///
@@ -265,20 +265,20 @@ pub type fatalErrorSAXFunc = unsafe extern "C" fn(ctx: *mut c_void, msg: *const 
 /// Callback to get a parameter entity.
 ///
 /// Returns a pointer to a parameter entity or NULL.
-pub type getParameterEntitySAXFunc = unsafe extern "C" fn(
+pub type getParameterEntitySAXFunc = unsafe fn(
     ctx: *mut c_void,
     name: *const crate::libxml2::abi::types::xmlChar,
 ) -> *mut _xmlEntity;
 
 /// Callback for CDATA block.
-pub type cdataBlockSAXFunc = unsafe extern "C" fn(
+pub type cdataBlockSAXFunc = unsafe fn(
     ctx: *mut c_void,
     value: *const crate::libxml2::abi::types::xmlChar,
     len: c_int,
 );
 
 /// Callback for external subset notification.
-pub type externalSubsetSAXFunc = unsafe extern "C" fn(
+pub type externalSubsetSAXFunc = unsafe fn(
     ctx: *mut c_void,
     name: *const crate::libxml2::abi::types::xmlChar,
     ExternalID: *const crate::libxml2::abi::types::xmlChar,
@@ -302,7 +302,7 @@ pub type externalSubsetSAXFunc = unsafe extern "C" fn(
 /// - `nb_defaulted`: number of defaulted attributes (from DTD)
 /// - `attributes`: array of [localname, prefix, URI, value, value_end, ...]
 ///   each attribute is 5 entries, value_end is pointer past last char of value
-pub type startElementNsSAX2Func = unsafe extern "C" fn(
+pub type startElementNsSAX2Func = unsafe fn(
     ctx: *mut c_void,
     localname: *const crate::libxml2::abi::types::xmlChar,
     prefix: *const crate::libxml2::abi::types::xmlChar,
@@ -315,7 +315,7 @@ pub type startElementNsSAX2Func = unsafe extern "C" fn(
 );
 
 /// Callback for element end (SAX2/namespaced).
-pub type endElementNsSAX2Func = unsafe extern "C" fn(
+pub type endElementNsSAX2Func = unsafe fn(
     ctx: *mut c_void,
     localname: *const crate::libxml2::abi::types::xmlChar,
     prefix: *const crate::libxml2::abi::types::xmlChar,
@@ -347,16 +347,16 @@ pub type endElementNsSAX2Func = unsafe extern "C" fn(
 pub struct _xmlSAXLocator {
     /// Get the public ID of the current document position.
     pub getPublicId: Option<
-        unsafe extern "C" fn(ctx: *mut c_void) -> *const crate::libxml2::abi::types::xmlChar,
+        unsafe fn(ctx: *mut c_void) -> *const crate::libxml2::abi::types::xmlChar,
     >,
     /// Get the system ID of the current document position.
     pub getSystemId: Option<
-        unsafe extern "C" fn(ctx: *mut c_void) -> *const crate::libxml2::abi::types::xmlChar,
+        unsafe fn(ctx: *mut c_void) -> *const crate::libxml2::abi::types::xmlChar,
     >,
     /// Get the line number of the current document position.
-    pub getLineNumber: Option<unsafe extern "C" fn(ctx: *mut c_void) -> c_int>,
+    pub getLineNumber: Option<unsafe fn(ctx: *mut c_void) -> c_int>,
     /// Get the column number of the current document position.
-    pub getColumnNumber: Option<unsafe extern "C" fn(ctx: *mut c_void) -> c_int>,
+    pub getColumnNumber: Option<unsafe fn(ctx: *mut c_void) -> c_int>,
 }
 
 
@@ -368,7 +368,7 @@ pub struct _xmlSAXLocator {
 ///
 /// Called with a pointer to the error structure. The error structure is valid
 /// only during the callback invocation.
-pub type xmlStructuredErrorFunc = unsafe extern "C" fn(ctx: *mut c_void, error: *const _xmlError);
+pub type xmlStructuredErrorFunc = unsafe fn(ctx: *mut c_void, error: *const _xmlError);
 
 /// Generic error handler callback (printf-style, variadic at C call site).
 ///
@@ -397,24 +397,24 @@ pub type xmlValidityWarningFunc = unsafe extern "C" fn(ctx: *mut c_void, msg: *c
 /// Should fill `buffer` with up to `len` bytes.
 /// Returns the number of bytes read, 0 on EOF, or -1 on error.
 pub type xmlInputReadCallback =
-    unsafe extern "C" fn(context: *mut c_void, buffer: *mut c_char, len: c_int) -> c_int;
+    unsafe fn(context: *mut c_void, buffer: *mut c_char, len: c_int) -> c_int;
 
 /// Close callback for custom input.
 ///
 /// Returns 0 on success, -1 on error.
-pub type xmlInputCloseCallback = unsafe extern "C" fn(context: *mut c_void) -> c_int;
+pub type xmlInputCloseCallback = unsafe fn(context: *mut c_void) -> c_int;
 
 /// Write callback for custom output.
 ///
 /// Should write up to `len` bytes from `buffer`.
 /// Returns the number of bytes written, or -1 on error.
 pub type xmlOutputWriteCallback =
-    unsafe extern "C" fn(context: *mut c_void, buffer: *const c_char, len: c_int) -> c_int;
+    unsafe fn(context: *mut c_void, buffer: *const c_char, len: c_int) -> c_int;
 
 /// Close callback for custom output.
 ///
 /// Returns 0 on success, -1 on error.
-pub type xmlOutputCloseCallback = unsafe extern "C" fn(context: *mut c_void) -> c_int;
+pub type xmlOutputCloseCallback = unsafe fn(context: *mut c_void) -> c_int;
 
 
 /// Visibility callback for `xmlC14NExecute` (upstream c14n.h).
@@ -425,7 +425,7 @@ pub type xmlOutputCloseCallback = unsafe extern "C" fn(context: *mut c_void) -> 
 /// ```
 ///
 /// Returns non-zero when `node` must be included in the canonical output.
-pub type xmlC14NIsVisibleCallback = unsafe extern "C" fn(
+pub type xmlC14NIsVisibleCallback = unsafe fn(
     user_data: *mut c_void,
     node: *mut crate::libxml2::abi::structs::_xmlNode,
     parent: *mut crate::libxml2::abi::structs::_xmlNode,
@@ -442,7 +442,7 @@ pub type xmlC14NIsVisibleCallback = unsafe extern "C" fn(
 /// # UPSTREAM-PARITY
 ///
 /// Ownership: The returned object is owned by the caller (must be freed).
-pub type xmlXPathVariableLookupFunc = unsafe extern "C" fn(
+pub type xmlXPathVariableLookupFunc = unsafe fn(
     ctxt: *mut c_void,
     name: *const crate::libxml2::abi::types::xmlChar,
     ns_uri: *const crate::libxml2::abi::types::xmlChar,
@@ -451,7 +451,7 @@ pub type xmlXPathVariableLookupFunc = unsafe extern "C" fn(
 /// Function lookup function for XPath extensions.
 ///
 /// Returns a function pointer or NULL.
-pub type xmlXPathFuncLookupFunc = unsafe extern "C" fn(
+pub type xmlXPathFuncLookupFunc = unsafe fn(
     ctxt: *mut c_void,
     name: *const crate::libxml2::abi::types::xmlChar,
     ns_uri: *const crate::libxml2::abi::types::xmlChar,
@@ -478,7 +478,7 @@ pub type xmlXPathFuncLookupFunc = unsafe extern "C" fn(
 ///
 /// Note: a different, older `void *(*)(const char*, const char*, int, void*)`
 /// signature appears in very old libxml2 headers; the 2.15 contract wins.
-pub type xmlResourceLoader = unsafe extern "C" fn(
+pub type xmlResourceLoader = unsafe fn(
     ctxt: *mut c_void,
     url: *const c_char,
     publicId: *const c_char,
@@ -496,7 +496,7 @@ pub type xmlResourceLoader = unsafe extern "C" fn(
 /// Converts from the handler's input encoding to UTF-8.
 /// `in` and `inlen` describe input; `out` and `outlen` describe output buffer.
 /// Returns the number of bytes written, or -1 on error.
-pub type xmlCharEncodingInputFunc = unsafe extern "C" fn(
+pub type xmlCharEncodingInputFunc = unsafe fn(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -510,7 +510,7 @@ pub type xmlCharEncodingInputFunc = unsafe extern "C" fn(
 /// (*xmlCharEncConvFunc)(void *vctxt, unsigned char *out, int *outlen,
 ///                       const unsigned char *in, int *inlen, int flush);
 /// ```
-pub type xmlCharEncConvFunc = unsafe extern "C" fn(
+pub type xmlCharEncConvFunc = unsafe fn(
     vctxt: *mut c_void,
     out: *mut c_uchar,
     outlen: *mut c_int,
@@ -524,14 +524,14 @@ pub type xmlCharEncConvFunc = unsafe extern "C" fn(
 /// ```c
 /// typedef void (*xmlCharEncConvCtxtDtor)(void *vctxt);
 /// ```
-pub type xmlCharEncConvCtxtDtor = unsafe extern "C" fn(vctxt: *mut c_void);
+pub type xmlCharEncConvCtxtDtor = unsafe fn(vctxt: *mut c_void);
 
 /// Character encoding output conversion function.
 ///
 /// Converts from UTF-8 to the handler's output encoding.
 /// `in` and `inlen` describe input; `out` and `outlen` describe output buffer.
 /// Returns the number of bytes written, or -1 on error.
-pub type xmlCharEncodingOutputFunc = unsafe extern "C" fn(
+pub type xmlCharEncodingOutputFunc = unsafe fn(
     out: *mut c_uchar,
     outlen: *mut c_int,
     in_: *const c_uchar,
@@ -551,7 +551,7 @@ pub type xmlCharEncodingOutputFunc = unsafe extern "C" fn(
 /// ```
 ///
 /// Returns an xmlParserErrors code; `out` receives a new handler on success.
-pub type xmlCharEncConvImpl = unsafe extern "C" fn(
+pub type xmlCharEncConvImpl = unsafe fn(
     vctxt: *mut c_void,
     name: *const c_char,
     flags: c_int, // xmlCharEncFlags
@@ -598,12 +598,12 @@ pub type xmlStrdupFunc = unsafe extern "C" fn(str: *const c_char) -> *mut c_void
 /// Called when removing an entry from a hash table.
 /// The function receives the payload and the name (key) of the entry.
 pub type xmlHashDeallocator =
-    unsafe extern "C" fn(payload: *mut c_void, name: *mut crate::libxml2::abi::types::xmlChar);
+    unsafe fn(payload: *mut c_void, name: *mut crate::libxml2::abi::types::xmlChar);
 
 /// Copier function for hash table entries.
 ///
 /// Called when copying a hash table. Returns a copy of the payload.
-pub type xmlHashCopier = unsafe extern "C" fn(
+pub type xmlHashCopier = unsafe fn(
     payload: *mut c_void,
     name: *const crate::libxml2::abi::types::xmlChar,
 ) -> *mut c_void;
@@ -611,7 +611,7 @@ pub type xmlHashCopier = unsafe extern "C" fn(
 /// Scanner function for hash table entries.
 ///
 /// Called for each entry during xmlHashScan.
-pub type xmlHashScanner = unsafe extern "C" fn(
+pub type xmlHashScanner = unsafe fn(
     payload: *mut c_void,
     data: *mut c_void,
     name: *const crate::libxml2::abi::types::xmlChar,
@@ -620,7 +620,7 @@ pub type xmlHashScanner = unsafe extern "C" fn(
 /// Full scanner function for hash table entries.
 ///
 /// Called for each entry during xmlHashScanFull. Includes all three key parts.
-pub type xmlHashScannerFull = unsafe extern "C" fn(
+pub type xmlHashScannerFull = unsafe fn(
     payload: *mut c_void,
     data: *mut c_void,
     name: *const crate::libxml2::abi::types::xmlChar,

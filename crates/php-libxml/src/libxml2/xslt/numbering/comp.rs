@@ -246,7 +246,7 @@ pub(crate) unsafe fn free_number_comp(comp: *mut XsltNumberComp) {
     libc::free(comp.cast());
 }
 
-unsafe extern "C" fn free_number_comp_entry(comp: *mut c_void) {
+unsafe fn free_number_comp_entry(comp: *mut c_void) {
     free_number_comp(comp.cast());
 }
 

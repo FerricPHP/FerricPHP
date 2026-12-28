@@ -202,7 +202,7 @@ pub unsafe fn xsltFreeCompMatchList(comp: xsltCompMatchPtr) {
 
 /// `xsltFreeCompMatchListEntry` (pattern.c): the deallocator of the
 /// template hash.
-unsafe extern "C" fn free_comp_match_list_entry(payload: *mut c_void, _name: *mut xmlChar) {
+unsafe fn free_comp_match_list_entry(payload: *mut c_void, _name: *mut xmlChar) {
     xsltFreeCompMatchList(payload.cast());
 }
 

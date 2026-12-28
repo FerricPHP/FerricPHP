@@ -110,21 +110,21 @@ thread_local! {
 
 thread_local! {
     /// `xmlRegisterNodeFunc xmlRegisterNodeDefaultValue` (default NULL).
-    pub(crate) static REGISTER_NODE: UnsafeCell<Option<unsafe extern "C" fn(*mut _xmlNode)>> =
+    pub(crate) static REGISTER_NODE: UnsafeCell<Option<unsafe fn(*mut _xmlNode)>> =
         const { UnsafeCell::new(None) };
     /// `xmlDeregisterNodeFunc xmlDeregisterNodeDefaultValue` (default NULL).
-    pub(crate) static DEREGISTER_NODE: UnsafeCell<Option<unsafe extern "C" fn(*mut _xmlNode)>> =
+    pub(crate) static DEREGISTER_NODE: UnsafeCell<Option<unsafe fn(*mut _xmlNode)>> =
         const { UnsafeCell::new(None) };
     /// `xmlParserInputBufferCreateFilenameFunc xmlParserInputBufferCreateFilenameValue`
     /// (default NULL).
     pub(crate) static PARSER_INPUT_CREATE_FILENAME: UnsafeCell<
-        Option<unsafe extern "C" fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer>,
+        Option<unsafe fn(*const c_char, c_int) -> *mut _xmlParserInputBuffer>,
     > = const { UnsafeCell::new(None) };
     /// `xmlOutputBufferCreateFilenameFunc xmlOutputBufferCreateFilenameValue`
     /// (default NULL).
     pub(crate) static OUTPUT_CREATE_FILENAME: UnsafeCell<
         Option<
-            unsafe extern "C" fn(
+            unsafe fn(
                 *const c_char,
                 crate::libxml2::abi::structs::xmlCharEncodingHandlerPtr,
                 c_int,

@@ -282,7 +282,7 @@ pub(crate) fn guard<R>(fallback: R, f: impl FnOnce() -> R) -> R {
     }
 }
 
-unsafe extern "C" fn trampoline(_user: *mut c_void, err: *mut ffi::xmlError) {
+unsafe fn trampoline(_user: *mut c_void, err: *mut ffi::xmlError) {
     guard((), || {
         // SAFETY: forwarded from libxml2.
         unsafe { trampoline_inner(err) }
