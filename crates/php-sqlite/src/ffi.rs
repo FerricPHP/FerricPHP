@@ -383,6 +383,25 @@ fn databases(stmt: &tc::Statement) -> impl Iterator<Item = (usize, u32)> + '_ {
     })
 }
 
+/// Goes on with the pages the connection has, after a commit of its own. When
+/// the log has more than 1,000 pages, the engine then moves them into the
+/// database, and would take that for a change by somebody else: it would drop
+/// its pages, and the queries that are open would end there, without an error.
+/// `false` when somebody else has written since.
+fn keep_pages(conn: &tc::Connection) -> bool {
+    let pager = conn.get_pager();
+    let Some(wal) = pager.wal() else {
+        return true;
+    };
+    let ours = pager.wal_pos();
+    let kept = !wal.mvcc_refresh_if_db_changed() || pager.wal_pos() == ours;
+    if !kept {
+        pager.clear_page_cache(false);
+        pager.set_schema_cookie(None);
+    }
+    kept
+}
+
 /// `sql` from its first statement on: without the whitespace, the comments and
 /// the empty statements before it. The engine skips a leading `;` too, so
 /// what is asked about a statement must not stop there.
@@ -4562,13 +4581,18 @@ impl Connection {
             return;
         }
         let _preparing = dialect::preparing(conn);
+        let moved = pager.wal_backfill_frame();
+        let kept = keep_pages(conn);
         let state = pager.wal_pos();
-        if let Ok(mut stmt) = conn.prepare("SELECT 1 FROM sqlite_schema") {
+        // It has a row also when there is no table: a statement without one
+        // ends, and the transaction with it.
+        if let Ok(mut stmt) = conn.prepare("SELECT EXISTS(SELECT 1 FROM sqlite_schema)") {
             let _ = step_blocking(&mut stmt);
             let _joined = Joined::to(conn.clone());
             drop(stmt);
         }
-        if pager.wal_pos() != state {
+        let same = pager.wal_pos() == state && pager.wal_backfill_frame() == moved;
+        if !kept || !same || !pager.holds_read_lock() {
             self.states.set(self.states.get() + 1);
         }
     }
@@ -4580,8 +4604,12 @@ impl Connection {
             return Ok(());
         }
         let pager = conn.get_pager();
-        // Frames that are not in the file yet would go into the new one.
-        if pager.wal_max_frame() != pager.wal_backfill_frame() || !self.state.replaced()? {
+        // An open query goes on with what it began to read, and frames that
+        // are not in the file yet would go into the new one.
+        if self.is_reading(0)
+            || pager.wal_max_frame() != pager.wal_backfill_frame()
+            || !self.state.replaced()?
+        {
             return Ok(());
         }
         if self.state.is_blank()
@@ -4599,13 +4627,12 @@ impl Connection {
                 .collect()
         });
         let open: Vec<Rc<Connection>> = open;
-        for conn in open
-            .iter()
-            .filter(|c| c.file == self.file)
-            .filter_map(|c| c.engine())
-        {
-            conn.get_pager().clear_page_cache(false);
-            conn.get_pager().set_schema_cookie(None);
+        for other in open.iter().filter(|c| c.file == self.file) {
+            if let Some(conn) = other.engine() {
+                conn.get_pager().clear_page_cache(false);
+                conn.get_pager().set_schema_cookie(None);
+                other.states.set(other.states.get() + 1);
+            }
         }
         conn.maybe_reparse_schema()
     }
@@ -4943,8 +4970,8 @@ impl Connection {
                 let _ = stmt.reset();
                 done = Err(self.error_in(collations::unknown(&name), text));
             }
+            self.ran(&stmt);
             if done.is_ok() {
-                self.ran(&stmt);
                 self.note_attach_or_detach(text);
                 done = self.convert_made(&stmt, text).map(|()| false);
             } else if !had_excl && self.holds_exclusive.get() && self.get_autocommit() {
@@ -4965,9 +4992,8 @@ impl Connection {
                 self.maybe_auto_vacuum(text);
             }
             if let Err((rc, message)) = done {
-                if let Some(conn) = self.engine().filter(|conn| conn.get_auto_commit()) {
-                    self.keep_reading(&conn);
-                }
+                // Some of its rows may be committed (`OR FAIL`).
+                self.settle();
                 self.set_error(rc, message);
                 return Err((rc, Some(self.errmsg())));
             }

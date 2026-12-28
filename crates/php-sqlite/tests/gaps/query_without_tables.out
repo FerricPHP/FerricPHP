@@ -1,0 +1,108 @@
+memory, new, 2 open, nothing: 234-/0 ef--/0 bc--/0
+memory, new, 2 open, SELECT 1: 234-/0 ef--/0 bc--/0
+memory, new, 2 open, CREATE TABLE t(x): 234-/1 ef--/1 bc--/1
+memory, new, 2 open, CREATE TABLE t(x, x): SQLSTATE[HY000]: General error: 1 duplicate column name: x 234-/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x ef--/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x bc--/0
+memory, new, 2 open, CREATE TEMP TABLE t(x): 234-/0 ef--/0 bc--/0
+memory, new, 2 open, PRAGMA user_version = 5: 234-/0 ef--/0 bc--/0
+memory, new, 2 open, BEGIN; CREATE TABLE t(x); INSERT INTO t VALUES(1); COMMIT: 234-/1 ef--/1 bc--/1
+memory, new, 2 open, BEGIN; CREATE TABLE t(x); ROLLBACK: 234-/0 ef--/0 bc--/0
+memory, new, 2 open, BEGIN; COMMIT: 234-/0 ef--/0 bc--/0
+memory, new, 3 open, nothing: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+memory, new, 3 open, SELECT 1: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+memory, new, 3 open, CREATE TABLE t(x): 2e3f4---/1 ebfc----/1 b2c3-4--/1
+memory, new, 3 open, CREATE TABLE t(x, x): SQLSTATE[HY000]: General error: 1 duplicate column name: x 2e3f4---/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x ebfc----/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x b2c3-4--/0
+memory, new, 3 open, CREATE TEMP TABLE t(x): 2e3f4---/0 ebfc----/0 b2c3-4--/0
+memory, new, 3 open, PRAGMA user_version = 5: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+memory, new, 3 open, BEGIN; CREATE TABLE t(x); INSERT INTO t VALUES(1); COMMIT: 2e3f4---/1 ebfc----/1 b2c3-4--/1
+memory, new, 3 open, BEGIN; CREATE TABLE t(x); ROLLBACK: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+memory, new, 3 open, BEGIN; COMMIT: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+memory, emptied, 2 open, nothing: 234-/0 ef--/0 bc--/0
+memory, emptied, 2 open, SELECT 1: 234-/0 ef--/0 bc--/0
+memory, emptied, 2 open, CREATE TABLE t(x): 234-/1 ef--/1 bc--/1
+memory, emptied, 2 open, CREATE TABLE t(x, x): SQLSTATE[HY000]: General error: 1 duplicate column name: x 234-/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x ef--/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x bc--/0
+memory, emptied, 2 open, CREATE TEMP TABLE t(x): 234-/0 ef--/0 bc--/0
+memory, emptied, 2 open, PRAGMA user_version = 5: 234-/0 ef--/0 bc--/0
+memory, emptied, 2 open, BEGIN; CREATE TABLE t(x); INSERT INTO t VALUES(1); COMMIT: 234-/1 ef--/1 bc--/1
+memory, emptied, 2 open, BEGIN; CREATE TABLE t(x); ROLLBACK: 234-/0 ef--/0 bc--/0
+memory, emptied, 2 open, BEGIN; COMMIT: 234-/0 ef--/0 bc--/0
+memory, emptied, 3 open, nothing: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+memory, emptied, 3 open, SELECT 1: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+memory, emptied, 3 open, CREATE TABLE t(x): 2e3f4---/1 ebfc----/1 b2c3-4--/1
+memory, emptied, 3 open, CREATE TABLE t(x, x): SQLSTATE[HY000]: General error: 1 duplicate column name: x 2e3f4---/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x ebfc----/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x b2c3-4--/0
+memory, emptied, 3 open, CREATE TEMP TABLE t(x): 2e3f4---/0 ebfc----/0 b2c3-4--/0
+memory, emptied, 3 open, PRAGMA user_version = 5: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+memory, emptied, 3 open, BEGIN; CREATE TABLE t(x); INSERT INTO t VALUES(1); COMMIT: 2e3f4---/1 ebfc----/1 b2c3-4--/1
+memory, emptied, 3 open, BEGIN; CREATE TABLE t(x); ROLLBACK: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+memory, emptied, 3 open, BEGIN; COMMIT: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+delete, new, 2 open, nothing: 234-/0 ef--/0 bc--/0
+delete, new, 2 open, SELECT 1: 234-/0 ef--/0 bc--/0
+delete, new, 2 open, CREATE TABLE t(x): 234-/1 ef--/1 bc--/1
+delete, new, 2 open, CREATE TABLE t(x, x): SQLSTATE[HY000]: General error: 1 duplicate column name: x 234-/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x ef--/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x bc--/0
+delete, new, 2 open, CREATE TEMP TABLE t(x): 234-/0 ef--/0 bc--/0
+delete, new, 2 open, PRAGMA user_version = 5: 234-/0 ef--/0 bc--/0
+delete, new, 2 open, BEGIN; CREATE TABLE t(x); INSERT INTO t VALUES(1); COMMIT: 234-/1 ef--/1 bc--/1
+delete, new, 2 open, BEGIN; CREATE TABLE t(x); ROLLBACK: 234-/0 ef--/0 bc--/0
+delete, new, 2 open, BEGIN; COMMIT: 234-/0 ef--/0 bc--/0
+delete, new, 3 open, nothing: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+delete, new, 3 open, SELECT 1: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+delete, new, 3 open, CREATE TABLE t(x): 2e3f4---/1 ebfc----/1 b2c3-4--/1
+delete, new, 3 open, CREATE TABLE t(x, x): SQLSTATE[HY000]: General error: 1 duplicate column name: x 2e3f4---/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x ebfc----/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x b2c3-4--/0
+delete, new, 3 open, CREATE TEMP TABLE t(x): 2e3f4---/0 ebfc----/0 b2c3-4--/0
+delete, new, 3 open, PRAGMA user_version = 5: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+delete, new, 3 open, BEGIN; CREATE TABLE t(x); INSERT INTO t VALUES(1); COMMIT: 2e3f4---/1 ebfc----/1 b2c3-4--/1
+delete, new, 3 open, BEGIN; CREATE TABLE t(x); ROLLBACK: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+delete, new, 3 open, BEGIN; COMMIT: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+delete, emptied, 2 open, nothing: 234-/0 ef--/0 bc--/0
+delete, emptied, 2 open, SELECT 1: 234-/0 ef--/0 bc--/0
+delete, emptied, 2 open, CREATE TABLE t(x): 234-/1 ef--/1 bc--/1
+delete, emptied, 2 open, CREATE TABLE t(x, x): SQLSTATE[HY000]: General error: 1 duplicate column name: x 234-/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x ef--/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x bc--/0
+delete, emptied, 2 open, CREATE TEMP TABLE t(x): 234-/0 ef--/0 bc--/0
+delete, emptied, 2 open, PRAGMA user_version = 5: 234-/0 ef--/0 bc--/0
+delete, emptied, 2 open, BEGIN; CREATE TABLE t(x); INSERT INTO t VALUES(1); COMMIT: 234-/1 ef--/1 bc--/1
+delete, emptied, 2 open, BEGIN; CREATE TABLE t(x); ROLLBACK: 234-/0 ef--/0 bc--/0
+delete, emptied, 2 open, BEGIN; COMMIT: 234-/0 ef--/0 bc--/0
+delete, emptied, 3 open, nothing: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+delete, emptied, 3 open, SELECT 1: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+delete, emptied, 3 open, CREATE TABLE t(x): 2e3f4---/1 ebfc----/1 b2c3-4--/1
+delete, emptied, 3 open, CREATE TABLE t(x, x): SQLSTATE[HY000]: General error: 1 duplicate column name: x 2e3f4---/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x ebfc----/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x b2c3-4--/0
+delete, emptied, 3 open, CREATE TEMP TABLE t(x): 2e3f4---/0 ebfc----/0 b2c3-4--/0
+delete, emptied, 3 open, PRAGMA user_version = 5: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+delete, emptied, 3 open, BEGIN; CREATE TABLE t(x); INSERT INTO t VALUES(1); COMMIT: 2e3f4---/1 ebfc----/1 b2c3-4--/1
+delete, emptied, 3 open, BEGIN; CREATE TABLE t(x); ROLLBACK: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+delete, emptied, 3 open, BEGIN; COMMIT: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+wal, new, 2 open, nothing: 234-/0 ef--/0 bc--/0
+wal, new, 2 open, SELECT 1: 234-/0 ef--/0 bc--/0
+wal, new, 2 open, CREATE TABLE t(x): 234-/1 ef--/1 bc--/1
+wal, new, 2 open, CREATE TABLE t(x, x): SQLSTATE[HY000]: General error: 1 duplicate column name: x 234-/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x ef--/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x bc--/0
+wal, new, 2 open, CREATE TEMP TABLE t(x): 234-/0 ef--/0 bc--/0
+wal, new, 2 open, PRAGMA user_version = 5: 234-/0 ef--/0 bc--/0
+wal, new, 2 open, BEGIN; CREATE TABLE t(x); INSERT INTO t VALUES(1); COMMIT: 234-/1 ef--/1 bc--/1
+wal, new, 2 open, BEGIN; CREATE TABLE t(x); ROLLBACK: 234-/0 ef--/0 bc--/0
+wal, new, 2 open, BEGIN; COMMIT: 234-/0 ef--/0 bc--/0
+wal, new, 3 open, nothing: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+wal, new, 3 open, SELECT 1: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+wal, new, 3 open, CREATE TABLE t(x): 2e3f4---/1 ebfc----/1 b2c3-4--/1
+wal, new, 3 open, CREATE TABLE t(x, x): SQLSTATE[HY000]: General error: 1 duplicate column name: x 2e3f4---/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x ebfc----/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x b2c3-4--/0
+wal, new, 3 open, CREATE TEMP TABLE t(x): 2e3f4---/0 ebfc----/0 b2c3-4--/0
+wal, new, 3 open, PRAGMA user_version = 5: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+wal, new, 3 open, BEGIN; CREATE TABLE t(x); INSERT INTO t VALUES(1); COMMIT: 2e3f4---/1 ebfc----/1 b2c3-4--/1
+wal, new, 3 open, BEGIN; CREATE TABLE t(x); ROLLBACK: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+wal, new, 3 open, BEGIN; COMMIT: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+wal, emptied, 2 open, nothing: 234-/0 ef--/0 bc--/0
+wal, emptied, 2 open, SELECT 1: 234-/0 ef--/0 bc--/0
+wal, emptied, 2 open, CREATE TABLE t(x): 234-/1 ef--/1 bc--/1
+wal, emptied, 2 open, CREATE TABLE t(x, x): SQLSTATE[HY000]: General error: 1 duplicate column name: x 234-/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x ef--/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x bc--/0
+wal, emptied, 2 open, CREATE TEMP TABLE t(x): 234-/0 ef--/0 bc--/0
+wal, emptied, 2 open, PRAGMA user_version = 5: 234-/0 ef--/0 bc--/0
+wal, emptied, 2 open, BEGIN; CREATE TABLE t(x); INSERT INTO t VALUES(1); COMMIT: 234-/1 ef--/1 bc--/1
+wal, emptied, 2 open, BEGIN; CREATE TABLE t(x); ROLLBACK: 234-/0 ef--/0 bc--/0
+wal, emptied, 2 open, BEGIN; COMMIT: 234-/0 ef--/0 bc--/0
+wal, emptied, 3 open, nothing: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+wal, emptied, 3 open, SELECT 1: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+wal, emptied, 3 open, CREATE TABLE t(x): 2e3f4---/1 ebfc----/1 b2c3-4--/1
+wal, emptied, 3 open, CREATE TABLE t(x, x): SQLSTATE[HY000]: General error: 1 duplicate column name: x 2e3f4---/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x ebfc----/0 SQLSTATE[HY000]: General error: 1 duplicate column name: x b2c3-4--/0
+wal, emptied, 3 open, CREATE TEMP TABLE t(x): 2e3f4---/0 ebfc----/0 b2c3-4--/0
+wal, emptied, 3 open, PRAGMA user_version = 5: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+wal, emptied, 3 open, BEGIN; CREATE TABLE t(x); INSERT INTO t VALUES(1); COMMIT: 2e3f4---/1 ebfc----/1 b2c3-4--/1
+wal, emptied, 3 open, BEGIN; CREATE TABLE t(x); ROLLBACK: 2e3f4---/0 ebfc----/0 b2c3-4--/0
+wal, emptied, 3 open, BEGIN; COMMIT: 2e3f4---/0 ebfc----/0 b2c3-4--/0
