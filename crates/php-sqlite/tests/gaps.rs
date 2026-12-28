@@ -54,6 +54,7 @@ gaps! {
     recursive_triggers_set,
     made_without_rowid,
     case_sensitive_like,
+    empty_at_open,
     functions_replace_builtins,
     removed_file,
     killed_process,

@@ -1,0 +1,429 @@
+-- missing, delete: PDO, closed without a statement
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, delete: SQLite3, closed without a statement
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, delete: closed after a look before
+SELECT count(*) FROM sqlite_master
+  [0]
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, delete: left to the end of its script
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, delete: read
+  []
+  ["more", "theirs"]
+SELECT a FROM theirs
+  ["one"]
+  ["two"]
+PRAGMA journal_mode
+  ["delete"]
+SELECT a FROM theirs
+  ["one"]
+  ["two"]
+  ["three"]
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [3, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, delete: written to
+SELECT count(*) FROM sqlite_master
+  [0]
+CREATE TABLE ours(c)
+INSERT INTO ours VALUES('ours')
+INSERT INTO theirs VALUES('three')
+  other process:
+    SELECT * FROM ours
+      ["ours"]
+    SELECT * FROM theirs
+      ["one"]
+      ["two"]
+      ["three"]
+    DROP TABLE more
+SELECT * FROM more
+  SQLSTATE[HY000]: General error: 1 no such table: more
+CREATE TABLE more(b)
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [3, "two", "theirs,ours,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, delete: written to by a statement from before
+SELECT * FROM theirs
+  ["one"]
+  ["two"]
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, delete: in a transaction
+SELECT * FROM theirs
+  ["one"]
+  ["two"]
+CREATE TABLE ours(c)
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more,ours"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, delete: two connections
+CREATE TABLE ours(c)
+int(3)
+bool(true)
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more,ours"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, wal: PDO, closed without a statement
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, wal: SQLite3, closed without a statement
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, wal: closed after a look before
+SELECT count(*) FROM sqlite_master
+  [0]
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, wal: left to the end of its script
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, wal: read
+  []
+  ["more", "theirs"]
+SELECT a FROM theirs
+  ["one"]
+  ["two"]
+PRAGMA journal_mode
+  ["wal"]
+SELECT a FROM theirs
+  ["one"]
+  ["two"]
+  ["three"]
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [3, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, wal: written to
+SELECT count(*) FROM sqlite_master
+  [0]
+CREATE TABLE ours(c)
+INSERT INTO ours VALUES('ours')
+INSERT INTO theirs VALUES('three')
+  other process:
+    SELECT * FROM ours
+      ["ours"]
+    SELECT * FROM theirs
+      ["one"]
+      ["two"]
+      ["three"]
+    DROP TABLE more
+SELECT * FROM more
+  SQLSTATE[HY000]: General error: 1 no such table: more
+CREATE TABLE more(b)
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [3, "two", "theirs,ours,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, wal: written to by a statement from before
+SELECT * FROM theirs
+  ["one"]
+  ["two"]
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, wal: in a transaction
+SELECT * FROM theirs
+  ["one"]
+  ["two"]
+CREATE TABLE ours(c)
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more,ours"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, wal: two connections
+CREATE TABLE ours(c)
+int(3)
+bool(true)
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more,ours"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, delete: PDO, closed without a statement
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, delete: SQLite3, closed without a statement
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, delete: closed after a look before
+SELECT count(*) FROM sqlite_master
+  [0]
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, delete: left to the end of its script
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, delete: read
+  []
+  ["more", "theirs"]
+SELECT a FROM theirs
+  ["one"]
+  ["two"]
+PRAGMA journal_mode
+  ["delete"]
+SELECT a FROM theirs
+  ["one"]
+  ["two"]
+  ["three"]
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [3, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, delete: written to
+SELECT count(*) FROM sqlite_master
+  [0]
+CREATE TABLE ours(c)
+INSERT INTO ours VALUES('ours')
+INSERT INTO theirs VALUES('three')
+  other process:
+    SELECT * FROM ours
+      ["ours"]
+    SELECT * FROM theirs
+      ["one"]
+      ["two"]
+      ["three"]
+    DROP TABLE more
+SELECT * FROM more
+  SQLSTATE[HY000]: General error: 1 no such table: more
+CREATE TABLE more(b)
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [3, "two", "theirs,ours,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, delete: written to by a statement from before
+SELECT * FROM theirs
+  ["one"]
+  ["two"]
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, delete: in a transaction
+SELECT * FROM theirs
+  ["one"]
+  ["two"]
+CREATE TABLE ours(c)
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more,ours"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, delete: two connections
+CREATE TABLE ours(c)
+int(3)
+bool(true)
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more,ours"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, wal: PDO, closed without a statement
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, wal: SQLite3, closed without a statement
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, wal: closed after a look before
+SELECT count(*) FROM sqlite_master
+  [0]
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, wal: left to the end of its script
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, wal: read
+  []
+  ["more", "theirs"]
+SELECT a FROM theirs
+  ["one"]
+  ["two"]
+PRAGMA journal_mode
+  ["wal"]
+SELECT a FROM theirs
+  ["one"]
+  ["two"]
+  ["three"]
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [3, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, wal: written to
+SELECT count(*) FROM sqlite_master
+  [0]
+CREATE TABLE ours(c)
+INSERT INTO ours VALUES('ours')
+INSERT INTO theirs VALUES('three')
+  other process:
+    SELECT * FROM ours
+      ["ours"]
+    SELECT * FROM theirs
+      ["one"]
+      ["two"]
+      ["three"]
+    DROP TABLE more
+SELECT * FROM more
+  SQLSTATE[HY000]: General error: 1 no such table: more
+CREATE TABLE more(b)
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [3, "two", "theirs,ours,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, wal: written to by a statement from before
+SELECT * FROM theirs
+  ["one"]
+  ["two"]
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, wal: in a transaction
+SELECT * FROM theirs
+  ["one"]
+  ["two"]
+CREATE TABLE ours(c)
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more,ours"]
+    PRAGMA integrity_check
+      ["ok"]
+-- empty, wal: two connections
+CREATE TABLE ours(c)
+int(3)
+bool(true)
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more,ours"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, delete: user_version
+SELECT count(*) FROM sqlite_master
+  [0]
+PRAGMA user_version
+  [7]
+SELECT * FROM theirs
+  ["one"]
+  ["two"]
+CREATE TABLE ours(c)
+  has pages
+  other process:
+    SELECT count(*), max(a), (SELECT group_concat(name) FROM sqlite_master) FROM theirs
+      [2, "two", "theirs,more,ours"]
+    PRAGMA integrity_check
+      ["ok"]
+-- missing, delete: something else
+SELECT count(*) FROM sqlite_master
+  SQLSTATE[HY000]: General error: 26 file is not a database
+CREATE TABLE ours(c)
+  SQLSTATE[HY000]: General error: 26 file is not a database
+int(1200)
