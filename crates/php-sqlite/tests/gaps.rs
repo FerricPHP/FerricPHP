@@ -158,6 +158,7 @@ gaps! {
     authorizer_inside,
     chains_of_conditions,
     pragmas_kept,
+    open_and_close,
     pragmas_of_databases,
     texts_of_objects,
     update_delete_limit_more,
