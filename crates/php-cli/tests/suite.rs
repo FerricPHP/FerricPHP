@@ -91,6 +91,7 @@ mod php_cli_tests {
     mod fast_value_builtins;
     mod fastcgi;
     mod fiber_callable_cycles;
+    mod fiber_generators;
     mod file_contents_memory;
     mod file_static_variables;
     mod filter_default_jit_globals;

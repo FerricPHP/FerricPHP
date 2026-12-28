@@ -1,0 +1,27 @@
+a0 b0 c0 [m0=main0 mid=end m top=end m]    "a0=r1 mid=end a top=end a" "b0=r1 mid=end b top=end b" {"c0":"r1","mid":"end c","top":"end c"} 
+a0 b0 c0 [m0=main0 mid=end m top=end m]    "a0=r1 mid=end a top=end a" {"c0":"r1","mid":"end c","top":"end c"} "b0=r1 mid=end b top=end b" 
+a0 b0 c0 [m0=main0 mid=end m top=end m]    "b0=r1 mid=end b top=end b" "a0=r1 mid=end a top=end a" {"c0":"r1","mid":"end c","top":"end c"} 
+a0 b0 c0 [m0=main0 mid=end m top=end m]    "b0=r1 mid=end b top=end b" {"c0":"r1","mid":"end c","top":"end c"} "a0=r1 mid=end a top=end a" 
+a0 b0 c0 [m0=main0 mid=end m top=end m]    {"c0":"r1","mid":"end c","top":"end c"} "a0=r1 mid=end a top=end a" "b0=r1 mid=end b top=end b" 
+a0 b0 c0 [m0=main0 mid=end m top=end m]    {"c0":"r1","mid":"end c","top":"end c"} "b0=r1 mid=end b top=end b" "a0=r1 mid=end a top=end a" 
+a0 b0 c0 [m0=main0 mid=end m top=end m] a1 b1 c1    "a0=r1 a1=r2 mid=end a top=end a" "b0=r1 b1=r2 mid=end b top=end b" {"c0":"r1","c1":"r2","mid":"end c","top":"end c"} 
+a0 b0 c0 [m0=main0 mid=end m top=end m] a1 c1 b1    "a0=r1 a1=r2 mid=end a top=end a" {"c0":"r1","c1":"r2","mid":"end c","top":"end c"} "b0=r1 b1=r2 mid=end b top=end b" 
+a0 b0 c0 [m0=main0 mid=end m top=end m] b1 a1 c1    "b0=r1 b1=r2 mid=end b top=end b" "a0=r1 a1=r2 mid=end a top=end a" {"c0":"r1","c1":"r2","mid":"end c","top":"end c"} 
+a0 b0 c0 [m0=main0 mid=end m top=end m] b1 c1 a1    "b0=r1 b1=r2 mid=end b top=end b" {"c0":"r1","c1":"r2","mid":"end c","top":"end c"} "a0=r1 a1=r2 mid=end a top=end a" 
+a0 b0 c0 [m0=main0 mid=end m top=end m] c1 a1 b1    {"c0":"r1","c1":"r2","mid":"end c","top":"end c"} "a0=r1 a1=r2 mid=end a top=end a" "b0=r1 b1=r2 mid=end b top=end b" 
+a0 b0 c0 [m0=main0 mid=end m top=end m] c1 b1 a1    {"c0":"r1","c1":"r2","mid":"end c","top":"end c"} "b0=r1 b1=r2 mid=end b top=end b" "a0=r1 a1=r2 mid=end a top=end a" 
+a0 b0 c0 [m0=main0 mid=end m top=end m] a1 b1 c1 a2 b2 c2    "a0=r1 a1=r2 a2=r3 mid=end a top=end a" "b0=r1 b1=r2 b2=r3 mid=end b top=end b" {"c0":"r1","c1":"r2","c2":"r3","mid":"end c","top":"end c"} 
+a0 b0 c0 [m0=main0 mid=end m top=end m] a1 c1 b1 a2 c2 b2    "a0=r1 a1=r2 a2=r3 mid=end a top=end a" {"c0":"r1","c1":"r2","c2":"r3","mid":"end c","top":"end c"} "b0=r1 b1=r2 b2=r3 mid=end b top=end b" 
+a0 b0 c0 [m0=main0 mid=end m top=end m] b1 a1 c1 b2 a2 c2    "b0=r1 b1=r2 b2=r3 mid=end b top=end b" "a0=r1 a1=r2 a2=r3 mid=end a top=end a" {"c0":"r1","c1":"r2","c2":"r3","mid":"end c","top":"end c"} 
+a0 b0 c0 [m0=main0 mid=end m top=end m] b1 c1 a1 b2 c2 a2    "b0=r1 b1=r2 b2=r3 mid=end b top=end b" {"c0":"r1","c1":"r2","c2":"r3","mid":"end c","top":"end c"} "a0=r1 a1=r2 a2=r3 mid=end a top=end a" 
+a0 b0 c0 [m0=main0 mid=end m top=end m] c1 a1 b1 c2 a2 b2    {"c0":"r1","c1":"r2","c2":"r3","mid":"end c","top":"end c"} "a0=r1 a1=r2 a2=r3 mid=end a top=end a" "b0=r1 b1=r2 b2=r3 mid=end b top=end b" 
+a0 b0 c0 [m0=main0 mid=end m top=end m] c1 b1 a1 c2 b2 a2    {"c0":"r1","c1":"r2","c2":"r3","mid":"end c","top":"end c"} "b0=r1 b1=r2 b2=r3 mid=end b top=end b" "a0=r1 a1=r2 a2=r3 mid=end a top=end a" 
+x0
+m0=main0 m1=main1 mid=end m top=end m
+m0=main0 m1=main1 mid=end m top=end m
+thrown in #0 {main}
+u1 u0=r u1=r mid=end u top=end u
+o0 outer outer outer ["o0=m0=main0 mid=end m top=end m","m0=main0 mid=end m top=end m","i0=1 i1=2 mid=end i top=end i","mid=end o","m0=main0 mid=end m top=end m","i0=1 i1=2 mid=end i top=end i","top=end o","m0=main0 mid=end m top=end m","i0=1 i1=2 mid=end i top=end i"]
+traced,t2,t3,{closure},start traced,t2,t3,{closure},start
+suspend,traced,t2,t3,{closure}
+donedone
