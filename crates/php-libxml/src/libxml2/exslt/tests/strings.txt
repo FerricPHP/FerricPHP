@@ -1,0 +1,430 @@
+str:tokenize('2001-06-03T11:40:23', '-T:')
+  = <o>node-set: <token>2001</token><token>06</token><token>03</token><token>11</token><token>40</token><token>23</token></o>
+str:tokenize('a b  c')
+  = <o>node-set: <token>a</token><token>b</token><token>c</token></o>
+str:tokenize('abc', '')
+  = <o>node-set: <token>a</token><token>b</token><token>c</token></o>
+str:tokenize('', ' ')
+  = <o>node-set: </o>
+str:tokenize('')
+  = <o>node-set: </o>
+str:tokenize(' ')
+  = <o>node-set: </o>
+str:tokenize(' a ')
+  = <o>node-set: <token>a</token></o>
+str:tokenize('aéb', 'é')
+  = <o>node-set: <token>a</token><token>b</token></o>
+str:tokenize('é€𝄞', '')
+  = <o>node-set: <token>é</token><token>€</token><token>𝄞</token></o>
+str:tokenize('日本語', '本')
+  = <o>node-set: <token>日</token><token>語</token></o>
+str:tokenize(s)
+  = <o>node-set: <token>b</token></o>
+str:tokenize(s, 'b')
+  = <o>node-set: </o>
+str:tokenize(3.5, '.')
+  = <o>node-set: <token>3</token><token>5</token></o>
+str:tokenize(nosuch)
+  = <o>node-set: </o>
+str:tokenize(nosuch, nosuch)
+  = <o>node-set: </o>
+str:tokenize()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:tokenize('a', 'b', 'c')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:tokenize(true())
+  = <o>node-set: <token>true</token></o>
+str:tokenize('a&b<c', '&')
+  = <o>node-set: <token>a</token><token>b&lt;c</token></o>
+str:split('a, simple, list', ', ')
+  = <o>node-set: <token>a</token><token>simple</token><token>list</token></o>
+str:split('date math str')
+  = <o>node-set: <token>date</token><token>math</token><token>str</token></o>
+str:split('abc', '')
+  = <o>node-set: <token>a</token><token>b</token><token>c</token></o>
+str:split('', ',')
+  = <o>node-set: </o>
+str:split('')
+  = <o>node-set: </o>
+str:split(',a,', ',')
+  = <o>node-set: <token>a</token></o>
+str:split(',,', ',')
+  = <o>node-set: </o>
+str:split('aXXbXc', 'XX')
+  = <o>node-set: <token>a</token><token>bXc</token></o>
+str:split('aéb', 'é')
+  = <o>node-set: <token>a</token><token>b</token></o>
+str:split(s, 'x')
+  = <o>node-set: <token>b</token></o>
+str:split(1.5, '.')
+  = <o>node-set: <token>1</token><token>5</token></o>
+str:split(nosuch)
+  = <o>node-set: </o>
+str:split()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:split('a', 'b', 'c')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:split('a b', nosuch)
+  = <o>node-set: <token>a</token><token> </token><token>b</token></o>
+str:split('aa', 'aa')
+  = <o>node-set: </o>
+str:split('aaa', 'aa')
+  = <o>node-set: <token>a</token></o>
+str:encode-uri('http://www.example.com/my résumé.html', false())
+  = <o>string: http://www.example.com/my%20r%C3%A9sum%C3%A9.html</o>
+str:encode-uri('http://www.example.com/my résumé.html', true())
+  = <o>string: http%3A%2F%2Fwww.example.com%2Fmy%20r%C3%A9sum%C3%A9.html</o>
+str:encode-uri('http://www.example.com/my%20r%C3%A9sum%C3%A9.html')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:encode-uri('%', false())
+  = <o>string: %25</o>
+str:encode-uri('%zz')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:encode-uri('a%', true())
+  = <o>string: a%25</o>
+str:encode-uri('%E9')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:encode-uri('%E9', 'iso-8859-1')
+  = <o>string: %25E9</o>
+str:encode-uri('%C3%A9', 'UTF-8')
+  = <o>string: %25C3%25A9</o>
+str:encode-uri('%C3%A9', 'utf-8')
+  = <o>string: %25C3%25A9</o>
+str:encode-uri('é', false(), 'iso-8859-1')
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:encode-uri('é', false(), 'UTF-8')
+  = <o>string: %C3%A9</o>
+str:encode-uri('é', false(), 'utf-8')
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:encode-uri('-_.!~*()[]@:;/?&=+$,#%', false())
+  = <o>string: -_.!~*()[]@:;/?&amp;=+$,%23%25</o>
+str:encode-uri('-_.!~*()[]@:;/?&=+$,#%', true())
+  = <o>string: -_.!~*()%5B%5D@%3A%3B%2F%3F%26%3D%2B%24%2C%23%25</o>
+str:encode-uri('')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:encode-uri('', true())
+  = <o>string: </o>
+str:encode-uri('', false())
+  = <o>string: </o>
+str:encode-uri('a')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:encode-uri()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:encode-uri('a', 1, 2, 3)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:encode-uri('a b', 'x')
+  = <o>string: a%20b</o>
+str:encode-uri('日本', 1)
+  = <o>string: %E6%97%A5%E6%9C%AC</o>
+str:encode-uri(3, true())
+  = <o>string: 3</o>
+str:encode-uri(s, true())
+  = <o>string: b</o>
+str:encode-uri('%41%00%42')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:encode-uri('^`{}|<>', true())
+  = <o>string: %5E%60%7B%7D%7C%3C%3E</o>
+str:encode-uri('A%2fb', false())
+  = <o>string: A%252fb</o>
+str:decode-uri('http://www.example.com/my résumé.html', false())
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('http://www.example.com/my résumé.html', true())
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('http://www.example.com/my%20r%C3%A9sum%C3%A9.html')
+  = <o>string: http://www.example.com/my résumé.html</o>
+str:decode-uri('%', false())
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('%zz')
+  = <o>string: %zz</o>
+str:decode-uri('a%', true())
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('%E9')
+  = <o>string: </o>
+str:decode-uri('%E9', 'iso-8859-1')
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('%C3%A9', 'UTF-8')
+  = <o>string: é</o>
+str:decode-uri('%C3%A9', 'utf-8')
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('é', false(), 'iso-8859-1')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('é', false(), 'UTF-8')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('é', false(), 'utf-8')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('-_.!~*()[]@:;/?&=+$,#%', false())
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('-_.!~*()[]@:;/?&=+$,#%', true())
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('')
+  = <o>string: </o>
+str:decode-uri('', true())
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('', false())
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('a')
+  = <o>string: a</o>
+str:decode-uri()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('a', 1, 2, 3)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('a b', 'x')
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('日本', 1)
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri(3, true())
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri(s, true())
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('%41%00%42')
+  = <o>string: A</o>
+str:decode-uri('^`{}|<>', true())
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:decode-uri('A%2fb', false())
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+str:padding(10)
+  = <o>string:           </o>
+str:padding(10, 'ab')
+  = <o>string: ababababab</o>
+str:padding(5, 'é€')
+  = <o>string: é€é€é</o>
+str:padding(0)
+  = <o>string: </o>
+str:padding(-1)
+  = <o>string: </o>
+str:padding(3, '')
+  = <o>string:    </o>
+str:padding(0 div 0, 'a')
+  = <o>string: </o>
+str:padding(2.9, 'xy')
+  = <o>string: xy</o>
+str:padding('3', 'x')
+  = <o>string: xxx</o>
+str:padding()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:padding(1, 'a', 'b')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:padding(nosuch, 'a')
+  = <o>string: </o>
+str:padding('x')
+  = <o>string: </o>
+str:padding(7, 'abc')
+  = <o>string: abcabca</o>
+str:align('abc', '------')
+  = <o>string: abc---</o>
+str:align('abc', '------', 'left')
+  = <o>string: abc---</o>
+str:align('abc', '------', 'right')
+  = <o>string: ---abc</o>
+str:align('abc', '------', 'center')
+  = <o>string: -abc--</o>
+str:align('abc', '-----', 'center')
+  = <o>string: -abc-</o>
+str:align('abcdef', '---', 'left')
+  = <o>string: abc</o>
+str:align('abcdef', '---', 'right')
+  = <o>string: abc</o>
+str:align('abcdef', '---', 'center')
+  = <o>string: abc</o>
+str:align('é€', '----', 'right')
+  = <o>string: --é€</o>
+str:align('abc', 'é€é€é€', 'center')
+  = <o>string: éabcé€</o>
+str:align('abc', '')
+  = <o>string: </o>
+str:align('', '---')
+  = <o>string: ---</o>
+str:align('abc', '------', 'nosuch')
+  = <o>string: abc---</o>
+str:align('abc')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:align()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:align('a', 'b', 'c', 'd')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:align('abc', '---')
+  = <o>string: abc</o>
+str:align(3, '-----')
+  = <o>string: 3----</o>
+str:align('éé', '-----', 'center')
+  = <o>string: -éé--</o>
+str:align('日本語日本', 'abc')
+  = <o>string: 日本語</o>
+str:concat(v)
+  = <o>string: 310-2102.5</o>
+str:concat(s)
+  = <o>string: bab</o>
+str:concat(nosuch)
+  = <o>string: </o>
+str:concat('a')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+str:concat(3)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+str:concat()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:concat(v, s)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:concat(//*)
+  = <o>string: 310-2102.5babx121x1e400P1DPT12H-P2DP1M310-2102.5babx1221x1x1e400P1DPT12H-P2DP1M</o>
+str:concat(//@*)
+  = <o>string: 1</o>
+str:concat(e)
+  = <o>string: </o>
+str:replace('abcabc', 'b', 'X')
+  = <o>node-set: aXcaXc</o>
+str:replace('abc', '', 'X')
+  = <o>node-set: aXbXc</o>
+str:replace('', 'a', 'b')
+  = <o>node-set: </o>
+str:replace('aaa', 'aa', 'b')
+  = <o>node-set: ba</o>
+str:replace('abc', 'b', '')
+  = <o>node-set: ac</o>
+str:replace('abc', s, 'X')
+  = <o>node-set: Xc</o>
+str:replace('abcabc', s, s)
+  = <o>node-set: abcabc</o>
+str:replace('abc', s, nosuch)
+  = <o>node-set: c</o>
+str:replace('abc', nosuch, 'X')
+  = <o>node-set: abc</o>
+str:replace('abc', 'b')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:replace()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:replace('a', 'b', 'c', 'd')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+str:replace('aéa', 'é', '€')
+  = <o>node-set: a€a</o>
+str:replace('abc', s, 3)
+  = <o>node-set: 3c</o>
+str:replace('abc', 'b', s)
+  = <o>node-set: abc</o>
+str:replace('a.b', '.', v)
+  = <o>node-set: a3b</o>
+str:replace('abcd', //s|//bad|//e, //i|//k)
+  = <o>node-set: 12cd</o>
+str:replace(3.5, '.', ',')
+  = <o>node-set: 3,5</o>
+str:replace(s, 'b', 'c')
+  = <o>node-set: c</o>
+str:replace('ab', exsl:node-set('ab')|s, 'X')
+  = <o>node-set: X</o>
+str:replace('abc', 'c', v[1])
+  = <o>node-set: ab3</o>
+str:replace('x', '', '')
+  = <o>node-set: x</o>
+count(str:tokenize('a b c'))
+  = <o>number: 3</o>
+str:tokenize('a b c')[2]
+  = <o>node-set: <token>b</token></o>
+name(str:split('a b')[1])
+  = <o>string: token</o>
+str:tokenize('a b')/..
+  = <o>node-set: <token>a</token><token>b</token></o>
+count(str:split('a b')/ancestor::node())
+  = <o>number: 1</o>
+sum(str:tokenize('1 2 3'))
+  = <o>number: 6</o>
+generate-id(str:tokenize('a')) = generate-id(str:tokenize('a'))
+  = <o>boolean: false</o>
+str:tokenize('b a')|s
+  = <o>node-set: <token>b</token><token>a</token><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s></o>
+str:split('a b')/following-sibling::*
+  = <o>node-set: <token>b</token></o>
+count(//token)
+  = <o>number: 0</o>
