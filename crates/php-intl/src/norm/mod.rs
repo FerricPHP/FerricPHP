@@ -421,12 +421,14 @@ pub fn is_normalized(form: Form, s: &[u16]) -> bool {
     // A string of starters with quick check Yes (inert characters and
     // composites that are their own normalization) is normalized (UAX #15
     // section 9); anything else takes the full normalization.
-    char::decode_utf16(s.iter().copied()).all(|r| {
-        r.is_ok_and(|ch| {
-            let c = u32::from(ch);
-            is_inert(form, c) || own_composites(form).binary_search(&c).is_ok()
+    is_all_plain(form, s)
+        || char::decode_utf16(s.iter().copied()).all(|r| {
+            r.is_ok_and(|ch| {
+                let c = u32::from(ch);
+                is_inert(form, c) || own_composites(form).binary_search(&c).is_ok()
+            })
         })
-    }) || normalize(form, s) == s
+        || normalize(form, s) == s
 }
 
 /// `unorm2_getRawDecomposition(form, c)`: the one-level mapping of `c`,
