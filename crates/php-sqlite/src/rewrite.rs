@@ -914,13 +914,37 @@ fn casts_to_text(stmt: &mut Stmt, rules: &Rules) {
     struct Arguments<'a>(&'a Rules);
     impl Visit for Arguments<'_> {
         fn expr(&mut self, e: &mut Expr) {
-            if let Expr::FunctionCall { name, args, .. } = e {
-                let name = name.as_str();
-                if name.eq_ignore_ascii_case("hex") || self.0.takes(name, args.len()) {
-                    for arg in args {
-                        keep_bytes(arg, self.0);
+            match e {
+                Expr::FunctionCall { name, args, .. } => {
+                    let name = name.as_str();
+                    if name.eq_ignore_ascii_case("hex") || self.0.takes(name, args.len()) {
+                        for arg in args {
+                            keep_bytes(arg, self.0);
+                        }
                     }
                 }
+                // `x REGEXP y` calls `regexp(y, x)`.
+                Expr::Like {
+                    lhs,
+                    op,
+                    rhs,
+                    escape,
+                    ..
+                } => {
+                    let name = match op {
+                        LikeOperator::Like => "like",
+                        LikeOperator::Glob => "glob",
+                        LikeOperator::Match => "match",
+                        LikeOperator::Regexp => "regexp",
+                    };
+                    let count = 2 + usize::from(escape.is_some());
+                    if self.0.takes(name, count) {
+                        for arg in [lhs, rhs].into_iter().chain(escape) {
+                            keep_bytes(arg, self.0);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
