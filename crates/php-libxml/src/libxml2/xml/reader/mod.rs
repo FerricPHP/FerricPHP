@@ -145,6 +145,8 @@ struct TraversalEvent {
     node: *mut _xmlNode,
     /// Whether this is an "exit" event (END_ELEMENT).
     is_end: bool,
+    /// Whether this enters an element written as `<a/>` (NODE_IS_EMPTY).
+    is_empty: bool,
     /// The depth at this event (number of ancestor elements).
     depth: i32,
 }
@@ -1176,9 +1178,11 @@ impl XmlTextReader {
         // element the paused parse left OPEN (its end tag never arrived) has
         // no END event yet either (suppress_ends).
         if node_type == XML_ELEMENT_NODE as c_int {
+            let entered = self.events.len();
             self.events.push(TraversalEvent {
                 node,
                 is_end: false,
+                is_empty: false,
                 depth,
             });
 
@@ -1195,11 +1199,13 @@ impl XmlTextReader {
             // Generate END_ELEMENT for explicitly closed elements only.
             let self_closed =
                 crate::libxml2::xml::parser::helpers::take_self_closed(self.doc, node);
+            self.events[entered].is_empty = self_closed;
             let still_open = suppress_ends.contains(&(node as usize));
             if !self_closed && !still_open {
                 self.events.push(TraversalEvent {
                     node,
                     is_end: true,
+                    is_empty: false,
                     depth,
                 });
             }
@@ -1216,6 +1222,7 @@ impl XmlTextReader {
             self.events.push(TraversalEvent {
                 node,
                 is_end: false,
+                is_empty: false,
                 depth,
             });
         } else {
@@ -1223,6 +1230,7 @@ impl XmlTextReader {
             self.events.push(TraversalEvent {
                 node,
                 is_end: false,
+                is_empty: false,
                 depth,
             });
         }
@@ -2030,7 +2038,8 @@ impl XmlTextReader {
         }
     }
 
-    /// Check if the current element is an empty element (no children).
+    /// Whether the reader is on the start tag of an element that was written
+    /// as `<a/>`. `<a></a>` isn't empty: it has an END_ELEMENT of its own.
     ///
     /// UPSTREAM-PARITY (xmlreader.c xmlTextReaderIsEmptyElement): with no
     /// current node (pre-first-Read or after EOF) this returns -1 (error),
@@ -2040,18 +2049,9 @@ impl XmlTextReader {
         if self.cur_node.is_null() {
             return -1;
         }
-        // SAFETY: cur_node is valid.
-        let etype = unsafe { (*self.cur_node).type_ };
-        if etype != XML_ELEMENT_NODE as c_int {
-            return 0;
-        }
-        // SAFETY: cur_node is an element.
-        let children = unsafe { (*self.cur_node).children };
-        if children.is_null() {
-            1
-        } else {
-            0
-        }
+        let event = self.events.get(self.event_index);
+        // On an attribute it is no element (`reader->curnode`).
+        c_int::from(self.cur_attribute < 0 && event.is_some_and(|event| event.is_empty))
     }
 
 
