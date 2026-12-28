@@ -116,3 +116,8 @@ fn check(table: &str) {
 fn common_as_php85() {
     check(include_str!("common.txt"));
 }
+
+#[test]
+fn math_as_php85() {
+    check(include_str!("math.txt"));
+}

@@ -1,0 +1,722 @@
+math:min(v)
+  = <o>number: -2</o>
+math:min(s)
+  = <o>number: NaN</o>
+math:min(v|bad)
+  = <o>number: NaN</o>
+math:min(nosuch)
+  = <o>number: NaN</o>
+math:min(e)
+  = <o>number: NaN</o>
+math:min(inf)
+  = <o>number: Infinity</o>
+math:min(inf|v)
+  = <o>number: -2</o>
+math:min('5')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:min(5)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:min('')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:min(true())
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:min()
+  = false
+    ! math:min: invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:min(v, v)
+  = false
+    ! math:min: invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:min(exsl:node-set(3))
+  = <o>number: 3</o>
+math:max(v)
+  = <o>number: 10</o>
+math:max(s)
+  = <o>number: NaN</o>
+math:max(v|bad)
+  = <o>number: NaN</o>
+math:max(nosuch)
+  = <o>number: NaN</o>
+math:max(e)
+  = <o>number: NaN</o>
+math:max(inf)
+  = <o>number: Infinity</o>
+math:max(inf|v)
+  = <o>number: Infinity</o>
+math:max('5')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:max(5)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:max('')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:max(true())
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:max()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:max(v, v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:max(exsl:node-set(3))
+  = <o>number: 3</o>
+math:highest(v)
+  = <o>node-set: <v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">10</v></o>
+math:highest(s)
+  = <o>node-set: </o>
+math:highest(v|bad)
+  = <o>node-set: </o>
+math:highest(nosuch)
+  = <o>node-set: </o>
+math:highest(e)
+  = <o>node-set: </o>
+math:highest(inf)
+  = <o>node-set: <inf xmlns:n="urn:n">1e400</inf></o>
+math:highest(inf|v)
+  = <o>node-set: <inf xmlns:n="urn:n">1e400</inf></o>
+math:highest('5')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:highest(5)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:highest('')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:highest(true())
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:highest()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:highest(v, v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:highest(exsl:node-set(3))
+  = <o>node-set: 3</o>
+math:lowest(v)
+  = <o>node-set: <v xmlns:n="urn:n">-2</v></o>
+math:lowest(s)
+  = <o>node-set: </o>
+math:lowest(v|bad)
+  = <o>node-set: </o>
+math:lowest(nosuch)
+  = <o>node-set: </o>
+math:lowest(e)
+  = <o>node-set: </o>
+math:lowest(inf)
+  = <o>node-set: <inf xmlns:n="urn:n">1e400</inf></o>
+math:lowest(inf|v)
+  = <o>node-set: <v xmlns:n="urn:n">-2</v></o>
+math:lowest('5')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:lowest(5)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:lowest('')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:lowest(true())
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+math:lowest()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:lowest(v, v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:lowest(exsl:node-set(3))
+  = <o>node-set: 3</o>
+math:abs(-3.5)
+  = <o>number: 3.5</o>
+math:abs(0)
+  = <o>number: 0</o>
+math:abs(-0)
+  = <o>number: 0</o>
+math:abs(1)
+  = <o>number: 1</o>
+math:abs(2)
+  = <o>number: 2</o>
+math:abs(0.5)
+  = <o>number: 0.5</o>
+math:abs(100)
+  = <o>number: 100</o>
+math:abs('abc')
+  = <o>number: NaN</o>
+math:abs('')
+  = <o>number: NaN</o>
+math:abs('7')
+  = <o>number: 7</o>
+math:abs(v)
+  = <o>number: 3</o>
+math:abs(nosuch)
+  = <o>number: NaN</o>
+math:abs(1 div 0)
+  = <o>number: Infinity</o>
+math:abs(-1 div 0)
+  = <o>number: Infinity</o>
+math:abs(0 div 0)
+  = <o>number: NaN</o>
+math:abs(true())
+  = <o>number: 1</o>
+math:abs()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:abs(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:abs(1e400)
+  = <o>number: Infinity</o>
+math:sqrt(-3.5)
+  = <o>number: NaN</o>
+math:sqrt(0)
+  = <o>number: 0</o>
+math:sqrt(-0)
+  = <o>number: 0</o>
+math:sqrt(1)
+  = <o>number: 1</o>
+math:sqrt(2)
+  = <o>number: 1.414213562373095</o>
+math:sqrt(0.5)
+  = <o>number: 0.707106781186548</o>
+math:sqrt(100)
+  = <o>number: 10</o>
+math:sqrt('abc')
+  = <o>number: NaN</o>
+math:sqrt('')
+  = <o>number: NaN</o>
+math:sqrt('7')
+  = <o>number: 2.645751311064591</o>
+math:sqrt(v)
+  = <o>number: 1.732050807568877</o>
+math:sqrt(nosuch)
+  = <o>number: NaN</o>
+math:sqrt(1 div 0)
+  = <o>number: Infinity</o>
+math:sqrt(-1 div 0)
+  = <o>number: NaN</o>
+math:sqrt(0 div 0)
+  = <o>number: NaN</o>
+math:sqrt(true())
+  = <o>number: 1</o>
+math:sqrt()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:sqrt(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:sqrt(1e400)
+  = <o>number: Infinity</o>
+math:log(-3.5)
+  = <o>number: NaN</o>
+math:log(0)
+  = <o>number: -Infinity</o>
+math:log(-0)
+  = <o>number: -Infinity</o>
+math:log(1)
+  = <o>number: 0</o>
+math:log(2)
+  = <o>number: 0.693147180559945</o>
+math:log(0.5)
+  = <o>number: -0.693147180559945</o>
+math:log(100)
+  = <o>number: 4.605170185988092</o>
+math:log('abc')
+  = <o>number: NaN</o>
+math:log('')
+  = <o>number: NaN</o>
+math:log('7')
+  = <o>number: 1.945910149055313</o>
+math:log(v)
+  = <o>number: 1.09861228866811</o>
+math:log(nosuch)
+  = <o>number: NaN</o>
+math:log(1 div 0)
+  = <o>number: Infinity</o>
+math:log(-1 div 0)
+  = <o>number: NaN</o>
+math:log(0 div 0)
+  = <o>number: NaN</o>
+math:log(true())
+  = <o>number: 0</o>
+math:log()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:log(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:log(1e400)
+  = <o>number: Infinity</o>
+math:sin(-3.5)
+  = <o>number: 0.35078322768962</o>
+math:sin(0)
+  = <o>number: 0</o>
+math:sin(-0)
+  = <o>number: 0</o>
+math:sin(1)
+  = <o>number: 0.841470984807897</o>
+math:sin(2)
+  = <o>number: 0.909297426825682</o>
+math:sin(0.5)
+  = <o>number: 0.479425538604203</o>
+math:sin(100)
+  = <o>number: -0.506365641109759</o>
+math:sin('abc')
+  = <o>number: NaN</o>
+math:sin('')
+  = <o>number: NaN</o>
+math:sin('7')
+  = <o>number: 0.656986598718789</o>
+math:sin(v)
+  = <o>number: 0.141120008059867</o>
+math:sin(nosuch)
+  = <o>number: NaN</o>
+math:sin(1 div 0)
+  = <o>number: NaN</o>
+math:sin(-1 div 0)
+  = <o>number: NaN</o>
+math:sin(0 div 0)
+  = <o>number: NaN</o>
+math:sin(true())
+  = <o>number: 0.841470984807897</o>
+math:sin()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:sin(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:sin(1e400)
+  = <o>number: NaN</o>
+math:cos(-3.5)
+  = <o>number: -0.936456687290796</o>
+math:cos(0)
+  = <o>number: 1</o>
+math:cos(-0)
+  = <o>number: 1</o>
+math:cos(1)
+  = <o>number: 0.54030230586814</o>
+math:cos(2)
+  = <o>number: -0.416146836547142</o>
+math:cos(0.5)
+  = <o>number: 0.877582561890373</o>
+math:cos(100)
+  = <o>number: 0.862318872287684</o>
+math:cos('abc')
+  = <o>number: NaN</o>
+math:cos('')
+  = <o>number: NaN</o>
+math:cos('7')
+  = <o>number: 0.753902254343305</o>
+math:cos(v)
+  = <o>number: -0.989992496600445</o>
+math:cos(nosuch)
+  = <o>number: NaN</o>
+math:cos(1 div 0)
+  = <o>number: NaN</o>
+math:cos(-1 div 0)
+  = <o>number: NaN</o>
+math:cos(0 div 0)
+  = <o>number: NaN</o>
+math:cos(true())
+  = <o>number: 0.54030230586814</o>
+math:cos()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:cos(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:cos(1e400)
+  = <o>number: NaN</o>
+math:tan(-3.5)
+  = <o>number: -0.374585640158595</o>
+math:tan(0)
+  = <o>number: 0</o>
+math:tan(-0)
+  = <o>number: 0</o>
+math:tan(1)
+  = <o>number: 1.557407724654902</o>
+math:tan(2)
+  = <o>number: -2.185039863261519</o>
+math:tan(0.5)
+  = <o>number: 0.54630248984379</o>
+math:tan(100)
+  = <o>number: -0.587213915156929</o>
+math:tan('abc')
+  = <o>number: NaN</o>
+math:tan('')
+  = <o>number: NaN</o>
+math:tan('7')
+  = <o>number: 0.871447982724319</o>
+math:tan(v)
+  = <o>number: -0.142546543074278</o>
+math:tan(nosuch)
+  = <o>number: NaN</o>
+math:tan(1 div 0)
+  = <o>number: NaN</o>
+math:tan(-1 div 0)
+  = <o>number: NaN</o>
+math:tan(0 div 0)
+  = <o>number: NaN</o>
+math:tan(true())
+  = <o>number: 1.557407724654902</o>
+math:tan()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:tan(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:tan(1e400)
+  = <o>number: NaN</o>
+math:asin(-3.5)
+  = <o>number: NaN</o>
+math:asin(0)
+  = <o>number: 0</o>
+math:asin(-0)
+  = <o>number: 0</o>
+math:asin(1)
+  = <o>number: 1.570796326794897</o>
+math:asin(2)
+  = <o>number: NaN</o>
+math:asin(0.5)
+  = <o>number: 0.523598775598299</o>
+math:asin(100)
+  = <o>number: NaN</o>
+math:asin('abc')
+  = <o>number: NaN</o>
+math:asin('')
+  = <o>number: NaN</o>
+math:asin('7')
+  = <o>number: NaN</o>
+math:asin(v)
+  = <o>number: NaN</o>
+math:asin(nosuch)
+  = <o>number: NaN</o>
+math:asin(1 div 0)
+  = <o>number: NaN</o>
+math:asin(-1 div 0)
+  = <o>number: NaN</o>
+math:asin(0 div 0)
+  = <o>number: NaN</o>
+math:asin(true())
+  = <o>number: 1.570796326794897</o>
+math:asin()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:asin(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:asin(1e400)
+  = <o>number: NaN</o>
+math:acos(-3.5)
+  = <o>number: NaN</o>
+math:acos(0)
+  = <o>number: 1.570796326794897</o>
+math:acos(-0)
+  = <o>number: 1.570796326794897</o>
+math:acos(1)
+  = <o>number: 0</o>
+math:acos(2)
+  = <o>number: NaN</o>
+math:acos(0.5)
+  = <o>number: 1.047197551196598</o>
+math:acos(100)
+  = <o>number: NaN</o>
+math:acos('abc')
+  = <o>number: NaN</o>
+math:acos('')
+  = <o>number: NaN</o>
+math:acos('7')
+  = <o>number: NaN</o>
+math:acos(v)
+  = <o>number: NaN</o>
+math:acos(nosuch)
+  = <o>number: NaN</o>
+math:acos(1 div 0)
+  = <o>number: NaN</o>
+math:acos(-1 div 0)
+  = <o>number: NaN</o>
+math:acos(0 div 0)
+  = <o>number: NaN</o>
+math:acos(true())
+  = <o>number: 0</o>
+math:acos()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:acos(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:acos(1e400)
+  = <o>number: NaN</o>
+math:atan(-3.5)
+  = <o>number: -1.292496667789785</o>
+math:atan(0)
+  = <o>number: 0</o>
+math:atan(-0)
+  = <o>number: 0</o>
+math:atan(1)
+  = <o>number: 0.785398163397448</o>
+math:atan(2)
+  = <o>number: 1.10714871779409</o>
+math:atan(0.5)
+  = <o>number: 0.463647609000806</o>
+math:atan(100)
+  = <o>number: 1.560796660108231</o>
+math:atan('abc')
+  = <o>number: NaN</o>
+math:atan('')
+  = <o>number: NaN</o>
+math:atan('7')
+  = <o>number: 1.428899272190733</o>
+math:atan(v)
+  = <o>number: 1.249045772398254</o>
+math:atan(nosuch)
+  = <o>number: NaN</o>
+math:atan(1 div 0)
+  = <o>number: 1.570796326794897</o>
+math:atan(-1 div 0)
+  = <o>number: -1.570796326794897</o>
+math:atan(0 div 0)
+  = <o>number: NaN</o>
+math:atan(true())
+  = <o>number: 0.785398163397448</o>
+math:atan()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:atan(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:atan(1e400)
+  = <o>number: 1.570796326794897</o>
+math:exp(-3.5)
+  = <o>number: 0.0301973834223185</o>
+math:exp(0)
+  = <o>number: 1</o>
+math:exp(-0)
+  = <o>number: 1</o>
+math:exp(1)
+  = <o>number: 2.718281828459045</o>
+math:exp(2)
+  = <o>number: 7.38905609893065</o>
+math:exp(0.5)
+  = <o>number: 1.648721270700128</o>
+math:exp(100)
+  = <o>number: 2.68811714181614e+43</o>
+math:exp('abc')
+  = <o>number: NaN</o>
+math:exp('')
+  = <o>number: NaN</o>
+math:exp('7')
+  = <o>number: 1096.63315842846</o>
+math:exp(v)
+  = <o>number: 20.0855369231877</o>
+math:exp(nosuch)
+  = <o>number: NaN</o>
+math:exp(1 div 0)
+  = <o>number: Infinity</o>
+math:exp(-1 div 0)
+  = <o>number: 0</o>
+math:exp(0 div 0)
+  = <o>number: NaN</o>
+math:exp(true())
+  = <o>number: 2.718281828459045</o>
+math:exp()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:exp(1, 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:exp(1e400)
+  = <o>number: Infinity</o>
+math:power(2, 10)
+  = <o>number: 1024</o>
+math:power(2, 0.5)
+  = <o>number: 1.414213562373095</o>
+math:power(-8, 1 div 3)
+  = <o>number: NaN</o>
+math:power(0, 0)
+  = <o>number: 1</o>
+math:power(0, -1)
+  = <o>number: Infinity</o>
+math:power('a', 2)
+  = <o>number: NaN</o>
+math:power(2, '')
+  = <o>number: NaN</o>
+math:power(2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:power()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:power(1, 2, 3)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:power(v, v)
+  = <o>number: 27</o>
+math:power(1 div 0, 0)
+  = <o>number: 1</o>
+math:power(0 div 0, 0)
+  = <o>number: NaN</o>
+math:power(-1, 0)
+  = <o>number: 1</o>
+math:power(2, 1024)
+  = <o>number: Infinity</o>
+math:atan2(2, 10)
+  = <o>number: 0.197395559849881</o>
+math:atan2(2, 0.5)
+  = <o>number: 1.325817663668033</o>
+math:atan2(-8, 1 div 3)
+  = <o>number: -1.529153747696308</o>
+math:atan2(0, 0)
+  = <o>number: 0</o>
+math:atan2(0, -1)
+  = <o>number: 3.141592653589793</o>
+math:atan2('a', 2)
+  = <o>number: NaN</o>
+math:atan2(2, '')
+  = <o>number: NaN</o>
+math:atan2(2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:atan2()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:atan2(1, 2, 3)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:atan2(v, v)
+  = <o>number: 0.785398163397448</o>
+math:atan2(1 div 0, 0)
+  = <o>number: 1.570796326794897</o>
+math:atan2(0 div 0, 0)
+  = <o>number: NaN</o>
+math:atan2(-1, 0)
+  = <o>number: -1.570796326794897</o>
+math:atan2(2, 1024)
+  = <o>number: 0.00195312251647882</o>
+math:constant('PI', 5)
+  = <o>number: 3.141</o>
+math:constant('E', 10)
+  = <o>number: 2.71828182</o>
+math:constant('SQRRT2', 4)
+  = <o>number: 1.41</o>
+math:constant('LN2', 4)
+  = <o>number: 0.69</o>
+math:constant('LN10', 4)
+  = <o>number: 2.3</o>
+math:constant('LOG2E', 4)
+  = <o>number: 1.44</o>
+math:constant('SQRT1_2', 4)
+  = <o>number: 0.7</o>
+math:constant('PI', 0)
+  = <o>number: NaN</o>
+math:constant('PI', 1)
+  = <o>number: 3</o>
+math:constant('PI', 2)
+  = <o>number: 3</o>
+math:constant('PI', 60)
+  = <o>number: 3.141592653589793</o>
+math:constant('PI', 1000)
+  = <o>number: 3.141592653589793</o>
+math:constant('PI', -1)
+  = <o>number: NaN</o>
+math:constant('PI', 2.9)
+  = <o>number: 3</o>
+math:constant('PI', 0 div 0)
+  = <o>number: NaN</o>
+math:constant('PI', 1 div 0)
+  = <o>number: 3.141592653589793</o>
+math:constant('pi', 5)
+  = <o>number: NaN</o>
+math:constant('', 5)
+  = <o>number: NaN</o>
+math:constant('nosuch', 5)
+  = <o>number: NaN</o>
+math:constant('PI')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:constant()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:constant('PI', 2, 3)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+math:constant(3, 3)
+  = <o>number: NaN</o>
+math:constant('PI', '4')
+  = <o>number: 3.14</o>
+math:constant(nosuch, 3)
+  = <o>number: NaN</o>
+math:constant('SQRT2', 3)
+  = <o>number: NaN</o>
+math:constant('E', 1)
+  = <o>number: 2</o>
+math:constant('LN2', 1)
+  = <o>number: 0</o>
+math:constant('LN2', 2)
+  = <o>number: 0</o>
+math:constant('LN2', 3)
+  = <o>number: 0.6</o>
+math:min
+  = <o>node-set: </o>
+sum(math:highest(v)) + count(math:lowest(v))
+  = <o>number: 21</o>
