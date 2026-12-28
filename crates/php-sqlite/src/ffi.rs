@@ -439,6 +439,175 @@ fn is_integrity_pragma(sql: &[u8]) -> bool {
     name.eq_ignore_ascii_case("integrity_check") || name.eq_ignore_ascii_case("quick_check")
 }
 
+/// Whether `sql` is a `SELECT ... FROM ...` without a top-level `ORDER BY`,
+/// whose row order `PRAGMA reverse_unordered_selects = 1` reverses.
+fn is_unordered_select(sql: &[u8]) -> bool {
+    use turso_core::ast::{Cmd, OneSelect, Stmt};
+    if !starts_with_keyword(sql, b"select") && !starts_with_keyword(sql, b"with") {
+        return false;
+    }
+    let Some(Ok(Cmd::Stmt(Stmt::Select(select)))) = turso_parser::parser::Parser::new(sql).next()
+    else {
+        return false;
+    };
+    if !select.order_by.is_empty() {
+        return false;
+    }
+    matches!(
+        select.body.select,
+        OneSelect::Select { from: Some(_), .. }
+    )
+}
+
+/// Formats a `tc::Value` as an inline SQL literal for recursive trigger substitution.
+fn sql_literal(val: &tc::Value) -> String {
+    match val {
+        tc::Value::Null => "NULL".to_string(),
+        tc::Value::Numeric(Numeric::Integer(i)) => i.to_string(),
+        tc::Value::Numeric(Numeric::Float(f)) => {
+            let f = f64::from(*f);
+            if f.is_finite() {
+                format!("{f:?}")
+            } else {
+                "NULL".to_string()
+            }
+        }
+        tc::Value::Text(t) => format!("'{}'", t.as_str().replace('\'', "''")),
+        tc::Value::Blob(b) => {
+            let mut s = String::with_capacity(b.len() * 2 + 3);
+            s.push_str("X'");
+            for byte in b {
+                let _ = write!(s, "{byte:02X}");
+            }
+            s.push('\'');
+            s
+        }
+    }
+}
+
+/// Substitutes `NEW.<col>` or `OLD.<col>` references in an expression with SQL
+/// literal AST nodes for `values` (`(col_name, value)` pairs + optional `rowid`).
+fn substitute_trigger_expr(
+    expr: &mut tc::ast::Expr,
+    qualifier: &str,
+    rowid: i64,
+    cols: &[(String, tc::Value)],
+) {
+    use tc::ast::{Expr, Literal};
+    let to_expr = |v: &tc::Value| -> Expr {
+        match v {
+            tc::Value::Null => Expr::Literal(Literal::Null),
+            tc::Value::Numeric(Numeric::Integer(i)) => Expr::Literal(Literal::Numeric(i.to_string())),
+            tc::Value::Numeric(Numeric::Float(f)) => {
+                Expr::Literal(Literal::Numeric(format!("{:?}", f64::from(*f))))
+            }
+            tc::Value::Text(t) => {
+                Expr::Literal(Literal::String(format!("'{}'", t.as_str().replace('\'', "''"))))
+            }
+            tc::Value::Blob(b) => {
+                let mut hex = String::with_capacity(b.len() * 2);
+                for byte in b {
+                    let _ = write!(hex, "{byte:02X}");
+                }
+                Expr::Literal(Literal::Blob(hex))
+            }
+        }
+    };
+    let _ = tc::walk_expr_mut(expr, &mut |e: &mut Expr| {
+        if let Expr::Qualified(q, c) = e {
+            if q.as_str().eq_ignore_ascii_case(qualifier) {
+                let cname = c.as_str();
+                if let Some((_, v)) = cols
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(cname))
+                {
+                    *e = to_expr(v);
+                } else if cname.eq_ignore_ascii_case("rowid")
+                    || cname.eq_ignore_ascii_case("_rowid_")
+                    || cname.eq_ignore_ascii_case("oid")
+                {
+                    *e = Expr::Literal(Literal::Numeric(rowid.to_string()));
+                }
+            }
+        }
+        Ok(tc::WalkControl::Continue)
+    });
+}
+
+fn substitute_trigger_cmd(
+    cmd: &mut tc::ast::TriggerCmd,
+    qualifier: &str,
+    rowid: i64,
+    cols: &[(String, tc::Value)],
+) {
+    use tc::ast::{OneSelect, ResultColumn, TriggerCmd};
+    match cmd {
+        TriggerCmd::Insert { select, .. } => {
+            match &mut select.body.select {
+                OneSelect::Values(rows) => {
+                    for row in rows {
+                        for e in row {
+                            substitute_trigger_expr(e, qualifier, rowid, cols);
+                        }
+                    }
+                }
+                OneSelect::Select {
+                    columns,
+                    where_clause,
+                    ..
+                } => {
+                    for c in columns {
+                        if let ResultColumn::Expr(e, _) = c {
+                            substitute_trigger_expr(e, qualifier, rowid, cols);
+                        }
+                    }
+                    if let Some(w) = where_clause {
+                        substitute_trigger_expr(w, qualifier, rowid, cols);
+                    }
+                }
+            }
+        }
+        TriggerCmd::Delete { where_clause, .. } => {
+            if let Some(w) = where_clause {
+                substitute_trigger_expr(w, qualifier, rowid, cols);
+            }
+        }
+        TriggerCmd::Update {
+            sets, where_clause, ..
+        } => {
+            for s in sets {
+                substitute_trigger_expr(&mut s.expr, qualifier, rowid, cols);
+            }
+            if let Some(w) = where_clause {
+                substitute_trigger_expr(w, qualifier, rowid, cols);
+            }
+        }
+        TriggerCmd::Select(_) => {}
+    }
+}
+
+/// Snapshot captured before a DML statement when `PRAGMA recursive_triggers = ON`.
+struct RecursiveDml {
+    auto_guard: Option<bool>,
+    kind: RecursiveDmlKind,
+}
+
+enum RecursiveDmlKind {
+    ReplaceOnly,
+    Insert {
+        table: String,
+        col_names: Vec<String>,
+        prev_rowids: HashSet<i64>,
+        direct_count: usize,
+    },
+    Delete {
+        table: String,
+        col_names: Vec<String>,
+        before_rows: HashMap<i64, Vec<tc::Value>>,
+        direct_ids: HashSet<i64>,
+    },
+}
+
 /// Tracks which connection currently holds a `BEGIN EXCLUSIVE` transaction on
 /// each shared in-memory database (`cache=shared`), so another connection
 /// contending with it receives `SQLite`'s `"database schema is locked: main"`.
@@ -1390,6 +1559,8 @@ pub(crate) struct Connection {
     /// Deferred open error (e.g. `SQLITE_NOTADB`) reported on the first statement,
     /// matching C SQLite's lazy file-header validation.
     deferred_error: Cell<Option<i32>>,
+    /// `PRAGMA schema_version = N` override as `(engine_schema_version_at_set, override_val)`.
+    schema_version_override: Cell<Option<(u32, i64)>>,
 }
 
 /// What a statement does to the schema beside what the engine does.
@@ -1494,6 +1665,25 @@ impl compat::Settings for Connection {
 
     fn set_case_sensitive_like(&self, on: bool) {
         self.rules.set_case_sensitive_like(on);
+    }
+
+    fn set_secure_delete(&self, mode: i64) {
+        self.state.set_secure_delete(mode != 0);
+    }
+
+    fn schema_version_override(&self) -> Option<i64> {
+        let (base, over) = self.schema_version_override.get()?;
+        let cur = self
+            .engine()
+            .map_or(base, |c| c.with_schema(0, |s| s.schema_version));
+        Some(over + i64::from(cur.wrapping_sub(base)))
+    }
+
+    fn set_schema_version_override(&self, version: i64) {
+        let base = self
+            .engine()
+            .map_or(0, |c| c.with_schema(0, |s| s.schema_version));
+        self.schema_version_override.set(Some((base, version)));
     }
 
     fn read_schema(&self) -> bool {
@@ -1736,7 +1926,13 @@ fn checkpoint_truncate(conn: &Arc<tc::Connection>) {
 /// 18 and 19). A log the engine did not empty keeps its frames and the
 /// file stays in WAL mode, as after a crash. A file nothing was written to is
 /// left alone.
-fn finish_file(path: &Path, wal: bool, state: &FileState, cached_tshm: Option<&Path>) {
+fn finish_file(
+    path: &Path,
+    wal: bool,
+    state: &FileState,
+    cached_tshm: Option<&Path>,
+    roots: &[u32],
+) {
     let tshm = cached_tshm
         .map(Path::to_path_buf)
         .or_else(|| disk::tshm_path(path));
@@ -1770,6 +1966,9 @@ fn finish_file(path: &Path, wal: bool, state: &FileState, cached_tshm: Option<&P
             clean_tshm = false;
         } else if state.touched() {
             let _ = std::fs::remove_file(sibling(path, "-shm"));
+            if state.secure_delete() {
+                disk::secure_zero_file(path, roots);
+            }
             if let Ok(f) = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -2382,6 +2581,7 @@ impl Connection {
             readonly_attached: RefCell::default(),
             is_readonly: Cell::new(target.readonly),
             deferred_error: Cell::new(deferred_error),
+            schema_version_override: Cell::new(None),
         });
         if c.file.is_some() {
             LIVE_FILES.with(|l| {
@@ -2672,6 +2872,543 @@ impl Connection {
             }
             true
         })
+    }
+
+    fn recursive_triggers_on(&self) -> bool {
+        self.kept
+            .borrow()
+            .get("recursive_triggers")
+            .copied()
+            .unwrap_or(0)
+            != 0
+    }
+
+    fn reverse_unordered_on(&self) -> bool {
+        self.kept
+            .borrow()
+            .get("reverse_unordered_selects")
+            .copied()
+            .unwrap_or(0)
+            != 0
+    }
+
+    /// Drops Turso's MVCC-only `__turso_internal_seq___turso_internal_autoincrement_*`
+    /// backing table right after `CREATE TABLE ... AUTOINCREMENT` so on-disk files
+    /// never retain `__turso_internal_*` tables (WAL mode uses `sqlite_sequence`).
+    fn cleanup_autoincrement_backing(&self, sql: &[u8]) {
+        if !starts_with_keyword(sql, b"create") {
+            return;
+        }
+        let lower = String::from_utf8_lossy(sql).to_ascii_lowercase();
+        if !lower.contains("autoincrement") {
+            return;
+        }
+        let Some(conn) = self.engine() else {
+            return;
+        };
+        let saved_changes = conn.changes();
+        let mut names = Vec::new();
+        if let Ok(mut stmt) = conn.prepare_internal(
+            "SELECT name FROM sqlite_schema \
+             WHERE type = 'table' AND name LIKE '__turso_internal_seq___turso_internal_autoincrement_%'",
+        ) {
+            while matches!(step_blocking(&mut stmt), Ok(true)) {
+                if let Some(row) = stmt.row() {
+                    if let tc::Value::Text(t) = row.get_value(0) {
+                        names.push(t.to_string());
+                    }
+                }
+            }
+        }
+        if names.is_empty() {
+            return;
+        }
+        let alone = conn.get_auto_commit();
+        if alone && self.transaction("BEGIN IMMEDIATE").is_err() {
+            return;
+        }
+        conn.start_nested();
+        for name in names {
+            let drop_sql = format!("DROP TABLE IF EXISTS {}", compat::quoted(&name));
+            if let Ok(mut stmt) = conn.prepare_internal(&drop_sql) {
+                while matches!(step_blocking(&mut stmt), Ok(true)) {}
+            }
+        }
+        conn.end_nested();
+        if alone {
+            let _ = self.transaction("COMMIT");
+        }
+        conn.set_changes(saved_changes);
+    }
+
+    fn fetch_table_rows(&self, table: &str, col_names: &[String]) -> HashMap<i64, Vec<tc::Value>> {
+        let mut map = HashMap::new();
+        let Some(conn) = self.engine() else {
+            return map;
+        };
+        let cols_sql = col_names
+            .iter()
+            .map(|c| compat::quoted(c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let q = format!("SELECT rowid, {cols_sql} FROM {}", compat::quoted(table));
+        if let Ok(mut stmt) = conn.prepare_internal(&q) {
+            while matches!(step_blocking(&mut stmt), Ok(true)) {
+                if let Some(row) = stmt.row() {
+                    if let Some(id) = row.get_value(0).as_int() {
+                        let vals = (1..=col_names.len())
+                            .map(|i| row.get_value(i).clone())
+                            .collect();
+                        map.insert(id, vals);
+                    }
+                }
+            }
+        }
+        map
+    }
+
+    fn fetch_matching_rowids(&self, table: &str, where_sql: Option<&str>) -> HashSet<i64> {
+        let mut set = HashSet::new();
+        let Some(conn) = self.engine() else {
+            return set;
+        };
+        let q = match where_sql {
+            Some(w) => format!("SELECT rowid FROM {} WHERE {w}", compat::quoted(table)),
+            None => format!("SELECT rowid FROM {}", compat::quoted(table)),
+        };
+        if let Ok(mut stmt) = conn.prepare_internal(&q) {
+            while matches!(step_blocking(&mut stmt), Ok(true)) {
+                if let Some(id) = stmt.row().and_then(|r| r.get_value(0).as_int()) {
+                    set.insert(id);
+                }
+            }
+        }
+        set
+    }
+
+    /// Before executing a DML statement under `PRAGMA recursive_triggers = ON`:
+    /// 1) For `REPLACE` / `INSERT OR REPLACE` on a table with `DELETE` triggers,
+    ///    deletes conflicting rows first so `DELETE` triggers fire.
+    /// 2) For `INSERT` / `DELETE` on a table with self-recursive triggers, captures
+    ///    the pre-statement snapshot inside an atomic guard transaction.
+    fn pre_dml_recursive(&self, sql: &[u8]) -> Result<Option<RecursiveDml>, Failure> {
+        if !self.recursive_triggers_on() {
+            return Ok(None);
+        }
+        if !starts_with_keyword(sql, b"insert")
+            && !starts_with_keyword(sql, b"replace")
+            && !starts_with_keyword(sql, b"delete")
+        {
+            return Ok(None);
+        }
+        let Some(conn) = self.engine() else {
+            return Ok(None);
+        };
+        use turso_core::ast::{Cmd, InsertBody, OneSelect, ResolveType, Stmt, TriggerCmd, TriggerEvent};
+        let Some(Ok(Cmd::Stmt(stmt))) = turso_parser::parser::Parser::new(sql).next() else {
+            return Ok(None);
+        };
+        match stmt {
+            Stmt::Insert {
+                or_conflict,
+                tbl_name,
+                columns,
+                body,
+                ..
+            } => {
+                let table = tbl_name.name.as_str().to_string();
+                let Some(obj) = dialect::find(&conn, tbl_name.namespace.as_ref().map(|n| n.as_str()), &table) else {
+                    return Ok(None);
+                };
+                let Some(btree) = obj.table.as_ref().and_then(|t| t.btree()) else {
+                    return Ok(None);
+                };
+                let triggers: Vec<Arc<tc::schema::Trigger>> = conn.with_schema(obj.id, |s| {
+                    s.get_triggers_for_table(tc::NamespaceId::ROOT, &table)
+                        .cloned()
+                        .collect()
+                });
+                let has_del_trigger = triggers
+                    .iter()
+                    .any(|t| matches!(t.event, TriggerEvent::Delete));
+                let is_replace = matches!(or_conflict, Some(ResolveType::Replace));
+                let has_self_insert = triggers.iter().any(|t| {
+                    matches!(t.event, TriggerEvent::Insert)
+                        && t.commands.iter().any(|c| match c {
+                            TriggerCmd::Insert { tbl_name: tn, .. } => {
+                                tn.as_str().eq_ignore_ascii_case(&table)
+                            }
+                            _ => false,
+                        })
+                });
+                if !(is_replace && has_del_trigger) && !has_self_insert {
+                    return Ok(None);
+                }
+                let auto_guard = self.begin_unique_guard();
+                if is_replace && has_del_trigger {
+                    let all_cols: Vec<String> = btree
+                        .columns()
+                        .iter()
+                        .filter_map(|c| c.name.clone())
+                        .collect();
+                    let target_cols: Vec<String> = if columns.is_empty() {
+                        all_cols.clone()
+                    } else {
+                        columns.iter().map(|c| c.as_str().to_string()).collect()
+                    };
+                    let mut key_sets = self.rules.unique_keys(None, &table);
+                    if let Some(rowid_col) = btree
+                        .columns()
+                        .iter()
+                        .find(|c| c.is_rowid_alias())
+                        .and_then(|c| c.name.as_deref())
+                    {
+                        if !key_sets
+                            .iter()
+                            .any(|k| k.len() == 1 && k[0].eq_ignore_ascii_case(rowid_col))
+                        {
+                            key_sets.push(vec![rowid_col.to_string()]);
+                        }
+                    }
+                    if let InsertBody::Select(sel, _) = &body {
+                        let query_sql = sel.to_string();
+                        let mut incoming = Vec::new();
+                        if let Ok(mut s) = conn.prepare_internal(&query_sql) {
+                            while matches!(step_blocking(&mut s), Ok(true)) {
+                                if let Some(row) = s.row() {
+                                    incoming.push(
+                                        (0..row.len())
+                                            .map(|i| row.get_value(i).clone())
+                                            .collect::<Vec<_>>(),
+                                    );
+                                }
+                            }
+                        }
+                        for row_vals in incoming {
+                            for key_cols in &key_sets {
+                                let mut preds = Vec::new();
+                                let mut ok = true;
+                                for kc in key_cols {
+                                    let Some(pos) = target_cols
+                                        .iter()
+                                        .position(|tc| tc.eq_ignore_ascii_case(kc))
+                                    else {
+                                        ok = false;
+                                        break;
+                                    };
+                                    let Some(v) = row_vals.get(pos) else {
+                                        ok = false;
+                                        break;
+                                    };
+                                    if matches!(v, tc::Value::Null) {
+                                        ok = false;
+                                        break;
+                                    }
+                                    preds.push(format!("{} = {}", compat::quoted(kc), sql_literal(v)));
+                                }
+                                if ok && !preds.is_empty() {
+                                    let del_sql = format!(
+                                        "DELETE FROM {} WHERE {}",
+                                        compat::quoted(&table),
+                                        preds.join(" AND ")
+                                    );
+                                    if let Ok(mut ds) = conn.prepare(&del_sql) {
+                                        while let Err(e) = step_blocking(&mut ds) {
+                                            if let Some(auto) = auto_guard {
+                                                self.finish_unique_guard(auto, false);
+                                            }
+                                            return Err(self.error_in(e, del_sql.as_bytes()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !has_self_insert {
+                    return Ok(Some(RecursiveDml {
+                        auto_guard,
+                        kind: RecursiveDmlKind::ReplaceOnly,
+                    }));
+                }
+                let col_names: Vec<String> = btree
+                    .columns()
+                    .iter()
+                    .filter_map(|c| c.name.clone())
+                    .collect();
+                let prev_rowids = self.fetch_matching_rowids(&table, None);
+                let direct_count = match &body {
+                    InsertBody::Select(sel, _) => match &sel.body.select {
+                        OneSelect::Values(rows) => rows.len(),
+                        OneSelect::Select { .. } => 1,
+                    },
+                    InsertBody::DefaultValues => 1,
+                };
+                Ok(Some(RecursiveDml {
+                    auto_guard,
+                    kind: RecursiveDmlKind::Insert {
+                        table,
+                        col_names,
+                        prev_rowids,
+                        direct_count,
+                    },
+                }))
+            }
+            Stmt::Delete {
+                tbl_name,
+                where_clause,
+                ..
+            } => {
+                let table = tbl_name.name.as_str().to_string();
+                let Some(obj) = dialect::find(&conn, tbl_name.namespace.as_ref().map(|n| n.as_str()), &table) else {
+                    return Ok(None);
+                };
+                let Some(btree) = obj.table.as_ref().and_then(|t| t.btree()) else {
+                    return Ok(None);
+                };
+                let has_self_delete = conn.with_schema(obj.id, |s| {
+                    s.get_triggers_for_table(tc::NamespaceId::ROOT, &table)
+                        .any(|t| {
+                            matches!(t.event, TriggerEvent::Delete)
+                                && t.commands.iter().any(|c| match c {
+                                    TriggerCmd::Delete { tbl_name: tn, .. } => {
+                                        tn.as_str().eq_ignore_ascii_case(&table)
+                                    }
+                                    _ => false,
+                                })
+                        })
+                });
+                if !has_self_delete {
+                    return Ok(None);
+                }
+                let auto_guard = self.begin_unique_guard();
+                let col_names: Vec<String> = btree
+                    .columns()
+                    .iter()
+                    .filter_map(|c| c.name.clone())
+                    .collect();
+                let before_rows = self.fetch_table_rows(&table, &col_names);
+                let where_s = where_clause.as_ref().map(std::string::ToString::to_string);
+                let direct_ids = self.fetch_matching_rowids(&table, where_s.as_deref());
+                Ok(Some(RecursiveDml {
+                    auto_guard,
+                    kind: RecursiveDmlKind::Delete {
+                        table,
+                        col_names,
+                        before_rows,
+                        direct_ids,
+                    },
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Drives remaining recursive trigger waves after the initial DML ran in Turso
+    /// (depth 0 + Turso's depth 1), enforcing SQLite's 1000-level recursion limit.
+    fn post_dml_recursive(&self, rec: RecursiveDml, ok: bool) -> Result<(), Failure> {
+        const MAX_TRIGGER_DEPTH: usize = 1000;
+        let finish = |success: bool| {
+            if let Some(auto) = rec.auto_guard {
+                self.finish_unique_guard(auto, success);
+            }
+        };
+        if !ok {
+            finish(false);
+            return Ok(());
+        }
+        let Some(conn) = self.engine() else {
+            finish(true);
+            return Ok(());
+        };
+        use std::collections::VecDeque;
+        use turso_core::ast::{TriggerCmd, TriggerEvent};
+        let eval_when = |when: &Option<tc::ast::Expr>,
+                         qual: &str,
+                         rowid: i64,
+                         pairs: &[(String, tc::Value)]|
+         -> bool {
+            let Some(expr) = when else { return true };
+            let mut expr = expr.clone();
+            substitute_trigger_expr(&mut expr, qual, rowid, pairs);
+            let q = format!("SELECT ({expr})");
+            let Ok(mut s) = conn.prepare_internal(&q) else {
+                return false;
+            };
+            if matches!(step_blocking(&mut s), Ok(true)) {
+                if let Some(v) = s.row().map(|r| r.get_value(0)) {
+                    return match v {
+                        tc::Value::Null => false,
+                        tc::Value::Numeric(Numeric::Integer(i)) => *i != 0,
+                        tc::Value::Numeric(Numeric::Float(f)) => f64::from(*f) != 0.0,
+                        tc::Value::Text(t) => t.as_str().parse::<f64>().unwrap_or(0.0) != 0.0,
+                        tc::Value::Blob(_) => false,
+                    };
+                }
+            }
+            false
+        };
+        let result: Result<(), Failure> = match rec.kind {
+            RecursiveDmlKind::ReplaceOnly => Ok(()),
+            RecursiveDmlKind::Insert {
+                table,
+                col_names,
+                prev_rowids,
+                direct_count,
+            } => {
+                let triggers: Vec<Arc<tc::schema::Trigger>> = conn.with_schema(0, |s| {
+                    s.get_triggers_for_table(tc::NamespaceId::ROOT, &table)
+                        .filter(|t| matches!(t.event, TriggerEvent::Insert))
+                        .cloned()
+                        .collect()
+                });
+                let after = self.fetch_table_rows(&table, &col_names);
+                let mut added: Vec<(i64, Vec<tc::Value>)> = after
+                    .into_iter()
+                    .filter(|(id, _)| !prev_rowids.contains(id))
+                    .collect();
+                added.sort_by_key(|(id, _)| *id);
+                let mut queue: VecDeque<(i64, Vec<tc::Value>, usize)> = added
+                    .into_iter()
+                    .skip(direct_count)
+                    .map(|(id, vals)| (id, vals, 1))
+                    .collect();
+                let mut err = None;
+                while let Some((rowid, vals, depth)) = queue.pop_front() {
+                    if depth >= MAX_TRIGGER_DEPTH {
+                        err = Some((
+                            SQLITE_ERROR,
+                            Some(b"too many levels of trigger recursion".to_vec()),
+                        ));
+                        break;
+                    }
+                    let pairs: Vec<(String, tc::Value)> = col_names
+                        .iter()
+                        .cloned()
+                        .zip(vals.into_iter())
+                        .collect();
+                    for trig in &triggers {
+                        if !eval_when(&trig.when_clause, "new", rowid, &pairs) {
+                            continue;
+                        }
+                        for cmd in &trig.commands {
+                            let mut cmd = cmd.clone();
+                            substitute_trigger_cmd(&mut cmd, "new", rowid, &pairs);
+                            let cmd_sql = cmd.to_string();
+                            let before_ids = self.fetch_matching_rowids(&table, None);
+                            let run_res = conn.prepare(&cmd_sql).and_then(|mut s| {
+                                while step_blocking(&mut s)? {}
+                                Ok(())
+                            });
+                            if let Err(e) = run_res {
+                                err = Some(self.error_in(e, cmd_sql.as_bytes()));
+                                break;
+                            }
+                            if matches!(cmd, TriggerCmd::Insert { ref tbl_name, .. } if tbl_name.as_str().eq_ignore_ascii_case(&table)) {
+                                let after_rows = self.fetch_table_rows(&table, &col_names);
+                                let mut newly: Vec<(i64, Vec<tc::Value>)> = after_rows
+                                    .into_iter()
+                                    .filter(|(id, _)| !before_ids.contains(id))
+                                    .collect();
+                                newly.sort_by_key(|(id, _)| *id);
+                                for (nid, nvals) in newly.into_iter().skip(1) {
+                                    queue.push_back((nid, nvals, depth + 2));
+                                }
+                            }
+                        }
+                        if err.is_some() {
+                            break;
+                        }
+                    }
+                    if err.is_some() {
+                        break;
+                    }
+                }
+                err.map_or(Ok(()), Err)
+            }
+            RecursiveDmlKind::Delete {
+                table,
+                col_names,
+                before_rows,
+                direct_ids,
+            } => {
+                let triggers: Vec<Arc<tc::schema::Trigger>> = conn.with_schema(0, |s| {
+                    s.get_triggers_for_table(tc::NamespaceId::ROOT, &table)
+                        .filter(|t| matches!(t.event, TriggerEvent::Delete))
+                        .cloned()
+                        .collect()
+                });
+                let after_ids = self.fetch_matching_rowids(&table, None);
+                let mut queue: VecDeque<(i64, Vec<tc::Value>, usize)> = before_rows
+                    .into_iter()
+                    .filter(|(id, _)| !after_ids.contains(id) && !direct_ids.contains(id))
+                    .map(|(id, vals)| (id, vals, 1))
+                    .collect();
+                let mut err = None;
+                while let Some((rowid, vals, depth)) = queue.pop_front() {
+                    if depth >= MAX_TRIGGER_DEPTH {
+                        err = Some((
+                            SQLITE_ERROR,
+                            Some(b"too many levels of trigger recursion".to_vec()),
+                        ));
+                        break;
+                    }
+                    let pairs: Vec<(String, tc::Value)> = col_names
+                        .iter()
+                        .cloned()
+                        .zip(vals.into_iter())
+                        .collect();
+                    for trig in &triggers {
+                        if !eval_when(&trig.when_clause, "old", rowid, &pairs) {
+                            continue;
+                        }
+                        for cmd in &trig.commands {
+                            let mut cmd = cmd.clone();
+                            substitute_trigger_cmd(&mut cmd, "old", rowid, &pairs);
+                            let cmd_sql = cmd.to_string();
+                            let before_sub = self.fetch_table_rows(&table, &col_names);
+                            let sub_direct = match &cmd {
+                                TriggerCmd::Delete {
+                                    tbl_name,
+                                    where_clause,
+                                } if tbl_name.as_str().eq_ignore_ascii_case(&table) => {
+                                    let ws = where_clause
+                                        .as_ref()
+                                        .map(std::string::ToString::to_string);
+                                    Some(self.fetch_matching_rowids(&table, ws.as_deref()))
+                                }
+                                _ => None,
+                            };
+                            let run_res = conn.prepare(&cmd_sql).and_then(|mut s| {
+                                while step_blocking(&mut s)? {}
+                                Ok(())
+                            });
+                            if let Err(e) = run_res {
+                                err = Some(self.error_in(e, cmd_sql.as_bytes()));
+                                break;
+                            }
+                            if let Some(sub_direct) = sub_direct {
+                                let after_sub = self.fetch_matching_rowids(&table, None);
+                                for (did, dvals) in before_sub {
+                                    if !after_sub.contains(&did) && !sub_direct.contains(&did) {
+                                        queue.push_back((did, dvals, depth + 2));
+                                    }
+                                }
+                            }
+                        }
+                        if err.is_some() {
+                            break;
+                        }
+                    }
+                    if err.is_some() {
+                        break;
+                    }
+                }
+                err.map_or(Ok(()), Err)
+            }
+        };
+        finish(result.is_ok());
+        result
     }
 
     /// Returns the target table name if `sql` writes to a table with a custom-collation
@@ -3104,8 +3841,22 @@ impl Connection {
                 }),
                 _ => None,
             };
+            let mut roots = Vec::new();
             if alive {
                 if last.as_ref().is_some_and(|o| o.state.touched()) {
+                    if let Ok(mut stmt) = conn.prepare_internal(
+                        "SELECT rootpage FROM sqlite_schema WHERE rootpage > 0",
+                    ) {
+                        while matches!(step_blocking(&mut stmt), Ok(true)) {
+                            if let Some(p) = stmt
+                                .row()
+                                .and_then(|r| r.get_value(0).as_int())
+                                .and_then(|n| u32::try_from(n).ok())
+                            {
+                                roots.push(p);
+                            }
+                        }
+                    }
                     checkpoint_truncate(&conn);
                 }
                 let _ = conn.close();
@@ -3115,7 +3866,7 @@ impl Connection {
             }
             if let (Some(key), Some(o)) = (&self.file, &last) {
                 if alive {
-                    finish_file(key, o.wal, &o.state, o.tshm.as_deref());
+                    finish_file(key, o.wal, &o.state, o.tshm.as_deref(), &roots);
                 }
             }
             drop(files);
@@ -3231,9 +3982,26 @@ impl Connection {
             };
             let unique_tbl = self.custom_unique_target(text);
             let unique_guard = unique_tbl.as_ref().and_then(|_| self.begin_unique_guard());
+            let rec_dml = match self.pre_dml_recursive(text) {
+                Ok(r) => r,
+                Err((rc, msg)) => {
+                    drop(stmt);
+                    if let Some(auto) = unique_guard {
+                        self.finish_unique_guard(auto, false);
+                    }
+                    if let (Some(change), Some(begun)) = (&change, begun) {
+                        let _ = self.end_change(change, &begun, Err((rc, msg.clone())));
+                    }
+                    self.set_error(rc, msg);
+                    return Err((rc, Some(self.errmsg())));
+                }
+            };
             let had_excl = self.holds_exclusive.get();
             if let Err((rc, msg)) = self.check_access(text, stmt.get_program().is_readonly()) {
                 drop(stmt);
+                if let Some(r) = rec_dml {
+                    let _ = self.post_dml_recursive(r, false);
+                }
                 if let Some(auto) = unique_guard {
                     self.finish_unique_guard(auto, false);
                 }
@@ -3257,6 +4025,11 @@ impl Connection {
                 self.release_locks();
             }
             drop(stmt);
+            if let Some(r) = rec_dml {
+                if let Err(err) = self.post_dml_recursive(r, done.is_ok()) {
+                    done = Err(err);
+                }
+            }
             if let Some(tbl) = unique_tbl {
                 if done.is_ok() {
                     if let Err(err) = self.verify_custom_unique(&tbl) {
@@ -3269,6 +4042,9 @@ impl Connection {
             }
             if let (Some(change), Some(begun)) = (&change, begun) {
                 done = self.end_change(change, &begun, done);
+            }
+            if done.is_ok() {
+                self.cleanup_autoincrement_backing(text);
             }
             if let Err((rc, message)) = done {
                 self.set_error(rc, message);
@@ -4982,12 +5758,32 @@ impl RawStatement {
         let unique_guard = unique_tbl
             .as_ref()
             .and_then(|_| self.conn.begin_unique_guard());
+        let rec_dml = if self.state.get() == StepState::Ready {
+            match self.conn.pre_dml_recursive(self.text()) {
+                Ok(r) => r,
+                Err((code, message)) => {
+                    if let Some(auto) = unique_guard {
+                        self.conn.finish_unique_guard(auto, false);
+                    }
+                    if let (Some(change), Some(begun)) = (&self.change, begun) {
+                        let _ = self.conn.end_change(change, &begun, Err((code, message.clone())));
+                    }
+                    drop(guard);
+                    return self.failed(code, message);
+                }
+            }
+        } else {
+            None
+        };
         if self.state.get() == StepState::Ready {
             self.conn.rules.clear_distinct_seen();
             if let Err((code, message)) = self
                 .conn
                 .check_access(self.text(), stmt.get_program().is_readonly())
             {
+                if let Some(r) = rec_dml {
+                    let _ = self.conn.post_dml_recursive(r, false);
+                }
                 if let Some(auto) = unique_guard {
                     self.conn.finish_unique_guard(auto, false);
                 }
@@ -5008,12 +5804,17 @@ impl RawStatement {
         } else {
             None
         };
+        let reverse_unordered = self.state.get() == StepState::Ready
+            && matches!(query_mode, tc::QueryMode::Normal)
+            && sort_plan.is_none()
+            && self.conn.reverse_unordered_on()
+            && is_unordered_select(self.text());
         let buffer_explain = self.state.get() == StepState::Ready
             && matches!(
                 query_mode,
                 tc::QueryMode::Explain | tc::QueryMode::ExplainQueryPlan { .. }
             );
-        let res = if buffer_explain || sort_plan.is_some() {
+        let res = if buffer_explain || sort_plan.is_some() || reverse_unordered {
             let mut rows: Vec<Vec<tc::Value>> = Vec::new();
             let drain = loop {
                 match step_blocking(stmt) {
@@ -5048,6 +5849,9 @@ impl RawStatement {
                             || with_scope(|cx| cx.is_some_and(|c| c.has_exception())),
                         )
                     } else {
+                        if reverse_unordered {
+                            rows.reverse();
+                        }
                         rows
                     };
                     if final_rows.is_empty() {
@@ -5110,7 +5914,13 @@ impl RawStatement {
             res = self.conn.end_change(change, &begun, res);
         }
         drop(guard);
+        if let Some(r) = rec_dml {
+            if let Err(err) = self.conn.post_dml_recursive(r, res.is_ok()) {
+                res = Err(err);
+            }
+        }
         if matches!(res, Ok(false)) {
+            self.conn.cleanup_autoincrement_backing(self.text());
             if self.holds_read.replace(false) {
                 self.conn.remove_rollback_reader();
             }

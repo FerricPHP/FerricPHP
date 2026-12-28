@@ -426,6 +426,11 @@ pub(crate) trait Settings {
         false
     }
     fn set_case_sensitive_like(&self, _on: bool) {}
+    fn set_secure_delete(&self, _mode: i64) {}
+    fn schema_version_override(&self) -> Option<i64> {
+        None
+    }
+    fn set_schema_version_override(&self, _version: i64) {}
     /// Reads the schema again; `false` inside a transaction.
     fn read_schema(&self) -> bool {
         true
@@ -758,20 +763,57 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
         "wal_checkpoint" if main && !conn.wal() => Some(Instead::Sql(
             "SELECT 0 AS busy, -1 AS log, -1 AS checkpointed".to_string(),
         )),
+        "recursive_triggers" => match value {
+            Some(v) => {
+                conn.keep("recursive_triggers", i64::from(safety_level(v, 0) != 0));
+                nothing()
+            }
+            None => answer(&conn.kept("recursive_triggers").unwrap_or(0).to_string()),
+        },
+        "reverse_unordered_selects" => match value {
+            Some(v) => {
+                conn.keep(
+                    "reverse_unordered_selects",
+                    i64::from(safety_level(v, 0) != 0),
+                );
+                nothing()
+            }
+            None => answer(&conn.kept("reverse_unordered_selects").unwrap_or(0).to_string()),
+        },
+        "trusted_schema" => match value {
+            Some(v) => {
+                conn.keep("trusted_schema", i64::from(safety_level(v, 1) != 0));
+                nothing()
+            }
+            None => answer(&conn.kept("trusted_schema").unwrap_or(1).to_string()),
+        },
+        "secure_delete" => {
+            if let Some(v) = value {
+                let mode = if v.eq_ignore_ascii_case("fast") {
+                    2
+                } else {
+                    i64::from(safety_level(v, 1) != 0)
+                };
+                conn.keep("secure_delete", mode);
+                conn.set_secure_delete(mode);
+            }
+            answer(&conn.kept("secure_delete").unwrap_or(1).to_string())
+        }
+        "schema_version" if main => match number {
+            Some(n) => {
+                conn.set_schema_version_override(n);
+                nothing()
+            }
+            None => conn
+                .schema_version_override()
+                .map(|v| Instead::Sql(format!("SELECT {v} AS schema_version"))),
+        },
         // What the engine always does.
-        "cell_size_check"
-        | "empty_result_callbacks"
-        | "legacy_alter_table"
-        | "recursive_triggers"
-        | "reverse_unordered_selects" => match value {
+        "cell_size_check" | "empty_result_callbacks" | "legacy_alter_table" => match value {
             Some(_) => nothing(),
             None => answer("0"),
         },
-        "trusted_schema" => match value {
-            Some(_) => nothing(),
-            None => answer("1"),
-        },
-        "secure_delete" | "hard_heap_limit" | "soft_heap_limit" => answer("0"),
+        "hard_heap_limit" | "soft_heap_limit" => answer("0"),
         _ => None,
     }
 }

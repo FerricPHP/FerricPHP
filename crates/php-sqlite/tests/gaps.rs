@@ -50,9 +50,7 @@ gaps! {
     bytes_are_text,
     #[ignore = "text that isn't UTF-8 in a file of SQLite's can't be read"]
     text_written_by_sqlite,
-    #[ignore = "a trigger never fires itself"]
     recursive_triggers,
-    #[ignore = "REPLACE never fires delete triggers"]
     replace_fires_delete_triggers,
     case_sensitive_like,
     functions_replace_builtins,
@@ -106,7 +104,6 @@ gaps! {
     rowid_of_subquery,
 
     // What the schema says about itself.
-    #[ignore = "AUTOINCREMENT leaves tables of the engine in the file"]
     autoincrement_file,
     text_after_alter,
     texts_after_rename,
@@ -120,13 +117,10 @@ gaps! {
 
     // Pragmas.
     pragma_answers,
-    #[ignore = "deleted content stays in the file, so PRAGMA secure_delete answers 0"]
     pragma_answers_engine,
     pragma_settings,
-    #[ignore = "recursive_triggers, secure_delete, schema_version and trusted_schema can't be set"]
     pragma_settings_engine,
     pragma_effects,
-    #[ignore = "reverse_unordered_selects does nothing, VACUUM keeps the page size"]
     pragma_effects_engine,
 
     // The classes of PHP.

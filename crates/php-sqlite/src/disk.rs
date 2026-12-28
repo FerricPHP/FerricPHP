@@ -234,6 +234,8 @@ pub(crate) struct FileState {
     blank: AtomicBool,
     /// The lowest schema cookie the engine is shown.
     cookie: AtomicU32,
+    /// Whether freed B-tree cells and freelist pages are overwritten with zeros.
+    secure_delete: AtomicBool,
     db: Mutex<Option<Weak<dyn File>>>,
 }
 
@@ -247,7 +249,16 @@ impl FileState {
     pub fn new(wal: bool) -> Arc<Self> {
         let state = FileState::default();
         state.wal.store(wal, Ordering::Relaxed);
+        state.secure_delete.store(true, Ordering::Relaxed);
         Arc::new(state)
+    }
+
+    pub fn set_secure_delete(&self, on: bool) {
+        self.secure_delete.store(on, Ordering::Relaxed);
+    }
+
+    pub fn secure_delete(&self) -> bool {
+        self.secure_delete.load(Ordering::Relaxed)
     }
 
     /// Notes the mode a `journal_mode` pragma set.
@@ -597,6 +608,236 @@ pub(crate) fn needs_recovery(path: &Path) -> bool {
             .and_then(|mut f| f.read_exact(&mut header))
             .is_ok()
         && PointerMap::of(&header, 0).is_some()
+}
+
+/// Reads a SQLite varint (up to 9 bytes) at `data[pos..]`, returning `(value, bytes_consumed)`.
+fn read_varint(data: &[u8], pos: usize) -> Option<(u64, usize)> {
+    let mut val = 0u64;
+    for i in 0..9 {
+        let b = *data.get(pos + i)?;
+        if i == 8 {
+            val = (val << 8) | u64::from(b);
+            return Some((val, 9));
+        }
+        val = (val << 7) | u64::from(b & 0x7f);
+        if b & 0x80 == 0 {
+            return Some((val, i + 1));
+        }
+    }
+    None
+}
+
+/// Overwrites all free/deleted bytes in a SQLite B-tree page (`unallocated`
+/// region, freeblock payloads, and fragmented gaps between leaf-table cells)
+/// with zeros while preserving every live cell and freeblock header.
+/// Returns `true` if any byte was modified.
+fn zero_btree_page_free(page: &mut [u8], hdr_off: usize, usable_size: usize) -> bool {
+    if usable_size > page.len() || usable_size < hdr_off + 12 {
+        return false;
+    }
+    let page_type = page[hdr_off];
+    let hdr_len = match page_type {
+        0x0a | 0x0d => 8,
+        0x02 | 0x05 => 12,
+        _ => return false,
+    };
+    let first_fb = u16::from_be_bytes([page[hdr_off + 1], page[hdr_off + 2]]) as usize;
+    let cell_count = u16::from_be_bytes([page[hdr_off + 3], page[hdr_off + 4]]) as usize;
+    let content_start = match u16::from_be_bytes([page[hdr_off + 5], page[hdr_off + 6]]) {
+        0 => 65536,
+        n => n as usize,
+    };
+    let ptr_start = hdr_off + hdr_len;
+    let ptr_end = ptr_start + cell_count * 2;
+    if ptr_end > content_start || content_start > usable_size {
+        return false;
+    }
+    // Validate cell pointers and freeblock chain before mutating anything.
+    for i in 0..cell_count {
+        let p = u16::from_be_bytes([page[ptr_start + i * 2], page[ptr_start + i * 2 + 1]]) as usize;
+        if p < content_start || p >= usable_size {
+            return false;
+        }
+    }
+    let mut freeblocks: Vec<(usize, usize)> = Vec::new();
+    let mut fb = first_fb;
+    while fb != 0 {
+        if fb < content_start || fb + 4 > usable_size {
+            return false;
+        }
+        let next = u16::from_be_bytes([page[fb], page[fb + 1]]) as usize;
+        let size = u16::from_be_bytes([page[fb + 2], page[fb + 3]]) as usize;
+        if size < 4 || fb + size > usable_size || (next != 0 && next < fb + size) {
+            return false;
+        }
+        freeblocks.push((fb, size));
+        fb = next;
+    }
+    let mut changed = false;
+    for b in &mut page[ptr_end..content_start] {
+        if *b != 0 {
+            *b = 0;
+            changed = true;
+        }
+    }
+    for &(fb, size) in &freeblocks {
+        for b in &mut page[fb + 4..fb + size] {
+            if *b != 0 {
+                *b = 0;
+                changed = true;
+            }
+        }
+    }
+    // For leaf table pages (0x0d), also zero any fragmented free bytes
+    // between live cells inside `content_start..usable_size`.
+    if page_type == 0x0d && usable_size >= 40 {
+        let mut live = vec![false; usable_size];
+        let max_local = usable_size - 35;
+        let min_local = ((usable_size - 12) * 32 / 255).saturating_sub(23);
+        let mut valid_cells = true;
+        for i in 0..cell_count {
+            let p =
+                u16::from_be_bytes([page[ptr_start + i * 2], page[ptr_start + i * 2 + 1]]) as usize;
+            let Some((payload_len, n1)) = read_varint(page, p) else {
+                valid_cells = false;
+                break;
+            };
+            let Some((_, n2)) = read_varint(page, p + n1) else {
+                valid_cells = false;
+                break;
+            };
+            let p_usize = usize::try_from(payload_len).unwrap_or(usize::MAX);
+            let (local, ovfl) = if p_usize <= max_local {
+                (p_usize, 0)
+            } else {
+                let k = min_local + ((p_usize - min_local) % (usable_size - 4));
+                (if k <= max_local { k } else { min_local }, 4)
+            };
+            let end = p.saturating_add(n1 + n2 + local + ovfl);
+            if end > usable_size {
+                valid_cells = false;
+                break;
+            }
+            live[p..end].fill(true);
+        }
+        if valid_cells {
+            for &(fb, _) in &freeblocks {
+                live[fb..fb + 4].fill(true);
+            }
+            for i in content_start..usable_size {
+                if !live[i] && page[i] != 0 {
+                    page[i] = 0;
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
+/// Overwrites freed bytes on freelist pages and live B-tree pages of the
+/// checkpointed SQLite database file `path` with zeros (`PRAGMA secure_delete`).
+pub(crate) fn secure_zero_file(path: &Path, roots: &[u32]) {
+    use std::collections::{HashSet, VecDeque};
+    use std::os::unix::fs::FileExt;
+
+    let Ok(f) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    else {
+        return;
+    };
+    let mut h = [0u8; 100];
+    if f.read_exact_at(&mut h, 0).is_err() || !h.starts_with(DB_MAGIC) {
+        return;
+    }
+    let page_size = match u16::from_be_bytes([h[16], h[17]]) {
+        1 => 65536usize,
+        n if n >= 512 => usize::from(n),
+        _ => return,
+    };
+    let reserved = usize::from(h[20]);
+    if reserved >= page_size {
+        return;
+    }
+    let usable_size = page_size - reserved;
+    let file_len = f.metadata().map_or(0, |m| m.len());
+    let max_pages = u32::try_from(file_len / page_size as u64).unwrap_or(0);
+    if max_pages == 0 {
+        return;
+    }
+    let offset_of = |p: u32| u64::from(p - 1) * page_size as u64;
+    let zeros = vec![0u8; page_size];
+
+    // 1. Walk freelist trunks & zero all freelist leaf pages and unused trunk slots.
+    let mut freelist_pages = HashSet::new();
+    let mut trunk = number(&h, 32);
+    let mut buf = vec![0u8; page_size];
+    while trunk >= 1 && trunk <= max_pages && freelist_pages.insert(trunk) {
+        if f.read_exact_at(&mut buf, offset_of(trunk)).is_err() {
+            break;
+        }
+        let next = number(&buf, 0);
+        let max_leaves = (page_size - 8) / 4;
+        let n_leaves = (number(&buf, 4) as usize).min(max_leaves);
+        for i in 0..n_leaves {
+            let leaf = number(&buf, 8 + i * 4);
+            if leaf >= 1 && leaf <= max_pages && freelist_pages.insert(leaf) {
+                let _ = f.write_all_at(&zeros, offset_of(leaf));
+            }
+        }
+        let tail_start = 8 + n_leaves * 4;
+        if buf[tail_start..].iter().any(|&b| b != 0) {
+            buf[tail_start..].fill(0);
+            let _ = f.write_all_at(&buf, offset_of(trunk));
+        }
+        trunk = next;
+    }
+
+    // 2. Walk reachable B-tree pages from page 1 and all table/index roots.
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::new();
+    queue.push_back(1u32);
+    for &r in roots {
+        if r >= 1 && r <= max_pages {
+            queue.push_back(r);
+        }
+    }
+    while let Some(p) = queue.pop_front() {
+        if p == 0 || p > max_pages || freelist_pages.contains(&p) || !visited.insert(p) {
+            continue;
+        }
+        if f.read_exact_at(&mut buf, offset_of(p)).is_err() {
+            continue;
+        }
+        let hdr_off = if p == 1 { 100 } else { 0 };
+        let page_type = buf[hdr_off];
+        if matches!(page_type, 0x02 | 0x05) && usable_size >= hdr_off + 12 {
+            let right_child = number(&buf, hdr_off + 8);
+            if right_child >= 1 && right_child <= max_pages {
+                queue.push_back(right_child);
+            }
+            let cell_count = u16::from_be_bytes([buf[hdr_off + 3], buf[hdr_off + 4]]) as usize;
+            let ptr_start = hdr_off + 12;
+            if ptr_start + cell_count * 2 <= usable_size {
+                for i in 0..cell_count {
+                    let cell_off =
+                        u16::from_be_bytes([buf[ptr_start + i * 2], buf[ptr_start + i * 2 + 1]])
+                            as usize;
+                    if cell_off + 4 <= usable_size {
+                        let child = number(&buf, cell_off);
+                        if child >= 1 && child <= max_pages {
+                            queue.push_back(child);
+                        }
+                    }
+                }
+            }
+        }
+        if zero_btree_page_free(&mut buf, hdr_off, usable_size) {
+            let _ = f.write_all_at(&buf, offset_of(p));
+        }
+    }
 }
 
 /// Deterministic path for the engine's shared-WAL coordination file (`.tshm`),
