@@ -2821,6 +2821,13 @@ impl ObjWeak {
         self.0.as_ptr() as usize
     }
 
+    /// The block's address as a pointer ([`Obj::as_raw`]).
+    #[inline]
+    #[must_use]
+    pub fn as_raw(&self) -> NonNull<()> {
+        self.0.cast()
+    }
+
     /// How many handles keep the object alive; 0 once it is gone.
     #[inline]
     #[must_use]

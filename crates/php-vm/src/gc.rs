@@ -519,7 +519,50 @@ impl RootBuffer {
         self.unused.clear();
     }
 
+    /// The blocks and handles of the buffered objects, in slot order.
+    fn blocks(&self) -> impl Iterator<Item = (std::ptr::NonNull<()>, u32)> + '_ {
+        let used = self.slots.iter().flatten();
+        used.map(|r| (r.weak.as_raw(), r.handle))
+    }
+
+    /// `gc_collect_roots`: the roots in the slots that `live` names leave
+    /// the buffer, which is compacted next.
+    fn release_live(&mut self, live: impl Fn(usize) -> bool) {
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            if !live(i) {
+                continue;
+            }
+            if let Some(r) = slot.take() {
+                if self.current {
+                    r.set_rooted(false);
+                }
+                if let Some(e) = self.by_handle.get_mut(r.handle as usize) {
+                    *e = 0;
+                }
+                php_runtime::ref_roots::release_position(r.pos);
+                self.num_roots -= 1;
+            }
+        }
+    }
+
+    /// [`RootBuffer::release_live`] of every root: nothing was garbage.
+    /// Their positions are not given back one by one: the run ends here,
+    /// and numbers the roots afresh ([`renumber_positions`]).
+    fn release_all(&mut self) {
+        for r in self.slots.drain(..).flatten() {
+            if self.current {
+                r.set_rooted(false);
+            }
+            if let Some(e) = self.by_handle.get_mut(r.handle as usize) {
+                *e = 0;
+            }
+        }
+        self.unused.clear();
+        self.num_roots = 0;
+    }
+
     /// The buffered objects in slot order, with their slots.
+    #[cfg(test)]
     fn roots(&self) -> Vec<(usize, Obj)> {
         self.slots
             .iter()

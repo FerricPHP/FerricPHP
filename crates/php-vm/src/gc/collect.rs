@@ -75,15 +75,10 @@ fn dtor_first(g: &Graph, i: usize) -> bool {
     !g.live(i) && g.obj(i).is_some_and(|o| has_pending_dtor(object::data(&o)))
 }
 
-/// The node of each object root (by slot), if it got one.
-type RootNodes = Vec<(usize, Option<u32>)>;
-
-/// The handles a pass takes itself (see `graph::Unowned`): they keep the
-/// roots alive while the graph is used, and are counted in it as the
-/// pass's own.
+/// The handles a pass takes itself (see `graph::Node`): they are counted in
+/// the graph as the pass's own. The object roots stay in their buffer,
+/// which holds them weakly: nothing is released while the graph is used.
 struct Held {
-    /// The object roots in slot order, with their slots.
-    roots: Vec<(usize, Obj)>,
     /// The roots of the providers (references and arrays).
     refs: Vec<Value>,
     /// The positions of `refs` in the single buffer, if known.
@@ -91,25 +86,158 @@ struct Held {
     /// The zombies of the previous pass.
     extra: Vec<Value>,
     /// The registered self-containing arrays.
-    self_arrays: Vec<php_runtime::ZArray>,
+    self_arrays: Vec<ZArray>,
 }
 
 impl Held {
-    /// Builds the graph from the roots; returns it with the root objects'
-    /// nodes (by slot) and the self-containing arrays' nodes.
-    fn graph(&self) -> (Graph, RootNodes, Vec<u32>, Vec<Option<u32>>) {
+    /// Builds the graph from the buffered objects (the one in slot `i` is
+    /// node `i`) and these roots; returns it with the nodes of the
+    /// references and arrays and of the self-containing arrays.
+    fn graph(&self) -> (Graph, Vec<Option<u32>>, Vec<u32>) {
         let mut g = Graph::default();
-        let mut root_nodes: RootNodes = Vec::with_capacity(self.roots.len());
-        for (slot, o) in &self.roots {
-            root_nodes.push((*slot, g.add_root_obj(o)));
-        }
+        with_state(|s| {
+            // SAFETY: the pass dropped the dead roots from the buffer when
+            // it compacted it, and has released nothing since; an object
+            // is buffered once, and only the VM's own are.
+            unsafe { g.add_root_objs(s.roots.num_roots, s.roots.blocks()) };
+        });
         let ref_nodes: Vec<Option<u32>> = self.refs.iter().map(|r| g.add_root(r)).collect();
         for r in &self.extra {
             let _ = g.add_root(r);
         }
         let self_nodes: Vec<u32> = self.self_arrays.iter().map(|a| g.add_root_arr(a)).collect();
         g.build();
-        (g, root_nodes, self_nodes, ref_nodes)
+        (g, ref_nodes, self_nodes)
+    }
+}
+
+/// What `gc_collect_white` learns of the garbage as it adds it to the
+/// buffer.
+#[derive(Default)]
+struct Tally {
+    /// Objects and arrays (leaf arrays without a node included): the
+    /// result, before the destructors' data is left for the re-run.
+    count: usize,
+    /// The entries it takes in `GC_G(buf)`: every garbage object, array,
+    /// and object's materialized or dynamic property table
+    /// (`obj->properties`).
+    slots: usize,
+    /// Objects.
+    objects: usize,
+    /// There are references.
+    refs: bool,
+    /// Some destructor has to run first.
+    dtors: bool,
+}
+
+impl Tally {
+    fn of(g: &Graph) -> Tally {
+        let mut t = Tally::default();
+        for i in 0..g.len() {
+            if g.live(i) {
+                continue;
+            }
+            match g.handle(i) {
+                Handle::Obj(o) => {
+                    let d = object::data(&o);
+                    t.count += 1;
+                    t.objects += 1;
+                    if d.flags.get() & oflags::PROPS_TABLE != 0
+                        || d.dynamic.try_borrow().is_ok_and(|t| t.is_some())
+                    {
+                        t.slots += 1;
+                    }
+                    t.dtors |= has_pending_dtor(d);
+                }
+                Handle::Arr(_) => t.count += 1,
+                Handle::Ref(_) => t.refs = true,
+            }
+            t.count += g.leaves_of(i);
+        }
+        t.slots += t.count;
+        t
+    }
+}
+
+/// What the destructor phase of a pass needs, and leaves to the re-run.
+#[derive(Default)]
+struct Destructors {
+    /// By node: removed from this pass (empty without destructors).
+    removed: Vec<bool>,
+    /// How many of those are counted in the pass's result.
+    count: i64,
+    /// The objects to destruct, in buffer order.
+    objects: Vec<php_runtime::ObjWeak>,
+    /// Slots taken for garbage that is no root (`gc_add_garbage`).
+    placeholders: Vec<usize>,
+}
+
+impl Destructors {
+    /// `white` are the garbage roots by slot and `added` what
+    /// `gc_collect_white` appends to them: objects with destructors stay
+    /// buffered as roots of the re-run (`GC_DTOR_GARBAGE`), the rest only
+    /// holds its slot.
+    fn prepare(g: &Graph, white: &[u32], added: &[u32]) -> Destructors {
+        // Nodes and leaf arrays.
+        let n = g.ids();
+        let mut in_d: Vec<bool> = (0..g.len()).map(|i| dtor_first(g, i)).collect();
+        in_d.resize(n, false);
+        let mut d = Destructors {
+            removed: vec![false; n],
+            ..Destructors::default()
+        };
+        let mut slot_of = vec![u32::MAX; n];
+        for (slot, &x) in (0..).zip(white) {
+            slot_of[x as usize] = slot;
+        }
+        with_state(|s| {
+            for &x in added {
+                let xi = x as usize;
+                let slot = match g.obj(xi) {
+                    Some(o) if in_d[xi] => super::buffer_obj(s, &o),
+                    _ => {
+                        let i = s.roots.push_garbage();
+                        d.placeholders.push(i);
+                        Some(i)
+                    }
+                };
+                if let Some(i) = slot {
+                    slot_of[xi] = u32::try_from(i).unwrap_or(u32::MAX);
+                }
+            }
+        });
+        // `gc_remove_nested_data_from_buffer`, for each destructor object
+        // in buffer order: data reachable from it may be resurrected by it;
+        // it is left for the re-run. The destructors are called in the same
+        // (buffer) order.
+        let mut nested: Vec<u32> = Vec::new();
+        for &x in white.iter().chain(added) {
+            if !in_d[x as usize] {
+                continue;
+            }
+            d.count += remove_nested(g, x, &in_d, &mut d.removed, &mut nested);
+            if let Some(o) = g.obj(x as usize) {
+                d.objects.push(o.downgrade());
+            }
+        }
+        // `GC_REMOVE_FROM_BUFFER` of the nested data, in removal order:
+        // roots released by the destructors reuse these slots first.
+        with_state(|s| {
+            for &x in &nested {
+                let xi = x as usize;
+                if !in_d[xi] && slot_of[xi] != u32::MAX {
+                    s.roots.release(slot_of[xi] as usize);
+                    slot_of[xi] = u32::MAX;
+                }
+            }
+        });
+        d
+    }
+
+    /// Whether node `i` is left for the re-run.
+    #[inline]
+    fn removed(&self, i: usize) -> bool {
+        self.removed.get(i).copied().unwrap_or(false)
     }
 }
 
@@ -225,7 +353,7 @@ impl Vm {
         // order. The roots stay buffered during the pass.
         let mut refs: Vec<Value> = Vec::new();
         for p in providers {
-            refs.extend((p.take)());
+            refs.append(&mut (p.take)());
         }
         let mut ref_pos = php_runtime::ref_roots::taken_positions();
         if ref_pos.len() != refs.len() {
@@ -233,47 +361,35 @@ impl Vm {
         }
         // The position tables are the collector's bookkeeping too (see
         // below): outside the memory limit and the peak.
-        let (roots, self_arrays, ref_pos) = php_memlimit::scratch(|| {
+        let (roots, self_arrays) = php_memlimit::scratch(|| {
             with_state(|s| {
                 s.roots.drop_dead();
                 // `gc_compact` over the single buffer: the objects' order,
                 // and the references' and arrays' positions, follow.
                 s.roots.compact_by_position(&mut ref_pos);
                 s.ref_pending = 0;
-                (s.roots.roots(), take_self_arrays(s), ref_pos)
+                (s.roots.num_roots, take_self_arrays(s))
             })
         })
         .unwrap_or_default();
-        let had_roots = !roots.is_empty() || !refs.is_empty() || !extra.is_empty();
+        let had_roots = roots != 0 || !refs.is_empty() || !extra.is_empty();
         // `GC_G(gc_runs)++` as a pass with roots starts: a destructor it
         // calls sees the run counted in `gc_status()`.
         if had_roots {
             with_state(|s| s.runs += 1);
         }
-        // The graph owns no handle: the handles taken here keep the roots
-        // alive while it is used (see `graph::Unowned`), and are counted
-        // in it as the pass's own.
-        // The graph is the collector's own
-        // bookkeeping, which php-src keeps in the nodes' headers: built and,
-        // when nothing is garbage, freed outside the memory limit and the
-        // peak (`php_memlimit::scratch`).
+        // The graph is the collector's own bookkeeping, which php-src keeps
+        // in the nodes' headers: built and, when nothing is garbage, freed
+        // outside the memory limit and the peak (`php_memlimit::scratch`).
         let scanned = php_memlimit::scratch(|| {
             let held = Held {
-                roots,
                 refs,
                 ref_pos,
                 extra,
                 self_arrays,
             };
-            let (mut g, root_nodes, self_nodes, ref_nodes) = held.graph();
+            let (mut g, ref_nodes, self_nodes) = held.graph();
             let garbage = g.analyze();
-            // `GC_G(visited)`: the nodes `gc_mark_grey` reached in this pass.
-            let visited = g.visited();
-            with_state(|s| s.visited = visited);
-            // `gc_collect_roots`: the live (black) roots leave the buffer,
-            // which is compacted (its last roots move into the holes); the
-            // garbage roots, in their new slot order, come first in the
-            // buffer order.
             // The references and arrays left are garbage too (one without
             // a node holds nothing collectable: never garbage).
             let mut ref_left: Vec<u32> = held
@@ -283,179 +399,101 @@ impl Vm {
                 .filter(|(_, n)| n.is_some_and(|n| !g.live(n as usize)))
                 .map(|(&p, _)| p)
                 .collect();
-            let white_objs = with_state(|s| {
-                for &(slot, node) in &root_nodes {
-                    if node.is_none_or(|n| g.live(n as usize)) {
-                        s.roots.release(slot);
-                    }
+            // `gc_collect_roots`: the live (black) roots leave the buffer,
+            // which is compacted (its last roots move into the holes); the
+            // garbage roots, in their new slot order, come first in the
+            // buffer order.
+            let white = with_state(|s| {
+                // `GC_G(visited)`: the nodes `gc_mark_grey` reached in this
+                // pass.
+                s.visited = g.visited();
+                if garbage == 0 {
+                    s.roots.release_all();
+                    return Vec::new();
                 }
-                s.roots.compact_by_position(&mut ref_left);
-                s.roots.roots()
+                s.roots.release_live(|i| g.live(i));
+                match s.roots.compact_by_position(&mut ref_left) {
+                    // (A root's node is the slot it had.)
+                    Some(from) => from,
+                    None => (0..).take(s.roots.num_roots).collect(),
+                }
             })
             .unwrap_or_default();
-            drop(root_nodes);
             if garbage == 0 {
                 drop(g);
                 drop(held);
-                return (None, garbage);
+                return None;
             }
-            let white: Vec<(usize, u32)> = white_objs
-                .iter()
-                .filter_map(|(slot, o)| g.intern_obj(o).map(|x| (*slot, x)))
-                .collect();
-            (Some((held, g, self_nodes, white)), garbage)
+            Some((held, g, self_nodes, white))
         });
         let mut res = PassResult {
-            ran: had_roots || scanned.1 > 0,
+            ran: had_roots || scanned.is_some(),
             counted: had_roots,
             ..PassResult::default()
         };
-        let (Some((held, mut g, self_nodes, white)), _) = scanned else {
+        let Some((held, mut g, self_nodes, white)) = scanned else {
             return Ok(res);
         };
-        // Nodes and leaf arrays: the ids of the destructor phase's tables.
-        let n = g.ids();
-        // One pass for the count (leaf arrays without a node included)
-        // and for whether any destructor is due; the per-node tables of
-        // the destructor phase are made only then (most runs free garbage
-        // that has none).
-        let mut count: i64 = 0;
-        let mut any_dtor = false;
-        // `gc_collect_roots` + `gc_collect_white` store every garbage object,
-        // garbage array, and garbage object's materialized/dynamic property
-        // table (`obj->properties`) in `GC_G(buf)`, growing `buf_size` when
-        // `first_unused` reaches `buf_size`.
-        let mut garbage_slots: usize = 0;
-        for i in 0..g.len() {
-            if !g.live(i) {
-                let counted = usize::from(g.counted(i));
-                let leaves = g.leaves_of(i);
-                count += i64::try_from(counted + leaves).unwrap_or(0);
-                garbage_slots += counted + leaves;
-                if let Some(o) = g.obj(i) {
-                    let d = object::data(&o);
-                    if d.flags.get() & oflags::PROPS_TABLE != 0
-                        || d.dynamic.try_borrow().is_ok_and(|t| t.is_some())
-                    {
-                        garbage_slots += 1;
-                    }
-                }
-                any_dtor = any_dtor || dtor_first(&g, i);
-            }
-        }
-        with_state(|s| super::grow_buffer_to(s, super::FIRST_ROOT + garbage_slots));
-        let in_d: Vec<bool> = if any_dtor {
-            let mut v: Vec<bool> = (0..g.len()).map(|i| dtor_first(&g, i)).collect();
-            v.resize(n, false);
-            v
+        let tally = Tally::of(&g);
+        with_state(|s| super::grow_buffer_to(s, super::FIRST_ROOT + tally.slots));
+        // What the garbage roots reach, unless they are all there is.
+        let added = if tally.dtors || tally.objects > white.len() {
+            php_memlimit::scratch(|| g.white_order(&white, tally.dtors))
         } else {
             Vec::new()
         };
-        // Empty without destructors: nothing is removed from the pass.
-        let mut removed = if any_dtor { vec![false; n] } else { Vec::new() };
-        let mut dtors: Vec<php_runtime::ObjWeak> = Vec::new();
-        // Slots taken for garbage that is no root (`gc_add_garbage`).
-        let mut placeholders: Vec<usize> = Vec::new();
-        // `gc_collect_white` appends the garbage it reaches from the
-        // roots: objects with destructors stay buffered as roots of the
-        // re-run (`GC_DTOR_GARBAGE`), the rest only holds its slot.
-        let white_nodes: Vec<u32> = white.iter().map(|&(_, x)| x).collect();
-        let added = white_order(&g, &white_nodes);
-        if any_dtor {
+        let first = if tally.dtors {
             res.had_dtors = true;
-            let mut slot_of = vec![u32::MAX; n];
-            for &(slot, x) in &white {
-                slot_of[x as usize] = u32::try_from(slot).unwrap_or(u32::MAX);
-            }
-            with_state(|s| {
-                for &x in &added {
-                    let xi = x as usize;
-                    let slot = match g.obj(xi) {
-                        Some(o) if in_d[xi] => super::buffer_obj(s, &o),
-                        _ => {
-                            let i = s.roots.push_garbage();
-                            placeholders.push(i);
-                            Some(i)
-                        }
-                    };
-                    if let Some(i) = slot {
-                        slot_of[xi] = u32::try_from(i).unwrap_or(u32::MAX);
-                    }
-                }
-            });
-            // `gc_remove_nested_data_from_buffer`, for each destructor
-            // object in buffer order: data reachable from it may be
-            // resurrected by it; it is left for the re-run. The destructors
-            // are called in the same (buffer) order.
-            let mut nested: Vec<u32> = Vec::new();
-            for &x in white_nodes.iter().chain(&added) {
-                if !in_d[x as usize] {
-                    continue;
-                }
-                count -= remove_nested(&g, x, &in_d, &mut removed, &mut nested);
-                if let Some(o) = g.obj(x as usize) {
-                    dtors.push(o.downgrade());
-                }
-            }
-            // `GC_REMOVE_FROM_BUFFER` of the nested data, in removal order:
-            // roots released by the destructors reuse these slots first.
-            with_state(|s| {
-                for &x in &nested {
-                    let xi = x as usize;
-                    if !in_d[xi] && slot_of[xi] != u32::MAX {
-                        s.roots.release(slot_of[xi] as usize);
-                        slot_of[xi] = u32::MAX;
-                    }
-                }
-            });
-        }
-        // Garbage arrays that contain themselves are emptied in the free
-        // phase (nothing else breaks a cycle of arrays alone).
-        let self_garbage: HashSet<usize> = self_nodes
-            .iter()
-            .map(|&x| x as usize)
-            .filter(|&x| !g.live(x) && !removed.get(x).copied().unwrap_or(false))
-            .filter_map(|x| match g.handle(x) {
-                Handle::Arr(a) => Some(a.addr()),
-                _ => None,
-            })
-            .collect();
-        // Own the handles of the nodes to free, in node order, before the
-        // handles the pass held are released and before a destructor runs
-        // (nothing here can reach a zero count: every garbage node is
-        // still held by its cycle). The edges and indexes are done with
-        // first, so the peak stays that of the graph on large heaps.
+            Destructors::prepare(&g, &white, &added)
+        } else {
+            Destructors::default()
+        };
+        let count = i64::try_from(tally.count).unwrap_or(0) - first.count;
         // The garbage objects are held weakly, in the buffer's order (the
         // roots in slot order, then what `gc_collect_white` added): the
         // free phase destroys them in that order, and one whose last
         // holder is destroyed before its turn is freed there and then
         // (`zend_objects_store_del` inside the holder's `free_obj`).
-        let obj_order: Vec<php_runtime::ObjWeak> = white_nodes
-            .iter()
-            .chain(&added)
-            .filter(|&&x| !removed.get(x as usize).copied().unwrap_or(false))
-            .filter_map(|&x| g.obj(x as usize).map(|o| o.downgrade()))
-            .collect();
+        let obj_order: Vec<php_runtime::ObjWeak> = php_memlimit::scratch(|| {
+            white
+                .iter()
+                .chain(&added)
+                .filter(|&&x| !first.removed(x as usize))
+                .filter_map(|&x| g.obj(x as usize).map(|o| o.downgrade()))
+                .collect()
+        });
         drop(added);
-        drop(white_nodes);
-        g.drop_edges();
+        drop(white);
+        // Garbage arrays that contain themselves are emptied in the free
+        // phase (nothing else breaks a cycle of arrays alone).
+        let self_garbage: HashSet<usize> = self_nodes
+            .iter()
+            .map(|&x| x as usize)
+            .filter(|&x| !g.live(x) && !first.removed(x))
+            .collect();
+        // Own the handles of the references and of those arrays, in node
+        // order, before the handles the pass held are released and before a
+        // destructor runs (nothing here can reach a zero count: every
+        // garbage node is still held by its cycle). The edges and indexes
+        // are done with first, so the peak stays that of the graph on large
+        // heaps.
         let mut to_free: Vec<Value> = Vec::new();
-        for i in 0..g.len() {
-            if g.live(i) || removed.get(i).copied().unwrap_or(false) {
-                continue;
-            }
-            match g.handle(i) {
-                // Freed in the buffer's order (above).
-                Handle::Obj(_) => {}
-                // An array is freed by its last holder, as it is outside
-                // the collector; only one that contains itself needs the
-                // collector to empty it.
-                Handle::Arr(a) => {
-                    if self_garbage.contains(&a.addr()) {
+        if tally.refs || !self_garbage.is_empty() {
+            g.drop_edges();
+            for i in 0..g.len() {
+                if g.live(i) || first.removed(i) {
+                    continue;
+                }
+                match g.handle(i) {
+                    Handle::Ref(r) => to_free.push(Value::Reference(PhpRef::clone(&r))),
+                    // An array is freed by its last holder, as it is outside
+                    // the collector; only one that contains itself needs the
+                    // collector to empty it.
+                    Handle::Arr(a) if self_garbage.contains(&i) => {
                         to_free.push(Value::Array(ZArray::clone(&a)));
                     }
+                    Handle::Arr(_) | Handle::Obj(_) => {}
                 }
-                Handle::Ref(r) => to_free.push(Value::Reference(PhpRef::clone(&r))),
             }
         }
         drop(g);
@@ -463,9 +501,9 @@ impl Vm {
         drop(quiet);
 
         // Destructor phase.
-        if !dtors.is_empty() {
+        if !first.objects.is_empty() {
             let t = Instant::now();
-            let r = self.gc_call_destructors(&dtors, err, &mut res.zombies);
+            let r = self.gc_call_destructors(&first.objects, err, &mut res.zombies);
             with_state(|s| s.dtor_time += t.elapsed());
             r?;
         }
@@ -499,7 +537,7 @@ impl Vm {
                         trash.push(std::mem::take(&mut *v));
                     }
                 }
-                Kind::Array(a) if self_garbage.contains(&a.addr()) => {
+                Kind::Array(a) => {
                     // SAFETY: the analysis found every handle of this table
                     // owned by garbage (nothing outside the collector can
                     // reach it), and no PHP code runs in this phase: the
@@ -526,7 +564,7 @@ impl Vm {
         // destructor objects and the roots buffered meanwhile move into
         // the holes): the re-run's order.
         with_state(|s| {
-            for &i in &placeholders {
+            for &i in &first.placeholders {
                 s.roots.release_dead(i);
             }
             s.roots.compact();
@@ -655,58 +693,4 @@ fn remove_nested(
         }
     }
     count
-}
-
-/// The order in which `gc_collect_white` adds garbage to the root buffer
-/// after the garbage roots (`roots`, in slot order): walking from each root
-/// in turn, a node is added when visited, its first unvisited garbage child
-/// is visited next and the others are stacked (popped last first);
-/// references take no slot. Garbage no root reaches (found by the
-/// object-store scan of `gc_collect_cycles()`) follows, walked the same way.
-fn white_order(g: &Graph, roots: &[u32]) -> Vec<u32> {
-    let n = g.ids();
-    let mut seen = vec![false; n];
-    let mut buffered = vec![false; n];
-    for &r in roots {
-        buffered[r as usize] = true;
-    }
-    let mut added = Vec::new();
-    let mut stack: Vec<u32> = Vec::new();
-    // Nodes only: a leaf array is reached from its holder (it reads as
-    // not live whatever its holder is).
-    let rest = (0..g.len())
-        .filter(|&i| !g.live(i))
-        .filter_map(|i| u32::try_from(i).ok());
-    for start in roots.iter().copied().chain(rest) {
-        if seen[start as usize] {
-            continue;
-        }
-        seen[start as usize] = true;
-        let mut x = start;
-        loop {
-            let xi = x as usize;
-            if !buffered[xi] && g.counted(xi) {
-                buffered[xi] = true;
-                added.push(x);
-            }
-            let mut next = None;
-            for c in g.children(x) {
-                let ci = c as usize;
-                if g.live(ci) || seen[ci] {
-                    continue;
-                }
-                seen[ci] = true;
-                if next.is_none() {
-                    next = Some(c);
-                } else {
-                    stack.push(c);
-                }
-            }
-            match next.or_else(|| stack.pop()) {
-                Some(c) => x = c,
-                None => break,
-            }
-        }
-    }
-    added
 }
