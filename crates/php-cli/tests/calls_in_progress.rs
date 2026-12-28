@@ -77,3 +77,9 @@ fn stream_operations_suspended_by_their_wrapper() {
 fn stream_errors_go_by_the_context_of_their_operation() {
     compare("error_modes");
 }
+
+/// `print_r()` of an object in its own `__debugInfo()`.
+#[test]
+fn an_object_dumped_in_its_own_debug_info() {
+    compare("dumps");
+}

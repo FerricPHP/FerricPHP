@@ -1128,15 +1128,18 @@ pub(crate) fn print_r(vm: &mut Vm, out: &mut Out, value: &Value, indent: usize) 
             } else {
                 out.put(b" Object\n");
             }
-            let Some(_guard) = RecursionGuard::try_enter(GuardKind::Debug, o.addr()) else {
+            if RecursionGuard::is_protected(GuardKind::Debug, o.addr()) {
                 out.put(b" *RECURSION*");
                 return Ok(());
-            };
+            }
             let info = object_dump(vm, out, o, PropertyPurpose::Debug)?;
             let entries = match (&info.kind, info.properties) {
                 (ObjectKind::Enum { .. }, None) => enum_props(vm, o)?,
                 (_, p) => p.unwrap_or_default(),
             };
+            // `Z_PROTECT_RECURSION_P()` once `zend_get_properties_for()` is
+            // back: a `__debugInfo()` may print the object itself.
+            let _guard = RecursionGuard::try_enter(GuardKind::Debug, o.addr());
             print_hash(vm, out, &entries, indent, true)
         }
         Kind::Float(f) => {

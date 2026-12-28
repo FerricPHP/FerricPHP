@@ -1,0 +1,19 @@
+inside: P Object
+(
+    [q] => 2
+)
+object(P)#1 (1) {
+  ["q"]=>
+  int(3)
+}
+P Object
+(
+    [q] => 3
+)
+
+inside: P Object
+ *RECURSION**RECURSION*
+object(P)#1 (1) {
+  ["q"]=>
+  int(1)
+}
