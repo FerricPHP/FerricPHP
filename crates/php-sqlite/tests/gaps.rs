@@ -89,25 +89,20 @@ gaps! {
     rtree,
     #[ignore = "no dbstat and sqlite_stmt"]
     dbstat,
-    #[ignore = "no collation of the application in a schema"]
     collation_in_schema,
-    #[ignore = "no collation of the application in DISTINCT"]
     collation_distinct,
     collation_not_used,
     #[ignore = "no databases in UTF-16"]
     utf16_database,
     long_conditions,
-    #[ignore = "a composite key named in another order isn't found"]
     foreign_key_in_other_order,
     foreign_key_mismatch,
     attach_names,
     attach_same_table_name,
     attach_schema_argument,
-    #[ignore = "CREATE VIEW fails when the column list doesn't fit"]
     view_checked_late,
     too_much_accepted,
     compile_options,
-    #[ignore = "a subquery has no rowid"]
     rowid_of_subquery,
 
     // What the schema says about itself.

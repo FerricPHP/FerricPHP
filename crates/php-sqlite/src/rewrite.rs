@@ -13,10 +13,11 @@ use crate::dialect::Rules;
 use turso_core as tc;
 use turso_core::ast::error::Error;
 use turso_core::ast::{
-    As, Cmd, ColumnConstraint, CreateTableBody, Expr, FrameBound, FromClause, FunctionTail,
-    InsertBody, JoinConstraint, LikeOperator, Literal, Name, OneSelect, Operator, QualifiedName,
-    ResultColumn, SchemaExprCall, Select, SelectTable, Set, Stmt, TableConstraint, TriggerCmd,
-    UnaryOperator, Upsert, UpsertDo, Window, With,
+    As, Cmd, ColumnConstraint, CreateTableBody, Distinctness, Expr, FrameBound, FromClause,
+    FunctionTail, InsertBody, JoinConstraint, LikeOperator, Literal, Name, OneSelect, Operator,
+    QualifiedName, ResultColumn, SchemaExprCall, Select, SelectBody, SelectDistinctness,
+    SelectTable, Set, SortedColumn, Stmt, TableConstraint, TriggerCmd, UnaryOperator, Upsert,
+    UpsertDo, Window, With,
 };
 use turso_core::{walk_expr, walk_expr_mut, LimboError, WalkControl};
 use turso_parser::parser::Parser;
@@ -229,6 +230,11 @@ fn parse_otherwise(
             if m.starts_with("Expression tree is too large") =>
         {
             balanced(sql, &tokens(sql.as_bytes()))
+        }
+        Error::ParseError(m) | Error::Custom(m)
+            if m.starts_with("expected ") && m.contains(" columns for ") =>
+        {
+            deferred_bad_view_sql(sql, m, rules)
         }
         Error::ParseUnexpectedToken { token_text, .. } if limit(token_text) => {
             limited(sql, &tokens(sql.as_bytes()), rules).transpose()?
@@ -677,7 +683,28 @@ fn compound_word(name: Option<&As>) -> bool {
 fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
     let stmt = statement(cmd);
     match stmt {
-        Stmt::CreateTable { body, .. } => names_in_quotes(body),
+        Stmt::CreateTable { tbl_name, body, .. } => {
+            names_in_quotes(body);
+            if let Some(rules) = rules {
+                reorder_foreign_keys(tbl_name, body, rules);
+                strip_table_custom_collations(tbl_name, body, rules);
+            }
+        }
+        Stmt::DropTable { tbl_name, .. } => {
+            if let Some(rules) = rules {
+                rules.drop_table_meta(tbl_name.name.as_str());
+            }
+        }
+        Stmt::CreateIndex {
+            unique,
+            tbl_name,
+            columns,
+            ..
+        } => {
+            if let Some(rules) = rules {
+                strip_index_custom_collations(*unique, tbl_name.as_str(), columns, rules);
+            }
+        }
         Stmt::Insert {
             body: InsertBody::Select(select, _),
             ..
@@ -700,12 +727,25 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
                 "temporary trigger may not have qualified name".to_string(),
             ));
         }
-        Stmt::CreateView { select, .. } => {
+        Stmt::CreateView {
+            view_name,
+            columns,
+            select,
+            ..
+        } => {
             visit_select(select, &mut ViewNames);
             let bytes = sql.as_bytes();
             let parameter = |t: &Token| matches!(bytes[t.start], b'?' | b':' | b'@' | b'$');
             if tokens(bytes).iter().any(parameter) {
                 return Err(error("parameters are not allowed in views".to_string()));
+            }
+            if let Some(rules) = rules {
+                defer_mismatched_view(view_name, columns, select, rules);
+            }
+        }
+        Stmt::DropView { view_name, .. } => {
+            if let Some(rules) = rules {
+                rules.clear_bad_view(view_name.name.as_str());
             }
         }
         Stmt::Select(select) => {
@@ -740,9 +780,15 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
         }
         _ => {}
     }
+    rewrite_subquery_rowid(stmt);
     let Some(rules) = rules else {
         return Ok(());
     };
+    if rules.has_bad_views()
+        && !matches!(stmt, Stmt::DropView { .. } | Stmt::CreateView { .. })
+    {
+        check_bad_views(stmt, rules)?;
+    }
     if let Stmt::Attach { db_name, .. } = stmt {
         let name = match &**db_name {
             Expr::Literal(Literal::String(s)) => Some(Name::from_string(s)),
@@ -758,8 +804,13 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
         return Ok(());
     }
     let words = Words::of(sql.as_bytes());
-    if words.collate {
+    let has_col_coll = rules.has_column_collations();
+    if has_col_coll {
+        apply_column_collations(stmt, rules);
+    }
+    if words.collate || has_col_coll {
         collations(stmt, rules)?;
+        rewrite_distinct_collations(stmt, rules);
     }
     if words.operator {
         let mut operators = Operators {
@@ -842,6 +893,797 @@ fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
     unknown.1.map_or(Ok(()), |name| {
         Err(error(format!("no such collation sequence: {name}")))
     })
+}
+
+fn is_builtin_collation(name: &str) -> bool {
+    name.eq_ignore_ascii_case("binary")
+        || name.eq_ignore_ascii_case("nocase")
+        || name.eq_ignore_ascii_case("rtrim")
+}
+
+/// Reorders composite `FOREIGN KEY(y, x) REFERENCES p(b, a)` column lists to
+/// match the order of `p`'s primary key or unique index so Turso can match them.
+fn reorder_foreign_keys(tbl_name: &QualifiedName, body: &mut CreateTableBody, rules: &Rules) {
+    let CreateTableBody::ColumnsAndConstraints { constraints, .. } = body else {
+        return;
+    };
+    let db = tbl_name.namespace.as_ref().map(Name::as_str);
+    for c in constraints {
+        let TableConstraint::ForeignKey {
+            columns, clause, ..
+        } = &mut c.constraint
+        else {
+            continue;
+        };
+        if columns.len() < 2 || clause.columns.len() != columns.len() {
+            continue;
+        }
+        let keys = rules.unique_keys(db, clause.tbl_name.as_str());
+        for key in keys {
+            if key.len() != clause.columns.len() {
+                continue;
+            }
+            let exact = key
+                .iter()
+                .zip(clause.columns.iter())
+                .all(|(k, c)| k.eq_ignore_ascii_case(c.col_name.as_str()));
+            if exact {
+                break;
+            }
+            let mut perm = Vec::with_capacity(key.len());
+            for k in &key {
+                let Some(pos) = clause
+                    .columns
+                    .iter()
+                    .position(|c| c.col_name.as_str().eq_ignore_ascii_case(k))
+                else {
+                    perm.clear();
+                    break;
+                };
+                if perm.contains(&pos) {
+                    perm.clear();
+                    break;
+                }
+                perm.push(pos);
+            }
+            if perm.len() == key.len() {
+                *columns = perm.iter().map(|&i| columns[i].clone()).collect();
+                clause.columns = perm.iter().map(|&i| clause.columns[i].clone()).collect();
+                break;
+            }
+        }
+    }
+}
+
+/// Strips custom collations from `CREATE TABLE` column/table constraints so
+/// Turso accepts creating the table, while recording them in [`Rules`] so
+/// comparisons, sorting, and UNIQUE constraints enforce the custom collation.
+fn strip_table_custom_collations(
+    tbl_name: &QualifiedName,
+    body: &mut CreateTableBody,
+    rules: &Rules,
+) {
+    let CreateTableBody::ColumnsAndConstraints {
+        columns,
+        constraints,
+        ..
+    } = body
+    else {
+        return;
+    };
+    let table = tbl_name.name.as_str();
+    rules.drop_table_meta(table);
+    for col in columns {
+        let col_name = col.col_name.as_str().to_string();
+        let mut custom_coll = None;
+        let mut is_unique = false;
+        col.constraints.retain(|nc| match &nc.constraint {
+            ColumnConstraint::Collate { collation_name }
+                if !is_builtin_collation(collation_name.as_str()) =>
+            {
+                custom_coll = Some(collation_name.as_str().to_string());
+                false
+            }
+            ColumnConstraint::Unique(_) | ColumnConstraint::PrimaryKey { .. } => {
+                is_unique = true;
+                true
+            }
+            _ => true,
+        });
+        if let Some(coll) = custom_coll {
+            rules.set_column_collation(table, &col_name, &coll);
+            if is_unique {
+                rules.add_unique_custom(table, vec![col_name], vec![coll]);
+            }
+        }
+    }
+    for nc in constraints {
+        let cols_opt = match &mut nc.constraint {
+            TableConstraint::Unique { columns, .. }
+            | TableConstraint::PrimaryKey { columns, .. } => Some(columns),
+            _ => None,
+        };
+        let Some(cols) = cols_opt else { continue };
+        let mut names = Vec::new();
+        let mut colls = Vec::new();
+        let mut any_custom = false;
+        for sc in cols.iter_mut() {
+            let (col_name, explicit) = strip_expr_custom_collate(&mut sc.expr);
+            let Some(col_name) = col_name else {
+                any_custom = false;
+                break;
+            };
+            let coll = explicit.or_else(|| rules.column_collation(table, &col_name));
+            if let Some(c) = coll {
+                if !is_builtin_collation(&c) {
+                    any_custom = true;
+                }
+                colls.push(c);
+            } else {
+                colls.push("BINARY".to_string());
+            }
+            names.push(col_name);
+        }
+        if any_custom {
+            rules.add_unique_custom(table, names, colls);
+        }
+    }
+}
+
+fn strip_expr_custom_collate(expr: &mut Box<Expr>) -> (Option<String>, Option<String>) {
+    let mut explicit = None;
+    loop {
+        match &mut **expr {
+            Expr::Collate(inner, name) if !is_builtin_collation(name.as_str()) => {
+                if explicit.is_none() {
+                    explicit = Some(name.as_str().to_string());
+                }
+                let next = std::mem::replace(inner, Box::new(Expr::Literal(Literal::Null)));
+                *expr = next;
+            }
+            Expr::Id(n) | Expr::Name(n) => return (Some(n.as_str().to_string()), explicit),
+            _ => return (None, explicit),
+        }
+    }
+}
+
+/// Strips custom collations from `CREATE [UNIQUE] INDEX` columns so Turso can
+/// create the index; for `UNIQUE` indexes, records uniqueness verification.
+fn strip_index_custom_collations(
+    unique: bool,
+    table: &str,
+    columns: &mut [SortedColumn],
+    rules: &Rules,
+) {
+    let mut names = Vec::new();
+    let mut colls = Vec::new();
+    let mut any_custom = false;
+    for sc in columns.iter_mut() {
+        let (col_name, explicit) = strip_expr_custom_collate(&mut sc.expr);
+        if let Some(c) = &explicit {
+            if !is_builtin_collation(c) {
+                any_custom = true;
+            }
+        }
+        if let Some(name) = col_name {
+            let coll = explicit.or_else(|| rules.column_collation(table, &name));
+            if let Some(c) = &coll {
+                if !is_builtin_collation(c) {
+                    any_custom = true;
+                }
+            }
+            names.push(name);
+            colls.push(coll.unwrap_or_else(|| "BINARY".to_string()));
+        } else {
+            any_custom = false;
+        }
+    }
+    if unique && any_custom && !names.is_empty() {
+        rules.add_unique_custom(table, names, colls);
+    }
+}
+
+/// Propagates default custom column collations (recorded from `CREATE TABLE`)
+/// into `WHERE`/`ON`/`HAVING` comparisons and `ORDER BY` terms.
+fn apply_column_collations(stmt: &mut Stmt, rules: &Rules) {
+    fn from_tables(from: &FromClause) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for t in std::iter::once(&from.select).chain(from.joins.iter().map(|j| &j.table)) {
+            if let SelectTable::Table(q, alias, _) = &**t {
+                let real = q.name.as_str().to_ascii_lowercase();
+                let visible = alias
+                    .as_ref()
+                    .map(|a| match a {
+                        As::As(n)
+                        | As::Elided(n)
+                        | As::ImplicitColumnName(n)
+                        | As::ReplacedColumnName(n) => n.as_str().to_ascii_lowercase(),
+                    })
+                    .unwrap_or_else(|| real.clone());
+                out.push((visible, real));
+            }
+        }
+        out
+    }
+
+    fn lookup_col(tables: &[(String, String)], expr: &Expr, rules: &Rules) -> Option<String> {
+        match expr {
+            Expr::Parenthesized(v) if v.len() == 1 => lookup_col(tables, &v[0], rules),
+            Expr::Id(c) | Expr::Name(c) => {
+                let mut found = None;
+                for (_, real) in tables {
+                    if let Some(coll) = rules.column_collation(real, c.as_str()) {
+                        if found.is_some() {
+                            return None;
+                        }
+                        found = Some(coll);
+                    }
+                }
+                found
+            }
+            Expr::Qualified(t, c) => {
+                let t_low = t.as_str().to_ascii_lowercase();
+                tables
+                    .iter()
+                    .find(|(vis, _)| *vis == t_low)
+                    .and_then(|(_, real)| rules.column_collation(real, c.as_str()))
+            }
+            _ => None,
+        }
+    }
+
+    fn has_explicit_collate(expr: &Expr) -> bool {
+        match expr {
+            Expr::Collate(..) => true,
+            Expr::Parenthesized(v) if v.len() == 1 => has_explicit_collate(&v[0]),
+            _ => false,
+        }
+    }
+
+    fn wrap_expr(expr: &mut Box<Expr>, coll: String) {
+        let inner = std::mem::replace(expr, Box::new(Expr::Literal(Literal::Null)));
+        *expr = Box::new(Expr::Collate(inner, Name::exact(coll)));
+    }
+
+    fn rewrite_expr_cmp(expr: &mut Expr, tables: &[(String, String)], rules: &Rules) {
+        let _ = walk_expr_mut(expr, &mut |e: &mut Expr| {
+            match e {
+                Expr::Binary(lhs, op, rhs)
+                    if matches!(
+                        op,
+                        Operator::Equals
+                            | Operator::NotEquals
+                            | Operator::Less
+                            | Operator::LessEquals
+                            | Operator::Greater
+                            | Operator::GreaterEquals
+                            | Operator::Is
+                            | Operator::IsNot
+                    ) =>
+                {
+                    if !has_explicit_collate(lhs) && !has_explicit_collate(rhs) {
+                        if let Some(coll) = lookup_col(tables, lhs, rules) {
+                            wrap_expr(lhs, coll);
+                        } else if let Some(coll) = lookup_col(tables, rhs, rules) {
+                            wrap_expr(rhs, coll);
+                        }
+                    }
+                }
+                Expr::InList { lhs, .. } if !has_explicit_collate(lhs) => {
+                    if let Some(coll) = lookup_col(tables, lhs, rules) {
+                        wrap_expr(lhs, coll);
+                    }
+                }
+                Expr::Between { lhs, .. } if !has_explicit_collate(lhs) => {
+                    if let Some(coll) = lookup_col(tables, lhs, rules) {
+                        wrap_expr(lhs, coll);
+                    }
+                }
+                Expr::Subquery(_) | Expr::Exists(_) | Expr::InSelect { .. } => {
+                    return Ok(WalkControl::SkipChildren);
+                }
+                _ => {}
+            }
+            Ok(WalkControl::Continue)
+        });
+    }
+
+    fn walk_select(s: &mut Select, rules: &Rules) {
+        if let Some(w) = &mut s.with {
+            for cte in &mut w.ctes {
+                walk_select(&mut cte.select, rules);
+            }
+        }
+        let mut first_tables = Vec::new();
+        if let OneSelect::Select {
+            from: Some(from), ..
+        } = &s.body.select
+        {
+            first_tables = from_tables(from);
+        }
+        walk_one(&mut s.body.select, rules);
+        for c in &mut s.body.compounds {
+            walk_one(&mut c.select, rules);
+        }
+        if !first_tables.is_empty() {
+            for term in &mut s.order_by {
+                if !has_explicit_collate(&term.expr) {
+                    if let Some(coll) = lookup_col(&first_tables, &term.expr, rules) {
+                        wrap_expr(&mut term.expr, coll);
+                    }
+                }
+            }
+        }
+    }
+
+    fn walk_one(one: &mut OneSelect, rules: &Rules) {
+        let OneSelect::Select {
+            columns,
+            from,
+            where_clause,
+            group_by,
+            ..
+        } = one
+        else {
+            return;
+        };
+        let tables = from.as_ref().map(from_tables).unwrap_or_default();
+        if !tables.is_empty() {
+            if let Some(w) = where_clause {
+                rewrite_expr_cmp(w, &tables, rules);
+            }
+            if let Some(g) = group_by {
+                for e in &mut g.exprs {
+                    if !has_explicit_collate(e) {
+                        if let Some(coll) = lookup_col(&tables, e, rules) {
+                            wrap_expr(e, coll);
+                        }
+                    }
+                }
+                if let Some(h) = &mut g.having {
+                    rewrite_expr_cmp(h, &tables, rules);
+                }
+            }
+            for c in columns.iter_mut() {
+                if let ResultColumn::Expr(e, _) = c {
+                    rewrite_expr_cmp(e, &tables, rules);
+                }
+            }
+        }
+        if let Some(from) = from {
+            for t in std::iter::once(&mut from.select)
+                .chain(from.joins.iter_mut().map(|j| &mut j.table))
+            {
+                if let SelectTable::Select { select, .. } = &mut **t {
+                    walk_select(select, rules);
+                }
+            }
+        }
+    }
+
+    match stmt {
+        Stmt::Select(s) => walk_select(s, rules),
+        Stmt::Update(u) => {
+            let tbl = u.tbl_name.name.as_str().to_ascii_lowercase();
+            let tables = vec![(tbl.clone(), tbl)];
+            if let Some(w) = &mut u.where_clause {
+                rewrite_expr_cmp(w, &tables, rules);
+            }
+        }
+        Stmt::Delete {
+            tbl_name,
+            where_clause,
+            ..
+        } => {
+            let tbl = tbl_name.name.as_str().to_ascii_lowercase();
+            let tables = vec![(tbl.clone(), tbl)];
+            if let Some(w) = where_clause {
+                rewrite_expr_cmp(w, &tables, rules);
+            }
+        }
+        Stmt::Insert {
+            body: InsertBody::Select(s, _),
+            ..
+        } => walk_select(s, rules),
+        _ => {}
+    }
+}
+
+/// Rewrites `SELECT DISTINCT expr COLLATE <custom>` and `fn(DISTINCT expr COLLATE <custom>)`
+/// to wrap the expression in `__ferric_canon(slot, '<custom>', inner)` so Turso's
+/// binary `DISTINCT` deduplicates using the user-registered collation.
+fn rewrite_distinct_collations(stmt: &mut Stmt, rules: &Rules) {
+    fn extract_custom_collate(expr: &mut Box<Expr>) -> Option<String> {
+        match &mut **expr {
+            Expr::Parenthesized(v) if v.len() == 1 => {
+                if let Some(coll) = extract_custom_collate(&mut v[0]) {
+                    let inner = std::mem::replace(&mut v[0], Box::new(Expr::Literal(Literal::Null)));
+                    *expr = inner;
+                    return Some(coll);
+                }
+                None
+            }
+            Expr::Collate(inner, name) if !is_builtin_collation(name.as_str()) => {
+                let coll = name.as_str().to_string();
+                let next = std::mem::replace(inner, Box::new(Expr::Literal(Literal::Null)));
+                *expr = next;
+                Some(coll)
+            }
+            _ => None,
+        }
+    }
+
+    fn wrap_canon(expr: &mut Box<Expr>, coll: String, slot: i64) {
+        let inner = std::mem::replace(expr, Box::new(Expr::Literal(Literal::Null)));
+        *expr = Box::new(Expr::FunctionCall {
+            name: Name::exact("__ferric_canon".to_string()),
+            distinctness: None,
+            args: vec![
+                Box::new(Expr::Literal(Literal::Numeric(slot.to_string()))),
+                Box::new(Expr::Literal(Literal::String(format!(
+                    "'{}'",
+                    coll.replace('\'', "''")
+                )))),
+                inner,
+            ],
+            order_by: Vec::new(),
+            within_group: Vec::new(),
+            filter_over: FunctionTail {
+                filter_clause: None,
+                over_clause: None,
+            },
+            schema_expr: SchemaExprCall::default(),
+        });
+    }
+
+    struct DistinctCustom<'a>(&'a Rules);
+    impl Visit for DistinctCustom<'_> {
+        fn select(&mut self, s: &mut OneSelect) {
+            let OneSelect::Select {
+                distinctness: Some(SelectDistinctness::Distinct),
+                columns,
+                ..
+            } = s
+            else {
+                return;
+            };
+            for col in columns.iter_mut() {
+                let ResultColumn::Expr(expr, alias) = col else {
+                    continue;
+                };
+                let orig_name = if alias.is_none() {
+                    match &**expr {
+                        Expr::Collate(inner, _) => match &**inner {
+                            Expr::Id(n) | Expr::Name(n) | Expr::Qualified(_, n) => Some(n.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(coll) = extract_custom_collate(expr) {
+                    if let Some(n) = orig_name {
+                        *alias = Some(As::As(n));
+                    }
+                    let slot = self.0.next_distinct_slot();
+                    wrap_canon(expr, coll, slot);
+                }
+            }
+        }
+
+        fn expr(&mut self, e: &mut Expr) {
+            let Expr::FunctionCall {
+                distinctness: Some(Distinctness::Distinct),
+                args,
+                ..
+            } = e
+            else {
+                return;
+            };
+            for arg in args.iter_mut() {
+                if let Some(coll) = extract_custom_collate(arg) {
+                    let slot = self.0.next_distinct_slot();
+                    wrap_canon(arg, coll, slot);
+                }
+            }
+        }
+    }
+
+    let mut v = DistinctCustom(rules);
+    visit(stmt, &mut v);
+}
+
+/// Counts the result columns of a `SELECT` when determinable from AST + schema.
+fn select_column_count(select: &Select, rules: &Rules) -> Option<usize> {
+    match &select.body.select {
+        OneSelect::Values(rows) => rows.first().map(Vec::len),
+        OneSelect::Select { columns, from, .. } => {
+            let mut total = 0usize;
+            for col in columns {
+                match col {
+                    ResultColumn::Expr(..) => total += 1,
+                    ResultColumn::Star => {
+                        let from = from.as_ref()?;
+                        for t in std::iter::once(&from.select)
+                            .chain(from.joins.iter().map(|j| &j.table))
+                        {
+                            let SelectTable::Table(q, _, _) = &**t else {
+                                return None;
+                            };
+                            let (_, cols) = rules.table(
+                                q.namespace.as_ref().map(Name::as_str),
+                                q.name.as_str(),
+                            )?;
+                            total += cols.len();
+                        }
+                    }
+                    ResultColumn::TableStar(tbl) => {
+                        let (_, cols) = rules.table(None, tbl.as_str())?;
+                        total += cols.len();
+                    }
+                }
+            }
+            Some(total)
+        }
+    }
+}
+
+/// When `turso_parser` rejects `CREATE VIEW v(x) AS SELECT a, b ...` at parse
+/// time for a column-count mismatch, rewrites the view body to `SELECT NULL, ...`
+/// with the declared column count and records the deferred error in [`Rules`]
+/// so `CREATE VIEW` succeeds and querying `v` reports SQLite's error.
+fn deferred_bad_view_sql(sql: &str, msg: &str, rules: Option<&Rules>) -> Option<String> {
+    let rest = msg.strip_prefix("expected ")?;
+    let (want_s, rest) = rest.split_once(" columns for ")?;
+    let (view_raw, got_s) = rest.split_once(" but got ")?;
+    let want: usize = want_s.parse().ok()?;
+    let got: usize = got_s.parse().ok()?;
+    let view = view_raw.trim_matches('\'');
+    let bytes = sql.as_bytes();
+    let all = tokens(bytes);
+    if !all.first()?.is(bytes, "create") {
+        return None;
+    }
+    let as_pos = all.iter().position(|t| t.is(bytes, "as"))?;
+    let head = sql.get(..all[as_pos].end)?;
+    if let Some(rules) = rules {
+        rules.set_bad_view(
+            view,
+            format!("expected {want} columns for '{view}' but got {got}"),
+        );
+    }
+    let nulls = std::iter::repeat_n("NULL", want.max(1))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("{head} SELECT {nulls}"))
+}
+
+/// Defers `CREATE VIEW v(cols) AS SELECT ...` column-count mismatches until the
+/// view is queried, matching C SQLite.
+fn defer_mismatched_view(
+    view_name: &QualifiedName,
+    columns: &[turso_core::ast::IndexedColumn],
+    select: &mut Select,
+    rules: &Rules,
+) {
+    let name = view_name.name.as_str();
+    if columns.is_empty() {
+        return;
+    }
+    let Some(got) = select_column_count(select, rules) else {
+        return;
+    };
+    if got == columns.len() {
+        return;
+    }
+    rules.set_bad_view(
+        name,
+        format!("expected {} columns for '{}' but got {got}", columns.len(), name),
+    );
+    let nulls = (0..columns.len())
+        .map(|_| ResultColumn::Expr(Box::new(Expr::Literal(Literal::Null)), None))
+        .collect();
+    *select = Select {
+        with: None,
+        body: SelectBody {
+            select: OneSelect::Select {
+                distinctness: None,
+                columns: nulls,
+                from: None,
+                where_clause: None,
+                group_by: None,
+                window_clause: Vec::new(),
+            },
+            compounds: Vec::new(),
+        },
+        order_by: Vec::new(),
+        limit: None,
+    };
+}
+
+fn check_bad_views(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
+    struct Check<'a>(&'a Rules, Option<String>);
+    impl Visit for Check<'_> {
+        fn qualified(&mut self, q: &mut QualifiedName) {
+            if self.1.is_none() {
+                if let Some(msg) = self.0.bad_view_error(q.name.as_str()) {
+                    self.1 = Some(msg);
+                }
+            }
+        }
+    }
+    let mut check = Check(rules, None);
+    visit(stmt, &mut check);
+    check.1.map_or(Ok(()), |m| Err(error(m)))
+}
+
+/// Rewrites `rowid` / `_rowid_` / `oid` selected from a subquery that does not
+/// expose such a column into `NULL`, matching C SQLite.
+fn rewrite_subquery_rowid(stmt: &mut Stmt) {
+    fn is_rowid_name(s: &str) -> bool {
+        s.eq_ignore_ascii_case("rowid")
+            || s.eq_ignore_ascii_case("_rowid_")
+            || s.eq_ignore_ascii_case("oid")
+    }
+
+    fn sub_exposes(select: &Select, target: &str) -> bool {
+        match &select.body.select {
+            OneSelect::Values(_) => false,
+            OneSelect::Select { columns, .. } => columns.iter().any(|c| match c {
+                ResultColumn::Star | ResultColumn::TableStar(_) => true,
+                ResultColumn::Expr(e, alias) => {
+                    if let Some(a) = alias {
+                        let name = match a {
+                            As::As(n)
+                            | As::Elided(n)
+                            | As::ImplicitColumnName(n)
+                            | As::ReplacedColumnName(n) => n.as_str(),
+                        };
+                        if name.eq_ignore_ascii_case(target) {
+                            return true;
+                        }
+                    }
+                    match &**e {
+                        Expr::Id(n) | Expr::Name(n) | Expr::Qualified(_, n) => {
+                            n.as_str().eq_ignore_ascii_case(target)
+                        }
+                        _ => false,
+                    }
+                }
+            }),
+        }
+    }
+
+    fn replace_in_expr(expr: &mut Expr, bare_allowed: &[bool; 3], aliases: &[(String, [bool; 3])]) {
+        let idx = |s: &str| {
+            if s.eq_ignore_ascii_case("rowid") {
+                Some(0)
+            } else if s.eq_ignore_ascii_case("_rowid_") {
+                Some(1)
+            } else if s.eq_ignore_ascii_case("oid") {
+                Some(2)
+            } else {
+                None
+            }
+        };
+        let _ = walk_expr_mut(expr, &mut |e: &mut Expr| {
+            match e {
+                Expr::Id(n) | Expr::Name(n) => {
+                    if let Some(i) = idx(n.as_str()) {
+                        if bare_allowed[i] {
+                            *e = Expr::Literal(Literal::Null);
+                        }
+                    }
+                }
+                Expr::Qualified(t, c) => {
+                    if let Some(i) = idx(c.as_str()) {
+                        if aliases
+                            .iter()
+                            .any(|(a, allow)| a.eq_ignore_ascii_case(t.as_str()) && allow[i])
+                        {
+                            *e = Expr::Literal(Literal::Null);
+                        }
+                    }
+                }
+                Expr::Subquery(_) | Expr::Exists(_) | Expr::InSelect { .. } => {
+                    return Ok(WalkControl::SkipChildren);
+                }
+                _ => {}
+            }
+            Ok(WalkControl::Continue)
+        });
+    }
+
+    struct SubRowid;
+    impl Visit for SubRowid {
+        fn select(&mut self, s: &mut OneSelect) {
+            let OneSelect::Select {
+                columns,
+                from: Some(from),
+                where_clause,
+                group_by,
+                ..
+            } = s
+            else {
+                return;
+            };
+            let mut all_sub = true;
+            let mut bare_allowed = [true; 3];
+            let mut aliases: Vec<(String, [bool; 3])> = Vec::new();
+            for t in std::iter::once(&from.select).chain(from.joins.iter().map(|j| &j.table)) {
+                match &**t {
+                    SelectTable::Select { select, alias, .. } => {
+                        let allow = [
+                            !sub_exposes(select, "rowid"),
+                            !sub_exposes(select, "_rowid_"),
+                            !sub_exposes(select, "oid"),
+                        ];
+                        for i in 0..3 {
+                            bare_allowed[i] &= allow[i];
+                        }
+                        if let Some(a) = alias {
+                            let name = match a {
+                                As::As(n)
+                                | As::Elided(n)
+                                | As::ImplicitColumnName(n)
+                                | As::ReplacedColumnName(n) => n.as_str().to_string(),
+                            };
+                            aliases.push((name, allow));
+                        }
+                    }
+                    _ => {
+                        all_sub = false;
+                        bare_allowed = [false; 3];
+                    }
+                }
+            }
+            if !all_sub && aliases.is_empty() {
+                return;
+            }
+            if !bare_allowed.iter().any(|&b| b) && aliases.is_empty() {
+                return;
+            }
+            for c in columns.iter_mut() {
+                let ResultColumn::Expr(e, alias) = c else {
+                    continue;
+                };
+                if alias.is_none() {
+                    if let Expr::Id(n) | Expr::Name(n) = &**e {
+                        if is_rowid_name(n.as_str()) {
+                            let i = if n.as_str().eq_ignore_ascii_case("rowid") {
+                                0
+                            } else if n.as_str().eq_ignore_ascii_case("_rowid_") {
+                                1
+                            } else {
+                                2
+                            };
+                            if bare_allowed[i] {
+                                *alias = Some(As::As(n.clone()));
+                                **e = Expr::Literal(Literal::Null);
+                                continue;
+                            }
+                        }
+                    }
+                }
+                replace_in_expr(e, &bare_allowed, &aliases);
+            }
+            if let Some(w) = where_clause {
+                replace_in_expr(w, &bare_allowed, &aliases);
+            }
+            if let Some(g) = group_by {
+                for e in &mut g.exprs {
+                    replace_in_expr(e, &bare_allowed, &aliases);
+                }
+                if let Some(h) = &mut g.having {
+                    replace_in_expr(h, &bare_allowed, &aliases);
+                }
+            }
+        }
+    }
+
+    let mut v = SubRowid;
+    visit(stmt, &mut v);
 }
 
 /// The words in a statement that need a closer look, found in one pass.

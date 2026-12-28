@@ -11,7 +11,7 @@
 //! ([`preparing`]), or that runs one, by thread.
 
 use crate::compat::quoted;
-use crate::ffi::{call_function, Overloads};
+use crate::ffi::{call_function, CollationFunction, Overloads};
 use crate::{pragmas, rewrite, texts};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -40,6 +40,18 @@ pub(crate) struct Rules {
     pub functions: RefCell<HashMap<String, Overloads>>,
     /// The names of the collations registered.
     collations: RefCell<Vec<String>>,
+    /// Registered user collation implementations by lowercase name.
+    collation_fns: RefCell<HashMap<String, Rc<dyn CollationFunction>>>,
+    /// Per-statement canonical value buckets for custom-collation `DISTINCT`.
+    distinct_seen: RefCell<HashMap<i64, Vec<String>>>,
+    /// Monotonic slot allocator for custom-collation `DISTINCT` rewrites.
+    distinct_slot: Cell<i64>,
+    /// Views whose explicit column list mismatched their SELECT; checked on use.
+    bad_views: RefCell<HashMap<String, String>>,
+    /// Custom column collations stripped from `CREATE TABLE`: `(table_lower, col_lower) -> coll`.
+    column_collations: RefCell<HashMap<(String, String), String>>,
+    /// Custom-collation UNIQUE constraints to verify on writes: `table_lower -> [(cols, colls)]`.
+    unique_custom_cols: RefCell<HashMap<String, Vec<(Vec<String>, Vec<String>)>>>,
     /// `PRAGMA case_sensitive_like`.
     case_sensitive_like: Cell<bool>,
     /// Whether this connection counts in [`OTHER_LIKE`].
@@ -79,6 +91,154 @@ impl Rules {
         if on {
             all.push(name.to_string());
         }
+    }
+
+    pub fn set_collation_fn(&self, name: &str, func: Option<Rc<dyn CollationFunction>>) {
+        let key = name.to_ascii_lowercase();
+        let mut map = self.collation_fns.borrow_mut();
+        match func {
+            Some(f) => {
+                map.insert(key, f);
+            }
+            None => {
+                map.remove(&key);
+            }
+        }
+    }
+
+    pub fn collation_fn(&self, name: &str) -> Option<Rc<dyn CollationFunction>> {
+        self.collation_fns
+            .borrow()
+            .get(&name.to_ascii_lowercase())
+            .cloned()
+    }
+
+    pub fn next_distinct_slot(&self) -> i64 {
+        let n = self.distinct_slot.get() + 1;
+        self.distinct_slot.set(n);
+        n
+    }
+
+    pub fn clear_distinct_seen(&self) {
+        if !self.distinct_seen.borrow().is_empty() {
+            self.distinct_seen.borrow_mut().clear();
+        }
+    }
+
+    pub fn canonicalize_text(&self, slot: i64, coll_name: &str, text: &str) -> String {
+        let Some(coll) = self.collation_fn(coll_name) else {
+            return text.to_string();
+        };
+        let mut map = self.distinct_seen.borrow_mut();
+        let seen = map.entry(slot).or_default();
+        for existing in seen.iter() {
+            if coll.compare(existing.as_bytes(), text.as_bytes()) == 0 {
+                return existing.clone();
+            }
+        }
+        seen.push(text.to_string());
+        text.to_string()
+    }
+
+    pub fn set_bad_view(&self, name: &str, message: String) {
+        self.bad_views
+            .borrow_mut()
+            .insert(name.to_ascii_lowercase(), message);
+    }
+
+    pub fn clear_bad_view(&self, name: &str) {
+        self.bad_views
+            .borrow_mut()
+            .remove(&name.to_ascii_lowercase());
+    }
+
+    pub fn bad_view_error(&self, name: &str) -> Option<String> {
+        self.bad_views
+            .borrow()
+            .get(&name.to_ascii_lowercase())
+            .cloned()
+    }
+
+    pub fn has_bad_views(&self) -> bool {
+        !self.bad_views.borrow().is_empty()
+    }
+
+    pub fn set_column_collation(&self, table: &str, column: &str, collation: &str) {
+        self.column_collations.borrow_mut().insert(
+            (table.to_ascii_lowercase(), column.to_ascii_lowercase()),
+            collation.to_string(),
+        );
+    }
+
+    pub fn column_collation(&self, table: &str, column: &str) -> Option<String> {
+        self.column_collations
+            .borrow()
+            .get(&(table.to_ascii_lowercase(), column.to_ascii_lowercase()))
+            .cloned()
+    }
+
+    pub fn has_column_collations(&self) -> bool {
+        !self.column_collations.borrow().is_empty()
+    }
+
+    pub fn add_unique_custom(&self, table: &str, cols: Vec<String>, colls: Vec<String>) {
+        self.unique_custom_cols
+            .borrow_mut()
+            .entry(table.to_ascii_lowercase())
+            .or_default()
+            .push((cols, colls));
+    }
+
+    pub fn unique_custom_for(&self, table: &str) -> Option<Vec<(Vec<String>, Vec<String>)>> {
+        self.unique_custom_cols
+            .borrow()
+            .get(&table.to_ascii_lowercase())
+            .cloned()
+    }
+
+    pub fn has_unique_custom_cols(&self) -> bool {
+        !self.unique_custom_cols.borrow().is_empty()
+    }
+
+    pub fn drop_table_meta(&self, table: &str) {
+        let key = table.to_ascii_lowercase();
+        self.column_collations
+            .borrow_mut()
+            .retain(|(t, _), _| *t != key);
+        self.unique_custom_cols.borrow_mut().remove(&key);
+    }
+
+    /// Candidate primary-key and unique-index column lists of `table`.
+    pub fn unique_keys(&self, database: Option<&str>, table: &str) -> Vec<Vec<String>> {
+        let Some(conn) = self.conn.upgrade() else {
+            return Vec::new();
+        };
+        let Some(obj) = find(&conn, database, table) else {
+            return Vec::new();
+        };
+        let mut keys = Vec::new();
+        if let Some(btree) = obj.table.as_ref().and_then(|t| t.btree()) {
+            if !btree.primary_key_columns.is_empty() {
+                keys.push(
+                    btree
+                        .primary_key_columns
+                        .iter()
+                        .map(|(n, _)| n.clone())
+                        .collect(),
+                );
+            }
+            conn.with_schema(obj.id, |schema| {
+                for idx in schema.get_indices(NamespaceId::ROOT, btree.name.as_str()) {
+                    if idx.unique {
+                        let cols: Vec<String> = idx.columns.iter().map(|c| c.name.clone()).collect();
+                        if !cols.is_empty() {
+                            keys.push(cols);
+                        }
+                    }
+                }
+            });
+        }
+        keys
     }
 
     pub fn has_function(&self, name: &str) -> bool {
@@ -471,7 +631,10 @@ impl Dialect for PhpDialect {
             1 => ["sqlite_compileoption_used", "sqlite_compileoption_get"]
                 .into_iter()
                 .find(|n| name.eq_ignore_ascii_case(n)),
-            2 | 3 => Some("match").filter(|n| name.eq_ignore_ascii_case(n)),
+            2 => Some("match").filter(|n| name.eq_ignore_ascii_case(n)),
+            3 => ["match", "__ferric_canon"]
+                .into_iter()
+                .find(|n| name.eq_ignore_ascii_case(n)),
             _ => None,
         };
         if let Some(name) = of_ours {
@@ -515,6 +678,18 @@ impl Dialect for PhpDialect {
             ("match", _) => Err(LimboError::SqlError(
                 "unable to use function MATCH in the requested context".to_string(),
             )),
+            ("__ferric_canon", [slot, coll, val]) => {
+                let slot = slot.as_int().unwrap_or(0);
+                let coll = coll.to_string();
+                match val {
+                    tc::Value::Text(t) => {
+                        let out = rules_of(std::ptr::from_ref(conn) as usize)
+                            .map_or_else(|| t.to_string(), |r| r.canonicalize_text(slot, &coll, t.as_str()));
+                        Ok(tc::Value::build_text(out))
+                    }
+                    other => Ok(other.clone()),
+                }
+            }
             ("sqlite_compileoption_used" | "sqlite_compileoption_get", [tc::Value::Null]) => {
                 Ok(tc::Value::Null)
             }

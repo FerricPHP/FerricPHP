@@ -89,6 +89,8 @@ pub(crate) const SQLITE_ROW: i32 = 100;
 pub(crate) const SQLITE_DONE: i32 = 101;
 /// `SQLITE_ABORT_ROLLBACK` (`SQLITE_ABORT | (2<<8)`).
 const SQLITE_ABORT_ROLLBACK: i32 = SQLITE_ABORT | (2 << 8);
+/// `SQLITE_CONSTRAINT_UNIQUE` (`SQLITE_CONSTRAINT | (8<<8)`).
+const SQLITE_CONSTRAINT_UNIQUE: i32 = SQLITE_CONSTRAINT | (8 << 8);
 
 /// `SQLITE_INTEGER`.
 pub(crate) const SQLITE_INTEGER: i32 = 1;
@@ -2672,6 +2674,110 @@ impl Connection {
         })
     }
 
+    /// Returns the target table name if `sql` writes to a table with a custom-collation
+    /// UNIQUE constraint that must be verified after the write.
+    fn custom_unique_target(&self, sql: &[u8]) -> Option<String> {
+        if !self.rules.has_unique_custom_cols() {
+            return None;
+        }
+        if !starts_with_keyword(sql, b"insert")
+            && !starts_with_keyword(sql, b"replace")
+            && !starts_with_keyword(sql, b"update")
+        {
+            return None;
+        }
+        use turso_core::ast::{Cmd, Stmt};
+        let Some(Ok(Cmd::Stmt(stmt))) = turso_parser::parser::Parser::new(sql).next() else {
+            return None;
+        };
+        let name = match stmt {
+            Stmt::Insert { tbl_name, .. } => tbl_name.name.as_str().to_string(),
+            Stmt::Update(u) => u.tbl_name.name.as_str().to_string(),
+            _ => return None,
+        };
+        self.rules.unique_custom_for(&name).map(|_| name)
+    }
+
+    fn begin_unique_guard(&self) -> Option<bool> {
+        let auto = self.get_autocommit();
+        let sql = if auto {
+            "BEGIN"
+        } else {
+            "SAVEPOINT __ferric_unique"
+        };
+        self.transaction(sql).ok().map(|()| auto)
+    }
+
+    fn finish_unique_guard(&self, auto: bool, ok: bool) {
+        if auto {
+            let _ = self.transaction(if ok { "COMMIT" } else { "ROLLBACK" });
+        } else if ok {
+            let _ = self.transaction("RELEASE __ferric_unique");
+        } else {
+            let _ = self.transaction("ROLLBACK TO __ferric_unique");
+            let _ = self.transaction("RELEASE __ferric_unique");
+        }
+    }
+
+    fn verify_custom_unique(&self, table: &str) -> Result<(), Failure> {
+        let Some(constraints) = self.rules.unique_custom_for(table) else {
+            return Ok(());
+        };
+        let Some(conn) = self.engine() else {
+            return Ok(());
+        };
+        for (cols, colls) in constraints {
+            let col_list = cols
+                .iter()
+                .map(|c| compat::quoted(c))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let q = format!("SELECT {col_list} FROM {}", compat::quoted(table));
+            let Ok(mut stmt) = conn.prepare_internal(&q) else {
+                continue;
+            };
+            let mut seen: Vec<Vec<tc::Value>> = Vec::new();
+            while matches!(step_blocking(&mut stmt), Ok(true)) {
+                let Some(row) = stmt.row() else { break };
+                let vals: Vec<tc::Value> = (0..cols.len()).map(|i| row.get_value(i).clone()).collect();
+                if vals.iter().any(|v| matches!(v, tc::Value::Null)) {
+                    continue;
+                }
+                let dup = seen.iter().any(|prev| {
+                    prev.iter().zip(&vals).zip(&colls).all(|((a, b), coll)| match (a, b) {
+                        (tc::Value::Text(ta), tc::Value::Text(tb)) => {
+                            if coll.eq_ignore_ascii_case("binary") {
+                                ta.as_str() == tb.as_str()
+                            } else if coll.eq_ignore_ascii_case("nocase") {
+                                ta.as_str().eq_ignore_ascii_case(tb.as_str())
+                            } else if coll.eq_ignore_ascii_case("rtrim") {
+                                ta.as_str().trim_end_matches(' ') == tb.as_str().trim_end_matches(' ')
+                            } else if let Some(f) = self.rules.collation_fn(coll) {
+                                f.compare(ta.as_str().as_bytes(), tb.as_str().as_bytes()) == 0
+                            } else {
+                                ta.as_str() == tb.as_str()
+                            }
+                        }
+                        _ => a == b,
+                    })
+                });
+                if dup {
+                    let names = cols
+                        .iter()
+                        .map(|c| format!("{table}.{c}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err((
+                        SQLITE_CONSTRAINT_UNIQUE,
+                        Some(format!("UNIQUE constraint failed: {names}").into_bytes()),
+                    ));
+                }
+                seen.push(vals);
+            }
+        }
+        Ok(())
+    }
+
     fn writes_readonly_attached(&self, sql: &[u8]) -> bool {
         let ro = self.readonly_attached.borrow();
         if ro.is_empty() {
@@ -3123,15 +3229,21 @@ impl Connection {
                     return Err((rc, Some(msg)));
                 }
             };
+            let unique_tbl = self.custom_unique_target(text);
+            let unique_guard = unique_tbl.as_ref().and_then(|_| self.begin_unique_guard());
             let had_excl = self.holds_exclusive.get();
             if let Err((rc, msg)) = self.check_access(text, stmt.get_program().is_readonly()) {
                 drop(stmt);
+                if let Some(auto) = unique_guard {
+                    self.finish_unique_guard(auto, false);
+                }
                 if let (Some(change), Some(begun)) = (&change, begun) {
                     let _ = self.end_change(change, &begun, Err((rc, msg.clone())));
                 }
                 self.set_error(rc, msg);
                 return Err((rc, Some(self.errmsg())));
             }
+            self.rules.clear_distinct_seen();
             let mut done = loop {
                 match step_blocking(&mut stmt) {
                     Ok(true) => {}
@@ -3145,6 +3257,16 @@ impl Connection {
                 self.release_locks();
             }
             drop(stmt);
+            if let Some(tbl) = unique_tbl {
+                if done.is_ok() {
+                    if let Err(err) = self.verify_custom_unique(&tbl) {
+                        done = Err(err);
+                    }
+                }
+                if let Some(auto) = unique_guard {
+                    self.finish_unique_guard(auto, done.is_ok());
+                }
+            }
             if let (Some(change), Some(begun)) = (&change, begun) {
                 done = self.end_change(change, &begun, done);
             }
@@ -3783,11 +3905,13 @@ impl Connection {
         self.rules.set_collation(&name, func.is_some());
         let Some(func) = func else {
             self.collations.borrow_mut().remove(&key);
+            self.rules.set_collation_fn(&name, None);
             conn.unregister_external_collation(&name);
             return SQLITE_OK;
         };
         let shared: Rc<dyn CollationFunction> = Rc::from(func);
         self.collations.borrow_mut().insert(key, Rc::clone(&shared));
+        self.rules.set_collation_fn(&name, Some(Rc::clone(&shared)));
         let data = Box::into_raw(Box::new(shared));
         // The engine owns `data` from here on and releases it through
         // `destroy_collation` when the collation is replaced or removed or
@@ -4852,11 +4976,21 @@ impl RawStatement {
             }
         }
         let had_excl = self.conn.holds_exclusive.get();
+        let unique_tbl = (self.state.get() == StepState::Ready)
+            .then(|| self.conn.custom_unique_target(self.text()))
+            .flatten();
+        let unique_guard = unique_tbl
+            .as_ref()
+            .and_then(|_| self.conn.begin_unique_guard());
         if self.state.get() == StepState::Ready {
+            self.conn.rules.clear_distinct_seen();
             if let Err((code, message)) = self
                 .conn
                 .check_access(self.text(), stmt.get_program().is_readonly())
             {
+                if let Some(auto) = unique_guard {
+                    self.conn.finish_unique_guard(auto, false);
+                }
                 if let (Some(change), Some(begun)) = (&self.change, begun) {
                     let _ = self.conn.end_change(change, &begun, Err((code, message.clone())));
                 }
@@ -4958,6 +5092,17 @@ impl RawStatement {
             self.conn.release_locks();
         }
         let mut res = res.map_err(|e| self.conn.error_in(e, self.text()));
+        if let Some(tbl) = unique_tbl {
+            if res.is_ok() {
+                if let Err(err) = self.conn.verify_custom_unique(&tbl) {
+                    let _ = stmt.reset();
+                    res = Err(err);
+                }
+            }
+            if let Some(auto) = unique_guard {
+                self.conn.finish_unique_guard(auto, res.is_ok());
+            }
+        }
         if let (Some(change), Some(begun)) = (&self.change, begun) {
             if res.is_err() {
                 let _ = stmt.reset();
