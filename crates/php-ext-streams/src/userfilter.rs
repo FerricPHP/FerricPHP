@@ -634,15 +634,25 @@ thread_local! {
     static REMOVING: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
+/// What held the filters of stream `stream_id` ended: the last such call
+/// (PHP code it ran may have suspended its fiber, and another stream's
+/// ended meanwhile).
+fn not_removing(stream_id: u64) {
+    REMOVING.with(|r| {
+        let mut r = r.borrow_mut();
+        if let Some(i) = r.iter().rposition(|s| *s == stream_id) {
+            r.remove(i);
+        }
+    });
+}
+
 /// Runs `f` (the report of a diagnostic a filter of stream `stream_id`
 /// raised) with that stream's filters held: C raises it while the chain
 /// is applied, so its error handler cannot remove them.
 pub(crate) fn while_applying<R>(stream_id: u64, f: impl FnOnce() -> R) -> R {
     REMOVING.with(|r| r.borrow_mut().push(stream_id));
     let out = f();
-    REMOVING.with(|r| {
-        r.borrow_mut().pop();
-    });
+    not_removing(stream_id);
     out
 }
 
@@ -689,9 +699,7 @@ fn stream_filter_remove(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             })
         })
     });
-    REMOVING.with(|r| {
-        r.borrow_mut().pop();
-    });
+    not_removing(stream_id);
     let ok = ok?;
     if ok {
         r.close();

@@ -29,6 +29,17 @@ pub fn filtering_eof(id: u64) -> Option<bool> {
     })
 }
 
+/// A user filter of stream `id` returned: the last one of that stream (a
+/// filter may suspend its fiber, and another stream's end meanwhile).
+fn stop_filtering(id: u64) {
+    FILTERING.with(|f| {
+        let mut f = f.borrow_mut();
+        if let Some(i) = f.iter().rposition(|(s, _)| *s == id) {
+            f.remove(i);
+        }
+    });
+}
+
 /// A `php_user_filter` instance, implemented by the VM.
 ///
 /// The VM exposes `input`/`output` to PHP code as the bucket brigade
@@ -154,9 +165,7 @@ impl StreamFilter for UserFilter {
         }
         FILTERING.with(|f| f.borrow_mut().push((env.stream_id, env.eof)));
         let call = obj.filter(env.stream_id, input, output, &mut c, flags.is_closing());
-        FILTERING.with(|f| {
-            f.borrow_mut().pop();
-        });
+        stop_filtering(env.stream_id);
         let status = match &call {
             UserCall::Returned(v) => FilterStatus::from_long(v.to_long()),
             UserCall::NotImplemented => {
@@ -198,9 +207,7 @@ impl StreamFilter for UserFilter {
         // not removed from there (GH-22063).
         FILTERING.with(|f| f.borrow_mut().push((env.stream_id, env.eof)));
         let r = obj.seek(env.stream_id, offset, whence, env.chain).is_true();
-        FILTERING.with(|f| {
-            f.borrow_mut().pop();
-        });
+        stop_filtering(env.stream_id);
         r
     }
 

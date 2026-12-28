@@ -56,3 +56,10 @@ fn a_backtrace_shows_converted_arguments() {
 fn an_attribute_is_the_call_site_of_its_constructor() {
     compare("attributes");
 }
+
+/// Which streams and filters are busy while methods of several of them
+/// are suspended.
+#[test]
+fn a_stream_is_busy_during_its_own_methods() {
+    compare("streams");
+}

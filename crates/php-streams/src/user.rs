@@ -536,15 +536,24 @@ pub fn in_guarded_call(id: u64) -> bool {
     GUARDED.with(|g| g.borrow().contains(&id)) || crate::filter::user::filtering_eof(id).is_some()
 }
 
+/// A call that guarded stream `id` ended: its last one (a method may
+/// suspend its fiber, and another stream's end meanwhile).
+fn unguard(id: u64) {
+    GUARDED.with(|g| {
+        let mut g = g.borrow_mut();
+        if let Some(i) = g.iter().rposition(|s| *s == id) {
+            g.remove(i);
+        }
+    });
+}
+
 /// Runs `f` with stream `id` flagged `PHP_STREAM_FLAG_NO_FCLOSE` for
 /// `fclose()`: a PHP callback that the stream's own operation calls (the
 /// TLS handshake's PSK and session callbacks) cannot close it.
 pub fn without_fclose<R>(id: u64, f: impl FnOnce() -> R) -> R {
     GUARDED.with(|g| g.borrow_mut().push(id));
     let r = f();
-    GUARDED.with(|g| {
-        g.borrow_mut().pop();
-    });
+    unguard(id);
     r
 }
 
@@ -560,9 +569,7 @@ impl UserStreamOps {
         st.flags |= flags::NO_FCLOSE;
         GUARDED.with(|g| g.borrow_mut().push(st.id));
         let r = self.obj.call(method, args);
-        GUARDED.with(|g| {
-            g.borrow_mut().pop();
-        });
+        unguard(st.id);
         st.flags &= !flags::NO_FCLOSE;
         st.flags |= orig;
         r
