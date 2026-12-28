@@ -26,6 +26,7 @@ const NAMESPACES: &[(&str, &str)] = &[
     ("date", super::EXSLT_NS_DATES),
     ("dyn", super::EXSLT_NS_DYNAMIC),
     ("func", super::EXSLT_NS_FUNCTIONS),
+    ("crypto", super::EXSLT_NS_CRYPTO),
     ("saxon", super::EXSLT_NS_SAXON),
     ("libxslt", "http://xmlsoft.org/XSLT/namespace"),
     ("xt", "http://www.jclark.com/xt"),
@@ -145,4 +146,9 @@ fn dynamic_as_php85() {
 #[test]
 fn saxon_as_php85() {
     check(include_str!("saxon.txt"));
+}
+
+#[test]
+fn crypto_as_php85() {
+    check(include_str!("crypto.txt"));
 }
