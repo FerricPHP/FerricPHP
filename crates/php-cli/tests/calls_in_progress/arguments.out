@@ -1,0 +1,38 @@
+== a conversion that calls builtins
+["\/a\/",{},"aa"]
+["\/a\/",{},"aa"]
+bb
+["\/a\/",{},"a"]
+b
+== fibers end 021012
+m---["\/x\/",{},"x"]
+y
+["\/1\/",{},"a1"]
+ab
+["\/2\/",{},"a2"]
+ab
+["\/3\/",{},"a3"]
+ab
+== fibers end 221100
+m---["\/x\/",{},"x"]
+y
+["\/3\/",{},"a3"]
+ab
+["\/2\/",{},"a2"]
+ab
+["\/1\/",{},"a1"]
+ab
+== fibers end 001122
+m---["\/x\/",{},"x"]
+y
+["\/1\/",{},"a1"]
+ab
+["\/2\/",{},"a2"]
+ab
+["\/3\/",{},"a3"]
+ab
+== an error handler that calls builtins
+str_replace(): Passing null to parameter #1 ($search) of type array|string is deprecated [null,null,"abc"]
+str_replace(): Passing null to parameter #2 ($replace) of type array|string is deprecated [null,null,"abc"]
+abcnumber_format(): Passing null to parameter #2 ($decimals) of type int is deprecated [1.5,null]
+2

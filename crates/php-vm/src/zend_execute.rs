@@ -11561,6 +11561,7 @@ unsafe fn zend_do_fcall_prepared(
                         }
                     }
                 }
+                let outer_mirror = vm.icall_mirror;
                 let args: Vec<Value> = if named_call {
                     named_call_args(vm, call, &mut pending)
                 } else if internal {
@@ -11575,7 +11576,7 @@ unsafe fn zend_do_fcall_prepared(
                 // its own.
                 let packed = internal && rec.trampoline;
                 if packed {
-                    vm.icall_mirror = (ptr::null_mut(), 0, ptr::null());
+                    vm.icall_mirror = outer_mirror;
                     let list = php_runtime::ZArray::from_values(args.iter().map(Value::deref));
                     // The slots' bits moved to `args`: overwritten, not
                     // released.
@@ -11594,7 +11595,7 @@ unsafe fn zend_do_fcall_prepared(
                 let r = vm.call_pending(pending);
                 vm.current_execute_data = ex;
                 if internal && !packed {
-                    forget_internal_args(vm, call, n);
+                    forget_internal_args(vm, call, n, outer_mirror);
                 }
                 r
             }
@@ -23592,6 +23593,7 @@ unsafe fn zend_do_icall_slow(
             & (crate::vm_stack::call_info::MAY_HAVE_UNDEF
                 | crate::vm_stack::call_info::HAS_EXTRA_NAMED_PARAMS)
             != 0;
+        let outer_mirror = vm.icall_mirror;
         let args = if named_call {
             named_call_args(vm, call, &mut pending)
         } else {
@@ -23604,7 +23606,7 @@ unsafe fn zend_do_icall_slow(
         }
         vm.current_execute_data = ex;
         if !named_call {
-            forget_internal_args(vm, call, n);
+            forget_internal_args(vm, call, n, outer_mirror);
         }
         // `zend_vm_stack_free_args`.
         for i in 0..n {
@@ -23650,12 +23652,19 @@ unsafe fn internal_args(
 }
 
 /// After the call: the frame's unowned argument bits cleared (not
-/// released: the builtin's argument list released them).
+/// released: the builtin's argument list released them), and the mirror as
+/// it was before (`outer`): this call may have been made by PHP code that
+/// converts an argument of another one (`__toString()`, an error handler).
 ///
 /// # Safety
 /// As [`internal_args`], after the call returned.
-unsafe fn forget_internal_args(vm: &mut Vm, call: *mut ExecuteData, n: usize) {
-    vm.icall_mirror = (std::ptr::null_mut(), 0, std::ptr::null());
+unsafe fn forget_internal_args(
+    vm: &mut Vm,
+    call: *mut ExecuteData,
+    n: usize,
+    outer: crate::vm::IcallMirror,
+) {
+    vm.icall_mirror = outer;
     // SAFETY: the caller's.
     unsafe {
         for i in 0..n {
