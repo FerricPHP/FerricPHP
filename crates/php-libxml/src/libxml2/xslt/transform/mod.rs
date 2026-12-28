@@ -1395,7 +1395,14 @@ pub(crate) unsafe fn with_in_scope_ns<R>(
     }
     NS_SCOPES.with(|s| s.borrow_mut().push((key, registered)));
     let ret = eval();
-    NS_SCOPES.with(|s| s.borrow_mut().pop());
+    // Its own, not the last one: a function of PHP's may have suspended its
+    // fiber, and another transformation be under way.
+    NS_SCOPES.with(|s| {
+        let mut s = s.borrow_mut();
+        if let Some(i) = s.iter().rposition(|(k, _)| *k == key) {
+            s.remove(i);
+        }
+    });
     (*internal).namespaces = current;
     ret
 }
