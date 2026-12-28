@@ -17,6 +17,7 @@
 //! ([`UNKEPT`]), so no query uses it, and no statement that would have to
 //! change it can be prepared.
 
+use crate::beside::apart;
 use crate::dialect::{self, Rules};
 use crate::rewrite::{self, Visit};
 use std::cell::RefCell;
@@ -139,7 +140,7 @@ unsafe extern "C" fn compare(
     let a = da.as_deref().unwrap_or(a);
     let b = db.as_deref().unwrap_or(b);
     if let Some(func) = dialect::current().and_then(|r| r.collation(name)) {
-        return catch_unwind(AssertUnwindSafe(|| func.compare(a, b))).unwrap_or(0);
+        return catch_unwind(AssertUnwindSafe(|| apart(|| func.compare(a, b)))).unwrap_or(0);
     }
     let _ = MISSED.try_with(|m| m.replace(Some(name.clone())));
     a.cmp(b) as i32

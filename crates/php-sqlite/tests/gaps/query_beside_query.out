@@ -1,0 +1,202 @@
+memory, nothing, another query: pqrst; 1 5
+memory, nothing, another query, to its end: pqrst; 1 5
+memory, nothing, a prepared query: pqrst pqrst; 1 5
+memory, nothing, a query and a write: pqrst; 6 5
+memory, nothing, a new table and a prepared query: pqrst; 1 5
+memory, nothing, a new table and a prepared write: pqrst; 6 5
+memory, nothing, the first of two ends: srqp; 1 5
+memory, nothing, a query whose function writes: pqrst; 16 5
+memory, nothing, a query in a function of the first: pqrstpqrst; 1 5
+memory, nothing, a transaction, the query fails in it: three, committed; 3 5
+memory, nothing, a transaction, the query ends in it: committed; 3 5
+memory, nothing, a transaction taken back, the query ends in it: taken back; 1 5
+memory, nothing, a transaction that ends beside it: qrst; 2 5
+memory, temporary table, another query: pqrst; 1 5
+memory, temporary table, another query, to its end: pqrst; 1 5
+memory, temporary table, a prepared query: pqrst pqrst; 1 5
+memory, temporary table, a query and a write: pqrst; 6 5
+memory, temporary table, a new table and a prepared query: pqrst; 1 5
+memory, temporary table, a new table and a prepared write: pqrst; 6 5
+memory, temporary table, the first of two ends: srqp; 1 5
+memory, temporary table, a query whose function writes: pqrst; 16 5
+memory, temporary table, a query in a function of the first: pqrstpqrst; 1 5
+memory, temporary table, a transaction, the query fails in it: three, committed; 3 5
+memory, temporary table, a transaction, the query ends in it: committed; 3 5
+memory, temporary table, a transaction taken back, the query ends in it: taken back; 1 5
+memory, temporary table, a transaction that ends beside it: qrst; 2 5
+memory, temporary table, dropped, another query: pqrst; 1 5
+memory, temporary table, dropped, another query, to its end: pqrst; 1 5
+memory, temporary table, dropped, a prepared query: pqrst pqrst; 1 5
+memory, temporary table, dropped, a query and a write: pqrst; 6 5
+memory, temporary table, dropped, a new table and a prepared query: pqrst; 1 5
+memory, temporary table, dropped, a new table and a prepared write: pqrst; 6 5
+memory, temporary table, dropped, the first of two ends: srqp; 1 5
+memory, temporary table, dropped, a query whose function writes: pqrst; 16 5
+memory, temporary table, dropped, a query in a function of the first: pqrstpqrst; 1 5
+memory, temporary table, dropped, a transaction, the query fails in it: three, committed; 3 5
+memory, temporary table, dropped, a transaction, the query ends in it: committed; 3 5
+memory, temporary table, dropped, a transaction taken back, the query ends in it: taken back; 1 5
+memory, temporary table, dropped, a transaction that ends beside it: qrst; 2 5
+memory, attached memory, another query: pqrst; 1 5
+memory, attached memory, another query, to its end: pqrst; 1 5
+memory, attached memory, a prepared query: pqrst pqrst; 1 5
+memory, attached memory, a query and a write: pqrst; 6 5
+memory, attached memory, a new table and a prepared query: pqrst; 1 5
+memory, attached memory, a new table and a prepared write: pqrst; 6 5
+memory, attached memory, the first of two ends: srqp; 1 5
+memory, attached memory, a query whose function writes: pqrst; 16 5
+memory, attached memory, a query in a function of the first: pqrstpqrst; 1 5
+memory, attached memory, a transaction, the query fails in it: three, committed; 3 5
+memory, attached memory, a transaction, the query ends in it: committed; 3 5
+memory, attached memory, a transaction taken back, the query ends in it: taken back; 1 5
+memory, attached memory, a transaction that ends beside it: qrst; 2 5
+memory, attached file, another query: pqrst; 1 5
+memory, attached file, another query, to its end: pqrst; 1 5
+memory, attached file, a prepared query: pqrst pqrst; 1 5
+memory, attached file, a query and a write: pqrst; 6 5
+memory, attached file, a new table and a prepared query: pqrst; 1 5
+memory, attached file, a new table and a prepared write: pqrst; 6 5
+memory, attached file, the first of two ends: srqp; 1 5
+memory, attached file, a query whose function writes: pqrst; 16 5
+memory, attached file, a query in a function of the first: pqrstpqrst; 1 5
+memory, attached file, a transaction, the query fails in it: three, committed; 3 5
+memory, attached file, a transaction, the query ends in it: committed; 3 5
+memory, attached file, a transaction taken back, the query ends in it: taken back; 1 5
+memory, attached file, a transaction that ends beside it: qrst; 2 5
+delete, nothing, another query: pqrst; 1 5
+delete, nothing, another query, to its end: pqrst; 1 5
+delete, nothing, a prepared query: pqrst pqrst; 1 5
+delete, nothing, a query and a write: pqrst; 6 5
+delete, nothing, a new table and a prepared query: pqrst; 1 5
+delete, nothing, a new table and a prepared write: pqrst; 6 5
+delete, nothing, the first of two ends: srqp; 1 5
+delete, nothing, a query whose function writes: pqrst; 16 5
+delete, nothing, a query in a function of the first: pqrstpqrst; 1 5
+delete, nothing, a transaction, the query fails in it: three, committed; 3 5
+delete, nothing, a transaction, the query ends in it: committed; 3 5
+delete, nothing, a transaction taken back, the query ends in it: taken back; 1 5
+delete, nothing, a transaction that ends beside it: qrst; 2 5
+delete, temporary table, another query: pqrst; 1 5
+delete, temporary table, another query, to its end: pqrst; 1 5
+delete, temporary table, a prepared query: pqrst pqrst; 1 5
+delete, temporary table, a query and a write: pqrst; 6 5
+delete, temporary table, a new table and a prepared query: pqrst; 1 5
+delete, temporary table, a new table and a prepared write: pqrst; 6 5
+delete, temporary table, the first of two ends: srqp; 1 5
+delete, temporary table, a query whose function writes: pqrst; 16 5
+delete, temporary table, a query in a function of the first: pqrstpqrst; 1 5
+delete, temporary table, a transaction, the query fails in it: three, committed; 3 5
+delete, temporary table, a transaction, the query ends in it: committed; 3 5
+delete, temporary table, a transaction taken back, the query ends in it: taken back; 1 5
+delete, temporary table, a transaction that ends beside it: qrst; 2 5
+delete, temporary table, dropped, another query: pqrst; 1 5
+delete, temporary table, dropped, another query, to its end: pqrst; 1 5
+delete, temporary table, dropped, a prepared query: pqrst pqrst; 1 5
+delete, temporary table, dropped, a query and a write: pqrst; 6 5
+delete, temporary table, dropped, a new table and a prepared query: pqrst; 1 5
+delete, temporary table, dropped, a new table and a prepared write: pqrst; 6 5
+delete, temporary table, dropped, the first of two ends: srqp; 1 5
+delete, temporary table, dropped, a query whose function writes: pqrst; 16 5
+delete, temporary table, dropped, a query in a function of the first: pqrstpqrst; 1 5
+delete, temporary table, dropped, a transaction, the query fails in it: three, committed; 3 5
+delete, temporary table, dropped, a transaction, the query ends in it: committed; 3 5
+delete, temporary table, dropped, a transaction taken back, the query ends in it: taken back; 1 5
+delete, temporary table, dropped, a transaction that ends beside it: qrst; 2 5
+delete, attached memory, another query: pqrst; 1 5
+delete, attached memory, another query, to its end: pqrst; 1 5
+delete, attached memory, a prepared query: pqrst pqrst; 1 5
+delete, attached memory, a query and a write: pqrst; 6 5
+delete, attached memory, a new table and a prepared query: pqrst; 1 5
+delete, attached memory, a new table and a prepared write: pqrst; 6 5
+delete, attached memory, the first of two ends: srqp; 1 5
+delete, attached memory, a query whose function writes: pqrst; 16 5
+delete, attached memory, a query in a function of the first: pqrstpqrst; 1 5
+delete, attached memory, a transaction, the query fails in it: three, committed; 3 5
+delete, attached memory, a transaction, the query ends in it: committed; 3 5
+delete, attached memory, a transaction taken back, the query ends in it: taken back; 1 5
+delete, attached memory, a transaction that ends beside it: qrst; 2 5
+delete, attached file, another query: pqrst; 1 5
+delete, attached file, another query, to its end: pqrst; 1 5
+delete, attached file, a prepared query: pqrst pqrst; 1 5
+delete, attached file, a query and a write: pqrst; 6 5
+delete, attached file, a new table and a prepared query: pqrst; 1 5
+delete, attached file, a new table and a prepared write: pqrst; 6 5
+delete, attached file, the first of two ends: srqp; 1 5
+delete, attached file, a query whose function writes: pqrst; 16 5
+delete, attached file, a query in a function of the first: pqrstpqrst; 1 5
+delete, attached file, a transaction, the query fails in it: three, committed; 3 5
+delete, attached file, a transaction, the query ends in it: committed; 3 5
+delete, attached file, a transaction taken back, the query ends in it: taken back; 1 5
+delete, attached file, a transaction that ends beside it: qrst; 2 5
+wal, nothing, another query: pqrst; 1 5
+wal, nothing, another query, to its end: pqrst; 1 5
+wal, nothing, a prepared query: pqrst pqrst; 1 5
+wal, nothing, a query and a write: pqrst; 6 5
+wal, nothing, a new table and a prepared query: pqrst; 1 5
+wal, nothing, a new table and a prepared write: pqrst; 6 5
+wal, nothing, the first of two ends: srqp; 1 5
+wal, nothing, a query whose function writes: pqrst; 16 5
+wal, nothing, a query in a function of the first: pqrstpqrst; 1 5
+wal, nothing, a transaction, the query fails in it: three, committed; 3 5
+wal, nothing, a transaction, the query ends in it: committed; 3 5
+wal, nothing, a transaction taken back, the query ends in it: taken back; 1 5
+wal, nothing, a transaction that ends beside it: qrst; 2 5
+wal, temporary table, another query: pqrst; 1 5
+wal, temporary table, another query, to its end: pqrst; 1 5
+wal, temporary table, a prepared query: pqrst pqrst; 1 5
+wal, temporary table, a query and a write: pqrst; 6 5
+wal, temporary table, a new table and a prepared query: pqrst; 1 5
+wal, temporary table, a new table and a prepared write: pqrst; 6 5
+wal, temporary table, the first of two ends: srqp; 1 5
+wal, temporary table, a query whose function writes: pqrst; 16 5
+wal, temporary table, a query in a function of the first: pqrstpqrst; 1 5
+wal, temporary table, a transaction, the query fails in it: three, committed; 3 5
+wal, temporary table, a transaction, the query ends in it: committed; 3 5
+wal, temporary table, a transaction taken back, the query ends in it: taken back; 1 5
+wal, temporary table, a transaction that ends beside it: qrst; 2 5
+wal, temporary table, dropped, another query: pqrst; 1 5
+wal, temporary table, dropped, another query, to its end: pqrst; 1 5
+wal, temporary table, dropped, a prepared query: pqrst pqrst; 1 5
+wal, temporary table, dropped, a query and a write: pqrst; 6 5
+wal, temporary table, dropped, a new table and a prepared query: pqrst; 1 5
+wal, temporary table, dropped, a new table and a prepared write: pqrst; 6 5
+wal, temporary table, dropped, the first of two ends: srqp; 1 5
+wal, temporary table, dropped, a query whose function writes: pqrst; 16 5
+wal, temporary table, dropped, a query in a function of the first: pqrstpqrst; 1 5
+wal, temporary table, dropped, a transaction, the query fails in it: three, committed; 3 5
+wal, temporary table, dropped, a transaction, the query ends in it: committed; 3 5
+wal, temporary table, dropped, a transaction taken back, the query ends in it: taken back; 1 5
+wal, temporary table, dropped, a transaction that ends beside it: qrst; 2 5
+wal, attached memory, another query: pqrst; 1 5
+wal, attached memory, another query, to its end: pqrst; 1 5
+wal, attached memory, a prepared query: pqrst pqrst; 1 5
+wal, attached memory, a query and a write: pqrst; 6 5
+wal, attached memory, a new table and a prepared query: pqrst; 1 5
+wal, attached memory, a new table and a prepared write: pqrst; 6 5
+wal, attached memory, the first of two ends: srqp; 1 5
+wal, attached memory, a query whose function writes: pqrst; 16 5
+wal, attached memory, a query in a function of the first: pqrstpqrst; 1 5
+wal, attached memory, a transaction, the query fails in it: three, committed; 3 5
+wal, attached memory, a transaction, the query ends in it: committed; 3 5
+wal, attached memory, a transaction taken back, the query ends in it: taken back; 1 5
+wal, attached memory, a transaction that ends beside it: qrst; 2 5
+wal, attached file, another query: pqrst; 1 5
+wal, attached file, another query, to its end: pqrst; 1 5
+wal, attached file, a prepared query: pqrst pqrst; 1 5
+wal, attached file, a query and a write: pqrst; 6 5
+wal, attached file, a new table and a prepared query: pqrst; 1 5
+wal, attached file, a new table and a prepared write: pqrst; 6 5
+wal, attached file, the first of two ends: srqp; 1 5
+wal, attached file, a query whose function writes: pqrst; 16 5
+wal, attached file, a query in a function of the first: pqrstpqrst; 1 5
+wal, attached file, a transaction, the query fails in it: three, committed; 3 5
+wal, attached file, a transaction, the query ends in it: committed; 3 5
+wal, attached file, a transaction taken back, the query ends in it: taken back; 1 5
+wal, attached file, a transaction that ends beside it: qrst; 2 5
+
+Another process writes in WAL mode
+nothing: written, 5, pqrst, then 6
+temporary table: written, 5, pqrst, then 6
+temporary table, dropped: written, 5, pqrst, then 6
+attached memory: written, 5, pqrst, then 6
+attached file: written, 5, pqrst, then 6

@@ -10,6 +10,7 @@
 //! `SQLite`'s exact bottom-up merge tree, preserving stability, value storage
 //! class ordering, collation callback count, and early-abort on PHP exceptions.
 
+use crate::beside::apart;
 use crate::compat::{self, Token};
 use crate::ffi::CollationFunction;
 use std::cmp::Ordering;
@@ -387,7 +388,7 @@ fn cmp_text(
         Some("nocase") => cmp_nocase(a, b),
         Some("rtrim") => cmp_rtrim(a, b),
         Some(name) => match lookup(name) {
-            Some(func) => func.compare(a, b).cmp(&0),
+            Some(func) => apart(|| func.compare(a, b)).cmp(&0),
             None => a.cmp(b),
         },
     }
