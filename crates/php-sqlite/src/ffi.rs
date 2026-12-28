@@ -1747,6 +1747,9 @@ pub(crate) struct Connection {
     attached: RefCell<Vec<Rc<Connection>>>,
     /// Whether this connection was opened read-only (including read-only directory fallback).
     is_readonly: Cell<bool>,
+    /// `SQLITE_OPEN_READONLY` if it was opened with that flag, which then holds
+    /// for the files it attaches; `mode=ro` in a name is for that file alone.
+    attach_flags: i32,
     /// Deferred open error (e.g. `SQLITE_NOTADB`) reported on the first statement,
     /// matching C SQLite's lazy file-header validation.
     deferred_error: Cell<Option<i32>>,
@@ -2261,6 +2264,8 @@ fn finish_file(
             clean_tshm = false;
         } else if state.touched() {
             let _ = std::fs::remove_file(sibling(path, "-shm"));
+        }
+        if emptied && state.touched() && state.may_write() {
             let exchanged = resized.is_some_and(|e| e.write(path).unwrap_or(false));
             // The roots are those of the old file; the new one has no freed bytes.
             if state.secure_delete() && !exchanged {
@@ -2759,6 +2764,8 @@ fn open_engine(
             .map_err(|_| OpenError::new(SQLITE_CANTOPEN))
     } else {
         let mut exists = false;
+        // Whether the file could be written to, though this opening may not.
+        let mut shared = false;
         let io: Arc<dyn tc::IO> = if target.memory {
             Arc::new(tc::MemoryIO::new())
         } else {
@@ -2774,6 +2781,9 @@ fn open_engine(
                 std::fs::metadata(db_path).map_or(true, |m| !m.permissions().readonly());
             if !writable || (exists && !parent_dir_writable(db_path)) {
                 target.readonly = true;
+            } else {
+                // Without a journal that would have to be rolled back first.
+                shared = target.readonly && !disk::has_hot_journal(db_path);
             }
             if !target.readonly {
                 make_file(&target.path);
@@ -2784,9 +2794,12 @@ fn open_engine(
             .then(|| disk::tshm_path(Path::new(&target.path)))
             .flatten();
         let gate = match tshm_file.as_deref().filter(|_| first) {
-            Some(tshm) => Gate::enter(tshm, (!target.readonly).then_some(Path::new(&target.path)))
-                .map_err(|gate::Shut| OpenError::new(SQLITE_CANTOPEN))?
-                .map(Gate::beside_others),
+            Some(tshm) => Gate::enter(
+                tshm,
+                (!target.readonly || shared).then(|| Path::new(&target.path)),
+            )
+            .map_err(|gate::Shut| OpenError::new(SQLITE_CANTOPEN))?
+            .map(Gate::beside_others),
             None => None,
         };
         let tshm_id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
@@ -2815,15 +2828,24 @@ fn open_engine(
             }
             opened
         };
+        // This process has one engine for the file. One that is read-only is of
+        // no use to a connection that writes, and does not see what others
+        // commit; the connection refuses writes itself.
+        let mut readonly = target.readonly && !shared;
+        // A read-only engine makes no `.tshm` file, and can't use an empty one.
+        let forget_tshm = || {
+            if let Some(tshm) = tshm_file.as_deref() {
+                remove_unused_tshm(tshm);
+            }
+        };
         if let Some(tshm) = tshm_file.as_deref().filter(|_| first) {
-            if target.readonly {
-                // A reader does without, but not with an empty one.
+            if readonly {
                 remove_unused_tshm(tshm);
             } else {
                 forget_log_state(tshm);
             }
         }
-        let mut res = try_open(target.readonly, multiprocess);
+        let mut res = try_open(readonly, multiprocess);
         if multiprocess {
             // Two processes opening simultaneously can briefly collide on
             // turso_core's transient legacy-WAL probe lock or `.tshm` cleanup;
@@ -2834,12 +2856,21 @@ fn open_engine(
                 std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                 waited_ms += delay_ms;
                 delay_ms = (delay_ms * 2).min(25);
-                res = try_open(target.readonly, multiprocess);
+                // `SQLite` may have the file open for long, and lets others read.
+                if target.readonly && !readonly && waited_ms > 30 {
+                    readonly = true;
+                    forget_tshm();
+                }
+                res = try_open(readonly, multiprocess);
             }
             if let Err(LimboError::InvalidArgument(_)) = &res {
                 // Fallback on filesystems (e.g. NFS/FUSE) that reject shared WAL coordination.
-                res = try_open(target.readonly, false);
+                res = try_open(readonly, false);
             }
+        }
+        if target.readonly && !readonly && res.is_err() {
+            forget_tshm();
+            res = try_open(true, multiprocess);
         }
         if !target.memory && exists && !target.readonly {
             if let Err(e) = &res {
@@ -2857,9 +2888,7 @@ fn open_engine(
             }
         }
         if res.is_err() {
-            if let Some(tshm) = tshm_file.as_deref() {
-                remove_unused_tshm(tshm);
-            }
+            forget_tshm();
         }
         res.map(|db| (db, gate)).map_err(|e| match e {
             LimboError::NotADB => OpenError::new(SQLITE_NOTADB),
@@ -2955,6 +2984,8 @@ impl Connection {
             // The process shares one engine database per file, which may be
             // open read-write already; this connection refuses writes itself.
             conn.set_query_only(true);
+            // Nor does it empty the log when it is closed.
+            conn.wal_auto_actions_disable();
         }
         let mut init_seq = 1u64;
         if let (Some(k), Some(f)) = (&key, files.as_mut()) {
@@ -2987,6 +3018,9 @@ impl Connection {
             .and_then(|k| std::fs::metadata(k).ok())
             .map(|m| (m.dev(), m.ino()));
         let init_counter = state.change_counter();
+        if !target.readonly {
+            state.set_writable();
+        }
         let journal = match kind {
             DbKind::Memory => JOURNAL_MEMORY,
             DbKind::File if wal => JOURNAL_WAL,
@@ -3031,6 +3065,7 @@ impl Connection {
             readonly_attached: RefCell::default(),
             attached: RefCell::default(),
             is_readonly: Cell::new(target.readonly),
+            attach_flags: flags & SQLITE_OPEN_READONLY,
             deferred_error: Cell::new(deferred_error),
             schema_version_override: Cell::new(None),
         });
@@ -3091,6 +3126,9 @@ impl Connection {
                     if new == JOURNAL_WAL { "into" } else { "out of" }
                 );
                 return Err((SQLITE_ERROR, msg.into_bytes()));
+            }
+            if self.is_readonly.get() && kind == DbKind::File {
+                return Err((SQLITE_READONLY, errstr(SQLITE_READONLY)));
             }
             if let Some(key) = &self.file {
                 if let Some(f) = open_files().iter_mut().find(|o| &o.path == key) {
@@ -6526,7 +6564,7 @@ impl Connection {
             }
         }
         if !vacuum && !name.is_empty() && name != ":memory:" {
-            if let Ok(target) = resolve_target(name, SQLITE_OPEN_URI) {
+            if let Ok(target) = resolve_target(name, SQLITE_OPEN_URI | self.attach_flags) {
                 if !target.memory && !target.path.is_empty() {
                     let resolved = PathBuf::from(full_name(&target.path));
                     let cant_open = || {
