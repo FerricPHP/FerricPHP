@@ -2147,9 +2147,9 @@ fn make_file(path: &str) {
         .open(path);
 }
 
-/// Gives the log the engine opened beside `path` the database file's mode,
-/// as `SQLite` makes its journals (`robust_open()` with the main file's
-/// permissions).
+/// Gives the log the engine opened beside `path` the database file's mode, and
+/// its owner if this is root, as `SQLite` makes its journals (`robust_open()`
+/// with the main file's permissions, `robustFchown()`).
 pub(crate) fn match_log_mode(path: &Path) {
     let (Ok(db), Ok(log)) = (
         std::fs::metadata(path),
@@ -2161,6 +2161,10 @@ pub(crate) fn match_log_mode(path: &Path) {
     if log.permissions().mode() & 0o777 != mode {
         let _ =
             std::fs::set_permissions(sibling(path, "-wal"), std::fs::Permissions::from_mode(mode));
+    }
+    if (log.uid(), log.gid()) != (db.uid(), db.gid()) {
+        let log = sibling(path, "-wal");
+        let _ = std::os::unix::fs::chown(log, Some(db.uid()), Some(db.gid()));
     }
 }
 
@@ -2561,7 +2565,7 @@ fn open_engine(
             .then(|| disk::tshm_path(Path::new(&target.path)))
             .flatten();
         let gate = match tshm_file.as_deref().filter(|_| first) {
-            Some(tshm) => Gate::enter(tshm, !target.readonly)
+            Some(tshm) => Gate::enter(tshm, (!target.readonly).then_some(Path::new(&target.path)))
                 .map_err(|gate::Shut| OpenError::new(SQLITE_CANTOPEN))?
                 .map(Gate::beside_others),
             None => None,
@@ -4599,7 +4603,7 @@ impl Connection {
                 }
                 if let Some(o) = &last {
                     if let Some(tshm) = o.tshm.as_deref().filter(|_| MULTIPROCESS_WAL) {
-                        gate = Gate::enter(tshm, o.state.touched());
+                        gate = Gate::enter(tshm, o.state.touched().then_some(o.path.as_path()));
                     }
                 }
                 let _ = conn.close();

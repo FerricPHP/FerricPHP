@@ -1131,6 +1131,64 @@ pub(crate) fn tshm_path(db_path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Whether whoever made the `.tshm` file may write to the database, too: `/tmp`
+/// is open to all, and what is in this file decides where the engine reads.
+#[cfg(unix)]
+fn is_trusted(tshm: &std::fs::Metadata, db: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let by_owner = tshm.uid() == 0 || tshm.uid() == db.uid();
+    // Only a member can give a file to a group.
+    let by_group = db.mode() & 0o020 != 0 && tshm.gid() == db.gid();
+    tshm.is_file() && (by_owner || by_group || db.mode() & 0o002 != 0)
+}
+
+/// Makes the `.tshm` file with the database's owner and permissions, as `SQLite`
+/// makes its `-shm` (`unixOpenSharedMemory()`): whoever may write to the
+/// database may use it. Nobody sees it without them.
+#[cfg(unix)]
+fn make_tshm(tshm: &Path, db: &std::fs::Metadata) -> std::io::Result<()> {
+    use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
+    static MADE: AtomicU32 = AtomicU32::new(0);
+    let n = MADE.fetch_add(1, Ordering::Relaxed);
+    let new = tshm.with_extension(format!("{}-{n}", std::process::id()));
+    let mut options = std::fs::File::options();
+    let file = options
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&new)?;
+    // The first is for root alone.
+    let grouped = fchown(&file, Some(db.uid()), Some(db.gid()))
+        .or_else(|_| fchown(&file, None, Some(db.gid())));
+    let mode = db.mode() & if grouped.is_ok() { 0o666 } else { 0o606 };
+    let made = file
+        .set_permissions(std::fs::Permissions::from_mode(mode))
+        .and_then(|()| std::fs::hard_link(&new, tshm));
+    let _ = std::fs::remove_file(&new);
+    made
+}
+
+/// Opens the `.tshm` file `tshm` of the database `db`, or makes it.
+pub(crate) fn open_tshm(io: &tc::PlatformIO, tshm: &str, db: &Path) -> tc::Result<Arc<dyn File>> {
+    #[cfg(unix)]
+    if let Ok(db) = std::fs::metadata(db) {
+        for _ in 0..2 {
+            let there = std::fs::symlink_metadata(tshm);
+            if there.is_ok_and(|there| is_trusted(&there, &db)) {
+                // Linux doesn't open another user's file in `/tmp` with
+                // `O_CREAT` (`fs.protected_regular`).
+                let opened = io.open_file(tshm, OpenFlags::NoLock, false);
+                if opened.is_ok() {
+                    return opened;
+                }
+            }
+            // Another process may have made it since.
+            let _ = make_tshm(Path::new(tshm), &db);
+        }
+    }
+    io.open_shared_wal_file(tshm)
+}
+
 /// The platform's files, with the database at `path` and its log as the
 /// module says.
 pub(crate) struct DiskIo {
@@ -1227,6 +1285,9 @@ impl IO for DiskIo {
 
     fn open_shared_wal_file(&self, path: &str) -> tc::Result<Arc<dyn File>> {
         let mapped = self.map_tshm(path);
+        if let Some(db) = path.strip_suffix("-tshm") {
+            return open_tshm(&self.inner, &mapped, Path::new(db));
+        }
         self.inner.open_shared_wal_file(&mapped)
     }
 
@@ -1724,6 +1785,35 @@ mod tests {
         let map = PointerMap::of(&h, 512 * 50).expect("a map");
         assert_eq!((map.count, map.pages), (50, vec![2]));
         assert!(PointerMap::of(&header(512, 7, 210, 0, [0, 0]), 0).is_none());
+    }
+
+    /// Who may write to the database may use the file by which processes agree on
+    /// that, whatever the umask of the one that made it.
+    #[test]
+    fn the_shared_file_has_the_permissions_of_the_database() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("php_sqlite_tshm_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let (db, tshm) = (dir.join("a.db"), dir.join("a.tshm"));
+        std::fs::write(&db, b"").expect("written");
+        for mode in [0o666, 0o660, 0o644, 0o600] {
+            let set = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&db, set).expect("set");
+            let known = std::fs::metadata(&db).expect("there");
+            make_tshm(&tshm, &known).expect("made");
+            let made = std::fs::symlink_metadata(&tshm).expect("there");
+            assert_eq!(made.mode() & 0o777, mode);
+            assert!(is_trusted(&made, &known));
+            // It stays the one it is, and nothing else is left.
+            assert!(make_tshm(&tshm, &known).is_err());
+            assert_eq!(std::fs::read_dir(&dir).expect("read").count(), 2);
+            std::fs::remove_file(&tshm).expect("removed");
+        }
+        // A name somebody else could have put there.
+        std::os::unix::fs::symlink(&db, &tshm).expect("linked");
+        let link = std::fs::symlink_metadata(&tshm).expect("there");
+        assert!(!is_trusted(&link, &std::fs::metadata(&db).expect("there")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
