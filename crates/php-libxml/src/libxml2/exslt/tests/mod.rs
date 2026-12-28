@@ -131,3 +131,8 @@ fn sets_as_php85() {
 fn strings_as_php85() {
     check(include_str!("strings.txt"));
 }
+
+#[test]
+fn dates_as_php85() {
+    check(include_str!("dates.txt"));
+}
