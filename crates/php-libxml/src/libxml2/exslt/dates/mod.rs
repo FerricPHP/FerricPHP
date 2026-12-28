@@ -314,7 +314,8 @@ impl Date {
             let epoch = libc::getenv(c"SOURCE_DATE_EPOCH".as_ptr());
             if !epoch.is_null() {
                 *libc::__errno_location() = 0;
-                secs = libc::strtol(epoch, core::ptr::null_mut(), 10);
+                // strtoll: a long has 32 bits in the WebAssembly build, a time_t 64.
+                secs = libc::strtoll(epoch, core::ptr::null_mut(), 10);
                 fixed = *libc::__errno_location() == 0
                     && !libc::gmtime_r(&raw const secs, &raw mut local).is_null();
             }
