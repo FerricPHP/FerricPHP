@@ -202,6 +202,25 @@ fn code_points(s: &[u16]) -> impl Iterator<Item = u32> + '_ {
         .map(|r| r.map_or_else(|e| u32::from(e.unpaired_surrogate()), u32::from))
 }
 
+/// The code points whose script extensions have `script`
+/// (`uscript_hasScript()`), as inclusive ranges.
+pub(crate) fn script_extensions_ranges(script: u8) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for (i, &(start, k)) in scx::RUNS.iter().enumerate() {
+        let end = scx::RUNS.get(i + 1).map_or(0x10_FFFF, |n| n.0 - 1);
+        if scx::SETS
+            .get(usize::from(k))
+            .is_some_and(|set| set.iter().any(|&s| i32::from(s) == i32::from(script)))
+        {
+            match out.last_mut() {
+                Some(last) if last.1 + 1 == start => last.1 = end,
+                _ => out.push((start, end)),
+            }
+        }
+    }
+    out
+}
+
 /// `uspoof_getSkeletonUnicodeString()`.
 fn skeleton(id: &[u16]) -> Vec<u16> {
     let nfd = norm::normalize(Form::Nfd, id);

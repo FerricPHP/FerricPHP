@@ -12,7 +12,7 @@
 
 use crate::error::{Error, Result, UErrorCode};
 use crate::spoof::{self, SpoofChecker as Raw};
-use crate::sys::uspoof::UnicodeSet;
+use crate::sys::uset::UnicodeSet;
 use crate::ustr;
 
 /// Check flags (`USpoofChecks`).

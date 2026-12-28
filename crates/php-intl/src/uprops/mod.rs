@@ -261,6 +261,36 @@ pub fn char_age(c: u32) -> [u8; 4] {
         .to_be_bytes()
 }
 
+/// The inclusive ranges of a table of (start, value) runs whose value
+/// `keep` takes.
+fn runs_where<T: Copy>(t: &[(u32, T)], keep: impl Fn(T) -> bool) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for (i, &(start, v)) in t.iter().enumerate() {
+        let end = t.get(i + 1).map_or(0x10_FFFF, |n| n.0 - 1);
+        if keep(v) {
+            match out.last_mut() {
+                Some(last) if last.1 + 1 == start => last.1 = end,
+                _ => out.push((start, end)),
+            }
+        }
+    }
+    out
+}
+
+/// The code points whose numeric value is `value`.
+#[must_use]
+#[allow(clippy::float_cmp)] // as ICU's filter compares them
+pub fn numeric_value_ranges(value: f64) -> Vec<(u32, u32)> {
+    runs_where(props::NUMERIC, |v| v == value)
+}
+
+/// The code points assigned up to a version of Unicode (`[:age=3.2:]`).
+#[must_use]
+pub fn age_ranges(version: [u8; 4]) -> Vec<(u32, u32)> {
+    let max = u32::from_be_bytes(version);
+    runs_where(props::AGE, |v| v != 0 && v <= max)
+}
+
 /// `u_getFC_NFKC_Closure(c)`: the `FC_NFKC_Closure` string, empty for
 /// most code points.
 #[must_use]
