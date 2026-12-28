@@ -113,6 +113,12 @@ fn check(table: &str) {
     assert!(wrong.is_empty(), "\n{wrong}");
 }
 
+/// `=`, `!=` and the four orders over every pair of types.
+#[test]
+fn compare_as_php85() {
+    check(include_str!("compare.txt"));
+}
+
 #[test]
 fn common_as_php85() {
     check(include_str!("common.txt"));

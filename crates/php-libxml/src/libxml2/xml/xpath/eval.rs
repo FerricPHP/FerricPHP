@@ -709,25 +709,24 @@ fn eval_binary_op(
         BinaryOp::Eq | BinaryOp::Ne => {
             let left_val = eval(ctx, left)?;
             let right_val = eval(ctx, right)?;
-            let eq = compare_equal(ctx, &left_val, &right_val);
-            Ok(match op {
-                BinaryOp::Eq => XPathValue::Boolean(eq),
-                BinaryOp::Ne => XPathValue::Boolean(!eq),
-                _ => unreachable!(),
-            })
+            Ok(XPathValue::Boolean(compare_equal(
+                &left_val,
+                &right_val,
+                matches!(op, BinaryOp::Ne),
+            )))
         }
         BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge => {
             let left_val = eval(ctx, left)?;
             let right_val = eval(ctx, right)?;
-            let cmp = compare_ordered(ctx, &left_val, &right_val);
-            let result = match op {
-                BinaryOp::Lt => cmp == std::cmp::Ordering::Less,
-                BinaryOp::Gt => cmp == std::cmp::Ordering::Greater,
-                BinaryOp::Le => cmp != std::cmp::Ordering::Greater,
-                BinaryOp::Ge => cmp != std::cmp::Ordering::Less,
-                _ => unreachable!(),
+            let holds = match op {
+                BinaryOp::Lt => f64::lt,
+                BinaryOp::Gt => f64::gt,
+                BinaryOp::Le => f64::le,
+                _ => f64::ge,
             };
-            Ok(XPathValue::Boolean(result))
+            Ok(XPathValue::Boolean(compare_ordered(
+                &left_val, &right_val, holds,
+            )))
         }
         BinaryOp::Add => {
             let left_val = eval(ctx, left)?;
@@ -797,116 +796,77 @@ fn eval_union(ctx: &mut XPathContext, left: &Expr, right: &Expr) -> Result<XPath
 // Comparison Semantics
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Compare two XPath values for equality (XPath 1.0 §3.4).
-fn compare_equal(_ctx: &mut XPathContext, a: &XPathValue, b: &XPathValue) -> bool {
+/// `=`, or `!=` when `neq` holds (xmlXPathEqualValues and
+/// xmlXPathNotEqualValues). With node-sets the two aren't opposites: each
+/// asks for one node, or one pair of them, that fits.
+fn compare_equal(a: &XPathValue, b: &XPathValue, neq: bool) -> bool {
     match (a, b) {
-        // If both are node-sets, compare by set intersection
-        (XPathValue::NodeSet(ns_a), XPathValue::NodeSet(ns_b)) => {
-            for node_a in ns_a.iter() {
-                let val_a = node_string_value(node_a);
-                for node_b in ns_b.iter() {
-                    let val_b = node_string_value(node_b);
-                    if val_a == val_b {
-                        return true;
-                    }
-                }
-            }
-            false
-        }
-        // If one is a node-set and the other is not
-        (XPathValue::NodeSet(ns), other) | (other, XPathValue::NodeSet(ns)) => {
-            for node in ns.iter() {
-                let node_str = node_string_value(node);
-                match other {
-                    XPathValue::Boolean(_) => {
-                        // Compare boolean(node-set) == other
-                        return (!ns.is_empty()) == other.as_boolean();
-                    }
-                    XPathValue::Number(_) => {
-                        let node_num = string_to_number(&node_str);
-                        if (node_num - other.as_number()).abs() < f64::EPSILON {
-                            return true;
-                        }
-                        continue;
-                    }
-                    XPathValue::String(_) => {
-                        if node_str == other.as_string() {
-                            return true;
-                        }
-                        continue;
-                    }
-                    _ => continue,
-                };
-            }
-            false
-        }
-        // Neither is a node-set
-        _ => match (a, b) {
-            (XPathValue::Boolean(_), _) | (_, XPathValue::Boolean(_)) => {
-                a.as_boolean() == b.as_boolean()
-            }
-            (XPathValue::Number(_), _) | (_, XPathValue::Number(_)) => {
-                let na = a.as_number();
-                let nb = b.as_number();
-                if na.is_nan() || nb.is_nan() {
-                    false
-                } else {
-                    (na - nb).abs() < f64::EPSILON || na == nb
-                }
-            }
-            _ => a.as_string() == b.as_string(),
+        (XPathValue::NodeSet(a), XPathValue::NodeSet(b)) => equal_node_sets(a, b, neq),
+        (XPathValue::NodeSet(set), other) | (other, XPathValue::NodeSet(set)) => match other {
+            XPathValue::Boolean(b) => (set.is_empty() == *b) == neq,
+            // "NaN is unequal to any value"
+            XPathValue::Number(n) => set
+                .iter()
+                .any(|node| (string_to_number(&node_string_value(node)) == *n) != neq),
+            XPathValue::String(s) => set
+                .iter()
+                .any(|node| (node_string_value(node) == *s) != neq),
+            _ => false,
         },
+        _ => equal_values(a, b) != neq,
     }
 }
 
-/// Compare two XPath values for ordering (XPath 1.0 §3.4).
-fn compare_ordered(_ctx: &mut XPathContext, a: &XPathValue, b: &XPathValue) -> std::cmp::Ordering {
-    match (a, b) {
-        // If both are node-sets, compare pairwise
-        (XPathValue::NodeSet(ns_a), XPathValue::NodeSet(ns_b)) => {
-            for node_a in ns_a.iter() {
-                let num_a = string_to_number(&node_string_value(node_a));
-                for node_b in ns_b.iter() {
-                    let num_b = string_to_number(&node_string_value(node_b));
-                    if num_a < num_b {
-                        return std::cmp::Ordering::Less;
-                    }
-                    if num_a > num_b {
-                        return std::cmp::Ordering::Greater;
-                    }
-                }
-            }
-            std::cmp::Ordering::Equal
-        }
-        // If one is a node-set
-        (XPathValue::NodeSet(ns), other) | (other, XPathValue::NodeSet(ns)) => {
-            let other_num = other.as_number();
-            for node in ns.iter() {
-                let node_num = string_to_number(&node_string_value(node));
-                if node_num < other_num {
-                    return std::cmp::Ordering::Less;
-                }
-                if node_num > other_num {
-                    return std::cmp::Ordering::Greater;
-                }
-            }
-            std::cmp::Ordering::Equal
-        }
-        // Neither is a node-set: compare as numbers
-        _ => {
-            let na = a.as_number();
-            let nb = b.as_number();
-            if na.is_nan() || nb.is_nan() {
-                std::cmp::Ordering::Equal // NaN comparisons return false, so equal for ordering
-            } else if na < nb {
-                std::cmp::Ordering::Less
-            } else if na > nb {
-                std::cmp::Ordering::Greater
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        }
+/// xmlXPathEqualNodeSets: whether a node of `a` and one of `b` have equal,
+/// or different, string values.
+fn equal_node_sets(a: &NodeSet, b: &NodeSet, neq: bool) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
     }
+    if !neq && a.iter().any(|node| b.contains(node)) {
+        return true;
+    }
+    let values: Vec<String> = b.iter().map(node_string_value).collect();
+    a.iter().any(|node| {
+        let value = node_string_value(node);
+        values.iter().any(|other| (value == *other) != neq)
+    })
+}
+
+/// xmlXPathEqualValuesCommon: two values of which none is a node-set.
+fn equal_values(a: &XPathValue, b: &XPathValue) -> bool {
+    match (a, b) {
+        (XPathValue::External(_), _) | (_, XPathValue::External(_)) => false,
+        (XPathValue::Boolean(_), _) | (_, XPathValue::Boolean(_)) => {
+            a.as_boolean() == b.as_boolean()
+        }
+        (XPathValue::Number(_), _) | (_, XPathValue::Number(_)) => a.as_number() == b.as_number(),
+        _ => a.as_string() == b.as_string(),
+    }
+}
+
+/// `<`, `<=`, `>` or `>=` as `holds` has it, which says no to a NaN
+/// (xmlXPathCompareValues): of two node-sets one pair has to fit, of a
+/// node-set and another value one node. A boolean is compared with whether
+/// the set has nodes.
+fn compare_ordered(a: &XPathValue, b: &XPathValue, holds: fn(&f64, &f64) -> bool) -> bool {
+    let numbers = |value: &XPathValue, other: &XPathValue| match (value, other) {
+        (XPathValue::NodeSet(_), XPathValue::Boolean(_)) => {
+            vec![f64::from(u8::from(value.as_boolean()))]
+        }
+        (XPathValue::NodeSet(set), _) => set
+            .iter()
+            .map(|node| string_to_number(&node_string_value(node)))
+            .collect(),
+        _ => vec![value.as_number()],
+    };
+    if !matches!(a, XPathValue::NodeSet(_)) && !matches!(b, XPathValue::NodeSet(_)) {
+        return holds(&a.as_number(), &b.as_number());
+    }
+    let right = numbers(b, a);
+    numbers(a, b)
+        .iter()
+        .any(|left| right.iter().any(|right| holds(left, right)))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
