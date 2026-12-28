@@ -1,0 +1,111 @@
+saxon:evaluate('1 + 1')
+  = <o>number: 2</o>
+saxon:evaluate('v')
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+saxon:evaluate('(')
+  = false
+    ! Invalid expression
+    ! Invalid expression
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:evaluate('')
+  = false
+    ! Invalid expression
+    ! Invalid expression
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:evaluate(v)
+  = <o>number: 3</o>
+saxon:evaluate()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:evaluate('1', '2')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:eval(saxon:expression('1 + 1'))
+  = <o>number: 2</o>
+saxon:eval(saxon:expression('v'))
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+saxon:eval('1')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:eval(3)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:eval(v)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:eval()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:eval(saxon:expression("1"), 2)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:eval(saxon:expression('('))
+  = false
+    ! Invalid expression
+    ! Invalid expression
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:expression('1 + 1')
+  = <o>external: </o>
+saxon:expression('(')
+  = false
+    ! Invalid expression
+    ! Invalid expression
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:expression()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:expression('1', '2')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:expression(v)
+  = <o>external: </o>
+saxon:expression('')
+  = false
+    ! Invalid expression
+    ! Invalid expression
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:line-number()
+  = <o>number: 1</o>
+saxon:line-number(v)
+  = <o>number: 1</o>
+saxon:line-number(v[2])
+  = <o>number: 1</o>
+saxon:line-number(nosuch)
+  = <o>number: -1</o>
+saxon:line-number('a')
+  = false
+    ! saxon:line-number() : invalid arg expecting a node-set
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:line-number(v, v)
+  = false
+    ! saxon:line-number() : invalid number of args 2
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:line-number(//@a)
+  = <o>number: 1</o>
+saxon:line-number(//text())
+  = <o>number: 1</o>
+saxon:line-number(/)
+  = <o>number: -1</o>
+saxon:line-number(3)
+  = false
+    ! saxon:line-number() : invalid arg expecting a node-set
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:line-number(namespace::*)
+  = <o>number: 1</o>
+saxon:systemId(1)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+saxon:systemId(v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
