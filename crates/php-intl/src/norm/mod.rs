@@ -157,43 +157,43 @@ fn reorder(cps: &mut [u32]) {
     }
 }
 
-/// Canonical composition of a decomposed, reordered sequence.
-fn compose(cps: &[u32], table: &[(u32, u32, u32)]) -> Vec<u32> {
-    let mut out: Vec<u32> = Vec::with_capacity(cps.len());
+/// Canonical composition of a decomposed, reordered sequence, in place.
+fn compose(cps: &mut Vec<u32>, table: &[(u32, u32, u32)]) {
     let mut starter: Option<usize> = None;
     let mut last_cc = 0u8;
-    for &c in cps {
+    let mut len = 0;
+    for i in 0..cps.len() {
+        let c = cps[i];
         let cc = combining_class(c);
         if let Some(sp) = starter {
             // Not blocked: right after the starter, or every character
             // between them has a lower, non-zero class.
-            let adjacent = out.len() == sp + 1;
+            let adjacent = len == sp + 1;
             if adjacent || (last_cc != 0 && last_cc < cc) {
-                if let Some(p) = compose_pair(table, out[sp], c) {
-                    out[sp] = p;
+                if let Some(p) = compose_pair(table, cps[sp], c) {
+                    cps[sp] = p;
                     continue;
                 }
             }
         }
         if cc == 0 {
-            starter = Some(out.len());
+            starter = Some(len);
         }
         last_cc = cc;
-        out.push(c);
+        cps[len] = c;
+        len += 1;
     }
-    out
+    cps.truncate(len);
 }
 
 /// UTF-16 to code points; an unpaired surrogate stays itself.
-fn decode(s: &[u16]) -> Vec<u32> {
+fn decode(s: &[u16]) -> impl Iterator<Item = u32> + '_ {
     char::decode_utf16(s.iter().copied())
         .map(|r| r.map_or_else(|e| u32::from(e.unpaired_surrogate()), u32::from))
-        .collect()
 }
 
-/// Code points to UTF-16.
-fn encode(cps: &[u32]) -> Vec<u16> {
-    let mut out = Vec::with_capacity(cps.len());
+/// Appends code points as UTF-16.
+fn encode(cps: &[u32], out: &mut Vec<u16>) {
     for &c in cps {
         match char::from_u32(c) {
             Some(ch) => out.extend_from_slice(ch.encode_utf16(&mut [0; 2])),
@@ -201,21 +201,134 @@ fn encode(cps: &[u32]) -> Vec<u16> {
             None => out.push(u16::try_from(c).unwrap_or(0xFFFD)),
         }
     }
+}
+
+/// Code points as UTF-16.
+fn encoded(cps: &[u32]) -> Vec<u16> {
+    let mut out = Vec::with_capacity(cps.len());
+    encode(cps, &mut out);
     out
+}
+
+/// Appends the normalization of `s` by the full algorithm.
+fn normalize_all(form: Form, s: &[u16], cps: &mut Vec<u32>, out: &mut Vec<u16>) {
+    cps.clear();
+    for c in decode(s) {
+        decompose(form, c, cps);
+    }
+    reorder(cps);
+    if let Some(table) = form.compositions() {
+        compose(cps, table);
+    }
+    encode(cps, out);
+}
+
+/// A bit for each unit that is a character `form` leaves alone and that
+/// combines with nothing before it; `None` for the forms that map.
+fn plain(form: Form) -> Option<&'static [u64; 1024]> {
+    static PLAIN: [OnceLock<[u64; 1024]>; 4] = [const { OnceLock::new() }; 4];
+    let i = match form {
+        Form::Nfc => 0,
+        Form::Nfd => 1,
+        Form::Nfkc => 2,
+        Form::Nfkd => 3,
+        Form::NfkcCf | Form::Uts46 => return None,
+    };
+    Some(PLAIN[i].get_or_init(|| {
+        let mut bits = [u64::MAX; 1024];
+        let mut not = |from: u32, to: u32| {
+            for c in from..=to.min(0xFFFF) {
+                bits[(c >> 6) as usize] &= !(1 << (c & 63));
+            }
+        };
+        not(0xD800, 0xDFFF);
+        for &(c, _, _) in form.raw() {
+            not(c, c);
+        }
+        for &(from, to, cc) in data::CCC {
+            if cc != 0 {
+                not(from, to);
+            }
+        }
+        let Some(table) = form.compositions() else {
+            not(hangul::S_BASE, hangul::S_BASE + hangul::S_COUNT - 1);
+            return bits;
+        };
+        for &c in second_characters(form) {
+            not(c, c);
+        }
+        not(hangul::V_BASE, hangul::V_BASE + hangul::V_COUNT - 1);
+        not(hangul::T_BASE + 1, hangul::T_BASE + hangul::T_COUNT - 1);
+        // A composition is made again of what it's mapped to, unless a part
+        // of that is mapped further (`\u{1E9B}` in NFKC).
+        let (mut parts, mut canonical) = (Vec::new(), Vec::new());
+        for &(_, _, c) in table {
+            if c > 0xFFFF || combining_class(c) != 0 || combines_backward(form, c) {
+                continue;
+            }
+            if form == Form::Nfkc {
+                parts.clear();
+                canonical.clear();
+                decompose(form, c, &mut parts);
+                decompose(Form::Nfc, c, &mut canonical);
+                if parts != canonical {
+                    continue;
+                }
+            }
+            bits[(c >> 6) as usize] |= 1 << (c & 63);
+        }
+        bits
+    }))
+}
+
+fn is_plain(plain: &[u64; 1024], u: u16) -> bool {
+    plain[usize::from(u >> 6)] >> (u & 63) & 1 != 0
+}
+
+/// Whether all of `s` is as `form` has it, by a look at each character;
+/// `false` may be wrong.
+#[must_use]
+pub fn is_all_plain(form: Form, s: &[u16]) -> bool {
+    plain(form).is_some_and(|p| s.iter().all(|&u| is_plain(p, u)))
+}
+
+/// Appends `unorm2_normalize(form, s)`.
+pub fn normalize_into(form: Form, s: &[u16], out: &mut Vec<u16>) {
+    let mut cps = Vec::new();
+    let Some(plain) = plain(form) else {
+        normalize_all(form, s, &mut cps, out);
+        return;
+    };
+    let base = out.len();
+    let mut i = 0;
+    loop {
+        let from = i;
+        while i < s.len() && is_plain(plain, s[i]) {
+            i += 1;
+        }
+        out.extend_from_slice(&s[from..i]);
+        let mut from = i;
+        while i < s.len() && !is_plain(plain, s[i]) {
+            i += 1;
+        }
+        if from == i {
+            return;
+        }
+        // What is here may combine with the character before it.
+        if form.compositions().is_some() && out.len() > base {
+            out.pop();
+            from -= 1;
+        }
+        normalize_all(form, &s[from..i], &mut cps, out);
+    }
 }
 
 /// `unorm2_normalize(form, s)`.
 #[must_use]
 pub fn normalize(form: Form, s: &[u16]) -> Vec<u16> {
-    let mut cps = Vec::with_capacity(s.len());
-    for c in decode(s) {
-        decompose(form, c, &mut cps);
-    }
-    reorder(&mut cps);
-    match form.compositions() {
-        Some(table) => encode(&compose(&cps, table)),
-        None => encode(&cps),
-    }
+    let mut out = Vec::with_capacity(s.len() + 8);
+    normalize_into(form, s, &mut out);
+    out
 }
 
 /// Whether `c` combines with a character before it in `form` (its quick
@@ -286,7 +399,7 @@ fn own_composites(form: Form) -> &'static [u32] {
             .iter()
             .map(|&(_, _, c)| c)
             .filter(|&c| {
-                let one = encode(&[c]);
+                let one = encoded(&[c]);
                 combining_class(c) == 0
                     && !combines_backward(form, c)
                     && normalize(form, &one) == one
@@ -327,9 +440,9 @@ pub fn raw_decomposition(form: Form, c: u32) -> Option<Vec<u16>> {
         } else {
             [c - t, hangul::T_BASE + t]
         };
-        return Some(encode(&pair));
+        return Some(encoded(&pair));
     }
-    lookup(form.raw(), c).map(encode)
+    lookup(form.raw(), c).map(encoded)
 }
 
 #[cfg(test)]
@@ -363,6 +476,28 @@ mod tests {
                 ctx.extend_from_slice(&one);
                 ctx.push(u16::from(b'a'));
                 assert_eq!(normalize(form, &ctx), ctx, "{form:?} a U+{c:04X} a");
+            }
+        }
+    }
+
+    /// `normalize` agrees with the full algorithm on every unit, alone,
+    /// after and before a letter and a mark, and after a mark that combines.
+    #[test]
+    fn normalize_is_the_full_algorithm() {
+        for form in [Form::Nfc, Form::Nfd, Form::Nfkc, Form::Nfkd] {
+            for u in 0..=0xFFFFu16 {
+                let texts: [&[u16]; 5] = [
+                    &[u],
+                    &[0x6F, u, 0x6F],
+                    &[u, 0x301, u],
+                    &[0x6F, 0x308, u, 0x323, 0x61],
+                    &[0xAC00, u, 0x11A8, 0xD83D, 0xDE00, u],
+                ];
+                for text in texts {
+                    let mut all = Vec::new();
+                    normalize_all(form, text, &mut Vec::new(), &mut all);
+                    assert_eq!(normalize(form, text), all, "{form:?} {text:x?}");
+                }
             }
         }
     }
