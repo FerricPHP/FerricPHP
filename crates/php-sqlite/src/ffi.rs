@@ -2967,6 +2967,17 @@ impl Connection {
                 }
                 None
             }
+            Stmt::DropTable { tbl_name, .. } => {
+                let db = tbl_name.namespace.as_ref().map(|n| n.as_str());
+                if self.rules.vtab_meta(db, tbl_name.name.as_str()).is_some() {
+                    self.set_error(SQLITE_OK, None);
+                    return Some(
+                        self.prepare_internal("PRAGMA auto_vacuum=NONE")
+                            .map(|s| (Some(s), used)),
+                    );
+                }
+                None
+            }
             Stmt::Insert { tbl_name, .. } if is_dml => {
                 if self
                     .rules
@@ -3011,6 +3022,84 @@ impl Connection {
             }
             _ => None,
         }
+    }
+
+    /// Drops a supported virtual table (`fts3`, `fts4`, `fts5`, `rtree`,
+    /// `rtree_i32`) and all its shadow tables cleanly — including on reopened
+    /// connections where Turso's `op_vdestroy` lacks the in-memory `syms.vtabs`
+    /// entry. Returns `Ok(true)` if handled.
+    fn exec_vtab_drop(&self, sql: &[u8]) -> Result<bool, Failure> {
+        if !starts_with_keyword(sql, b"drop") {
+            return Ok(false);
+        }
+        use turso_core::ast::{Cmd, Stmt};
+        let Some(Ok(Cmd::Stmt(Stmt::DropTable { tbl_name, .. }))) =
+            turso_parser::parser::Parser::new(sql).next()
+        else {
+            return Ok(false);
+        };
+        let db = tbl_name.namespace.as_ref().map(|n| n.as_str());
+        let Some(meta) = self.rules.vtab_meta(db, tbl_name.name.as_str()) else {
+            return Ok(false);
+        };
+        let Some(conn) = self.engine() else {
+            return Err((SQLITE_MISUSE, None));
+        };
+        if conn.get_query_only() || (db.is_none() && self.is_readonly.get()) {
+            return Err((SQLITE_READONLY, None));
+        }
+        let saved_changes = conn.changes();
+        let resolved_db = db.map(|d| self.rules.attached_as(d).unwrap_or_else(|| d.to_string()));
+        let schema_tbl = match resolved_db.as_deref() {
+            Some(d) if d.eq_ignore_ascii_case("temp") => "sqlite_temp_schema".to_string(),
+            Some(d) => format!("{}.sqlite_schema", compat::quoted(d)),
+            None => "main.sqlite_schema".to_string(),
+        };
+        let prefix = resolved_db
+            .as_deref()
+            .map_or(String::new(), |d| format!("{}.", compat::quoted(d)));
+        let del_sql = format!(
+            "DELETE FROM {schema_tbl} WHERE type = 'table' AND lower(name) = lower(?)"
+        );
+        let alone = conn.get_auto_commit();
+        if alone {
+            self.transaction("BEGIN IMMEDIATE")
+                .map_err(|e| self.error_in(e, sql))?;
+        }
+        let mut res: Result<(), LimboError> = (|| {
+            conn.start_nested();
+            let step_res = (|| {
+                let mut stmt = conn.prepare_internal(&del_sql)?;
+                if let Some(i) = NonZero::new(1) {
+                    stmt.bind_at(i, tc::Value::build_text(meta.name.clone()))?;
+                }
+                while step_blocking(&mut stmt)? {}
+                for shadow in meta.shadow_table_names() {
+                    let drop_sql =
+                        format!("DROP TABLE IF EXISTS {prefix}{}", compat::quoted(&shadow));
+                    let mut ds = conn.prepare_internal(&drop_sql)?;
+                    while step_blocking(&mut ds)? {}
+                }
+                Ok(())
+            })();
+            conn.end_nested();
+            step_res
+        })();
+        if alone {
+            if res.is_ok() {
+                res = self.transaction("COMMIT");
+            } else {
+                let _ = self.transaction("ROLLBACK");
+            }
+        }
+        if let Err(e) = res {
+            conn.set_changes(saved_changes);
+            return Err(self.error_in(e, sql));
+        }
+        let _ = conn.force_reparse_schema_without_publish();
+        self.rules.drop_table_meta(&meta.name);
+        conn.set_changes(saved_changes);
+        Ok(true)
     }
 
     /// Executes `INSTEAD OF` triggers for an `INSERT`/`UPDATE`/`DELETE` on a view.
@@ -4543,18 +4632,22 @@ impl Connection {
                 return Err((rc, Some(self.errmsg())));
             }
             self.rules.clear_distinct_seen();
-            let mut done = match self.exec_incremental_vacuum(text) {
-                Some(Ok(_)) => Ok(false),
-                Some(Err(e)) => Err(e),
-                None => match self.exec_instead_of(text) {
-                    Ok(true) => Ok(false),
-                    Ok(false) => loop {
-                        match step_blocking(&mut stmt) {
-                            Ok(true) => {}
-                            done => break done.map_err(|e| self.error_in(e, text)),
-                        }
+            let mut done = match self.exec_vtab_drop(text) {
+                Ok(true) => Ok(false),
+                Err(e) => Err(e),
+                Ok(false) => match self.exec_incremental_vacuum(text) {
+                    Some(Ok(_)) => Ok(false),
+                    Some(Err(e)) => Err(e),
+                    None => match self.exec_instead_of(text) {
+                        Ok(true) => Ok(false),
+                        Ok(false) => loop {
+                            match step_blocking(&mut stmt) {
+                                Ok(true) => {}
+                                done => break done.map_err(|e| self.error_in(e, text)),
+                            }
+                        },
+                        Err(e) => Err(e),
                     },
-                    Err(e) => Err(e),
                 },
             };
             if done.is_ok() {
@@ -6377,6 +6470,21 @@ impl RawStatement {
             }
         }
         if self.state.get() == StepState::Ready {
+            match self.conn.exec_vtab_drop(self.text()) {
+                Ok(true) => {
+                    drop(guard);
+                    self.state.set(StepState::Halted);
+                    *self.result.borrow_mut() = LastError::default();
+                    self.conn.set_error(SQLITE_DONE, None);
+                    self.conn.settle();
+                    return SQLITE_DONE;
+                }
+                Err((code, message)) => {
+                    drop(guard);
+                    return self.failed(code, message);
+                }
+                Ok(false) => {}
+            }
             if let Some(iv) = self.conn.exec_incremental_vacuum(self.text()) {
                 drop(guard);
                 match iv {

@@ -700,6 +700,7 @@ mod php_sqlite_tests {
     mod open_basedir;
     mod pdo;
     mod pdo_parser;
+    mod regressions;
     mod sqlite3;
 
     // What still differs from C's SQLite, ignored until it is closed.
