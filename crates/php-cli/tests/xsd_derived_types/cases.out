@@ -1,0 +1,130 @@
+an extension goes on after its base
+  valid   <r id="1"><a>1</a><c/></r>
+  valid   <r id="1" more="true"><a>1</a><b/><d>2024-02-29</d><c/></r>
+  invalid <r id="1"><c/></r>
+    1871 Element 'c': This element is not expected. Expected is ( a ).
+  invalid <r id="1"><a>1</a></r>
+    1871 Element 'r': Missing child element(s). Expected is one of ( b, c, d ).
+  invalid <r id="1"><a>x</a><d>2023-02-29</d></r>
+    1824 Element 'a': 'x' is not a valid value of the atomic type 'xs:int'.
+    1824 Element 'd': '2023-02-29' is not a valid value of the atomic type 'xs:date'.
+  invalid <r id="1"><a>1</a><c/><c/><c/></r>
+    1871 Element 'c': This element is not expected.
+  invalid <r more="maybe" other=""><a>1</a><c/></r>
+    1824 Element 'r', attribute 'more': 'maybe' is not a valid value of the atomic type 'xs:boolean'.
+    1866 Element 'r', attribute 'other': The attribute 'other' is not allowed.
+    1868 Element 'r': The attribute 'id' is required but missing.
+  invalid <r id="1">text<a>1</a><c/></r>
+    1843 Element 'r': Character content other than whitespace is not allowed because the content type is 'element-only'.
+a restriction has its own content and inherits attributes
+  valid   <r id="1"><a>1</a></r>
+  invalid <r id="1"><a>1</a><b/></r>
+    1871 Element 'b': This element is not expected.
+  invalid <r id="1"><a>1000</a></r>
+    1824 Element 'a': '1000' is not a valid value of the atomic type 'xs:byte'.
+  invalid <r id="1" note=""><a>1</a></r>
+    1866 Element 'r', attribute 'note': The attribute 'note' is not allowed.
+  invalid <r><a>1</a></r>
+    1868 Element 'r': The attribute 'id' is required but missing.
+empty and mixed content
+  valid   <r><e x=""><i/></e><m>a<i/>b<j/>c</m><n x="" y=""/></r>
+  invalid <r><e/><m>a</m><n> </n><n><i/></n></r>
+    1871 Element 'e': Missing child element(s). Expected is ( i ).
+    1871 Element 'm': Missing child element(s). Expected is one of ( i, j ).
+    1841 Element 'n': Character content is not allowed, because the content type is empty.
+    1841 Element 'n': Element content is not allowed, because the content type is empty.
+  invalid <r><e>a<i/></e></r>
+    1843 Element 'e': Character content other than whitespace is not allowed because the content type is 'element-only'.
+simple content
+  valid   <r unit="p.a."> 1.50 </r>
+  invalid <r unit="p.a.">10</r>
+    1836 Element 'r': [facet 'maxExclusive'] The value '10' must be less than '10'.
+  invalid <r unit="p.a.">-1.25</r>
+    1838 Element 'r': [facet 'fractionDigits'] The value '-1.25' has more fractional digits than are allowed ('1').
+    1833 Element 'r': [facet 'minInclusive'] The value '-1.25' is less than the minimum value allowed ('0').
+  invalid <r unit="p a">1</r>
+    1824 Element 'r', attribute 'unit': 'p a' is not a valid value of the atomic type 'xs:NMTOKEN'.
+  invalid <r>many</r>
+    1868 Element 'r': The attribute 'unit' is required but missing.
+    1824 Element 'r': 'many' is not a valid value of the local atomic type.
+  invalid <r unit="x">1<b/></r>
+    1842 Element 'r': Element content is not allowed, because the content type is a simple type definition.
+attributes: groups, wildcards, fixed values
+  valid   <r><b version="1" lang="de-CH" kind="two" xmlns:x="urn:x" x:y=""/><c lang="en"/></r>
+  invalid <r><b version="1.1" lang="de_CH" kind="three" z=""/></r>
+    1824 Element 'b', attribute 'lang': 'de_CH' is not a valid value of the atomic type 'xs:language'.
+    1840 Element 'b', attribute 'kind': [facet 'enumeration'] The value 'three' is not an element of the set {'one', 'two'}.
+    1874 Element 'b', attribute 'version': The value '1.1' does not match the fixed value constraint '1.0'.
+    1867 Element 'b', attribute 'z': The attribute 'z' is not allowed.
+  invalid <r><c xmlns:x="urn:x" x:y="" version="1.00"/></r>
+    1866 Element 'c', attribute '{urn:x}y': The attribute '{urn:x}y' is not allowed.
+xsi:type, abstract types, xsi:nil
+  valid   <r><s xsi:type="Circle" radius="1"/></r>
+  invalid <r><s xsi:type="Circle"/></r>
+    1868 Element 's': The attribute 'radius' is required but missing.
+  invalid <r><s/></r>
+    1876 Element 's': The type definition is abstract.
+  invalid <r><s xsi:type="Dot"/></r>
+    1852 Element 's', attribute '{http://www.w3.org/2001/XMLSchema-instance}type': The type definition 'Dot', specified by xsi:type, is blocked or not validly derived from the type definition of the element declaration.
+    1876 Element 's': The type definition is abstract.
+  invalid <r><s xsi:type="Alien"/></r>
+    1852 Element 's', attribute '{http://www.w3.org/2001/XMLSchema-instance}type': The type definition 'Alien', specified by xsi:type, is blocked or not validly derived from the type definition of the element declaration.
+    1876 Element 's': The type definition is abstract.
+  invalid <r><s xsi:type="Nobody"/></r>
+    1851 Element 's', attribute '{http://www.w3.org/2001/XMLSchema-instance}type': The QName value 'Nobody' of the xsi:type attribute does not resolve to a type definition.
+    1876 Element 's': The type definition is abstract.
+  invalid <r xsi:nil="true"><s xsi:type="Circle" radius="1"/></r>
+    1847 Element 'r': The element is not 'nillable'.
+lists, unions, white space
+  valid   <r><l> 1  small 3 </l><u>
+ very   large </u></r>
+  invalid <r><l>1 big</l><u>0</u></r>
+    1826 Element 'l': 'big' is not a valid value of the union type 'Size'.
+    1825 Element 'l': '1 big' is not a valid value of the list type 'Sizes'.
+    1826 Element 'u': '0' is not a valid value of the union type 'Size'.
+a document of a wildcard
+  valid   <r><o><known>1</known></o></r>
+  invalid <r><o><known>x</known></o></r>
+    1824 Element 'known': 'x' is not a valid value of the atomic type 'xs:int'.
+  invalid <r><o><unknown><known>x</known></unknown></o></r>
+    1824 Element 'known': 'x' is not a valid value of the atomic type 'xs:int'.
+  invalid <r><w><unknown/><x xmlns="urn:x"/></w></r>
+    1845 Element '{urn:x}x': No matching global element declaration available, but demanded by the strict wildcard.
+an element that may not occur: a declaration here is not the same as a reference
+  valid   <r><choices><not/><b/><not/></choices></r>
+  invalid <r><choices><b/><ref/></choices></r>
+    1871 Element 'ref': This element is not expected.
+  valid   <r><sequence><b/></sequence><all><b/></all></r>
+  invalid <r><sequence><not/><b/></sequence></r>
+    1871 Element 'b': This element is not expected.
+  invalid <r><sequence/></r>
+    1871 Element 'sequence': Missing child element(s). Expected is one of ( not, b ).
+  invalid <r><all><not/><b/></all></r>
+    1871 Element 'not': This element is not expected. Expected is ( b ).
+a number too large to be read is the largest one
+  invalid <r><a/><a/></r>
+    1871 Element 'r': Missing child element(s). Expected is ( a ).
+a group with nothing in it is no content
+  valid   <r/>
+  invalid <r> <a/></r>
+    1841 Element 'r': Character content is not allowed, because the content type is empty.
+    1841 Element 'r': Element content is not allowed, because the content type is empty.
+a document made in memory, with more names than are remembered at a time
+  invalid as it was made
+    1867 Element 'e444', attribute '{urn:b}any': The attribute '{urn:b}any' is not allowed.
+    1824 Element 'e555', attribute 'a555': 'x' is not a valid value of the atomic type 'xs:int'.
+  invalid changed since
+    1867 Element 'e1', attribute 'b1': The attribute 'b1' is not allowed.
+    1867 Element 'e444', attribute '{urn:b}any': The attribute '{urn:b}any' is not allowed.
+    1824 Element 'e555', attribute 'a555': 'x' is not a valid value of the atomic type 'xs:int'.
+    1871 Element 'e0': This element is not expected.
+include, import and redefine
+  valid   <order xmlns="urn:main" id="7"><date xmlns="">2024-01-31</date><by><name>A</name><mail>a@b</mail></by><size>XL</size></order>
+  invalid <order xmlns="urn:main" id="0"><date xmlns="">31.1.2024</date><by><name>A</name></by><size>XXL</size><size>10</size></order>
+    1824 Element '{urn:main}order', attribute 'id': '0' is not a valid value of the atomic type 'xs:positiveInteger'.
+    1824 Element 'date': '31.1.2024' is not a valid value of the atomic type 'xs:date'.
+    1871 Element '{urn:main}by': Missing child element(s). Expected is ( {urn:main}mail ).
+    1832 Element '{urn:main}size': [facet 'maxLength'] The value has a length of '3'; this exceeds the allowed maximum length of '2'.
+    1839 Element '{urn:main}size': [facet 'pattern'] The value '10' is not accepted by the pattern '[SMLX]+'.
+default values are put in
+<r b="2" a="1"><e>text</e></r>

@@ -231,6 +231,7 @@ mod php_cli_tests {
     mod uninit_props;
     mod unset_variable_variable;
     mod user_stream_stat_warning;
+    mod xsd_derived_types;
     mod xsd_substitution_groups;
     mod xsl_copies;
     mod xsl_exslt;

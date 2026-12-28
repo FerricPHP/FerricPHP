@@ -174,6 +174,46 @@ pub(crate) fn dispatch_valid_errors(
     }
 }
 
+/// Dispatch a warning or an error about an element of a schema document.
+pub(crate) fn dispatch_parser_notice(
+    ctxt_addr: usize,
+    code: c_int,
+    is_error: bool,
+    file: Option<&str>,
+    line: c_int,
+    msg: &str,
+) {
+    let level = if is_error {
+        xmlErrorLevel::XML_ERR_ERROR
+    } else {
+        xmlErrorLevel::XML_ERR_WARNING
+    };
+    let file = file.and_then(|file| std::ffi::CString::new(file).ok());
+    // SAFETY: the file name lives until the call returns; the other pointers are NULL or, for the
+    // context, an address that is only looked up.
+    unsafe {
+        crate::libxml2::xml::errors::raise_ctxt_error(
+            None,
+            ptr::null_mut(),
+            None,
+            ptr::null_mut(),
+            ctxt_addr as *mut c_void,
+            ptr::null_mut(),
+            XML_FROM_SCHEMASP,
+            code,
+            level as c_int,
+            file.as_ref().map_or(ptr::null(), |file| file.as_ptr()),
+            line,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            0,
+            msg.as_bytes(),
+        );
+    }
+}
+
 /// Dispatch a single schema-parser error message through the thread-local error channel.
 pub(crate) fn dispatch_parser_error(ctxt_addr: usize, msg: &str) {
     let mut text = msg.as_bytes().to_vec();
