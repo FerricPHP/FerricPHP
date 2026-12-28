@@ -52,6 +52,7 @@ mod rewrite;
 mod sorter;
 pub mod sqlite3;
 mod texts;
+mod vtabs;
 
 pub use blob::BlobStream;
 pub use error::{Exception, ExceptionClass, PhpError};

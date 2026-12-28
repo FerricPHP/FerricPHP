@@ -11,8 +11,8 @@
 //! ([`preparing`]), or that runs one, by thread.
 
 use crate::compat::quoted;
-use crate::ffi::{call_function, CollationFunction, Overloads};
-use crate::{pragmas, rewrite, texts};
+use crate::ffi::{call_function, step_blocking, CollationFunction, Overloads};
+use crate::{pragmas, rewrite, texts, vtabs};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -68,6 +68,11 @@ pub(crate) struct Rules {
     without_rowid_tables: RefCell<std::collections::HashSet<String>>,
     /// `INSTEAD OF` triggers on views.
     instead_of_triggers: RefCell<Vec<InsteadOfTrigger>>,
+    /// Cached metadata for FTS3/FTS4/FTS5 and R*Tree virtual tables (by lowercase name).
+    vtabs: RefCell<HashMap<String, vtabs::VTabMeta>>,
+    /// Virtual tables dropped by the current `DROP TABLE` whose shadow tables
+    /// must be dropped once Turso drops the virtual table entry.
+    pending_vtab_drops: RefCell<Vec<(Option<String>, vtabs::VTabMeta)>>,
     /// `PRAGMA case_sensitive_like`.
     case_sensitive_like: Cell<bool>,
     /// Whether this connection counts in [`OTHER_LIKE`].
@@ -223,6 +228,99 @@ impl Rules {
             .retain(|(t, _), _| *t != key);
         self.unique_custom_cols.borrow_mut().remove(&key);
         self.without_rowid_tables.borrow_mut().remove(&key);
+        self.vtabs.borrow_mut().remove(&key);
+    }
+
+    pub fn register_vtab(&self, meta: vtabs::VTabMeta) {
+        self.vtabs
+            .borrow_mut()
+            .insert(meta.name.to_ascii_lowercase(), meta);
+    }
+
+    pub fn note_vtab_drop(&self, db: Option<&str>, table: &str) {
+        if let Some(meta) = self.vtab_meta(db, table) {
+            self.pending_vtab_drops
+                .borrow_mut()
+                .push((db.map(str::to_string), meta));
+        }
+    }
+
+    pub fn take_pending_vtab_drops(&self) -> Vec<(Option<String>, vtabs::VTabMeta)> {
+        std::mem::take(&mut *self.pending_vtab_drops.borrow_mut())
+    }
+
+    /// Looks up FTS3/FTS4/FTS5 or R*Tree virtual table metadata, lazily
+    /// inspecting `sqlite_schema` (read-only) if the table was created on an
+    /// earlier connection.
+    pub fn vtab_meta(&self, database: Option<&str>, name: &str) -> Option<vtabs::VTabMeta> {
+        let key = name.to_ascii_lowercase();
+        if let Some(meta) = self.vtabs.borrow().get(&key).cloned() {
+            return Some(meta);
+        }
+        if key.starts_with("pragma_")
+            || matches!(
+                key.as_str(),
+                "json_each"
+                    | "json_tree"
+                    | "dbstat"
+                    | "sqlite_stmt"
+                    | "sqlite_schema"
+                    | "sqlite_master"
+            )
+        {
+            return None;
+        }
+        let conn = self.conn.upgrade()?;
+        let db_resolved = database.map(|d| self.attached_as(d).unwrap_or_else(|| d.to_string()));
+        let found = find_all(&conn, db_resolved.as_deref(), |id, db_name| {
+            let is_vtab = conn.with_schema(id, |schema| {
+                matches!(
+                    schema.get_table(NamespaceId::ROOT, name).as_deref(),
+                    Some(Table::Virtual(_))
+                )
+            });
+            if is_vtab {
+                Some((id, db_name.to_string()))
+            } else {
+                None
+            }
+        })?;
+        let (db_id, db_name) = found;
+        let schema_tbl = if db_name.eq_ignore_ascii_case("temp") {
+            "sqlite_temp_schema".to_string()
+        } else {
+            format!("{}.sqlite_schema", quoted(&db_name))
+        };
+        let esc_name = name.replace('\'', "''");
+        let query = format!(
+            "SELECT sql FROM {schema_tbl} WHERE type = 'table' AND lower(name) = lower('{esc_name}')"
+        );
+        let mut sql = None;
+        if let Ok(mut stmt) = conn.prepare_internal(&query) {
+            if matches!(step_blocking(&mut stmt), Ok(true)) {
+                if let Some(row) = stmt.row() {
+                    if let tc::Value::Text(t) = row.get_value(0) {
+                        sql = Some(t.to_string());
+                    }
+                }
+            }
+        }
+        let sql = sql?;
+        let (_, tbl, module, args) = vtabs::parse_create_vtab_sql(&sql)?;
+        let engine = vtabs::VTabEngine::from_module(&module)?;
+        let backing_name = if engine.is_rtree() {
+            format!("{tbl}_rowid")
+        } else {
+            format!("{tbl}_content")
+        };
+        let existing_cols = conn.with_schema(db_id, |schema| {
+            schema
+                .get_btree_table(NamespaceId::ROOT, &backing_name)
+                .map(|t| column_names(t.columns()))
+        });
+        let meta = vtabs::VTabMeta::from_spec(&tbl, &module, &args, existing_cols)?;
+        self.vtabs.borrow_mut().insert(key, meta.clone());
+        Some(meta)
     }
 
     pub fn mark_without_rowid(&self, table: &str) {
@@ -606,9 +704,14 @@ const NOT_IN_SQLITE: [&str; 21] = [
 ];
 
 /// `sqlite3_compileoption_get()`: what holds for the engine and this crate.
-pub(crate) const COMPILE_OPTIONS: [&str; 5] = [
+pub(crate) const COMPILE_OPTIONS: [&str; 10] = [
     "ENABLE_COLUMN_METADATA",
+    "ENABLE_DBSTAT_VTAB",
+    "ENABLE_FTS3",
+    "ENABLE_FTS4",
+    "ENABLE_FTS5",
     "ENABLE_MATH_FUNCTIONS",
+    "ENABLE_RTREE",
     "ENABLE_UPDATE_DELETE_LIMIT",
     "OMIT_LOAD_EXTENSION",
     "THREADSAFE=1",
@@ -703,6 +806,18 @@ impl Dialect for PhpDialect {
         {
             return Ok(None);
         }
+        if name.eq_ignore_ascii_case("__ferric_fts_match") && arg_count >= 4 {
+            return Ok(Some(Func::Dialect("__ferric_fts_match".to_string())));
+        }
+        if name.eq_ignore_ascii_case("__ferric_fts_snippet") && arg_count >= 8 {
+            return Ok(Some(Func::Dialect("__ferric_fts_snippet".to_string())));
+        }
+        if name.eq_ignore_ascii_case("__ferric_fts_highlight") && arg_count >= 6 {
+            return Ok(Some(Func::Dialect("__ferric_fts_highlight".to_string())));
+        }
+        if name.eq_ignore_ascii_case("__ferric_fts_bm25") && arg_count >= 3 {
+            return Ok(Some(Func::Dialect("__ferric_fts_bm25".to_string())));
+        }
         let of_ours = match arg_count {
             1 => ["sqlite_compileoption_used", "sqlite_compileoption_get"]
                 .into_iter()
@@ -751,6 +866,10 @@ impl Dialect for PhpDialect {
         args: &[tc::Value],
     ) -> tc::Result<tc::Value> {
         match (name, args) {
+            ("__ferric_fts_match", args) => Ok(vtabs::eval_fts_match(args)),
+            ("__ferric_fts_snippet", args) => Ok(vtabs::eval_fts_snippet(args)),
+            ("__ferric_fts_highlight", args) => Ok(vtabs::eval_fts_highlight(args)),
+            ("__ferric_fts_bm25", args) => Ok(vtabs::eval_fts_bm25(args)),
             ("match", _) => Err(LimboError::SqlError(
                 "unable to use function MATCH in the requested context".to_string(),
             )),
@@ -924,7 +1043,8 @@ mod tests {
         assert!(compile_option_used("THREADSAFE"));
         assert!(compile_option_used("sqlite_threadsafe=1"));
         assert!(!compile_option_used("THREADS"));
-        assert!(!compile_option_used("ENABLE_FTS5"));
+        assert!(compile_option_used("ENABLE_FTS5"));
+        assert!(!compile_option_used("ENABLE_GEOPOLY"));
         assert!(COMPILE_OPTIONS.windows(2).all(|w| w[0] < w[1]));
     }
 }

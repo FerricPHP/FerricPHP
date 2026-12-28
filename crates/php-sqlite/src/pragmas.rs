@@ -128,7 +128,17 @@ const NAMES: [&str; 31] = [
     "writable_schema",
 ];
 
-const MODULES: [&str; 2] = ["json_each", "json_tree"];
+const MODULES: [&str; 9] = [
+    "dbstat",
+    "fts3",
+    "fts4",
+    "fts5",
+    "json_each",
+    "json_tree",
+    "rtree",
+    "rtree_i32",
+    "sqlite_stmt",
+];
 
 /// The columns of `pragma_NAME` (none if it isn't of this module).
 pub(crate) fn columns(name: &str) -> &'static [&'static str] {

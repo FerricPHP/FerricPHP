@@ -29,16 +29,11 @@ const INTERNAL: &str = "__turso_internal_";
 const AFTER_INTERNAL: &str = "__turso_internal`";
 
 /// The modules of `SQLite` the engine has not.
-const MISSING: [&str; 8] = [
-    "fts3",
-    "fts4",
-    "fts4aux",
-    "fts5",
-    "fts5vocab",
-    "geopoly",
-    "rtree",
-    "rtree_i32",
-];
+const MISSING: [&str; 3] = ["fts4aux", "fts5vocab", "geopoly"];
+
+/// Full-text and spatial modules implemented in [`crate::vtabs`] over shadow
+/// B-tree tables.
+const SUPPORTED_VTABS: [&str; 5] = ["fts3", "fts4", "fts5", "rtree", "rtree_i32"];
 
 /// Adds the tables of this module to those of a database.
 pub(crate) fn extend(mut options: tc::OpenOptions) -> tc::OpenOptions {
@@ -47,6 +42,9 @@ pub(crate) fn extend(mut options: tc::OpenOptions) -> tc::OpenOptions {
     }
     for name in MISSING {
         options = options.native_module(name, VTabKind::VirtualTable, MissingModule(name));
+    }
+    for name in SUPPORTED_VTABS {
+        options = options.native_module(name, VTabKind::VirtualTable, SupportedVTabModule(name));
     }
     options
 }
@@ -241,6 +239,66 @@ impl VirtualTable for MissingTable {
     /// Dropping the table alone would leave the tables it keeps its data in.
     fn destroy(&mut self) -> tc::Result<()> {
         Err(LimboError::SqlError(no_such_module(self.0)))
+    }
+}
+
+/// Virtual table registration for `fts3`, `fts4`, `fts5`, `rtree`, and
+/// `rtree_i32`. Storage and query execution are handled via shadow B-tree
+/// tables in [`crate::vtabs`]; registering the module lets `CREATE VIRTUAL
+/// TABLE`, `DROP TABLE`, and existing SQLite databases load cleanly without
+/// touching disk on open.
+#[derive(Debug)]
+struct SupportedVTabModule(&'static str);
+
+impl VirtualTableModule for SupportedVTabModule {
+    type Table = SupportedVTabTable;
+
+    fn schema(&self, args: &[tc::Value]) -> tc::Result<String> {
+        let raw_args: Vec<String> = (0..args.len())
+            .map(|i| text(args, i).trim().to_string())
+            .collect();
+        let meta = crate::vtabs::VTabMeta::from_spec("x", self.0, &raw_args, None)
+            .ok_or_else(|| LimboError::SqlError(no_such_module(self.0)))?;
+        if meta.engine.is_rtree() {
+            crate::vtabs::validate_rtree_columns(&meta.columns).map_err(LimboError::SqlError)?;
+        }
+        let columns: Vec<String> = meta.columns.iter().map(|n| quoted(n)).collect();
+        Ok(format!("CREATE TABLE x({})", columns.join(", ")))
+    }
+
+    fn create(&self, _args: &[tc::Value]) -> tc::Result<SupportedVTabTable> {
+        Ok(SupportedVTabTable)
+    }
+}
+
+#[derive(Debug)]
+struct SupportedVTabTable;
+
+impl VirtualTable for SupportedVTabTable {
+    type Cursor = SchemaCursor;
+
+    fn open(&self, conn: Arc<tc::Connection>) -> tc::Result<SchemaCursor> {
+        Ok(SchemaCursor {
+            conn,
+            rows: Vec::new(),
+            at: 0,
+        })
+    }
+
+    fn best_index(
+        &self,
+        constraints: &[ConstraintInfo],
+        _order_by: &[OrderByInfo],
+    ) -> Result<IndexInfo, ResultCode> {
+        Ok(every_row(constraints))
+    }
+
+    fn rename(&mut self, _name: &str) -> tc::Result<()> {
+        Ok(())
+    }
+
+    fn destroy(&mut self) -> tc::Result<()> {
+        Ok(())
     }
 }
 
@@ -1239,8 +1297,8 @@ mod tests {
             "CREATE TABLE t('it''s' int, x, UNIQUE (\"it's\", x), CHECK (x <> 'a''b'))"
         );
         assert_eq!(
-            run(&c, "create virtual table if not exists f using FTS5(a)").map(|(i, _)| i),
-            Some(Instead::Error("no such module: FTS5".to_string()))
+            run(&c, "create virtual table if not exists f using GEOPOLY(a)").map(|(i, _)| i),
+            Some(Instead::Error("no such module: GEOPOLY".to_string()))
         );
     }
 

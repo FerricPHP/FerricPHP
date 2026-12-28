@@ -693,6 +693,8 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
         }
         Stmt::DropTable { tbl_name, .. } => {
             if let Some(rules) = rules {
+                let db = tbl_name.namespace.as_ref().map(|n| n.as_str());
+                rules.note_vtab_drop(db, tbl_name.name.as_str());
                 rules.drop_table_meta(tbl_name.name.as_str());
             }
         }
@@ -804,6 +806,7 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
         rules.attached.set(true);
         return Ok(());
     }
+    crate::vtabs::rewrite_vtab_stmt(stmt, rules);
     let words = Words::of(sql.as_bytes());
     let has_col_coll = rules.has_column_collations();
     if has_col_coll {

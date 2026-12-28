@@ -79,9 +79,7 @@ gaps! {
     update_delete_limit,
     without_rowid_unique,
     without_rowid_foreign_keys,
-    #[ignore = "no FTS3 and FTS4"]
     full_text_search_3_4,
-    #[ignore = "no R*Tree"]
     rtree,
     dbstat,
     collation_in_schema,

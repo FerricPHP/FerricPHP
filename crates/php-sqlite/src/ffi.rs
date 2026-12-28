@@ -3393,6 +3393,64 @@ impl Connection {
         conn.set_changes(saved_changes);
     }
 
+    /// Creates or drops backing shadow tables for `fts3`, `fts4`, `fts5`,
+    /// `rtree`, and `rtree_i32` virtual tables right after `CREATE VIRTUAL
+    /// TABLE` or `DROP TABLE` succeeds.
+    fn sync_vtab_shadow(&self, sql: &[u8]) {
+        let Some(conn) = self.engine() else {
+            return;
+        };
+        if starts_with_keyword(sql, b"create") {
+            let text = String::from_utf8_lossy(sql);
+            if let Some((db, name, module, args)) = crate::vtabs::parse_create_vtab_sql(&text) {
+                if let Some(meta) = crate::vtabs::VTabMeta::from_spec(&name, &module, &args, None) {
+                    let saved_changes = conn.changes();
+                    let create_sql = meta.create_backing_sql(db.as_deref());
+                    let alone = conn.get_auto_commit();
+                    if !alone || self.transaction("BEGIN IMMEDIATE").is_ok() {
+                        conn.start_nested();
+                        if let Ok(mut stmt) = conn.prepare_internal(&create_sql) {
+                            while matches!(step_blocking(&mut stmt), Ok(true)) {}
+                        }
+                        conn.end_nested();
+                        if alone {
+                            let _ = self.transaction("COMMIT");
+                        }
+                    }
+                    conn.set_changes(saved_changes);
+                    self.rules.register_vtab(meta);
+                }
+            }
+        } else if starts_with_keyword(sql, b"drop") {
+            let drops = self.rules.take_pending_vtab_drops();
+            if drops.is_empty() {
+                return;
+            }
+            let saved_changes = conn.changes();
+            let alone = conn.get_auto_commit();
+            if !alone || self.transaction("BEGIN IMMEDIATE").is_ok() {
+                conn.start_nested();
+                for (db, meta) in drops {
+                    let prefix = db
+                        .as_deref()
+                        .map_or(String::new(), |d| format!("{}.", compat::quoted(d)));
+                    for shadow in meta.shadow_table_names() {
+                        let drop_sql =
+                            format!("DROP TABLE IF EXISTS {prefix}{}", compat::quoted(&shadow));
+                        if let Ok(mut stmt) = conn.prepare_internal(&drop_sql) {
+                            while matches!(step_blocking(&mut stmt), Ok(true)) {}
+                        }
+                    }
+                }
+                conn.end_nested();
+                if alone {
+                    let _ = self.transaction("COMMIT");
+                }
+            }
+            conn.set_changes(saved_changes);
+        }
+    }
+
     fn fetch_table_rows(&self, table: &str, col_names: &[String]) -> HashMap<i64, Vec<tc::Value>> {
         let mut map = HashMap::new();
         let Some(conn) = self.engine() else {
@@ -4501,6 +4559,7 @@ impl Connection {
             }
             if done.is_ok() {
                 self.cleanup_autoincrement_backing(text);
+                self.sync_vtab_shadow(text);
             }
             if let Err((rc, message)) = done {
                 self.set_error(rc, message);
@@ -6402,6 +6461,7 @@ impl RawStatement {
         }
         if matches!(res, Ok(false)) {
             self.conn.cleanup_autoincrement_backing(self.text());
+            self.conn.sync_vtab_shadow(self.text());
             if self.holds_read.replace(false) {
                 self.conn.remove_rollback_reader();
             }

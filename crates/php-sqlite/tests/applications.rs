@@ -50,6 +50,5 @@ applications! {
     schema_text,
     without_rowid,
     instead_of_trigger,
-    #[ignore = "the engine has no FTS5 (turso#12507)"]
     full_text_search,
 }
