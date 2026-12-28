@@ -20,6 +20,7 @@
 //! (`SSL_R_NO_PROTOCOLS_AVAILABLE`).
 
 pub mod provider;
+pub mod psk;
 pub mod session;
 pub mod verify;
 
@@ -39,6 +40,7 @@ use rustls::{
     ServerConnection,
 };
 
+pub use psk::{PskClientCb, PskSecret, PskServerCb};
 pub use session::{RtlsSession, ServerCacheMode, SessionGetCb, SessionNewCb, StreamIdFn};
 pub use verify::{Trust, TrustStore, VerifySettings};
 
@@ -181,6 +183,8 @@ pub struct ClientOptions {
     pub on_new_session: Option<SessionNewCb>,
     /// Enable TLS 1.3 early data (0-RTT) when resuming a session that permits it (`early_data`).
     pub enable_early_data: bool,
+    /// Client external PSK callback (`psk_client_cb`).
+    pub psk_client: Option<PskClientCb>,
 }
 
 impl std::fmt::Debug for ClientOptions {
@@ -192,6 +196,7 @@ impl std::fmt::Debug for ClientOptions {
             .field("has_session_data", &self.session_data.is_some())
             .field("has_on_new_session", &self.on_new_session.is_some())
             .field("enable_early_data", &self.enable_early_data)
+            .field("has_psk_client", &self.psk_client.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -203,6 +208,9 @@ pub struct ClientCtx {
     verifier: Arc<verify::ServerVerifier>,
     /// The error every handshake fails with: no protocol version left.
     refuse: Option<u64>,
+    psk_client: Option<PskClientCb>,
+    tls12: bool,
+    tls13: bool,
 }
 
 impl std::fmt::Debug for ClientCtx {
@@ -269,6 +277,9 @@ impl ClientCtx {
             config: Arc::new(config),
             verifier,
             refuse,
+            psk_client: opts.psk_client,
+            tls12: opts.tls12,
+            tls13: opts.tls13,
         })
     }
 
@@ -343,9 +354,24 @@ impl PeerVerifier {
     }
 }
 
+/// Underlying TLS engine of a [`Stream`].
+enum ConnKind {
+    Rustls(Connection),
+    Psk(Box<psk::PskConn>),
+}
+
+impl ConnKind {
+    fn is_handshaking(&self) -> bool {
+        match self {
+            ConnKind::Rustls(c) => c.is_handshaking(),
+            ConnKind::Psk(p) => p.is_handshaking(),
+        }
+    }
+}
+
 /// A TLS connection over a non-blocking socket (`SSL` with its socket BIO).
 pub struct Stream {
-    conn: Connection,
+    conn: ConnKind,
     sock: TcpStream,
     /// The peer certificate verifier for this connection.
     verifier: Option<PeerVerifier>,
@@ -387,9 +413,27 @@ impl Stream {
         sni: Option<&str>,
         sock: TcpStream,
     ) -> Result<Stream, TcpStream> {
+        if let Some(cb) = &ctx.psk_client {
+            return Ok(Stream {
+                conn: ConnKind::Psk(Box::new(psk::PskConn::client(
+                    cb.clone(),
+                    ctx.tls12,
+                    ctx.tls13,
+                ))),
+                sock,
+                verifier: None,
+                unsent: None,
+                failed: ctx.refused().map(|e| (e.code, e.errors)),
+                shut: false,
+                early_data_enabled: false,
+                early_attempted: false,
+                early_accepted: false,
+                early_offset: 0,
+            });
+        }
         match ClientConnection::new(ctx.config.clone(), server_name(sni)) {
             Ok(conn) => Ok(Stream {
-                conn: Connection::Client(conn),
+                conn: ConnKind::Rustls(Connection::Client(conn)),
                 sock,
                 verifier: Some(PeerVerifier::Server(ctx.verifier.clone())),
                 unsent: None,
@@ -410,9 +454,27 @@ impl Stream {
     ///
     /// The socket back when rustls refuses the connection.
     pub fn server(ctx: &ServerCtx, sock: TcpStream) -> Result<Stream, TcpStream> {
+        if let Some(cb) = &ctx.psk_server {
+            return Ok(Stream {
+                conn: ConnKind::Psk(Box::new(psk::PskConn::server(
+                    cb.clone(),
+                    ctx.tls12,
+                    ctx.tls13,
+                ))),
+                sock,
+                verifier: None,
+                unsent: None,
+                failed: ctx.refuse.map(|e| (Code::Ssl, vec![e])),
+                shut: false,
+                early_data_enabled: false,
+                early_attempted: false,
+                early_accepted: false,
+                early_offset: 0,
+            });
+        }
         match ServerConnection::new(ctx.config.clone()) {
             Ok(conn) => Ok(Stream {
-                conn: Connection::Server(conn),
+                conn: ConnKind::Rustls(Connection::Server(conn)),
                 sock,
                 verifier: ctx.verifier.clone().map(PeerVerifier::Client),
                 unsent: None,
@@ -463,8 +525,11 @@ impl Stream {
     /// Sends what rustls has queued; `Ok(false)` when the socket would
     /// block first.
     fn flush(&mut self) -> io::Result<bool> {
-        while self.conn.wants_write() {
-            match self.conn.write_tls(&mut self.sock) {
+        let ConnKind::Rustls(conn) = &mut self.conn else {
+            return Ok(true);
+        };
+        while conn.wants_write() {
+            match conn.write_tls(&mut self.sock) {
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -476,9 +541,12 @@ impl Stream {
 
     /// Reads one batch of records and processes them: `Ok(false)` at EOF.
     fn fill(&mut self) -> Result<bool, Error> {
-        let is_tls12_server_traffic = !self.conn.is_handshaking()
-            && matches!(self.conn, Connection::Server(_))
-            && self.conn.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_2);
+        let ConnKind::Rustls(conn) = &mut self.conn else {
+            return Ok(false);
+        };
+        let is_tls12_server_traffic = !conn.is_handshaking()
+            && matches!(conn, Connection::Server(_))
+            && conn.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_2);
         let saw_handshake_record = if is_tls12_server_traffic {
             let mut b = [0u8; 1];
             matches!(self.sock.peek(&mut b), Ok(1) if b[0] == 0x16)
@@ -486,7 +554,7 @@ impl Stream {
             false
         };
         loop {
-            match self.conn.read_tls(&mut self.sock) {
+            match conn.read_tls(&mut self.sock) {
                 Ok(0) => return Ok(false),
                 Ok(_) => break,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -496,8 +564,8 @@ impl Stream {
                 Err(e) => return Err(Error::io(e)),
             }
         }
-        let had_write = self.conn.wants_write();
-        if let Err(e) = self.conn.process_new_packets() {
+        let had_write = conn.wants_write();
+        if let Err(e) = conn.process_new_packets() {
             if is_tls12_server_traffic
                 && (saw_handshake_record
                     || matches!(
@@ -514,7 +582,7 @@ impl Stream {
             }
             return Err(self.fail(&e));
         }
-        if saw_handshake_record && !had_write && self.conn.wants_write() {
+        if saw_handshake_record && !had_write && conn.wants_write() {
             return Err(Error::code(Code::Renegotiation));
         }
         Ok(true)
@@ -544,12 +612,15 @@ impl Stream {
         if let Some(e) = self.failed() {
             return Err(e);
         }
+        if let ConnKind::Psk(psk) = &mut self.conn {
+            return psk.connect(&mut self.sock);
+        }
         // Client 0-RTT: queue early data right after ClientHello (before waiting
         // for ServerHello), flushing incrementally so large payloads don't stall.
         if let Some(payload) = early_send {
             while self.early_offset < payload.len() {
                 let wrote = match &mut self.conn {
-                    Connection::Client(cc) => match cc.early_data() {
+                    ConnKind::Rustls(Connection::Client(cc)) => match cc.early_data() {
                         Some(mut ed) => {
                             self.early_attempted = true;
                             let end = (self.early_offset + 16_384).min(payload.len());
@@ -560,7 +631,7 @@ impl Stream {
                             break;
                         }
                     },
-                    Connection::Server(_) => break,
+                    _ => break,
                 };
                 if wrote == 0 {
                     self.early_offset = payload.len();
@@ -582,7 +653,7 @@ impl Stream {
             }
             if !self.conn.is_handshaking() {
                 self.drain_server_early_data(&mut on_early_data);
-                if let Connection::Client(cc) = &self.conn {
+                if let ConnKind::Rustls(Connection::Client(cc)) = &self.conn {
                     if self.early_attempted {
                         self.early_accepted = cc.is_early_data_accepted();
                     }
@@ -598,7 +669,7 @@ impl Stream {
     }
 
     fn drain_server_early_data(&mut self, on_early_data: &mut Option<&mut dyn FnMut(&[u8])>) {
-        if let Connection::Server(sc) = &mut self.conn {
+        if let ConnKind::Rustls(Connection::Server(sc)) = &mut self.conn {
             if let Some(mut ed) = sc.early_data() {
                 self.early_accepted = true;
                 let mut buf = [0u8; 16_384];
@@ -620,16 +691,21 @@ impl Stream {
     #[must_use]
     pub fn early_data_status(&self) -> Option<&'static str> {
         match &self.conn {
-            Connection::Server(_) => self.early_data_enabled.then_some(if self.early_accepted {
-                "accepted"
-            } else {
-                "not_sent"
-            }),
-            Connection::Client(_) => self.early_attempted.then_some(if self.early_accepted {
-                "accepted"
-            } else {
-                "rejected"
-            }),
+            ConnKind::Rustls(Connection::Server(_)) => {
+                self.early_data_enabled.then_some(if self.early_accepted {
+                    "accepted"
+                } else {
+                    "not_sent"
+                })
+            }
+            ConnKind::Rustls(Connection::Client(_)) => {
+                self.early_attempted.then_some(if self.early_accepted {
+                    "accepted"
+                } else {
+                    "rejected"
+                })
+            }
+            ConnKind::Psk(_) => None,
         }
     }
 
@@ -642,8 +718,15 @@ impl Stream {
         if let Some(e) = self.failed() {
             return Err(e);
         }
+        if let ConnKind::Psk(psk) = &mut self.conn {
+            return psk.read(&mut self.sock, buf);
+        }
         loop {
-            match self.conn.reader().read(buf) {
+            let read_res = match &mut self.conn {
+                ConnKind::Rustls(c) => c.reader().read(buf),
+                ConnKind::Psk(_) => unreachable!(),
+            };
+            match read_res {
                 Ok(0) if !buf.is_empty() => return Err(Error::code(Code::ZeroReturn)),
                 Ok(n) => return Ok(n),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
@@ -658,7 +741,11 @@ impl Stream {
             let _ = self.flush();
             if !more? {
                 // EOF: the reader reports it (UnexpectedEof or a close).
-                if let Ok(0) | Err(_) = self.conn.reader().read(buf) {
+                let eof_res = match &mut self.conn {
+                    ConnKind::Rustls(c) => c.reader().read(buf),
+                    ConnKind::Psk(_) => unreachable!(),
+                };
+                if let Ok(0) | Err(_) = eof_res {
                     return Err(Error::code(Code::ZeroReturn));
                 }
             }
@@ -671,11 +758,20 @@ impl Stream {
         if self.failed.is_some() {
             return false;
         }
+        if let ConnKind::Psk(psk) = &mut self.conn {
+            return psk.alive(&mut self.sock);
+        }
         loop {
-            match std::io::BufRead::fill_buf(&mut self.conn.reader()) {
-                Ok(b) if !b.is_empty() => return true,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Ok(_) | Err(_) => return false,
+            let status = match &mut self.conn {
+                ConnKind::Rustls(c) => match std::io::BufRead::fill_buf(&mut c.reader()) {
+                    Ok(b) if !b.is_empty() => Some(true),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
+                    Ok(_) | Err(_) => Some(false),
+                },
+                ConnKind::Psk(_) => unreachable!(),
+            };
+            if let Some(alive) = status {
+                return alive;
             }
             match self.fill() {
                 Ok(true) => {}
@@ -687,7 +783,12 @@ impl Stream {
 
     /// `SSL_pending`: decrypted bytes not yet read.
     pub fn pending(&mut self) -> usize {
-        std::io::BufRead::fill_buf(&mut self.conn.reader()).map_or(0, <[u8]>::len)
+        match &mut self.conn {
+            ConnKind::Rustls(c) => {
+                std::io::BufRead::fill_buf(&mut c.reader()).map_or(0, <[u8]>::len)
+            }
+            ConnKind::Psk(p) => p.pending(),
+        }
     }
 
     /// `SSL_write` of all of `buf` (no `SSL_MODE_ENABLE_PARTIAL_WRITE`).
@@ -700,9 +801,16 @@ impl Stream {
         if let Some(e) = self.failed() {
             return Err(e);
         }
+        if let ConnKind::Psk(psk) = &mut self.conn {
+            return psk.write(&mut self.sock, buf);
+        }
         let mut n = self.unsent.take().unwrap_or(0).min(buf.len());
         while n < buf.len() {
-            match self.conn.writer().write(&buf[n..]) {
+            let write_res = match &mut self.conn {
+                ConnKind::Rustls(c) => c.writer().write(&buf[n..]),
+                ConnKind::Psk(_) => unreachable!(),
+            };
+            match write_res {
                 // rustls' buffer is full: send, then go on.
                 Ok(0) => match self.flush() {
                     Ok(true) => {}
@@ -731,18 +839,26 @@ impl Stream {
     pub fn shutdown(&mut self) {
         if !self.shut && self.failed.is_none() {
             self.shut = true;
-            self.conn.send_close_notify();
-            let _ = self.flush();
+            match &mut self.conn {
+                ConnKind::Rustls(c) => {
+                    c.send_close_notify();
+                    let _ = self.flush();
+                }
+                ConnKind::Psk(p) => p.shutdown(&mut self.sock),
+            }
         }
     }
 
     /// `SSL_get_version`.
     #[must_use]
     pub fn version_str(&self) -> &'static str {
-        match self.conn.protocol_version() {
-            Some(rustls::ProtocolVersion::TLSv1_3) => "TLSv1.3",
-            Some(rustls::ProtocolVersion::TLSv1_2) => "TLSv1.2",
-            _ => "unknown",
+        match &self.conn {
+            ConnKind::Rustls(c) => match c.protocol_version() {
+                Some(rustls::ProtocolVersion::TLSv1_3) => "TLSv1.3",
+                Some(rustls::ProtocolVersion::TLSv1_2) => "TLSv1.2",
+                _ => "unknown",
+            },
+            ConnKind::Psk(p) => p.version_str(),
         }
     }
 
@@ -750,25 +866,36 @@ impl Stream {
     /// `SSL_CIPHER_get_version` of the current cipher.
     #[must_use]
     pub fn cipher(&self) -> Option<(&'static str, i32, &'static str)> {
-        let s = self.conn.negotiated_cipher_suite()?;
-        let (name, bits) = provider::suite_info(s.suite())?;
-        let version = match s {
-            rustls::SupportedCipherSuite::Tls13(_) => "TLSv1.3",
-            rustls::SupportedCipherSuite::Tls12(_) => "TLSv1.2",
-        };
-        Some((name, bits, version))
+        match &self.conn {
+            ConnKind::Rustls(c) => {
+                let s = c.negotiated_cipher_suite()?;
+                let (name, bits) = provider::suite_info(s.suite())?;
+                let version = match s {
+                    rustls::SupportedCipherSuite::Tls13(_) => "TLSv1.3",
+                    rustls::SupportedCipherSuite::Tls12(_) => "TLSv1.2",
+                };
+                Some((name, bits, version))
+            }
+            ConnKind::Psk(p) => p.cipher(),
+        }
     }
 
     /// `SSL_session_reused`.
     #[must_use]
     pub fn session_reused(&self) -> bool {
-        self.conn.handshake_kind() == Some(rustls::HandshakeKind::Resumed)
+        match &self.conn {
+            ConnKind::Rustls(c) => c.handshake_kind() == Some(rustls::HandshakeKind::Resumed),
+            ConnKind::Psk(_) => false,
+        }
     }
 
     /// `SSL_get0_alpn_selected`.
     #[must_use]
     pub fn alpn(&self) -> Option<&[u8]> {
-        self.conn.alpn_protocol()
+        match &self.conn {
+            ConnKind::Rustls(c) => c.alpn_protocol(),
+            ConnKind::Psk(_) => None,
+        }
     }
 
     /// The peer's certificates as sent, the leaf first
@@ -776,13 +903,16 @@ impl Stream {
     /// that failed once they came.
     #[must_use]
     pub fn peer_chain(&self) -> Vec<Vec<u8>> {
-        match self.conn.peer_certificates() {
-            Some(c) => c.iter().map(|d| d.as_ref().to_vec()).collect(),
-            None => self
-                .verifier
-                .as_ref()
-                .map(PeerVerifier::last_chain)
-                .unwrap_or_default(),
+        match &self.conn {
+            ConnKind::Rustls(c) => match c.peer_certificates() {
+                Some(chain) => chain.iter().map(|d| d.as_ref().to_vec()).collect(),
+                None => self
+                    .verifier
+                    .as_ref()
+                    .map(PeerVerifier::last_chain)
+                    .unwrap_or_default(),
+            },
+            ConnKind::Psk(_) => Vec::new(),
         }
     }
 
@@ -918,7 +1048,7 @@ impl<S: Read + Write> Write for Blocking<S> {
 }
 
 /// What a server context needs.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct ServerOptions {
     /// The ALPN protocols, in the server's order of preference.
     pub alpn: Vec<Vec<u8>>,
@@ -944,6 +1074,22 @@ pub struct ServerOptions {
     pub num_tickets: Option<usize>,
     /// Maximum TLS 1.3 early data size (`max_early_data`); 0 disables 0-RTT.
     pub max_early_data_size: u32,
+    /// Server external PSK callback (`psk_server_cb`).
+    pub psk_server: Option<PskServerCb>,
+}
+
+impl std::fmt::Debug for ServerOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerOptions")
+            .field("alpn", &self.alpn)
+            .field("tls12", &self.tls12)
+            .field("tls13", &self.tls13)
+            .field("server_order", &self.server_order)
+            .field("num_tickets", &self.num_tickets)
+            .field("max_early_data_size", &self.max_early_data_size)
+            .field("has_psk_server", &self.psk_server.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// A server TLS context (`SSL_CTX`).
@@ -952,6 +1098,9 @@ pub struct ServerCtx {
     verifier: Option<Arc<verify::ClientVerifier>>,
     refuse: Option<u64>,
     early_data_enabled: bool,
+    psk_server: Option<PskServerCb>,
+    tls12: bool,
+    tls13: bool,
 }
 
 impl std::fmt::Debug for ServerCtx {
@@ -1068,6 +1217,9 @@ impl ServerCtx {
             verifier,
             refuse,
             early_data_enabled: opts.max_early_data_size > 0,
+            psk_server: opts.psk_server,
+            tls12: opts.tls12,
+            tls13: opts.tls13,
         })
     }
 }

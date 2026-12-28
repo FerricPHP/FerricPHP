@@ -381,7 +381,6 @@ enum HsState {
         transcript: Vec<u8>,
     },
     ClientTls13WaitServerHello {
-        psk: Vec<u8>,
         early_secret: [u8; 32],
         x25519_priv: StaticSecret,
         transcript: Vec<u8>,
@@ -702,7 +701,6 @@ impl PskConn {
 
             self.queue_record(CT_HANDSHAKE, &msg);
             self.state = HsState::ClientTls13WaitServerHello {
-                psk: secret.psk,
                 early_secret,
                 x25519_priv,
                 transcript: msg,
@@ -970,7 +968,6 @@ impl PskConn {
             // ---------------- Client TLS 1.3 ----------------
             (
                 HsState::ClientTls13WaitServerHello {
-                    psk: _,
                     early_secret,
                     x25519_priv,
                     mut transcript,

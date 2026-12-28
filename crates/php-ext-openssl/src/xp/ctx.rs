@@ -338,13 +338,13 @@ pub(crate) fn rtls_client(
     let Ok(cert) = rtls_local_cert(vm, opts)? else {
         return Ok(ClientTls::Failed);
     };
-    // Sessions, PSK (validation only on rustls), and early data.
+    // Sessions, PSK, and early data.
     let Some(sess_setup) = super::sess::setup_rtls_client(vm, opts, persistent)? else {
         return Ok(ClientTls::Failed);
     };
-    if !super::psk::check(vm, opts, "psk_client_cb", persistent) {
+    let Ok(psk_client) = super::psk::setup_rtls_client(vm, opts, persistent) else {
         return Ok(ClientTls::Failed);
-    }
+    };
     let Ok(early_send) = super::early::client_payload(vm, opts) else {
         return Ok(ClientTls::Failed);
     };
@@ -357,6 +357,7 @@ pub(crate) fn rtls_client(
         session_data: sess_setup.session_data,
         on_new_session: sess_setup.on_new_session,
         enable_early_data: early_send.is_some(),
+        psk_client,
     });
     let Some(ctx) = ctx else {
         warn(Code::CreateFailed, "SSL context creation failure");
@@ -963,6 +964,7 @@ pub(crate) fn rtls_server(
     let mut session_cache = rtls::ServerCacheMode::Default;
     let mut max_early_data_size = 0u32;
     let mut early_cb_id = None;
+    let mut psk_server = None;
     if opts.has_context() {
         let Some((max_ed, cb_id)) = super::early::setup_rtls_server(vm, opts, persistent)? else {
             return Ok(ServerTls::Failed);
@@ -980,9 +982,10 @@ pub(crate) fn rtls_server(
             return Ok(ServerTls::Failed);
         };
         session_cache = cache_mode;
-        if !super::psk::check(vm, opts, "psk_server_cb", persistent) {
+        let Ok(psk_cb) = super::psk::setup_rtls_server(vm, opts, persistent) else {
             return Ok(ServerTls::Failed);
-        }
+        };
+        psk_server = psk_cb;
         if opts.get("rsa_key_size").is_some() {
             warn(
                 Code::Generic,
@@ -1027,6 +1030,7 @@ pub(crate) fn rtls_server(
         session_cache,
         num_tickets,
         max_early_data_size,
+        psk_server,
     });
     let Some(ctx) = ctx else {
         warn(Code::CreateFailed, "SSL context creation failure");

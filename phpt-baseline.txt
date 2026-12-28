@@ -2,22 +2,15 @@
 # The full in-scope run of 19 Dec 2026 against php-src f94e9ce7460 (master of 18 Dec 2026)
 # had no failures; recorded in 19-DEC-2026.full-test-run.log.
 # TLS on rustls (28 Dec 2026, TODO.md §F row 15): SNI_server_certs, mTLS client/server
-# certs, server/client session resumption, TLS 1.3 early data (0-RTT), and TLS 1.2
-# renegotiation rate-limiting are implemented; 17 ext/openssl tests remain:
-# TLS 1.0/1.1 (10) and external TLS PSK ciphersuites (7).
+# certs, server/client session resumption, TLS 1.3 early data (0-RTT), TLS 1.2
+# renegotiation rate-limiting, and TLS 1.2/1.3 PSK are implemented; 10 ext/openssl
+# tests remain (TLS 1.0/1.1).
 ext/openssl/tests/session_meta_capture.phpt
 ext/openssl/tests/stream_crypto_flags_001.phpt
 ext/openssl/tests/stream_crypto_flags_002.phpt
 ext/openssl/tests/stream_crypto_flags_003.phpt
 ext/openssl/tests/stream_crypto_flags_004.phpt
 ext/openssl/tests/tls_min_v1.0_max_v1.1_wrapper.phpt
-ext/openssl/tests/tls_psk_callback_throws_exception_mode.phpt
-ext/openssl/tests/tls_psk_callback_wrong_type.phpt
-ext/openssl/tests/tls_psk_client_callback_throws.phpt
-ext/openssl/tests/tls_psk_client_no_identity.phpt
-ext/openssl/tests/tls_psk_oversized_identity.phpt
-ext/openssl/tests/tls_psk_tls12_basic.phpt
-ext/openssl/tests/tls_psk_tls13_basic.phpt
 ext/openssl/tests/tls_wrapper.phpt
 ext/openssl/tests/tls_wrapper_with_tls_v1.3.phpt
 ext/openssl/tests/tlsv1.0_wrapper.phpt
