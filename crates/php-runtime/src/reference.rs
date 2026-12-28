@@ -160,8 +160,10 @@ impl PhpRef {
     }
 
     /// [`borrow`](Self::borrow), or `None` where a debug build would panic
-    /// (the value is borrowed writable). A release build does not track
-    /// borrows and always succeeds.
+    /// (the value is borrowed writable). Only debug builds track borrows: a
+    /// release build always gets `Some`, so this must never decide anything
+    /// a program sees. To find out whether a value is the one in use, compare
+    /// the references ([`ptr_eq`](Self::ptr_eq)).
     #[inline(always)]
     #[must_use]
     pub fn try_borrow(&self) -> Option<RefBorrow<'_>> {
@@ -173,8 +175,8 @@ impl PhpRef {
     }
 
     /// [`borrow_mut`](Self::borrow_mut), or `None` where a debug build would
-    /// panic (the value is borrowed). A release build does not track borrows
-    /// and always succeeds.
+    /// panic (the value is borrowed). As with [`try_borrow`](Self::try_borrow),
+    /// a release build always gets `Some`: never a question to ask.
     #[inline(always)]
     #[must_use]
     pub fn try_borrow_mut(&self) -> Option<RefBorrowMut<'_>> {

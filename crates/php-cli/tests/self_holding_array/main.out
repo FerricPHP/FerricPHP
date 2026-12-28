@@ -1,0 +1,29 @@
+append: 2000 freed
+append through a variable: 2000 freed
+index: 2000 freed
+key: 2000 freed
+coalesce: 2000 freed
+of null: 2000 freed
+twenty elements: 2000 freed
+element: 2000 freed
+element, set to null: 2000 freed
+element, passed by reference: 2000 freed
+property: 2000 freed
+typed property: 2000 freed
+static property: 2000 freed
+int(2)
+array(1) {
+  ["k"]=>
+  *RECURSION*
+}
+[1,[2]]
+int(2)
+32
+
+Warning: Only the first byte will be assigned to the string offset in main.php on line 51
+string(3) "aba"
+string(4) "z  z"
+Cannot assign an empty string to a string offset
+
+Warning: Only the first byte will be assigned to the string offset in main.php on line 57
+string(3) "axc"
