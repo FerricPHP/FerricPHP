@@ -76,3 +76,58 @@ fn transliterator_matches_php() {
     }
     c.finish("transliterator");
 }
+
+fn shown(t: &php_intl::Result<Transliterator>) -> String {
+    match t {
+        Ok(t) => V::Str(t.id().to_owned()).show(),
+        Err(e) => err_name(e),
+    }
+}
+
+/// ICU's syntax of ids, and the ids and sets in rules.
+#[test]
+fn transliterator_ids_match_php() {
+    let mut c = Checker::default();
+    let mut text = Vec::new();
+    for row in load("transliterator_ids") {
+        let ctx = || row.iter().map(V::show).collect::<Vec<_>>().join(" | ");
+        if row[0].s() == "text" {
+            text = row[1].b().to_vec();
+            continue;
+        }
+        let (source, dir) = (row[1].s().as_bytes(), row[2].i());
+        if row[0].s() == "rules" {
+            match Transliterator::create_from_rules(source, dir) {
+                Ok(t) => {
+                    let got = V::Str(t.id().to_owned()).show();
+                    c.check(ctx, &got, &row[3].show());
+                    if let Some(want) = row.get(4) {
+                        c.check(
+                            ctx,
+                            &show(t.transliterate(&text, 0, -1, false)),
+                            &want.show(),
+                        );
+                    }
+                }
+                Err(_) => c.check(ctx, "s:refused", &row[3].show()),
+            }
+            continue;
+        }
+        let t = Transliterator::create(source, dir);
+        c.check(ctx, &shown(&t), &row[3].show());
+        let (Ok(t), [_, _, _, _, inverse, again, want]) = (t, &row[..]) else {
+            continue;
+        };
+        let i = t.create_inverse();
+        c.check(ctx, &shown(&i), &inverse.show());
+        if let Ok(i) = i {
+            c.check(ctx, &shown(&i.create_inverse()), &again.show());
+        }
+        c.check(
+            ctx,
+            &show(t.transliterate(&text, 0, -1, false)),
+            &want.show(),
+        );
+    }
+    c.finish("transliterator_ids");
+}
