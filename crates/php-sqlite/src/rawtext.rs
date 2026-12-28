@@ -67,7 +67,8 @@ impl DbEncoding {
 /// (whose UTF-8 encoding always starts with `0xF3, 0xB0`).
 #[inline]
 pub(crate) fn has_sentinel_bytes(bytes: &[u8]) -> bool {
-    bytes.windows(2).any(|w| w == [0xF3, 0xB0])
+    // Hardly any text has the first byte, and looking for one byte is cheap.
+    bytes.contains(&0xF3) && bytes.windows(2).any(|w| w == [0xF3, 0xB0])
 }
 
 #[inline]
