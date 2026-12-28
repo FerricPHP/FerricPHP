@@ -131,3 +131,28 @@ fn transliterator_ids_match_php() {
     }
     c.finish("transliterator_ids");
 }
+
+/// Rules, and what is wrong with them.
+#[test]
+fn transliterator_rules_match_php() {
+    let mut c = Checker::default();
+    for row in load("transliterator_rules") {
+        let ctx = || row.iter().map(V::show).collect::<Vec<_>>().join(" | ");
+        match Transliterator::create_from_rules(row[0].s().as_bytes(), row[1].i()) {
+            Ok(t) => {
+                let text = "abcxyz a b c AB äöü".as_bytes();
+                c.check(
+                    ctx,
+                    &show(t.transliterate(text, 0, -1, false)),
+                    &row[2].show(),
+                );
+            }
+            Err(e) => {
+                c.check(ctx, &err_name(&e), &row[2].show());
+                let place = row.get(3).map_or("", V::s);
+                c.check(ctx, e.intl_message().unwrap_or(""), place);
+            }
+        }
+    }
+    c.finish("transliterator_rules");
+}

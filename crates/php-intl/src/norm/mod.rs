@@ -354,15 +354,17 @@ fn second_characters(form: Form) -> &'static [u32] {
         Form::Nfd | Form::Nfkd => return &[],
     };
     SETS[i].get_or_init(|| {
-        let mut v: Vec<u32> = form
-            .compositions()
-            .unwrap_or_default()
-            .iter()
-            .map(|&(_, b, _)| b)
-            .collect();
-        v.sort_unstable();
-        v.dedup();
-        v
+        php_memlimit::persistent(|| {
+            let mut v: Vec<u32> = form
+                .compositions()
+                .unwrap_or_default()
+                .iter()
+                .map(|&(_, b, _)| b)
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        })
     })
 }
 
@@ -393,21 +395,23 @@ fn own_composites(form: Form) -> &'static [u32] {
         Form::Nfd | Form::Nfkd => return &[],
     };
     SETS[i].get_or_init(|| {
-        let mut v: Vec<u32> = form
-            .compositions()
-            .unwrap_or_default()
-            .iter()
-            .map(|&(_, _, c)| c)
-            .filter(|&c| {
-                let one = encoded(&[c]);
-                combining_class(c) == 0
-                    && !combines_backward(form, c)
-                    && normalize(form, &one) == one
-            })
-            .collect();
-        v.sort_unstable();
-        v.dedup();
-        v
+        php_memlimit::persistent(|| {
+            let mut v: Vec<u32> = form
+                .compositions()
+                .unwrap_or_default()
+                .iter()
+                .map(|&(_, _, c)| c)
+                .filter(|&c| {
+                    let one = encoded(&[c]);
+                    combining_class(c) == 0
+                        && !combines_backward(form, c)
+                        && normalize(form, &one) == one
+                })
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        })
     })
 }
 

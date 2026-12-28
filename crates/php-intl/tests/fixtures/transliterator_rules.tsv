@@ -1,0 +1,746 @@
+s:a	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a")
+s:a	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a")
+s:a;	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a;")
+s:a;	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a;")
+s:a >	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a >")
+s:a >	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a >")
+s:a > b	i:0	s:bbcxyz b b c AB äöü
+s:a > b	i:1	s:abcxyz a b c AB äöü
+s:a > b >	i:0	s:bbcxyz b b c AB äöü
+s:a > b >	i:1	s:abcxyz a b c AB äöü
+s:a > b > c;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > b > c;")
+s:a > b > c;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > b > c;")
+s:a > b = c;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > b = c;")
+s:a > b = c;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > b = c;")
+s:abc	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "abc")
+s:abc	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "abc")
+s:a > b;\n  no rule here;	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 9, after "a > b;\n  ", before or at "no rule here;")
+s:a > b;\n  no rule here;	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 9, after "a > b;\n  ", before or at "no rule here;")
+s:a > b; c } d; e > f;	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 7, after "a > b; ", before or at "c } d; e > f;")
+s:a > b; c } d; e > f;	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 7, after "a > b; ", before or at "c } d; e > f;")
+s:{a	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "{a")
+s:{a	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "{a")
+s:(a	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a")
+s:(a	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a")
+s:(a > b;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a > b;")
+s:(a > b;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a > b;")
+s:((a > b;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "((a > b;")
+s:((a > b;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "((a > b;")
+s:a) > b;	i:0	s:!U_ILLEGAL_CHARACTER	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a) > b;")
+s:a) > b;	i:1	s:!U_ILLEGAL_CHARACTER	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a) > b;")
+s:(a) b) > c;	i:0	s:!U_ILLEGAL_CHARACTER	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a) b) > c;")
+s:(a) b) > c;	i:1	s:!U_ILLEGAL_CHARACTER	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a) b) > c;")
+s:(a{b}) > c;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a{b}) > c;")
+s:(a{b}) > c;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a{b}) > c;")
+s:(a|b) > c;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a|b) > c;")
+s:(a|b) > c;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a|b) > c;")
+s:(@) > c;	i:0	s:!U_MISPLACED_CURSOR_OFFSET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(@) > c;")
+s:(@) > c;	i:1	s:!U_MISPLACED_CURSOR_OFFSET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(@) > c;")
+s:a > (b;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " (b;")
+s:a > (b;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " (b;")
+s:a > [b];	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > [b];")
+s:a > [b];	i:1	s:abcxyz a b c AB äöü
+s:[a-b > c;	i:0	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[a-b > c;")
+s:[a-b > c;	i:1	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[a-b > c;")
+s:[z-a] > c;	i:0	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[z-a] > c;")
+s:[z-a] > c;	i:1	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[z-a] > c;")
+s:x [z-a] > c;	i:0	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "x [z-a] > c;")
+s:x [z-a] > c;	i:1	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "x [z-a] > c;")
+s:'a	i:0	s:!U_UNTERMINATED_QUOTE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "'a")
+s:'a	i:1	s:!U_UNTERMINATED_QUOTE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "'a")
+s:'a > b;	i:0	s:!U_UNTERMINATED_QUOTE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "'a > b;")
+s:'a > b;	i:1	s:!U_UNTERMINATED_QUOTE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "'a > b;")
+s:a > 'b;	i:0	s:!U_UNTERMINATED_QUOTE	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " 'b;")
+s:a > 'b;	i:1	s:!U_UNTERMINATED_QUOTE	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " 'b;")
+s:a > b; 'c > d;	i:0	s:!U_UNTERMINATED_QUOTE	s:unable to create ICU transliterator from rules (parse error at offset 7, after "a > b; ", before or at "'c > d;")
+s:a > b; 'c > d;	i:1	s:!U_UNTERMINATED_QUOTE	s:unable to create ICU transliterator from rules (parse error at offset 7, after "a > b; ", before or at "'c > d;")
+s:a\\	i:0	s:!U_TRAILING_BACKSLASH	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a\\")
+s:a\\	i:1	s:!U_TRAILING_BACKSLASH	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a\\")
+s:a > b\\	i:0	s:!U_TRAILING_BACKSLASH	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " b\\")
+s:a > b\\	i:1	s:!U_TRAILING_BACKSLASH	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " b\\")
+s:a > \\u12;	i:0	s:!U_MALFORMED_UNICODE_ESCAPE	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " \\u12;")
+s:a > \\u12;	i:1	s:!U_MALFORMED_UNICODE_ESCAPE	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " \\u12;")
+s:a > \\uZZ;	i:0	s:!U_MALFORMED_UNICODE_ESCAPE	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " \\uZZ;")
+s:a > \\uZZ;	i:1	s:!U_MALFORMED_UNICODE_ESCAPE	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " \\uZZ;")
+s:a\\x{110000} > b;	i:0	s:!U_MALFORMED_UNICODE_ESCAPE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a\\x{110000} > b")
+s:a\\x{110000} > b;	i:1	s:!U_MALFORMED_UNICODE_ESCAPE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a\\x{110000} > b")
+s:a > \\uF000;	i:0	s:!U_VARIABLE_RANGE_OVERLAP	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " \\uF000;")
+s:a > \\uF000;	i:1	s:!U_VARIABLE_RANGE_OVERLAP	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " \\uF000;")
+s:a > '';	i:0	s:!U_VARIABLE_RANGE_OVERLAP	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " '';")
+s:a > '';	i:1	s:!U_VARIABLE_RANGE_OVERLAP	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " '';")
+s: > a;	i:0	s:!U_VARIABLE_RANGE_OVERLAP	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at " > a;")
+s: > a;	i:1	s:!U_VARIABLE_RANGE_OVERLAP	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at " > a;")
+s: > a;	i:0	s:abcxyz a b c AB äöü
+s: > a;	i:1	s:abcxyz a b c AB äöü
+s:a^ > b;	i:0	s:!U_MISPLACED_ANCHOR_START	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a^ > b;")
+s:a^ > b;	i:1	s:!U_MISPLACED_ANCHOR_START	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a^ > b;")
+s:^^a > b;	i:0	s:!U_MISPLACED_ANCHOR_START	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "^^a > b;")
+s:^^a > b;	i:1	s:!U_MISPLACED_ANCHOR_START	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "^^a > b;")
+s:^a > b;	i:0	s:bbcxyz a b c AB äöü
+s:^a > b;	i:1	s:abcxyz a b c AB äöü
+s:a > ^b;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > ^b;")
+s:a > ^b;	i:1	s:abcxyz a b c AB äöü
+s:a$b > c;	i:0	s:!U_UNDEFINED_VARIABLE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a$b > c;")
+s:a$b > c;	i:1	s:!U_UNDEFINED_VARIABLE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a$b > c;")
+s:a$ > b;	i:0	s:abcxyz a b c AB äöü
+s:a$ > b;	i:1	s:abcxyz a b c AB äöü
+s:a$ b > c;	i:0	s:!U_MALFORMED_VARIABLE_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a$ b > c;")
+s:a$ b > c;	i:1	s:!U_MALFORMED_VARIABLE_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a$ b > c;")
+s:a > b$;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > b$;")
+s:a > b$;	i:1	s:abcxyz a b c AB äöü
+s:a > b$ ;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > b$ ;")
+s:a > b$ ;	i:1	s:abcxyz a b c AB äöü
+s:$ > b;	i:0	s:abcxyz a b c AB äöü
+s:$ > b;	i:1	s:abcxyz a b c AB äöü
+s:$ a > b;	i:0	s:!U_MALFORMED_VARIABLE_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$ a > b;")
+s:$ a > b;	i:1	s:!U_MALFORMED_VARIABLE_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$ a > b;")
+s:a > $;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > $;")
+s:a > $;	i:1	s:abcxyz a b c AB äöü
+s:$1 > b;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$1 > b;")
+s:$1 > b;	i:1	s:!U_UNDEFINED_SEGMENT_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$1 > b;")
+s:a > $1;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > $1;")
+s:a > $1;	i:1	s:!U_UNDEFINED_SEGMENT_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > $1;")
+s:(a) > $2;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a) > $2;")
+s:(a) > $2;	i:1	s:!U_UNDEFINED_SEGMENT_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a) > $2;")
+s:(a)(b) > $2$1;	i:0	s:bacxyz a b c AB äöü
+s:(a)(b) > $2$1;	i:1	s:abcxyz a b c AB äöü
+s:(a) > $1$3;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a) > $1$3;")
+s:(a) > $1$3;	i:1	s:!U_UNDEFINED_SEGMENT_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a) > $1$3;")
+s:((a)b) > $2;	i:0	s:acxyz a b c AB äöü
+s:((a)b) > $2;	i:1	s:abcxyz a b c AB äöü
+s:$0 > b;	i:0	s:!U_MALFORMED_VARIABLE_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$0 > b;")
+s:$0 > b;	i:1	s:!U_MALFORMED_VARIABLE_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$0 > b;")
+s:a > $0;	i:0	s:!U_MALFORMED_VARIABLE_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " $0;")
+s:a > $0;	i:1	s:!U_MALFORMED_VARIABLE_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " $0;")
+s:$x > b;	i:0	s:!U_UNDEFINED_VARIABLE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$x > b;")
+s:$x > b;	i:1	s:!U_UNDEFINED_VARIABLE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$x > b;")
+s:a > $x;	i:0	s:!U_UNDEFINED_VARIABLE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > $x;")
+s:a > $x;	i:1	s:!U_UNDEFINED_VARIABLE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > $x;")
+s:$x > $y;	i:0	s:!U_ILLEGAL_ARGUMENT_ERROR	s:unable to create ICU transliterator from rules (no parse error)
+s:$x > $y;	i:1	s:!U_ILLEGAL_ARGUMENT_ERROR	s:unable to create ICU transliterator from rules (no parse error)
+s:$x = $y;	i:0	s:!U_ILLEGAL_ARGUMENT_ERROR	s:unable to create ICU transliterator from rules (no parse error)
+s:$x = $y;	i:1	s:!U_ILLEGAL_ARGUMENT_ERROR	s:unable to create ICU transliterator from rules (no parse error)
+s:$x = $x;	i:0	s:!U_ILLEGAL_ARGUMENT_ERROR	s:unable to create ICU transliterator from rules (no parse error)
+s:$x = $x;	i:1	s:!U_ILLEGAL_ARGUMENT_ERROR	s:unable to create ICU transliterator from rules (no parse error)
+s:$x = a; $x > b;	i:0	s:bbcxyz b b c AB äöü
+s:$x = a; $x > b;	i:1	s:abcxyz a b c AB äöü
+s:$x = a; $x = b;	i:0	s:!U_BAD_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 8, after "$x = a; ", before or at "$x = b;")
+s:$x = a; $x = b;	i:1	s:!U_BAD_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 8, after "$x = a; ", before or at "$x = b;")
+s:$x a = b;	i:0	s:!U_MALFORMED_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$x a = b;")
+s:$x a = b;	i:1	s:!U_MALFORMED_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$x a = b;")
+s:x = b;	i:0	s:!U_BAD_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "x = b;")
+s:x = b;	i:1	s:!U_BAD_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "x = b;")
+s:$x = ;$x > b;	i:0	s:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbabcxyz a b c AB äöü
+s:$x = ;$x > b;	i:1	s:abcxyz a b c AB äöü
+s:$x = ^a;	i:0	s:!U_MALFORMED_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$x = ^a;")
+s:$x = ^a;	i:1	s:!U_MALFORMED_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$x = ^a;")
+s:^$x = a;	i:0	s:!U_MALFORMED_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "^$x = a;")
+s:^$x = a;	i:1	s:!U_MALFORMED_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "^$x = a;")
+s:$x$ = a;	i:0	s:!U_MALFORMED_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$x$ = a;")
+s:$x$ = a;	i:1	s:!U_MALFORMED_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$x$ = a;")
+s:$x = a$;	i:0	s:!U_MALFORMED_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$x = a$;")
+s:$x = a$;	i:1	s:!U_MALFORMED_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$x = a$;")
+s:$x = [a]; [$x b] > c;	i:0	s:cccxyz c c c AB äöü
+s:$x = [a]; [$x b] > c;	i:1	s:abcxyz a b c AB äöü
+s:[$x b] > c;	i:0	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[$x b] > c;")
+s:[$x b] > c;	i:1	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[$x b] > c;")
+s:[$x] > c;	i:0	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[$x] > c;")
+s:[$x] > c;	i:1	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[$x] > c;")
+s:$x = [a]+; [$x] > c;	i:0	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 11, after "$x = [a]+; ", before or at "[$x] > c;")
+s:$x = [a]+; [$x] > c;	i:1	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 11, after "$x = [a]+; ", before or at "[$x] > c;")
+s:$x = a+; [$x-b] > c;	i:0	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 9, after "$x = a+; ", before or at "[$x-b] > c;")
+s:$x = a+; [$x-b] > c;	i:1	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 9, after "$x = a+; ", before or at "[$x-b] > c;")
+s:$x = (a); $x > $1;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 10, after "$x = (a); ", before or at "$x > $1;")
+s:$x = (a); $x > $1;	i:1	s:!U_UNDEFINED_SEGMENT_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 10, after "$x = (a); ", before or at "$x > $1;")
+s:$x = a > b;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$x = a > b;")
+s:$x = a > b;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$x = a > b;")
+s:&Any-Lower(a) > b;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "&Any-Lower(a) >")
+s:&Any-Lower(a) > b;	i:1	s:abcxyz a b c AB äöü
+s:a > &Any-Lower(b);	i:0	s:bbcxyz b b c AB äöü
+s:a > &Any-Lower(b);	i:1	s:abcxyz a b c AB äöü
+s:a > &Any-Lower b;	i:0	s:!U_INVALID_FUNCTION	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " &Any-Lower b;")
+s:a > &Any-Lower b;	i:1	s:!U_INVALID_FUNCTION	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " &Any-Lower b;")
+s:a > &Foo(b);	i:0	s:!U_INVALID_FUNCTION	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " &Foo(b);")
+s:a > &Foo(b);	i:1	s:!U_INVALID_FUNCTION	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " &Foo(b);")
+s:a > &(b);	i:0	s:!U_INVALID_FUNCTION	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " &(b);")
+s:a > &(b);	i:1	s:!U_INVALID_FUNCTION	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " &(b);")
+s:a > &Any-Lower(b;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " &Any-Lower(b;")
+s:a > &Any-Lower(b;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " &Any-Lower(b;")
+s:(a) > &Any-Lower($1);	i:0	s:abcxyz a b c AB äöü
+s:(a) > &Any-Lower($1);	i:1	s:abcxyz a b c AB äöü
+s:(a) > &Lower($1) x;	i:0	s:axbcxyz ax b c AB äöü
+s:(a) > &Lower($1) x;	i:1	s:abcxyz a b c AB äöü
+s:a > &Any-Lower(b*);	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " &Any-Lower(b*)")
+s:a > &Any-Lower(b*);	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " &Any-Lower(b*)")
+s:([a-c]) > &[a] Upper($1);	i:0	s:Abcxyz A b c AB äöü
+s:([a-c]) > &[a] Upper($1);	i:1	s:abcxyz a b c AB äöü
+s:a* > b;	i:0	s:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbcxyz a b c AB äöü
+s:a* > b;	i:1	s:abcxyz a b c AB äöü
+s:(*) > b;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(*) > b;")
+s:(*) > b;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(*) > b;")
+s:(+a) > b;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(+a) > b;")
+s:(+a) > b;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(+a) > b;")
+s:a > b*;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > b*;")
+s:a > b*;	i:1	s:abcxyz a b c AB äöü
+s:a > b+;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > b+;")
+s:a > b+;	i:1	s:abcxyz a b c AB äöü
+s:'ab'* > c;	i:0	s:ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccxyz a b c AB äöü
+s:'ab'* > c;	i:1	s:abcxyz a b c AB äöü
+s:a** > b;	i:0	s:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbcxyz a b c AB äöü
+s:a** > b;	i:1	s:abcxyz a b c AB äöü
+s:a > .;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > .;")
+s:a > .;	i:1	s:abcxyz a b c AB äöü
+s:. > b;	i:0	s:bbbbbbbbbbbbbbbbbbb
+s:. > b;	i:1	s:abcxyz a b c AB äöü
+s:{a{b} > c;	i:0	s:!U_MULTIPLE_ANTE_CONTEXTS	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "{a{b} > c;")
+s:{a{b} > c;	i:1	s:!U_MULTIPLE_ANTE_CONTEXTS	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "{a{b} > c;")
+s:{a}b} > c;	i:0	s:!U_MULTIPLE_POST_CONTEXTS	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "{a}b} > c;")
+s:{a}b} > c;	i:1	s:!U_MULTIPLE_POST_CONTEXTS	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "{a}b} > c;")
+s:a}b{c > d;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a}b{c > d;")
+s:a}b{c > d;	i:1	s:abcxyz a b c AB äöü
+s:a{b}c > d;	i:0	s:adcxyz a b c AB äöü
+s:a{b}c > d;	i:1	s:abcxyz a b c AB äöü
+s:a > {b;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > {b;")
+s:a > {b;	i:1	s:abcxyz a b c AB äöü
+s:a > b};	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > b};")
+s:a > b};	i:1	s:abcxyz a b c AB äöü
+s:a > b{c}d;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > b{c}d;")
+s:a > b{c}d;	i:1	s:abcxyz a b c AB äöü
+s:a <> x{b}y;	i:0	s:bbcxyz b b c AB äöü
+s:a <> x{b}y;	i:1	s:abcxyz a b c AB äöü
+s:x{a}y <> b;	i:0	s:abcxyz a b c AB äöü
+s:x{a}y <> b;	i:1	s:aacxyz a a c AB äöü
+s:x{a}y < b;	i:0	s:abcxyz a b c AB äöü
+s:x{a}y < b;	i:1	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "x{a}y < b;")
+s:a < x{b}y;	i:0	s:abcxyz a b c AB äöü
+s:a < x{b}y;	i:1	s:abcxyz a b c AB äöü
+s:a <> b|c;	i:0	s:bcbcxyz bc b c AB äöü
+s:a <> b|c;	i:1	s:aaxyz a b c AB äöü
+s:a|b <> c;	i:0	s:ccxyz a b c AB äöü
+s:a|b <> c;	i:1	s:ababxyz a b ab AB äöü
+s:a|b > c;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a|b > c;")
+s:a|b > c;	i:1	s:abcxyz a b c AB äöü
+s:a|b < c;	i:0	s:abcxyz a b c AB äöü
+s:a|b < c;	i:1	s:ababxyz a b ab AB äöü
+s:a > b|c|d;	i:0	s:!U_MULTIPLE_CURSORS	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " b|c|d;")
+s:a > b|c|d;	i:1	s:!U_MULTIPLE_CURSORS	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " b|c|d;")
+s:a > |;	i:0	s:bcxyz  b c AB äöü
+s:a > |;	i:1	s:abcxyz a b c AB äöü
+s:a > @b;	i:0	s:!U_MISPLACED_CURSOR_OFFSET	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " @b;")
+s:a > @b;	i:1	s:!U_MISPLACED_CURSOR_OFFSET	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " @b;")
+s:a > b@;	i:0	s:!U_MISPLACED_CURSOR_OFFSET	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " b@;")
+s:a > b@;	i:1	s:!U_MISPLACED_CURSOR_OFFSET	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " b@;")
+s:a > b@|;	i:0	s:bbcxyz b b c AB äöü
+s:a > b@|;	i:1	s:abcxyz a b c AB äöü
+s:a > b@@|;	i:0	s:bbcxyz b b c AB äöü
+s:a > b@@|;	i:1	s:abcxyz a b c AB äöü
+s:a > b|@;	i:0	s:!U_MISPLACED_CURSOR_OFFSET	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " b|@;")
+s:a > b|@;	i:1	s:!U_MISPLACED_CURSOR_OFFSET	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " b|@;")
+s:a > |@b;	i:0	s:bbcxyz b b c AB äöü
+s:a > |@b;	i:1	s:abcxyz a b c AB äöü
+s:a > |@@b;	i:0	s:bbcxyz b b c AB äöü
+s:a > |@@b;	i:1	s:abcxyz a b c AB äöü
+s:a > b@c|;	i:0	s:!U_MISPLACED_CURSOR_OFFSET	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " b@c|;")
+s:a > b@c|;	i:1	s:!U_MISPLACED_CURSOR_OFFSET	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " b@c|;")
+s:a > x@@|y@;	i:0	s:!U_MISPLACED_CURSOR_OFFSET	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " x@@|y@;")
+s:a > x@@|y@;	i:1	s:!U_MISPLACED_CURSOR_OFFSET	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " x@@|y@;")
+s:a > @@;	i:0	s:!U_MISPLACED_CURSOR_OFFSET	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " @@;")
+s:a > @@;	i:1	s:!U_MISPLACED_CURSOR_OFFSET	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " @@;")
+s:a > !;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " !;")
+s:a > !;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " !;")
+s:a ! > b;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a ! > b;")
+s:a ! > b;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a ! > b;")
+s:a - b > c;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a - b > c;")
+s:a - b > c;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a - b > c;")
+s:a-b > c;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a-b > c;")
+s:a-b > c;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a-b > c;")
+s:a, b > c;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a, b > c;")
+s:a, b > c;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a, b > c;")
+s:a:b > c;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a:b > c;")
+s:a:b > c;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a:b > c;")
+s:a # x > b;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a # x > b;")
+s:a # x > b;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a # x > b;")
+s:a > b # x;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " b # x;")
+s:a > b # x;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " b # x;")
+s:# x\ra > b;	i:0	s:abcxyz a b c AB äöü
+s:# x\ra > b;	i:1	s:abcxyz a b c AB äöü
+s:# x\n a > b;	i:0	s:bbcxyz b b c AB äöü
+s:# x\n a > b;	i:1	s:abcxyz a b c AB äöü
+s:# x	i:0	s:abcxyz a b c AB äöü
+s:# x	i:1	s:abcxyz a b c AB äöü
+s:a > b; # x	i:0	s:bbcxyz b b c AB äöü
+s:a > b; # x	i:1	s:abcxyz a b c AB äöü
+s:a > b; # x\n c	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 12, after "a > b; # x\n ", before or at "c")
+s:a > b; # x\n c	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 12, after "a > b; # x\n ", before or at "c")
+s:::Foo;	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (no parse error)
+s:::Foo;	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (no parse error)
+s:::Foo; a > b;	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (no parse error)
+s:::Foo; a > b;	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (no parse error)
+s:a > b; ::Foo;	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (no parse error)
+s:a > b; ::Foo;	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (no parse error)
+s:::;	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at ";")
+s:::;	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at ";")
+s:::	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "::")
+s:::	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "::")
+s::: ;	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 3, after ":: ", before or at ";")
+s::: ;	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 3, after ":: ", before or at ";")
+s:::Any-Lower	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at "Any-Lower")
+s:::Any-Lower	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at "Any-Lower")
+s:::Any-Lower x;	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at "Any-Lower x;")
+s:::Any-Lower x;	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at "Any-Lower x;")
+s:a > b; ::Any Lower;	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 9, after "a > b; ::", before or at "Any Lower;")
+s:a > b; ::Any Lower;	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 9, after "a > b; ::", before or at "Any Lower;")
+s:::[a];	i:0	s:abcxyz a b c AB äöü
+s:::[a];	i:1	s:abcxyz a b c AB äöü
+s:::[a]; ::[b]; a > b;	i:0	s:!U_MULTIPLE_COMPOUND_FILTERS	s:unable to create ICU transliterator from rules (parse error at offset 9, after "::[a]; ::", before or at "[b]; a > b;")
+s:::[a]; ::[b]; a > b;	i:1	s:abcxyz a b c AB äöü
+s:a > b; ::[a];	i:0	s:!U_MISPLACED_COMPOUND_FILTER	s:unable to create ICU transliterator from rules (no parse error)
+s:a > b; ::[a];	i:1	s:abcxyz a b c AB äöü
+s:::Lower; ::[a];	i:0	s:!U_MISPLACED_COMPOUND_FILTER	s:unable to create ICU transliterator from rules (no parse error)
+s:::Lower; ::[a];	i:1	s:ABCXYZ A B C AB ÄÖÜ
+s:::([a]);	i:0	s:abcxyz a b c AB äöü
+s:::([a]);	i:1	s:abcxyz a b c AB äöü
+s:::([a]); a > b;	i:0	s:bbcxyz b b c AB äöü
+s:::([a]); a > b;	i:1	s:!U_MISPLACED_COMPOUND_FILTER	s:unable to create ICU transliterator from rules (no parse error)
+s:a > b; ::([a]);	i:0	s:bbcxyz b b c AB äöü
+s:a > b; ::([a]);	i:1	s:abcxyz a b c AB äöü
+s:::[a]; a > b;	i:0	s:bbcxyz b b c AB äöü
+s:::[a]; a > b;	i:1	s:abcxyz a b c AB äöü
+s:::[a]; ::Lower; a > b;	i:0	s:bbcxyz b b c AB äöü
+s:::[a]; ::Lower; a > b;	i:1	s:ABCXYZ A B C AB ÄÖÜ
+s:::[z-a]; a > b;	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at "[z-a]; a > b;")
+s:::[z-a]; a > b;	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at "[z-a]; a > b;")
+s:::[z-a] Lower;	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at "[z-a] Lower;")
+s:::[z-a] Lower;	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at "[z-a] Lower;")
+s:::[a	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at "[a")
+s:::[a	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at "[a")
+s:::(Lower);	i:0	s:abcxyz a b c AB äöü
+s:::(Lower);	i:1	s:abcxyz a b c ab äöü
+s:::Lower(	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at "Lower(")
+s:::Lower(	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at "Lower(")
+s:::Lower();	i:0	s:abcxyz a b c ab äöü
+s:::Lower();	i:1	s:abcxyz a b c AB äöü
+s:::Lower ( Upper ) x;	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at "Lower ( Upper )")
+s:::Lower ( Upper ) x;	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (parse error at offset 2, after "::", before or at "Lower ( Upper )")
+s:use variable range 0xE000 0xEFFF; a > b;	i:0	s:bbcxyz b b c AB äöü
+s:use variable range 0xE000 0xEFFF; a > b;	i:1	s:abcxyz a b c AB äöü
+s:use variable range 0xEFFF 0xE000; a > b;	i:0	s:!U_MALFORMED_PRAGMA	s:unable to create ICU transliterator from rules (no parse error)
+s:use variable range 0xEFFF 0xE000; a > b;	i:1	s:!U_MALFORMED_PRAGMA	s:unable to create ICU transliterator from rules (no parse error)
+s:use foo; a > b;	i:0	s:!U_MALFORMED_PRAGMA	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "use foo; a > b;")
+s:use foo; a > b;	i:1	s:!U_MALFORMED_PRAGMA	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "use foo; a > b;")
+s:use maximum backup 16; a > b;	i:0	s:bbcxyz b b c AB äöü
+s:use maximum backup 16; a > b;	i:1	s:abcxyz a b c AB äöü
+s:use nfd rules; a > b;	i:0	s:bbcxyz b b c AB äöü
+s:use nfd rules; a > b;	i:1	s:abcxyz a b c AB äöü
+s:use nfc rules; a > b;	i:0	s:bbcxyz b b c AB äöü
+s:use nfc rules; a > b;	i:1	s:abcxyz a b c AB äöü
+s:use > b;	i:0	s:!U_MALFORMED_PRAGMA	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "use > b;")
+s:use > b;	i:1	s:!U_MALFORMED_PRAGMA	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "use > b;")
+s:use;	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "use;")
+s:use;	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "use;")
+s:user > b;	i:0	s:abcxyz a b c AB äöü
+s:user > b;	i:1	s:abcxyz a b c AB äöü
+s:Use x > b;	i:0	s:!U_MALFORMED_PRAGMA	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "Use x > b;")
+s:Use x > b;	i:1	s:!U_MALFORMED_PRAGMA	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "Use x > b;")
+s:a→b;	i:0	s:bbcxyz b b c AB äöü
+s:a→b;	i:1	s:abcxyz a b c AB äöü
+s:a ← b;	i:0	s:abcxyz a b c AB äöü
+s:a ← b;	i:1	s:aacxyz a a c AB äöü
+s:a ↔ b;	i:0	s:bbcxyz b b c AB äöü
+s:a ↔ b;	i:1	s:aacxyz a a c AB äöü
+s:a > ∆Any-Lower(b);	i:0	s:bbcxyz b b c AB äöü
+s:a > ∆Any-Lower(b);	i:1	s:abcxyz a b c AB äöü
+s:a <b;	i:0	s:abcxyz a b c AB äöü
+s:a <b;	i:1	s:aacxyz a a c AB äöü
+s:a < > b;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a < > b;")
+s:a < > b;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a < > b;")
+s:a >< b;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a >< b;")
+s:a >< b;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a >< b;")
+s:> b;	i:0	s:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbabcxyz a b c AB äöü
+s:> b;	i:1	s:abcxyz a b c AB äöü
+s:>;	i:0	s:abcxyz a b c AB äöü
+s:>;	i:1	s:abcxyz a b c AB äöü
+s:<>;	i:0	s:abcxyz a b c AB äöü
+s:<>;	i:1	s:abcxyz a b c AB äöü
+s:a > ;	i:0	s:bcxyz  b c AB äöü
+s:a > ;	i:1	s:abcxyz a b c AB äöü
+s:=;	i:0	s:!U_BAD_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "=;")
+s:=;	i:1	s:!U_BAD_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "=;")
+s:=a;	i:0	s:!U_BAD_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "=a;")
+s:=a;	i:1	s:!U_BAD_VARIABLE_DEFINITION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "=a;")
+s:;;a	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 2, after ";;", before or at "a")
+s:;;a	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 2, after ";;", before or at "a")
+s: a > b;	i:0	s:abcxyz a b c AB äöü
+s: a > b;	i:1	s:abcxyz a b c AB äöü
+s:a > b;;; c d;	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 9, after "a > b;;; ", before or at "c d;")
+s:a > b;;; c d;	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 9, after "a > b;;; ", before or at "c d;")
+s:'' > b;	i:0	s:abcxyz a b c AB äöü
+s:'' > b;	i:1	s:abcxyz a b c AB äöü
+s:a''b > c;	i:0	s:abcxyz a b c AB äöü
+s:a''b > c;	i:1	s:abcxyz a b c AB äöü
+s:'a''b' > c;	i:0	s:abcxyz a b c AB äöü
+s:'a''b' > c;	i:1	s:abcxyz a b c AB äöü
+s:a > '	i:0	s:!U_UNTERMINATED_QUOTE	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " '")
+s:a > '	i:1	s:!U_UNTERMINATED_QUOTE	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " '")
+s:a > '';b	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 7, after "a > '';", before or at "b")
+s:a > '';b	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 7, after "a > '';", before or at "b")
+s:a > ''';	i:0	s:!U_UNTERMINATED_QUOTE	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " ''';")
+s:a > ''';	i:1	s:!U_UNTERMINATED_QUOTE	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " ''';")
+s:\\a > b;	i:0	s:abcxyz a b c AB äöü
+s:\\a > b;	i:1	s:abcxyz a b c AB äöü
+s:\\> > b;	i:0	s:abcxyz a b c AB äöü
+s:\\> > b;	i:1	s:abcxyz a b c AB äöü
+s:'>' > b;	i:0	s:abcxyz a b c AB äöü
+s:'>' > b;	i:1	s:abcxyz a b c AB äöü
+s:';' > b;	i:0	s:abcxyz a b c AB äöü
+s:';' > b;	i:1	s:abcxyz a b c AB äöü
+s:\\; > b;	i:0	s:abcxyz a b c AB äöü
+s:\\; > b;	i:1	s:abcxyz a b c AB äöü
+s:[;] > b;	i:0	s:abcxyz a b c AB äöü
+s:[;] > b;	i:1	s:abcxyz a b c AB äöü
+s:[>] > b;	i:0	s:abcxyz a b c AB äöü
+s:[>] > b;	i:1	s:abcxyz a b c AB äöü
+s:[']a > b;	i:0	s:abcxyz a b c AB äöü
+s:[']a > b;	i:1	s:abcxyz a b c AB äöü
+s:\\p{Lu} > b;	i:0	s:abcxyz a b c bb äöü
+s:\\p{Lu} > b;	i:1	s:abcxyz a b c AB äöü
+s:\\p{Foo} > b;	i:0	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "\\p{Foo} > b;")
+s:\\p{Foo} > b;	i:1	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "\\p{Foo} > b;")
+s:\\N{SPACE} > b;	i:0	s:abcxyzbabbbcbABbäöü
+s:\\N{SPACE} > b;	i:1	s:abcxyz a b c AB äöü
+s:[:Foo:] > b;	i:0	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[:Foo:] > b;")
+s:[:Foo:] > b;	i:1	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[:Foo:] > b;")
+s:[:L:] > b;	i:0	s:bbbbbb b b b bb bbb
+s:[:L:] > b;	i:1	s:abcxyz a b c AB äöü
+s:[[:L:] > b;	i:0	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[[:L:] > b;")
+s:[[:L:] > b;	i:1	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[[:L:] > b;")
+s:[a] [b] > c;	i:0	s:ccxyz a b c AB äöü
+s:[a] [b] > c;	i:1	s:abcxyz a b c AB äöü
+s:[a]]> c;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[a]]> c;")
+s:[a]]> c;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[a]]> c;")
+s:a]b > c;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a]b > c;")
+s:a]b > c;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a]b > c;")
+s:] > c;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "] > c;")
+s:] > c;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "] > c;")
+s:a > b; [a-b	i:0	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 7, after "a > b; ", before or at "[a-b")
+s:a > b; [a-b	i:1	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 7, after "a > b; ", before or at "[a-b")
+s:a > b; $	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 7, after "a > b; ", before or at "$")
+s:a > b; $	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 7, after "a > b; ", before or at "$")
+s:a > b; $c = d; $c > e; $f > g;	i:0	s:!U_UNDEFINED_VARIABLE	s:unable to create ICU transliterator from rules (parse error at offset 23, after "c = d; $c > e; ", before or at "$f > g;")
+s:a > b; $c = d; $c > e; $f > g;	i:1	s:!U_UNDEFINED_VARIABLE	s:unable to create ICU transliterator from rules (parse error at offset 23, after "c = d; $c > e; ", before or at "$f > g;")
+s:äöü ß	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "äöü ß")
+s:äöü ß	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "äöü ß")
+s:ä > ö; ü ß;	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 7, after "ä > ö; ", before or at "ü ß;")
+s:ä > ö; ü ß;	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 7, after "ä > ö; ", before or at "ü ß;")
+s:😀 > a; b	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 8, after "😀 > a; ", before or at "b")
+s:😀 > a; b	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 8, after "😀 > a; ", before or at "b")
+s:😀😀 > a; 😀 b;	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 10, after "😀😀 > a; ", before or at "😀 b;")
+s:😀😀 > a; 😀 b;	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 10, after "😀😀 > a; ", before or at "😀 b;")
+s:a b c d e f g h i j k l m n o p q r s t	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a b c d e f g h")
+s:a b c d e f g h i j k l m n o p q r s t	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a b c d e f g h")
+s:aaaaaaaaaaaaaaaaaaaaaaaa > b; bbbbbbbbbbbbbbbbbbbbbbbbbbbb;	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 30, after "aaaaaaaaa > b; ", before or at "bbbbbbbbbbbbbbb")
+s:aaaaaaaaaaaaaaaaaaaaaaaa > b; bbbbbbbbbbbbbbbbbbbbbbbbbbbb;	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 30, after "aaaaaaaaa > b; ", before or at "bbbbbbbbbbbbbbb")
+s:(a)$ > b;	i:0	s:abcxyz a b c AB äöü
+s:(a)$ > b;	i:1	s:abcxyz a b c AB äöü
+s:(a) > $1x$;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a) > $1x$;")
+s:(a) > $1x$;	i:1	s:abcxyz a b c AB äöü
+s:$a1 = b; $a1 > c;	i:0	s:accxyz a c c AB äöü
+s:$a1 = b; $a1 > c;	i:1	s:abcxyz a b c AB äöü
+s:$1a > b;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$1a > b;")
+s:$1a > b;	i:1	s:!U_UNDEFINED_SEGMENT_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$1a > b;")
+s:(a) > $1a;	i:0	s:aabcxyz aa b c AB äöü
+s:(a) > $1a;	i:1	s:abcxyz a b c AB äöü
+s:(a) > $12;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a) > $12;")
+s:(a) > $12;	i:1	s:!U_UNDEFINED_SEGMENT_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a) > $12;")
+s:$x=a;$xy > b;	i:0	s:!U_UNDEFINED_VARIABLE	s:unable to create ICU transliterator from rules (parse error at offset 5, after "$x=a;", before or at "$xy > b;")
+s:$x=a;$xy > b;	i:1	s:!U_UNDEFINED_VARIABLE	s:unable to create ICU transliterator from rules (parse error at offset 5, after "$x=a;", before or at "$xy > b;")
+s:$x=a;$x y > b;	i:0	s:abcxyz a b c AB äöü
+s:$x=a;$x y > b;	i:1	s:abcxyz a b c AB äöü
+s:$x-y > b;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$x-y > b;")
+s:$x-y > b;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$x-y > b;")
+s:$_x = a; $_x > b;	i:0	s:!U_MALFORMED_VARIABLE_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$_x = a; $_x > ")
+s:$_x = a; $_x > b;	i:1	s:!U_MALFORMED_VARIABLE_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$_x = a; $_x > ")
+s:$ä = a; $ä > b;	i:0	s:bbcxyz b b c AB äöü
+s:$ä = a; $ä > b;	i:1	s:abcxyz a b c AB äöü
+s:~a > b;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "~a > b;")
+s:~a > b;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "~a > b;")
+s:a~ > b;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a~ > b;")
+s:a~ > b;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a~ > b;")
+s:"a" > b;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at ""a" > b;")
+s:"a" > b;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at ""a" > b;")
+s:a > "b";	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " "b";")
+s:a > "b";	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " "b";")
+s:a/b > c;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a/b > c;")
+s:a/b > c;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a/b > c;")
+s:%a > b;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "%a > b;")
+s:%a > b;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "%a > b;")
+s:a > `;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " `;")
+s:a > `;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " `;")
+s: > b;	i:0	s:abcxyz a b c AB äöü
+s: > b;	i:1	s:abcxyz a b c AB äöü
+s:(a > b; c > d;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a > b; c > d;")
+s:(a > b; c > d;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a > b; c > d;")
+s:(a > b); c;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a > b); c;")
+s:(a > b); c;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a > b); c;")
+s:a > b(c;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " b(c;")
+s:a > b(c;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " b(c;")
+s:(a (b) c) > $1 $2;	i:0	s:abcbxyz a b c AB äöü
+s:(a (b) c) > $1 $2;	i:1	s:abcxyz a b c AB äöü
+s:[a](b$c > d;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[a](b$c > d;")
+s:[a](b$c > d;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "[a](b$c > d;")
+s:(a [z-a]) > b;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a [z-a]) > b;")
+s:(a [z-a]) > b;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a [z-a]) > b;")
+s:(a ^b) > c;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a ^b) > c;")
+s:(a ^b) > c;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a ^b) > c;")
+s:(a $) > c;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a $) > c;")
+s:(a $) > c;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a $) > c;")
+s:(a "x") > b;	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a "x") > b;")
+s:(a "x") > b;	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "(a "x") > b;")
+s:a > b\n;	i:0	s:bbcxyz b b c AB äöü
+s:a > b\n;	i:1	s:abcxyz a b c AB äöü
+s:a\n>\nb	i:0	s:bbcxyz b b c AB äöü
+s:a\n>\nb	i:1	s:abcxyz a b c AB äöü
+s:a > b\nc > d;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > b\nc > d;")
+s:a > b\nc > d;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > b\nc > d;")
+s:a > b\n\nc > d\n	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > b\n\nc > d\n")
+s:a > b\n\nc > d\n	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a > b\n\nc > d\n")
+s:a > x; a > y;	i:0	s:!U_RULE_MASK_ERROR	s:unable to create ICU transliterator from rules (parse error after "a > x;", before or at "a > y;")
+s:a > x; a > y;	i:1	s:abcxyz a b c AB äöü
+s:a > x; a } b > y;	i:0	s:!U_RULE_MASK_ERROR	s:unable to create ICU transliterator from rules (parse error after "a > x;", before or at "{a}b > y;")
+s:a > x; a } b > y;	i:1	s:abcxyz a b c AB äöü
+s:a > x; b	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 7, after "a > x; ", before or at "b")
+s:a > x; b	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 7, after "a > x; ", before or at "b")
+s:a > x; a > y; b	i:0	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 14, after "a > x; a > y; ", before or at "b")
+s:a > x; a > y; b	i:1	s:!U_MISSING_OPERATOR	s:unable to create ICU transliterator from rules (parse error at offset 14, after "a > x; a > y; ", before or at "b")
+s:::Lower; a > x; a > y;	i:0	s:!U_RULE_MASK_ERROR	s:unable to create ICU transliterator from rules (parse error after "a > x;", before or at "a > y;")
+s:::Lower; a > x; a > y;	i:1	s:ABCXYZ A B C AB ÄÖÜ
+s:a <> b; c <> b;	i:0	s:bbbxyz b b b AB äöü
+s:a <> b; c <> b;	i:1	s:!U_RULE_MASK_ERROR	s:unable to create ICU transliterator from rules (parse error after "b > a;", before or at "b > c;")
+s:a > b; a < b; a > c;	i:0	s:!U_RULE_MASK_ERROR	s:unable to create ICU transliterator from rules (parse error after "a > b;", before or at "a > c;")
+s:a > b; a < b; a > c;	i:1	s:aacxyz a a c AB äöü
+s:a { } b > c;	i:0	s:acbcxyz a b c AB äöü
+s:a { } b > c;	i:1	s:abcxyz a b c AB äöü
+s:{ } > b;	i:0	s:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbabcxyz a b c AB äöü
+s:{ } > b;	i:1	s:abcxyz a b c AB äöü
+s:{} > b;	i:0	s:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbabcxyz a b c AB äöü
+s:{} > b;	i:1	s:abcxyz a b c AB äöü
+s:{ a } > b;	i:0	s:bbcxyz b b c AB äöü
+s:{ a } > b;	i:1	s:abcxyz a b c AB äöü
+s:$x = a b c; ( $x )+ > $1;	i:0	s:abcxyz a b c AB äöü
+s:$x = a b c; ( $x )+ > $1;	i:1	s:abcxyz a b c AB äöü
+s:$x = 'a b'; $x > y; a\\ b > z;	i:0	s:!U_RULE_MASK_ERROR	s:unable to create ICU transliterator from rules (parse error after "a' b' > y;", before or at "a' b' > z;")
+s:$x = 'a b'; $x > y; a\\ b > z;	i:1	s:abcxyz a b c AB äöü
+s:\\\\ > b;	i:0	s:abcxyz a b c AB äöü
+s:\\\\ > b;	i:1	s:abcxyz a b c AB äöü
+s:\\' > b;	i:0	s:abcxyz a b c AB äöü
+s:\\' > b;	i:1	s:abcxyz a b c AB äöü
+s:\\	i:0	s:!U_TRAILING_BACKSLASH	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "\\")
+s:\\	i:1	s:!U_TRAILING_BACKSLASH	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "\\")
+s:a > \\	i:0	s:!U_TRAILING_BACKSLASH	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " \\")
+s:a > \\	i:1	s:!U_TRAILING_BACKSLASH	s:unable to create ICU transliterator from rules (parse error at offset 3, after "a >", before or at " \\")
+s:\\u0061 > b;	i:0	s:bbcxyz b b c AB äöü
+s:\\u0061 > b;	i:1	s:abcxyz a b c AB äöü
+s:\\141 > b;	i:0	s:bbcxyz b b c AB äöü
+s:\\141 > b;	i:1	s:abcxyz a b c AB äöü
+s:\\x61 > b;	i:0	s:bbcxyz b b c AB äöü
+s:\\x61 > b;	i:1	s:abcxyz a b c AB äöü
+s:\\U00000061 > b;	i:0	s:bbcxyz b b c AB äöü
+s:\\U00000061 > b;	i:1	s:abcxyz a b c AB äöü
+s:\\U00110000 > b;	i:0	s:!U_MALFORMED_UNICODE_ESCAPE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "\\U00110000 > b;")
+s:\\U00110000 > b;	i:1	s:!U_MALFORMED_UNICODE_ESCAPE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "\\U00110000 > b;")
+s:::Lower [a];	i:0	s:abcxyz a b c AB äöü
+s:::Lower [a];	i:1	s:Abcxyz A b c AB äöü
+s:::Lower [a]; a > b;	i:0	s:bbcxyz b b c AB äöü
+s:::Lower [a]; a > b;	i:1	s:Abcxyz A b c AB äöü
+s:(a) > (b);	i:0	s:!U_INTERNAL_TRANSLITERATOR_ERROR	s:unable to create ICU transliterator from rules (no parse error)
+s:(a) > (b);	i:1	s:!U_INTERNAL_TRANSLITERATOR_ERROR	s:unable to create ICU transliterator from rules (no parse error)
+s:$x = b; a $x $y* > c;	i:0	s:!U_UNDEFINED_VARIABLE	s:unable to create ICU transliterator from rules (parse error at offset 8, after "$x = b; ", before or at "a $x $y* > c;")
+s:$x = b; a $x $y* > c;	i:1	s:!U_UNDEFINED_VARIABLE	s:unable to create ICU transliterator from rules (parse error at offset 8, after "$x = b; ", before or at "a $x $y* > c;")
+s:$x = b; a $x $y > c;	i:0	s:!U_UNDEFINED_VARIABLE	s:unable to create ICU transliterator from rules (parse error at offset 8, after "$x = b; ", before or at "a $x $y > c;")
+s:$x = b; a $x $y > c;	i:1	s:!U_UNDEFINED_VARIABLE	s:unable to create ICU transliterator from rules (parse error at offset 8, after "$x = b; ", before or at "a $x $y > c;")
+s:\\n > b;	i:0	s:abcxyz a b c AB äöü
+s:\\n > b;	i:1	s:abcxyz a b c AB äöü
+s:a > \\n;	i:0	s:\nbcxyz \n b c AB äöü
+s:a > \\n;	i:1	s:abcxyz a b c AB äöü
+s:\\😀 > b;	i:0	s:abcxyz a b c AB äöü
+s:\\😀 > b;	i:1	s:abcxyz a b c AB äöü
+s:\\u{1F600} > b;	i:0	s:!U_MALFORMED_UNICODE_ESCAPE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "\\u{1F600} > b;")
+s:\\u{1F600} > b;	i:1	s:!U_MALFORMED_UNICODE_ESCAPE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "\\u{1F600} > b;")
+s:\\N{LATIN SMALL LETTER A} > b;	i:0	s:bbcxyz b b c AB äöü
+s:\\N{LATIN SMALL LETTER A} > b;	i:1	s:abcxyz a b c AB äöü
+s:\\cA > b;	i:0	s:abcxyz a b c AB äöü
+s:\\cA > b;	i:1	s:abcxyz a b c AB äöü
+s:\\t\\141 > \\\\\\\\;	i:0	s:abcxyz a b c AB äöü
+s:\\t\\141 > \\\\\\\\;	i:1	s:abcxyz a b c AB äöü
+s:[\\141] > b;	i:0	s:bbcxyz b b c AB äöü
+s:[\\141] > b;	i:1	s:abcxyz a b c AB äöü
+s:a > \\uD83D\\uDE00;	i:0	s:😀bcxyz 😀 b c AB äöü
+s:a > \\uD83D\\uDE00;	i:1	s:abcxyz a b c AB äöü
+s:$x = (a); [$x] > b;	i:0	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 10, after "$x = (a); ", before or at "[$x] > b;")
+s:$x = (a); [$x] > b;	i:1	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 10, after "$x = (a); ", before or at "[$x] > b;")
+s:$x = .; [$x] > b;	i:0	s:bbbbbbbbbbbbbbbbbbb
+s:$x = .; [$x] > b;	i:1	s:abcxyz a b c AB äöü
+s:$x = [a]; [$x] > b;	i:0	s:bbcxyz b b c AB äöü
+s:$x = [a]; [$x] > b;	i:1	s:abcxyz a b c AB äöü
+s:$x = [ab]; $y = [$x c]; $y > z;	i:0	s:zzzxyz z z z AB äöü
+s:$x = [ab]; $y = [$x c]; $y > z;	i:1	s:abcxyz a b c AB äöü
+s:$x = &Lower(a); [$x] > b;	i:0	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 16, after "x = &Lower(a); ", before or at "[$x] > b;")
+s:$x = &Lower(a); [$x] > b;	i:1	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 16, after "x = &Lower(a); ", before or at "[$x] > b;")
+s:::Foo; a > (b);	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (no parse error)
+s:::Foo; a > (b);	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (no parse error)
+s:a > (b); ::Foo;	i:0	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (no parse error)
+s:a > (b); ::Foo;	i:1	s:!U_INVALID_ID	s:unable to create ICU transliterator from rules (no parse error)
+s:a < (b);	i:0	s:abcxyz a b c AB äöü
+s:a < (b);	i:1	s:aacxyz a a c AB äöü
+s:a > b; + < c; ::Upper; c < d;	i:0	s:BBCXYZ B B C AB ÄÖÜ
+s:a > b; + < c; ::Upper; c < d;	i:1	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 7, after "a > b; ", before or at "+ < c; ::Upper;")
+s:∆Any-Lower(a) < b;	i:0	s:abcxyz a b c AB äöü
+s:∆Any-Lower(a) < b;	i:1	s:aacxyz a a c AB äöü
+s:a > &Any-Lower(\\142);	i:0	s:bbcxyz b b c AB äöü
+s:a > &Any-Lower(\\142);	i:1	s:abcxyz a b c AB äöü
+s:'\\u0061' > b;	i:0	s:abcxyz a b c AB äöü
+s:'\\u0061' > b;	i:1	s:abcxyz a b c AB äöü
+s:\\' \\141 '' > b;	i:0	s:abcxyz a b c AB äöü
+s:\\' \\141 '' > b;	i:1	s:abcxyz a b c AB äöü
+s:$x = \\141; $x > b;	i:0	s:bbcxyz b b c AB äöü
+s:$x = \\141; $x > b;	i:1	s:abcxyz a b c AB äöü
+s:$x = \\141\\142; $x+ > c;	i:0	s:ccxyz a b c AB äöü
+s:$x = \\141\\142; $x+ > c;	i:1	s:abcxyz a b c AB äöü
+s:\\u0061\\u0062* > c;	i:0	s:ccxyz c b c AB äöü
+s:\\u0061\\u0062* > c;	i:1	s:abcxyz a b c AB äöü
+s:[a] \\142 } \\143 > \\144;	i:0	s:dcxyz a b c AB äöü
+s:[a] \\142 } \\143 > \\144;	i:1	s:abcxyz a b c AB äöü
+s:a > b; # \\141	i:0	s:bbcxyz b b c AB äöü
+s:a > b; # \\141	i:1	s:abcxyz a b c AB äöü
+s:# \\141 > b;	i:0	s:abcxyz a b c AB äöü
+s:# \\141 > b;	i:1	s:abcxyz a b c AB äöü
+s:\\x{61}\\x62 > \\x63;	i:0	s:ccxyz a b c AB äöü
+s:\\x{61}\\x62 > \\x63;	i:1	s:abcxyz a b c AB äöü
+s:\\ua0 > b;	i:0	s:!U_MALFORMED_UNICODE_ESCAPE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "\\ua0 > b;")
+s:\\ua0 > b;	i:1	s:!U_MALFORMED_UNICODE_ESCAPE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "\\ua0 > b;")
+s:\\  > b;	i:0	s:abcxyzbabbbcbABbäöü
+s:\\  > b;	i:1	s:abcxyz a b c AB äöü
+s:a∆b > c;	i:0	s:!U_INVALID_FUNCTION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a∆b > c;")
+s:a∆b > c;	i:1	s:!U_INVALID_FUNCTION	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "a∆b > c;")
+s:a > 'b∆';	i:0	s:b∆bcxyz b∆ b c AB äöü
+s:a > 'b∆';	i:1	s:abcxyz a b c AB äöü
+s:a > \\∆;	i:0	s:∆bcxyz ∆ b c AB äöü
+s:a > \\∆;	i:1	s:abcxyz a b c AB äöü
+s:[∆] > b;	i:0	s:abcxyz a b c AB äöü
+s:[∆] > b;	i:1	s:abcxyz a b c AB äöü
+s:a > ∆[a] Upper(a);	i:0	s:Abcxyz A b c AB äöü
+s:a > ∆[a] Upper(a);	i:1	s:abcxyz a b c AB äöü
+s:(a)(b) > &Upper($2 &Lower($1));	i:0	s:BAcxyz a b c AB äöü
+s:(a)(b) > &Upper($2 &Lower($1));	i:1	s:abcxyz a b c AB äöü
+s:a > |b;	i:0	s:bbcxyz b b c AB äöü
+s:a > |b;	i:1	s:abcxyz a b c AB äöü
+s:a > b|c;	i:0	s:bcbcxyz bc b c AB äöü
+s:a > b|c;	i:1	s:abcxyz a b c AB äöü
+s:ab > |c; c > d;	i:0	s:ddxyz a b d AB äöü
+s:ab > |c; c > d;	i:1	s:abcxyz a b c AB äöü
+s:a > ;;; b > c	i:0	s:ccxyz  c c AB äöü
+s:a > ;;; b > c	i:1	s:abcxyz a b c AB äöü
+s:x{a}y > ;	i:0	s:abcxyz a b c AB äöü
+s:x{a}y > ;	i:1	s:abcxyz a b c AB äöü
+s:a > | @@ b;	i:0	s:bbcxyz b b c AB äöü
+s:a > | @@ b;	i:1	s:abcxyz a b c AB äöü
+s:aa > | @@ b;	i:0	s:abcxyz a b c AB äöü
+s:aa > | @@ b;	i:1	s:abcxyz a b c AB äöü
+s:a >| b;	i:0	s:bbcxyz b b c AB äöü
+s:a >| b;	i:1	s:abcxyz a b c AB äöü
+s:$1x > a;	i:0	s:!U_MALFORMED_RULE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$1x > a;")
+s:$1x > a;	i:1	s:!U_UNDEFINED_SEGMENT_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$1x > a;")
+s:$_x = b; $_x > c;	i:0	s:!U_MALFORMED_VARIABLE_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$_x = b; $_x > ")
+s:$_x = b; $_x > c;	i:1	s:!U_MALFORMED_VARIABLE_REFERENCE	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "$_x = b; $_x > ")
+s:$ä = b; $ä > c;	i:0	s:accxyz a c c AB äöü
+s:$ä = b; $ä > c;	i:1	s:abcxyz a b c AB äöü
+s:\\p{Lu} > x;	i:0	s:abcxyz a b c xx äöü
+s:\\p{Lu} > x;	i:1	s:abcxyz a b c AB äöü
+s:\\p{Foo} > x;	i:0	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "\\p{Foo} > x;")
+s:\\p{Foo} > x;	i:1	s:!U_MALFORMED_SET	s:unable to create ICU transliterator from rules (parse error at offset 0, before or at "\\p{Foo} > x;")
+s:[:Lu:] > x;	i:0	s:abcxyz a b c xx äöü
+s:[:Lu:] > x;	i:1	s:abcxyz a b c AB äöü
+s:[[:Lu:]&[A-C]] > x;	i:0	s:abcxyz a b c xx äöü
+s:[[:Lu:]&[A-C]] > x;	i:1	s:abcxyz a b c AB äöü
+s:[^a-z ] > ;	i:0	s:abcxyzabc
+s:[^a-z ] > ;	i:1	s:abcxyz a b c AB äöü
+s:[{ab}] > x;	i:0	s:xcxyz a b c AB äöü
+s:[{ab}] > x;	i:1	s:abcxyz a b c AB äöü
+s:[{ab}c]+ > x;	i:0	s:xxyz a b x AB äöü
+s:[{ab}c]+ > x;	i:1	s:abcxyz a b c AB äöü
+s:\\P{L}+ > _;	i:0	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 8, after "\\P{L}+ >", before or at " _;")
+s:\\P{L}+ > _;	i:1	s:!U_UNQUOTED_SPECIAL	s:unable to create ICU transliterator from rules (parse error at offset 8, after "\\P{L}+ >", before or at " _;")
+s:\\N{DIGIT ONE} > b;	i:0	s:abcxyz a b c AB äöü
+s:\\N{DIGIT ONE} > b;	i:1	s:abcxyz a b c AB äöü
+s:ab* > c;	i:0	s:ccxyz c b c AB äöü
+s:ab* > c;	i:1	s:abcxyz a b c AB äöü
+s:ab+ > c;	i:0	s:ccxyz a b c AB äöü
+s:ab+ > c;	i:1	s:abcxyz a b c AB äöü
+s:abc? > x;	i:0	s:xxyz a b c AB äöü
+s:abc? > x;	i:1	s:abcxyz a b c AB äöü
+s:a b* > c;	i:0	s:ccxyz c b c AB äöü
+s:a b* > c;	i:1	s:abcxyz a b c AB äöü
+s:a'bc'+ > x;	i:0	s:xxyz a b c AB äöü
+s:a'bc'+ > x;	i:1	s:abcxyz a b c AB äöü
+s:\\a\\b* > c;	i:0	s:abcxyz a b c AB äöü
+s:\\a\\b* > c;	i:1	s:abcxyz a b c AB äöü
+s:x\\u0062+ > c;	i:0	s:abcxyz a b c AB äöü
+s:x\\u0062+ > c;	i:1	s:abcxyz a b c AB äöü
+s:a''* > c;	i:0	s:cbcxyz c b c AB äöü
+s:a''* > c;	i:1	s:abcxyz a b c AB äöü
+s:ab { bc* } x > y;	i:0	s:abcxyz a b c AB äöü
+s:ab { bc* } x > y;	i:1	s:abcxyz a b c AB äöü
+s:(ab*) > $1$1;	i:0	s:ababcxyz aa b c AB äöü
+s:(ab*) > $1$1;	i:1	s:abcxyz a b c AB äöü
+s:$x = ab; c$x* > d;	i:0	s:abdxyz a b d AB äöü
+s:$x = ab; c$x* > d;	i:1	s:abcxyz a b c AB äöü
+s:$x = ab*; $x > c;	i:0	s:ccxyz c b c AB äöü
+s:$x = ab*; $x > c;	i:1	s:abcxyz a b c AB äöü
+s:😀😀+ > x;	i:0	s:abcxyz a b c AB äöü
+s:😀😀+ > x;	i:1	s:abcxyz a b c AB äöü
+s:ä* > x;	i:0	s:xbcxyz x b c AB äöü
+s:ä* > x;	i:1	s:abcxyz a b c AB äöü
+s:a > x; (ab+) c > $1;	i:0	s:xbcxyz x b c AB äöü
+s:a > x; (ab+) c > $1;	i:1	s:abcxyz a b c AB äöü
+s:(a)(b) > (c(d));	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 8, after "(a)(b) >", before or at " (c(d));")
+s:(a)(b) > (c(d));	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 8, after "(a)(b) >", before or at " (c(d));")
+s:(a) > (b(c));	i:0	s:!U_INTERNAL_TRANSLITERATOR_ERROR	s:unable to create ICU transliterator from rules (no parse error)
+s:(a) > (b(c));	i:1	s:!U_INTERNAL_TRANSLITERATOR_ERROR	s:unable to create ICU transliterator from rules (no parse error)
+s:(a) > &Lower((b));	i:0	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 5, after "(a) >", before or at " &Lower((b));")
+s:(a) > &Lower((b));	i:1	s:!U_MEMORY_ALLOCATION_ERROR	s:unable to create ICU transliterator from rules (parse error at offset 5, after "(a) >", before or at " &Lower((b));")
+s:(a) < (b);	i:0	s:!U_INTERNAL_TRANSLITERATOR_ERROR	s:unable to create ICU transliterator from rules (no parse error)
+s:(a) < (b);	i:1	s:!U_INTERNAL_TRANSLITERATOR_ERROR	s:unable to create ICU transliterator from rules (no parse error)
+s:::Latin-ASCII; a > b;	i:0	s:bbcxyz b b c AB bou
+s:::Latin-ASCII; a > b;	i:1	s:abcxyz a b c AB äöü
+s:::[ab] Latin-ASCII/BGN; a > b;	i:0	s:bbcxyz b b c AB äöü
+s:::[ab] Latin-ASCII/BGN; a > b;	i:1	s:abcxyz a b c AB äöü
+s:::Greek-Latin/UNGEGN; a > b;	i:0	s:bbcxyz b b c AB äöü
+s:::Greek-Latin/UNGEGN; a > b;	i:1	s:αμπκξυζ α μπ κ ΑΜΠ α̈ο̈ϋ
+s:::(Lower); a > b;	i:0	s:bbcxyz b b c AB äöü
+s:::(Lower); a > b;	i:1	s:abcxyz a b c ab äöü
+s:::Lower (Upper); a <> b;	i:0	s:bbcxyz b b c bb äöü
+s:::Lower (Upper); a <> b;	i:1	s:ABCXYZ A B C AB ÄÖÜ
+s:::[a] Lower ([b] Upper); A <> b;	i:0	s:abcxyz a b c bB äöü
+s:::[a] Lower ([b] Upper); A <> b;	i:1	s:aBcxyz a B c AB äöü
+s:::[a-c] Hex-Any/Perl; a > b;	i:0	s:bbcxyz b b c AB äöü
+s:::[a-c] Hex-Any/Perl; a > b;	i:1	s:\\x{61}\\x{62}\\x{63}xyz \\x{61} \\x{62} \\x{63} AB äöü
+s:::Any-Hex/Unicode [b]; a > x;	i:0	s:xU+0062cxyz x U+0062 c AB äöü
+s:::Any-Hex/Unicode [b]; a > x;	i:1	s:abcxyz a b c AB äöü
+s:::Null [a]; a > b;	i:0	s:bbcxyz b b c AB äöü
+s:::Null [a]; a > b;	i:1	s:abcxyz a b c AB äöü
+s:::de-ASCII; a > b;	i:0	s:bbcxyz b b c AB beoeue
+s:::de-ASCII; a > b;	i:1	s:abcxyz a b c AB äöü
+s:::Remove [a]; b > a;	i:0	s:acxyz  a c AB äöü
+s:::Remove [a]; b > a;	i:1	s:abcxyz a b c AB äöü
+s:::[a] Remove; b > a;	i:0	s:acxyz  a c AB äöü
+s:::[a] Remove; b > a;	i:1	s:abcxyz a b c AB äöü
+s:[\\141b] > x;	i:0	s:xxcxyz x x c AB äöü
+s:[\\141b] > x;	i:1	s:abcxyz a b c AB äöü
+s:[\\ca\\e\\x61] > x;	i:0	s:xbcxyz x b c AB äöü
+s:[\\ca\\e\\x61] > x;	i:1	s:abcxyz a b c AB äöü
+s:[\\n\\141] > x;	i:0	s:xbcxyz x b c AB äöü
+s:[\\n\\141] > x;	i:1	s:abcxyz a b c AB äöü
+s:$v = [\\141]; $v+ > x;	i:0	s:xbcxyz x b c AB äöü
+s:$v = [\\141]; $v+ > x;	i:1	s:abcxyz a b c AB äöü
+s:[a\\]\\141-c] > x;	i:0	s:xxxxyz x x x AB äöü
+s:[a\\]\\141-c] > x;	i:1	s:abcxyz a b c AB äöü

@@ -362,7 +362,7 @@ impl Chars<'_> {
 /// `u_unescapeAt()`: the character the text after a backslash stands for,
 /// and how much of the text that took.
 #[allow(clippy::many_single_char_names)] // bounds of ranges
-fn unescape(s: &[u16]) -> Option<(u32, usize)> {
+pub fn unescape(s: &[u16]) -> Option<(u32, usize)> {
     let (c, len) = code_point(s, 0)?;
     let mut i = 1;
     let digit = |i: usize, radix: u32| {

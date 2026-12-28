@@ -173,6 +173,98 @@ pub fn list_ids() -> Result<Vec<String>> {
 mod tests {
     use super::*;
 
+    /// The place of an error in rules. Expected: `/usr/bin/php8.5`.
+    #[test]
+    fn places_in_rules() {
+        for (rules, place) in [
+            (
+                "\\`\\` } a > “;\n\\`\\` } a > b;",
+                r#"parse error after "{'``'}a > “;", before or at "{'``'}a > b;""#,
+            ),
+            (
+                "'``' } a > “; '``' } a > b;",
+                r#"parse error after "{'``'}a > “;", before or at "{'``'}a > b;""#,
+            ),
+            (
+                "b'c d' > 1; b'c d'e > 2;",
+                r#"parse error after "bc' d' > 1;", before or at "bc' de' > 2;""#,
+            ),
+            (
+                "abc > |x; ab{c}d > z; abcd > w;",
+                r#"parse error after "abc > |x;", before or at "abcd > w;""#,
+            ),
+            (
+                "a > ; ab > ;",
+                r#"parse error after "a > ;", before or at "ab > ;""#,
+            ),
+            (
+                "ä > ae; ä > x;",
+                r#"parse error after "ä > ae;", before or at "ä > x;""#,
+            ),
+            (
+                "c { a > x; b c { a > y;",
+                r#"parse error after "c{a} > x;", before or at "bc{a} > y;""#,
+            ),
+            (
+                "{} a > x; ^ a > y;",
+                r#"parse error after "{}a > x;", before or at "^a > y;""#,
+            ),
+            (
+                "a > '1 '; a > \\u0020;",
+                r#"parse error after "a > 1' ';", before or at "a > ' ';""#,
+            ),
+            (
+                "a b c d e f g h i j k l m n > x; abcdefghijklmnopq > y;",
+                r#"parse error after "abcdefghijklmn ", before or at "abcdefghijklmno""#,
+            ),
+            (
+                "\\' > x; \\' > y;",
+                r#"parse error after "\' > x;", before or at "\' > y;""#,
+            ),
+            (
+                "a > 'it''s'; a > \\'\\'b;",
+                r#"parse error after "a > it\'s;", before or at "a > \'\'b;""#,
+            ),
+            (
+                "a > 😀; a > b;",
+                r#"parse error after "a > 😀;", before or at "a > b;""#,
+            ),
+            (
+                "b > x; b > y; a > x; a > y;",
+                r#"parse error after "a > x;", before or at "a > y;""#,
+            ),
+            (
+                "a $ > x|y; ^ a $ > z;",
+                r#"parse error after "a$ > x|y;", before or at "^a$ > z;""#,
+            ),
+            (
+                "a > 'x'''; a > x|;",
+                r#"parse error after "a > x\';", before or at "a > x;""#,
+            ),
+            ("ffff", r#"parse error at offset 0, before or at "ffff""#),
+            (
+                "a > b;\n  no rule here at all; c > d;",
+                r#"parse error at offset 9, after "a > b;
+  ", before or at "no rule here at""#,
+            ),
+            (
+                "# x\n\na > b; ä ö ;",
+                r##"parse error at offset 12, after "# x
+
+a > b; ", before or at "ä ö ;""##,
+            ),
+            ("abc", r#"parse error at offset 0, before or at "abc""#),
+        ] {
+            let made = Transliterator::create_from_rules(rules.as_bytes(), FORWARD);
+            let error = made.unwrap_err();
+            let message = error.intl_message().unwrap();
+            assert!(
+                message.contains(&format!("({place})")),
+                "{rules}: {message}, not {place}"
+            );
+        }
+    }
+
     #[test]
     #[ignore = "needs the Rust Transliterator (ICU was deleted)"]
     fn translit() {

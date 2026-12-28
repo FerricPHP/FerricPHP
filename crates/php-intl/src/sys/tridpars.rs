@@ -15,9 +15,7 @@
 //! [`super::transreg`]'s and [`super::utrans`]'s matter.
 
 use super::transreg;
-use super::uset::{
-    code_point, push_code_point, resembles_pattern, skip_white_space, UnicodeSet, IGNORE_SPACE,
-};
+use super::uset::{code_point, resembles_pattern, skip_white_space, UnicodeSet, IGNORE_SPACE};
 use crate::uprops;
 
 /// `UTRANS_FORWARD`.
@@ -85,7 +83,7 @@ pub fn parse_char(id: &[u16], pos: &mut usize, ch: u16) -> bool {
 
 /// `ICU_Utility::parseUnicodeIdentifier()`: the identifier at `pos`, or
 /// nothing.
-fn parse_identifier(id: &[u16], pos: &mut usize) -> Vec<u16> {
+pub fn parse_identifier(id: &[u16], pos: &mut usize) -> Vec<u16> {
     let start = *pos;
     while let Some((c, n)) = code_point(id, *pos) {
         let what = if *pos == start {
@@ -99,6 +97,14 @@ fn parse_identifier(id: &[u16], pos: &mut usize) -> Vec<u16> {
         *pos += n;
     }
     id[start..*pos].to_vec()
+}
+
+/// The id of a function in an output, `&id(...)`.
+pub fn parse_function(text: &[u16], pos: &mut usize) -> Option<SingleId> {
+    let specs = parse_filter_id(text, pos)?;
+    let mut id = specs_to_id(Some(&specs), FORWARD);
+    id.filter = specs.filter.map(|f| f.set);
+    Some(id)
 }
 
 /// `parseFilterID()`: `[filter] A`, `A-B`, `A/V`, `A-B/V` or `A/V-B`; the
@@ -375,182 +381,6 @@ pub fn parse_compound_id(id: &[u16], dir: i32) -> Option<CompoundId> {
     (pos == id.len()).then_some(out)
 }
 
-/// What rules come to.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Rules {
-    /// Nothing that does anything.
-    Nothing,
-    /// `::id;` statements only: one id of them all.
-    Ids(Vec<u16>),
-    /// Others too: the statements that count in the direction asked for,
-    /// and whether one that would count for ICU4X was left out.
-    Mixed(String, bool),
-}
-
-/// `TransliteratorParser::parseRules()`, as far as ids and filters go;
-/// `None` when they are refused.
-pub fn read_rules(rules: &str, dir: i32) -> Option<Rules> {
-    let text = utf16(rules);
-    let (mut pos, mut count, mut mixed) = (0, 0, false);
-    let (mut ids, mut out) = (Vec::new(), Vec::new());
-    let mut filter: Option<(i32, Vec<u16>)> = None;
-    loop {
-        skip_white_space(&text, &mut pos);
-        match text.get(pos) {
-            None => break,
-            Some(&u) if u == u16::from(b'#') => {
-                while text
-                    .get(pos)
-                    .is_some_and(|u| !matches!(u, 0xA | 0xD | 0x85 | 0x2028 | 0x2029))
-                {
-                    pos += 1;
-                }
-                continue;
-            }
-            Some(_) => {}
-        }
-        if parse_char(&text, &mut pos, ID_DELIM) {
-            continue;
-        }
-        count += 1;
-        if !text[pos..].starts_with(&[u16::from(b':'); 2]) {
-            mixed = true;
-            out.extend(&text[pos..end_of_rule(&text, pos)]);
-            out.push(ID_DELIM);
-            pos = end_of_rule(&text, pos) + 1;
-            continue;
-        }
-        let start = pos + 2;
-        pos = start;
-        if let Some(single) = parse_single_id(&text, &mut pos, dir) {
-            let end = pos;
-            if parse_char(&text, &mut pos, ID_DELIM) {
-                if !ids.is_empty() {
-                    ids.push(ID_DELIM);
-                }
-                ids.extend(&text[start..end]);
-                if dir == FORWARD {
-                    out.extend(utf16("::"));
-                    out.extend(&text[start..end]);
-                    out.push(ID_DELIM);
-                } else {
-                    // ICU4X knows fewer inverses.
-                    let set = single.filter.map(|f| f.explicit_pattern());
-                    let id = Some(single.basic.as_str()).filter(|b| !b.is_empty());
-                    out.extend(utf16(&format!(
-                        "::Null ({} {});",
-                        set.unwrap_or_default(),
-                        id.unwrap_or("Null")
-                    )));
-                }
-                continue;
-            }
-        }
-        pos = start;
-        let parens = parse_char(&text, &mut pos.clone(), OPEN_REV);
-        parse_global_filter(&text, &mut pos, FORWARD, parens, &mut Vec::new())?;
-        let end = pos;
-        // The filter of the other direction is passed over.
-        if parse_char(&text, &mut pos, ID_DELIM) && (dir == FORWARD) != parens {
-            if filter.is_some() {
-                return None;
-            }
-            filter = Some((count, text[start..end].to_vec()));
-        }
-    }
-    // It comes first, in reverse last.
-    let place = if dir == FORWARD { 1 } else { count };
-    if filter.as_ref().is_some_and(|f| f.0 != place) {
-        return None;
-    }
-    if !mixed && ids.is_empty() {
-        return Some(Rules::Nothing);
-    }
-    // Without an id among the rules ICU forgets the filter.
-    let forgotten = filter.is_some() && ids.is_empty();
-    if let Some((_, filter)) = filter.filter(|_| !forgotten) {
-        let sign = if mixed { utf16("::") } else { Vec::new() };
-        let all = if mixed { &mut out } else { &mut ids };
-        if dir == FORWARD {
-            all.splice(..0, [sign, filter, vec![ID_DELIM]].concat());
-        } else {
-            if !mixed {
-                all.push(ID_DELIM);
-            }
-            all.extend([sign, filter, vec![ID_DELIM]].concat());
-        }
-    }
-    Some(if mixed {
-        Rules::Mixed(String::from_utf16_lossy(&out), forgotten)
-    } else {
-        Rules::Ids(ids)
-    })
-}
-
-/// Where the `;` of the rule at `pos` is, or the end of the text.
-fn end_of_rule(text: &[u16], mut pos: usize) -> usize {
-    let mut quoted = false;
-    while pos < text.len() {
-        if !quoted && resembles_pattern(text, pos) {
-            let mut end = pos;
-            if UnicodeSet::parse_at(text, &mut end, IGNORE_SPACE).is_ok() {
-                pos = end;
-                continue;
-            }
-        }
-        match u8::try_from(text[pos]) {
-            Ok(b'\\') => pos += 1,
-            Ok(b'\'') => quoted = !quoted,
-            Ok(b';') if !quoted => return pos,
-            _ => {}
-        }
-        pos += 1;
-    }
-    text.len()
-}
-
-/// `rules` with each set written out as ranges, for a parser that takes
-/// fewer ways to write one than ICU's. Sets with a variable stay, but not
-/// the sets inside them.
-pub fn with_explicit_sets(rules: &str) -> String {
-    let text = utf16(rules);
-    let mut out = Vec::with_capacity(text.len());
-    let (mut i, mut depth, mut quoted) = (0, 0usize, false);
-    while i < text.len() {
-        if !quoted && resembles_pattern(&text, i) {
-            let mut end = i;
-            if let Ok(set) = UnicodeSet::parse_at(&text, &mut end, IGNORE_SPACE) {
-                if !text[i..end].contains(&u16::from(b'$')) {
-                    out.extend(set.explicit_pattern().encode_utf16());
-                    i = end;
-                    continue;
-                }
-            }
-        }
-        let Some((c, n)) = code_point(&text, i) else {
-            break;
-        };
-        match u8::try_from(c) {
-            Ok(b'\\') => {
-                out.push(text[i]);
-                i += 1;
-                if let Some((c, n)) = code_point(&text, i) {
-                    push_code_point(&mut out, c);
-                    i += n;
-                }
-                continue;
-            }
-            Ok(b'\'') if depth == 0 => quoted = !quoted,
-            Ok(b'[') if !quoted => depth += 1,
-            Ok(b']') if !quoted => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        push_code_point(&mut out, c);
-        i += n;
-    }
-    String::from_utf16_lossy(&out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -629,41 +459,5 @@ mod tests {
             assert_eq!(canon(id, FORWARD), None, "{id}");
             assert_eq!(canon(id, REVERSE), None, "{id}");
         }
-    }
-
-    #[test]
-    fn rules() {
-        let read = |r: &str, dir| match read_rules(r, dir) {
-            None => "refused".to_owned(),
-            Some(Rules::Nothing) => "nothing".to_owned(),
-            Some(Rules::Ids(ids)) => String::from_utf16_lossy(&ids),
-            Some(Rules::Mixed(rules, _)) => format!("rules {rules}"),
-        };
-        for (rules, forward, reverse) in [
-            (
-                "# c;\n ::[;a] Upper; ::NFD ;",
-                "[;a] Upper;NFD ",
-                "[;a] Upper;NFD ",
-            ),
-            ("::[a-z]; ::Upper; ::([b]);", "[a-z];Upper", "Upper;([b]);"),
-            ("", "nothing", "nothing"),
-            ("::[a]; b > c;", "rules b > c;", "rules b > c;"),
-            ("; ;", "nothing", "nothing"),
-            ("::[a];::[b];", "refused", "nothing"),
-            ("::Upper; ::[a];", "refused", "Upper"),
-            ("::Upper", "refused", "refused"),
-            (
-                "a > ';'; ::[a-b] Any-Latin; [;] > b",
-                "rules a > ';';::[a-b] Any-Latin;[;] > b;",
-                "rules a > ';';::Null ([\\u{61}-\\u{62}] Any-Null);[;] > b;",
-            ),
-        ] {
-            assert_eq!(read(rules, FORWARD), forward, "{rules}");
-            assert_eq!(read(rules, REVERSE), reverse, "{rules}");
-        }
-        assert_eq!(
-            with_explicit_sets(r"$x = [\141-c]; '[' [$x [:ASCII:]] > \[;"),
-            r"$x = [\u{61}-\u{63}]; '[' [$x [\u{0}-\u{7F}]] > \[;"
-        );
     }
 }

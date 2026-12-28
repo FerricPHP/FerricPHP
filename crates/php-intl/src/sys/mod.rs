@@ -12,6 +12,7 @@
 
 pub mod loc;
 pub mod rbt;
+pub mod rbt_pars;
 pub mod transreg;
 pub mod tridpars;
 pub mod ubidi;
