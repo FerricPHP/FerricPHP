@@ -1,0 +1,37 @@
+  Return type of D1::count
+made D1, 1
+== 012
+  Return type of D2::count
+made D2, 2
+  Return type of D3::count
+made D3, 3
+  Return type of D4::count
+made D4, 4
+== 210
+  Return type of D7::count
+made D7, 7
+  Return type of D6::count
+made D6, 6
+  Return type of D5::count
+made D5, 5
+== 102
+  Return type of D9::count
+made D9, 9
+  Return type of D8::count
+made D8, 8
+  Return type of D10::count
+made D10, 10
+== 120
+  Return type of D12::count
+made D12, 12
+  Return type of D13::count
+made D13, 13
+  Return type of D11::count
+made D11, 11
+== turns
+  Return type of D14::count
+made D14, 14
+  Return type of D15::count
+made D15, 15
+  Return type of D16::count
+made D16, 16

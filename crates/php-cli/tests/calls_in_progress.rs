@@ -28,3 +28,11 @@ fn compare(name: &str) {
 fn sqlite_functions_suspend_their_query() {
     compare("sqlite");
 }
+
+/// Classes linked by several fibers at a time: each reports its methods'
+/// missing return types. (C 8.5 loses these reports when more than one fiber
+/// links a class; the test expects of each class what C reports of one.)
+#[test]
+fn classes_linked_at_a_time_report_their_own_errors() {
+    compare("links");
+}

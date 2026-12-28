@@ -13,6 +13,7 @@ use crate::func::{flags, Func, Method, UserFunction};
 use crate::object;
 use crate::opcode::ClassSpec;
 use crate::vm::{Frame, FrameKind, Throw, Vm, VmResult};
+use php_runtime::fiber_local::FiberLocal;
 use php_runtime::{Value, ZStr};
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
@@ -2489,8 +2490,9 @@ thread_local! {
         })
     };
     /// `EG(errors)` while `EG(record_errors)`: the warnings recorded by the
-    /// classes being linked (outermost first), with their file.
-    static RECORDED: RefCell<Vec<(ZStr, Recorded)>> = const { RefCell::new(Vec::new()) };
+    /// classes being linked (outermost first), with their file. Each fiber
+    /// has its own: a class loader may suspend it in the middle of a link.
+    static RECORDED: FiberLocal<Vec<(ZStr, Recorded)>> = const { FiberLocal::new(Vec::new()) };
 }
 
 /// A class whose linking is in progress, by name.
@@ -2541,7 +2543,7 @@ pub(crate) fn hook_variance_unresolved(
 impl RecordedErrors {
     fn begin(file: ZStr, initial: Recorded) -> Self {
         RECORDED.with(|r| {
-            let mut r = r.borrow_mut();
+            let mut r = r.get().borrow_mut();
             r.push((file, initial));
             Self { depth: r.len() }
         })
@@ -2549,7 +2551,7 @@ impl RecordedErrors {
 
     fn push(&self, e: (i64, String, u32)) {
         RECORDED.with(|r| {
-            if let Some((_, v)) = r.borrow_mut().get_mut(self.depth - 1) {
+            if let Some((_, v)) = r.get().borrow_mut().get_mut(self.depth - 1) {
                 v.push(e);
             }
         });
@@ -2558,7 +2560,8 @@ impl RecordedErrors {
     /// The errors to emit after the class is declared.
     fn finish(self) -> Recorded {
         RECORDED.with(|r| {
-            r.borrow_mut()
+            r.get()
+                .borrow_mut()
                 .get_mut(self.depth - 1)
                 .map(|(_, v)| std::mem::take(v))
                 .unwrap_or_default()
@@ -2568,7 +2571,7 @@ impl RecordedErrors {
 
 impl Drop for RecordedErrors {
     fn drop(&mut self) {
-        RECORDED.with(|r| r.borrow_mut().truncate(self.depth - 1));
+        RECORDED.with(|r| r.get().borrow_mut().truncate(self.depth - 1));
     }
 }
 
@@ -2638,7 +2641,7 @@ impl Vm {
                 | crate::errors::level::RECOVERABLE_ERROR)
             != 0;
         let recorded = !fatal
-            && RECORDED.with(|r| match r.borrow_mut().last_mut() {
+            && RECORDED.with(|r| match r.get().borrow_mut().last_mut() {
                 Some((_, v)) => {
                     v.push((level, msg.to_owned(), line));
                     true
@@ -2661,7 +2664,8 @@ impl Vm {
 #[inline(never)]
 pub(crate) fn emit_recorded_before_fatal(vm: &mut Vm) {
     let pending: Vec<(ZStr, Recorded)> = RECORDED.with(|r| {
-        r.borrow_mut()
+        r.get()
+            .borrow_mut()
             .iter_mut()
             .filter(|(_, v)| !v.is_empty())
             .map(|(f, v)| (f.clone(), std::mem::take(v)))
