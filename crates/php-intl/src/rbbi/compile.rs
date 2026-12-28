@@ -7,16 +7,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::error::UErrorCode;
 use crate::ffi::UParseError;
-use crate::sys::uspoof::UnicodeSet;
+use crate::sys::uset::{UnicodeSet, Variable, IGNORE_SPACE};
 
 use super::{HEADER_LEN, MAGIC, RBBI_BOF_REQUIRED, TABLE_HEADER_LEN};
 
-const U_MALFORMED_SET: UErrorCode = UErrorCode(65538);
 const U_BRK_HEX_DIGITS_EXPECTED: UErrorCode = UErrorCode(66049);
 const U_BRK_SEMICOLON_EXPECTED: UErrorCode = UErrorCode(66050);
 const U_BRK_RULE_SYNTAX: UErrorCode = UErrorCode(66051);
 const U_BRK_MISMATCHED_PAREN: UErrorCode = UErrorCode(66055);
 const U_BRK_UNDEFINED_VARIABLE: UErrorCode = UErrorCode(66057);
+const U_BRK_RULE_EMPTY_SET: UErrorCode = UErrorCode(66059);
 const U_BRK_MALFORMED_RULE_TAG: UErrorCode = UErrorCode(66061);
 
 const MAX_CP: u32 = 0x10_FFFF;
@@ -164,7 +164,7 @@ struct Parser<'a> {
     pos: usize,
     line: i32,
     col: i32,
-    vars: HashMap<String, Expr>,
+    vars: HashMap<String, (Expr, Variable)>,
     section: Section,
     forward_rules: Vec<ForwardRule>,
     uses_bof: bool,
@@ -282,14 +282,16 @@ impl<'a> Parser<'a> {
                 if !name.is_empty() && self.peek() == Some('=') {
                     self.bump();
                     self.skip_ws_and_comments();
+                    let start = self.pos;
                     let expr = self.parse_expr()?;
                     self.skip_ws_and_comments();
                     if self.peek() != Some(';') {
                         let (l, o) = self.current_offset();
                         return Err(parse_err(U_BRK_SEMICOLON_EXPECTED, l, o));
                     }
+                    let value = value_in_set(&expr, &self.src[start..self.pos]);
                     self.bump();
-                    self.vars.insert(name, expr);
+                    self.vars.insert(name, (expr, value));
                     continue;
                 }
                 self.pos = save_pos;
@@ -462,7 +464,7 @@ impl<'a> Parser<'a> {
                 }
                 self.vars
                     .get(&name)
-                    .cloned()
+                    .map(|v| v.0.clone())
                     .ok_or_else(|| parse_err(U_BRK_UNDEFINED_VARIABLE, sl, so))
             }
             '^' => {
@@ -499,11 +501,6 @@ impl<'a> Parser<'a> {
                 }
             }
             '\\' => {
-                if self.src[self.pos..].starts_with("\\p{")
-                    || self.src[self.pos..].starts_with("\\P{")
-                {
-                    return self.parse_unicode_set();
-                }
                 let cp = self.parse_escape()?;
                 Ok(Expr::Set(CharClass::single(cp)))
             }
@@ -545,105 +542,37 @@ impl<'a> Parser<'a> {
         Ok(val)
     }
 
+    /// `RBBIRuleScanner::scanSet()`: the parser of sets says where one ends.
     fn parse_unicode_set(&mut self) -> Result<Expr, (UErrorCode, UParseError)> {
         let (sl, so) = self.next_offset();
-        let start = self.pos;
-        if self.src[self.pos..].starts_with("\\p{") || self.src[self.pos..].starts_with("\\P{") {
-            while let Some(c) = self.bump() {
-                if c == '}' {
-                    break;
-                }
-            }
-        } else {
-            // Find matching closing `]` of the UnicodeSet, respecting nested `[...]`,
-            // `[:...:]`, escapes `\x`, and single-quoted `'...'`.
-            let mut depth = 0usize;
-            let mut in_quote = false;
-            let mut escaped = false;
-            while let Some(c) = self.bump() {
-                if escaped {
-                    escaped = false;
-                    continue;
-                }
-                if in_quote {
-                    if c == '\'' {
-                        in_quote = false;
-                    }
-                    continue;
-                }
-                match c {
-                    '\\' => escaped = true,
-                    '\'' => in_quote = true,
-                    '[' => depth += 1,
-                    ']' => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if depth != 0 {
-                return Err(parse_err(U_MALFORMED_SET, sl, so));
-            }
+        let text: Vec<u16> = self.src[self.pos..].encode_utf16().collect();
+        let variables = |name: &[u16]| {
+            let name = String::from_utf16_lossy(name);
+            self.vars.get(&name).map(|v| v.1.clone())
+        };
+        let mut end = 0;
+        let set = UnicodeSet::parse_with(&text, &mut end, IGNORE_SPACE, &variables)
+            .map_err(|c| parse_err(c, sl, so))?;
+        if set.ranges().is_empty() {
+            return Err(parse_err(U_BRK_RULE_EMPTY_SET, sl, so));
         }
-        let raw_slice = &self.src[start..self.pos];
-        let u16_pat: Vec<u16> = raw_slice.encode_utf16().collect();
-        let mut set = UnicodeSet::empty().map_err(|c| parse_err(c, sl, so))?;
-        let mut st = UErrorCode::ZERO;
-        // USET_IGNORE_SPACE = 1
-        set.apply_pattern(&u16_pat, 1, &mut st);
-        if st.is_failure() {
-            // Escape lone `:` before `]` (e.g. `[.;,:]`) if unicodeset_parse mistook it
-            // for a POSIX property delimiter.
-            let fixed = escape_literal_colons_in_set(raw_slice);
-            if fixed != raw_slice {
-                let u16_fixed: Vec<u16> = fixed.encode_utf16().collect();
-                st = UErrorCode::ZERO;
-                set.apply_pattern(&u16_fixed, 1, &mut st);
-            }
-        }
-        if st.is_failure() {
-            return Err(parse_err(U_MALFORMED_SET, sl, so));
+        let mut n = 0;
+        while n < end {
+            n += self.bump().map_or(end, char::len_utf16);
         }
         Ok(Expr::Set(CharClass::from_ranges(set.ranges().to_vec())))
     }
 }
 
-/// Escapes bare `:` inside a `[...]` character class when not part of `[:...:]`
-/// so `unicodeset_parse` parses sets like `[.;,:]` identically to ICU4C.
-fn escape_literal_colons_in_set(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    if !bytes.starts_with(b"[") || bytes.starts_with(b"[:") {
-        return raw.to_owned();
+/// What a variable stands for in a set (`RBBISymbolTable::lookup()`): a set
+/// or a character is a set, all else its text, another variable too.
+fn value_in_set(expr: &Expr, text: &str) -> Variable {
+    match expr {
+        Expr::Set(set) if !text.trim_start_matches(['(', ' ']).starts_with('$') => {
+            Variable::Set(UnicodeSet::of(set.0.clone()))
+        }
+        _ => Variable::Text(text.encode_utf16().collect()),
     }
-    let mut out = String::with_capacity(raw.len() + 4);
-    let mut i = 0;
-    let mut in_posix = false;
-    while i < bytes.len() {
-        if !in_posix && i + 1 < bytes.len() && bytes[i] == b'[' && bytes[i + 1] == b':' {
-            in_posix = true;
-            out.push_str("[:");
-            i += 2;
-            continue;
-        }
-        if in_posix && i + 1 < bytes.len() && bytes[i] == b':' && bytes[i + 1] == b']' {
-            in_posix = false;
-            out.push_str(":]");
-            i += 2;
-            continue;
-        }
-        if !in_posix && bytes[i] == b':' && (i == 0 || bytes[i - 1] != b'\\') {
-            out.push_str("\\:");
-            i += 1;
-            continue;
-        }
-        let ch = raw[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1265,6 +1194,8 @@ mod tests {
     use super::*;
     use crate::rbbi::{cache, Rules, Text};
     use std::borrow::Cow;
+
+    const U_MALFORMED_SET: UErrorCode = UErrorCode(65538);
 
     #[test]
     fn compiles_and_runs_status_rules() {

@@ -197,3 +197,39 @@ fn bad_rules() {
     );
     assert_eq!(e.intl_code().name(), "U_MALFORMED_SET");
 }
+
+/// The sets in rules: their characters, or the error and its place.
+#[test]
+fn sets_in_rules_match_php() {
+    let mut c = Checker::default();
+    let mut text = Vec::new();
+    for row in load("breakiterator_sets") {
+        if row[0].s() == "text" {
+            text = row[1].b().to_vec();
+            continue;
+        }
+        let ctx = || row.iter().map(V::show).collect::<Vec<_>>().join(" | ");
+        let rules = format!("{}{{100}};", row[0].s());
+        let mut it = match IntlBreakIterator::from_rules(rules.as_bytes(), false) {
+            Ok(it) => it,
+            Err(e) => {
+                c.check(ctx, &format!("s:!{}", e.intl_code().name()), &row[1].show());
+                c.check(ctx, &e.to_string(), row.get(2).map_or("", V::s));
+                continue;
+            }
+        };
+        it.set_text(&text).expect("text");
+        let (mut from, mut pieces) = (it.first(), Vec::new());
+        loop {
+            let to = it.next(None).expect("next");
+            let Ok(end) = usize::try_from(to) else { break };
+            if it.rule_status() == 100 {
+                let start = usize::try_from(from).expect("start");
+                pieces.push(String::from_utf8_lossy(&text[start..end]).into_owned());
+            }
+            from = to;
+        }
+        c.check(ctx, &V::Str(pieces.join("|")).show(), &row[1].show());
+    }
+    c.finish("breakiterator_sets");
+}
