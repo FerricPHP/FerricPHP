@@ -166,10 +166,12 @@ The standard release build is `scripts/nopie-build.sh`, what `scripts/acceptance
 default: `php` non-PIE (`-C relocation-model=static`, at the cost of ASLR for the executable's
 own image; shared libraries and the Apache module keep it), then laid out by LLVM BOLT
 (`scripts/bolt-build.sh`, when `apt install bolt-21` has installed it) from a run of the
-benchmarks and of an application, Doctrine DBAL (`scripts/train/app.sh`; fetch it once with
-`app-tests/run-all-app-tests.sh --fetch-only doctrine-dbal`, without it the benchmarks are all
-the training): the code requests run is packed together, which saves few instructions but
-instruction-cache misses. Measured on 26 Dec 2026 on warm Laravel pages, which nothing is
+benchmarks, of Doctrine DBAL (`scripts/train/app.sh`; fetch it once with
+`app-tests/run-all-app-tests.sh --fetch-only doctrine-dbal`, without it that part is left out),
+of a small site and a file with every operation on every kind of operand, both written for this,
+and of php-src's tests that expect no message (`scripts/train/serve.py`; the tests count little:
+they say what can run, not how often). The code requests run is packed together, which saves few
+instructions but instruction-cache misses. Measured on 26 Dec 2026 on warm Laravel pages, which nothing is
 trained on, in CPU time a round (C PHP: 15.86 ms): plain build 35.9 ms, non-PIE 34.7, with BOLT
 trained on the benchmarks alone 34.5, on the benchmarks and DBAL 31.05. Non-PIE is there because
 BOLT cannot rewrite the PIE build. The profile-guided build below is opt-in: trained on the

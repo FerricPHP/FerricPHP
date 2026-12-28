@@ -1,0 +1,14 @@
+<?php
+// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
+declare(strict_types=1);
+
+namespace Train;
+
+#[\Attribute(\Attribute::TARGET_METHOD)]
+final class Mark
+{
+    public function __construct(public readonly string $label, public readonly int $times = 1)
+    {
+    }
+}
