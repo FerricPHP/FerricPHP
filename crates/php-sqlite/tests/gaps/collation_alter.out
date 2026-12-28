@@ -1,0 +1,120 @@
+add, COMMIT
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+  CREATE INDEX i ON t(b)
+  CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT COLLATE ci UNIQUE, b TEXT COLLATE ci, c TEXT COLLATE ci, "z" VARCHAR(12) NULL DEFAULT NULL)
+  ok
+add, ROLLBACK
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+  CREATE INDEX i ON t(b)
+  CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT COLLATE ci UNIQUE, b TEXT COLLATE ci, c TEXT COLLATE ci)
+  ok
+add, ROLLBACK TO s
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+  CREATE INDEX i ON t(b)
+  CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT COLLATE ci UNIQUE, b TEXT COLLATE ci, c TEXT COLLATE ci)
+  ok
+rename, COMMIT
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t2.a
+  [2]
+  [1,2]
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t2.a
+  [2]
+  [1,2]
+  CREATE INDEX i ON "t2"(b)
+  CREATE TABLE "t2"(id INTEGER PRIMARY KEY, a TEXT COLLATE ci UNIQUE, b TEXT COLLATE ci, c TEXT COLLATE ci)
+  ok
+rename, ROLLBACK
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t2.a
+  [2]
+  [1,2]
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+  CREATE INDEX i ON t(b)
+  CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT COLLATE ci UNIQUE, b TEXT COLLATE ci, c TEXT COLLATE ci)
+  ok
+rename, ROLLBACK TO s
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t2.a
+  [2]
+  [1,2]
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+  CREATE INDEX i ON t(b)
+  CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT COLLATE ci UNIQUE, b TEXT COLLATE ci, c TEXT COLLATE ci)
+  ok
+column, COMMIT
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.aa
+  [2]
+  [1,2]
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.aa
+  [2]
+  [1,2]
+  CREATE INDEX i ON t(b)
+  CREATE TABLE t(id INTEGER PRIMARY KEY, aa TEXT COLLATE ci UNIQUE, b TEXT COLLATE ci, c TEXT COLLATE ci)
+  ok
+column, ROLLBACK
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.aa
+  [2]
+  [1,2]
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+  CREATE INDEX i ON t(b)
+  CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT COLLATE ci UNIQUE, b TEXT COLLATE ci, c TEXT COLLATE ci)
+  ok
+column, ROLLBACK TO s
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.aa
+  [2]
+  [1,2]
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+  CREATE INDEX i ON t(b)
+  CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT COLLATE ci UNIQUE, b TEXT COLLATE ci, c TEXT COLLATE ci)
+  ok
+drop, COMMIT
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+  CREATE INDEX i ON t(b)
+  CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT COLLATE ci UNIQUE, b TEXT COLLATE ci)
+  ok
+drop, ROLLBACK
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+  CREATE INDEX i ON t(b)
+  CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT COLLATE ci UNIQUE, b TEXT COLLATE ci, c TEXT COLLATE ci)
+  ok
+drop, ROLLBACK TO s
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+    SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+  [2]
+  [1,2]
+  CREATE INDEX i ON t(b)
+  CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT COLLATE ci UNIQUE, b TEXT COLLATE ci, c TEXT COLLATE ci)
+  ok

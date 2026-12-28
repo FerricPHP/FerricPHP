@@ -131,11 +131,15 @@ fn plain(sql: &str) -> Option<Stmt> {
     } = &mut stmt
     {
         // The engine writes the constraints of a column in its own order, and
-        // leaves out BINARY.
+        // leaves out BINARY and NULL.
         for c in columns {
             c.constraints.retain(|c| {
                 !matches!(&c.constraint, ColumnConstraint::Collate { collation_name }
                     if collation_name.as_str().eq_ignore_ascii_case("binary"))
+                    && !matches!(
+                        &c.constraint,
+                        ColumnConstraint::NotNull { nullable: true, .. }
+                    )
             });
             c.constraints.sort_by_cached_key(|c| format!("{c:?}"));
         }
