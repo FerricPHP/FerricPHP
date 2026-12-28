@@ -1,0 +1,44 @@
+<o><r><v>3</v><v>10</v></r></o>
+<o><r><v>3</v><v>10</v></r></o>
+<o>0</o>
+<o>0</o>
+<o><a> <b id="1">x</b> <c xml:space="preserve"> </c><b id="2">y</b></a></o>
+<o><a><b id="1">x</b><c xml:space="preserve"> </c><b id="2">y</b></a></o>
+<o>1</o>
+<o>1</o>
+  runtime error: line 1 element value-of
+  document() : failed to parse URI 'a b.xml'
+
+  runtime error: line 1 element value-of
+  document() : failed to parse URI 'a b.xml'
+
+<o>id1,id2,id1</o>
+<o>id1,id2,id1</o>
+  runtime error: line 1 element value-of
+  generate-id() : invalid arg expecting a node-set
+  runtime error: line 1 element value-of
+  XPath evaluation returned no result.
+
+  runtime error: line 1 element value-of
+  generate-id() : invalid arg expecting a node-set
+  runtime error: line 1 element value-of
+  XPath evaluation returned no result.
+
+<o>DOMDocument,DOMElement+DOMElement,string 12,string x</o>
+<o>DOMDocument,DOMElement+DOMElement,string 12,string x</o>
+<o>12|RTF|2</o>
+<o>12|RTF|2</o>
+  Invalid type
+  runtime error: line 1 element value-of
+  XPath evaluation returned no result.
+
+  Invalid type
+  runtime error: line 1 element value-of
+  XPath evaluation returned no result.
+
+  runtime error: line 1 element for-each
+  The 'select' expression does not evaluate to a node set.
+
+  runtime error: line 1 element for-each
+  The 'select' expression does not evaluate to a node set.
+

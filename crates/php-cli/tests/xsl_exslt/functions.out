@@ -1,0 +1,86 @@
+math:max(//v)
+<o>10</o>
+math:max(//v|//s)
+<o>NaN</o>
+math:highest(//v)
+<o><v>10</v></o>
+math:min('5')
+  Invalid type
+
+math:power(2, 10)
+<o>1024</o>
+math:constant('PI', 5)
+<o>3.141</o>
+set:distinct(//s)
+<o><s>b</s><s>a</s></o>
+set:difference(//s, //s[1])
+<o><s>a</s><s>b</s></o>
+set:has-same-node(//s, //v)
+<o>false</o>
+set:leading(//v|//s, //s[1])
+<o><v>3</v><v>10</v></o>
+str:tokenize('a b,c', ' ,')
+<o><token>a</token><token>b</token><token>c</token></o>
+str:split('a, b, c', ', ')
+<o><token>a</token><token>b</token><token>c</token></o>
+str:split('añb', 'ñ')
+<o><token>a</token><token>b</token></o>
+str:padding(5, 'ab')
+<o>ababa</o>
+str:align('ab', '-----', 'center')
+<o>-ab--</o>
+str:encode-uri('a b/é', true())
+<o>a%20b%2F%C3%A9</o>
+date:difference('2000-01-31', '2001-03-01')
+<o>P395D</o>
+date:add('2004-02-29', 'P1Y')
+<o>2005-02-28</o>
+date:add('2001-01-01Z', '-P1D')
+<o>2000-12-31Z</o>
+date:week-in-month('2026-12-28')
+<o>5</o>
+date:year('2001-13-01')
+<o>NaN</o>
+date:sum(//none)
+<o/>
+date:seconds('1970-01-02')
+<o>86400</o>
+dyn:map(//v, '. * 2')
+<o><exsl:number xmlns:exsl="http://exslt.org/common">6</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">20</exsl:number></o>
+dyn:map(//s, 'position()')
+<o><exsl:number xmlns:exsl="http://exslt.org/common">1</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">2</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">3</exsl:number></o>
+dyn:evaluate('count(//v) + 1')
+<o>3</o>
+dyn:evaluate('(')
+  Invalid expression
+  dyn:evaluate() : unable to evaluate expression '('
+<o/>
+crypto:md5('abc')
+<o>900150983cd24fb0d6963f7d28e17f72</o>
+crypto:sha1('abc')
+<o>a9993e364706816aba3e25717850c26c9cd0d89d</o>
+crypto:rc4_decrypt('key', crypto:rc4_encrypt('key', 'text'))
+<o>text</o>
+3 < //v
+<o>true</o>
+//v != 3
+<o>true</o>
+0 div 0 <= 1
+<o>false</o>
+by select
+<o>3;5;</o>
+recursion
+<o>120;</o>
+content
+<o><b>x</b>y;</o>
+too many
+  {urn:my}c: called with too many arguments
+
+two results
+  func:result already instanciated
+  Stack usage error
+
+writes
+  {urn:my}c: cannot write to result tree while executing a function
+  Stack usage error
+
