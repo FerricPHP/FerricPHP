@@ -14358,9 +14358,19 @@ unsafe fn zend_include_or_eval_handler<const T1: u8>(
         };
         // (In a function, or an include run in one: its symbol table.)
         let ci = (*ex).call_info();
-        let r = if ci & crate::vm_stack::call_info::CODE == 0
-            || ci & crate::vm_stack::call_info::HAS_SYMBOL_TABLE != 0
-        {
+        let in_function = ci & crate::vm_stack::call_info::CODE == 0
+            || ci & crate::vm_stack::call_info::HAS_SYMBOL_TABLE != 0;
+        let r = if php_runtime::hint::unexpected(vm.include_setup.running) {
+            // (By an error handler, a class loader or the like that an
+            // include being set up called.)
+            vm.in_new_include_setup(|vm| {
+                if in_function {
+                    vm.zend_include_in_function(kind, v, ex)
+                } else {
+                    vm.zend_include(kind, v)
+                }
+            })?
+        } else if in_function {
             vm.zend_include_in_function(kind, v, ex)?
         } else {
             vm.zend_include(kind, v)?

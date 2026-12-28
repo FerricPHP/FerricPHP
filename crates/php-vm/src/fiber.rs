@@ -143,6 +143,11 @@ struct ZendState {
     /// (`EG(current_execute_data)`): the fiber's while it runs, its
     /// resumer's otherwise.
     bare_icall: crate::vm::BareIcall,
+    /// [`Vm::include_setup`] and [`Vm::including`]: the include the fiber
+    /// suspended in the setup of (from an error handler or a stream wrapper
+    /// it called), its resumer's while the fiber doesn't run.
+    include_setup: crate::include::IncludeSetup,
+    including: Option<(usize, &'static str, ZStr)>,
 }
 
 /// Runs `run` with a suspended fiber's frames current, as
@@ -662,12 +667,16 @@ impl Vm {
             unsafe { (*b).func = crate::zend_execute::zend_fiber_function(self).cast() };
         }
         let mut fiber_icall = crate::vm::BareIcall::NONE;
+        let mut fiber_setup = crate::include::IncludeSetup::default();
+        let mut fiber_including = None;
         if let Some(z) = with(fiber, |d| d.zend.take()).flatten() {
             self.current_execute_data = z.current_execute_data;
             self.zend_bridges.extend(z.bridges);
             self.gc_aliases.extend(z.aliases);
             self.zend_old_base = z.old_base;
             fiber_icall = z.bare_icall;
+            fiber_setup = z.include_setup;
+            fiber_including = z.including;
         } else if let Some(b) = bottom {
             // `zend_fiber_execute`: `EG(current_execute_data)` the bottom
             // frame.
@@ -677,6 +686,9 @@ impl Vm {
         // resumer's (`Fiber::resume()`, or a builtin whose callback
         // resumes) set aside.
         let resumer_icall = std::mem::replace(&mut self.zend_bare_icall, fiber_icall);
+        // The include being set up, likewise.
+        let resumer_setup = std::mem::replace(&mut self.include_setup, fiber_setup);
+        let resumer_including = std::mem::replace(&mut self.including, fiber_including);
         let finished = co.resume();
         // Suspended or finished: `stack_bottom->prev_execute_data = NULL`.
         if let Some(b) = bottom {
@@ -693,6 +705,8 @@ impl Vm {
                 .split_off(resumer_aliases.min(self.gc_aliases.len())),
             old_base: std::mem::replace(&mut self.zend_old_base, resumer_old_base),
             bare_icall: std::mem::replace(&mut self.zend_bare_icall, resumer_icall),
+            include_setup: std::mem::replace(&mut self.include_setup, resumer_setup),
+            including: std::mem::replace(&mut self.including, resumer_including),
         };
         if !finished {
             with(fiber, |d| d.zend = Some(fiber_zend));

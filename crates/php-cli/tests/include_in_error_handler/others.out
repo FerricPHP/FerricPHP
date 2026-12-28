@@ -1,0 +1,178 @@
+  open wrap://a: ok
+  read
+  close: ok
+["from a","kept"]
+  open wrap://no: ok
+  handler include: ok
+  handler include: ok
+[false,"kept"]
+  toString: ok
+["ok","kept"]
+  toString: ok
+  handler include: ok
+  handler include: ok
+[false,"kept"]
+  handler dep_X: ok
+["dep","kept"]
+  handler Dep2::f: ok
+["dep2 v","kept"]
+  autoload Base: "base"
+"lazy file"
+"lazy"
+  toString: ok
+true
+  open wrap://top: ok
+  read
+  close: ok
+"from top"
+  toString: ok
+"ok"
+  handler dd: ok
+"eval"
+waits waits waits ["ok","kept"]"ok"  handler include: ok
+  handler include: ok
+[false,"kept"]
+  toString after resume 0: ok
+opens  handler include: ok
+  handler include: ok
+[false,"kept"]
+  toString after resume 1: ok
+  handler include: ok
+  handler include: ok
+opens  handler include: ok
+  handler include: ok
+[false,"kept"]
+  toString after resume 2: ok
+opens  handler include: ok
+  handler include: ok
+[false,"kept"]
+  again 0
+  open waiting://a: ok
+  read
+  close: ok
+
+["a","ok","from :\/\/a"]["ok","kept"]  toString after main: ok
+  handler include: ok
+  handler include: ok
+false
+  again 1
+  open waiting://b: ok
+  read
+  close: ok
+
+["b",false,"from :\/\/b"]["ok","kept"]  toString after main: ok
+  handler include: ok
+  handler include: ok
+false
+  again 2
+  open waiting://c: ok
+  read
+  close: ok
+
+["c","ok","from :\/\/c"]["ok","kept"]  toString after main: ok
+  handler include: ok
+  handler include: ok
+false
+waits waits waits ["ok","kept"]"ok"  handler include: ok
+  handler include: ok
+[false,"kept"]
+  toString after resume 2: ok
+opens  handler include: ok
+  handler include: ok
+[false,"kept"]
+  toString after resume 1: ok
+  handler include: ok
+  handler include: ok
+opens  handler include: ok
+  handler include: ok
+[false,"kept"]
+  toString after resume 0: ok
+opens  handler include: ok
+  handler include: ok
+[false,"kept"]
+  again 2
+  open waiting://c: ok
+  read
+  close: ok
+
+["c","ok","from :\/\/c"]["ok","kept"]  toString after main: ok
+  handler include: ok
+  handler include: ok
+false
+  again 1
+  open waiting://b: ok
+  read
+  close: ok
+
+["b",false,"from :\/\/b"]["ok","kept"]  toString after main: ok
+  handler include: ok
+  handler include: ok
+false
+  again 0
+  open waiting://a: ok
+  read
+  close: ok
+
+["a","ok","from :\/\/a"]["ok","kept"]  toString after main: ok
+  handler include: ok
+  handler include: ok
+false
+waits waits waits ["ok","kept"]"ok"  handler include: ok
+  handler include: ok
+[false,"kept"]
+  toString after resume 1: ok
+  handler include: ok
+  handler include: ok
+opens  handler include: ok
+  handler include: ok
+[false,"kept"]
+  toString after resume 0: ok
+opens  handler include: ok
+  handler include: ok
+[false,"kept"]
+  toString after resume 2: ok
+opens  handler include: ok
+  handler include: ok
+[false,"kept"]
+  again 1
+  open waiting://b: ok
+  read
+  close: ok
+
+["b",false,"from :\/\/b"]["ok","kept"]  toString after main: ok
+  handler include: ok
+  handler include: ok
+false
+  again 0
+  open waiting://a: ok
+  read
+  close: ok
+
+["a","ok","from :\/\/a"]["ok","kept"]  toString after main: ok
+  handler include: ok
+  handler include: ok
+false
+  again 2
+  open waiting://c: ok
+  read
+  close: ok
+
+["c","ok","from :\/\/c"]["ok","kept"]  toString after main: ok
+  handler include: ok
+  handler include: ok
+false
+waits
+["ok","kept"]  handler include: ok
+  handler include: ok
+false  handler include: ok
+  handler include: ok
+[false,"kept"]
+handler
+bool(false)
+array(2) {
+  [0]=>
+  bool(false)
+  [1]=>
+  string(4) "kept"
+}
+bool(false)

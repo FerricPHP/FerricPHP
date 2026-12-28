@@ -51,6 +51,42 @@ pub(crate) fn clear_reused_units() {
     reuse::clear();
 }
 
+/// What an include (or `eval()`) made by code on C's ops keeps while it is
+/// set up: from resolving the file until its code runs. PHP code may run
+/// meanwhile (an error handler, a class loader, a stream wrapper,
+/// `__toString()`), and its own includes are set up apart
+/// ([`Vm::in_new_include_setup`]), as each has a frame of its own in C; so are
+/// a fiber's.
+#[derive(Default)]
+pub(crate) struct IncludeSetup {
+    /// An include is being set up.
+    pub(crate) running: bool,
+    /// The unit, source and path of the file it read, for its compilation to
+    /// C's ops.
+    src: Option<(Rc<CompiledUnit>, Rc<[u8]>, ZStr)>,
+    /// The parse of the file or `eval()`'d code it compiled
+    /// (`Vm::op_include`), with its file name: what its compile to C's ops
+    /// takes instead of parsing it again.
+    parse: Option<(ZStr, Rc<php_parser::Program>)>,
+    /// The frame on C's ops that makes it, when that is a function's: the
+    /// next include frame runs with its `$this`, scope and called scope
+    /// (`Vm::push_include_frame`) instead of the frame below's.
+    ctx: Option<*mut crate::vm_stack::ExecuteData>,
+    /// The code such an include runs, when it is on C's ops already (a
+    /// cached file): no frame was pushed for it.
+    code: Option<(Rc<crate::opcode::Code>, Rc<CompiledUnit>)>,
+    /// The value of such an include that ran nothing.
+    value: Option<Value>,
+}
+
+impl std::fmt::Debug for IncludeSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IncludeSetup")
+            .field("running", &self.running)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Outcome of compiling source code.
 #[derive(Clone, Debug)]
 pub enum CompileOutcome {
@@ -777,9 +813,9 @@ impl Vm {
         }
         // An include or `eval()` from code on C's ops compiles the code to
         // C's ops next, from this compile's parse.
-        let keep_for_zend = self.zend_including;
+        let keep_for_zend = self.include_setup.running;
         if keep_for_zend {
-            self.zend_include_parse = None;
+            self.include_setup.parse = None;
         }
         if NUMBER_ON_COMPILE.with(|c| c.replace(false)) && !is_eval {
             let _ = php_runtime::Resource::take_number();
@@ -997,7 +1033,7 @@ impl Vm {
                 self.cache_parse = Some((filename.clone(), program.clone()));
             }
             if keep_for_zend {
-                self.zend_include_parse = Some((filename.clone(), program.clone()));
+                self.include_setup.parse = Some((filename.clone(), program.clone()));
             }
             if multibyte {
                 self.parsed_sources
@@ -3867,8 +3903,8 @@ impl Vm {
     /// an include a function on C's ops makes, the value it returns
     /// (`Vm::zend_include_in_function`).
     fn include_result(&mut self, dst: u32, v: Value) {
-        if self.zend_include_ctx.is_some() {
-            self.zend_include_value = Some(v);
+        if self.include_setup.ctx.is_some() {
+            self.include_setup.value = Some(v);
         } else {
             self.set_tmp(dst, v);
         }
@@ -3963,8 +3999,8 @@ impl Vm {
             self.declare_hoisted(&unit)?;
             // From code on C's ops: the code kept for its compile to C's
             // ops too (`Vm::zend_include_op_array`).
-            if self.zend_including {
-                self.zend_include_src = Some((unit.clone(), src, fname.clone()));
+            if self.include_setup.running {
+                self.include_setup.src = Some((unit.clone(), src, fname.clone()));
             }
             self.push_include_frame(&unit, FrameKind::Eval, dst, None);
             return Ok(true);
@@ -4153,7 +4189,7 @@ impl Vm {
             Ok(v) => Rc::from(self.filter_source(&real_z, v)?),
             Err(shared) => shared,
         };
-        let zend_src = self.zend_including.then(|| src.clone());
+        let zend_src = self.include_setup.running.then(|| src.clone());
         COMPILING_INCLUDE.with(|c| c.set(true));
         let compiled = self.compile_read_file(src, &real_z);
         COMPILING_INCLUDE.with(|c| c.set(false));
@@ -4165,7 +4201,7 @@ impl Vm {
         // An include from code on C's ops: the source kept for compiling
         // the file to C's ops too (`zend_include`).
         if let Some(zs) = zend_src {
-            self.zend_include_src = Some((unit.clone(), zs, real_z.clone()));
+            self.include_setup.src = Some((unit.clone(), zs, real_z.clone()));
         }
         // File the unit into the VM's own script cache (only when nothing
         // else's script cache is in charge and no source filter rewrote
@@ -4261,8 +4297,8 @@ impl Vm {
         // An include from code on C's ops (a stream wrapper's file:
         // `phar://`, a user wrapper, `php://filter`): the source kept for
         // compiling it to C's ops too (`Vm::zend_include_op_array`).
-        if self.zend_including {
-            self.zend_include_src = Some((unit.clone(), src, path.clone()));
+        if self.include_setup.running {
+            self.include_setup.src = Some((unit.clone(), src, path.clone()));
         }
         self.declare_hoisted(&unit)?;
         self.push_include_frame(&unit, FrameKind::Include, dst, Some(kind_name));
@@ -4317,12 +4353,12 @@ impl Vm {
     ) {
         // An include a function on C's ops makes: its symbol table, `$this`
         // and scopes; its value is the run's (`Vm::execute`).
-        if let Some(ex) = self.zend_include_ctx.take() {
+        if let Some(ex) = self.include_setup.ctx.take() {
             let code = unit.main_code_to_run();
             // On C's ops already: it runs in a frame of theirs
             // (`Vm::zend_include_in_function`), none is made here.
             if code.zend.is_set() {
-                self.zend_include_code = Some((code, unit.clone()));
+                self.include_setup.code = Some((code, unit.clone()));
                 return;
             }
             let mut f = Frame::new(code, kind);
@@ -4360,8 +4396,8 @@ impl Vm {
         *const crate::zend_execute::OpArray,
         Option<Rc<CompiledUnit>>,
     )> {
-        let stash = self.zend_include_src.take();
-        let kept_parse = self.zend_include_parse.take();
+        let stash = self.include_setup.src.take();
+        let kept_parse = self.include_setup.parse.take();
         let f = self.frames.last()?;
         // (`eval()`'d code: `zend_compile_string`'s op array.)
         let eval = f.kind() == FrameKind::Eval;
@@ -4388,6 +4424,17 @@ impl Vm {
         code.zend.get().map(|oa| (&raw const *oa, Some(unit)))
     }
 
+    /// Runs `f`, which includes a file while another include is being set up
+    /// (from an error handler that one called, say), with a setup of its own:
+    /// the other's goes on after it as it was.
+    #[cold]
+    pub(crate) fn in_new_include_setup<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = std::mem::take(&mut self.include_setup);
+        let r = f(self);
+        self.include_setup = outer;
+        r
+    }
+
     /// `zend_include_or_eval` from the main script on C's ops: the include
     /// (resolved, compiled, its warnings located at the C-ops op) run on
     /// the old ops from the old main frame below the C-ops frames, the
@@ -4412,13 +4459,13 @@ impl Vm {
             .collect();
         drop(stale);
         let r = (|| {
-            let was = std::mem::replace(&mut self.zend_including, true);
+            let was = std::mem::replace(&mut self.include_setup.running, true);
             let opened = self.op_include(kind, v, 0);
-            self.zend_including = was;
+            self.include_setup.running = was;
             if !opened? {
                 // Not run (an `_once` already included, a failure): its
                 // value is in the result.
-                self.zend_include_src = None;
+                self.include_setup.src = None;
                 return Ok(None);
             }
             // The file on C's ops (`ZEND_INCLUDE_OR_EVAL`'s
@@ -4584,15 +4631,15 @@ impl Vm {
         unsafe {
             let t = crate::zend_execute::function_symbol_table(ex);
             let takeovers = crate::zend_execute::symtab_takeovers();
-            let was = std::mem::replace(&mut self.zend_including, true);
+            let was = std::mem::replace(&mut self.include_setup.running, true);
             let declared = self.declare_hoisted(&unit);
-            self.zend_including = was;
+            self.include_setup.running = was;
             let r = match declared {
                 Ok(()) => {
                     // (What an include that failed may have left.)
-                    if self.zend_include_src.is_some() || self.zend_include_parse.is_some() {
-                        self.zend_include_src = None;
-                        self.zend_include_parse = None;
+                    if self.include_setup.src.is_some() || self.include_setup.parse.is_some() {
+                        self.include_setup.src = None;
+                        self.include_setup.parse = None;
                     }
                     crate::zend_execute::run_code_in_table(self, oa, t)
                 }
@@ -4633,9 +4680,9 @@ impl Vm {
             // and nor did an `_once` that found the file included.
             let takeovers = crate::zend_execute::symtab_takeovers();
             let mut bridged = false;
-            self.zend_include_ctx = Some(ex);
+            self.include_setup.ctx = Some(ex);
             let r = (|| {
-                let was = std::mem::replace(&mut self.zend_including, true);
+                let was = std::mem::replace(&mut self.include_setup.running, true);
                 let opened = match opening {
                     Opening::File(v) => self.op_include_full(kind, &v, 0),
                     Opening::Unit(unit) => self.declare_hoisted(&unit).map(|()| {
@@ -4644,19 +4691,19 @@ impl Vm {
                         true
                     }),
                 };
-                self.zend_including = was;
-                self.zend_include_ctx = None;
+                self.include_setup.running = was;
+                self.include_setup.ctx = None;
                 // (Not run: an `_once` already included, a failure: its
                 // value set aside by `Vm::include_result`.)
                 if !opened? {
-                    self.zend_include_src = None;
+                    self.include_setup.src = None;
                     return Ok(None);
                 }
                 // (The code, which holds the op array, kept while it runs, and
                 // its unit, as below.)
-                if let Some((code, _unit)) = self.zend_include_code.take() {
-                    self.zend_include_src = None;
-                    self.zend_include_parse = None;
+                if let Some((code, _unit)) = self.include_setup.code.take() {
+                    self.include_setup.src = None;
+                    self.include_setup.parse = None;
                     if let Some(oa) = code.zend.get() {
                         return crate::zend_execute::run_code_in_table(self, oa, t).map(Some);
                     }
@@ -4683,7 +4730,7 @@ impl Vm {
                 crate::zend_execute::attach_symbol_table(&mut *t, ex);
             }
             r.map(|ran| {
-                ran.unwrap_or_else(|| self.zend_include_value.take().unwrap_or(Value::Bool(true)))
+                ran.unwrap_or_else(|| self.include_setup.value.take().unwrap_or(Value::Bool(true)))
             })
         }
     }
@@ -4704,6 +4751,9 @@ impl Vm {
     /// (`nested`) for [`Vm::execute_script_as_include`]: how far it got.
     fn run_file(&mut self, path: &str, nested: bool) -> FileRun {
         use std::os::unix::ffi::OsStrExt;
+        if self.include_setup.running {
+            return self.in_new_include_setup(|vm| vm.run_file(path, nested));
+        }
         let path = php_runtime::message::bytes(path);
         let path = std::ffi::OsStr::from_bytes(&path);
         let src = match std::fs::read(path) {
