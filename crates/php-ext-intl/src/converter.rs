@@ -460,7 +460,13 @@ fn with_callbacks<T>(
     let _ = cnv.take_errors();
     CONVERTING.with(|d| d.borrow_mut().push(entry));
     let r = vmbridge::enter(vm, || f(cnv));
-    let entry = CONVERTING.with(|d| d.borrow_mut().pop());
+    // Its own entry, not the last one: a callback may suspend its fiber, and
+    // another fiber's conversion begin and not end.
+    let entry = CONVERTING.with(|d| {
+        let mut d = d.borrow_mut();
+        let i = d.iter().rposition(|c| &c.obj == o)?;
+        Some(d.remove(i))
+    });
     let errs = cnv.take_errors();
     let set_subst = entry.map(|mut e| std::mem::take(&mut e.set_subst));
     let set_subst = set_subst.unwrap_or_default();

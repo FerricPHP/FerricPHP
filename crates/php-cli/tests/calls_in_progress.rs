@@ -90,3 +90,10 @@ fn an_object_dumped_in_its_own_debug_info() {
 fn a_deprecation_names_the_function_that_printed() {
     compare("output");
 }
+
+/// The callbacks of several converters suspend: each converter goes on with
+/// its own.
+#[test]
+fn converters_suspended_by_their_callbacks() {
+    compare("converter");
+}
