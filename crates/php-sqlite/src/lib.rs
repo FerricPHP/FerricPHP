@@ -35,6 +35,7 @@
 #![allow(clippy::doc_markdown)]
 
 mod authorize;
+mod beside;
 mod collations;
 pub mod blob;
 mod compat;

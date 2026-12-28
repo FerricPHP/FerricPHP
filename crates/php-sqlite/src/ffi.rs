@@ -27,6 +27,7 @@
 //! the duration of the call; handlers fetch it back with [`with_scope`].
 
 use crate::authorize::{self, Stop};
+use crate::beside::{apart, Joined};
 use crate::compat::{self, Instead};
 use crate::dialect::Opens;
 use crate::disk::{self, DiskIo, FileState, DB_MAGIC};
@@ -46,7 +47,7 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use turso_core as tc;
 use turso_core::types::IOResultOr;
-use turso_core::{IOResult, LimboError, Numeric, IO as _};
+use turso_core::{IOResult, Insn, LimboError, Numeric, IO as _};
 
 /// `SQLITE_OK`.
 pub(crate) const SQLITE_OK: i32 = 0;
@@ -324,7 +325,10 @@ fn error_state(err: LimboError) -> (i32, Option<Vec<u8>>) {
         LimboError::ParseError(m) if QUERY_ONLY_REFUSALS.contains(&m.as_str()) => {
             return (SQLITE_READONLY, None)
         }
-        LimboError::Busy | LimboError::Interrupt | LimboError::ReadOnly => {
+        LimboError::Busy
+        | LimboError::BusySnapshot
+        | LimboError::Interrupt
+        | LimboError::ReadOnly => {
             return (err.sqlite_extended_result_code(), None);
         }
         _ => {}
@@ -357,6 +361,26 @@ pub(crate) fn step_blocking(stmt: &mut tc::Statement) -> Result<bool, LimboError
             }
         }
     }
+}
+
+/// Ends the read transaction in which queries have joined others.
+fn end_reading(conn: &Arc<tc::Connection>) {
+    let _preparing = dialect::preparing(conn);
+    for sql in ["BEGIN", "COMMIT"] {
+        let _ = conn.execute(sql);
+    }
+}
+
+/// The databases `stmt` opens, with the version of the schema it was compiled
+/// for.
+fn databases(stmt: &tc::Statement) -> impl Iterator<Item = (usize, u32)> + '_ {
+    let program = stmt.get_program();
+    program.insns.iter().filter_map(|insn| match insn {
+        Insn::Transaction {
+            db, schema_cookie, ..
+        } => Some((*db, *schema_cookie)),
+        _ => None,
+    })
 }
 
 /// `sql` from its first statement on: without the whitespace, the comments and
@@ -1261,7 +1285,7 @@ pub(crate) fn call_function<'a>(
     let args: Vec<ArgValue> = args.map(arg_value).collect();
     let func = overload(all, args.len());
     let r = catch_unwind(AssertUnwindSafe(|| match func.as_deref() {
-        Some(UserFunction::Scalar(f)) => f.call(args),
+        Some(UserFunction::Scalar(f)) => apart(|| f.call(args)),
         Some(UserFunction::Aggregate(_)) | None => FnResult::Unset,
     }))
     .unwrap_or_else(|_| FnResult::Error(b"failed to invoke callback".to_vec(), 0));
@@ -1299,7 +1323,7 @@ impl tc::native_ext::ScalarCall for ScalarCall {
         let func = overload(&self.0 .0, args.len());
         let args = args.iter().map(|r| arg_value(r.get_value())).collect();
         let r = catch_unwind(AssertUnwindSafe(|| match func.as_deref() {
-            Some(UserFunction::Scalar(f)) => f.call(args),
+            Some(UserFunction::Scalar(f)) => apart(|| f.call(args)),
             Some(UserFunction::Aggregate(_)) | None => FnResult::Unset,
         }))
         .unwrap_or_else(|_| FnResult::Error(b"failed to invoke callback".to_vec(), 0));
@@ -1351,7 +1375,7 @@ impl tc::native_ext::Aggregate for Accumulator {
         let args = args.iter().map(arg_value).collect();
         let state = &mut self.state.0;
         let r = catch_unwind(AssertUnwindSafe(|| match self.func.0.as_deref() {
-            Some(UserFunction::Aggregate(f)) => f.step(state, args),
+            Some(UserFunction::Aggregate(f)) => apart(|| f.step(state, args)),
             Some(UserFunction::Scalar(_)) | None => FnResult::Unset,
         }))
         .unwrap_or(FnResult::Unset);
@@ -1361,7 +1385,7 @@ impl tc::native_ext::Aggregate for Accumulator {
     fn finalize(&mut self) -> IOResultOr<tc::Value> {
         let state = &mut self.state.0;
         let r = catch_unwind(AssertUnwindSafe(|| match self.func.0.as_deref() {
-            Some(UserFunction::Aggregate(f)) => f.finalize(state),
+            Some(UserFunction::Aggregate(f)) => apart(|| f.finalize(state)),
             Some(UserFunction::Scalar(_)) | None => FnResult::Unset,
         }))
         .unwrap_or(FnResult::Unset);
@@ -1619,6 +1643,11 @@ pub(crate) struct Connection {
     holds_exclusive: Cell<bool>,
     /// Whether this connection currently holds an explicit-transaction rollback read lock.
     holds_tx_read: Cell<bool>,
+    /// How many of its queries are open.
+    open: Cell<u32>,
+    /// How often the connection has had to leave the state of the database
+    /// that its open queries read.
+    states: Cell<u32>,
     /// `PRAGMA data_version` value for this connection (starts at 1).
     data_version: Cell<u64>,
     /// Last `(in-process write_seq, on-disk change counter)` observed by this connection.
@@ -2807,6 +2836,8 @@ impl Connection {
             lock_fd: RefCell::new(None),
             holds_exclusive: Cell::new(false),
             holds_tx_read: Cell::new(false),
+            open: Cell::new(0),
+            states: Cell::new(0),
             data_version: Cell::new(1),
             seen_version: Cell::new((init_seq, init_counter)),
             opened_id,
@@ -4399,6 +4430,7 @@ impl Connection {
             return;
         }
         self.release_locks();
+        self.keep_reading(&conn);
         if !self.unsettled.get() {
             return;
         }
@@ -4456,6 +4488,89 @@ impl Connection {
             done &= !left();
         }
         done
+    }
+
+    /// Whether other queries are open than the `own` of the caller, or one is
+    /// running that has called a function of the application.
+    fn is_reading(&self, own: u32) -> bool {
+        self.open.get() > own || self.rules.running.get()
+    }
+
+    /// The engine's connection when `stmt` is a query that has to join the
+    /// transaction of others.
+    fn joins(&self, stmt: &tc::Statement, own: u32) -> Option<Arc<tc::Connection>> {
+        if !self.is_reading(own) {
+            return None;
+        }
+        // A first step may find that the schema of an attached database is
+        // another one, which ends the transaction.
+        let query = stmt.get_program().is_readonly()
+            && stmt.num_columns() > 0
+            && (own > 0 || databases(stmt).all(|(db, _)| db == 0));
+        self.engine()
+            .filter(|conn| query && conn.get_auto_commit() && conn.get_pager().holds_read_lock())
+    }
+
+    /// The first step of `stmt`, `beside` other queries or not.
+    fn first_step(&self, stmt: &mut tc::Statement, beside: bool) -> Result<bool, LimboError> {
+        if !beside {
+            return step_blocking(stmt);
+        }
+        if stmt.get_program().destroys_btree {
+            // The engine doesn't count the queries that joined others.
+            return Err(LimboError::TableLocked);
+        }
+        let Some(conn) = self.engine().filter(|conn| conn.get_auto_commit()) else {
+            return step_blocking(stmt);
+        };
+        // A statement of an older schema ends the transaction before it is
+        // compiled again. One that is known to be old is compiled first.
+        let old = databases(stmt).any(|(db, cookie)| {
+            db == 0 && conn.read_schema_version().is_ok_and(|now| now != cookie)
+        });
+        if old {
+            conn.bump_prepare_context_generation();
+        }
+        let fits = stmt.get_program().is_compatible_with(&conn);
+        let compiled = stmt.metrics().reprepares + u64::from(!fits);
+        let res = step_blocking(stmt);
+        if stmt.metrics().reprepares > compiled && self.kind == DbKind::File {
+            self.states.set(self.states.get() + 1);
+        }
+        if self.journal.get() == JOURNAL_WAL || !matches!(res, Err(LimboError::BusySnapshot)) {
+            return res;
+        }
+        // Another process has written since the queries began. `SQLite` lets
+        // it wait for their end; here they are what can't go on.
+        stmt.reset()?;
+        end_reading(&conn);
+        self.states.set(self.states.get() + 1);
+        step_blocking(stmt)
+    }
+
+    /// Keeps the read transaction open as long as a query is, after a
+    /// statement that has ended it: a write, or a query without others.
+    fn keep_reading(&self, conn: &Arc<tc::Connection>) {
+        let pager = conn.get_pager();
+        if pager.holds_read_lock() {
+            if !conn.has_active_root_statement() {
+                end_reading(conn);
+            }
+            return;
+        }
+        if !self.is_reading(0) {
+            return;
+        }
+        let _preparing = dialect::preparing(conn);
+        let state = pager.wal_pos();
+        if let Ok(mut stmt) = conn.prepare("SELECT 1 FROM sqlite_schema") {
+            let _ = step_blocking(&mut stmt);
+            let _joined = Joined::to(conn.clone());
+            drop(stmt);
+        }
+        if pager.wal_pos() != state {
+            self.states.set(self.states.get() + 1);
+        }
     }
 
     /// Has the engine read the database again when its file was emptied (as
@@ -4800,6 +4915,8 @@ impl Connection {
                 return Err((rc, Some(self.errmsg())));
             }
             self.rules.clear_distinct_seen();
+            let beside = self.is_reading(0);
+            let joined = self.joins(&stmt, 0).map(Joined::to);
             let outer = self.rules.running.replace(true);
             let mut done = match self.exec_vtab_drop(text) {
                 Ok(true) => Ok(false),
@@ -4809,16 +4926,18 @@ impl Connection {
                     Some(Err(e)) => Err(e),
                     None => match self.exec_instead_of(text) {
                         Ok(true) => Ok(false),
-                        Ok(false) => loop {
-                            match step_blocking(&mut stmt) {
-                                Ok(true) => {}
-                                done => break done.map_err(|e| self.error_in(e, text)),
+                        Ok(false) => {
+                            let mut done = self.first_step(&mut stmt, beside);
+                            while matches!(done, Ok(true)) {
+                                done = step_blocking(&mut stmt);
                             }
-                        },
+                            done.map_err(|e| self.error_in(e, text))
+                        }
                         Err(e) => Err(e),
                     },
                 },
             };
+            drop(joined);
             self.rules.running.set(outer);
             if let Some(name) = collations::missed() {
                 let _ = stmt.reset();
@@ -4846,6 +4965,9 @@ impl Connection {
                 self.maybe_auto_vacuum(text);
             }
             if let Err((rc, message)) = done {
+                if let Some(conn) = self.engine().filter(|conn| conn.get_auto_commit()) {
+                    self.keep_reading(&conn);
+                }
                 self.set_error(rc, message);
                 return Err((rc, Some(self.errmsg())));
             }
@@ -5183,6 +5305,8 @@ impl Connection {
             sort: RefCell::new(sort),
             buffered: RefCell::new(None),
             holds_read: Cell::new(false),
+            implicit: Cell::new(false),
+            read_state: Cell::new(0),
         })
     }
 
@@ -6611,6 +6735,10 @@ pub(crate) struct RawStatement {
     buffered: RefCell<Option<BufferedRows>>,
     /// Whether this statement currently holds a rollback-mode reader count on `conn`.
     holds_read: Cell<bool>,
+    /// Whether it began outside of a transaction of the application.
+    implicit: Cell<bool>,
+    /// [`Connection::states`] when it began.
+    read_state: Cell<u32>,
 }
 
 impl std::fmt::Debug for RawStatement {
@@ -6869,6 +6997,12 @@ impl RawStatement {
             }
         }
         let stmt = full.as_mut().unwrap_or(stmt);
+        if self.is_lost() {
+            let _ = stmt.reset();
+            drop(guard);
+            self.closes();
+            return self.failed(SQLITE_ABORT_ROLLBACK, None);
+        }
         // The engine may prepare it again now.
         let engine = match self.state.get() {
             StepState::Ready => self.conn.engine(),
@@ -6950,7 +7084,12 @@ impl RawStatement {
                 query_mode,
                 tc::QueryMode::Explain | tc::QueryMode::ExplainQueryPlan { .. }
             );
+        let beside = self.conn.is_reading(0);
+        let joined = self.joins(stmt).map(Joined::to);
         let outer = self.conn.rules.running.replace(true);
+        if self.state.get() == StepState::Ready {
+            self.read_state.set(self.conn.states.get());
+        }
         let mut res = if buffer_explain || sort_plan.is_some() || reverse_unordered {
             let mut rows: Vec<Vec<tc::Value>> = Vec::new();
             let drain = loop {
@@ -7005,7 +7144,10 @@ impl RawStatement {
                 Err(e) => Err(e),
             }
         } else {
-            let mut res = step_blocking(stmt);
+            let mut res = match self.state.get() {
+                StepState::Ready => self.conn.first_step(stmt, beside),
+                _ => step_blocking(stmt),
+            };
             while begun.is_some() && matches!(res, Ok(true)) {
                 // It has no rows for the caller, and its transaction ends here.
                 res = step_blocking(stmt);
@@ -7025,6 +7167,7 @@ impl RawStatement {
             }
             res
         };
+        drop(joined);
         self.conn.rules.running.set(outer);
         if let Some(name) = collations::missed() {
             let _ = stmt.reset();
@@ -7056,9 +7199,7 @@ impl RawStatement {
             self.conn.cleanup_autoincrement_backing(self.text());
             self.conn.sync_vtab_shadow(self.text());
             self.conn.maybe_auto_vacuum(self.text());
-            if self.holds_read.replace(false) {
-                self.conn.remove_rollback_reader();
-            }
+            self.closes();
             if is_begin_exclusive(self.text()) {
                 if let Some(name) = &self.conn.shared {
                     if !self.conn.get_autocommit() {
@@ -7079,10 +7220,7 @@ impl RawStatement {
         }
         let rc = match res {
             Ok(true) => {
-                if self.conn.kind == DbKind::File && !self.holds_read.get() {
-                    self.holds_read.set(true);
-                    self.conn.add_rollback_reader();
-                }
+                self.opens();
                 if self.conn.kind == DbKind::File
                     && !self.conn.get_autocommit()
                     && !self.conn.holds_tx_read.get()
@@ -7101,9 +7239,7 @@ impl RawStatement {
                 SQLITE_DONE
             }
             Err((code, message)) => {
-                if self.holds_read.replace(false) {
-                    self.conn.remove_rollback_reader();
-                }
+                self.closes();
                 self.failed(code, message)
             }
         };
@@ -7137,6 +7273,42 @@ impl RawStatement {
         rc
     }
 
+    /// The engine's connection when the statement must not end the transaction
+    /// it runs in: another query is open, or it began before the `BEGIN` of the
+    /// application. The engine would end that one, with what it wrote.
+    fn joins(&self, stmt: &tc::Statement) -> Option<Arc<tc::Connection>> {
+        if self.implicit.get() && !self.conn.get_autocommit() {
+            return self.conn.engine();
+        }
+        self.conn.joins(stmt, u32::from(self.holds_read.get()))
+    }
+
+    /// Whether the query is open on a state of the database that its
+    /// connection has had to leave.
+    fn is_lost(&self) -> bool {
+        self.state.get() == StepState::Row
+            && self.read_state.get() != self.conn.states.get()
+            && self.buffered.borrow().is_none()
+    }
+
+    /// Notes that the query is open.
+    fn opens(&self) {
+        if !self.holds_read.replace(true) {
+            self.implicit.set(self.conn.get_autocommit());
+            self.conn.open.set(self.conn.open.get() + 1);
+            self.conn.add_rollback_reader();
+        }
+    }
+
+    /// Notes that the query, if it was open, isn't any more.
+    fn closes(&self) {
+        if self.holds_read.replace(false) {
+            self.implicit.set(false);
+            self.conn.open.set(self.conn.open.get() - 1);
+            self.conn.remove_rollback_reader();
+        }
+    }
+
     /// `sqlite3_reset()`.
     pub fn reset(&self) -> i32 {
         if self.is_null() {
@@ -7147,10 +7319,12 @@ impl RawStatement {
         }
         let _busy = BusyGuard::new(&self.conn.busy);
         *self.buffered.borrow_mut() = None;
-        if self.holds_read.replace(false) {
-            self.conn.remove_rollback_reader();
-        }
-        let Some(res) = self.with(tc::Statement::reset) else {
+        let res = self.with(|stmt| {
+            let _joined = self.joins(stmt).map(Joined::to);
+            stmt.reset()
+        });
+        self.closes();
+        let Some(res) = res else {
             return SQLITE_MISUSE;
         };
         let rc = self.end_run();
@@ -7177,14 +7351,14 @@ impl RawStatement {
         let stmt = guard.take();
         drop(guard);
         *self.buffered.borrow_mut() = None;
-        if self.holds_read.replace(false) {
-            self.conn.remove_rollback_reader();
-        }
         self.finalize_pending.set(false);
         if let Some(mut stmt) = stmt {
             let _busy = BusyGuard::new(&self.conn.busy);
+            let joined = self.joins(&stmt).map(Joined::to);
             stmt.reset_best_effort();
             drop(stmt);
+            drop(joined);
+            self.closes();
             self.end_run();
             self.conn.settle();
             self.conn.live.set(self.conn.live.get().saturating_sub(1));
@@ -7542,12 +7716,12 @@ impl RawStatement {
 
 impl Drop for RawStatement {
     fn drop(&mut self) {
-        if self.holds_read.replace(false) {
-            self.conn.remove_rollback_reader();
-        }
         if let Some(stmt) = self.stmt.get_mut().take() {
             if engine_tls_alive() {
+                let joined = self.joins(&stmt).map(Joined::to);
                 drop(stmt);
+                drop(joined);
+                self.closes();
                 self.conn.settle();
             } else {
                 std::mem::forget(stmt);
