@@ -1,0 +1,2189 @@
+unique
+   SELECT id, a, b FROM t (pdo, foreach, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, file)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, wal)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+unique, second row
+   SELECT id, a, b FROM t (pdo, foreach, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, wal)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, memory)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+not null
+   SELECT id, a, b FROM t (pdo, foreach, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      4: NOT NULL constraint failed: t.b
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/17, seen 2/3/17, log 0/0/17, ch 0/0/17, late 0/0/17, par 4/10/17, rf 0/0/17, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      4: NOT NULL constraint failed: t.b
+      t 6/21/17, seen 2/3/17, log 0/0/17, ch 0/0/17, late 0/0/17, par 4/10/17, rf 0/0/17, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, memory)
+      1 2 3 4 5 6
+      4: NOT NULL constraint failed: t.b
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/17, seen 2/3/17, log 0/0/17, ch 0/0/17, late 0/0/17, par 4/10/17, rf 0/0/17, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, file)
+      1 2 3 4 5 6
+      4: NOT NULL constraint failed: t.b
+      t 6/21/17, seen 2/3/17, log 0/0/17, ch 0/0/17, late 0/0/17, par 4/10/17, rf 0/0/17, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, file)
+      0/1 0/2 0/3 0/4 0/5 0/6 1/1 2/2 3/3 5/5 6/6
+      4: NOT NULL constraint failed: t.b
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/17, seen 2/3/17, log 0/0/17, ch 0/0/17, late 0/0/17, par 4/10/17, rf 0/0/17, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, file)
+      0/1 0/2 0/3 0/4 0/5 0/6 1/1 2/2 3/3 5/5 6/6
+      4: NOT NULL constraint failed: t.b
+      t 6/21/17, seen 2/3/17, log 0/0/17, ch 0/0/17, late 0/0/17, par 4/10/17, rf 0/0/17, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      4: NOT NULL constraint failed: t.b
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/17, seen 2/3/17, log 0/0/17, ch 0/0/17, late 0/0/17, par 4/10/17, rf 0/0/17, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      4: NOT NULL constraint failed: t.b
+      t 6/21/17, seen 2/3/17, log 0/0/17, ch 0/0/17, late 0/0/17, par 4/10/17, rf 0/0/17, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      4: NOT NULL constraint failed: t.b
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/17, seen 2/3/17, log 0/0/17, ch 0/0/17, late 0/0/17, par 4/10/17, rf 0/0/17, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      4: NOT NULL constraint failed: t.b
+      t 6/21/17, seen 2/3/17, log 0/0/17, ch 0/0/17, late 0/0/17, par 4/10/17, rf 0/0/17, ok
+   SELECT k, v FROM pair (pdo, fetch, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      4: NOT NULL constraint failed: t.b
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/17, seen 2/3/17, log 0/0/17, ch 0/0/17, late 0/0/17, par 4/10/17, rf 0/0/17, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      4: NOT NULL constraint failed: t.b
+      t 6/21/17, seen 2/3/17, log 0/0/17, ch 0/0/17, late 0/0/17, par 4/10/17, rf 0/0/17, ok
+check
+   SELECT id, a, b FROM t (pdo, foreach, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      4: CHECK constraint failed: c < 100
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      4: CHECK constraint failed: c < 100
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, file)
+      1 2 3 4 5 6
+      4: CHECK constraint failed: c < 100
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, wal)
+      1 2 3 4 5 6
+      4: CHECK constraint failed: c < 100
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      4: CHECK constraint failed: c < 100
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      4: CHECK constraint failed: c < 100
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      4: CHECK constraint failed: c < 100
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      4: CHECK constraint failed: c < 100
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      4: CHECK constraint failed: c < 100
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      4: CHECK constraint failed: c < 100
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      4: CHECK constraint failed: c < 100
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      4: CHECK constraint failed: c < 100
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+its own table
+   SELECT id, a, b FROM t (pdo, foreach, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: t.a
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: t.a
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, wal)
+      1 2 3 4 5 6 7
+      1: UNIQUE constraint failed: t.a
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, memory)
+      1 2 3 4 5 6 7
+      1: UNIQUE constraint failed: t.a
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: t.a
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: t.a
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: t.a
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: t.a
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: t.a
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: t.a
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: t.a
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: t.a
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+its own table, new rows
+   SELECT id, a, b FROM t (pdo, foreach, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0 54/7/0 55/8/0 56/9/0
+      1: UNIQUE constraint failed: t.a
+      4: UNIQUE constraint failed: t.id
+      1: at the end: cannot commit - no transaction is active
+      t 9/186/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0 54/7/0 55/8/0 56/9/0
+      1: UNIQUE constraint failed: t.a
+      4: UNIQUE constraint failed: t.id
+      t 9/186/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, memory)
+      1 2 3 4 5 6 7 8 9
+      1: UNIQUE constraint failed: t.a
+      4: UNIQUE constraint failed: t.id
+      1: at the end: cannot commit - no transaction is active
+      t 9/186/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, file)
+      1 2 3 4 5 6 7 8 9
+      1: UNIQUE constraint failed: t.a
+      4: UNIQUE constraint failed: t.id
+      t 9/186/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, file)
+      0/1 0/2 0/3 0/4 0/5 0/6 0/54 0/55 0/56
+      1: UNIQUE constraint failed: t.a
+      4: UNIQUE constraint failed: t.id
+      1: at the end: cannot commit - no transaction is active
+      t 9/186/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, file)
+      0/1 0/2 0/3 0/4 0/5 0/6 0/54 0/55 0/56
+      1: UNIQUE constraint failed: t.a
+      4: UNIQUE constraint failed: t.id
+      t 9/186/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: t.a
+      4: UNIQUE constraint failed: t.id
+      1: at the end: cannot commit - no transaction is active
+      t 9/186/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: t.a
+      4: UNIQUE constraint failed: t.id
+      t 9/186/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL 54/NULL 55/NULL 56/NULL
+      1: UNIQUE constraint failed: t.a
+      4: UNIQUE constraint failed: t.id
+      1: at the end: cannot commit - no transaction is active
+      t 9/186/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL 54/NULL 55/NULL 56/NULL
+      1: UNIQUE constraint failed: t.a
+      4: UNIQUE constraint failed: t.id
+      t 9/186/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: t.a
+      4: UNIQUE constraint failed: t.id
+      1: at the end: cannot commit - no transaction is active
+      t 9/186/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: t.a
+      4: UNIQUE constraint failed: t.id
+      t 9/186/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+key
+   SELECT id, a, b FROM t (pdo, foreach, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      5: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 4/10/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      5: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 4/10/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, file)
+      1 2 3 4 5 6
+      5: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 4/10/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, wal)
+      1 2 3 4 5 6
+      5: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 4/10/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      5: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 4/10/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      5: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 4/10/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      5: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 4/10/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      5: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 4/10/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      5: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 4/10/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      5: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 4/10/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      5: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 4/10/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      5: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 4/10/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+key, deferred
+   SELECT id, a, b FROM t (pdo, foreach, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      5: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 4/10/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: at the end: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 6/21/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, wal)
+      1 2 3 4 5 6
+      5: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 4/10/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, memory)
+      1 2 3 4 5 6
+      1: at the end: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 6/21/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      5: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 4/10/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: at the end: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 6/21/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      5: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 4/10/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: at the end: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 6/21/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      5: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 4/10/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: at the end: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 6/21/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      5: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 4/10/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: at the end: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 6/21/0, par 4/10/0, rf 0/0/0, ok
+key, delete
+   SELECT id, a, b FROM t (pdo, foreach, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      2: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 6/21/0, late 0/0/0, par 1/2/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      2: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 6/21/0, late 0/0/0, par 1/2/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, memory)
+      1 2 3 4 5 6
+      2: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 6/21/0, late 0/0/0, par 1/2/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, file)
+      1 2 3 4 5 6
+      2: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 6/21/0, late 0/0/0, par 1/2/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, file)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      2: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 6/21/0, late 0/0/0, par 1/2/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, file)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      2: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 6/21/0, late 0/0/0, par 1/2/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      2: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 6/21/0, late 0/0/0, par 1/2/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      2: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 6/21/0, late 0/0/0, par 1/2/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      2: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 6/21/0, late 0/0/0, par 1/2/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      2: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 6/21/0, late 0/0/0, par 1/2/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      2: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 6/21/0, late 0/0/0, par 1/2/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      2: FOREIGN KEY constraint failed
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 6/21/0, late 0/0/0, par 1/2/0, rf 0/0/0, ok
+raise abort
+   SELECT id, a, b FROM t (pdo, foreach, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      3: aborted
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      3: aborted
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, file)
+      1 2 3 4 5 6
+      3: aborted
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, wal)
+      1 2 3 4 5 6
+      3: aborted
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      3: aborted
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      3: aborted
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      3: aborted
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      3: aborted
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      3: aborted
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      3: aborted
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      3: aborted
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      3: aborted
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+raise fail
+   SELECT id, a, b FROM t (pdo, foreach, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      3: failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 6/21/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      3: failed
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 6/21/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, wal)
+      1 2 3 4 5 6
+      3: failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 6/21/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, memory)
+      1 2 3 4 5 6
+      3: failed
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 6/21/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      3: failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 6/21/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      3: failed
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 6/21/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      3: failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 6/21/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      3: failed
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 6/21/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      3: failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 6/21/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      3: failed
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 6/21/0, ok
+   SELECT k, v FROM pair (pdo, fetch, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      3: failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 6/21/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      3: failed
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 6/21/0, ok
+raise rollback
+   SELECT id, a, b FROM t (pdo, foreach, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      3: rolled
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      3: rolled
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, memory)
+      1 2 3 4 5 6
+      3: rolled
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, file)
+      1 2 3 4 5 6
+      3: rolled
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, file)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      3: rolled
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, file)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      3: rolled
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      3: rolled
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      3: rolled
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      3: rolled
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      3: rolled
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      3: rolled
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 2/3/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      3: rolled
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+or rollback
+   SELECT id, a, b FROM t (pdo, foreach, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, file)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, wal)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 10/55/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+or fail
+   SELECT id, a, b FROM t (pdo, foreach, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 12/78/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 12/78/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, wal)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 12/78/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, memory)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 12/78/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 12/78/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 12/78/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 12/78/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 12/78/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 12/78/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 12/78/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 12/78/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 12/78/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+or replace
+   SELECT id, a, b FROM t (pdo, foreach, memory)
+      1/1/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: at the end: cannot commit - no transaction is active
+      t 5/15/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, memory)
+      1/1/0 3/3/0 4/4/0 5/5/0 6/6/0
+      t 5/15/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, memory)
+      1 2 3 4 5 6 7 8 9 10 11 12 13 and so on
+      1: at the end: cannot commit - no transaction is active
+      t 12/78/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, file)
+      1 2 3 4 5 6 7 8 9 10 11 12 13 and so on
+      t 12/78/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, file)
+      0/1 0/3 0/4 0/5 0/6
+      1: at the end: cannot commit - no transaction is active
+      t 5/15/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, file)
+      0/1 0/3 0/4 0/5 0/6
+      t 5/15/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, wal)
+      1/1 3/3 4/4 5/NULL 6/NULL
+      1: at the end: cannot commit - no transaction is active
+      t 5/15/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, memory)
+      1/1 3/3 4/4 5/NULL 6/NULL
+      t 5/15/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+function
+   SELECT id, a, b FROM t (pdo, foreach, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: refused
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, file)
+      1 2 3 4 5 6
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, wal)
+      1 2 3 4 5 6
+      1: refused
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: refused
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: refused
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: refused
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: refused
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+function, update
+   SELECT id, a, b FROM t (pdo, foreach, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/11
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/57, seen 2/3/57, log 0/0/57, ch 0/0/57, late 0/0/57, par 4/10/57, rf 0/0/57, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/11
+      1: refused
+      t 6/21/57, seen 2/3/57, log 0/0/57, ch 0/0/57, late 0/0/57, par 4/10/57, rf 0/0/57, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, wal)
+      1 2 3 4 5 6
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/57, seen 2/3/57, log 0/0/57, ch 0/0/57, late 0/0/57, par 4/10/57, rf 0/0/57, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, memory)
+      1 2 3 4 5 6
+      1: refused
+      t 6/21/57, seen 2/3/57, log 0/0/57, ch 0/0/57, late 0/0/57, par 4/10/57, rf 0/0/57, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, memory)
+      0/1 0/2 0/3 0/4 0/5 6/1 7/1 8/1 9/1 10/1 11/1 12/1 13/1 and so on
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/93, seen 2/3/93, log 0/0/93, ch 0/0/93, late 0/0/93, par 4/10/93, rf 0/0/93, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, memory)
+      0/1 0/2 0/3 0/4 0/5 6/1 7/1 8/1 9/1 10/1 11/1 12/1 13/1 and so on
+      1: refused
+      t 6/21/93, seen 2/3/93, log 0/0/93, ch 0/0/93, late 0/0/93, par 4/10/93, rf 0/0/93, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/57, seen 2/3/57, log 0/0/57, ch 0/0/57, late 0/0/57, par 4/10/57, rf 0/0/57, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: refused
+      t 6/21/57, seen 2/3/57, log 0/0/57, ch 0/0/57, late 0/0/57, par 4/10/57, rf 0/0/57, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/57, seen 2/3/57, log 0/0/57, ch 0/0/57, late 0/0/57, par 4/10/57, rf 0/0/57, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: refused
+      t 6/21/57, seen 2/3/57, log 0/0/57, ch 0/0/57, late 0/0/57, par 4/10/57, rf 0/0/57, ok
+   SELECT k, v FROM pair (pdo, fetch, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/57, seen 2/3/57, log 0/0/57, ch 0/0/57, late 0/0/57, par 4/10/57, rf 0/0/57, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: refused
+      t 6/21/57, seen 2/3/57, log 0/0/57, ch 0/0/57, late 0/0/57, par 4/10/57, rf 0/0/57, ok
+rows ahead gone
+   SELECT id, a, b FROM t (pdo, foreach, memory)
+      1/1/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 1/1/0, seen 5/15/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, memory)
+      1/1/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      t 1/1/0, seen 5/15/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, memory)
+      1 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 1/1/0, seen 5/15/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, file)
+      1 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      t 1/1/0, seen 5/15/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, file)
+      0/1 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 1/1/0, seen 5/15/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, file)
+      0/1 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: seen.x
+      t 1/1/0, seen 5/15/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 1/1/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      t 1/1/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, wal)
+      1/1 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 1/1/0, seen 5/15/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, memory)
+      1/1 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      t 1/1/0, seen 5/15/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 1/1/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      t 1/1/0, seen 6/21/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+its rows gone
+   SELECT id, a, b FROM t (pdo, foreach, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, file)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, wal)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: seen.x
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+its rows changed
+   SELECT id, a, b FROM t (pdo, foreach, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/6000, seen 2/3/6000, log 6/21/6000, ch 0/0/6000, late 0/0/6000, par 4/10/6000, rf 0/0/6000, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/6000, seen 2/3/6000, log 6/21/6000, ch 0/0/6000, late 0/0/6000, par 4/10/6000, rf 0/0/6000, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, wal)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/6000, seen 2/3/6000, log 6/21/6000, ch 0/0/6000, late 0/0/6000, par 4/10/6000, rf 0/0/6000, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, memory)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/6000, seen 2/3/6000, log 6/21/6000, ch 0/0/6000, late 0/0/6000, par 4/10/6000, rf 0/0/6000, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6 1000/1 1000/2 1000/3 1000/4 1000/5 1000/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/6000, seen 2/3/6000, log 6/21/6000, ch 0/0/6000, late 0/0/6000, par 4/10/6000, rf 0/0/6000, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6 1000/1 1000/2 1000/3 1000/4 1000/5 1000/6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/6000, seen 2/3/6000, log 6/21/6000, ch 0/0/6000, late 0/0/6000, par 4/10/6000, rf 0/0/6000, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/6000, seen 2/3/6000, log 6/21/6000, ch 0/0/6000, late 0/0/6000, par 4/10/6000, rf 0/0/6000, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/6000, seen 2/3/6000, log 6/21/6000, ch 0/0/6000, late 0/0/6000, par 4/10/6000, rf 0/0/6000, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/6000, seen 2/3/6000, log 6/21/6000, ch 0/0/6000, late 0/0/6000, par 4/10/6000, rf 0/0/6000, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/6000, seen 2/3/6000, log 6/21/6000, ch 0/0/6000, late 0/0/6000, par 4/10/6000, rf 0/0/6000, ok
+   SELECT k, v FROM pair (pdo, fetch, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/6000, seen 2/3/6000, log 6/21/6000, ch 0/0/6000, late 0/0/6000, par 4/10/6000, rf 0/0/6000, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/6000, seen 2/3/6000, log 6/21/6000, ch 0/0/6000, late 0/0/6000, par 4/10/6000, rf 0/0/6000, ok
+rollback
+   SELECT id, a, b FROM t (pdo, foreach, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, memory)
+      1 2 3 4 5 6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, file)
+      1 2 3 4 5 6
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, file)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, file)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+rollback, moved
+   SELECT id, a, b FROM t (pdo, foreach, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, file)
+      1 2 3 4 5 6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, wal)
+      1 2 3 4 5 6
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+rollback of nothing
+   SELECT id, a, b FROM t (pdo, foreach, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, wal)
+      1 2 3 4 5 6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, memory)
+      1 2 3 4 5 6
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+rollback after a change
+   SELECT id, a, b FROM t (pdo, foreach, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: at the end: cannot commit - no transaction is active
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 1/1/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, memory)
+      1 2 3 4 5 6
+      1: at the end: cannot commit - no transaction is active
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, file)
+      1 2 3 4 5 6
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 1/1/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, file)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: at the end: cannot commit - no transaction is active
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, file)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 1/1/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: at the end: cannot commit - no transaction is active
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 1/1/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: at the end: cannot commit - no transaction is active
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 1/1/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: at the end: cannot commit - no transaction is active
+      t 0/0/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 1/1/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+rollback to
+   SELECT id, a, b FROM t (pdo, foreach, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, file)
+      1 2 3 4 5 6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, wal)
+      1 2 3 4 5 6
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+rollback of the schema
+   SELECT id, a, b FROM t (pdo, foreach, wal)
+      1/1/0 abort due to ROLLBACK
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, wal)
+      1/1/0 abort due to ROLLBACK
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, wal)
+      1 abort due to ROLLBACK
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, memory)
+      1 abort due to ROLLBACK
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, memory)
+      0/1 abort due to ROLLBACK
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, memory)
+      0/1 abort due to ROLLBACK
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, file)
+      1/1 abort due to ROLLBACK
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, wal)
+      1/1 abort due to ROLLBACK
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, wal)
+      a/1 abort due to ROLLBACK
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, wal)
+      a/1 abort due to ROLLBACK
+      1: cannot start a transaction within a transaction
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+rollback of the schema to
+   SELECT id, a, b FROM t (pdo, foreach, memory)
+      1/1/0 abort due to ROLLBACK
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, memory)
+      1/1/0 abort due to ROLLBACK
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, memory)
+      1 abort due to ROLLBACK
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, file)
+      1 abort due to ROLLBACK
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, file)
+      0/1 abort due to ROLLBACK
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, file)
+      0/1 abort due to ROLLBACK
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, wal)
+      1/1 abort due to ROLLBACK
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, memory)
+      1/1 abort due to ROLLBACK
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, memory)
+      a/1 abort due to ROLLBACK
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, memory)
+      a/1 abort due to ROLLBACK
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+refused commit
+   SELECT id, a, b FROM t (pdo, foreach, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: cannot start a transaction within a transaction
+      1: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, file)
+      1 2 3 4 5 6
+      1: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, wal)
+      1 2 3 4 5 6
+      1: cannot start a transaction within a transaction
+      1: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: cannot start a transaction within a transaction
+      1: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: cannot start a transaction within a transaction
+      1: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: cannot start a transaction within a transaction
+      1: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: cannot start a transaction within a transaction
+      1: FOREIGN KEY constraint failed
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+create as
+   SELECT id, a, b FROM t (pdo, foreach, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: refused
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, wal)
+      1 2 3 4 5 6
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, memory)
+      1 2 3 4 5 6
+      1: refused
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: refused
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: refused
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: refused
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: refused
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+create index
+   SELECT id, a, b FROM t (pdo, foreach, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: log.m
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: log.m
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, memory)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: log.m
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, file)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: log.m
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, file)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: log.m
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, file)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: log.m
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: log.m
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: log.m
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: log.m
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: log.m
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: log.m
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: log.m
+      t 6/21/0, seen 2/3/0, log 12/78/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+savepoint
+   SELECT id, a, b FROM t (pdo, foreach, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, file)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, wal)
+      1 2 3 4 5 6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: seen.x
+      t 6/21/0, seen 2/3/0, log 6/21/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+rollback to, nothing written
+   SELECT id, a, b FROM t (pdo, foreach, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, wal)
+      1 2 3 4 5 6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, memory)
+      1 2 3 4 5 6
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+unknown savepoint
+   SELECT id, a, b FROM t (pdo, foreach, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: no such savepoint: nix1
+      2: no such savepoint: nix2
+      3: no such savepoint: nix3
+      4: no such savepoint: nix4
+      5: no such savepoint: nix5
+      6: no such savepoint: nix6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: no such savepoint: nix1
+      2: no such savepoint: nix2
+      3: no such savepoint: nix3
+      4: no such savepoint: nix4
+      5: no such savepoint: nix5
+      6: no such savepoint: nix6
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, memory)
+      1 2 3 4 5 6
+      1: no such savepoint: nix1
+      2: no such savepoint: nix2
+      3: no such savepoint: nix3
+      4: no such savepoint: nix4
+      5: no such savepoint: nix5
+      6: no such savepoint: nix6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, file)
+      1 2 3 4 5 6
+      1: no such savepoint: nix1
+      2: no such savepoint: nix2
+      3: no such savepoint: nix3
+      4: no such savepoint: nix4
+      5: no such savepoint: nix5
+      6: no such savepoint: nix6
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, file)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: no such savepoint: nix1
+      2: no such savepoint: nix2
+      3: no such savepoint: nix3
+      4: no such savepoint: nix4
+      5: no such savepoint: nix5
+      6: no such savepoint: nix6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, file)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: no such savepoint: nix1
+      2: no such savepoint: nix2
+      3: no such savepoint: nix3
+      4: no such savepoint: nix4
+      5: no such savepoint: nix5
+      6: no such savepoint: nix6
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: no such savepoint: nix1
+      2: no such savepoint: nix2
+      3: no such savepoint: nix3
+      4: no such savepoint: nix4
+      5: no such savepoint: nix5
+      6: no such savepoint: nix6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: no such savepoint: nix1
+      2: no such savepoint: nix2
+      3: no such savepoint: nix3
+      4: no such savepoint: nix4
+      5: no such savepoint: nix5
+      6: no such savepoint: nix6
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: no such savepoint: nix1
+      2: no such savepoint: nix2
+      3: no such savepoint: nix3
+      4: no such savepoint: nix4
+      5: no such savepoint: nix5
+      6: no such savepoint: nix6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: no such savepoint: nix1
+      2: no such savepoint: nix2
+      3: no such savepoint: nix3
+      4: no such savepoint: nix4
+      5: no such savepoint: nix5
+      6: no such savepoint: nix6
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: no such savepoint: nix1
+      2: no such savepoint: nix2
+      3: no such savepoint: nix3
+      4: no such savepoint: nix4
+      5: no such savepoint: nix5
+      6: no such savepoint: nix6
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: no such savepoint: nix1
+      2: no such savepoint: nix2
+      3: no such savepoint: nix3
+      4: no such savepoint: nix4
+      5: no such savepoint: nix5
+      6: no such savepoint: nix6
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+a query fails
+   SELECT id, a, b FROM t (pdo, foreach, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: refused
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, file)
+      1 2 3 4 5 6
+      4: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, wal)
+      1 2 3 4 5 6
+      1: refused
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      4: refused
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: refused
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      4: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: refused
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: refused
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      4: refused
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+drop
+   SELECT id, a, b FROM t (pdo, foreach, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: database table is locked
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: database table is locked
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, wal)
+      1 2 3 4 5 6
+      1: database table is locked
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, memory)
+      1 2 3 4 5 6
+      1: database table is locked
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: database table is locked
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: database table is locked
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: database table is locked
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: database table is locked
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: database table is locked
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: database table is locked
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: database table is locked
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: database table is locked
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+checkpoint
+   SELECT id, a, b FROM t (pdo, foreach, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: database table is locked
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, memory)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: database table is locked
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, memory)
+      1 2 3 4 5 6
+      1: database table is locked
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, file)
+      1 2 3 4 5 6
+      1: database table is locked
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, file)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: database table is locked
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, file)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: database table is locked
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: database table is locked
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, wal)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: database table is locked
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: database table is locked
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: database table is locked
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: database table is locked
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, memory)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: database table is locked
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+vacuum
+   SELECT id, a, b FROM t (pdo, foreach, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: cannot VACUUM - SQL statements in progress
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, file)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: cannot VACUUM from within a transaction
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, file)
+      1 2 3 4 5 6
+      1: cannot VACUUM - SQL statements in progress
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, wal)
+      1 2 3 4 5 6
+      1: cannot VACUUM from within a transaction
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: cannot VACUUM - SQL statements in progress
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, wal)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: cannot VACUUM from within a transaction
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: cannot VACUUM - SQL statements in progress
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, memory)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: cannot VACUUM from within a transaction
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, memory)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: cannot VACUUM - SQL statements in progress
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: cannot VACUUM from within a transaction
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: cannot VACUUM - SQL statements in progress
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, file)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: cannot VACUUM from within a transaction
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+returning
+   SELECT id, a, b FROM t (pdo, foreach, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: t.a
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, a, b FROM t, in a transaction (pdo, fetch, wal)
+      1/1/0 2/2/0 3/3/0 4/4/0 5/5/0 6/6/0
+      1: UNIQUE constraint failed: t.a
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a (sqlite3, wal)
+      1 2 3 4 5 6 7
+      1: UNIQUE constraint failed: t.a
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT a FROM t WHERE a > 0 ORDER BY a, in a transaction (pdo, foreach, memory)
+      1 2 3 4 5 6 7
+      1: UNIQUE constraint failed: t.a
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b (pdo, fetch, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: t.a
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT b, id FROM t WHERE b >= 0 ORDER BY b, in a transaction (sqlite3, memory)
+      0/1 0/2 0/3 0/4 0/5 0/6
+      1: UNIQUE constraint failed: t.a
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC (pdo, foreach, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: t.a
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT id, b FROM t ORDER BY b + 0, id DESC, in a transaction (pdo, fetch, file)
+      6/0 5/0 4/0 3/0 2/0 1/0
+      1: UNIQUE constraint failed: t.a
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id (sqlite3, file)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: t.a
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT t.id, par.id FROM t NOT INDEXED LEFT JOIN par ON par.id = t.id, in a transaction (pdo, foreach, wal)
+      1/1 2/2 3/3 4/4 5/NULL 6/NULL
+      1: UNIQUE constraint failed: t.a
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair (pdo, fetch, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: t.a
+      1: at the end: cannot commit - no transaction is active
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+   SELECT k, v FROM pair, in a transaction (sqlite3, wal)
+      a/1 b/2 c/3 d/4 e/5 f/6
+      1: UNIQUE constraint failed: t.a
+      t 6/21/0, seen 2/3/0, log 0/0/0, ch 0/0/0, late 0/0/0, par 4/10/0, rf 0/0/0, ok
+several queries at once, and what is left of them
+1a41
+SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: seen.x
+2 3456 bcdef 321 23456
+a statement kept, and what it counts
+1 3 1, 19 3, 1 4 1, 19 4, 1 5 1, 19 5, 1 6 1, 1 6 1, 1 7 1, 0 7 0, 1 8 1, 0 8 0, 6 rows, no transaction
+1 2 3 4 5 7 ok
+a function that writes for each row
+not 1, not 2, not 3, not 4, not 5, not 6
+an attached database
+c.t2 beside c.t2: 3
+c.t2 beside t3: 3
+c.t2 beside seen: 3
+t3 beside c.t2: 3
+t3 beside t3: 3
+t3 beside seen: 3
+t beside c.t2: 6
+t beside t3: 6
+t beside seen: 6
+rollbacks of several databases
+main.t1 2,3/1,2,3 2,3/1,2,3 2,3/1,2,3, BEGIN; INSERT INTO TO VALUES(90); ROLLBACK
+c.t2 2,3/1,2,3 2,3/1,2,3 2,3/1,2,3, BEGIN; INSERT INTO TO VALUES(90); ROLLBACK
+t3 2,3/1,2,3 2,3/1,2,3 2,3/1,2,3, BEGIN; INSERT INTO TO VALUES(90); ROLLBACK
+main.t1 2,3/1,2,3 2,3/1,2,3 2,3/1,2,3, SAVEPOINT s; INSERT INTO TO VALUES(90); ROLLBACK TO s; RELEASE s
+c.t2 2,3/1,2,3 2,3/1,2,3 2,3/1,2,3, SAVEPOINT s; INSERT INTO TO VALUES(90); ROLLBACK TO s; RELEASE s
+t3 2,3/1,2,3 2,3/1,2,3 2,3/1,2,3, SAVEPOINT s; INSERT INTO TO VALUES(90); ROLLBACK TO s; RELEASE s
+19 main.t1 2,3,92/1,2,3,92 2,3/1,2,3 2,3/1,2,3, BEGIN; SAVEPOINT s; INSERT INTO TO VALUES(90), (1); INSERT INTO TO VALUES(91); ROLLBACK TRANSACTION TO s; INSERT INTO TO VALUES(92); COMMIT
+19 c.t2 2,3/1,2,3 2,3,92/1,2,3,92 2,3/1,2,3, BEGIN; SAVEPOINT s; INSERT INTO TO VALUES(90), (1); INSERT INTO TO VALUES(91); ROLLBACK TRANSACTION TO s; INSERT INTO TO VALUES(92); COMMIT
+19 t3 2,3/1,2,3 2,3/1,2,3 2,3,92/1,2,3,92, BEGIN; SAVEPOINT s; INSERT INTO TO VALUES(90), (1); INSERT INTO TO VALUES(91); ROLLBACK TRANSACTION TO s; INSERT INTO TO VALUES(92); COMMIT
+main.t1 2,3,93/1,2,3,93 2,3/1,2,3 2,3/1,2,3, BEGIN; SAVEPOINT "a b"; SELECT * FROM TO; ROLLBACK TO "a b"; INSERT INTO TO VALUES(93); COMMIT
+c.t2 2,3/1,2,3 2,3,93/1,2,3,93 2,3/1,2,3, BEGIN; SAVEPOINT "a b"; SELECT * FROM TO; ROLLBACK TO "a b"; INSERT INTO TO VALUES(93); COMMIT
+t3 2,3/1,2,3 2,3/1,2,3 2,3,93/1,2,3,93, BEGIN; SAVEPOINT "a b"; SELECT * FROM TO; ROLLBACK TO "a b"; INSERT INTO TO VALUES(93); COMMIT
+19 main.t1 2,3/1,2,3 2,3/1,2,3 2,3/1,2,3, INSERT OR ROLLBACK INTO TO VALUES(94), (1)
+19 c.t2 2,3/1,2,3 2,3/1,2,3 2,3/1,2,3, INSERT OR ROLLBACK INTO TO VALUES(94), (1)
+19 t3 2,3/1,2,3 2,3/1,2,3 2,3/1,2,3, INSERT OR ROLLBACK INTO TO VALUES(94), (1)
+a query that a rollback ended, in the next transaction
+1  4 1 = 1,2,3,8,9, ROLLBACK
+1  4 1 = 1,2,3,8,9, ROLLBACK
+1  4 1 = 1,2,3,8,9, INSERT OR ROLLBACK INTO u VALUES(1)
+1  4 1 = 1,2,3,8,9, INSERT OR ROLLBACK INTO u VALUES(1)
+a write that another connection's keeps out
+5 5 5 5 4 rows, 5, INSERT INTO t VALUES(NULL)
+5 5 5 5 4 rows, 6, INSERT OR ROLLBACK INTO t VALUES(NULL)
+5 5 5 5 4 rows, 7, DELETE FROM t
+5 5 5 5 4 rows, 8, CREATE TABLE more(x)
+total_changes()
+1/4 1/5 1/6 BEGIN; INSERT INTO t VALUES(9); ROLLBACK
+1/4 1/5 1/6 SAVEPOINT s; INSERT INTO t VALUES(9); ROLLBACK TO s; RELEASE s
+0/3 0/3 0/3 INSERT INTO t VALUES(9), (1)
+0/3 0/3 0/3 INSERT OR ROLLBACK INTO t VALUES(9), (1)
+1/4 0/4 0/4 INSERT OR FAIL INTO t VALUES(9), (1)

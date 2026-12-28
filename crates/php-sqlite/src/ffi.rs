@@ -32,6 +32,7 @@ use crate::compat::{self, Instead};
 use crate::dialect::Opens;
 use crate::disk::{self, DiskIo, FileState, DB_MAGIC};
 use crate::host::Cx;
+use crate::reading::Reading;
 use crate::{collations, dialect, explain, joins, messages, pragmas, rewrite, sorter, texts};
 use php_runtime::fiber_local::FiberLocal;
 use php_runtime::Value;
@@ -345,6 +346,14 @@ fn error_state(err: LimboError) -> (i32, Option<Vec<u8>>) {
 /// engine's I/O. Constraint violations keep their kind, for the extended
 /// result code.
 pub(crate) fn step_blocking(stmt: &mut tc::Statement) -> Result<bool, LimboError> {
+    let done = step_to_row(stmt);
+    if let Err(e) = &done {
+        crate::reading::failed(stmt, e);
+    }
+    done
+}
+
+fn step_to_row(stmt: &mut tc::Statement) -> Result<bool, LimboError> {
     loop {
         match stmt.step_with_structured_errors()? {
             tc::StepResult::Row => return Ok(true),
@@ -1664,9 +1673,6 @@ pub(crate) struct Connection {
     holds_tx_read: Cell<bool>,
     /// How many of its queries are open.
     open: Cell<u32>,
-    /// How often the connection has had to leave the state of the database
-    /// that its open queries read.
-    states: Cell<u32>,
     /// `PRAGMA data_version` value for this connection (starts at 1).
     data_version: Cell<u64>,
     /// Last `(in-process write_seq, on-disk change counter)` observed by this connection.
@@ -2062,6 +2068,16 @@ pub(crate) fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(suffix);
     PathBuf::from(s)
+}
+
+/// The other connections of this process to the file of `conn`.
+fn live_beside(conn: &Connection) -> Vec<Rc<Connection>> {
+    LIVE_FILES.with(|live| {
+        let live = live.borrow();
+        let live = live.iter().filter_map(std::rc::Weak::upgrade);
+        live.filter(|c| c.file == conn.file && !std::ptr::eq(Rc::as_ptr(c), conn))
+            .collect()
+    })
 }
 
 /// `PRAGMA wal_checkpoint(TRUNCATE)`: the log's frames into the database
@@ -2856,7 +2872,6 @@ impl Connection {
             holds_exclusive: Cell::new(false),
             holds_tx_read: Cell::new(false),
             open: Cell::new(0),
-            states: Cell::new(0),
             data_version: Cell::new(1),
             seen_version: Cell::new((init_seq, init_counter)),
             opened_id,
@@ -4530,8 +4545,13 @@ impl Connection {
             .filter(|conn| query && conn.get_auto_commit() && conn.get_pager().holds_read_lock())
     }
 
-    /// The first step of `stmt`, `beside` other queries or not.
-    fn first_step(&self, stmt: &mut tc::Statement, beside: bool) -> Result<bool, LimboError> {
+    /// The first step of `stmt`, `beside` other queries than `own` or not.
+    fn first_step(
+        &self,
+        stmt: &mut tc::Statement,
+        beside: bool,
+        own: Option<&Rc<Reading>>,
+    ) -> Result<bool, LimboError> {
         if !beside {
             return step_blocking(stmt);
         }
@@ -4554,17 +4574,26 @@ impl Connection {
         let compiled = stmt.metrics().reprepares + u64::from(!fits);
         let res = step_blocking(stmt);
         if stmt.metrics().reprepares > compiled && self.kind == DbKind::File {
-            self.states.set(self.states.get() + 1);
+            self.rules.readings.lose(own);
         }
-        if self.journal.get() == JOURNAL_WAL || !matches!(res, Err(LimboError::BusySnapshot)) {
-            return res;
+        if self.starts_anew(&conn, &res) {
+            stmt.reset()?;
+            return step_blocking(stmt);
         }
-        // Another process has written since the queries began. `SQLite` lets
-        // it wait for their end; here they are what can't go on.
-        stmt.reset()?;
-        end_reading(&conn);
-        self.states.set(self.states.get() + 1);
-        step_blocking(stmt)
+        res
+    }
+
+    /// Whether a write that ended with `res` is to run again: another process
+    /// has written since the open queries began. `SQLite` lets it wait for
+    /// their end; here they are what can't go on.
+    fn starts_anew<T>(&self, conn: &Arc<tc::Connection>, res: &Result<T, LimboError>) -> bool {
+        let stale = matches!(res, Err(LimboError::BusySnapshot));
+        if !stale || self.journal.get() == JOURNAL_WAL || !conn.get_auto_commit() {
+            return false;
+        }
+        end_reading(conn);
+        self.rules.readings.lose(None);
+        true
     }
 
     /// Keeps the read transaction open as long as a query is, after a
@@ -4593,7 +4622,7 @@ impl Connection {
         }
         let same = pager.wal_pos() == state && pager.wal_backfill_frame() == moved;
         if !kept || !same || !pager.holds_read_lock() {
-            self.states.set(self.states.get() + 1);
+            self.rules.readings.lose(None);
         }
     }
 
@@ -4631,7 +4660,7 @@ impl Connection {
             if let Some(conn) = other.engine() {
                 conn.get_pager().clear_page_cache(false);
                 conn.get_pager().set_schema_cookie(None);
-                other.states.set(other.states.get() + 1);
+                other.rules.readings.lose(None);
             }
         }
         conn.maybe_reparse_schema()
@@ -4954,10 +4983,18 @@ impl Connection {
                     None => match self.exec_instead_of(text) {
                         Ok(true) => Ok(false),
                         Ok(false) => {
-                            let mut done = self.first_step(&mut stmt, beside);
-                            while matches!(done, Ok(true)) {
-                                done = step_blocking(&mut stmt);
-                            }
+                            let done = self.beside_queries(&mut stmt);
+                            let done = done.map(|done| done.map(|_| false));
+                            let done = done.unwrap_or_else(|| {
+                                self.beside_rollback(text, || {
+                                    let _open = self.rules.readings.runs(&stmt);
+                                    let mut more = self.first_step(&mut stmt, beside, None)?;
+                                    while more {
+                                        more = step_blocking(&mut stmt)?;
+                                    }
+                                    Ok(false)
+                                })
+                            });
                             done.map_err(|e| self.error_in(e, text))
                         }
                         Err(e) => Err(e),
@@ -5332,7 +5369,7 @@ impl Connection {
             buffered: RefCell::new(None),
             holds_read: Cell::new(false),
             implicit: Cell::new(false),
-            read_state: Cell::new(0),
+            reading: Rc::default(),
         })
     }
 
@@ -5541,10 +5578,118 @@ impl Connection {
     /// makes itself comes through here.
     fn transaction(&self, sql: &str) -> Result<(), LimboError> {
         if let Some(conn) = self.engine() {
+            self.beside_rollback(sql.as_bytes(), || {
+                let mut stmt = conn.prepare(sql)?;
+                while step_blocking(&mut stmt)? {}
+                Ok(false)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Takes the first step of `sql`, a statement that [`Self::beside_queries`]
+    /// leaves alone. If it is a rollback, the queries that are read note their
+    /// places before it: see [`crate::reading`].
+    fn beside_rollback(
+        &self,
+        sql: &[u8],
+        step: impl FnOnce() -> Result<bool, LimboError>,
+    ) -> Result<bool, LimboError> {
+        let readings = &self.rules.readings;
+        if !readings.any() {
+            return step();
+        }
+        let Some(rest) = after_keyword(sql, b"rollback") else {
+            let pragma = after_keyword(sql, b"pragma").map(skip_space);
+            let name = pragma.map(|rest| rest.rsplit(|&b| b == b'.').next().unwrap_or(rest));
+            return if name.is_some_and(|name| starts_with_keyword(name, b"wal_checkpoint")) {
+                Err(LimboError::TableLocked)
+            } else {
+                step()
+            };
+        };
+        let Some(conn) = self.engine().filter(|conn| !conn.get_auto_commit()) else {
+            return step();
+        };
+        let rest = after_keyword(rest, b"transaction").unwrap_or(rest);
+        let savepoint = after_keyword(rest, b"to");
+        if savepoint.is_none() || crate::reading::wrote(&conn) {
+            let changed = crate::reading::changed_schema(&conn);
+            readings.hold(&conn, savepoint.is_some());
+            let done = step()?;
+            if changed {
+                readings.schema_is_undone(&conn);
+            }
+            return Ok(done);
+        }
+        // Nothing was written, and a table isn't written to for the places:
+        // that would lock the database. The savepoint is only begun again.
+        let savepoint = savepoint.unwrap_or_default();
+        let savepoint = after_keyword(savepoint, b"savepoint").unwrap_or(savepoint);
+        for word in ["RELEASE", "SAVEPOINT"] {
+            let sql = format!("{word} {}", String::from_utf8_lossy(savepoint));
             let mut stmt = conn.prepare(sql)?;
             while step_blocking(&mut stmt)? {}
         }
-        Ok(())
+        Ok(false)
+    }
+
+    /// Runs `stmt`, which writes, to its end, and gives its rows, if queries are
+    /// read beside it: should it fail, they go on. Nothing if there are none.
+    fn beside_queries(
+        &self,
+        stmt: &mut tc::Statement,
+    ) -> Option<Result<Vec<Vec<tc::Value>>, LimboError>> {
+        const WORDS: [&[u8]; 10] = [
+            b"insert", b"replace", b"update", b"delete", b"with", b"create", b"drop", b"alter",
+            b"reindex", b"analyze",
+        ];
+        let readings = &self.rules.readings;
+        let program = stmt.get_program();
+        if !readings.any() || program.is_readonly() || program.destroys_btree {
+            return None;
+        }
+        let conn = self.engine()?;
+        let sql = skip_space(stmt.get_sql().as_bytes());
+        if !WORDS.iter().any(|word| starts_with_keyword(sql, word)) {
+            return None;
+        }
+        // It will be refused, as another connection has written: the end of a
+        // savepoint would only take the queries their transaction.
+        let pager = conn.get_pager();
+        let is_stale = |wal: &Arc<dyn tc::Wal>| wal.get_max_frame_in_wal() != wal.get_max_frame();
+        if self.journal.get() == JOURNAL_WAL
+            && conn.get_auto_commit()
+            && pager.wal().is_some_and(is_stale)
+        {
+            return None;
+        }
+        let run = |sql: &str| {
+            let mut stmt = conn.prepare(sql)?;
+            while step_blocking(&mut stmt)? {}
+            Ok(())
+        };
+        let beside = match crate::reading::Beside::begin(readings, &conn, stmt, run) {
+            Ok(beside) => beside?,
+            Err(e) => {
+                let res = Err(e);
+                return (!self.starts_anew(&conn, &res)).then_some(res);
+            }
+        };
+        let mut rows = Vec::new();
+        let done = loop {
+            match step_blocking(stmt) {
+                Ok(true) => {
+                    if let Some(row) = stmt.row() {
+                        rows.push((0..row.len()).map(|i| row.get_value(i).clone()).collect());
+                    }
+                }
+                Ok(false) => break Ok(rows),
+                Err(e) => break Err(e),
+            }
+        };
+        let done = beside.end(readings, &conn, stmt, done, run);
+        (!self.starts_anew(&conn, &done)).then_some(done)
     }
 
     /// The objects of a database that have a text, with their rowids; or the
@@ -6117,6 +6262,9 @@ impl Connection {
         if !self.get_autocommit() {
             return refuse("cannot VACUUM from within a transaction".to_string());
         }
+        if self.rules.readings.any() {
+            return refuse("cannot VACUUM - SQL statements in progress".to_string());
+        }
         let texts = collations::any().then(|| self.schema_texts(Some(&name), false));
         let mut texts = texts.flatten().into_iter().flatten();
         let own =
@@ -6135,6 +6283,10 @@ impl Connection {
         };
         if in_memory {
             return Ok(());
+        }
+        // SQLite's readers go on in the log, which ours would find empty.
+        if main && live_beside(self).iter().any(|c| c.rules.readings.any()) {
+            return Err((SQLITE_BUSY, Some(errstr(SQLITE_BUSY))));
         }
         let Some(conn) = self.engine() else {
             return Err((SQLITE_MISUSE, None));
@@ -6763,8 +6915,8 @@ pub(crate) struct RawStatement {
     holds_read: Cell<bool>,
     /// Whether it began outside of a transaction of the application.
     implicit: Cell<bool>,
-    /// [`Connection::states`] when it began.
-    read_state: Cell<u32>,
+    /// What rollbacks have to know of it while it is read.
+    reading: Rc<Reading>,
 }
 
 impl std::fmt::Debug for RawStatement {
@@ -6909,6 +7061,18 @@ impl RawStatement {
         let Some(stmt) = guard.as_mut() else {
             return SQLITE_MISUSE;
         };
+        if self.state.get() == StepState::Row && self.reading.is_lost() {
+            let joined = self.joins(stmt).map(Joined::to);
+            if let Some(again) = self.reading.again(stmt) {
+                *stmt = again;
+            } else {
+                let _ = stmt.reset();
+                drop((guard, joined));
+                self.conn.rules.readings.ends(&self.reading);
+                self.closes();
+                return self.failed(SQLITE_ABORT_ROLLBACK, Some(errstr(SQLITE_ABORT_ROLLBACK)));
+            }
+        }
         // A halted statement is reset before it runs again (SQLite's
         // auto-reset).
         if self.state.get() == StepState::Halted {
@@ -7023,12 +7187,6 @@ impl RawStatement {
             }
         }
         let stmt = full.as_mut().unwrap_or(stmt);
-        if self.is_lost() {
-            let _ = stmt.reset();
-            drop(guard);
-            self.closes();
-            return self.failed(SQLITE_ABORT_ROLLBACK, None);
-        }
         // The engine may prepare it again now.
         let engine = match self.state.get() {
             StepState::Ready => self.conn.engine(),
@@ -7113,9 +7271,6 @@ impl RawStatement {
         let beside = self.conn.is_reading(0);
         let joined = self.joins(stmt).map(Joined::to);
         let outer = self.conn.rules.running.replace(true);
-        if self.state.get() == StepState::Ready {
-            self.read_state.set(self.conn.states.get());
-        }
         let mut res = if buffer_explain || sort_plan.is_some() || reverse_unordered {
             let mut rows: Vec<Vec<tc::Value>> = Vec::new();
             let drain = loop {
@@ -7170,9 +7325,39 @@ impl RawStatement {
                 Err(e) => Err(e),
             }
         } else {
-            let mut res = match self.state.get() {
-                StepState::Ready => self.conn.first_step(stmt, beside),
-                _ => step_blocking(stmt),
+            let ready = self.state.get() == StepState::Ready;
+            let readings = &self.conn.rules.readings;
+            let written = if ready {
+                self.conn.beside_queries(stmt)
+            } else {
+                None
+            };
+            let mut res = if let Some(done) = written {
+                done.map(|rows| {
+                    let any = !rows.is_empty() && begun.is_none();
+                    if any {
+                        *self.buffered.borrow_mut() = Some(BufferedRows { rows, cursor: 0 });
+                    }
+                    any
+                })
+            } else {
+                let res = if ready {
+                    readings.begins(&self.reading, stmt);
+                    self.conn.beside_rollback(self.text(), || {
+                        self.conn.first_step(stmt, beside, Some(&self.reading))
+                    })
+                } else {
+                    step_blocking(stmt)
+                };
+                if matches!(res, Ok(true)) {
+                    if ready {
+                        readings.begins(&self.reading, stmt);
+                    }
+                    self.reading.gives();
+                } else {
+                    readings.ends(&self.reading);
+                }
+                res
             };
             while begun.is_some() && matches!(res, Ok(true)) {
                 // It has no rows for the caller, and its transaction ends here.
@@ -7193,12 +7378,12 @@ impl RawStatement {
             }
             res
         };
-        drop(joined);
         self.conn.rules.running.set(outer);
         if let Some(name) = collations::missed() {
             let _ = stmt.reset();
             res = Err(collations::unknown(&name));
         }
+        drop(joined);
         self.stepping.set(self.stepping.get() - 1);
         self.conn.ran(stmt);
         if res.is_ok() {
@@ -7266,6 +7451,9 @@ impl RawStatement {
             }
             Err((code, message)) => {
                 self.closes();
+                if let Some(conn) = self.conn.engine().filter(|conn| conn.get_auto_commit()) {
+                    self.conn.keep_reading(&conn);
+                }
                 self.failed(code, message)
             }
         };
@@ -7309,14 +7497,6 @@ impl RawStatement {
         self.conn.joins(stmt, u32::from(self.holds_read.get()))
     }
 
-    /// Whether the query is open on a state of the database that its
-    /// connection has had to leave.
-    fn is_lost(&self) -> bool {
-        self.state.get() == StepState::Row
-            && self.read_state.get() != self.conn.states.get()
-            && self.buffered.borrow().is_none()
-    }
-
     /// Notes that the query is open.
     fn opens(&self) {
         if !self.holds_read.replace(true) {
@@ -7345,6 +7525,7 @@ impl RawStatement {
         }
         let _busy = BusyGuard::new(&self.conn.busy);
         *self.buffered.borrow_mut() = None;
+        self.conn.rules.readings.ends(&self.reading);
         let res = self.with(|stmt| {
             let _joined = self.joins(stmt).map(Joined::to);
             stmt.reset()
@@ -7376,6 +7557,7 @@ impl RawStatement {
         };
         let stmt = guard.take();
         drop(guard);
+        self.conn.rules.readings.ends(&self.reading);
         *self.buffered.borrow_mut() = None;
         self.finalize_pending.set(false);
         if let Some(mut stmt) = stmt {
@@ -7742,6 +7924,7 @@ impl RawStatement {
 
 impl Drop for RawStatement {
     fn drop(&mut self) {
+        self.conn.rules.readings.ends(&self.reading);
         if let Some(stmt) = self.stmt.get_mut().take() {
             if engine_tls_alive() {
                 let joined = self.joins(&stmt).map(Joined::to);

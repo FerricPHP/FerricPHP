@@ -59,6 +59,8 @@ gaps! {
     attach_read_only,
     auto_vacuum_kept,
     persistent_beside_another,
+    query_beside_failure,
+    query_half_read,
     authorizer_ignore,
     authorizer_calls,
     authorizer_functions,

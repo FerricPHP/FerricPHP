@@ -54,6 +54,8 @@ pub(crate) struct Rules {
     collations: RefCell<Vec<(String, Rc<dyn CollationFunction>)>>,
     /// Whether a statement runs: what the engine reads now it prepares again.
     pub running: Cell<bool>,
+    /// The queries that are read.
+    pub readings: crate::reading::Readings,
     /// Per-statement canonical value buckets for custom-collation `DISTINCT`.
     distinct_seen: RefCell<HashMap<i64, Vec<String>>>,
     /// Monotonic slot allocator for custom-collation `DISTINCT` rewrites.
@@ -915,6 +917,12 @@ impl Dialect for PhpDialect {
                     return case_sensitive_like(args);
                 }
             }
+        }
+        if matches!(func, ScalarFunc::TotalChanges) {
+            let ours = rules(context.connection).map_or(0, |r| r.readings.uncounted.get());
+            return Ok(tc::Value::from_i64(
+                context.connection.total_changes() - ours,
+            ));
         }
         self.0.call_scalar(context, func, args)
     }
