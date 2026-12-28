@@ -8660,11 +8660,15 @@ impl XmlParser {
         true
     }
 
+    /// An empty section is delivered too, as `("", 0)`: `xmlParseCDSect`
+    /// calls back whatever the length is, and the tree gets a node for it.
     pub(crate) fn sax_cdata(&mut self, data: &XmlText) {
-        if self.sax_blocked() || data.is_empty() || self.below_delivery_boundary() {
+        if self.sax_blocked() || self.below_delivery_boundary() {
             return;
         }
-        let (ch, len) = {
+        let (ch, len) = if data.is_empty() {
+            (b"\0".as_ptr(), 0)
+        } else {
             let bytes = self.resolve_text(data);
             (bytes.as_ptr() as *const xmlChar, bytes.len() as c_int)
         };

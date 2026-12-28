@@ -256,3 +256,67 @@ fn copies_and_lines() {
     let deep = a.copy(true).expect("copy");
     assert_eq!(deep.content(), b"1");
 }
+
+/// `<a>` of `xml` as `(type, content)` of its children.
+fn children_of_root(xml: &str, options: i32) -> Vec<(NodeType, String)> {
+    let options = ParseOptions {
+        options,
+        ..ParseOptions::default()
+    };
+    let doc = Document::parse_memory(xml.as_bytes(), &options).expect("well-formed");
+    let nodes = doc.root().expect("root").children();
+    nodes
+        .iter()
+        .map(|n| {
+            (
+                n.node_type(),
+                String::from_utf8(n.content()).expect("UTF-8"),
+            )
+        })
+        .collect()
+}
+
+/// An empty CDATA section makes a node (parser.c `xmlParseCDSect` calls back
+/// for a length of 0 too). Sections beside one another are one node, as in
+/// libxml2 2.9.14 (SAX2.c `xmlSAX2Text`): the values are what its `xmllint
+/// --debug` shows.
+#[test]
+fn empty_cdata_sections_are_nodes() {
+    use NodeType::{CData, Text};
+    reset();
+    let nodes = |list: &[(NodeType, &str)]| -> Vec<(NodeType, String)> {
+        list.iter().map(|&(t, s)| (t, s.to_owned())).collect()
+    };
+    let nocdata = php_libxml::constants::LIBXML_NOCDATA;
+    for (xml, sections, without) in [
+        (
+            "<a><![CDATA[]]></a>",
+            nodes(&[(CData, "")]),
+            nodes(&[(Text, "")]),
+        ),
+        (
+            "<a>x<![CDATA[]]>y</a>",
+            nodes(&[(Text, "x"), (CData, ""), (Text, "y")]),
+            nodes(&[(Text, "xy")]),
+        ),
+        (
+            "<a><![CDATA[]]><![CDATA[]]></a>",
+            nodes(&[(CData, "")]),
+            nodes(&[(Text, "")]),
+        ),
+        (
+            "<a><![CDATA[y]]><![CDATA[]]><![CDATA[z]]></a>",
+            nodes(&[(CData, "yz")]),
+            nodes(&[(Text, "yz")]),
+        ),
+        (
+            "<a><![CDATA[]]>x<![CDATA[]]></a>",
+            nodes(&[(CData, ""), (Text, "x"), (CData, "")]),
+            nodes(&[(Text, "x")]),
+        ),
+    ] {
+        assert_eq!(children_of_root(xml, 0), sections, "{xml}");
+        assert_eq!(children_of_root(xml, nocdata), without, "{xml} NOCDATA");
+    }
+    reset();
+}
