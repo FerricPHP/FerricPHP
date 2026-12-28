@@ -196,10 +196,10 @@ build_mediawiki() {
         echo "Copying local MediaWiki from app-tests/apps/mediawiki..."
         cp -a "$ROOT/app-tests/apps/mediawiki/." "$mw_stage/"
     else
-        local mw_tar="$CACHE_DIR/mediawiki.tar.gz"
+        local mw_tar="$CACHE_DIR/mediawiki-1.43.12.tar.gz"
         if [ ! -f "$mw_tar" ]; then
-            echo "Downloading MediaWiki 1.43.1..."
-            curl -fsSL "https://releases.wikimedia.org/mediawiki/1.43/mediawiki-1.43.1.tar.gz" -o "$mw_tar"
+            echo "Downloading MediaWiki 1.43.12..."
+            curl -fsSL "https://releases.wikimedia.org/mediawiki/1.43/mediawiki-1.43.12.tar.gz" -o "$mw_tar"
         fi
         tar -xzf "$mw_tar" --strip-components=1 -C "$mw_stage"
     fi
