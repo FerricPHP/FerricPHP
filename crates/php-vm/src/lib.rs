@@ -301,6 +301,7 @@ impl Vm {
             fake_scope: None,
             zend_main: std::ptr::null_mut(),
             zend_dim_obj: None,
+            zend_gen_threw: None,
             zend_gen_link: std::ptr::null_mut(),
             zend_lent: Vec::new(),
             zend_lent_marks: Vec::new(),

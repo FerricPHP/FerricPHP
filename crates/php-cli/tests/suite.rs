@@ -116,6 +116,7 @@ mod php_cli_tests {
     mod gc_array_owners;
     mod gc_handle_order;
     mod gc_run_memory;
+    mod generator_return_destructor;
     mod generator_walks;
     mod globals_key_asked;
     mod globals_key_exists;
