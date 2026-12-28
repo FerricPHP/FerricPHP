@@ -1,0 +1,4 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="Size"><xs:restriction base="Letter"><xs:maxLength value="2"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="Letter"><xs:restriction base="xs:token"><xs:pattern value="[SMLX]+"/></xs:restriction></xs:simpleType>
+</xs:schema>

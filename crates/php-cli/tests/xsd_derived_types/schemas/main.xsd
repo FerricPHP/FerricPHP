@@ -1,0 +1,24 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns="urn:main" xmlns:o="urn:other" targetNamespace="urn:main" elementFormDefault="qualified">
+  <xs:include schemaLocation="parts/chameleon.xsd"/>
+  <xs:import namespace="urn:other" schemaLocation="parts/other.xsd"/>
+  <xs:redefine schemaLocation="parts/redefined.xsd">
+    <xs:complexType name="Person">
+      <xs:complexContent>
+        <xs:extension base="Person">
+          <xs:sequence><xs:element name="mail" type="xs:string"/></xs:sequence>
+        </xs:extension>
+      </xs:complexContent>
+    </xs:complexType>
+  </xs:redefine>
+  <xs:complexType name="Order">
+    <xs:complexContent>
+      <xs:extension base="o:Record">
+        <xs:sequence>
+          <xs:element name="by" type="Person"/>
+          <xs:element name="size" type="Size" maxOccurs="2"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:element name="order" type="Order"/>
+</xs:schema>
