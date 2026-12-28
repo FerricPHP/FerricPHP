@@ -1,0 +1,99 @@
+an abstract head in a group with xs:all
+  valid   <r><php/><suites><suite><directory>t</directory></suite></suites></r>
+  valid   <r><suite><directory>t</directory></suite><php/></r>
+  valid   <r><php/></r>
+  invalid <r><suites><suite/></suites></r>
+    Element 'suite': Missing child element(s). Expected is ( directory ).
+  invalid <r><suite><directory>t</directory></suite><suites/></r>
+    Element 'suites': This element is not expected.
+  invalid <r><facet/></r>
+    Element 'facet': The element declaration is abstract.
+a member of a member, types of the head
+  valid   <r><h>1</h><z/></r>
+  valid   <r><m2>1</m2><m3>2</m3><z/></r>
+  invalid <r><m2>x</m2><z/></r>
+    Element 'm2': 'x' is not a valid value of the atomic type 'xs:int'.
+  invalid <r><m3>1000</m3><z/></r>
+    Element 'm3': '1000' is not a valid value of the atomic type 'xs:byte'.
+  invalid <r><m1>1</m1><m1>1</m1><m1>1</m1><z/></r>
+    Element 'm1': This element is not expected. Expected is ( z ).
+  invalid <r><z/></r>
+    Element 'z': This element is not expected. Expected is one of ( h, m1, m2, m3 ).
+  invalid <r/>
+    Element 'r': Missing child element(s). Expected is one of ( h, m1, m2, m3 ).
+xs:choice
+  valid   <r><m2>1</m2><z/><m1>1</m1></r>
+  invalid <r><h>1</h></r>
+    Element 'h': This element is not expected. Expected is one of ( m1, m2, z ).
+a local declaration of the same name
+  valid   <r><h/></r>
+  invalid <r><m1>1</m1></r>
+    Element 'm1': This element is not expected. Expected is ( h ).
+an abstract member
+  invalid <r><m1>1</m1><z/></r>
+    Element 'm1': This element is not expected. Expected is one of ( h, m2 ).
+  valid   <r><m2>1</m2><z/></r>
+block="substitution"
+  valid   <r><h>1</h><z/></r>
+  invalid <r><m1>1</m1><z/></r>
+    Element 'm1': This element is not expected. Expected is ( h ).
+  invalid <r><m2>1</m2><z/></r>
+    Element 'm2': This element is not expected. Expected is ( h ).
+block="#all"
+  valid   <r><h>1</h><z/></r>
+  invalid <r><m1>1</m1><z/></r>
+    Element 'm1': This element is not expected. Expected is ( h ).
+  invalid <r><m2>1</m2><z/></r>
+    Element 'm2': This element is not expected. Expected is ( h ).
+block="extension restriction"
+  valid   <r><h>1</h><z/></r>
+  valid   <r><m1>1</m1><z/></r>
+  valid   <r><m2>1</m2><z/></r>
+blockDefault
+  valid   <r><h>1</h><z/></r>
+  invalid <r><m1>1</m1><z/></r>
+    Element 'm1': This element is not expected. Expected is ( h ).
+  invalid <r><m2>1</m2><z/></r>
+    Element 'm2': This element is not expected. Expected is ( h ).
+blockDefault, and a block of its own
+  valid   <r><h>1</h><z/></r>
+  valid   <r><m1>1</m1><z/></r>
+  valid   <r><m2>1</m2><z/></r>
+final, which is about other types only
+  valid   <r><h>1</h><z/></r>
+  valid   <r><m1>1</m1><z/></r>
+  valid   <r><m2>1</m2><z/></r>
+block="" and derived types
+  valid   <r><h><a/></h></r>
+  valid   <r><longer><a/><b/></longer></r>
+  valid   <r><untyped><a/><b/></untyped></r>
+  valid   <r><same><a/></same></r>
+block="extension" and derived types
+  valid   <r><h><a/></h></r>
+  invalid <r><longer><a/><b/></longer></r>
+    Element 'longer': This element is not expected. Expected is one of ( h, same ).
+  invalid <r><untyped><a/><b/></untyped></r>
+    Element 'untyped': This element is not expected. Expected is one of ( h, same ).
+  valid   <r><same><a/></same></r>
+block="restriction" and derived types
+  valid   <r><h><a/></h></r>
+  valid   <r><longer><a/><b/></longer></r>
+  valid   <r><untyped><a/><b/></untyped></r>
+  invalid <r><same><a/></same></r>
+    Element 'same': This element is not expected. Expected is one of ( h, longer, untyped ).
+block="extension restriction" and derived types
+  valid   <r><h><a/></h></r>
+  invalid <r><longer><a/><b/></longer></r>
+    Element 'longer': This element is not expected. Expected is ( h ).
+  invalid <r><untyped><a/><b/></untyped></r>
+    Element 'untyped': This element is not expected. Expected is ( h ).
+  invalid <r><same><a/></same></r>
+    Element 'same': This element is not expected. Expected is ( h ).
+the root
+  invalid <h/>
+    Element 'h': The element declaration is abstract.
+  valid   <m>1</m>
+namespaces
+  valid   <r xmlns="urn:t"><m>1</m></r>
+  valid   <a:r xmlns:a="urn:t"><a:m>1</a:m></a:r>
+1846 Element '{urn:t}h': The element declaration is abstract.

@@ -74,6 +74,7 @@
 
 use core::ffi::c_void;
 use core::ptr;
+use std::collections::{BTreeMap, HashMap};
 use std::os::raw::{c_char, c_int};
 
 use crate::libxml2::abi::structs::*;
@@ -323,14 +324,18 @@ pub struct XsdComponent {
     /// For references: the name of the referenced element/attribute (from the
     /// `ref` attribute).
     pub ref_name: Option<String>,
-    /// The name of the substitution group this element belongs to.
+    /// The local name of the element this one may stand for (`substitutionGroup`), where that is
+    /// declared in the schema's own target namespace.
     pub substitution_group: Option<String>,
     /// Whether the component is declared `abstract` (cannot be used directly).
     pub is_abstract: bool,
     /// Whether the component is declared `final` (cannot be derived from).
     pub is_final: bool,
-    /// The `block` attribute: derivation methods disallowed for the type.
+    /// The `block` attribute, or the schema's `blockDefault`: derivation methods disallowed for
+    /// the type or the members of the element's substitution group.
     pub block: Vec<String>,
+    /// For a simple type: whether it is a `Restriction`, a `List` or a `Union`.
+    pub derived_by: Option<XsdComponentType>,
     /// Whether the type allows mixed element content (`xs:complexType mixed`).
     pub mixed: bool,
     /// The `form` attribute (`qualified`/`unqualified`) for this component,
@@ -367,6 +372,7 @@ impl XsdComponent {
             is_abstract: false,
             is_final: false,
             block: Vec::new(),
+            derived_by: None,
             mixed: false,
             form: None,
             default_value: None,
@@ -392,6 +398,11 @@ pub struct XsdSchema {
     pub element_form_default: Option<String>,
     /// The `attributeFormDefault` attribute (`qualified`/`unqualified`).
     pub attribute_form_default: Option<String>,
+    /// The `blockDefault` attribute: `block` of the elements that have none.
+    pub block_default: Option<String>,
+    /// The elements that may stand for a global element, by the local name of that one: where
+    /// they are in `components`, in libxml2's order. See `link_substitution_groups`.
+    pub substitution_groups: BTreeMap<String, Vec<usize>>,
     /// Errors collected while parsing or validating against this schema.
     pub errors: Vec<String>,
 }
@@ -404,6 +415,8 @@ impl XsdSchema {
             target_namespace: None,
             element_form_default: None,
             attribute_form_default: None,
+            block_default: None,
+            substitution_groups: BTreeMap::new(),
             errors: Vec::new(),
         }
     }
@@ -443,6 +456,9 @@ pub struct XsdValidCtxt {
 /// matches on it.
 pub const XML_SCHEMAV_ELEMENT_CONTENT: i32 = 1871;
 
+/// Upstream `XML_SCHEMAV_CVC_ELT_2`: the declaration of an element is abstract.
+pub const XML_SCHEMAV_CVC_ELT_2: i32 = 1846;
+
 /// A structured schema-validation diagnostic.
 ///
 /// Carries the upstream `XML_SCHEMAV_*` error code and the instance node the
@@ -471,8 +487,13 @@ impl XsdValidCtxt {
 
     /// Record a content-model diagnostic against `node`.
     pub fn push_error(&mut self, node: *mut _xmlNode, message: String) {
+        self.push_error_code(XML_SCHEMAV_ELEMENT_CONTENT, node, message);
+    }
+
+    /// Record a diagnostic against `node` under libxml2's error code for it.
+    pub fn push_error_code(&mut self, code: i32, node: *mut _xmlNode, message: String) {
         self.errors.push(XsdValidationError {
-            code: XML_SCHEMAV_ELEMENT_CONTENT,
+            code,
             node,
             message,
         });
@@ -798,6 +819,7 @@ unsafe fn xsd_parse_schema_node(node: *mut _xmlNode) -> XsdSchema {
         schema.target_namespace = get_attr(node, "targetNamespace");
         schema.element_form_default = get_attr(node, "elementFormDefault");
         schema.attribute_form_default = get_attr(node, "attributeFormDefault");
+        schema.block_default = get_attr(node, "blockDefault");
 
         // Parse child components
         let mut child = (*node).children;
@@ -827,8 +849,174 @@ unsafe fn xsd_parse_schema_node(node: *mut _xmlNode) -> XsdSchema {
             }
         }
 
+        link_substitution_groups(&mut schema);
         schema
     }
+}
+
+/// Fill in `XsdSchema::substitution_groups`, and give a member without a type of its own the
+/// type of its head (xmlschemas.c `xmlSchemaCheckElementDeclComponent` and
+/// `xmlSchemaCheckElemSubstGroup`).
+///
+/// An element joins the groups of its head, of its head's head and so on, except of those whose
+/// `block` says no; the `block` of an element in between doesn't matter. An abstract element is
+/// no member, but its own members are. A head is dealt with before its members, which gives the
+/// order in which libxml2 names them ("Expected is one of ( ... )").
+fn link_substitution_groups(schema: &mut XsdSchema) {
+    let components = &mut schema.components;
+    let (mut elements, mut types) = (HashMap::new(), HashMap::new());
+    for (i, comp) in components.iter().enumerate() {
+        let names = match comp.component_type {
+            XsdComponentType::Element => &mut elements,
+            _ if is_type(comp) => &mut types,
+            _ => continue,
+        };
+        if let Some(ref name) = comp.name {
+            names.entry(name.clone()).or_insert(i);
+        }
+    }
+    let mut heads: Vec<Option<usize>> = components
+        .iter()
+        .map(|comp| {
+            let head = comp.substitution_group.as_ref()?;
+            elements.get(head).copied()
+        })
+        .collect();
+    let own_type: Vec<bool> = components.iter().map(has_type).collect();
+
+    let mut linked = vec![false; components.len()];
+    for start in 0..components.len() {
+        let mut chain = Vec::new();
+        let mut next = heads[start];
+        if next.is_none() || linked[start] {
+            continue;
+        }
+        chain.push(start);
+        linked[start] = true;
+        while let Some(head) = next {
+            if linked[head] {
+                // Of this chain: a circle, which is no valid schema. It ends here.
+                if chain.contains(&head) {
+                    heads[chain[chain.len() - 1]] = None;
+                }
+                break;
+            }
+            linked[head] = true;
+            chain.push(head);
+            next = heads[head];
+        }
+        for &member in chain.iter().rev() {
+            let Some(head) = heads[member] else { continue };
+            if !own_type[member] {
+                let from = &components[head];
+                let (datatype, base, children) =
+                    (from.datatype, from.base.clone(), from.children.clone());
+                let to = &mut components[member];
+                to.datatype = datatype;
+                to.base = base;
+                to.children.extend(children.into_iter().filter(is_type));
+            }
+            if components[member].is_abstract {
+                continue;
+            }
+            let mut same_type = !own_type[member];
+            let mut next = Some(head);
+            while let Some(head) = next {
+                let comp = &components[head];
+                let blocked = blocks(comp, "substitution")
+                    || !same_type
+                        && derivation_is_blocked(comp, &components[member], |name| {
+                            types.get(name).map(|&i| &components[i])
+                        });
+                if let (false, Some(name)) = (blocked, &comp.name) {
+                    schema
+                        .substitution_groups
+                        .entry(name.clone())
+                        .or_default()
+                        .push(member);
+                }
+                same_type &= !own_type[head];
+                next = heads[head];
+            }
+        }
+    }
+}
+
+/// Whether the type of `member` is derived from that of `head` in a way that the head, or a type
+/// from the head's up to the one the member's is made of, blocks.
+///
+/// As in libxml2, an extension doesn't count where a restriction was made of it.
+fn derivation_is_blocked<'a>(
+    head: &XsdComponent,
+    member: &'a XsdComponent,
+    named: impl Fn(&str) -> Option<&'a XsdComponent>,
+) -> bool {
+    // Both are (extension, restriction).
+    let mut blocked = (blocks(head, "extension"), blocks(head, "restriction"));
+    let mut used = (false, false);
+    let head_type = head.base.as_deref().map(xsd_qname_local);
+    let mut name = member.base.as_deref().map(xsd_qname_local);
+    let mut ty = member
+        .children
+        .iter()
+        .find(|c| is_type(c))
+        .or_else(|| name.and_then(&named));
+    let mut seen: Vec<&XsdComponent> = Vec::new();
+    while let Some(from) = ty {
+        // The end: the head's type, a list or a union (what they are made of is no base), or a
+        // type made of itself, which is no valid schema.
+        if (name.is_some() && name == head_type)
+            || matches!(
+                from.derived_by,
+                Some(XsdComponentType::List | XsdComponentType::Union)
+            )
+            || seen.iter().any(|s| ptr::eq(*s, from))
+        {
+            break;
+        }
+        seen.push(from);
+        // Below complexContent or simpleContent, which are a component of their own here. A
+        // complex type without one restricts xs:anyType.
+        let content = from.children.iter().flat_map(|c| &c.children).find(|c| {
+            matches!(
+                c.component_type,
+                XsdComponentType::Restriction | XsdComponentType::Extension
+            )
+        });
+        let extends = content.is_some_and(|c| c.component_type == XsdComponentType::Extension);
+        used.0 |= extends && !used.1;
+        used.1 |= !extends;
+        let base = content.unwrap_or(from);
+        name = base
+            .base
+            .as_deref()
+            .filter(|_| base.datatype.is_none())
+            .map(xsd_qname_local);
+        ty = name.and_then(&named);
+        if let Some(ty) = ty {
+            blocked.0 |= blocks(ty, "extension");
+            blocked.1 |= blocks(ty, "restriction");
+        }
+    }
+    (used.0 && blocked.0) || (used.1 && blocked.1)
+}
+
+/// Whether the `block` of a component names `method`.
+fn blocks(comp: &XsdComponent, method: &str) -> bool {
+    comp.block.iter().any(|b| b == method || b == "#all")
+}
+
+/// Whether `comp` is a type definition.
+fn is_type(comp: &XsdComponent) -> bool {
+    matches!(
+        comp.component_type,
+        XsdComponentType::ComplexType | XsdComponentType::SimpleType
+    )
+}
+
+/// Whether an element declaration says which type it has.
+fn has_type(element: &XsdComponent) -> bool {
+    element.datatype.is_some() || element.base.is_some() || element.children.iter().any(is_type)
 }
 
 /// Parse a single XSD component from an element node.
@@ -877,6 +1065,21 @@ unsafe fn xsd_parse_component(node: *mut _xmlNode, schema: &XsdSchema) -> XsdCom
     }
 }
 
+/// The `block` attribute of an element or a complex type, or what the schema says for those
+/// that have none.
+///
+/// # SAFETY
+///
+/// - `node` must be a valid pointer to an element node.
+unsafe fn get_block(node: *mut _xmlNode, schema: &XsdSchema) -> Vec<String> {
+    // SAFETY: `node` is a valid element node per contract.
+    unsafe { get_attr(node, "block") }
+        .as_ref()
+        .or(schema.block_default.as_ref())
+        .map(|block| block.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 /// Parse an <element> declaration.
 ///
 /// # SAFETY
@@ -894,7 +1097,10 @@ unsafe fn xsd_parse_element(node: *mut _xmlNode, schema: &XsdSchema) -> XsdCompo
         comp.max_occurs = get_attr_occurs(node, "maxOccurs", 1);
         comp.is_abstract = get_attr_bool(node, "abstract");
         comp.is_final = get_attr_bool(node, "final");
-        comp.substitution_group = get_attr(node, "substitutionGroup");
+        comp.substitution_group = get_attr(node, "substitutionGroup")
+            .filter(|head| resolve_qname_ns(node, head) == schema.target_namespace)
+            .map(|head| xsd_qname_local(&head).to_string());
+        comp.block = get_block(node, schema);
         comp.form = get_attr(node, "form");
 
         // Resolve type attribute
@@ -1008,6 +1214,7 @@ unsafe fn xsd_parse_complex_type(node: *mut _xmlNode, schema: &XsdSchema) -> Xsd
         comp.mixed = get_attr_bool(node, "mixed");
         comp.is_abstract = get_attr_bool(node, "abstract");
         comp.is_final = get_attr_bool(node, "final");
+        comp.block = get_block(node, schema);
 
         // Parse child components
         let mut child = (*node).children;
@@ -1067,6 +1274,7 @@ unsafe fn xsd_parse_simple_type(node: *mut _xmlNode, schema: &XsdSchema) -> XsdC
                     XsdComponentType::Restriction
                     | XsdComponentType::List
                     | XsdComponentType::Union => {
+                        comp.derived_by = Some(child_comp.component_type);
                         comp.datatype = child_comp.datatype;
                         comp.base = child_comp.base;
                         comp.facets = child_comp.facets;
@@ -2260,6 +2468,20 @@ fn xsd_validate_element(
             }
         }
 
+        // cvc-elt (2), xmlSchemaValidateElemDecl: only its members can stand in a document.
+        if component.is_abstract {
+            let name = match node_ns {
+                Some(ns) => format!("{{{ns}}}{node_local}"),
+                None => node_local,
+            };
+            ctxt.push_error_code(
+                XML_SCHEMAV_CVC_ELT_2,
+                node,
+                format!("Element '{name}': The element declaration is abstract."),
+            );
+            return false;
+        }
+
         // If there's a type definition (complexType or simpleType) among children, use it
         let type_comp = component.children.iter().find(|c| {
             c.component_type == XsdComponentType::ComplexType
@@ -2543,6 +2765,45 @@ fn resolve_element_ref<'a>(
     })
 }
 
+/// The elements that may stand for the one an `<xs:element ref="..."/>` particle names.
+fn substitution_members<'a>(
+    part: &XsdComponent,
+    schema: &'a XsdSchema,
+) -> impl Iterator<Item = &'a XsdComponent> {
+    part.ref_name
+        .as_deref()
+        .filter(|_| {
+            !schema.substitution_groups.is_empty()
+                && part.target_namespace == schema.target_namespace
+        })
+        .and_then(|name| schema.substitution_groups.get(xsd_qname_local(name)))
+        .into_iter()
+        .flatten()
+        .filter_map(|&i| schema.components.get(i))
+}
+
+/// The member of a substitution group that `child_node` is, where the particle names the head.
+///
+/// # SAFETY
+///
+/// - `child_node` must be a valid element `_xmlNode` pointer.
+unsafe fn matching_substitution_member<'a>(
+    part: &XsdComponent,
+    child_node: *mut _xmlNode,
+    schema: &'a XsdSchema,
+) -> Option<&'a XsdComponent> {
+    let mut members = substitution_members(part, schema).peekable();
+    members.peek()?;
+    // SAFETY: `child_node` is a valid element node per contract.
+    let (local, ns) = unsafe {
+        (
+            get_node_local_name(child_node),
+            get_node_ns_href(child_node),
+        )
+    };
+    members.find(|m| m.name.as_deref() == Some(local.as_str()) && m.target_namespace == ns)
+}
+
 /// Resolve an `<xs:group>` particle (reference or inline) to its inner model group.
 fn resolve_group_body<'a>(
     part: &'a XsdComponent,
@@ -2581,7 +2842,9 @@ unsafe fn element_particle_matches(
     let child_ns = unsafe { get_node_ns_href(child_node) };
     if let Some(ref ref_name) = part.ref_name {
         let expected_local = xsd_qname_local(ref_name);
-        child_local == expected_local && child_ns.as_deref() == part.target_namespace.as_deref()
+        (child_local == expected_local && child_ns.as_deref() == part.target_namespace.as_deref())
+            // SAFETY: `child_node` is a valid element node per contract.
+            || unsafe { matching_substitution_member(part, child_node, schema) }.is_some()
     } else if let Some(ref name) = part.name {
         let expected_local = xsd_qname_local(name);
         let expected_ns = element_decl_ns(part, schema);
@@ -2688,6 +2951,9 @@ fn collect_expected_names(
                 push_unique(name.clone());
             } else if let Some(ref ref_name) = part.ref_name {
                 push_unique(xsd_qname_local(ref_name).to_string());
+                for member in substitution_members(part, schema) {
+                    push_unique(member.name.clone().unwrap_or_default());
+                }
             }
         }
         XsdComponentType::Group => {
@@ -2724,6 +2990,10 @@ unsafe fn validate_matched_element(
     ctxt: &mut XsdValidCtxt,
 ) -> bool {
     if part.ref_name.is_some() {
+        // SAFETY: `child_node` is a valid element node per contract.
+        if let Some(member) = unsafe { matching_substitution_member(part, child_node, schema) } {
+            return xsd_validate_element(member, child_node, schema, ctxt);
+        }
         if let Some(decl) = resolve_element_ref(part, schema) {
             return xsd_validate_element(decl, child_node, schema, ctxt);
         }
@@ -4044,6 +4314,49 @@ mod tests {
             r#"<root xmlns="urn:t"><c xmlns="urn:c"/></root>"#,
         );
         assert!(!ok, "disallowed namespace urn:c must fail");
+    }
+
+    #[test]
+    fn xsd_substitution_groups() {
+        let schema = |elements: &str| {
+            format!(
+                r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">{elements}
+<xs:element name="r"><xs:complexType><xs:sequence><xs:element ref="h"/></xs:sequence></xs:complexType></xs:element>
+</xs:schema>"#
+            )
+        };
+        // The order of the declarations doesn't matter; heads come first in the message.
+        let xsd = schema(
+            r#"<xs:element name="s3" type="xs:string" substitutionGroup="h"/>
+<xs:element name="s2" substitutionGroup="s1"/>
+<xs:element name="s1" substitutionGroup="h"/>
+<xs:element name="h" type="xs:int"/>"#,
+        );
+        for xml in ["<r><h>1</h></r>", "<r><s2>1</s2></r>", "<r><s3>x</s3></r>"] {
+            assert_eq!(validate_xsd(&xsd, xml), (true, Vec::new()), "{xml}");
+        }
+        assert_eq!(
+            validate_xsd(&xsd, "<r><q/></r>"),
+            (
+                false,
+                vec![
+                    "Element 'q': This element is not expected. Expected is one of ( h, s3, s1, s2 )."
+                        .to_string()
+                ]
+            )
+        );
+        // Circles are no valid schema for libxml2. Ours must come to an end.
+        for elements in [
+            r#"<xs:element name="h" type="xs:int" substitutionGroup="h"/>"#,
+            r#"<xs:element name="h" substitutionGroup="s1"/><xs:element name="s1" substitutionGroup="h"/>"#,
+            r#"<xs:element name="s2" substitutionGroup="s1"/><xs:element name="h" substitutionGroup="s1"/>
+<xs:element name="s1" substitutionGroup="h"/>"#,
+            r#"<xs:complexType name="T"><xs:complexContent><xs:extension base="T"/></xs:complexContent></xs:complexType>
+<xs:element name="h" type="xs:int"/><xs:element name="s1" type="T" substitutionGroup="h"/>"#,
+        ] {
+            let (valid, _) = validate_xsd(&schema(elements), "<r><h>1</h></r>");
+            assert!(valid, "{elements}");
+        }
     }
 }
 
