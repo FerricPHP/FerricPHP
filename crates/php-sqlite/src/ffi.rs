@@ -1655,6 +1655,9 @@ struct Begun {
     before: Vec<texts::Object>,
     /// Whether the transaction is one for this statement alone.
     alone: bool,
+    /// What [`collations::held`] said before the statement, if it has a
+    /// savepoint in the transaction of the caller.
+    within: Option<(usize, usize)>,
 }
 
 /// The version of the schema of `main`, and those of the other databases by
@@ -5149,9 +5152,15 @@ impl Connection {
                 } else {
                     Some(Vec::new())
                 };
-                Ok(texts.map(|all| Begun {
-                    before: all.into_iter().map(|(_, object)| object).collect(),
-                    alone: self.begin_alone(),
+                Ok(texts.map(|all| {
+                    let before: Vec<_> = all.into_iter().map(|(_, object)| object).collect();
+                    let alone = self.begin_alone();
+                    let within = (!alone && change.edits()).then(|| self.begin_within(&before));
+                    Begun {
+                        before,
+                        alone,
+                        within: within.flatten(),
+                    }
                 }))
             }
         }
@@ -5175,6 +5184,52 @@ impl Connection {
         self.transaction(begin).is_ok()
     }
 
+    /// Begins a savepoint for a statement that changes a schema with
+    /// collations of the application in a transaction of the caller: should
+    /// they not be kept, the statement is undone alone.
+    fn begin_within(&self, before: &[texts::Object]) -> Option<(usize, usize)> {
+        if !collations::any() || before.iter().all(|[.., sql]| collations::count(sql) == 0) {
+            return None;
+        }
+        self.transaction("SAVEPOINT one_statement").ok()?;
+        self.engine().map(|conn| collations::held(&conn))
+    }
+
+    /// Ends the savepoint of [`Self::begin_within`]. The schema isn't read
+    /// again before the transaction ends, so what the engine knows now has to
+    /// have the collations of the texts.
+    fn end_within(
+        &self,
+        change: &SchemaChange,
+        begun: &Begun,
+        (columns, keys): (usize, usize),
+        done: Result<bool, Failure>,
+    ) -> Result<bool, Failure> {
+        let in_texts = |sql: &String| collations::columns_with_own(sql);
+        let kept = || {
+            let SchemaChange::Texts(change) = change else {
+                return Some(true);
+            };
+            let texts = self.schema_texts(change.database.as_deref(), false)?;
+            let after: usize = texts.iter().map(|(_, [.., sql])| in_texts(sql)).sum();
+            let before: usize = begun.before.iter().map(|[.., sql]| in_texts(sql)).sum();
+            let now = collations::held(&self.engine()?);
+            Some(now == ((columns + after).checked_sub(before)?, keys))
+        };
+        let done = done.and_then(|row| match kept() {
+            Some(true) => Ok(row),
+            _ => Err(self.error_in(collations::unsupported(), b"ALTER")),
+        });
+        if done.is_err() {
+            let _ = self.transaction("ROLLBACK TO one_statement");
+        }
+        let released = self.transaction("RELEASE one_statement");
+        done.and_then(|row| match released {
+            Ok(()) => Ok(row),
+            Err(e) => Err(self.error_in(e, b"RELEASE")),
+        })
+    }
+
     /// Ends what [`Self::begin_change`] began, `done` being how the statement
     /// ended: its texts are written, and both are committed at once. A process
     /// that is killed, or another one that reads, sees both or neither.
@@ -5190,7 +5245,10 @@ impl Connection {
             Err(e) => (false, Err(e)),
         };
         if !begun.alone {
-            return done;
+            return match begun.within {
+                Some(held) => self.end_within(change, begun, held, done),
+                None => done,
+            };
         }
         let done = done.and_then(|row| match self.transaction("COMMIT") {
             Ok(()) => Ok(row),
@@ -5218,13 +5276,13 @@ impl Connection {
         if !collations::any() || !change.edits() {
             return Ok(());
         }
-        let alone = begun.is_some_and(|b| b.alone);
+        let undone = begun.is_some_and(|b| b.alone || b.within.is_some());
         let texts = self.schema_texts(change.database.as_deref(), false);
         let mut texts = texts.into_iter().flatten();
         // Of an index it can't keep it would write what stands for it.
         let refused = texts.find_map(|(_, [_, name, sql])| {
             collations::changes_text("ALTER TABLE", &name, &sql)
-                .or_else(|| (!alone && collations::count(&sql) > 0).then(collations::unsupported))
+                .or_else(|| (!undone && collations::count(&sql) > 0).then(collations::unsupported))
         });
         refused.map_or(Ok(()), Err)
     }

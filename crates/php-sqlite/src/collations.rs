@@ -814,6 +814,40 @@ fn as_written(name: &str, rules: &Rules) -> Option<String> {
     })
 }
 
+/// How many columns, and how many keys of indexes, the connection compares by a
+/// collation of the application, as it knows its schemas now.
+pub(crate) fn held(conn: &Arc<tc::Connection>) -> (usize, usize) {
+    let known: Vec<_> = all()
+        .values()
+        .map(|c| CollationSeq::Text(c.collation))
+        .collect();
+    let own = |c: &CollationSeq| known.contains(c);
+    let (mut columns, mut keys) = (0, 0);
+    dialect::find_all(conn, None, |id, _| {
+        conn.with_schema(id, |schema| {
+            for table in schema.tables(tc::NamespaceId::ROOT) {
+                let table = table.btree();
+                let all = table.iter().flat_map(|t| t.columns());
+                columns += all.filter(|c| own(&c.collation())).count();
+            }
+            let all = schema.indexes(tc::NamespaceId::ROOT);
+            let all = all.flat_map(|index| &index.columns);
+            keys += all.filter(|key| own(&key.collation)).count();
+        });
+        None::<()>
+    });
+    (columns, keys)
+}
+
+/// The columns [`held`] counts in the text of a table.
+pub(crate) fn columns_with_own(sql: &str) -> usize {
+    if !names_one(sql) {
+        return 0;
+    }
+    let names = of_columns(sql).into_iter().flatten();
+    names.filter(|name| !is_own(name)).count()
+}
+
 /// A collation in the schemas of the connection it doesn't have.
 pub(crate) fn lacking_in_schema(rules: &Rules) -> Option<String> {
     if !any() {
