@@ -14,10 +14,10 @@ use crate::{collations, joins};
 use turso_core as tc;
 use turso_core::ast::error::Error;
 use turso_core::ast::{
-    As, Cmd, ColumnConstraint, CreateTableBody, Distinctness, Expr, FrameBound, FromClause,
-    FunctionTail, InsertBody, JoinConstraint, LikeOperator, Literal, Name, OneSelect, Operator,
-    QualifiedName, ResultColumn, SchemaExprCall, Select, SelectBody, SelectDistinctness,
-    SelectTable, Set, SortedColumn, Stmt, TableConstraint, TriggerCmd, UnaryOperator, Upsert,
+    As, Cmd, ColumnConstraint, CompoundOperator, CompoundSelect, CreateTableBody, Distinctness,
+    Expr, FrameBound, FromClause, FunctionTail, InsertBody, JoinConstraint, LikeOperator, Literal,
+    Name, OneSelect, Operator, QualifiedName, ResultColumn, SchemaExprCall, Select, SelectBody,
+    SelectDistinctness, SelectTable, Set, Stmt, TableConstraint, TriggerCmd, UnaryOperator, Upsert,
     UpsertDo, Window, With,
 };
 use turso_core::{walk_expr, walk_expr_mut, LimboError, WalkControl};

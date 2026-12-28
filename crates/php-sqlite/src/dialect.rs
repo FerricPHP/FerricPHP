@@ -373,12 +373,6 @@ impl Rules {
             .is_some_and(|f| matches!(*f, crate::ffi::UserFunction::Aggregate(_)))
     }
 
-    /// Whether the application has a function of this name for `count`
-    /// arguments.
-    pub fn takes(&self, name: &str, count: usize) -> bool {
-        self.function(name, count).is_some()
-    }
-
     /// The functions of this name, if one of them takes `count` arguments.
     fn function(&self, name: &str, count: usize) -> Option<Overloads> {
         let functions = self.functions.borrow();

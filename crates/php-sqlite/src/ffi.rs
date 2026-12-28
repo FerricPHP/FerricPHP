@@ -90,8 +90,6 @@ pub(crate) const SQLITE_ROW: i32 = 100;
 pub(crate) const SQLITE_DONE: i32 = 101;
 /// `SQLITE_ABORT_ROLLBACK` (`SQLITE_ABORT | (2<<8)`).
 const SQLITE_ABORT_ROLLBACK: i32 = SQLITE_ABORT | (2 << 8);
-/// `SQLITE_CONSTRAINT_UNIQUE` (`SQLITE_CONSTRAINT | (8<<8)`).
-const SQLITE_CONSTRAINT_UNIQUE: i32 = SQLITE_CONSTRAINT | (8 << 8);
 
 /// `SQLITE_INTEGER`.
 pub(crate) const SQLITE_INTEGER: i32 = 1;
@@ -1595,9 +1593,6 @@ pub(crate) struct Connection {
     temp_open: Cell<bool>,
     /// The functions, collations and settings the SQL depends on.
     rules: dialect::Handle,
-    /// User-registered collations by lower-cased name, shared with Turso and
-    /// [`sorter`] so `ORDER BY ... COLLATE` matches `SQLite`'s merge sort.
-    collations: RefCell<HashMap<String, Rc<dyn CollationFunction>>>,
     /// Whether the statement prepared last runs as it was written: the
     /// authorizer has nothing against it.
     as_written: Cell<bool>,
@@ -1929,9 +1924,14 @@ struct OpenFile {
 }
 
 /// Whether cross-process WAL coordination (`.tshm`, `MAP_SHARED` `mmap`, and
-/// `fcntl` byte locks) is enabled. Emscripten's single-process MEMFS rejects
-/// `MAP_SHARED` file mappings, which would fail every file-backed DB open.
-const MULTIPROCESS_WAL: bool = !cfg!(target_arch = "wasm32");
+/// `fcntl` byte locks) is enabled. `turso_core` only supports it on 64-bit
+/// Unix/Windows, and Emscripten's single-process MEMFS rejects `MAP_SHARED`
+/// file mappings.
+const MULTIPROCESS_WAL: bool = cfg!(all(
+    not(target_family = "wasm"),
+    any(unix, target_os = "windows"),
+    target_pointer_width = "64"
+));
 
 /// Byte offset on the coordination file used for cross-process `BEGIN EXCLUSIVE`
 /// locking (`SQLite`'s canonical `PENDING_BYTE`, never holding database data).
@@ -2753,7 +2753,6 @@ impl Connection {
             defensive: Cell::new(false),
             temp_open: Cell::new(false),
             rules,
-            collations: RefCell::default(),
             as_written: Cell::new(true),
             kept: RefCell::default(),
             unsettled: Cell::new(false),
@@ -7731,7 +7730,7 @@ mod tests {
             ),
             (
                 "select cast(b as text) from t union select 'a' order by 1",
-                "a a\\xef\\xbf\\xbd",
+                "a a\\xff",
             ),
         ] {
             assert_eq!(rows_of(&db, sql), want, "{sql}");
