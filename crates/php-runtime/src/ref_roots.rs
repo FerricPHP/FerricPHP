@@ -429,6 +429,20 @@ impl<T> Roots<T> {
     /// their slots are freed. The caller clears their marks.
     fn take(&mut self, pos: &mut Positions, taken: &mut Vec<u32>) -> Vec<*const T> {
         let mut out = Vec::with_capacity(self.live);
+        if self.live == self.used {
+            // Nothing is set aside: the buffer is emptied, as `release` of
+            // each slot leaves it.
+            taken.reserve(self.live);
+            for s in self.slots.drain(..).filter(|s| !s.block.is_null()) {
+                out.push(s.block);
+                taken.push(s.pos);
+                pos.release(s.pos);
+            }
+            self.unused = 0;
+            self.live = 0;
+            self.used = 0;
+            return out;
+        }
         // (`release` empties the slots when it frees the last one.)
         let mut i = 0;
         while let Some(&s) = self.slots.get(i) {
