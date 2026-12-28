@@ -235,6 +235,11 @@ pub(crate) struct FileState {
     blank: AtomicBool,
     /// The lowest schema cookie the engine is shown.
     cookie: AtomicU32,
+    /// Whether the engine gets the texts as the file has them, not in the form
+    /// of [`crate::rawtext`]: in a file that was opened to be attached. A
+    /// statement that meets one that isn't UTF-8 is an error then, where a write
+    /// with the other form could give an index a wrong order.
+    plain: bool,
     /// Whether freed B-tree cells and freelist pages are overwritten with zeros.
     secure_delete: AtomicBool,
     /// The page size `VACUUM` is to give the file, or 0: the engine cannot
@@ -252,11 +257,22 @@ impl std::fmt::Debug for FileState {
 }
 
 impl FileState {
-    pub fn new(wal: bool) -> Arc<Self> {
-        let state = FileState::default();
+    pub fn new(wal: bool, plain: bool) -> Arc<Self> {
+        let state = FileState {
+            plain,
+            ..FileState::default()
+        };
         state.wal.store(wal, Ordering::Relaxed);
         state.secure_delete.store(true, Ordering::Relaxed);
         Arc::new(state)
+    }
+
+    /// Brings page `no` of the database from the form it has in the file to the
+    /// one the engine is shown.
+    pub fn show_texts(&self, no: u32, page: &mut [u8]) {
+        if !self.plain {
+            crate::rawtext::transcode_btree_page(page, if no == 1 { 100 } else { 0 }, true);
+        }
     }
 
     pub fn set_secure_delete(&self, on: bool) {
@@ -470,8 +486,7 @@ impl FileState {
             self.note(bytes);
         }
         if bytes.len() >= 512 && bytes.len().is_power_of_two() {
-            let hdr_off = if pos == 0 { 100 } else { 0 };
-            crate::rawtext::transcode_btree_page(bytes, hdr_off, true);
+            self.show_texts(if pos == 0 { 1 } else { 2 }, bytes);
         }
     }
 
@@ -1728,7 +1743,7 @@ mod tests {
 
     #[test]
     fn an_emptied_file_is_an_empty_database() {
-        let state = FileState::new(false);
+        let state = FileState::new(false, false);
         let mut page = header(4096, 7, 210, 3, [9, 4]);
         page[20] = 32;
         page[43] = 5;
