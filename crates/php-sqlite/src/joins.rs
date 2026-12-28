@@ -7,9 +7,16 @@
 //! `SQLite` goes through one table and takes the rows of the next one from an
 //! index it makes. No standard promises an order without `ORDER BY`, but
 //! programs take the first row. So a statement with a hash join is prepared
-//! again with an `ORDER BY` that names `SQLite`'s order: the rowid of the
-//! first table, then for each further one the columns of that index and its
-//! rowid. Which table is the first follows the main rules of `where.c`; where
+//! again, in one of two ways:
+//! - With an `ORDER BY` that names `SQLite`'s order: the rowid of the first
+//!   table, then for each further one the columns of that index and its rowid.
+//!   This reads all rows before the first one comes, so it is for queries that
+//!   have no more rows than their tables ([`Sources::bounded`]) and no `LIMIT`.
+//! - So that the engine makes such an index too ([`Order::streams`]): up to three
+//!   times the time of the hash table, but it stops with the last row asked for
+//!   and keeps none of them.
+//!
+//! Which table is the first follows the main rules of `where.c`; where
 //! they don't foresee its choice, the order is another one, as it was before.
 
 use crate::dialect::{self, Object, Rules};
@@ -66,7 +73,7 @@ pub(crate) fn in_order(stmt: &mut Stmt, rules: &Rules) -> bool {
         | Stmt::CreateTable {
             body: CreateTableBody::AsSelect(select),
             ..
-        } => order.query(select),
+        } => order.query(select, false),
         _ => {}
     }
     order.changed
@@ -94,6 +101,8 @@ struct Source {
     left: bool,
     /// It comes after all tables before it: `LEFT` and `CROSS JOIN`.
     fixed: bool,
+    /// The columns with a unique index of their own.
+    unique: Vec<usize>,
 }
 
 /// A column of a source; none is its rowid.
@@ -102,11 +111,14 @@ type Column = (usize, Option<usize>);
 struct Sources(Vec<Source>);
 
 impl Order<'_> {
-    fn query(&mut self, select: &mut Select) {
+    /// Gives the rows of `select` their order; `limited` where not all of them
+    /// may be asked for.
+    fn query(&mut self, select: &mut Select, limited: bool) {
         if !select.body.compounds.is_empty() {
             return;
         }
         let plain = select.order_by.is_empty();
+        let limited = plain && (limited || select.limit.is_some());
         let OneSelect::Select {
             distinctness,
             columns,
@@ -124,7 +136,7 @@ impl Order<'_> {
             if let ResultColumn::Expr(e, _) = column {
                 let _ = walk_expr_mut(e, &mut |e: &mut Expr| {
                     if let Expr::Subquery(inner) = e {
-                        self.query(inner);
+                        self.query(inner, true);
                     }
                     aggregates |=
                         self.is_aggregate(e, &AGGREGATES) || self.is_aggregate(e, &ORDERED);
@@ -142,12 +154,12 @@ impl Order<'_> {
         if from.joins.is_empty() && plain && !aggregates && where_clause.is_none() {
             // The rows of another query as they come.
             match &mut *from.select {
-                SelectTable::Select { select, .. } => return self.query(select),
+                SelectTable::Select { select, .. } => return self.query(select, limited),
                 SelectTable::Table(q, _, _) if q.namespace.is_none() => {
                     let own = select.with.iter_mut().flat_map(|w| &mut w.ctes);
                     let named = |n: &Name| n.as_str().eq_ignore_ascii_case(q.name.as_str());
                     if let Some(cte) = own.into_iter().find(|c| named(&c.tbl_name)) {
-                        return self.query(&mut cte.select);
+                        return self.query(&mut cte.select, limited);
                     }
                 }
                 _ => {}
@@ -157,9 +169,13 @@ impl Order<'_> {
         if windows || distinctness.is_some() {
             return;
         }
-        let Some(keys) = self.keys(select) else {
+        let Some((keys, bounded)) = self.keys(select) else {
             return;
         };
+        if plain && (!bounded || (limited && !aggregates)) {
+            self.streams(select);
+            return;
+        }
         if !aggregates {
             select.order_by.extend(keys);
             self.changed = true;
@@ -188,6 +204,33 @@ impl Order<'_> {
                 });
             }
         }
+    }
+
+    /// Makes the engine join without a hash table. It makes an index for `IS`,
+    /// so `a = b` gets `a IS b AND a IS NOT NULL`.
+    fn streams(&mut self, select: &mut Select) {
+        struct Joins(bool);
+        impl Visit for Joins {
+            fn select(&mut self, s: &mut OneSelect) {
+                let OneSelect::Select {
+                    from: Some(from),
+                    where_clause,
+                    ..
+                } = s
+                else {
+                    return;
+                };
+                let mut tables = Vec::new();
+                table_names(from, &mut tables);
+                self.0 |= on_terms(from, &tables);
+                if let Some(e) = where_clause {
+                    self.0 |= equal_columns(e, &tables);
+                }
+            }
+        }
+        let mut joins = Joins(false);
+        visit_select(select, &mut joins);
+        self.changed |= joins.0;
     }
 
     fn is_aggregate(&self, e: &Expr, names: &[&str]) -> bool {
@@ -240,19 +283,33 @@ impl Order<'_> {
             if sources.iter().any(same) {
                 return None;
             }
+            let unique = self.conn.with_schema(object.id, |schema| {
+                let indexes = schema.get_indices(NamespaceId::ROOT, &object.name);
+                let alone = indexes.filter(|i| {
+                    i.unique
+                        && i.where_clause.is_none()
+                        && i.columns.iter().all(|c| c.expr.is_none())
+                });
+                let one = |i: &Arc<tc::schema::Index>| match &i.columns[..] {
+                    [c] => Some(c.pos_in_table),
+                    _ => None,
+                };
+                alone.filter_map(one).collect()
+            });
             sources.push(Source {
                 name,
                 object,
                 left: kind.contains(JoinType::LEFT),
                 fixed: kind.intersects(JoinType::LEFT | JoinType::CROSS),
+                unique,
             });
         }
         Some(Sources(sources))
     }
 
     /// What sorts the rows of a query of several tables as `SQLite` finds
-    /// them.
-    fn keys(&self, select: &Select) -> Option<Vec<SortedColumn>> {
+    /// them, and whether that is [`Sources::bounded`].
+    fn keys(&self, select: &Select) -> Option<(Vec<SortedColumn>, bool)> {
         let OneSelect::Select {
             from: Some(from),
             where_clause,
@@ -308,19 +365,21 @@ impl Order<'_> {
             })
             .collect();
         let used = sources.used(select);
-        Some(self.sorted(&sources, &pairs, &filters, &used))
+        let order = sources.nested(&pairs, &filters);
+        let bounded = sources.bounded(&pairs, &order);
+        Some((self.sorted(&sources, &pairs, &order, &used), bounded))
     }
 
     fn sorted(
         &self,
         sources: &Sources,
         pairs: &[(Column, Column)],
-        filters: &[usize],
+        order: &[usize],
         used: &BTreeSet<(usize, usize)>,
     ) -> Vec<SortedColumn> {
         let mut keys = Vec::new();
         let mut placed: Vec<usize> = Vec::new();
-        for i in sources.nested(pairs, filters) {
+        for &i in order {
             let source = &sources.0[i];
             if !sources.found_by_key(pairs, i, &placed) {
                 let own: Vec<Option<usize>> = pairs
@@ -401,6 +460,9 @@ impl Source {
     /// Whether a value of the column belongs to one row at most.
     fn is_key(&self, column: Option<usize>) -> bool {
         let Some(column) = column else { return true };
+        if self.unique.contains(&column) {
+            return true;
+        }
         let table = self.object.table.as_ref();
         let Some(btree) = table.and_then(|t| t.btree()) else {
             return false;
@@ -566,6 +628,36 @@ impl Sources {
         pairs.iter().any(|(l, r)| of(l, r) || of(r, l))
     }
 
+    /// Whether the query has no more rows than its tables together: each one
+    /// is joined through a key, its own or one of a table whose rows come once
+    /// so far.
+    fn bounded(&self, pairs: &[(Column, Column)], order: &[usize]) -> bool {
+        // The tables no row of which comes twice.
+        let mut once: Vec<usize> = order.first().copied().into_iter().collect();
+        for (n, &i) in order.iter().enumerate().skip(1) {
+            let placed = &order[..n];
+            let own = pairs.iter().filter_map(|(l, r)| match (l, r) {
+                (own, other) | (other, own) if own.0 == i && placed.contains(&other.0) => {
+                    Some((self.0[i].is_key(own.1), other))
+                }
+                _ => None,
+            });
+            let own: Vec<(bool, &Column)> = own.collect();
+            let to_one = |(_, other): &(bool, &Column)| {
+                once.contains(&other.0) && self.0[other.0].is_key(other.1)
+            };
+            let one_each = own.iter().any(to_one);
+            if own.iter().any(|(key, _)| *key) {
+                once.extend(one_each.then_some(i));
+            } else if one_each {
+                once = vec![i];
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+
     /// The order in which `SQLite` nests the tables.
     fn nested(&self, pairs: &[(Column, Column)], filters: &[usize]) -> Vec<usize> {
         let mut left: Vec<usize> = (0..self.0.len()).collect();
@@ -654,4 +746,87 @@ fn has_exists(e: &Expr) -> bool {
         Ok(WalkControl::Continue)
     });
     found
+}
+
+/// The names the tables of a query have in its expressions, in their order.
+fn table_names(from: &FromClause, names: &mut Vec<String>) {
+    let joined = from.joins.iter().map(|j| &j.table);
+    for table in std::iter::once(&from.select).chain(joined) {
+        let (alias, name) = match &**table {
+            SelectTable::Table(q, alias, _) | SelectTable::TableCall(q, _, alias) => {
+                (alias, q.name.as_str())
+            }
+            SelectTable::Select { alias, .. } => (alias, ""),
+            SelectTable::Sub(from, _) => {
+                table_names(from, names);
+                continue;
+            }
+        };
+        names.push(match alias {
+            Some(As::As(n) | As::Elided(n)) => n.as_str().to_string(),
+            _ => name.to_string(),
+        });
+    }
+}
+
+/// [`Order::streams`] for the conditions of joins; whether it changed one.
+fn on_terms(from: &mut FromClause, tables: &[String]) -> bool {
+    let mut changed = false;
+    if let SelectTable::Sub(from, _) = &mut *from.select {
+        changed |= on_terms(from, tables);
+    }
+    for join in &mut from.joins {
+        if let SelectTable::Sub(from, _) = &mut *join.table {
+            changed |= on_terms(from, tables);
+        }
+        if let Some(JoinConstraint::On(e)) = &mut join.constraint {
+            changed |= equal_columns(e, tables);
+        }
+    }
+    changed
+}
+
+/// [`Order::streams`] for the terms of a condition.
+fn equal_columns(e: &mut Expr, tables: &[String]) -> bool {
+    /// The place of the first table a side reads; none where it isn't only
+    /// columns and operators.
+    fn first(e: &Expr, tables: &[String]) -> Option<usize> {
+        match e {
+            Expr::Id(_) => Some(tables.len()),
+            // A table of the query around this one comes last.
+            Expr::Qualified(t, _) | Expr::DoublyQualified(_, t, _) => Some(
+                tables
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(t.as_str()))
+                    .unwrap_or(tables.len() + 1),
+            ),
+            Expr::Literal(_) => Some(usize::MAX),
+            Expr::Parenthesized(one) if one.len() == 1 => first(&one[0], tables),
+            Expr::Collate(e, _) | Expr::Unary(_, e) | Expr::Cast { expr: e, .. } => {
+                first(e, tables)
+            }
+            Expr::Binary(l, _, r) => Some(first(l, tables)?.min(first(r, tables)?)),
+            _ => None,
+        }
+    }
+    match e {
+        Expr::Parenthesized(one) if one.len() == 1 => equal_columns(&mut one[0], tables),
+        Expr::Binary(l, Operator::And, r) => {
+            let left = equal_columns(l, tables);
+            equal_columns(r, tables) || left
+        }
+        Expr::Binary(l, Operator::Equals, r) => {
+            let (Some(left), Some(right)) = (first(l, tables), first(r, tables)) else {
+                return false;
+            };
+            if left == usize::MAX || right == usize::MAX || (left == right && left < tables.len()) {
+                return false;
+            }
+            let there = Expr::NotNull(if right < left { r.clone() } else { l.clone() });
+            let same = Expr::Binary(std::mem::take(l), Operator::Is, std::mem::take(r));
+            *e = Expr::Binary(Box::new(same), Operator::And, Box::new(there));
+            true
+        }
+        _ => false,
+    }
 }
