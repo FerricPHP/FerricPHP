@@ -1,0 +1,264 @@
+value 0
+  "lit"
+  "v0"
+  "v0!"
+  5
+  "v0"
+  "v0?"
+  12
+  3
+  1.5
+  "12"
+  8
+  TypeError: Cannot assign string to property P::$i of type int
+  TypeError: Cannot assign null to property P::$i of type int
+  TypeError: Cannot assign M to property P::$p of type ?P
+  Error: Cannot modify protected(set) readonly property P::$ro from global scope
+  Error: Cannot access private property P::$pri
+  Error: Cannot access protected property P::$pro
+  "inner"
+  "v0"
+  ["v0"]
+  set hook low
+  "LOW"
+  [2] Undefined variable $undef on line 21
+  null
+  "by name"
+  "made"
+  "v0"
+value 1
+  "lit"
+  "v1"
+  "v1!"
+  5
+  "v1"
+  "v1?"
+  12
+  3
+  1.5
+  "12"
+  8
+  TypeError: Cannot assign string to property P::$i of type int
+  TypeError: Cannot assign null to property P::$i of type int
+  TypeError: Cannot assign M to property P::$p of type ?P
+  Error: Cannot modify protected(set) readonly property P::$ro from global scope
+  Error: Cannot access private property P::$pri
+  Error: Cannot access protected property P::$pro
+  "inner"
+  "v1"
+  ["v1"]
+  set hook low
+  "LOW"
+  [2] Undefined variable $undef on line 21
+  null
+  "by name"
+  "made"
+  "v1"
+value 2
+  "lit"
+  "v2"
+  "v2!"
+  5
+  "v2"
+  "v2?"
+  12
+  3
+  1.5
+  "12"
+  8
+  TypeError: Cannot assign string to property P::$i of type int
+  TypeError: Cannot assign null to property P::$i of type int
+  TypeError: Cannot assign M to property P::$p of type ?P
+  Error: Cannot modify protected(set) readonly property P::$ro from global scope
+  Error: Cannot access private property P::$pri
+  Error: Cannot access protected property P::$pro
+  "inner"
+  "v2"
+  ["v2"]
+  set hook low
+  "LOW"
+  [2] Undefined variable $undef on line 21
+  null
+  "by name"
+  "made"
+  "v2"
+reference 0
+  "lit"
+  "r0"
+  "r0!"
+  5
+  "r0"
+  "r0?"
+  12
+  3
+  1.5
+  "12"
+  8
+  TypeError: Cannot assign string to property P::$i of type int
+  TypeError: Cannot assign null to property P::$i of type int
+  TypeError: Cannot assign M to property P::$p of type ?P
+  Error: Cannot modify protected(set) readonly property P::$ro from global scope
+  Error: Cannot access private property P::$pri
+  Error: Cannot access protected property P::$pro
+  "inner"
+  "r0"
+  ["r0"]
+  set hook low
+  "LOW"
+  [2] Undefined variable $undef on line 28
+  null
+  "by name"
+  "made"
+  "r0"
+  "r0"
+reference 1
+  "lit"
+  "r1"
+  "r1!"
+  5
+  "r1"
+  "r1?"
+  12
+  3
+  1.5
+  "12"
+  8
+  TypeError: Cannot assign string to property P::$i of type int
+  TypeError: Cannot assign null to property P::$i of type int
+  TypeError: Cannot assign M to property P::$p of type ?P
+  Error: Cannot modify protected(set) readonly property P::$ro from global scope
+  Error: Cannot access private property P::$pri
+  Error: Cannot access protected property P::$pro
+  "inner"
+  "r1"
+  ["r1"]
+  set hook low
+  "LOW"
+  [2] Undefined variable $undef on line 28
+  null
+  "by name"
+  "made"
+  "r1"
+  "r1"
+reference 2
+  "lit"
+  "r2"
+  "r2!"
+  5
+  "r2"
+  "r2?"
+  12
+  3
+  1.5
+  "12"
+  8
+  TypeError: Cannot assign string to property P::$i of type int
+  TypeError: Cannot assign null to property P::$i of type int
+  TypeError: Cannot assign M to property P::$p of type ?P
+  Error: Cannot modify protected(set) readonly property P::$ro from global scope
+  Error: Cannot access private property P::$pri
+  Error: Cannot access protected property P::$pro
+  "inner"
+  "r2"
+  ["r2"]
+  set hook low
+  "LOW"
+  [2] Undefined variable $undef on line 28
+  null
+  "by name"
+  "made"
+  "r2"
+  "r2"
+$this
+  ["mine","mine","d",7,["mine"]]
+  [[1],[1],"d",7,[[1]]]
+  4
+  Error: Cannot modify readonly property P::$ro
+  Error: Cannot modify readonly property P::$ro
+  4
+global
+  [2,3,"s2",[2],[2]]
+  [2,6,"s2",[2],[2]]
+  5
+  ["3x","ab5",4,{"0":1,"k":{"l":2}},"filled",0.375,"2z"]
+  TypeError: Cannot assign string to property P::$i of type int
+  [8192] Implicit conversion from float 5.5 to int loses precision on line 35
+  5
+  [2] Undefined property: P::$nothing on line 35
+  "n"
+  4
+  ["3x","ab5",3,{"0":1,"k":{"l":2}},"filled",0.09375,"2z"]
+  TypeError: Cannot assign string to property P::$i of type int
+  [8192] Implicit conversion from float 4.5 to int loses precision on line 35
+  4
+  "nn"
+references in properties
+  2
+  "through!"
+  TypeError: Cannot assign string to property P::$i of type int
+  6
+classes by one line
+  ["x","3"]
+  4
+  __set a "x"
+  __set s 3
+  ["x",3]
+  __set i "4"
+  "4"
+  ["x","3"]
+  4
+  __set a "x"
+  __set s 3
+  ["x",3]
+  __set i "4"
+  "4"
+__set
+  Exception: set throw
+  __set hidden 1
+  __set x "used"
+  "used"
+  __set drop 1
+  "dropped"
+  __set drop "r"
+  "r"
+  "dropped"
+  __set drop 1
+  "dropped"
+  __set drop "r"
+  "r"
+  "dropped"
+  __set drop 2
+  "dropped"
+  __set drop 2
+  "dropped"
+no objects
+  Error: Attempt to assign property "x" on null
+  Error: Attempt to assign property "x" on null
+  Error: Attempt to assign property "x" on null
+  Error: Attempt to assign property "x" on int
+  Error: Attempt to assign property "x" on int
+  Error: Attempt to assign property "x" on int
+  Error: Attempt to assign property "x" on string
+  Error: Attempt to assign property "x" on string
+  Error: Attempt to assign property "x" on string
+  Error: Attempt to assign property "x" on array
+  Error: Attempt to assign property "x" on array
+  Error: Attempt to assign property "x" on array
+  Error: Attempt to assign property "x" on true
+  Error: Attempt to assign property "x" on true
+  Error: Attempt to assign property "x" on true
+  Error: Attempt to assign property "x" on null
+  [2] Undefined variable $w on line 40
+  Error: Attempt to assign property "x" on null
+  Error: Attempt to assign property "x" on int
+  Error: Attempt to assign property "x" on null
+destructors
+  destroyed 2
+  destroyed 3
+  destroyed 5
+  destroyed 6
+  destroyed 4b
+  destroyed 7
+  "D7"
+end
+  destroyed own
