@@ -1,0 +1,89 @@
+memory, a, b, one large row: p5q5r5s5t5; 5 10000000
+memory, a, b, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+memory, a, b, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+memory, a, b, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+memory, a, b, rows given back: p5q5r5s5t5; 5 10000000
+memory, ta, tb, one large row: p5q5r5s5t5; 5 10000000
+memory, ta, tb, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+memory, ta, tb, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+memory, ta, tb, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+memory, ta, tb, rows given back: p5q5r5s5t5; 5 10000000
+memory, oa, ob, one large row: p5q5r5s5t5; 5 10000000
+memory, oa, ob, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+memory, oa, ob, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+memory, oa, ob, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+memory, oa, ob, rows given back: p5q5r5s5t5; 5 10000000
+memory, a, oa, ob, one large row: p5q5r5s5t5; 5 10000000
+memory, a, oa, ob, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+memory, a, oa, ob, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+memory, a, oa, ob, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+memory, a, oa, ob, rows given back: p5q5r5s5t5; 5 10000000
+memory, a, ta, b, one large row: p5q5r5s5t5; 5 10000000
+memory, a, ta, b, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+memory, a, ta, b, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+memory, a, ta, b, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+memory, a, ta, b, rows given back: p5q5r5s5t5; 5 10000000
+delete, a, b, one large row: p5q5r5s5t5; 5 10000000
+delete, a, b, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+delete, a, b, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+delete, a, b, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+delete, a, b, rows given back: p5q5r5s5t5; 5 10000000
+delete, ta, tb, one large row: p5q5r5s5t5; 5 10000000
+delete, ta, tb, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+delete, ta, tb, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+delete, ta, tb, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+delete, ta, tb, rows given back: p5q5r5s5t5; 5 10000000
+delete, oa, ob, one large row: p5q5r5s5t5; 5 10000000
+delete, oa, ob, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+delete, oa, ob, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+delete, oa, ob, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+delete, oa, ob, rows given back: p5q5r5s5t5; 5 10000000
+delete, a, oa, ob, one large row: p5q5r5s5t5; 5 10000000
+delete, a, oa, ob, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+delete, a, oa, ob, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+delete, a, oa, ob, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+delete, a, oa, ob, rows given back: p5q5r5s5t5; 5 10000000
+delete, a, ta, b, one large row: p5q5r5s5t5; 5 10000000
+delete, a, ta, b, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+delete, a, ta, b, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+delete, a, ta, b, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+delete, a, ta, b, rows given back: p5q5r5s5t5; 5 10000000
+wal, a, b, one large row: p5q5r5s5t5; 5 10000000
+wal, a, b, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+wal, a, b, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+wal, a, b, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+wal, a, b, rows given back: p5q5r5s5t5; 5 10000000
+wal, ta, tb, one large row: p5q5r5s5t5; 5 10000000
+wal, ta, tb, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+wal, ta, tb, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+wal, ta, tb, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+wal, ta, tb, rows given back: p5q5r5s5t5; 5 10000000
+wal, oa, ob, one large row: p5q5r5s5t5; 5 10000000
+wal, oa, ob, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+wal, oa, ob, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+wal, oa, ob, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+wal, oa, ob, rows given back: p5q5r5s5t5; 5 10000000
+wal, a, oa, ob, one large row: p5q5r5s5t5; 5 10000000
+wal, a, oa, ob, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+wal, a, oa, ob, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+wal, a, oa, ob, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+wal, a, oa, ob, rows given back: p5q5r5s5t5; 5 10000000
+wal, a, ta, b, one large row: p5q5r5s5t5; 5 10000000
+wal, a, ta, b, a transaction of 1200 rows: p5q5r5s5t5; 6000 18000000
+wal, a, ta, b, a prepared statement, 40 times: p5q5r5s5t5; 200 8003900
+wal, a, ta, b, rows that stay in spite of an error: p5q5r5s5t5; 5 10000000
+wal, a, ta, b, rows given back: p5q5r5s5t5; 5 10000000
+
+The rows change that the query reads
+UPDATE a SET n = zeroblob(2000000) WHERE id = 1: 11 21 31 41 51 
+UPDATE a SET n = n || id: 11 22 33 44 55 
+DELETE FROM a WHERE id = 5: 11 21 31 41 
+
+Two connections in WAL mode
+1 p0,q0,r0,s0,t0 2 p0-,q0-,r0-,s0-,t0-
+3 p0-1,q0-1,r0-1,s0-1,t0-1 4 p0-1-,q0-1-,r0-1-,s0-1-,t0-1-
+5 p0-1-2,q0-1-2,r0-1-2,s0-1-2,t0-1-2 6 p0-1-2-,q0-1-2-,r0-1-2-,s0-1-2-,t0-1-2-
+7 p0-1-2-3,q0-1-2-3,r0-1-2-3,s0-1-2-3,t0-1-2-3 8 p0-1-2-3-,q0-1-2-3-,r0-1-2-3-,s0-1-2-3-,t0-1-2-3-
+9 p0-1-2-3-4,q0-1-2-3-4,r0-1-2-3-4,s0-1-2-3-4,t0-1-2-3-4 10 p0-1-2-3-4-,q0-1-2-3-4-,r0-1-2-3-4-,s0-1-2-3-4-,t0-1-2-3-4-
+11 p0-1-2-3-4-5,q0-1-2-3-4-5,r0-1-2-3-4-5,s0-1-2-3-4-5,t0-1-2-3-4-5 12 p0-1-2-3-4-5-,q0-1-2-3-4-5-,r0-1-2-3-4-5-,s0-1-2-3-4-5-,t0-1-2-3-4-5-
+ok

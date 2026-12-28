@@ -66,6 +66,8 @@ gaps! {
     transactions_lock,
     data_version,
     query_beside_query,
+    query_beside_large_writes,
+    query_without_tables,
     #[ignore = "every journal mode but WAL keeps a -wal file"]
     journal_files,
     read_only_directory,
