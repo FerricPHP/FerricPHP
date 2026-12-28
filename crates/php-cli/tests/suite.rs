@@ -122,6 +122,7 @@ mod php_cli_tests {
     mod gc_last_handles;
     mod gc_run_memory;
     mod gc_unused_results;
+    mod generator_return_destructor;
     mod generator_walks;
     mod globals_key_asked;
     mod globals_key_exists;

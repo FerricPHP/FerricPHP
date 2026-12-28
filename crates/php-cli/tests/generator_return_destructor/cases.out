@@ -1,0 +1,236 @@
+== ends foreach
+1
+~a
+loop: Exception lost a
+end
+exit Some(0)
+== ends next
+1
+~a
+next: Exception lost a
+bool(false)
+bool(false)
+end
+exit Some(0)
+== ends send
+~a
+send: Exception lost a
+end
+exit Some(0)
+== ends from
+1
+~a
+outer: Exception lost a
+after
+end
+exit Some(0)
+== ends deep
+1
+~a
+outer: Exception lost a
+after
+end
+exit Some(0)
+== ends uncaught
+1
+~a
+exit Some(255)
+== returns foreach
+1
+finally
+~b
+loop: Exception lost b
+end
+exit Some(0)
+== returns next
+1
+finally
+~b
+next: Exception lost b
+bool(false)
+bool(false)
+end
+exit Some(0)
+== returns send
+finally
+~b
+send: Exception lost b
+end
+exit Some(0)
+== returns from
+1
+finally
+~b
+outer: Exception lost b
+after
+end
+exit Some(0)
+== returns deep
+1
+finally
+~b
+outer: Exception lost b
+after
+end
+exit Some(0)
+== returns uncaught
+1
+finally
+~b
+exit Some(255)
+== two foreach
+1
+~c
+~d
+loop: Exception lost d
+  previous: Exception lost c
+end
+exit Some(0)
+== two next
+1
+~c
+~d
+next: Exception lost d
+  previous: Exception lost c
+bool(false)
+bool(false)
+end
+exit Some(0)
+== two send
+~c
+~d
+send: Exception lost d
+  previous: Exception lost c
+end
+exit Some(0)
+== two from
+1
+~c
+~d
+outer: Exception lost d
+  previous: Exception lost c
+after
+end
+exit Some(0)
+== two deep
+1
+~c
+~d
+outer: Exception lost d
+  previous: Exception lost c
+after
+end
+exit Some(0)
+== two uncaught
+1
+~c
+~d
+exit Some(255)
+== returnsOne foreach
+1
+~e
+loop: Exception lost e
+end
+exit Some(0)
+== returnsOne next
+1
+bool(false)
+bool(true)
+~e
+exit Some(255)
+== returnsOne send
+NULL
+~e
+exit Some(255)
+== returnsOne from
+1
+returned Lock
+~e
+loop: Exception lost e
+end
+exit Some(0)
+== returnsOne deep
+1
+returned Lock
+~e
+loop: Exception lost e
+end
+exit Some(0)
+== returnsOne uncaught
+1
+~e
+exit Some(255)
+== throws foreach
+1
+~f
+loop: Exception lost f
+  previous: LogicException thrown
+end
+exit Some(0)
+== throws next
+1
+~f
+next: Exception lost f
+  previous: LogicException thrown
+bool(false)
+getReturn: Exception Cannot get return value of a generator that hasn't returned
+end
+exit Some(0)
+== throws send
+~f
+send: Exception lost f
+  previous: LogicException thrown
+end
+exit Some(0)
+== throws from
+1
+~f
+outer: Exception lost f
+  previous: LogicException thrown
+after
+end
+exit Some(0)
+== throws deep
+1
+~f
+outer: Exception lost f
+  previous: LogicException thrown
+after
+end
+exit Some(0)
+== throws uncaught
+1
+~f
+exit Some(255)
+== atOnce foreach
+~g
+loop: Exception lost g
+end
+exit Some(0)
+== atOnce next
+~g
+next: Exception lost g
+bool(false)
+bool(false)
+end
+exit Some(0)
+== atOnce send
+~g
+send: Exception lost g
+end
+exit Some(0)
+== atOnce from
+~g
+outer: Exception lost g
+after
+end
+exit Some(0)
+== atOnce deep
+~g
+outer: Exception lost g
+after
+end
+exit Some(0)
+== atOnce uncaught
+~g
+exit Some(255)

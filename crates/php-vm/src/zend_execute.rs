@@ -36060,9 +36060,12 @@ unsafe fn zend_generator_return_handler<const T1: u8, const OBS: bool>(
             vm.zend_observer_fcall_end(ex, &raw const v);
         }
         vm.current_execute_data = (*ex).prev_execute_data;
-        // The frame is closed with it (`ex` is not used again).
+        // The frame is closed with it (`ex` is not used again): what a
+        // destructor throws then is thrown where the generator was resumed.
         vm.zend_generator_finish(&g, v);
-        poll_destructors(vm)?;
+        if let Err(t) = poll_destructors(vm) {
+            vm.zend_gen_threw = Some(t);
+        }
         Ok(Flow::Return)
     }
 }
@@ -36151,7 +36154,10 @@ pub(crate) unsafe fn zend_generator_execute(
         };
         vm.zend_old_base = saved_base;
         vm.current_execute_data = orig;
-        r
+        match vm.zend_gen_threw.take() {
+            Some(t) => Err(t),
+            None => r,
+        }
     }
 }
 

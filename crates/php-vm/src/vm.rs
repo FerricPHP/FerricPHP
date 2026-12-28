@@ -4835,6 +4835,9 @@ pub struct Vm {
     /// ended at an object's dimension (its result a handler's value, not a
     /// slot): where `ZEND_ASSIGN_REF` then binds through `write_dimension`.
     pub(crate) zend_dim_obj: Option<(php_runtime::Obj, Value)>,
+    /// What a destructor threw as a generator's frame was closed at its
+    /// return, on the way to who resumed the generator.
+    pub(crate) zend_gen_threw: Option<Throw>,
     /// The frame a delegated generator on C's ops links to when it runs:
     /// the innermost delegating generator's frame (`execute_fake`'s
     /// resolution, `zend_generator_check_placeholder_frame`), null for the
