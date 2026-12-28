@@ -842,12 +842,30 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
 /// A collation nothing is compared with may be unknown: `SQLite` looks for it
 /// only when it needs it. The engine always does, so it gets another one.
 fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
-    /// Of two collations of one value only the outer one counts.
+    /// Of two collations of one value only the outer one counts, a condition
+    /// has none, and a subquery doesn't hand its own on.
     struct Inside<'a>(&'a Rules);
     impl Visit for Inside<'_> {
         fn expr(&mut self, e: &mut Expr) {
-            if let Expr::Collate(inner, _) = e {
-                unused_collations(inner, self.0);
+            match e {
+                Expr::Collate(inner, _) => unused_collations(inner, self.0),
+                Expr::Subquery(select) => unused_in_columns(select, self.0),
+                // Of two sides with one the left one's counts.
+                Expr::Binary(lhs, op, rhs)
+                    if compares(*op) && matches!(**lhs, Expr::Collate(..)) =>
+                {
+                    unused_collations(rhs, self.0);
+                }
+                _ => {}
+            }
+        }
+        fn select(&mut self, s: &mut OneSelect) {
+            if let OneSelect::Select {
+                where_clause: Some(e),
+                ..
+            } = s
+            {
+                condition(e, self.0);
             }
         }
     }
@@ -870,33 +888,27 @@ fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
             }
         }
     }
-    let select = match stmt {
+    match stmt {
         Stmt::Select(select)
         | Stmt::Insert {
             body: InsertBody::Select(select, _),
             ..
-        } => Some(select),
-        Stmt::Update(_) | Stmt::Delete { .. } => None,
-        // The engine looks for those of the schema itself.
-        _ => return Ok(()),
-    };
-    if let Some(select) = select {
-        if select.body.compounds.is_empty() && select.order_by.is_empty() {
-            if let OneSelect::Select {
-                distinctness: None,
-                columns,
-                group_by: None,
-                ..
-            } = &mut select.body.select
-            {
-                for c in columns {
-                    let ResultColumn::Expr(e, _) = c else {
-                        continue;
-                    };
-                    unused_collations(e, rules);
-                }
+        } => unused_in_columns(select, rules),
+        Stmt::Update(update) => {
+            for set in &mut update.sets {
+                unused_collations(&mut set.expr, rules);
+            }
+            if let Some(e) = &mut update.where_clause {
+                condition(e, rules);
             }
         }
+        Stmt::Delete { where_clause, .. } => {
+            if let Some(e) = where_clause {
+                condition(e, rules);
+            }
+        }
+        // The engine looks for those of the schema itself.
+        _ => return Ok(()),
     }
     visit(stmt, &mut Inside(rules));
     visit(stmt, &mut Seen);
@@ -907,19 +919,127 @@ fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
     })
 }
 
-/// Gives `e` a collation the engine knows where its own isn't used.
-fn unused_collations(mut e: &mut Expr, rules: &Rules) {
-    loop {
-        e = match e {
-            Expr::Parenthesized(one) if one.len() == 1 => &mut one[0],
-            Expr::Collate(inner, collation) => {
-                if !rules.has_collation(collation.as_str()) {
-                    *collation = Name::exact("BINARY".to_string());
-                }
-                inner
+/// Gives the collations in `e`, whose own isn't used by what it is part of, a
+/// name the engine knows where nothing is compared by them.
+fn unused_collations(e: &mut Expr, rules: &Rules) {
+    /// Functions that compare by the collation of their arguments.
+    const COMPARING: [&str; 3] = ["min", "max", "nullif"];
+    let all = |parts: &mut dyn Iterator<Item = &mut Box<Expr>>| {
+        for e in parts {
+            unused_collations(e, rules);
+        }
+    };
+    match e {
+        Expr::Collate(inner, collation) => {
+            if !rules.has_collation(collation.as_str()) {
+                *collation = Name::exact("BINARY".to_string());
             }
-            _ => return,
-        };
+            unused_collations(inner, rules);
+        }
+        Expr::Parenthesized(list) => all(&mut list.iter_mut()),
+        Expr::Cast { expr, .. }
+        | Expr::Unary(_, expr)
+        | Expr::IsNull(expr)
+        | Expr::NotNull(expr) => unused_collations(expr, rules),
+        Expr::Binary(lhs, op, rhs) if !compares(*op) => all(&mut [lhs, rhs].into_iter()),
+        // `x IS NULL`
+        Expr::Binary(lhs, Operator::Is | Operator::IsNot, rhs)
+            if matches!(**rhs, Expr::Literal(Literal::Null)) =>
+        {
+            unused_collations(lhs, rules);
+        }
+        Expr::Like {
+            lhs, rhs, escape, ..
+        } => all(&mut [lhs, rhs].into_iter().chain(escape)),
+        Expr::Case {
+            base,
+            when_then_pairs,
+            else_expr,
+        } => {
+            for (when, then) in when_then_pairs {
+                if base.is_none() {
+                    unused_collations(when, rules);
+                }
+                unused_collations(then, rules);
+            }
+            all(&mut else_expr.iter_mut());
+        }
+        Expr::FunctionCall {
+            name,
+            distinctness: None,
+            args,
+            ..
+        } if !COMPARING
+            .iter()
+            .any(|f| name.as_str().eq_ignore_ascii_case(f)) =>
+        {
+            all(&mut args.iter_mut());
+        }
+        Expr::Subquery(select) | Expr::Exists(select) => unused_in_columns(select, rules),
+        _ => {}
+    }
+}
+
+/// [`unused_collations`] for a condition; the engine doesn't take one with a
+/// collation of its own.
+fn condition(e: &mut Expr, rules: &Rules) {
+    unused_collations(e, rules);
+    while let Expr::Collate(inner, _) = e {
+        *e = std::mem::take(&mut **inner);
+    }
+}
+
+/// Whether `op` compares its operands, by their collation.
+fn compares(op: Operator) -> bool {
+    use Operator::{
+        ArrayContains, ArrayOverlap, Equals, Greater, GreaterEquals, Is, IsNot, Less, LessEquals,
+        NotEquals,
+    };
+    matches!(
+        op,
+        Equals
+            | NotEquals
+            | Is
+            | IsNot
+            | Less
+            | LessEquals
+            | Greater
+            | GreaterEquals
+            | ArrayContains
+            | ArrayOverlap
+    )
+}
+
+/// [`unused_collations`] for the columns of `select`, whose rows go out as they
+/// are, unless it sorts or compares them itself.
+fn unused_in_columns(select: &mut Select, rules: &Rules) {
+    let body = &mut select.body;
+    let all = |c: &CompoundSelect| matches!(c.operator, CompoundOperator::UnionAll);
+    if !select.order_by.is_empty() || !body.compounds.iter().all(all) {
+        return;
+    }
+    let others = body.compounds.iter_mut().map(|c| &mut c.select);
+    for one in std::iter::once(&mut body.select).chain(others) {
+        match one {
+            OneSelect::Select {
+                distinctness: None,
+                columns,
+                group_by: None,
+                ..
+            } => {
+                for c in columns {
+                    if let ResultColumn::Expr(e, _) = c {
+                        unused_collations(e, rules);
+                    }
+                }
+            }
+            OneSelect::Select { .. } => {}
+            OneSelect::Values(rows) => {
+                for e in rows.iter_mut().flatten() {
+                    unused_collations(e, rules);
+                }
+            }
+        }
     }
 }
 
