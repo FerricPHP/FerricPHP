@@ -58,6 +58,7 @@ gaps! {
     functions_replace_builtins,
     removed_file,
     killed_process,
+    damaged_pages,
     attach_read_only,
     open_after_read_only,
     auto_vacuum_kept,

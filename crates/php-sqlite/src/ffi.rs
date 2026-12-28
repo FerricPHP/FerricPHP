@@ -33,6 +33,7 @@ use crate::dialect::Opens;
 use crate::disk::{self, DiskIo, FileState, DB_MAGIC};
 use crate::gate::{self, Gate};
 use crate::host::Cx;
+use crate::panics;
 use crate::reading::Reading;
 use crate::{collations, dialect, explain, joins, messages, pragmas, rewrite, sorter, texts};
 use php_runtime::fiber_local::FiberLocal;
@@ -55,6 +56,8 @@ use turso_core::{IOResult, Insn, LimboError, Numeric, IO as _};
 pub(crate) const SQLITE_OK: i32 = 0;
 /// `SQLITE_ERROR`.
 pub(crate) const SQLITE_ERROR: i32 = 1;
+/// `SQLITE_INTERNAL`.
+const SQLITE_INTERNAL: i32 = 2;
 /// `SQLITE_ABORT`.
 const SQLITE_ABORT: i32 = 4;
 /// `SQLITE_BUSY`.
@@ -368,6 +371,11 @@ fn error_state(err: LimboError) -> (i32, Option<Vec<u8>>) {
         | LimboError::ReadOnly => {
             return (err.sqlite_extended_result_code(), None);
         }
+        // The engine says what of the page is wrong; SQLite doesn't.
+        LimboError::Corrupt(m) if panics::is_damage(m) => return (SQLITE_CORRUPT, None),
+        LimboError::InternalError(m) if m.starts_with(panics::FAULT) => {
+            return (SQLITE_INTERNAL, Some(m.clone().into_bytes()));
+        }
         _ => {}
     }
     if let Some(code) = io_error_code(&err) {
@@ -391,7 +399,12 @@ pub(crate) fn step_blocking(stmt: &mut tc::Statement) -> Result<bool, LimboError
 /// [`step_blocking`], but where the engine waits for another process only
 /// `unless` that is of no use.
 fn step_unless(stmt: &mut tc::Statement, unless: impl Fn() -> bool) -> Result<bool, LimboError> {
-    let done = step_to_row(stmt, unless);
+    let done = panics::caught(|| step_to_row(stmt, unless)).unwrap_or_else(|fault| {
+        // The engine didn't end this run: the reset undoes what it wrote and
+        // gives its locks back.
+        let _ = panics::caught(|| stmt.reset_best_effort());
+        Err(fault)
+    });
     if let Err(e) = &done {
         crate::reading::failed(stmt, e);
     }
@@ -1753,6 +1766,11 @@ pub(crate) struct Connection {
     /// Deferred open error (e.g. `SQLITE_NOTADB`) reported on the first statement,
     /// matching C SQLite's lazy file-header validation.
     deferred_error: Cell<Option<i32>>,
+    /// Whether a transaction was open when the last statement began.
+    within: Cell<bool>,
+    /// Whether a malformed page was met in the open transaction, which can't
+    /// write any more nor be committed then (`SQLITE_CorruptRdOnly`).
+    met_corrupt: Cell<bool>,
     /// `PRAGMA schema_version = N` override as `(engine_schema_version_at_set, override_val)`.
     schema_version_override: Cell<Option<(u32, i64)>>,
 }
@@ -2810,13 +2828,15 @@ fn open_engine(
             } else {
                 tc::OpenFlags::Create
             };
-            let opened = tc::Database::open(
-                Arc::clone(&io),
-                &target.path,
-                compat::extend(tc::OpenOptions::new(Arc::clone(&dialect)))
-                    .flags(open_flags)
-                    .db_opts(database_opts().with_multiprocess_wal(mp)),
-            );
+            let opened = panics::call(|| {
+                tc::Database::open(
+                    Arc::clone(&io),
+                    &target.path,
+                    compat::extend(tc::OpenOptions::new(Arc::clone(&dialect)))
+                        .flags(open_flags)
+                        .db_opts(database_opts().with_multiprocess_wal(mp)),
+                )
+            });
             if opened.is_ok() && mp {
                 if let Some(tshm) = tshm_file.as_deref() {
                     let after = tshm_id(tshm);
@@ -2892,6 +2912,7 @@ fn open_engine(
         }
         res.map(|db| (db, gate)).map_err(|e| match e {
             LimboError::NotADB => OpenError::new(SQLITE_NOTADB),
+            LimboError::Corrupt(m) if panics::is_damage(&m) => OpenError::new(SQLITE_CORRUPT),
             // Something of the schema that can't be read at all.
             LimboError::ParseError(message) if collations::any() => OpenError {
                 message: message.into_bytes(),
@@ -2955,12 +2976,13 @@ impl Connection {
         ) {
             Ok(opened) => opened,
             Err(OpenError {
-                code: SQLITE_NOTADB,
+                code: code @ (SQLITE_NOTADB | SQLITE_CORRUPT),
                 ..
             }) if kind == DbKind::File => {
                 // C SQLite opens non-database files lazily and reports
-                // SQLITE_NOTADB (26) on the first query rather than open().
-                deferred_error = Some(SQLITE_NOTADB);
+                // SQLITE_NOTADB (26) on the first query rather than open(),
+                // and so SQLITE_CORRUPT (11) of a schema it can't read.
+                deferred_error = Some(code);
                 let mut mem = Target {
                     path: ":memory:".to_string(),
                     memory: true,
@@ -2976,8 +2998,7 @@ impl Connection {
         } else {
             (key, kind)
         };
-        let conn = db
-            .connect(tc::ConnectOpts::new(tc::SessionRole::Superuser))
+        let conn = panics::call(|| db.connect(tc::ConnectOpts::new(tc::SessionRole::Superuser)))
             .map_err(|_| OpenError::new(SQLITE_CANTOPEN))?;
         drop(gate);
         if target.readonly {
@@ -3067,6 +3088,8 @@ impl Connection {
             is_readonly: Cell::new(target.readonly),
             attach_flags: flags & SQLITE_OPEN_READONLY,
             deferred_error: Cell::new(deferred_error),
+            within: Cell::new(false),
+            met_corrupt: Cell::new(false),
             schema_version_override: Cell::new(None),
         });
         if c.file.is_some() {
@@ -4749,6 +4772,17 @@ impl Connection {
         is_readonly_stmt: bool,
     ) -> Result<(), (i32, Option<Vec<u8>>)> {
         let end_tx = is_end_tx(sql);
+        self.within.set(!self.get_autocommit());
+        if self.met_corrupt.get() && (end_tx || !self.within.get()) {
+            self.met_corrupt.set(false);
+            if self.within.get() && !starts_with_keyword(sql, b"rollback") {
+                let _ = self.transaction("ROLLBACK");
+                return Err((SQLITE_CORRUPT, None));
+            }
+        }
+        if self.met_corrupt.get() && !is_readonly_stmt && !is_begin_tx(sql) {
+            return Err((SQLITE_CORRUPT, None));
+        }
         let begin_excl = is_begin_exclusive(sql);
         let begin_imm = is_begin_immediate(sql);
         if !is_readonly_stmt && !end_tx && self.writes_readonly_attached(sql) {
@@ -5029,12 +5063,25 @@ impl Connection {
         };
         let _busy = BusyGuard::new(&self.busy);
         let _preparing = dialect::preparing(&conn);
-        conn.prepare(sql).map_err(|e| self.fail(e))
+        panics::call(|| conn.prepare(sql)).map_err(|e| self.fail(e))
     }
 
     /// The engine connection (`None` once closed).
     fn engine(&self) -> Option<Arc<tc::Connection>> {
         self.conn.borrow().clone()
+    }
+
+    /// Runs `f`, which has the engine do something for this connection. A
+    /// panic in it ([`panics`]) becomes the connection's error, and leaves no
+    /// transaction that `f` began.
+    fn caught<R>(&self, f: impl FnOnce() -> R) -> Result<R, i32> {
+        let alone = self.get_autocommit();
+        panics::caught(f).map_err(|fault| {
+            if alone && !self.get_autocommit() {
+                let _ = panics::caught(|| self.transaction("ROLLBACK"));
+            }
+            self.fail(fault)
+        })
     }
 
     /// Records the last error (`sqlite3Error` / `sqlite3ErrorWithMsg`).
@@ -5058,7 +5105,17 @@ impl Connection {
     }
 
     fn error_in(&self, err: LimboError, sql: &[u8]) -> (i32, Option<Vec<u8>>) {
+        let damage = matches!(&err, LimboError::Corrupt(m) if panics::is_damage(m));
         let (mut code, message) = self.error_state(err);
+        if damage && self.within.get() {
+            self.met_corrupt.set(true);
+            if self.get_autocommit() {
+                // The engine gave the transaction up. SQLite leaves it open:
+                // what the application writes next must not be committed by
+                // itself.
+                let _ = self.transaction("BEGIN");
+            }
+        }
         let Some(message) = message else {
             return (code, None);
         };
@@ -5182,8 +5239,10 @@ impl Connection {
                         gate = Gate::enter(tshm, o.state.touched().then_some(o.path.as_path()));
                     }
                 }
-                let _ = conn.close();
-                drop(conn);
+                let _ = panics::caught(|| {
+                    let _ = conn.close();
+                    drop(conn);
+                });
             } else {
                 std::mem::forget(conn);
             }
@@ -5241,6 +5300,12 @@ impl Connection {
     /// `sqlite3_exec(db, sql, NULL, NULL, &errmsg)`; on failure returns the
     /// result code and the error text (`None` when there was none).
     pub fn exec(&self, sql: &[u8]) -> Result<(), (i32, Option<Vec<u8>>)> {
+        self.caught(|| self.run_all(sql))
+            .unwrap_or_else(|rc| Err((rc, Some(self.errmsg()))))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn run_all(&self, sql: &[u8]) -> Result<(), (i32, Option<Vec<u8>>)> {
         if self.conn.borrow().is_none() {
             return Err((SQLITE_MISUSE, None));
         }
@@ -5677,6 +5742,11 @@ impl Connection {
     /// any statement (empty, whitespace, comments) succeeds with a NULL
     /// statement, exactly like the C API.
     pub fn prepare(self: &Rc<Self>, sql: &[u8]) -> Result<RawStatement, i32> {
+        self.caught(|| self.prepare_first(sql))
+            .and_then(|stmt| stmt)
+    }
+
+    fn prepare_first(self: &Rc<Self>, sql: &[u8]) -> Result<RawStatement, i32> {
         let sql = until_nul(sql);
         let empty = compat::empty_statements(sql);
         let text = &sql[empty..];
@@ -6866,7 +6936,7 @@ impl Connection {
             );
             return Err(SQLITE_ERROR);
         }
-        match conn.blob_open(&table, &column, rowid, writable) {
+        match panics::call(|| conn.blob_open(&table, &column, rowid, writable)) {
             Ok(blob) => {
                 self.set_error(SQLITE_OK, None);
                 self.live.set(self.live.get() + 1);
@@ -6948,6 +7018,16 @@ impl Connection {
     /// and those of the source are created again, with the rows of each
     /// table.
     pub fn backup_to(
+        self: &Rc<Self>,
+        dest: &Rc<Connection>,
+        dest_name: &[u8],
+        source_name: &[u8],
+    ) -> i32 {
+        dest.caught(|| self.copy_to(dest, dest_name, source_name))
+            .unwrap_or_else(|rc| rc)
+    }
+
+    fn copy_to(
         self: &Rc<Self>,
         dest: &Rc<Connection>,
         dest_name: &[u8],
@@ -7424,11 +7504,21 @@ impl RawStatement {
     }
 
     /// `sqlite3_step()`.
-    #[allow(clippy::too_many_lines)]
     pub fn step(&self) -> i32 {
         if self.is_null() {
             return SQLITE_MISUSE;
         }
+        let stepping = self.stepping.get();
+        let running = self.conn.rules.running.get();
+        self.conn.caught(|| self.step_once()).unwrap_or_else(|rc| {
+            self.stepping.set(stepping);
+            self.conn.rules.running.set(running);
+            self.failed(rc, Some(self.conn.errmsg()))
+        })
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn step_once(&self) -> i32 {
         if self.state.get() != StepState::Row {
             if let Err(code) = self.ask_again() {
                 return code;
@@ -7920,7 +8010,7 @@ impl RawStatement {
         self.conn.rules.readings.ends(&self.reading);
         let res = self.with(|stmt| {
             let _joined = self.joins(stmt).map(Joined::to);
-            stmt.reset()
+            panics::call(|| stmt.reset())
         });
         self.closes();
         let Some(res) = res else {
@@ -7955,8 +8045,10 @@ impl RawStatement {
         if let Some(mut stmt) = stmt {
             let _busy = BusyGuard::new(&self.conn.busy);
             let joined = self.joins(&stmt).map(Joined::to);
-            stmt.reset_best_effort();
-            drop(stmt);
+            let _ = panics::caught(|| {
+                stmt.reset_best_effort();
+                drop(stmt);
+            });
             drop(joined);
             self.closes();
             self.end_run();
@@ -8202,7 +8294,7 @@ impl RawStatement {
         let query = rewrite::scalar_query(std::str::from_utf8(self.text()).ok()?, col)?;
         let conn = self.conn.engine()?;
         let _preparing = dialect::preparing(&conn);
-        f(&conn.prepare(query).ok()?)
+        f(&panics::call(|| conn.prepare(query)).ok()?)
     }
 
     /// `sqlite3_sql()`.
@@ -8320,7 +8412,7 @@ impl Drop for RawStatement {
         if let Some(stmt) = self.stmt.get_mut().take() {
             if engine_tls_alive() {
                 let joined = self.joins(&stmt).map(Joined::to);
-                drop(stmt);
+                let _ = panics::caught(|| drop(stmt));
                 drop(joined);
                 self.closes();
                 self.conn.settle();
@@ -8384,7 +8476,7 @@ impl RawBlob {
             self.conn.set_error(SQLITE_ERROR, None);
             return SQLITE_ERROR;
         }
-        match blob.read(offset, buf) {
+        match panics::call(|| blob.read(offset, buf)) {
             Ok(()) => SQLITE_OK,
             Err(err) => self.conn.fail(err),
         }
@@ -8403,7 +8495,7 @@ impl RawBlob {
             self.conn.set_error(SQLITE_ERROR, None);
             return SQLITE_ERROR;
         }
-        match blob.write(offset, buf) {
+        match panics::call(|| blob.write(offset, buf)) {
             Ok(()) => SQLITE_OK,
             Err(err) => self.conn.fail(err),
         }
@@ -8414,7 +8506,7 @@ impl RawBlob {
         let blob = self.blob.borrow_mut().take();
         if let Some(blob) = blob {
             if engine_tls_alive() {
-                let _ = blob.close();
+                let _ = panics::caught(|| blob.close());
             } else {
                 std::mem::forget(blob);
             }

@@ -51,6 +51,7 @@ pub mod host;
 mod joins;
 mod norowid;
 mod messages;
+mod panics;
 pub mod pdo;
 mod pragmas;
 mod rawtext;
