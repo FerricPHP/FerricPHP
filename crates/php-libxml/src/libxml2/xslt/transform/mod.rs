@@ -3259,6 +3259,7 @@ pub(crate) unsafe fn process_copy(ctxt: *mut _xsltTransformContext, inst: *mut _
         if new_elem.is_null() {
             return;
         }
+        (*new_elem).line = (*node).line;
         append_to_result(ctxt, new_elem);
         copy_ns_defs(new_elem, (*node).nsDef);
         if !(*node).ns.is_null() {
@@ -3979,6 +3980,8 @@ pub(crate) unsafe fn process_literal_element(
     if elem.is_null() {
         return;
     }
+    // xmlDocCopyNode: the line in the stylesheet.
+    (*elem).line = (*inst).line;
     append_to_result(ctxt, elem);
     if !(*inst).nsDef.is_null() {
         avt::xsltCopyNamespaceList(ctxt, elem, (*inst).nsDef);
