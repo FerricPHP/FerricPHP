@@ -8,8 +8,10 @@ string(4) "data"
 released wr://a
 released wr://b
 == filters, 0011
-p bool(true)
-q bool(true)
+p bool(false)
+p bool(false)
+q bool(false)
+q bool(false)
 abcpdef
 abcqdef
 == a stream in its own method, 0101
@@ -22,8 +24,10 @@ string(4) "data"
 released wr://a
 released wr://b
 == filters, 0101
-p bool(true)
-q bool(true)
+p bool(false)
+q bool(false)
+p bool(false)
+q bool(false)
 abcpdef
 abcqdef
 == a stream in its own method, 1010
@@ -36,8 +40,10 @@ string(4) "data"
 released wr://a
 released wr://b
 == filters, 1010
-q bool(true)
-p bool(true)
+q bool(false)
+p bool(false)
+q bool(false)
+p bool(false)
 abcpdef
 abcqdef
 == a stream in its own method, 1100
@@ -50,7 +56,9 @@ string(4) "data"
 released wr://a
 released wr://b
 == filters, 1100
-q bool(true)
-p bool(true)
+q bool(false)
+q bool(false)
+p bool(false)
+p bool(false)
 abcpdef
 abcqdef
