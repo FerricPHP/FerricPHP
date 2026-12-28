@@ -1167,8 +1167,8 @@ pub fn implode_released(pieces: &php_runtime::ZArray) {
 }
 
 pub(crate) use traverse::{
-    free_block_state, is_traversed, root_block_state, root_closure_state, root_frame,
-    root_native_state, root_statics,
+    free_block_state, is_traversed, root_block_state, root_closure_state, root_native_state,
+    root_statics,
 };
 
 /// Drops `v`, an extra handle of a reference that stays bound elsewhere

@@ -1497,28 +1497,6 @@ impl FrameStack {
         Some(*self.vec.remove(self.live))
     }
 
-    /// Pushes a boxed frame (a generator's) as it is: its box takes the
-    /// place of the released frame kept for the next call at this depth,
-    /// which comes back for [`FrameStack::pop_boxed`] to put back. Only
-    /// the pointers move. With no frame kept there, the box is appended
-    /// and `None` is returned.
-    #[inline]
-    pub(crate) fn push_boxed(&mut self, mut frame: Box<Frame>) -> Option<Box<Frame>> {
-        if crate::callstats::enabled() {
-            crate::callstats::note_frame(frame.code(), frame.kind());
-        }
-        if let Some(slot) = self.vec.get_mut(self.live) {
-            std::mem::swap(slot, &mut frame);
-            slot.slots.activate();
-            self.live += 1;
-            return Some(frame);
-        }
-        frame.slots.activate();
-        self.vec.push(frame);
-        self.live += 1;
-        None
-    }
-
     /// Pushes a frame in its box as it is (a generator's, lent for a
     /// backtrace or an exception made inside it), above the live ones: the
     /// released frames kept for the next calls stay, one place up.
