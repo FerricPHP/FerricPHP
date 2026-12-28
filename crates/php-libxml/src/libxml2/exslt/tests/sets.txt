@@ -1,0 +1,382 @@
+set:difference(v, v)
+  = <o>node-set: </o>
+set:difference(v, nosuch)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+set:difference(nosuch, v)
+  = <o>node-set: </o>
+set:difference(nosuch, nosuch)
+  = <o>node-set: </o>
+set:difference(v, v[2])
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+set:difference(v[2], v)
+  = <o>node-set: </o>
+set:difference(s, v)
+  = <o>node-set: <s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s></o>
+set:difference(*, v[3])
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s><bad xmlns:n="urn:n">x</bad><e xmlns:n="urn:n"/><n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q><mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><inf xmlns:n="urn:n">1e400</inf><dur xmlns:n="urn:n">P1D</dur><dur xmlns:n="urn:n">PT12H</dur><dur xmlns:n="urn:n">-P2D</dur><mdur xmlns:n="urn:n">P1M</mdur></o>
+set:difference(*, s)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v><bad xmlns:n="urn:n">x</bad><e xmlns:n="urn:n"/><n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q><mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><inf xmlns:n="urn:n">1e400</inf><dur xmlns:n="urn:n">P1D</dur><dur xmlns:n="urn:n">PT12H</dur><dur xmlns:n="urn:n">-P2D</dur><mdur xmlns:n="urn:n">P1M</mdur></o>
+set:difference(v|s, s|bad)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+set:difference('a', v)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:difference(v, 3)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:difference('a', 'b')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:difference(v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:difference()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:difference(v, v, v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:difference(*, @a)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s><bad xmlns:n="urn:n">x</bad><e xmlns:n="urn:n"/><n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q><mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><inf xmlns:n="urn:n">1e400</inf><dur xmlns:n="urn:n">P1D</dur><dur xmlns:n="urn:n">PT12H</dur><dur xmlns:n="urn:n">-P2D</dur><mdur xmlns:n="urn:n">P1M</mdur></o>
+set:difference(//i, //mix/i[2])
+  = <o>node-set: <i xmlns:n="urn:n">1</i></o>
+set:difference(//@*, //@a)
+  = <o>node-set: </o>
+set:difference(*, e)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s><bad xmlns:n="urn:n">x</bad><n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q><mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><inf xmlns:n="urn:n">1e400</inf><dur xmlns:n="urn:n">P1D</dur><dur xmlns:n="urn:n">PT12H</dur><dur xmlns:n="urn:n">-P2D</dur><mdur xmlns:n="urn:n">P1M</mdur></o>
+set:difference(v, /)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+set:difference(exsl:node-set('x'), v)
+  = <o>node-set: x</o>
+set:difference(v, exsl:node-set(3))
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+set:difference(//node(), //k)
+  = <o>node-set: <r xmlns:n="urn:n"><v>3</v><v>10</v><v>-2</v><v>10</v><v>2.5</v><s>b</s><s>a</s><s>b</s><bad>x</bad><e/><n:q a="1">1<k>2</k></n:q><mix><i>1</i><i>x</i></mix><inf>1e400</inf><dur>P1D</dur><dur>PT12H</dur><dur>-P2D</dur><mdur>P1M</mdur></r><v xmlns:n="urn:n">3</v>3<v xmlns:n="urn:n">10</v>10<v xmlns:n="urn:n">-2</v>-2<v xmlns:n="urn:n">10</v>10<v xmlns:n="urn:n">2.5</v>2.5<s xmlns:n="urn:n">b</s>b<s xmlns:n="urn:n">a</s>a<s xmlns:n="urn:n">b</s>b<bad xmlns:n="urn:n">x</bad>x<e xmlns:n="urn:n"/><n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q>12<mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><i xmlns:n="urn:n">1</i>1<i xmlns:n="urn:n">x</i>x<inf xmlns:n="urn:n">1e400</inf>1e400<dur xmlns:n="urn:n">P1D</dur>P1D<dur xmlns:n="urn:n">PT12H</dur>PT12H<dur xmlns:n="urn:n">-P2D</dur>-P2D<mdur xmlns:n="urn:n">P1M</mdur>P1M</o>
+set:difference(*, v[position() > 1])
+  = <o>node-set: <v xmlns:n="urn:n">3</v><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s><bad xmlns:n="urn:n">x</bad><e xmlns:n="urn:n"/><n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q><mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><inf xmlns:n="urn:n">1e400</inf><dur xmlns:n="urn:n">P1D</dur><dur xmlns:n="urn:n">PT12H</dur><dur xmlns:n="urn:n">-P2D</dur><mdur xmlns:n="urn:n">P1M</mdur></o>
+set:difference(namespace::*, namespace::n)
+  = false
+    ! Namespace nodes must be added before any child nodes are added to an element.
+set:difference(s, s[3]|s[1])
+  = <o>node-set: <s xmlns:n="urn:n">a</s></o>
+set:intersection(v, v)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+set:intersection(v, nosuch)
+  = <o>node-set: </o>
+set:intersection(nosuch, v)
+  = <o>node-set: </o>
+set:intersection(nosuch, nosuch)
+  = <o>node-set: </o>
+set:intersection(v, v[2])
+  = <o>node-set: <v xmlns:n="urn:n">10</v></o>
+set:intersection(v[2], v)
+  = <o>node-set: <v xmlns:n="urn:n">10</v></o>
+set:intersection(s, v)
+  = <o>node-set: </o>
+set:intersection(*, v[3])
+  = <o>node-set: <v xmlns:n="urn:n">-2</v></o>
+set:intersection(*, s)
+  = <o>node-set: <s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s></o>
+set:intersection(v|s, s|bad)
+  = <o>node-set: <s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s></o>
+set:intersection('a', v)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:intersection(v, 3)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:intersection('a', 'b')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:intersection(v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:intersection()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:intersection(v, v, v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:intersection(*, @a)
+  = <o>node-set: </o>
+set:intersection(//i, //mix/i[2])
+  = <o>node-set: <i xmlns:n="urn:n">x</i></o>
+set:intersection(//@*, //@a)
+  = false
+    ! Attribute nodes must be added before any child nodes to an element.
+set:intersection(*, e)
+  = <o>node-set: <e xmlns:n="urn:n"/></o>
+set:intersection(v, /)
+  = <o>node-set: </o>
+set:intersection(exsl:node-set('x'), v)
+  = <o>node-set: </o>
+set:intersection(v, exsl:node-set(3))
+  = <o>node-set: </o>
+set:intersection(//node(), //k)
+  = <o>node-set: <k xmlns:n="urn:n">2</k></o>
+set:intersection(*, v[position() > 1])
+  = <o>node-set: <v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+set:intersection(namespace::*, namespace::n)
+  = false
+    ! Namespace nodes must be added before any child nodes are added to an element.
+set:intersection(s, s[3]|s[1])
+  = <o>node-set: <s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">b</s></o>
+set:has-same-node(v, v)
+  = <o>boolean: true</o>
+set:has-same-node(v, nosuch)
+  = <o>boolean: false</o>
+set:has-same-node(nosuch, v)
+  = <o>boolean: false</o>
+set:has-same-node(nosuch, nosuch)
+  = <o>boolean: false</o>
+set:has-same-node(v, v[2])
+  = <o>boolean: true</o>
+set:has-same-node(v[2], v)
+  = <o>boolean: true</o>
+set:has-same-node(s, v)
+  = <o>boolean: false</o>
+set:has-same-node(*, v[3])
+  = <o>boolean: true</o>
+set:has-same-node(*, s)
+  = <o>boolean: true</o>
+set:has-same-node(v|s, s|bad)
+  = <o>boolean: true</o>
+set:has-same-node('a', v)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:has-same-node(v, 3)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:has-same-node('a', 'b')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:has-same-node(v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:has-same-node()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:has-same-node(v, v, v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:has-same-node(*, @a)
+  = <o>boolean: false</o>
+set:has-same-node(//i, //mix/i[2])
+  = <o>boolean: true</o>
+set:has-same-node(//@*, //@a)
+  = <o>boolean: true</o>
+set:has-same-node(*, e)
+  = <o>boolean: true</o>
+set:has-same-node(v, /)
+  = <o>boolean: false</o>
+set:has-same-node(exsl:node-set('x'), v)
+  = <o>boolean: false</o>
+set:has-same-node(v, exsl:node-set(3))
+  = <o>boolean: false</o>
+set:has-same-node(//node(), //k)
+  = <o>boolean: true</o>
+set:has-same-node(*, v[position() > 1])
+  = <o>boolean: true</o>
+set:has-same-node(namespace::*, namespace::n)
+  = <o>boolean: true</o>
+set:has-same-node(s, s[3]|s[1])
+  = <o>boolean: true</o>
+set:leading(v, v)
+  = <o>node-set: </o>
+set:leading(v, nosuch)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+set:leading(nosuch, v)
+  = <o>node-set: </o>
+set:leading(nosuch, nosuch)
+  = <o>node-set: </o>
+set:leading(v, v[2])
+  = <o>node-set: <v xmlns:n="urn:n">3</v></o>
+set:leading(v[2], v)
+  = <o>node-set: </o>
+set:leading(s, v)
+  = <o>node-set: </o>
+set:leading(*, v[3])
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v></o>
+set:leading(*, s)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+set:leading(v|s, s|bad)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+set:leading('a', v)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:leading(v, 3)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:leading('a', 'b')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:leading(v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:leading()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:leading(v, v, v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:leading(*, @a)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s><bad xmlns:n="urn:n">x</bad><e xmlns:n="urn:n"/><n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q><mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><inf xmlns:n="urn:n">1e400</inf><dur xmlns:n="urn:n">P1D</dur><dur xmlns:n="urn:n">PT12H</dur><dur xmlns:n="urn:n">-P2D</dur><mdur xmlns:n="urn:n">P1M</mdur></o>
+set:leading(//i, //mix/i[2])
+  = <o>node-set: <i xmlns:n="urn:n">1</i></o>
+set:leading(//@*, //@a)
+  = <o>node-set: </o>
+set:leading(*, e)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s><bad xmlns:n="urn:n">x</bad></o>
+set:leading(v, /)
+  = <o>node-set: </o>
+set:leading(exsl:node-set('x'), v)
+  = <o>node-set: </o>
+set:leading(v, exsl:node-set(3))
+  = <o>node-set: </o>
+set:leading(//node(), //k)
+  = <o>node-set: <r xmlns:n="urn:n"><v>3</v><v>10</v><v>-2</v><v>10</v><v>2.5</v><s>b</s><s>a</s><s>b</s><bad>x</bad><e/><n:q a="1">1<k>2</k></n:q><mix><i>1</i><i>x</i></mix><inf>1e400</inf><dur>P1D</dur><dur>PT12H</dur><dur>-P2D</dur><mdur>P1M</mdur></r><v xmlns:n="urn:n">3</v>3<v xmlns:n="urn:n">10</v>10<v xmlns:n="urn:n">-2</v>-2<v xmlns:n="urn:n">10</v>10<v xmlns:n="urn:n">2.5</v>2.5<s xmlns:n="urn:n">b</s>b<s xmlns:n="urn:n">a</s>a<s xmlns:n="urn:n">b</s>b<bad xmlns:n="urn:n">x</bad>x<e xmlns:n="urn:n"/><n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q>1</o>
+set:leading(*, v[position() > 1])
+  = <o>node-set: <v xmlns:n="urn:n">3</v></o>
+set:leading(namespace::*, namespace::n)
+  = false
+    ! Namespace nodes must be added before any child nodes are added to an element.
+    ! Namespace nodes must be added before any child nodes are added to an element.
+set:leading(s, s[3]|s[1])
+  = <o>node-set: </o>
+set:trailing(v, v)
+  = <o>node-set: <v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+set:trailing(v, nosuch)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+set:trailing(nosuch, v)
+  = <o>node-set: </o>
+set:trailing(nosuch, nosuch)
+  = <o>node-set: </o>
+set:trailing(v, v[2])
+  = <o>node-set: <v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+set:trailing(v[2], v)
+  = <o>node-set: </o>
+set:trailing(s, v)
+  = <o>node-set: </o>
+set:trailing(*, v[3])
+  = <o>node-set: <v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s><bad xmlns:n="urn:n">x</bad><e xmlns:n="urn:n"/><n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q><mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><inf xmlns:n="urn:n">1e400</inf><dur xmlns:n="urn:n">P1D</dur><dur xmlns:n="urn:n">PT12H</dur><dur xmlns:n="urn:n">-P2D</dur><mdur xmlns:n="urn:n">P1M</mdur></o>
+set:trailing(*, s)
+  = <o>node-set: <s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s><bad xmlns:n="urn:n">x</bad><e xmlns:n="urn:n"/><n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q><mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><inf xmlns:n="urn:n">1e400</inf><dur xmlns:n="urn:n">P1D</dur><dur xmlns:n="urn:n">PT12H</dur><dur xmlns:n="urn:n">-P2D</dur><mdur xmlns:n="urn:n">P1M</mdur></o>
+set:trailing(v|s, s|bad)
+  = <o>node-set: <s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s></o>
+set:trailing('a', v)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:trailing(v, 3)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:trailing('a', 'b')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:trailing(v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:trailing()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:trailing(v, v, v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:trailing(*, @a)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s><bad xmlns:n="urn:n">x</bad><e xmlns:n="urn:n"/><n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q><mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><inf xmlns:n="urn:n">1e400</inf><dur xmlns:n="urn:n">P1D</dur><dur xmlns:n="urn:n">PT12H</dur><dur xmlns:n="urn:n">-P2D</dur><mdur xmlns:n="urn:n">P1M</mdur></o>
+set:trailing(//i, //mix/i[2])
+  = <o>node-set: </o>
+set:trailing(//@*, //@a)
+  = <o>node-set: </o>
+set:trailing(*, e)
+  = <o>node-set: <n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q><mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><inf xmlns:n="urn:n">1e400</inf><dur xmlns:n="urn:n">P1D</dur><dur xmlns:n="urn:n">PT12H</dur><dur xmlns:n="urn:n">-P2D</dur><mdur xmlns:n="urn:n">P1M</mdur></o>
+set:trailing(v, /)
+  = <o>node-set: </o>
+set:trailing(exsl:node-set('x'), v)
+  = <o>node-set: </o>
+set:trailing(v, exsl:node-set(3))
+  = <o>node-set: </o>
+set:trailing(//node(), //k)
+  = <o>node-set: 2<mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><i xmlns:n="urn:n">1</i>1<i xmlns:n="urn:n">x</i>x<inf xmlns:n="urn:n">1e400</inf>1e400<dur xmlns:n="urn:n">P1D</dur>P1D<dur xmlns:n="urn:n">PT12H</dur>PT12H<dur xmlns:n="urn:n">-P2D</dur>-P2D<mdur xmlns:n="urn:n">P1M</mdur>P1M</o>
+set:trailing(*, v[position() > 1])
+  = <o>node-set: <v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s><bad xmlns:n="urn:n">x</bad><e xmlns:n="urn:n"/><n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q><mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><inf xmlns:n="urn:n">1e400</inf><dur xmlns:n="urn:n">P1D</dur><dur xmlns:n="urn:n">PT12H</dur><dur xmlns:n="urn:n">-P2D</dur><mdur xmlns:n="urn:n">P1M</mdur></o>
+set:trailing(namespace::*, namespace::n)
+  = false
+    ! Namespace nodes must be added before any child nodes are added to an element.
+    ! Namespace nodes must be added before any child nodes are added to an element.
+set:trailing(s, s[3]|s[1])
+  = <o>node-set: <s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s></o>
+set:distinct(v)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">2.5</v></o>
+set:distinct(s)
+  = <o>node-set: <s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s></o>
+set:distinct(nosuch)
+  = <o>node-set: </o>
+set:distinct('a')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:distinct(3)
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+set:distinct()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:distinct(v, v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+set:distinct(//*)
+  = <o>node-set: <r xmlns:n="urn:n"><v>3</v><v>10</v><v>-2</v><v>10</v><v>2.5</v><s>b</s><s>a</s><s>b</s><bad>x</bad><e/><n:q a="1">1<k>2</k></n:q><mix><i>1</i><i>x</i></mix><inf>1e400</inf><dur>P1D</dur><dur>PT12H</dur><dur>-P2D</dur><mdur>P1M</mdur></r><v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">2.5</v><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><bad xmlns:n="urn:n">x</bad><e xmlns:n="urn:n"/><n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q><k xmlns:n="urn:n">2</k><mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><i xmlns:n="urn:n">1</i><inf xmlns:n="urn:n">1e400</inf><dur xmlns:n="urn:n">P1D</dur><dur xmlns:n="urn:n">PT12H</dur><dur xmlns:n="urn:n">-P2D</dur><mdur xmlns:n="urn:n">P1M</mdur></o>
+set:distinct(//@*)
+  = false
+    ! Attribute nodes must be added before any child nodes to an element.
+set:distinct(v|s|bad)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">2.5</v><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><bad xmlns:n="urn:n">x</bad></o>
+set:distinct(exsl:node-set(3)|v)
+  = <o>node-set: 3<v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">2.5</v></o>
+set:distinct(/)
+  = <o>node-set: <r xmlns:n="urn:n"><v>3</v><v>10</v><v>-2</v><v>10</v><v>2.5</v><s>b</s><s>a</s><s>b</s><bad>x</bad><e/><n:q a="1">1<k>2</k></n:q><mix><i>1</i><i>x</i></mix><inf>1e400</inf><dur>P1D</dur><dur>PT12H</dur><dur>-P2D</dur><mdur>P1M</mdur></r></o>
+set:distinct(//text())
+  = <o>node-set: 310-22.5bax121e400P1DPT12H-P2DP1M</o>
+set:distinct(namespace::*)
+  = false
+    ! Namespace nodes must be added before any child nodes are added to an element.
+    ! Namespace nodes must be added before any child nodes are added to an element.
+count(set:distinct(//*))
+  = <o>number: 18</o>
+set:difference(set:distinct(v), v[1])
+  = <o>node-set: <v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">2.5</v></o>
+set:trailing(set:leading(*, e), v[2])
+  = <o>node-set: <v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s><bad xmlns:n="urn:n">x</bad></o>

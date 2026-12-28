@@ -121,3 +121,8 @@ fn common_as_php85() {
 fn math_as_php85() {
     check(include_str!("math.txt"));
 }
+
+#[test]
+fn sets_as_php85() {
+    check(include_str!("sets.txt"));
+}
