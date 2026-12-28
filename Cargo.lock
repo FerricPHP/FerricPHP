@@ -3069,6 +3069,7 @@ dependencies = [
  "libc",
  "once_cell",
  "parking_lot",
+ "php-hash",
  "php-memlimit",
 ]
 

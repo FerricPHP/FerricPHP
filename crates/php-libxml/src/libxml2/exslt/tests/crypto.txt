@@ -1,0 +1,25 @@
+crypto:md5('abc')
+  = <o>string: 900150983cd24fb0d6963f7d28e17f72</o>
+crypto:md5('')
+  = <o>string: </o>
+crypto:md5(v)
+  = <o>string: eccbc87e4b5ce2fe28308fd9f2a7baf3</o>
+crypto:md5()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+crypto:md5('a', 'b')
+  = false
+    ! Stack usage error
+    ! Failed to evaluate the expression of variable 'v'.
+crypto:md5('é')
+  = <o>string: 66ddcd97cfdeabb2f6fb8a999b4bc76f</o>
+crypto:sha1('abc')
+  = <o>string: a9993e364706816aba3e25717850c26c9cd0d89d</o>
+crypto:md4('abc')
+  = <o>string: a448017aaf21d8525fc10ae87aa6729d</o>
+crypto:rc4_encrypt('key', 'text')
+  = <o>string: 85d31831</o>
+crypto:rc4_decrypt('key', '00')
+  = false
+    ! exsltCryptoRc4DecryptFunction: Invalid UTF-8

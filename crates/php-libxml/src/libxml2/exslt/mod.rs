@@ -4,111 +4,25 @@
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: MIT AND (MIT OR Apache-2.0)
-//! EXSLT implementation — native Rust (§35).
+//! libexslt: the extension functions and elements of EXSLT, and Saxon's.
 //!
-//! EXSLT is a community-driven set of extensions to XSLT 1.0. libxslt ships
-//! implementations of the following modules:
+//! `exsltRegisterAll` puts every function into a table of the process,
+//! under the prefix its module goes by here; a transformation copies the
+//! table into its XPath context, each function under its namespace. The two
+//! elements, `exsl:document` and `func:result`, go to the table of
+//! extension elements.
 //!
-//! - `exsl:` — Common (exsl:node-set, exsl:object-type, exsl:document)
-//! - `math:` — Math (math:max, math:min, math:sin, math:cos, ...)
-//! - `set:` — Sets (set:difference, set:distinct, set:intersection, ...)
-//! - `str:` — Strings (str:concat, str:padding, str:split, ...)
-//! - `dyn:` — Dynamic (dyn:element, dyn:attribute, dyn:evaluate, ...)
-//! - `func:` — Functions (func:function, func:result, func:script)
-//! - `date:` — Dates and Times (date:date, date:format-date, ...)
-//!
-//! # Registration model
-//!
-//! Upstream libxslt requires an explicit `exsltRegisterAll()` call (usually
-//! from the host application; `xsltproc` calls it at startup) before EXSLT
-//! functions are available. This module mirrors that model: a process-wide
-//! registry of EXSLT functions keyed by their full QName (e.g. `"math:max"`).
-//! `exsltRegisterAll()` populates the registry; each new transform context
-//! copies the registered functions into its XPath context (§31 integration).
-//!
-//! # EXSLT namespaces
-//!
-//! | Prefix | URI |
-//! |--------|-----|
-//! | exsl | `http://exslt.org/common` |
-//! | math | `http://exslt.org/math` |
-//! | set | `http://exslt.org/sets` |
-//! | str | `http://exslt.org/strings` |
-//! | dyn | `http://exslt.org/dynamic` |
-//! | func | `http://exslt.org/functions` |
-//! | date | `http://exslt.org/dates-and-times` |
-//!
-//! # Phase 9 status
-//!
-//! Complete: all seven modules implemented and registered.
-//!
-//! # Upstream contract
-//!
-//! Parity target: upstream libexslt (the EXSLT support library shipped
-//! inside the libxslt distribution) 1.1.45, with per-module sources
-//! `SRC-LIBXSLT-1.1.42-libexslt/<module>.c` (exslt.c, common.c, date.c,
-//! dynamic.c, functions.c, math.c, saxon.c, sets.c, strings.c) under
-//! `oracle/historical/src/libxslt-1.1.42/libexslt/`. EXSLT 1.0 semantics per
-//! the EXSLT-COMMON/MATH/SETS/STRINGS/DYNAMIC/DATES standards registry
-//! (atlas/SOURCES.md). The C ABI surface is the per-module registration
-//! functions (`exsltCommonRegister`, `exsltMathRegister`, ...), `exsltRegisterAll`,
-//! and the version data symbols — closed in R-000165/R-000167 and verified
-//! by DSO-LOADER.
-//!
-//! # Conceptual behavior
-//!
-//! Upstream requires an explicit `exsltRegisterAll()` call (usually from
-//! the host application; `xsltproc` calls it at startup) before EXSLT
-//! functions are available. The candidate mirrors that model with a
-//! process-wide registry keyed by full QName; each new transform context
-//! copies the registered functions into its XPath context (§31
-//! integration).
-//!
-//! # Ownership & safety invariants
-//!
-//! The registry owns its entries. Registered closures are `Box::leak`-ed
-//! (see the `register` function below): they live for the process lifetime
-//! because the registry is never cleared — a deliberate, bounded leak. The
-//! leaked references are `Send + Sync`; lookups clone the reference out of
-//! the mutex-guarded map, so no entry is ever invalidated while in use.
-//!
-//! # Historical quirks & epochs
-//!
-//! EXSLT is part of the libxslt 1.1 series (since 1.1.0, 2004-12-15;
-//! atlas/HISTORY.md section 2). E-008 (atlas/SEMANTIC_EPOCHS.md) shows the
-//! XSLT/xsltproc output epoch frozen since 2009, which includes the EXSLT
-//! function results exercised by the xsltproc corpus. R-000112 fixed the
-//! dates module no-argument defaults; R-000165 added the missing per-module
-//! registration exports. R-000168 (platform surface) remains OPEN and
-//! touches this module and src/exslt/dates.
-//!
-//! # Deliberate oddities
-//!
-//! - `exsltCryptoRegister` is a deliberate no-op export: the candidate has
-//!   no crypto module and upstream returns void.
-//! - The `*XpathCtxtRegister` variants register globally (the registry is
-//!   process-wide) and return 0, an intentional divergence from upstream
-//!   per-context registration.
-//! - saxon has no candidate module of its own beyond the registry entries;
-//!   `exsltSaxonRegister` still exists (upstream exslt.c calls it from
-//!   `exsltRegisterAll`).
-//!
-//! # Proving courts
-//!
-//! EXSLT, CLI-XSLTPROC (exslt-using corpus stylesheets), DSO-LOADER
-//! (per-module registration exports, R-000165), and the in-crate `cargo
-//! test` suites (e.g. test_register_all_populates).
-//!
-//! # Tempting simplifications that would break parity
-//!
-//! - Making the registry per-transform instead of process-wide would break
-//!   the upstream registration model (`exsltRegisterAll` before
-//!   `xsltApplyStylesheet`) and the ABI registration functions.
-//! - Replacing the leak with scoped lifetimes would either require
-//!   invalidating live lookups or copying every function per call; the
-//!   leak is the parity-preserving choice.
-//! - Dropping the marker registrations (`func:function` et al.) would
-//!   break `function-available` and `element-available` reporting.
+//! | Prefix | Module | Namespace |
+//! |--------|--------|-----------|
+//! | `exsl` | [`common`] | `http://exslt.org/common` |
+//! | `crypto` | [`crypto`] | `http://exslt.org/crypto` |
+//! | `date` | [`dates`] | `http://exslt.org/dates-and-times` |
+//! | `dyn` | [`dynamic`] | `http://exslt.org/dynamic` |
+//! | `func` | [`functions`] | `http://exslt.org/functions` |
+//! | `math` | [`math`] | `http://exslt.org/math` |
+//! | `saxon` | [`saxon`] | `http://icl.com/saxon` |
+//! | `set` | [`sets`] | `http://exslt.org/sets` |
+//! | `str` | [`strings`] | `http://exslt.org/strings` |
 
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -118,6 +32,7 @@ use crate::libxml2::xml::xpath::context::XPathContext;
 use crate::libxml2::xml::xpath::types::XPathValue;
 
 pub mod common;
+pub mod crypto;
 pub mod dates;
 pub mod dynamic;
 pub mod functions;
@@ -137,7 +52,9 @@ pub const EXSLT_NS_MATH: &str = "http://exslt.org/math";
 pub const EXSLT_NS_SETS: &str = "http://exslt.org/sets";
 /// Strings module namespace (`str:concat`, `str:padding`, ...).
 pub const EXSLT_NS_STRINGS: &str = "http://exslt.org/strings";
-/// Dynamic module namespace (`dyn:element`, `dyn:evaluate`, ...).
+/// Crypto module namespace (`crypto:md5`, `crypto:rc4_encrypt`, ...).
+pub const EXSLT_NS_CRYPTO: &str = "http://exslt.org/crypto";
+/// Dynamic module namespace (`dyn:evaluate`, `dyn:map`).
 pub const EXSLT_NS_DYNAMIC: &str = "http://exslt.org/dynamic";
 /// Functions module namespace (`func:function`, `func:result`, ...).
 pub const EXSLT_NS_FUNCTIONS: &str = "http://exslt.org/functions";
@@ -154,6 +71,7 @@ pub const EXSLT_NS_SAXON: &str = "http://icl.com/saxon";
 pub fn module_uri(prefix: &str) -> Option<&'static str> {
     Some(match prefix {
         "exsl" => EXSLT_NS_COMMON,
+        "crypto" => EXSLT_NS_CRYPTO,
         "math" => EXSLT_NS_MATH,
         "set" => EXSLT_NS_SETS,
         "str" => EXSLT_NS_STRINGS,
@@ -207,6 +125,7 @@ pub fn iter_functions() -> Vec<(String, ExsltClosure)> {
 /// Register every EXSLT module (mirrors upstream `exsltRegisterAll`).
 pub fn register_all() {
     common::register_all();
+    crypto::register_all();
     math::register_all();
     sets::register_all();
     strings::register_all();
