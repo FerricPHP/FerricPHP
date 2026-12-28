@@ -4838,19 +4838,6 @@ pub struct Vm {
     /// What a destructor threw as a generator's frame was closed at its
     /// return, on the way to who resumed the generator.
     pub(crate) zend_gen_threw: Option<Throw>,
-    /// The frame a delegated generator on C's ops links to when it runs:
-    /// the innermost delegating generator's frame (`execute_fake`'s
-    /// resolution, `zend_generator_check_placeholder_frame`), null for the
-    /// resumer.
-    pub(crate) zend_gen_link: *mut crate::vm_stack::ExecuteData,
-    /// Per `gen_lend_chain` under way: the frames on C's ops of the
-    /// delegating generators it linked (unlinked by `gen_return_chain`), by
-    /// pointer: no handle on the generators (the collector sees them
-    /// through the frames).
-    pub(crate) zend_lent: Vec<*mut crate::vm_stack::ExecuteData>,
-    /// Where each resume in progress began in [`Vm::zend_lent`] (innermost
-    /// last): the frames from there on are the ones it linked.
-    pub(crate) zend_lent_marks: Vec<usize>,
     /// Object handles native code holds across a call that may suspend a
     /// fiber (a generator being resumed, a delegated iterator taken out of
     /// its generator), as uncounted aliases of those counted handles: a

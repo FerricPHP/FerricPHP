@@ -1,0 +1,53 @@
+2 5 10 10 1
+2 deep:5 deep:10
+64 5 5 10 63
+64 deep:5 deep:10
+65 5 5 10 64
+65 deep:5 deep:10
+66 5 5 10 65
+66 deep:5 deep:10
+301 5 5 10 300
+301 deep:5 deep:10
+Exception r:13 m:- next:17
+ClosedGeneratorException m:- current:17
+m
+Exception r:13 m:- next:17
+ClosedGeneratorException m:13 m:14 l:- current:17
+m
+Exception r:13 m:- next:17
+ClosedGeneratorException m:13 m:14 l:15 top:- current:17
+m
+1
+held __destruct:23 mid:14 l:15 top:23
+2
+3
+a
+b
+c
+1,10,20,30 f:26 g1:27 g2:14 l:- send:28,40 f:27 g2:14 l:- send:28
+null
+finally inner:31 outer:14 l:15 top:- throw:32
+caught 
+after
+bool(false)
+finally inner:31 outer:14 l:15 top:- throw:33
+out 
+bool(false)
+3 3
+5 5
+6 b end
+a end 
+Cannot resume an already running generator next:39 self:14 l:15 top:40
+1
+Impossible to yield from the Generator being currently run
+2
+1
+gone:14 l:15 top:43
+2
+gone finally
+end
+s
+r
+fiber {closure:{closure:chains.php:45}:45}:14 l:15 top:45 {closure:chains.php:45}:- resume:46
+fiber {closure:{closure:chains.php:46}:46}:14 l:15 top:46 {closure:chains.php:46}:-
+done

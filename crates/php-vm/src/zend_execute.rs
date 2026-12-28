@@ -32044,16 +32044,66 @@ pub(crate) unsafe fn is_const_expr_frame(ex: *mut ExecuteData) -> bool {
     }
 }
 
-/// `ex->prev_execute_data`, past the frames of constant expressions.
+/// `ex->prev_execute_data` for a walk over all the frames: a generator's
+/// caller past those that delegate to it (`EX(prev_execute_data)` and
+/// `zend_generator_check_placeholder_frame`).
+///
+/// # Safety
+/// `ex` is a live frame whose chain is live.
+pub(crate) unsafe fn caller_frame(ex: *mut ExecuteData) -> *mut ExecuteData {
+    // SAFETY: the caller's.
+    unsafe { shown_frame((*ex).prev_execute_data, ex) }
+}
+
+/// The frame a walk that comes from `callee` (null at its start) sees at
+/// `ex` ([`crate::generator::delegating_frames`]).
+///
+/// # Safety
+/// `ex` is null or a live frame, `callee` as well.
+pub(crate) unsafe fn shown_frame(
+    ex: *mut ExecuteData,
+    callee: *mut ExecuteData,
+) -> *mut ExecuteData {
+    // SAFETY: the caller's.
+    unsafe {
+        if ex.is_null() || (*ex).call_info() & crate::vm_stack::call_info::GENERATOR == 0 {
+            return ex;
+        }
+        crate::generator::delegating_frames(ex, callee)
+    }
+}
+
+/// The frame whose line the entry of `call` in a trace has: its caller
+/// `prev`, unless that stands for generators that delegate to one whose
+/// frame is left ([`crate::generator::resumed_from`]).
+///
+/// # Safety
+/// `call` is a live frame, `prev` its [`prev_frame`].
+unsafe fn call_site(call: *mut ExecuteData, prev: *mut ExecuteData) -> *mut ExecuteData {
+    use crate::vm_stack::call_info::GENERATOR;
+    // SAFETY: the caller's.
+    unsafe {
+        let from = (*call).prev_execute_data;
+        if from.is_null()
+            || (*from).call_info() & GENERATOR == 0
+            || (*call).call_info() & GENERATOR != 0
+        {
+            return prev;
+        }
+        crate::generator::resumed_from(from).unwrap_or(prev)
+    }
+}
+
+/// [`caller_frame`], past the frames of constant expressions.
 ///
 /// # Safety
 /// `ex` is a live frame whose chain is live.
 unsafe fn prev_frame(ex: *mut ExecuteData) -> *mut ExecuteData {
     // SAFETY: the caller's.
     unsafe {
-        let mut p = (*ex).prev_execute_data;
+        let mut p = caller_frame(ex);
         while !p.is_null() && is_const_expr_frame(p) {
-            p = (*p).prev_execute_data;
+            p = caller_frame(p);
         }
         p
     }
@@ -32150,7 +32200,10 @@ pub fn fetch_debug_backtrace_from(
         };
     }
     let mut out: Vec<HashTable> = Vec::new();
-    let mut call = start;
+    // (A generator's frame is left before what it held is released: a
+    // destructor sees the generators delegating to it.)
+    // SAFETY: the chain of live frames.
+    let mut call = unsafe { shown_frame(start, ptr::null_mut()) };
     let mut last_call: *mut ExecuteData = ptr::null_mut();
     // "Add the current execution point to the frame so we don't lose it":
     // with `EG(filename_override)` set (a constant expression is being
@@ -32239,9 +32292,10 @@ pub fn fetch_debug_backtrace_from(
                 }
             }
             let mut entry = HashTable::new();
-            let filename = if !prev.is_null() && is_user_code((*prev).func) {
-                let pf: &OpArray = &*(*prev).func.cast::<OpArray>();
-                let line = (*(*prev).opline.cast::<ZendOp>()).lineno;
+            let site = call_site(call, prev);
+            let filename = if !site.is_null() && is_user_code((*site).func) {
+                let pf: &OpArray = &*(*site).func.cast::<OpArray>();
+                let line = (*(*site).opline.cast::<ZendOp>()).lineno;
                 entry.insert(key!("file"), Value::Str(pf.filename.clone()));
                 entry.insert(key!("line"), Value::Int(i64::from(line)));
                 Some(pf.filename.clone())
@@ -32260,7 +32314,7 @@ pub fn fetch_debug_backtrace_from(
                 // called through a handler (`ZEND_ACC_CALL_VIA_TRAMPOLINE`:
                 // `Closure::__invoke`); any other internal caller leaves
                 // `[internal function]`.
-                let mut prev_call = prev;
+                let mut prev_call = site;
                 while !prev_call.is_null() {
                     if !is_user_code((*prev_call).func)
                         && !(*(*prev_call).func == PREPARED_CALL
@@ -34515,9 +34569,9 @@ impl Vm {
     #[must_use]
     pub fn zend_frame_chain(&self) -> Vec<FrameName> {
         let mut out = Vec::new();
-        let mut ex = self.current_execute_data;
         // SAFETY: the chain of live frames; each `func` one of the records.
         unsafe {
+            let mut ex = shown_frame(self.current_execute_data, ptr::null_mut());
             while !ex.is_null() {
                 match *(*ex).func {
                     ZEND_USER_FUNCTION => {
@@ -34564,7 +34618,7 @@ impl Vm {
                         });
                     }
                 }
-                ex = (*ex).prev_execute_data;
+                ex = caller_frame(ex);
             }
         }
         out
@@ -35517,6 +35571,26 @@ impl ZendGenFrame {
         }
     }
 
+    /// A copy of the frame, called from `caller`, for a backtrace: nothing
+    /// in it is counted, and nothing of it is run or released.
+    pub(crate) fn shown_again(
+        &self,
+        caller: *mut ExecuteData,
+    ) -> Box<[std::mem::MaybeUninit<Value>]> {
+        let mut b: Box<[std::mem::MaybeUninit<Value>]> = Box::new_uninit_slice(self.block.len());
+        // SAFETY: two blocks of the same length, the copy's slots never
+        // dropped; the block starts with the frame's header.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                self.ex.cast::<std::mem::MaybeUninit<Value>>(),
+                b.as_mut_ptr(),
+                self.block.len(),
+            );
+            (*b.as_mut_ptr().cast::<ExecuteData>()).prev_execute_data = caller;
+        }
+        b
+    }
+
     /// Whether the suspended frame has calls frozen
     /// ([`Self::restore_calls`] has something to do).
     #[inline]
@@ -35762,24 +35836,12 @@ pub(crate) unsafe fn frame_var(ex: *mut ExecuteData, var: u32) -> *mut Value {
     unsafe { ex_var(ex, var) }
 }
 
-/// [`running_generator`] of a generator frame, for code outside the
-/// executor.
-///
-/// # Safety
-/// `ex` is a generator frame.
-pub(crate) unsafe fn running_generator_of<'a>(
-    ex: *mut ExecuteData,
-) -> Option<&'a php_runtime::Obj> {
-    // SAFETY: the caller's.
-    unsafe { Some(running_generator(ex)) }
-}
-
 /// The generator of a generator frame (`EX(return_value)` holds the
 /// `zend_object` pointer, uncounted).
 ///
 /// # Safety
 /// `ex` is a generator frame.
-unsafe fn running_generator<'a>(ex: *mut ExecuteData) -> &'a php_runtime::Obj {
+pub(crate) unsafe fn running_generator<'a>(ex: *mut ExecuteData) -> &'a php_runtime::Obj {
     // SAFETY: the caller's; the word is an `Obj` handle the generator owns.
     unsafe { &*std::ptr::from_ref(&(*ex).return_value).cast::<php_runtime::Obj>() }
 }
@@ -36086,8 +36148,9 @@ unsafe fn zend_generator_unwound(vm: &mut Vm, ex: *mut ExecuteData) {
 }
 
 /// Runs a generator frame on C's ops from its saved op until it yields,
-/// returns or throws (`zend_generator_resume`'s `zend_execute_ex`), linked
-/// to the resumer (`EG(current_execute_data)`) meanwhile; with `exc`, the
+/// returns or throws (`zend_generator_resume`'s `zend_execute_ex`), called
+/// from `caller` (the resumer, `EG(current_execute_data)`, or the frame of a
+/// generator that delegates to it, linked to that one); with `exc`, the
 /// exception is thrown at the suspension point first
 /// (`zend_generator_throw_exception`), the array or iterator it delegated
 /// to (`values`) released then, with its frame current (a destructor's
@@ -36098,16 +36161,14 @@ unsafe fn zend_generator_unwound(vm: &mut Vm, ex: *mut ExecuteData) {
 pub(crate) unsafe fn zend_generator_execute(
     vm: &mut Vm,
     gex: *mut ExecuteData,
+    caller: *mut ExecuteData,
     exc: Option<php_runtime::Obj>,
     values: Option<crate::generator::Delegate>,
 ) -> VmResult<()> {
     // SAFETY: the caller's.
     unsafe {
         let orig = vm.current_execute_data;
-        // Linked to the innermost generator delegating to it, if any
-        // (`execute_fake`), else to the resumer.
-        let link = std::mem::replace(&mut vm.zend_gen_link, ptr::null_mut());
-        (*gex).prev_execute_data = if link.is_null() { orig } else { link };
+        (*gex).prev_execute_data = caller;
         vm.current_execute_data = gex;
         let saved_base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
         let observed = vm.observer.enabled;
@@ -36863,14 +36924,14 @@ pub(crate) fn zend_gc_check_root_tmpvars(vm: &Vm) {
 /// its callers), innermost first.
 pub(crate) fn zend_frames_this(vm: &Vm) -> Vec<php_runtime::Obj> {
     let mut out = Vec::new();
-    let mut ex = vm.current_execute_data;
     // SAFETY: the live frame chain.
     unsafe {
+        let mut ex = shown_frame(vm.current_execute_data, ptr::null_mut());
         while !ex.is_null() {
             if let Some(t) = frame_this(ex) {
                 out.push(t.clone());
             }
-            ex = (*ex).prev_execute_data;
+            ex = caller_frame(ex);
         }
     }
     out

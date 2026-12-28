@@ -519,7 +519,7 @@ fn in_word_holders(vm: &Vm) -> HashMap<(usize, usize), usize> {
                         );
                     }
                 }
-                ex = (*ex).prev_execute_data;
+                ex = crate::zend_execute::caller_frame(ex);
             }
         }
     }
