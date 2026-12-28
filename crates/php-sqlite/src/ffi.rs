@@ -1759,7 +1759,7 @@ impl compat::Settings for Connection {
     }
 
     fn multiprocess_file(&self) -> bool {
-        self.kind == DbKind::File
+        MULTIPROCESS_WAL && self.kind == DbKind::File
     }
 
     fn set_case_sensitive_like(&self, on: bool) {
@@ -1927,6 +1927,11 @@ struct OpenFile {
     /// Connections in this process holding an active non-WAL read lock (`conn_id -> refcount`).
     rollback_readers: HashMap<usize, usize>,
 }
+
+/// Whether cross-process WAL coordination (`.tshm`, `MAP_SHARED` `mmap`, and
+/// `fcntl` byte locks) is enabled. Emscripten's single-process MEMFS rejects
+/// `MAP_SHARED` file mappings, which would fail every file-backed DB open.
+const MULTIPROCESS_WAL: bool = !cfg!(target_arch = "wasm32");
 
 /// Byte offset on the coordination file used for cross-process `BEGIN EXCLUSIVE`
 /// locking (`SQLite`'s canonical `PENDING_BYTE`, never holding database data).
@@ -2481,7 +2486,7 @@ fn parent_dir_writable(path: &Path) -> bool {
 }
 
 fn remove_unused_tshm(tshm: &Path) {
-    if !tshm.exists() {
+    if !MULTIPROCESS_WAL || !tshm.exists() {
         return;
     }
     let Ok(io) = tc::PlatformIO::new() else {
@@ -2660,7 +2665,12 @@ impl Connection {
             state.touch();
         }
         let mut deferred_error = None;
-        let db = match open_engine(&mut target, flags, &state, kind == DbKind::File) {
+        let db = match open_engine(
+            &mut target,
+            flags,
+            &state,
+            MULTIPROCESS_WAL && kind == DbKind::File,
+        ) {
             Ok(db) => db,
             Err(OpenError {
                 code: SQLITE_NOTADB,
@@ -2843,6 +2853,9 @@ impl Connection {
     }
 
     fn ensure_lock_fd(&self) -> Option<Arc<dyn tc::io::File>> {
+        if !MULTIPROCESS_WAL {
+            return None;
+        }
         if let Some(f) = self.lock_fd.borrow().as_ref() {
             return Some(Arc::clone(f));
         }

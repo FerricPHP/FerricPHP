@@ -411,9 +411,11 @@ impl FileState {
     fn opened(&self, file: &Arc<dyn File>, path: &str, locked: bool) -> tc::Result<()> {
         if hot_journal(Path::new(path)).is_some() {
             // The process that writes it may be alive: then it has a lock.
-            file.lock_file(true)?;
+            if !cfg!(target_arch = "wasm32") {
+                file.lock_file(true)?;
+            }
             let done = roll_back(&**file, Path::new(path));
-            if !locked {
+            if !locked && !cfg!(target_arch = "wasm32") {
                 file.unlock_file()?;
             }
             done?;
@@ -672,7 +674,9 @@ impl Exchange {
         let io = tc::PlatformIO::new()?;
         let file = io.open_file(&path.to_string_lossy(), OpenFlags::NoLock, false)?;
         // `SQLite` sees this lock, and so does whoever opens the file.
-        file.lock_file(true)?;
+        if !cfg!(target_arch = "wasm32") {
+            file.lock_file(true)?;
+        }
         let len = usize::try_from(file.size()?).unwrap_or(0);
         if len != self.old.len() || hot_journal(path).is_some() {
             return Ok(false);
@@ -1065,6 +1069,10 @@ pub(crate) fn secure_zero_file(path: &Path, roots: &[u32]) {
 /// no `-tshm` sidecar is ever created alongside the database file while all
 /// processes opening the same inode share the same coordination file.
 pub(crate) fn tshm_path(db_path: &Path) -> Option<PathBuf> {
+    if cfg!(target_arch = "wasm32") {
+        // Single-process WASM (Emscripten MEMFS) has no shared `mmap` or cross-process WAL.
+        return None;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
