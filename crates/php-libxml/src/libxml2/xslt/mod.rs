@@ -110,7 +110,7 @@ pub mod numbering;
 pub mod parameters;
 pub mod patterns;
 #[cfg(test)]
-mod php_run;
+pub(crate) mod php_run;
 pub mod security;
 pub mod serialization;
 pub mod sorting;

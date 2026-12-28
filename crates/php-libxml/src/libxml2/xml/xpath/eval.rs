@@ -173,7 +173,7 @@ fn eval_relative_path(
     // process).
     let left_val = eval(ctx, left)?;
     let left_ns = match left_val {
-        XPathValue::NodeSet(ns) => ns,
+        XPathValue::NodeSet(ns) if !ns.is_tree() => ns,
         _ => return Err("Invalid type".to_string()),
     };
     let left_ns = left_ns.clone();
@@ -368,9 +368,13 @@ fn eval_filter(
     let mut result = eval(ctx, expr)?;
 
     // Apply predicates
+    if predicates.is_empty() {
+        return Ok(result);
+    }
+    // XPATH_OP_FILTER: CHECK_TYPE0(XPATH_NODESET).
     let ns = match &mut result {
-        XPathValue::NodeSet(ns) => ns,
-        _ => return Ok(result), // Non-node-set can't have predicates
+        XPathValue::NodeSet(ns) if !ns.is_tree() => ns,
+        _ => return Err("Invalid type".to_string()),
     };
 
     for predicate in predicates {
@@ -775,11 +779,11 @@ fn eval_union(ctx: &mut XPathContext, left: &Expr, right: &Expr) -> Result<XPath
     let left_val = eval(ctx, left)?;
     let right_val = eval(ctx, right)?;
     let mut result = match left_val {
-        XPathValue::NodeSet(ns) => ns,
+        XPathValue::NodeSet(ns) if !ns.is_tree() => ns,
         _ => return Err("Invalid type".to_string()),
     };
     match right_val {
-        XPathValue::NodeSet(ns) => {
+        XPathValue::NodeSet(ns) if !ns.is_tree() => {
             result.extend(&ns);
         }
         _ => return Err("Invalid type".to_string()),

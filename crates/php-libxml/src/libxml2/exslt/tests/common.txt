@@ -1,0 +1,60 @@
+exsl:node-set('a')
+  = <o>node-set: a</o>
+exsl:node-set(3)
+  = <o>node-set: 3</o>
+exsl:node-set(true())
+  = <o>node-set: true</o>
+exsl:node-set(v)
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+exsl:node-set(nosuch)
+  = <o>node-set: </o>
+exsl:node-set()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+exsl:node-set('a', 'b')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+exsl:node-set('')
+  = <o>node-set: </o>
+exsl:node-set(0 div 0)
+  = <o>node-set: NaN</o>
+exsl:object-type('a')
+  = <o>string: string</o>
+exsl:object-type(3)
+  = <o>string: number</o>
+exsl:object-type(true())
+  = <o>string: boolean</o>
+exsl:object-type(v)
+  = <o>string: node-set</o>
+exsl:object-type(nosuch)
+  = <o>string: node-set</o>
+exsl:object-type()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+exsl:object-type('a', 'b')
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+exsl:object-type(exsl:node-set('a'))
+  = <o>string: node-set</o>
+count(exsl:node-set('a')/node())
+  = <o>number: 0</o>
+name(exsl:node-set('a'))
+  = <o>string: </o>
+exsl:node-set('a')/..
+  = <o>node-set: a</o>
+saxon:node-set(1)
+  = false
+    ! node-set() invalid arg expecting a result tree
+    ! Failed to evaluate the expression of variable 'v'.
+libxslt:node-set(1)
+  = false
+    ! node-set() invalid arg expecting a result tree
+    ! Failed to evaluate the expression of variable 'v'.
+xt:node-set(1)
+  = false
+    ! node-set() invalid arg expecting a result tree
+    ! Failed to evaluate the expression of variable 'v'.

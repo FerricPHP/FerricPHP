@@ -124,7 +124,10 @@ pub mod functions;
 pub mod math;
 pub mod saxon;
 pub mod sets;
+mod stack;
 pub mod strings;
+#[cfg(test)]
+mod tests;
 
 /// EXSLT namespace URIs.
 pub const EXSLT_NS_COMMON: &str = "http://exslt.org/common";
@@ -138,7 +141,7 @@ pub const EXSLT_NS_STRINGS: &str = "http://exslt.org/strings";
 pub const EXSLT_NS_DYNAMIC: &str = "http://exslt.org/dynamic";
 /// Functions module namespace (`func:function`, `func:result`, ...).
 pub const EXSLT_NS_FUNCTIONS: &str = "http://exslt.org/functions";
-/// Dates-and-times module namespace (`date:date`, `date:format-date`, ...).
+/// Dates-and-times module namespace (`date:date`, `date:add`, ...).
 pub const EXSLT_NS_DATES: &str = "http://exslt.org/dates-and-times";
 /// Saxon extensions namespace (libexslt saxon.c `SAXON_NAMESPACE`).
 pub const EXSLT_NS_SAXON: &str = "http://icl.com/saxon";
@@ -192,7 +195,6 @@ where
     REGISTRY.lock().insert(name.to_string(), leaked);
 }
 
-
 /// Iterate over all registered EXSLT functions.
 pub fn iter_functions() -> Vec<(String, ExsltClosure)> {
     REGISTRY
@@ -201,7 +203,6 @@ pub fn iter_functions() -> Vec<(String, ExsltClosure)> {
         .map(|(k, v)| (k.clone(), *v))
         .collect()
 }
-
 
 /// Register every EXSLT module (mirrors upstream `exsltRegisterAll`).
 pub fn register_all() {
@@ -238,18 +239,3 @@ pub fn exsltRegisterAll() {
 // candidate's registry is keyed by "prefix:name"; each module's register_all
 // populates it. saxon/crypto have no candidate module — their register
 // functions are exported no-ops (upstream contracts: void / int 0).
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

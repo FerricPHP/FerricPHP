@@ -135,6 +135,34 @@ pub(crate) unsafe fn xsltRegisterRVT(ctxt: *mut _xsltTransformContext, doc: *mut
     (*ctxt).cache = entry as *mut c_void;
 }
 
+thread_local! {
+    /// The result tree fragments of each running transformation: the
+    /// content of its variables and what extension functions made.
+    static FRAGMENTS: std::cell::RefCell<std::collections::HashMap<usize, Vec<*mut _xmlDoc>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// variables.c `xsltCreateRVT` and `xsltRegisterLocalRVT` for a new
+/// document: the transformation frees it when it ends (libxslt when the
+/// template or function that made it does, unless its nodes are returned).
+///
+/// # Safety
+///
+/// `ctxt` is a live transformation; `doc` is NULL or a document nobody else
+/// frees.
+pub(crate) unsafe fn register_local_fragment(ctxt: *mut _xsltTransformContext, doc: *mut _xmlDoc) {
+    if doc.is_null() {
+        return;
+    }
+    // SAFETY: per the contract; free_doc leaves the name alone.
+    unsafe {
+        if (*doc).name.is_null() {
+            (*doc).name = c" fake node libxslt".as_ptr().cast_mut().cast();
+        }
+    }
+    FRAGMENTS.with(|f| f.borrow_mut().entry(ctxt as usize).or_default().push(doc));
+}
+
 /// Load a document by URI, using the cache.
 ///
 /// Returns the loaded document (owned by the cache) or NULL on error.
@@ -305,6 +333,11 @@ unsafe fn cache_store(ctxt: *mut _xsltTransformContext, uri: *const xmlChar, doc
 pub unsafe fn xsltFreeDocCache(ctxt: *mut _xsltTransformContext) {
     if ctxt.is_null() {
         return;
+    }
+    let fragments = FRAGMENTS.try_with(|f| f.borrow_mut().remove(&(ctxt as usize)));
+    for doc in fragments.ok().flatten().unwrap_or_default() {
+        crate::libxml2::xslt::keys::free_fragment_keys(doc);
+        crate::libxml2::xml::tree::free_doc(doc);
     }
     let mut cur = (*ctxt).cache as *mut _xsltDocCacheEntry;
     (*ctxt).cache = ptr::null_mut();
