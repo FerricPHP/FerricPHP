@@ -1,0 +1,18 @@
+== whole files, 01
+released wr://u
+unlinked
+released wr://c
+string(4) "data"
+released wr://d
+string(4) "data"
+released wr://v
+unlinked
+== whole files, 10
+released wr://u
+unlinked
+released wr://d
+string(4) "data"
+released wr://c
+string(4) "data"
+released wr://v
+unlinked

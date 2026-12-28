@@ -49,6 +49,89 @@ thread_local! {
     static SYNCED: RefCell<Option<(u64, state::Settings, u64)>> = const { RefCell::new(None) };
 }
 
+/// What the operations under way on one stack keep here, in
+/// [`crate::errors`], in [`crate::userwrap`] and in the library's queue.
+struct Operations {
+    depth: usize,
+    contexts: Vec<(usize, php_streams::context::ContextRef)>,
+    context: Option<php_streams::context::ContextRef>,
+    pending: Option<Throw>,
+    defer_flush: bool,
+    last_object: Option<php_runtime::Obj>,
+    diagnostics: Vec<diag::Diagnostic>,
+}
+
+thread_local! {
+    /// The stack (the thread's own or a fiber's) whose operations the state
+    /// above is about.
+    static STACK: Cell<u64> = const { Cell::new(0) };
+    /// The state of the other stacks with an operation under way: a user
+    /// wrapper's method, a filter or an error handler suspended the fiber.
+    static OTHERS: RefCell<Vec<(u64, Operations)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Makes the state the running stack's own. Called where an operation
+/// begins, and where one goes on after PHP code.
+#[inline]
+pub(crate) fn on_own_stack() {
+    let now = php_runtime::fiber_local::current();
+    if STACK.with(Cell::get) != now {
+        change_stack(now);
+    }
+}
+
+#[cold]
+fn change_stack(now: u64) {
+    let before = STACK.with(|s| s.replace(now));
+    let ops = Operations {
+        depth: OP_DEPTH.with(|d| d.replace(0)),
+        contexts: OP_CONTEXTS.with(|c| std::mem::take(&mut *c.borrow_mut())),
+        context: crate::errors::swap_operation_context(None),
+        pending: take_pending_here(),
+        defer_flush: DEFER_FLUSH.with(|d| d.replace(false)),
+        last_object: crate::userwrap::swap_last_object(None),
+        diagnostics: diag::take(),
+    };
+    let idle = ops.depth == 0
+        && ops.contexts.is_empty()
+        && ops.context.is_none()
+        && ops.pending.is_none()
+        && !ops.defer_flush
+        && ops.last_object.is_none()
+        && ops.diagnostics.is_empty();
+    let own = OTHERS.with(|o| {
+        let mut o = o.borrow_mut();
+        let own = o
+            .iter()
+            .position(|(stack, _)| *stack == now)
+            .map(|i| o.swap_remove(i).1);
+        if !idle {
+            o.push((before, ops));
+        }
+        own
+    });
+    let Some(own) = own else {
+        return;
+    };
+    OP_DEPTH.with(|d| d.set(own.depth));
+    OP_CONTEXTS.with(|c| *c.borrow_mut() = own.contexts);
+    crate::errors::swap_operation_context(own.context);
+    if let Some(t) = own.pending {
+        set_pending_here(t);
+    }
+    DEFER_FLUSH.with(|d| d.set(own.defer_flush));
+    crate::userwrap::swap_last_object(own.last_object);
+    for d in own.diagnostics.into_iter().rev() {
+        diag::push_front(d);
+    }
+}
+
+/// The request ends: nothing is left of operations no fiber will go on
+/// with.
+pub(crate) fn shutdown() {
+    drop(OTHERS.with(|o| std::mem::take(&mut *o.borrow_mut())));
+}
+
 /// Restores the previous VM pointer when a scope ends (also on unwind).
 struct Restore(*mut Vm);
 
@@ -91,7 +174,9 @@ pub fn with_vm<R>(f: impl FnOnce(&mut Vm) -> R) -> Option<R> {
     // nulled for the duration of `f`, so this is the only live mutable
     // access path to the VM; nested `enter` calls reborrow from it.
     let vm = unsafe { &mut *ptr };
-    Some(f(vm))
+    let r = f(vm);
+    on_own_stack();
+    Some(r)
 }
 
 /// Whether a VM is currently reachable.
@@ -101,6 +186,11 @@ pub fn has_vm() -> bool {
 
 /// Records a throw raised inside a callback (the first one wins).
 pub fn set_pending(t: Throw) {
+    on_own_stack();
+    set_pending_here(t);
+}
+
+fn set_pending_here(t: Throw) {
     PENDING.with(|p| {
         let mut p = p.borrow_mut();
         if p.is_none() {
@@ -123,6 +213,11 @@ pub fn pending_is_fatal() -> bool {
 
 /// Takes the pending throw.
 pub fn take_pending() -> Option<Throw> {
+    on_own_stack();
+    take_pending_here()
+}
+
+fn take_pending_here() -> Option<Throw> {
     if !has_pending() {
         return None;
     }
@@ -138,6 +233,7 @@ pub fn flush_diags(vm: &mut Vm) {
     let diags = diag::take();
     if !diags.is_empty() {
         crate::errors::report(vm, diags);
+        on_own_stack();
     }
 }
 
@@ -156,6 +252,7 @@ pub fn run_stream<R>(vm: &mut Vm, f: impl FnOnce() -> R) -> VmResult<R> {
 const MAX_OPERATION_DEPTH: usize = 1000;
 
 fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
+    on_own_stack();
     let depth = OP_DEPTH.with(Cell::get);
     if depth >= MAX_OPERATION_DEPTH {
         // php_stream_error_operation_begin() refuses the operation: its
@@ -260,6 +357,7 @@ fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
 /// ([`deferring_flush`]), whose queue a self-contained operation would
 /// take as nobody's.
 pub(crate) fn outermost() -> bool {
+    on_own_stack();
     !has_vm() && OP_DEPTH.with(Cell::get) == 0 && !DEFER_FLUSH.with(Cell::get)
 }
 

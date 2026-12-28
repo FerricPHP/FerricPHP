@@ -68,6 +68,7 @@ thread_local! {
 /// (`stream_last_errors()`) and the running operation's context end with
 /// the request.
 pub(crate) fn shutdown() {
+    bridge::shutdown();
     STORED.with(|s| s.borrow_mut().clear());
     OP_CONTEXT_SET.with(|f| f.set(false));
     OP_CONTEXT.with(|c| *c.borrow_mut() = None);
@@ -75,6 +76,7 @@ pub(crate) fn shutdown() {
 
 /// The context of the running operation, without consuming it.
 pub fn operation_context() -> Option<ContextRef> {
+    bridge::on_own_stack();
     if !OP_CONTEXT_SET.with(Cell::get) {
         return None;
     }
@@ -84,6 +86,7 @@ pub fn operation_context() -> Option<ContextRef> {
 /// Records the context of the running operation.
 #[inline]
 pub fn set_operation_context(ctx: Option<ContextRef>) {
+    bridge::on_own_stack();
     // Most operations are on streams with no context, after another.
     if ctx.is_none() && !OP_CONTEXT_SET.with(Cell::get) {
         return;
@@ -92,9 +95,13 @@ pub fn set_operation_context(ctx: Option<ContextRef>) {
 }
 
 fn replace_operation_context(ctx: Option<ContextRef>) {
+    drop(swap_operation_context(ctx));
+}
+
+/// Puts `ctx` in the place of the running operation's context.
+pub(crate) fn swap_operation_context(ctx: Option<ContextRef>) -> Option<ContextRef> {
     OP_CONTEXT_SET.with(|f| f.set(ctx.is_some()));
-    let old = OP_CONTEXT.with(|c| c.replace(ctx));
-    drop(old);
+    OP_CONTEXT.with(|c| c.replace(ctx))
 }
 
 fn severity_level(s: Severity) -> i64 {

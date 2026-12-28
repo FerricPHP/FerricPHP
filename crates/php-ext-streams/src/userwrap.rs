@@ -57,6 +57,12 @@ pub fn clear_last_object() {
     }
 }
 
+/// Puts `obj` in the place of the last instantiated object.
+pub(crate) fn swap_last_object(obj: Option<Obj>) -> Option<Obj> {
+    LAST_SET.with(|f| f.set(obj.is_some()));
+    LAST_OBJECT.with(|l| l.replace(obj))
+}
+
 /// Takes the last instantiated object as a value.
 pub fn take_last_object() -> Option<Value> {
     LAST_SET.with(|f| f.set(false));
@@ -106,8 +112,9 @@ impl UserWrapperClass for WrapperClass {
                     return None;
                 }
             }
-            LAST_OBJECT.with(|l| *l.borrow_mut() = Some(obj.clone()));
-            LAST_SET.with(|f| f.set(true));
+            // (Its constructor may have suspended the fiber.)
+            bridge::on_own_stack();
+            drop(swap_last_object(Some(obj.clone())));
             Some(UserObject::new(obj, &WRAPPER_HOOKS))
         })
         .flatten()

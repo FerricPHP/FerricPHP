@@ -63,3 +63,17 @@ fn an_attribute_is_the_call_site_of_its_constructor() {
 fn a_stream_is_busy_during_its_own_methods() {
     compare("streams");
 }
+
+/// A wrapper's object is released when its operation ends, whatever other
+/// operations are suspended.
+#[test]
+fn stream_operations_suspended_by_their_wrapper() {
+    compare("operations");
+}
+
+/// `StreamErrorMode` of an operation's own context. (Master only: no output
+/// of C to compare with.)
+#[test]
+fn stream_errors_go_by_the_context_of_their_operation() {
+    compare("error_modes");
+}
