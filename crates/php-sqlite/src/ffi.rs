@@ -1418,6 +1418,11 @@ fn in_order(
         .unwrap_or(stmt)
 }
 
+/// Why `stmt` can't be run.
+fn refuses(stmt: &tc::Statement, rules: &dialect::Rules) -> Option<LimboError> {
+    collations::refuses(stmt, rules).or_else(|| crate::norowid::refuses(stmt, rules))
+}
+
 /// `stmt`, prepared from `sql`; without the indexes if one of them is all that
 /// needs a collation the connection doesn't have.
 fn without_index(
@@ -4964,7 +4969,7 @@ impl Connection {
                     }
                 }
                 return match stmt {
-                    Ok(stmt) => match collations::refuses(&stmt, &self.rules) {
+                    Ok(stmt) => match refuses(&stmt, &self.rules) {
                         Some(e) => Err(self.fail(e)),
                         None => Ok((Some(stmt), used)),
                     },
@@ -5019,7 +5024,7 @@ impl Connection {
                 Err(self.not_authorized())
             }
             Ok(stmt) => {
-                if let Some(e) = collations::refuses(&stmt, &self.rules) {
+                if let Some(e) = refuses(&stmt, &self.rules) {
                     return Err(self.fail(e));
                 }
                 self.set_error(SQLITE_OK, None);

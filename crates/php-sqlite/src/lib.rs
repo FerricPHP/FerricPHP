@@ -47,6 +47,7 @@ mod explain;
 mod ffi;
 pub mod host;
 mod joins;
+mod norowid;
 mod messages;
 pub mod pdo;
 mod pragmas;
