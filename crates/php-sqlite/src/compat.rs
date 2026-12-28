@@ -451,6 +451,10 @@ pub(crate) trait Settings {
     fn has_pages(&self) -> bool {
         false
     }
+    fn encoding(&self) -> crate::rawtext::DbEncoding {
+        crate::rawtext::DbEncoding::Utf8
+    }
+    fn set_encoding(&self, _enc: crate::rawtext::DbEncoding) {}
     /// Whether `name` is an attached database.
     fn is_attached(&self, _name: &str) -> bool {
         false
@@ -945,16 +949,17 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
         ("auto_vacuum", None) if main && conn.auto_vacuum() > 0 => {
             format!("SELECT {} AS auto_vacuum", conn.auto_vacuum())
         }
-        // UTF-8 is what a database is in. Once it has another encoding or a
-        // page, `SQLite` ignores the pragma, whatever it says; before, UTF-16
-        // is the engine's to refuse.
-        ("encoding", Some(v)) => {
-            let is = |names: &[&str]| names.iter().any(|n| v.eq_ignore_ascii_case(n));
-            if !is(&["UTF8", "UTF-8"]) && !conn.has_pages() {
-                let utf16 = is(&[
-                    "UTF16", "UTF-16", "UTF16le", "UTF-16le", "UTF16be", "UTF-16be",
-                ]);
-                return (!utf16).then(|| Instead::Error(format!("unsupported encoding: {v}")));
+        ("encoding", None) if main => {
+            format!("SELECT '{}' AS encoding", conn.encoding().as_str())
+        }
+        // Once the database has a page, `SQLite` ignores the pragma, whatever
+        // it says; before, UTF-8 / UTF-16le / UTF-16be are accepted.
+        ("encoding", Some(v)) if main => {
+            if !conn.has_pages() {
+                match crate::rawtext::DbEncoding::parse(&v) {
+                    Some(enc) => conn.set_encoding(enc),
+                    None => return Some(Instead::Error(format!("unsupported encoding: {v}"))),
+                }
             }
             NOTHING.to_string()
         }

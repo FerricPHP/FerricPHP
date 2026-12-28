@@ -366,6 +366,22 @@ fn cmp_text(
     collation: Option<&str>,
     lookup: &impl Fn(&str) -> Option<Rc<dyn CollationFunction>>,
 ) -> Ordering {
+    let da = if crate::rawtext::has_sentinel_bytes(a) {
+        std::str::from_utf8(a)
+            .map(|s| crate::rawtext::decode_str(s).into_owned())
+            .ok()
+    } else {
+        None
+    };
+    let db = if crate::rawtext::has_sentinel_bytes(b) {
+        std::str::from_utf8(b)
+            .map(|s| crate::rawtext::decode_str(s).into_owned())
+            .ok()
+    } else {
+        None
+    };
+    let a = da.as_deref().unwrap_or(a);
+    let b = db.as_deref().unwrap_or(b);
     match collation {
         None | Some("binary") => a.cmp(b),
         Some("nocase") => cmp_nocase(a, b),

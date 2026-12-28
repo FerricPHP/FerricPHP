@@ -12,7 +12,7 @@
 
 use crate::compat::quoted;
 use crate::ffi::{call_function, step_blocking, CollationFunction, Overloads};
-use crate::{pragmas, rewrite, texts, vtabs};
+use crate::{pragmas, rawtext, rewrite, texts, vtabs};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -75,6 +75,8 @@ pub(crate) struct Rules {
     pending_vtab_drops: RefCell<Vec<(Option<String>, vtabs::VTabMeta)>>,
     /// `PRAGMA case_sensitive_like`.
     case_sensitive_like: Cell<bool>,
+    /// `PRAGMA encoding` (`UTF-8`, `UTF-16le`, `UTF-16be`).
+    encoding: Cell<rawtext::DbEncoding>,
     /// Whether this connection counts in [`OTHER_LIKE`].
     other_like: Cell<bool>,
     /// Whether a database was attached.
@@ -436,6 +438,14 @@ impl Rules {
     pub fn set_case_sensitive_like(&self, on: bool) {
         self.case_sensitive_like.set(on);
         self.count_like();
+    }
+
+    pub fn encoding(&self) -> rawtext::DbEncoding {
+        self.encoding.get()
+    }
+
+    pub fn set_encoding(&self, enc: rawtext::DbEncoding) {
+        self.encoding.set(enc);
     }
 
     /// Counts this connection in [`OTHER_LIKE`], or no longer.
@@ -819,10 +829,17 @@ impl Dialect for PhpDialect {
             return Ok(Some(Func::Dialect("__ferric_fts_bm25".to_string())));
         }
         let of_ours = match arg_count {
-            1 => ["sqlite_compileoption_used", "sqlite_compileoption_get"]
+            1 => [
+                "sqlite_compileoption_used",
+                "sqlite_compileoption_get",
+                "__ferric_cast_text",
+                "__ferric_blob_to_text",
+            ]
+            .into_iter()
+            .find(|n| name.eq_ignore_ascii_case(n)),
+            2 => ["match", "__ferric_concat"]
                 .into_iter()
                 .find(|n| name.eq_ignore_ascii_case(n)),
-            2 => Some("match").filter(|n| name.eq_ignore_ascii_case(n)),
             3 => ["match", "__ferric_canon"]
                 .into_iter()
                 .find(|n| name.eq_ignore_ascii_case(n)),
@@ -844,6 +861,72 @@ impl Dialect for PhpDialect {
         func: &ScalarFunc,
         args: &[tc::Register],
     ) -> tc::Result<tc::Value> {
+        // Handle `hex()`, `length()`, and `octet_length()` with raw-byte PUA
+        // escapes and `PRAGMA encoding = 'UTF-16le' | 'UTF-16be'`.
+        if args.len() == 1 {
+            if let tc::Value::Text(t) = args[0].get_value() {
+                let s = t.as_str();
+                match func {
+                    ScalarFunc::Hex => {
+                        let enc = rules(context.connection)
+                            .map_or(rawtext::DbEncoding::Utf8, |r| r.encoding());
+                        if enc != rawtext::DbEncoding::Utf8
+                            || rawtext::has_sentinel_bytes(s.as_bytes())
+                        {
+                            return Ok(tc::Value::build_text(rawtext::hex_of_text(s, enc)));
+                        }
+                    }
+                    ScalarFunc::Length if rawtext::has_sentinel_bytes(s.as_bytes()) => {
+                        return Ok(tc::Value::from_i64(rawtext::char_len(s)));
+                    }
+                    ScalarFunc::OctetLength if rawtext::has_sentinel_bytes(s.as_bytes()) => {
+                        return Ok(tc::Value::from_i64(
+                            i64::try_from(rawtext::decode_str(s).len()).unwrap_or(i64::MAX),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Coerce non-UTF-8 BLOB arguments of string functions losslessly into
+        // PUA-encoded TEXT so Turso doesn't replace invalid bytes with U+FFFD.
+        let coerces_blob = matches!(
+            func,
+            ScalarFunc::Replace
+                | ScalarFunc::Trim
+                | ScalarFunc::LTrim
+                | ScalarFunc::RTrim
+                | ScalarFunc::Upper
+                | ScalarFunc::Lower
+                | ScalarFunc::Printf
+                | ScalarFunc::Instr
+                | ScalarFunc::Like
+                | ScalarFunc::Glob
+                | ScalarFunc::Concat
+                | ScalarFunc::ConcatWs
+        );
+        let converted: Option<Vec<tc::Register>> = if coerces_blob
+            && args.iter().any(|r| {
+                matches!(r.get_value(), tc::Value::Blob(b) if std::str::from_utf8(b).is_err() || rawtext::has_sentinel_bytes(b))
+            }) {
+            Some(
+                args.iter()
+                    .map(|r| match r.get_value() {
+                        tc::Value::Blob(b)
+                            if std::str::from_utf8(b).is_err() || rawtext::has_sentinel_bytes(b) =>
+                        {
+                            tc::Register::Value(tc::Value::build_text(
+                                rawtext::encode_bytes(b).into_owned(),
+                            ))
+                        }
+                        other => tc::Register::Value(other.clone()),
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        let args = converted.as_deref().unwrap_or(args);
         if matches!(func, ScalarFunc::Like | ScalarFunc::Glob) && OTHER_LIKE.with(Cell::get) > 0 {
             if let Some(rules) = rules(context.connection) {
                 let like = matches!(func, ScalarFunc::Like);
@@ -866,6 +949,33 @@ impl Dialect for PhpDialect {
         args: &[tc::Value],
     ) -> tc::Result<tc::Value> {
         match (name, args) {
+            ("__ferric_cast_text", [v]) => Ok(match v {
+                tc::Value::Null => tc::Value::Null,
+                tc::Value::Text(t) => tc::Value::Text(t.clone()),
+                tc::Value::Blob(b) => tc::Value::build_text(rawtext::encode_bytes(b).into_owned()),
+                other => tc::Value::build_text(other.to_string()),
+            }),
+            ("__ferric_blob_to_text", [v]) => Ok(match v {
+                tc::Value::Blob(b) => tc::Value::build_text(rawtext::encode_bytes(b).into_owned()),
+                other => other.clone(),
+            }),
+            ("__ferric_concat", [a, b]) => {
+                if matches!(a, tc::Value::Null) || matches!(b, tc::Value::Null) {
+                    return Ok(tc::Value::Null);
+                }
+                fn to_s(v: &tc::Value) -> std::borrow::Cow<'_, str> {
+                    match v {
+                        tc::Value::Text(t) => std::borrow::Cow::Borrowed(t.as_str()),
+                        tc::Value::Blob(bytes) => rawtext::encode_bytes(bytes),
+                        other => std::borrow::Cow::Owned(other.to_string()),
+                    }
+                }
+                let (sa, sb) = (to_s(a), to_s(b));
+                let mut out = String::with_capacity(sa.len() + sb.len());
+                out.push_str(&sa);
+                out.push_str(&sb);
+                Ok(tc::Value::build_text(out))
+            }
             ("__ferric_fts_match", args) => Ok(vtabs::eval_fts_match(args)),
             ("__ferric_fts_snippet", args) => Ok(vtabs::eval_fts_snippet(args)),
             ("__ferric_fts_highlight", args) => Ok(vtabs::eval_fts_highlight(args)),

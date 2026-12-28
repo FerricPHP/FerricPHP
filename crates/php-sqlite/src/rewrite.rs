@@ -807,6 +807,7 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
         return Ok(());
     }
     crate::vtabs::rewrite_vtab_stmt(stmt, rules);
+    rewrite_raw_text_exprs(stmt);
     let words = Words::of(sql.as_bytes());
     let has_col_coll = rules.has_column_collations();
     if has_col_coll {
@@ -897,6 +898,85 @@ fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
     unknown.1.map_or(Ok(()), |name| {
         Err(error(format!("no such collation sequence: {name}")))
     })
+}
+
+/// Rewrites `CAST(x AS TEXT)`, `a || b`, and `group_concat(x)` in queries/DML
+/// so arbitrary non-UTF-8 bytes in BLOBs or TEXT are preserved losslessly via
+/// [`crate::rawtext`].
+fn rewrite_raw_text_exprs(stmt: &mut Stmt) {
+    if !matches!(
+        stmt,
+        Stmt::Select(_) | Stmt::Insert { .. } | Stmt::Update(_) | Stmt::Delete { .. }
+    ) {
+        return;
+    }
+    struct RawTextRewriter;
+    impl Visit for RawTextRewriter {
+        fn expr(&mut self, e: &mut Expr) {
+            match e {
+                Expr::Cast {
+                    expr,
+                    type_name: Some(ty),
+                } => {
+                    let up = ty.name.to_ascii_uppercase();
+                    if up.contains("CHAR") || up.contains("CLOB") || up.contains("TEXT") {
+                        let inner = std::mem::replace(expr, Box::new(Expr::Literal(Literal::Null)));
+                        *e = Expr::FunctionCall {
+                            schema_expr: tc::ast::SchemaExprCall(None),
+                            name: Name::exact("__ferric_cast_text".to_string()),
+                            distinctness: None,
+                            args: vec![inner],
+                            order_by: Vec::new(),
+                            within_group: Vec::new(),
+                            filter_over: FunctionTail {
+                                filter_clause: None,
+                                over_clause: None,
+                            },
+                        };
+                    }
+                }
+                Expr::Binary(lhs, Operator::Concat, rhs) => {
+                    let a = std::mem::replace(lhs, Box::new(Expr::Literal(Literal::Null)));
+                    let b = std::mem::replace(rhs, Box::new(Expr::Literal(Literal::Null)));
+                    *e = Expr::FunctionCall {
+                        schema_expr: tc::ast::SchemaExprCall(None),
+                        name: Name::exact("__ferric_concat".to_string()),
+                        distinctness: None,
+                        args: vec![a, b],
+                        order_by: Vec::new(),
+                        within_group: Vec::new(),
+                        filter_over: FunctionTail {
+                            filter_clause: None,
+                            over_clause: None,
+                        },
+                    };
+                }
+                Expr::FunctionCall { name, args, .. }
+                    if name.as_str().eq_ignore_ascii_case("group_concat")
+                        || name.as_str().eq_ignore_ascii_case("string_agg") =>
+                {
+                    for arg in args.iter_mut() {
+                        let inner =
+                            std::mem::replace(arg, Box::new(Expr::Literal(Literal::Null)));
+                        *arg = Box::new(Expr::FunctionCall {
+                            schema_expr: tc::ast::SchemaExprCall(None),
+                            name: Name::exact("__ferric_blob_to_text".to_string()),
+                            distinctness: None,
+                            args: vec![inner],
+                            order_by: Vec::new(),
+                            within_group: Vec::new(),
+                            filter_over: FunctionTail {
+                                filter_clause: None,
+                                over_clause: None,
+                            },
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    visit(stmt, &mut RawTextRewriter);
 }
 
 fn is_builtin_collation(name: &str) -> bool {

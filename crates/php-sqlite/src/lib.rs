@@ -48,6 +48,7 @@ pub mod host;
 mod messages;
 pub mod pdo;
 mod pragmas;
+mod rawtext;
 mod rewrite;
 mod sorter;
 pub mod sqlite3;

@@ -1373,19 +1373,15 @@ fn arg_value(v: &tc::Value) -> ArgValue {
         tc::Value::Null => ArgValue::Null,
         tc::Value::Numeric(Numeric::Integer(i)) => ArgValue::Int(*i),
         tc::Value::Numeric(Numeric::Float(f)) => ArgValue::Float(f64::from(*f)),
-        tc::Value::Text(t) => ArgValue::Text(t.as_str().as_bytes().to_vec()),
+        tc::Value::Text(t) => ArgValue::Text(crate::rawtext::decode_str(t.as_str()).into_owned()),
         tc::Value::Blob(b) => ArgValue::Text(b.clone()),
     }
 }
 
-/// `bytes` as an engine value. The engine's text is UTF-8 only and would
-/// replace what is not, so such a string is stored as a BLOB: its bytes are
-/// kept, and `SQLite` reads them too (only `typeof()` tells the difference).
+/// `bytes` as an engine `TEXT` value, preserving arbitrary non-UTF-8 bytes
+/// losslessly via [`crate::rawtext`].
 fn text_value(bytes: &[u8]) -> tc::Value {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => tc::Value::build_text(text.to_owned()),
-        Err(_) => tc::Value::Blob(bytes.to_vec()),
-    }
+    tc::Value::build_text(crate::rawtext::encode_bytes(bytes).into_owned())
 }
 
 /// Where the quoted text or comment that starts at `sql[at]` ends, and
@@ -1437,12 +1433,20 @@ fn engine_sql(sql: &[u8], blobs: bool) -> (String, Vec<(usize, usize)>) {
             text.push_str(part);
         } else {
             if blobs && closed && part[0] == b'\'' {
-                text.push_str("X'");
+                let mut raw = Vec::with_capacity(part.len() - 2);
                 let mut bytes = part[1..part.len() - 1].iter();
-                while let Some(b) = bytes.next() {
-                    let _ = write!(text, "{b:02X}");
-                    if *b == b'\'' {
+                while let Some(&b) = bytes.next() {
+                    raw.push(b);
+                    if b == b'\'' {
                         bytes.next();
+                    }
+                }
+                let encoded = crate::rawtext::encode_bytes(&raw);
+                text.push('\'');
+                for ch in encoded.chars() {
+                    text.push(ch);
+                    if ch == '\'' {
+                        text.push('\'');
                     }
                 }
                 text.push('\'');
@@ -1629,6 +1633,14 @@ impl compat::Settings for Connection {
 
     fn has_pages(&self) -> bool {
         self.pragma_value("main", "page_count").is_ok_and(|n| n > 0)
+    }
+
+    fn encoding(&self) -> crate::rawtext::DbEncoding {
+        self.rules.encoding()
+    }
+
+    fn set_encoding(&self, enc: crate::rawtext::DbEncoding) {
+        self.rules.set_encoding(enc);
     }
 
     fn is_attached(&self, name: &str) -> bool {
@@ -6730,7 +6742,7 @@ impl RawStatement {
     pub fn column_text(&self, col: i32) -> Option<Vec<u8>> {
         self.with_value(col, |v| match v {
             tc::Value::Null => None,
-            tc::Value::Text(t) => Some(t.as_str().as_bytes().to_vec()),
+            tc::Value::Text(t) => Some(crate::rawtext::decode_str(t.as_str()).into_owned()),
             tc::Value::Blob(b) => Some(b.clone()),
             tc::Value::Numeric(_) => Some(v.to_string().into_bytes()),
         })
@@ -6743,7 +6755,7 @@ impl RawStatement {
         self.with_value(col, |v| {
             let bytes = match v {
                 tc::Value::Null => return None,
-                tc::Value::Text(t) => t.as_str().as_bytes().to_vec(),
+                tc::Value::Text(t) => crate::rawtext::decode_str(t.as_str()).into_owned(),
                 tc::Value::Blob(b) => b.clone(),
                 tc::Value::Numeric(_) => v.to_string().into_bytes(),
             };
@@ -7076,6 +7088,22 @@ unsafe extern "C" fn collation_trampoline(
         }
     };
     let (a, b) = (bytes(left_ptr, left_len), bytes(right_ptr, right_len));
+    let da = if crate::rawtext::has_sentinel_bytes(a) {
+        std::str::from_utf8(a)
+            .map(|s| crate::rawtext::decode_str(s).into_owned())
+            .ok()
+    } else {
+        None
+    };
+    let db = if crate::rawtext::has_sentinel_bytes(b) {
+        std::str::from_utf8(b)
+            .map(|s| crate::rawtext::decode_str(s).into_owned())
+            .ok()
+    } else {
+        None
+    };
+    let a = da.as_deref().unwrap_or(a);
+    let b = db.as_deref().unwrap_or(b);
     catch_unwind(AssertUnwindSafe(|| func.compare(a, b))).unwrap_or(0)
 }
 
@@ -7142,7 +7170,7 @@ mod tests {
         let (text, map) = engine_sql(sql, true);
         assert_eq!(
             text,
-            "select X'6127E9', \"\u{fffd}\" -- '\u{fffd}\n; select 'b'"
+            "select 'a''\u{f00e9}', \"\u{fffd}\" -- '\u{fffd}\n; select 'b'"
         );
         let next = text.find("; select").expect("second statement") + 1;
         assert_eq!(&sql[sql_position(&map, next)..], b" select 'b'");

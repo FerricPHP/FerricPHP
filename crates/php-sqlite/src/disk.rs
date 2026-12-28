@@ -437,6 +437,10 @@ impl FileState {
             }
             self.note(bytes);
         }
+        if bytes.len() >= 512 && bytes.len().is_power_of_two() {
+            let hdr_off = if pos == 0 { 100 } else { 0 };
+            crate::rawtext::transcode_btree_page(bytes, hdr_off, true);
+        }
     }
 
     fn note(&self, page: &[u8]) {
@@ -448,21 +452,33 @@ impl FileState {
     /// `buffer` as it is written to the database file at `pos`.
     fn stored(&self, pos: u64, buffer: Arc<Buffer>) -> Arc<Buffer> {
         let bytes = buffer.as_slice();
-        if pos != 0 || bytes.len() < 100 || !bytes.starts_with(DB_MAGIC) {
+        let is_page1 = pos == 0 && bytes.len() >= 100 && bytes.starts_with(DB_MAGIC);
+        let has_pua = bytes.len() >= 512
+            && bytes.len().is_power_of_two()
+            && crate::rawtext::has_sentinel_bytes(bytes);
+        if !is_page1 && !has_pua {
             return buffer;
         }
-        self.note(bytes);
-        let mut bytes = bytes.to_vec();
-        if !self.wal.load(Ordering::Relaxed) && bytes[18..20] == [2, 2] {
-            bytes[18..20].copy_from_slice(&[1, 1]);
+        if is_page1 {
+            self.note(bytes);
         }
-        if let Some(counter) = *lock(&self.counter) {
-            if counter > number(&bytes, 24) {
-                bytes[24..28].copy_from_slice(&counter.to_be_bytes());
+        let mut out = bytes.to_vec();
+        if is_page1 {
+            if !self.wal.load(Ordering::Relaxed) && out[18..20] == [2, 2] {
+                out[18..20].copy_from_slice(&[1, 1]);
             }
+            if let Some(counter) = *lock(&self.counter) {
+                if counter > number(&out, 24) {
+                    out[24..28].copy_from_slice(&counter.to_be_bytes());
+                }
+            }
+            *lock(&self.version) = version_of(&out);
         }
-        *lock(&self.version) = version_of(&bytes);
-        Arc::new(Buffer::new(bytes))
+        if has_pua {
+            let hdr_off = if pos == 0 { 100 } else { 0 };
+            crate::rawtext::transcode_btree_page(&mut out, hdr_off, false);
+        }
+        Arc::new(Buffer::new(out))
     }
 
     /// Makes the file the ordinary database the engine is shown, before the
@@ -944,7 +960,7 @@ impl IO for DiskIo {
             // It cannot be rolled back, and is not to be read without.
             return match hot_journal(Path::new(path)) {
                 Some(_) => Err(LimboError::ReadOnly),
-                None => Ok(inner),
+                None => Ok(Arc::new(RawTextReadFile(inner))),
             };
         }
         self.state.opened(&inner, path)?;
@@ -1013,6 +1029,103 @@ fn sync_changed(
     done.inspect_err(|_| changed.store(true, Ordering::Release))
 }
 
+/// Read-only wrapper that transcodes non-UTF-8 SQLite leaf B-tree pages into
+/// PUA-escaped UTF-8 in memory without ever writing to disk.
+struct RawTextReadFile(Arc<dyn File>);
+
+impl File for RawTextReadFile {
+    fn lock_file(&self, exclusive: bool) -> tc::Result<()> {
+        self.0.lock_file(exclusive)
+    }
+
+    fn unlock_file(&self) -> tc::Result<()> {
+        self.0.unlock_file()
+    }
+
+    fn pread(&self, pos: u64, c: Completion) -> tc::Result<Completion> {
+        let reader = c.clone();
+        let read = Completion::new_read(c.as_read().buf_arc(), move |result| {
+            match result {
+                Ok((buffer, n)) => {
+                    let len = usize::try_from(n).unwrap_or(0).min(buffer.len());
+                    let slice = &mut buffer.as_mut_slice()[..len];
+                    if slice.len() >= 512 && slice.len().is_power_of_two() {
+                        let hdr_off = if pos == 0 { 100 } else { 0 };
+                        crate::rawtext::transcode_btree_page(slice, hdr_off, true);
+                    }
+                    reader.complete(n);
+                }
+                Err(e) => reader.error(e),
+            }
+            None
+        });
+        drop(self.0.pread(pos, read)?);
+        Ok(c)
+    }
+
+    fn pwrite(&self, pos: u64, buffer: Arc<Buffer>, c: Completion) -> tc::Result<Completion> {
+        self.0.pwrite(pos, buffer, c)
+    }
+
+    fn pwritev(&self, pos: u64, buffers: Vec<Arc<Buffer>>, c: Completion) -> tc::Result<Completion> {
+        self.0.pwritev(pos, buffers, c)
+    }
+
+    fn sync(&self, c: Completion, kind: FileSyncType) -> tc::Result<Completion> {
+        self.0.sync(c, kind)
+    }
+
+    fn size(&self) -> tc::Result<u64> {
+        self.0.size()
+    }
+
+    fn truncate(&self, len: u64, c: Completion) -> tc::Result<Completion> {
+        self.0.truncate(len, c)
+    }
+
+    fn has_hole(&self, pos: usize, len: usize) -> tc::Result<bool> {
+        self.0.has_hole(pos, len)
+    }
+
+    fn punch_hole(&self, pos: usize, len: usize) -> tc::Result<()> {
+        self.0.punch_hole(pos, len)
+    }
+
+    fn shared_wal_lock_byte(
+        &self,
+        offset: u64,
+        exclusive: bool,
+        kind: SharedWalLockKind,
+    ) -> tc::Result<()> {
+        self.0.shared_wal_lock_byte(offset, exclusive, kind)
+    }
+
+    fn shared_wal_try_lock_byte(
+        &self,
+        offset: u64,
+        exclusive: bool,
+        kind: SharedWalLockKind,
+    ) -> tc::Result<bool> {
+        self.0.shared_wal_try_lock_byte(offset, exclusive, kind)
+    }
+
+    fn shared_wal_unlock_byte(&self, offset: u64, kind: SharedWalLockKind) -> tc::Result<()> {
+        self.0.shared_wal_unlock_byte(offset, kind)
+    }
+
+    fn shared_wal_set_len(&self, len: u64) -> tc::Result<()> {
+        self.0.shared_wal_set_len(len)
+    }
+
+    fn shared_wal_map(
+        &self,
+        offset: u64,
+        len: usize,
+    ) -> tc::Result<Box<dyn SharedWalMappedRegion>> {
+        self.0.shared_wal_map(offset, len)
+    }
+}
+
 /// The database file.
 struct DbFile {
     inner: Arc<dyn File>,
@@ -1047,9 +1160,6 @@ impl File for DbFile {
     }
 
     fn pread(&self, pos: u64, c: Completion) -> tc::Result<Completion> {
-        if pos != 0 && !self.state.mapped.load(Ordering::Relaxed) {
-            return self.inner.pread(pos, c);
-        }
         let state = Arc::clone(&self.state);
         let reader = c.clone();
         let read = Completion::new_read(c.as_read().buf_arc(), move |result| {

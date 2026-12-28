@@ -42,13 +42,9 @@ macro_rules! gaps {
 
 gaps! {
     // Rows changed, lost or read wrongly, and what the application relies on for safety.
-    #[ignore = "CAST and string functions put U+FFFD in place of bytes that aren't UTF-8"]
     cast_keeps_bytes,
-    #[ignore = "the same for what functions of the application get and return"]
     function_results_keep_bytes,
-    #[ignore = "a string that isn't UTF-8 is a BLOB to typeof(), CHECK, STRICT and ORDER BY"]
     bytes_are_text,
-    #[ignore = "text that isn't UTF-8 in a file of SQLite's can't be read"]
     text_written_by_sqlite,
     recursive_triggers,
     replace_fires_delete_triggers,
@@ -85,7 +81,6 @@ gaps! {
     collation_in_schema,
     collation_distinct,
     collation_not_used,
-    #[ignore = "no databases in UTF-16"]
     utf16_database,
     long_conditions,
     foreign_key_in_other_order,
