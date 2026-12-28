@@ -1,0 +1,57 @@
+== delete, pages of 4096, 1
+  delete 21 18031 21 ok, free 0, the file: delete 21 18031 21 ok
+  21
+  again: 4096 delete 21 18031 21 ok, smaller
+  cannot VACUUM - SQL statements in progress
+== delete, pages of 4096, 2
+  other: delete 20 18030 20 ok
+  delete 21 18031 21 ok, free 0, the file: delete 21 18031 21 ok
+  other: delete 22 18032 22 ok
+  22
+  again: 4096 delete 22 18032 22 ok, smaller
+  cannot VACUUM - SQL statements in progress
+== delete, pages of 1024, 1
+  delete 21 18031 21 ok, free 0, the file: delete 21 18031 21 ok
+  21
+  again: 1024 delete 21 18031 21 ok, smaller
+  cannot VACUUM - SQL statements in progress
+== delete, pages of 1024, 2
+  other: delete 20 18030 20 ok
+  delete 21 18031 21 ok, free 0, the file: delete 21 18031 21 ok
+  other: delete 22 18032 22 ok
+  22
+  again: 1024 delete 22 18032 22 ok, smaller
+  cannot VACUUM - SQL statements in progress
+== wal, pages of 4096, 1
+  wal 21 18031 21 ok, free 0, the file: wal 21 18031 21 ok
+  21
+  again: 4096 wal 21 18031 21 ok, as large
+  cannot VACUUM - SQL statements in progress
+== wal, pages of 4096, 2
+  other: wal 20 18030 20 ok
+  wal 21 18031 21 ok, free 0, the file: wal 21 18031 21 ok
+  other: wal 22 18032 22 ok
+  22
+  again: 4096 wal 22 18032 22 ok, as large
+  cannot VACUUM - SQL statements in progress
+== wal, pages of 1024, 1
+  wal 21 18031 21 ok, free 0, the file: wal 21 18031 21 ok
+  21
+  again: 4096 wal 21 18031 21 ok, as large
+  cannot VACUUM - SQL statements in progress
+== wal, pages of 1024, 2
+  other: wal 20 18030 20 ok
+  wal 21 18031 21 ok, free 0, the file: wal 21 18031 21 ok
+  other: wal 22 18032 22 ok
+  22
+  again: 4096 wal 22 18032 22 ok, as large
+  cannot VACUUM - SQL statements in progress
+== auto_vacuum
+  1 0 delete 5 15000 5 ok
+  delete 5 15000 5 ok
+  2 0 delete 5 15000 5 ok
+  delete 5 15000 5 ok
+== without a file, and without a table
+  delete 1 1 2 ok
+  memory 1 1 2 ok
+  delete 1 1 2 ok

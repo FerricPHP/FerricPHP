@@ -128,6 +128,16 @@ if (ident.meta.status !== 200 || ident.body !== '101111') {
   throw new Error('Identity smoke test failed: ' + JSON.stringify(ident));
 }
 
+// 1c. VACUUM of SQLite files in MEMFS, with one connection and beside another.
+// Expected output from C PHP.
+const gap = path.join(root, 'crates', 'php-sqlite', 'tests', 'gaps', 'vacuum_connections');
+const vacuum = evalPhp(mod, fs.readFileSync(gap + '.php', 'utf8'));
+const vacuumOk = vacuum.body === fs.readFileSync(gap + '.out', 'utf8');
+console.log('vacuum:', vacuum.meta.status, vacuum.meta.elapsed_ms + 'ms', vacuumOk ? 'as C' : 'not as C');
+if (vacuum.meta.status !== 200 || !vacuumOk) {
+  throw new Error('SQLite VACUUM smoke test failed: ' + vacuum.body);
+}
+
 // 2. WordPress in WASM MEMFS
 if (fs.existsSync(wpBundle)) {
   const n = untarGz(mod.FS, wpBundle, '/www');

@@ -1753,8 +1753,10 @@ impl compat::Settings for Connection {
         self.current_data_version()
     }
 
-    fn multiprocess_file(&self) -> bool {
-        MULTIPROCESS_WAL && self.kind == DbKind::File
+    fn vacuums_itself(&self) -> bool {
+        // The engine has no `VACUUM` in WebAssembly. A database without a name,
+        // which nobody else sees, keeps its free pages there.
+        self.kind == DbKind::File || (cfg!(target_family = "wasm") && self.kind == DbKind::Private)
     }
 
     fn set_case_sensitive_like(&self, on: bool) {
