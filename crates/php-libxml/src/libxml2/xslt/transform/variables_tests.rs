@@ -37,7 +37,7 @@ include!("depth_table.rs");
 /// # Safety
 ///
 /// `error` is NULL or a live error record.
-pub(super) unsafe fn keep(_: *mut c_void, error: *const _xmlError) {
+pub(crate) unsafe fn keep(_: *mut c_void, error: *const _xmlError) {
     if !error.is_null() && !(*error).message.is_null() {
         captured(std::ffi::CStr::from_ptr((*error).message).to_bytes());
     }
@@ -81,7 +81,7 @@ fn recursion_limits_as_php85() {
 /// The messages as PHP's libxml error handler reports them: the pieces
 /// of one line (libxslt's xsltDebug dump writes "#0 ", "name t " and "\n"
 /// separately) joined until one ends with a newline, which is dropped.
-pub(super) fn php_lines(pieces: &[String]) -> Vec<String> {
+pub(crate) fn php_lines(pieces: &[String]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     for piece in pieces {

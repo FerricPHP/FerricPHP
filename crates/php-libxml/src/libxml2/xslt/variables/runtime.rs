@@ -31,7 +31,7 @@ use crate::libxml2::abi::exports_xml2::{object_to_xpathvalue_pub, xmlXPathNewCSt
 use crate::libxml2::abi::structs::{
     _xmlDoc, _xmlNode, _xmlXPathObject, _xsltStackElem, _xsltStylesheet, _xsltTransformContext,
 };
-use crate::libxml2::abi::types::{xmlChar, xmlXPathObjectType};
+use crate::libxml2::abi::types::xmlChar;
 use crate::libxml2::xml::hash::{self, HashTable};
 use crate::libxml2::xml::xpath::types::XPathValue;
 use crate::libxml2::xslt::errors::transform_error_msg;
@@ -500,20 +500,12 @@ unsafe fn global_fragment(
     fragment_object(doc)
 }
 
-/// The object a result tree fragment is held in here: an
-/// `XPATH_XSLT_TREE` whose `nodesetval` is the fragment's document, as
-/// object_to_xpathvalue reads it.
+/// The value of a result tree fragment (xmlXPathNewValueTree).
 pub(crate) fn fragment_object(doc: *mut _xmlDoc) -> *mut _xmlXPathObject {
-    // SAFETY: a zeroed object; xmlXPathFreeObject frees only the object.
-    unsafe {
-        let obj =
-            libc::calloc(1, core::mem::size_of::<_xmlXPathObject>()).cast::<_xmlXPathObject>();
-        if !obj.is_null() {
-            (*obj).type_ = xmlXPathObjectType::XPATH_XSLT_TREE as c_int;
-            (*obj).nodesetval = doc.cast::<c_void>();
-        }
-        obj
-    }
+    use crate::libxml2::xml::xpath::types::{NodeSet, XPathValue};
+    crate::libxml2::abi::exports_xml2::xpath_to_object_pub(XPathValue::NodeSet(NodeSet::tree(
+        doc.cast::<_xmlNode>(),
+    )))
 }
 
 /// `xsltEvalGlobalVariable`: the value of a global, computed the first

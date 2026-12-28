@@ -131,19 +131,40 @@ impl std::hash::Hash for XPathNode {
 #[derive(Debug, Clone)]
 pub struct NodeSet {
     nodes: Vec<XPathNode>,
+    /// Whether this is a result tree fragment (`XPATH_XSLT_TREE`), the
+    /// document of which is the one node: a type of its own, which only
+    /// `exsl:node-set` makes a node-set.
+    tree: bool,
 }
 
 impl NodeSet {
     /// Create an empty node-set.
     pub const fn new() -> Self {
-        Self { nodes: Vec::new() }
+        Self {
+            nodes: Vec::new(),
+            tree: false,
+        }
     }
 
     /// Create a node-set containing exactly one node.
     pub fn singleton(node: *mut _xmlNode) -> Self {
         Self {
             nodes: vec![XPathNode(node)],
+            tree: false,
         }
+    }
+
+    /// The result tree fragment of a document.
+    pub fn tree(doc: *mut _xmlNode) -> Self {
+        Self {
+            nodes: vec![XPathNode(doc)],
+            tree: true,
+        }
+    }
+
+    /// Whether this is a result tree fragment.
+    pub const fn is_tree(&self) -> bool {
+        self.tree
     }
 
     /// Return `true` if the node-set contains no nodes.
@@ -287,6 +308,9 @@ pub enum XPathValue {
     Number(f64),
     /// A boolean value
     Boolean(bool),
+    /// `XPATH_USERS`: something of an extension's own, as the expressions
+    /// of `saxon:expression`.
+    External(*mut std::ffi::c_void),
 }
 
 impl XPathValue {
@@ -298,6 +322,7 @@ impl XPathValue {
             XPathValue::String(s) => !s.is_empty(),
             XPathValue::Number(n) => *n != 0.0 && !n.is_nan(),
             XPathValue::Boolean(b) => *b,
+            XPathValue::External(_) => false,
         }
     }
 
@@ -317,6 +342,7 @@ impl XPathValue {
             XPathValue::Number(n) => *n,
             XPathValue::Boolean(true) => 1.0,
             XPathValue::Boolean(false) => 0.0,
+            XPathValue::External(_) => f64::NAN,
         }
     }
 
@@ -334,6 +360,7 @@ impl XPathValue {
             XPathValue::Number(n) => number_to_string(*n),
             XPathValue::Boolean(true) => "true".to_string(),
             XPathValue::Boolean(false) => "false".to_string(),
+            XPathValue::External(_) => String::new(),
         }
     }
 

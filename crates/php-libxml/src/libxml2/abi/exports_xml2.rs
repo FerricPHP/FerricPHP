@@ -3098,6 +3098,14 @@ fn xpath_to_object(val: XPathValue) -> *mut _xmlXPathObject {
     }
     unsafe {
         match val {
+            XPathValue::NodeSet(ns) if ns.is_tree() => {
+                (*obj).type_ = xmlXPathObjectType::XPATH_XSLT_TREE as c_int;
+                (*obj).nodesetval = ns.to_raw() as *mut c_void;
+            }
+            XPathValue::External(user) => {
+                (*obj).type_ = xmlXPathObjectType::XPATH_USERS as c_int;
+                (*obj).user = user;
+            }
             XPathValue::NodeSet(ns) => {
                 (*obj).type_ = xmlXPathObjectType::XPATH_NODESET as c_int;
                 (*obj).nodesetval = ns.to_raw() as *mut c_void;
@@ -3157,18 +3165,17 @@ unsafe fn object_to_xpathvalue(obj: *mut _xmlXPathObject) -> XPathValue {
             XPathValue::String(s)
         }
     } else if typ == xmlXPathObjectType::XPATH_XSLT_TREE as c_int {
-        // A result tree fragment: node-set containing the fragment's
-        // document node (matching how global RTF variables are bound), so
-        // local RTF variables stringify to their text and remain navigable
-        // via exsl:node-set.
-        let frag_doc = (*obj).nodesetval as *mut _xmlDoc;
-        if frag_doc.is_null() {
-            XPathValue::NodeSet(NodeSet::new())
-        } else {
-            let mut ns = NodeSet::new();
-            ns.push(frag_doc as *mut _xmlNode);
-            XPathValue::NodeSet(ns)
-        }
+        // A result tree fragment: its document is the one node.
+        let ns = (*obj).nodesetval as *mut _xmlNodeSet;
+        XPathValue::NodeSet(
+            if ns.is_null() || (*ns).nodeTab.is_null() || (*ns).nodeNr < 1 {
+                NodeSet::new()
+            } else {
+                NodeSet::tree(*(*ns).nodeTab)
+            },
+        )
+    } else if typ == xmlXPathObjectType::XPATH_USERS as c_int {
+        XPathValue::External((*obj).user)
     } else {
         // Undefined / unknown type — return boolean false as a safe default.
         XPathValue::Boolean(false)
@@ -3199,17 +3206,9 @@ pub fn xpath_to_object_pub(val: XPathValue) -> *mut _xmlXPathObject {
 /// - `val` owns only valid node pointers for the duration of the call.
 pub unsafe fn xpath_arg_to_object(val: XPathValue) -> *mut _xmlXPathObject {
     if let XPathValue::NodeSet(ns) = &val {
-        let nodes: Vec<*mut crate::libxml2::abi::structs::_xmlNode> = ns.iter().collect();
-        if nodes.len() == 1 && !nodes[0].is_null() {
-            let is_doc = unsafe {
-                (*nodes[0]).type_
-                    == crate::libxml2::abi::types::xmlElementType::XML_DOCUMENT_NODE as c_int
-            };
-            if is_doc {
-                return unsafe {
-                    crate::libxml2::xml::xpath::exports::xmlXPathNewValueTree(nodes[0])
-                };
-            }
+        if let Some(doc) = ns.first().filter(|_| ns.is_tree()) {
+            // SAFETY: the fragment's document, which its transformation keeps.
+            return unsafe { crate::libxml2::xml::xpath::exports::xmlXPathNewValueTree(doc) };
         }
     }
     xpath_to_object(val)
@@ -3873,6 +3872,7 @@ pub(crate) unsafe fn raise_internal_xpath_error(
         // reports "XPath error : Invalid type" (verified against xmllint
         // 2.15.3).
         Some(m) if m == "Invalid type" => (XPATH_INVALID_TYPE, m),
+        Some(m) if m == "Invalid number of arguments" => (XPATH_INVALID_ARITY, m),
         Some(m) if m == "Stack usage error" => (crate::libxml2::abi::types::XPATH_STACK_ERROR, m),
         // 2.9.14 xmlXPathLastFunction / xmlXPathPositionFunction on a context
         // without a list (contextSize or proximityPosition below 0).
@@ -4203,7 +4203,9 @@ pub unsafe fn xmlXPathFreeObject(obj: *mut _xmlXPathObject) {
             (*obj).stringval = ptr::null_mut();
         }
         // Free node-set storage.
-        if typ == xmlXPathObjectType::XPATH_NODESET as c_int {
+        if typ == xmlXPathObjectType::XPATH_NODESET as c_int
+            || typ == xmlXPathObjectType::XPATH_XSLT_TREE as c_int
+        {
             let ns = (*obj).nodesetval as *mut _xmlNodeSet;
             if !ns.is_null() {
                 if !(*ns).nodeTab.is_null() {
@@ -4295,6 +4297,13 @@ pub unsafe fn xmlXPathObjectCopy(val: *mut _xmlXPathObject) -> *mut _xmlXPathObj
 /// xmlChar *xmlXPathCastToString(xmlXPathObjectPtr val);
 /// ```
 pub unsafe fn xmlXPathCastToString(val: *mut _xmlXPathObject) -> *mut xmlChar {
+    if !val.is_null() && (*val).type_ == xmlXPathObjectType::XPATH_XSLT_TREE as c_int {
+        let value = object_to_xpathvalue_pub(val).as_string();
+        return xmlStrndup(
+            value.as_ptr(),
+            c_int::try_from(value.len()).unwrap_or(c_int::MAX),
+        );
+    }
     crate::libxml2::c_heap(|| {
         if val.is_null() {
             return ptr::null_mut();

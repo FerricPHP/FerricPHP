@@ -538,9 +538,7 @@ impl XPathContext {
     pub fn push_recursion(&mut self) -> Result<(), String> {
         const MAX_RECURSION_DEPTH: u32 = 1000;
         if self.recursion_depth >= MAX_RECURSION_DEPTH {
-            return Err(
-                "XPath evaluation recursion depth exceeded (infinite recursion?)".to_string(),
-            );
+            return Err("Recursion limit exceeded".to_string());
         }
         self.recursion_depth += 1;
         Ok(())

@@ -1957,12 +1957,12 @@ pub(crate) unsafe fn eval_content_fragment(
     ctxt: *mut _xsltTransformContext,
     content: *mut _xmlNode,
 ) -> *mut _xmlXPathObject {
-    let frag = libc::calloc(1, core::mem::size_of::<_xmlDoc>()) as *mut _xmlDoc;
+    // variables.c xsltEvalVariable: xsltCreateRVT, xsltRegisterLocalRVT.
+    let frag = crate::libxml2::xml::tree::new_doc(ptr::null());
     if frag.is_null() {
         return ptr::null_mut();
     }
-    (*frag).type_ = XML_DOCUMENT_NODE as c_int;
-    (*frag).doc = frag;
+    crate::libxml2::xslt::documents::register_local_fragment(ctxt, frag);
     // Save the insert point and redirect into the fragment.
     let saved_insert = (*ctxt).insert;
     let saved_output = (*ctxt).output;
@@ -1972,14 +1972,7 @@ pub(crate) unsafe fn eval_content_fragment(
     (*ctxt).insert = saved_insert;
     (*ctxt).output = saved_output;
 
-    let obj = xmlMalloc_zero_obj();
-    if obj.is_null() {
-        free_doc(frag);
-        return ptr::null_mut();
-    }
-    (*obj).type_ = xmlXPathObjectType::XPATH_XSLT_TREE as c_int;
-    (*obj).nodesetval = frag as *mut c_void;
-    obj
+    crate::libxml2::xslt::variables::runtime::fragment_object(frag)
 }
 
 /// Process `xsl:call-template`.
@@ -2368,9 +2361,9 @@ pub(crate) unsafe fn process_copy_of(ctxt: *mut _xsltTransformContext, inst: *mu
         }
     } else if (*obj).type_ == xmlXPathObjectType::XPATH_XSLT_TREE as c_int {
         // Result tree fragment: copy the fragment's children.
-        let frag = (*obj).nodesetval as *mut _xmlDoc;
-        if !frag.is_null() {
-            let mut child = (*frag).children;
+        let nodes = (*obj).nodesetval as *mut _xmlNodeSet;
+        if !nodes.is_null() && (*nodes).nodeNr > 0 {
+            let mut child = (*(*(*nodes).nodeTab)).children;
             while !child.is_null() {
                 let next = (*child).next;
                 copy_tree(ctxt, inst, child, true);
@@ -3703,7 +3696,9 @@ unsafe fn xpath_obj_boolean(obj: *mut _xmlXPathObject) -> bool {
     if typ == xmlXPathObjectType::XPATH_STRING as c_int {
         return !(*obj).stringval.is_null() && *(*obj).stringval != 0;
     }
-    if typ == xmlXPathObjectType::XPATH_NODESET as c_int {
+    if typ == xmlXPathObjectType::XPATH_NODESET as c_int
+        || typ == xmlXPathObjectType::XPATH_XSLT_TREE as c_int
+    {
         let ns = (*obj).nodesetval as *mut _xmlNodeSet;
         return !ns.is_null() && (*ns).nodeNr > 0;
     }
@@ -4833,7 +4828,7 @@ mod sort_tests;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
-mod variables_tests;
+pub(crate) mod variables_tests;
 
 #[cfg(test)]
 mod tests {
