@@ -66,11 +66,15 @@ pub(crate) const SQLITE_NOMEM: i32 = 7;
 const SQLITE_READONLY: i32 = 8;
 /// `SQLITE_INTERRUPT`.
 pub(crate) const SQLITE_INTERRUPT: i32 = 9;
+/// `SQLITE_IOERR`: "disk I/O error".
+const SQLITE_IOERR: i32 = 10;
 /// `SQLITE_CORRUPT`.
 const SQLITE_IOERR: i32 = 10;
 const SQLITE_CORRUPT: i32 = 11;
 /// `SQLITE_NOTFOUND`.
 pub(crate) const SQLITE_NOTFOUND: i32 = 12;
+/// `SQLITE_FULL`: "database or disk is full".
+const SQLITE_FULL: i32 = 13;
 /// `SQLITE_CANTOPEN`.
 const SQLITE_CANTOPEN: i32 = 14;
 /// `SQLITE_TOOBIG`.
@@ -317,6 +321,35 @@ const QUERY_ONLY_REFUSALS: [&str; 2] = [
     "Cannot execute VACUUM in query_only mode",
 ];
 
+/// The extended code of `unixWrite()` and the like for a file that can't be
+/// read or written. One that can't be opened has the engine's code.
+fn io_error_code(err: &LimboError) -> Option<i32> {
+    use std::io::ErrorKind;
+    let LimboError::CompletionError(err) = err else {
+        return None;
+    };
+    let (kind, what) = match err {
+        tc::CompletionError::IOError(_, "open") => return None,
+        tc::CompletionError::IOError(kind, what) => (*kind, *what),
+        #[cfg(unix)]
+        tc::CompletionError::RustixIOError(err) => (err.kind(), ""),
+        tc::CompletionError::ShortWrite => (ErrorKind::StorageFull, ""),
+        _ => return None,
+    };
+    if kind == ErrorKind::StorageFull {
+        return Some(SQLITE_FULL);
+    }
+    let of = match what {
+        "pread" => 1,
+        "pwrite" | "pwritev" => 3,
+        "sync" => 4,
+        "truncate" => 6,
+        "metadata" => 7,
+        _ => 0,
+    };
+    Some(SQLITE_IOERR | (of << 8))
+}
+
 /// The code and message an engine error leaves on the connection: the
 /// extended result code (which `sqlite3_errcode()` masks to the primary
 /// one) and `SQLite`'s text. `SQLITE_BUSY`, `SQLITE_INTERRUPT` and
@@ -333,6 +366,9 @@ fn error_state(err: LimboError) -> (i32, Option<Vec<u8>>) {
             return (err.sqlite_extended_result_code(), None);
         }
         _ => {}
+    }
+    if let Some(code) = io_error_code(&err) {
+        return (code, None);
     }
     let code = err.sqlite_extended_result_code();
     let msg = err.into_sqlite_error().to_string();
@@ -8450,6 +8486,28 @@ mod tests {
         assert_eq!(errstr(SQLITE_ABORT_ROLLBACK), b"abort due to ROLLBACK");
         assert_eq!(errstr(SQLITE_CONSTRAINT | (8 << 8)), b"constraint failed");
         assert_eq!(errstr(-1), b"unknown error"); // -1 & 0xff is past the table
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_written_has_sqlites_code() {
+        use std::io::ErrorKind;
+        let of = |kind, what| {
+            let e = tc::CompletionError::IOError(kind, what);
+            error_state(LimboError::CompletionError(e))
+        };
+        assert_eq!(of(ErrorKind::StorageFull, "pwritev"), (SQLITE_FULL, None));
+        assert_eq!(of(ErrorKind::StorageFull, "truncate"), (SQLITE_FULL, None));
+        // SQLITE_IOERR_WRITE, _READ, _FSYNC and SQLITE_IOERR.
+        assert_eq!(of(ErrorKind::FileTooLarge, "pwrite"), (778, None));
+        assert_eq!(of(ErrorKind::QuotaExceeded, "pwritev"), (778, None));
+        assert_eq!(of(ErrorKind::Other, "pread"), (266, None));
+        assert_eq!(of(ErrorKind::Other, "sync"), (1034, None));
+        assert_eq!(of(ErrorKind::Other, "remove_file"), (SQLITE_IOERR, None));
+        assert_eq!(of(ErrorKind::NotFound, "open").0, SQLITE_CANTOPEN);
+        let short = LimboError::CompletionError(tc::CompletionError::ShortWrite);
+        assert_eq!(error_state(short), (SQLITE_FULL, None));
+        assert_eq!(errstr(778), b"disk I/O error");
+        assert_eq!(errstr(SQLITE_FULL), b"database or disk is full");
     }
 
     #[test]
