@@ -205,8 +205,16 @@ fn bump_epoch() {
     EPOCH.with(|e| e.set(e.get() + 1));
 }
 
+/// Runs `f` on the state of generator `g`; `None` when it is gone.
+#[inline]
 fn with<R>(g: &Obj, f: impl FnOnce(&mut GenData) -> R) -> Option<R> {
-    object::internal::<GenData, R>(g, f)
+    // SAFETY: `g` is a generator, made with its state inline: the class is
+    // final and has one maker ([`Vm::zend_generator_object`]), and any
+    // other object is asked with [`object::has_internal`] first.
+    unsafe { object::native_cell::<GenData>(g) }
+        .borrow_mut()
+        .as_mut()
+        .map(f)
 }
 
 /// The closure a closure's generator on C's ops runs: held by the
@@ -501,6 +509,7 @@ pub(crate) enum Stepped {
 
 impl GenData {
     /// The key and value at a `yield` ([`Stepped::Item`]).
+    #[inline]
     pub(crate) fn item(&self, want_key: bool) -> (Value, Value) {
         let key = match &self.key {
             Some(k) if want_key => k.deref(),
