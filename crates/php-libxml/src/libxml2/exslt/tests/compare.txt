@@ -1,0 +1,186 @@
+concat(number((3) = (1 div 0)), number((3) != (1 div 0)), number((3) < (1 div 0)), number((3) <= (1 div 0)), number((3) > (1 div 0)), number((3) >= (1 div 0)))
+  = <o>string: 011100</o>
+concat(number((3) = (true())), number((3) != (true())), number((3) < (true())), number((3) <= (true())), number((3) > (true())), number((3) >= (true())))
+  = <o>string: 100011</o>
+concat(number((3) = (bad)), number((3) != (bad)), number((3) < (bad)), number((3) <= (bad)), number((3) > (bad)), number((3) >= (bad)))
+  = <o>string: 010000</o>
+concat(number((3) = (e)), number((3) != (e)), number((3) < (e)), number((3) <= (e)), number((3) > (e)), number((3) >= (e)))
+  = <o>string: 010000</o>
+concat(number((0) = (0)), number((0) != (0)), number((0) < (0)), number((0) <= (0)), number((0) > (0)), number((0) >= (0)))
+  = <o>string: 100101</o>
+concat(number((0) = ('')), number((0) != ('')), number((0) < ('')), number((0) <= ('')), number((0) > ('')), number((0) >= ('')))
+  = <o>string: 010000</o>
+concat(number((0) = (v)), number((0) != (v)), number((0) < (v)), number((0) <= (v)), number((0) > (v)), number((0) >= (v)))
+  = <o>string: 011111</o>
+concat(number((0) = (0.1 + 0.2)), number((0) != (0.1 + 0.2)), number((0) < (0.1 + 0.2)), number((0) <= (0.1 + 0.2)), number((0) > (0.1 + 0.2)), number((0) >= (0.1 + 0.2)))
+  = <o>string: 011100</o>
+concat(number((0) = (exsl:node-set("3"))), number((0) != (exsl:node-set("3"))), number((0) < (exsl:node-set("3"))), number((0) <= (exsl:node-set("3"))), number((0) > (exsl:node-set("3"))), number((0) >= (exsl:node-set("3"))))
+  = <o>string: 011100</o>
+concat(number((0 div 0) = (1 div 0)), number((0 div 0) != (1 div 0)), number((0 div 0) < (1 div 0)), number((0 div 0) <= (1 div 0)), number((0 div 0) > (1 div 0)), number((0 div 0) >= (1 div 0)))
+  = <o>string: 010000</o>
+concat(number((0 div 0) = (true())), number((0 div 0) != (true())), number((0 div 0) < (true())), number((0 div 0) <= (true())), number((0 div 0) > (true())), number((0 div 0) >= (true())))
+  = <o>string: 010000</o>
+concat(number((0 div 0) = (bad)), number((0 div 0) != (bad)), number((0 div 0) < (bad)), number((0 div 0) <= (bad)), number((0 div 0) > (bad)), number((0 div 0) >= (bad)))
+  = <o>string: 010000</o>
+concat(number((0 div 0) = (e)), number((0 div 0) != (e)), number((0 div 0) < (e)), number((0 div 0) <= (e)), number((0 div 0) > (e)), number((0 div 0) >= (e)))
+  = <o>string: 010000</o>
+concat(number((1 div 0) = (0)), number((1 div 0) != (0)), number((1 div 0) < (0)), number((1 div 0) <= (0)), number((1 div 0) > (0)), number((1 div 0) >= (0)))
+  = <o>string: 010011</o>
+concat(number((1 div 0) = ('')), number((1 div 0) != ('')), number((1 div 0) < ('')), number((1 div 0) <= ('')), number((1 div 0) > ('')), number((1 div 0) >= ('')))
+  = <o>string: 010000</o>
+concat(number((1 div 0) = (v)), number((1 div 0) != (v)), number((1 div 0) < (v)), number((1 div 0) <= (v)), number((1 div 0) > (v)), number((1 div 0) >= (v)))
+  = <o>string: 010011</o>
+concat(number((1 div 0) = (0.1 + 0.2)), number((1 div 0) != (0.1 + 0.2)), number((1 div 0) < (0.1 + 0.2)), number((1 div 0) <= (0.1 + 0.2)), number((1 div 0) > (0.1 + 0.2)), number((1 div 0) >= (0.1 + 0.2)))
+  = <o>string: 010011</o>
+concat(number((1 div 0) = (exsl:node-set("3"))), number((1 div 0) != (exsl:node-set("3"))), number((1 div 0) < (exsl:node-set("3"))), number((1 div 0) <= (exsl:node-set("3"))), number((1 div 0) > (exsl:node-set("3"))), number((1 div 0) >= (exsl:node-set("3"))))
+  = <o>string: 010011</o>
+concat(number(('3') = (1 div 0)), number(('3') != (1 div 0)), number(('3') < (1 div 0)), number(('3') <= (1 div 0)), number(('3') > (1 div 0)), number(('3') >= (1 div 0)))
+  = <o>string: 011100</o>
+concat(number(('3') = (true())), number(('3') != (true())), number(('3') < (true())), number(('3') <= (true())), number(('3') > (true())), number(('3') >= (true())))
+  = <o>string: 100011</o>
+concat(number(('3') = (bad)), number(('3') != (bad)), number(('3') < (bad)), number(('3') <= (bad)), number(('3') > (bad)), number(('3') >= (bad)))
+  = <o>string: 010000</o>
+concat(number(('3') = (e)), number(('3') != (e)), number(('3') < (e)), number(('3') <= (e)), number(('3') > (e)), number(('3') >= (e)))
+  = <o>string: 010000</o>
+concat(number(('') = (0)), number(('') != (0)), number(('') < (0)), number(('') <= (0)), number(('') > (0)), number(('') >= (0)))
+  = <o>string: 010000</o>
+concat(number(('') = ('')), number(('') != ('')), number(('') < ('')), number(('') <= ('')), number(('') > ('')), number(('') >= ('')))
+  = <o>string: 100000</o>
+concat(number(('') = (v)), number(('') != (v)), number(('') < (v)), number(('') <= (v)), number(('') > (v)), number(('') >= (v)))
+  = <o>string: 010000</o>
+concat(number(('') = (0.1 + 0.2)), number(('') != (0.1 + 0.2)), number(('') < (0.1 + 0.2)), number(('') <= (0.1 + 0.2)), number(('') > (0.1 + 0.2)), number(('') >= (0.1 + 0.2)))
+  = <o>string: 010000</o>
+concat(number(('') = (exsl:node-set("3"))), number(('') != (exsl:node-set("3"))), number(('') < (exsl:node-set("3"))), number(('') <= (exsl:node-set("3"))), number(('') > (exsl:node-set("3"))), number(('') >= (exsl:node-set("3"))))
+  = <o>string: 010000</o>
+concat(number(('x') = (1 div 0)), number(('x') != (1 div 0)), number(('x') < (1 div 0)), number(('x') <= (1 div 0)), number(('x') > (1 div 0)), number(('x') >= (1 div 0)))
+  = <o>string: 010000</o>
+concat(number(('x') = (true())), number(('x') != (true())), number(('x') < (true())), number(('x') <= (true())), number(('x') > (true())), number(('x') >= (true())))
+  = <o>string: 100000</o>
+concat(number(('x') = (bad)), number(('x') != (bad)), number(('x') < (bad)), number(('x') <= (bad)), number(('x') > (bad)), number(('x') >= (bad)))
+  = <o>string: 100000</o>
+concat(number(('x') = (e)), number(('x') != (e)), number(('x') < (e)), number(('x') <= (e)), number(('x') > (e)), number(('x') >= (e)))
+  = <o>string: 010000</o>
+concat(number((true()) = (0)), number((true()) != (0)), number((true()) < (0)), number((true()) <= (0)), number((true()) > (0)), number((true()) >= (0)))
+  = <o>string: 010011</o>
+concat(number((true()) = ('')), number((true()) != ('')), number((true()) < ('')), number((true()) <= ('')), number((true()) > ('')), number((true()) >= ('')))
+  = <o>string: 010000</o>
+concat(number((true()) = (v)), number((true()) != (v)), number((true()) < (v)), number((true()) <= (v)), number((true()) > (v)), number((true()) >= (v)))
+  = <o>string: 100101</o>
+concat(number((true()) = (0.1 + 0.2)), number((true()) != (0.1 + 0.2)), number((true()) < (0.1 + 0.2)), number((true()) <= (0.1 + 0.2)), number((true()) > (0.1 + 0.2)), number((true()) >= (0.1 + 0.2)))
+  = <o>string: 100011</o>
+concat(number((true()) = (exsl:node-set("3"))), number((true()) != (exsl:node-set("3"))), number((true()) < (exsl:node-set("3"))), number((true()) <= (exsl:node-set("3"))), number((true()) > (exsl:node-set("3"))), number((true()) >= (exsl:node-set("3"))))
+  = <o>string: 100101</o>
+concat(number((false()) = (1 div 0)), number((false()) != (1 div 0)), number((false()) < (1 div 0)), number((false()) <= (1 div 0)), number((false()) > (1 div 0)), number((false()) >= (1 div 0)))
+  = <o>string: 011100</o>
+concat(number((false()) = (true())), number((false()) != (true())), number((false()) < (true())), number((false()) <= (true())), number((false()) > (true())), number((false()) >= (true())))
+  = <o>string: 011100</o>
+concat(number((false()) = (bad)), number((false()) != (bad)), number((false()) < (bad)), number((false()) <= (bad)), number((false()) > (bad)), number((false()) >= (bad)))
+  = <o>string: 011100</o>
+concat(number((false()) = (e)), number((false()) != (e)), number((false()) < (e)), number((false()) <= (e)), number((false()) > (e)), number((false()) >= (e)))
+  = <o>string: 011100</o>
+concat(number((v) = (0)), number((v) != (0)), number((v) < (0)), number((v) <= (0)), number((v) > (0)), number((v) >= (0)))
+  = <o>string: 011111</o>
+concat(number((v) = ('')), number((v) != ('')), number((v) < ('')), number((v) <= ('')), number((v) > ('')), number((v) >= ('')))
+  = <o>string: 010000</o>
+concat(number((v) = (v)), number((v) != (v)), number((v) < (v)), number((v) <= (v)), number((v) > (v)), number((v) >= (v)))
+  = <o>string: 111111</o>
+concat(number((v) = (0.1 + 0.2)), number((v) != (0.1 + 0.2)), number((v) < (0.1 + 0.2)), number((v) <= (0.1 + 0.2)), number((v) > (0.1 + 0.2)), number((v) >= (0.1 + 0.2)))
+  = <o>string: 011111</o>
+concat(number((v) = (exsl:node-set("3"))), number((v) != (exsl:node-set("3"))), number((v) < (exsl:node-set("3"))), number((v) <= (exsl:node-set("3"))), number((v) > (exsl:node-set("3"))), number((v) >= (exsl:node-set("3"))))
+  = <o>string: 111111</o>
+concat(number((s) = (1 div 0)), number((s) != (1 div 0)), number((s) < (1 div 0)), number((s) <= (1 div 0)), number((s) > (1 div 0)), number((s) >= (1 div 0)))
+  = <o>string: 010000</o>
+concat(number((s) = (true())), number((s) != (true())), number((s) < (true())), number((s) <= (true())), number((s) > (true())), number((s) >= (true())))
+  = <o>string: 100101</o>
+concat(number((s) = (bad)), number((s) != (bad)), number((s) < (bad)), number((s) <= (bad)), number((s) > (bad)), number((s) >= (bad)))
+  = <o>string: 010000</o>
+concat(number((s) = (e)), number((s) != (e)), number((s) < (e)), number((s) <= (e)), number((s) > (e)), number((s) >= (e)))
+  = <o>string: 010000</o>
+concat(number((bad) = (0)), number((bad) != (0)), number((bad) < (0)), number((bad) <= (0)), number((bad) > (0)), number((bad) >= (0)))
+  = <o>string: 010000</o>
+concat(number((bad) = ('')), number((bad) != ('')), number((bad) < ('')), number((bad) <= ('')), number((bad) > ('')), number((bad) >= ('')))
+  = <o>string: 010000</o>
+concat(number((bad) = (v)), number((bad) != (v)), number((bad) < (v)), number((bad) <= (v)), number((bad) > (v)), number((bad) >= (v)))
+  = <o>string: 010000</o>
+concat(number((bad) = (0.1 + 0.2)), number((bad) != (0.1 + 0.2)), number((bad) < (0.1 + 0.2)), number((bad) <= (0.1 + 0.2)), number((bad) > (0.1 + 0.2)), number((bad) >= (0.1 + 0.2)))
+  = <o>string: 010000</o>
+concat(number((bad) = (exsl:node-set("3"))), number((bad) != (exsl:node-set("3"))), number((bad) < (exsl:node-set("3"))), number((bad) <= (exsl:node-set("3"))), number((bad) > (exsl:node-set("3"))), number((bad) >= (exsl:node-set("3"))))
+  = <o>string: 010000</o>
+concat(number((nosuch) = (1 div 0)), number((nosuch) != (1 div 0)), number((nosuch) < (1 div 0)), number((nosuch) <= (1 div 0)), number((nosuch) > (1 div 0)), number((nosuch) >= (1 div 0)))
+  = <o>string: 000000</o>
+concat(number((nosuch) = (true())), number((nosuch) != (true())), number((nosuch) < (true())), number((nosuch) <= (true())), number((nosuch) > (true())), number((nosuch) >= (true())))
+  = <o>string: 011100</o>
+concat(number((nosuch) = (bad)), number((nosuch) != (bad)), number((nosuch) < (bad)), number((nosuch) <= (bad)), number((nosuch) > (bad)), number((nosuch) >= (bad)))
+  = <o>string: 000000</o>
+concat(number((nosuch) = (e)), number((nosuch) != (e)), number((nosuch) < (e)), number((nosuch) <= (e)), number((nosuch) > (e)), number((nosuch) >= (e)))
+  = <o>string: 000000</o>
+concat(number((0.1 + 0.2) = (0)), number((0.1 + 0.2) != (0)), number((0.1 + 0.2) < (0)), number((0.1 + 0.2) <= (0)), number((0.1 + 0.2) > (0)), number((0.1 + 0.2) >= (0)))
+  = <o>string: 010011</o>
+concat(number((0.1 + 0.2) = ('')), number((0.1 + 0.2) != ('')), number((0.1 + 0.2) < ('')), number((0.1 + 0.2) <= ('')), number((0.1 + 0.2) > ('')), number((0.1 + 0.2) >= ('')))
+  = <o>string: 010000</o>
+concat(number((0.1 + 0.2) = (v)), number((0.1 + 0.2) != (v)), number((0.1 + 0.2) < (v)), number((0.1 + 0.2) <= (v)), number((0.1 + 0.2) > (v)), number((0.1 + 0.2) >= (v)))
+  = <o>string: 011111</o>
+concat(number((0.1 + 0.2) = (0.1 + 0.2)), number((0.1 + 0.2) != (0.1 + 0.2)), number((0.1 + 0.2) < (0.1 + 0.2)), number((0.1 + 0.2) <= (0.1 + 0.2)), number((0.1 + 0.2) > (0.1 + 0.2)), number((0.1 + 0.2) >= (0.1 + 0.2)))
+  = <o>string: 100101</o>
+concat(number((0.1 + 0.2) = (exsl:node-set("3"))), number((0.1 + 0.2) != (exsl:node-set("3"))), number((0.1 + 0.2) < (exsl:node-set("3"))), number((0.1 + 0.2) <= (exsl:node-set("3"))), number((0.1 + 0.2) > (exsl:node-set("3"))), number((0.1 + 0.2) >= (exsl:node-set("3"))))
+  = <o>string: 011100</o>
+concat(number((0.3) = (1 div 0)), number((0.3) != (1 div 0)), number((0.3) < (1 div 0)), number((0.3) <= (1 div 0)), number((0.3) > (1 div 0)), number((0.3) >= (1 div 0)))
+  = <o>string: 011100</o>
+concat(number((0.3) = (true())), number((0.3) != (true())), number((0.3) < (true())), number((0.3) <= (true())), number((0.3) > (true())), number((0.3) >= (true())))
+  = <o>string: 101100</o>
+concat(number((0.3) = (bad)), number((0.3) != (bad)), number((0.3) < (bad)), number((0.3) <= (bad)), number((0.3) > (bad)), number((0.3) >= (bad)))
+  = <o>string: 010000</o>
+concat(number((0.3) = (e)), number((0.3) != (e)), number((0.3) < (e)), number((0.3) <= (e)), number((0.3) > (e)), number((0.3) >= (e)))
+  = <o>string: 010000</o>
+concat(number((e) = (0)), number((e) != (0)), number((e) < (0)), number((e) <= (0)), number((e) > (0)), number((e) >= (0)))
+  = <o>string: 010000</o>
+concat(number((e) = ('')), number((e) != ('')), number((e) < ('')), number((e) <= ('')), number((e) > ('')), number((e) >= ('')))
+  = <o>string: 100000</o>
+concat(number((e) = (v)), number((e) != (v)), number((e) < (v)), number((e) <= (v)), number((e) > (v)), number((e) >= (v)))
+  = <o>string: 010000</o>
+concat(number((e) = (0.1 + 0.2)), number((e) != (0.1 + 0.2)), number((e) < (0.1 + 0.2)), number((e) <= (0.1 + 0.2)), number((e) > (0.1 + 0.2)), number((e) >= (0.1 + 0.2)))
+  = <o>string: 010000</o>
+concat(number((e) = (exsl:node-set("3"))), number((e) != (exsl:node-set("3"))), number((e) < (exsl:node-set("3"))), number((e) <= (exsl:node-set("3"))), number((e) > (exsl:node-set("3"))), number((e) >= (exsl:node-set("3"))))
+  = <o>string: 010000</o>
+concat(number((mix/i) = (1 div 0)), number((mix/i) != (1 div 0)), number((mix/i) < (1 div 0)), number((mix/i) <= (1 div 0)), number((mix/i) > (1 div 0)), number((mix/i) >= (1 div 0)))
+  = <o>string: 011100</o>
+concat(number((mix/i) = (true())), number((mix/i) != (true())), number((mix/i) < (true())), number((mix/i) <= (true())), number((mix/i) > (true())), number((mix/i) >= (true())))
+  = <o>string: 100101</o>
+concat(number((mix/i) = (bad)), number((mix/i) != (bad)), number((mix/i) < (bad)), number((mix/i) <= (bad)), number((mix/i) > (bad)), number((mix/i) >= (bad)))
+  = <o>string: 110000</o>
+concat(number((mix/i) = (e)), number((mix/i) != (e)), number((mix/i) < (e)), number((mix/i) <= (e)), number((mix/i) > (e)), number((mix/i) >= (e)))
+  = <o>string: 010000</o>
+concat(number((exsl:node-set("3")) = (0)), number((exsl:node-set("3")) != (0)), number((exsl:node-set("3")) < (0)), number((exsl:node-set("3")) <= (0)), number((exsl:node-set("3")) > (0)), number((exsl:node-set("3")) >= (0)))
+  = <o>string: 010011</o>
+concat(number((exsl:node-set("3")) = ('')), number((exsl:node-set("3")) != ('')), number((exsl:node-set("3")) < ('')), number((exsl:node-set("3")) <= ('')), number((exsl:node-set("3")) > ('')), number((exsl:node-set("3")) >= ('')))
+  = <o>string: 010000</o>
+concat(number((exsl:node-set("3")) = (v)), number((exsl:node-set("3")) != (v)), number((exsl:node-set("3")) < (v)), number((exsl:node-set("3")) <= (v)), number((exsl:node-set("3")) > (v)), number((exsl:node-set("3")) >= (v)))
+  = <o>string: 111111</o>
+concat(number((exsl:node-set("3")) = (0.1 + 0.2)), number((exsl:node-set("3")) != (0.1 + 0.2)), number((exsl:node-set("3")) < (0.1 + 0.2)), number((exsl:node-set("3")) <= (0.1 + 0.2)), number((exsl:node-set("3")) > (0.1 + 0.2)), number((exsl:node-set("3")) >= (0.1 + 0.2)))
+  = <o>string: 010011</o>
+concat(number((exsl:node-set("3")) = (exsl:node-set("3"))), number((exsl:node-set("3")) != (exsl:node-set("3"))), number((exsl:node-set("3")) < (exsl:node-set("3"))), number((exsl:node-set("3")) <= (exsl:node-set("3"))), number((exsl:node-set("3")) > (exsl:node-set("3"))), number((exsl:node-set("3")) >= (exsl:node-set("3"))))
+  = <o>string: 100101</o>
+saxon:expression('1') = ''
+  = <o>boolean: false</o>
+saxon:expression('1') != ''
+  = <o>boolean: true</o>
+saxon:expression('1') != v
+  = <o>boolean: false</o>
+saxon:expression('1') = true()
+  = <o>boolean: false</o>
+v[. > 3]
+  = <o>node-set: <v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">10</v></o>
+v[3 < .]
+  = <o>node-set: <v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">10</v></o>
+v[. != 3]
+  = <o>node-set: <v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+/r[v != 3]/s
+  = <o>node-set: <s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s></o>
+/r[v < 0]/s
+  = <o>node-set: <s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s></o>
+/r[5 > v]/s
+  = <o>node-set: <s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s></o>
+/r[11 > v]/s
+  = <o>node-set: <s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s></o>
+/r[11 < v]/s
+  = <o>node-set: </o>
