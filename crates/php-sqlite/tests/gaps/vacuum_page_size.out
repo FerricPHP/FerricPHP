@@ -1,0 +1,420 @@
+pragma journal_mode = delete
+  ["delete"]
+pragma page_size = 512
+pragma page_size
+  [4096]
+vacuum
+pragma page_size
+  [512]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [512]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["delete"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+delete-4096-512.db 0
+0200010100402020 size right
+pragma journal_mode = delete
+  ["delete"]
+pragma page_size = 65536
+pragma page_size
+  [4096]
+vacuum
+pragma page_size
+  [65536]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [65536]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["delete"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+delete-4096-65536.db 0
+0001010100402020 size right
+pragma journal_mode = delete
+  ["delete"]
+pragma page_size = 8192
+pragma page_size
+  [1024]
+vacuum
+pragma page_size
+  [8192]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [8192]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["delete"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+delete-1024-8192.db 0
+2000010100402020 size right
+pragma journal_mode = delete
+  ["delete"]
+pragma page_size = 8192
+pragma page_size
+  [8192]
+vacuum
+pragma page_size
+  [8192]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [8192]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["delete"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+delete-8192-8192.db 0
+2000010100402020 size right
+pragma journal_mode = delete
+  ["delete"]
+pragma page_size = 1000
+pragma page_size
+  [1024]
+vacuum
+pragma page_size
+  [1024]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [1024]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["delete"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+delete-1024-1000.db 0
+0400010100402020 size right
+pragma journal_mode = persist
+  ["persist"]
+pragma page_size = 512
+pragma page_size
+  [4096]
+vacuum
+pragma page_size
+  [512]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [512]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["delete"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+persist-4096-512.db 0
+0200010100402020 size right
+pragma journal_mode = persist
+  ["persist"]
+pragma page_size = 65536
+pragma page_size
+  [4096]
+vacuum
+pragma page_size
+  [65536]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [65536]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["delete"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+persist-4096-65536.db 0
+0001010100402020 size right
+pragma journal_mode = persist
+  ["persist"]
+pragma page_size = 8192
+pragma page_size
+  [1024]
+vacuum
+pragma page_size
+  [8192]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [8192]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["delete"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+persist-1024-8192.db 0
+2000010100402020 size right
+pragma journal_mode = persist
+  ["persist"]
+pragma page_size = 8192
+pragma page_size
+  [8192]
+vacuum
+pragma page_size
+  [8192]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [8192]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["delete"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+persist-8192-8192.db 0
+2000010100402020 size right
+pragma journal_mode = persist
+  ["persist"]
+pragma page_size = 1000
+pragma page_size
+  [1024]
+vacuum
+pragma page_size
+  [1024]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [1024]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["delete"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+persist-1024-1000.db 0
+0400010100402020 size right
+pragma journal_mode = wal
+  ["wal"]
+pragma page_size = 512
+pragma page_size
+  [4096]
+vacuum
+pragma page_size
+  [4096]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [4096]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["wal"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+wal-4096-512.db 0
+1000020200402020 size right
+pragma journal_mode = wal
+  ["wal"]
+pragma page_size = 65536
+pragma page_size
+  [4096]
+vacuum
+pragma page_size
+  [4096]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [4096]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["wal"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+wal-4096-65536.db 0
+1000020200402020 size right
+pragma journal_mode = wal
+  ["wal"]
+pragma page_size = 8192
+pragma page_size
+  [1024]
+vacuum
+pragma page_size
+  [1024]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [1024]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["wal"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+wal-1024-8192.db 0
+0400020200402020 size right
+pragma journal_mode = wal
+  ["wal"]
+pragma page_size = 8192
+pragma page_size
+  [8192]
+vacuum
+pragma page_size
+  [8192]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [8192]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["wal"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+wal-8192-8192.db 0
+2000020200402020 size right
+pragma journal_mode = wal
+  ["wal"]
+pragma page_size = 1000
+pragma page_size
+  [1024]
+vacuum
+pragma page_size
+  [1024]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [300, 412300, "0", "99"]
+select count(*) from v
+  [301]
+pragma page_size
+  [1024]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [301, 412305, 1000, "99"]
+pragma user_version
+  [7]
+pragma journal_mode
+  ["wal"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(b)), min(a), max(a) from t
+  [602, 824610, 1000, "99"]
+wal-1024-1000.db 0
+0400020200402020 size right

@@ -236,6 +236,9 @@ pub(crate) struct FileState {
     cookie: AtomicU32,
     /// Whether freed B-tree cells and freelist pages are overwritten with zeros.
     secure_delete: AtomicBool,
+    /// The page size `VACUUM` is to give the file, or 0: the engine cannot
+    /// change it while the file is open ([`Exchange`]).
+    next_page_size: AtomicU32,
     db: Mutex<Option<Weak<dyn File>>>,
 }
 
@@ -259,6 +262,14 @@ impl FileState {
 
     pub fn secure_delete(&self) -> bool {
         self.secure_delete.load(Ordering::Relaxed)
+    }
+
+    pub fn set_next_page_size(&self, size: u32) {
+        self.next_page_size.store(size, Ordering::Relaxed);
+    }
+
+    pub fn next_page_size(&self) -> u32 {
+        self.next_page_size.load(Ordering::Relaxed)
     }
 
     /// Notes the mode a `journal_mode` pragma set.
@@ -397,8 +408,16 @@ impl FileState {
     }
 
     /// Takes note of the database file the engine opened.
-    fn opened(&self, file: &Arc<dyn File>, path: &str) -> tc::Result<()> {
-        roll_back(&**file, Path::new(path))?;
+    fn opened(&self, file: &Arc<dyn File>, path: &str, locked: bool) -> tc::Result<()> {
+        if hot_journal(Path::new(path)).is_some() {
+            // The process that writes it may be alive: then it has a lock.
+            file.lock_file(true)?;
+            let done = roll_back(&**file, Path::new(path));
+            if !locked {
+                file.unlock_file()?;
+            }
+            done?;
+        }
         *lock(&self.db) = Some(Arc::downgrade(file));
         if self.mapped.load(Ordering::Relaxed) {
             return Ok(());
@@ -587,11 +606,7 @@ fn roll_back(file: &dyn File, path: &Path) -> tc::Result<()> {
         while left > 0 && record + page + 8 <= journal.len() {
             let n = number(&journal, record);
             let image = &journal[record + 4..record + 4 + page];
-            // `pager_cksum()`
-            let sum = (1..page.div_ceil(200))
-                .map(|i| u32::from(image[page - 200 * i]))
-                .fold(nonce, u32::wrapping_add);
-            if n == 0 || sum != number(&journal, record + 4 + page) {
+            if n == 0 || page_sum(image, nonce) != number(&journal, record + 4 + page) {
                 break 'headers;
             }
             if n <= pages {
@@ -606,6 +621,195 @@ fn roll_back(file: &dyn File, path: &Path) -> tc::Result<()> {
     }
     sync_now(file)?;
     done()
+}
+
+/// The page size in the header of the database file `image`, if it is one.
+pub(crate) fn page_size(image: &[u8]) -> Option<usize> {
+    if image.len() < 512 || !image.starts_with(DB_MAGIC) {
+        return None;
+    }
+    Some(match u16::from_be_bytes([image[16], image[17]]) {
+        1 => 65536,
+        n => usize::from(n).max(512),
+    })
+}
+
+/// A database file and the one that replaces it: the same database in pages of
+/// another size.
+pub(crate) struct Exchange {
+    old: Vec<u8>,
+    new: Vec<u8>,
+    sync: bool,
+}
+
+impl Exchange {
+    /// `old` is what the file has, `new` what `VACUUM INTO` made of it.
+    pub fn new(old: Vec<u8>, mut new: Vec<u8>, sync: bool) -> Option<Self> {
+        page_size(&old)?;
+        let size = page_size(&new)?;
+        // The engine's pages, as they are in a file.
+        for (n, page) in new.chunks_exact_mut(size).enumerate() {
+            crate::rawtext::transcode_btree_page(page, if n == 0 { 100 } else { 0 }, false);
+        }
+        // Whoever has pages of the old file reads them and the schema again.
+        for at in [24, 40] {
+            let next = number(&old, at).wrapping_add(1).to_be_bytes();
+            new[at..at + 4].copy_from_slice(&next);
+        }
+        new.copy_within(24..28, 92);
+        Some(Exchange { old, new, sync })
+    }
+
+    /// Writes the new file over the old one at `path`, unless somebody uses it
+    /// or wrote to it: then it stays as it is.
+    pub fn write(&self, path: &Path) -> tc::Result<bool> {
+        self.write_while(path, &mut || true)
+    }
+
+    /// [`Self::write`] in a process that ends before the write for which `alive`
+    /// is false.
+    pub fn write_while(&self, path: &Path, alive: &mut dyn FnMut() -> bool) -> tc::Result<bool> {
+        let io = tc::PlatformIO::new()?;
+        let file = io.open_file(&path.to_string_lossy(), OpenFlags::NoLock, false)?;
+        // `SQLite` sees this lock, and so does whoever opens the file.
+        file.lock_file(true)?;
+        let len = usize::try_from(file.size()?).unwrap_or(0);
+        if len != self.old.len() || hot_journal(path).is_some() {
+            return Ok(false);
+        }
+        let now = read_at(&*file, 0, len)?;
+        // The versions and the counters may have been set since.
+        let rest = [20..24, 28..92, 100..len];
+        if rest
+            .iter()
+            .any(|r| now.get(r.clone()) != self.old.get(r.clone()))
+        {
+            return Ok(false);
+        }
+        let name = sibling(path, "-journal");
+        let journal = self.journal(path, &name, &now, alive).inspect_err(|_| {
+            // Nothing was written to the database yet.
+            if alive() {
+                let _ = std::fs::remove_file(&name);
+            }
+        })?;
+        let written = self.replace(&*file, alive);
+        if let Err(e) = written {
+            if alive() {
+                roll_back(&*file, path)?;
+            }
+            return Err(e);
+        }
+        drop(journal);
+        step(alive)?;
+        std::fs::remove_file(&name).map_err(failed)?;
+        Ok(true)
+    }
+
+    /// Writes the rollback journal of the file `now` at `path`, as `SQLite` does:
+    /// how many pages there are is in its header only when they are synced.
+    fn journal(
+        &self,
+        path: &Path,
+        name: &Path,
+        now: &[u8],
+        alive: &mut dyn FnMut() -> bool,
+    ) -> tc::Result<std::fs::File> {
+        use std::io::{Seek, SeekFrom, Write};
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        const SECTOR: usize = 512;
+        let size = page_size(now).ok_or_else(|| LimboError::Corrupt("no page size".into()))?;
+        let mode = std::fs::metadata(path).map_err(failed)?.mode();
+        step(alive)?;
+        let _ = std::fs::remove_file(name);
+        let mut journal = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode & 0o777)
+            .open(name)
+            .map_err(failed)?;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |t| t.subsec_nanos());
+        let short = |n: usize| u32::try_from(n).unwrap_or(0).to_be_bytes();
+        let count = now.len() / size;
+        let mut out = JOURNAL_MAGIC.to_vec();
+        for field in [
+            [0; 4],
+            nonce.to_be_bytes(),
+            short(count),
+            short(SECTOR),
+            short(size),
+        ] {
+            out.extend_from_slice(&field);
+        }
+        out.resize(SECTOR, 0);
+        for (n, page) in now.chunks_exact(size).enumerate() {
+            out.extend_from_slice(&short(n + 1));
+            out.extend_from_slice(page);
+            out.extend_from_slice(&page_sum(page, nonce).to_be_bytes());
+            if out.len() > 1 << 20 {
+                step(alive)?;
+                journal.write_all(&out).map_err(failed)?;
+                out.clear();
+            }
+        }
+        step(alive)?;
+        journal.write_all(&out).map_err(failed)?;
+        let sync = |f: &std::fs::File| if self.sync { f.sync_all() } else { Ok(()) };
+        step(alive)?;
+        sync(&journal).map_err(failed)?;
+        // Its name too. As in `unixSync()`, not every system can.
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::File::open(dir).and_then(|d| sync(&d));
+        }
+        step(alive)?;
+        journal
+            .seek(SeekFrom::Start(8))
+            .and_then(|_| journal.write_all(&short(count)))
+            .and_then(|()| sync(&journal))
+            .map_err(failed)?;
+        Ok(journal)
+    }
+
+    /// Writes the new file, whose old pages the journal has.
+    fn replace(&self, file: &dyn File, alive: &mut dyn FnMut() -> bool) -> tc::Result<()> {
+        const PART: usize = 1 << 20;
+        for (n, part) in self.new.chunks(PART).enumerate() {
+            step(alive)?;
+            write_at(file, (n * PART) as u64, part.to_vec())?;
+        }
+        if self.new.len() < self.old.len() {
+            step(alive)?;
+            let end = Completion::new_trunc(|_| {});
+            finished(&file.truncate(self.new.len() as u64, end)?)?;
+        }
+        step(alive)?;
+        if self.sync {
+            sync_now(file)?;
+        }
+        Ok(())
+    }
+}
+
+fn failed(e: impl std::fmt::Display) -> LimboError {
+    LimboError::InternalError(e.to_string())
+}
+
+/// An error when the process is not `alive` any more ([`Exchange::write_while`]).
+fn step(alive: &mut dyn FnMut() -> bool) -> tc::Result<()> {
+    if alive() {
+        Ok(())
+    } else {
+        Err(LimboError::InternalError("the process has ended".into()))
+    }
+}
+
+/// `pager_cksum()`
+fn page_sum(page: &[u8], nonce: u32) -> u32 {
+    (1..page.len().div_ceil(200))
+        .map(|i| u32::from(page[page.len() - 200 * i]))
+        .fold(nonce, u32::wrapping_add)
 }
 
 /// Whether the database file at `path` has a log with something in it.
@@ -963,7 +1167,8 @@ impl IO for DiskIo {
                 None => Ok(Arc::new(RawTextReadFile(inner))),
             };
         }
-        self.state.opened(&inner, path)?;
+        self.state
+            .opened(&inner, path, !flags.contains(OpenFlags::NoLock))?;
         Ok(Arc::new(DbFile {
             inner,
             data: data_of(path),
