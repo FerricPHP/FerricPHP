@@ -1,0 +1,30 @@
+// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+//! PHP code that runs in the middle of an operation (a callback, a stream
+//! wrapper's method, `__toString()`, a class loader, an error handler), makes
+//! another one of the same kind, or suspends its fiber there while others
+//! begin and end theirs in any order. Each operation goes on with its own
+//! state. The `.out` files are PHP 8.5's output, but for `links.out` and
+//! `error_modes.out` (see there).
+
+use std::path::Path;
+use std::process::Command;
+
+fn compare(name: &str) {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/calls_in_progress");
+    let out = Command::new(env!("CARGO_BIN_EXE_php"))
+        .arg("-n")
+        .arg(here.join(format!("{name}.php")))
+        .output()
+        .expect("run the CLI");
+    let expected = std::fs::read_to_string(here.join(format!("{name}.out"))).expect("C's output");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{out:?}");
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// The callback of a function defined with `createFunction()` suspends: the
+/// queries of the other fibers are not its call.
+#[test]
+fn sqlite_functions_suspend_their_query() {
+    compare("sqlite");
+}

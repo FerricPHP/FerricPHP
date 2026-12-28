@@ -32,6 +32,7 @@ use crate::dialect::Opens;
 use crate::disk::{self, DiskIo, FileState, DB_MAGIC};
 use crate::host::Cx;
 use crate::{collations, dialect, explain, joins, messages, pragmas, rewrite, sorter, texts};
+use php_runtime::fiber_local::FiberLocal;
 use php_runtime::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -127,8 +128,10 @@ pub(crate) const SQLITE_IGNORE: i32 = 2;
 const SQLITE_MAX_LENGTH: usize = 1_000_000_000;
 
 thread_local! {
-    /// The stack of active call contexts (innermost last).
-    static SCOPES: RefCell<Vec<*mut Cx<'static>>> = const { RefCell::new(Vec::new()) };
+    /// The active call contexts of each fiber (innermost last): a callback
+    /// that suspends its fiber leaves the call it belongs to unfinished
+    /// while others begin and end.
+    static SCOPES: FiberLocal<Vec<*mut Cx<'static>>> = const { FiberLocal::new(Vec::new()) };
     /// Alive until thread-local teardown reaches it; see [`engine_tls_alive`].
     static ENGINE_TLS_MARK: TlsMark = const { TlsMark };
     /// This thread's connections to file databases ([`checkpoint_open_files`]).
@@ -170,7 +173,7 @@ pub(crate) fn enter<R>(cx: &mut Cx<'_>, f: impl FnOnce() -> R) -> R {
     impl Drop for Pop {
         fn drop(&mut self) {
             SCOPES.with(|s| {
-                s.borrow_mut().pop();
+                s.get().borrow_mut().pop();
             });
         }
     }
@@ -178,7 +181,7 @@ pub(crate) fn enter<R>(cx: &mut Cx<'_>, f: impl FnOnce() -> R) -> R {
     // Only the lifetime parameter is erased; the pointer is removed from the
     // stack (by `Pop`) before `cx`'s borrow ends.
     let raw = raw.cast::<Cx<'static>>();
-    SCOPES.with(|s| s.borrow_mut().push(raw));
+    SCOPES.with(|s| s.get().borrow_mut().push(raw));
     let _pop = Pop;
     f()
 }
@@ -186,7 +189,7 @@ pub(crate) fn enter<R>(cx: &mut Cx<'_>, f: impl FnOnce() -> R) -> R {
 /// Gives a callback handler access to the innermost call context (`None` when
 /// a callback runs outside any [`enter`], e.g. from a destructor).
 pub(crate) fn with_scope<R>(f: impl for<'s, 'h> FnOnce(Option<&'s mut Cx<'h>>) -> R) -> R {
-    let top = SCOPES.with(|s| s.borrow().last().copied());
+    let top = SCOPES.with(|s| s.get().borrow().last().copied());
     match top {
         // SAFETY: the pointer was pushed by `enter` from a live `&mut Cx`
         // whose borrow outlives the `enter` call, and it is popped before
@@ -194,7 +197,8 @@ pub(crate) fn with_scope<R>(f: impl for<'s, 'h> FnOnce(Option<&'s mut Cx<'h>>) -
         // (it is mutably borrowed by `enter`), so this is the only live
         // access path while the engine runs the callback. Nested `enter`
         // calls push reborrows derived from this reference and pop them
-        // before control returns here.
+        // before control returns here; those of other fibers are on stacks
+        // of their own (`FiberLocal`).
         Some(raw) => f(Some(unsafe { &mut *raw })),
         None => f(None),
     }

@@ -37,6 +37,7 @@ pub mod array;
 pub mod convert;
 pub mod dump;
 pub mod error;
+pub mod fiber_local;
 pub mod float;
 pub mod hint;
 pub mod message;

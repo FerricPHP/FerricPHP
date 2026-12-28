@@ -83,6 +83,9 @@ pub struct FiberData {
     pub destroyed: bool,
     /// The native stack (from `start()` until the fiber terminates).
     co: Option<Rc<Coroutine>>,
+    /// Its number, for what libraries keep of the calls under way on it
+    /// ([`php_runtime::fiber_local`]).
+    stack: u64,
     /// Switches back to the resumer (valid while `co` lives).
     suspender: Option<Suspender>,
     /// The fiber's frames while it is suspended, in their boxes
@@ -329,6 +332,7 @@ impl FiberData {
             bailout: false,
             destroyed: false,
             co: None,
+            stack: 0,
             suspender: None,
             frames: Vec::new(),
             base: 0,
@@ -579,7 +583,7 @@ impl Vm {
             let to = context_of(fiber, Some(from.id));
             self.observer_fiber_switch(&from, &to);
         }
-        let Some((co, base, frames, depth, er, nested, fiber_vm_stack)) = with(fiber, |d| {
+        let Some((co, stack, base, frames, depth, er, nested, fiber_vm_stack)) = with(fiber, |d| {
             d.state = FiberState::Running;
             d.transfer = Some(input);
             let fiber_vm_stack: *mut crate::vm_stack::VmStack =
@@ -590,6 +594,7 @@ impl Vm {
                 });
             (
                 d.co.clone(),
+                d.stack,
                 d.base,
                 std::mem::take(&mut d.frames),
                 d.depth,
@@ -698,7 +703,9 @@ impl Vm {
         // The include being set up, likewise.
         let resumer_setup = std::mem::replace(&mut self.include_setup, fiber_setup);
         let resumer_including = std::mem::replace(&mut self.including, fiber_including);
+        let resumer_stack = php_runtime::fiber_local::set_current(stack);
         let finished = co.resume();
+        php_runtime::fiber_local::set_current(resumer_stack);
         // Suspended or finished: `stack_bottom->prev_execute_data = NULL`.
         if let Some(b) = bottom {
             // SAFETY: as above.
@@ -851,6 +858,7 @@ impl Vm {
                 };
                 with(fiber, |d| {
                     d.co = Some(Rc::new(co));
+                    d.stack = php_runtime::fiber_local::new_stack();
                     d.base = base;
                     d.depth = MAX_DEPTH - budget;
                     d.error_reporting = er;

@@ -47,6 +47,7 @@ mod php_cli_tests {
     mod call_shapes;
     mod callback_names;
     mod calling_protocol;
+    mod calls_in_progress;
     mod casts_and_static_calls;
     mod catch_alias;
     mod catch_class_alias;
