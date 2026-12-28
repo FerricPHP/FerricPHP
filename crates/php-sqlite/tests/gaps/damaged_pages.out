@@ -1,0 +1,97 @@
+ff
+  one row: SQLite3Exception 11 Unable to execute statement: database disk image is malformed
+  by the index: SQLite3Exception 11 Unable to execute statement: database disk image is malformed
+  without rowid: SQLite3Exception 11 Unable to execute statement: database disk image is malformed
+  the schema: 2
+  close: true
+  all rows: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  insert: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  begin: true
+  update: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  delete: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  commit: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  made again: true
+  read: 3
+  check: "ok"
+zeroes
+  one row: SQLite3Exception 11 Unable to execute statement: database disk image is malformed
+  by the index: SQLite3Exception 11 Unable to execute statement: database disk image is malformed
+  without rowid: SQLite3Exception 11 Unable to execute statement: database disk image is malformed
+  the schema: 2
+  close: true
+  all rows: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  insert: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  begin: true
+  update: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  delete: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  commit: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  made again: true
+  read: 3
+  check: "ok"
+text
+  one row: SQLite3Exception 11 Unable to execute statement: database disk image is malformed
+  by the index: SQLite3Exception 11 Unable to execute statement: database disk image is malformed
+  without rowid: SQLite3Exception 11 Unable to execute statement: database disk image is malformed
+  the schema: 2
+  close: true
+  all rows: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  insert: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  begin: true
+  update: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  delete: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  commit: PDOException 11 SQLSTATE[HY000]: General error: 11 database disk image is malformed
+  made again: true
+  read: 3
+  check: "ok"
+the rows of another table are still read
+  w: SQLite3Exception 11 Unable to execute statement: database disk image is malformed
+  t: 400
+SELECT sum(v) FROM w, COMMIT
+  begin: true
+  w: SQLite3Exception 11 Unable to execute statement: database disk image is malformed
+  insert: SQLite3Exception 11 database disk image is malformed
+  end: SQLite3Exception 11 database disk image is malformed
+  t: 400
+  alone: true
+SELECT sum(v) FROM w, ROLLBACK
+  begin: true
+  w: SQLite3Exception 11 Unable to execute statement: database disk image is malformed
+  insert: SQLite3Exception 11 database disk image is malformed
+  end: true
+  t: 401
+  alone: true
+UPDATE w SET v = v + 1, COMMIT
+  begin: true
+  w: SQLite3Exception 11 database disk image is malformed
+  insert: SQLite3Exception 11 database disk image is malformed
+  end: SQLite3Exception 11 database disk image is malformed
+  t: 402
+  alone: true
+UPDATE w SET v = v + 1, ROLLBACK
+  begin: true
+  w: SQLite3Exception 11 database disk image is malformed
+  insert: SQLite3Exception 11 database disk image is malformed
+  end: true
+  t: 403
+  alone: true
+INSERT INTO w VALUES('key0', 0), COMMIT
+  begin: true
+  w: SQLite3Exception 11 database disk image is malformed
+  insert: SQLite3Exception 11 database disk image is malformed
+  end: SQLite3Exception 11 database disk image is malformed
+  t: 404
+  alone: true
+INSERT INTO w VALUES('key0', 0), ROLLBACK
+  begin: true
+  w: SQLite3Exception 11 database disk image is malformed
+  insert: SQLite3Exception 11 database disk image is malformed
+  end: true
+  t: 405
+  alone: true
+  t: 406
+other connections
+  w: SQLite3Exception 11 database disk image is malformed
+  second: true
+  w of the second: SQLite3Exception 11 Unable to execute statement: database disk image is malformed
+  first: true
+  t: 408

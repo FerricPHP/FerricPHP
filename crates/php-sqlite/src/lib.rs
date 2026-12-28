@@ -48,6 +48,7 @@ mod ffi;
 pub mod host;
 mod joins;
 mod messages;
+mod panics;
 pub mod pdo;
 mod pragmas;
 mod rawtext;
