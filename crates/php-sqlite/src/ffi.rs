@@ -34,18 +34,18 @@ use crate::host::Cx;
 use crate::{dialect, explain, messages, pragmas, rewrite, sorter, texts};
 use php_runtime::Value;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_int;
 use std::fmt::Write as _;
 use std::num::NonZero;
-use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use turso_core as tc;
 use turso_core::types::IOResultOr;
-use turso_core::{IOResult, LimboError, Numeric};
+use turso_core::{IOResult, LimboError, Numeric, IO as _};
 
 /// `SQLITE_OK`.
 pub(crate) const SQLITE_OK: i32 = 0;
@@ -336,7 +336,12 @@ pub(crate) fn step_blocking(stmt: &mut tc::Statement) -> Result<bool, LimboError
             tc::StepResult::Done => return Ok(false),
             tc::StepResult::Interrupt => return Err(LimboError::Interrupt),
             tc::StepResult::Busy => return Err(LimboError::Busy),
-            tc::StepResult::IO | tc::StepResult::Yield | tc::StepResult::Sleep { .. } => {
+            tc::StepResult::Sleep { duration } => {
+                if !duration.is_zero() {
+                    std::thread::sleep(duration);
+                }
+            }
+            tc::StepResult::IO | tc::StepResult::Yield => {
                 stmt._io().step()?;
             }
         }
@@ -393,6 +398,23 @@ fn starts_with_keyword(sql: &[u8], kw: &[u8]) -> bool {
 /// Whether `sql` starts with `BEGIN EXCLUSIVE`.
 fn is_begin_exclusive(sql: &[u8]) -> bool {
     after_keyword(sql, b"begin").is_some_and(|rest| starts_with_keyword(rest, b"exclusive"))
+}
+
+/// Whether `sql` starts with `BEGIN IMMEDIATE`.
+fn is_begin_immediate(sql: &[u8]) -> bool {
+    after_keyword(sql, b"begin").is_some_and(|rest| starts_with_keyword(rest, b"immediate"))
+}
+
+/// Whether `sql` starts with `BEGIN`.
+fn is_begin_tx(sql: &[u8]) -> bool {
+    starts_with_keyword(sql, b"begin")
+}
+
+/// Whether `sql` ends a transaction (`COMMIT`, `END`, `ROLLBACK`).
+fn is_end_tx(sql: &[u8]) -> bool {
+    starts_with_keyword(sql, b"commit")
+        || starts_with_keyword(sql, b"end")
+        || starts_with_keyword(sql, b"rollback")
 }
 
 /// Tracks which connection currently holds a `BEGIN EXCLUSIVE` transaction on
@@ -1325,6 +1347,24 @@ pub(crate) struct Connection {
     writable_schema: Cell<bool>,
     /// `sqlite3_changes()` after [`Connection::delete_schema`].
     changed: Cell<Option<i64>>,
+    /// Configured `sqlite3_busy_timeout` duration in milliseconds.
+    busy_ms: Cell<u64>,
+    /// Separate descriptor on `file` for cross-process `BEGIN EXCLUSIVE` byte locks.
+    lock_fd: RefCell<Option<Arc<dyn tc::io::File>>>,
+    /// Whether this connection currently holds the `BEGIN EXCLUSIVE` lock.
+    holds_exclusive: Cell<bool>,
+    /// Whether this connection currently holds an explicit-transaction rollback read lock.
+    holds_tx_read: Cell<bool>,
+    /// `PRAGMA data_version` value for this connection (starts at 1).
+    data_version: Cell<u64>,
+    /// Last `(in-process write_seq, on-disk change counter)` observed by this connection.
+    seen_version: Cell<(u64, u32)>,
+    /// `(st_dev, st_ino)` captured when `file` was opened, to detect unlinked files.
+    opened_id: Option<(u64, u64)>,
+    /// Attached schema aliases opened with `mode=ro` (lowercase).
+    readonly_attached: RefCell<HashSet<String>>,
+    /// Whether this connection was opened read-only (including read-only directory fallback).
+    is_readonly: Cell<bool>,
 }
 
 /// What a statement does to the schema beside what the engine does.
@@ -1417,6 +1457,14 @@ impl compat::Settings for Connection {
 
     fn checks_ignored(&self) -> bool {
         self.engine().is_some_and(|c| c.check_constraints_ignored())
+    }
+
+    fn data_version(&self) -> i64 {
+        self.current_data_version()
+    }
+
+    fn multiprocess_file(&self) -> bool {
+        self.kind == DbKind::File
     }
 
     fn set_case_sensitive_like(&self, on: bool) {
@@ -1549,12 +1597,61 @@ enum DbKind {
 struct OpenFile {
     /// The canonical path.
     path: PathBuf,
+    /// Shared-WAL coordination file in temp space (cached at open so it can
+    /// still be cleaned up if the database file is unlinked while open).
+    tshm: Option<PathBuf>,
     /// Its connections in this process.
     conns: usize,
     /// Whether it is in WAL mode.
     wal: bool,
     /// What its files are to the engine.
     state: Arc<FileState>,
+    /// Monotonic counter incremented when any connection in this process commits a write.
+    write_seq: u64,
+    /// Connection address holding `BEGIN EXCLUSIVE` in this process, if any.
+    exclusive_owner: Option<usize>,
+    /// Connections in this process holding an active non-WAL read lock (`conn_id -> refcount`).
+    rollback_readers: HashMap<usize, usize>,
+}
+
+/// Byte offset on the coordination file used for cross-process `BEGIN EXCLUSIVE`
+/// locking (`SQLite`'s canonical `PENDING_BYTE`, never holding database data).
+const EXCLUSIVE_LOCK_OFFSET: u64 = 0x4000_0000;
+
+fn shared_wal_lock_kind() -> tc::io::SharedWalLockKind {
+    if cfg!(target_os = "linux") {
+        tc::io::SharedWalLockKind::LinuxOfd
+    } else {
+        tc::io::SharedWalLockKind::ProcessScopedFcntl
+    }
+}
+
+/// Whether another process holds the shared lifetime lock on the `.tshm` file.
+fn other_process_open(path: &Path) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let Some(tshm) = disk::tshm_path(path) else {
+        return false;
+    };
+    if !tshm.exists() {
+        return false;
+    }
+    let Ok(io) = tc::PlatformIO::new() else {
+        return false;
+    };
+    let Ok(f) = io.open_file(&tshm.to_string_lossy(), tc::OpenFlags::NoLock, false) else {
+        return false;
+    };
+    let kind = shared_wal_lock_kind();
+    match f.shared_wal_try_lock_byte(0, true, kind) {
+        Ok(true) => {
+            let _ = f.shared_wal_unlock_byte(0, kind);
+            false
+        }
+        Ok(false) => true,
+        Err(_) => false,
+    }
 }
 
 /// The file databases open in this process (the engine shares one database
@@ -1614,33 +1711,62 @@ fn checkpoint_truncate(conn: &Arc<tc::Connection>) {
 /// 18 and 19). A log the engine did not empty keeps its frames and the
 /// file stays in WAL mode, as after a crash. A file nothing was written to is
 /// left alone.
-fn finish_file(path: &Path, wal: bool, state: &FileState) {
-    if !state.touched() {
-        return;
-    }
+fn finish_file(path: &Path, wal: bool, state: &FileState, cached_tshm: Option<&Path>) {
+    let tshm = cached_tshm
+        .map(Path::to_path_buf)
+        .or_else(|| disk::tshm_path(path));
+    // Acquire an exclusive lock on byte 0 of the `.tshm` file before removing
+    // sidecar files or rewriting the database header. If another process still
+    // holds the shared lifetime lock, leave all shared files untouched for it.
+    let tshm_guard = if let Some(tshm_path) = tshm.as_deref().filter(|p| p.exists()) {
+        let Ok(io) = tc::PlatformIO::new() else {
+            return;
+        };
+        let Ok(f) = io.open_file(&tshm_path.to_string_lossy(), tc::OpenFlags::NoLock, false) else {
+            return;
+        };
+        let kind = shared_wal_lock_kind();
+        match f.shared_wal_try_lock_byte(0, true, kind) {
+            Ok(true) => Some((f, kind)),
+            _ => return,
+        }
+    } else {
+        None
+    };
+
+    let mut clean_tshm = true;
     let log = sibling(path, "-wal");
-    let emptied = match std::fs::metadata(&log) {
-        Ok(m) => m.len() == 0 && std::fs::remove_file(&log).is_ok(),
-        Err(_) => true,
-    };
-    if !emptied {
-        return;
+    if state.touched() || tshm_guard.is_some() {
+        let emptied = match std::fs::metadata(&log) {
+            Ok(m) => m.len() == 0 && std::fs::remove_file(&log).is_ok(),
+            Err(_) => true,
+        };
+        if !emptied {
+            clean_tshm = false;
+        } else if state.touched() {
+            let _ = std::fs::remove_file(sibling(path, "-shm"));
+            if let Ok(f) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+            {
+                let mut h = [0u8; 100];
+                if f.read_exact_at(&mut h, 0).is_ok() && h.starts_with(DB_MAGIC) {
+                    let len = f.metadata().map_or(0, |m| m.len());
+                    if sqlite_header(&mut h, wal, len, state.written()) {
+                        let _ = f.write_all_at(&h, 0);
+                    }
+                }
+            }
+        }
     }
-    let _ = std::fs::remove_file(sibling(path, "-shm"));
-    let Ok(f) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-    else {
-        return;
-    };
-    let mut h = [0u8; 100];
-    if f.read_exact_at(&mut h, 0).is_err() || !h.starts_with(DB_MAGIC) {
-        return;
+    if clean_tshm && tshm_guard.is_some() {
+        if let Some(tshm_path) = &tshm {
+            let _ = std::fs::remove_file(tshm_path);
+        }
     }
-    let len = f.metadata().map_or(0, |m| m.len());
-    if sqlite_header(&mut h, wal, len, state.written()) {
-        let _ = f.write_all_at(&h, 0);
+    if let Some((f, kind)) = tshm_guard {
+        let _ = f.shared_wal_unlock_byte(0, kind);
     }
 }
 
@@ -1916,31 +2042,90 @@ fn recover_log(path: &str) -> bool {
     conn.is_ok()
 }
 
+fn is_permission_denied(e: &LimboError) -> bool {
+    matches!(
+        e,
+        LimboError::CompletionError(tc::CompletionError::IOError(
+            std::io::ErrorKind::PermissionDenied,
+            _,
+        ))
+    )
+}
+
+/// Whether the directory containing `path` is writable by the current user
+/// (SQLite opens an existing database file read-only when its directory
+/// forbids creating a journal/WAL file).
+fn parent_dir_writable(path: &Path) -> bool {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let Ok(meta) = std::fs::metadata(dir) else {
+        return true;
+    };
+    let mode = meta.mode();
+    let self_meta = std::fs::metadata("/proc/self").ok();
+    if let Some(me) = self_meta {
+        let uid = me.uid();
+        if uid == 0 {
+            return true;
+        }
+        if uid == meta.uid() {
+            return mode & 0o200 != 0;
+        }
+        if me.gid() == meta.gid() {
+            return mode & 0o020 != 0;
+        }
+        return mode & 0o002 != 0;
+    }
+    !meta.permissions().readonly()
+}
+
+fn remove_unused_tshm(tshm: &Path) {
+    if !tshm.exists() {
+        return;
+    }
+    let Ok(io) = tc::PlatformIO::new() else {
+        return;
+    };
+    let Ok(f) = io.open_file(&tshm.to_string_lossy(), tc::OpenFlags::NoLock, false) else {
+        return;
+    };
+    let kind = shared_wal_lock_kind();
+    if let Ok(true) = f.shared_wal_try_lock_byte(0, true, kind) {
+        let _ = std::fs::remove_file(tshm);
+        let _ = f.shared_wal_unlock_byte(0, kind);
+    }
+}
+
 /// The engine database `sqlite3_open_v2()` opens for `target` (made
-/// read-only when its file is).
+/// read-only when its file or directory is).
 fn open_engine(
     target: &mut Target,
     flags: i32,
     state: &Arc<FileState>,
+    multiprocess: bool,
 ) -> Result<Arc<tc::Database>, OpenError> {
     let dialect: Arc<dyn tc::dialect::Dialect> = Arc::new(dialect::PhpDialect::new());
     if let Some(shared) = &target.shared {
         tc::Database::open_shared_memory(shared, dialect)
             .map_err(|_| OpenError::new(SQLITE_CANTOPEN))
     } else {
+        let mut exists = false;
         let io: Arc<dyn tc::IO> = if target.memory {
             Arc::new(tc::MemoryIO::new())
         } else {
-            let exists = std::path::Path::new(&target.path).exists();
+            let db_path = Path::new(&target.path);
+            exists = db_path.exists();
             if !exists && (target.readonly || flags & SQLITE_OPEN_CREATE == 0) {
                 return Err(OpenError::new(SQLITE_CANTOPEN));
             }
-            if std::path::Path::new(&target.path).is_dir() {
+            if db_path.is_dir() {
                 return Err(OpenError::new(SQLITE_CANTOPEN));
             }
             let writable =
-                std::fs::metadata(&target.path).map_or(true, |m| !m.permissions().readonly());
-            if !writable {
+                std::fs::metadata(db_path).map_or(true, |m| !m.permissions().readonly());
+            if !writable || (exists && !parent_dir_writable(db_path)) {
                 target.readonly = true;
             }
             if !target.readonly {
@@ -1948,19 +2133,79 @@ fn open_engine(
             }
             Arc::new(DiskIo::new(&target.path, state).map_err(|_| OpenError::new(SQLITE_CANTOPEN))?)
         };
-        let open_flags = if target.readonly {
-            tc::OpenFlags::ReadOnly
-        } else {
-            tc::OpenFlags::Create
+        let tshm_file = (!target.memory && multiprocess)
+            .then(|| disk::tshm_path(Path::new(&target.path)))
+            .flatten();
+        let tshm_id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        let try_open = |readonly: bool, mp: bool| {
+            let before = tshm_file.as_deref().and_then(tshm_id);
+            let open_flags = if readonly {
+                tc::OpenFlags::ReadOnly
+            } else {
+                tc::OpenFlags::Create
+            };
+            let opened = tc::Database::open(
+                Arc::clone(&io),
+                &target.path,
+                compat::extend(tc::OpenOptions::new(Arc::clone(&dialect)))
+                    .flags(open_flags)
+                    .db_opts(database_opts().with_multiprocess_wal(mp)),
+            );
+            if opened.is_ok() && mp {
+                if let Some(tshm) = tshm_file.as_deref() {
+                    let after = tshm_id(tshm);
+                    if (!readonly && after.is_none()) || (before.is_some() && after != before) {
+                        // A racing closer unlinked our `.tshm` while we opened it; retry fresh.
+                        return Err(LimboError::Busy);
+                    }
+                }
+            }
+            opened
         };
-        tc::Database::open(
-            io,
-            &target.path,
-            compat::extend(tc::OpenOptions::new(dialect))
-                .flags(open_flags)
-                .db_opts(database_opts()),
-        )
-        .map_err(|e| match e {
+        let mut res = try_open(target.readonly, multiprocess);
+        if multiprocess {
+            // Two processes opening simultaneously can briefly collide on
+            // turso_core's transient legacy-WAL probe lock or `.tshm` cleanup;
+            // retry briefly before giving up.
+            let mut delay_ms = 1u64;
+            let mut waited_ms = 0u64;
+            while waited_ms < 250
+                && matches!(
+                    &res,
+                    Err(LimboError::LockingError(_) | LimboError::Busy)
+                )
+            {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                waited_ms += delay_ms;
+                delay_ms = (delay_ms * 2).min(25);
+                res = try_open(target.readonly, multiprocess);
+            }
+            if let Err(LimboError::InvalidArgument(_)) = &res {
+                // Fallback on filesystems (e.g. NFS/FUSE) that reject shared WAL coordination.
+                res = try_open(target.readonly, false);
+            }
+        }
+        if !target.memory && exists && !target.readonly {
+            if let Err(e) = &res {
+                if is_permission_denied(e) {
+                    // Existing file in a read-only directory: open read-only so reads succeed
+                    // and writes fail with SQLITE_READONLY (8) as SQLite does.
+                    target.readonly = true;
+                    res = try_open(true, multiprocess);
+                    if multiprocess {
+                        if let Err(LimboError::InvalidArgument(_)) = &res {
+                            res = try_open(true, false);
+                        }
+                    }
+                }
+            }
+        }
+        if res.is_err() {
+            if let Some(tshm) = tshm_file.as_deref() {
+                remove_unused_tshm(tshm);
+            }
+        }
+        res.map_err(|e| match e {
             LimboError::NotADB => OpenError::new(SQLITE_NOTADB),
             _ => OpenError::new(SQLITE_CANTOPEN),
         })
@@ -2010,7 +2255,7 @@ impl Connection {
         if open.is_none() && key.is_some() && !target.readonly && recover_log(&target.path) {
             state.touch();
         }
-        let db = open_engine(&mut target, flags, &state)?;
+        let db = open_engine(&mut target, flags, &state, kind == DbKind::File)?;
         let conn = db
             .connect(tc::ConnectOpts::new(tc::SessionRole::Superuser))
             .map_err(|_| OpenError::new(SQLITE_CANTOPEN))?;
@@ -2019,14 +2264,22 @@ impl Connection {
             // open read-write already; this connection refuses writes itself.
             conn.set_query_only(true);
         }
+        let mut init_seq = 1u64;
         if let (Some(k), Some(f)) = (&key, files.as_mut()) {
             match f.iter_mut().find(|o| &o.path == k) {
-                Some(o) => o.conns += 1,
+                Some(o) => {
+                    o.conns += 1;
+                    init_seq = o.write_seq;
+                }
                 None => f.push(OpenFile {
                     path: k.clone(),
+                    tshm: disk::tshm_path(k),
                     conns: 1,
                     wal,
                     state: Arc::clone(&state),
+                    write_seq: 1,
+                    exclusive_owner: None,
+                    rollback_readers: HashMap::new(),
                 }),
             }
         }
@@ -2034,6 +2287,11 @@ impl Connection {
         if let Some(k) = &key {
             match_log_mode(k);
         }
+        let opened_id = key
+            .as_deref()
+            .and_then(|k| std::fs::metadata(k).ok())
+            .map(|m| (m.dev(), m.ino()));
+        let init_counter = state.change_counter();
         let journal = match kind {
             DbKind::Memory => JOURNAL_MEMORY,
             DbKind::File if wal => JOURNAL_WAL,
@@ -2065,6 +2323,15 @@ impl Connection {
             synchronous: Cell::new(None),
             writable_schema: Cell::new(false),
             changed: Cell::new(None),
+            busy_ms: Cell::new(0),
+            lock_fd: RefCell::new(None),
+            holds_exclusive: Cell::new(false),
+            holds_tx_read: Cell::new(false),
+            data_version: Cell::new(1),
+            seen_version: Cell::new((init_seq, init_counter)),
+            opened_id,
+            readonly_attached: RefCell::default(),
+            is_readonly: Cell::new(target.readonly),
         });
         if c.file.is_some() {
             LIVE_FILES.with(|l| {
@@ -2140,6 +2407,337 @@ impl Connection {
         Ok(new)
     }
 
+    fn conn_id(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+
+    fn ensure_lock_fd(&self) -> Option<Arc<dyn tc::io::File>> {
+        if let Some(f) = self.lock_fd.borrow().as_ref() {
+            return Some(Arc::clone(f));
+        }
+        let key = self.file.as_deref()?;
+        // Lock on the relocated `.tshm` file at `EXCLUSIVE_LOCK_OFFSET` so we
+        // never collide with Turso's whole-file legacy-WAL probe on `key`.
+        let target = disk::tshm_path(key)
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| key.to_path_buf());
+        let io = tc::PlatformIO::new().ok()?;
+        let flags = if self.is_readonly.get() {
+            tc::OpenFlags::ReadOnly | tc::OpenFlags::NoLock
+        } else {
+            tc::OpenFlags::NoLock
+        };
+        let f = io
+            .open_file(&target.to_string_lossy(), flags, false)
+            .or_else(|_| {
+                io.open_file(
+                    &target.to_string_lossy(),
+                    tc::OpenFlags::ReadOnly | tc::OpenFlags::NoLock,
+                    false,
+                )
+            })
+            .ok()?;
+        *self.lock_fd.borrow_mut() = Some(Arc::clone(&f));
+        Some(f)
+    }
+
+    /// Whether the backing database file was removed or replaced by a different
+    /// inode since this connection opened it.
+    fn file_removed(&self) -> bool {
+        let (Some(key), Some((dev, ino))) = (self.file.as_deref(), self.opened_id) else {
+            return false;
+        };
+        match std::fs::metadata(key) {
+            Ok(m) => m.dev() != dev || m.ino() != ino,
+            Err(_) => true,
+        }
+    }
+
+    fn current_version_pair(&self) -> (u64, u32) {
+        let seq = self.file.as_deref().map_or(0, |key| {
+            open_files()
+                .iter()
+                .find(|o| o.path == key)
+                .map_or(0, |o| o.write_seq)
+        });
+        (seq, self.state.change_counter())
+    }
+
+    /// `PRAGMA data_version`: increments whenever another connection or process
+    /// has committed a change since the last observation.
+    fn current_data_version(&self) -> i64 {
+        let cur = self.current_version_pair();
+        if cur != self.seen_version.get() {
+            self.data_version.set(self.data_version.get() + 1);
+            self.seen_version.set(cur);
+        }
+        i64::try_from(self.data_version.get()).unwrap_or(1)
+    }
+
+    fn add_rollback_reader(&self) {
+        let Some(key) = self.file.as_deref() else {
+            return;
+        };
+        let me = self.conn_id();
+        let mut files = open_files();
+        if let Some(o) = files.iter_mut().find(|o| o.path == key) {
+            *o.rollback_readers.entry(me).or_insert(0) += 1;
+        }
+    }
+
+    fn remove_rollback_reader(&self) {
+        let Some(key) = self.file.as_deref() else {
+            return;
+        };
+        let me = self.conn_id();
+        let mut files = open_files();
+        if let Some(o) = files.iter_mut().find(|o| o.path == key) {
+            if let Some(n) = o.rollback_readers.get_mut(&me) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    o.rollback_readers.remove(&me);
+                }
+            }
+        }
+    }
+
+    fn other_rollback_reader(&self) -> bool {
+        let Some(key) = self.file.as_deref() else {
+            return false;
+        };
+        let me = self.conn_id();
+        let files = open_files();
+        files.iter().find(|o| o.path == key).is_some_and(|o| {
+            !o.wal && o.rollback_readers.keys().any(|&id| id != me)
+        })
+    }
+
+    fn release_locks(&self) {
+        if self.holds_exclusive.replace(false) {
+            if let Some(key) = self.file.as_deref() {
+                let me = self.conn_id();
+                let mut files = open_files();
+                if let Some(o) = files.iter_mut().find(|o| o.path == key) {
+                    if o.exclusive_owner == Some(me) {
+                        o.exclusive_owner = None;
+                    }
+                }
+            }
+            if let Some(f) = self.lock_fd.borrow().as_ref() {
+                let _ = f.shared_wal_unlock_byte(EXCLUSIVE_LOCK_OFFSET, shared_wal_lock_kind());
+            }
+        }
+        if self.holds_tx_read.replace(false) {
+            self.remove_rollback_reader();
+        }
+    }
+
+    fn retry_busy(&self, mut try_once: impl FnMut() -> bool) -> Result<(), (i32, Option<Vec<u8>>)> {
+        if try_once() {
+            return Ok(());
+        }
+        let max_ms = self.busy_ms.get();
+        if max_ms == 0 {
+            return Err((SQLITE_BUSY, None));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(max_ms);
+        let mut delay_ms = 1u64;
+        loop {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return Err((SQLITE_BUSY, None));
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            std::thread::sleep(remaining.min(std::time::Duration::from_millis(delay_ms)));
+            if try_once() {
+                return Ok(());
+            }
+            delay_ms = (delay_ms * 2).min(25);
+        }
+    }
+
+    fn acquire_exclusive(&self) -> Result<(), (i32, Option<Vec<u8>>)> {
+        if self.kind != DbKind::File || self.holds_exclusive.get() {
+            return Ok(());
+        }
+        let Some(key) = self.file.as_deref() else {
+            return Ok(());
+        };
+        let me = self.conn_id();
+        let lock_fd = self.ensure_lock_fd();
+        let kind = shared_wal_lock_kind();
+        self.retry_busy(|| {
+            let mut files = open_files();
+            let Some(o) = files.iter_mut().find(|o| o.path == key) else {
+                return true;
+            };
+            if o.exclusive_owner.is_some_and(|id| id != me) {
+                return false;
+            }
+            if !o.wal && o.rollback_readers.keys().any(|&id| id != me) {
+                return false;
+            }
+            if let Some(f) = lock_fd.as_ref() {
+                match f.shared_wal_try_lock_byte(EXCLUSIVE_LOCK_OFFSET, true, kind) {
+                    Ok(true) => {}
+                    Ok(false) => return false,
+                    Err(_) => {}
+                }
+            }
+            o.exclusive_owner = Some(me);
+            true
+        })?;
+        self.holds_exclusive.set(true);
+        Ok(())
+    }
+
+    fn check_not_exclusive(&self) -> Result<(), (i32, Option<Vec<u8>>)> {
+        if self.kind != DbKind::File || self.holds_exclusive.get() {
+            return Ok(());
+        }
+        let Some(key) = self.file.as_deref() else {
+            return Ok(());
+        };
+        let me = self.conn_id();
+        let lock_fd = self.ensure_lock_fd();
+        let kind = shared_wal_lock_kind();
+        self.retry_busy(|| {
+            let files = open_files();
+            if files
+                .iter()
+                .find(|o| o.path == key)
+                .is_some_and(|o| o.exclusive_owner.is_some_and(|id| id != me))
+            {
+                return false;
+            }
+            drop(files);
+            if let Some(f) = lock_fd.as_ref() {
+                match f.shared_wal_try_lock_byte(EXCLUSIVE_LOCK_OFFSET, false, kind) {
+                    Ok(true) => {
+                        let _ = f.shared_wal_unlock_byte(EXCLUSIVE_LOCK_OFFSET, kind);
+                    }
+                    Ok(false) => return false,
+                    Err(_) => {}
+                }
+            }
+            true
+        })
+    }
+
+    fn writes_readonly_attached(&self, sql: &[u8]) -> bool {
+        let ro = self.readonly_attached.borrow();
+        if ro.is_empty() {
+            return false;
+        }
+        use turso_core::ast::{Cmd, Stmt};
+        let Some(Ok(Cmd::Stmt(stmt))) = turso_parser::parser::Parser::new(sql).next() else {
+            return false;
+        };
+        let target = match &stmt {
+            Stmt::Insert { tbl_name, .. }
+            | Stmt::Delete { tbl_name, .. }
+            | Stmt::CreateTable { tbl_name, .. }
+            | Stmt::DropTable { tbl_name, .. } => Some(tbl_name),
+            Stmt::Update(u) => Some(&u.tbl_name),
+            Stmt::CreateIndex { idx_name, .. } | Stmt::DropIndex { idx_name, .. } => {
+                Some(idx_name)
+            }
+            Stmt::CreateView { view_name, .. } | Stmt::DropView { view_name, .. } => {
+                Some(view_name)
+            }
+            Stmt::CreateTrigger { trigger_name, .. } | Stmt::DropTrigger { trigger_name, .. } => {
+                Some(trigger_name)
+            }
+            Stmt::AlterTable(alter) => Some(&alter.name),
+            _ => None,
+        };
+        let Some(q) = target else {
+            return false;
+        };
+        if let Some(ns) = &q.namespace {
+            let ns = unquote(ns.as_str()).to_ascii_lowercase();
+            return ro.contains(&ns);
+        }
+        if let Some(conn) = self.engine() {
+            if let Some(found) = dialect::find(&conn, None, &unquote(q.name.as_str())) {
+                return ro.contains(&found.database.to_ascii_lowercase());
+            }
+        }
+        false
+    }
+
+    fn note_attach_or_detach(&self, sql: &[u8]) {
+        use turso_core::ast::{Cmd, Stmt};
+        if !starts_with_keyword(sql, b"attach") && !starts_with_keyword(sql, b"detach") {
+            return;
+        }
+        let Some(Ok(Cmd::Stmt(stmt))) = turso_parser::parser::Parser::new(sql).next() else {
+            return;
+        };
+        match stmt {
+            Stmt::Attach { expr, db_name, .. } => {
+                let Some(path) = name_argument(&expr) else {
+                    return;
+                };
+                let Some(alias) = name_argument(&db_name) else {
+                    return;
+                };
+                let ro = resolve_target(&path, SQLITE_OPEN_URI).is_ok_and(|t| t.readonly);
+                if ro {
+                    let mut set = self.readonly_attached.borrow_mut();
+                    set.insert(alias.to_ascii_lowercase());
+                    if let Some(plain) = self.rules.attached_as(&alias) {
+                        set.insert(plain.to_ascii_lowercase());
+                    }
+                }
+            }
+            Stmt::Detach { name } => {
+                if let Some(alias) = name_argument(&name) {
+                    let mut set = self.readonly_attached.borrow_mut();
+                    set.remove(&alias.to_ascii_lowercase());
+                    if let Some(plain) = self.rules.attached_as(&alias) {
+                        set.remove(&plain.to_ascii_lowercase());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Enforces `mode=ro` attached writes, unlinked-file writes, `BEGIN EXCLUSIVE`,
+    /// and rollback-mode reader-blocks-writer locks before stepping a statement.
+    fn check_access(
+        &self,
+        sql: &[u8],
+        is_readonly_stmt: bool,
+    ) -> Result<(), (i32, Option<Vec<u8>>)> {
+        let end_tx = is_end_tx(sql);
+        let begin_excl = is_begin_exclusive(sql);
+        let begin_imm = is_begin_immediate(sql);
+        if !is_readonly_stmt && !end_tx && self.writes_readonly_attached(sql) {
+            return Err((SQLITE_READONLY, None));
+        }
+        if self.kind != DbKind::File {
+            return Ok(());
+        }
+        if !is_readonly_stmt && !end_tx && !is_begin_tx(sql) && self.file_removed() {
+            return Err((SQLITE_READONLY, None));
+        }
+        if begin_excl {
+            return self.acquire_exclusive();
+        }
+        if !end_tx && !is_begin_tx(sql) {
+            self.check_not_exclusive()?;
+        } else if begin_imm {
+            self.check_not_exclusive()?;
+        }
+        let wants_write = (!is_readonly_stmt && !end_tx) || begin_imm;
+        if wants_write && self.journal.get() != JOURNAL_WAL && self.other_rollback_reader() {
+            self.retry_busy(|| !self.other_rollback_reader())?;
+        }
+        Ok(())
+    }
+
     /// Moves what is committed from the engine's log into the database file,
     /// where `SQLite` has it unless the database is in WAL mode: a copy of
     /// the file has every committed row, and one that is emptied while it
@@ -2151,21 +2749,32 @@ impl Connection {
                 clear_shared_exclusive(name, std::ptr::from_ref(self) as usize);
             }
         }
-        if !self.unsettled.get() || self.kind != DbKind::File {
-            return;
-        }
         let Some(conn) = self.engine() else {
+            self.release_locks();
             return;
         };
         if !conn.get_auto_commit() {
             return;
         }
-        self.unsettled.set(false);
-        if self.journal.get() == JOURNAL_WAL {
+        self.release_locks();
+        if !self.unsettled.get() || self.kind != DbKind::File {
             return;
         }
-        if let Ok(mut stmt) = conn.prepare("PRAGMA wal_checkpoint(PASSIVE)") {
-            while let Ok(true) = step_blocking(&mut stmt) {}
+        self.unsettled.set(false);
+        if self.journal.get() != JOURNAL_WAL {
+            if let Ok(mut stmt) = conn.prepare("PRAGMA wal_checkpoint(PASSIVE)") {
+                while let Ok(true) = step_blocking(&mut stmt) {}
+            }
+            self.state.refresh_version();
+        }
+        if let Some(key) = self.file.as_deref() {
+            let mut files = open_files();
+            if let Some(o) = files.iter_mut().find(|o| o.path == key) {
+                o.write_seq = o.write_seq.wrapping_add(1);
+                let seq = o.write_seq;
+                drop(files);
+                self.seen_version.set((seq, self.state.change_counter()));
+            }
         }
     }
 
@@ -2180,7 +2789,14 @@ impl Connection {
         if pager.wal_max_frame() != pager.wal_backfill_frame() || !self.state.replaced()? {
             return Ok(());
         }
-        checkpoint_truncate(conn);
+        if self.state.is_blank()
+            || self
+                .file
+                .as_deref()
+                .is_none_or(|p| !other_process_open(p))
+        {
+            checkpoint_truncate(conn);
+        }
         let open = LIVE_FILES.with(|l| {
             l.borrow()
                 .iter()
@@ -2319,6 +2935,8 @@ impl Connection {
     /// The last connection to a file database checkpoints it whole first and
     /// leaves it as `SQLite` does ([`finish_file`]).
     fn shut(&self) {
+        self.release_locks();
+        *self.lock_fd.borrow_mut() = None;
         if let Some(name) = &self.shared {
             clear_shared_exclusive(name, std::ptr::from_ref(self) as usize);
         }
@@ -2337,19 +2955,21 @@ impl Connection {
                     checkpoint_truncate(&conn);
                 }
                 let _ = conn.close();
-            }
-            // The engine still has the file open, and locked.
-            if let (Some(key), Some(o)) = (&self.file, &last) {
-                finish_file(key, o.wal, &o.state);
-            }
-            if alive {
                 drop(conn);
             } else {
                 std::mem::forget(conn);
             }
+            if let (Some(key), Some(o)) = (&self.file, &last) {
+                if alive {
+                    finish_file(key, o.wal, &o.state, o.tshm.as_deref());
+                }
+            }
             drop(files);
         }
         if let Some(p) = &self.temp_path {
+            if let Some(tshm) = disk::tshm_path(p) {
+                let _ = std::fs::remove_file(tshm);
+            }
             let _ = std::fs::remove_file(p);
             let _ = std::fs::remove_file(sibling(p, "-wal"));
         }
@@ -2455,6 +3075,15 @@ impl Connection {
                     return Err((rc, Some(msg)));
                 }
             };
+            let had_excl = self.holds_exclusive.get();
+            if let Err((rc, msg)) = self.check_access(text, stmt.get_program().is_readonly()) {
+                drop(stmt);
+                if let (Some(change), Some(begun)) = (&change, begun) {
+                    let _ = self.end_change(change, &begun, Err((rc, msg.clone())));
+                }
+                self.set_error(rc, msg);
+                return Err((rc, Some(self.errmsg())));
+            }
             let mut done = loop {
                 match step_blocking(&mut stmt) {
                     Ok(true) => {}
@@ -2463,6 +3092,9 @@ impl Connection {
             };
             if done.is_ok() {
                 self.ran(&stmt);
+                self.note_attach_or_detach(text);
+            } else if !had_excl && self.holds_exclusive.get() && self.get_autocommit() {
+                self.release_locks();
             }
             drop(stmt);
             if let (Some(change), Some(begun)) = (&change, begun) {
@@ -2478,6 +3110,15 @@ impl Connection {
                         set_shared_exclusive(name, std::ptr::from_ref(self) as usize);
                     }
                 }
+            }
+            if self.kind == DbKind::File
+                && !self.get_autocommit()
+                && !is_begin_tx(text)
+                && !is_end_tx(text)
+                && !self.holds_tx_read.get()
+            {
+                self.holds_tx_read.set(true);
+                self.add_rollback_reader();
             }
             self.settle();
             while rest.first().is_some_and(u8::is_ascii_whitespace) {
@@ -2664,6 +3305,7 @@ impl Connection {
             result: RefCell::new(LastError::default()),
             sort: RefCell::new(sort),
             buffered: RefCell::new(None),
+            holds_read: Cell::new(false),
         })
     }
 
@@ -2976,6 +3618,7 @@ impl Connection {
         } else {
             u64::try_from(ms).unwrap_or(0)
         };
+        self.busy_ms.set(ms);
         conn.set_busy_timeout(std::time::Duration::from_millis(ms));
         SQLITE_OK
     }
@@ -3314,19 +3957,109 @@ impl Connection {
         if in_memory {
             return Ok(());
         }
+        let Some(conn) = self.engine() else {
+            return Err((SQLITE_MISUSE, None));
+        };
+        if conn.get_query_only()
+            || (main && self.is_readonly.get())
+            || (!main && self.readonly_attached.borrow().contains(&name.to_ascii_lowercase()))
+        {
+            return Err((SQLITE_READONLY, None));
+        }
         let known = self.rules.attached_as(&name);
         let schema = compat::quoted(known.as_deref().unwrap_or(&name));
         let pages = self.pragma_value(&schema, "page_count");
         match pages.map_err(|e| self.error_in(e, sql))? {
-            0 => self
-                .write_first_page(&schema)
-                .map_err(|e| self.error_in(e, sql)),
+            0 => {
+                self.check_access(sql, false)?;
+                self.write_first_page(&schema)
+                    .map_err(|e| self.error_in(e, sql))
+            }
+            1 if !main => Ok(()),
+            _ if main && self.kind == DbKind::File => self.vacuum_multiprocess_main(),
             1 => Ok(()),
             _ if main => Ok(()),
             _ => refuse(format!(
                 "VACUUM is only supported for the main database; schema '{name}' is not supported yet"
             )),
         }
+    }
+
+    /// Runs `VACUUM` on a multiprocess-WAL file database via `VACUUM INTO` a
+    /// temporary file and copying the compacted image back in place.
+    fn vacuum_multiprocess_main(&self) -> Result<(), Failure> {
+        let Some(conn) = self.engine() else {
+            return Err((SQLITE_MISUSE, None));
+        };
+        if self.is_readonly.get() || conn.get_query_only() {
+            return Err((SQLITE_READONLY, None));
+        }
+        self.check_access(b"VACUUM", false)?;
+        // Verify we can acquire a write lock before doing any work (even if
+        // the database is already 1 page with no freelist) so contention
+        // reports SQLITE_BUSY like SQLite.
+        self.transaction("BEGIN IMMEDIATE")
+            .map_err(|e| self.error_in(e, b"VACUUM"))?;
+        let _ = self.transaction("ROLLBACK");
+        let Some(key) = self.file.as_deref() else {
+            return Ok(());
+        };
+        let freelist = self.pragma_value("\"main\"", "freelist_count").unwrap_or(0);
+        let pages = self.pragma_value("\"main\"", "page_count").unwrap_or(0);
+        if pages <= 1 && freelist == 0 {
+            return Ok(());
+        }
+        let tmp = temp_database_path();
+        let _ = std::fs::remove_file(&tmp);
+        let escaped = tmp.to_string_lossy().replace('\'', "''");
+        let into_sql = format!("VACUUM INTO '{escaped}'");
+        let run = (|| -> Result<(), LimboError> {
+            let mut stmt = conn.prepare(&into_sql)?;
+            while step_blocking(&mut stmt)? {}
+            Ok(())
+        })();
+        let clean_tmp = || {
+            if let Some(tshm) = disk::tshm_path(&tmp) {
+                let _ = std::fs::remove_file(tshm);
+            }
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(sibling(&tmp, "-wal"));
+        };
+        if let Err(e) = run {
+            clean_tmp();
+            return Err(self.error_in(e, b"VACUUM"));
+        }
+        let mut bytes = std::fs::read(&tmp)
+            .map_err(|_| (SQLITE_ERROR, Some(b"cannot read vacuum output".to_vec())))?;
+        clean_tmp();
+        if bytes.len() >= 100 && bytes.starts_with(DB_MAGIC) {
+            let wal_mode = self.journal.get() == JOURNAL_WAL;
+            bytes[18..20].fill(if wal_mode { 2 } else { 1 });
+            let counter = self.state.change_counter().wrapping_add(1);
+            bytes[24..28].copy_from_slice(&counter.to_be_bytes());
+            bytes[92..96].copy_from_slice(&counter.to_be_bytes());
+        }
+        checkpoint_truncate(&conn);
+        std::fs::write(key, &bytes)
+            .map_err(|_| (SQLITE_READONLY, None))?;
+        self.state.refresh_version();
+        let open: Vec<Rc<Connection>> = LIVE_FILES.with(|l| {
+            l.borrow()
+                .iter()
+                .filter_map(std::rc::Weak::upgrade)
+                .collect()
+        });
+        for c in open
+            .iter()
+            .filter(|c| c.file == self.file)
+            .filter_map(|c| c.engine())
+        {
+            c.get_pager().clear_page_cache(false);
+            c.get_pager().set_schema_cookie(None);
+        }
+        let _ = conn.maybe_reparse_schema();
+        self.unsettled.set(true);
+        Ok(())
     }
 
     /// The number a pragma of the database `schema` (in quotes) answers.
@@ -3727,6 +4460,8 @@ pub(crate) struct RawStatement {
     /// Materialized rows for the current execution (normalized `EXPLAIN` or
     /// custom-collation `ORDER BY`).
     buffered: RefCell<Option<BufferedRows>>,
+    /// Whether this statement currently holds a rollback-mode reader count on `conn`.
+    holds_read: Cell<bool>,
 }
 
 impl std::fmt::Debug for RawStatement {
@@ -3947,6 +4682,19 @@ impl RawStatement {
                 }
             }
         }
+        let had_excl = self.conn.holds_exclusive.get();
+        if self.state.get() == StepState::Ready {
+            if let Err((code, message)) = self
+                .conn
+                .check_access(self.text(), stmt.get_program().is_readonly())
+            {
+                if let (Some(change), Some(begun)) = (&self.change, begun) {
+                    let _ = self.conn.end_change(change, &begun, Err((code, message.clone())));
+                }
+                drop(guard);
+                return self.failed(code, message);
+            }
+        }
         let _busy = BusyGuard::new(&self.conn.busy);
         self.stepping.set(self.stepping.get() + 1);
         let query_mode = stmt.get_query_mode();
@@ -4022,6 +4770,11 @@ impl RawStatement {
         };
         self.stepping.set(self.stepping.get() - 1);
         self.conn.ran(stmt);
+        if res.is_ok() {
+            self.conn.note_attach_or_detach(self.text());
+        } else if !had_excl && self.conn.holds_exclusive.get() && self.conn.get_autocommit() {
+            self.conn.release_locks();
+        }
         let mut res = res.map_err(|e| self.conn.error_in(e, self.text()));
         if let (Some(change), Some(begun)) = (&self.change, begun) {
             if res.is_err() {
@@ -4031,6 +4784,9 @@ impl RawStatement {
         }
         drop(guard);
         if matches!(res, Ok(false)) {
+            if self.holds_read.replace(false) {
+                self.conn.remove_rollback_reader();
+            }
             if is_begin_exclusive(self.text()) {
                 if let Some(name) = &self.conn.shared {
                     if !self.conn.get_autocommit() {
@@ -4038,10 +4794,30 @@ impl RawStatement {
                     }
                 }
             }
+            if self.conn.kind == DbKind::File
+                && !self.conn.get_autocommit()
+                && !is_begin_tx(self.text())
+                && !is_end_tx(self.text())
+                && !self.conn.holds_tx_read.get()
+            {
+                self.conn.holds_tx_read.set(true);
+                self.conn.add_rollback_reader();
+            }
             self.conn.settle();
         }
         let rc = match res {
             Ok(true) => {
+                if self.conn.kind == DbKind::File && !self.holds_read.get() {
+                    self.holds_read.set(true);
+                    self.conn.add_rollback_reader();
+                }
+                if self.conn.kind == DbKind::File
+                    && !self.conn.get_autocommit()
+                    && !self.conn.holds_tx_read.get()
+                {
+                    self.conn.holds_tx_read.set(true);
+                    self.conn.add_rollback_reader();
+                }
                 self.state.set(StepState::Row);
                 self.conn.set_error(SQLITE_ROW, None);
                 SQLITE_ROW
@@ -4052,7 +4828,12 @@ impl RawStatement {
                 self.conn.set_error(SQLITE_DONE, None);
                 SQLITE_DONE
             }
-            Err((code, message)) => self.failed(code, message),
+            Err((code, message)) => {
+                if self.holds_read.replace(false) {
+                    self.conn.remove_rollback_reader();
+                }
+                self.failed(code, message)
+            }
         };
         if self.stepping.get() == 0 && self.finalize_pending.get() {
             self.finalize();
@@ -4094,6 +4875,9 @@ impl RawStatement {
         }
         let _busy = BusyGuard::new(&self.conn.busy);
         *self.buffered.borrow_mut() = None;
+        if self.holds_read.replace(false) {
+            self.conn.remove_rollback_reader();
+        }
         let Some(res) = self.with(tc::Statement::reset) else {
             return SQLITE_MISUSE;
         };
@@ -4121,6 +4905,9 @@ impl RawStatement {
         let stmt = guard.take();
         drop(guard);
         *self.buffered.borrow_mut() = None;
+        if self.holds_read.replace(false) {
+            self.conn.remove_rollback_reader();
+        }
         self.finalize_pending.set(false);
         if let Some(mut stmt) = stmt {
             let _busy = BusyGuard::new(&self.conn.busy);
@@ -4475,6 +5262,9 @@ impl RawStatement {
 
 impl Drop for RawStatement {
     fn drop(&mut self) {
+        if self.holds_read.replace(false) {
+            self.conn.remove_rollback_reader();
+        }
         if let Some(stmt) = self.stmt.get_mut().take() {
             if engine_tls_alive() {
                 drop(stmt);

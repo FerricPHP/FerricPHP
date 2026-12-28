@@ -56,9 +56,7 @@ gaps! {
     replace_fires_delete_triggers,
     case_sensitive_like,
     functions_replace_builtins,
-    #[ignore = "rows written to a removed file are lost without an error"]
     removed_file,
-    #[ignore = "mode=ro is ignored for a file that is open in the process"]
     attach_read_only,
     #[ignore = "auto_vacuum is off from the first write on"]
     auto_vacuum_kept,
@@ -68,23 +66,15 @@ gaps! {
     authorizer_schema,
 
     // Several connections and processes.
-    #[ignore = "transactions of one connection don't lock out the other"]
     transactions_lock,
-    #[ignore = "PRAGMA data_version has no answer"]
     data_version,
     #[ignore = "every journal mode but WAL keeps a -wal file"]
     journal_files,
-    #[ignore = "a transaction in a directory without write access fails"]
     read_only_directory,
-    #[ignore = "one process at a time can open a file"]
     process_reads_open_file,
-    #[ignore = "one process at a time can open a file"]
     process_locked_out,
-    #[ignore = "one process at a time can open a file"]
     process_waits,
-    #[ignore = "one process at a time can open a file"]
     process_changes_schema,
-    #[ignore = "one process at a time can open a file"]
     process_in_wal_mode,
 
     // SQL.

@@ -45,7 +45,6 @@ applications! {
     copy_of_open_file,
     emptied_file,
     emptied_file_used_on,
-    #[ignore = "the engine lets one process open a file (turso#1853)"]
     two_processes,
     schema_argument,
     schema_text,

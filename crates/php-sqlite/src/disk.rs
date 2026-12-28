@@ -25,7 +25,8 @@
 //!   it, is read again from the next statement on ([`FileState::replaced`]).
 
 use crate::ffi::{match_log_mode, sibling};
-use std::path::Path;
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use turso_core as tc;
@@ -268,6 +269,34 @@ impl FileState {
         self.written.load(Ordering::Relaxed)
     }
 
+    pub fn is_blank(&self) -> bool {
+        self.blank.load(Ordering::Relaxed)
+    }
+
+    /// Reads the current on-disk change counter (header bytes 24..28), or 0 if
+    /// unreadable. Used by `PRAGMA data_version` to detect cross-process writes.
+    pub fn change_counter(&self) -> u32 {
+        let Some(db) = self.file() else {
+            return 0;
+        };
+        read_at(&*db, 24, 4)
+            .ok()
+            .filter(|b| b.len() == 4)
+            .map_or(0, |b| number(&b, 0))
+    }
+
+    /// Updates our cached version snapshot from the current file header (used
+    /// after our own checkpoint so we don't mistake our own write for another
+    /// process replacing the file).
+    pub fn refresh_version(&self) {
+        let Some(db) = self.file() else {
+            return;
+        };
+        if let Ok(now) = read_at(&*db, 0, 100) {
+            *lock(&self.version) = version_of(&now);
+        }
+    }
+
     /// What `PRAGMA auto_vacuum` answers.
     pub fn auto_vacuum(&self) -> u8 {
         lock(&self.map).as_ref().map_or(0, |m| m.mode)
@@ -385,6 +414,12 @@ impl FileState {
             map.apply(pos, bytes);
         }
         if pos == 0 && bytes.len() >= 44 && bytes.starts_with(DB_MAGIC) {
+            let disk_counter = number(bytes, 24);
+            let mut counter = lock(&self.counter);
+            if counter.is_some_and(|c| disk_counter > c) {
+                *counter = Some(disk_counter);
+            }
+            drop(counter);
             let cookie = self.cookie.load(Ordering::Relaxed);
             if number(bytes, 40) < cookie {
                 bytes[40..44].copy_from_slice(&cookie.to_be_bytes());
@@ -411,7 +446,9 @@ impl FileState {
             bytes[18..20].copy_from_slice(&[1, 1]);
         }
         if let Some(counter) = *lock(&self.counter) {
-            bytes[24..28].copy_from_slice(&counter.to_be_bytes());
+            if counter > number(&bytes, 24) {
+                bytes[24..28].copy_from_slice(&counter.to_be_bytes());
+            }
         }
         *lock(&self.version) = version_of(&bytes);
         Arc::new(Buffer::new(bytes))
@@ -562,21 +599,62 @@ pub(crate) fn needs_recovery(path: &Path) -> bool {
         && PointerMap::of(&header, 0).is_some()
 }
 
+/// Deterministic path for the engine's shared-WAL coordination file (`.tshm`),
+/// kept in temp space and keyed by the database file's `(st_dev, st_ino)` so
+/// no `-tshm` sidecar is ever created alongside the database file while all
+/// processes opening the same inode share the same coordination file.
+pub(crate) fn tshm_path(db_path: &Path) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(db_path).ok()?;
+        let tmp = Path::new("/tmp");
+        let base = if tmp.is_dir() {
+            tmp.to_path_buf()
+        } else {
+            std::env::temp_dir()
+        };
+        Some(base.join(format!("ferricphp-sqlite-{}-{}.tshm", meta.dev(), meta.ino())))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(sibling(db_path, "-tshm"))
+    }
+}
+
 /// The platform's files, with the database at `path` and its log as the
 /// module says.
 pub(crate) struct DiskIo {
     inner: Arc<tc::PlatformIO>,
     path: String,
+    tshm: Option<String>,
     state: Arc<FileState>,
 }
 
 impl DiskIo {
     pub fn new(path: &str, state: &Arc<FileState>) -> tc::Result<Self> {
+        let tshm = tshm_path(Path::new(path)).map(|p| p.to_string_lossy().into_owned());
         Ok(DiskIo {
             inner: Arc::new(tc::PlatformIO::new()?),
             path: path.to_string(),
+            tshm,
             state: Arc::clone(state),
         })
+    }
+
+    fn map_tshm<'a>(&'a self, path: &'a str) -> Cow<'a, str> {
+        let Some(db) = path.strip_suffix("-tshm") else {
+            return Cow::Borrowed(path);
+        };
+        if db == self.path {
+            if let Some(mapped) = &self.tshm {
+                return Cow::Borrowed(mapped.as_str());
+            }
+        }
+        if let Some(mapped) = tshm_path(Path::new(db)) {
+            return Cow::Owned(mapped.to_string_lossy().into_owned());
+        }
+        Cow::Borrowed(path)
     }
 }
 
@@ -592,6 +670,10 @@ impl Clock for DiskIo {
 
 impl IO for DiskIo {
     fn open_file(&self, path: &str, flags: OpenFlags, direct: bool) -> tc::Result<Arc<dyn File>> {
+        if path.ends_with("-tshm") {
+            let mapped = self.map_tshm(path);
+            return self.inner.open_file(&mapped, flags, direct);
+        }
         let ours = !flags.contains(OpenFlags::ReadOnly);
         if ours && path.strip_suffix("-wal") == Some(self.path.as_str()) {
             let log = LogFile {
@@ -633,8 +715,14 @@ impl IO for DiskIo {
         }))
     }
 
+    fn open_shared_wal_file(&self, path: &str) -> tc::Result<Arc<dyn File>> {
+        let mapped = self.map_tshm(path);
+        self.inner.open_shared_wal_file(&mapped)
+    }
+
     fn remove_file(&self, path: &str) -> tc::Result<()> {
-        self.inner.remove_file(path)
+        let mapped = self.map_tshm(path);
+        self.inner.remove_file(&mapped)
     }
 
     fn supports_shared_wal_coordination(&self) -> bool {
@@ -848,13 +936,38 @@ impl LogFile {
             return Ok(file);
         }
         let fresh = !Path::new(&self.path).exists();
-        let file = self.io.open_file(&self.path, self.flags, false)?;
+        let file = self
+            .io
+            .open_file(&self.path, self.flags, false)
+            .map_err(|e| match e {
+                LimboError::CompletionError(tc::CompletionError::IOError(
+                    std::io::ErrorKind::PermissionDenied,
+                    _,
+                )) => LimboError::ReadOnly,
+                other => other,
+            })?;
         self.fresh.store(fresh, Ordering::Release);
+        if !fresh {
+            self.frames.store(true, Ordering::Release);
+            self.changed.store(true, Ordering::Release);
+        }
         self.state.touch();
         if let Some(db) = self.path.strip_suffix("-wal") {
             match_log_mode(Path::new(db));
         }
         Ok(self.file.get_or_init(|| file))
+    }
+
+    /// Returns the opened log file, lazily opening it if another process created
+    /// the `-wal` file since this process opened the database.
+    fn existing(&self) -> tc::Result<Option<&Arc<dyn File>>> {
+        if let Some(file) = self.file.get() {
+            return Ok(Some(file));
+        }
+        if Path::new(&self.path).exists() {
+            return Ok(Some(self.file()?));
+        }
+        Ok(None)
     }
 
     /// Syncs the directory of a new log, as `unixSync()` does
@@ -897,7 +1010,7 @@ impl File for LogFile {
     }
 
     fn pread(&self, pos: u64, c: Completion) -> tc::Result<Completion> {
-        if let Some(file) = self.file.get() {
+        if let Some(file) = self.existing()? {
             return file.pread(pos, c);
         }
         c.complete(0);
@@ -918,7 +1031,7 @@ impl File for LogFile {
     }
 
     fn sync(&self, c: Completion, kind: FileSyncType) -> tc::Result<Completion> {
-        match self.file.get() {
+        match self.existing()? {
             // A new header is synced before the frames, so that a crash
             // cannot leave them under the old one. A log that never had
             // frames has nothing an old header could bring back: its header
@@ -940,11 +1053,14 @@ impl File for LogFile {
     }
 
     fn size(&self) -> tc::Result<u64> {
-        self.file.get().map_or(Ok(0), |f| f.size())
+        match self.existing()? {
+            Some(f) => f.size(),
+            None => Ok(0),
+        }
     }
 
     fn truncate(&self, len: u64, c: Completion) -> tc::Result<Completion> {
-        if let Some(file) = self.file.get() {
+        if let Some(file) = self.existing()? {
             if len == 0 {
                 self.state.raise_counter()?;
             }
