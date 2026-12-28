@@ -14,6 +14,7 @@
 //! checkpoint running leaves the file as it is, so whoever opens the database
 //! beside others holds the lock of a checkpoint, too.
 
+use crate::disk;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -45,9 +46,9 @@ pub(crate) struct Shut;
 
 impl Gate {
     /// Waits for the gate of the database with the `.tshm` file `tshm`, which is
-    /// made if `make` says so. `None` where there is no such file, or it can't be
-    /// locked.
-    pub fn enter(tshm: &Path, make: bool) -> Result<Option<Gate>, Shut> {
+    /// made if `make` has the database. `None` where there is no such file, or it
+    /// can't be locked.
+    pub fn enter(tshm: &Path, make: Option<&Path>) -> Result<Option<Gate>, Shut> {
         if !cfg!(target_os = "linux") {
             return Ok(None);
         }
@@ -60,13 +61,17 @@ impl Gate {
         loop {
             let before = id();
             if before.is_none() {
-                let made = make && io.open_shared_wal_file(&name).is_ok();
-                if !made && id().is_none() {
+                let made = make.map(|db| disk::open_tshm(&io, &name, db).is_ok());
+                if made != Some(true) && id().is_none() {
                     return Ok(None);
                 }
                 continue;
             }
-            let opened = io.open_file(&name, OpenFlags::NoLock, false);
+            let opened = match make {
+                // Not one that somebody else has put there.
+                Some(db) => disk::open_tshm(&io, &name, db),
+                None => io.open_file(&name, OpenFlags::NoLock, false),
+            };
             // Another process may have removed it just now, or made a new one.
             let same = id() == before;
             let file = match opened {
@@ -160,12 +165,14 @@ mod tests {
     #[test]
     fn who_waits_for_the_gate_gets_the_file_that_is_there_then() {
         let tshm = tshm("waits");
-        assert!(matches!(Gate::enter(&tshm, false), Ok(None)));
-        let first = Gate::enter(&tshm, true).expect("free").expect("made");
+        assert!(matches!(Gate::enter(&tshm, None), Ok(None)));
+        let first = Gate::enter(&tshm, Some(&tshm.with_extension("db")))
+            .expect("free")
+            .expect("made");
         let (sender, receiver) = std::sync::mpsc::channel();
         let path = tshm.clone();
         let second = std::thread::spawn(move || {
-            let gate = Gate::enter(&path, true).expect("free in time");
+            let gate = Gate::enter(&path, Some(&path.with_extension("db"))).expect("free in time");
             sender.send(()).expect("sent");
             gate.expect("made")
         });
@@ -192,7 +199,9 @@ mod tests {
     #[test]
     fn only_who_opens_beside_others_holds_the_lock_of_a_checkpoint() {
         let tshm = tshm("beside");
-        let gate = Gate::enter(&tshm, true).expect("free").expect("made");
+        let gate = Gate::enter(&tshm, Some(&tshm.with_extension("db")))
+            .expect("free")
+            .expect("made");
         let gate = gate.beside_others();
         assert!(!gate.checkpoint);
         let io = PlatformIO::new().expect("io");
