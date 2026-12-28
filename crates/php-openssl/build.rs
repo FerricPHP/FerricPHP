@@ -27,6 +27,14 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../php-libxml/build/lazy_dl.rs");
     println!("cargo:rustc-check-cfg=cfg(lazy_crypto)");
+    if let Some(dir) = libdir("libcrypto")
+        .and_then(|d| {
+            let so = format!("{d}/libcrypto.so.3");
+            openssl_dir(&so).or_else(|| openssl_dir(&format!("{d}/libcrypto.so")))
+        })
+    {
+        println!("cargo:rustc-env=PHPRS_OPENSSLDIR={dir}");
+    }
     if std::env::var_os("CARGO_FEATURE_LIBSSL_TLS").is_some() {
         return;
     }
@@ -50,15 +58,6 @@ fn main() {
             println!("cargo:rustc-link-search=native={d}");
         }
         println!("cargo:rustc-link-lib=crypto");
-    }
-    let lazy = lazy_dl::generate(&lazy_dl::LazyLib {
-        tag: "ssl",
-        name: "ssl",
-        pkg: Some("libssl"),
-        suffix: None,
-    });
-    if !lazy {
-        println!("cargo:rustc-link-lib=ssl");
     }
 }
 

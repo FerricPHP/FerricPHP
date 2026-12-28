@@ -46,20 +46,8 @@ pub fn config_is_inert() -> bool {
 /// (`X509_get_default_cert_area`): as the libcrypto the stubs load was
 /// built with (`build.rs` reads it from the library), so as not to load
 /// it here.
-#[cfg(lazy_crypto)]
 fn openssl_dir() -> Option<Vec<u8>> {
-    option_env!("PHPRS_OPENSSLDIR").map(|d| d.as_bytes().to_vec())
-}
-
-#[cfg(not(lazy_crypto))]
-#[allow(clippy::unnecessary_wraps)] // The lazy build's may not know it.
-fn openssl_dir() -> Option<Vec<u8>> {
-    Some(
-        crate::ffi::default_cert_locations()[5]
-            .1
-            .clone()
-            .into_bytes(),
-    )
+    Some(crate::util::openssl_dir().as_bytes().to_vec())
 }
 
 /// `CONF_get1_default_config_file`: `$OPENSSL_CONF`, else

@@ -11,9 +11,8 @@
 //! in [`libssl`]), the peer verification policy and peer certificate
 //! capture.
 
-use php_openssl::ffi::DhParams;
 use php_openssl::rtls;
-use php_openssl::tls::{self as names, CnMismatch, PrivateKeyUse};
+use php_openssl::tls::{self as names, CnMismatch, DhParams, PrivateKeyUse};
 use php_openssl::x509::FingerprintError;
 use php_runtime::{KeyRef, Kind, Owned};
 use php_runtime::{Value, ZArray};
@@ -614,8 +613,7 @@ pub(crate) fn capture_peer_certs(
 /// then goes without both (TODO.md row 15).
 fn rtls_cipher_opts(vm: &mut Vm, opts: &SslOpts) -> VmResult<bool> {
     if let Some(list) = opts.string(vm, "ciphers")? {
-        // libssl's errors (SSL_R_NO_CIPHER_MATCH) stay on the queue.
-        if !php_openssl::ffi::ssl::cipher_list_selects(list.as_bytes()) {
+        if !names::cipher_list_selects(list.as_bytes()) {
             return Ok(false);
         }
     }
@@ -1007,7 +1005,7 @@ pub(crate) fn rtls_server(
         // SSL_CTX_set0_tmp_dh_pkey judges them, then left unused (rustls
         // has no finite-field groups).
         if let Some(path) = opts.string(vm, "dh_param")? {
-            let bits = match php_openssl::ffi::read_dh_params_file(path.as_bytes()) {
+            let bits = match names::read_dh_params_file(path.as_bytes()) {
                 DhParams::Unopenable => {
                     warn(Code::NotFound, "Invalid dh_param");
                     return Ok(ServerTls::Failed);
@@ -1056,7 +1054,7 @@ pub(crate) fn rtls_server(
 fn security_level(vm: &mut Vm, opts: &SslOpts) -> VmResult<i64> {
     Ok(match opts.long(vm, "security_level")? {
         Some(l) => l,
-        None => i64::from(php_openssl::ffi::ssl::default_security_level()),
+        None => i64::from(rtls::verify::SECURITY_LEVEL),
     })
 }
 

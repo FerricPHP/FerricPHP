@@ -5931,9 +5931,23 @@ static OBJ: &[u16] = &[
 type Obj = (Option<&'static str>, Option<&'static str>, &'static [u8]);
 
 /// The objects `OBJ_create` added, by NID (`obj_dat.c`'s `added` table),
-/// and the first NID not looked at yet. They live as long as the process,
-/// as libcrypto's do.
-static ADDED: std::sync::RwLock<(i32, Vec<(i32, Obj)>)> = std::sync::RwLock::new((0, Vec::new()));
+/// the first libcrypto NID not copied in yet, the next NID for pure-Rust
+/// `OBJ_create`, and any pure-Rust objects waiting to be mirrored if
+/// libcrypto is loaded later. They live as long as the process, as
+/// libcrypto's do.
+struct AddedTable {
+    libcrypto_next: i32,
+    rust_next: i32,
+    entries: Vec<(i32, Obj)>,
+    pending_for_libcrypto: Vec<(Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>)>,
+}
+
+static ADDED: std::sync::RwLock<AddedTable> = std::sync::RwLock::new(AddedTable {
+    libcrypto_next: 0,
+    rust_next: 0,
+    entries: Vec::new(),
+    pending_for_libcrypto: Vec::new(),
+});
 
 /// The added object `f` picks. libcrypto's start-up configuration may add
 /// objects: they are copied in first ([`crate::ffi::settle_objects`]).
@@ -5942,7 +5956,7 @@ fn added_find(f: impl Fn(&(i32, Obj)) -> bool) -> Option<(i32, Obj)> {
     let t = ADDED
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    t.1.iter().find(|o| f(o)).copied()
+    t.entries.iter().find(|o| f(o)).copied()
 }
 
 /// `NUM_NID`: the NID `OBJ_new_nid` gives the first added object.
@@ -5956,24 +5970,151 @@ pub fn added_range(to: i32) -> std::ops::Range<i32> {
     let mut t = ADDED
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let from = t.0.max(num_nid());
-    t.0 = to.max(from);
+    let from = t.libcrypto_next.max(num_nid());
+    t.libcrypto_next = to.max(from);
     from..to
 }
 
 /// `OBJ_add_object` of an object libcrypto added as `nid`.
 pub fn add_object(nid: i32, sn: Option<String>, ln: Option<String>, der: Vec<u8>) {
+    let mut t = ADDED
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if t.entries.iter().any(|&(n, o)| {
+        n == nid
+            || (!der.is_empty() && o.2 == der.as_slice())
+            || sn.as_deref().is_some_and(|s| o.0 == Some(s))
+            || ln.as_deref().is_some_and(|l| o.1 == Some(l))
+    }) {
+        return;
+    }
     let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
     let obj = (
         sn.map(leak),
         ln.map(leak),
         &*Box::leak(der.into_boxed_slice()),
     );
-    ADDED
+    t.rust_next = t.rust_next.max(nid + 1);
+    t.entries.push((nid, obj));
+}
+
+/// Objects created in pure Rust before libcrypto was loaded; `ffi::init`
+/// drains and replays them into libcrypto so both tables agree.
+pub(crate) fn drain_pending_for_libcrypto() -> Vec<(Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>)> {
+    let mut t = ADDED
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .1
-        .push((nid, obj));
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::take(&mut t.pending_for_libcrypto)
+}
+
+/// `OBJ_R_OID_EXISTS`.
+const OBJ_R_OID_EXISTS: u32 = 102;
+
+/// `OBJ_create(oid, sn, ln)` in pure Rust (mirroring `crypto/objects/obj_dat.c`)
+/// so standard `openssl.cnf` `[new_oids]` sections do not force `dlopen("libcrypto")`.
+/// When libcrypto is already loaded in the process, delegates through `ffi` so both
+/// tables stay in lockstep.
+pub fn create(oid: &[u8], sn: Option<&[u8]>, ln: Option<&[u8]>) -> i32 {
+    if crate::ffi::libcrypto_present() {
+        return crate::ffi::obj_create_ex(oid, sn, ln);
+    }
+    let sn = sn.map(until_nul);
+    let ln = ln.map(until_nul);
+    if sn.is_some_and(|s| sn2nid_bytes(s) != 0) || ln.is_some_and(|l| ln2nid_bytes(l) != 0) {
+        crate::pk::err::raise(crate::pk::err::lib::OBJ, OBJ_R_OID_EXISTS);
+        return 0;
+    }
+    let oid = until_nul(oid);
+    let Some(der) = a2d_object(oid) else {
+        return 0;
+    };
+    if obj2nid(&der) != 0 {
+        crate::pk::err::raise(crate::pk::err::lib::OBJ, OBJ_R_OID_EXISTS);
+        return 0;
+    }
+    let mut t = ADDED
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Re-check under the write lock against concurrent creators.
+    if sn.is_some_and(|s| {
+        t.entries
+            .iter()
+            .any(|o| o.1 .0.is_some_and(|x| x.as_bytes() == s))
+    }) || ln.is_some_and(|l| {
+        t.entries
+            .iter()
+            .any(|o| o.1 .1.is_some_and(|x| x.as_bytes() == l))
+    }) || t.entries.iter().any(|o| o.1 .2 == der.as_slice())
+    {
+        crate::pk::err::raise(crate::pk::err::lib::OBJ, OBJ_R_OID_EXISTS);
+        return 0;
+    }
+    let nid = t.rust_next.max(num_nid());
+    t.rust_next = nid + 1;
+    let leak_bytes = |b: &[u8]| -> &'static str {
+        Box::leak(String::from_utf8_lossy(b).into_owned().into_boxed_str())
+    };
+    let obj = (
+        sn.map(leak_bytes),
+        ln.map(leak_bytes),
+        &*Box::leak(der.into_boxed_slice()),
+    );
+    t.entries.push((nid, obj));
+    t.pending_for_libcrypto.push((
+        oid.to_vec(),
+        sn.map(<[u8]>::to_vec),
+        ln.map(<[u8]>::to_vec),
+    ));
+    nid
+}
+
+/// `OBJ_create_objects(BIO *)` over raw file bytes (`crypto/objects/obj_dat.c`).
+pub fn create_objects(data: &[u8]) -> i32 {
+    let mut num = 0i32;
+    for raw_line in data.split(|&b| b == b'\n') {
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        let line = until_nul(line);
+        let Some(&first) = line.first() else {
+            return num;
+        };
+        if !first.is_ascii_alphanumeric() {
+            return num;
+        }
+        let oid_end = line
+            .iter()
+            .position(|&b| !(b.is_ascii_digit() || b == b'.'))
+            .unwrap_or(line.len());
+        let oid = &line[..oid_end];
+        if oid.is_empty() {
+            return num;
+        }
+        let rest = &line[oid_end..];
+        let rest = rest
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .map_or(&[][..], |i| &rest[i..]);
+        let (sn, ln) = if rest.is_empty() {
+            (None, None)
+        } else {
+            let sn_end = rest
+                .iter()
+                .position(u8::is_ascii_whitespace)
+                .unwrap_or(rest.len());
+            let sn = &rest[..sn_end];
+            let after_sn = &rest[sn_end..];
+            let ln = after_sn
+                .iter()
+                .position(|b| !b.is_ascii_whitespace())
+                .map(|i| &after_sn[i..])
+                .filter(|s| !s.is_empty());
+            (Some(sn), ln)
+        };
+        if create(oid, sn, ln) == 0 {
+            return num;
+        }
+        num += 1;
+    }
+    num
 }
 
 /// `OBJ_nid2obj`: the OID contents (empty for `NID_undef`), or `None`
@@ -5988,7 +6129,7 @@ pub fn nid2obj(nid: i32) -> Option<Vec<u8>> {
     let added = !ADDED
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .1
+        .entries
         .is_empty();
     if in_table || added {
         crate::pk::err::raise(crate::pk::err::lib::OBJ, 101);

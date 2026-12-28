@@ -527,16 +527,18 @@ impl OpenSsl {
 
     /// `X509_print`: the text printed here, or by libcrypto where it is
     /// not ported yet.
-    fn x509_print(x: &Certificate, bio: &Bio<'_>) -> bool {
-        match x.rust().and_then(cert::text::x509_print) {
-            Some(t) => bio.write(&t) > 0,
-            None => x.ffi().is_some_and(|f| f.print(bio)),
+    fn x509_print_bytes(x: &Certificate) -> Option<Vec<u8>> {
+        if let Some(t) = x.rust().and_then(cert::text::x509_print) {
+            return Some(t);
         }
+        let f = x.ffi()?;
+        let bio = Bio::mem()?;
+        f.print(&bio).then(|| bio.contents())
     }
 
     /// `PEM_write_bio_X509`.
-    fn x509_write_pem(x: &Certificate, bio: &Bio<'_>) -> bool {
-        bio.write(&crate::pk::pem::write_block("CERTIFICATE", b"", x.der())) > 0
+    fn x509_pem_bytes(x: &Certificate) -> Vec<u8> {
+        crate::pk::pem::write_block("CERTIFICATE", b"", x.der())
     }
 
     /// `openssl_x509_verify()`: 1, 0, or -1.
@@ -567,20 +569,16 @@ impl OpenSsl {
             self.warn("X.509 Certificate cannot be retrieved");
             return Ok(None);
         };
-        let Some(bio) = Bio::mem() else {
-            self.store_errors();
-            return Ok(None);
-        };
-        if !no_text && !Self::x509_print(c.cert(), &bio) {
-            self.store_errors();
-            return Ok(None);
+        let mut out = Vec::new();
+        if !no_text {
+            let Some(text) = Self::x509_print_bytes(c.cert()) else {
+                self.store_errors();
+                return Ok(None);
+            };
+            out.extend_from_slice(&text);
         }
-        if Self::x509_write_pem(c.cert(), &bio) {
-            Ok(Some(bio.contents()))
-        } else {
-            self.store_errors();
-            Ok(None)
-        }
+        out.extend_from_slice(&Self::x509_pem_bytes(c.cert()));
+        Ok(Some(out))
     }
 
     /// `openssl_x509_export_to_file()`.
@@ -590,6 +588,7 @@ impl OpenSsl {
         output_filename: &[u8],
         no_text: bool,
     ) -> PhpResult<bool> {
+        use std::io::Write as _;
         let Some(c) = self.cert_from_arg(cert, 1)? else {
             self.warn("X.509 Certificate cannot be retrieved");
             return Ok(false);
@@ -597,13 +596,23 @@ impl OpenSsl {
         let Some(path) = self.check_plain_path(output_filename, 2)? else {
             return Ok(false);
         };
-        let Some(bio) = Bio::file(&path, "w") else {
+        let Some(mut file) = crate::pk::err::fopen(&path, true) else {
             self.store_errors();
             self.warn(format!("Error opening file {}", lossy(&path)));
             self.store_errors();
             return Ok(false);
         };
-        if (no_text || Self::x509_print(c.cert(), &bio)) && Self::x509_write_pem(c.cert(), &bio) {
+        if !no_text {
+            let Some(text) = Self::x509_print_bytes(c.cert()) else {
+                self.store_errors();
+                return Ok(false);
+            };
+            if file.write_all(&text).is_err() {
+                self.store_errors();
+                return Ok(false);
+            }
+        }
+        if file.write_all(&Self::x509_pem_bytes(c.cert())).is_ok() {
             Ok(true)
         } else {
             self.store_errors();

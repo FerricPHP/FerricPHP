@@ -149,6 +149,26 @@ pub fn timegm(year: i64, mon0: i64, mday: i64, hour: i64, min: i64, sec: i64) ->
     days * 86400 + hour * 3600 + min * 60 + sec
 }
 
+/// `OPENSSLDIR` compiled in from the host OpenSSL (`X509_get_default_cert_area`).
+#[must_use]
+pub fn openssl_dir() -> &'static str {
+    option_env!("PHPRS_OPENSSLDIR").unwrap_or("/usr/lib/ssl")
+}
+
+/// Pure-Rust `X509_get_default_*` strings, in `openssl_get_cert_locations()` order.
+#[must_use]
+pub fn default_cert_locations() -> [(&'static str, String); 6] {
+    let area = openssl_dir();
+    [
+        ("default_cert_file", format!("{area}/cert.pem")),
+        ("default_cert_file_env", "SSL_CERT_FILE".to_owned()),
+        ("default_cert_dir", format!("{area}/certs")),
+        ("default_cert_dir_env", "SSL_CERT_DIR".to_owned()),
+        ("default_private_dir", format!("{area}/private")),
+        ("default_default_cert_area", area.to_owned()),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

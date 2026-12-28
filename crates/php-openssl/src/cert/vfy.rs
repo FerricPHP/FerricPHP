@@ -359,7 +359,7 @@ fn level_index(level: i32) -> usize {
 }
 
 /// `BN_security_bits(L, N)`.
-fn bn_security_bits(l: u32, n: Option<u32>) -> i32 {
+pub(crate) fn bn_security_bits(l: u32, n: Option<u32>) -> i32 {
     let secbits = match l {
         15360.. => 256,
         7680.. => 192,
@@ -445,7 +445,7 @@ fn ifc_security_bits(n: u32) -> i32 {
 }
 
 /// `EVP_PKEY_get_security_bits`.
-fn security_bits(k: &crate::pk::Pkey) -> Res<i32> {
+pub(crate) fn security_bits(k: &crate::pk::Pkey) -> Res<i32> {
     Ok(match k.key() {
         Key::Rsa(_) => ifc_security_bits(k.bits()),
         Key::Dsa(f) => {
@@ -474,7 +474,7 @@ fn security_bits(k: &crate::pk::Pkey) -> Res<i32> {
 }
 
 /// `X509_get_signature_info(cert, …, &secbits, …)` (`x509_sig_info_init`).
-fn sig_security_bits(c: &Cert) -> Res<i32> {
+pub(crate) fn sig_security_bits(c: &Cert) -> Res<i32> {
     const NID_MD5: i32 = 4;
     const NID_SHA1: i32 = 64;
     const NID_ED25519: i32 = 1087;

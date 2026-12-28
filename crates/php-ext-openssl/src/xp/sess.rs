@@ -219,6 +219,7 @@ pub(crate) fn setup_rtls_client(
     if let Some(v) = opts.get("session_data") {
         match crate::session::session_of(&v) {
             Some(Some(SessionData::Rtls(s))) => session_data = Some(s),
+            #[cfg(feature = "libssl-tls")]
             Some(Some(SessionData::Libssl(_))) => {
                 warn(
                     Code::ResumptionFailed,

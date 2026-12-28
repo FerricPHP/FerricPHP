@@ -50,6 +50,7 @@ macro_rules! opaque {
     };
 }
 
+#[cfg(any(feature = "libssl-tls", test))]
 pub mod ssl;
 
 // The stubs of `build.rs`, which open libcrypto on the first call of one
@@ -72,7 +73,7 @@ fn lazy_crypto_loaded() {
 /// nothing, so it is redone only when the dynamic linker has loaded
 /// something since (`dl_iterate_phdr`'s `dlpi_adds`, nanoseconds to read).
 #[cfg(lazy_crypto)]
-fn libcrypto_present() -> bool {
+pub(crate) fn libcrypto_present() -> bool {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     // RTLD_LAZY | RTLD_NOLOAD: only looks the library up.
     const LOOK: c_int = 0x1 | 0x4;
@@ -122,7 +123,7 @@ fn loaded_objects() -> u64 {
 }
 
 #[cfg(not(lazy_crypto))]
-fn libcrypto_present() -> bool {
+pub(crate) fn libcrypto_present() -> bool {
     true
 }
 
@@ -634,6 +635,23 @@ pub fn init() {
                     | OPENSSL_INIT_ADD_ALL_DIGESTS,
                 ptr::null(),
             );
+        }
+        // Mirror any objects created in pure Rust before libcrypto loaded,
+        // ignoring duplicates without polluting the caller's error queue.
+        for (oid, sn, ln) in crate::obj::drain_pending_for_libcrypto() {
+            err_set_mark();
+            let o = to_cstring(&oid);
+            let s = sn.as_deref().map(to_cstring);
+            let l = ln.as_deref().map(to_cstring);
+            // SAFETY: valid C strings or NULL.
+            unsafe {
+                OBJ_create(
+                    o.as_ptr(),
+                    s.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+                    l.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+                );
+            }
+            err_pop_to_mark();
         }
         // The configuration may add objects (its oid_section module).
         sync_added_objects();
@@ -1410,10 +1428,22 @@ pub fn txt2nid(txt: &[u8]) -> i32 {
 
 /// `OBJ_create(oid, name, name)`; returns the new NID (0 on failure).
 pub fn obj_create(oid: &[u8], name: &[u8]) -> i32 {
+    obj_create_ex(oid, Some(name), Some(name))
+}
+
+/// `OBJ_create(oid, sn, ln)`; returns the new NID (0 on failure).
+pub fn obj_create_ex(oid: &[u8], sn: Option<&[u8]>, ln: Option<&[u8]>) -> i32 {
     let o = to_cstring(oid);
-    let n = to_cstring(name);
-    // SAFETY: valid C strings.
-    let nid = unsafe { OBJ_create(o.as_ptr(), n.as_ptr(), n.as_ptr()) };
+    let s = sn.map(to_cstring);
+    let l = ln.map(to_cstring);
+    // SAFETY: valid C strings or NULL.
+    let nid = unsafe {
+        OBJ_create(
+            o.as_ptr(),
+            s.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+            l.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+        )
+    };
     sync_added_objects();
     nid
 }
@@ -2810,18 +2840,7 @@ impl NameRef<'_> {
     }
 }
 
-/// What a `dh_param` file gave, read as `php_openssl_set_server_dh_param`
-/// reads it; libcrypto's errors are on the queue when it gave nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DhParams {
-    /// `BIO_new_file(path, "rb")` failed.
-    Unopenable,
-    /// `PEM_read_bio_Parameters` found no parameters.
-    Unreadable,
-    /// The parameters' `EVP_PKEY_get_security_bits`, which
-    /// `SSL_CTX_set0_tmp_dh_pkey` judges.
-    Bits(i32),
-}
+pub use crate::tls::DhParams;
 
 /// `BIO_new_file(path, "rb")`, `PEM_read_bio_Parameters` over it, then
 /// `EVP_PKEY_get_security_bits` of what it read.

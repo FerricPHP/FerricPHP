@@ -32,10 +32,7 @@ impl OpenSsl {
             self.warn("X.509 Certificate cannot be retrieved");
             return Ok(None);
         };
-        let Some((rkey, key)) = self
-            .pkey_from_arg(private_key, false, Some(b""), 3)?
-            .and_then(|k| k.to_ffi().map(|f| (k, f)))
-        else {
+        let Some(rkey) = self.pkey_from_arg(private_key, false, Some(b""), 3)? else {
             self.warn("Cannot get private key from parameter 3");
             return Ok(None);
         };
@@ -53,38 +50,49 @@ impl OpenSsl {
             },
             None => None,
         };
-        let ca: Option<X509Stack> = match &options.extracerts {
+        let extra_ders: Vec<Vec<u8>> = match &options.extracerts {
             Some((certs, is_array)) => {
-                match self.certs_to_stack(certs, *is_array, 5, Some("extracerts"))? {
-                    Some(s) => Some(s),
-                    None => return Ok(None),
+                let mut ders = Vec::with_capacity(certs.len());
+                for ec in certs {
+                    let Some(cert) =
+                        self.cert_from_arg_ex(*ec, 5, *is_array, Some("extracerts"))?
+                    else {
+                        break;
+                    };
+                    ders.push(cert.cert().der().to_vec());
                 }
+                ders
             }
-            None => None,
+            None => Vec::new(),
         };
         let shown = path
             .as_deref()
             .map(|p| php_runtime::message::text(p).into_owned())
             .unwrap_or_default();
         // PKCS12_create first, then open the output (as PHP does).
-        let rust = {
-            let extra = match &ca {
-                Some(s) => s.ders(),
-                None => Some(Vec::new()),
-            };
-            extra.and_then(|extra| {
-                crate::cert::pkcs12::create(
-                    passphrase,
-                    options.friendly_name,
-                    &rkey,
-                    c.cert().der(),
-                    &extra,
-                )
-            })
-        };
+        let rust = crate::cert::pkcs12::create(
+            passphrase,
+            options.friendly_name,
+            &rkey,
+            c.cert().der(),
+            &extra_ders,
+        );
         let der = if let Some(der) = rust {
             der
         } else {
+            let Some(key) = rkey.to_ffi() else {
+                self.warn("Cannot get private key from parameter 3");
+                return Ok(None);
+            };
+            let ca: Option<X509Stack> = match &options.extracerts {
+                Some((certs, is_array)) => {
+                    match self.certs_to_stack(certs, *is_array, 5, Some("extracerts"))? {
+                        Some(s) => Some(s),
+                        None => return Ok(None),
+                    }
+                }
+                None => None,
+            };
             let Some(mem) = Bio::mem() else {
                 return Ok(None);
             };
@@ -116,12 +124,24 @@ impl OpenSsl {
             mem.contents()
         };
         if let Some(p) = &path {
-            let Some(bio) = Bio::file(p, "w") else {
-                self.store_errors();
-                self.warn(format!("Error opening file {shown}"));
-                return Ok(None);
+            use std::io::Write as _;
+            use std::os::unix::ffi::OsStrExt as _;
+            let f = std::fs::File::create(std::ffi::OsStr::from_bytes(p));
+            let mut file = match f {
+                Ok(file) => file,
+                Err(e) => {
+                    if let Some(code) = e.raw_os_error() {
+                        crate::pk::err::raise_sys(code);
+                    }
+                    self.store_errors();
+                    self.warn(format!("Error opening file {shown}"));
+                    return Ok(None);
+                }
             };
-            if usize::try_from(bio.write(&der)).ok() != Some(der.len()) {
+            if let Err(e) = file.write_all(&der) {
+                if let Some(code) = e.raw_os_error() {
+                    crate::pk::err::raise_sys(code);
+                }
                 self.store_errors();
                 self.warn(format!("Error writing to file {shown}"));
                 return Ok(None);

@@ -681,7 +681,7 @@ impl OpenSsl {
     /// `openssl_get_cert_locations()`.
     pub fn get_cert_locations(&mut self) -> PhpArray {
         let mut a = PhpArray::new();
-        for (k, v) in ffi::default_cert_locations() {
+        for (k, v) in crate::util::default_cert_locations() {
             a.set(k, PhpValue::str(v));
         }
         a.set("ini_cafile", PhpValue::Str(self.ini_cafile.clone()));

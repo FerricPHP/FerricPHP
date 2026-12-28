@@ -9,7 +9,7 @@ use crate::constants::{
     OPENSSL_KEYTYPE_ED448, OPENSSL_KEYTYPE_RSA, OPENSSL_KEYTYPE_X25519, OPENSSL_KEYTYPE_X448,
 };
 use crate::error::PhpResult;
-use crate::ffi::{self, Bio, Cipher, ExtTarget, Md};
+use crate::ffi::{self, Cipher, ExtTarget, Md};
 use crate::nconf::Conf;
 use crate::pk::Pkey;
 use crate::value::{PhpArray, PhpValue};
@@ -76,7 +76,8 @@ pub(crate) struct ReqConfig {
     /// still on libcrypto first needs it.
     pub ffi_conf: std::cell::OnceCell<Option<ffi::Conf>>,
     pub section_name: Vec<u8>,
-    pub digest: Option<Md>,
+    digest_name: Vec<u8>,
+    ffi_digest: std::cell::OnceCell<Option<Md>>,
     /// `digest` for the code signing in Rust (`None` for `EVP_md_null`
     /// or a digest not found here).
     pub md: Option<crate::evp::digest::Md>,
@@ -164,6 +165,20 @@ impl ReqConfig {
     pub(crate) fn ffi_conf(&self) -> Option<&ffi::Conf> {
         ffi_conf_of(&self.req_config, &self.ffi_conf)
     }
+
+    /// libcrypto's `EVP_MD` for the fallback signing path, fetched lazily.
+    pub(crate) fn ffi_digest(&self) -> Option<&Md> {
+        self.ffi_digest
+            .get_or_init(|| {
+                let n = self.digest_name.as_slice();
+                if n.split(|&b| b == 0).next() == Some(&b"null"[..]) {
+                    ffi::md_null()
+                } else {
+                    ffi::md_by_name(n).or_else(|| ffi::md_by_name(b"sha1"))
+                }
+            })
+            .as_ref()
+    }
 }
 
 fn ffi_conf_of<'a>(
@@ -216,11 +231,10 @@ impl OpenSsl {
 
         if let Some(oid_file) = conf_get_string(&req_config, None, "oid_file") {
             if let Some(path) = self.check_path(&oid_file, 0, false, false, Some("oid_file"))? {
-                if let Some(bio) = Bio::file(&path, "r") {
+                if let Ok(bytes) = std::fs::read(os_path(&path)) {
                     let guard = oid_lock();
-                    ffi::obj_create_objects(&bio);
+                    crate::obj::create_objects(&bytes);
                     drop(guard);
-                    drop(bio);
                     self.store_errors();
                 }
             }
@@ -286,25 +300,26 @@ impl OpenSsl {
         }
         // strcmp(digest_name, "null"): the C string ends at a NUL.
         let is_null = |n: &[u8]| n.split(|&b| b == 0).next() == Some(&b"null"[..]);
-        let mut digest = match &digest_name {
-            Some(n) if is_null(n) => ffi::md_null(),
-            Some(n) => ffi::md_by_name(n),
-            None => None,
+        let (md, resolved_digest_name) = match &digest_name {
+            Some(n) if is_null(n) => (None, n.clone()),
+            Some(n) => {
+                if let Some(m) = crate::evp::digest::Md::by_name(n) {
+                    (Some(m), n.clone())
+                } else {
+                    self.store_errors();
+                    let mark = crate::pk::err::set_mark();
+                    let sha1 = crate::evp::digest::Md::by_name(b"sha1");
+                    crate::pk::err::pop_to_mark(mark);
+                    (sha1, b"sha1".to_vec())
+                }
+            }
+            None => {
+                let mark = crate::pk::err::set_mark();
+                let sha1 = crate::evp::digest::Md::by_name(b"sha1");
+                crate::pk::err::pop_to_mark(mark);
+                (sha1, b"sha1".to_vec())
+            }
         };
-        let mut md_name = digest_name.as_deref().filter(|_| digest.is_some());
-        if digest.is_none() {
-            digest = ffi::md_by_name(b"sha1");
-            self.store_errors();
-            md_name = Some(&b"sha1"[..]);
-        }
-        // The same digest for the code signing in Rust, looked up without
-        // raising again; none for EVP_md_null.
-        let md = md_name.filter(|n| !is_null(n)).and_then(|n| {
-            let mark = crate::pk::err::set_mark();
-            let md = crate::evp::digest::Md::by_name(n);
-            crate::pk::err::pop_to_mark(mark);
-            md
-        });
 
         if let Some(s) = &extensions_section {
             if !self.config_check_syntax(
@@ -329,8 +344,10 @@ impl OpenSsl {
 
         if let Some(mask) = conf_get_string(&req_config, sec, "string_mask") {
             let ok = crate::cert::mbstr::set_default_mask_asc(&mask);
-            // libcrypto keeps its own copy, for what it still builds.
-            ffi::set_default_string_mask(&mask);
+            // Keep libcrypto in sync only if it is already loaded.
+            if ffi::libcrypto_present() {
+                ffi::set_default_string_mask(&mask);
+            }
             if !ok {
                 self.warn(format!(
                     "Invalid global string mask setting {}",
@@ -357,7 +374,8 @@ impl OpenSsl {
             req_config,
             ffi_conf,
             section_name,
-            digest,
+            digest_name: resolved_digest_name,
+            ffi_digest: std::cell::OnceCell::new(),
             md,
             extensions_section,
             request_extensions_section,
@@ -417,7 +435,7 @@ impl OpenSsl {
         for v in values {
             if crate::obj::sn2nid_bytes(&v.name) == 0
                 && crate::obj::ln2nid_bytes(&v.name) == 0
-                && ffi::obj_create(&v.value, &v.name) == 0
+                && crate::obj::create(&v.value, Some(&v.name), Some(&v.name)) == 0
             {
                 self.store_errors();
                 self.warn(format!(
@@ -654,7 +672,7 @@ mod tests {
         let mut o = OpenSsl::new();
         let r = o.parse_config(None).unwrap().unwrap();
         assert_eq!(r.section_name, b"req");
-        assert!(r.digest.is_some());
+        assert!(r.md.is_some());
         assert_eq!(r.priv_key_type, OPENSSL_KEYTYPE_RSA);
     }
 

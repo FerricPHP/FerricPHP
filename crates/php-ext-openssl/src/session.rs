@@ -23,6 +23,7 @@
 use std::sync::Arc;
 
 use php_openssl::constants::{OPENSSL_ENCODING_DER, OPENSSL_ENCODING_PEM};
+#[cfg(feature = "libssl-tls")]
 use php_openssl::ffi::ssl::Session as SslSession;
 use php_openssl::rtls::RtlsSession;
 use php_runtime::{Kind, Owned};
@@ -46,9 +47,10 @@ const NO_DYNAMIC_PROPERTIES: u32 = 1 << 14;
 /// Underlying TLS session state of an `Openssl\Session` object.
 #[derive(Clone)]
 pub(crate) enum SessionData {
-    /// An OpenSSL `SSL_SESSION` (from `libssl-tls` or imported OpenSSL PEM/DER).
+    /// An OpenSSL `SSL_SESSION` (when `libssl-tls` is enabled).
+    #[cfg(feature = "libssl-tls")]
     Libssl(SslSession),
-    /// A rustls TLS 1.2 / 1.3 session.
+    /// A rustls (or pure-Rust imported OpenSSL) TLS session.
     Rtls(Arc<RtlsSession>),
 }
 
@@ -57,18 +59,29 @@ impl SessionData {
         if let Some(s) = RtlsSession::from_der(der) {
             return Some(Self::Rtls(s));
         }
-        SslSession::from_der(der).map(Self::Libssl)
+        #[cfg(feature = "libssl-tls")]
+        {
+            return SslSession::from_der(der).map(Self::Libssl);
+        }
+        #[cfg(not(feature = "libssl-tls"))]
+        None
     }
 
     fn from_pem(pem: &[u8]) -> Option<Self> {
         if let Some(s) = RtlsSession::from_pem(pem) {
             return Some(Self::Rtls(s));
         }
-        SslSession::from_pem(pem).map(Self::Libssl)
+        #[cfg(feature = "libssl-tls")]
+        {
+            return SslSession::from_pem(pem).map(Self::Libssl);
+        }
+        #[cfg(not(feature = "libssl-tls"))]
+        None
     }
 
     fn to_der(&self) -> Option<Vec<u8>> {
         match self {
+            #[cfg(feature = "libssl-tls")]
             Self::Libssl(s) => s.to_der(),
             Self::Rtls(s) => Some(s.to_der()),
         }
@@ -76,6 +89,7 @@ impl SessionData {
 
     fn to_pem(&self) -> Option<Vec<u8>> {
         match self {
+            #[cfg(feature = "libssl-tls")]
             Self::Libssl(s) => s.to_pem(),
             Self::Rtls(s) => Some(s.to_pem()),
         }
@@ -83,6 +97,7 @@ impl SessionData {
 
     fn id(&self) -> Vec<u8> {
         match self {
+            #[cfg(feature = "libssl-tls")]
             Self::Libssl(s) => s.id(),
             Self::Rtls(s) => s.id(),
         }
@@ -90,6 +105,7 @@ impl SessionData {
 
     fn is_resumable(&self) -> bool {
         match self {
+            #[cfg(feature = "libssl-tls")]
             Self::Libssl(s) => s.is_resumable(),
             Self::Rtls(s) => s.is_resumable(),
         }
@@ -97,6 +113,7 @@ impl SessionData {
 
     fn timeout(&self) -> i64 {
         match self {
+            #[cfg(feature = "libssl-tls")]
             Self::Libssl(s) => s.timeout(),
             Self::Rtls(s) => s.timeout(),
         }
@@ -104,6 +121,7 @@ impl SessionData {
 
     fn time(&self) -> i64 {
         match self {
+            #[cfg(feature = "libssl-tls")]
             Self::Libssl(s) => s.time(),
             Self::Rtls(s) => s.time(),
         }
@@ -111,6 +129,7 @@ impl SessionData {
 
     fn protocol_version(&self) -> i32 {
         match self {
+            #[cfg(feature = "libssl-tls")]
             Self::Libssl(s) => s.protocol_version(),
             Self::Rtls(s) => s.protocol_version(),
         }
@@ -118,6 +137,7 @@ impl SessionData {
 
     fn cipher_name(&self) -> Option<Vec<u8>> {
         match self {
+            #[cfg(feature = "libssl-tls")]
             Self::Libssl(s) => s.cipher_name(),
             Self::Rtls(s) => s.cipher_name(),
         }
@@ -125,6 +145,7 @@ impl SessionData {
 
     fn has_ticket(&self) -> bool {
         match self {
+            #[cfg(feature = "libssl-tls")]
             Self::Libssl(s) => s.has_ticket(),
             Self::Rtls(s) => s.has_ticket(),
         }
@@ -132,6 +153,7 @@ impl SessionData {
 
     fn ticket_lifetime_hint(&self) -> u64 {
         match self {
+            #[cfg(feature = "libssl-tls")]
             Self::Libssl(s) => s.ticket_lifetime_hint(),
             Self::Rtls(s) => s.ticket_lifetime_hint(),
         }
@@ -457,10 +479,9 @@ mod tests {
 
     #[test]
     fn pem_garbage_is_rejected() {
-        assert!(SslSession::from_pem(b"invalid").is_none());
+        assert!(SessionData::from_pem(b"invalid").is_none());
         let fake =
             b"-----BEGIN SSL SESSION PARAMETERS-----\nAAAA\n-----END SSL SESSION PARAMETERS-----\n";
-        assert!(SslSession::from_pem(fake).is_none());
-        php_openssl::ffi::err_clear();
+        assert!(SessionData::from_pem(fake).is_none());
     }
 }

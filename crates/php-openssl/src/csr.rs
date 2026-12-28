@@ -328,11 +328,11 @@ impl OpenSsl {
         if !Self::printable_in_order(&decoded, &order) {
             return None;
         }
-        let x = X509Req::from_der(&der)?;
-        Some(CsrNewReturn::Csr(CertificateSigningRequest {
-            req: x,
-            attr_order: Some(order),
-        }))
+        Some(CsrNewReturn::Csr(CertificateSigningRequest::from_rust(
+            der,
+            decoded,
+            Some(order),
+        )))
     }
 
     /// Whether `r`, built with its attributes added in `order`, prints the
@@ -576,11 +576,13 @@ impl OpenSsl {
             }
         }
         result.ret = CsrNewReturn::True;
-        if csr.sign(&key, req.digest.as_ref()) {
-            result.ret = CsrNewReturn::Csr(CertificateSigningRequest {
-                req: csr,
-                attr_order: None,
-            });
+        if csr.sign(&key, req.ffi_digest()) {
+            if let Some(wrapped) = CertificateSigningRequest::new(csr) {
+                result.ret = CsrNewReturn::Csr(wrapped);
+            } else {
+                self.store_errors();
+                self.warn("Error signing request");
+            }
         } else {
             self.store_errors();
             self.warn("Error signing request");
@@ -598,7 +600,7 @@ impl OpenSsl {
     /// built and signed here; `None` where libcrypto has to.
     fn csr_sign_rust(
         &mut self,
-        csr: &X509Req,
+        csr: &CertificateSigningRequest,
         rkey: &crate::pk::Pkey,
         req: &ReqConfig,
         a: &SignArgs<'_>,
@@ -615,7 +617,7 @@ impl OpenSsl {
             Some(c) => Some(c.rust()?),
             None => None,
         };
-        let r = Self::rust_req(csr)?;
+        let r = csr.rust()?;
         // X509_REQ_get_pubkey: a key libcrypto cannot decode is left to it.
         let key = {
             let mark = crate::pk::err::set_mark();
@@ -734,7 +736,6 @@ impl OpenSsl {
             self.warn("X.509 Certificate Signing Request cannot be retrieved");
             return Ok(None);
         };
-        let csr = csr_ref.get();
         let ca = match ca_certificate {
             Some(c) => {
                 let Some(c) = self.cert_from_arg(c, 2)? else {
@@ -771,12 +772,17 @@ impl OpenSsl {
             serial,
             serial_hex,
         };
-        match self.csr_sign_rust(csr, &rkey, &req, &sign) {
+        match self.csr_sign_rust(csr_ref.csr(), &rkey, &req, &sign) {
             Some(Signing::Cert(c)) => return Ok(Some(*c)),
             Some(Signing::False) => return Ok(None),
             None => {}
         }
         self.undo(&attempt);
+        let Some(csr) = csr_ref.get() else {
+            self.store_errors();
+            self.warn("X.509 Certificate Signing Request cannot be retrieved");
+            return Ok(None);
+        };
         let Some(priv_key) = rkey.to_ffi() else {
             self.warn("Cannot get private key from parameter 3");
             return Ok(None);
@@ -862,7 +868,7 @@ impl OpenSsl {
                 return Ok(None);
             }
         }
-        if !new_cert.sign(&priv_key, req.digest.as_ref()) {
+        if !new_cert.sign(&priv_key, req.ffi_digest()) {
             self.store_errors();
             self.warn("Failed to sign it");
             return Ok(None);
@@ -883,17 +889,14 @@ impl OpenSsl {
         let Some(c) = self.csr_from_arg(csr, 1)? else {
             return Ok(None);
         };
-        if let Some(r) = Self::rust_req(c.get()) {
+        if let Some(r) = c.csr().rust() {
             return Ok(Some(self.name_entries_rust(&r.subject, short_names)));
         }
-        Ok(Some(self.name_entries(c.get().subject(), short_names)))
-    }
-
-    /// The request as decoded here, if it decodes.
-    pub(crate) fn rust_req(x: &X509Req) -> Option<crate::cert::req::Req> {
-        x.to_der()
-            .as_deref()
-            .and_then(crate::cert::req::Req::decode)
+        let Some(x) = c.get() else {
+            self.store_errors();
+            return Ok(None);
+        };
+        Ok(Some(self.name_entries(x.subject(), short_names)))
     }
 
     /// `X509_REQ_print`: the text printed here, or by libcrypto where it
@@ -901,9 +904,8 @@ impl OpenSsl {
     /// attributes in the order they were added, which its DER sorts: one
     /// built here is put back in that order, and one libcrypto built with
     /// several goes to libcrypto.
-    fn req_print(c: &CsrRef<'_>, bio: &Bio<'_>) -> bool {
-        let x = c.get();
-        let rust = Self::rust_req(x).and_then(|r| match c {
+    fn req_print_bytes(c: &CsrRef<'_>) -> Option<Vec<u8>> {
+        let rust = c.csr().rust().cloned().and_then(|r| match c {
             CsrRef::Owned(_) => Some(r),
             CsrRef::Borrowed(o) => {
                 if let Some(order) = &o.attr_order {
@@ -915,10 +917,12 @@ impl OpenSsl {
                 (r.attributes.iter().filter(|a| !ext(a)).count() < 2).then_some(r)
             }
         });
-        match rust.and_then(|r| crate::cert::text::req_print(&r)) {
-            Some(t) => bio.write(&t) > 0,
-            None => x.print(bio),
+        if let Some(t) = rust.and_then(|r| crate::cert::text::req_print(&r)) {
+            return Some(t);
         }
+        let x = c.get()?;
+        let bio = Bio::mem()?;
+        x.print(&bio).then(|| bio.contents())
     }
 
     /// `openssl_csr_get_public_key()`.
@@ -931,14 +935,14 @@ impl OpenSsl {
             return Ok(None);
         };
         // X509_REQ_get_pubkey: the key decoded here, else libcrypto's.
-        let rust = Self::rust_req(c.get()).and_then(|r| {
+        let rust = c.csr().rust().and_then(|r| {
             let mark = crate::pk::err::set_mark();
             let k = crate::pk::Pkey::from_spki(&r.spki);
             crate::pk::err::pop_to_mark(mark);
             k
         });
         let pubkey = rust.or_else(|| {
-            c.get().public_key().and_then(|k| {
+            c.get()?.public_key().and_then(|k| {
                 let pem = k.public_pem()?;
                 crate::pk::Pkey::read_public(&pem)
             })
@@ -959,19 +963,20 @@ impl OpenSsl {
             self.warn("X.509 Certificate Signing Request cannot be retrieved");
             return Ok(None);
         };
-        let Some(bio) = Bio::mem() else {
-            return Ok(None);
-        };
-        if !no_text && !Self::req_print(&c, &bio) {
-            self.store_errors();
-            return Ok(None);
+        let mut out = Vec::new();
+        if !no_text {
+            let Some(text) = Self::req_print_bytes(&c) else {
+                self.store_errors();
+                return Ok(None);
+            };
+            out.extend_from_slice(&text);
         }
-        if c.get().write_pem(&bio) {
-            Ok(Some(bio.contents()))
-        } else {
-            self.store_errors();
-            Ok(None)
-        }
+        out.extend_from_slice(&crate::pk::pem::write_block(
+            "CERTIFICATE REQUEST",
+            b"",
+            c.csr().der(),
+        ));
+        Ok(Some(out))
     }
 
     /// `openssl_csr_export_to_file()`.
@@ -981,6 +986,7 @@ impl OpenSsl {
         output_filename: &[u8],
         no_text: bool,
     ) -> PhpResult<bool> {
+        use std::io::Write as _;
         let Some(c) = self.csr_from_arg(csr, 1)? else {
             self.warn("X.509 Certificate Signing Request cannot be retrieved");
             return Ok(false);
@@ -988,15 +994,23 @@ impl OpenSsl {
         let Some(path) = self.check_plain_path(output_filename, 2)? else {
             return Ok(false);
         };
-        let Some(bio) = Bio::file(&path, "w") else {
+        let Some(mut file) = crate::pk::err::fopen(&path, true) else {
             self.store_errors();
             self.warn(format!("Error opening file {}", lossy(&path)));
             return Ok(false);
         };
-        if !no_text && !Self::req_print(&c, &bio) {
-            self.store_errors();
-            Ok(false)
-        } else if !c.get().write_pem(&bio) {
+        if !no_text {
+            let Some(text) = Self::req_print_bytes(&c) else {
+                self.store_errors();
+                return Ok(false);
+            };
+            if file.write_all(&text).is_err() {
+                self.store_errors();
+                return Ok(false);
+            }
+        }
+        let pem = crate::pk::pem::write_block("CERTIFICATE REQUEST", b"", c.csr().der());
+        if file.write_all(&pem).is_err() {
             self.warn(format!("Error writing PEM to file {}", lossy(&path)));
             self.store_errors();
             Ok(false)

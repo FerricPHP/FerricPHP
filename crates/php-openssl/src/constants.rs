@@ -175,7 +175,14 @@ pub const OPENSSL_VERSION_NUMBER: i64 = 0x3000_00d0;
 /// `OpenSSL_version(OPENSSL_VERSION)`: the library's own version text,
 /// `phpinfo()`'s "OpenSSL Library Version".
 pub fn library_version_text() -> String {
-    crate::ffi::version_text()
+    #[cfg(feature = "libssl-tls")]
+    {
+        crate::ffi::version_text()
+    }
+    #[cfg(not(feature = "libssl-tls"))]
+    {
+        OPENSSL_VERSION_TEXT.to_owned()
+    }
 }
 
 /// A constant's value.

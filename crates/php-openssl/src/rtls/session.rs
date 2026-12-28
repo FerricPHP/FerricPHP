@@ -190,6 +190,12 @@ pub(crate) enum SessionPayload {
     },
     /// Client session metadata imported without a matching in-process handle.
     DetachedClient,
+    /// Imported OpenSSL `SSL_SESSION` ASN.1 DER (pure-Rust decoded, preserving
+    /// original DER bytes for lossless `export()` / `serialize()` round-trips).
+    ImportedOpenSsl {
+        der: Vec<u8>,
+        raw_id: Vec<u8>,
+    },
 }
 
 impl fmt::Debug for SessionPayload {
@@ -199,6 +205,7 @@ impl fmt::Debug for SessionPayload {
             Self::ClientTls12 { .. } => f.write_str("ClientTls12"),
             Self::ClientTls13 { .. } => f.write_str("ClientTls13"),
             Self::DetachedClient => f.write_str("DetachedClient"),
+            Self::ImportedOpenSsl { der, .. } => write!(f, "ImportedOpenSsl({} bytes)", der.len()),
         }
     }
 }
@@ -220,10 +227,13 @@ pub struct RtlsSession {
 }
 
 impl RtlsSession {
-    /// Session identifier (32 bytes).
+    /// Session identifier.
     #[must_use]
     pub fn id(&self) -> Vec<u8> {
-        self.id.to_vec()
+        match &self.payload {
+            SessionPayload::ImportedOpenSsl { raw_id, .. } => raw_id.clone(),
+            _ => self.id.to_vec(),
+        }
     }
 
     /// `SSL_SESSION_is_resumable`.
@@ -235,6 +245,7 @@ impl RtlsSession {
             SessionPayload::ClientTls13 { value, .. } => {
                 value.lock().is_ok_and(|g| g.is_some())
             }
+            SessionPayload::ImportedOpenSsl { raw_id, .. } => !raw_id.is_empty() || self.has_ticket,
         }
     }
 
@@ -301,9 +312,13 @@ impl RtlsSession {
         }
     }
 
-    /// Encodes the session into ASN.1 DER (`SEQUENCE { OCTET STRING magic, OCTET STRING body }`).
+    /// Encodes the session into ASN.1 DER (`SEQUENCE { OCTET STRING magic, OCTET STRING body }`),
+    /// or returns the original DER for an imported OpenSSL `SSL_SESSION`.
     #[must_use]
     pub fn to_der(&self) -> Vec<u8> {
+        if let SessionPayload::ImportedOpenSsl { der, .. } = &self.payload {
+            return der.clone();
+        }
         let mut body = Vec::with_capacity(96);
         let (kind, server_bytes): (u8, &[u8]) = match &self.payload {
             SessionPayload::Server(b) => (0, b.as_slice()),
@@ -337,8 +352,8 @@ impl RtlsSession {
         out
     }
 
-    /// Decodes a DER-encoded [`RtlsSession`]; returns `None` for non-rustls DER
-    /// (allowing the caller to fall back to libssl's `d2i_SSL_SESSION`).
+    /// Decodes a DER-encoded [`RtlsSession`] (both Ferric's rustls format and
+    /// OpenSSL's `SSL_SESSION` ASN.1 format).
     #[must_use]
     pub fn from_der(der: &[u8]) -> Option<Arc<Self>> {
         let (tag, inner, rest) = read_der_tlv(der)?;
@@ -347,7 +362,7 @@ impl RtlsSession {
         }
         let (mtag, magic, rem) = read_der_tlv(inner)?;
         if mtag != 0x04 || magic != DER_MAGIC {
-            return None;
+            return parse_openssl_session_der(der);
         }
         let (btag, body, rem2) = read_der_tlv(rem)?;
         if btag != 0x04 || !rem2.is_empty() {
@@ -414,7 +429,7 @@ impl RtlsSession {
         pem::write_block(PEM_LABEL, b"", &self.to_der())
     }
 
-    /// Decodes a PEM-encoded [`RtlsSession`]; returns `None` for non-rustls PEM.
+    /// Decodes a PEM-encoded [`RtlsSession`]; returns `None` for invalid PEM.
     #[must_use]
     pub fn from_pem(data: &[u8]) -> Option<Arc<Self>> {
         let mut lines = pem::Lines::new(data);
@@ -425,6 +440,155 @@ impl RtlsSession {
         }
         None
     }
+}
+
+/// Maps a 2-byte TLS cipher suite id to its OpenSSL cipher name.
+fn openssl_cipher_name(id: u16) -> Option<&'static [u8]> {
+    Some(match id {
+        0x1301 => b"TLS_AES_128_GCM_SHA256",
+        0x1302 => b"TLS_AES_256_GCM_SHA384",
+        0x1303 => b"TLS_CHACHA20_POLY1305_SHA256",
+        0xC02F => b"ECDHE-RSA-AES128-GCM-SHA256",
+        0xC02B => b"ECDHE-ECDSA-AES128-GCM-SHA256",
+        0xC030 => b"ECDHE-RSA-AES256-GCM-SHA384",
+        0xC02C => b"ECDHE-ECDSA-AES256-GCM-SHA384",
+        0xCCA8 => b"ECDHE-RSA-CHACHA20-POLY1305",
+        0xCCA9 => b"ECDHE-ECDSA-CHACHA20-POLY1305",
+        0x002F => b"AES128-SHA",
+        0x0035 => b"AES256-SHA",
+        0x003C => b"AES128-SHA256",
+        0x003D => b"AES256-SHA256",
+        0x009C => b"AES128-GCM-SHA256",
+        0x009D => b"AES256-GCM-SHA384",
+        0x00A8 => b"PSK-AES128-GCM-SHA256",
+        0x00A9 => b"PSK-AES256-GCM-SHA384",
+        _ => return None,
+    })
+}
+
+fn read_asn1_int(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() || bytes.len() > 8 {
+        return None;
+    }
+    let mut v: i64 = if bytes[0] & 0x80 != 0 { -1 } else { 0 };
+    for &b in bytes {
+        v = (v << 8) | i64::from(b);
+    }
+    Some(v)
+}
+
+/// Pure-Rust decoder for OpenSSL's `d2i_SSL_SESSION` ASN.1 DER format.
+fn parse_openssl_session_der(der: &[u8]) -> Option<Arc<RtlsSession>> {
+    let (tag, mut cur, trailing) = read_der_tlv(der)?;
+    if tag != 0x30 || !trailing.is_empty() {
+        return None;
+    }
+    // version INTEGER (must be 1)
+    let (t, v, rest) = read_der_tlv(cur)?;
+    if t != 0x02 || read_asn1_int(v)? != 1 {
+        return None;
+    }
+    cur = rest;
+    // sslVersion INTEGER
+    let (t, v, rest) = read_der_tlv(cur)?;
+    if t != 0x02 {
+        return None;
+    }
+    let protocol_version = i32::try_from(read_asn1_int(v)?).ok()?;
+    cur = rest;
+    // cipher OCTET STRING (2 bytes for TLS, 3 bytes for SSLv2)
+    let (t, cipher_bytes, rest) = read_der_tlv(cur)?;
+    if t != 0x04 || cipher_bytes.len() < 2 {
+        return None;
+    }
+    let cipher_id = u16::from_be_bytes([
+        cipher_bytes[cipher_bytes.len() - 2],
+        cipher_bytes[cipher_bytes.len() - 1],
+    ]);
+    let cipher_name = openssl_cipher_name(cipher_id).map(<[u8]>::to_vec);
+    cur = rest;
+    // session_id OCTET STRING
+    let (t, sid, rest) = read_der_tlv(cur)?;
+    if t != 0x04 {
+        return None;
+    }
+    let raw_id = sid.to_vec();
+    let mut id = [0u8; 32];
+    let n = raw_id.len().min(32);
+    id[..n].copy_from_slice(&raw_id[..n]);
+    cur = rest;
+    // master_key OCTET STRING
+    let (t, _mk, mut cur) = read_der_tlv(cur)?;
+    if t != 0x04 {
+        return None;
+    }
+    let mut created_at = 0i64;
+    let mut timeout = 300i64;
+    let mut sid_ctx = Vec::new();
+    let mut has_ticket = false;
+    let mut ticket_lifetime_hint = 0u64;
+    let mut max_early_data_size = 0u32;
+    while !cur.is_empty() {
+        let (ctag, inner, rest) = read_der_tlv(cur)?;
+        cur = rest;
+        if ctag & 0xE0 != 0xA0 {
+            return None;
+        }
+        match ctag & 0x1F {
+            1 => {
+                let (it, iv, r) = read_der_tlv(inner)?;
+                if it == 0x02 && r.is_empty() {
+                    created_at = read_asn1_int(iv)?;
+                }
+            }
+            2 => {
+                let (it, iv, r) = read_der_tlv(inner)?;
+                if it == 0x02 && r.is_empty() {
+                    timeout = read_asn1_int(iv)?;
+                }
+            }
+            4 => {
+                let (it, iv, r) = read_der_tlv(inner)?;
+                if it == 0x04 && r.is_empty() {
+                    sid_ctx = iv.to_vec();
+                }
+            }
+            9 => {
+                let (it, iv, r) = read_der_tlv(inner)?;
+                if it == 0x02 && r.is_empty() {
+                    ticket_lifetime_hint = u64::try_from(read_asn1_int(iv)?).unwrap_or(0);
+                }
+            }
+            10 => {
+                let (it, iv, r) = read_der_tlv(inner)?;
+                if it == 0x04 && r.is_empty() && !iv.is_empty() {
+                    has_ticket = true;
+                }
+            }
+            13 => {
+                let (it, iv, r) = read_der_tlv(inner)?;
+                if it == 0x02 && r.is_empty() {
+                    max_early_data_size = u32::try_from(read_asn1_int(iv)?).unwrap_or(0);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(Arc::new(RtlsSession {
+        id,
+        protocol_version,
+        cipher_name,
+        timeout,
+        created_at,
+        has_ticket,
+        ticket_lifetime_hint,
+        max_early_data_size,
+        sid_ctx,
+        payload: SessionPayload::ImportedOpenSsl {
+            der: der.to_vec(),
+            raw_id,
+        },
+    }))
 }
 
 fn write_der_tlv(out: &mut Vec<u8>, tag: u8, data: &[u8]) {
@@ -1076,5 +1240,23 @@ mod tests {
         assert_eq!(s3.to_der(), der);
         assert!(RtlsSession::from_pem(b"invalid").is_none());
         assert!(RtlsSession::from_der(b"invalid").is_none());
+    }
+
+    #[test]
+    fn imports_openssl_session_pem_without_libssl() {
+        const SAMPLE: &[u8] = include_bytes!("../ffi/testdata/session_tls12.pem");
+        let s = RtlsSession::from_pem(SAMPLE).expect("openssl pem");
+        assert_eq!(s.to_pem(), SAMPLE);
+        assert_eq!(s.protocol_version(), 0x0303);
+        assert_eq!(
+            s.cipher_name().as_deref(),
+            Some(&b"ECDHE-RSA-AES256-GCM-SHA384"[..])
+        );
+        assert_eq!(s.timeout(), 7200);
+        assert_eq!(s.time(), 1_798_257_468);
+        assert!(s.is_resumable());
+        assert!(s.has_ticket());
+        assert_eq!(s.ticket_lifetime_hint(), 7200);
+        assert_eq!(s.id().len(), 32);
     }
 }

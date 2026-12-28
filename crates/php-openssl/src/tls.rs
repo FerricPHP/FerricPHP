@@ -69,18 +69,11 @@ pub struct PeerNames {
     pub cn: Option<Vec<u8>>,
 }
 
-/// The names of the certificate `der` (a peer's, as received). The Rust
-/// decoder reads it when it is canonical; otherwise libcrypto reads it
-/// first, as `d2i_X509` does for C. `None` when libcrypto refuses it.
+/// The names of the certificate `der` (a peer's, as received).
 #[must_use]
 pub fn peer_names(der: &[u8]) -> Option<PeerNames> {
     use crate::cert::{decode_canonical, ext, Cert};
-    let cert = decode_canonical(der).or_else(|| {
-        let mark = crate::pk::err::set_mark();
-        let read = crate::ffi::X509Cert::from_der(der).and_then(|x| x.to_der());
-        crate::pk::err::pop_to_mark(mark);
-        Cert::decode(&read?)
-    })?;
+    let cert = decode_canonical(der).or_else(|| Cert::decode(der))?;
     let sans = match cert.ext_by_nid(ext::NID_SUBJECT_ALT_NAME) {
         Ok(Some(e)) => ext::general_names(&e.value).unwrap_or_default(),
         _ => Vec::new(),
@@ -219,6 +212,228 @@ pub fn tmp_dh_allowed(level: i64, bits: i32) -> bool {
     bits >= level_minbits(level).1.max(80)
 }
 
+/// What a `dh_param` file gave, read as `php_openssl_set_server_dh_param`
+/// reads it; errors are left on the queue when it gives nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DhParams {
+    /// Opening the file failed.
+    Unopenable,
+    /// `PEM_read_bio_Parameters` found no parameters.
+    Unreadable,
+    /// The parameters' `EVP_PKEY_get_security_bits`, which
+    /// `SSL_CTX_set0_tmp_dh_pkey` judges.
+    Bits(i32),
+}
+
+/// Pure-Rust `PEM_read_bio_Parameters` + `EVP_PKEY_get_security_bits` for
+/// DH parameter files (`DH PARAMETERS` / `X9.42 DH PARAMETERS`).
+#[must_use]
+pub fn read_dh_params_file(path: &[u8]) -> DhParams {
+    use crate::pk::{asn1, bn, err, pem};
+    let Some(data) = err::read_filename(path) else {
+        return DhParams::Unopenable;
+    };
+    let mut lines = pem::Lines::new(&data);
+    while let Some(block) = pem::read_block(&mut lines) {
+        let is_dhx = block.name == "X9.42 DH PARAMETERS";
+        if block.name != "DH PARAMETERS" && !is_dhx {
+            continue;
+        }
+        let parsed = (|| -> Option<(u32, Option<u32>)> {
+            let mut s = asn1::Reader::new(&block.data).sequence().ok()?;
+            let p = s.uint().ok()?;
+            let _g = s.uint().ok()?;
+            let n = if is_dhx {
+                let q = s.uint().ok()?;
+                Some(bn::bits(&q))
+            } else if s.peek_tag() == Some(asn1::tag::INTEGER) {
+                let len = u32::try_from(s.small_int().ok()?).ok()?;
+                (len > 0).then_some(len)
+            } else {
+                None
+            };
+            Some((bn::bits(&p), n))
+        })();
+        if let Some((l, n)) = parsed {
+            return DhParams::Bits(crate::cert::vfy::bn_security_bits(l, n));
+        }
+    }
+    DhParams::Unreadable
+}
+
+/// Pure-Rust `SSL_CTX_set_cipher_list` check (up to the first NUL): whether
+/// an OpenSSL TLS 1.0–1.2 cipher list string selects at least one cipher.
+/// Leaves `SSL_R_NO_CIPHER_MATCH` on the error queue when it returns `false`.
+#[must_use]
+pub fn cipher_list_selects(list: &[u8]) -> bool {
+    /// `SSL_R_NO_CIPHER_MATCH`.
+    const SSL_R_NO_CIPHER_MATCH: u32 = 185;
+    // Bitmask tags for representative TLS 1.0–1.2 OpenSSL cipher suites.
+    const K_ECDHE: u32 = 1 << 0;
+    const K_DHE: u32 = 1 << 1;
+    const K_RSA: u32 = 1 << 2;
+    const K_PSK: u32 = 1 << 3;
+    const A_RSA: u32 = 1 << 4;
+    const A_ECDSA: u32 = 1 << 5;
+    const A_DSS: u32 = 1 << 6;
+    const A_PSK: u32 = 1 << 7;
+    const A_NULL: u32 = 1 << 8;
+    const E_AES128: u32 = 1 << 9;
+    const E_AES256: u32 = 1 << 10;
+    const E_GCM: u32 = 1 << 11;
+    const E_CHACHA: u32 = 1 << 12;
+    const E_CBC: u32 = 1 << 13;
+    const M_SHA1: u32 = 1 << 14;
+    const M_SHA256: u32 = 1 << 15;
+    const M_SHA384: u32 = 1 << 16;
+    const M_AEAD: u32 = 1 << 17;
+    const S_HIGH: u32 = 1 << 18;
+    const S_DEFAULT: u32 = 1 << 19;
+    const V_TLS12: u32 = 1 << 20;
+    const V_SSL3: u32 = 1 << 21;
+
+    struct Suite {
+        name: &'static str,
+        tags: u32,
+    }
+    const SUITES: &[Suite] = &[
+        Suite { name: "ECDHE-RSA-AES128-GCM-SHA256", tags: K_ECDHE | A_RSA | E_AES128 | E_GCM | M_AEAD | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "ECDHE-ECDSA-AES128-GCM-SHA256", tags: K_ECDHE | A_ECDSA | E_AES128 | E_GCM | M_AEAD | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "ECDHE-RSA-AES256-GCM-SHA384", tags: K_ECDHE | A_RSA | E_AES256 | E_GCM | M_AEAD | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "ECDHE-ECDSA-AES256-GCM-SHA384", tags: K_ECDHE | A_ECDSA | E_AES256 | E_GCM | M_AEAD | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "ECDHE-RSA-CHACHA20-POLY1305", tags: K_ECDHE | A_RSA | E_CHACHA | M_AEAD | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "ECDHE-ECDSA-CHACHA20-POLY1305", tags: K_ECDHE | A_ECDSA | E_CHACHA | M_AEAD | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "DHE-RSA-AES128-GCM-SHA256", tags: K_DHE | A_RSA | E_AES128 | E_GCM | M_AEAD | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "DHE-RSA-AES256-GCM-SHA384", tags: K_DHE | A_RSA | E_AES256 | E_GCM | M_AEAD | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "DHE-DSS-AES128-GCM-SHA256", tags: K_DHE | A_DSS | E_AES128 | E_GCM | M_AEAD | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "ECDHE-RSA-AES128-SHA256", tags: K_ECDHE | A_RSA | E_AES128 | E_CBC | M_SHA256 | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "ECDHE-ECDSA-AES128-SHA256", tags: K_ECDHE | A_ECDSA | E_AES128 | E_CBC | M_SHA256 | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "ECDHE-RSA-AES256-SHA384", tags: K_ECDHE | A_RSA | E_AES256 | E_CBC | M_SHA384 | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "ECDHE-ECDSA-AES256-SHA384", tags: K_ECDHE | A_ECDSA | E_AES256 | E_CBC | M_SHA384 | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "ECDHE-RSA-AES128-SHA", tags: K_ECDHE | A_RSA | E_AES128 | E_CBC | M_SHA1 | S_HIGH | S_DEFAULT | V_SSL3 },
+        Suite { name: "ECDHE-ECDSA-AES128-SHA", tags: K_ECDHE | A_ECDSA | E_AES128 | E_CBC | M_SHA1 | S_HIGH | S_DEFAULT | V_SSL3 },
+        Suite { name: "ECDHE-RSA-AES256-SHA", tags: K_ECDHE | A_RSA | E_AES256 | E_CBC | M_SHA1 | S_HIGH | S_DEFAULT | V_SSL3 },
+        Suite { name: "ECDHE-ECDSA-AES256-SHA", tags: K_ECDHE | A_ECDSA | E_AES256 | E_CBC | M_SHA1 | S_HIGH | S_DEFAULT | V_SSL3 },
+        Suite { name: "DHE-RSA-AES128-SHA256", tags: K_DHE | A_RSA | E_AES128 | E_CBC | M_SHA256 | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "DHE-RSA-AES256-SHA256", tags: K_DHE | A_RSA | E_AES256 | E_CBC | M_SHA256 | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "DHE-RSA-AES128-SHA", tags: K_DHE | A_RSA | E_AES128 | E_CBC | M_SHA1 | S_HIGH | S_DEFAULT | V_SSL3 },
+        Suite { name: "DHE-RSA-AES256-SHA", tags: K_DHE | A_RSA | E_AES256 | E_CBC | M_SHA1 | S_HIGH | S_DEFAULT | V_SSL3 },
+        Suite { name: "AES128-GCM-SHA256", tags: K_RSA | A_RSA | E_AES128 | E_GCM | M_AEAD | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "AES256-GCM-SHA384", tags: K_RSA | A_RSA | E_AES256 | E_GCM | M_AEAD | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "AES128-SHA256", tags: K_RSA | A_RSA | E_AES128 | E_CBC | M_SHA256 | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "AES256-SHA256", tags: K_RSA | A_RSA | E_AES256 | E_CBC | M_SHA256 | S_HIGH | S_DEFAULT | V_TLS12 },
+        Suite { name: "AES128-SHA", tags: K_RSA | A_RSA | E_AES128 | E_CBC | M_SHA1 | S_HIGH | S_DEFAULT | V_SSL3 },
+        Suite { name: "AES256-SHA", tags: K_RSA | A_RSA | E_AES256 | E_CBC | M_SHA1 | S_HIGH | S_DEFAULT | V_SSL3 },
+        Suite { name: "PSK-AES128-GCM-SHA256", tags: K_PSK | A_PSK | E_AES128 | E_GCM | M_AEAD | S_HIGH | V_TLS12 },
+        Suite { name: "PSK-AES256-GCM-SHA384", tags: K_PSK | A_PSK | E_AES256 | E_GCM | M_AEAD | S_HIGH | V_TLS12 },
+        Suite { name: "PSK-CHACHA20-POLY1305", tags: K_PSK | A_PSK | E_CHACHA | M_AEAD | S_HIGH | V_TLS12 },
+        Suite { name: "PSK-AES128-CBC-SHA", tags: K_PSK | A_PSK | E_AES128 | E_CBC | M_SHA1 | S_HIGH | V_SSL3 },
+        Suite { name: "PSK-AES256-CBC-SHA", tags: K_PSK | A_PSK | E_AES256 | E_CBC | M_SHA1 | S_HIGH | V_SSL3 },
+        Suite { name: "ECDHE-PSK-AES128-CBC-SHA", tags: K_ECDHE | K_PSK | A_PSK | E_AES128 | E_CBC | M_SHA1 | S_HIGH | V_SSL3 },
+        Suite { name: "ADH-AES128-GCM-SHA256", tags: K_DHE | A_NULL | E_AES128 | E_GCM | M_AEAD | S_HIGH | V_TLS12 },
+        Suite { name: "AECDH-AES128-SHA", tags: K_ECDHE | A_NULL | E_AES128 | E_CBC | M_SHA1 | S_HIGH | V_SSL3 },
+    ];
+
+    fn atom_matches(atom: &str, s: &Suite) -> bool {
+        if atom == s.name {
+            return true;
+        }
+        let t = s.tags;
+        match atom {
+            "ALL" | "COMPLEMENTOFALL" => true,
+            "DEFAULT" | "SYSTEM" | "PROFILE=SYSTEM" => t & S_DEFAULT != 0,
+            "COMPLEMENTOFDEFAULT" => t & S_DEFAULT == 0,
+            "HIGH" => t & S_HIGH != 0,
+            "MEDIUM" => false,
+            "LOW" | "EXPORT" | "EXP" | "SSLv2" | "eNULL" | "NULL" | "DES" | "3DES" | "RC4"
+            | "MD5" | "IDEA" | "SEED" | "CAMELLIA" | "ARIA" | "SRP" => false,
+            "aNULL" => t & A_NULL != 0,
+            "ADH" => (t & K_DHE != 0) && (t & A_NULL != 0),
+            "AECDH" => (t & K_ECDHE != 0) && (t & A_NULL != 0),
+            "kRSA" | "RSA" => t & K_RSA != 0,
+            "kDHE" | "kEDH" | "DHE" | "EDH" => t & K_DHE != 0,
+            "kECDHE" | "kEECDH" | "ECDHE" | "EECDH" => t & K_ECDHE != 0,
+            "kPSK" | "PSK" | "aPSK" => t & K_PSK != 0,
+            "aRSA" => t & A_RSA != 0,
+            "aECDSA" | "ECDSA" => t & A_ECDSA != 0,
+            "aDSS" | "DSS" => t & A_DSS != 0,
+            "AES" => t & (E_AES128 | E_AES256) != 0,
+            "AES128" => t & E_AES128 != 0,
+            "AES256" => t & E_AES256 != 0,
+            "AESGCM" => t & E_GCM != 0,
+            "CHACHA20" => t & E_CHACHA != 0,
+            "SHA1" | "SHA" => t & M_SHA1 != 0,
+            "SHA256" => t & M_SHA256 != 0,
+            "SHA384" => t & M_SHA384 != 0,
+            "AEAD" => t & M_AEAD != 0,
+            "TLSv1.2" => t & V_TLS12 != 0,
+            "TLSv1" | "SSLv3" => t & V_SSL3 != 0,
+            _ => false,
+        }
+    }
+
+    let end = list.iter().position(|&b| b == 0).unwrap_or(list.len());
+    let Ok(s) = std::str::from_utf8(&list[..end]) else {
+        crate::pk::err::raise(crate::pk::err::lib::SSL, SSL_R_NO_CIPHER_MATCH);
+        return false;
+    };
+    let mut active = vec![false; SUITES.len()];
+    let mut banned = vec![false; SUITES.len()];
+    for tok in s.split(|c: char| matches!(c, ':' | ';' | ',' | ' ')) {
+        if tok.is_empty() || tok.starts_with('@') {
+            continue;
+        }
+        let (op, expr) = match tok.as_bytes()[0] {
+            b'!' => (b'!', &tok[1..]),
+            b'-' => (b'-', &tok[1..]),
+            b'+' => (b'+', &tok[1..]),
+            _ => (b' ', tok),
+        };
+        if expr.is_empty() {
+            continue;
+        }
+        for (i, suite) in SUITES.iter().enumerate() {
+            if banned[i] {
+                continue;
+            }
+            let matched = expr.split('+').all(|atom| atom_matches(atom, suite));
+            if !matched {
+                continue;
+            }
+            match op {
+                b'!' => {
+                    banned[i] = true;
+                    active[i] = false;
+                }
+                b'-' => active[i] = false,
+                b'+' => {}
+                _ => active[i] = true,
+            }
+        }
+    }
+    if active.iter().any(|&a| a) {
+        true
+    } else {
+        crate::pk::err::raise(crate::pk::err::lib::SSL, SSL_R_NO_CIPHER_MATCH);
+        false
+    }
+}
+
+/// Pure-Rust `ssl_security_cert` inputs: `(key_secbits, sig_secbits)` where
+/// `sig_secbits` is `None` for self-signed certificates (`EXFLAG_SS`).
+fn cert_security_bits(der: &[u8]) -> Option<(i32, Option<i32>)> {
+    use crate::cert::{decode_canonical, purpose::Cache, verify::get0_pubkey, vfy, Cert};
+    let c = decode_canonical(der).or_else(|| Cert::decode(der))?;
+    let mark = crate::pk::err::set_mark();
+    let key = get0_pubkey(&c)
+        .and_then(|k| vfy::security_bits(&k).ok())
+        .unwrap_or(-1);
+    let self_signed = Cache::default().flags(&c).self_signed();
+    let sig = (!self_signed).then(|| vfy::sig_security_bits(&c).unwrap_or(-1));
+    crate::pk::err::pop_to_mark(mark);
+    Some((key, sig))
+}
+
 /// `ssl_security_cert` of a local certificate (DER) at security level
 /// `level`, as `SSL_CTX_use_certificate` runs it for the leaf and
 /// `SSL_CTX_add0_chain_cert` for the rest of a chain: the key's security
@@ -233,7 +448,7 @@ pub fn cert_security(der: &[u8], is_leaf: bool, level: i64) -> Result<(), u32> {
     if level == 0 {
         return Ok(());
     }
-    let Some((key, sig)) = crate::ffi::cert_security_bits(der) else {
+    let Some((key, sig)) = cert_security_bits(der) else {
         return Ok(());
     };
     if key < min {
@@ -249,34 +464,46 @@ pub fn cert_security(der: &[u8], is_leaf: bool, level: i64) -> Result<(), u32> {
     Ok(())
 }
 
+/// Decodes one X.509 certificate block from `lines` (`PEM_read_bio_X509_AUX`
+/// when `aux` is true, else `PEM_read_bio_X509`).
+fn read_pem_cert_der(lines: &mut crate::pk::pem::Lines<'_>, aux: bool) -> Option<Vec<u8>> {
+    use crate::pk::pem;
+    loop {
+        let block = pem::read_block(lines)?;
+        let ok = block.name == "CERTIFICATE"
+            || block.name == "X509 CERTIFICATE"
+            || (aux && block.name == "TRUSTED CERTIFICATE");
+        if !ok {
+            continue;
+        }
+        let cert = crate::cert::Cert::decode(&block.data)?;
+        return Some(cert.der);
+    }
+}
+
 /// `use_certificate_chain_file` of libssl (`ssl/ssl_rsa.c`), which
 /// `SSL_CTX_use_certificate_chain_file(ctx, path)` runs, with the checks
 /// of `SSL_CTX_use_certificate` and `SSL_CTX_add0_chain_cert` left to
-/// `judge(der, is_leaf)`, whose refusal is raised in `ERR_LIB_SSL`:
-/// `ERR_clear_error()`, the file through `BIO_read_filename`, the leaf
-/// through `PEM_read_bio_X509_AUX`, then each further certificate through
-/// `PEM_read_bio_X509` until the data ends, whose `no start line` error
-/// is cleared. The chain (DER, the leaf first), or `None` with the
-/// errors on the queue.
+/// `judge(der, is_leaf)`, whose refusal is raised in `ERR_LIB_SSL`.
 pub fn use_certificate_chain_file(
     path: &[u8],
     mut judge: impl FnMut(&[u8], bool) -> Result<(), u32>,
 ) -> Option<Vec<Vec<u8>>> {
-    use crate::pk::err;
+    use crate::pk::{err, pem};
     /// `ERR_LIB_SSL`.
     const LIB_SSL: u32 = 20;
     // ERR_LIB_PEM, PEM_R_NO_START_LINE.
     const NO_START_LINE: (u64, u32) = (9, 108);
     err::clear();
-    let Some(bio) = crate::ffi::Bio::read_filename(path) else {
+    let Some(data) = err::read_filename(path) else {
         err::raise(LIB_SSL, err::R_SYS_LIB);
         return None;
     };
-    let Some(leaf) = crate::ffi::X509Cert::read_pem_aux(&bio) else {
+    let mut lines = pem::Lines::new(&data);
+    let Some(der) = read_pem_cert_der(&mut lines, true) else {
         err::raise(LIB_SSL, err::R_PEM_LIB);
         return None;
     };
-    let der = leaf.to_der()?;
     if let Err(reason) = judge(&der, true) {
         err::raise(LIB_SSL, reason);
         return None;
@@ -286,13 +513,12 @@ pub fn use_certificate_chain_file(
         return None;
     }
     let mut chain = vec![der];
-    while let Some(ca) = crate::ffi::X509Cert::read_pem(&bio) {
-        let der = ca.to_der()?;
-        if let Err(reason) = judge(&der, false) {
+    while let Some(ca_der) = read_pem_cert_der(&mut lines, false) {
+        if let Err(reason) = judge(&ca_der, false) {
             err::raise(LIB_SSL, reason);
             return None;
         }
-        chain.push(der);
+        chain.push(ca_der);
     }
     let last = err::peek_last();
     if ((last >> 23) & 0xFF, err::reason_of(last)) != NO_START_LINE {
@@ -319,6 +545,16 @@ pub fn cert_slot(id: i32) -> Option<usize> {
     }
 }
 
+fn cert_pubkey(der: &[u8]) -> Option<crate::pk::Pkey> {
+    use crate::cert::{decode_canonical, verify::get0_pubkey, Cert};
+    let mark = crate::pk::err::set_mark();
+    let k = decode_canonical(der)
+        .or_else(|| Cert::decode(der))
+        .and_then(|c| get0_pubkey(&c));
+    crate::pk::err::pop_to_mark(mark);
+    k
+}
+
 /// `SSL_CTX_use_certificate` of a local leaf certificate (DER) at
 /// security level `level`: [`cert_security`], then `ssl_set_cert`'s
 /// checks of its key.
@@ -328,7 +564,7 @@ pub fn cert_slot(id: i32) -> Option<usize> {
 /// The `SSL_R_*` reason of a refusal.
 pub fn use_certificate(der: &[u8], level: i64) -> Result<(), u32> {
     cert_security(der, true, level)?;
-    match crate::ffi::cert_key_id(der) {
+    match cert_pubkey(der).map(|k| k.id()) {
         None => Err(reason::X509_LIB),
         Some(id) if cert_slot(id).is_none() => Err(reason::UNKNOWN_CERTIFICATE_TYPE),
         Some(_) => Ok(()),
@@ -351,10 +587,7 @@ pub enum PrivateKeyUse {
 }
 
 /// [`PrivateKeyUse`] of the PEM key file `path`, read with `pass`, for the
-/// leaf certificate `leaf` (DER): the file read through
-/// `BIO_read_filename` and `PEM_read_bio_PrivateKey`, then `ssl_set_pkey`
-/// puts the key in the slot of its type, where a certificate already
-/// there must hold its public half (`X509_check_private_key`).
+/// leaf certificate `leaf` (DER).
 #[must_use]
 pub fn use_private_key_file(path: &[u8], pass: Option<&[u8]>, leaf: &[u8]) -> PrivateKeyUse {
     use crate::pk::{err, Pkey};
@@ -372,13 +605,12 @@ pub fn use_private_key_file(path: &[u8], pass: Option<&[u8]>, leaf: &[u8]) -> Pr
         err::raise(err::lib::SSL, reason::UNKNOWN_CERTIFICATE_TYPE);
         return PrivateKeyUse::Refused;
     };
-    if crate::ffi::cert_key_id(leaf).and_then(cert_slot) != Some(slot) {
+    let leaf_pk = cert_pubkey(leaf);
+    if leaf_pk.as_ref().and_then(|k| cert_slot(k.id())) != Some(slot) {
         err::raise(err::lib::SSL, reason::NO_CERTIFICATE_ASSIGNED);
         return PrivateKeyUse::Unmatched(key);
     }
-    let leaf_spki = crate::ffi::X509Cert::from_der(leaf)
-        .and_then(|x| x.public_key())
-        .and_then(|k| k.public_der());
+    let leaf_spki = leaf_pk.and_then(|k| k.spki_der());
     if leaf_spki.is_none() || leaf_spki != key.spki_der() {
         err::raise(err::lib::X509, KEY_VALUES_MISMATCH);
         return PrivateKeyUse::Refused;
@@ -468,6 +700,24 @@ mod tests {
         assert!(tmp_dh_allowed(9, 256));
         // The level is an int: 2^32 + 1 is level 1.
         assert!(tmp_dh_allowed((1 << 32) + 1, 80));
+    }
+
+    #[test]
+    fn cipher_list_selection_matches_libssl() {
+        for bad in [&b"bogus"[..], b"!ALL", b"", b"TLS_AES_128_GCM_SHA256"] {
+            assert!(!cipher_list_selects(bad), "{bad:?}");
+        }
+        for good in [
+            &b"HIGH:bogus"[..],
+            b"AES128-SHA",
+            b"DEFAULT",
+            b"PSK",
+            b"kEECDH+aRSA+AES",
+            b"DEFAULT\0bogus",
+        ] {
+            assert!(cipher_list_selects(good), "{good:?}");
+        }
+        crate::pk::err::clear();
     }
 
     /// A certificate for `key`, signed with `md` by `issuer` (self-signed

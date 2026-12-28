@@ -17,9 +17,6 @@ use std::ptr::{self, NonNull};
 
 use super::{Bio, BIO};
 
-#[cfg(not(feature = "libssl-tls"))]
-include!(concat!(env!("OUT_DIR"), "/lazy_ssl.rs"));
-
 opaque!(SSL_CTX, SSL_METHOD, SSL_SESSION, SSL_CIPHER);
 
 type PemPasswordCb = unsafe extern "C" fn(*mut c_char, c_int, c_int, *mut c_void) -> c_int;

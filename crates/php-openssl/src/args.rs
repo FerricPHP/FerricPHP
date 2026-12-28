@@ -83,11 +83,63 @@ impl Certificate {
 /// `OpenSSLCertificateSigningRequest`.
 #[derive(Debug)]
 pub struct CertificateSigningRequest {
-    pub(crate) req: X509Req,
+    /// The DER encoding, as `i2d_X509_REQ` writes it.
+    der: Vec<u8>,
+    /// Its Rust decoding, when decoded in pure Rust.
+    rust: Option<crate::cert::req::Req>,
+    /// libcrypto's object, built lazily only when a libcrypto fallback needs it.
+    req: std::cell::OnceCell<X509Req>,
     /// The attribute types in the order `openssl_csr_new` added them,
     /// which `X509_REQ_print` follows and the DER sorts, for a request
     /// built in Rust (`None`: built by libcrypto, which keeps the order).
     pub(crate) attr_order: Option<Vec<Vec<u8>>>,
+}
+
+impl CertificateSigningRequest {
+    /// A request libcrypto read or made. `None` if it cannot be encoded.
+    pub(crate) fn new(req: X509Req) -> Option<Self> {
+        let der = req.to_der()?;
+        let rust = crate::cert::req::Req::decode(&der);
+        Some(CertificateSigningRequest {
+            der,
+            rust,
+            req: std::cell::OnceCell::from(req),
+            attr_order: None,
+        })
+    }
+
+    /// A request built or parsed in pure Rust.
+    pub(crate) fn from_rust(
+        der: Vec<u8>,
+        decoded: crate::cert::req::Req,
+        attr_order: Option<Vec<Vec<u8>>>,
+    ) -> Self {
+        CertificateSigningRequest {
+            der,
+            rust: Some(decoded),
+            req: std::cell::OnceCell::new(),
+            attr_order,
+        }
+    }
+
+    /// The DER encoding (`i2d_X509_REQ`).
+    pub(crate) fn der(&self) -> &[u8] {
+        &self.der
+    }
+
+    /// The Rust decoding, if Rust decodes the request.
+    pub(crate) fn rust(&self) -> Option<&crate::cert::req::Req> {
+        self.rust.as_ref()
+    }
+
+    /// libcrypto's object, materialized from DER on first fallback use.
+    pub(crate) fn ffi(&self) -> Option<&X509Req> {
+        if let Some(x) = self.req.get() {
+            return Some(x);
+        }
+        let x = X509Req::from_der(&self.der)?;
+        Some(self.req.get_or_init(|| x))
+    }
 }
 
 /// `OpenSSLAsymmetricKey`.
@@ -367,19 +419,26 @@ impl OpenSsl {
             let Some(path) = self.check_path(s, arg_num, true, false, None)? else {
                 return Ok(None);
             };
+            let os = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&path);
+            if let Some(c) = std::fs::read(os).ok().and_then(|d| read_csr_rust(&d)) {
+                return Ok(Some(CsrRef::Owned(Box::new(c))));
+            }
             Bio::file(&path, "r")
         } else {
+            if let Some(c) = read_csr_rust(s) {
+                return Ok(Some(CsrRef::Owned(Box::new(c))));
+            }
             Bio::mem_buf(s)
         };
         let Some(bio) = bio else {
             self.store_errors();
             return Ok(None);
         };
-        let csr = X509Req::read_pem(&bio);
+        let csr = X509Req::read_pem(&bio).and_then(CertificateSigningRequest::new);
         if csr.is_none() {
             self.store_errors();
         }
-        Ok(csr.map(CsrRef::Owned))
+        Ok(csr.map(|c| CsrRef::Owned(Box::new(c))))
     }
 
     /// `php_openssl_pkey_from_zval`.
@@ -742,7 +801,7 @@ impl vfy::Store {
         // otherwise (by_file_ctrl_ex, dir_ctrl).
         let default = |env: &str, key: &str| {
             ffi::safe_getenv(env).unwrap_or_else(|| {
-                ffi::default_cert_locations()
+                crate::util::default_cert_locations()
                     .into_iter()
                     .find(|(k, _)| *k == key)
                     .map(|(_, v)| v.into_bytes())
@@ -817,19 +876,51 @@ impl CertRef<'_> {
     }
 }
 
+/// Parses a PEM-encoded X.509 CSR in pure Rust without touching libcrypto.
+fn read_csr_rust(data: &[u8]) -> Option<CertificateSigningRequest> {
+    let mark = crate::pk::err::set_mark();
+    let r = (|| {
+        let mut lines = crate::pk::pem::Lines::new(data);
+        let block = loop {
+            let b = crate::pk::pem::read_block(&mut lines)?;
+            if matches!(
+                b.name.as_str(),
+                "CERTIFICATE REQUEST" | "NEW CERTIFICATE REQUEST"
+            ) {
+                break b;
+            }
+        };
+        if !matches!(crate::pk::pem::cipher_info(&block.header), Ok(None)) {
+            return None;
+        }
+        let decoded = crate::cert::req::Req::decode(&block.data)?;
+        Some(CertificateSigningRequest::from_rust(
+            block.data, decoded, None,
+        ))
+    })();
+    if r.is_none() {
+        crate::pk::err::pop_to_mark(mark);
+    }
+    r
+}
+
 /// A CSR that is either borrowed from an object or freshly parsed.
 #[derive(Debug)]
 pub(crate) enum CsrRef<'a> {
     /// An `OpenSSLCertificateSigningRequest`, made by `openssl_csr_new`.
     Borrowed(&'a CertificateSigningRequest),
-    Owned(X509Req),
+    Owned(Box<CertificateSigningRequest>),
 }
 
 impl CsrRef<'_> {
-    pub(crate) fn get(&self) -> &X509Req {
+    pub(crate) fn csr(&self) -> &CertificateSigningRequest {
         match self {
-            CsrRef::Borrowed(c) => &c.req,
+            CsrRef::Borrowed(c) => c,
             CsrRef::Owned(c) => c,
         }
+    }
+
+    pub(crate) fn get(&self) -> Option<&X509Req> {
+        self.csr().ffi()
     }
 }

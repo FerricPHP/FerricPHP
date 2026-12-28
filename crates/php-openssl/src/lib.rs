@@ -156,7 +156,7 @@ impl OpenSsl {
                 .or_else(|| std::env::var_os("SSLEAY_CONF"))
                 .map_or_else(
                     || {
-                        let area = ffi::default_cert_locations()[5].1.clone();
+                        let area = util::openssl_dir();
                         format!("{area}/openssl.cnf").into_bytes()
                     },
                     |v| v.to_string_lossy().into_owned().into_bytes(),
