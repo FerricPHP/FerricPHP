@@ -27,7 +27,6 @@ mod early;
 mod libssl;
 mod opts;
 mod psk;
-#[cfg(feature = "libssl-tls")]
 mod reneg;
 mod sess;
 mod sock;
@@ -41,6 +40,7 @@ mod sock;
 /// reused `SSL_CTX` address.
 pub(crate) fn reset_request() {
     psk::reset_request();
+    reneg::reset_request();
     sess::reset_request();
     early::reset_request();
 }
@@ -620,6 +620,9 @@ fn enable(vm: &mut Vm, ops: &mut TlsOps, opts: &SslOpts, activate: bool) -> VmRe
             let policy = ctx::Policy::read(vm, opts, ops.is_client, ops.url_name.as_deref())?;
             if ctx::apply_policy(peer.verify_result, peer.leaf.as_deref(), &policy) {
                 ops.ssl_active = true;
+                if !ops.is_client && matches!(ops.conn, Conn::Rtls(_)) {
+                    reneg::init_rtls(vm, sess::current_stream_id(), opts)?;
+                }
             } else {
                 shutdown(&mut ops.conn);
                 n = -1;

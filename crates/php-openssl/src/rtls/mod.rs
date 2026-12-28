@@ -59,6 +59,8 @@ pub enum Code {
     Syscall = 5,
     /// `SSL_ERROR_ZERO_RETURN`: the peer closed the connection.
     ZeroReturn = 6,
+    /// Client-initiated TLS 1.2 renegotiation record received after handshake.
+    Renegotiation = 7,
 }
 
 /// A failed call.
@@ -474,6 +476,15 @@ impl Stream {
 
     /// Reads one batch of records and processes them: `Ok(false)` at EOF.
     fn fill(&mut self) -> Result<bool, Error> {
+        let is_tls12_server_traffic = !self.conn.is_handshaking()
+            && matches!(self.conn, Connection::Server(_))
+            && self.conn.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_2);
+        let saw_handshake_record = if is_tls12_server_traffic {
+            let mut b = [0u8; 1];
+            matches!(self.sock.peek(&mut b), Ok(1) if b[0] == 0x16)
+        } else {
+            false
+        };
         loop {
             match self.conn.read_tls(&mut self.sock) {
                 Ok(0) => return Ok(false),
@@ -485,8 +496,26 @@ impl Stream {
                 Err(e) => return Err(Error::io(e)),
             }
         }
+        let had_write = self.conn.wants_write();
         if let Err(e) = self.conn.process_new_packets() {
+            if is_tls12_server_traffic
+                && (saw_handshake_record
+                    || matches!(
+                        &e,
+                        rustls::Error::InappropriateMessage {
+                            got_type: rustls::ContentType::Handshake,
+                            ..
+                        }
+                    ))
+            {
+                let _ = self.flush();
+                self.failed = Some((Code::ZeroReturn, Vec::new()));
+                return Err(Error::code(Code::Renegotiation));
+            }
             return Err(self.fail(&e));
+        }
+        if saw_handshake_record && !had_write && self.conn.wants_write() {
+            return Err(Error::code(Code::Renegotiation));
         }
         Ok(true)
     }

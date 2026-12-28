@@ -473,7 +473,18 @@ impl TlsOps {
                 }
                 Conn::Rtls(s) => {
                     let r = match rbuf.as_deref_mut() {
-                        Some(buf) => s.read(buf),
+                        Some(buf) => match s.read(buf) {
+                            Err(e) if e.code == php_openssl::rtls::Code::Renegotiation => {
+                                if super::reneg::on_rtls_reneg(st.id) {
+                                    let _ = s.get_ref().shutdown(std::net::Shutdown::Both);
+                                    st.eof = true;
+                                    nr = 0;
+                                    break;
+                                }
+                                continue;
+                            }
+                            other => other,
+                        },
                         None => s.write(write),
                     };
                     r.map_err(|e| {
@@ -592,10 +603,13 @@ impl StreamOps for TlsOps {
         }
     }
 
-    fn close(&mut self, _st: &mut StreamState, _preserve: bool) -> i32 {
+    fn close(&mut self, st: &mut StreamState, _preserve: bool) -> i32 {
         #[cfg(feature = "libssl-tls")]
         if let Conn::Tls(s) = &self.conn {
             super::reneg::forget(s.ssl());
+        }
+        if matches!(self.conn, Conn::Rtls(_)) {
+            super::reneg::forget_rtls(st.id);
         }
         if self.ssl_active {
             super::shutdown(&mut self.conn);
