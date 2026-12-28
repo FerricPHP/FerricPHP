@@ -1,0 +1,11 @@
+XML(): list a empty b /b c empty @k again empty d @k again /d @k again e /e f /f g /g h empty z empty z /z i j empty /i /list
+open(): list a empty b /b c empty @k again empty d @k again /d @k again e /e f /f g /g h empty z empty z /z i j empty /i /list
+entities replaced: list a empty b /b c empty @k again empty d @k again /d @k again e /e f /f g /g h empty x empty y /y z empty z /z i j empty /i /list
+without blanks: list a empty b /b c empty @k again empty d @k again /d @k again e /e f /f g /g h empty z empty z /z i j empty /i /list
+from a stream: list a empty b /b c empty @k again empty d @k again /d @k again e /e f /f g /g h empty z empty z /z i j empty /i /list
+cut off: list a /a b empty c
+cut off in a tag: list a /a b empty
+depth at the end: 0
+1 false <a/> false
+1 true <a/> true
+1 false <a/> false
