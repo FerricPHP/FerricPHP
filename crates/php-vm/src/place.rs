@@ -75,7 +75,7 @@ pub(crate) enum WOp {
     /// `place = $cv` where `$cv` is a reference to null, false or an array:
     /// `ZEND_ASSIGN_DIM` reads `OP_DATA` only after fetching the container
     /// for writing, so the value is read at the final slot (see
-    /// [`Vm::place_assign_cv_ref`]). Boxed: rare, and `WOp` stays small.
+    /// [`Vm::descend_slot_deref`]). Boxed: rare, and `WOp` stays small.
     AssignDeref(Box<DeferredRead>),
 }
 
@@ -83,6 +83,10 @@ pub(crate) enum WOp {
 pub(crate) struct DeferredRead {
     /// The reference whose value is assigned.
     src: PhpRef,
+    /// Whether the container is that value: the walk then holds it for
+    /// writing when it reaches the final slot. (Known before the walk, not
+    /// asked of [`PhpRef::try_borrow`]: a release build tracks no borrows.)
+    own: bool,
     hit: DeferredHit,
     /// The value replaced, kept until the walk is over (see
     /// [`apply_final`]).
@@ -94,9 +98,9 @@ enum DeferredHit {
     /// Not reached the final slot, or the value was assigned there (the
     /// source was not a container on the walked path).
     None,
-    /// The source is a container on the path (its borrow is held by the
-    /// walk): a placeholder was stored in the final slot, which then
-    /// receives a handle to the source's array (`$t = &$a; $a[] = $t;`).
+    /// The source is the container ([`DeferredRead::own`]): a placeholder
+    /// was stored in the final slot, which then receives a handle to the
+    /// source's array (`$t = &$a; $a[] = $t;`).
     Slot,
     /// As `Slot`, but the final slot is this reference: the source's value
     /// is assigned through it once the walk has released its borrows.
@@ -110,11 +114,11 @@ impl WOp {
     pub(crate) fn resolve_deferred(self) -> WOp {
         match self {
             WOp::AssignDeref(d) => {
-                let DeferredRead { src, hit, old: _ } = *d;
+                let DeferredRead { src, hit, .. } = *d;
                 if let DeferredHit::Ref(r) = hit {
                     crate::gc::release_duplicate(Value::Reference(r));
                 }
-                let v = src.try_borrow().map_or(Value::Null, |b| b.clone());
+                let v = src.get();
                 crate::gc::release_duplicate(Value::Reference(src));
                 WOp::Assign(v)
             }
@@ -603,14 +607,9 @@ fn string_container_step(
     if last {
         let val = match wop {
             WOp::Assign(val) => Some(val.clone()),
-            // The source is null, false or an array (one holding this
-            // string when the walk holds its borrow): converting any array
-            // to a string offset value behaves alike.
-            WOp::AssignDeref(d) => Some(
-                d.src
-                    .try_borrow()
-                    .map_or_else(|| Value::Array(ZArray::new()), |b| b.clone()),
-            ),
+            // (`$t = &$s; $s[0] = $t;`: this very string.)
+            WOp::AssignDeref(d) if d.own => Some((**v).clone()),
+            WOp::AssignDeref(d) => Some(d.src.get()),
             _ => None,
         };
         if let Some(val) = val {
@@ -1542,12 +1541,9 @@ pub(crate) fn apply_final(v: &mut php_runtime::Slot, wop: &mut WOp) -> Step {
             Step::Done(Value::Null)
         }
         WOp::AssignDeref(d) => {
-            if let Some(cur) = d.src.try_borrow() {
-                // Not a container of this walk: read it now, after the
-                // containers were fetched for writing.
-                let val = cur.clone();
-                drop(cur);
-                let mut assign = WOp::Assign(val);
+            if !d.own {
+                // Read now, after the container was fetched for writing.
+                let mut assign = WOp::Assign(d.src.get());
                 let step = apply_final(v, &mut assign);
                 if let WOp::Assign(old) = assign {
                     d.old = old;
@@ -1608,55 +1604,20 @@ fn concat_in_place(slot: &mut php_runtime::Slot, segs: &[RSeg], wop: &mut WOp) -
     Some(Step::Done(result))
 }
 
-/// The index of the segment whose container the walk over `segs` (from
-/// `v`, the container of segment `i`) reached last through `src`, or
-/// `None` when the path does not run through it. Used after a
-/// [`WOp::AssignDeref`] walk, whose containers are unshared arrays.
-fn last_entry(v: &Value, segs: &[RSeg], i: usize, src: &PhpRef) -> Option<usize> {
-    if i >= segs.len() {
-        std::hint::cold_path();
-        return None;
-    }
-    match v.kind() {
-        Kind::Reference(r) => {
-            let deeper = r
-                .try_borrow()
-                .and_then(|inner| last_entry(&inner, segs, i, src));
-            deeper.or_else(|| PhpRef::ptr_eq(r, src).then_some(i))
-        }
-        Kind::Array(a) => {
-            // A `[]` segment appended the table's last element.
-            let key = match &segs[i] {
-                RSeg::Append => a.last().map(|(k, _)| k.clone())?,
-                RSeg::Dim(k) => key_of(k, &mut Vec::new(), KeyCtx::Write).ok()?,
-                RSeg::Prop(_) | RSeg::Here => {
-                    std::hint::cold_path();
-                    return None;
-                }
-            };
-            last_entry(a.get(&key)?, segs, i + 1, src)
-        }
-        _ => None,
-    }
-}
-
 /// Completes a [`DeferredHit::Slot`]: stores a handle to `src`'s array in
-/// the final slot, which `segs` (the path from that array, the walk's
-/// last entry into `src`) leads to: `$t = &$a; $a[] = $t;` makes `$a`
+/// its element `seg`, the final slot: `$t = &$a; $a[] = $t;` makes `$a`
 /// contain itself, like php-src. Returns the assigned value.
-fn store_self_reference(segs: &[RSeg], src: &PhpRef) -> Option<Value> {
-    let mut path = Vec::with_capacity(segs.len());
-    for seg in segs {
-        path.push(match seg {
-            RSeg::Append => None,
-            RSeg::Dim(k) => Some(key_of(k, &mut Vec::new(), KeyCtx::Write).ok()?),
-            RSeg::Prop(_) | RSeg::Here => return None,
-        });
-    }
-    let mut b = src.try_borrow_mut()?;
+fn store_self_reference(seg: &RSeg, src: &PhpRef) -> Option<Value> {
+    let key = match seg {
+        // The table's last element.
+        RSeg::Append => None,
+        RSeg::Dim(k) => Some(key_of(k, &mut Vec::new(), KeyCtx::Write).ok()?),
+        RSeg::Prop(_) | RSeg::Here => return None,
+    };
+    let mut b = src.borrow_mut();
     let stored = match b.kind_mut() {
         KindMut::Array(mut a) => {
-            let stored = a.store_self_at(&path).map(|()| Value::Array(a.clone()));
+            let stored = a.store_self_at(&[key]).map(|()| Value::Array(a.clone()));
             if stored.is_some() {
                 // The collector tracks arrays that contain themselves, so
                 // the cycle is freed like php-src's array roots.
@@ -1670,12 +1631,13 @@ fn store_self_reference(segs: &[RSeg], src: &PhpRef) -> Option<Value> {
     stored
 }
 
-/// [`finish_deferred`] of a walk from a frame slot on C's ops.
-fn finish_deferred_at(done: Value, d: &mut DeferredRead, container: &Value, segs: &[RSeg]) -> Step {
+/// Completes a [`WOp::AssignDeref`] walk to the element `seg` once it has
+/// released the container; `done` is what it returned.
+fn finish_deferred(done: Value, d: &mut DeferredRead, seg: &RSeg) -> Step {
     match std::mem::replace(&mut d.hit, DeferredHit::None) {
         DeferredHit::None => Step::Done(done),
         DeferredHit::Ref(r) => {
-            let v = d.src.try_borrow().map_or(Value::Null, |b| b.clone());
+            let v = d.src.get();
             if crate::typed_refs::has_type_sources(&r) {
                 Step::TypedRefAssign(r, v)
             } else {
@@ -1684,11 +1646,7 @@ fn finish_deferred_at(done: Value, d: &mut DeferredRead, container: &Value, segs
                 Step::Done(v)
             }
         }
-        DeferredHit::Slot => {
-            let v = last_entry(container, segs, 0, &d.src)
-                .and_then(|e| store_self_reference(&segs[e..], &d.src));
-            Step::Done(v.unwrap_or(Value::Null))
-        }
+        DeferredHit::Slot => Step::Done(store_self_reference(seg, &d.src).unwrap_or(Value::Null)),
     }
 }
 
@@ -2585,8 +2543,8 @@ impl Vm {
     }
 
     /// `ZEND_ASSIGN_DIM` on C's ops of a variable holding reference `src`
-    /// (`$t = &$a; $a[] = $t;`): the walk from frame slot `slot` fetches the
-    /// container for writing before the value is read
+    /// (`$t = &$a; $a[] = $t;`): the walk from frame slot `slot` to the
+    /// element `seg` fetches the container for writing before the value is read
     /// ([`WOp::AssignDeref`]), so a container the reference holds gets
     /// itself as the element.
     ///
@@ -2595,11 +2553,17 @@ impl Vm {
     pub(crate) unsafe fn descend_slot_deref(
         &mut self,
         slot: *mut Value,
-        segs: &[RSeg],
+        seg: &RSeg,
         src: PhpRef,
     ) -> VmResult<Value> {
+        let segs = std::slice::from_ref(seg);
+        // SAFETY: the caller's.
+        let own = unsafe { &*slot }
+            .as_php_ref()
+            .is_some_and(|r| PhpRef::ptr_eq(r, &src));
         let mut wop = WOp::AssignDeref(Box::new(DeferredRead {
             src,
+            own,
             hit: DeferredHit::None,
             old: Value::Null,
         }));
@@ -2614,10 +2578,7 @@ impl Vm {
             false,
         );
         let step = match (step, &mut wop) {
-            (Step::Done(v), WOp::AssignDeref(d)) => {
-                // SAFETY: as above; the walk's borrows are released.
-                finish_deferred_at(v, d, unsafe { &*slot }, segs)
-            }
+            (Step::Done(v), WOp::AssignDeref(d)) => finish_deferred(v, d, seg),
             (s, _) => s,
         };
         let flushed = self.flush_diags(diags);

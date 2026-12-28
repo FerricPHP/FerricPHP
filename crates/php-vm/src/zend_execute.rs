@@ -5082,7 +5082,7 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
         };
         let r = if let Some(src) = deferred {
             drop(value);
-            vm.descend_slot_deref(slot, std::slice::from_ref(&seg), src)?
+            vm.descend_slot_deref(slot, &seg, src)?
         } else if pending_dim.is_some() || pending_value.is_some() {
             vm.zend_walk_slot(
                 &operand1::<T1>(ex, opline),
