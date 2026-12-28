@@ -1,0 +1,66 @@
+Shift-JIS new false
+Shift-JIS save false
+Shift-JIS saveHTMLFile 0
+Shift-JIS html 0
+Shift-JIS asXML false
+Shift-JIS saveXmlFile false
+Shift-JIS openUri false
+Shift-JIS good [52,"c381aa3c60f795571c4e8f6412f3a95c"]
+Shift-JIS good asXML [true,"c381aa3c60f795571c4e8f6412f3a95c"]
+Shift-JIS good html true
+Shift-JIS encoding ["Shift-JIS","c381aa3c60f795571c4e8f6412f3a95c"]
+ISO-8859-1 new false
+ISO-8859-1 save false
+ISO-8859-1 saveHTMLFile 0
+ISO-8859-1 html 0
+ISO-8859-1 asXML false
+ISO-8859-1 saveXmlFile false
+ISO-8859-1 openUri false
+ISO-8859-1 good [53,"545f416c80a2893af4ff4ac285ac054d"]
+ISO-8859-1 good asXML [true,"545f416c80a2893af4ff4ac285ac054d"]
+ISO-8859-1 good html true
+ISO-8859-1 encoding ["ISO-8859-1","545f416c80a2893af4ff4ac285ac054d"]
+EUC-JP new false
+EUC-JP save false
+EUC-JP saveHTMLFile 0
+EUC-JP html 0
+EUC-JP asXML false
+EUC-JP saveXmlFile false
+EUC-JP openUri false
+EUC-JP good [49,"13d3abaf0f925fae41eb5f7ba990810d"]
+EUC-JP good asXML [true,"13d3abaf0f925fae41eb5f7ba990810d"]
+EUC-JP good html true
+EUC-JP encoding ["EUC-JP","13d3abaf0f925fae41eb5f7ba990810d"]
+UTF-16 new false
+UTF-16 save false
+UTF-16 saveHTMLFile 0
+UTF-16 html 0
+UTF-16 asXML false
+UTF-16 saveXmlFile false
+UTF-16 openUri false
+UTF-16 good [100,"7760635303923b24ce8f39c81e191cc2"]
+UTF-16 good asXML [true,"be278f12a4c5e9b2a4e8e83f01db0d70"]
+UTF-16 good html true
+UTF-16 encoding ["UTF-16","7760635303923b24ce8f39c81e191cc2"]
+UTF-8 new false
+UTF-8 save false
+UTF-8 saveHTMLFile 0
+UTF-8 html 0
+UTF-8 asXML false
+UTF-8 saveXmlFile false
+UTF-8 openUri false
+UTF-8 good [48,"be278f12a4c5e9b2a4e8e83f01db0d70"]
+UTF-8 good asXML [true,"be278f12a4c5e9b2a4e8e83f01db0d70"]
+UTF-8 good html true
+UTF-8 encoding ["UTF-8","be278f12a4c5e9b2a4e8e83f01db0d70"]
+US-ASCII new false
+US-ASCII save false
+US-ASCII saveHTMLFile 0
+US-ASCII html 0
+US-ASCII asXML false
+US-ASCII saveXmlFile false
+US-ASCII openUri false
+US-ASCII good [51,"233e2adfca5f1a4ca013b815eb03ce25"]
+US-ASCII good asXML [true,"233e2adfca5f1a4ca013b815eb03ce25"]
+US-ASCII good html true
+US-ASCII encoding ["US-ASCII","233e2adfca5f1a4ca013b815eb03ce25"]

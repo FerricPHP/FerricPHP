@@ -1229,7 +1229,7 @@ pub(crate) fn clone_encoding_handler_for_find(
                 inputCtxt: (*src).inputCtxt,
                 outputCtxt: (*src).outputCtxt,
                 ctxtDtor: (*src).ctxtDtor,
-                flags: (*src).flags,
+                flags: (*src).flags & !XML_HANDLER_STATIC,
             },
         );
     }
@@ -1271,10 +1271,7 @@ pub(crate) fn xmlFindCharEncodingHandler_owned(
         if utf8.is_null() {
             return ptr::null_mut();
         }
-        // Flag it static so xmlCharEncCloseFunc does not free the registry entry.
-        unsafe {
-            (*utf8).flags |= XML_HANDLER_STATIC;
-        }
+        // (Static as every registry entry: xmlCharEncCloseFunc does not free it.)
         return utf8;
     }
 
@@ -1294,12 +1291,19 @@ pub(crate) fn xmlFindCharEncodingHandler_owned(
 
 /// Add an encoding handler to the registry.
 ///
+/// From then on it lives as long as the process and is lent to whoever looks it
+/// up, so it is flagged static: `xmlCharEncCloseFunc` leaves it alone. PHP's
+/// output factory closes the encoder it was given when the file cannot be
+/// opened, and `xmlSaveToFilename` gives it a registry entry.
+///
 /// Returns 0 on success, -1 on failure (e.g., null pointer).
 pub(crate) fn add_encoding_handler(handler: *mut _xmlCharEncodingHandler) -> c_int {
     if handler.is_null() {
         return -1;
     }
 
+    // SAFETY: a handler the caller made and hands over, not shared yet.
+    unsafe { (*handler).flags |= XML_HANDLER_STATIC };
     let mut handlers = ENCODING_HANDLERS.write();
     handlers.push(HandlerPtr(handler));
     0

@@ -81,6 +81,7 @@ mod php_cli_tests {
     mod dom_node_arguments_memory;
     mod dom_read_only_nodes;
     mod dom_register_node_class;
+    mod dom_save_failed;
     mod element_writes_keep_chains;
     mod empty_array_results;
     mod enum_from_strictness;
