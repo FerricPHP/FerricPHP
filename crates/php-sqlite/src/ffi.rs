@@ -1619,6 +1619,11 @@ impl compat::Settings for Connection {
         }
     }
 
+    fn next_page_size(&self) -> Option<i64> {
+        let size = self.state.next_page_size();
+        (size > 0).then(|| i64::from(size))
+    }
+
     fn synchronous(&self) -> Option<u8> {
         self.synchronous.get()
     }
@@ -1952,6 +1957,7 @@ fn finish_file(
     state: &FileState,
     cached_tshm: Option<&Path>,
     roots: &[u32],
+    resized: Option<disk::Exchange>,
 ) {
     let tshm = cached_tshm
         .map(Path::to_path_buf)
@@ -1986,7 +1992,9 @@ fn finish_file(
             clean_tshm = false;
         } else if state.touched() {
             let _ = std::fs::remove_file(sibling(path, "-shm"));
-            if state.secure_delete() {
+            let exchanged = resized.is_some_and(|e| e.write(path).unwrap_or(false));
+            // The roots are those of the old file; the new one has no freed bytes.
+            if state.secure_delete() && !exchanged {
                 disk::secure_zero_file(path, roots);
             }
             if let Ok(f) = std::fs::OpenOptions::new()
@@ -2255,8 +2263,12 @@ fn temp_database_path() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("phprust-sqlite-{}-{n}.db", std::process::id()))
 }
 
-/// The image `VACUUM INTO` makes of the database of `conn`.
-fn compacted(conn: &Arc<tc::Connection>) -> Result<Vec<u8>, LimboError> {
+/// The image `VACUUM INTO` makes of the database of `conn`, in pages of `size`
+/// bytes.
+fn compacted(conn: &Arc<tc::Connection>, size: u32) -> Result<Vec<u8>, LimboError> {
+    let mut stmt = conn.prepare(format!("PRAGMA main.page_size = {size}"))?;
+    while step_blocking(&mut stmt)? {}
+    drop(stmt);
     let tmp = temp_database_path();
     let _ = std::fs::remove_file(&tmp);
     let into = format!(
@@ -2280,12 +2292,16 @@ fn compacted(conn: &Arc<tc::Connection>) -> Result<Vec<u8>, LimboError> {
     image
 }
 
-/// The page size in the header of the database file `image`.
-fn page_size_of(image: &[u8]) -> usize {
-    match u16::from_be_bytes([image[16], image[17]]) {
-        1 => 65536,
-        n => usize::from(n).max(512),
+/// What the last connection `conn` to the file at `path` leaves there after
+/// `PRAGMA page_size` and `VACUUM`, if they asked for pages of another `size`.
+/// The log is empty.
+fn resized(conn: &Arc<tc::Connection>, path: &Path, size: u32) -> Option<disk::Exchange> {
+    if size == 0 {
+        return None;
     }
+    let old = std::fs::read(path).ok()?;
+    let new = compacted(conn, size).ok()?;
+    disk::Exchange::new(old, new, conn.get_sync_mode() != tc::SyncMode::Off)
 }
 
 /// Writes all pages of the database file `image` to the log of `conn`, which is
@@ -2293,10 +2309,7 @@ fn page_size_of(image: &[u8]) -> usize {
 /// up as in `sqlite3RunVacuum()`: the tables have other root pages.
 fn write_image(conn: &Arc<tc::Connection>, mut image: Vec<u8>) -> Result<(), LimboError> {
     let corrupt = || LimboError::Corrupt("the vacuumed image is no database".into());
-    if image.len() < 512 || !image.starts_with(DB_MAGIC) {
-        return Err(corrupt());
-    }
-    let size = page_size_of(&image);
+    let size = disk::page_size(&image).ok_or_else(corrupt)?;
     let count = u32::try_from(image.len() / size).map_err(|_| corrupt())?;
     let mut cookie = conn.prepare("PRAGMA main.schema_version")?;
     let mut now = 0;
@@ -4530,6 +4543,7 @@ impl Connection {
                 _ => None,
             };
             let mut roots = Vec::new();
+            let mut exchange = None;
             if alive {
                 if last.as_ref().is_some_and(|o| o.state.touched()) {
                     if let Ok(mut stmt) = conn.prepare_internal(
@@ -4546,6 +4560,9 @@ impl Connection {
                         }
                     }
                     checkpoint_truncate(&conn);
+                    if let (Some(key), Some(o)) = (&self.file, &last) {
+                        exchange = resized(&conn, key, o.state.next_page_size());
+                    }
                 }
                 let _ = conn.close();
                 drop(conn);
@@ -4554,7 +4571,7 @@ impl Connection {
             }
             if let (Some(key), Some(o)) = (&self.file, &last) {
                 if alive {
-                    finish_file(key, o.wal, &o.state, o.tshm.as_deref(), &roots);
+                    finish_file(key, o.wal, &o.state, o.tshm.as_deref(), &roots, exchange);
                 }
             }
             drop(files);
@@ -5807,32 +5824,23 @@ impl Connection {
         writer
             .transaction("BEGIN IMMEDIATE")
             .map_err(|e| self.error_in(e, b"VACUUM"))?;
-        let image = compacted(&conn);
-        let size = writer.pragma_value("\"main\"", "page_size").unwrap_or(0);
-        // A log has pages of one size: `PRAGMA page_size` before the `VACUUM`
-        // still replaces the file.
-        let resized = image
-            .as_ref()
-            .is_ok_and(|i| i.len() >= 100 && i64::try_from(page_size_of(i)) != Ok(size));
-        let written = match image {
-            Ok(image) if resized => Ok(Some(image)),
-            Ok(image) => write_image(&log, image).map(|()| None),
-            Err(e) => Err(e),
-        };
+        let size = self.pragma_value("\"main\"", "page_size").unwrap_or(0);
+        let size = u32::try_from(size).unwrap_or(0);
+        // The engine has pages of one size as long as the file is open: the
+        // size a pragma set is for the last close ([`resized`]).
+        let wanted = self.kept.borrow().get("page_size").copied();
+        let wanted = wanted.and_then(|n| u32::try_from(n).ok()).unwrap_or(size);
+        let written = compacted(&conn, size).and_then(|image| write_image(&log, image));
         // Ends the transaction, and takes away frames without a commit.
         let ended = log.wal_insert_end(false);
-        let image = written
-            .and_then(|image| ended.map(|()| image))
+        written
+            .and(ended)
             .map_err(|e| self.error_in(e, b"VACUUM"))?;
-        checkpoint_truncate(&conn);
-        if let Some(mut image) = image {
-            let wal_mode = self.journal.get() == JOURNAL_WAL;
-            image[18..20].fill(if wal_mode { 2 } else { 1 });
-            let counter = self.state.change_counter().wrapping_add(1).to_be_bytes();
-            image[24..28].copy_from_slice(&counter);
-            image[92..96].copy_from_slice(&counter);
-            std::fs::write(key, &image).map_err(|_| (SQLITE_READONLY, None))?;
+        if self.journal.get() != JOURNAL_WAL {
+            self.state
+                .set_next_page_size(if wanted == size { 0 } else { wanted });
         }
+        checkpoint_truncate(&conn);
         self.state.refresh_version();
         let open: Vec<Rc<Connection>> = LIVE_FILES.with(|l| {
             l.borrow()
@@ -7668,6 +7676,71 @@ mod tests {
         let err = db.prepare(b"SELECT * FROM missing").expect_err("no table");
         assert_eq!(err, SQLITE_ERROR);
         assert_eq!(db.errmsg(), b"no such table: missing");
+    }
+
+    /// The process ends before each write in turn that gives the file pages of
+    /// another size: the next one finds all rows, in the old pages or the new.
+    #[test]
+    fn a_process_that_dies_while_the_page_size_changes() {
+        let dir = std::env::temp_dir().join(format!("php_sqlite_resize_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let (made, file) = (dir.join("made.db"), dir.join("a.db"));
+        let open = |path: &Path| {
+            Connection::open(
+                path.as_os_str().as_encoded_bytes(),
+                0x2 | SQLITE_OPEN_CREATE,
+            )
+            .expect("open")
+        };
+        let db = open(&made);
+        let rows: Vec<String> = (0..300)
+            .map(|i| format!("({i}, '{}')", "x".repeat(i * 9 % 5000)))
+            .collect();
+        let sql = format!(
+            "create table t(a, b); create index i on t(b); insert into t values {}",
+            rows.join(",")
+        );
+        assert_eq!(db.exec(sql.as_bytes()), Ok(()));
+        drop(db);
+        let old = std::fs::read(&made).expect("read");
+        for size in [512, 65536] {
+            let db = open(&made);
+            let new = compacted(&db.engine().expect("engine"), size).expect("vacuum into");
+            drop(db);
+            let exchange = disk::Exchange::new(old.clone(), new, true).expect("databases");
+            let mut sizes = Vec::new();
+            for writes in 0.. {
+                std::fs::write(&file, &old).expect("write");
+                let mut left = writes;
+                let ended = exchange.write_while(&file, &mut || {
+                    left -= 1;
+                    left >= 0
+                });
+                let db = open(&file);
+                let answer = |sql: &str| {
+                    let s = db.prepare(sql.as_bytes()).expect("prepare");
+                    assert_eq!(s.step(), SQLITE_ROW, "{sql} after {writes} writes");
+                    text_of(&s.column_text(0).unwrap_or_default())
+                };
+                assert_eq!(answer("pragma integrity_check"), "ok", "{writes} writes");
+                let all = answer("select count(*) || ' ' || sum(length(b)) from t");
+                assert_eq!(all, "300 403650", "{writes} writes");
+                sizes.push(answer("pragma page_size"));
+                drop(db);
+                // An empty one, made before the first write, says nothing.
+                let journal = std::fs::read(sibling(&file, "-journal")).unwrap_or_default();
+                assert_eq!(journal, b"", "{writes} writes");
+                std::fs::remove_file(&file).expect("remove");
+                if let Ok(done) = ended {
+                    assert!(done);
+                    break;
+                }
+            }
+            assert!(sizes.len() > 7, "{sizes:?}");
+            assert_eq!(sizes.pop(), Some(size.to_string()));
+            assert!(sizes.iter().all(|s| s == "4096"), "{sizes:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

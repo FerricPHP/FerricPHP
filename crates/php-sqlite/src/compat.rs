@@ -440,6 +440,11 @@ pub(crate) trait Settings {
     /// What `PRAGMA auto_vacuum` answers.
     fn auto_vacuum(&self) -> u8;
     fn set_auto_vacuum(&self, _mode: u8) {}
+    /// The page size the last `VACUUM` gave the main database, if the engine
+    /// has not the same.
+    fn next_page_size(&self) -> Option<i64> {
+        None
+    }
     /// The level `PRAGMA synchronous` set, if the engine has not the same.
     fn synchronous(&self) -> Option<u8>;
     fn set_synchronous(&self, level: u8);
@@ -815,6 +820,17 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
                 None
             }
             None => answer(&conn.kept("cache_size")?.to_string()),
+        },
+        "page_size" if main => match value {
+            // The engine gets it too.
+            Some(_) => {
+                if let Some(n) = number.filter(|n| (512..=65536).contains(n) && n.count_ones() == 1)
+                {
+                    conn.keep("page_size", n);
+                }
+                None
+            }
+            None => answer(&conn.next_page_size()?.to_string()),
         },
         // No log is left behind that a limit could cut.
         "journal_size_limit" if main && !conn.wal() => {
