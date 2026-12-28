@@ -12,8 +12,16 @@ pub fn to_u16(src: &[u8]) -> Result<Vec<u16>, UErrorCode> {
     if src.len() > i32::MAX as usize {
         return Err(UErrorCode::BUFFER_OVERFLOW_ERROR);
     }
+    if src.is_ascii() {
+        return Ok(src.iter().map(|&b| u16::from(b)).collect());
+    }
     match std::str::from_utf8(src) {
-        Ok(s) => Ok(s.encode_utf16().collect()),
+        Ok(s) => {
+            // As many units as bytes at most: made in one go.
+            let mut out = Vec::with_capacity(src.len());
+            out.extend(s.encode_utf16());
+            Ok(out)
+        }
         Err(_) => Err(UErrorCode::INVALID_CHAR_FOUND),
     }
 }
@@ -26,7 +34,11 @@ pub fn str_u16(s: &str) -> Vec<u16> {
 /// `intl_convert_utf16_to_utf8()`: fails with `U_INVALID_CHAR_FOUND` on
 /// unpaired surrogates.
 pub fn from_u16(src: &[u16]) -> Result<String, UErrorCode> {
-    String::from_utf16(src).map_err(|_| UErrorCode::INVALID_CHAR_FOUND)
+    let mut out = String::with_capacity(src.len() + src.len() / 4);
+    for c in char::decode_utf16(src.iter().copied()) {
+        out.push(c.map_err(|_| UErrorCode::INVALID_CHAR_FOUND)?);
+    }
+    Ok(out)
 }
 
 /// Lossy UTF-16 → UTF-8 (U+FFFD for unpaired surrogates).
