@@ -104,8 +104,9 @@ pub struct GenData {
     /// for the delegating generators' in the chain of frames
     /// ([`Vm::gen_enter`]).
     resuming: bool,
-    /// Function name for `__debugInfo()`.
-    func_name: ZStr,
+    /// The function it runs (`generator->func`): the request's, or the copy
+    /// of [`Self::closure`].
+    func: *const crate::zend_execute::OpArray,
     /// The closure a closure's generator runs (`generator->func`): kept
     /// until the generator object is freed, not just while its frame
     /// lives (`zend_generator_free_storage`).
@@ -635,52 +636,35 @@ impl Vm {
         oa: &crate::zend_execute::OpArray,
         zf: crate::zend_execute::ZendGenFrame,
     ) -> Obj {
-        let func_name = match oa
-            .scope_lc
-            .as_ref()
-            .and_then(|lc| self.classes.get(lc.as_slice()))
-        {
-            Some(c) => {
-                let mut n = c.name.as_bytes().to_vec();
-                n.extend_from_slice(b"::");
-                n.extend_from_slice(oa.function_name.as_bytes());
-                ZStr::from(n)
-            }
-            None => oa.function_name.clone(),
-        };
         if self.generator_cls.is_none() {
             self.generator_cls = self.classes.get(&b"generator"[..]).cloned();
         }
         let cls = self.generator_cls.clone().expect("Generator class");
         // In the object's own block, as `zend_generator` is.
-        object::new_native_object(
-            cls,
-            GenData {
-                frame: None,
-                state: GenState::Created,
-                key: None,
-                value: None,
-                largest_key: -1,
-                send_target: None,
-                ret: None,
-                values: None,
-                yield_from: None,
-                parent: None,
-                children: Children::None,
-                root: None,
-                leaf: 0,
-                do_init: false,
-                at_first_yield: false,
-                forced_close: false,
-                pending_exc: None,
-                resuming: false,
-                func_name,
-                closure: None,
-                spare: None,
-                zf: Some(zf),
-            },
-            true,
-        )
+        object::new_native_object_from(cls, true, || GenData {
+            state: GenState::Created,
+            key: None,
+            value: None,
+            largest_key: -1,
+            send_target: None,
+            ret: None,
+            values: None,
+            yield_from: None,
+            parent: None,
+            children: Children::None,
+            root: None,
+            leaf: 0,
+            do_init: false,
+            at_first_yield: false,
+            forced_close: false,
+            pending_exc: None,
+            resuming: false,
+            func: std::ptr::from_ref(oa),
+            closure: None,
+            frame: None,
+            spare: None,
+            zf: Some(zf),
+        })
     }
 
     /// `ZEND_GENERATOR_RETURN` on C's ops: the return value stored, the
@@ -1846,9 +1830,18 @@ fn g_get_return(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 #[allow(clippy::unnecessary_wraps)] // builtin signature
-fn g_debug_info(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+fn g_debug_info(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let g = gen_obj(a);
-    let name = with(&g, |d| d.func_name.clone()).unwrap_or_else(|| ZStr::from(""));
+    let func = with(&g, |d| d.func).unwrap_or(std::ptr::null());
+    // SAFETY: a function lives as long as the request, a closure's copy as
+    // long as the closure, which the generator holds.
+    let name = unsafe { func.as_ref() }.map_or_else(ZStr::empty, |oa| {
+        let class = oa.scope_lc.as_ref();
+        match class.and_then(|lc| vm.classes.get(lc.as_slice())) {
+            Some(c) => ZStr::from([c.name.as_bytes(), b"::", oa.function_name.as_bytes()].concat()),
+            None => oa.function_name.clone(),
+        }
+    });
     let mut t = HashTable::new();
     t.insert(ArrayKey::Str(ZStr::from("function")), Value::Str(name));
     Ok(Value::Array(ZArray::from_table(t)))
