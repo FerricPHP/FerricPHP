@@ -249,6 +249,10 @@ fn weak_addr(w: &php_runtime::ObjWeak) -> usize {
     w.addr()
 }
 
+/// [`RootBuffer::entries_by_position`]: the entry is a reference's or an
+/// array's (slots stay below [`MAX_BUF_SIZE`]).
+const OTHER: u32 = 1 << 31;
+
 impl RootBuffer {
     /// The shortest index [`RootBuffer::grow_index`] makes.
     const INDEX_MIN: usize = 1024;
@@ -579,75 +583,161 @@ impl RootBuffer {
     /// references and arrays (`others`) are made dense, and the entries are
     /// laid out in the order of their new ones: slots `0..num_roots`, no
     /// unused one. Returns the slot each entry was in before, `None` when
-    /// every one stayed where it was.
+    /// every one stayed where it was; the slots past those given stayed too.
     fn compact_by_position(&mut self, others: &mut [u32]) -> Option<Vec<u32>> {
         self.unused.clear();
-        let full = self.num_roots == self.slots.len();
-        // Objects alone, buffered one after the other: nothing moves.
-        if full && others.is_empty() {
-            let mut next = 0;
-            let dense = self.slots.iter().flatten().all(|r| {
-                next += 1;
-                r.pos + 1 == next
-            });
-            if dense {
+        let len = self.slots.len();
+        // Mostly the last entries follow each other in both orders: if what
+        // is before them fills the positions before theirs, they stay.
+        let (tail, first) = self.tail_in_order();
+        let mut end = tail;
+        let mut at = if self.num_roots == len && first - tail == others.len() {
+            self.entries_by_position(tail, first, others)
+        } else {
+            None
+        };
+        if at.is_none() {
+            end = len;
+            let mine = self.slots.iter().flatten().map(|r| r.pos as usize + 1);
+            let theirs = others.iter().map(|&p| p as usize + 1);
+            let past = mine.chain(theirs).max().unwrap_or(0);
+            at = self.entries_by_position(len, past, others);
+        }
+        let Some(mut at) = at else {
+            return self.compact_duplicates(others);
+        };
+        // Two fingers: the first hole gets the last entry.
+        let kept = if end == len {
+            self.num_roots + others.len()
+        } else {
+            at.len()
+        };
+        let mut past = at.len();
+        if kept < past {
+            for hole in 0..kept {
+                if at[hole] != 0 {
+                    continue;
+                }
+                past = at[..past].iter().rposition(|&n| n != 0).unwrap_or(hole);
+                let entry = std::mem::take(&mut at[past]);
+                at[hole] = entry;
+                let pos = slot_number(hole);
+                if entry & OTHER != 0 {
+                    others[(entry & !OTHER) as usize - 1] = pos;
+                } else if let Some(Some(r)) = self.slots.get_mut(entry as usize - 1) {
+                    r.pos = pos;
+                }
+            }
+            at.truncate(kept);
+        }
+        // What is left of `at` are the entries in their new order.
+        at.retain(|&n| n & OTHER == 0);
+        let mut stay = self.num_roots == len;
+        for (n, slot) in at.iter_mut().zip(0..) {
+            *n -= 1;
+            stay &= *n == slot;
+        }
+        if stay {
+            return None;
+        }
+        self.lay_out(&at, end);
+        Some(at)
+    }
+
+    /// The longest run of entries at the end of the slots whose positions
+    /// follow each other: its first slot (the number of slots if there is
+    /// none) and that one's position.
+    fn tail_in_order(&self) -> (usize, usize) {
+        let len = self.slots.len();
+        let Some(Some(last)) = self.slots.last() else {
+            return (len, len);
+        };
+        // The position is the slot and so many more.
+        let Some(more) = (last.pos as usize).checked_sub(len - 1) else {
+            return (len, len);
+        };
+        let mut next = last.pos.wrapping_add(1);
+        let run = self.slots.iter().rev().take_while(|s| {
+            next = next.wrapping_sub(1);
+            matches!(s, Some(r) if r.pos == next)
+        });
+        let first = len - run.count();
+        (first, first + more)
+    }
+
+    /// The entry at each of the first `n` positions, of those in the slots
+    /// before `end` and `others`: its slot plus one, or [`OTHER`] with its
+    /// number plus one; 0 where there is none. `None` if a position is `n`
+    /// or more, or taken twice.
+    fn entries_by_position(&self, end: usize, n: usize, others: &[u32]) -> Option<Vec<u32>> {
+        let mut at = vec![0u32; n];
+        let mut put = |pos: u32, entry: u32| match at.get_mut(pos as usize) {
+            Some(e) if *e == 0 => {
+                *e = entry;
+                true
+            }
+            _ => false,
+        };
+        for (slot, entry) in self.slots[..end].iter().zip(1..) {
+            if let Some(r) = slot {
+                if !put(r.pos, entry) {
+                    return None;
+                }
+            }
+        }
+        for (&pos, entry) in others.iter().zip(OTHER + 1..) {
+            if !put(pos, entry) {
                 return None;
             }
         }
+        Some(at)
+    }
+
+    /// Puts the entry of slot `from[i]` into slot `i`: those of all used
+    /// slots before `end`, the slots after which stay.
+    fn lay_out(&mut self, from: &[u32], end: usize) {
+        let mut old: Vec<Option<Root>> = self.slots[..end].iter_mut().map(Option::take).collect();
+        for (i, &was) in from.iter().enumerate() {
+            let entry = old.get_mut(was as usize).and_then(Option::take);
+            if let Some(r) = &entry {
+                if r.handle != 0 && was as usize != i {
+                    self.set_index(r.handle, i);
+                }
+            }
+            self.slots[i] = entry;
+        }
+        if end == self.slots.len() {
+            self.slots.truncate(from.len());
+            self.num_roots = from.len();
+        }
+    }
+
+    /// [`RootBuffer::compact_by_position`] when two entries have the same
+    /// position: a destructor's root may have taken one that a root of the
+    /// running collection was moved to. They count once, and keep their
+    /// slots' order.
+    #[cold]
+    fn compact_duplicates(&mut self, others: &mut [u32]) -> Option<Vec<u32>> {
         let mine = self.slots.iter().flatten().map(|r| r.pos);
         let map = Compaction::new(mine.chain(others.iter().copied()));
         for p in others {
             *p = map.at(*p);
         }
-        let (mut in_order, mut last) = (full, 0);
-        for r in self.slots.iter_mut().flatten() {
-            r.pos = map.at(r.pos);
-            in_order &= last <= r.pos;
-            last = r.pos;
+        let mut all: Vec<(u32, u32)> = Vec::with_capacity(self.num_roots);
+        for (slot, i) in self.slots.iter_mut().zip(0..) {
+            if let Some(r) = slot {
+                r.pos = map.at(r.pos);
+                all.push((r.pos, i));
+            }
         }
-        if in_order {
+        all.sort_by_key(|&(pos, _)| pos);
+        let from: Vec<u32> = all.into_iter().map(|(_, i)| i).collect();
+        let full = from.len() == self.slots.len();
+        if full && from.iter().zip(0..).all(|(&was, i)| was == i) {
             return None;
         }
-        let from = self.slots_by_position(map.kept as usize);
-        #[allow(clippy::drain_collect)] // the buffer keeps its block
-        let mut old: Vec<Option<Root>> = self.slots.drain(..).collect();
-        for (i, &was) in from.iter().enumerate() {
-            let entry = old.get_mut(was as usize).and_then(Option::take);
-            if let Some(r) = &entry {
-                if r.handle != 0 {
-                    self.set_index(r.handle, i);
-                }
-            }
-            self.slots.push(entry);
-        }
-        self.num_roots = self.slots.len();
+        self.lay_out(&from, self.slots.len());
         Some(from)
-    }
-
-    /// The used slots in the order of their positions, all below `n`.
-    fn slots_by_position(&self, n: usize) -> Vec<u32> {
-        const NONE: u32 = u32::MAX;
-        let used = || {
-            let slots = self.slots.iter().zip(0u32..);
-            slots.filter_map(|(s, i)| s.as_ref().map(|r| (r.pos, i)))
-        };
-        let mut from = vec![NONE; n];
-        let mut distinct = true;
-        for (pos, i) in used() {
-            if let Some(e) = from.get_mut(pos as usize) {
-                distinct &= *e == NONE;
-                *e = i;
-            }
-        }
-        if distinct {
-            from.retain(|&i| i != NONE);
-            return from;
-        }
-        // (A destructor's root may have taken a position that a root of the
-        // running collection was moved to: those keep their slots' order.)
-        let mut all: Vec<(u32, u32)> = used().collect();
-        all.sort_by_key(|&(pos, _)| pos);
-        all.into_iter().map(|(_, i)| i).collect()
     }
 
     /// Buffers `later`'s roots after these (roots buffered while a due run
