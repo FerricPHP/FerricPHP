@@ -576,8 +576,7 @@ unsafe fn node_list_get_string_internal(
 ///
 /// - `doc` must be a valid `xmlDoc*` or NULL.
 /// - `list` must be a valid node pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNodeListGetString(
+pub unsafe fn xmlNodeListGetString(
     doc: *mut _xmlDoc,
     list: *const _xmlNode,
     inLine: c_int,
@@ -922,8 +921,7 @@ unsafe fn node_parse_att_value(
 ///
 /// - `doc` must be a valid `xmlDoc*` or NULL.
 /// - `value` must be a valid NUL-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlStringGetNodeList(
+pub unsafe fn xmlStringGetNodeList(
     doc: *const _xmlDoc,
     value: *const xmlChar,
 ) -> *mut _xmlNode {
@@ -1595,8 +1593,7 @@ unsafe fn free_ns_list(ns: *mut _xmlNs) {
 /// # SAFETY
 ///
 /// - `target` / `cur` must be valid pointers or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyProp(target: *mut _xmlNode, cur: *mut _xmlAttr) -> *mut _xmlAttr {
+pub unsafe fn xmlCopyProp(target: *mut _xmlNode, cur: *mut _xmlAttr) -> *mut _xmlAttr {
     crate::libxml2::c_heap(|| copy_prop_internal(ptr::null_mut(), target, cur))
 }
 
@@ -1652,8 +1649,7 @@ unsafe fn free_prop_list(prop: *mut _xmlAttr) {
 /// # SAFETY
 ///
 /// - `node` / `doc` must be valid pointers or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDocCopyNode(
+pub unsafe fn xmlDocCopyNode(
     node: *mut _xmlNode,
     doc: *mut _xmlDoc,
     recursive: c_int,
@@ -1667,8 +1663,7 @@ pub unsafe extern "C" fn xmlDocCopyNode(
 /// # SAFETY
 ///
 /// - `doc` / `node` must be valid pointers or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDocCopyNodeList(
+pub unsafe fn xmlDocCopyNodeList(
     doc: *mut _xmlDoc,
     node: *mut _xmlNode,
 ) -> *mut _xmlNode {
@@ -1685,8 +1680,7 @@ pub unsafe extern "C" fn xmlDocCopyNodeList(
 /// # SAFETY
 ///
 /// - `dtd` must be a valid DTD pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyDtd(dtd: *mut _xmlDtd) -> *mut _xmlDtd {
+pub unsafe fn xmlCopyDtd(dtd: *mut _xmlDtd) -> *mut _xmlDtd {
     crate::libxml2::c_heap(|| copy_dtd_internal(dtd))
 }
 
@@ -2011,8 +2005,7 @@ pub unsafe fn xmlCopyEntitiesTable(table: *mut c_void) -> *mut c_void {
 /// - `buf` must be a valid xmlOutputBuffer pointer.
 /// - `doc` / `cur` must be valid pointers or NULL; `cur` must be non-NULL.
 /// - `encoding` must be a valid C string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNodeDumpOutput(
+pub unsafe fn xmlNodeDumpOutput(
     buf: *mut _xmlOutputBuffer,
     doc: *mut _xmlDoc,
     cur: *mut _xmlNode,
@@ -2074,8 +2067,7 @@ unsafe fn doc_dump_to_encoding(
 /// - `out_doc` must be a valid `xmlDoc*` or NULL.
 /// - `doc_txt_ptr` / `doc_txt_len` must be valid pointers.
 /// - `txt_encoding` must be a valid C string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDocDumpFormatMemoryEnc(
+pub unsafe fn xmlDocDumpFormatMemoryEnc(
     out_doc: *mut _xmlDoc,
     doc_txt_ptr: *mut *mut xmlChar,
     doc_txt_len: *mut c_int,

@@ -201,8 +201,7 @@ pub const unsafe fn xmlGetLastChild(parent: *const _xmlNode) -> *mut _xmlNode {
 ///
 /// Value of the no-namespace attribute `name` (with the DTD default/fixed
 /// declaration fallback), or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlGetNoNsProp(
+pub unsafe fn xmlGetNoNsProp(
     node: *const _xmlNode,
     name: *const xmlChar,
 ) -> *mut xmlChar {
@@ -222,8 +221,7 @@ pub unsafe extern "C" fn xmlGetNoNsProp(
 ///
 /// Build an XPath-like path for `node` (tree.c `xmlGetNodePath`), or NULL
 /// on error. The result is allocated with xmlMalloc.
-#[no_mangle]
-pub unsafe extern "C" fn xmlGetNodePath(node: *const _xmlNode) -> *mut xmlChar {
+pub unsafe fn xmlGetNodePath(node: *const _xmlNode) -> *mut xmlChar {
     // libxml2 2.9.14's xmlGetNodePath, through the crate's port.
     crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::node_path(node) })
 }
@@ -239,8 +237,7 @@ pub unsafe extern "C" fn xmlGetNodePath(node: *const _xmlNode) -> *mut xmlChar {
 /// ```
 ///
 /// Returns a pointer to the thread-local predefined entity, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlGetPredefinedEntity(name: *const xmlChar) -> *mut _xmlEntity {
+pub unsafe fn xmlGetPredefinedEntity(name: *const xmlChar) -> *mut _xmlEntity {
     unsafe { crate::libxml2::xml::entities::lookup_predefined_entity(name) }
 }
 
@@ -253,8 +250,7 @@ pub unsafe extern "C" fn xmlGetPredefinedEntity(name: *const xmlChar) -> *mut _x
 ///
 /// Decode the UTF-8 character at `utf`, set `*len` to its byte length and
 /// return the code point; -1 (and `*len = 0`) on error.
-#[no_mangle]
-pub unsafe extern "C" fn xmlGetUTF8Char(utf: *const u8, len: *mut c_int) -> c_int {
+pub unsafe fn xmlGetUTF8Char(utf: *const u8, len: *mut c_int) -> c_int {
     // libxml2 2.9.14's xmlGetUTF8Char, through the crate's port: it takes
     // overlong forms and surrogates, as that version does.
     unsafe { crate::libxml2::abi::port_bridge::get_utf8_char(utf, len) }
@@ -271,8 +267,7 @@ pub unsafe extern "C" fn xmlGetUTF8Char(utf: *const u8, len: *mut c_int) -> c_in
 ///
 /// Set `doc` on every node of the sibling list (tree.c). Returns 0, or -1
 /// if a subtree assignment failed.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSetListDoc(list: *mut _xmlNode, doc: *mut _xmlDoc) -> c_int {
+pub unsafe fn xmlSetListDoc(list: *mut _xmlNode, doc: *mut _xmlDoc) -> c_int {
     if list.is_null() || unsafe { (*list).type_ == XML_NAMESPACE_DECL as c_int } {
         return 0;
     }
@@ -339,8 +334,7 @@ pub struct _xmlModule {
 
 /// Upstream `__xmlLastError(void)` — pointer to the exported `xmlLastError`
 /// mirror (kept in sync with the thread-local error state on every raise).
-#[no_mangle]
-pub unsafe extern "C" fn __xmlLastError() -> *mut _xmlError {
+pub unsafe fn __xmlLastError() -> *mut _xmlError {
     // UPSTREAM-PARITY (libxml2 2.9.14 globals.c __xmlLastError): the
     // calling thread's own record, the one xmlGetLastError returns, so an
     // error written through it (xmlCopyError(e, __xmlLastError())) is the
@@ -351,8 +345,7 @@ pub unsafe extern "C" fn __xmlLastError() -> *mut _xmlError {
 /// Upstream `__xmlParserInputBufferCreateFilename(const char *URI,
 /// xmlCharEncoding enc)` — the non-reentrant internal variant; forwards to
 /// the regular `xmlParserInputBufferCreateFilename`.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlParserInputBufferCreateFilename(
+pub unsafe fn __xmlParserInputBufferCreateFilename(
     URI: *const c_char,
     enc: c_int,
 ) -> *mut _xmlParserInputBuffer {
@@ -372,8 +365,7 @@ pub unsafe extern "C" fn __xmlParserInputBufferCreateFilename(
 /// ```c
 /// xmlNode *xmlNewCharRef(xmlDoc *doc, const xmlChar *name);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewCharRef(doc: *mut _xmlDoc, name: *const xmlChar) -> *mut _xmlNode {
+pub unsafe fn xmlNewCharRef(doc: *mut _xmlDoc, name: *const xmlChar) -> *mut _xmlNode {
     if name.is_null() {
         return ptr::null_mut();
     }
@@ -385,8 +377,7 @@ pub unsafe extern "C" fn xmlNewCharRef(doc: *mut _xmlDoc, name: *const xmlChar) 
 /// ```c
 /// xmlNode *xmlNewDocText(const xmlDoc *doc, const xmlChar *content);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewDocText(
+pub unsafe fn xmlNewDocText(
     doc: *const _xmlDoc,
     content: *const xmlChar,
 ) -> *mut _xmlNode {
@@ -402,8 +393,7 @@ pub unsafe extern "C" fn xmlNewDocText(
 /// ```c
 /// xmlNode *xmlNewDocTextLen(xmlDoc *doc, const xmlChar *content, int len);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewDocTextLen(
+pub unsafe fn xmlNewDocTextLen(
     doc: *mut _xmlDoc,
     content: *const xmlChar,
     len: c_int,
@@ -420,8 +410,7 @@ pub unsafe extern "C" fn xmlNewDocTextLen(
 /// ```c
 /// xmlNode *xmlNewDocComment(xmlDoc *doc, const xmlChar *content);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewDocComment(
+pub unsafe fn xmlNewDocComment(
     doc: *mut _xmlDoc,
     content: *const xmlChar,
 ) -> *mut _xmlNode {
@@ -438,8 +427,7 @@ pub unsafe extern "C" fn xmlNewDocComment(
 /// xmlNode *xmlNewDocPI(xmlDoc *doc, const xmlChar *name,
 ///                      const xmlChar *content);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewDocPI(
+pub unsafe fn xmlNewDocPI(
     doc: *mut _xmlDoc,
     name: *const xmlChar,
     content: *const xmlChar,

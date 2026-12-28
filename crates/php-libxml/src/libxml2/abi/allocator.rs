@@ -322,7 +322,6 @@ unsafe extern "C" fn xmlMemStrdupDefault(str: *const c_char) -> *mut c_void {
 }
 
 /// `xmlMallocFunc xmlMalloc` — the malloc hook (default: `xmlMallocDefault`).
-#[no_mangle]
 pub static mut xmlMalloc: xmlMallocFunc = xmlMallocDefault;
 
 /// `xmlReallocFunc xmlRealloc` — the realloc hook.

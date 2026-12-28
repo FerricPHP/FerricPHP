@@ -235,9 +235,7 @@ pub(crate) unsafe fn xml_free(p: *mut c_void) {
     // SAFETY: xmlFree is an initialised global function pointer; `p` was
     // allocated by libxml2 per the caller's contract.
     unsafe {
-        if let Some(free) = ffi::xmlFree {
-            free(p);
-        }
+        (ffi::xmlFree)(p);
     }
 }
 

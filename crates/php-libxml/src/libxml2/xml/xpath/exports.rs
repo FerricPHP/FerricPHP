@@ -120,8 +120,7 @@ fn dup_rust_string(s: &str) -> *mut xmlChar {
 /// # SAFETY
 ///
 /// - `val` must be a valid NUL-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathNewString(val: *const xmlChar) -> *mut _xmlXPathObject {
+pub unsafe fn xmlXPathNewString(val: *const xmlChar) -> *mut _xmlXPathObject {
     crate::libxml2::c_heap(|| {
         let obj = xmlMallocZero(size_of::<_xmlXPathObject>()) as *mut _xmlXPathObject;
         if obj.is_null() {
@@ -250,8 +249,7 @@ pub unsafe fn xmlXPathWrapString(val: *mut xmlChar) -> *mut _xmlXPathObject {
 /// # SAFETY
 ///
 /// - `val` must be a heap-allocated node set or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathWrapNodeSet(val: *mut _xmlNodeSet) -> *mut _xmlXPathObject {
+pub unsafe fn xmlXPathWrapNodeSet(val: *mut _xmlNodeSet) -> *mut _xmlXPathObject {
     crate::libxml2::c_heap(|| {
         let obj = xmlMallocZero(size_of::<_xmlXPathObject>()) as *mut _xmlXPathObject;
         if obj.is_null() {
@@ -330,8 +328,7 @@ unsafe fn node_set_to_internal(ns: *mut _xmlNodeSet) -> NodeSet {
 /// # SAFETY
 ///
 /// - `node` must be a valid node pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathCastNodeToString(node: *mut _xmlNode) -> *mut xmlChar {
+pub unsafe fn xmlXPathCastNodeToString(node: *mut _xmlNode) -> *mut xmlChar {
     crate::libxml2::c_heap(|| {
         let s = node_string_value(node);
         dup_rust_string(&s)
@@ -408,8 +405,7 @@ pub unsafe fn xmlXPathIsNodeType(name: *const xmlChar) -> c_int {
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathErr(
+pub unsafe fn xmlXPathErr(
     ctxt: *mut crate::libxml2::xml::xpath::parser_context::XmlXPathParserContext,
     error: c_int,
 ) {
@@ -485,8 +481,7 @@ pub unsafe fn xmlXPathNodeSetContains(
 /// # SAFETY
 ///
 /// - `cur` must be a valid node set or NULL; `val` a valid node or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathNodeSetAdd(cur: *mut _xmlNodeSet, val: *mut _xmlNode) -> c_int {
+pub unsafe fn xmlXPathNodeSetAdd(cur: *mut _xmlNodeSet, val: *mut _xmlNode) -> c_int {
     crate::libxml2::c_heap(|| {
         if cur.is_null() || val.is_null() {
             return -1;
@@ -513,8 +508,7 @@ pub unsafe extern "C" fn xmlXPathNodeSetAdd(cur: *mut _xmlNodeSet, val: *mut _xm
 /// # SAFETY
 ///
 /// - `cur` must be a valid node set or NULL; `val` a valid node or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathNodeSetAddUnique(
+pub unsafe fn xmlXPathNodeSetAddUnique(
     cur: *mut _xmlNodeSet,
     val: *mut _xmlNode,
 ) -> c_int {
@@ -740,8 +734,7 @@ const XML_XML_NAMESPACE_BYTES: &[u8] = b"http://www.w3.org/XML/1998/namespace\0"
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathValuePush(
+pub unsafe fn xmlXPathValuePush(
     ctxt: *mut c_void,
     value: *mut _xmlXPathObject,
 ) -> c_int {
@@ -763,8 +756,7 @@ pub unsafe extern "C" fn xmlXPathValuePush(
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathValuePop(ctxt: *mut c_void) -> *mut _xmlXPathObject {
+pub unsafe fn xmlXPathValuePop(ctxt: *mut c_void) -> *mut _xmlXPathObject {
     crate::libxml2::c_heap(|| value_pop(pc_from(ctxt)))
 }
 
@@ -2781,8 +2773,7 @@ unsafe fn stream_compiled_eval(
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid context or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathRegisterFuncLookup(
+pub unsafe fn xmlXPathRegisterFuncLookup(
     ctxt: *mut _xmlXPathContext,
     f: Option<crate::libxml2::abi::callbacks::xmlXPathFuncLookupFunc>,
     data: *mut c_void,
@@ -2851,8 +2842,7 @@ pub unsafe fn xmlXPathNsLookup(
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid context or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathRegisteredNsCleanup(ctxt: *mut _xmlXPathContext) {
+pub unsafe fn xmlXPathRegisteredNsCleanup(ctxt: *mut _xmlXPathContext) {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() {
             return;

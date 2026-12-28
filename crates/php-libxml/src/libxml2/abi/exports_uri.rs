@@ -576,8 +576,7 @@ fn save_uri_parts(p: &UriParts) -> Vec<u8> {
 /// # Safety
 ///
 /// `URI`/`base` must be valid NUL-terminated strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlBuildURI(uri: *const c_char, base: *const c_char) -> *mut xmlChar {
+pub unsafe fn xmlBuildURI(uri: *const c_char, base: *const c_char) -> *mut xmlChar {
     // libxml2 2.9.14's xmlBuildURI, through the crate's port.
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::abi::port_bridge::build_uri(uri.cast(), base.cast())
@@ -844,8 +843,7 @@ pub unsafe fn xmlBuildRelativeURI(
 /// # Safety
 ///
 /// `path` must be a valid NUL-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCanonicPath(path: *const c_char) -> *mut xmlChar {
+pub unsafe fn xmlCanonicPath(path: *const c_char) -> *mut xmlChar {
     // libxml2 2.9.14's xmlCanonicPath, through the crate's port.
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::abi::port_bridge::canonic_path(path.cast())
@@ -866,8 +864,7 @@ pub unsafe extern "C" fn xmlCanonicPath(path: *const c_char) -> *mut xmlChar {
 /// # Safety
 ///
 /// `path` must be a valid NUL-terminated string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlPathToURI(path: *const c_char) -> *mut xmlChar {
+pub unsafe fn xmlPathToURI(path: *const c_char) -> *mut xmlChar {
     // libxml2 2.9.14's xmlPathToURI, through the crate's port.
     crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::path_to_uri(path.cast()) })
 }

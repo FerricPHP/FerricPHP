@@ -640,8 +640,7 @@ const XML_ENT_EXPANDING: c_int = 1 << 3;
 /// # SAFETY
 ///
 /// - `utf` must be a valid NUL-terminated byte string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlUTF8Strsize(utf: *const xmlChar, len: c_int) -> c_int {
+pub unsafe fn xmlUTF8Strsize(utf: *const xmlChar, len: c_int) -> c_int {
     // libxml2 2.9.14's xmlUTF8Strsize, through the crate's port.
     unsafe { crate::libxml2::abi::port_bridge::utf8_strsize(utf, len) }
 }
@@ -661,8 +660,7 @@ pub unsafe extern "C" fn xmlUTF8Strsize(utf: *const xmlChar, len: c_int) -> c_in
 /// # SAFETY
 ///
 /// - `utf` must be a valid NUL-terminated byte string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlUTF8Strndup(utf: *const xmlChar, len: c_int) -> *mut xmlChar {
+pub unsafe fn xmlUTF8Strndup(utf: *const xmlChar, len: c_int) -> *mut xmlChar {
     // libxml2 2.9.14's xmlUTF8Strndup, through the crate's port.
     crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::utf8_strndup(utf, len) })
 }
@@ -682,8 +680,7 @@ pub unsafe extern "C" fn xmlUTF8Strndup(utf: *const xmlChar, len: c_int) -> *mut
 /// # SAFETY
 ///
 /// - `utf` must be a valid NUL-terminated byte string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlUTF8Strpos(utf: *const xmlChar, pos: c_int) -> *const xmlChar {
+pub unsafe fn xmlUTF8Strpos(utf: *const xmlChar, pos: c_int) -> *const xmlChar {
     // libxml2 2.9.14's xmlUTF8Strpos, through the crate's port.
     unsafe { crate::libxml2::abi::port_bridge::utf8_strpos(utf, pos) }
 }
@@ -766,8 +763,7 @@ pub unsafe fn xmlUTF8Strloc(utf: *const xmlChar, utfchar: *const xmlChar) -> c_i
 /// # SAFETY
 ///
 /// - `utf` must be a valid NUL-terminated byte string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlUTF8Strsub(
+pub unsafe fn xmlUTF8Strsub(
     utf: *const xmlChar,
     start: c_int,
     len: c_int,

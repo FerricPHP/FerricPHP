@@ -227,7 +227,7 @@ const VOID_ELEMENTS: &[&[u8]] = &[
 
 /// `dom_xml_serialize_ctx`.
 struct Ctx {
-    ctxt: *mut c_void,
+    ctxt: *mut ffi::xmlSaveCtxt,
     out: *mut ffi::xmlOutputBuffer,
     private: Option<Rc<PrivateData>>,
 }
@@ -696,7 +696,7 @@ impl Ctx {
 
 /// `dom_xml_serialize`.
 fn serialize(
-    ctxt: *mut c_void,
+    ctxt: *mut ffi::xmlSaveCtxt,
     out: *mut ffi::xmlOutputBuffer,
     node: N,
     format: bool,
@@ -728,7 +728,7 @@ fn private_data_of(node: N) -> Option<Rc<PrivateData>> {
 fn serialize_to_vec(
     options: c_int,
     encoding: Option<&[u8]>,
-    body: impl FnOnce(*mut c_void, *mut ffi::xmlOutputBuffer) -> Res,
+    body: impl FnOnce(*mut ffi::xmlSaveCtxt, *mut ffi::xmlOutputBuffer) -> Res,
 ) -> Result<Vec<u8>, Fail> {
     let mut data: Box<Vec<u8>> = Box::default();
     let enc = encoding.map(cs);

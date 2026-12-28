@@ -48,6 +48,16 @@ pub type xmlOutputBufferCreateFilenameFunc = Option<
     unsafe extern "C" fn(*const c_char, *mut xmlCharEncodingHandler, c_int) -> *mut xmlOutputBuffer,
 >;
 pub type xmlFreeFunc = Option<unsafe extern "C" fn(*mut c_void)>;
+pub type xmlMallocFunc = Option<unsafe extern "C" fn(usize) -> *mut c_void>;
+pub type xmlHashScanner = Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *const xmlChar)>;
+pub type xmlXPathFunction = Option<unsafe extern "C" fn(*mut xmlXPathParserContext, c_int)>;
+pub type xmlXPathFuncLookupFunc =
+    Option<unsafe extern "C" fn(*mut c_void, *const xmlChar, *const xmlChar) -> xmlXPathFunction>;
+
+/// Opaque hash table.
+pub type xmlHashTable = c_void;
+/// Opaque dictionary.
+pub type xmlDict = c_void;
 
 // SAX callbacks used by the expat-compatibility layer.
 pub type getEntitySAXFunc =
@@ -453,7 +463,7 @@ pub struct xmlOutputBuffer {
 #[repr(C)]
 #[derive(Debug)]
 pub struct xmlCharEncodingHandler {
-    _opaque: [u8; 0],
+    pub name: *mut c_char,
 }
 #[repr(C)]
 #[derive(Debug)]
@@ -464,6 +474,159 @@ pub struct xmlSaveCtxt {
 #[derive(Debug)]
 pub struct xmlBuffer {
     _opaque: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlValidCtxt {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlSchemaParserCtxt {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlSchema {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlSchemaValidCtxt {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlRelaxNGParserCtxt {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlRelaxNG {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlRelaxNGValidCtxt {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlDOMWrapCtxt {
+    _opaque: [u8; 0],
+}
+
+/// `xmlNodeSet`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlNodeSet {
+    pub nodeNr: c_int,
+    pub nodeMax: c_int,
+    pub nodeTab: *mut *mut xmlNode,
+}
+
+/// `xmlXPathObject`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlXPathObject {
+    pub type_: c_int,
+    pub nodesetval: *mut xmlNodeSet,
+    pub boolval: c_int,
+    pub floatval: f64,
+    pub stringval: *mut xmlChar,
+    pub user: *mut c_void,
+    pub index: c_int,
+    pub user2: *mut c_void,
+    pub index2: c_int,
+}
+
+/// `xmlXPathContext`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlXPathContext {
+    pub doc: *mut xmlDoc,
+    pub node: *mut xmlNode,
+    pub nb_variables_unused: c_int,
+    pub max_variables_unused: c_int,
+    pub varHash: *mut c_void,
+    pub nb_types: c_int,
+    pub max_types: c_int,
+    pub types: *mut c_void,
+    pub nb_funcs_unused: c_int,
+    pub max_funcs_unused: c_int,
+    pub funcHash: *mut c_void,
+    pub nb_axis: c_int,
+    pub max_axis: c_int,
+    pub axis: *mut c_void,
+    pub namespaces: *mut *mut xmlNs,
+    pub nsNr: c_int,
+    pub user: *mut c_void,
+    pub contextSize: c_int,
+    pub proximityPosition: c_int,
+    pub xptr: c_int,
+    pub here: *mut xmlNode,
+    pub origin: *mut xmlNode,
+    pub nsHash: *mut c_void,
+    pub varLookupFunc: *mut c_void,
+    pub varLookupData: *mut c_void,
+    pub extra: *mut c_void,
+    pub function: *const xmlChar,
+    pub functionURI: *const xmlChar,
+    pub funcLookupFunc: xmlXPathFuncLookupFunc,
+    pub funcLookupData: *mut c_void,
+    pub tmpNsList: *mut *mut xmlNs,
+    pub tmpNsNr: c_int,
+    pub userData: *mut c_void,
+    pub error: xmlStructuredErrorFunc,
+    pub lastError: xmlError,
+    pub debugNode: *mut xmlNode,
+    pub dict: *mut xmlDict,
+    pub flags: c_int,
+    pub cache: *mut c_void,
+    pub opLimit: c_ulong,
+    pub opCount: c_ulong,
+    pub depth: c_int,
+}
+
+/// `xmlXPathParserContext`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlXPathParserContext {
+    pub cur: *const xmlChar,
+    pub base: *const xmlChar,
+    pub error: c_int,
+    pub context: *mut xmlXPathContext,
+    pub value: *mut xmlXPathObject,
+    pub valueNr: c_int,
+    pub valueMax: c_int,
+    pub valueTab: *mut *mut xmlXPathObject,
+    pub comp: *mut c_void,
+    pub xptr: c_int,
+    pub ancestor: *mut xmlNode,
+    pub valueFrame: c_int,
+}
+
+/// `xmlNotation`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlNotation {
+    pub name: *const xmlChar,
+    pub PublicID: *const xmlChar,
+    pub SystemID: *const xmlChar,
+}
+
+/// `xmlOutputBuffer` with its public fields.
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlOutputBufferFields {
+    pub context: *mut c_void,
+    pub writecallback: *mut c_void,
+    pub closecallback: *mut c_void,
+    pub encoder: *mut c_void,
+    pub buffer: *mut c_void,
+    pub conv: *mut c_void,
+    pub written: c_int,
+    pub error: c_int,
 }
 
 // ---------------------------------------------------------------------------
@@ -602,279 +765,11 @@ extern "C" {
         funcs: cookie_io_functions_t,
     ) -> *mut c_void;
     pub fn setvbuf(stream: *mut c_void, buf: *mut c_char, mode: c_int, size: usize) -> c_int;
-}
-
-unsafe extern "C" {
-    // `safe fn`: takes no pointer and accepts every argument value.
-    // globals
-    pub static xmlFree: xmlFreeFunc;
-    pub static xmlParserVersion: *const c_char;
-
-    // init / errors
-    pub fn xmlInitParser();
-    pub fn xmlSetStructuredErrorFunc(ctx: *mut c_void, handler: xmlStructuredErrorFunc);
-    pub fn xmlSetGenericErrorFunc(ctx: *mut c_void, handler: xmlGenericErrorFunc);
-    pub fn xmlGetLastError() -> *mut xmlError;
-    pub fn xmlResetLastError();
-    /// The thread's `xmlLastError` record (never NULL).
-    pub fn __xmlLastError() -> *mut xmlError;
-    pub fn xmlCopyError(from: *mut xmlError, to: *mut xmlError) -> c_int;
-    pub fn xmlCtxtGetLastError(ctx: *mut c_void) -> *mut xmlError;
-
-    // entity loading / IO
-    pub fn xmlSetExternalEntityLoader(f: xmlExternalEntityLoader);
-    pub fn xmlGetExternalEntityLoader() -> xmlExternalEntityLoader;
-    pub fn xmlNewInputFromFile(
-        ctxt: *mut xmlParserCtxt,
-        filename: *const c_char,
-    ) -> *mut xmlParserInput;
-    pub fn xmlNewIOInputStream(
-        ctxt: *mut xmlParserCtxt,
-        input: *mut xmlParserInputBuffer,
-        enc: c_int,
-    ) -> *mut xmlParserInput;
-    pub fn xmlParserInputBufferCreateIO(
-        ioread: xmlInputReadCallback,
-        ioclose: xmlInputCloseCallback,
-        ioctx: *mut c_void,
-        enc: c_int,
-    ) -> *mut xmlParserInputBuffer;
-    pub fn xmlFreeParserInputBuffer(buf: *mut xmlParserInputBuffer);
-    pub fn xmlParserInputBufferCreateFilenameDefault(
-        f: xmlParserInputBufferCreateFilenameFunc,
-    ) -> xmlParserInputBufferCreateFilenameFunc;
-    pub fn xmlOutputBufferCreateFilenameDefault(
-        f: xmlOutputBufferCreateFilenameFunc,
-    ) -> xmlOutputBufferCreateFilenameFunc;
-    pub fn __xmlParserInputBufferCreateFilename(
-        uri: *const c_char,
-        enc: c_int,
-    ) -> *mut xmlParserInputBuffer;
-    pub fn __xmlOutputBufferCreateFilename(
-        uri: *const c_char,
-        encoder: *mut xmlCharEncodingHandler,
-        compression: c_int,
-    ) -> *mut xmlOutputBuffer;
-    pub fn xmlOutputBufferCreateIO(
-        iowrite: xmlOutputWriteCallback,
-        ioclose: xmlOutputCloseCallback,
-        ioctx: *mut c_void,
-        encoder: *mut xmlCharEncodingHandler,
-    ) -> *mut xmlOutputBuffer;
-    pub fn xmlOutputBufferClose(out: *mut xmlOutputBuffer) -> c_int;
-    pub fn xmlOutputBufferFlush(out: *mut xmlOutputBuffer) -> c_int;
-    pub fn xmlCharEncCloseFunc(handler: *mut xmlCharEncodingHandler) -> c_int;
-    pub fn xmlFindCharEncodingHandler(name: *const c_char) -> *mut xmlCharEncodingHandler;
-    pub fn xmlParseCharEncoding(name: *const c_char) -> c_int;
     /// The C library's (locale-dependent) `toupper`.
     pub fn toupper(c: c_int) -> c_int;
-
-    // URIs
-    pub fn xmlParseURI(s: *const c_char) -> *mut xmlURI;
-    pub safe fn xmlCreateURI() -> *mut xmlURI;
-    pub fn xmlParseURIReference(uri: *mut xmlURI, s: *const c_char) -> c_int;
-    pub fn xmlFreeURI(uri: *mut xmlURI);
-    pub fn xmlURIUnescapeString(s: *const c_char, len: c_int, target: *mut c_char) -> *mut c_char;
-    pub fn xmlURIEscapeStr(s: *const xmlChar, list: *const xmlChar) -> *mut xmlChar;
-    pub fn xmlParseURIRaw(s: *const c_char, raw: c_int) -> *mut xmlURI;
-    pub fn xmlSaveUri(uri: *mut xmlURI) -> *mut xmlChar;
-    pub fn xmlBuildURI(uri: *const xmlChar, base: *const xmlChar) -> *mut xmlChar;
-    pub fn xmlNormalizeURIPath(path: *mut c_char) -> c_int;
-    pub fn xmlCanonicPath(path: *const xmlChar) -> *mut xmlChar;
-    pub fn xmlPathToURI(path: *const xmlChar) -> *mut xmlChar;
-
-    // UTF-8 strings
-    pub fn xmlGetUTF8Char(utf: *const u8, len: *mut c_int) -> c_int;
-    pub fn xmlUTF8Strlen(utf: *const xmlChar) -> c_int;
-    pub fn xmlUTF8Strsize(utf: *const xmlChar, len: c_int) -> c_int;
-    pub fn xmlUTF8Strndup(utf: *const xmlChar, len: c_int) -> *mut xmlChar;
-    pub fn xmlUTF8Strpos(utf: *const xmlChar, pos: c_int) -> *const xmlChar;
-    pub fn xmlUTF8Strsub(utf: *const xmlChar, start: c_int, len: c_int) -> *mut xmlChar;
-
-    // parser contexts
-    pub fn xmlCreatePushParserCtxt(
-        sax: *mut xmlSAXHandler,
-        user_data: *mut c_void,
-        chunk: *const c_char,
-        size: c_int,
-        filename: *const c_char,
-    ) -> *mut xmlParserCtxt;
-    pub safe fn xmlNewParserCtxt() -> *mut xmlParserCtxt;
-    pub fn xmlFreeParserCtxt(ctxt: *mut xmlParserCtxt);
-    pub fn xmlCtxtUseOptions(ctxt: *mut xmlParserCtxt, options: c_int) -> c_int;
-    pub fn xmlParseChunk(
-        ctxt: *mut xmlParserCtxt,
-        chunk: *const c_char,
-        size: c_int,
-        terminate: c_int,
-    ) -> c_int;
-    pub fn xmlStopParser(ctxt: *mut xmlParserCtxt);
-    pub fn xmlCtxtReadMemory(
-        ctxt: *mut xmlParserCtxt,
-        buffer: *const c_char,
-        size: c_int,
-        url: *const c_char,
-        encoding: *const c_char,
-        options: c_int,
-    ) -> *mut xmlDoc;
-    pub fn xmlCtxtReadFile(
-        ctxt: *mut xmlParserCtxt,
-        filename: *const c_char,
-        encoding: *const c_char,
-        options: c_int,
-    ) -> *mut xmlDoc;
-    pub fn xmlDictSetLimit(dict: *mut c_void, limit: usize) -> usize;
-
-    // entities
-    pub fn xmlGetPredefinedEntity(name: *const xmlChar) -> *mut xmlEntity;
-    pub fn xmlGetDocEntity(doc: *const xmlDoc, name: *const xmlChar) -> *mut xmlEntity;
-    pub fn xmlGetDtdAttrDesc(
-        dtd: *mut xmlDtd,
-        elem: *const xmlChar,
-        name: *const xmlChar,
-    ) -> *mut xmlAttribute;
-    pub fn xmlGetDtdQAttrDesc(
-        dtd: *mut xmlDtd,
-        elem: *const xmlChar,
-        name: *const xmlChar,
-        prefix: *const xmlChar,
-    ) -> *mut xmlAttribute;
-    pub fn xmlGetNoNsProp(node: *const xmlNode, name: *const xmlChar) -> *mut xmlChar;
-
-    // strings
-    pub fn xmlStrlen(s: *const xmlChar) -> c_int;
-    pub fn xmlValidateName(value: *const xmlChar, space: c_int) -> c_int;
-    pub fn xmlValidateNCName(value: *const xmlChar, space: c_int) -> c_int;
-    pub fn xmlValidateQName(value: *const xmlChar, space: c_int) -> c_int;
-    pub fn xmlSplitQName2(name: *const xmlChar, prefix: *mut *mut xmlChar) -> *mut xmlChar;
-    pub fn xmlSplitQName3(name: *const xmlChar, len: *mut c_int) -> *const xmlChar;
-    pub fn xmlIsChar(ch: c_uint) -> c_int;
-    pub fn xmlIsBlank(ch: c_uint) -> c_int;
-    pub fn xmlIsBaseChar(ch: c_uint) -> c_int;
-    pub fn xmlIsIdeographic(ch: c_uint) -> c_int;
-    pub fn xmlIsDigit(ch: c_uint) -> c_int;
-    pub fn xmlIsCombining(ch: c_uint) -> c_int;
-    pub fn xmlIsExtender(ch: c_uint) -> c_int;
-    pub fn xmlStrdup(cur: *const xmlChar) -> *mut xmlChar;
-    pub fn xmlReadMemory(
-        buffer: *const c_char,
-        size: c_int,
-        url: *const c_char,
-        encoding: *const c_char,
-        options: c_int,
-    ) -> *mut xmlDoc;
-    pub fn xmlEncodeEntitiesReentrant(doc: *mut xmlDoc, input: *const xmlChar) -> *mut xmlChar;
-    pub fn htmlGetMetaEncoding(doc: *mut xmlDoc) -> *const xmlChar;
-    pub fn xmlGetNsList(doc: *const xmlDoc, node: *const xmlNode) -> *mut *mut xmlNs;
-    pub fn xmlGetIntSubset(doc: *const xmlDoc) -> *mut xmlDtd;
-    pub fn xmlIsBlankNode(node: *const xmlNode) -> c_int;
-    pub fn htmlNewDocNoDtD(uri: *const xmlChar, external_id: *const xmlChar) -> *mut xmlDoc;
-
-    // tree
-    pub fn xmlNewDoc(version: *const xmlChar) -> *mut xmlDoc;
-    pub fn xmlFreeDoc(doc: *mut xmlDoc);
-    pub fn xmlDocGetRootElement(doc: *const xmlDoc) -> *mut xmlNode;
-    pub fn xmlDocSetRootElement(doc: *mut xmlDoc, root: *mut xmlNode) -> *mut xmlNode;
-    pub fn xmlNewDocNode(
-        doc: *mut xmlDoc,
-        ns: *mut xmlNs,
-        name: *const xmlChar,
-        content: *const xmlChar,
-    ) -> *mut xmlNode;
-    pub fn xmlNewDocText(doc: *const xmlDoc, content: *const xmlChar) -> *mut xmlNode;
-    pub fn xmlNewDocTextLen(doc: *mut xmlDoc, content: *const xmlChar, len: c_int) -> *mut xmlNode;
-    pub fn xmlNewDocComment(doc: *mut xmlDoc, content: *const xmlChar) -> *mut xmlNode;
-    pub fn xmlNewCDataBlock(doc: *mut xmlDoc, content: *const xmlChar, len: c_int) -> *mut xmlNode;
-    pub fn xmlNewDocPI(
-        doc: *mut xmlDoc,
-        name: *const xmlChar,
-        content: *const xmlChar,
-    ) -> *mut xmlNode;
-    pub fn xmlNewNs(node: *mut xmlNode, href: *const xmlChar, prefix: *const xmlChar)
-        -> *mut xmlNs;
-    pub fn xmlSearchNs(doc: *mut xmlDoc, node: *mut xmlNode, prefix: *const xmlChar) -> *mut xmlNs;
-    pub fn xmlSearchNsByHref(
-        doc: *mut xmlDoc,
-        node: *mut xmlNode,
-        href: *const xmlChar,
-    ) -> *mut xmlNs;
-    pub fn xmlSetNs(node: *mut xmlNode, ns: *mut xmlNs);
-    pub fn xmlReconciliateNs(doc: *mut xmlDoc, tree: *mut xmlNode) -> c_int;
-    pub fn xmlUnlinkNode(node: *mut xmlNode);
-    pub fn xmlFreeNode(node: *mut xmlNode);
-    pub fn xmlFreeProp(attr: *mut xmlAttr);
-    pub fn xmlNodeGetContent(node: *const xmlNode) -> *mut xmlChar;
-    pub fn xmlNodeListGetString(
-        doc: *mut xmlDoc,
-        list: *const xmlNode,
-        in_line: c_int,
-    ) -> *mut xmlChar;
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn xmlNodeSetContent(node: *mut xmlNode, content: *const xmlChar);
-    #[cfg(target_arch = "wasm32")]
-    pub fn xmlNodeSetContent(node: *mut xmlNode, content: *const xmlChar) -> c_int;
-    pub fn xmlNodeGetBase(doc: *const xmlDoc, node: *const xmlNode) -> *mut xmlChar;
-    pub fn xmlGetNodePath(node: *const xmlNode) -> *mut xmlChar;
-    pub fn xmlGetLineNo(node: *const xmlNode) -> c_long;
-    pub fn xmlGetProp(node: *const xmlNode, name: *const xmlChar) -> *mut xmlChar;
-    pub fn xmlGetNsProp(
-        node: *const xmlNode,
-        name: *const xmlChar,
-        ns: *const xmlChar,
-    ) -> *mut xmlChar;
-    pub fn xmlHasProp(node: *const xmlNode, name: *const xmlChar) -> *mut xmlAttr;
-    pub fn xmlHasNsProp(
-        node: *const xmlNode,
-        name: *const xmlChar,
-        ns: *const xmlChar,
-    ) -> *mut xmlAttr;
-    pub fn xmlNewDocProp(
-        doc: *mut xmlDoc,
-        name: *const xmlChar,
-        value: *const xmlChar,
-    ) -> *mut xmlAttr;
-    pub fn xmlSetProp(
-        node: *mut xmlNode,
-        name: *const xmlChar,
-        value: *const xmlChar,
-    ) -> *mut xmlAttr;
-    pub fn xmlSetNsProp(
-        node: *mut xmlNode,
-        ns: *mut xmlNs,
-        name: *const xmlChar,
-        value: *const xmlChar,
-    ) -> *mut xmlAttr;
-    pub fn xmlDocCopyNode(node: *mut xmlNode, doc: *mut xmlDoc, extended: c_int) -> *mut xmlNode;
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn xmlSetTreeDoc(tree: *mut xmlNode, doc: *mut xmlDoc);
-    #[cfg(target_arch = "wasm32")]
-    pub fn xmlSetTreeDoc(tree: *mut xmlNode, doc: *mut xmlDoc) -> c_int;
-    pub fn xmlDocDumpFormatMemoryEnc(
-        doc: *mut xmlDoc,
-        mem: *mut *mut xmlChar,
-        size: *mut c_int,
-        encoding: *const c_char,
-        format: c_int,
-    );
-    pub fn xmlNodeDumpOutput(
-        buf: *mut xmlOutputBuffer,
-        doc: *mut xmlDoc,
-        cur: *mut xmlNode,
-        level: c_int,
-        format: c_int,
-        encoding: *const c_char,
-    );
-    pub fn xmlSaveToIO(
-        iowrite: xmlOutputWriteCallback,
-        ioclose: xmlOutputCloseCallback,
-        ioctx: *mut c_void,
-        encoding: *const c_char,
-        options: c_int,
-    ) -> *mut xmlSaveCtxt;
-    pub fn xmlSaveDoc(ctxt: *mut xmlSaveCtxt, doc: *mut xmlDoc) -> c_long;
-    pub fn xmlSaveTree(ctxt: *mut xmlSaveCtxt, node: *mut xmlNode) -> c_long;
-    pub fn xmlSaveClose(ctxt: *mut xmlSaveCtxt) -> c_int;
 }
+
+pub use crate::ffi_bridge::*;
 
 /// Compile-time layout checks against the values produced by a C program
 /// compiled with the libxml2 2.9.14 headers (LP64).
@@ -950,4 +845,26 @@ mod layout {
     const _: () = assert!(offset_of!(xmlEntity, URI) == 120);
     const _: () = assert!(size_of::<xmlURI>() == 88);
     const _: () = assert!(offset_of!(xmlURI, path) == 48);
+    const _: () = assert!(size_of::<super::xmlXPathContext>() == 376);
+    const _: () = assert!(offset_of!(super::xmlXPathContext, namespaces) == 80);
+    const _: () = assert!(offset_of!(super::xmlXPathContext, nsNr) == 88);
+    const _: () = assert!(offset_of!(super::xmlXPathContext, contextSize) == 104);
+    const _: () = assert!(offset_of!(super::xmlXPathContext, function) == 168);
+    const _: () = assert!(offset_of!(super::xmlXPathContext, funcLookupFunc) == 184);
+    const _: () = assert!(offset_of!(super::xmlXPathContext, userData) == 216);
+    const _: () = assert!(offset_of!(super::xmlXPathContext, lastError) == 232);
+    const _: () = assert!(offset_of!(super::xmlXPathContext, dict) == 328);
+    const _: () = assert!(offset_of!(super::xmlXPathContext, depth) == 368);
+    const _: () = assert!(size_of::<super::xmlXPathObject>() == 72);
+    const _: () = assert!(offset_of!(super::xmlXPathObject, stringval) == 32);
+    const _: () = assert!(size_of::<super::xmlNodeSet>() == 16);
+    const _: () = assert!(size_of::<super::xmlXPathParserContext>() == 88);
+    const _: () = assert!(offset_of!(super::xmlXPathParserContext, context) == 24);
+    const _: () = assert!(offset_of!(super::xmlXPathParserContext, valueTab) == 48);
+    const _: () = assert!(size_of::<super::xmlNotation>() == 24);
+    const _: () = assert!(size_of::<super::xmlAttribute>() == 120);
+    const _: () = assert!(offset_of!(super::xmlAttribute, defaultValue) == 88);
+    const _: () = assert!(offset_of!(super::xmlAttribute, elem) == 112);
+    const _: () = assert!(size_of::<super::xmlOutputBufferFields>() == 56);
+    const _: () = assert!(offset_of!(super::xmlOutputBufferFields, error) == 52);
 }

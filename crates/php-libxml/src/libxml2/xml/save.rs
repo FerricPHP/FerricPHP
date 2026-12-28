@@ -215,8 +215,7 @@ pub unsafe fn xmlSaveToFilename(
 /// # SAFETY
 ///
 /// - The callbacks must be valid function pointers or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveToIO(
+pub unsafe fn xmlSaveToIO(
     iowrite: Option<xmlOutputWriteCallback>,
     ioclose: Option<xmlOutputCloseCallback>,
     ioctx: *mut core::ffi::c_void,
@@ -238,8 +237,7 @@ pub unsafe extern "C" fn xmlSaveToIO(
 ///
 /// - `ctxt` must be a valid save context.
 /// - `doc` must be a valid document or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveDoc(ctxt: *mut _xmlSaveCtxt, doc: *mut _xmlDoc) -> c_long {
+pub unsafe fn xmlSaveDoc(ctxt: *mut _xmlSaveCtxt, doc: *mut _xmlDoc) -> c_long {
     crate::libxml2::c_heap(|| unsafe { save_doc_or_tree(ctxt, doc as *mut _xmlNode) })
 }
 
@@ -251,8 +249,7 @@ pub unsafe extern "C" fn xmlSaveDoc(ctxt: *mut _xmlSaveCtxt, doc: *mut _xmlDoc) 
 ///
 /// - `ctxt` must be a valid save context.
 /// - `node` must be a valid node or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveTree(ctxt: *mut _xmlSaveCtxt, node: *mut _xmlNode) -> c_long {
+pub unsafe fn xmlSaveTree(ctxt: *mut _xmlSaveCtxt, node: *mut _xmlNode) -> c_long {
     crate::libxml2::c_heap(|| unsafe { save_doc_or_tree(ctxt, node) })
 }
 
@@ -294,8 +291,7 @@ unsafe fn save_doc_or_tree(ctxt: *mut _xmlSaveCtxt, node: *mut _xmlNode) -> c_lo
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid save context.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveFlush(ctxt: *mut _xmlSaveCtxt) -> c_int {
+pub unsafe fn xmlSaveFlush(ctxt: *mut _xmlSaveCtxt) -> c_int {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() {
             return -1;
@@ -315,8 +311,7 @@ pub unsafe extern "C" fn xmlSaveFlush(ctxt: *mut _xmlSaveCtxt) -> c_int {
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid save context; it is freed by this call.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveClose(ctxt: *mut _xmlSaveCtxt) -> c_int {
+pub unsafe fn xmlSaveClose(ctxt: *mut _xmlSaveCtxt) -> c_int {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() {
             return -1;
@@ -404,8 +399,7 @@ unsafe fn save_ctxt_wrap(
 ///
 /// - `buf` must be a valid output buffer (closed by this call).
 /// - `cur` must be a valid document.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveFormatFileTo(
+pub unsafe fn xmlSaveFormatFileTo(
     buf: *mut _xmlOutputBuffer,
     cur: *mut _xmlDoc,
     encoding: *const c_char,

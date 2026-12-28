@@ -134,8 +134,7 @@ fn is_base_char_ch(c: c_uint) -> bool {
 ///
 /// Violating the global lifecycle ordering, or calling this after
 /// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub extern "C" fn xmlIsBaseChar(ch: c_uint) -> c_int {
+pub fn xmlIsBaseChar(ch: c_uint) -> c_int {
     if ch < 0x100 {
         is_base_char_ch(ch) as c_int
     } else {
@@ -144,8 +143,7 @@ pub extern "C" fn xmlIsBaseChar(ch: c_uint) -> c_int {
 }
 
 /// `xmlIsBlank(unsigned int ch)` — space, tab, LF, CR.
-#[no_mangle]
-pub extern "C" fn xmlIsBlank(ch: c_uint) -> c_int {
+pub fn xmlIsBlank(ch: c_uint) -> c_int {
     if ch < 0x100 {
         (ch == 0x20 || (0x9..=0xa).contains(&ch) || ch == 0xd) as c_int
     } else {
@@ -154,8 +152,7 @@ pub extern "C" fn xmlIsBlank(ch: c_uint) -> c_int {
 }
 
 /// `xmlIsChar(unsigned int ch)` — XML 1.0 Char production.
-#[no_mangle]
-pub extern "C" fn xmlIsChar(ch: c_uint) -> c_int {
+pub fn xmlIsChar(ch: c_uint) -> c_int {
     if ch < 0x100 {
         ((0x9..=0xa).contains(&ch) || ch == 0xd || ch >= 0x20) as c_int
     } else {
@@ -166,8 +163,7 @@ pub extern "C" fn xmlIsChar(ch: c_uint) -> c_int {
 }
 
 /// `xmlIsCombining(unsigned int ch)` — XML 1.0 CombiningChar production.
-#[no_mangle]
-pub extern "C" fn xmlIsCombining(ch: c_uint) -> c_int {
+pub fn xmlIsCombining(ch: c_uint) -> c_int {
     if ch < 0x100 {
         0
     } else {
@@ -176,8 +172,7 @@ pub extern "C" fn xmlIsCombining(ch: c_uint) -> c_int {
 }
 
 /// `xmlIsDigit(unsigned int ch)` — XML 1.0 Digit production.
-#[no_mangle]
-pub extern "C" fn xmlIsDigit(ch: c_uint) -> c_int {
+pub fn xmlIsDigit(ch: c_uint) -> c_int {
     if ch < 0x100 {
         (0x30..=0x39).contains(&ch) as c_int
     } else {
@@ -186,8 +181,7 @@ pub extern "C" fn xmlIsDigit(ch: c_uint) -> c_int {
 }
 
 /// `xmlIsExtender(unsigned int ch)` — XML 1.0 Extender production.
-#[no_mangle]
-pub extern "C" fn xmlIsExtender(ch: c_uint) -> c_int {
+pub fn xmlIsExtender(ch: c_uint) -> c_int {
     if ch < 0x100 {
         (ch == 0xb7) as c_int
     } else {
@@ -196,8 +190,7 @@ pub extern "C" fn xmlIsExtender(ch: c_uint) -> c_int {
 }
 
 /// `xmlIsIdeographic(unsigned int ch)` — XML 1.0 Ideographic production.
-#[no_mangle]
-pub extern "C" fn xmlIsIdeographic(ch: c_uint) -> c_int {
+pub fn xmlIsIdeographic(ch: c_uint) -> c_int {
     if ch < 0x100 {
         0
     } else {
@@ -243,8 +236,7 @@ pub(crate) fn is_extender(c: u32) -> bool {
 /// # SAFETY
 ///
 /// - `node` must be NULL or a valid node pointer.
-#[no_mangle]
-pub unsafe extern "C" fn xmlIsBlankNode(node: *const _xmlNode) -> c_int {
+pub unsafe fn xmlIsBlankNode(node: *const _xmlNode) -> c_int {
     if node.is_null() {
         return 0;
     }

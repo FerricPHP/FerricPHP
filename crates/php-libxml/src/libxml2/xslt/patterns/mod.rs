@@ -250,7 +250,7 @@ fn utf8_char_z(s: &[u8], i: usize) -> (i32, usize) {
 }
 
 /// A chvalid.h class test of a decoded character; -1 is in none.
-fn is_class(v: i32, f: extern "C" fn(c_uint) -> c_int) -> bool {
+fn is_class(v: i32, f: fn(c_uint) -> c_int) -> bool {
     v >= 0 && f(v.unsigned_abs()) != 0
 }
 

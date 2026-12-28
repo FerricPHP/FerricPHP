@@ -436,8 +436,9 @@ pub(crate) fn install_generic_channel() {
 mod generic_channel_tests {
     use std::ffi::{c_char, c_int, c_void};
 
+    use crate::ffi::__xmlGenericErrorContext;
+
     extern "C" {
-        fn __xmlGenericErrorContext() -> *mut *mut c_void;
         fn fputs(s: *const c_char, stream: *mut c_void) -> c_int;
     }
 

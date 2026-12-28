@@ -105,28 +105,6 @@ const LC_COLLATE_MASK: c_int = 1 << libc::LC_COLLATE;
 // Security (security.c)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-
-/// `xsltSecurityForbid` (security.c): the restrictive security callback.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// int xsltSecurityForbid(xsltSecurityPrefsPtr sec,
-///                        xsltTransformContextPtr ctxt,
-///                        const char *value);
-/// ```
-///
-/// Always returns 0 (forbidden).
-/// R-000160: upstream 1.1.45 security.c body is literally `return(0)` — same
-/// trivial-body disposition as xsltSecurityAllow.
-pub const unsafe extern "C" fn xsltSecurityForbid(
-    _sec: *mut c_void,
-    _ctxt: *mut _xsltTransformContext,
-    _value: *const c_char,
-) -> c_int {
-    0
-}
-
 /// `xsltSetCtxtSecurityPrefs` (security.c): attach security preferences to a
 /// transform context.
 ///

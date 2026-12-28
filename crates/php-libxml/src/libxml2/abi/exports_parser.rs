@@ -591,8 +591,7 @@ unsafe fn ctxt_read_doc(
 ///
 /// Violating the global lifecycle ordering, or calling this after
 /// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewParserCtxt() -> *mut _xmlParserCtxt {
+pub unsafe fn xmlNewParserCtxt() -> *mut _xmlParserCtxt {
     crate::libxml2::c_heap(|| unsafe {
         globals::init_parser();
         let ctxt = xmlMallocZero(core::mem::size_of::<_xmlParserCtxt>()) as *mut _xmlParserCtxt;
@@ -829,8 +828,7 @@ pub unsafe fn xmlCtxtReset(ctxt: *mut _xmlParserCtxt) {
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCtxtSetOptions(ctxt: *mut _xmlParserCtxt, options: c_int) -> c_int {
+pub unsafe fn xmlCtxtSetOptions(ctxt: *mut _xmlParserCtxt, options: c_int) -> c_int {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() {
             return -1;
@@ -887,8 +885,7 @@ pub unsafe extern "C" fn xmlCtxtSetOptions(ctxt: *mut _xmlParserCtxt, options: c
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCtxtGetLastError(ctx: *mut c_void) -> *const _xmlError {
+pub unsafe fn xmlCtxtGetLastError(ctx: *mut c_void) -> *const _xmlError {
     crate::libxml2::c_heap(|| {
         if ctx.is_null() {
             return ptr::null();
@@ -981,8 +978,7 @@ pub unsafe fn xmlCtxtErrMemory(ctxt: *mut _xmlParserCtxt) {
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlStopParser(ctxt: *mut _xmlParserCtxt) {
+pub unsafe fn xmlStopParser(ctxt: *mut _xmlParserCtxt) {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() {
             return;
@@ -1028,8 +1024,7 @@ pub unsafe extern "C" fn xmlStopParser(ctxt: *mut _xmlParserCtxt) {
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCreateMemoryParserCtxt(
+pub unsafe fn xmlCreateMemoryParserCtxt(
     buffer: *const c_char,
     size: c_int,
 ) -> *mut _xmlParserCtxt {
@@ -1077,8 +1072,7 @@ pub unsafe extern "C" fn xmlCreateMemoryParserCtxt(
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCreatePushParserCtxt(
+pub unsafe fn xmlCreatePushParserCtxt(
     sax: *mut _xmlSAXHandler,
     user_data: *mut c_void,
     chunk: *const c_char,
@@ -1141,8 +1135,7 @@ pub unsafe extern "C" fn xmlCreatePushParserCtxt(
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCreateURLParserCtxt(
+pub unsafe fn xmlCreateURLParserCtxt(
     filename: *const c_char,
     options: c_int,
 ) -> *mut _xmlParserCtxt {
@@ -1220,8 +1213,7 @@ pub unsafe extern "C" fn xmlCreateURLParserCtxt(
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCtxtReadFile(
+pub unsafe fn xmlCtxtReadFile(
     ctxt: *mut _xmlParserCtxt,
     filename: *const c_char,
     _encoding: *const c_char,
@@ -1286,8 +1278,7 @@ pub unsafe extern "C" fn xmlCtxtReadFile(
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCtxtReadMemory(
+pub unsafe fn xmlCtxtReadMemory(
     ctxt: *mut _xmlParserCtxt,
     buffer: *const c_char,
     size: c_int,
@@ -1391,8 +1382,7 @@ pub unsafe fn xmlNewInputStream(ctxt: *mut _xmlParserCtxt) -> *mut _xmlParserInp
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewIOInputStream(
+pub unsafe fn xmlNewIOInputStream(
     ctxt: *mut _xmlParserCtxt,
     input: *mut _xmlParserInputBuffer,
     enc: c_int,
@@ -1454,8 +1444,7 @@ pub unsafe extern "C" fn xmlNewIOInputStream(
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSwitchToEncoding(
+pub unsafe fn xmlSwitchToEncoding(
     ctxt: *mut _xmlParserCtxt,
     handler: *mut _xmlCharEncodingHandler,
 ) -> c_int {
@@ -2207,8 +2196,7 @@ pub(crate) fn io_load_failure_message(uri: *const c_char) -> String {
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub extern "C" fn xmlSetExternalEntityLoader(f: Option<xmlExternalEntityLoader>) {
+pub fn xmlSetExternalEntityLoader(f: Option<xmlExternalEntityLoader>) {
     crate::libxml2::c_heap(|| {
         *EXTERNAL_ENTITY_LOADER.lock() = f;
     })
@@ -2231,8 +2219,7 @@ pub extern "C" fn xmlSetExternalEntityLoader(f: Option<xmlExternalEntityLoader>)
 ///
 /// Violating the global lifecycle ordering, or calling this after
 /// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub extern "C" fn xmlGetExternalEntityLoader() -> Option<xmlExternalEntityLoader> {
+pub fn xmlGetExternalEntityLoader() -> Option<xmlExternalEntityLoader> {
     crate::libxml2::c_heap(|| *EXTERNAL_ENTITY_LOADER.lock())
 }
 
@@ -2424,8 +2411,7 @@ unsafe fn input_buffer_data(buf: *mut _xmlParserInputBuffer) -> Vec<u8> {
 
 
 /// `valuePush` (xpath.c) — push an XPath object onto the parser value stack.
-#[no_mangle]
-pub unsafe extern "C" fn valuePush(
+pub unsafe fn valuePush(
     ctxt: *mut crate::libxml2::xml::xpath::parser_context::XmlXPathParserContext,
     value: *mut _xmlXPathObject,
 ) -> c_int {
@@ -2439,8 +2425,7 @@ pub unsafe extern "C" fn valuePush(
 }
 
 /// `valuePop` (xpath.c) — pop an XPath object off the parser value stack.
-#[no_mangle]
-pub unsafe extern "C" fn valuePop(
+pub unsafe fn valuePop(
     ctxt: *mut crate::libxml2::xml::xpath::parser_context::XmlXPathParserContext,
 ) -> *mut _xmlXPathObject {
     crate::libxml2::c_heap(|| crate::libxml2::xml::xpath::parser_context::value_pop(ctxt))

@@ -185,7 +185,6 @@ pub fn deregister_node_hook(node: *mut crate::libxml2::abi::structs::_xmlNode) {
 /// literal; `static mut` is used because C raw pointers are not `Sync`.
 /// Reads/writes of the pointer itself are racy only if C code mutates it
 /// (upstream treats it as a constant).
-#[no_mangle]
 pub static mut xmlParserVersion: *const c_char = {
     static V: [u8; 6] = *b"20914\0";
     V.as_ptr() as *const c_char
@@ -497,7 +496,6 @@ pub fn xslt_default_generic_error_func() -> Option<xmlGenericErrorFunc> {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// `const xmlChar xmlStringText[]` — "text"
-#[no_mangle]
 pub static xmlStringText: [xmlChar; 5] = [b't', b'e', b'x', b't', 0];
 
 /// `const xmlChar xmlStringTextNoenc[]` — "textnoenc"
@@ -679,22 +677,18 @@ pub static xmlDefaultSAXLocator: crate::libxml2::abi::callbacks::_xmlSAXLocator 
 
 /// `xmlGenericErrorFunc xmlGenericError` (default `xmlGenericErrorDefaultFunc`).
 #[cfg(target_arch = "x86_64")]
-#[no_mangle]
 pub static mut xmlGenericError: Option<xmlGenericErrorFunc> = Some(XML_GENERIC_ERROR_DEFAULT);
 
 /// `xmlGenericErrorFunc xmlGenericError` (non-x86_64: no SysV variadic default).
 #[cfg(not(target_arch = "x86_64"))]
-#[no_mangle]
 pub static mut xmlGenericError: Option<xmlGenericErrorFunc> = None;
 
 
 /// `void *xmlGenericErrorContext` (default NULL).
-#[no_mangle]
 pub static mut xmlGenericErrorContext: *mut c_void = core::ptr::null_mut();
 
 
 /// `int xmlDoValidityCheckingDefaultValue` (default 0).
-#[no_mangle]
 pub static mut xmlDoValidityCheckingDefaultValue: c_int = 0;
 
 /// `int xmlGetWarningsDefaultValue` (default 1).
@@ -703,7 +697,6 @@ pub static mut xmlGetWarningsDefaultValue: c_int = 1;
 
 
 /// `int xmlLoadExtDtdDefaultValue` (default 0).
-#[no_mangle]
 pub static mut xmlLoadExtDtdDefaultValue: c_int = 0;
 
 
@@ -882,218 +875,51 @@ unsafe fn dup_cstr(s: *const u8) -> *mut c_char {
 // returning 1.
 
 /// Upstream `xmlKeepBlanksDefault(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub extern "C" fn xmlKeepBlanksDefault(v: c_int) -> c_int {
-    // UPSTREAM-PARITY (parserInternals.c xmlKeepBlanksDefault): the value is
-    // STORED UNCONDITIONALLY (0 included) and the previous value is returned.
-    // The candidate's earlier conditional guard made xmlKeepBlanksDefault(0)
-    // a no-op, breaking fresh-context whitespace suppression (R-000177 /
-    // dso-state-coherence probe p1 profile).
+pub fn xmlKeepBlanksDefault(v: c_int) -> c_int {
     let old = crate::libxml2::xml::globals::get_keep_blanks_default();
     crate::libxml2::xml::globals::set_keep_blanks_default(v);
     old
 }
 
-/// Upstream `xmlLineNumbersDefault(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub extern "C" fn xmlLineNumbersDefault(_v: c_int) -> c_int {
-    // UPSTREAM-PARITY (parserInternals.c xmlLineNumbersDefault): "Has no
-    // effect. Line numbers are always enabled." — always returns 1.
-    1
-}
-
 /// Upstream `xmlSubstituteEntitiesDefault(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub extern "C" fn xmlSubstituteEntitiesDefault(v: c_int) -> c_int {
-    // UPSTREAM-PARITY (parserInternals.c xmlSubstituteEntitiesDefault):
-    // stored unconditionally, previous value returned.
+pub fn xmlSubstituteEntitiesDefault(v: c_int) -> c_int {
     let old = crate::libxml2::xml::globals::get_substitute_entities_default();
     crate::libxml2::xml::globals::set_substitute_entities_default(v);
     old
 }
 
-/// Upstream `xmlPedanticParserDefault(int v)`.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub extern "C" fn xmlPedanticParserDefault(v: c_int) -> c_int {
-    // UPSTREAM-PARITY (parserInternals.c xmlPedanticParserDefault): stored
-    // unconditionally, previous value returned.
-    let old = crate::libxml2::xml::globals::get_pedantic_parser_default();
-    crate::libxml2::xml::globals::set_pedantic_parser_default(v);
-    old
-}
-
-
-
-/// Upstream `__xmlIndentTreeOutput(void)` (parser.h) — returns a pointer to
-/// the `xmlIndentTreeOutput` global.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlIndentTreeOutput() -> *mut c_int {
+/// Upstream `__xmlIndentTreeOutput(void)` — returns a pointer to the `xmlIndentTreeOutput` global.
+pub unsafe fn __xmlIndentTreeOutput() -> *mut c_int {
     crate::libxml2::xml::globals::indent_tree_output_ptr()
 }
 
-/// Upstream `__xmlSaveNoEmptyTags(void)` (parser.h) — returns a pointer to
-/// the `xmlSaveNoEmptyTags` global.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlSaveNoEmptyTags() -> *mut c_int {
+/// Upstream `__xmlSaveNoEmptyTags(void)` — returns a pointer to the `xmlSaveNoEmptyTags` global.
+pub unsafe fn __xmlSaveNoEmptyTags() -> *mut c_int {
     crate::libxml2::xml::globals::save_no_empty_tags_ptr()
 }
 
-/// Upstream `__xmlTreeIndentString(void)` (parser.h) — returns a pointer to
-/// the `xmlTreeIndentString` global.
-///
-/// # SAFETY
-///
-/// The function touches crate-global state only; it is safe
-/// as long as the caller respects the library's global
-/// initialization/cleanup ordering (xmlInitParser before use,
-/// xmlCleanupParser only after all users are done).
-///
-/// Violating the global lifecycle ordering, or calling this after
-/// teardown or from a signal handler, is undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlTreeIndentString() -> *mut *const xmlChar {
+/// Upstream `__xmlTreeIndentString(void)` — returns a pointer to the `xmlTreeIndentString` global.
+pub unsafe fn __xmlTreeIndentString() -> *mut *const xmlChar {
     crate::libxml2::xml::globals::tree_indent_string_ptr()
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// xmlThrDef* accessors (upstream threads.c / globals.c)
-// ═══════════════════════════════════════════════════════════════════════════════
-//
-// The deprecated `xmlThrDef*` family (upstream globals.c, LIBXML_THREAD_
-// ENABLED builds): every member STORES the argument unconditionally (0
-// included) under the xmlThrDefMutex and returns the PREVIOUS value — with
-// two exceptions: `xmlThrDefLineNumbersDefaultValue` is a no-op returning 1,
-// and the node-register twins arm xmlRegisterCallbacks and store the
-// callback (NULL clears). Verified against the executed 2.15.3 oracle.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// __xmlXxx() pointer accessors (upstream threads.c / globals.c)
-// ═══════════════════════════════════════════════════════════════════════════════
-// The deprecated thread-local API exports one `__xmlXxx(void)` accessor per
-// global; each returns a pointer to the global so callers can read/write it.
-
-/// Upstream `__xmlBufferAllocScheme(void)` — returns a pointer to `xmlBufferAllocScheme`.
-///
-/// # SAFETY
-///
-/// Upstream `__xmlDoValidityCheckingDefaultValue(void)` — returns a pointer to `xmlDoValidityCheckingDefaultValue`.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlDoValidityCheckingDefaultValue() -> *mut c_int {
-    crate::libxml2::xml::globals::do_validity_ptr()
-}
-
-/// Upstream `__xmlGenericError(void)` — returns a pointer to `xmlGenericError`.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlGenericError() -> *mut Option<xmlGenericErrorFunc> {
-    crate::libxml2::xml::globals::generic_error_ptr()
-}
-
 /// Upstream `__xmlGenericErrorContext(void)` — returns a pointer to `xmlGenericErrorContext`.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlGenericErrorContext() -> *mut *mut c_void {
+pub unsafe fn __xmlGenericErrorContext() -> *mut *mut c_void {
     crate::libxml2::xml::globals::generic_error_ctx_ptr()
 }
 
 /// Upstream `__xmlKeepBlanksDefaultValue(void)` — returns a pointer to `xmlKeepBlanksDefaultValue`.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlKeepBlanksDefaultValue() -> *mut c_int {
+pub unsafe fn __xmlKeepBlanksDefaultValue() -> *mut c_int {
     crate::libxml2::xml::globals::keep_blanks_ptr()
 }
 
-/// Upstream `__xmlLoadExtDtdDefaultValue(void)` — returns a pointer to `xmlLoadExtDtdDefaultValue`.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlLoadExtDtdDefaultValue() -> *mut c_int {
-    crate::libxml2::xml::globals::load_ext_dtd_ptr()
-}
-
 /// Upstream `__xmlStructuredError(void)` — returns a pointer to `xmlStructuredError`.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlStructuredError() -> *mut Option<xmlStructuredErrorFunc> {
+pub unsafe fn __xmlStructuredError() -> *mut Option<xmlStructuredErrorFunc> {
     crate::libxml2::xml::globals::structured_error_ptr()
 }
 
 /// Upstream `__xmlStructuredErrorContext(void)` — returns a pointer to `xmlStructuredErrorContext`.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlStructuredErrorContext() -> *mut *mut c_void {
+pub unsafe fn __xmlStructuredErrorContext() -> *mut *mut c_void {
     crate::libxml2::xml::globals::structured_error_ctx_ptr()
 }
 

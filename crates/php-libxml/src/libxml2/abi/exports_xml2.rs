@@ -146,8 +146,7 @@ use crate::libxml2::abi::types::*;
 /// ```c
 /// void xmlInitParser(void);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlInitParser() {
+pub fn xmlInitParser() {
     crate::libxml2::c_heap(|| {
         crate::libxml2::internal::globals::init_parser();
     })
@@ -194,8 +193,7 @@ pub extern "C" fn xmlInitParser() {
 ///
 /// - `handler` must be a valid function pointer or NULL (to reset to default).
 /// - If non-NULL, the handler may be called at any time with `ctx`.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSetGenericErrorFunc(
+pub unsafe fn xmlSetGenericErrorFunc(
     ctx: *mut c_void,
     handler: Option<crate::libxml2::abi::callbacks::xmlGenericErrorFunc>,
 ) {
@@ -216,8 +214,7 @@ pub unsafe extern "C" fn xmlSetGenericErrorFunc(
 /// # SAFETY
 ///
 /// - `handler` must be a valid function pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSetStructuredErrorFunc(
+pub unsafe fn xmlSetStructuredErrorFunc(
     ctx: *mut c_void,
     handler: Option<xmlStructuredErrorFunc>,
 ) {
@@ -237,8 +234,7 @@ pub unsafe extern "C" fn xmlSetStructuredErrorFunc(
 ///
 /// Returns a pointer to the last error, or NULL if no error occurred.
 /// The returned pointer is valid until the next libxml2 call in this thread.
-#[no_mangle]
-pub extern "C" fn xmlGetLastError() -> *mut _xmlError {
+pub fn xmlGetLastError() -> *mut _xmlError {
     // UPSTREAM-PARITY (libxml2 2.9.14 error.c): NULL while the record's
     // code is XML_ERR_OK.
     crate::libxml2::c_heap(|| {
@@ -265,8 +261,7 @@ pub extern "C" fn xmlGetLastError() -> *mut _xmlError {
 /// # SAFETY
 ///
 /// - `from` and `to` must be valid pointers to `_xmlError` structs, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyError(from: *const _xmlError, to: *mut _xmlError) -> c_int {
+pub unsafe fn xmlCopyError(from: *const _xmlError, to: *mut _xmlError) -> c_int {
     crate::libxml2::c_heap(|| {
         // SAFETY: Delegates to xml::errors with same safety contract.
         unsafe { crate::libxml2::xml::errors::copy_error(from, to) }
@@ -282,8 +277,7 @@ pub unsafe extern "C" fn xmlCopyError(from: *const _xmlError, to: *mut _xmlError
 /// ```c
 /// void xmlResetLastError(void);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlResetLastError() {
+pub fn xmlResetLastError() {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::errors::reset_last_error();
     })
@@ -304,8 +298,7 @@ pub extern "C" fn xmlResetLastError() {
 /// # SAFETY
 ///
 /// - `cur` must be a valid null-terminated xmlChar string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlStrdup(cur: *const xmlChar) -> *mut xmlChar {
+pub unsafe fn xmlStrdup(cur: *const xmlChar) -> *mut xmlChar {
     crate::libxml2::c_heap(|| {
         if cur.is_null() {
             return ptr::null_mut();
@@ -334,8 +327,7 @@ pub unsafe extern "C" fn xmlStrdup(cur: *const xmlChar) -> *mut xmlChar {
 /// # SAFETY
 ///
 /// - `cur` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlStrndup(cur: *const xmlChar, len: c_int) -> *mut xmlChar {
+pub unsafe fn xmlStrndup(cur: *const xmlChar, len: c_int) -> *mut xmlChar {
     crate::libxml2::c_heap(|| {
         // UPSTREAM-PARITY (xmlstring.c xmlStrndup): a NEGATIVE length means
         // strlen; length 0 still allocates a 1-byte NUL string (never NULL) —
@@ -369,8 +361,7 @@ pub unsafe extern "C" fn xmlStrndup(cur: *const xmlChar, len: c_int) -> *mut xml
 /// # SAFETY
 ///
 /// - `str` must be a valid null-terminated string or NULL (returns 0).
-#[no_mangle]
-pub unsafe extern "C" fn xmlStrlen(str: *const xmlChar) -> c_int {
+pub unsafe fn xmlStrlen(str: *const xmlChar) -> c_int {
     crate::libxml2::c_heap(|| {
         if str.is_null() {
             return 0;
@@ -516,8 +507,7 @@ pub unsafe extern "C" fn xmlStrEqual(str1: *const xmlChar, str2: *const xmlChar)
 /// ```c
 /// xmlChar *xmlSplitQName2(const xmlChar *name, xmlChar **prefix);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlSplitQName2(
+pub unsafe fn xmlSplitQName2(
     name: *const xmlChar,
     prefix: *mut *mut xmlChar,
 ) -> *mut xmlChar {
@@ -536,8 +526,7 @@ pub unsafe extern "C" fn xmlSplitQName2(
 /// ```c
 /// const xmlChar *xmlSplitQName3(const xmlChar *name, int *len);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlSplitQName3(name: *const xmlChar, len: *mut c_int) -> *mut xmlChar {
+pub unsafe fn xmlSplitQName3(name: *const xmlChar, len: *mut c_int) -> *mut xmlChar {
     crate::libxml2::c_heap(|| crate::libxml2::xml::string::split_qname3(name, len))
 }
 
@@ -549,8 +538,7 @@ pub unsafe extern "C" fn xmlSplitQName3(name: *const xmlChar, len: *mut c_int) -
 /// ```c
 /// int xmlUTF8Strlen(const xmlChar *utf);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlUTF8Strlen(utf: *const xmlChar) -> c_int {
+pub unsafe fn xmlUTF8Strlen(utf: *const xmlChar) -> c_int {
     // libxml2 2.9.14's xmlUTF8Strlen, through the crate's port.
     unsafe { crate::libxml2::abi::port_bridge::utf8_strlen(utf) }
 }
@@ -563,8 +551,7 @@ pub unsafe extern "C" fn xmlUTF8Strlen(utf: *const xmlChar) -> c_int {
 /// ```c
 /// int xmlCheckUTF8(const unsigned char *utf);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlCheckUTF8(utf: *const xmlChar) -> c_int {
+pub unsafe fn xmlCheckUTF8(utf: *const xmlChar) -> c_int {
     crate::libxml2::c_heap(|| crate::libxml2::xml::string::check_utf8(utf))
 }
 
@@ -582,8 +569,7 @@ pub unsafe extern "C" fn xmlCheckUTF8(utf: *const xmlChar) -> c_int {
 /// - `cur` must be a valid xmlMalloc'd string or NULL.
 /// - `add` must be a valid string or NULL.
 /// - If `cur` is NULL, behaves like xmlStrdup(add).
-#[no_mangle]
-pub unsafe extern "C" fn xmlStrcat(cur: *mut xmlChar, add: *const xmlChar) -> *mut xmlChar {
+pub unsafe fn xmlStrcat(cur: *mut xmlChar, add: *const xmlChar) -> *mut xmlChar {
     crate::libxml2::c_heap(|| {
         if add.is_null() {
             return cur;
@@ -695,8 +681,7 @@ pub unsafe fn xmlStrncatNew(
 ///
 /// - `version` must be a valid string or NULL (defaults to "1.0").
 /// - Returns a newly allocated document. Caller must free with `xmlFreeDoc`.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewDoc(version: *const xmlChar) -> *mut _xmlDoc {
+pub unsafe fn xmlNewDoc(version: *const xmlChar) -> *mut _xmlDoc {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::new_doc(version))
 }
 
@@ -711,8 +696,7 @@ pub unsafe extern "C" fn xmlNewDoc(version: *const xmlChar) -> *mut _xmlDoc {
 /// # SAFETY
 ///
 /// - `doc` must be a valid document pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeDoc(doc: *mut _xmlDoc) {
+pub unsafe fn xmlFreeDoc(doc: *mut _xmlDoc) {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::tree::free_doc(doc);
     })
@@ -733,8 +717,7 @@ pub unsafe extern "C" fn xmlFreeDoc(doc: *mut _xmlDoc) {
 /// - `ns` may be NULL.
 /// - `name` must be a valid string.
 /// - Returns a newly allocated node. Caller must free with `xmlFreeNode`.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewNode(ns: *mut _xmlNs, name: *const xmlChar) -> *mut _xmlNode {
+pub unsafe fn xmlNewNode(ns: *mut _xmlNs, name: *const xmlChar) -> *mut _xmlNode {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::new_node(ns, name))
 }
 
@@ -750,8 +733,7 @@ pub unsafe extern "C" fn xmlNewNode(ns: *mut _xmlNs, name: *const xmlChar) -> *m
 ///
 /// - `node` must be a valid node pointer or NULL.
 /// - The node must NOT be part of a document tree (must be unlinked first).
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeNode(node: *mut _xmlNode) {
+pub unsafe fn xmlFreeNode(node: *mut _xmlNode) {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::tree::free_node(node);
     })
@@ -773,8 +755,7 @@ pub unsafe extern "C" fn xmlFreeNode(node: *mut _xmlNode) {
 ///
 /// - `node` must be a valid node pointer or NULL.
 /// - The list must NOT be part of a document tree (must be unlinked first).
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeNodeList(node: *mut _xmlNode) {
+pub unsafe fn xmlFreeNodeList(node: *mut _xmlNode) {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::tree::free_node_list(node);
     })
@@ -791,8 +772,7 @@ pub unsafe extern "C" fn xmlFreeNodeList(node: *mut _xmlNode) {
 /// # SAFETY
 ///
 /// - `node` must be a valid node pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlUnlinkNode(node: *mut _xmlNode) {
+pub unsafe fn xmlUnlinkNode(node: *mut _xmlNode) {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::tree::unlink_node(node);
     })
@@ -813,8 +793,7 @@ pub unsafe extern "C" fn xmlUnlinkNode(node: *mut _xmlNode) {
 /// - `parent` must be a valid node.
 /// - `cur` must be a valid node (ownership transfers to parent).
 /// - Returns pointer to the added child (borrowed).
-#[no_mangle]
-pub unsafe extern "C" fn xmlAddChild(parent: *mut _xmlNode, cur: *mut _xmlNode) -> *mut _xmlNode {
+pub unsafe fn xmlAddChild(parent: *mut _xmlNode, cur: *mut _xmlNode) -> *mut _xmlNode {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::add_child(parent, cur))
 }
 
@@ -837,8 +816,7 @@ pub unsafe extern "C" fn xmlAddChild(parent: *mut _xmlNode, cur: *mut _xmlNode) 
 /// - `ns` may be NULL.
 /// - `name` must be a valid string.
 /// - Returns a newly allocated node (owned by parent).
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewChild(
+pub unsafe fn xmlNewChild(
     parent: *mut _xmlNode,
     ns: *mut _xmlNs,
     name: *const xmlChar,
@@ -910,8 +888,7 @@ pub unsafe extern "C" fn xmlNewChild(
 ///
 /// - `doc` must be a valid document.
 /// - `root` must be a valid node (ownership transfers to doc).
-#[no_mangle]
-pub unsafe extern "C" fn xmlDocSetRootElement(
+pub unsafe fn xmlDocSetRootElement(
     doc: *mut _xmlDoc,
     root: *mut _xmlNode,
 ) -> *mut _xmlNode {
@@ -927,8 +904,7 @@ pub unsafe extern "C" fn xmlDocSetRootElement(
 /// ```
 ///
 /// Returns a borrowed pointer (do not free).
-#[no_mangle]
-pub extern "C" fn xmlDocGetRootElement(doc: *const _xmlDoc) -> *mut _xmlNode {
+pub fn xmlDocGetRootElement(doc: *const _xmlDoc) -> *mut _xmlNode {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::doc_get_root_element(doc as *mut _xmlDoc))
 }
 
@@ -942,8 +918,7 @@ pub extern "C" fn xmlDocGetRootElement(doc: *const _xmlDoc) -> *mut _xmlNode {
 /// ```
 ///
 /// Returns a newly allocated copy. Caller must free with `xmlFreeDoc`.
-#[no_mangle]
-pub unsafe extern "C" fn xmlCopyDoc(doc: *const _xmlDoc, recursive: c_int) -> *mut _xmlDoc {
+pub unsafe fn xmlCopyDoc(doc: *const _xmlDoc, recursive: c_int) -> *mut _xmlDoc {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::copy_doc(doc, recursive))
 }
 
@@ -957,8 +932,7 @@ pub unsafe extern "C" fn xmlCopyDoc(doc: *const _xmlDoc, recursive: c_int) -> *m
 ///
 /// Creates a new text node with the given content.
 /// If `content` is NULL, creates an empty text node.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewText(content: *const xmlChar) -> *mut _xmlNode {
+pub unsafe fn xmlNewText(content: *const xmlChar) -> *mut _xmlNode {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::new_text(content))
 }
 
@@ -969,8 +943,7 @@ pub unsafe extern "C" fn xmlNewText(content: *const xmlChar) -> *mut _xmlNode {
 /// ```c
 /// xmlNodePtr xmlNewComment(const xmlChar *content);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewComment(content: *const xmlChar) -> *mut _xmlNode {
+pub unsafe fn xmlNewComment(content: *const xmlChar) -> *mut _xmlNode {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::new_comment(content))
 }
 
@@ -981,8 +954,7 @@ pub unsafe extern "C" fn xmlNewComment(content: *const xmlChar) -> *mut _xmlNode
 /// ```c
 /// xmlNodePtr xmlNewPI(const xmlChar *name, const xmlChar *content);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewPI(name: *const xmlChar, content: *const xmlChar) -> *mut _xmlNode {
+pub unsafe fn xmlNewPI(name: *const xmlChar, content: *const xmlChar) -> *mut _xmlNode {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::new_pi(name, content))
 }
 
@@ -993,8 +965,7 @@ pub unsafe extern "C" fn xmlNewPI(name: *const xmlChar, content: *const xmlChar)
 /// ```c
 /// xmlNodePtr xmlNewCDataBlock(xmlDocPtr doc, const xmlChar *content, int len);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewCDataBlock(
+pub unsafe fn xmlNewCDataBlock(
     doc: *mut _xmlDoc,
     content: *const xmlChar,
     len: c_int,
@@ -1015,8 +986,7 @@ pub unsafe extern "C" fn xmlNewCDataBlock(
 /// - `node` may be NULL.
 /// - `href` and `prefix` are copied.
 /// - Returns a borrowed pointer (namespace is owned by the node).
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewNs(
+pub unsafe fn xmlNewNs(
     node: *mut _xmlNode,
     href: *const xmlChar,
     prefix: *const xmlChar,
@@ -1031,8 +1001,7 @@ pub unsafe extern "C" fn xmlNewNs(
 /// ```c
 /// void xmlSetNs(xmlNodePtr node, xmlNsPtr ns);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlSetNs(node: *mut _xmlNode, ns: *mut _xmlNs) {
+pub unsafe fn xmlSetNs(node: *mut _xmlNode, ns: *mut _xmlNs) {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::tree::set_ns(node, ns);
     })
@@ -1045,8 +1014,7 @@ pub unsafe extern "C" fn xmlSetNs(node: *mut _xmlNode, ns: *mut _xmlNs) {
 /// ```c
 /// xmlNsPtr xmlGetNsList(xmlDocPtr doc, const xmlNode *node);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlGetNsList(
+pub unsafe fn xmlGetNsList(
     doc: *mut _xmlDoc,
     node: *const _xmlNode,
 ) -> *mut *mut _xmlNs {
@@ -1060,8 +1028,7 @@ pub unsafe extern "C" fn xmlGetNsList(
 /// ```c
 /// xmlNsPtr xmlSearchNs(xmlDocPtr doc, xmlNodePtr node, const xmlChar *nameSpace);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlSearchNs(
+pub unsafe fn xmlSearchNs(
     doc: *mut _xmlDoc,
     node: *mut _xmlNode,
     nameSpace: *const xmlChar,
@@ -1085,8 +1052,7 @@ pub unsafe extern "C" fn xmlSearchNs(
 /// ```c
 /// xmlNsPtr xmlSearchNsByHref(xmlDocPtr doc, xmlNodePtr node, const xmlChar *href);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlSearchNsByHref(
+pub unsafe fn xmlSearchNsByHref(
     doc: *mut _xmlDoc,
     node: *mut _xmlNode,
     href: *const xmlChar,
@@ -1119,8 +1085,7 @@ pub unsafe extern "C" fn xmlSearchNsByHref(
 /// - `node` must be a valid element node.
 /// - `name` must be a valid string.
 /// - `value` may be NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSetProp(
+pub unsafe fn xmlSetProp(
     node: *mut _xmlNode,
     name: *const xmlChar,
     value: *const xmlChar,
@@ -1137,8 +1102,7 @@ pub unsafe extern "C" fn xmlSetProp(
 /// ```
 ///
 /// Returns a newly allocated string. Caller must free with `xmlFree`.
-#[no_mangle]
-pub unsafe extern "C" fn xmlGetProp(node: *const _xmlNode, name: *const xmlChar) -> *mut xmlChar {
+pub unsafe fn xmlGetProp(node: *const _xmlNode, name: *const xmlChar) -> *mut xmlChar {
     // libxml2 2.9.14's xmlGetProp, through the crate's port.
     crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::get_prop(node, name) })
 }
@@ -1150,8 +1114,7 @@ pub unsafe extern "C" fn xmlGetProp(node: *const _xmlNode, name: *const xmlChar)
 /// ```c
 /// xmlChar *xmlGetNsProp(const xmlNode *node, const xmlChar *name, const xmlChar *nameSpace);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlGetNsProp(
+pub unsafe fn xmlGetNsProp(
     node: *const _xmlNode,
     name: *const xmlChar,
     nameSpace: *const xmlChar,
@@ -1170,8 +1133,7 @@ pub unsafe extern "C" fn xmlGetNsProp(
 /// xmlAttrPtr xmlSetNsProp(xmlNodePtr node, xmlNsPtr ns,
 ///                         const xmlChar *name, const xmlChar *value);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlSetNsProp(
+pub unsafe fn xmlSetNsProp(
     node: *mut _xmlNode,
     ns: *mut _xmlNs,
     name: *const xmlChar,
@@ -1189,8 +1151,7 @@ pub unsafe extern "C" fn xmlSetNsProp(
 /// ```
 ///
 /// Returns 0 on success, -1 on error.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRemoveProp(attr: *mut _xmlAttr) -> c_int {
+pub unsafe fn xmlRemoveProp(attr: *mut _xmlAttr) -> c_int {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::remove_prop(attr))
 }
 
@@ -1217,8 +1178,7 @@ pub unsafe extern "C" fn xmlHasProp(node: *const _xmlNode, name: *const xmlChar)
 /// xmlAttrPtr xmlHasNsProp(const xmlNode *node, const xmlChar *name,
 ///                         const xmlChar *nameSpace);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlHasNsProp(
+pub unsafe fn xmlHasNsProp(
     node: *const _xmlNode,
     name: *const xmlChar,
     nameSpace: *const xmlChar,
@@ -1250,8 +1210,7 @@ pub unsafe fn xmlUnsetProp(node: *mut _xmlNode, name: *const xmlChar) -> c_int {
 /// int xmlUnsetNsProp(xmlNodePtr node, const xmlChar *name,
 ///                    const xmlChar *nameSpace);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlUnsetNsProp(
+pub unsafe fn xmlUnsetNsProp(
     node: *mut _xmlNode,
     name: *const xmlChar,
     nameSpace: *const xmlChar,
@@ -1271,8 +1230,7 @@ pub unsafe extern "C" fn xmlUnsetNsProp(
 /// ```c
 /// int xmlTextConcat(xmlNodePtr node, const xmlChar *content, int len);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextConcat(
+pub unsafe fn xmlTextConcat(
     node: *mut _xmlNode,
     content: *const xmlChar,
     len: c_int,
@@ -1287,8 +1245,7 @@ pub unsafe extern "C" fn xmlTextConcat(
 /// ```c
 /// xmlNodePtr xmlTextMerge(xmlNodePtr first, xmlNodePtr second);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextMerge(
+pub unsafe fn xmlTextMerge(
     first: *mut _xmlNode,
     second: *mut _xmlNode,
 ) -> *mut _xmlNode {
@@ -1302,8 +1259,7 @@ pub unsafe extern "C" fn xmlTextMerge(
 /// ```c
 /// xmlDtdPtr xmlGetIntSubset(const xmlDoc *doc);
 /// ```
-#[no_mangle]
-pub const extern "C" fn xmlGetIntSubset(doc: *const _xmlDoc) -> *mut _xmlDtd {
+pub const fn xmlGetIntSubset(doc: *const _xmlDoc) -> *mut _xmlDtd {
     crate::libxml2::xml::tree::get_int_subset(doc)
 }
 
@@ -1315,8 +1271,7 @@ pub const extern "C" fn xmlGetIntSubset(doc: *const _xmlDoc) -> *mut _xmlDtd {
 /// xmlDtdPtr xmlNewDtd(xmlDocPtr doc, const xmlChar *name,
 ///                     const xmlChar *ExternalID, const xmlChar *SystemID);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewDtd(
+pub unsafe fn xmlNewDtd(
     doc: *mut _xmlDoc,
     name: *const xmlChar,
     ExternalID: *const xmlChar,
@@ -1333,8 +1288,7 @@ pub unsafe extern "C" fn xmlNewDtd(
 /// ```c
 /// xmlEntityPtr xmlGetDocEntity(const xmlDoc *doc, const xmlChar *name);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlGetDocEntity(
+pub unsafe fn xmlGetDocEntity(
     doc: *const _xmlDoc,
     name: *const xmlChar,
 ) -> *mut _xmlEntity {
@@ -1352,8 +1306,7 @@ pub unsafe extern "C" fn xmlGetDocEntity(
 /// xmlDtdPtr xmlCreateIntSubset(xmlDocPtr doc, const xmlChar *name,
 ///                              const xmlChar *ExternalID, const xmlChar *SystemID);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlCreateIntSubset(
+pub unsafe fn xmlCreateIntSubset(
     doc: *mut _xmlDoc,
     name: *const xmlChar,
     ExternalID: *const xmlChar,
@@ -1371,8 +1324,7 @@ pub unsafe extern "C" fn xmlCreateIntSubset(
 /// ```c
 /// void xmlFreeDtd(xmlDtdPtr dtd);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeDtd(dtd: *mut _xmlDtd) {
+pub unsafe fn xmlFreeDtd(dtd: *mut _xmlDtd) {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::dtd::free_dtd(dtd);
     })
@@ -1406,8 +1358,7 @@ pub unsafe extern "C" fn xmlFreeDtd(dtd: *mut _xmlDtd) {
 /// ```c
 /// xmlEntityPtr xmlGetDtdEntity(xmlDocPtr doc, const xmlChar *name);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlGetDtdEntity(
+pub unsafe fn xmlGetDtdEntity(
     doc: *mut _xmlDoc,
     name: *const xmlChar,
 ) -> *mut _xmlEntity {
@@ -1424,8 +1375,7 @@ pub unsafe extern "C" fn xmlGetDtdEntity(
 /// ```c
 /// xmlChar *xmlEncodeEntitiesReentrant(xmlDocPtr doc, const xmlChar *input);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlEncodeEntitiesReentrant(
+pub unsafe fn xmlEncodeEntitiesReentrant(
     doc: *mut _xmlDoc,
     input: *const xmlChar,
 ) -> *mut xmlChar {
@@ -1445,8 +1395,7 @@ pub unsafe extern "C" fn xmlEncodeEntitiesReentrant(
 /// ```
 ///
 /// Returns a newly allocated string (free with `xmlFree`) or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlEncodeSpecialChars(
+pub unsafe fn xmlEncodeSpecialChars(
     _doc: *const _xmlDoc,
     input: *const xmlChar,
 ) -> *mut xmlChar {
@@ -1498,8 +1447,7 @@ pub unsafe extern "C" fn xmlEncodeSpecialChars(
 /// ```c
 /// long xmlGetLineNo(const xmlNode *node);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlGetLineNo(node: *const _xmlNode) -> c_long {
+pub fn xmlGetLineNo(node: *const _xmlNode) -> c_long {
     crate::libxml2::c_heap(|| crate::libxml2::xml::tree::get_line_no(node))
 }
 
@@ -1514,8 +1462,7 @@ pub extern "C" fn xmlGetLineNo(node: *const _xmlNode) -> c_long {
 /// ```c
 /// int xmlNodeDump(xmlBufferPtr buf, xmlDocPtr doc, xmlNodePtr cur, int level, int format);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlNodeDump(
+pub unsafe fn xmlNodeDump(
     buf: *mut _xmlBuffer,
     doc: *mut _xmlDoc,
     cur: *mut _xmlNode,
@@ -1543,8 +1490,7 @@ pub unsafe extern "C" fn xmlNodeDump(
 /// ```c
 /// int xmlSaveFormatFileEnc(const char *filename, xmlDocPtr cur, const char *encoding, int format);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveFormatFileEnc(
+pub unsafe fn xmlSaveFormatFileEnc(
     filename: *const c_char,
     cur: *mut _xmlDoc,
     encoding: *const c_char,
@@ -1570,8 +1516,7 @@ pub unsafe extern "C" fn xmlSaveFormatFileEnc(
 /// ```c
 /// xmlDocPtr xmlReadFile(const char *URL, const char *encoding, int options);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlReadFile(
+pub unsafe fn xmlReadFile(
     URL: *const c_char,
     encoding: *const c_char,
     options: c_int,
@@ -1680,8 +1625,7 @@ unsafe fn canonical_doc_encoding(doc: *mut _xmlDoc, encoding: *const c_char) {
 /// xmlDocPtr xmlReadMemory(const char *buffer, int size,
 ///                         const char *URL, const char *encoding, int options);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlReadMemory(
+pub unsafe fn xmlReadMemory(
     buffer: *const c_char,
     size: c_int,
     URL: *const c_char,
@@ -1800,8 +1744,7 @@ pub unsafe fn xmlParseFile(filename: *const c_char) -> *mut _xmlDoc {
 /// ```c
 /// xmlParserCtxtPtr xmlCreateFileParserCtxt(const char *filename);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlCreateFileParserCtxt(filename: *const c_char) -> *mut _xmlParserCtxt {
+pub unsafe fn xmlCreateFileParserCtxt(filename: *const c_char) -> *mut _xmlParserCtxt {
     crate::libxml2::c_heap(|| {
         // SAFETY: filename must be a valid C string.
         if filename.is_null() {
@@ -1852,8 +1795,7 @@ pub unsafe extern "C" fn xmlCreateFileParserCtxt(filename: *const c_char) -> *mu
 /// ```c
 /// int xmlParseDocument(xmlParserCtxtPtr ctxt);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlParseDocument(ctxt: *mut _xmlParserCtxt) -> c_int {
+pub unsafe fn xmlParseDocument(ctxt: *mut _xmlParserCtxt) -> c_int {
     crate::libxml2::c_heap(|| {
         // SAFETY: ctxt must be a valid parser context.
         if ctxt.is_null() {
@@ -1870,8 +1812,7 @@ pub unsafe extern "C" fn xmlParseDocument(ctxt: *mut _xmlParserCtxt) -> c_int {
 /// ```c
 /// void xmlFreeParserCtxt(xmlParserCtxtPtr ctxt);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeParserCtxt(ctxt: *mut _xmlParserCtxt) {
+pub unsafe fn xmlFreeParserCtxt(ctxt: *mut _xmlParserCtxt) {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() {
             return;
@@ -1887,8 +1828,7 @@ pub unsafe extern "C" fn xmlFreeParserCtxt(ctxt: *mut _xmlParserCtxt) {
 /// ```c
 /// int xmlCtxtUseOptions(xmlParserCtxtPtr ctxt, int options);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlCtxtUseOptions(ctxt: *mut _xmlParserCtxt, options: c_int) -> c_int {
+pub unsafe fn xmlCtxtUseOptions(ctxt: *mut _xmlParserCtxt, options: c_int) -> c_int {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() {
             return -1;
@@ -1940,8 +1880,7 @@ pub unsafe extern "C" fn xmlCtxtUseOptions(ctxt: *mut _xmlParserCtxt, options: c
 /// xmlParserErrors xmlParseChunk(xmlParserCtxtPtr ctxt,
 ///                               const char *chunk, int size, int terminate);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlParseChunk(
+pub unsafe fn xmlParseChunk(
     ctxt: *mut _xmlParserCtxt,
     chunk: *const c_char,
     size: c_int,
@@ -1968,8 +1907,7 @@ pub unsafe extern "C" fn xmlParseChunk(
 /// ```c
 /// xmlParserInputBufferPtr xmlParserInputBufferCreateMem(const char *buffer, int size, int enc);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlParserInputBufferCreateMem(
+pub unsafe fn xmlParserInputBufferCreateMem(
     buffer: *const c_char,
     size: c_int,
     enc: c_int,
@@ -2028,8 +1966,7 @@ pub unsafe fn xmlParserInputBufferCreateFilename(
 ///     xmlInputReadCallback ioread, xmlInputCloseCallback ioclose,
 ///     void *ioctx, int enc);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlParserInputBufferCreateIO(
+pub unsafe fn xmlParserInputBufferCreateIO(
     ioread: Option<xmlInputReadCallback>,
     ioclose: Option<xmlInputCloseCallback>,
     ioctx: *mut c_void,
@@ -2059,8 +1996,7 @@ pub unsafe extern "C" fn xmlParserInputBufferCreateIO(
 /// ```c
 /// void xmlFreeParserInputBuffer(xmlParserInputBufferPtr buf);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeParserInputBuffer(buf: *mut _xmlParserInputBuffer) {
+pub unsafe fn xmlFreeParserInputBuffer(buf: *mut _xmlParserInputBuffer) {
     crate::libxml2::c_heap(|| {
         if buf.is_null() {
             return;
@@ -2076,8 +2012,7 @@ pub unsafe extern "C" fn xmlFreeParserInputBuffer(buf: *mut _xmlParserInputBuffe
 /// ```c
 /// xmlParserInputPtr xmlNewInputFromFile(xmlParserCtxtPtr ctxt, const char *filename);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewInputFromFile(
+pub unsafe fn xmlNewInputFromFile(
     ctxt: *mut _xmlParserCtxt,
     filename: *const c_char,
 ) -> *mut _xmlParserInput {
@@ -2144,8 +2079,7 @@ pub unsafe fn xmlFreeInputStream(input: *mut _xmlParserInput) {
 ///                                                  xmlCharEncodingHandlerPtr encoder,
 ///                                                  int compression);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlOutputBufferCreateFilename(
+pub unsafe fn xmlOutputBufferCreateFilename(
     URI: *const c_char,
     encoder: *mut c_void,
     compression: c_int,
@@ -2177,8 +2111,7 @@ pub unsafe extern "C" fn xmlOutputBufferCreateFilename(
 ///     xmlOutputWriteCallback iowrite, xmlOutputCloseCallback ioclose,
 ///     void *ioctx, xmlCharEncodingHandlerPtr encoder);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlOutputBufferCreateIO(
+pub unsafe fn xmlOutputBufferCreateIO(
     iowrite: Option<xmlOutputWriteCallback>,
     ioclose: Option<xmlOutputCloseCallback>,
     ioctx: *mut c_void,
@@ -2201,8 +2134,7 @@ pub unsafe extern "C" fn xmlOutputBufferCreateIO(
 /// ```c
 /// void xmlOutputBufferClose(xmlOutputBufferPtr out);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlOutputBufferClose(out: *mut _xmlOutputBuffer) -> c_int {
+pub unsafe fn xmlOutputBufferClose(out: *mut _xmlOutputBuffer) -> c_int {
     crate::libxml2::c_heap(|| {
         if out.is_null() {
             return -1;
@@ -2218,8 +2150,7 @@ pub unsafe extern "C" fn xmlOutputBufferClose(out: *mut _xmlOutputBuffer) -> c_i
 /// ```c
 /// int xmlOutputBufferFlush(xmlOutputBufferPtr out);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlOutputBufferFlush(out: *mut _xmlOutputBuffer) -> c_int {
+pub unsafe fn xmlOutputBufferFlush(out: *mut _xmlOutputBuffer) -> c_int {
     crate::libxml2::c_heap(|| {
         if out.is_null() {
             return -1;
@@ -2235,8 +2166,7 @@ pub unsafe extern "C" fn xmlOutputBufferFlush(out: *mut _xmlOutputBuffer) -> c_i
 /// ```c
 /// int xmlOutputBufferWrite(xmlOutputBufferPtr out, int len, const char *data);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlOutputBufferWrite(
+pub unsafe fn xmlOutputBufferWrite(
     out: *mut _xmlOutputBuffer,
     len: c_int,
     data: *const c_char,
@@ -2266,8 +2196,7 @@ pub unsafe extern "C" fn xmlOutputBufferWrite(
 /// ```c
 /// xmlOutputBufferPtr xmlAllocOutputBuffer(xmlCharEncodingHandlerPtr encoder);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlAllocOutputBuffer(encoder: *mut c_void) -> *mut _xmlOutputBuffer {
+pub unsafe fn xmlAllocOutputBuffer(encoder: *mut c_void) -> *mut _xmlOutputBuffer {
     crate::libxml2::c_heap(|| {
         let out = crate::libxml2::xml::io::output_buffer_create(
             encoder as *mut crate::libxml2::abi::structs::_xmlCharEncodingHandler,
@@ -2283,8 +2212,7 @@ pub unsafe extern "C" fn xmlAllocOutputBuffer(encoder: *mut c_void) -> *mut _xml
 /// # SAFETY
 ///
 /// - `out` must be a valid output buffer.
-#[no_mangle]
-pub unsafe extern "C" fn xmlOutputBufferGetContent(out: *mut _xmlOutputBuffer) -> *const c_char {
+pub unsafe fn xmlOutputBufferGetContent(out: *mut _xmlOutputBuffer) -> *const c_char {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::io::output_buffer_get_content(out) as *const c_char
     })
@@ -2297,8 +2225,7 @@ pub unsafe extern "C" fn xmlOutputBufferGetContent(out: *mut _xmlOutputBuffer) -
 /// # SAFETY
 ///
 /// - `out` must be a valid output buffer.
-#[no_mangle]
-pub unsafe extern "C" fn xmlOutputBufferGetSize(out: *mut _xmlOutputBuffer) -> usize {
+pub unsafe fn xmlOutputBufferGetSize(out: *mut _xmlOutputBuffer) -> usize {
     crate::libxml2::c_heap(|| crate::libxml2::xml::io::output_buffer_get_size(out))
 }
 
@@ -2315,8 +2242,7 @@ pub unsafe extern "C" fn xmlOutputBufferGetSize(out: *mut _xmlOutputBuffer) -> u
 ///
 /// - `func` must be a valid function pointer or NULL.
 /// - The previous value (NULL when none was registered) is returned.
-#[no_mangle]
-pub unsafe extern "C" fn xmlOutputBufferCreateFilenameDefault(
+pub unsafe fn xmlOutputBufferCreateFilenameDefault(
     func: Option<
         unsafe extern "C" fn(
             *const c_char,
@@ -2356,8 +2282,7 @@ pub unsafe extern "C" fn xmlOutputBufferCreateFilenameDefault(
 ///
 /// - `URI` must be NULL or a valid NUL-terminated string; `encoder` NULL or
 ///   a valid handler that outlives the buffer.
-#[no_mangle]
-pub unsafe extern "C" fn __xmlOutputBufferCreateFilename(
+pub unsafe fn __xmlOutputBufferCreateFilename(
     URI: *const c_char,
     encoder: *mut crate::libxml2::abi::structs::_xmlCharEncodingHandler,
     compression: c_int,
@@ -2378,8 +2303,7 @@ pub unsafe extern "C" fn __xmlOutputBufferCreateFilename(
 /// ```c
 /// xmlDictPtr xmlDictCreate(void);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlDictCreate() -> *mut c_void {
+pub fn xmlDictCreate() -> *mut c_void {
     crate::libxml2::c_heap(|| {
         // The creator holds the base reference (Dict.ref_count = 1, upstream
         // ref_counter); xmlDictReference adds to it and xmlDictFree decrements,
@@ -2401,8 +2325,7 @@ pub extern "C" fn xmlDictCreate() -> *mut c_void {
 /// Returns an interned string pointer (valid as long as the dictionary exists).
 /// - If `len` < 0, `name` must be null-terminated.
 /// - If `len` >= 0, exactly `len` bytes are used.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDictLookup(
+pub unsafe fn xmlDictLookup(
     dict: *mut c_void,
     name: *const xmlChar,
     len: c_int,
@@ -2429,8 +2352,7 @@ pub unsafe extern "C" fn xmlDictLookup(
 /// The reference counter added by `xmlDictReference` is honored: the
 /// underlying dictionary is destroyed only when the last reference is
 /// released (the base owner counts as one implicit reference).
-#[no_mangle]
-pub extern "C" fn xmlDictFree(dict: *mut c_void) {
+pub fn xmlDictFree(dict: *mut c_void) {
     crate::libxml2::c_heap(|| {
         if dict.is_null() {
             return;
@@ -2462,8 +2384,7 @@ pub extern "C" fn xmlDictFree(dict: *mut c_void) {
 /// ```c
 /// size_t xmlDictSetLimit(xmlDictPtr dict, size_t limit);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlDictSetLimit(dict: *mut c_void, limit: usize) -> usize {
+pub fn xmlDictSetLimit(dict: *mut c_void, limit: usize) -> usize {
     crate::libxml2::c_heap(|| {
         {
             crate::libxml2::xml::dictionary::dict_set_limit(
@@ -2608,8 +2529,7 @@ pub unsafe fn xmlHashUpdateEntry3(
 /// ```c
 /// void *xmlHashLookup(xmlHashTablePtr table, const xmlChar *name);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlHashLookup(table: *mut c_void, name: *const xmlChar) -> *mut c_void {
+pub unsafe fn xmlHashLookup(table: *mut c_void, name: *const xmlChar) -> *mut c_void {
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::xml::hash::hash_lookup(
             table as *mut crate::libxml2::xml::hash::HashTable,
@@ -2657,8 +2577,7 @@ pub unsafe fn xmlHashLookup3(
 /// ```c
 /// int xmlHashSize(xmlHashTablePtr table);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlHashSize(table: *mut c_void) -> c_int {
+pub fn xmlHashSize(table: *mut c_void) -> c_int {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::hash::hash_size(table as *mut crate::libxml2::xml::hash::HashTable)
     })
@@ -2672,8 +2591,7 @@ pub extern "C" fn xmlHashSize(table: *mut c_void) -> c_int {
 /// int xmlHashRemoveEntry(xmlHashTablePtr table, const xmlChar *name,
 ///                        xmlHashDeallocator f);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlHashRemoveEntry(
+pub unsafe fn xmlHashRemoveEntry(
     table: *mut c_void,
     name: *const xmlChar,
     f: Option<unsafe extern "C" fn(*mut c_void, *mut xmlChar)>,
@@ -2712,8 +2630,7 @@ pub unsafe fn xmlHashRemoveEntry2(
 /// ```c
 /// void xmlHashScan(xmlHashTablePtr table, xmlHashScanner f, void *data);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlHashScan(table: *mut c_void, f: Option<xmlHashScanner>, data: *mut c_void) {
+pub fn xmlHashScan(table: *mut c_void, f: Option<xmlHashScanner>, data: *mut c_void) {
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::xml::hash::hash_scan(
             table as *mut crate::libxml2::xml::hash::HashTable,
@@ -2781,8 +2698,7 @@ pub fn xmlHashScanFull(
 /// ```c
 /// xmlBufferPtr xmlBufferCreate(void);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlBufferCreate() -> *mut _xmlBuffer {
+pub fn xmlBufferCreate() -> *mut _xmlBuffer {
     crate::libxml2::c_heap(|| {
         // UPSTREAM-PARITY (buf.c 2.15): xmlBufferCreate = size 256, alloc scheme
         // XML_BUFFER_ALLOC_IO, content[0] = 0. (The pre-Phase-13 path used the
@@ -2837,8 +2753,7 @@ fn xml_buffer_create_upstream(size: usize) -> *mut _xmlBuffer {
 /// ```c
 /// void xmlBufferFree(xmlBufferPtr buf);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlBufferFree(buf: *mut _xmlBuffer) {
+pub fn xmlBufferFree(buf: *mut _xmlBuffer) {
     crate::libxml2::c_heap(|| crate::libxml2::xml::io::buf_free(buf))
 }
 
@@ -2850,8 +2765,7 @@ pub extern "C" fn xmlBufferFree(buf: *mut _xmlBuffer) {
 /// ```c
 /// xmlChar *xmlBufferContent(const xmlBuffer *buf);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlBufferContent(buf: *const _xmlBuffer) -> *mut xmlChar {
+pub fn xmlBufferContent(buf: *const _xmlBuffer) -> *mut xmlChar {
     crate::libxml2::c_heap(|| crate::libxml2::xml::io::buf_content(buf as *mut _xmlBuffer))
 }
 
@@ -2862,8 +2776,7 @@ pub extern "C" fn xmlBufferContent(buf: *const _xmlBuffer) -> *mut xmlChar {
 /// ```c
 /// int xmlBufferLength(const xmlBuffer *buf);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlBufferLength(buf: *const _xmlBuffer) -> c_int {
+pub fn xmlBufferLength(buf: *const _xmlBuffer) -> c_int {
     crate::libxml2::c_heap(|| crate::libxml2::xml::io::buf_length(buf as *mut _xmlBuffer))
 }
 
@@ -2917,8 +2830,7 @@ pub unsafe fn xmlBufferCat(buf: *mut _xmlBuffer, str: *const xmlChar) -> c_int {
 /// ```c
 /// xmlCharEncodingHandlerPtr xmlFindCharEncodingHandler(const char *name);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlFindCharEncodingHandler(name: *const c_char) -> *mut c_void {
+pub fn xmlFindCharEncodingHandler(name: *const c_char) -> *mut c_void {
     crate::libxml2::c_heap(|| {
         if name.is_null() {
             return ptr::null_mut();
@@ -2943,8 +2855,7 @@ pub extern "C" fn xmlFindCharEncodingHandler(name: *const c_char) -> *mut c_void
 /// ```c
 /// int xmlCharEncCloseFunc(xmlCharEncodingHandlerPtr handler);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlCharEncCloseFunc(handler: *mut c_void) -> c_int {
+pub fn xmlCharEncCloseFunc(handler: *mut c_void) -> c_int {
     crate::libxml2::c_heap(|| {
         if handler.is_null() {
             return -1;
@@ -2985,8 +2896,7 @@ pub extern "C" fn xmlCharEncCloseFunc(handler: *mut c_void) -> c_int {
 /// ```c
 /// const char *xmlGetCharEncodingName(xmlCharEncoding enc);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlGetCharEncodingName(enc: c_int) -> *const c_char {
+pub fn xmlGetCharEncodingName(enc: c_int) -> *const c_char {
     crate::libxml2::c_heap(|| {
         /* Values outside the local enum resolve against the upstream
          * defaultHandlers table (XML_CHAR_ENCODING_UTF16=23, HTML=24,
@@ -3015,8 +2925,7 @@ pub extern "C" fn xmlGetCharEncodingName(enc: c_int) -> *const c_char {
 /// ```
 ///
 /// Returns the encoding value or XML_CHAR_ENCODING_ERROR (-1).
-#[no_mangle]
-pub extern "C" fn xmlParseCharEncoding(name: *const c_char) -> c_int {
+pub fn xmlParseCharEncoding(name: *const c_char) -> c_int {
     // libxml2 2.9.14's xmlParseCharEncoding, through the crate's port.
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::abi::port_bridge::parse_char_encoding(name)
@@ -3050,8 +2959,7 @@ pub extern "C" fn xmlParseCharEncoding(name: *const c_char) -> c_int {
 /// ```c
 /// xmlURIPtr xmlParseURI(const char *str);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlParseURI(str: *const c_char) -> *mut c_void {
+pub unsafe fn xmlParseURI(str: *const c_char) -> *mut c_void {
     crate::libxml2::c_heap(|| crate::libxml2::xml::uri::xmlParseURI(str))
 }
 
@@ -3062,8 +2970,7 @@ pub unsafe extern "C" fn xmlParseURI(str: *const c_char) -> *mut c_void {
 /// ```c
 /// xmlURIPtr xmlParseURIRaw(const char *str, int raw);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlParseURIRaw(str: *const c_char, raw: c_int) -> *mut c_void {
+pub unsafe fn xmlParseURIRaw(str: *const c_char, raw: c_int) -> *mut c_void {
     crate::libxml2::c_heap(|| crate::libxml2::xml::uri::xmlParseURIRaw(str, raw))
 }
 
@@ -3074,8 +2981,7 @@ pub unsafe extern "C" fn xmlParseURIRaw(str: *const c_char, raw: c_int) -> *mut 
 /// ```c
 /// void xmlFreeURI(xmlURIPtr uri);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeURI(uri: *mut c_void) {
+pub unsafe fn xmlFreeURI(uri: *mut c_void) {
     crate::libxml2::c_heap(|| crate::libxml2::xml::uri::xmlFreeURI(uri))
 }
 
@@ -3086,8 +2992,7 @@ pub unsafe extern "C" fn xmlFreeURI(uri: *mut c_void) {
 /// ```c
 /// xmlURIPtr xmlCreateURI(void);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlCreateURI() -> *mut c_void {
+pub fn xmlCreateURI() -> *mut c_void {
     crate::libxml2::c_heap(|| crate::libxml2::xml::uri::xmlCreateURI())
 }
 
@@ -3098,8 +3003,7 @@ pub extern "C" fn xmlCreateURI() -> *mut c_void {
 /// ```c
 /// xmlChar *xmlSaveUri(xmlURIPtr uri);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlSaveUri(uri: *mut c_void) -> *mut xmlChar {
+pub unsafe fn xmlSaveUri(uri: *mut c_void) -> *mut xmlChar {
     crate::libxml2::c_heap(|| crate::libxml2::xml::uri::xmlSaveUri(uri))
 }
 
@@ -3118,8 +3022,7 @@ pub unsafe extern "C" fn xmlSaveUri(uri: *mut c_void) -> *mut xmlChar {
 ///
 /// - `uri` must be a valid pointer from `xmlParseURI`/`xmlCreateURI`.
 /// - `str` must be a valid null-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn xmlParseURIReference(uri: *mut c_void, str: *const c_char) -> c_int {
+pub unsafe fn xmlParseURIReference(uri: *mut c_void, str: *const c_char) -> c_int {
     crate::libxml2::c_heap(|| crate::libxml2::xml::uri::xmlParseURIReference(uri, str))
 }
 
@@ -3137,8 +3040,7 @@ pub unsafe extern "C" fn xmlParseURIReference(uri: *mut c_void, str: *const c_ch
 /// # Safety
 ///
 /// `path` must be a valid writable null-terminated C string buffer.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNormalizeURIPath(path: *mut c_char) -> c_int {
+pub unsafe fn xmlNormalizeURIPath(path: *mut c_char) -> c_int {
     // libxml2 2.9.14's xmlNormalizeURIPath, through the crate's port.
     crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::normalize_uri_path(path) })
 }
@@ -3150,8 +3052,7 @@ pub unsafe extern "C" fn xmlNormalizeURIPath(path: *mut c_char) -> c_int {
 /// ```c
 /// xmlChar *xmlURIEscapeStr(const xmlChar *str, const xmlChar *list);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlURIEscapeStr(
+pub unsafe fn xmlURIEscapeStr(
     str: *const xmlChar,
     list: *const xmlChar,
 ) -> *mut xmlChar {
@@ -3168,8 +3069,7 @@ pub unsafe extern "C" fn xmlURIEscapeStr(
 /// ```c
 /// char *xmlURIUnescapeString(const char *str, int len, char *target);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlURIUnescapeString(
+pub unsafe fn xmlURIUnescapeString(
     str: *const c_char,
     len: c_int,
     target: *mut c_char,
@@ -3704,8 +3604,7 @@ unsafe fn c_func_call_bridge(
 /// ```c
 /// xmlXPathContextPtr xmlXPathNewContext(xmlDocPtr doc);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathNewContext(doc: *mut _xmlDoc) -> *mut _xmlXPathContext {
+pub unsafe fn xmlXPathNewContext(doc: *mut _xmlDoc) -> *mut _xmlXPathContext {
     crate::libxml2::c_heap(|| {
         let ctxt = xmlMallocZero(size_of::<_xmlXPathContext>()) as *mut _xmlXPathContext;
         if ctxt.is_null() {
@@ -3757,8 +3656,7 @@ pub(crate) unsafe extern "C" fn free_ns_uri_payload(payload: *mut c_void, _key: 
 /// ```c
 /// void xmlXPathFreeContext(xmlXPathContextPtr ctxt);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathFreeContext(ctxt: *mut _xmlXPathContext) {
+pub unsafe fn xmlXPathFreeContext(ctxt: *mut _xmlXPathContext) {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() {
             return;
@@ -3793,8 +3691,7 @@ pub unsafe extern "C" fn xmlXPathFreeContext(ctxt: *mut _xmlXPathContext) {
 /// xmlXPathObjectPtr xmlXPathEvalExpression(const xmlChar *str,
 ///                                          xmlXPathContextPtr ctxt);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathEvalExpression(
+pub unsafe fn xmlXPathEvalExpression(
     str_: *const xmlChar,
     ctxt: *mut _xmlXPathContext,
 ) -> *mut _xmlXPathObject {
@@ -4277,8 +4174,7 @@ pub(crate) unsafe fn raise_xpath_error(
 /// ```c
 /// xmlXPathObjectPtr xmlXPathEval(const xmlChar *str, xmlXPathContextPtr ctxt);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathEval(
+pub unsafe fn xmlXPathEval(
     str_: *const xmlChar,
     ctxt: *mut _xmlXPathContext,
 ) -> *mut _xmlXPathObject {
@@ -4295,8 +4191,7 @@ pub unsafe extern "C" fn xmlXPathEval(
 /// ```c
 /// void xmlXPathFreeObject(xmlXPathObjectPtr obj);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathFreeObject(obj: *mut _xmlXPathObject) {
+pub unsafe fn xmlXPathFreeObject(obj: *mut _xmlXPathObject) {
     crate::libxml2::c_heap(|| {
         if obj.is_null() {
             return;
@@ -4399,8 +4294,7 @@ pub unsafe fn xmlXPathObjectCopy(val: *mut _xmlXPathObject) -> *mut _xmlXPathObj
 /// ```c
 /// xmlChar *xmlXPathCastToString(xmlXPathObjectPtr val);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathCastToString(val: *mut _xmlXPathObject) -> *mut xmlChar {
+pub unsafe fn xmlXPathCastToString(val: *mut _xmlXPathObject) -> *mut xmlChar {
     crate::libxml2::c_heap(|| {
         if val.is_null() {
             return ptr::null_mut();
@@ -4589,8 +4483,7 @@ pub unsafe fn xmlXPathCmpNodes(node1: *mut _xmlNode, node2: *mut _xmlNode) -> c_
 /// ```
 ///
 /// With a null `val`, creates an empty node-set.
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathNodeSetCreate(val: *mut _xmlNode) -> *mut _xmlNodeSet {
+pub unsafe fn xmlXPathNodeSetCreate(val: *mut _xmlNode) -> *mut _xmlNodeSet {
     crate::libxml2::c_heap(|| {
         let ns = xmlMallocZero(size_of::<_xmlNodeSet>()) as *mut _xmlNodeSet;
         if ns.is_null() {
@@ -4623,8 +4516,7 @@ pub unsafe extern "C" fn xmlXPathNodeSetCreate(val: *mut _xmlNode) -> *mut _xmlN
 /// ```c
 /// void xmlXPathFreeNodeSet(xmlNodeSetPtr ns);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathFreeNodeSet(ns: *mut _xmlNodeSet) {
+pub unsafe fn xmlXPathFreeNodeSet(ns: *mut _xmlNodeSet) {
     crate::libxml2::c_heap(|| {
         if ns.is_null() {
             return;
@@ -4705,8 +4597,7 @@ pub unsafe fn xmlXPathFreeCompExpr(comp: *mut c_void) {
 /// int xmlXPathRegisterNs(xmlXPathContextPtr ctxt,
 ///                        const xmlChar *prefix, const xmlChar *ns_uri);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathRegisterNs(
+pub unsafe fn xmlXPathRegisterNs(
     ctxt: *mut _xmlXPathContext,
     prefix: *const xmlChar,
     ns_uri: *const xmlChar,
@@ -4811,8 +4702,7 @@ pub unsafe fn xmlXPathRegisterFunc(
 ///                            const xmlChar *name, const xmlChar *ns_uri,
 ///                            xmlXPathFunction f);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathRegisterFuncNS(
+pub unsafe fn xmlXPathRegisterFuncNS(
     ctxt: *mut _xmlXPathContext,
     name: *const xmlChar,
     ns_uri: *const xmlChar,
@@ -4867,8 +4757,7 @@ pub unsafe extern "C" fn xmlXPathRegisterFuncNS(
 /// ```c
 /// xmlXPathObjectPtr xmlXPathNewNodeSet(xmlNodePtr val);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlXPathNewNodeSet(val: *mut _xmlNode) -> *mut _xmlXPathObject {
+pub unsafe fn xmlXPathNewNodeSet(val: *mut _xmlNode) -> *mut _xmlXPathObject {
     crate::libxml2::c_heap(|| {
         let ns = if val.is_null() {
             NodeSet::new()
@@ -4906,8 +4795,7 @@ pub unsafe fn xmlXPathNewCString(val: *const xmlChar) -> *mut _xmlXPathObject {
 /// ```c
 /// xmlXPathObjectPtr xmlXPathNewFloat(double val);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlXPathNewFloat(val: f64) -> *mut _xmlXPathObject {
+pub fn xmlXPathNewFloat(val: f64) -> *mut _xmlXPathObject {
     crate::libxml2::c_heap(|| xpath_to_object(XPathValue::Number(val)))
 }
 
@@ -4918,8 +4806,7 @@ pub extern "C" fn xmlXPathNewFloat(val: f64) -> *mut _xmlXPathObject {
 /// ```c
 /// xmlXPathObjectPtr xmlXPathNewBoolean(int val);
 /// ```
-#[no_mangle]
-pub extern "C" fn xmlXPathNewBoolean(val: c_int) -> *mut _xmlXPathObject {
+pub fn xmlXPathNewBoolean(val: c_int) -> *mut _xmlXPathObject {
     crate::libxml2::c_heap(|| xpath_to_object(XPathValue::Boolean(val != 0)))
 }
 
@@ -4940,8 +4827,7 @@ pub extern "C" fn xmlXPathNewBoolean(val: c_int) -> *mut _xmlXPathObject {
 /// ```c
 /// int xmlXIncludeProcessFlags(xmlDocPtr doc, int flags);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlXIncludeProcessFlags(doc: *mut _xmlDoc, flags: c_int) -> c_int {
+pub unsafe fn xmlXIncludeProcessFlags(doc: *mut _xmlDoc, flags: c_int) -> c_int {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::xinclude::xinclude_process_flags(doc, flags, ptr::null_mut())
     })
@@ -4971,8 +4857,7 @@ pub unsafe extern "C" fn xmlXIncludeProcessFlags(doc: *mut _xmlDoc, flags: c_int
 /// ```c
 /// void htmlFreeParserCtxt(htmlParserCtxtPtr ctxt);
 /// ```
-#[no_mangle]
-pub extern "C" fn htmlFreeParserCtxt(ctxt: *mut c_void) {
+pub fn htmlFreeParserCtxt(ctxt: *mut c_void) {
     crate::libxml2::c_heap(|| unsafe { crate::libxml2::xml::html::free_parser_ctxt(ctxt) })
 }
 
@@ -4989,8 +4874,7 @@ pub extern "C" fn htmlFreeParserCtxt(ctxt: *mut c_void) {
 /// ```c
 /// xmlValidCtxtPtr xmlNewValidCtxt(void);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewValidCtxt() -> *mut _xmlValidCtxt {
+pub unsafe fn xmlNewValidCtxt() -> *mut _xmlValidCtxt {
     crate::libxml2::c_heap(|| crate::libxml2::xml::validation::new_valid_ctxt())
 }
 
@@ -5001,8 +4885,7 @@ pub unsafe extern "C" fn xmlNewValidCtxt() -> *mut _xmlValidCtxt {
 /// ```c
 /// void xmlFreeValidCtxt(xmlValidCtxtPtr ctxt);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeValidCtxt(ctxt: *mut _xmlValidCtxt) {
+pub unsafe fn xmlFreeValidCtxt(ctxt: *mut _xmlValidCtxt) {
     crate::libxml2::c_heap(|| {
         crate::libxml2::xml::validation::free_valid_ctxt(ctxt);
     })
@@ -5016,8 +4899,7 @@ pub unsafe extern "C" fn xmlFreeValidCtxt(ctxt: *mut _xmlValidCtxt) {
 /// ```c
 /// int xmlValidateDocument(xmlValidCtxtPtr ctxt, xmlDocPtr doc);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlValidateDocument(ctxt: *mut _xmlValidCtxt, doc: *mut _xmlDoc) -> c_int {
+pub unsafe fn xmlValidateDocument(ctxt: *mut _xmlValidCtxt, doc: *mut _xmlDoc) -> c_int {
     crate::libxml2::c_heap(|| {
         if doc.is_null() {
             return 0;
@@ -5046,8 +4928,7 @@ pub unsafe extern "C" fn xmlValidateDocument(ctxt: *mut _xmlValidCtxt, doc: *mut
 /// ```
 ///
 /// Returns -1 on NULL, 0 if valid, 1 if invalid.
-#[no_mangle]
-pub unsafe extern "C" fn xmlValidateNCName(value: *const xmlChar, space: c_int) -> c_int {
+pub unsafe fn xmlValidateNCName(value: *const xmlChar, space: c_int) -> c_int {
     // libxml2 2.9.14's xmlValidateNCName, through the crate's port.
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::abi::port_bridge::validate(value, space, crate::port::tree::validate_ncname)
@@ -5061,8 +4942,7 @@ pub unsafe extern "C" fn xmlValidateNCName(value: *const xmlChar, space: c_int) 
 /// ```c
 /// int xmlValidateQName(const xmlChar *value, int space);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlValidateQName(value: *const xmlChar, space: c_int) -> c_int {
+pub unsafe fn xmlValidateQName(value: *const xmlChar, space: c_int) -> c_int {
     // libxml2 2.9.14's xmlValidateQName, through the crate's port.
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::abi::port_bridge::validate(value, space, crate::port::tree::validate_qname)
@@ -5081,8 +4961,7 @@ pub unsafe extern "C" fn xmlValidateQName(value: *const xmlChar, space: c_int) -
 /// ```c
 /// int xmlValidateName(const xmlChar *value, int space);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlValidateName(value: *const xmlChar, space: c_int) -> c_int {
+pub unsafe fn xmlValidateName(value: *const xmlChar, space: c_int) -> c_int {
     // libxml2 2.9.14's xmlValidateName, through the crate's port.
     crate::libxml2::c_heap(|| unsafe {
         crate::libxml2::abi::port_bridge::validate(value, space, crate::port::tree::validate_name)
@@ -5113,8 +4992,7 @@ pub unsafe extern "C" fn xmlValidateName(value: *const xmlChar, space: c_int) ->
 ///                   const xmlChar *value,
 ///                   xmlAttrPtr attr);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlAddID(
+pub unsafe fn xmlAddID(
     ctxt: *mut _xmlValidCtxt,
     doc: *mut _xmlDoc,
     value: *const xmlChar,
@@ -5130,8 +5008,7 @@ pub unsafe extern "C" fn xmlAddID(
 /// ```c
 /// int xmlRemoveID(xmlDocPtr doc, xmlAttrPtr attr);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlRemoveID(doc: *mut _xmlDoc, attr: *mut _xmlAttr) -> c_int {
+pub unsafe fn xmlRemoveID(doc: *mut _xmlDoc, attr: *mut _xmlAttr) -> c_int {
     crate::libxml2::c_heap(|| crate::libxml2::xml::validation::remove_id(doc, attr))
 }
 
@@ -5147,8 +5024,7 @@ pub unsafe extern "C" fn xmlRemoveID(doc: *mut _xmlDoc, attr: *mut _xmlAttr) -> 
 /// ```c
 /// xmlAttrPtr xmlGetID(xmlDocPtr doc, const xmlChar *ID);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlGetID(doc: *mut _xmlDoc, id: *const xmlChar) -> *mut _xmlAttr {
+pub unsafe fn xmlGetID(doc: *mut _xmlDoc, id: *const xmlChar) -> *mut _xmlAttr {
     crate::libxml2::c_heap(|| crate::libxml2::xml::validation::get_id(doc, id))
 }
 
@@ -5160,8 +5036,7 @@ pub unsafe extern "C" fn xmlGetID(doc: *mut _xmlDoc, id: *const xmlChar) -> *mut
 /// ```c
 /// int xmlIsID(xmlDocPtr doc, xmlNodePtr elem, xmlAttrPtr attr);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlIsID(
+pub unsafe fn xmlIsID(
     doc: *mut _xmlDoc,
     elem: *mut _xmlNode,
     attr: *mut _xmlAttr,
@@ -5180,8 +5055,7 @@ pub unsafe extern "C" fn xmlIsID(
 ///                                   const xmlChar *elem,
 ///                                   const xmlChar *name);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlGetDtdAttrDesc(
+pub unsafe fn xmlGetDtdAttrDesc(
     dtd: *mut _xmlDtd,
     elem: *const xmlChar,
     name: *const xmlChar,
@@ -5200,8 +5074,7 @@ pub unsafe extern "C" fn xmlGetDtdAttrDesc(
 ///                                    const xmlChar *name,
 ///                                    const xmlChar *prefix);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlGetDtdQAttrDesc(
+pub unsafe fn xmlGetDtdQAttrDesc(
     dtd: *mut _xmlDtd,
     elem: *const xmlChar,
     name: *const xmlChar,

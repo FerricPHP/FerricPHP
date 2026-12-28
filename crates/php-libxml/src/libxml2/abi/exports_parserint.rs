@@ -4918,8 +4918,7 @@ unsafe fn pi_parse_content_node_list(
 /// int xmlParseBalancedChunkMemory(xmlDoc *doc, xmlSAXHandler *sax, void *user_data,
 ///                                 int depth, const xmlChar *string, xmlNode **lst);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlParseBalancedChunkMemory(
+pub unsafe fn xmlParseBalancedChunkMemory(
     doc: *mut _xmlDoc,
     sax: *mut _xmlSAXHandler,
     user_data: *mut c_void,
@@ -5160,8 +5159,7 @@ pub(crate) unsafe fn parse_entity_chunk(
 /// xmlParserErrors xmlParseInNodeContext(xmlNode *node, const char *data,
 ///                                       int datalen, int options, xmlNode **lst);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlParseInNodeContext(
+pub unsafe fn xmlParseInNodeContext(
     node: *mut _xmlNode,
     data: *const c_char,
     datalen: c_int,
@@ -5451,7 +5449,6 @@ unsafe extern "C" fn pi_default_input_buffer_create_filename(
 /// xmlParserInputBufferCreateFilenameFunc
 /// xmlParserInputBufferCreateFilenameDefault(xmlParserInputBufferCreateFilenameFunc func);
 /// ```
-#[no_mangle]
 /// UPSTREAM-PARITY: comparing the registered callback against the default
 /// function pointer to decide reset-vs-replace mirrors upstream globals.c;
 /// on ELF platforms the address of a symbol is stable and unique within the

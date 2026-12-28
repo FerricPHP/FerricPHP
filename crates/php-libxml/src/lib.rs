@@ -21,6 +21,7 @@
 pub mod constants;
 pub mod error;
 pub mod ffi;
+mod ffi_bridge;
 pub mod io;
 // Vendored libxml2/libxslt C-ABI port (under active Phase 2/3 unsafe removal).
 #[allow(clippy::undocumented_unsafe_blocks)]

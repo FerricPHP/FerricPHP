@@ -210,9 +210,7 @@ unsafe fn take_xml_string(p: *mut u8) -> Option<Vec<u8>> {
     let bytes = unsafe { opt_bytes(p) }?;
     // SAFETY: xmlFree is initialised by libxml2; p is released once.
     unsafe {
-        if let Some(free) = ffi::xmlFree {
-            free(p.cast());
-        }
+        (ffi::xmlFree)(p.cast());
     }
     Some(bytes)
 }
@@ -673,9 +671,7 @@ pub(crate) fn save_to_string(
         // SAFETY: ptr holds len bytes allocated by libxml2, freed once.
         unsafe {
             let bytes = std::slice::from_raw_parts(ptr, n).to_vec();
-            if let Some(free) = ffi::xmlFree {
-                free(ptr.cast());
-            }
+            (ffi::xmlFree)(ptr.cast());
             (n > 0).then_some(bytes)
         }
     };

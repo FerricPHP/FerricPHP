@@ -1927,8 +1927,7 @@ pub(crate) fn html_start_closes(old: &[u8], new: &[u8]) -> bool {
 /// ```c
 /// int htmlIsBooleanAttr(const xmlChar *name);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn htmlIsBooleanAttr(name: *const xmlChar) -> c_int {
+pub unsafe fn htmlIsBooleanAttr(name: *const xmlChar) -> c_int {
     crate::libxml2::c_heap(|| {
         if name.is_null() {
             return 0;
@@ -2120,8 +2119,7 @@ unsafe fn html_sax_is_custom(c: *mut _xmlParserCtxt) -> bool {
 /// ```c
 /// htmlParserCtxt *htmlCreateMemoryParserCtxt(const char *buffer, int size);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn htmlCreateMemoryParserCtxt(
+pub unsafe fn htmlCreateMemoryParserCtxt(
     buffer: *const c_char,
     size: c_int,
 ) -> *mut c_void {
@@ -2246,8 +2244,7 @@ unsafe fn html_parse_empty_document(ctxt: *mut c_void) -> c_int {
 ///
 /// - `filename`/`encoding` must be NULL or valid NUL-terminated C strings
 ///   live for the call.
-#[no_mangle]
-pub unsafe extern "C" fn htmlCreateFileParserCtxt(
+pub unsafe fn htmlCreateFileParserCtxt(
     filename: *const c_char,
     encoding: *const c_char,
 ) -> *mut c_void {
@@ -2311,8 +2308,7 @@ pub unsafe extern "C" fn htmlCreateFileParserCtxt(
 /// ```c
 /// int htmlCtxtUseOptions(htmlParserCtxt *ctxt, int options);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn htmlCtxtUseOptions(ctxt: *mut c_void, options: c_int) -> c_int {
+pub unsafe fn htmlCtxtUseOptions(ctxt: *mut c_void, options: c_int) -> c_int {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() {
             return -1;
@@ -2339,8 +2335,7 @@ pub unsafe extern "C" fn htmlCtxtUseOptions(ctxt: *mut c_void, options: c_int) -
 /// ```c
 /// int htmlParseDocument(htmlParserCtxt *ctxt);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn htmlParseDocument(ctxt: *mut c_void) -> c_int {
+pub unsafe fn htmlParseDocument(ctxt: *mut c_void) -> c_int {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() {
             return -1;
@@ -2417,8 +2412,7 @@ pub unsafe extern "C" fn htmlParseDocument(ctxt: *mut c_void) -> c_int {
 /// ```c
 /// xmlDoc *htmlNewDocNoDtD(const xmlChar *URI, const xmlChar *ExternalID);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn htmlNewDocNoDtD(
+pub unsafe fn htmlNewDocNoDtD(
     URI: *const xmlChar,
     publicId: *const xmlChar,
 ) -> *mut _xmlDoc {
@@ -2466,8 +2460,7 @@ pub unsafe extern "C" fn htmlNewDocNoDtD(
 /// ```c
 /// xmlDoc *htmlNewDoc(const xmlChar *URI, const xmlChar *ExternalID);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn htmlNewDoc(
+pub unsafe fn htmlNewDoc(
     URI: *const xmlChar,
     ExternalID: *const xmlChar,
 ) -> *mut _xmlDoc {
@@ -2531,8 +2524,7 @@ pub unsafe extern "C" fn htmlNewDoc(
 /// ```c
 /// const xmlChar *htmlGetMetaEncoding(xmlDoc *doc);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn htmlGetMetaEncoding(doc: *mut _xmlDoc) -> *const xmlChar {
+pub unsafe fn htmlGetMetaEncoding(doc: *mut _xmlDoc) -> *const xmlChar {
     // libxml2 2.9.14's htmlGetMetaEncoding, through the crate's port.
     crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::meta_encoding(doc) })
 }
@@ -2556,8 +2548,7 @@ pub unsafe extern "C" fn htmlGetMetaEncoding(doc: *mut _xmlDoc) -> *const xmlCha
 /// # Safety
 ///
 /// - `doc` is NULL or a valid document; `encoding` is NULL or a C string.
-#[no_mangle]
-pub unsafe extern "C" fn htmlSetMetaEncoding(doc: *mut _xmlDoc, encoding: *const xmlChar) -> c_int {
+pub unsafe fn htmlSetMetaEncoding(doc: *mut _xmlDoc, encoding: *const xmlChar) -> c_int {
     use crate::libxml2::abi::exports_string::xmlStrcasestr;
     use crate::libxml2::abi::exports_tree::{xmlAddPrevSibling, xmlNewDocNode, xmlNewProp};
     use crate::libxml2::abi::exports_xml2::{
@@ -2914,8 +2905,7 @@ unsafe fn html_serialize_to_obuf(obuf: *mut _xmlOutputBuffer, node: *mut _xmlNod
 /// void htmlNodeDumpFormatOutput(xmlOutputBuffer *buf, xmlDoc *doc, xmlNode *cur,
 ///                               const char *encoding, int format);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn htmlNodeDumpFormatOutput(
+pub unsafe fn htmlNodeDumpFormatOutput(
     buf: *mut _xmlOutputBuffer,
     _doc: *mut _xmlDoc,
     cur: *mut _xmlNode,
@@ -2936,8 +2926,7 @@ pub unsafe extern "C" fn htmlNodeDumpFormatOutput(
 /// void htmlDocContentDumpFormatOutput(xmlOutputBuffer *buf, xmlDoc *cur,
 ///                                     const char *encoding, int format);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn htmlDocContentDumpFormatOutput(
+pub unsafe fn htmlDocContentDumpFormatOutput(
     buf: *mut _xmlOutputBuffer,
     cur: *mut _xmlDoc,
     _encoding: *const c_char,
@@ -2957,8 +2946,7 @@ pub unsafe extern "C" fn htmlDocContentDumpFormatOutput(
 /// ```c
 /// void htmlDocDumpMemoryFormat(xmlDoc *cur, xmlChar **mem, int *size, int format);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn htmlDocDumpMemoryFormat(
+pub unsafe fn htmlDocDumpMemoryFormat(
     cur: *mut _xmlDoc,
     mem: *mut *mut xmlChar,
     size: *mut c_int,
@@ -3014,8 +3002,7 @@ pub unsafe extern "C" fn htmlDocDumpMemoryFormat(
 /// int htmlSaveFileFormat(const char *filename, xmlDoc *cur,
 ///                        const char *encoding, int format);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn htmlSaveFileFormat(
+pub unsafe fn htmlSaveFileFormat(
     filename: *const c_char,
     cur: *mut _xmlDoc,
     encoding: *const c_char,

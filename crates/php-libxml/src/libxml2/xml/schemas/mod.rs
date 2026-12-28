@@ -3096,8 +3096,7 @@ impl XsdParserCtxt {
 /// # SAFETY
 ///
 /// - `url` must be a valid null-terminated C string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSchemaNewParserCtxt(url: *const c_char) -> *mut c_void {
+pub unsafe fn xmlSchemaNewParserCtxt(url: *const c_char) -> *mut c_void {
     if url.is_null() {
         // Empty context (no schema): xmlSchemaParse returns NULL.
         return Box::into_raw(Box::new(XsdParserCtxt::empty())) as *mut c_void;
@@ -3169,8 +3168,7 @@ pub unsafe extern "C" fn xmlSchemaNewParserCtxt(url: *const c_char) -> *mut c_vo
 /// # SAFETY
 ///
 /// - `buffer` must be a valid pointer to a buffer of at least `size` bytes.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSchemaNewMemParserCtxt(
+pub unsafe fn xmlSchemaNewMemParserCtxt(
     buffer: *const c_char,
     size: c_int,
 ) -> *mut c_void {
@@ -3226,8 +3224,7 @@ pub unsafe extern "C" fn xmlSchemaNewMemParserCtxt(
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid pointer to a parser context, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSchemaParse(ctxt: *mut c_void) -> *mut c_void {
+pub unsafe fn xmlSchemaParse(ctxt: *mut c_void) -> *mut c_void {
     if ctxt.is_null() {
         return ptr::null_mut();
     }
@@ -3279,8 +3276,7 @@ pub unsafe extern "C" fn xmlSchemaParse(ctxt: *mut c_void) -> *mut c_void {
 /// # SAFETY
 ///
 /// - `schema` must be a valid pointer to a schema, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSchemaFree(schema: *mut c_void) {
+pub unsafe fn xmlSchemaFree(schema: *mut c_void) {
     if schema.is_null() {
         return;
     }
@@ -3304,8 +3300,7 @@ pub unsafe extern "C" fn xmlSchemaFree(schema: *mut c_void) {
 ///
 /// - `ctxt` must be a valid pointer to a validation context, or NULL.
 /// - `doc` must be a valid pointer to an _xmlDoc, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSchemaValidateDoc(ctxt: *mut c_void, doc: *mut _xmlDoc) -> c_int {
+pub unsafe fn xmlSchemaValidateDoc(ctxt: *mut c_void, doc: *mut _xmlDoc) -> c_int {
     if ctxt.is_null() || doc.is_null() {
         return -1;
     }
@@ -3358,8 +3353,7 @@ pub unsafe extern "C" fn xmlSchemaValidateDoc(ctxt: *mut c_void, doc: *mut _xmlD
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid pointer to a parser context, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSchemaFreeParserCtxt(ctxt: *mut c_void) {
+pub unsafe fn xmlSchemaFreeParserCtxt(ctxt: *mut c_void) {
     if ctxt.is_null() {
         return;
     }
@@ -3381,8 +3375,7 @@ pub unsafe extern "C" fn xmlSchemaFreeParserCtxt(ctxt: *mut c_void) {
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid pointer to a validation context, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSchemaFreeValidCtxt(ctxt: *mut c_void) {
+pub unsafe fn xmlSchemaFreeValidCtxt(ctxt: *mut c_void) {
     if ctxt.is_null() {
         return;
     }
@@ -3404,8 +3397,7 @@ pub unsafe extern "C" fn xmlSchemaFreeValidCtxt(ctxt: *mut c_void) {
 /// # SAFETY
 ///
 /// - `schema` must be a valid pointer to a schema, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSchemaNewValidCtxt(schema: *mut c_void) -> *mut c_void {
+pub unsafe fn xmlSchemaNewValidCtxt(schema: *mut c_void) -> *mut c_void {
     let mut ctxt = XsdValidCtxt::new();
 
     if !schema.is_null() {

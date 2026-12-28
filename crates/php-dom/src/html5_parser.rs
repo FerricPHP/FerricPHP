@@ -58,7 +58,7 @@ fn sanitize_line_nr(line: usize) -> c_ushort {
 
 fn xml_malloc(size: usize) -> *mut std::ffi::c_void {
     // SAFETY: libxml2's allocator global (returns suitably aligned memory).
-    unsafe { ffi::xmlMalloc.map_or(ptr::null_mut(), |m| m(size)) }
+    unsafe { (ffi::xmlMalloc)(size) }
 }
 
 /// `lexbor_libxml2_bridge_new_text_node_fast`.

@@ -1997,8 +1997,7 @@ unsafe fn node_set_to_array(nodes: *mut _xmlNodeSet) -> Vec<*mut _xmlNode> {
 /// - `is_visible_callback` may be NULL; when non-NULL it and `user_data`
 ///   must stay valid for the walk.
 /// - `buf` must be a valid pointer to an `_xmlOutputBuffer` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlC14NExecute(
+pub unsafe fn xmlC14NExecute(
     doc: *mut _xmlDoc,
     is_visible_callback: Option<crate::libxml2::abi::callbacks::xmlC14NIsVisibleCallback>,
     user_data: *mut c_void,
@@ -2093,8 +2092,7 @@ pub unsafe extern "C" fn xmlC14NExecute(
 ///
 /// - `doc` must be a valid pointer to an `_xmlDoc` or NULL.
 /// - `output` must be a valid pointer to an `_xmlOutputBuffer` or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlC14NDocSaveTo(
+pub unsafe fn xmlC14NDocSaveTo(
     doc: *mut _xmlDoc,
     nodes: *mut _xmlNodeSet,
     mode: c_int,

@@ -223,8 +223,7 @@ pub(crate) fn create_notation(
     // SAFETY: allocation with libxml2's allocator, zeroed; strings
     // duplicated (xmlStrdup(NULL) returns NULL).
     unsafe {
-        let malloc = ffi::xmlMalloc?;
-        let p = malloc(std::mem::size_of::<ffi::xmlEntity>()).cast::<ffi::xmlEntity>();
+        let p = (ffi::xmlMalloc)(std::mem::size_of::<ffi::xmlEntity>()).cast::<ffi::xmlEntity>();
         if p.is_null() {
             return None;
         }

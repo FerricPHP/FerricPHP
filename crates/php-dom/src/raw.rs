@@ -373,9 +373,7 @@ pub(crate) fn xml_free(p: *mut c_void) {
     }
     // SAFETY: xmlFree is libxml2's deallocator; `p` was allocated by it.
     unsafe {
-        if let Some(f) = ffi::xmlFree {
-            f(p);
-        }
+        (ffi::xmlFree)(p);
     }
 }
 

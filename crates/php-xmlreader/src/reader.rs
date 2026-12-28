@@ -53,9 +53,7 @@ unsafe fn take_xml_string(p: *mut u8) -> Option<Vec<u8>> {
     };
     // SAFETY: allocated by libxml2, released exactly once.
     unsafe {
-        if let Some(free) = lx::xmlFree {
-            free(p.cast::<c_void>());
-        }
+        (lx::xmlFree)(p.cast::<c_void>());
     }
     Some(bytes)
 }

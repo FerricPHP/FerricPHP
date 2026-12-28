@@ -204,8 +204,7 @@ pub(crate) fn dispatch_parser_error(ctxt_addr: usize, msg: &str) {
 }
 
 /// Set validation options (`XML_SCHEMA_VAL_VC_I_CREATE`, `XML_SCHEMA_VAL_XSI_ASSEMBLE`).
-#[no_mangle]
-pub unsafe extern "C" fn xmlSchemaSetValidOptions(
+pub unsafe fn xmlSchemaSetValidOptions(
     ctxt: *mut xmlSchemaValidCtxt,
     options: c_int,
 ) -> c_int {

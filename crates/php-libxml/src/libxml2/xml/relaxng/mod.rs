@@ -3034,8 +3034,7 @@ pub(crate) struct RelaxNgParserCtxt {
 /// # SAFETY
 ///
 /// - `url` must be a valid null-terminated C string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRelaxNGNewParserCtxt(url: *const c_char) -> *mut c_void {
+pub unsafe fn xmlRelaxNGNewParserCtxt(url: *const c_char) -> *mut c_void {
     if url.is_null() {
         return Box::into_raw(Box::new(RelaxNgParserCtxt {
             schema: None,
@@ -3087,8 +3086,7 @@ pub unsafe extern "C" fn xmlRelaxNGNewParserCtxt(url: *const c_char) -> *mut c_v
 /// # SAFETY
 ///
 /// - `buffer` must be a valid pointer to a buffer of at least `size` bytes.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRelaxNGNewMemParserCtxt(
+pub unsafe fn xmlRelaxNGNewMemParserCtxt(
     buffer: *const c_char,
     size: c_int,
 ) -> *mut c_void {
@@ -3118,8 +3116,7 @@ pub unsafe extern "C" fn xmlRelaxNGNewMemParserCtxt(
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid pointer to a parser context, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRelaxNGParse(ctxt: *mut c_void) -> *mut c_void {
+pub unsafe fn xmlRelaxNGParse(ctxt: *mut c_void) -> *mut c_void {
     if ctxt.is_null() {
         return ptr::null_mut();
     }
@@ -3177,8 +3174,7 @@ pub unsafe extern "C" fn xmlRelaxNGParse(ctxt: *mut c_void) -> *mut c_void {
 /// # SAFETY
 ///
 /// - `schema` must be a valid pointer to a schema, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRelaxNGFree(schema: *mut c_void) {
+pub unsafe fn xmlRelaxNGFree(schema: *mut c_void) {
     if schema.is_null() {
         return;
     }
@@ -3199,8 +3195,7 @@ pub unsafe extern "C" fn xmlRelaxNGFree(schema: *mut c_void) {
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid pointer to a parser context, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRelaxNGFreeParserCtxt(ctxt: *mut c_void) {
+pub unsafe fn xmlRelaxNGFreeParserCtxt(ctxt: *mut c_void) {
     if ctxt.is_null() {
         return;
     }
@@ -3222,8 +3217,7 @@ pub unsafe extern "C" fn xmlRelaxNGFreeParserCtxt(ctxt: *mut c_void) {
 /// # SAFETY
 ///
 /// - `schema` must be a valid pointer to a schema, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRelaxNGNewValidCtxt(schema: *mut c_void) -> *mut c_void {
+pub unsafe fn xmlRelaxNGNewValidCtxt(schema: *mut c_void) -> *mut c_void {
     let mut ctxt = RelaxNgValidCtxt::new();
 
     if !schema.is_null() {
@@ -3249,8 +3243,7 @@ pub unsafe extern "C" fn xmlRelaxNGNewValidCtxt(schema: *mut c_void) -> *mut c_v
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid pointer to a validation context, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRelaxNGFreeValidCtxt(ctxt: *mut c_void) {
+pub unsafe fn xmlRelaxNGFreeValidCtxt(ctxt: *mut c_void) {
     if ctxt.is_null() {
         return;
     }
@@ -3274,8 +3267,7 @@ pub unsafe extern "C" fn xmlRelaxNGFreeValidCtxt(ctxt: *mut c_void) {
 ///
 /// - `ctxt` must be a valid pointer to a validation context, or NULL.
 /// - `doc` must be a valid pointer to an _xmlDoc, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlRelaxNGValidateDoc(ctxt: *mut c_void, doc: *mut _xmlDoc) -> c_int {
+pub unsafe fn xmlRelaxNGValidateDoc(ctxt: *mut c_void, doc: *mut _xmlDoc) -> c_int {
     if ctxt.is_null() || doc.is_null() {
         return -1;
     }

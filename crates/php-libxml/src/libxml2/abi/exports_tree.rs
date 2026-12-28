@@ -1932,8 +1932,7 @@ unsafe fn ns_map_pop_depth(ns_map: *mut NsMap, depth: c_int) {
 /// # SAFETY
 ///
 /// - `cur` must be a valid pointer to an _xmlNs, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeNs(cur: *mut _xmlNs) {
+pub unsafe fn xmlFreeNs(cur: *mut _xmlNs) {
     // QUIRK-0002/LORE-0006: namespace nodes have no parent (commit `044fc6b7`);
     // this frees only standalone xmlNewNs results — ns attached to nodes are
     // freed with the node, never via this path.
@@ -1951,8 +1950,7 @@ pub unsafe extern "C" fn xmlFreeNs(cur: *mut _xmlNs) {
 /// # SAFETY
 ///
 /// - `cur` must be a valid pointer to the first _xmlNs, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeNsList(cur: *mut _xmlNs) {
+pub unsafe fn xmlFreeNsList(cur: *mut _xmlNs) {
     let mut c = cur;
     while !c.is_null() {
         let next = (*c).next;
@@ -1976,8 +1974,7 @@ pub unsafe extern "C" fn xmlFreeNsList(cur: *mut _xmlNs) {
 /// # SAFETY
 ///
 /// - `cur` must be a valid pointer to an _xmlAttr, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeProp(cur: *mut _xmlAttr) {
+pub unsafe fn xmlFreeProp(cur: *mut _xmlAttr) {
     unsafe { free_prop_impl(cur) };
 }
 
@@ -2003,8 +2000,7 @@ pub unsafe extern "C" fn xmlFreeProp(cur: *mut _xmlAttr) {
 /// # SAFETY
 ///
 /// - `name` must be a valid null-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewDocNode(
+pub unsafe fn xmlNewDocNode(
     doc: *mut _xmlDoc,
     ns: *mut _xmlNs,
     name: *const xmlChar,
@@ -2026,8 +2022,7 @@ pub unsafe extern "C" fn xmlNewDocNode(
 /// # SAFETY
 ///
 /// - `name` must be a valid null-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewDocRawNode(
+pub unsafe fn xmlNewDocRawNode(
     doc: *mut _xmlDoc,
     ns: *mut _xmlNs,
     name: *const xmlChar,
@@ -2047,8 +2042,7 @@ pub unsafe extern "C" fn xmlNewDocRawNode(
 /// # SAFETY
 ///
 /// - `doc` must be a valid pointer to an _xmlDoc, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewDocFragment(doc: *mut _xmlDoc) -> *mut _xmlNode {
+pub unsafe fn xmlNewDocFragment(doc: *mut _xmlDoc) -> *mut _xmlNode {
     let cur = xmlMallocZero(size_of::<_xmlNode>()) as *mut _xmlNode;
     if cur.is_null() {
         return ptr::null_mut();
@@ -2069,8 +2063,7 @@ pub unsafe extern "C" fn xmlNewDocFragment(doc: *mut _xmlDoc) -> *mut _xmlNode {
 /// # SAFETY
 ///
 /// - `name` must be a valid null-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewProp(
+pub unsafe fn xmlNewProp(
     node: *mut _xmlNode,
     name: *const xmlChar,
     value: *const xmlChar,
@@ -2093,8 +2086,7 @@ pub unsafe extern "C" fn xmlNewProp(
 /// # SAFETY
 ///
 /// - `name` must be a valid null-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewNsProp(
+pub unsafe fn xmlNewNsProp(
     node: *mut _xmlNode,
     ns: *mut _xmlNs,
     name: *const xmlChar,
@@ -2119,8 +2111,7 @@ pub unsafe extern "C" fn xmlNewNsProp(
 /// # SAFETY
 ///
 /// - `name` must be a valid null-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewDocProp(
+pub unsafe fn xmlNewDocProp(
     doc: *mut _xmlDoc,
     name: *const xmlChar,
     value: *const xmlChar,
@@ -2164,8 +2155,7 @@ pub unsafe extern "C" fn xmlNewDocProp(
 /// # SAFETY
 ///
 /// - `name` must be a valid null-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewReference(
+pub unsafe fn xmlNewReference(
     doc: *const _xmlDoc,
     name: *const xmlChar,
 ) -> *mut _xmlNode {
@@ -2220,8 +2210,7 @@ pub unsafe extern "C" fn xmlNewReference(
 ///
 /// - `parent` must be a valid pointer to an _xmlNode.
 /// - `name` must be a valid null-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewTextChild(
+pub unsafe fn xmlNewTextChild(
     parent: *mut _xmlNode,
     ns: *mut _xmlNs,
     name: *const xmlChar,
@@ -2270,8 +2259,7 @@ pub unsafe extern "C" fn xmlNewTextChild(
 /// # SAFETY
 ///
 /// - `content` must point to at least `len` bytes, or be NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewTextLen(content: *const xmlChar, len: c_int) -> *mut _xmlNode {
+pub unsafe fn xmlNewTextLen(content: *const xmlChar, len: c_int) -> *mut _xmlNode {
     let cur = xmlMallocZero(size_of::<_xmlNode>()) as *mut _xmlNode;
     if cur.is_null() {
         return ptr::null_mut();
@@ -2303,8 +2291,7 @@ pub unsafe extern "C" fn xmlNewTextLen(content: *const xmlChar, len: c_int) -> *
 /// # SAFETY
 ///
 /// - `cur` must be a valid pointer to an _xmlNode, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNodeSetContent(cur: *mut _xmlNode, content: *const xmlChar) -> c_int {
+pub unsafe fn xmlNodeSetContent(cur: *mut _xmlNode, content: *const xmlChar) -> c_int {
     unsafe { node_set_content_internal(cur, content, -1) }
 }
 
@@ -2319,8 +2306,7 @@ pub unsafe extern "C" fn xmlNodeSetContent(cur: *mut _xmlNode, content: *const x
 /// # SAFETY
 ///
 /// - `cur` must be a valid pointer to an _xmlNode, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNodeSetContentLen(
+pub unsafe fn xmlNodeSetContentLen(
     cur: *mut _xmlNode,
     content: *const xmlChar,
     len: c_int,
@@ -2384,8 +2370,7 @@ unsafe fn node_set_content_internal(
 /// # SAFETY
 ///
 /// - `cur` must be a valid pointer to an _xmlNode, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNodeAddContent(cur: *mut _xmlNode, content: *const xmlChar) -> c_int {
+pub unsafe fn xmlNodeAddContent(cur: *mut _xmlNode, content: *const xmlChar) -> c_int {
     let len = unsafe { str_len(content) };
     unsafe { xmlNodeAddContentLen(cur, content, len) }
 }
@@ -2401,8 +2386,7 @@ pub unsafe extern "C" fn xmlNodeAddContent(cur: *mut _xmlNode, content: *const x
 /// # SAFETY
 ///
 /// - `cur` must be a valid pointer to an _xmlNode, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNodeAddContentLen(
+pub unsafe fn xmlNodeAddContentLen(
     cur: *mut _xmlNode,
     content: *const xmlChar,
     len: c_int,
@@ -2476,8 +2460,7 @@ pub unsafe extern "C" fn xmlNodeGetContent(cur: *const _xmlNode) -> *mut xmlChar
 /// # SAFETY
 ///
 /// - `cur` must be a valid pointer to an _xmlNode, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNodeSetName(cur: *mut _xmlNode, name: *const xmlChar) {
+pub unsafe fn xmlNodeSetName(cur: *mut _xmlNode, name: *const xmlChar) {
     if cur.is_null() || name.is_null() {
         return;
     }
@@ -2586,8 +2569,7 @@ pub unsafe fn xmlNodeSetBase(cur: *mut _xmlNode, uri: *const xmlChar) -> c_int {
 /// # SAFETY
 ///
 /// - `doc`/`cur` must be valid pointers or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNodeGetBase(doc: *const _xmlDoc, cur: *const _xmlNode) -> *mut xmlChar {
+pub unsafe fn xmlNodeGetBase(doc: *const _xmlDoc, cur: *const _xmlNode) -> *mut xmlChar {
     // libxml2 2.9.14's xmlNodeGetBase, through the crate's port.
     crate::libxml2::c_heap(|| unsafe { crate::libxml2::abi::port_bridge::node_get_base(doc, cur) })
 }
@@ -2609,8 +2591,7 @@ pub unsafe extern "C" fn xmlNodeGetBase(doc: *const _xmlDoc, cur: *const _xmlNod
 /// # SAFETY
 ///
 /// - `tree` must be the root of an unlinked subtree, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlSetTreeDoc(tree: *mut _xmlNode, doc: *mut _xmlDoc) -> c_int {
+pub unsafe fn xmlSetTreeDoc(tree: *mut _xmlNode, doc: *mut _xmlDoc) -> c_int {
     unsafe { set_tree_doc_impl(tree, doc) }
 }
 
@@ -2627,8 +2608,7 @@ pub unsafe extern "C" fn xmlSetTreeDoc(tree: *mut _xmlNode, doc: *mut _xmlDoc) -
 /// # SAFETY
 ///
 /// - `prev`/`cur` must be valid pointers to _xmlNode, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlAddNextSibling(
+pub unsafe fn xmlAddNextSibling(
     prev: *mut _xmlNode,
     cur: *mut _xmlNode,
 ) -> *mut _xmlNode {
@@ -2659,8 +2639,7 @@ pub unsafe extern "C" fn xmlAddNextSibling(
 /// # SAFETY
 ///
 /// - `next`/`cur` must be valid pointers to _xmlNode, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlAddPrevSibling(
+pub unsafe fn xmlAddPrevSibling(
     next: *mut _xmlNode,
     cur: *mut _xmlNode,
 ) -> *mut _xmlNode {
@@ -2689,8 +2668,7 @@ pub unsafe extern "C" fn xmlAddPrevSibling(
 /// # SAFETY
 ///
 /// - `parent`/`cur` must be valid pointers to _xmlNode, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlAddChildList(
+pub unsafe fn xmlAddChildList(
     parent: *mut _xmlNode,
     cur: *mut _xmlNode,
 ) -> *mut _xmlNode {
@@ -2756,8 +2734,7 @@ pub unsafe extern "C" fn xmlAddChildList(
 /// # SAFETY
 ///
 /// - `old`/`cur` must be valid pointers to _xmlNode, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlReplaceNode(old: *mut _xmlNode, cur: *mut _xmlNode) -> *mut _xmlNode {
+pub unsafe fn xmlReplaceNode(old: *mut _xmlNode, cur: *mut _xmlNode) -> *mut _xmlNode {
     if old == cur {
         return ptr::null_mut();
     }
@@ -2865,8 +2842,7 @@ unsafe fn new_reconciled_ns(tree: *mut _xmlNode, ns: *mut _xmlNs) -> *mut _xmlNs
 /// # SAFETY
 ///
 /// - `tree` must be an element node of `doc`, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlReconciliateNs(doc: *mut _xmlDoc, tree: *mut _xmlNode) -> c_int {
+pub unsafe fn xmlReconciliateNs(doc: *mut _xmlDoc, tree: *mut _xmlNode) -> c_int {
     let mut cache: Vec<(*mut _xmlNs, *mut _xmlNs)> = Vec::new();
     let mut ret = 0;
 
@@ -2983,8 +2959,7 @@ pub unsafe extern "C" fn xmlReconciliateNs(doc: *mut _xmlDoc, tree: *mut _xmlNod
 /// ```c
 /// xmlDOMWrapCtxt *xmlDOMWrapNewCtxt(void);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xmlDOMWrapNewCtxt() -> *mut _xmlDOMWrapCtxt {
+pub unsafe fn xmlDOMWrapNewCtxt() -> *mut _xmlDOMWrapCtxt {
     xmlMallocZero(size_of::<_xmlDOMWrapCtxt>()) as *mut _xmlDOMWrapCtxt
 }
 
@@ -2999,8 +2974,7 @@ pub unsafe extern "C" fn xmlDOMWrapNewCtxt() -> *mut _xmlDOMWrapCtxt {
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid pointer returned by xmlDOMWrapNewCtxt, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDOMWrapFreeCtxt(ctxt: *mut _xmlDOMWrapCtxt) {
+pub unsafe fn xmlDOMWrapFreeCtxt(ctxt: *mut _xmlDOMWrapCtxt) {
     if ctxt.is_null() {
         return;
     }
@@ -3347,8 +3321,7 @@ unsafe fn domwrap_adopt_attr(
 /// # SAFETY
 ///
 /// - `node`/`destDoc` must be valid pointers.
-#[no_mangle]
-pub unsafe extern "C" fn xmlDOMWrapAdoptNode(
+pub unsafe fn xmlDOMWrapAdoptNode(
     ctxt: *mut _xmlDOMWrapCtxt,
     sourceDoc: *mut _xmlDoc,
     node: *mut _xmlNode,

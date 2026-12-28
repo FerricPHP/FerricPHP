@@ -158,8 +158,7 @@ use crate::libxml2::abi::types::xmlChar;
 /// `ref_counter`), so references made through one DSO are observed by every
 /// other DSO (R-000177 — the pre-fix per-DSO side table partitioned the
 /// count across the three-DSO facades).
-#[no_mangle]
-pub unsafe extern "C" fn xmlDictReference(dict: *mut c_void) -> c_int {
+pub unsafe fn xmlDictReference(dict: *mut c_void) -> c_int {
     if dict.is_null() {
         return -1;
     }
@@ -182,8 +181,7 @@ pub unsafe extern "C" fn xmlDictReference(dict: *mut c_void) -> c_int {
 ///
 /// Returns 1 if `str` points into the dictionary's memory, 0 if not, and
 /// -1 in case of error (NULL `dict` or `str`).
-#[no_mangle]
-pub unsafe extern "C" fn xmlDictOwns(dict: *mut c_void, str: *const xmlChar) -> c_int {
+pub unsafe fn xmlDictOwns(dict: *mut c_void, str: *const xmlChar) -> c_int {
     if dict.is_null() || str.is_null() {
         return -1;
     }

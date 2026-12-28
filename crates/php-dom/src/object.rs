@@ -716,10 +716,7 @@ pub(crate) fn alloc_ns() -> *mut ffi::xmlNs {
     // SAFETY: xmlMalloc is libxml2's allocator; the memory is zeroed before
     // use and released by libxml2 (xmlFreeNs) later.
     unsafe {
-        let Some(malloc) = ffi::xmlMalloc else {
-            return ptr::null_mut();
-        };
-        let p = malloc(std::mem::size_of::<ffi::xmlNs>()).cast::<ffi::xmlNs>();
+        let p = (ffi::xmlMalloc)(std::mem::size_of::<ffi::xmlNs>()).cast::<ffi::xmlNs>();
         if !p.is_null() {
             ptr::write_bytes(p, 0, 1);
         }
