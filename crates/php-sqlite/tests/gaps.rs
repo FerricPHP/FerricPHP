@@ -109,6 +109,7 @@ gaps! {
     attach_names,
     attach_same_table_name,
     attach_schema_argument,
+    attach_and_others,
     view_checked_late,
     too_much_accepted,
     compile_options,

@@ -115,6 +115,8 @@ const SQLITE_DETERMINISTIC: i64 = 0x800;
 
 /// `SQLITE_OPEN_READONLY`.
 const SQLITE_OPEN_READONLY: i32 = 0x1;
+/// `SQLITE_OPEN_READWRITE`.
+const SQLITE_OPEN_READWRITE: i32 = 0x2;
 /// `SQLITE_OPEN_CREATE`.
 const SQLITE_OPEN_CREATE: i32 = 0x4;
 /// `SQLITE_OPEN_URI`.
@@ -1739,6 +1741,9 @@ pub(crate) struct Connection {
     made_up: Cell<bool>,
     /// Attached schema aliases opened with `mode=ro` (lowercase).
     readonly_attached: RefCell<HashSet<String>>,
+    /// The files that are attached, each open as the main database of another
+    /// connection ([`Self::open_attached`]).
+    attached: RefCell<Vec<Rc<Connection>>>,
     /// Whether this connection was opened read-only (including read-only directory fallback).
     is_readonly: Cell<bool>,
     /// Deferred open error (e.g. `SQLITE_NOTADB`) reported on the first statement,
@@ -2577,7 +2582,11 @@ fn resized(conn: &Arc<tc::Connection>, path: &Path, state: &FileState) -> Option
 /// Writes all pages of the database file `image` to the log of `conn`, which is
 /// in a write transaction, the last one with the commit. The schema cookie goes
 /// up as in `sqlite3RunVacuum()`: the tables have other root pages.
-fn write_image(conn: &Arc<tc::Connection>, image: &mut [u8]) -> Result<(), LimboError> {
+fn write_image(
+    conn: &Arc<tc::Connection>,
+    state: &FileState,
+    image: &mut [u8],
+) -> Result<(), LimboError> {
     let corrupt = || LimboError::Corrupt("the vacuumed image is no database".into());
     let size = disk::page_size(image).ok_or_else(corrupt)?;
     let count = u32::try_from(image.len() / size).map_err(|_| corrupt())?;
@@ -3001,6 +3010,7 @@ impl Connection {
             opened_id,
             made_up: Cell::new(made_up),
             readonly_attached: RefCell::default(),
+            attached: RefCell::default(),
             is_readonly: Cell::new(target.readonly),
             deferred_error: Cell::new(deferred_error),
             schema_version_override: Cell::new(None),
@@ -4613,6 +4623,67 @@ impl Connection {
         }
     }
 
+    /// Opens the file an `ATTACH` names, before the engine does. The engine
+    /// attaches the database this process has open for a file. By itself it
+    /// would open the file for this process alone and put it into WAL mode:
+    /// nobody else could open it any more.
+    fn open_attached(&self, file: &Path) {
+        let key = file_key(&file.to_string_lossy());
+        let known = |c: &Rc<Connection>| c.file == key;
+        if key.is_none() || self.file == key || self.attached.borrow().iter().any(known) {
+            return;
+        }
+        // Why it can't be opened is what the engine says.
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
+        if let Ok(opened) = Self::open(file.as_os_str().as_encoded_bytes(), flags) {
+            if opened.file == key {
+                self.attached.borrow_mut().push(opened);
+            }
+        }
+    }
+
+    /// Notes which attached files `stmt` has written to, or may have.
+    fn wrote_attached(&self, stmt: &tc::Statement) {
+        let attached = self.attached.borrow();
+        let Some(conn) = self.engine().filter(|_| !attached.is_empty()) else {
+            return;
+        };
+        let all = conn.list_all_databases();
+        for insn in &stmt.get_program().prepared().insns {
+            // Its modes are none, read, write and concurrent.
+            let tc::Insn::Transaction { db, tx_mode, .. } = insn else {
+                continue;
+            };
+            let Some((_, _, file)) = all.iter().find(|a| *tx_mode as u8 > 1 && a.0 == *db) else {
+                continue;
+            };
+            let same = |c: &&Rc<Connection>| c.file.as_deref() == Some(Path::new(file));
+            if let Some(written) = attached.iter().find(same) {
+                written.unsettled.set(true);
+            }
+        }
+    }
+
+    /// Closes the files that are not attached (any more).
+    fn close_detached(&self) {
+        if self.attached.borrow().is_empty() {
+            return;
+        }
+        let there = self.engine().map(|c| c.list_all_databases());
+        let there: Vec<PathBuf> = there
+            .iter()
+            .flatten()
+            .filter_map(|(_, _, file)| file_key(file))
+            .collect();
+        let (kept, gone): (Vec<_>, Vec<_>) = self
+            .attached
+            .take()
+            .into_iter()
+            .partition(|c| c.file.as_ref().is_some_and(|f| there.contains(f)));
+        self.attached.replace(kept);
+        drop(gone);
+    }
+
     /// Enforces `mode=ro` attached writes, unlinked-file writes, `BEGIN EXCLUSIVE`,
     /// and rollback-mode reader-blocks-writer locks before stepping a statement.
     fn check_access(
@@ -4671,6 +4742,9 @@ impl Connection {
             return;
         }
         self.unsettled.set(!self.settle_attached(&conn));
+        for file in self.attached.borrow().iter() {
+            file.settle();
+        }
         if self.kind != DbKind::File {
             return;
         }
@@ -4886,6 +4960,7 @@ impl Connection {
     fn ran(&self, stmt: &tc::Statement) {
         if !stmt.get_program().is_readonly() {
             self.unsettled.set(true);
+            self.wrote_attached(stmt);
         }
     }
 
@@ -5062,6 +5137,7 @@ impl Connection {
             let _ = std::fs::remove_file(p);
             let _ = std::fs::remove_file(sibling(p, "-wal"));
         }
+        drop(self.attached.take());
     }
 
     /// `sqlite3_errcode()` (or `sqlite3_errcode(NULL)` once closed).
@@ -5185,6 +5261,7 @@ impl Connection {
                 if let (Some(change), Some(begun)) = (&change, begun) {
                     let _ = self.end_change(change, &begun, Err((rc, msg.clone())));
                 }
+                self.close_detached();
                 self.set_error(rc, msg);
                 return Err((rc, Some(self.errmsg())));
             }
@@ -5233,6 +5310,9 @@ impl Connection {
                 self.release_locks();
             }
             drop(stmt);
+            if opens || starts_with_keyword(text, b"detach") {
+                self.close_detached();
+            }
             if let Some(r) = rec_dml {
                 if let Err(err) = self.post_dml_recursive(r, done.is_ok()) {
                     done = Err(err);
@@ -6365,11 +6445,15 @@ impl Connection {
         let Ok((Some(Cmd::Stmt(mut parsed)), _)) = rewrite::parse(&sql, Some(&self.rules)) else {
             return denied;
         };
+        let mut alias = None;
         let (vacuum, expr) = match &mut parsed {
             Stmt::Vacuum {
                 into: Some(into), ..
             } => (true, into),
-            Stmt::Attach { expr, .. } => (false, expr),
+            Stmt::Attach { expr, db_name, .. } => {
+                alias = name_argument(db_name);
+                (false, expr)
+            }
             _ => return denied,
         };
         if vacuum && !self.get_autocommit() {
@@ -6427,8 +6511,11 @@ impl Connection {
                     if resolved.is_dir() {
                         return cant_open();
                     }
+                    // `mode=rw` makes no file.
+                    let mut asked = name.split(['?', '&']).skip(1);
+                    let create = !name.starts_with("file:") || asked.all(|part| part != "mode=rw");
                     if !resolved.exists() {
-                        if target.readonly {
+                        if target.readonly || !create {
                             return cant_open();
                         }
                         if let Some(parent) = resolved
@@ -6439,6 +6526,15 @@ impl Connection {
                                 return cant_open();
                             }
                         }
+                    }
+                    let used = |alias: String| {
+                        let own = ["main", "temp"];
+                        own.iter().any(|name| alias.eq_ignore_ascii_case(name))
+                            || self.attached_file(&alias).is_some()
+                    };
+                    // Nor does one whose name is in use.
+                    if !alias.is_some_and(used) {
+                        self.open_attached(&resolved);
                     }
                 }
             }
@@ -6588,7 +6684,7 @@ impl Connection {
             if let Some(name) = collations::missed() {
                 return Err(collations::unknown(&name));
             }
-            write_image(&log, &mut image).map(|()| image)
+            write_image(&log, &self.state, &mut image).map(|()| image)
         });
         // Ends the transaction, and takes away frames without a commit.
         let ended = log.wal_insert_end(false);
@@ -7472,6 +7568,7 @@ impl RawStatement {
                     let _ = self.conn.end_change(change, &begun, Err((code, message.clone())));
                 }
                 drop(guard);
+                self.conn.close_detached();
                 return self.failed(code, message);
             }
         }
@@ -7628,6 +7725,9 @@ impl RawStatement {
             res = self.conn.end_change(change, &begun, res);
         }
         drop(guard);
+        if self.opens_in.is_some() || starts_with_keyword(self.text(), b"detach") {
+            self.conn.close_detached();
+        }
         if let Some(r) = rec_dml {
             if let Err(err) = self.conn.post_dml_recursive(r, res.is_ok()) {
                 res = Err(err);
@@ -9280,5 +9380,46 @@ mod tests {
         assert_eq!(s.column_int64(0), 42);
         assert_eq!(s.explain(1), SQLITE_BUSY);
         assert_eq!(s.sql(), b"SELECT ?1 + 1");
+    }
+
+    /// Where the engine can't compare a text of an attached file, the statement
+    /// is refused, and the file stays as it is.
+    #[test]
+    fn a_text_that_is_not_utf_8_is_safe_in_an_attached_file() {
+        let name = format!("php_sqlite_attached_{}.db", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let name = path.to_string_lossy().into_owned();
+        let open = || Connection::open(name.as_bytes(), 0x6).expect("open");
+        let made = "create table t(a unique, b); insert into t values('caf#', 1), ('a', 2)";
+        open().exec(made.as_bytes()).expect("made");
+        let mut file = std::fs::read(&path).expect("read");
+        let at: Vec<usize> = (0..file.len() - 3)
+            .filter(|&i| &file[i..i + 4] == b"caf#")
+            .collect();
+        assert_eq!(at.len(), 2, "the row and the index");
+        for i in at {
+            file[i + 3] = 0xe9;
+        }
+        std::fs::write(&path, &file).expect("written");
+
+        let memory = Connection::open(b":memory:", 0x6).expect("open");
+        let attach = format!("attach '{name}' as f");
+        assert_eq!(memory.exec(attach.as_bytes()), Ok(()));
+        let other = open();
+        for (db, sql) in [
+            (&memory, "insert into f.t values('cafz', 3)"),
+            (&other, "insert into t values('cafz', 3)"),
+        ] {
+            let (_, why) = db.exec(sql.as_bytes()).expect_err(sql);
+            let why = why.unwrap_or_default().escape_ascii().to_string();
+            assert!(why.contains("invalid UTF-8"), "{why}");
+        }
+        assert_eq!(rows_of(&memory, "select count(*) from f.t"), "2");
+        assert_eq!(rows_of(&other, "select count(*) from t"), "2");
+        drop((memory, other));
+        // But for the counters and versions of its header.
+        let now = std::fs::read(&path).expect("read");
+        assert_eq!((now.len(), &now[100..]), (file.len(), &file[100..]));
+        let _ = std::fs::remove_file(&path);
     }
 }
