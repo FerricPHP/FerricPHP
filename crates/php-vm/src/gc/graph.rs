@@ -622,21 +622,27 @@ impl Graph {
             let node = |h| self.obj_index.get(h as usize).copied();
             c.key = c.key_handle.and_then(node).unwrap_or(NONE);
         }
+        // Nodes behind the sweep found live: what they hold is still to be
+        // marked. A node's first holder comes before it (nodes are expanded
+        // in order), so most marks go ahead, where the sweep meets them.
         let mut work: Vec<u32> = Vec::new();
-        // Counted as they are marked: no pass over the nodes for the sum.
         let mut live_nodes = 0;
-        for (i, n) in (0u32..).zip(0..self.nodes.len()) {
-            let mark = self.marks[n];
-            // All its references are edges, and nothing pins it (a flag in
-            // the word). More edges than references would mean that one was
-            // enumerated twice: live too.
-            let inside = u64::from(mark) == u64::from(self.nodes[n].refcount()) * u64::from(EDGE);
-            if mark & LIVE == 0 && !inside {
-                self.marks[n] = mark | LIVE;
-                work.push(i);
-                live_nodes += 1 + self.spread(&mut work);
+        for i in 0..self.nodes.len() {
+            let mark = self.marks[i];
+            if mark & LIVE == 0 {
+                // All its references are edges, and nothing pins it (a flag
+                // in the word). More edges than references would mean that
+                // one was enumerated twice: live too.
+                if u64::from(mark) == u64::from(self.nodes[i].refcount()) * u64::from(EDGE) {
+                    continue;
+                }
+                self.marks[i] = mark | LIVE;
             }
+            live_nodes += 1;
+            self.spread(i, i, &mut work);
+            live_nodes += self.spread_all(i, &mut work);
         }
+        let end = self.nodes.len();
         // A `WeakMap` value is live when both its map and its key are.
         while !self.cond.is_empty() {
             for c in &self.cond {
@@ -645,14 +651,13 @@ impl Graph {
                     if let Some(mark) = self.marks.get_mut(c.value as usize) {
                         *mark |= LIVE;
                     }
-                    live_nodes += 1;
                     work.push(c.value);
                 }
             }
             if work.is_empty() {
                 break;
             }
-            live_nodes += self.spread(&mut work);
+            live_nodes += self.spread_all(end, &mut work);
         }
         for c in &self.cond {
             self.cond_values.push((c.map, c.value));
@@ -665,24 +670,34 @@ impl Graph {
         self.nodes.len() - live_nodes
     }
 
-    /// Scans black what the live nodes of `work` hold; how many nodes that
-    /// were not live before.
-    fn spread(&mut self, work: &mut Vec<u32>) -> usize {
-        let mut found = 0;
-        while let Some(i) = work.pop() {
-            for &t in edges_in(&self.starts, &self.edges, i as usize) {
-                // (A leaf's number is past every node.)
-                let Some(mark) = self.marks.get_mut(t as usize) else {
-                    continue;
-                };
-                if *mark & LIVE == 0 {
-                    *mark |= LIVE;
-                    found += 1;
+    /// Scans black what the live node `i` holds: a node before `at` goes to
+    /// `work`, the sweep comes to the others.
+    #[inline]
+    fn spread(&mut self, i: usize, at: usize, work: &mut Vec<u32>) {
+        for &t in edges_in(&self.starts, &self.edges, i) {
+            // (A leaf's number is past every node.)
+            let Some(mark) = self.marks.get_mut(t as usize) else {
+                continue;
+            };
+            if *mark & LIVE == 0 {
+                *mark |= LIVE;
+                if (t as usize) < at {
                     work.push(t);
                 }
             }
         }
-        found
+    }
+
+    /// [`Graph::spread`] of the nodes of `work`, until it is empty; how many
+    /// they were.
+    #[inline]
+    fn spread_all(&mut self, at: usize, work: &mut Vec<u32>) -> usize {
+        let mut n = 0;
+        while let Some(i) = work.pop() {
+            n += 1;
+            self.spread(i as usize, at, work);
+        }
+        n
     }
 
     /// Releases the edges and the object index once the analysis and the
