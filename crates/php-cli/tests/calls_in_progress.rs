@@ -4,8 +4,8 @@
 //! wrapper's method, `__toString()`, a class loader, an error handler), makes
 //! another one of the same kind, or suspends its fiber there while others
 //! begin and end theirs in any order. Each operation goes on with its own
-//! state. The `.out` files are PHP 8.5's output, but for `links.out` and
-//! `error_modes.out` (see there).
+//! state. The `.out` files are PHP 8.5's output, but for `links.out`,
+//! `error_modes.out` and the filters in `streams.out` (see there).
 
 use std::path::Path;
 use std::process::Command;
@@ -58,7 +58,8 @@ fn an_attribute_is_the_call_site_of_its_constructor() {
 }
 
 /// Which streams and filters are busy while methods of several of them
-/// are suspended.
+/// are suspended. (A filter that runs is not removed: GH-22063, in php-src
+/// master; 8.5 removes it.)
 #[test]
 fn a_stream_is_busy_during_its_own_methods() {
     compare("streams");
