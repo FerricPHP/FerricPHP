@@ -26,6 +26,7 @@
 
 use crate::ffi::{match_log_mode, sibling};
 use std::borrow::Cow;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -239,6 +240,8 @@ pub(crate) struct FileState {
     /// The page size `VACUUM` is to give the file, or 0: the engine cannot
     /// change it while the file is open ([`Exchange`]).
     next_page_size: AtomicU32,
+    /// The database in such pages, if it can't be made when the file is closed.
+    next_image: Mutex<Option<NextImage>>,
     db: Mutex<Option<Weak<dyn File>>>,
 }
 
@@ -264,8 +267,16 @@ impl FileState {
         self.secure_delete.load(Ordering::Relaxed)
     }
 
-    pub fn set_next_page_size(&self, size: u32) {
+    pub fn set_next_page_size(&self, size: u32, image: Option<NextImage>) {
         self.next_page_size.store(size, Ordering::Relaxed);
+        *lock(&self.next_image) = image;
+    }
+
+    /// The database in pages of that size, if it was made in time and the
+    /// `file` still has what it had then.
+    pub fn next_image(&self, file: &[u8]) -> Option<Vec<u8>> {
+        let image = lock(&self.next_image).take()?;
+        (image.of == hash_of(file)).then_some(image.new)
     }
 
     pub fn next_page_size(&self) -> u32 {
@@ -636,6 +647,43 @@ pub(crate) fn page_size(image: &[u8]) -> Option<usize> {
     })
 }
 
+/// What the database file `image` has without the versions and the counters of
+/// its header, which may be set when nothing else changes.
+fn content(image: &[u8]) -> [&[u8]; 3] {
+    [20..24, 28..92, 100..image.len()].map(|part| image.get(part).unwrap_or_default())
+}
+
+fn hash_of(image: &[u8]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    content(image).hash(&mut hash);
+    hash.finish()
+}
+
+/// Brings the pages of `image`, which the engine wrote past [`DiskIo`], to what
+/// a file has.
+fn to_file(image: &mut [u8], size: usize) {
+    for (n, page) in image.chunks_exact_mut(size).enumerate() {
+        crate::rawtext::transcode_btree_page(page, if n == 0 { 100 } else { 0 }, false);
+    }
+}
+
+/// A database in pages of another size, made by `VACUUM` for the last close.
+pub(crate) struct NextImage {
+    new: Vec<u8>,
+    /// The [`hash_of`] the file `VACUUM` left.
+    of: u64,
+}
+
+impl NextImage {
+    /// `new` is what is in `now`, the image `VACUUM` writes to the file.
+    pub fn new(new: Vec<u8>, mut now: Vec<u8>) -> Option<Self> {
+        let size = page_size(&now)?;
+        to_file(&mut now, size);
+        let of = hash_of(&now);
+        Some(NextImage { new, of })
+    }
+}
+
 /// A database file and the one that replaces it: the same database in pages of
 /// another size.
 pub(crate) struct Exchange {
@@ -649,10 +697,7 @@ impl Exchange {
     pub fn new(old: Vec<u8>, mut new: Vec<u8>, sync: bool) -> Option<Self> {
         page_size(&old)?;
         let size = page_size(&new)?;
-        // The engine's pages, as they are in a file.
-        for (n, page) in new.chunks_exact_mut(size).enumerate() {
-            crate::rawtext::transcode_btree_page(page, if n == 0 { 100 } else { 0 }, false);
-        }
+        to_file(&mut new, size);
         // Whoever has pages of the old file reads them and the schema again.
         for at in [24, 40] {
             let next = number(&old, at).wrapping_add(1).to_be_bytes();
@@ -682,12 +727,7 @@ impl Exchange {
             return Ok(false);
         }
         let now = read_at(&*file, 0, len)?;
-        // The versions and the counters may have been set since.
-        let rest = [20..24, 28..92, 100..len];
-        if rest
-            .iter()
-            .any(|r| now.get(r.clone()) != self.old.get(r.clone()))
-        {
+        if content(&now) != content(&self.old) {
             return Ok(false);
         }
         let name = sibling(path, "-journal");

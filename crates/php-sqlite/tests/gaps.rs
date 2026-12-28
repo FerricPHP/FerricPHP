@@ -125,6 +125,7 @@ gaps! {
     pragma_effects,
     pragma_effects_engine,
     vacuum_page_size,
+    collation_page_size,
 
     // The classes of PHP.
     exception_codes,
