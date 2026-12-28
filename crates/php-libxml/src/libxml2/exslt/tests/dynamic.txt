@@ -1,0 +1,122 @@
+dyn:evaluate('1 + 1')
+  = <o>number: 2</o>
+dyn:evaluate('v')
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v></o>
+dyn:evaluate('v[1]')
+  = <o>node-set: <v xmlns:n="urn:n">3</v></o>
+dyn:evaluate('//i')
+  = <o>node-set: <i xmlns:n="urn:n">1</i><i xmlns:n="urn:n">x</i></o>
+dyn:evaluate('(')
+  = <o>node-set: </o>
+    ! Invalid expression
+    ! dyn:evaluate() : unable to evaluate expression '('
+dyn:evaluate('')
+  = <o>node-set: </o>
+dyn:evaluate(3)
+  = <o>number: 3</o>
+dyn:evaluate(v)
+  = <o>number: 3</o>
+dyn:evaluate(nosuch)
+  = <o>node-set: </o>
+dyn:evaluate()
+  = false
+    ! dyn:evalute() : invalid number of args 0
+    ! Failed to evaluate the expression of variable 'v'.
+dyn:evaluate('1', '2')
+  = false
+    ! dyn:evalute() : invalid number of args 2
+    ! Failed to evaluate the expression of variable 'v'.
+dyn:evaluate('position()')
+  = <o>number: 1</o>
+dyn:evaluate('last()')
+  = <o>number: 1</o>
+dyn:evaluate('current()')
+  = <o>node-set: <r xmlns:n="urn:n"><v>3</v><v>10</v><v>-2</v><v>10</v><v>2.5</v><s>b</s><s>a</s><s>b</s><bad>x</bad><e/><n:q a="1">1<k>2</k></n:q><mix><i>1</i><i>x</i></mix><inf>1e400</inf><dur>P1D</dur><dur>PT12H</dur><dur>-P2D</dur><mdur>P1M</mdur></r></o>
+dyn:evaluate('dyn:evaluate("2")')
+  = <o>number: 2</o>
+dyn:evaluate('my:x')
+  = <o>node-set: </o>
+dyn:evaluate('string(.)')
+  = <o>string: 310-2102.5babx121x1e400P1DPT12H-P2DP1M</o>
+dyn:evaluate('true()')
+  = <o>boolean: true</o>
+dyn:evaluate('math:max(v)')
+  = <o>number: 10</o>
+dyn:evaluate(' ')
+  = <o>node-set: </o>
+    ! Invalid expression
+    ! dyn:evaluate() : unable to evaluate expression ' '
+dyn:map(v, '. * 2')
+  = <o>node-set: <exsl:number xmlns:exsl="http://exslt.org/common">6</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">20</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">-4</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">20</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">5</exsl:number></o>
+dyn:map(v, 'string(.)')
+  = <o>node-set: <exsl:string xmlns:exsl="http://exslt.org/common">3</exsl:string><exsl:string xmlns:exsl="http://exslt.org/common">10</exsl:string><exsl:string xmlns:exsl="http://exslt.org/common">-2</exsl:string><exsl:string xmlns:exsl="http://exslt.org/common">10</exsl:string><exsl:string xmlns:exsl="http://exslt.org/common">2.5</exsl:string></o>
+dyn:map(v, '. > 3')
+  = <o>node-set: <exsl:boolean xmlns:exsl="http://exslt.org/common"></exsl:boolean><exsl:boolean xmlns:exsl="http://exslt.org/common">true</exsl:boolean><exsl:boolean xmlns:exsl="http://exslt.org/common"></exsl:boolean><exsl:boolean xmlns:exsl="http://exslt.org/common">true</exsl:boolean><exsl:boolean xmlns:exsl="http://exslt.org/common"></exsl:boolean></o>
+dyn:map(//*, 'i')
+  = <o>node-set: <i xmlns:n="urn:n">1</i><i xmlns:n="urn:n">x</i></o>
+dyn:map(*, '@a')
+  = false
+    ! Attribute nodes must be added before any child nodes to an element.
+dyn:map(v, 'position()')
+  = <o>node-set: <exsl:number xmlns:exsl="http://exslt.org/common">1</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">2</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">3</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">4</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">5</exsl:number></o>
+dyn:map(v, 'last()')
+  = <o>node-set: <exsl:number xmlns:exsl="http://exslt.org/common">5</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">5</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">5</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">5</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">5</exsl:number></o>
+dyn:map(v, 'nosuch')
+  = <o>node-set: </o>
+dyn:map(nosuch, '.')
+  = <o>node-set: </o>
+dyn:map(v, '')
+  = <o>node-set: </o>
+dyn:map(v, '(')
+  = <o>node-set: </o>
+    ! Invalid expression
+dyn:map('a', '.')
+  = false
+    ! Invalid type
+    ! Failed to evaluate the expression of variable 'v'.
+dyn:map(v)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+dyn:map()
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+dyn:map(v, '.', 1)
+  = false
+    ! Invalid number of arguments
+    ! Failed to evaluate the expression of variable 'v'.
+dyn:map(v, 3)
+  = <o>node-set: <exsl:number xmlns:exsl="http://exslt.org/common">3</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">3</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">3</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">3</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">3</exsl:number></o>
+dyn:map(v, s)
+  = <o>node-set: </o>
+dyn:map(*, '.')
+  = <o>node-set: <v xmlns:n="urn:n">3</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s><bad xmlns:n="urn:n">x</bad><e xmlns:n="urn:n"/><n:q xmlns:n="urn:n" a="1">1<k>2</k></n:q><mix xmlns:n="urn:n"><i>1</i><i>x</i></mix><inf xmlns:n="urn:n">1e400</inf><dur xmlns:n="urn:n">P1D</dur><dur xmlns:n="urn:n">PT12H</dur><dur xmlns:n="urn:n">-P2D</dur><mdur xmlns:n="urn:n">P1M</mdur></o>
+dyn:map(v|s, 'following-sibling::*[1]')
+  = <o>node-set: <v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">-2</v><v xmlns:n="urn:n">10</v><v xmlns:n="urn:n">2.5</v><s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s><bad xmlns:n="urn:n">x</bad></o>
+dyn:map(v, '1 div 0')
+  = <o>node-set: <exsl:number xmlns:exsl="http://exslt.org/common">Infinity</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">Infinity</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">Infinity</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">Infinity</exsl:number><exsl:number xmlns:exsl="http://exslt.org/common">Infinity</exsl:number></o>
+dyn:map(v, 'current()')
+  = <o>node-set: <r xmlns:n="urn:n"><v>3</v><v>10</v><v>-2</v><v>10</v><v>2.5</v><s>b</s><s>a</s><s>b</s><bad>x</bad><e/><n:q a="1">1<k>2</k></n:q><mix><i>1</i><i>x</i></mix><inf>1e400</inf><dur>P1D</dur><dur>PT12H</dur><dur>-P2D</dur><mdur>P1M</mdur></r></o>
+dyn:map(v, '..')
+  = <o>node-set: <r xmlns:n="urn:n"><v>3</v><v>10</v><v>-2</v><v>10</v><v>2.5</v><s>b</s><s>a</s><s>b</s><bad>x</bad><e/><n:q a="1">1<k>2</k></n:q><mix><i>1</i><i>x</i></mix><inf>1e400</inf><dur>P1D</dur><dur>PT12H</dur><dur>-P2D</dur><mdur>P1M</mdur></r></o>
+dyn:map(/, '//i')
+  = <o>node-set: <i xmlns:n="urn:n">1</i><i xmlns:n="urn:n">x</i></o>
+dyn:map(v, "concat('x', .)")
+  = <o>node-set: <exsl:string xmlns:exsl="http://exslt.org/common">x3</exsl:string><exsl:string xmlns:exsl="http://exslt.org/common">x10</exsl:string><exsl:string xmlns:exsl="http://exslt.org/common">x-2</exsl:string><exsl:string xmlns:exsl="http://exslt.org/common">x10</exsl:string><exsl:string xmlns:exsl="http://exslt.org/common">x2.5</exsl:string></o>
+dyn:map(v, "dyn:map(/r/s, '.')")
+  = <o>node-set: <s xmlns:n="urn:n">b</s><s xmlns:n="urn:n">a</s><s xmlns:n="urn:n">b</s></o>
+count(dyn:map(v, "."))
+  = <o>number: 5</o>
+name(dyn:map(v, "1"))
+  = <o>string: exsl:number</o>
+sum(dyn:map(v, ". + 1"))
+  = <o>number: 28.5</o>
+dyn:map(v, ".")/..
+  = <o>node-set: <r xmlns:n="urn:n"><v>3</v><v>10</v><v>-2</v><v>10</v><v>2.5</v><s>b</s><s>a</s><s>b</s><bad>x</bad><e/><n:q a="1">1<k>2</k></n:q><mix><i>1</i><i>x</i></mix><inf>1e400</inf><dur>P1D</dur><dur>PT12H</dur><dur>-P2D</dur><mdur>P1M</mdur></r></o>
+dyn:map(v, "string(.)")/@*
+  = <o>node-set: </o>
+dyn:map(v, "string(.)")/following::node()
+  = <o>node-set: <exsl:string xmlns:exsl="http://exslt.org/common">10</exsl:string>10<exsl:string xmlns:exsl="http://exslt.org/common">-2</exsl:string>-2<exsl:string xmlns:exsl="http://exslt.org/common">10</exsl:string>10<exsl:string xmlns:exsl="http://exslt.org/common">2.5</exsl:string>2.5</o>
+dyn:evaluate('v')[2]
+  = <o>node-set: <v xmlns:n="urn:n">10</v></o>
