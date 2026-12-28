@@ -1,88 +1,75 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `xmlTextWriter` over Rust output sinks.
+//! `xmlTextWriter` over Rust output sinks — calls the in-tree pure-Rust
+//! [`XmlTextWriter`] directly without C-ABI round-trips.
 
-use std::ffi::{c_int, CString};
+use std::cell::RefCell;
 use std::io::Write;
-use std::ptr::NonNull;
 
 use super::io::output_buffer_from_writer;
-use super::{c_string, ensure_init, guard};
+use super::{ensure_init, guard};
 use crate::ffi;
+use crate::libxml2::xml::writer::XmlTextWriter;
 
-/// An owned `xmlTextWriter`. Dropping it flushes and closes the output
-/// (`xmlFreeTextWriter`).
-pub struct TextWriter {
-    ptr: NonNull<ffi::xmlTextWriter>,
-}
-
-impl std::fmt::Debug for TextWriter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TextWriter")
-            .field("ptr", &self.ptr)
-            .finish()
+/// Truncates a PHP byte string at its first NUL byte, matching C-string
+/// semantics.
+fn until_nul(bytes: &[u8]) -> &[u8] {
+    match bytes.iter().position(|&b| b == 0) {
+        Some(i) => &bytes[..i],
+        None => bytes,
     }
 }
 
-fn opt_c(v: Option<&[u8]>) -> Option<CString> {
-    v.map(c_string)
-}
-
-fn ptr_of(v: Option<&CString>) -> *const u8 {
-    v.map_or(std::ptr::null(), |c| c.as_ptr().cast())
+/// An owned `XmlTextWriter`. Dropping it flushes the underlying output buffer.
+#[derive(Debug)]
+pub struct TextWriter {
+    inner: RefCell<XmlTextWriter>,
 }
 
 impl TextWriter {
-    /// A writer whose output goes to `sink` (closed when the writer is
-    /// dropped).
+    /// A writer whose output goes to `sink` (flushed when the writer is dropped).
     pub fn to_sink(sink: Box<dyn Write>) -> Option<Self> {
         ensure_init();
         let out = output_buffer_from_writer(sink, std::ptr::null_mut());
         if out.is_null() {
             return None;
         }
-        // SAFETY: `out` is a fresh output buffer; on success the writer owns
-        // it, on failure we close it ourselves.
-        unsafe {
-            let w = ffi::xmlNewTextWriter(out);
-            if let Some(ptr) = NonNull::new(w) {
-                Some(Self { ptr })
-            } else {
-                ffi::xmlOutputBufferClose(out);
-                guard::resume();
-                None
-            }
+        if let Some(w) = XmlTextWriter::from_output(out.cast()) {
+            Some(Self {
+                inner: RefCell::new(w),
+            })
+        } else {
+            // SAFETY: `out` is a fresh output buffer that was not adopted.
+            unsafe { ffi::xmlOutputBufferClose(out) };
+            guard::resume();
+            None
         }
     }
 
-    /// `xmlNewTextWriterFilename(uri, 0)`: libxml2 opens the target
-    /// through the installed output factory (stream hooks or plain files).
+    /// Opens a URI through the installed output factory (stream hooks or plain files).
     pub fn to_uri(uri: &[u8]) -> Option<Self> {
         ensure_init();
-        let c = c_string(uri);
-        // SAFETY: c is a valid C string; the writer is owned on success.
-        let w = unsafe { ffi::xmlNewTextWriterFilename(c.as_ptr(), 0) };
+        let w = XmlTextWriter::from_filename(until_nul(uri), 0);
         guard::resume();
-        NonNull::new(w).map(|ptr| Self { ptr })
+        w.map(|w| Self {
+            inner: RefCell::new(w),
+        })
     }
 
-    fn call(&self, f: impl FnOnce(*mut ffi::xmlTextWriter) -> c_int) -> i32 {
-        let r = f(self.ptr.as_ptr());
+    fn call(&self, f: impl FnOnce(&mut XmlTextWriter) -> i32) -> i32 {
+        let r = f(&mut self.inner.borrow_mut());
         guard::resume();
         r
     }
 
     /// `xmlTextWriterSetIndent`.
     pub fn set_indent(&self, indent: bool) -> i32 {
-        // SAFETY: the writer is live.
-        self.call(|w| unsafe { ffi::xmlTextWriterSetIndent(w, c_int::from(indent)) })
+        self.call(|w| w.set_indent(indent))
     }
 
     /// `xmlTextWriterSetIndentString`.
     pub fn set_indent_string(&self, s: &[u8]) -> i32 {
-        let c = c_string(s);
-        // SAFETY: live writer, valid C string.
-        self.call(|w| unsafe { ffi::xmlTextWriterSetIndentString(w, c.as_ptr().cast()) })
+        self.call(|w| w.set_indent_string(until_nul(s)))
     }
 
     /// `xmlTextWriterStartDocument(version, encoding, standalone)`.
@@ -92,74 +79,60 @@ impl TextWriter {
         encoding: Option<&[u8]>,
         standalone: Option<&[u8]>,
     ) -> i32 {
-        let (v, e, s) = (opt_c(version), opt_c(encoding), opt_c(standalone));
-        // SAFETY: live writer, NULL or valid C strings.
-        self.call(|w| unsafe {
-            ffi::xmlTextWriterStartDocument(
-                w,
-                ptr_of(v.as_ref()).cast(),
-                ptr_of(e.as_ref()).cast(),
-                ptr_of(s.as_ref()).cast(),
+        self.call(|w| {
+            w.start_document(
+                version.map(until_nul),
+                encoding.map(until_nul),
+                standalone.map(until_nul),
             )
         })
     }
 
     /// One-string-argument operations.
     pub fn op1(&self, op: Op1, arg: &[u8]) -> i32 {
-        let c = c_string(arg);
-        let p = c.as_ptr().cast::<u8>();
-        // SAFETY: live writer, valid C string.
-        self.call(|w| unsafe {
-            match op {
-                Op1::StartElement => ffi::xmlTextWriterStartElement(w, p),
-                Op1::StartAttribute => ffi::xmlTextWriterStartAttribute(w, p),
-                Op1::StartPi => ffi::xmlTextWriterStartPI(w, p),
-                Op1::WriteCData => ffi::xmlTextWriterWriteCDATA(w, p),
-                Op1::WriteRaw => ffi::xmlTextWriterWriteRaw(w, p),
-                Op1::WriteString => ffi::xmlTextWriterWriteString(w, p),
-                Op1::WriteComment => ffi::xmlTextWriterWriteComment(w, p),
-                Op1::StartDtdElement => ffi::xmlTextWriterStartDTDElement(w, p),
-                Op1::StartDtdAttlist => ffi::xmlTextWriterStartDTDAttlist(w, p),
-            }
+        let a = until_nul(arg);
+        self.call(|w| match op {
+            Op1::StartElement => w.start_element(a),
+            Op1::StartAttribute => w.start_attribute(a),
+            Op1::StartPi => w.start_pi(a),
+            Op1::WriteCData => w.write_cdata(Some(a)),
+            Op1::WriteRaw => w.write_raw_bytes(a),
+            Op1::WriteString => w.write_string(a),
+            Op1::WriteComment => w.write_comment(a),
+            Op1::StartDtdElement => w.start_dtd_element(a),
+            Op1::StartDtdAttlist => w.start_dtd_attlist(a),
         })
     }
 
     /// Two-string-argument operations.
     pub fn op2(&self, op: Op2, a: &[u8], b: &[u8]) -> i32 {
-        let (ca, cb) = (c_string(a), c_string(b));
-        let (pa, pb) = (ca.as_ptr().cast::<u8>(), cb.as_ptr().cast::<u8>());
-        // SAFETY: live writer, valid C strings.
-        self.call(|w| unsafe {
-            match op {
-                Op2::WriteAttribute => ffi::xmlTextWriterWriteAttribute(w, pa, pb),
-                Op2::WriteElement => ffi::xmlTextWriterWriteElement(w, pa, pb),
-                Op2::WritePi => ffi::xmlTextWriterWritePI(w, pa, pb),
-                Op2::WriteDtdElement => ffi::xmlTextWriterWriteDTDElement(w, pa, pb),
-                Op2::WriteDtdAttlist => ffi::xmlTextWriterWriteDTDAttlist(w, pa, pb),
-            }
+        let (a, b) = (until_nul(a), until_nul(b));
+        self.call(|w| match op {
+            Op2::WriteAttribute => w.write_attribute(a, b),
+            Op2::WriteElement => w.write_element(a, Some(b)),
+            Op2::WritePi => w.write_pi(a, Some(b)),
+            Op2::WriteDtdElement => w.write_dtd_element(a, b),
+            Op2::WriteDtdAttlist => w.write_dtd_attlist(a, b),
         })
     }
 
     /// Argument-less operations.
     pub fn op0(&self, op: Op0) -> i32 {
-        // SAFETY: live writer.
-        self.call(|w| unsafe {
-            match op {
-                Op0::EndDocument => ffi::xmlTextWriterEndDocument(w),
-                Op0::EndElement => ffi::xmlTextWriterEndElement(w),
-                Op0::FullEndElement => ffi::xmlTextWriterFullEndElement(w),
-                Op0::EndAttribute => ffi::xmlTextWriterEndAttribute(w),
-                Op0::EndPi => ffi::xmlTextWriterEndPI(w),
-                Op0::StartCData => ffi::xmlTextWriterStartCDATA(w),
-                Op0::EndCData => ffi::xmlTextWriterEndCDATA(w),
-                Op0::StartComment => ffi::xmlTextWriterStartComment(w),
-                Op0::EndComment => ffi::xmlTextWriterEndComment(w),
-                Op0::EndDtd => ffi::xmlTextWriterEndDTD(w),
-                Op0::EndDtdElement => ffi::xmlTextWriterEndDTDElement(w),
-                Op0::EndDtdAttlist => ffi::xmlTextWriterEndDTDAttlist(w),
-                Op0::EndDtdEntity => ffi::xmlTextWriterEndDTDEntity(w),
-                Op0::Flush => ffi::xmlTextWriterFlush(w),
-            }
+        self.call(|w| match op {
+            Op0::EndDocument => w.end_document(),
+            Op0::EndElement => w.end_element(),
+            Op0::FullEndElement => w.full_end_element(),
+            Op0::EndAttribute => w.end_attribute(),
+            Op0::EndPi => w.end_pi(),
+            Op0::StartCData => w.start_cdata(),
+            Op0::EndCData => w.end_cdata(),
+            Op0::StartComment => w.start_comment(),
+            Op0::EndComment => w.end_comment(),
+            Op0::EndDtd => w.end_dtd(),
+            Op0::EndDtdElement => w.end_dtd_element(),
+            Op0::EndDtdAttlist => w.end_dtd_attlist(),
+            Op0::EndDtdEntity => w.end_dtd_entity(),
+            Op0::Flush => w.flush(),
         })
     }
 
@@ -171,18 +144,12 @@ impl TextWriter {
         name: &[u8],
         uri: Option<&[u8]>,
     ) -> i32 {
-        let (p, n, u) = (opt_c(prefix), c_string(name), opt_c(uri));
-        // SAFETY: live writer, NULL or valid C strings.
-        self.call(|w| unsafe {
-            let (pp, np, up) = (
-                ptr_of(p.as_ref()),
-                n.as_ptr().cast::<u8>(),
-                ptr_of(u.as_ref()),
-            );
+        let (p, n, u) = (prefix.map(until_nul), until_nul(name), uri.map(until_nul));
+        self.call(|w| {
             if attribute {
-                ffi::xmlTextWriterStartAttributeNS(w, pp, np, up)
+                w.start_attribute_ns(p, n, u)
             } else {
-                ffi::xmlTextWriterStartElementNS(w, pp, np, up)
+                w.start_element_ns(p, n, u)
             }
         })
     }
@@ -196,30 +163,24 @@ impl TextWriter {
         uri: Option<&[u8]>,
         content: &[u8],
     ) -> i32 {
-        let (p, n, u, c) = (opt_c(prefix), c_string(name), opt_c(uri), c_string(content));
-        // SAFETY: live writer, NULL or valid C strings.
-        self.call(|w| unsafe {
-            let (pp, np, up, cp) = (
-                ptr_of(p.as_ref()),
-                n.as_ptr().cast::<u8>(),
-                ptr_of(u.as_ref()),
-                c.as_ptr().cast::<u8>(),
-            );
+        let (p, n, u, c) = (
+            prefix.map(until_nul),
+            until_nul(name),
+            uri.map(until_nul),
+            until_nul(content),
+        );
+        self.call(|w| {
             if attribute {
-                ffi::xmlTextWriterWriteAttributeNS(w, pp, np, up, cp)
+                w.write_attribute_ns(p, n, u, c)
             } else {
-                ffi::xmlTextWriterWriteElementNS(w, pp, np, up, cp)
+                w.write_element_ns(p, n, u, Some(c))
             }
         })
     }
 
     /// `xmlTextWriterStartDTD`.
     pub fn start_dtd(&self, name: &[u8], pubid: Option<&[u8]>, sysid: Option<&[u8]>) -> i32 {
-        let (n, p, s) = (c_string(name), opt_c(pubid), opt_c(sysid));
-        // SAFETY: live writer, NULL or valid C strings.
-        self.call(|w| unsafe {
-            ffi::xmlTextWriterStartDTD(w, n.as_ptr().cast(), ptr_of(p.as_ref()), ptr_of(s.as_ref()))
-        })
+        self.call(|w| w.start_dtd(until_nul(name), pubid.map(until_nul), sysid.map(until_nul)))
     }
 
     /// `xmlTextWriterWriteDTD`.
@@ -230,47 +191,31 @@ impl TextWriter {
         sysid: Option<&[u8]>,
         subset: Option<&[u8]>,
     ) -> i32 {
-        let (n, p, s, sub) = (c_string(name), opt_c(pubid), opt_c(sysid), opt_c(subset));
-        // SAFETY: live writer, NULL or valid C strings.
-        self.call(|w| unsafe {
-            ffi::xmlTextWriterWriteDTD(
-                w,
-                n.as_ptr().cast(),
-                ptr_of(p.as_ref()),
-                ptr_of(s.as_ref()),
-                ptr_of(sub.as_ref()),
+        self.call(|w| {
+            w.write_dtd(
+                until_nul(name),
+                pubid.map(until_nul),
+                sysid.map(until_nul),
+                subset.map(until_nul),
             )
         })
     }
 
     /// `xmlTextWriterStartDTDEntity`.
     pub fn start_dtd_entity(&self, parameter: bool, name: &[u8]) -> i32 {
-        let n = c_string(name);
-        // SAFETY: live writer, valid C string.
-        self.call(|w| unsafe {
-            ffi::xmlTextWriterStartDTDEntity(w, c_int::from(parameter), n.as_ptr().cast())
-        })
+        self.call(|w| w.start_dtd_entity(parameter, until_nul(name)))
     }
 
     /// `xmlTextWriterWriteDTDEntity`.
     pub fn write_dtd_entity(&self, entity: &DtdEntity<'_>) -> i32 {
-        let n = c_string(entity.name);
-        let (p, s, nd) = (
-            opt_c(entity.public_id),
-            opt_c(entity.system_id),
-            opt_c(entity.ndata),
-        );
-        let c = c_string(entity.content);
-        // SAFETY: live writer, NULL or valid C strings.
-        self.call(|w| unsafe {
-            ffi::xmlTextWriterWriteDTDEntity(
-                w,
-                c_int::from(entity.parameter),
-                n.as_ptr().cast(),
-                ptr_of(p.as_ref()),
-                ptr_of(s.as_ref()),
-                ptr_of(nd.as_ref()),
-                c.as_ptr().cast(),
+        self.call(|w| {
+            w.write_dtd_entity(
+                entity.parameter,
+                until_nul(entity.name),
+                entity.public_id.map(until_nul),
+                entity.system_id.map(until_nul),
+                entity.ndata.map(until_nul),
+                Some(until_nul(entity.content)),
             )
         })
     }
@@ -278,9 +223,7 @@ impl TextWriter {
 
 impl Drop for TextWriter {
     fn drop(&mut self) {
-        // SAFETY: we own the writer; this also flushes and closes its
-        // output buffer (dropping the Rust sink).
-        unsafe { ffi::xmlFreeTextWriter(self.ptr.as_ptr()) };
+        self.inner.borrow_mut().flush();
         guard::resume();
     }
 }

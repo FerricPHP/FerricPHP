@@ -93,7 +93,6 @@ use std::os::raw::{c_char, c_int};
 
 
 use crate::libxml2::abi::structs::*;
-use crate::libxml2::abi::types::*;
 use crate::libxml2::xml::io;
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -146,9 +145,20 @@ pub struct XmlTextWriter {
     dtd_bare: bool,
 }
 
+impl Drop for XmlTextWriter {
+    fn drop(&mut self) {
+        if !self.output.is_null() {
+            io::output_buffer_flush(self.output);
+        }
+    }
+}
+
 impl XmlTextWriter {
-    fn new(output: *mut _xmlOutputBuffer) -> *mut Self {
-        Box::into_raw(Box::new(XmlTextWriter {
+    pub(crate) fn from_output(output: *mut _xmlOutputBuffer) -> Option<Self> {
+        if output.is_null() {
+            return None;
+        }
+        Some(XmlTextWriter {
             output,
             indent: 0,
             // UPSTREAM-PARITY (R-000154): default indent string is a single space.
@@ -164,7 +174,83 @@ impl XmlTextWriter {
             pending_ns: Vec::new(),
             dtd_depth: 0,
             dtd_bare: false,
-        }))
+        })
+    }
+
+    pub(crate) fn from_filename(uri: &[u8], compression: c_int) -> Option<Self> {
+        let c_uri = std::ffi::CString::new(uri).ok()?;
+        let out =
+            io::output_buffer_create_filename_routed(c_uri.as_ptr(), ptr::null_mut(), compression);
+        Self::from_output(out)
+    }
+
+    pub(crate) fn set_indent(&mut self, indent: bool) -> c_int {
+        self.indent = c_int::from(indent);
+        0
+    }
+
+    pub(crate) fn set_indent_string(&mut self, s: &[u8]) -> c_int {
+        self.indent_string = s.to_vec();
+        0
+    }
+
+    pub(crate) fn flush(&mut self) -> c_int {
+        if self.output.is_null() {
+            return -1;
+        }
+        io::output_buffer_flush(self.output)
+    }
+
+    pub(crate) fn start_document(
+        &mut self,
+        version: Option<&[u8]>,
+        encoding: Option<&[u8]>,
+        standalone: Option<&[u8]>,
+    ) -> c_int {
+        let ver = version.unwrap_or(b"1.0");
+        let mut sum: c_int = 0;
+        sum += self.write_slice(b"<?xml version=");
+        sum += self.write_byte(self.qchar);
+        sum += self.write_bytes(ver);
+        sum += self.write_byte(self.qchar);
+
+        if let Some(enc) = encoding {
+            if self.output.is_null() {
+                return -1;
+            }
+            let Ok(c_enc) = std::ffi::CString::new(enc) else {
+                return -1;
+            };
+            let handler =
+                crate::libxml2::xml::encoding::xmlFindCharEncodingHandler(c_enc.as_ptr());
+            if handler.is_null() {
+                return -1;
+            }
+            unsafe {
+                let ob = &mut *self.output;
+                ob.encoder = handler as *mut c_void;
+                if ob.conv.is_null() {
+                    ob.conv = io::buf_create(4000) as *mut c_void;
+                }
+            }
+            io::output_buffer_reset_bom(self.output);
+            sum += self.write_slice(b" encoding=");
+            sum += self.write_byte(self.qchar);
+            sum += self.write_bytes(enc);
+            sum += self.write_byte(self.qchar);
+            self.encoder_active = true;
+        }
+
+        if let Some(sa) = standalone {
+            sum += self.write_slice(b" standalone=");
+            sum += self.write_byte(self.qchar);
+            sum += self.write_bytes(sa);
+            sum += self.write_byte(self.qchar);
+        }
+
+        sum += self.write_slice(b"?>\n");
+        self.state = WriterState::None;
+        sum
     }
 
     fn write_slice(&mut self, slice: &[u8]) -> c_int {
@@ -298,7 +384,7 @@ impl XmlTextWriter {
         }
     }
 
-    fn end_document(&mut self) -> c_int {
+    pub(crate) fn end_document(&mut self) -> c_int {
         let mut sum: c_int = 0;
         while self.depth > 0 {
             sum += self.end_element();
@@ -313,7 +399,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn start_element(&mut self, name: &[u8]) -> c_int {
+    pub(crate) fn start_element(&mut self, name: &[u8]) -> c_int {
         let (closed, cnt) = self.close_start_tag();
         let mut sum = cnt;
         if closed && self.indent != 0 {
@@ -329,7 +415,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn start_element_ns(
+    pub(crate) fn start_element_ns(
         &mut self,
         prefix: Option<&[u8]>,
         name: &[u8],
@@ -367,7 +453,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn end_element(&mut self) -> c_int {
+    pub(crate) fn end_element(&mut self) -> c_int {
         if self.depth <= 0 {
             return -1;
         }
@@ -396,7 +482,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn full_end_element(&mut self) -> c_int {
+    pub(crate) fn full_end_element(&mut self) -> c_int {
         if self.depth <= 0 {
             return -1;
         }
@@ -424,7 +510,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn write_element(&mut self, name: &[u8], content: Option<&[u8]>) -> c_int {
+    pub(crate) fn write_element(&mut self, name: &[u8], content: Option<&[u8]>) -> c_int {
         if self.start_element(name) == -1 {
             return -1;
         }
@@ -436,7 +522,7 @@ impl XmlTextWriter {
         self.end_element()
     }
 
-    fn write_element_ns(
+    pub(crate) fn write_element_ns(
         &mut self,
         prefix: Option<&[u8]>,
         name: &[u8],
@@ -454,7 +540,7 @@ impl XmlTextWriter {
         self.end_element()
     }
 
-    fn start_attribute(&mut self, name: &[u8]) -> c_int {
+    pub(crate) fn start_attribute(&mut self, name: &[u8]) -> c_int {
         if !self.in_start_tag {
             return -1;
         }
@@ -467,7 +553,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn start_attribute_ns(
+    pub(crate) fn start_attribute_ns(
         &mut self,
         prefix: Option<&[u8]>,
         name: &[u8],
@@ -494,7 +580,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn end_attribute(&mut self) -> c_int {
+    pub(crate) fn end_attribute(&mut self) -> c_int {
         if self.state != WriterState::Attribute {
             return -1;
         }
@@ -503,7 +589,7 @@ impl XmlTextWriter {
         1
     }
 
-    fn write_attribute(&mut self, name: &[u8], content: &[u8]) -> c_int {
+    pub(crate) fn write_attribute(&mut self, name: &[u8], content: &[u8]) -> c_int {
         if !self.in_start_tag {
             return -1;
         }
@@ -518,7 +604,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn write_attribute_ns(
+    pub(crate) fn write_attribute_ns(
         &mut self,
         prefix: Option<&[u8]>,
         name: &[u8],
@@ -548,7 +634,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn write_string(&mut self, content: &[u8]) -> c_int {
+    pub(crate) fn write_string(&mut self, content: &[u8]) -> c_int {
         match self.state {
             WriterState::Attribute => self.write_attr_escaped(content),
             WriterState::Element => {
@@ -578,7 +664,7 @@ impl XmlTextWriter {
         }
     }
 
-    fn write_raw_bytes(&mut self, content: &[u8]) -> c_int {
+    pub(crate) fn write_raw_bytes(&mut self, content: &[u8]) -> c_int {
         let mut sum: c_int = 0;
         match self.state {
             WriterState::Element => {
@@ -618,14 +704,14 @@ impl XmlTextWriter {
         sum
     }
 
-    fn start_cdata(&mut self) -> c_int {
+    pub(crate) fn start_cdata(&mut self) -> c_int {
         let (_, cnt) = self.close_start_tag();
         let sum = cnt + self.write_slice(b"<![CDATA[");
         self.state = WriterState::CData;
         sum
     }
 
-    fn end_cdata(&mut self) -> c_int {
+    pub(crate) fn end_cdata(&mut self) -> c_int {
         if self.state != WriterState::CData {
             return -1;
         }
@@ -634,7 +720,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn write_cdata(&mut self, content: Option<&[u8]>) -> c_int {
+    pub(crate) fn write_cdata(&mut self, content: Option<&[u8]>) -> c_int {
         let mut sum = self.start_cdata();
         if sum == -1 {
             return -1;
@@ -653,7 +739,7 @@ impl XmlTextWriter {
         sum + ret3
     }
 
-    fn start_comment(&mut self) -> c_int {
+    pub(crate) fn start_comment(&mut self) -> c_int {
         let (closed, cnt) = self.close_start_tag();
         let mut sum = cnt;
         if closed && self.indent != 0 {
@@ -665,7 +751,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn end_comment(&mut self) -> c_int {
+    pub(crate) fn end_comment(&mut self) -> c_int {
         if self.state != WriterState::Comment {
             return -1;
         }
@@ -677,7 +763,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn write_comment(&mut self, content: &[u8]) -> c_int {
+    pub(crate) fn write_comment(&mut self, content: &[u8]) -> c_int {
         let ret = self.start_comment();
         if ret < 0 {
             return -1;
@@ -693,7 +779,7 @@ impl XmlTextWriter {
         ret + ret2 + ret3
     }
 
-    fn start_pi(&mut self, target: &[u8]) -> c_int {
+    pub(crate) fn start_pi(&mut self, target: &[u8]) -> c_int {
         if target.is_empty() {
             return -1;
         }
@@ -705,7 +791,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn end_pi(&mut self) -> c_int {
+    pub(crate) fn end_pi(&mut self) -> c_int {
         if self.state != WriterState::PI {
             return -1;
         }
@@ -717,7 +803,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn write_pi(&mut self, target: &[u8], content: Option<&[u8]>) -> c_int {
+    pub(crate) fn write_pi(&mut self, target: &[u8], content: Option<&[u8]>) -> c_int {
         let mut sum = self.start_pi(target);
         if sum == -1 {
             return -1;
@@ -736,7 +822,7 @@ impl XmlTextWriter {
         sum + ret3
     }
 
-    fn start_dtd(&mut self, name: &[u8], pubid: Option<&[u8]>, sysid: Option<&[u8]>) -> c_int {
+    pub(crate) fn start_dtd(&mut self, name: &[u8], pubid: Option<&[u8]>, sysid: Option<&[u8]>) -> c_int {
         if name.is_empty() || self.depth > 0 {
             return -1;
         }
@@ -770,7 +856,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn end_dtd(&mut self) -> c_int {
+    pub(crate) fn end_dtd(&mut self) -> c_int {
         if self.state != WriterState::DTD && self.state != WriterState::DTDText {
             return -1;
         }
@@ -786,7 +872,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn write_dtd(
+    pub(crate) fn write_dtd(
         &mut self,
         name: &[u8],
         pubid: Option<&[u8]>,
@@ -811,7 +897,7 @@ impl XmlTextWriter {
         sum + ret3
     }
 
-    fn start_dtd_element(&mut self, name: &[u8]) -> c_int {
+    pub(crate) fn start_dtd_element(&mut self, name: &[u8]) -> c_int {
         if name.is_empty() || !self.dtd_child_begin() {
             return -1;
         }
@@ -826,7 +912,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn end_dtd_element(&mut self) -> c_int {
+    pub(crate) fn end_dtd_element(&mut self) -> c_int {
         if self.state != WriterState::DTDElem && self.state != WriterState::DTDElemText {
             return -1;
         }
@@ -844,7 +930,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn write_dtd_element(&mut self, name: &[u8], content: &[u8]) -> c_int {
+    pub(crate) fn write_dtd_element(&mut self, name: &[u8], content: &[u8]) -> c_int {
         let ret = self.start_dtd_element(name);
         if ret == -1 {
             return -1;
@@ -860,7 +946,7 @@ impl XmlTextWriter {
         ret + ret2 + ret3
     }
 
-    fn start_dtd_entity(&mut self, pe: bool, name: &[u8]) -> c_int {
+    pub(crate) fn start_dtd_entity(&mut self, pe: bool, name: &[u8]) -> c_int {
         if name.is_empty() || !self.dtd_child_begin() {
             return -1;
         }
@@ -879,7 +965,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn end_dtd_entity(&mut self) -> c_int {
+    pub(crate) fn end_dtd_entity(&mut self) -> c_int {
         let mut sum: c_int = 0;
         if self.state == WriterState::DTDEntityText {
             sum += self.write_byte(self.qchar);
@@ -939,7 +1025,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn write_dtd_entity(
+    pub(crate) fn write_dtd_entity(
         &mut self,
         pe: bool,
         name: &[u8],
@@ -987,7 +1073,7 @@ impl XmlTextWriter {
         ret + ret2 + ret3
     }
 
-    fn start_dtd_attlist(&mut self, name: &[u8]) -> c_int {
+    pub(crate) fn start_dtd_attlist(&mut self, name: &[u8]) -> c_int {
         if name.is_empty() || !self.dtd_child_begin() {
             return -1;
         }
@@ -1002,7 +1088,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn end_dtd_attlist(&mut self) -> c_int {
+    pub(crate) fn end_dtd_attlist(&mut self) -> c_int {
         if self.state != WriterState::DTDAttr && self.state != WriterState::DTDAttrText {
             return -1;
         }
@@ -1020,7 +1106,7 @@ impl XmlTextWriter {
         sum
     }
 
-    fn write_dtd_attlist(&mut self, name: &[u8], content: &[u8]) -> c_int {
+    pub(crate) fn write_dtd_attlist(&mut self, name: &[u8], content: &[u8]) -> c_int {
         let ret = self.start_dtd_attlist(name);
         if ret == -1 {
             return -1;
@@ -1053,1480 +1139,286 @@ fn encode_special_chars(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Read an optional NUL-terminated C string into a byte slice (without NUL).
-///
-/// # SAFETY
-///
-/// - `s` must be NULL or a valid pointer to a null-terminated string.
-unsafe fn opt_c_bytes<'a>(s: *const u8) -> Option<&'a [u8]> {
-    if s.is_null() {
-        None
-    } else {
-        Some(unsafe { std::ffi::CStr::from_ptr(s as *const c_char).to_bytes() })
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// C-ABI entry points (thin FFI shims over safe XmlTextWriter methods)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeTextWriter(writer: *mut XmlTextWriter) {
-    if writer.is_null() {
-        return;
-    }
-    let w = unsafe { Box::from_raw(writer) };
-    if !w.output.is_null() {
-        io::output_buffer_flush(w.output);
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewTextWriter(out: *mut _xmlOutputBuffer) -> *mut XmlTextWriter {
-    if out.is_null() {
-        return ptr::null_mut();
-    }
-    XmlTextWriter::new(out)
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewTextWriterFilename(
-    uri: *const c_char,
-    compression: c_int,
-) -> *mut XmlTextWriter {
-    if uri.is_null() {
-        return ptr::null_mut();
-    }
-    let out = io::output_buffer_create_filename_routed(uri, ptr::null_mut(), compression);
-    if out.is_null() {
-        return ptr::null_mut();
-    }
-    XmlTextWriter::new(out)
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartDocument(
-    writer: *mut XmlTextWriter,
-    version: *const c_char,
-    encoding: *const c_char,
-    standalone: *const c_char,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let w = unsafe { &mut *writer };
-    let (ver, enc_bytes, sa_bytes) = unsafe {
-        (
-            opt_c_bytes(version as *const u8).unwrap_or(b"1.0"),
-            opt_c_bytes(encoding as *const u8),
-            opt_c_bytes(standalone as *const u8),
-        )
-    };
-    let mut sum: c_int = 0;
-    sum += w.write_slice(b"<?xml version=");
-    sum += w.write_byte(w.qchar);
-    sum += w.write_bytes(ver);
-    sum += w.write_byte(w.qchar);
-
-    if let Some(enc) = enc_bytes {
-        if w.output.is_null() {
-            return -1;
-        }
-        let handler = crate::libxml2::xml::encoding::xmlFindCharEncodingHandler(encoding);
-        if handler.is_null() {
-            return -1;
-        }
-        unsafe {
-            let ob = &mut *w.output;
-            ob.encoder = handler as *mut c_void;
-            if ob.conv.is_null() {
-                ob.conv = io::buf_create(4000) as *mut c_void;
-            }
-        }
-        io::output_buffer_reset_bom(w.output);
-        sum += w.write_slice(b" encoding=");
-        sum += w.write_byte(w.qchar);
-        sum += w.write_bytes(enc);
-        sum += w.write_byte(w.qchar);
-        w.encoder_active = true;
-    }
-
-    if let Some(sa) = sa_bytes {
-        sum += w.write_slice(b" standalone=");
-        sum += w.write_byte(w.qchar);
-        sum += w.write_bytes(sa);
-        sum += w.write_byte(w.qchar);
-    }
-
-    sum += w.write_slice(b"?>\n");
-    w.state = WriterState::None;
-    sum
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndDocument(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (&mut *writer).end_document() }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartElement(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-) -> c_int {
-    let Some(name_b) = (unsafe { opt_c_bytes(name) }) else {
-        return -1;
-    };
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (&mut *writer).start_element(name_b) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndElement(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (&mut *writer).end_element() }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartElementNS(
-    writer: *mut XmlTextWriter,
-    prefix: *const xmlChar,
-    name: *const xmlChar,
-    namespaceURI: *const xmlChar,
-) -> c_int {
-    let Some(name_b) = (unsafe { opt_c_bytes(name) }) else {
-        return -1;
-    };
-    if writer.is_null() {
-        return -1;
-    }
-    let (prefix_b, ns_b) = unsafe { (opt_c_bytes(prefix), opt_c_bytes(namespaceURI)) };
-    unsafe { (&mut *writer).start_element_ns(prefix_b, name_b, ns_b) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteElement(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    let Some(name_b) = (unsafe { opt_c_bytes(name) }) else {
-        return -1;
-    };
-    if writer.is_null() {
-        return -1;
-    }
-    let content_b = unsafe { opt_c_bytes(content) };
-    unsafe { (&mut *writer).write_element(name_b, content_b) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteElementNS(
-    writer: *mut XmlTextWriter,
-    prefix: *const xmlChar,
-    name: *const xmlChar,
-    nsURI: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    let Some(name_b) = (unsafe { opt_c_bytes(name) }) else {
-        return -1;
-    };
-    if writer.is_null() {
-        return -1;
-    }
-    let (p, u, c) = unsafe { (opt_c_bytes(prefix), opt_c_bytes(nsURI), opt_c_bytes(content)) };
-    unsafe { (&mut *writer).write_element_ns(p, name_b, u, c) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterFullEndElement(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (&mut *writer).full_end_element() }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteAttribute(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let (Some(n), Some(c)) = (unsafe { (opt_c_bytes(name), opt_c_bytes(content)) }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).write_attribute(n, c) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteAttributeNS(
-    writer: *mut XmlTextWriter,
-    prefix: *const xmlChar,
-    name: *const xmlChar,
-    nsURI: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let (p, Some(n), u, Some(c)) = (unsafe {
-        (
-            opt_c_bytes(prefix),
-            opt_c_bytes(name),
-            opt_c_bytes(nsURI),
-            opt_c_bytes(content),
-        )
-    }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).write_attribute_ns(p, n, u, c) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartAttribute(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let Some(n) = (unsafe { opt_c_bytes(name) }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).start_attribute(n) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartAttributeNS(
-    writer: *mut XmlTextWriter,
-    prefix: *const xmlChar,
-    name: *const xmlChar,
-    nsURI: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let (p, Some(n), u) = (unsafe { (opt_c_bytes(prefix), opt_c_bytes(name), opt_c_bytes(nsURI)) })
-    else {
-        return -1;
-    };
-    unsafe { (&mut *writer).start_attribute_ns(p, n, u) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndAttribute(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (&mut *writer).end_attribute() }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteString(
-    writer: *mut XmlTextWriter,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let Some(c) = (unsafe { opt_c_bytes(content) }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).write_string(c) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteRaw(
-    writer: *mut XmlTextWriter,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let Some(c) = (unsafe { opt_c_bytes(content) }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).write_raw_bytes(c) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteCDATA(
-    writer: *mut XmlTextWriter,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let c = unsafe { opt_c_bytes(content) };
-    unsafe { (&mut *writer).write_cdata(c) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartCDATA(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (&mut *writer).start_cdata() }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndCDATA(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (&mut *writer).end_cdata() }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteComment(
-    writer: *mut XmlTextWriter,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let Some(c) = (unsafe { opt_c_bytes(content) }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).write_comment(c) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartComment(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (&mut *writer).start_comment() }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndComment(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (&mut *writer).end_comment() }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWritePI(
-    writer: *mut XmlTextWriter,
-    target: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let (Some(t), c) = (unsafe { (opt_c_bytes(target), opt_c_bytes(content)) }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).write_pi(t, c) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartPI(
-    writer: *mut XmlTextWriter,
-    target: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let Some(t) = (unsafe { opt_c_bytes(target) }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).start_pi(t) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndPI(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (&mut *writer).end_pi() }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteDTD(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    pubid: *const xmlChar,
-    sysid: *const xmlChar,
-    subset: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let (Some(n), p, s, sub) = (unsafe {
-        (
-            opt_c_bytes(name),
-            opt_c_bytes(pubid),
-            opt_c_bytes(sysid),
-            opt_c_bytes(subset),
-        )
-    }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).write_dtd(n, p, s, sub) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteDTDElement(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let (Some(n), Some(c)) = (unsafe { (opt_c_bytes(name), opt_c_bytes(content)) }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).write_dtd_element(n, c) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteDTDEntity(
-    writer: *mut XmlTextWriter,
-    pe: c_int,
-    name: *const xmlChar,
-    pubid: *const xmlChar,
-    sysid: *const xmlChar,
-    ndataid: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let (Some(n), p, s, nd, c) = (unsafe {
-        (
-            opt_c_bytes(name),
-            opt_c_bytes(pubid),
-            opt_c_bytes(sysid),
-            opt_c_bytes(ndataid),
-            opt_c_bytes(content),
-        )
-    }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).write_dtd_entity(pe != 0, n, p, s, nd, c) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartDTD(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    pubid: *const xmlChar,
-    sysid: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let (Some(n), p, s) = (unsafe { (opt_c_bytes(name), opt_c_bytes(pubid), opt_c_bytes(sysid)) })
-    else {
-        return -1;
-    };
-    unsafe { (&mut *writer).start_dtd(n, p, s) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndDTD(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (&mut *writer).end_dtd() }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartDTDElement(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let Some(n) = (unsafe { opt_c_bytes(name) }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).start_dtd_element(n) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndDTDElement(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (&mut *writer).end_dtd_element() }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartDTDEntity(
-    writer: *mut XmlTextWriter,
-    pe: c_int,
-    name: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let Some(n) = (unsafe { opt_c_bytes(name) }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).start_dtd_entity(pe != 0, n) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndDTDEntity(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (&mut *writer).end_dtd_entity() }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterStartDTDAttlist(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let Some(n) = (unsafe { opt_c_bytes(name) }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).start_dtd_attlist(n) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterEndDTDAttlist(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (&mut *writer).end_dtd_attlist() }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterWriteDTDAttlist(
-    writer: *mut XmlTextWriter,
-    name: *const xmlChar,
-    content: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let (Some(n), Some(c)) = (unsafe { (opt_c_bytes(name), opt_c_bytes(content)) }) else {
-        return -1;
-    };
-    unsafe { (&mut *writer).write_dtd_attlist(n, c) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterFlush(writer: *mut XmlTextWriter) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let w = unsafe { &mut *writer };
-    if w.output.is_null() {
-        return -1;
-    }
-    io::output_buffer_flush(w.output)
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterSetIndent(
-    writer: *mut XmlTextWriter,
-    indent: c_int,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    unsafe { (*writer).indent = indent };
-    0
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextWriterSetIndentString(
-    writer: *mut XmlTextWriter,
-    str: *const xmlChar,
-) -> c_int {
-    if writer.is_null() {
-        return -1;
-    }
-    let Some(s) = (unsafe { opt_c_bytes(str) }) else {
-        return -1;
-    };
-    unsafe { (*writer).indent_string = s.to_vec() };
-    0
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Tests
-// ═══════════════════════════════════════════════════════════════════════════════
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::ptr;
 
-    /// Helper: create a memory buffer writer for testing.
-    unsafe fn create_test_writer() -> (*mut XmlTextWriter, *mut _xmlBuffer) {
-        let buf = io::buf_create(256);
-        assert!(!buf.is_null(), "buf_create failed");
-        let out = io::output_buffer_create_buffer(buf, ptr::null_mut());
-        assert!(!out.is_null(), "output_buffer_create_buffer failed");
-        let writer = xmlNewTextWriter(out);
-        assert!(!writer.is_null(), "xmlNewTextWriter failed");
-        (writer, buf)
+    struct TestWriter {
+        writer: XmlTextWriter,
+        buf: *mut _xmlBuffer,
     }
 
-    /// Helper: get the buffer content as a string.
-    ///
-    /// # Safety
-    ///
-    /// - `buf` must be NULL or a valid pointer to a `_xmlBuffer`; its
-    ///   `content` must be NULL or point to `use_` readable bytes, and the
-    ///   pointer must stay valid for the duration of the call.
-    unsafe fn buf_to_string(buf: *mut _xmlBuffer) -> String {
-        let content = io::buf_content(buf);
-        let len = io::buf_length(buf);
-        if content.is_null() || len <= 0 {
-            return String::new();
+    impl TestWriter {
+        fn new() -> Self {
+            let buf = io::buf_create(256);
+            assert!(!buf.is_null(), "buf_create failed");
+            let out = io::output_buffer_create_buffer(buf, ptr::null_mut());
+            assert!(!out.is_null(), "output_buffer_create_buffer failed");
+            let writer = XmlTextWriter::from_output(out).expect("from_output failed");
+            Self { writer, buf }
         }
-        let slice = unsafe { core::slice::from_raw_parts(content, len as usize) };
-        String::from_utf8_lossy(slice).to_string()
+
+        fn flush_and_get(&mut self) -> String {
+            self.writer.flush();
+            let content = io::buf_content(self.buf);
+            let len = io::buf_length(self.buf);
+            if content.is_null() || len <= 0 {
+                return String::new();
+            }
+            let slice = unsafe { core::slice::from_raw_parts(content, len as usize) };
+            String::from_utf8_lossy(slice).to_string()
+        }
     }
 
-    /// Helper: flush writer and return buffer content.
-    unsafe fn flush_and_get(writer: *mut XmlTextWriter, buf: *mut _xmlBuffer) -> String {
-        xmlTextWriterFlush(writer);
-        buf_to_string(buf)
+    impl Drop for TestWriter {
+        fn drop(&mut self) {
+            self.writer.flush();
+            self.writer.output = ptr::null_mut();
+            io::buf_free(self.buf);
+        }
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: Write a simple document
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify a simple document is written through the memory buffer.
-    ///
-    /// # Safety
-    ///
-    /// - `create_test_writer` returns a valid writer and `_xmlBuffer`; the
-    ///   NUL-terminated string literals passed to the writer functions are
-    ///   valid, and the writer and buffer are freed exactly once at the end.
     #[test]
     fn test_write_simple_document() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            let r = xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-            assert_eq!(r, 0, "StartDocument failed");
-
-            let r = xmlTextWriterStartElement(writer, b"root\0" as *const u8);
-            assert_eq!(r, 0, "StartElement(root) failed");
-
-            let r = xmlTextWriterWriteString(writer, b"Hello, World!\0" as *const u8);
-            assert_eq!(r, 0, "WriteString failed");
-
-            let r = xmlTextWriterEndElement(writer);
-            assert_eq!(r, 0, "EndElement failed");
-
-            let r = xmlTextWriterEndDocument(writer);
-            assert!(r > 0, "EndDocument failed (rc={})", r);
-
-            let result = flush_and_get(writer, buf);
-            assert!(
-                result.contains("<?xml version=\"1.0\"?>"),
-                "Missing XML declaration. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("<root>"),
-                "Missing <root> start tag. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("Hello, World!"),
-                "Missing content. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("</root>"),
-                "Missing </root> end tag. Got: {}",
-                result
-            );
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        assert_eq!(t.writer.start_document(None, None, None), 0);
+        assert_eq!(t.writer.start_element(b"root"), 0);
+        assert_eq!(t.writer.write_string(b"Hello, World!"), 0);
+        assert_eq!(t.writer.end_element(), 0);
+        assert!(t.writer.end_document() > 0);
+        let result = t.flush_and_get();
+        assert!(result.contains("<?xml version=\"1.0\"?>"), "Got: {result}");
+        assert!(result.contains("<root>"), "Got: {result}");
+        assert!(result.contains("Hello, World!"), "Got: {result}");
+        assert!(result.contains("</root>"), "Got: {result}");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: Write elements with attributes
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify elements with attributes are written and escaped.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid, the
-    ///   NUL-terminated string literals passed to the writer functions are
-    ///   valid, and the writer and buffer are freed exactly once at the end.
     #[test]
     fn test_write_element_with_attributes() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-            xmlTextWriterStartElement(writer, b"root\0" as *const u8);
-            xmlTextWriterWriteAttribute(writer, b"id\0" as *const u8, b"123\0" as *const u8);
-            xmlTextWriterWriteAttribute(
-                writer,
-                b"name\0" as *const u8,
-                b"test & demo\0" as *const u8,
-            );
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndDocument(writer);
-
-            let result = flush_and_get(writer, buf);
-            assert!(
-                result.contains("id=\"123\""),
-                "Missing id attribute. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("name=\"test &amp; demo\""),
-                "Missing or improperly escaped name attribute. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("<root"),
-                "Missing root element. Got: {}",
-                result
-            );
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        t.writer.start_document(None, None, None);
+        t.writer.start_element(b"root");
+        t.writer.write_attribute(b"id", b"123");
+        t.writer.write_attribute(b"name", b"test & demo");
+        t.writer.end_element();
+        t.writer.end_document();
+        let result = t.flush_and_get();
+        assert!(result.contains("id=\"123\""), "Got: {result}");
+        assert!(result.contains("name=\"test &amp; demo\""), "Got: {result}");
+        assert!(result.contains("<root"), "Got: {result}");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: Write with namespaces
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify namespaced elements and attributes are written.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid, the
-    ///   NUL-terminated string literals passed to the writer functions are
-    ///   valid, and the writer and buffer are freed exactly once at the end.
     #[test]
     fn test_write_with_namespaces() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-            xmlTextWriterStartElementNS(
-                writer,
-                b"ns\0" as *const u8,
-                b"root\0" as *const u8,
-                b"http://example.com/ns\0" as *const u8,
-            );
-            xmlTextWriterWriteAttributeNS(
-                writer,
-                ptr::null(),
-                b"attr\0" as *const u8,
-                ptr::null(),
-                b"value\0" as *const u8,
-            );
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndDocument(writer);
-
-            let result = flush_and_get(writer, buf);
-            assert!(
-                result.contains("ns:root"),
-                "Missing namespace prefix. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("xmlns:ns=\"http://example.com/ns\""),
-                "Missing xmlns declaration. Got: {}",
-                result
-            );
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        t.writer.start_document(None, None, None);
+        t.writer.start_element_ns(Some(b"ns"), b"root", Some(b"http://example.com/ns"));
+        t.writer.write_attribute_ns(None, b"attr", None, b"value");
+        t.writer.end_element();
+        t.writer.end_document();
+        let result = t.flush_and_get();
+        assert!(result.contains("ns:root"), "Got: {result}");
+        assert!(result.contains("xmlns:ns=\"http://example.com/ns\""), "Got: {result}");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: Write text, CDATA, comments, PIs
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify text, CDATA, comments and processing instructions are written.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid, the
-    ///   NUL-terminated string literals passed to the writer functions are
-    ///   valid, and the writer and buffer are freed exactly once at the end.
     #[test]
     fn test_write_text_cdata_comment_pi() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-
-            xmlTextWriterStartElement(writer, b"doc\0" as *const u8);
-            xmlTextWriterWriteString(writer, b"text content\0" as *const u8);
-            xmlTextWriterEndElement(writer);
-
-            xmlTextWriterWriteComment(writer, b"a comment\0" as *const u8);
-
-            xmlTextWriterWritePI(writer, b"target\0" as *const u8, b"data\0" as *const u8);
-
-            xmlTextWriterStartElement(writer, b"cdata\0" as *const u8);
-            xmlTextWriterWriteCDATA(writer, b"<greeting>Hello</greeting>\0" as *const u8);
-            xmlTextWriterEndElement(writer);
-
-            xmlTextWriterEndDocument(writer);
-
-            let result = flush_and_get(writer, buf);
-            assert!(
-                result.contains("text content"),
-                "Missing text content. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("<!--a comment-->"),
-                "Missing comment. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("<?target data?>"),
-                "Missing PI. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("<![CDATA["),
-                "Missing CDATA start. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("<greeting>Hello</greeting>"),
-                "Missing CDATA content. Got: {}",
-                result
-            );
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        t.writer.start_document(None, None, None);
+        t.writer.start_element(b"doc");
+        t.writer.write_string(b"text content");
+        t.writer.end_element();
+        t.writer.write_comment(b"a comment");
+        t.writer.write_pi(b"target", Some(b"data"));
+        t.writer.start_element(b"cdata");
+        t.writer.write_cdata(Some(b"<greeting>Hello</greeting>"));
+        t.writer.end_element();
+        t.writer.end_document();
+        let result = t.flush_and_get();
+        assert!(result.contains("text content"), "Got: {result}");
+        assert!(result.contains("<!--a comment-->"), "Got: {result}");
+        assert!(result.contains("<?target data?>"), "Got: {result}");
+        assert!(result.contains("<![CDATA["), "Got: {result}");
+        assert!(result.contains("<greeting>Hello</greeting>"), "Got: {result}");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: DTD writing
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify a DTD declaration is written.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid, the
-    ///   NUL-terminated string literals passed to the writer functions are
-    ///   valid, and the writer and buffer are freed exactly once at the end.
     #[test]
     fn test_write_dtd() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-
-            xmlTextWriterWriteDTD(
-                writer,
-                b"html\0" as *const u8,
-                ptr::null(),
-                b"http://www.w3.org/TR/html4/strict.dtd\0" as *const u8,
-                ptr::null(),
-            );
-
-            xmlTextWriterStartElement(writer, b"html\0" as *const u8);
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndDocument(writer);
-
-            let result = flush_and_get(writer, buf);
-            assert!(
-                result.contains("<!DOCTYPE html SYSTEM"),
-                "Missing DTD. Got: {}",
-                result
-            );
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        t.writer.start_document(None, None, None);
+        t.writer.write_dtd(
+            b"html",
+            None,
+            Some(b"http://www.w3.org/TR/html4/strict.dtd"),
+            None,
+        );
+        t.writer.start_element(b"html");
+        t.writer.end_element();
+        t.writer.end_document();
+        let result = t.flush_and_get();
+        assert!(result.contains("<!DOCTYPE html SYSTEM"), "Got: {result}");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: DTD with internal subset declarations
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify a DTD with an internal subset is written.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid, the
-    ///   NUL-terminated string literals passed to the writer functions are
-    ///   valid, and the writer and buffer are freed exactly once at the end.
     #[test]
     fn test_write_dtd_with_subset() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-
-            xmlTextWriterStartDTD(writer, b"root\0" as *const u8, ptr::null(), ptr::null());
-            xmlTextWriterWriteDTDElement(
-                writer,
-                b"child\0" as *const u8,
-                b"(#PCDATA)\0" as *const u8,
-            );
-            xmlTextWriterWriteDTDAttlist(
-                writer,
-                b"child\0" as *const u8,
-                b"id CDATA #IMPLIED\0" as *const u8,
-            );
-            xmlTextWriterWriteDTDEntity(
-                writer,
-                0, // pe
-                b"copy\0" as *const u8,
-                ptr::null(), // pubid
-                ptr::null(), // sysid
-                ptr::null(), // ndataid
-                b"Copyright Me\0" as *const u8,
-            );
-            xmlTextWriterEndDTD(writer);
-
-            xmlTextWriterStartElement(writer, b"root\0" as *const u8);
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndDocument(writer);
-
-            let result = flush_and_get(writer, buf);
-            assert!(
-                result.contains("<!DOCTYPE root"),
-                "Missing DTD start. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("<!ELEMENT child (#PCDATA)>"),
-                "Missing DTD element. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("<!ATTLIST child id CDATA #IMPLIED>"),
-                "Missing DTD attribute. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("<!ENTITY copy \"Copyright Me\">"),
-                "Missing DTD entity. Got: {}",
-                result
-            );
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        t.writer.start_document(None, None, None);
+        t.writer.start_dtd(b"root", None, None);
+        t.writer.write_dtd_element(b"child", b"(#PCDATA)");
+        t.writer.write_dtd_attlist(b"child", b"id CDATA #IMPLIED");
+        t.writer.write_dtd_entity(false, b"copy", None, None, None, Some(b"Copyright Me"));
+        t.writer.end_dtd();
+        t.writer.start_element(b"root");
+        t.writer.end_element();
+        t.writer.end_document();
+        let result = t.flush_and_get();
+        assert!(result.contains("<!DOCTYPE root"), "Got: {result}");
+        assert!(result.contains("<!ELEMENT child (#PCDATA)>"), "Got: {result}");
+        assert!(result.contains("<!ATTLIST child id CDATA #IMPLIED>"), "Got: {result}");
+        assert!(result.contains("<!ENTITY copy \"Copyright Me\">"), "Got: {result}");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: Indentation control
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify indentation control with a custom indent string.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid, the
-    ///   NUL-terminated indent string is valid, and the writer and buffer
-    ///   are freed exactly once at the end.
     #[test]
     fn test_indentation_control() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            // Enable indentation with tabs
-            xmlTextWriterSetIndent(writer, 1);
-            xmlTextWriterSetIndentString(writer, b"\t\0" as *const u8);
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-            xmlTextWriterStartElement(writer, b"root\0" as *const u8);
-            xmlTextWriterStartElement(writer, b"child\0" as *const u8);
-            xmlTextWriterWriteString(writer, b"content\0" as *const u8);
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndDocument(writer);
-
-            let result = flush_and_get(writer, buf);
-
-            // Check that we have indentation
-            assert!(
-                result.contains('\t'),
-                "Expected tab indentation. Got: {}",
-                result
-            );
-            // Check the XML declaration and elements are present
-            assert!(result.contains("<root>"), "Missing root. Got: {}", result);
-            assert!(result.contains("<child>"), "Missing child. Got: {}", result);
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        t.writer.set_indent(true);
+        t.writer.set_indent_string(b"\t");
+        t.writer.start_document(None, None, None);
+        t.writer.start_element(b"root");
+        t.writer.start_element(b"child");
+        t.writer.write_string(b"content");
+        t.writer.end_element();
+        t.writer.end_element();
+        t.writer.end_document();
+        let result = t.flush_and_get();
+        assert!(result.contains("\t"), "Got: {result}");
+        assert!(result.contains("<root>"), "Got: {result}");
+        assert!(result.contains("<child>"), "Got: {result}");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: Memory output
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify writing to a memory buffer created with `xmlNewTextWriterMemory`.
-    ///
-    /// # Safety
-    ///
-    /// - `buf` is a valid buffer from `io::buf_create`; the writer borrows
-    ///   it and is freed with `xmlFreeTextWriter`, then `buf` is freed
-    ///   exactly once with `io::buf_free`.
     #[test]
     fn test_memory_output() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-            xmlTextWriterStartElement(writer, b"root\0" as *const u8);
-            xmlTextWriterWriteString(writer, b"memory test\0" as *const u8);
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndDocument(writer);
-
-            xmlTextWriterFlush(writer);
-            let result = buf_to_string(buf);
-            assert!(
-                result.contains("memory test"),
-                "Missing content in memory output. Got: {}",
-                result
-            );
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        t.writer.start_document(None, None, None);
+        t.writer.start_element(b"root");
+        t.writer.write_string(b"memory test");
+        t.writer.end_element();
+        t.writer.end_document();
+        let result = t.flush_and_get();
+        assert!(result.contains("memory test"), "Got: {result}");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: Flush and close
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify flushing mid-document and closing the writer.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid, the
-    ///   NUL-terminated string literals are valid, and the writer and buffer
-    ///   are freed exactly once at the end.
     #[test]
     fn test_flush_and_close() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-            xmlTextWriterStartElement(writer, b"root\0" as *const u8);
-            xmlTextWriterWriteString(writer, b"flush me\0" as *const u8);
-
-            // Flush mid-document
-            let r = xmlTextWriterFlush(writer);
-            assert!(r >= 0, "Flush should return non-negative, got {}", r);
-
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndDocument(writer);
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        t.writer.start_document(None, None, None);
+        t.writer.start_element(b"root");
+        t.writer.write_string(b"flush me");
+        assert!(t.writer.flush() >= 0);
+        t.writer.end_element();
+        t.writer.end_document();
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: Edge cases — null writer, null parameters
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify every writer entry point accepts a NULL writer.
-    ///
-    /// # Safety
-    ///
-    /// - NULL writers and NULL string arguments are accepted and return -1
-    ///   without dereferencing; `xmlFreeTextWriter` accepts NULL.
-    #[test]
-    fn test_null_handling() {
-        unsafe {
-            // All functions should gracefully handle NULL writer
-            assert_eq!(
-                xmlTextWriterStartDocument(ptr::null_mut(), ptr::null(), ptr::null(), ptr::null()),
-                -1
-            );
-            assert_eq!(xmlTextWriterEndDocument(ptr::null_mut()), -1);
-            assert_eq!(
-                xmlTextWriterStartElement(ptr::null_mut(), b"x\0" as *const u8),
-                -1
-            );
-            assert_eq!(xmlTextWriterEndElement(ptr::null_mut()), -1);
-            assert_eq!(
-                xmlTextWriterWriteString(ptr::null_mut(), b"x\0" as *const u8),
-                -1
-            );
-            assert_eq!(
-                xmlTextWriterWriteRaw(ptr::null_mut(), b"x\0" as *const u8),
-                -1
-            );
-            assert_eq!(
-                xmlTextWriterWriteCDATA(ptr::null_mut(), b"x\0" as *const u8),
-                -1
-            );
-            assert_eq!(
-                xmlTextWriterWriteComment(ptr::null_mut(), b"x\0" as *const u8),
-                -1
-            );
-            assert_eq!(
-                xmlTextWriterWritePI(ptr::null_mut(), b"x\0" as *const u8, ptr::null()),
-                -1
-            );
-            assert_eq!(xmlTextWriterFlush(ptr::null_mut()), -1);
-            assert_eq!(xmlTextWriterSetIndent(ptr::null_mut(), 1), -1);
-            assert_eq!(
-                xmlTextWriterSetIndentString(ptr::null_mut(), b"  \0" as *const u8),
-                -1
-            );
-            assert_eq!(
-                xmlTextWriterWriteAttribute(
-                    ptr::null_mut(),
-                    b"n\0" as *const u8,
-                    b"v\0" as *const u8
-                ),
-                -1
-            );
-
-            // Null writer should not crash free
-            xmlFreeTextWriter(ptr::null_mut());
-        }
-    }
-
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: Nested elements
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify deeply nested elements are written in order.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid, the
-    ///   NUL-terminated string literals are valid, and the writer and buffer
-    ///   are freed exactly once at the end.
     #[test]
     fn test_nested_elements() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-            xmlTextWriterStartElement(writer, b"a\0" as *const u8);
-            xmlTextWriterStartElement(writer, b"b\0" as *const u8);
-            xmlTextWriterStartElement(writer, b"c\0" as *const u8);
-            xmlTextWriterWriteString(writer, b"deep\0" as *const u8);
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndDocument(writer);
-
-            let result = flush_and_get(writer, buf);
-            assert!(result.contains("<a>"), "Missing <a>. Got: {}", result);
-            assert!(result.contains("<b>"), "Missing <b>. Got: {}", result);
-            assert!(result.contains("<c>"), "Missing <c>. Got: {}", result);
-            assert!(result.contains("</a>"), "Missing </a>. Got: {}", result);
-            assert!(result.contains("</b>"), "Missing </b>. Got: {}", result);
-            assert!(result.contains("</c>"), "Missing </c>. Got: {}", result);
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
+        let mut t = TestWriter::new();
+        t.writer.start_document(None, None, None);
+        t.writer.start_element(b"a");
+        t.writer.start_element(b"b");
+        t.writer.start_element(b"c");
+        t.writer.write_string(b"deep");
+        t.writer.end_element();
+        t.writer.end_element();
+        t.writer.end_element();
+        t.writer.end_document();
+        let result = t.flush_and_get();
+        for tok in ["<a>", "<b>", "<c>", "</a>", "</b>", "</c>"] {
+            assert!(result.contains(tok), "Missing {tok}. Got: {result}");
         }
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: Self-closing element (no content)
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify an empty element is self-closing.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid, the
-    ///   NUL-terminated element name is valid, and the writer and buffer are
-    ///   freed exactly once at the end.
     #[test]
     fn test_self_closing_element() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-            xmlTextWriterStartElement(writer, b"empty\0" as *const u8);
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndDocument(writer);
-
-            let result = flush_and_get(writer, buf);
-            assert!(
-                result.contains("<empty/>"),
-                "Expected self-closing <empty/>. Got: {}",
-                result
-            );
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        t.writer.start_document(None, None, None);
+        t.writer.start_element(b"empty");
+        t.writer.end_element();
+        t.writer.end_document();
+        let result = t.flush_and_get();
+        assert!(result.contains("<empty/>"), "Got: {result}");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: Full end element (not self-closing)
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify `xmlTextWriterFullEndElement` emits an explicit end tag.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid, the
-    ///   NUL-terminated element name is valid, and the writer and buffer are
-    ///   freed exactly once at the end.
     #[test]
     fn test_full_end_element() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-            xmlTextWriterStartElement(writer, b"container\0" as *const u8);
-            xmlTextWriterFullEndElement(writer);
-            xmlTextWriterEndDocument(writer);
-
-            let result = flush_and_get(writer, buf);
-            assert!(
-                result.contains("<container>"),
-                "Missing <container>. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("</container>"),
-                "Missing </container>. Got: {}",
-                result
-            );
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        t.writer.start_document(None, None, None);
+        t.writer.start_element(b"container");
+        t.writer.full_end_element();
+        t.writer.end_document();
+        let result = t.flush_and_get();
+        assert!(result.contains("<container>"), "Got: {result}");
+        assert!(result.contains("</container>"), "Got: {result}");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: WriteElement (element with inline content)
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify `xmlTextWriterWriteElement` writes an element with inline
-    /// content.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid, the
-    ///   NUL-terminated string literals are valid, and the writer and buffer
-    ///   are freed exactly once at the end.
     #[test]
     fn test_write_element_inline() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-            xmlTextWriterWriteElement(writer, b"greeting\0" as *const u8, b"Hello\0" as *const u8);
-            xmlTextWriterEndDocument(writer);
-
-            let result = flush_and_get(writer, buf);
-            assert!(
-                result.contains("<greeting>Hello</greeting>"),
-                "Expected <greeting>Hello</greeting>. Got: {}",
-                result
-            );
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        t.writer.start_document(None, None, None);
+        t.writer.write_element(b"greeting", Some(b"Hello"));
+        t.writer.end_document();
+        let result = t.flush_and_get();
+        assert!(result.contains("<greeting>Hello</greeting>"), "Got: {result}");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: XML escaping in text content
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify XML escaping of text content.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid, the
-    ///   NUL-terminated string literals are valid, and the writer and buffer
-    ///   are freed exactly once at the end.
     #[test]
     fn test_text_escaping() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-            xmlTextWriterStartElement(writer, b"esc\0" as *const u8);
-            xmlTextWriterWriteString(writer, b"a < b & b > a\0" as *const u8);
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndDocument(writer);
-
-            let result = flush_and_get(writer, buf);
-            assert!(
-                result.contains("a &lt; b &amp; b &gt; a"),
-                "Expected escaped content. Got: {}",
-                result
-            );
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        t.writer.start_document(None, None, None);
+        t.writer.start_element(b"esc");
+        t.writer.write_string(b"a < b & b > a");
+        t.writer.end_element();
+        t.writer.end_document();
+        let result = t.flush_and_get();
+        assert!(result.contains("a &lt; b &amp; b &gt; a"), "Got: {result}");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: Raw content (no escaping)
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify raw content is written without escaping.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid, the
-    ///   NUL-terminated string literals are valid, and the writer and buffer
-    ///   are freed exactly once at the end.
     #[test]
     fn test_raw_content() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-            xmlTextWriterStartElement(writer, b"raw\0" as *const u8);
-            xmlTextWriterWriteRaw(writer, b"<unencoded>&special;</unencoded>\0" as *const u8);
-            xmlTextWriterEndElement(writer);
-            xmlTextWriterEndDocument(writer);
-
-            let result = flush_and_get(writer, buf);
-            assert!(
-                result.contains("<unencoded>&special;</unencoded>"),
-                "Expected raw unencoded content. Got: {}",
-                result
-            );
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        t.writer.start_document(None, None, None);
+        t.writer.start_element(b"raw");
+        t.writer.write_raw_bytes(b"<unencoded>&special;</unencoded>");
+        t.writer.end_element();
+        t.writer.end_document();
+        let result = t.flush_and_get();
+        assert!(result.contains("<unencoded>&special;</unencoded>"), "Got: {result}");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: Base64 writing
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: Incremental CDATA/comment/PI
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify incremental CDATA, comment and PI writing.
-    ///
-    /// # Safety
-    ///
-    /// - The writer and buffer from `create_test_writer` are valid, the
-    ///   NUL-terminated string literals are valid, and the writer and buffer
-    ///   are freed exactly once at the end.
     #[test]
     fn test_incremental_cdata_comment_pi() {
-        unsafe {
-            let (writer, buf) = create_test_writer();
-
-            xmlTextWriterStartDocument(writer, ptr::null(), ptr::null(), ptr::null());
-
-            // Incremental CDATA
-            xmlTextWriterStartElement(writer, b"inc\0" as *const u8);
-            xmlTextWriterStartCDATA(writer);
-            xmlTextWriterWriteString(writer, b"cdata content\0" as *const u8);
-            xmlTextWriterEndCDATA(writer);
-            xmlTextWriterEndElement(writer);
-
-            // Incremental comment
-            xmlTextWriterStartComment(writer);
-            xmlTextWriterWriteString(writer, b"comment text\0" as *const u8);
-            xmlTextWriterEndComment(writer);
-
-            // Incremental PI
-            xmlTextWriterStartPI(writer, b"xml-stylesheet\0" as *const u8);
-            xmlTextWriterWriteString(
-                writer,
-                b"type=\"text/xsl\" href=\"style.xsl\"\0" as *const u8,
-            );
-            xmlTextWriterEndPI(writer);
-
-            xmlTextWriterEndDocument(writer);
-
-            let result = flush_and_get(writer, buf);
-            assert!(
-                result.contains("<![CDATA["),
-                "Missing CDATA. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("<!--comment text-->"),
-                "Missing comment. Got: {}",
-                result
-            );
-            assert!(
-                result.contains("<?xml-stylesheet"),
-                "Missing PI. Got: {}",
-                result
-            );
-
-            xmlFreeTextWriter(writer);
-            io::buf_free(buf);
-        }
+        let mut t = TestWriter::new();
+        t.writer.start_document(None, None, None);
+        t.writer.start_element(b"inc");
+        t.writer.start_cdata();
+        t.writer.write_string(b"cdata content");
+        t.writer.end_cdata();
+        t.writer.end_element();
+        t.writer.start_comment();
+        t.writer.write_string(b"comment text");
+        t.writer.end_comment();
+        t.writer.start_pi(b"xml-stylesheet");
+        t.writer.write_string(b"type=\"text/xsl\" href=\"style.xsl\"");
+        t.writer.end_pi();
+        t.writer.end_document();
+        let result = t.flush_and_get();
+        assert!(result.contains("<![CDATA["), "Got: {result}");
+        assert!(result.contains("<!--comment text-->"), "Got: {result}");
+        assert!(result.contains("<?xml-stylesheet"), "Got: {result}");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: xmlNewTextWriterFilename returns NULL for NULL uri
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify `xmlNewTextWriterFilename` returns NULL for a NULL uri.
-    ///
-    /// # Safety
-    ///
-    /// - A NULL uri is accepted and returns NULL without dereferencing.
-    #[test]
-    fn test_new_writer_filename_null() {
-        unsafe {
-            let writer = xmlNewTextWriterFilename(ptr::null(), 0);
-            assert!(writer.is_null(), "Expected NULL for null URI");
-        }
-    }
-
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test: xmlNewTextWriter returns NULL for NULL output
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Verify `xmlNewTextWriter` returns NULL for a NULL output buffer.
-    ///
-    /// # Safety
-    ///
-    /// - A NULL output pointer is accepted and returns NULL without
-    ///   dereferencing.
     #[test]
     fn test_new_writer_null_output() {
-        unsafe {
-            let writer = xmlNewTextWriter(ptr::null_mut());
-            assert!(writer.is_null(), "Expected NULL for null output");
-        }
+        assert!(XmlTextWriter::from_output(ptr::null_mut()).is_none());
     }
 }
