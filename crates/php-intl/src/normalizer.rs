@@ -33,10 +33,18 @@ fn to_form(f: i64) -> Option<Form> {
     })
 }
 
+/// Whether `s` is ASCII, which only `FORM_KC_CF` changes.
+fn is_plain_ascii(form: Form, s: &[u8]) -> bool {
+    form != Form::NfkcCf && s.is_ascii()
+}
+
 /// `Normalizer::normalize($string, $form)`.
 pub fn normalize(s: &[u8], f: i64) -> Result<String> {
     let form =
         to_form(f).ok_or_else(|| Error::arg_value(2, "must be a valid normalization form"))?;
+    if is_plain_ascii(form, s) {
+        return Ok(String::from_utf8_lossy(s).into_owned());
+    }
     let u =
         ustr::to_u16(s).map_err(|c| Error::global(c, "Error converting input string to UTF-16"))?;
     let out = norm::normalize(form, &u);
@@ -47,6 +55,9 @@ pub fn normalize(s: &[u8], f: i64) -> Result<String> {
 pub fn is_normalized(s: &[u8], f: i64) -> Result<bool> {
     let form =
         to_form(f).ok_or_else(|| Error::arg_value(2, "must be a valid normalization form"))?;
+    if is_plain_ascii(form, s) {
+        return Ok(true);
+    }
     let u = ustr::to_u16(s).map_err(|c| Error::global(c, "Error converting string to UTF-16."))?;
     Ok(norm::is_normalized(form, &u))
 }
@@ -85,6 +96,17 @@ mod tests {
         assert_eq!(normalize("ﬁ".as_bytes(), form::KC).unwrap(), "fi");
         assert!(is_normalized("é".as_bytes(), form::C).unwrap());
         assert!(!is_normalized("é".as_bytes(), form::D).unwrap());
+        for f in [form::C, form::D, form::KC, form::KD, form::KC_CF] {
+            for c in 0..=0x7F_u8 {
+                let text = [b'a', c, b'a'];
+                let kept = f != form::KC_CF || !c.is_ascii_uppercase();
+                assert_eq!(is_normalized(&text, f).unwrap(), kept, "{f} {c}");
+                let folded = if kept { c } else { c.to_ascii_lowercase() };
+                let made = normalize(&text, f).unwrap();
+                assert_eq!(made.as_bytes(), [b'a', folded, b'a'], "{f} {c}");
+            }
+        }
+        assert!(is_normalized(b"", form::KC_CF).unwrap());
         assert_eq!(
             raw_decomposition("é".as_bytes(), form::C).unwrap().unwrap(),
             "e\u{301}"

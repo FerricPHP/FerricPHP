@@ -28,12 +28,8 @@ fn global(c: UErrorCode, m: &'static str) -> Error {
 /// `grapheme_ascii_check()`: the length when the string is ASCII without
 /// `\r\n` sequences, else `None`.
 fn ascii_check(s: &[u8]) -> Option<usize> {
-    for i in 0..s.len() {
-        if s[i] > 0x7f || (s.get(i + 1) == Some(&b'\n') && s[i] == b'\r') {
-            return None;
-        }
-    }
-    Some(s.len())
+    let has_crlf = || s.contains(&b'\r') && s.windows(2).any(|w| w == b"\r\n");
+    (s.is_ascii() && !has_crlf()).then_some(s.len())
 }
 
 /// `grapheme_count_graphemes()` over a prefix of `u`.
