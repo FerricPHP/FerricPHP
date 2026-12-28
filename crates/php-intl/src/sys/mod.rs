@@ -4,7 +4,7 @@
 //!
 //! ICU is no longer linked. The wrappers keep their signatures so their
 //! callers do not change: those with a Rust implementation (`ubidi`,
-//! `ureldatefmt`, `uspoof`, `utext`, `loc`) run it; the rest have a handle
+//! `ureldatefmt`, `uset`, `utext`, `loc`) run it; the rest have a handle
 //! that holds [`Never`], so no handle can be made, their constructors fail
 //! with `U_UNSUPPORTED_ERROR` and their methods are unreachable.
 //! The one `unsafe` block left is `loc::lc_messages`'s `setlocale` query.
@@ -20,7 +20,7 @@ pub mod umsg;
 pub mod unumf;
 pub mod ureldatefmt;
 pub mod ures;
-pub mod uspoof;
+pub mod uset;
 pub mod utext;
 pub mod utrans;
 
@@ -35,3 +35,6 @@ impl Never {
         match self {}
     }
 }
+
+/// The name `rbbi::compile` knows it by.
+pub(crate) use uset as uspoof;
