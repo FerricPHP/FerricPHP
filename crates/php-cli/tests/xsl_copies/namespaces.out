@@ -1,0 +1,54 @@
+== global variable
+<out><a:n xmlns:b="urn:b" xmlns:a="urn:a" a:x="1" y="2"><b:m b:z="3"/><plain/></a:n><a:n2 xmlns:a="urn:a"/>text</out>
+out{} a:n{urn:a} a:x{urn:a} y{} b:m{urn:b} b:z{urn:b} plain{} a:n2{urn:a} 
+== local variable
+<out><a:n xmlns:b="urn:b" xmlns:a="urn:a" a:x="1" y="2"><b:m b:z="3"/><plain/></a:n><a:n2 xmlns:a="urn:a"/>text</out>
+out{} a:n{urn:a} a:x{urn:a} y{} b:m{urn:b} b:z{urn:b} plain{} a:n2{urn:a} 
+== parameter
+<out><a:n xmlns:b="urn:b" xmlns:a="urn:a" a:x="1" y="2"><b:m b:z="3"/><plain/></a:n><a:n2 xmlns:a="urn:a"/>text</out>
+out{} a:n{urn:a} a:x{urn:a} y{} b:m{urn:b} b:z{urn:b} plain{} a:n2{urn:a} 
+== variable of a variable
+<out><w><a:n xmlns:b="urn:b" xmlns:a="urn:a" a:x="1" y="2"><b:m b:z="3"/><plain/></a:n><a:n2 xmlns:a="urn:a"/>text</w></out>
+out{} w{} a:n{urn:a} a:x{urn:a} y{} b:m{urn:b} b:z{urn:b} plain{} a:n2{urn:a} 
+== exsl:node-set()
+<out><a:n xmlns:b="urn:b" xmlns:a="urn:a" a:x="1" y="2"><b:m b:z="3"/><plain/></a:n><a:n2 xmlns:a="urn:a"/>text<b:m xmlns:b="urn:b" xmlns:a="urn:a" b:z="3"/><plain xmlns:b="urn:b" xmlns:a="urn:a"/></out>
+out{} a:n{urn:a} a:x{urn:a} y{} b:m{urn:b} b:z{urn:b} plain{} a:n2{urn:a} b:m{urn:b} b:z{urn:b} plain{} 
+== attributes of a variable
+<out xmlns:a="urn:a" xmlns:b="urn:b" a:x="1" y="2" b:z="3"/>
+out{} a:x{urn:a} y{} b:z{urn:b} 
+== the root
+<out><r xmlns="urn:d" xmlns:p="urn:p" xmlns:u="urn:unused"><p:a p:x="1" y="2"><b/><c xmlns=""><d/></c><p:e xmlns:p="urn:p2" p:z="3"/></p:a><!--c--><?pi x?>text&lt;cd&gt;</r></out>
+out{} r{urn:d} p:a{urn:p} p:x{urn:p} y{} b{urn:d} c{} d{} p:e{urn:p2} p:z{urn:p2} 
+== an element below it
+<out><p:a xmlns="urn:d" xmlns:p="urn:p" xmlns:u="urn:unused" p:x="1" y="2"><b/><c xmlns=""><d/></c><p:e xmlns:p="urn:p2" p:z="3"/></p:a></out>
+out{} p:a{urn:p} p:x{urn:p} y{} b{urn:d} c{} d{} p:e{urn:p2} p:z{urn:p2} 
+== other namespaces around it
+<out><in xmlns="urn:o" xmlns:p="urn:q"><p:a xmlns="urn:d" xmlns:p="urn:p" xmlns:u="urn:unused" p:x="1" y="2"><b/><c xmlns=""><d/></c><p:e xmlns:p="urn:p2" p:z="3"/></p:a></in></out>
+out{} in{urn:o} p:a{urn:p} p:x{urn:p} y{} b{urn:d} c{} d{} p:e{urn:p2} p:z{urn:p2} 
+== document()
+<out><f:r xmlns:f="urn:f" xmlns="urn:d" f:a="1"><k id="1"><f:l f:b="2"/></k></f:r></out>
+out{} f:r{urn:f} f:a{urn:f} k{urn:d} id{} f:l{urn:f} f:b{urn:f} 
+== below a document()
+<out xmlns:f="urn:f" f:b="2"><k xmlns="urn:d" id="1"><f:l f:b="2"/></k></out>
+out{} f:b{urn:f} k{urn:d} id{} f:l{urn:f} f:b{urn:f} 
+== document() in a variable
+<out><k xmlns:f="urn:f" xmlns="urn:d" id="1"><f:l f:b="2"/></k></out>
+out{} k{urn:d} id{} f:l{urn:f} f:b{urn:f} 
+== key()
+<out><p:a xmlns="urn:d" xmlns:p="urn:p" xmlns:u="urn:unused" p:x="1" y="1"><b/><c xmlns=""><d/></c><p:e xmlns:p="urn:p2" p:z="3"/></p:a></out>
+out{} p:a{urn:p} p:x{urn:p} y{} b{urn:d} c{} d{} p:e{urn:p2} p:z{urn:p2} 
+== a function: whole()
+<out><h:a xmlns:h="urn:h" h:b="1"><h:c/><d xmlns="urn:i"/></h:a></out>
+out{} h:a{urn:h} h:b{urn:h} h:c{urn:h} d{urn:i} 
+== a function: element()
+<out><h:a xmlns:h="urn:h" h:b="1"><h:c/><d xmlns="urn:i"/></h:a></out>
+out{} h:a{urn:h} h:b{urn:h} h:c{urn:h} d{urn:i} 
+== a function: inner()
+<out><h:c xmlns:h="urn:h"/></out>
+out{} h:c{urn:h} 
+== a function: same(/*/*)
+<out><p:a xmlns="urn:d" xmlns:p="urn:p" xmlns:u="urn:unused" p:x="1" y="2"><b/><c xmlns=""><d/></c><p:e xmlns:p="urn:p2" p:z="3"/></p:a></out>
+out{} p:a{urn:p} p:x{urn:p} y{} b{urn:d} c{} d{} p:e{urn:p2} p:z{urn:p2} 
+== a function: same(exsl:node-set($v)/*)
+<out><a:n xmlns:b="urn:b" xmlns:a="urn:a" a:x="1" y="2"><b:m b:z="3"/><plain/></a:n></out>
+out{} a:n{urn:a} a:x{urn:a} y{} b:m{urn:b} b:z{urn:b} plain{} 
