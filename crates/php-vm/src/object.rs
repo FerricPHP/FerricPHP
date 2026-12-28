@@ -3199,6 +3199,23 @@ pub(crate) unsafe fn internal_mut_unguarded<T: 'static>(o: &Obj) -> Option<&mut 
     }
 }
 
+/// The state of an object made with one of type `T` inline
+/// ([`new_native_object`]), by address: it stays there until the object is
+/// freed (`None` once it was taken out at the end of the request, or by the
+/// collector).
+///
+/// # Safety
+/// `o` is such an object of a `T`.
+#[inline]
+pub(crate) unsafe fn native_state<T: 'static>(o: &Obj) -> *mut Option<T> {
+    // SAFETY: the caller's: `NativeBlock<T>` starts with the `ObjectData`.
+    unsafe {
+        let d = data_unchecked(o);
+        debug_assert!(d.flags.get() & oflags::INLINE_NATIVE != 0);
+        (*ptr::from_ref(d).cast::<NativeBlock<T>>()).state.as_ptr()
+    }
+}
+
 /// Typed access to an object's internal state.
 pub fn internal<T: 'static, R>(o: &Obj, f: impl FnOnce(&mut T) -> R) -> Option<R> {
     let d = data(o);

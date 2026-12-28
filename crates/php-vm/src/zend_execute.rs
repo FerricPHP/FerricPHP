@@ -5964,8 +5964,9 @@ unsafe fn fe_fetch_user_iter(
 
 /// [`fe_fetch_object`] of a generator, by value: its step with the loop's
 /// iterator left where it is stored (the general step moves it out and
-/// back, as it must for iterators the VM steps through `&mut`); the
-/// generator is held for the run by a handle of its own.
+/// back, as it must for iterators the VM steps through `&mut`). The
+/// iterator holds the generator for the run: the loop, which stands at this
+/// op, lets go of it only once it goes on.
 #[inline(never)]
 unsafe fn fe_fetch_generator(
     vm: &mut Vm,
@@ -5973,15 +5974,28 @@ unsafe fn fe_fetch_generator(
     opline: *const ZendOp,
     idx: usize,
 ) -> Body {
-    // SAFETY: the op's operands, result slot and jump.
+    use crate::generator::Stepped;
+    // SAFETY: the op's operands, result slot and jump; the generator's
+    // handle read without a count of its own, and never dropped.
     unsafe {
         (*ex).opline = opline.cast();
-        let (g, advance) = match vm.zend_fe_iters.get_mut(idx) {
-            Some(Some(crate::vm::ForeachIter::Generator { obj, started, .. })) => {
-                (obj.clone(), std::mem::replace(started, true))
-            }
+        let (g, mut advance) = match vm.zend_fe_iters.get_mut(idx) {
+            Some(Some(crate::vm::ForeachIter::Generator { obj, started, .. })) => (
+                std::mem::ManuallyDrop::new(ptr::read(obj)),
+                std::mem::replace(started, true),
+            ),
             _ => return fe_fetch_general(vm, ex, opline, idx, false),
         };
+        if advance {
+            match vm.gen_step(&g)? {
+                Stepped::Item(d) => {
+                    let (key, value) = (*d).item((*opline).result_type != IS_UNUSED);
+                    return fe_fetch_bind(vm, ex, opline, false, value, key);
+                }
+                Stepped::Other => advance = false,
+                Stepped::No => {}
+            }
+        }
         match vm.gen_fetch(&g, advance)? {
             Some((key, value)) => fe_fetch_bind(vm, ex, opline, false, value, key),
             None => Ok(Flow::Jump(
@@ -35591,13 +35605,6 @@ impl ZendGenFrame {
         b
     }
 
-    /// Whether the suspended frame has calls frozen
-    /// ([`Self::restore_calls`] has something to do).
-    #[inline]
-    pub(crate) fn has_frozen_calls(&self) -> bool {
-        !self.frozen.is_empty()
-    }
-
     /// Whether the frame has calls in preparation
     /// ([`Self::freeze_calls`] has something to do).
     ///
@@ -36004,7 +36011,7 @@ unsafe fn zend_yield_handler<const T1: u8, const T2: u8>(
     // SAFETY: the running generator frame and its op.
     unsafe {
         (*ex).opline = opline.cast();
-        let g = running_generator(ex).clone();
+        let g = running_generator(ex);
         // `ZEND_GENERATOR_FORCED_CLOSE` is asked before the operands are
         // read where reading one can be seen (the warning of an undefined
         // variable here, what a yield by reference reports below);
@@ -36012,14 +36019,14 @@ unsafe fn zend_yield_handler<const T1: u8, const T2: u8>(
         // stores them.
         let seen = (T1 == IS_CV && (*operand::<T1>(ex, opline, (*opline).op1)).is_undef())
             || (T2 == IS_CV && (*operand::<T2>(ex, opline, (*opline).op2)).is_undef());
-        if seen && crate::generator::is_forced_close(&g) {
+        if seen && crate::generator::is_forced_close(g) {
             return zend_yield_in_closed::<T1, T2>(vm, ex, opline);
         }
         let value = if T1 == IS_UNUSED {
             Value::Null
         } else if (*(*ex).func.cast::<OpArray>()).returns_ref {
             std::hint::cold_path();
-            if crate::generator::is_forced_close(&g) {
+            if crate::generator::is_forced_close(g) {
                 return zend_yield_in_closed::<T1, T2>(vm, ex, opline);
             }
             zend_yield_by_ref_value(vm, ex, opline)?
@@ -36049,7 +36056,7 @@ unsafe fn zend_yield_handler<const T1: u8, const T2: u8>(
             Some(k)
         };
         let send_target = ((*opline).result_type != IS_UNUSED).then_some((*opline).result);
-        if !crate::generator::zend_yielded(&g, value, key, send_target) {
+        if !crate::generator::zend_yielded(g, value, key, send_target) {
             // `zend_yield_in_closed_generator_helper` (the operands, read
             // above without a trace, were released with the answer).
             return Err(vm.throw_error(
@@ -36219,6 +36226,39 @@ pub(crate) unsafe fn zend_generator_execute(
             Some(t) => Err(t),
             None => r,
         }
+    }
+}
+
+/// [`zend_generator_execute`] of a generator suspended at a plain `yield`,
+/// from an op of the code that runs on `vm` (`ZEND_FE_FETCH_R`): the
+/// executor is entered already, and no observer is there. When it returned,
+/// `Vm::zend_gen_threw` is the caller's to take.
+///
+/// # Safety
+/// `gex` is a suspended generator frame, `caller` the frame it is called
+/// from.
+#[inline]
+pub(crate) unsafe fn zend_generator_continue(
+    vm: &mut Vm,
+    gex: *mut ExecuteData,
+    caller: *mut ExecuteData,
+) -> VmResult<()> {
+    // SAFETY: the caller's.
+    unsafe {
+        if vm.native_stack_exhausted_cached() != Some(false) {
+            std::hint::cold_path();
+            return zend_generator_execute(vm, gex, caller, None, None);
+        }
+        let orig = vm.current_execute_data;
+        (*gex).prev_execute_data = caller;
+        // `generator->execute_data->opline++`.
+        (*gex).opline = (*gex).opline.cast::<ZendOp>().add(1).cast();
+        vm.current_execute_data = gex;
+        let saved_base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
+        let r = execute_loop(vm, gex);
+        vm.zend_old_base = saved_base;
+        vm.current_execute_data = orig;
+        r
     }
 }
 
