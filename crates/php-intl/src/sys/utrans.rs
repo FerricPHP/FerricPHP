@@ -1,51 +1,75 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Rust `Transliterator` implementation replacing the former `utrans_*` binding,
-//! built on `icu_experimental::transliterate`, `icu_normalizer`, `icu_casemap`,
-//! and `icu_properties`.
+// Derived from ICU 74.2 icu4c/source/i18n/translit.cpp
+// (Transliterator::filteredTransliterate, createInstance, toRules),
+// i18n/cpdtrans.cpp (CompoundTransliterator), i18n/casetrn.cpp,
+// i18n/titletrn.cpp, i18n/nortrans.cpp, i18n/anytrans.cpp
+// (AnyTransliterator, ScriptRunIterator), i18n/uni2name.cpp and
+// i18n/name2uni.cpp.
+//   © 2016 and later: Unicode, Inc. and others.
+//   Copyright (C) 1999-2016, International Business Machines Corporation
+//   and others. All Rights Reserved.
+//   Copyright (C) 1999-2011, International Business Machines Corporation
+//   and others. All Rights Reserved.
+//   Copyright (C) 2001-2011, International Business Machines Corporation
+//   and others. All Rights Reserved.
+//   Copyright (c) 2002-2014, International Business Machines Corporation
+//   and others. All Rights Reserved.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: Unicode-3.0
+//! The `Transliterator` behind PHP's: ids are read by [`super::tridpars`]
+//! and looked up by [`super::transreg`]; rule sets run on
+//! `icu_experimental::transliterate`, the rest here.
+//!
+//! A filter cuts the text into runs, and each run goes through all that the
+//! filter stands before; the text around a run is not changed but seen
+//! (`[Σ] Lower` makes the sigma of `ΑΣ` a final one). So every step works
+//! on a run with what is before and after it: see [`Step::apply`].
 
+use std::cell::{OnceCell, RefCell};
 use std::fmt;
+use std::marker::PhantomData;
 use std::rc::Rc;
 
-use icu_casemap::{CaseMapper, TitlecaseMapper};
-use icu_experimental::transliterate::provider::TransliteratorRulesV1;
+use icu_casemap::CaseMapper;
+use icu_collections::codepointinvlist::CodePointInversionList;
+use icu_experimental::transliterate::provider::{RuleBasedTransliterator, TransliteratorRulesV1};
 use icu_experimental::transliterate::{
     CustomTransliterator, RuleCollection, Transliterator as Icu4xTrans,
 };
-use icu_locale_core::Locale;
-use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
-use icu_properties::CodePointSetData;
+use icu_locale_core::{LanguageIdentifier, Locale};
 use icu_provider::{DataError, DataProvider, DataRequest, DataResponse};
 
+use super::transreg::{self, Entry, RULE_SETS};
+use super::tridpars::{self, Rules, FORWARD, REVERSE};
+use super::uset::{code_point, is_white_space, push_code_point, UnicodeSet};
 use crate::error::UErrorCode;
 use crate::ffi::UParseError;
+use crate::norm::{self, Form};
+use crate::uprops;
 use crate::ustr;
 
-/// `UTRANS_FORWARD` = 0, `UTRANS_REVERSE` = 1.
-const REVERSE: i32 = 1;
+/// How much of the text around a run a step gets to see, in code units.
+/// ICU shows all of it; no rule looks further than a few characters.
+const CONTEXT: usize = 256;
 
 /// One executable transliteration step.
 #[derive(Clone)]
 enum Step {
-    Icu(Rc<Icu4xTrans>),
-    Nfc,
-    Nfkc,
-    Nfd,
-    Nfkd,
-    Lower,
-    Upper,
-    Title,
+    Rules(Rc<RuleSet>),
+    Normalize(Form),
+    Case(Case),
     Remove,
     Null,
     Hex(HexStyle),
     HexAny(HexAnyStyle),
-    AnyLatin,
-    /// Step guarded by a UnicodeSet filter (only matching spans are transformed).
+    Name,
+    NameAny,
+    AnyScript(Rc<AnyScript>),
+    /// A step on the runs of characters in a set.
     Filtered {
-        filter: FilterSet,
+        filter: Rc<UnicodeSet>,
         inner: Box<Step>,
     },
-    /// Sequence of steps run in order.
+    /// Steps run in order.
     Chain(Vec<Step>),
 }
 
@@ -53,6 +77,13 @@ impl fmt::Debug for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Step")
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Case {
+    Lower,
+    Upper,
+    Title,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -69,8 +100,6 @@ enum HexStyle {
     Xml10,
     /// `Hex/Perl` (`\x{XXXX}`).
     Perl,
-    /// `Hex/Plain` (`XXXX`).
-    Plain,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -84,92 +113,534 @@ enum HexAnyStyle {
     Perl,
 }
 
-/// Simple UnicodeSet filter (`[a-z]`, `[:Nonspacing Mark:]`, `[\p{White_Space}]`).
-#[derive(Debug, Clone)]
-enum FilterSet {
-    Negated(Box<FilterSet>),
-    WhiteSpace,
-    NonspacingMark,
-    Ascii,
-    Latin,
-    Ranges(Vec<(u32, u32)>),
-}
+impl Step {
+    /// The step in code that an id (in lower case) names.
+    fn in_code(id: &str) -> Option<Self> {
+        Some(match id {
+            "any-null" => Self::Null,
+            "any-remove" => Self::Remove,
+            "any-nfc" => Self::Normalize(Form::Nfc),
+            "any-nfkc" => Self::Normalize(Form::Nfkc),
+            "any-nfd" => Self::Normalize(Form::Nfd),
+            "any-nfkd" => Self::Normalize(Form::Nfkd),
+            "any-lower" => Self::Case(Case::Lower),
+            "any-upper" => Self::Case(Case::Upper),
+            "any-title" => Self::Case(Case::Title),
+            "any-name" => Self::Name,
+            "name-any" => Self::NameAny,
+            "any-hex" | "any-hex/java" => Self::Hex(HexStyle::Java),
+            "any-hex/unicode" => Self::Hex(HexStyle::Unicode),
+            "any-hex/c" => Self::Hex(HexStyle::C),
+            "any-hex/xml" => Self::Hex(HexStyle::Xml),
+            "any-hex/xml10" => Self::Hex(HexStyle::Xml10),
+            "any-hex/perl" => Self::Hex(HexStyle::Perl),
+            "hex-any" => Self::HexAny(HexAnyStyle::Any),
+            "hex-any/unicode" => Self::HexAny(HexAnyStyle::Unicode),
+            "hex-any/java" => Self::HexAny(HexAnyStyle::Java),
+            "hex-any/c" => Self::HexAny(HexAnyStyle::C),
+            "hex-any/xml" => Self::HexAny(HexAnyStyle::Xml),
+            "hex-any/xml10" => Self::HexAny(HexAnyStyle::Xml10),
+            "hex-any/perl" => Self::HexAny(HexAnyStyle::Perl),
+            _ => return None,
+        })
+    }
 
-impl FilterSet {
-    fn parse(spec: &str) -> Option<Self> {
-        let s = spec.trim();
-        let inner = s.strip_prefix('[')?.strip_suffix(']')?.trim();
-        if let Some(rest) = inner.strip_prefix('^') {
-            let sub = Self::parse(&format!("[{rest}]"))?;
-            return Some(Self::Negated(Box::new(sub)));
-        }
-        let lower = inner.to_ascii_lowercase();
-        let norm: String = lower
-            .chars()
-            .filter(|c| !matches!(c, ' ' | '_' | '-'))
-            .collect();
-        if norm.contains("whitespace") || norm == "[:wspace:]" || norm == "\\p{whitespace}" {
-            return Some(Self::WhiteSpace);
-        }
-        if norm.contains("nonspacingmark") || norm == "[:mn:]" || norm == "\\p{mn}" {
-            return Some(Self::NonspacingMark);
-        }
-        if norm.contains("ascii") {
-            return Some(Self::Ascii);
-        }
-        if norm.contains("latin") {
-            return Some(Self::Latin);
-        }
-        // Simple character / range list `[a-z0-9]` or `[abc]`.
-        let mut ranges = Vec::new();
-        let chars: Vec<char> = inner.chars().collect();
-        let mut i = 0;
-        while i < chars.len() {
-            let c = chars[i];
-            if c == '\\' && i + 1 < chars.len() {
-                let ch = chars[i + 1] as u32;
-                ranges.push((ch, ch));
-                i += 2;
-                continue;
-            }
-            if i + 2 < chars.len() && chars[i + 1] == '-' {
-                ranges.push((c as u32, chars[i + 2] as u32));
-                i += 3;
-            } else {
-                ranges.push((c as u32, c as u32));
-                i += 1;
-            }
-        }
-        if ranges.is_empty() {
-            None
-        } else {
-            Some(Self::Ranges(ranges))
+    /// The step an id `S-T` or `S-T/V` names (`createBasicInstance()`). A
+    /// filter before it takes the place of the one a rule set brings along.
+    fn named(id: &str, filtered: bool) -> Option<Self> {
+        match transreg::find(id)? {
+            Entry::Code(id) => Self::in_code(&id),
+            Entry::Rules(bcp) => RuleSet::baked(bcp, !filtered).map(|r| Self::Rules(Rc::new(r))),
+            Entry::Text(rules) => compile_rules(rules, FORWARD).ok()?,
+            Entry::AnyScript { target, script } => Some(Self::AnyScript(Rc::new(AnyScript {
+                target,
+                script,
+                by_source: RefCell::new(Vec::new()),
+            }))),
         }
     }
 
-    fn contains(&self, cp: u32) -> bool {
-        match self {
-            Self::Negated(inner) => !inner.contains(cp),
-            Self::WhiteSpace => {
-                char::from_u32(cp).is_some_and(|c| {
-                    CodePointSetData::new::<icu_properties::props::WhiteSpace>().contains(c)
-                })
-            }
-            Self::NonspacingMark => {
-                char::from_u32(cp).is_some_and(|c| {
-                    icu_properties::CodePointMapData::<icu_properties::props::GeneralCategory>::new(
-                    )
-                    .get(c)
-                        == icu_properties::props::GeneralCategory::NonspacingMark
-                })
-            }
-            Self::Ascii => cp <= 0x7F,
-            Self::Latin => char::from_u32(cp).is_some_and(|c| {
-                icu_properties::CodePointMapData::<icu_properties::props::Script>::new().get(c)
-                    == icu_properties::props::Script::Latin
-            }),
-            Self::Ranges(rs) => rs.iter().any(|&(a, b)| cp >= a && cp <= b),
+    fn filtered(self, filter: Option<UnicodeSet>) -> Self {
+        match filter {
+            Some(filter) => Self::Filtered {
+                filter: Rc::new(filter),
+                inner: Box::new(self),
+            },
+            None => self,
         }
+    }
+
+    /// Transliterates `src[..limit]` and appends the result to `out`. The
+    /// end of `out` is the text before the run (what is there already is
+    /// not changed), the rest of `src` the text after it.
+    fn apply(&self, out: &mut Vec<u16>, src: &[u16], limit: usize) {
+        let run = &src[..limit];
+        if run.is_empty() {
+            return;
+        }
+        match self {
+            Self::Null => out.extend(run),
+            Self::Remove => {}
+            Self::Normalize(form) => out.extend(norm::normalize(*form, run)),
+            Self::Case(case) => map_case(*case, out, src, limit),
+            Self::Hex(style) => encode_hex(run, *style, out),
+            Self::HexAny(style) => out.extend(decode_hex_u16(run, *style)),
+            Self::Name => {
+                let mut i = 0;
+                while let Some((c, n)) = code_point(run, i) {
+                    i += n;
+                    let name = uprops::char_name(c.cast_signed(), EXTENDED_CHAR_NAME);
+                    out.extend("\\N{".encode_utf16());
+                    out.extend(name.unwrap_or_default().iter().map(|&b| u16::from(b)));
+                    out.push(u16::from(b'}'));
+                }
+            }
+            Self::NameAny => names_to_characters(run, out),
+            Self::Rules(rules) => rules.apply(out, src, limit),
+            Self::AnyScript(any) => any.apply(out, src, limit),
+            Self::Filtered { filter, inner } => {
+                let mut i = 0;
+                while i < limit {
+                    // Up to the next character in the set, then up to the
+                    // next that isn't.
+                    let run_end = |mut i: usize, inside: bool| {
+                        while i < limit {
+                            match code_point(run, i) {
+                                Some((c, n)) if filter.contains(c) == inside => i += n,
+                                _ => break,
+                            }
+                        }
+                        i
+                    };
+                    let start = run_end(i, false);
+                    out.extend(&run[i..start]);
+                    i = run_end(start, true);
+                    inner.apply(out, &src[start..], i - start);
+                }
+            }
+            Self::Chain(steps) => {
+                let base = out.len();
+                let after = &src[limit..src.len().min(limit + CONTEXT)];
+                let mut text: Option<Vec<u16>> = None;
+                for step in steps {
+                    let len = match &text {
+                        None => limit,
+                        Some(t) => t.len() - after.len(),
+                    };
+                    if text.is_some() {
+                        out.truncate(base);
+                    }
+                    step.apply(out, text.as_deref().unwrap_or(src), len);
+                    let mut next = out[base..].to_vec();
+                    next.extend(after);
+                    text = Some(next);
+                }
+                if steps.is_empty() {
+                    out.extend(run);
+                }
+            }
+        }
+    }
+}
+
+/// `U_EXTENDED_CHAR_NAME`.
+const EXTENDED_CHAR_NAME: i32 = 2;
+/// Longer than any character's name.
+const MAX_NAME: usize = 120;
+
+/// `Name-Any`: each `\N{name}` as the character of that name.
+fn names_to_characters(run: &[u16], out: &mut Vec<u16>) {
+    let is = |i: usize, b: u8| run.get(i) == Some(&u16::from(b));
+    let space = |mut i: usize| {
+        while run.get(i).is_some_and(|&u| is_white_space(u)) {
+            i += 1;
+        }
+        i
+    };
+    // How much of `run` is written, where the open `\N{` is, and the name
+    // read since.
+    let (mut done, mut open, mut name) = (0, None, Vec::new());
+    let mut i = 0;
+    while i < run.len() {
+        let u = run[i];
+        let Some(start) = open else {
+            if is(i, b'\\') && is(i + 1, b'N') {
+                let brace = space(i + 2);
+                let from = space(brace + 1);
+                if is(brace, b'{') && from < run.len() {
+                    open = Some(i);
+                    name.clear();
+                    i = from;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        };
+        if is_white_space(u) {
+            if name.last().is_some_and(|&b| b != b' ') {
+                name.push(b' ');
+            }
+        } else if u == u16::from(b'}') {
+            open = None;
+            let len = name.trim_ascii_end().len();
+            if let Ok(c) = uprops::char_from_name(EXTENDED_CHAR_NAME, &name[..len]) {
+                out.extend(&run[done..start]);
+                push_code_point(out, c.cast_unsigned());
+                i += 1;
+                done = i;
+            }
+            continue;
+        } else {
+            match u8::try_from(u) {
+                Ok(b) if b.is_ascii_alphanumeric() || b"-<>()".contains(&b) => name.push(b),
+                _ => {
+                    // Not a name: this character may open one.
+                    open = None;
+                    continue;
+                }
+            }
+        }
+        if name.len() > MAX_NAME {
+            open = None;
+        }
+        i += 1;
+    }
+    out.extend(&run[done..]);
+}
+
+/// `UCHAR_CASED` and `UCHAR_CASE_IGNORABLE`.
+const CASED: i32 = 49;
+const CASE_IGNORABLE: i32 = 50;
+
+/// `isFollowedByCasedLetter()`: whether a cased letter comes, after
+/// nothing but characters that case ignores.
+fn cased_letter_comes(chars: impl Iterator<Item = u32>) -> bool {
+    for c in chars {
+        if !uprops::has_binary_property(c, CASE_IGNORABLE) {
+            return uprops::has_binary_property(c, CASED);
+        }
+    }
+    false
+}
+
+/// The code points of a text.
+fn code_points(s: &[u16]) -> impl DoubleEndedIterator<Item = u32> + '_ {
+    let units = char::decode_utf16(s.iter().copied()).map(|r| match r {
+        Ok(c) => u32::from(c),
+        Err(e) => u32::from(e.unpaired_surrogate()),
+    });
+    // Decoded a stretch at a time, so that it can be read from the end.
+    units.collect::<Vec<_>>().into_iter()
+}
+
+/// `Any-Lower`, `Any-Upper` and `Any-Title`: each character by its full
+/// mapping in the root locale. Title maps a character to title case after
+/// one that is neither cased nor ignored by case, else to lower case; ICU
+/// takes an ignored one for cased, so `'abc` stays as it is.
+#[allow(clippy::similar_names)] // before and after a run
+fn map_case(case: Case, out: &mut Vec<u16>, src: &[u16], limit: usize) {
+    let mapper = CaseMapper::new();
+    let root = &LanguageIdentifier::UNKNOWN;
+    if case != Case::Title && out.is_empty() && limit == src.len() {
+        if let Ok(s) = String::from_utf16(src) {
+            let mapped = match case {
+                Case::Upper => mapper.uppercase_to_string(&s, root),
+                _ => mapper.lowercase_to_string(&s, root),
+            };
+            out.extend(mapped.encode_utf16());
+            return;
+        }
+    }
+    let in_word = |c: u32| {
+        uprops::has_binary_property(c, CASED) || uprops::has_binary_property(c, CASE_IGNORABLE)
+    };
+    let context = out.len() - tail(out).len();
+    let mut title = case == Case::Title
+        && !code_points(&out[context..])
+            .next_back()
+            .is_some_and(in_word);
+    let mut i = 0;
+    while i < limit {
+        let Some((c, n)) = code_point(src, i) else {
+            break;
+        };
+        i += n;
+        let this = match case {
+            Case::Title if title => Case::Title,
+            Case::Title => Case::Lower,
+            case => case,
+        };
+        if case == Case::Title {
+            title = !in_word(c);
+        }
+        let Some(ch) = char::from_u32(c) else {
+            push_code_point(out, c);
+            continue;
+        };
+        if ch.is_ascii() {
+            let ch = if this == Case::Lower {
+                ch.to_ascii_lowercase()
+            } else {
+                ch.to_ascii_uppercase()
+            };
+            push_code_point(out, u32::from(ch));
+            continue;
+        }
+        if ch == 'Σ' && this == Case::Lower {
+            // Final after a cased letter and before none.
+            let before = out.len() - out.len().min(CONTEXT);
+            let last = cased_letter_comes(code_points(&out[before..]).rev())
+                && !cased_letter_comes(code_points(&src[i..src.len().min(i + CONTEXT)]));
+            push_code_point(out, u32::from(if last { 'ς' } else { 'σ' }));
+            continue;
+        }
+        let mut buf = [0u8; 4];
+        let one: &str = ch.encode_utf8(&mut buf);
+        let mapped = match this {
+            Case::Lower => mapper.lowercase_to_string(one, root),
+            Case::Upper => mapper.uppercase_to_string(one, root),
+            Case::Title => mapper.titlecase_segment_with_only_case_data_to_string(
+                one,
+                root,
+                icu_casemap::options::TitlecaseOptions::default(),
+            ),
+        };
+        out.extend(mapped.encode_utf16());
+    }
+}
+
+/// The last [`CONTEXT`] units of a text, from the start of a character.
+fn tail(text: &[u16]) -> &[u16] {
+    let mut from = text.len().saturating_sub(CONTEXT);
+    if from > 0 && matches!(text[from], 0xDC00..=0xDFFF) {
+        from += 1;
+    }
+    &text[from..]
+}
+
+/// The first [`CONTEXT`] units of a text, to the end of a character.
+fn front(text: &[u16]) -> &[u16] {
+    let mut to = text.len().min(CONTEXT);
+    if to < text.len() && matches!(text[to], 0xDC00..=0xDFFF) {
+        to -= 1;
+    }
+    &text[..to]
+}
+
+/// The first of the private use code points that stand in for unpaired
+/// surrogates while a rule set of ICU4X's, which works on Rust strings,
+/// goes over a text that has some (`Hex-Any` makes them).
+const STAND_IN: u32 = 0xF_0000;
+
+fn to_rust(s: &[u16], stand_in: bool) -> String {
+    char::decode_utf16(s.iter().copied())
+        .filter_map(|r| match r {
+            Err(e) if stand_in => {
+                char::from_u32(STAND_IN + u32::from(e.unpaired_surrogate()) - 0xD800)
+            }
+            r => Some(r.unwrap_or(char::REPLACEMENT_CHARACTER)),
+        })
+        .collect()
+}
+
+fn from_rust(s: &str, stand_in: bool, out: &mut Vec<u16>) {
+    if !stand_in {
+        out.extend(s.encode_utf16());
+        return;
+    }
+    for c in s.chars().map(u32::from) {
+        let lone = (STAND_IN..STAND_IN + 0x800).contains(&c);
+        push_code_point(out, if lone { c - STAND_IN + 0xD800 } else { c });
+    }
+}
+
+/// A rule set on ICU4X's engine.
+struct RuleSet {
+    whole: Icu4xTrans,
+    /// The BCP 47 id of one of CLDR's; none for rules from a string, which
+    /// never have a filter before them.
+    bcp: Option<&'static str>,
+    /// Whether the filter it brings along counts.
+    own_filter: bool,
+    in_context: OnceCell<Option<InContext>>,
+}
+
+/// The same rule set for a run inside a text: ICU4X transliterates whole
+/// texts only, or, by a filter, all runs of a set of characters. So the
+/// run is one character that is nowhere else ([`HOLE`]), the filter takes
+/// that, and the first step fills in the run.
+struct InContext {
+    trans: Icu4xTrans,
+    run: Rc<RefCell<String>>,
+}
+
+/// The character that keeps a run's place: a noncharacter.
+const HOLE: char = '\u{10FFFE}';
+
+#[derive(Debug)]
+struct Fill(Rc<RefCell<String>>);
+impl CustomTransliterator for Fill {
+    fn transliterate(&self, _: &str, _: std::ops::Range<usize>) -> String {
+        self.0.borrow().clone()
+    }
+}
+
+/// The ids, valid only here, of the rules around a rule set in its context
+/// and of the step that fills in the run.
+const IN_CONTEXT_ID: &str = "und-t-d0-xcontext";
+const FILL_ID: &str = "und-t-d0-xfill";
+
+impl RuleSet {
+    fn baked(bcp: &'static str, own_filter: bool) -> Option<Self> {
+        let locale: Locale = bcp.parse().ok()?;
+        let whole = if own_filter {
+            Icu4xTrans::try_new_with_override(&locale, lookup_override)
+        } else {
+            let rules = RuleCollection::default();
+            try_new(&rules, &locale, Some(bcp), lookup_override)
+        };
+        Some(Self {
+            whole: whole.ok()?,
+            bcp: Some(bcp),
+            own_filter,
+            in_context: OnceCell::new(),
+        })
+    }
+
+    fn in_context(&self) -> Option<&InContext> {
+        self.in_context
+            .get_or_init(|| {
+                let run = Rc::new(RefCell::new(String::new()));
+                let mut rules = RuleCollection::default();
+                rules.register_aliases(&FILL_ID.parse().ok()?, ["any-xfill"]);
+                rules.register_aliases(&self.bcp?.parse().ok()?, ["any-xrules"]);
+                let id: Locale = IN_CONTEXT_ID.parse().ok()?;
+                let source = format!("::[{HOLE}]; ::Any-XFill; ::Any-XRules;");
+                rules.register_source(&id, &source, [], false, true);
+                let unfiltered = self.bcp.filter(|_| !self.own_filter);
+                let trans = try_new(&rules, &id, unfiltered, |locale| {
+                    if *locale == FILL_ID.parse::<Locale>().ok()? {
+                        return Some(Ok(Box::new(Fill(Rc::clone(&run)))));
+                    }
+                    lookup_override(locale)
+                })
+                .ok()?;
+                Some(InContext { trans, run })
+            })
+            .as_ref()
+    }
+
+    fn apply(&self, out: &mut Vec<u16>, src: &[u16], limit: usize) {
+        let (before, after) = (tail(out), front(&src[limit..]));
+        let run = &src[..limit];
+        let stand_in = char::decode_utf16(src.iter().copied()).any(|r| r.is_err());
+        let run = to_rust(run, stand_in);
+        if !before.is_empty() || !after.is_empty() {
+            if let Some(context) = self.in_context() {
+                let around = |s: &[u16]| to_rust(s, stand_in).replace(HOLE, "\u{10FFFF}");
+                let (before, after) = (around(before), around(after));
+                context.run.replace(run);
+                let all = context
+                    .trans
+                    .transliterate(format!("{before}{HOLE}{after}"));
+                if let Some(run) = all.get(before.len()..all.len() - after.len()) {
+                    from_rust(run, stand_in, out);
+                    return;
+                }
+                let run = context.run.take();
+                from_rust(&self.whole.transliterate(run), stand_in, out);
+                return;
+            }
+        }
+        from_rust(&self.whole.transliterate(run), stand_in, out);
+    }
+}
+
+/// `USCRIPT_COMMON` and `USCRIPT_INHERITED`.
+const COMMON: i32 = 0;
+const INHERITED: i32 = 1;
+/// `U_SHORT_PROPERTY_NAME`.
+const SHORT_NAME: i32 = 0;
+
+/// `Any-Latin` and its like: the text goes script by script through the
+/// transliterator from that script, if there is one.
+struct AnyScript {
+    /// The target, with its variant.
+    target: String,
+    /// The target's script: text in it stays.
+    script: i32,
+    /// The transliterators asked for so far.
+    by_source: RefCell<Vec<(i32, Option<Step>)>>,
+}
+
+impl AnyScript {
+    fn from(&self, script: i32) -> Option<Step> {
+        if script == self.script {
+            return None;
+        }
+        if let Some((_, step)) = self.by_source.borrow().iter().find(|s| s.0 == script) {
+            return step.clone();
+        }
+        let step = uprops::property_value_name(uprops::prop::SCRIPT, script, SHORT_NAME)
+            .and_then(|name| Step::named(&format!("{name}-{}", self.target), false));
+        self.by_source.borrow_mut().push((script, step.clone()));
+        step
+    }
+
+    /// `AnyTransliterator::handleTransliterate()`. A run takes in the
+    /// characters of no script on both sides of it, so those between two
+    /// runs go through both transliterators.
+    fn apply(&self, out: &mut Vec<u16>, src: &[u16], limit: usize) {
+        let before = tail(out);
+        let all_start = before.len();
+        let mut all_limit = all_start + limit;
+        let mut text = [before, &src[..limit], front(&src[limit..])].concat();
+        let script = |text: &[u16], i: usize| {
+            // The code point the unit at `i` is a part of.
+            let c = match (text[i], i.checked_sub(1).map(|h| text[h])) {
+                (0xDC00..=0xDFFF, Some(0xD800..=0xDBFF)) => code_point(text, i - 1),
+                _ => code_point(text, i),
+            };
+            c.map_or(COMMON, |(c, _)| i32::from(uprops::script(c)))
+        };
+        let none = |s: i32| s == COMMON || s == INHERITED;
+        let mut run_limit = 0;
+        while run_limit < text.len() {
+            let mut start = run_limit;
+            while start > 0 && none(script(&text, start - 1)) {
+                start -= 1;
+            }
+            let mut source = None;
+            while run_limit < text.len() {
+                let s = script(&text, run_limit);
+                if !none(s) && *source.get_or_insert(s) != s {
+                    break;
+                }
+                run_limit += 1;
+            }
+            if run_limit <= all_start {
+                continue;
+            }
+            let Some(step) = source.and_then(|s| self.from(s)) else {
+                continue;
+            };
+            let (from, to) = (start.max(all_start), run_limit.min(all_limit));
+            if from >= to {
+                break;
+            }
+            let mut result = tail(&text[..from]).to_vec();
+            let context = result.len();
+            step.apply(&mut result, &text[from..], to - from);
+            let new_len = result.len() - context;
+            text.splice(from..to, result.drain(context..));
+            all_limit = all_limit - (to - from) + new_len;
+            run_limit = run_limit - (to - from) + new_len;
+            if run_limit >= all_limit {
+                break;
+            }
+        }
+        out.extend(&text[all_start..all_limit]);
     }
 }
 
@@ -179,57 +650,42 @@ pub struct Transliterator {
     id: Vec<u16>,
     dir: i32,
     rules: Option<String>,
+    /// The ids of the parts of a compound that do something, for
+    /// `toRules()`.
+    parts: Option<Vec<Vec<u16>>>,
     step: Step,
 }
 
 /// Provider combining user-compiled rules with baked CLDR transliterators.
 struct CombinedProvider<'a, P> {
     custom: &'a P,
+    /// The one of CLDR's whose own filter doesn't count.
+    unfiltered: Option<&'a str>,
 }
 
 impl<P: DataProvider<TransliteratorRulesV1>> DataProvider<TransliteratorRulesV1>
     for CombinedProvider<'_, P>
 {
-    fn load(
-        &self,
-        req: DataRequest,
-    ) -> Result<DataResponse<TransliteratorRulesV1>, DataError> {
-        match self.custom.load(req) {
-            Ok(resp) => Ok(resp),
-            Err(_) => icu_experimental::provider::Baked.load(req),
+    fn load(&self, req: DataRequest) -> Result<DataResponse<TransliteratorRulesV1>, DataError> {
+        if let Ok(resp) = self.custom.load(req) {
+            return Ok(resp);
         }
+        let mut resp = icu_experimental::provider::Baked.load(req)?;
+        if self.unfiltered == Some(req.id.marker_attributes.as_str()) {
+            resp.payload = resp
+                .payload
+                .map_project::<TransliteratorRulesV1, _>(without_filter);
+        }
+        Ok(resp)
     }
 }
 
-/// ICU `Any-Title` word-by-word titlecasing: each cased character that is not
-/// preceded by a cased character (skipping case-ignorable characters) is
-/// titlecased; subsequent cased characters in the same word are lowercased.
-fn apply_titlecase(s: &str) -> String {
-    let cm = CaseMapper::new();
-    let tm = TitlecaseMapper::new();
-    let cased = CodePointSetData::new::<icu_properties::props::Cased>();
-    let ignorable = CodePointSetData::new::<icu_properties::props::CaseIgnorable>();
-    let root = &icu_locale_core::LanguageIdentifier::UNKNOWN;
-    let mut out = String::with_capacity(s.len());
-    let mut in_word = false;
-    let mut buf = [0u8; 4];
-    for ch in s.chars() {
-        if cased.contains(ch) {
-            let slice = ch.encode_utf8(&mut buf);
-            if in_word {
-                out.push_str(&cm.lowercase_to_string(slice, root));
-            } else {
-                out.push_str(&tm.titlecase_segment_to_string(slice, root, Default::default()));
-                in_word = true;
-            }
-        } else {
-            if !ignorable.contains(ch) {
-                in_word = false;
-            }
-            out.push(ch);
-        }
-    }
-    out
+fn without_filter<'a>(
+    mut rules: RuleBasedTransliterator<'a>,
+    _: PhantomData<&'a ()>,
+) -> RuleBasedTransliterator<'a> {
+    rules.filter = CodePointInversionList::all();
+    rules
 }
 
 /// Rewrites simple rule strings for `UTRANS_REVERSE` so `toRules()` emits
@@ -254,363 +710,91 @@ fn invert_rules_for_export(rules: &str) -> String {
     out.join("\n")
 }
 
+/// One of our steps where a rule set calls for it (`::Any-Latin;`).
 #[derive(Debug)]
-struct TitleCustom;
-impl CustomTransliterator for TitleCustom {
+struct StepOfRules(Step);
+impl CustomTransliterator for StepOfRules {
     fn transliterate(&self, input: &str, range: std::ops::Range<usize>) -> String {
-        apply_titlecase(&input[range])
+        let mut out: Vec<u16> = input[..range.start].encode_utf16().collect();
+        let base = out.len();
+        let mut src: Vec<u16> = input[range.clone()].encode_utf16().collect();
+        let limit = src.len();
+        src.extend(input[range.end..].encode_utf16());
+        self.0.apply(&mut out, &src, limit);
+        String::from_utf16_lossy(&out[base..])
     }
 }
 
-#[derive(Debug)]
-struct HexJavaCustom;
-impl CustomTransliterator for HexJavaCustom {
-    fn transliterate(&self, input: &str, range: std::ops::Range<usize>) -> String {
-        encode_hex_str(&input[range], HexStyle::Java)
-    }
-}
-
-#[derive(Debug)]
-struct AnyLatinCustom;
-impl CustomTransliterator for AnyLatinCustom {
-    fn transliterate(&self, input: &str, range: std::ops::Range<usize>) -> String {
-        apply_any_latin(&input[range])
-    }
-}
-
-/// Legacy ICU transliterator ID → ICU4X BCP-47-T identifier.
-const LEGACY_MAP: &[(&str, &str)] = &[
-    ("latin-ascii", "und-t-und-latn-d0-ascii"),
-    ("any-ascii", "und-t-und-latn-d0-ascii"),
-    ("ascii-latin", "und-latn-t-s0-ascii"),
-    ("de-ascii", "de-t-de-d0-ascii"),
-    ("katakana-latin", "und-latn-t-und-kana"),
-    ("latin-katakana", "und-kana-t-und-latn"),
-    ("hiragana-latin", "und-latn-t-und-hira"),
-    ("latin-hiragana", "und-hira-t-und-latn"),
-    ("hiragana-katakana", "und-kana-t-und-hira"),
-    ("katakana-hiragana", "und-hira-t-und-kana"),
-    ("halfwidth-fullwidth", "und-t-d0-fwidth"),
-    ("fullwidth-halfwidth", "und-t-d0-hwidth"),
-    ("any-accents", "und-t-d0-accents"),
-    ("accents-any", "und-t-s0-accents"),
-    ("any-publishing", "und-t-d0-publish"),
-    ("publishing-any", "und-t-s0-publish"),
-    ("greek-latin", "und-latn-t-und-grek"),
-    ("latin-greek", "und-grek-t-und-latn"),
-    ("cyrillic-latin", "und-latn-t-und-cyrl"),
-    ("latin-cyrillic", "und-cyrl-t-und-latn"),
-    ("hebrew-latin", "und-latn-t-und-hebr"),
-    ("latin-hebrew", "und-hebr-t-und-latn"),
-    ("arabic-latin", "und-latn-t-und-arab"),
-    ("latin-arabic", "und-arab-t-und-latn"),
-    ("devanagari-latin", "und-latn-t-und-deva"),
-    ("latin-devanagari", "und-deva-t-und-latn"),
-    ("bengali-latin", "und-latn-t-und-beng"),
-    ("hangul-latin", "und-latn-t-und-hang"),
-    ("latin-hangul", "und-hang-t-und-latn"),
-    ("han-latin", "und-latn-t-und-hani-m0-prprname"),
-    ("armenian-latin", "und-latn-t-und-armn"),
-    ("georgian-latin", "und-latn-t-und-geor"),
-    ("thai-latin", "und-latn-t-und-thai"),
-    ("gujarati-latin", "und-latn-t-und-gujr"),
-    ("gurmukhi-latin", "und-latn-t-und-guru"),
-    ("kannada-latin", "und-latn-t-und-knda"),
-    ("malayalam-latin", "und-latn-t-und-mlym"),
-    ("oriya-latin", "und-latn-t-und-orya"),
-    ("tamil-latin", "und-latn-t-und-taml"),
-    ("telugu-latin", "und-latn-t-und-telu"),
-    ("russian-latin/bgn", "und-latn-t-ru-m0-bgn"),
-    ("el-latin", "el-latn-t-el-m0-bgn"),
-    ("bg-latin", "bg-latn-t-bg-m0-bgn"),
-    ("uk-latin", "uk-latn-t-uk-m0-bgn"),
+/// The steps of ours that rules may name, under an id for ICU4X.
+const STEPS_OF_RULES: [(&str, &str, &[&str]); 3] = [
+    ("und-t-d0-title", "any-title", &["title", "any-title"]),
+    (
+        "und-t-d0-hex",
+        "any-hex",
+        &["hex", "any-hex", "hex/java", "any-hex/java"],
+    ),
+    ("und-latn-t-any", "any-latin", &["latin", "any-latin"]),
 ];
 
 fn lookup_override(loc: &Locale) -> Option<Result<Box<dyn CustomTransliterator>, DataError>> {
-    let s = loc.to_string().to_ascii_lowercase();
-    match s.as_str() {
-        "und-t-d0-title" => Some(Ok(Box::new(TitleCustom))),
-        "und-t-d0-hex" => Some(Ok(Box::new(HexJavaCustom))),
-        "und-latn-t-any" => Some(Ok(Box::new(AnyLatinCustom))),
-        _ => None,
-    }
+    let id = loc.to_string().to_ascii_lowercase();
+    let (_, name, _) = STEPS_OF_RULES.iter().find(|s| s.0 == id)?;
+    Some(Ok(Box::new(StepOfRules(Step::named(name, false)?))))
 }
 
-fn try_icu4x_bcp47(bcp: &str) -> Option<Step> {
-    let loc: Locale = bcp.parse().ok()?;
-    let t = Icu4xTrans::try_new_with_override(&loc, lookup_override).ok()?;
-    Some(Step::Icu(Rc::new(t)))
+/// The transliterator `id` of `rules`, which may call for CLDR's; that of
+/// the id `unfiltered` without its filter.
+fn try_new<F>(
+    rules: &RuleCollection,
+    id: &Locale,
+    unfiltered: Option<&str>,
+    lookup: F,
+) -> Result<Icu4xTrans, DataError>
+where
+    F: Fn(&Locale) -> Option<Result<Box<dyn CustomTransliterator>, DataError>>,
+{
+    Icu4xTrans::try_new_with_override_unstable(
+        &CombinedProvider {
+            custom: &rules.as_provider(),
+            unfiltered,
+        },
+        &icu_normalizer::provider::Baked,
+        &icu_casemap::provider::Baked,
+        id,
+        lookup,
+    )
 }
 
-fn apply_any_latin(input: &str) -> String {
-    // Run the major script-to-Latin transforms in order for any non-Latin chars.
-    if input.is_ascii() {
-        return input.to_owned();
-    }
-    let mut s = input.to_owned();
-    for bcp in [
-        "und-latn-t-und-grek",
-        "und-latn-t-und-cyrl",
-        "und-latn-t-und-hira",
-        "und-latn-t-und-kana",
-        "und-latn-t-und-hang",
-        "und-latn-t-und-hebr",
-        "und-latn-t-und-arab",
-        "und-latn-t-und-deva",
-        "und-latn-t-und-beng",
-        "und-latn-t-und-armn",
-        "und-latn-t-und-geor",
-        "und-latn-t-und-thai",
-        "und-latn-t-und-hani-m0-prprname",
-    ] {
-        if let Ok(loc) = bcp.parse::<Locale>() {
-            if let Ok(t) = Icu4xTrans::try_new(&loc) {
-                s = t.transliterate(s);
-            }
+/// `Transliterator::createInstance()`: the id as shown, the parts of a
+/// compound, and what to do.
+#[allow(clippy::type_complexity)] // the three things an id stands for
+fn compile_id(id: &[u16], dir: i32) -> Option<(Vec<u16>, Option<Vec<Vec<u16>>>, Step)> {
+    let parsed = tridpars::parse_compound_id(id, dir)?;
+    let compound = parsed.list.len() > 1 || parsed.canon.contains(&u16::from(b';'));
+    let (mut parts, mut steps) = (Vec::new(), Vec::new());
+    for single in parsed.list {
+        // `(Lower)` read forward does nothing.
+        if !single.basic.is_empty() {
+            let step = Step::named(&single.basic, single.filter.is_some())?;
+            steps.push(step.filtered(single.filter));
+            parts.push(single.canon);
         }
     }
-    s
-}
-
-fn compile_single_id(raw: &str, dir: i32) -> Result<Step, UErrorCode> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return Ok(Step::Null);
-    }
-    // Strip optional leading `::`.
-    let s = s.strip_prefix("::").unwrap_or(s).trim();
-    // Handle leading `[filter] rest`.
-    if s.starts_with('[') {
-        if let Some(close) = find_matching_bracket(s) {
-            let filter_str = &s[..=close];
-            let rest = s[close + 1..].trim();
-            let filter = FilterSet::parse(filter_str).ok_or(UErrorCode::INVALID_ID)?;
-            if rest.is_empty() {
-                return Ok(Step::Null);
-            }
-            let inner = compile_single_id(rest, dir)?;
-            return Ok(Step::Filtered {
-                filter,
-                inner: Box::new(inner),
-            });
-        }
-    }
-    // Strip parenthesized reverse hint `Foo (Bar)`.
-    let (fwd_part, rev_part) = if let Some(p) = s.find('(') {
-        let f = s[..p].trim();
-        let r = s[p + 1..].trim_end_matches(')').trim();
-        (f, Some(r))
-    } else {
-        (s, None)
-    };
-    let effective = if dir == REVERSE {
-        if let Some(r) = rev_part {
-            if r.is_empty() {
-                return Ok(Step::Null);
-            }
-            r.to_owned()
-        } else {
-            invert_id(fwd_part)?
-        }
-    } else {
-        fwd_part.to_owned()
-    };
-
-    let key = effective.trim().to_ascii_lowercase();
-    match key.as_str() {
-        "null" | "any-null" => Ok(Step::Null),
-        "remove" | "any-remove" => Ok(Step::Remove),
-        "nfc" | "any-nfc" => Ok(Step::Nfc),
-        "nfkc" | "any-nfkc" => Ok(Step::Nfkc),
-        "nfd" | "any-nfd" => Ok(Step::Nfd),
-        "nfkd" | "any-nfkd" => Ok(Step::Nfkd),
-        "lower" | "any-lower" => Ok(Step::Lower),
-        "upper" | "any-upper" => Ok(Step::Upper),
-        "title" | "any-title" => Ok(Step::Title),
-        "hex" | "any-hex" | "hex/java" | "any-hex/java" => Ok(Step::Hex(HexStyle::Java)),
-        "hex/unicode" | "any-hex/unicode" => Ok(Step::Hex(HexStyle::Unicode)),
-        "hex/c" | "any-hex/c" => Ok(Step::Hex(HexStyle::C)),
-        "hex/xml" | "any-hex/xml" => Ok(Step::Hex(HexStyle::Xml)),
-        "hex/xml10" | "any-hex/xml10" => Ok(Step::Hex(HexStyle::Xml10)),
-        "hex/perl" | "any-hex/perl" => Ok(Step::Hex(HexStyle::Perl)),
-        "hex/plain" | "any-hex/plain" => Ok(Step::Hex(HexStyle::Plain)),
-        "hex-any" => Ok(Step::HexAny(HexAnyStyle::Any)),
-        "hex-any/unicode" => Ok(Step::HexAny(HexAnyStyle::Unicode)),
-        "hex-any/java" => Ok(Step::HexAny(HexAnyStyle::Java)),
-        "hex-any/c" => Ok(Step::HexAny(HexAnyStyle::C)),
-        "hex-any/xml" => Ok(Step::HexAny(HexAnyStyle::Xml)),
-        "hex-any/xml10" => Ok(Step::HexAny(HexAnyStyle::Xml10)),
-        "hex-any/perl" => Ok(Step::HexAny(HexAnyStyle::Perl)),
-        "latin" | "any-latin" => Ok(Step::AnyLatin),
-        _ => {
-            if let Some(&(_, bcp)) = LEGACY_MAP.iter().find(|&&(k, _)| k == key) {
-                if let Some(step) = try_icu4x_bcp47(bcp) {
-                    return Ok(step);
-                }
-            }
-            if let Some(step) = try_icu4x_bcp47(&key) {
-                return Ok(step);
-            }
-            // Strip leading `any-` and retry legacy map.
-            if let Some(rest) = key.strip_prefix("any-") {
-                if let Some(&(_, bcp)) = LEGACY_MAP.iter().find(|&&(k, _)| k == rest) {
-                    if let Some(step) = try_icu4x_bcp47(bcp) {
-                        return Ok(step);
-                    }
-                }
-            }
-            Err(UErrorCode::INVALID_ID)
-        }
-    }
-}
-
-fn invert_id(id: &str) -> Result<String, UErrorCode> {
-    let key = id.trim().to_ascii_lowercase();
-    let inv = match key.as_str() {
-        "null" | "any-null" => "Any-Null",
-        "nfc" | "any-nfc" => "Any-NFD",
-        "nfd" | "any-nfd" => "Any-NFC",
-        "nfkc" | "any-nfkc" => "Any-NFKD",
-        "nfkd" | "any-nfkd" => "Any-NFKC",
-        "lower" | "any-lower" => "Any-Upper",
-        "upper" | "any-upper" => "Any-Lower",
-        "hex" | "any-hex" => "Hex-Any",
-        "hex/unicode" | "any-hex/unicode" => "Hex-Any/Unicode",
-        "hex/java" | "any-hex/java" => "Hex-Any/Java",
-        "hex/c" | "any-hex/c" => "Hex-Any/C",
-        "hex/xml" | "any-hex/xml" => "Hex-Any/XML",
-        "hex/xml10" | "any-hex/xml10" => "Hex-Any/XML10",
-        "hex/perl" | "any-hex/perl" => "Hex-Any/Perl",
-        "hex-any" => "Any-Hex",
-        "hex-any/unicode" => "Any-Hex/Unicode",
-        "hex-any/java" => "Any-Hex/Java",
-        "hex-any/c" => "Any-Hex/C",
-        "hex-any/xml" => "Any-Hex/XML",
-        "hex-any/xml10" => "Any-Hex/XML10",
-        "hex-any/perl" => "Any-Hex/Perl",
-        "latin-ascii" | "any-ascii" => "ASCII-Latin",
-        "ascii-latin" => "Latin-ASCII",
-        "halfwidth-fullwidth" => "Fullwidth-Halfwidth",
-        "fullwidth-halfwidth" => "Halfwidth-Fullwidth",
-        "hiragana-katakana" => "Katakana-Hiragana",
-        "katakana-hiragana" => "Hiragana-Katakana",
-        "katakana-latin" => "Latin-Katakana",
-        "latin-katakana" => "Katakana-Latin",
-        "hiragana-latin" => "Latin-Hiragana",
-        "latin-hiragana" => "Hiragana-Latin",
-        "greek-latin" => "Latin-Greek",
-        "latin-greek" => "Greek-Latin",
-        "cyrillic-latin" => "Latin-Cyrillic",
-        "latin-cyrillic" => "Cyrillic-Latin",
-        "hebrew-latin" => "Latin-Hebrew",
-        "latin-hebrew" => "Hebrew-Latin",
-        "arabic-latin" => "Latin-Arabic",
-        "latin-arabic" => "Arabic-Latin",
-        "devanagari-latin" => "Latin-Devanagari",
-        "latin-devanagari" => "Devanagari-Latin",
-        "hangul-latin" => "Latin-Hangul",
-        "latin-hangul" => "Hangul-Latin",
-        "any-accents" => "Accents-Any",
-        "accents-any" => "Any-Accents",
-        "any-publishing" => "Publishing-Any",
-        "publishing-any" => "Any-Publishing",
-        _ => {
-            // Try flipping A-B → B-A.
-            if let Some((a, b)) = id.trim().split_once('-') {
-                return Ok(format!("{b}-{a}"));
-            }
-            return Err(UErrorCode::INVALID_ID);
-        }
-    };
-    Ok(inv.to_owned())
-}
-
-fn find_matching_bracket(s: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut escaped = false;
-    for (i, ch) in s.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' => escaped = true,
-            '[' => depth += 1,
-            ']' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn split_compound_id(id: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut depth = 0usize;
-    let mut escaped = false;
-    let mut start = 0;
-    for (i, ch) in id.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' => escaped = true,
-            '[' => depth += 1,
-            ']' => depth = depth.saturating_sub(1),
-            ';' if depth == 0 => {
-                parts.push(&id[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(&id[start..]);
-    parts
-}
-
-fn compile_id(id: &str, dir: i32) -> Result<Step, UErrorCode> {
-    let raw_parts: Vec<&str> = split_compound_id(id)
-        .into_iter()
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .collect();
-    if raw_parts.is_empty() {
-        return Err(UErrorCode::INVALID_ID);
-    }
-    let mut global_filter: Option<FilterSet> = None;
-    let mut id_parts: Vec<&str> = Vec::new();
-    for (idx, part) in raw_parts.iter().enumerate() {
-        if idx == 0 && part.starts_with('[') && find_matching_bracket(part) == Some(part.len() - 1)
-        {
-            global_filter = Some(FilterSet::parse(part).ok_or(UErrorCode::INVALID_ID)?);
-        } else {
-            id_parts.push(part);
-        }
-    }
-    if dir == REVERSE {
-        id_parts.reverse();
-    }
-    let mut steps = Vec::with_capacity(id_parts.len());
-    for p in id_parts {
-        steps.push(compile_single_id(p, dir)?);
+    if steps.is_empty() {
+        parts.push("Any-Null".encode_utf16().collect());
+        steps.push(Step::Null);
     }
     let step = if steps.len() == 1 {
-        steps.pop().unwrap_or(Step::Null)
+        steps.remove(0)
     } else {
         Step::Chain(steps)
     };
-    Ok(match global_filter {
-        Some(filter) => Step::Filtered {
-            filter,
-            inner: Box::new(step),
-        },
-        None => step,
-    })
+    let step = if compound {
+        step.filtered(parsed.filter)
+    } else {
+        step
+    };
+    Some((parsed.canon, compound.then_some(parts), step))
 }
 
 fn unescape_icu_escapes(s: &str) -> String {
@@ -687,6 +871,29 @@ fn unescape_non_ascii_icu_escapes(s: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+fn find_matching_bracket(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut escaped = false;
+    for (i, ch) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '[' => depth += 1,
+            ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn make_parse_error(line: i32, offset: i32, pre: &str, post: &str) -> UParseError {
@@ -1000,104 +1207,71 @@ fn validate_rules(rules: &str, dir: i32) -> Result<(), (UErrorCode, UParseError)
     Ok(())
 }
 
-fn compile_rules(rules: &str, dir: i32) -> Result<Step, (UErrorCode, UParseError)> {
-    // Fast path: empty/whitespace rules -> Null transliterator.
-    if rules.trim().is_empty() {
-        return Ok(Step::Null);
-    }
+/// The step of rules, or `None` when they do nothing.
+fn compile_rules(rules: &str, dir: i32) -> Result<Option<Step>, (UErrorCode, UParseError)> {
     validate_rules(rules, dir)?;
-    // Check if the rules consist solely of `::ID;` directives (as emitted by `to_rules()`).
-    let non_empty_lines: Vec<&str> = rules
-        .split(';')
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .collect();
-    if !non_empty_lines.is_empty() && non_empty_lines.iter().all(|l| l.starts_with("::")) {
-        let joined: String = non_empty_lines
-            .iter()
-            .map(|l| l.trim_start_matches("::").trim())
-            .collect::<Vec<_>>()
-            .join("; ");
-        if let Ok(step) = compile_id(&joined, dir) {
-            return Ok(step);
+    let refused = || (UErrorCode(65548), UParseError::default());
+    let read = match tridpars::read_rules(rules, dir) {
+        Some(Rules::Nothing) => return Ok(None),
+        Some(Rules::Ids(id)) => {
+            let (_, _, step) = compile_id(&id, dir)
+                .ok_or_else(|| (UErrorCode::INVALID_ID, UParseError::default()))?;
+            return Ok(Some(step));
         }
-    }
-    let mut collection = RuleCollection::default();
-    for &(alias, bcp) in LEGACY_MAP {
-        if let Ok(loc) = bcp.parse::<Locale>() {
-            collection.register_aliases(&loc, [alias]);
-        }
-    }
-    if let Ok(loc) = "und-t-d0-title".parse::<Locale>() {
-        collection.register_aliases(&loc, ["title", "any-title"]);
-    }
-    if let Ok(loc) = "und-t-d0-hex".parse::<Locale>() {
-        collection.register_aliases(&loc, ["hex", "any-hex", "hex/java", "any-hex/java"]);
-    }
-    if let Ok(loc) = "und-latn-t-any".parse::<Locale>() {
-        collection.register_aliases(&loc, ["latin", "any-latin"]);
-    }
-    let custom_id: Locale = "und-t-d0-custom".parse().expect("valid locale");
-    let normalized_rules = unescape_non_ascii_icu_escapes(rules);
-    collection.register_source(&custom_id, &normalized_rules, [], dir == REVERSE, true);
-    let rc_provider = collection.as_provider();
-    let combined = CombinedProvider {
-        custom: &rc_provider,
+        Some(Rules::Mixed(rules, forgotten)) => Some((rules, forgotten)),
+        None => None,
     };
-    let t = Icu4xTrans::try_new_with_override_unstable(
-        &combined,
-        &icu_normalizer::provider::Baked,
-        &icu_casemap::provider::Baked,
-        &custom_id,
-        lookup_override,
-    )
-    .map_err(|_| (UErrorCode(65548), UParseError::default()))?;
-    Ok(Step::Icu(Rc::new(t)))
+    let compile = |rules: &str| {
+        let mut collection = RuleCollection::default();
+        for &(alias, bcp) in RULE_SETS {
+            if let Ok(loc) = bcp.parse::<Locale>() {
+                collection.register_aliases(&loc, [alias]);
+            }
+        }
+        for (id, _, aliases) in STEPS_OF_RULES {
+            if let Ok(loc) = id.parse::<Locale>() {
+                collection.register_aliases(&loc, aliases.iter().copied());
+            }
+        }
+        let custom_id: Locale = "und-t-d0-custom".parse().expect("valid locale");
+        collection.register_source(&custom_id, rules, [], dir == REVERSE, true);
+        try_new(&collection, &custom_id, None, lookup_override)
+    };
+    let rules = unescape_non_ascii_icu_escapes(match &read {
+        Some((read, true)) => read,
+        _ => rules,
+    });
+    let whole = compile(&rules)
+        // ICU4X reads fewer ways to write a set than ICU.
+        .or_else(|_| {
+            let read = unescape_non_ascii_icu_escapes(&read.as_ref().ok_or(())?.0);
+            compile(&tridpars::with_explicit_sets(&read)).map_err(|_| ())
+        })
+        .map_err(|()| refused())?;
+    Ok(Some(Step::Rules(Rc::new(RuleSet {
+        whole,
+        bcp: None,
+        own_filter: true,
+        in_context: OnceCell::new(),
+    }))))
 }
 
-fn encode_hex_str(s: &str, style: HexStyle) -> String {
-    let mut out = String::new();
-    for ch in s.chars() {
-        let cp = ch as u32;
-        match style {
-            HexStyle::Java => {
-                let mut buf = [0u16; 2];
-                for unit in ch.encode_utf16(&mut buf) {
-                    use std::fmt::Write;
-                    let _ = write!(out, "\\u{unit:04X}");
-                }
-            }
-            HexStyle::Unicode => {
-                use std::fmt::Write;
-                let _ = write!(out, "U+{cp:04X}");
-            }
-            HexStyle::C => {
-                use std::fmt::Write;
-                if cp <= 0xFFFF {
-                    let _ = write!(out, "\\u{cp:04X}");
-                } else {
-                    let _ = write!(out, "\\U{cp:08X}");
-                }
-            }
-            HexStyle::Xml => {
-                use std::fmt::Write;
-                let _ = write!(out, "&#x{cp:X};");
-            }
-            HexStyle::Xml10 => {
-                use std::fmt::Write;
-                let _ = write!(out, "&#{cp};");
-            }
-            HexStyle::Perl => {
-                use std::fmt::Write;
-                let _ = write!(out, "\\x{{{cp:X}}}");
-            }
-            HexStyle::Plain => {
-                use std::fmt::Write;
-                let _ = write!(out, "{cp:04X}");
-            }
-        }
+/// `Any-Hex`.
+fn encode_hex(run: &[u16], style: HexStyle, out: &mut Vec<u16>) {
+    let mut i = 0;
+    while let Some((cp, n)) = code_point(run, i) {
+        let escaped = match style {
+            HexStyle::Java if n == 2 => format!("\\u{:04X}\\u{:04X}", run[i], run[i + 1]),
+            HexStyle::C if cp > 0xFFFF => format!("\\U{cp:08X}"),
+            HexStyle::Java | HexStyle::C => format!("\\u{cp:04X}"),
+            HexStyle::Unicode => format!("U+{cp:04X}"),
+            HexStyle::Xml => format!("&#x{cp:X};"),
+            HexStyle::Xml10 => format!("&#{cp};"),
+            HexStyle::Perl => format!("\\x{{{cp:X}}}"),
+        };
+        out.extend(escaped.encode_utf16());
+        i += n;
     }
-    out
 }
 
 fn decode_hex_u16(input: &[u16], style: HexAnyStyle) -> Vec<u16> {
@@ -1129,7 +1303,21 @@ fn decode_hex_u16(input: &[u16], style: HexAnyStyle) -> Vec<u16> {
     let allow_xml10 = matches!(style, HexAnyStyle::Any | HexAnyStyle::Xml10);
     let allow_perl = matches!(style, HexAnyStyle::Any | HexAnyStyle::Perl);
 
+    let mut last = 0;
     while i < n {
+        // ICU goes on after the code point at the character written. When
+        // that completes a pair, the unit after the escape is passed over.
+        if out.len() == last + 1
+            && matches!(out[..], [.., 0xD800..=0xDBFF, 0xDC00..=0xDFFF])
+            && !matches!(input[i - 1], 0xDC00..=0xDFFF)
+        {
+            out.push(input[i]);
+            i += 1;
+        }
+        last = out.len();
+        if i == n {
+            break;
+        }
         // \uXXXX
         if allow_u_esc
             && i + 5 < n
@@ -1262,72 +1450,6 @@ fn decode_hex_u16(input: &[u16], style: HexAnyStyle) -> Vec<u16> {
     out
 }
 
-fn run_step_u16(step: &Step, input: &[u16]) -> Result<Vec<u16>, UErrorCode> {
-    match step {
-        Step::HexAny(style) => Ok(decode_hex_u16(input, *style)),
-        Step::Chain(steps) => {
-            let mut cur = input.to_vec();
-            for st in steps {
-                cur = run_step_u16(st, &cur)?;
-            }
-            Ok(cur)
-        }
-        Step::Filtered { filter, inner } => {
-            let s = String::from_utf16_lossy(input);
-            let mut out = Vec::new();
-            let mut run = String::new();
-            let mut in_match = false;
-            for ch in s.chars() {
-                let m = filter.contains(ch as u32);
-                if m != in_match && !run.is_empty() {
-                    if in_match {
-                        let u: Vec<u16> = run.encode_utf16().collect();
-                        out.extend_from_slice(&run_step_u16(inner, &u)?);
-                    } else {
-                        out.extend(run.encode_utf16());
-                    }
-                    run.clear();
-                }
-                in_match = m;
-                run.push(ch);
-            }
-            if !run.is_empty() {
-                if in_match {
-                    let u: Vec<u16> = run.encode_utf16().collect();
-                    out.extend_from_slice(&run_step_u16(inner, &u)?);
-                } else {
-                    out.extend(run.encode_utf16());
-                }
-            }
-            Ok(out)
-        }
-        Step::Null => Ok(input.to_vec()),
-        Step::Remove => Ok(Vec::new()),
-        _ => {
-            let s = String::from_utf16_lossy(input);
-            let res = match step {
-                Step::Icu(t) => t.transliterate(s),
-                Step::Nfc => ComposingNormalizer::new_nfc().normalize(&s).into_owned(),
-                Step::Nfkc => ComposingNormalizer::new_nfkc().normalize(&s).into_owned(),
-                Step::Nfd => DecomposingNormalizer::new_nfd().normalize(&s).into_owned(),
-                Step::Nfkd => DecomposingNormalizer::new_nfkd().normalize(&s).into_owned(),
-                Step::Lower => CaseMapper::new()
-                    .lowercase_to_string(&s, &icu_locale_core::LanguageIdentifier::UNKNOWN)
-                    .into_owned(),
-                Step::Upper => CaseMapper::new()
-                    .uppercase_to_string(&s, &icu_locale_core::LanguageIdentifier::UNKNOWN)
-                    .into_owned(),
-                Step::Title => apply_titlecase(&s),
-                Step::Hex(style) => encode_hex_str(&s, *style),
-                Step::AnyLatin => apply_any_latin(&s),
-                Step::Null | Step::Remove | Step::HexAny(_) | Step::Filtered { .. }
-                | Step::Chain(_) => unreachable!(),
-            };
-            Ok(res.encode_utf16().collect())
-        }
-    }
-}
-
 impl Transliterator {
     /// `utrans_openU(id, dir, rules)`.
     pub fn open(
@@ -1335,62 +1457,34 @@ impl Transliterator {
         dir: i32,
         rules: Option<&[u16]>,
     ) -> Result<Self, (UErrorCode, UParseError)> {
-        let id_str = ustr::from_u16(id).map_err(|c| (c, UParseError::default()))?;
-        if let Some(r_u16) = rules {
-            let r_str = ustr::from_u16(r_u16).map_err(|c| (c, UParseError::default()))?;
-            let step = compile_rules(&r_str, dir)?;
+        if let Some(rules) = rules {
+            let rules = ustr::from_u16(rules).map_err(|c| (c, UParseError::default()))?;
+            let Some(step) = compile_rules(&rules, dir)? else {
+                return Self::open(&ustr::str_u16("Any-Null"), FORWARD, None);
+            };
             return Ok(Self {
                 id: id.to_vec(),
                 dir,
-                rules: Some(r_str),
+                rules: Some(rules),
+                parts: None,
                 step,
             });
         }
-        let step = compile_id(&id_str, dir).map_err(|c| (c, UParseError::default()))?;
+        let (id, parts, step) =
+            compile_id(id, dir).ok_or((UErrorCode::INVALID_ID, UParseError::default()))?;
         Ok(Self {
-            id: id.to_vec(),
+            id,
             dir,
             rules: None,
+            parts,
             step,
         })
     }
 
-    /// `utrans_openInverse()`.
+    /// `utrans_openInverse()`: the id read in reverse. One made from rules
+    /// has an id that names nothing, so it has no inverse.
     pub fn inverse(&self) -> Result<Self, UErrorCode> {
-        let inv_dir = if self.dir == REVERSE { 0 } else { REVERSE };
-        if let Some(rules) = &self.rules {
-            let step = compile_rules(rules, inv_dir).map_err(|(c, _)| c)?;
-            let mut inv_id = ustr::from_u16(&self.id).unwrap_or_default();
-            inv_id.push_str("/Inverse");
-            return Ok(Self {
-                id: inv_id.encode_utf16().collect(),
-                dir: inv_dir,
-                rules: Some(rules.clone()),
-                step,
-            });
-        }
-        let id_str = ustr::from_u16(&self.id)?;
-        let inv_id_str = if self.dir == REVERSE {
-            id_str.clone()
-        } else {
-            let parts = split_compound_id(&id_str);
-            let mut inv_parts = Vec::new();
-            for p in parts.into_iter().rev() {
-                let p = p.trim();
-                if p.is_empty() {
-                    continue;
-                }
-                inv_parts.push(invert_id(p)?);
-            }
-            inv_parts.join("; ")
-        };
-        let step = compile_id(&inv_id_str, 0)?;
-        Ok(Self {
-            id: inv_id_str.encode_utf16().collect(),
-            dir: 0,
-            rules: None,
-            step,
-        })
+        Self::open(&self.id, REVERSE, None).map_err(|(c, _)| c)
     }
 
     /// `utrans_clone()`.
@@ -1413,13 +1507,10 @@ impl Transliterator {
                 unesc
             }
         } else {
-            let id_str = ustr::from_u16(&self.id)?;
-            split_compound_id(&id_str)
-                .into_iter()
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .map(|p| format!("::{p};"))
-                .collect::<Vec<_>>()
+            let one = std::slice::from_ref(&self.id);
+            let ids = self.parts.as_deref().unwrap_or(one).iter();
+            ids.map(|id| ustr::from_u16(id).map(|id| format!("::{id};")))
+                .collect::<Result<Vec<_>, _>>()?
                 .join("\n")
         };
         if !escape_unprintable {
@@ -1454,7 +1545,8 @@ impl Transliterator {
         if s > e {
             return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
         }
-        let mid = run_step_u16(&self.step, &text[s..e])?;
+        let mut mid = Vec::with_capacity(e - s);
+        self.step.apply(&mut mid, &text[s..e], e - s);
         let mut out = Vec::with_capacity(s + mid.len() + (n - e));
         out.extend_from_slice(&text[..s]);
         out.extend_from_slice(&mid);
@@ -1462,6 +1554,54 @@ impl Transliterator {
         Ok(out)
     }
 }
+
+/// The rest of the ids `listIDs()` gives, in lower case.
+const OLD_ALIASES: [&str; 44] = [
+    "latin-ascii",
+    "any-ascii",
+    "ascii-latin",
+    "de-ascii",
+    "katakana-latin",
+    "latin-katakana",
+    "hiragana-latin",
+    "latin-hiragana",
+    "hiragana-katakana",
+    "katakana-hiragana",
+    "halfwidth-fullwidth",
+    "fullwidth-halfwidth",
+    "any-accents",
+    "accents-any",
+    "any-publishing",
+    "publishing-any",
+    "greek-latin",
+    "latin-greek",
+    "cyrillic-latin",
+    "latin-cyrillic",
+    "hebrew-latin",
+    "latin-hebrew",
+    "arabic-latin",
+    "latin-arabic",
+    "devanagari-latin",
+    "latin-devanagari",
+    "bengali-latin",
+    "hangul-latin",
+    "latin-hangul",
+    "han-latin",
+    "armenian-latin",
+    "georgian-latin",
+    "thai-latin",
+    "gujarati-latin",
+    "gurmukhi-latin",
+    "kannada-latin",
+    "malayalam-latin",
+    "oriya-latin",
+    "tamil-latin",
+    "telugu-latin",
+    "russian-latin/bgn",
+    "el-latin",
+    "bg-latin",
+    "uk-latin",
+];
 
 /// `utrans_openIDs()`.
 pub fn ids() -> Result<Vec<Vec<u16>>, UErrorCode> {
@@ -1612,10 +1752,13 @@ pub fn ids() -> Result<Vec<Vec<u16>>, UErrorCode> {
         "InterIndic-Latin",
         "Latin-InterIndic",
     ];
-    for &(alias, _) in LEGACY_MAP {
+    for alias in OLD_ALIASES {
         if !list.iter().any(|s| s.eq_ignore_ascii_case(alias)) {
             list.push(alias);
         }
     }
-    Ok(list.into_iter().map(|s| s.encode_utf16().collect()).collect())
+    Ok(list
+        .into_iter()
+        .map(|s| s.encode_utf16().collect())
+        .collect())
 }

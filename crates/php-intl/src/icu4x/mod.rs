@@ -122,15 +122,15 @@
 //!   instead (`crate::listfmt`: the `listPattern` data, the bundle chain,
 //!   the Spanish and Hebrew handlers) — done.
 //! * **Transliterator** (18; `utrans_*` 8): `icu_experimental::transliterate`
-//!   (CLDR transforms, runtime rules through `RuleCollection`) — partial:
-//!   ICU ids (`Any-Latin; Latin-ASCII`), inverse, `toRules`, the id list —
-//!   missing.
+//!   (CLDR transforms, runtime rules through `RuleCollection`) under ICU's
+//!   own ids, whose parser and registry are ported (`crate::sys::tridpars`,
+//!   `crate::sys::transreg`) — partial: `toRules` of CLDR's rule sets, and
+//!   those ICU4X lacks (`Thai-Latin`, `Latin-Ethiopic`, `tr-Lower`).
 //! * **Spoofchecker** (24; `uspoof_*` 19, `uset_*` 6): missing (outside
 //!   ICU4X's charter), so ICU 74.2's spoof checker is ported instead
 //!   (`crate::spoof`, over ICU's `confusables.cfu` and `Script_Extensions`
-//!   data); the `setAllowedChars()` pattern parser (`uset_applyPattern`)
-//!   and the bidi skeletons' reordering (`ubidi_writeReordered`) stay on
-//!   ICU4C.
+//!   data), with `UnicodeSet`'s pattern parser for `setAllowedChars()`
+//!   (`crate::sys::uset`) and `unicode-bidi` for the bidi skeletons.
 //! * **`UConverter`** (26): on the `encoding_rs` crate (`crate::cnv`), not
 //!   on ICU: the WHATWG encodings and labels, not ICU's converters.
 //! * **`ResourceBundle`** (16; `ures_*` 15): missing (ICU's binary `.res`
