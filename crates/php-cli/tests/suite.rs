@@ -117,6 +117,7 @@ mod php_cli_tests {
     mod implode_gc_roots;
     mod include_again;
     mod include_context;
+    mod include_in_error_handler;
     mod include_in_function;
     mod include_replaced_file_wrapper;
     mod include_reuse_memory;

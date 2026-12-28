@@ -4855,15 +4855,8 @@ pub struct Vm {
     /// instead of freed, so a steady run of magic calls allocates it once.
     /// Capped (the records are small); beyond the cap they are freed.
     pub(crate) magic_rec_pool: Vec<Box<crate::zend_execute::MagicCallRec>>,
-    /// An include from code on C's ops is being set up (`zend_include`).
-    pub(crate) zend_including: bool,
-    /// The unit, source and path of the file that include read, for its
-    /// compilation to C's ops.
-    pub(crate) zend_include_src: Option<(
-        std::rc::Rc<crate::compiler::CompiledUnit>,
-        std::rc::Rc<[u8]>,
-        ZStr,
-    )>,
+    /// The include code on C's ops is setting up.
+    pub(crate) include_setup: crate::include::IncludeSetup,
     /// The caller's `strict_types` for the C-ops function `call_function`
     /// is entering (`ZEND_ARG_USES_STRICT_TYPES()` of its `RECV`s).
     pub(crate) zend_entry_strict: bool,
@@ -4891,18 +4884,6 @@ pub struct Vm {
     /// its first frame) and the frame on C's ops that made it. Errors and
     /// backtraces in the old frames go on into C's frames there.
     pub(crate) zend_bridges: Vec<(usize, *mut crate::vm_stack::ExecuteData)>,
-    /// The frame on C's ops whose include is being set up: the next
-    /// include frame runs with its `$this`, scope and called scope
-    /// (`Vm::push_include_frame`) instead of the frame below's.
-    pub(crate) zend_include_ctx: Option<*mut crate::vm_stack::ExecuteData>,
-    /// The code such an include runs, when it is on C's ops already (a
-    /// cached file): no frame was pushed for it.
-    pub(crate) zend_include_code: Option<(
-        std::rc::Rc<crate::opcode::Code>,
-        std::rc::Rc<crate::compiler::CompiledUnit>,
-    )>,
-    /// The value of such an include that ran nothing.
-    pub(crate) zend_include_value: Option<Value>,
     /// The function a fiber's bottom frame runs
     /// ([`crate::zend_execute::zend_fiber_function`]).
     pub(crate) zend_fiber_function: Option<Box<crate::zend_execute::InternalFunction>>,
@@ -5326,10 +5307,6 @@ pub struct Vm {
     /// what [`Vm::compile_zend_ops_for_cache`] compiles instead of parsing
     /// the source again.
     pub(crate) cache_parse: Option<(ZStr, Rc<php_parser::Program>)>,
-    /// The parse of the file or `eval()`'d code an include from code on
-    /// C's ops compiled (`Vm::op_include`), with its file name: what its
-    /// compile to C's ops takes instead of parsing it again.
-    pub(crate) zend_include_parse: Option<(ZStr, Rc<php_parser::Program>)>,
     /// `#[\Deprecated]` suffixes (" since X, msg") of native functions,
     /// by lowercase name.
     pub builtin_deprecations: HashMap<ZStr, Vec<u8>>,

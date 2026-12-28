@@ -1,0 +1,598 @@
+== include
+  handler: "ok"
+  handler: "ok"
+plain: false
+  handler: "ok"
+  handler: "ok"
+direct: false
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+in_array_: ["a",false,false,"z"]
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+twice: "|false"
+  handler: "ok"
+  handler: "ok"
+unused: "unused"
+  handler: "ok"
+  handler: "ok"
+arg: "[3,\"false\"]"
+  handler: "ok"
+  handler: "ok"
+good: [false,"warns"]
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+assign: [false,false,{"k":[false]}]
+  handler: "ok"
+  handler: "ok"
+method: false
+  handler: "ok"
+  handler: "ok"
+generator: [false,2]
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+fiber: ["a",false,false,"z"]
+  handler: "ok"
+  handler: "ok"
+eval: [1,false]
+  handler: "ok"
+  handler: "ok"
+top: false
+  handler: "ok"
+  handler: "ok"
+top array: [1,false,3]
+== none
+  handler: 1
+  handler: 1
+plain: false
+  handler: 1
+  handler: 1
+direct: false
+  handler: 1
+  handler: 1
+  handler: 1
+  handler: 1
+in_array_: ["a",false,false,"z"]
+  handler: 1
+  handler: 1
+  handler: 1
+  handler: 1
+twice: "|false"
+  handler: 1
+  handler: 1
+unused: "unused"
+  handler: 1
+  handler: 1
+arg: "[3,\"false\"]"
+  handler: 1
+  handler: 1
+good: [false,"warns"]
+  handler: 1
+  handler: 1
+  handler: 1
+  handler: 1
+  handler: 1
+  handler: 1
+assign: [false,false,{"k":[false]}]
+  handler: 1
+  handler: 1
+method: false
+  handler: 1
+  handler: 1
+generator: [false,2]
+  handler: 1
+  handler: 1
+  handler: 1
+  handler: 1
+fiber: ["a",false,false,"z"]
+  handler: 1
+  handler: 1
+eval: [1,false]
+  handler: 1
+  handler: 1
+top: false
+  handler: 1
+  handler: 1
+top array: [1,false,3]
+== require
+  handler: "ok"
+  handler: "ok"
+plain: false
+  handler: "ok"
+  handler: "ok"
+direct: false
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+in_array_: ["a",false,false,"z"]
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+twice: "|false"
+  handler: "ok"
+  handler: "ok"
+unused: "unused"
+  handler: "ok"
+  handler: "ok"
+arg: "[3,\"false\"]"
+  handler: "ok"
+  handler: "ok"
+good: [false,"warns"]
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+assign: [false,false,{"k":[false]}]
+  handler: "ok"
+  handler: "ok"
+method: false
+  handler: "ok"
+  handler: "ok"
+generator: [false,2]
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+fiber: ["a",false,false,"z"]
+  handler: "ok"
+  handler: "ok"
+eval: [1,false]
+  handler: "ok"
+  handler: "ok"
+top: false
+  handler: "ok"
+  handler: "ok"
+top array: [1,false,3]
+== once
+  handler: true
+  handler: true
+plain: false
+  handler: true
+  handler: true
+direct: false
+  handler: true
+  handler: true
+  handler: true
+  handler: true
+in_array_: ["a",false,false,"z"]
+  handler: true
+  handler: true
+  handler: true
+  handler: true
+twice: "|false"
+  handler: true
+  handler: true
+unused: "unused"
+  handler: true
+  handler: true
+arg: "[3,\"false\"]"
+  handler: true
+  handler: true
+good: [false,"warns"]
+  handler: true
+  handler: true
+  handler: true
+  handler: true
+  handler: true
+  handler: true
+assign: [false,false,{"k":[false]}]
+  handler: true
+  handler: true
+method: false
+  handler: true
+  handler: true
+generator: [false,2]
+  handler: true
+  handler: true
+  handler: true
+  handler: true
+fiber: ["a",false,false,"z"]
+  handler: true
+  handler: true
+eval: [1,false]
+  handler: true
+  handler: true
+top: false
+  handler: true
+  handler: true
+top array: [1,false,3]
+== eval
+  handler: "evaluated"
+  handler: "evaluated"
+plain: false
+  handler: "evaluated"
+  handler: "evaluated"
+direct: false
+  handler: "evaluated"
+  handler: "evaluated"
+  handler: "evaluated"
+  handler: "evaluated"
+in_array_: ["a",false,false,"z"]
+  handler: "evaluated"
+  handler: "evaluated"
+  handler: "evaluated"
+  handler: "evaluated"
+twice: "|false"
+  handler: "evaluated"
+  handler: "evaluated"
+unused: "unused"
+  handler: "evaluated"
+  handler: "evaluated"
+arg: "[3,\"false\"]"
+  handler: "evaluated"
+  handler: "evaluated"
+good: [false,"warns"]
+  handler: "evaluated"
+  handler: "evaluated"
+  handler: "evaluated"
+  handler: "evaluated"
+  handler: "evaluated"
+  handler: "evaluated"
+assign: [false,false,{"k":[false]}]
+  handler: "evaluated"
+  handler: "evaluated"
+method: false
+  handler: "evaluated"
+  handler: "evaluated"
+generator: [false,2]
+  handler: "evaluated"
+  handler: "evaluated"
+  handler: "evaluated"
+  handler: "evaluated"
+fiber: ["a",false,false,"z"]
+  handler: "evaluated"
+  handler: "evaluated"
+eval: [1,false]
+  handler: "evaluated"
+  handler: "evaluated"
+top: false
+  handler: "evaluated"
+  handler: "evaluated"
+top array: [1,false,3]
+== autoload
+  handler: 5
+  handler: 5
+plain: false
+  handler: 5
+  handler: 5
+direct: false
+  handler: 5
+  handler: 5
+  handler: 5
+  handler: 5
+in_array_: ["a",false,false,"z"]
+  handler: 5
+  handler: 5
+  handler: 5
+  handler: 5
+twice: "|false"
+  handler: 5
+  handler: 5
+unused: "unused"
+  handler: 5
+  handler: 5
+arg: "[3,\"false\"]"
+  handler: 5
+  handler: 5
+good: [false,"warns"]
+  handler: 5
+  handler: 5
+  handler: 5
+  handler: 5
+  handler: 5
+  handler: 5
+assign: [false,false,{"k":[false]}]
+  handler: 5
+  handler: 5
+method: false
+  handler: 5
+  handler: 5
+generator: [false,2]
+  handler: 5
+  handler: 5
+  handler: 5
+  handler: 5
+fiber: ["a",false,false,"z"]
+  handler: 5
+  handler: 5
+eval: [1,false]
+  handler: 5
+  handler: 5
+top: false
+  handler: 5
+  handler: 5
+top array: [1,false,3]
+== nested
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+plain: false
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+direct: false
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+in_array_: ["a",false,false,"z"]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+twice: "|false"
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+unused: "unused"
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+arg: "[3,\"false\"]"
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+good: [false,"warns"]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+assign: [false,false,{"k":[false]}]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+method: false
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+generator: [false,2]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+fiber: ["a",false,false,"z"]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+eval: [1,false]
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+top: false
+  handler: [false,"warns"]
+  handler: [false,"warns"]
+top array: [1,false,3]
+== missing
+  handler: false
+  handler: false
+plain: false
+  handler: false
+  handler: false
+direct: false
+  handler: false
+  handler: false
+  handler: false
+  handler: false
+in_array_: ["a",false,false,"z"]
+  handler: false
+  handler: false
+  handler: false
+  handler: false
+twice: "|false"
+  handler: false
+  handler: false
+unused: "unused"
+  handler: false
+  handler: false
+arg: "[3,\"false\"]"
+  handler: false
+  handler: false
+good: [false,"warns"]
+  handler: false
+  handler: false
+  handler: false
+  handler: false
+  handler: false
+  handler: false
+assign: [false,false,{"k":[false]}]
+  handler: false
+  handler: false
+method: false
+  handler: false
+  handler: false
+generator: [false,2]
+  handler: false
+  handler: false
+  handler: false
+  handler: false
+fiber: ["a",false,false,"z"]
+  handler: false
+  handler: false
+eval: [1,false]
+  handler: false
+  handler: false
+top: false
+  handler: false
+  handler: false
+top array: [1,false,3]
+== syntax
+  handler: "parse error"
+  handler: "parse error"
+plain: false
+  handler: "parse error"
+  handler: "parse error"
+direct: false
+  handler: "parse error"
+  handler: "parse error"
+  handler: "parse error"
+  handler: "parse error"
+in_array_: ["a",false,false,"z"]
+  handler: "parse error"
+  handler: "parse error"
+  handler: "parse error"
+  handler: "parse error"
+twice: "|false"
+  handler: "parse error"
+  handler: "parse error"
+unused: "unused"
+  handler: "parse error"
+  handler: "parse error"
+arg: "[3,\"false\"]"
+  handler: "parse error"
+  handler: "parse error"
+good: [false,"warns"]
+  handler: "parse error"
+  handler: "parse error"
+  handler: "parse error"
+  handler: "parse error"
+  handler: "parse error"
+  handler: "parse error"
+assign: [false,false,{"k":[false]}]
+  handler: "parse error"
+  handler: "parse error"
+method: false
+  handler: "parse error"
+  handler: "parse error"
+generator: [false,2]
+  handler: "parse error"
+  handler: "parse error"
+  handler: "parse error"
+  handler: "parse error"
+fiber: ["a",false,false,"z"]
+  handler: "parse error"
+  handler: "parse error"
+eval: [1,false]
+  handler: "parse error"
+  handler: "parse error"
+top: false
+  handler: "parse error"
+  handler: "parse error"
+top array: [1,false,3]
+== caught
+  handler: "thrown"
+  handler: "thrown"
+plain: false
+  handler: "thrown"
+  handler: "thrown"
+direct: false
+  handler: "thrown"
+  handler: "thrown"
+  handler: "thrown"
+  handler: "thrown"
+in_array_: ["a",false,false,"z"]
+  handler: "thrown"
+  handler: "thrown"
+  handler: "thrown"
+  handler: "thrown"
+twice: "|false"
+  handler: "thrown"
+  handler: "thrown"
+unused: "unused"
+  handler: "thrown"
+  handler: "thrown"
+arg: "[3,\"false\"]"
+  handler: "thrown"
+  handler: "thrown"
+good: [false,"warns"]
+  handler: "thrown"
+  handler: "thrown"
+  handler: "thrown"
+  handler: "thrown"
+  handler: "thrown"
+  handler: "thrown"
+assign: [false,false,{"k":[false]}]
+  handler: "thrown"
+  handler: "thrown"
+method: false
+  handler: "thrown"
+  handler: "thrown"
+generator: [false,2]
+  handler: "thrown"
+  handler: "thrown"
+  handler: "thrown"
+  handler: "thrown"
+fiber: ["a",false,false,"z"]
+  handler: "thrown"
+  handler: "thrown"
+eval: [1,false]
+  handler: "thrown"
+  handler: "thrown"
+top: false
+  handler: "thrown"
+  handler: "thrown"
+top array: [1,false,3]
+== throws
+plain: Exception: from the handler
+direct: Exception: from the handler
+in_array_: Exception: from the handler
+twice: Exception: from the handler
+unused: Exception: from the handler
+arg: Exception: from the handler
+good: Exception: from the handler
+assign: Exception: from the handler
+method: Exception: from the handler
+generator: Exception: from the handler
+fiber: Exception: from the handler
+eval: Exception: from the handler
+top: from the handler
+top array: from the handler
+== fiber
+  handler: "ok"
+  handler: "ok"
+plain: false
+  handler: "ok"
+  handler: "ok"
+direct: false
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+in_array_: ["a",false,false,"z"]
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+twice: "|false"
+  handler: "ok"
+  handler: "ok"
+unused: "unused"
+  handler: "ok"
+  handler: "ok"
+arg: "[3,\"false\"]"
+  handler: "ok"
+  handler: "ok"
+good: [false,"warns"]
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+assign: [false,false,{"k":[false]}]
+  handler: "ok"
+  handler: "ok"
+method: false
+  handler: "ok"
+  handler: "ok"
+generator: [false,2]
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+  handler: "ok"
+fiber: ["a",false,false,"z"]
+  handler: "ok"
+  handler: "ok"
+eval: [1,false]
+  handler: "ok"
+  handler: "ok"
+top: false
+  handler: "ok"
+  handler: "ok"
+top array: [1,false,3]
