@@ -118,17 +118,15 @@ struct White {
     /// How many they are.
     len: u32,
     /// The slots they had, which number their nodes; `None` while each is
-    /// where it was.
+    /// where it was, as those past the ones given are.
     from: Option<Vec<u32>>,
 }
 
 impl White {
     /// The nodes in slot order.
     fn nodes(&self) -> impl Iterator<Item = u32> + '_ {
-        let at = |slot| match &self.from {
-            Some(from) => from[slot as usize],
-            None => slot,
-        };
+        let from = self.from.as_deref().unwrap_or_default();
+        let at = |slot| from.get(slot as usize).copied().unwrap_or(slot);
         (0..self.len).map(at)
     }
 }

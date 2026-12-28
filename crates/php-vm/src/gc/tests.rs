@@ -1055,6 +1055,24 @@ fn roots_follow_their_compacted_positions() {
     // Once compacted nothing moves; roots at one position keep their order
     // (4 moves to 0, 3 to 1).
     assert_eq!(b.compact_by_position(&mut others), None);
+    // The last entries are in place: only those before them move.
+    for (r, pos) in b.slots.iter_mut().flatten().zip([2, 1]) {
+        r.pos = pos;
+    }
+    assert_eq!(b.compact_by_position(&mut others), Some(vec![1, 0]));
+    assert_eq!(handles(&b), [h[3], h[1], h[2], h[0]]);
+    assert_eq!(b.slot_of(h[3], objs[3].addr()), Some(0));
+    assert_eq!(b.slot_of(h[2], objs[2].addr()), Some(2));
+    // A hole before them: the last one moves there.
+    let first = b.slots[0].take().expect("root");
+    b.num_roots -= 1;
+    assert_eq!(b.compact_by_position(&mut others), Some(vec![3, 1, 2]));
+    assert_eq!(b.slot_of(h[0], objs[0].addr()), Some(0));
+    b.slots.push(Some(first));
+    b.num_roots += 1;
+    for (r, pos) in b.slots.iter_mut().flatten().zip(1..) {
+        r.pos = pos;
+    }
     for r in b.slots.iter_mut().flatten().take(2) {
         r.pos = 3;
     }
