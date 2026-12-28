@@ -1,0 +1,219 @@
+s:text	s: abcxyz;AB:'"\\[]{}()-^$&|*/#.,_12\n\téё漢ΨКア😀́‍�’
+s:[a-c]	s:a|b|c
+s:[^a-c]	s: |x|y|z|;|A|B|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|é|ё|漢|Ψ|К|ア|😀|́|||‍|�|’
+s:['a]	s:a|'
+s:['a-c']	s:a|b|c|'
+s:[a']	s:a|'
+s:['']	s:'
+s:[a'']	s:a|'
+s:['a'b]	s:a|b|'
+s:['[']	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[a"]	s:a|"
+s:[\\']	s:'
+s:[\\]a]	s:a|]
+s:[a\\]]	s:a|]
+s:[\\[]	s:[
+s:[\\\\]	s:\\
+s:[\\-a]	s:a|-
+s:[a\\-c]	s:a|c|-
+s:[a-]	s:a|-
+s:[-a]	s:a|-
+s:[a-c-]	s:a|b|c|-
+s:[\\u0061-\\u0063]	s:a|b|c
+s:[\\x61]	s:a
+s:[\\x{61}]	s:a
+s:[\\u{61}]	s:!U_MALFORMED_UNICODE_ESCAPE	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[\\141]	s:a
+s:[\\U00000061]	s:a
+s:[\\N{LATIN SMALL LETTER A}]	s:a
+s:[\\n\\t]	s:\n|\t
+s:[\\a]	s:
+s:[\\cA]	s:
+s:[[a-c]-[b]]	s:a|c
+s:[[a-c]&[b-z]]	s:b|c
+s:[[a-c][x]]	s:a|b|c|x
+s:[^[a-c]]	s: |x|y|z|;|A|B|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|é|ё|漢|Ψ|К|ア|😀|́|||‍|�|’
+s:[^[^a]]	s:a
+s:[[a-z]-[aeiou]-[b]]	s:c|x|y|z
+s:[[[a]]]	s:a
+s:[a[b]c]	s:a|b|c
+s:[\\p{L}]	s:a|b|c|x|y|z|A|B|é|ё|漢|Ψ|К|ア
+s:[^\\p{L}]	s: |;|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|😀|́|||‍|�|’
+s:[\\P{L}]	s: |;|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|😀|́|||‍|�|’
+s:[\\p{Lu}\\p{Nd}]	s:A|B|1|2|Ψ|К
+s:[\\p{Letter}\\uFFFD]	s:a|b|c|x|y|z|A|B|é|ё|漢|Ψ|К|ア|�
+s:[[:L:]]	s:a|b|c|x|y|z|A|B|é|ё|漢|Ψ|К|ア
+s:[:L:]	s:a|b|c|x|y|z|A|B|é|ё|漢|Ψ|К|ア
+s:[:^L:]	s: |;|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|😀|́|||‍|�|’
+s:[[:L:]-[a]]	s:b|c|x|y|z|A|B|é|ё|漢|Ψ|К|ア
+s:[[:L:]-[\\p{Lu}]]	s:a|b|c|x|y|z|é|ё|漢|ア
+s:[[:L:]&[:Lu:]]	s:A|B|Ψ|К
+s:[\\p{L}-[a]]	s:b|c|x|y|z|A|B|é|ё|漢|Ψ|К|ア
+s:[\\p{L}&&[a]]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[\\p{L}&[a]]	s:a
+s:[\\p{Script=Greek}]	s:Ψ
+s:[\\p{Greek}]	s:Ψ
+s:[\\p{sc=Han}\\p{Word_Break=Katakana}]	s:漢|ア
+s:[\\p{Line_Break = Numeric}]	s:1|2
+s:[\\p{Foo}]	s:!U_ILLEGAL_ARGUMENT_ERROR	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[:Foo:]	s:!U_ILLEGAL_ARGUMENT_ERROR	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[\\p{L]	s:!U_ILLEGAL_ARGUMENT_ERROR	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[\\p L]	s:!U_ILLEGAL_ARGUMENT_ERROR	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[.;,:]	s:;|:|.|,
+s:[:]	s:!U_ILLEGAL_ARGUMENT_ERROR	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[:a]	s:!U_ILLEGAL_ARGUMENT_ERROR	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[a:]	s:a|:
+s:[a:b]	s:a|b|:
+s:[;:]	s:;|:
+s:[,:;]	s:;|:|,
+s:[[a]:]	s:a|:
+s:[:;a]	s:!U_ILLEGAL_ARGUMENT_ERROR	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[{ab}c]	s:c
+s:[{ab}]	s:!U_BRK_RULE_EMPTY_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[{a}]	s:a
+s:[{a b}]	s:!U_BRK_RULE_EMPTY_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[{}]	s:!U_BRK_RULE_EMPTY_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[{ab]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[a}]	s:a|}
+s:[a$]	s:a
+s:[$]	s:
+s:[$a]	s:!U_UNDEFINED_VARIABLE	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[a$b]	s:!U_UNDEFINED_VARIABLE	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[^$]	s: |a|b|c|x|y|z|;|A|B|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|é|ё|漢|Ψ|К|ア|😀|́|||‍|�|’
+s:[]	s:!U_BRK_RULE_EMPTY_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[^]	s: |a|b|c|x|y|z|;|A|B|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|é|ё|漢|Ψ|К|ア|😀|́|||‍|�|’
+s:[[]]	s:!U_BRK_RULE_EMPTY_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[a-b-c]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[c-a]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[a-a]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[a-\\p{L}]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[a&b]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[a^b]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[a|b]	s:a|b||
+s:[a*b]	s:a|b|*
+s:[(a)]	s:a|(|)
+s:[a/b]	s:a|b|/
+s:[a#b]	s:a|b|#
+s:[a#b\nc]	s:a|b|c|#
+s:[ a - c ]	s:a|b|c
+s:[a\n b]	s:a|b
+s:[a\\ b]	s: |a|b
+s:[a b]	s:a|b
+s:[;]	s:;
+s:[a;b]	s:a|b|;
+s:[éё漢]	s:é|ё|漢
+s:[à-ÿ]	s:é
+s:[😀]	s:😀
+s:[\\U0001F600]	s:😀
+s:[\\uD83D\\uDE00]	s:😀
+s:[\\ud83d]	s:
+s:[a	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[a-	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[[a]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[a\\	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[\\u12]	s:!U_MALFORMED_UNICODE_ESCAPE	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[\\x{110000}]	s:!U_MALFORMED_UNICODE_ESCAPE	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[\\p{Any}]	s: |a|b|c|x|y|z|;|A|B|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|é|ё|漢|Ψ|К|ア|😀|́|||‍|�|’
+s:[\\p{ASCII}]	s: |a|b|c|x|y|z|;|A|B|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|
+s:[\\p{Assigned}]	s: |a|b|c|x|y|z|;|A|B|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|é|ё|漢|Ψ|К|ア|😀|́|||‍|�|’
+s:[\\p{ccc=230}]	s:́
+s:[\\p{gc=Mn}]	s:́
+s:[\\p{name=DIGIT ONE}]	s:1
+s:[\\p{WB = ALetter}-[a-z]]	s:A|B|é|ё|Ψ|К
+s:[\\p{Extended_Pictographic}]	s:😀
+s:[\\p{L}\\p{M}*]	s:a|b|c|x|y|z|A|B|*|é|ё|漢|Ψ|К|ア|́
+s:[^\\n]	s: |a|b|c|x|y|z|;|A|B|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\t|é|ё|漢|Ψ|К|ア|😀|́|||‍|�|’
+s:[^\\p{L}\\p{N}]	s: |;|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|\n|\t|😀|́|||‍|�|’
+s:[\\p{L}'-]	s:a|b|c|x|y|z|A|B|'|-|é|ё|漢|Ψ|К|ア
+s:[a-z'\\-]	s:a|b|c|x|y|z|'|-
+s:[A-Za-z0-9'’]	s:a|b|c|x|y|z|A|B|'|1|2|’
+s:[\\'a]	s:a|'
+s:[^']	s: |a|b|c|x|y|z|;|A|B|:|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|é|ё|漢|Ψ|К|ア|😀|́|||‍|�|’
+s:[^a']b	s:
+s:['a] ['b]	s:ab
+s:[a'] [b']	s:ab
+s:$x = [ac];[$x b]	s:a|b|c
+s:$x = [ac];[$x]	s:a|c
+s:$x = [ac];[^$x]	s: |b|x|y|z|;|A|B|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|é|ё|漢|Ψ|К|ア|😀|́|||‍|�|’
+s:$x = [ac];[[a-z]-$x]	s:b|x|y|z
+s:[$y]	s:!U_UNDEFINED_VARIABLE	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:$x = [ac];[$x-c]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 11)
+s:[a[:Lu:]b]	s:a|b|A|B|Ψ|К
+s:[a[:^Lu:]]	s: |a|b|c|x|y|z|;|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|é|ё|漢|ア|😀|́|||‍|�|’
+s:[:Lu:][:Ll:]	s:
+s:[\\p{Lu}	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:\\pL	s:
+s:[\\pL]	s:!U_ILLEGAL_ARGUMENT_ERROR	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[\\u0020-\\u007E]	s: |a|b|c|x|y|z|;|A|B|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2
+s:[\\u0009-\\u000D]	s:\n|\t
+s:[\\s]	s:
+s:[\\d]	s:
+s:[\\w]	s:
+s:[[:alpha:][:digit:]_]	s:a|b|c|x|y|z|A|B|_|1|2|é|ё|漢|Ψ|К|ア
+s:[[:alnum:]]	s:a|b|c|x|y|z|A|B|1|2|é|ё|漢|Ψ|К|ア
+s:[[:punct:]]	s:;|:|'|"|\\|[|]|{|}|(|)|-|&|*|/|#|.|,|_|’
+s:[[:White_Space:]]	s: |\n|\t|
+s:[[:space:]]	s: |\n|\t|
+s:[a-z&&[aeiou]]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[\\u200C\\u200D]	s:‍
+s:[[:L:]\\-:]	s:a|b|c|x|y|z|A|B|:|-|é|ё|漢|Ψ|К|ア
+s:[:L]	s:!U_ILLEGAL_ARGUMENT_ERROR	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[:L:	s:!U_ILLEGAL_ARGUMENT_ERROR	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[L:]	s::
+s:[::]	s:!U_ILLEGAL_ARGUMENT_ERROR	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[[::]]	s:!U_ILLEGAL_ARGUMENT_ERROR	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:$x = abc; [$x]	s:a|b|c
+s:$x = a; [$x]	s:a
+s:$x = a|c; [$x]	s:a|c||
+s:$x = [ac]|b; [$x]	s:a|b|c||
+s:$x = ([ac]); [$x]	s:a|c
+s:$x = [ac]; $y = $x; [$y]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 21)
+s:$x = [ac]; $y = ($x); [$y]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 23)
+s:$x = [ac]; $y = [$x b]; [$y]	s:a|b|c
+s:$x = [ac]; $y = [$x b]; [[a-z]-$y]	s:x|y|z
+s:$x = [ac]+; [$x]	s:a|c
+s:$x = 'a c'; [$x]	s:a|c|'
+s:$x = 'a'; [$x]	s:a
+s:$x = \\x61\\-; [$x]	s:a|-
+s:$x = a; [$x-c]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 9)
+s:$x = [ac]; [ $x & [a] ]	s:a
+s:$x = [ac]; [^ $x $x]	s: |b|x|y|z|;|A|B|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|é|ё|漢|Ψ|К|ア|😀|́|||‍|�|’
+s:$x = [ac]; [$x$]	s:a|c
+s:$x = [{ab}c]; [$x]	s:c
+s:$x = []; [$x]	s:!U_BRK_RULE_EMPTY_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 6)
+s:$x_1 = [ac]; [$x_1b]	s:!U_UNDEFINED_VARIABLE	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 14)
+s:$x_1 = [ac]; [$x_1 b]	s:a|b|c
+s:$é = [ac]; [$é]	s:a|c
+s:$x = [ac]; [\\$x]	s:x|$
+s:$x = [ac]; [a[$x]b]	s:a|b|c
+s:\\p	s:
+s:\\P	s:
+s:\\pa	s:
+s:$x = [ac]; [$x	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 12)
+s:[$ a]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[a $ ]	s:a
+s:[$1]	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:$x = [ac]; [{$x}z]	s:z
+s:$x = [ac]; [$xb]	s:!U_UNDEFINED_VARIABLE	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 12)
+s:$x = [ac]; [:$x:]	s:!U_ILLEGAL_ARGUMENT_ERROR	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 12)
+s:$x = [ac]; [$x # c\n]	s:a|c|#
+s:$x = [\\p{L}]; [$x-[a-y]]	s:z|A|B|é|ё|漢|Ψ|К|ア
+s:$x = [c-a]; a	s:!U_MALFORMED_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 6)
+s:a ['] b	s:
+s:'['a']'	s:
+s:['] ; a	s:a
+s:$q = ['"]; $w = [\\p{L}\\p{M}]; $w+ ($q $w+)*	s:abcxyz|AB|éё漢ΨКア|́
+s:$ALetter = [\\p{Word_Break = ALetter}]; $MidNumLet = [\\p{Word_Break = MidNumLet} - [.]]; $ALetter ([$MidNumLet ':] $ALetter)*	s:a|b|c|x|y|z|A|B|é|ё|Ψ|К
+s:$CR = [\\p{GCB = CR}]; [^$CR [a-z]]	s: |;|A|B|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|é|ё|漢|Ψ|К|ア|😀|́|||‍|�|’
+s:['’\\-\\p{Alphabetic}]+	s:abcxyz|AB|'|-|éё漢ΨКア|’
+s:[\\p{L}{ch}{ll}]+	s:abcxyz|AB|éё漢ΨКア
+s:[a-c]{1}; [b-z]	s:b|c|x|y|z
+s:[[$x]]	s:!U_UNDEFINED_VARIABLE	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:$x = [[a] - [a]]; b	s:!U_BRK_RULE_EMPTY_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 6)
+s:$x_ = [a]; [$x_ b]	s:a|b
+s:$x = \\]; [$x]	s:]
+s:$x = a (b c); [$x]	s:a|b|c|(|)
+s:[^\\u0000-\\U0010FFFF]	s:!U_BRK_RULE_EMPTY_SET	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)
+s:[\\u0000-\\U0010FFFF]	s: |a|b|c|x|y|z|;|A|B|:|'|"|\\|[|]|{|}|(|)|-|^|$|&|||*|/|#|.|,|_|1|2|\n|\t|é|ё|漢|Ψ|К|ア|😀|́|||‍|�|’
+s:$x = [:Lu:]+; [$x]	s:!U_ILLEGAL_ARGUMENT_ERROR	s:IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 15)
+s:$x = [b[:Lu:]]+; [$x]	s:b|A|B|Ψ|К

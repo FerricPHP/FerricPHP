@@ -39,6 +39,3 @@ impl Never {
         match self {}
     }
 }
-
-/// The name `rbbi::compile` knows it by.
-pub(crate) use uset as uspoof;

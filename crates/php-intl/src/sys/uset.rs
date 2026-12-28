@@ -23,6 +23,7 @@
 use icu_casemap::{CaseMapCloser, CaseMapper, ClosureSink};
 use icu_collections::codepointinvlist::{CodePointInversionList, CodePointInversionListBuilder};
 
+use super::tridpars::parse_identifier;
 use crate::error::UErrorCode;
 use crate::uprops;
 
@@ -39,8 +40,8 @@ const CASE_MASK: u32 = CASE_INSENSITIVE | ADD_CASE_MAPPINGS;
 const MALFORMED_SET: UErrorCode = UErrorCode(0x1_0002);
 /// `U_MALFORMED_UNICODE_ESCAPE`.
 const MALFORMED_UNICODE_ESCAPE: UErrorCode = UErrorCode(0x1_0004);
-/// `U_INVARIANT_CONVERSION_ERROR`.
-const INVARIANT_CONVERSION_ERROR: UErrorCode = UErrorCode(26);
+/// `U_UNDEFINED_VARIABLE`.
+const UNDEFINED_VARIABLE: UErrorCode = UErrorCode(0x1_0012);
 
 /// How deep sets nest (`MAX_DEPTH`).
 const MAX_DEPTH: u32 = 100;
@@ -88,13 +89,44 @@ impl UnicodeSet {
     /// # Errors
     /// What ICU's parser reports; `pos` stays where it was.
     pub fn parse_at(text: &[u16], pos: &mut usize, options: u32) -> Result<Self, UErrorCode> {
+        Self::parse(text, pos, options, None)
+    }
+
+    /// [`Self::parse_at`] for a set that may hold variables.
+    ///
+    /// # Errors
+    /// What ICU's parser reports; `pos` stays where it was.
+    pub fn parse_with(
+        text: &[u16],
+        pos: &mut usize,
+        options: u32,
+        variables: &Variables<'_>,
+    ) -> Result<Self, UErrorCode> {
+        Self::parse(text, pos, options, Some(variables))
+    }
+
+    fn parse(
+        text: &[u16],
+        pos: &mut usize,
+        options: u32,
+        variables: Option<&Variables<'_>>,
+    ) -> Result<Self, UErrorCode> {
         let mut chars = Chars {
             text,
-            pos: *pos,
+            at: Place {
+                pos: *pos,
+                value: None,
+            },
             skip_space: options & IGNORE_SPACE != 0,
+            variables,
+            values: Vec::new(),
+            found: None,
         };
         let set = parse_set(&mut chars, options, 0)?;
-        *pos = chars.pos;
+        if chars.at.value.is_some() {
+            return Err(MALFORMED_SET); // it ends within a variable's value
+        }
+        *pos = chars.at.pos;
         Ok(set)
     }
 
@@ -146,7 +178,8 @@ impl UnicodeSet {
         out
     }
 
-    fn of(ranges: Vec<(u32, u32)>) -> Self {
+    /// The set of some sorted ranges.
+    pub(crate) fn of(ranges: Vec<(u32, u32)>) -> Self {
         Self {
             ranges,
             strings: Vec::new(),
@@ -314,47 +347,133 @@ fn property_starts(text: &[u16], pos: usize) -> bool {
     )
 }
 
-/// `RuleCharacterIterator`, without variables.
+/// What a variable in a set stands for.
+#[derive(Debug, Clone)]
+pub enum Variable {
+    Set(UnicodeSet),
+    /// Anything else: its text, in which no variable is read.
+    Text(Vec<u16>),
+}
+
+/// `SymbolTable`: the variables that are known, by name.
+pub type Variables<'a> = dyn Fn(&[u16]) -> Option<Variable> + 'a;
+
+/// What is read for a variable that is a set.
+const STAND_IN: u32 = 0xFFFF;
+
+/// A place in the text, and the one in the value of the variable before it,
+/// while that is read: which value, and how far.
+#[derive(Clone, Copy)]
+struct Place {
+    pos: usize,
+    value: Option<(usize, usize)>,
+}
+
+/// `RuleCharacterIterator`.
 struct Chars<'a> {
     text: &'a [u16],
-    pos: usize,
+    at: Place,
     skip_space: bool,
+    variables: Option<&'a Variables<'a>>,
+    /// The values read so far.
+    values: Vec<Vec<u16>>,
+    /// The set that the last [`STAND_IN`] stands for.
+    found: Option<UnicodeSet>,
 }
 
 impl Chars<'_> {
     fn at_end(&self) -> bool {
-        self.pos >= self.text.len()
+        self.at.value.is_none() && self.at.pos >= self.text.len()
+    }
+
+    /// What is left of the value that is read, or of the text.
+    fn rest(&self) -> &[u16] {
+        match self.at.value {
+            Some((value, at)) => &self.values[value][at..],
+            None => &self.text[self.at.pos..],
+        }
+    }
+
+    fn advance(&mut self, n: usize) {
+        match &mut self.at.value {
+            Some((value, at)) => {
+                *at += n;
+                if *at >= self.values[*value].len() {
+                    self.at.value = None;
+                }
+            }
+            None => self.at.pos += n,
+        }
     }
 
     fn skip_ignored(&mut self) {
-        if self.skip_space {
-            skip_white_space(self.text, &mut self.pos);
+        while self.skip_space && self.rest().first().is_some_and(|&u| is_white_space(u)) {
+            self.advance(1);
         }
     }
 
     /// `resemblesPropertyPattern()` at the next character.
-    fn at_property(&self) -> bool {
-        let mut pos = self.pos;
-        if self.skip_space {
-            skip_white_space(self.text, &mut pos);
+    fn at_property(&mut self) -> bool {
+        let before = self.at;
+        self.skip_ignored();
+        let first = self.read().unwrap_or(None);
+        let second = match first.and_then(|c| u8::try_from(c).ok()) {
+            Some(b'[') => &b":"[..],
+            Some(b'\\') => b"pPN",
+            _ => b"",
+        };
+        let found = !second.is_empty()
+            && matches!(self.read(), Ok(Some(c)) if second.iter().any(|&b| u32::from(b) == c));
+        self.at = before;
+        found
+    }
+
+    /// The next character, as it is; none at the end.
+    fn read(&mut self) -> Result<Option<u32>, UErrorCode> {
+        loop {
+            let Some((c, n)) = code_point(self.rest(), 0) else {
+                return Ok(None);
+            };
+            self.advance(n);
+            let variables = self.variables.filter(|_| self.at.value.is_none());
+            let Some(variables) = variables.filter(|_| c == u32::from(b'$')) else {
+                return Ok(Some(c));
+            };
+            let name = parse_identifier(self.text, &mut self.at.pos);
+            if name.is_empty() {
+                return Ok(Some(c));
+            }
+            match variables(&name).ok_or(UNDEFINED_VARIABLE)? {
+                Variable::Set(set) => {
+                    self.found = Some(set);
+                    return Ok(Some(STAND_IN));
+                }
+                Variable::Text(text) if text.is_empty() => {}
+                Variable::Text(text) => {
+                    self.at.value = Some((self.values.len(), 0));
+                    self.values.push(text);
+                }
+            }
         }
-        property_starts(self.text, pos)
     }
 
     /// The next character and whether it was escaped; none at the end.
     fn next(&mut self) -> Result<(Option<u32>, bool), UErrorCode> {
-        self.skip_ignored();
-        let Some((c, n)) = code_point(self.text, self.pos) else {
-            return Ok((None, false));
-        };
-        self.pos += n;
-        if c != u32::from(b'\\') {
-            return Ok((Some(c), false));
+        let mut c = self.read()?;
+        while self.skip_space
+            && c.and_then(|c| u16::try_from(c).ok())
+                .is_some_and(is_white_space)
+        {
+            c = self.read()?;
+        }
+        if c != Some(u32::from(b'\\')) {
+            return Ok((c, false));
         }
         // ICU looks at most 12 units ahead (`MAX_U_NOTATION_LEN`).
-        let end = self.text.len().min(self.pos + 12);
-        let (c, n) = unescape(&self.text[self.pos..end]).ok_or(MALFORMED_UNICODE_ESCAPE)?;
-        self.pos += n;
+        let ahead = self.rest();
+        let ahead = &ahead[..ahead.len().min(12)];
+        let (c, n) = unescape(ahead).ok_or(MALFORMED_UNICODE_ESCAPE)?;
+        self.advance(n);
         Ok((Some(c), true))
     }
 }
@@ -443,6 +562,13 @@ enum Item {
     Set,
 }
 
+/// A set within the brackets, or in place of them.
+enum Nested {
+    Property,
+    Inline,
+    Variable(UnicodeSet),
+}
+
 /// `UnicodeSet::applyPattern()`: one set, a nested one by a call of its
 /// own.
 #[allow(clippy::too_many_lines)] // one function of ICU's
@@ -460,45 +586,50 @@ fn parse_set(chars: &mut Chars<'_>, options: u32, depth: u32) -> Result<UnicodeS
     let (mut open, mut closed, mut invert) = (false, false, false);
     while !closed && !chars.at_end() {
         let (mut c, mut literal) = (None, false);
-        // Whether a set comes next, and whether a property names it.
-        let mut nested = chars.at_property().then_some(true);
+        let mut nested = chars.at_property().then_some(Nested::Property);
         if nested.is_none() {
-            let before = chars.pos;
+            let before = chars.at;
             (c, literal) = chars.next()?;
             if c == ch(b'[') && !literal {
                 if open {
-                    chars.pos = before;
-                    nested = Some(false);
+                    chars.at = before;
+                    nested = Some(Nested::Inline);
                 } else {
                     // The opening `[`, `[^`, `[-` or `[^-`.
                     open = true;
-                    let mut before = chars.pos;
+                    let mut before = chars.at;
                     (c, literal) = chars.next()?;
                     if c == ch(b'^') && !literal {
                         invert = true;
-                        before = chars.pos;
+                        before = chars.at;
                         (c, _) = chars.next()?;
                     }
                     if c != ch(b'-') {
-                        chars.pos = before;
+                        chars.at = before;
                         continue;
                     }
                     literal = true;
                 }
+            } else if c == Some(STAND_IN) {
+                nested = chars.found.take().map(Nested::Variable);
             }
         }
-        if let Some(property) = nested {
+        if let Some(nested) = nested {
             if let Item::Char(last) = item {
                 if op.is_some() {
                     return Err(MALFORMED_SET); // a character expected after `-`
                 }
                 set.add(last, last);
             }
-            let other = if property {
-                chars.skip_ignored();
-                property_pattern(chars)?
-            } else {
-                parse_set(chars, options, depth + 1)?
+            let other = match nested {
+                Nested::Property => {
+                    chars.skip_ignored();
+                    let (set, n) = property_pattern(chars.rest())?;
+                    chars.advance(n);
+                    set
+                }
+                Nested::Inline => parse_set(chars, options, depth + 1)?,
+                Nested::Variable(set) => set,
             };
             if !open {
                 // The whole pattern is a property.
@@ -573,7 +704,7 @@ fn parse_set(chars: &mut Chars<'_>, options: u32, depth: u32) -> Result<UnicodeS
                 continue;
             }
             Ok(b'$') if !literal => {
-                let before = chars.pos;
+                let before = chars.at;
                 if chars.next()? == (ch(b']'), false) {
                     // `[a$]`: the edge of the text.
                     if op.is_some() {
@@ -586,7 +717,10 @@ fn parse_set(chars: &mut Chars<'_>, options: u32, depth: u32) -> Result<UnicodeS
                     closed = true;
                     continue;
                 }
-                chars.pos = before;
+                if chars.variables.is_some() {
+                    return Err(MALFORMED_SET);
+                }
+                chars.at = before;
             }
             _ => {}
         }
@@ -622,18 +756,16 @@ fn parse_set(chars: &mut Chars<'_>, options: u32, depth: u32) -> Result<UnicodeS
 
 /// `UnicodeSet::applyPropertyPattern()`: `[:name:]`, `[:^name:]`,
 /// `\p{name}`, `\P{name}` (each with `=value` or without) and
-/// `\N{character name}`.
-fn property_pattern(chars: &mut Chars<'_>) -> Result<UnicodeSet, UErrorCode> {
+/// `\N{character name}`, at the start of `text`; and how much of it that is.
+fn property_pattern(text: &[u16]) -> Result<(UnicodeSet, usize), UErrorCode> {
     const FAIL: UErrorCode = UErrorCode::ILLEGAL_ARGUMENT_ERROR;
-    let text = chars.text;
-    let mut pos = chars.pos;
-    if pos + 5 > text.len() {
+    if text.len() < 5 {
         return Err(FAIL);
     }
-    let posix = text[pos] == u16::from(b'[');
-    let kind = text[pos + 1];
+    let posix = text[0] == u16::from(b'[');
+    let kind = text[1];
     let mut invert = kind == u16::from(b'P');
-    pos += 2;
+    let mut pos = 2;
     skip_white_space(text, &mut pos);
     if posix {
         if text.get(pos) == Some(&u16::from(b'^')) {
@@ -666,16 +798,17 @@ fn property_pattern(chars: &mut Chars<'_>) -> Result<UnicodeSet, UErrorCode> {
     if invert {
         set.invert();
     }
-    chars.pos = pos + close + if posix { 2 } else { 1 };
-    Ok(set)
+    Ok((set, pos + close + if posix { 2 } else { 1 }))
 }
 
-/// The text in ICU's invariant characters (`appendInvariantChars`).
+/// The text in ICU's invariant characters (`appendInvariantChars`); with
+/// others the property is unknown, as ICU 78 says (74 has an error of its
+/// own for them).
 fn invariant(s: &[u16]) -> Result<Vec<u8>, UErrorCode> {
     s.iter()
         .map(|&u| match u8::try_from(u) {
             Ok(b) if b < 0x80 && !b"!#$@[\\]^`{|}~".contains(&b) => Ok(b),
-            _ => Err(INVARIANT_CONVERSION_ERROR),
+            _ => Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR),
         })
         .collect()
 }
