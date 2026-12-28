@@ -810,6 +810,11 @@ pub(crate) fn report_xpath_compile_error(message: &str) {
     if crate::libxml2::xslt::errors::captured(format!("{message}\n").as_bytes()) {
         return;
     }
+    if let Some(sink) = crate::libxml2::xslt::errors::rust_error_sink() {
+        let line = format!("{message}\n");
+        sink(true, line.as_bytes());
+        return;
+    }
     unsafe {
         let installed = crate::libxml2::abi::data_globals::xsltGenericError;
         let default = crate::libxml2::abi::data_globals::xslt_default_generic_error_func()

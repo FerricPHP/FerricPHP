@@ -4003,6 +4003,10 @@ pub(crate) fn xpath_generic_error(msg: &str) {
     if crate::libxml2::xslt::errors::captured(msg.as_bytes()) {
         return;
     }
+    if let Some(sink) = globals::get_rust_generic_error_sink() {
+        sink(msg.as_bytes());
+        return;
+    }
     let handler = globals::get_generic_error_func()
         .or_else(crate::libxml2::abi::data_globals::default_generic_error_func);
     match handler {
@@ -4196,6 +4200,10 @@ pub(crate) unsafe fn raise_xpath_error(
         let xslt_default = crate::libxml2::abi::data_globals::xslt_default_generic_error_func()
             .map_or(ptr::null(), |d| d as *const ());
         if xslt_bound {
+            if let Some(sink) = crate::libxml2::xslt::errors::rust_error_sink() {
+                sink(true, msg_c.as_bytes());
+                return;
+            }
             if let Some(g) = xslt_global {
                 if g as *const () != xslt_default {
                     // SAFETY: the channel is a variadic C callback
@@ -4226,15 +4234,19 @@ pub(crate) unsafe fn raise_xpath_error(
         // Invalid expression"). The pre-fix delivery classified the INSTALLED
         // default func as a custom channel, so handler-less callers (xmllint,
         // plain C) saw the bare message instead of the formatted stream.
-        let delivery = match globals::get_generic_error_func() {
-            Some(f)
-                if crate::libxml2::abi::data_globals::default_generic_error_func()
-                    .map_or(false, |d| d as usize == f as usize) =>
-            {
-                GenericDelivery::Stream
+        let delivery = if let Some(sink) = globals::get_rust_generic_error_sink() {
+            GenericDelivery::RustSink(sink)
+        } else {
+            match globals::get_generic_error_func() {
+                Some(f)
+                    if crate::libxml2::abi::data_globals::default_generic_error_func()
+                        .map_or(false, |d| d as usize == f as usize) =>
+                {
+                    GenericDelivery::Stream
+                }
+                Some(f) => GenericDelivery::Custom(f, globals::get_generic_error_ctx()),
+                None => GenericDelivery::Stream,
             }
-            Some(f) => GenericDelivery::Custom(f, globals::get_generic_error_ctx()),
-            None => GenericDelivery::Stream,
         };
 
         raise_error_streamed(

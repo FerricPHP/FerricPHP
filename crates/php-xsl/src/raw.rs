@@ -15,19 +15,20 @@
 //!   function: popping arguments, building node arguments
 //!   (`xsl_proxy_factory`) and pushing the result.
 //!
-//! libxslt/libxml2 report errors through C-variadic callbacks; those are
-//! defined in `csrc/glue.c`, which forwards each formatted message to
-//! [`php_xsl_rs_error_sink`]. Panics raised by Rust code running inside a
+//! libxslt/libxml2 report errors directly into Rust sinks installed via
+//! [`php_libxml::xslt`]. Panics raised by Rust code running inside a
 //! libxslt callback are caught at the boundary, stashed and resumed once
 //! control is back in Rust ([`resume_panic`]).
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{c_int, CStr, CString};
 use std::marker::PhantomData;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::ptr::NonNull;
 use std::sync::Once;
+
+use php_libxml::xslt as bridge;
 
 use crate::callbacks::PHP_NAMESPACE;
 use crate::document::{OwnedDocument, ResultDocument};
@@ -64,8 +65,8 @@ pub(crate) fn ensure_init() {
                 c"http://php.net/xsl".as_ptr().cast(),
                 Some(ext_function_object),
             );
-            ffi::php_xsl_glue_install_xslt_error_handler();
         }
+        bridge::install_xslt_error_sink(xslt_error_sink);
     });
     debug_assert_eq!(PHP_NAMESPACE, b"http://php.net/xsl");
 }
@@ -128,70 +129,43 @@ pub(crate) fn report_fragment(msg: &[u8]) {
     }
 }
 
-/// The sink of the C error handlers (`csrc/glue.c`).
-///
-/// # Safety
-/// `msg` must point to `len` readable bytes.
-#[no_mangle]
-pub unsafe extern "C" fn php_xsl_rs_error_sink(replace: c_int, msg: *const c_char, len: usize) {
-    if msg.is_null() {
-        return;
-    }
-    // SAFETY: guaranteed by the caller (the glue passes a formatted buffer).
-    let msg = unsafe { std::slice::from_raw_parts(msg.cast::<u8>(), len) };
+/// Pure-Rust sink for libxslt generic/transform errors (`xsl_libxslt_error_handler`).
+fn xslt_error_sink(replace: bool, msg: &[u8]) {
     php_libxml::php_heap(|| {
-        let bytes = msg.to_vec();
-        let bytes = if replace != 0 {
-            replace_option_names(bytes)
+        if replace {
+            let bytes = replace_option_names(msg.to_vec());
+            report_fragment(&bytes);
         } else {
-            bytes
-        };
-        report_fragment(&bytes);
+            report_fragment(msg);
+        }
+    });
+}
+
+/// Pure-Rust sink for libxml2 generic errors (`php_libxml_error_handler`).
+fn libxml_generic_error_sink(msg: &[u8]) {
+    php_libxml::php_heap(|| {
+        report_fragment(msg);
     });
 }
 
 /// Routes libxml2's generic error channel (`xmlGenericError`, used e.g.
 /// by the XPath engine for "function not found") to PHP's handler while
 /// alive, restoring the previous handler on drop.
-pub(crate) struct GenericErrorScope {
-    saved: [*mut c_void; 2],
-}
+pub(crate) struct GenericErrorScope(bridge::GenericErrorScope);
 
 impl GenericErrorScope {
     pub(crate) fn new() -> Self {
-        let mut saved = [std::ptr::null_mut(); 2];
-        // SAFETY: saved has room for the two pointers the glue stores.
-        unsafe { ffi::php_xsl_glue_push_libxml_generic(saved.as_mut_ptr()) };
-        Self { saved }
-    }
-}
-
-impl Drop for GenericErrorScope {
-    fn drop(&mut self) {
-        // SAFETY: restores exactly what `new` saved on this thread.
-        unsafe { ffi::php_xsl_glue_pop_libxml_generic(self.saved.as_mut_ptr()) };
+        Self(bridge::GenericErrorScope::push(libxml_generic_error_sink))
     }
 }
 
 /// `PHP_LIBXML_SANITIZE_GLOBALS(parse)` plus XSL's parser overrides, undone
 /// on drop (`PHP_LIBXML_RESTORE_GLOBALS(parse)`).
-struct ParseGlobalsScope {
-    saved: [c_int; 6],
-}
+struct ParseGlobalsScope(bridge::ParseGlobalsScope);
 
 impl ParseGlobalsScope {
     fn new() -> Self {
-        let mut saved = [0; 6];
-        // SAFETY: saved has room for the six values the glue stores.
-        unsafe { ffi::php_xsl_glue_sanitize_globals(saved.as_mut_ptr()) };
-        Self { saved }
-    }
-}
-
-impl Drop for ParseGlobalsScope {
-    fn drop(&mut self) {
-        // SAFETY: restores what `new` saved.
-        unsafe { ffi::php_xsl_glue_restore_globals(self.saved.as_ptr()) };
+        Self(bridge::ParseGlobalsScope::enter())
     }
 }
 
@@ -242,52 +216,46 @@ pub(crate) fn is_ncname(name: &[u8]) -> bool {
 
 /// Compile-time and runtime library versions.
 pub(crate) mod version {
-    use super::{ffi, CStr};
+    use super::bridge;
 
     /// `LIBXSLT_VERSION`.
     pub fn libxslt() -> i64 {
-        i64::from(ffi::php_xsl_glue_libxslt_version())
+        i64::from(bridge::LIBXSLT_VERSION)
     }
 
     /// `LIBXSLT_DOTTED_VERSION`.
     pub fn libxslt_dotted() -> String {
-        // SAFETY: returns a static NUL-terminated string.
-        unsafe { CStr::from_ptr(ffi::php_xsl_glue_libxslt_dotted_version()) }
-            .to_string_lossy()
-            .into_owned()
+        bridge::LIBXSLT_DOTTED_VERSION.to_owned()
     }
 
     /// `LIBEXSLT_VERSION`.
     pub fn libexslt() -> i64 {
-        i64::from(ffi::php_xsl_glue_libexslt_version())
+        i64::from(bridge::LIBEXSLT_VERSION)
     }
 
     /// `LIBEXSLT_DOTTED_VERSION`.
     pub fn libexslt_dotted() -> String {
-        // SAFETY: returns a static NUL-terminated string.
-        unsafe { CStr::from_ptr(ffi::php_xsl_glue_libexslt_dotted_version()) }
-            .to_string_lossy()
-            .into_owned()
+        bridge::LIBEXSLT_DOTTED_VERSION.to_owned()
     }
 
     /// `xsltLibxsltVersion` (the loaded library).
     pub fn runtime_libxslt() -> i64 {
-        i64::from(ffi::xslt_libxslt_version())
+        i64::from(bridge::xslt_libxslt_version())
     }
 
     /// `xsltLibxmlVersion`.
     pub fn runtime_libxml() -> i64 {
-        i64::from(ffi::xslt_libxml_version())
+        i64::from(bridge::xslt_libxml_version())
     }
 
     /// `xsltMaxDepth` (default of `$maxTemplateDepth`).
     pub fn max_depth() -> i64 {
-        i64::from(ffi::xslt_max_depth())
+        i64::from(bridge::xslt_max_depth())
     }
 
     /// `xsltMaxVars` (default of `$maxTemplateVars`).
     pub fn max_vars() -> i64 {
-        i64::from(ffi::xslt_max_vars())
+        i64::from(bridge::xslt_max_vars())
     }
 }
 
@@ -299,14 +267,14 @@ pub(crate) mod version {
 /// `node` must be a live node.
 pub(crate) unsafe fn node_type(node: NonNull<ffi::xmlNode>) -> i32 {
     // SAFETY: forwarded.
-    unsafe { ffi::php_xsl_glue_node_type(node.as_ptr()) }
+    unsafe { bridge::node_type(node.as_ptr()) }
 }
 
 /// # Safety
 /// `node` must be a live node.
 pub(crate) unsafe fn node_name(node: NonNull<ffi::xmlNode>) -> Vec<u8> {
     // SAFETY: forwarded; the name is NULL or a valid string.
-    unsafe { opt_bytes(ffi::php_xsl_glue_node_name(node.as_ptr())) }.unwrap_or_default()
+    unsafe { opt_bytes(bridge::node_name(node.as_ptr())) }.unwrap_or_default()
 }
 
 /// # Safety
@@ -327,7 +295,7 @@ pub(crate) unsafe fn node_path(node: NonNull<ffi::xmlNode>) -> Option<Vec<u8>> {
 /// `node` must be a live node.
 pub(crate) unsafe fn node_doc(node: NonNull<ffi::xmlNode>) -> *mut ffi::xmlDoc {
     // SAFETY: forwarded.
-    unsafe { ffi::php_xsl_glue_node_doc(node.as_ptr()) }
+    unsafe { bridge::node_doc(node.as_ptr()) }
 }
 
 /// Frees a detached node of any kind.
@@ -337,7 +305,7 @@ pub(crate) unsafe fn node_doc(node: NonNull<ffi::xmlNode>) -> *mut ffi::xmlDoc {
 pub(crate) unsafe fn free_detached(node: NonNull<ffi::xmlNode>) {
     // SAFETY: guaranteed by the caller.
     unsafe {
-        match ffi::php_xsl_glue_node_type(node.as_ptr()) {
+        match bridge::node_type(node.as_ptr()) {
             php_libxml::ffi::XML_ATTRIBUTE_NODE => ffi::xmlFreeProp(node.as_ptr().cast()),
             php_libxml::ffi::XML_DOCUMENT_NODE | php_libxml::ffi::XML_HTML_DOCUMENT_NODE => {
                 ffi::xmlFreeDoc(node.as_ptr().cast());
@@ -374,7 +342,7 @@ impl Stylesheet {
             // (their namespaces are not in nsDef): restore the declarations
             // from the original instead of from the copy.
             // SAFETY: both documents are live; the copy is exclusively ours.
-            unsafe { ffi::php_xsl_glue_add_ns_defs_from(source.as_ptr(), copy.as_ptr()) };
+            unsafe { bridge::add_ns_defs_from(source.as_ptr(), copy.as_ptr()) };
         }
         // SAFETY: as above.
         Self::compile_owned(unsafe { OwnedDocument::from_raw(copy) }, false)
@@ -392,7 +360,7 @@ impl Stylesheet {
         // the OwnedDocument frees it.
         let sheet = unsafe {
             if modern {
-                ffi::php_xsl_glue_add_ns_defs(doc);
+                bridge::add_ns_defs(doc);
             }
             let globals = ParseGlobalsScope::new();
             let errors = GenericErrorScope::new();
@@ -425,7 +393,7 @@ impl Stylesheet {
 unsafe fn sheet_uses_keys(sheet: NonNull<ffi::xsltStylesheet>) -> bool {
     // SAFETY: the stylesheet document and its tree are live.
     unsafe {
-        let doc = ffi::php_xsl_glue_sheet_doc(sheet.as_ptr());
+        let doc = bridge::sheet_doc(sheet.as_ptr().cast());
         if doc.is_null() {
             return false;
         }
@@ -433,16 +401,15 @@ unsafe fn sheet_uses_keys(sheet: NonNull<ffi::xsltStylesheet>) -> bool {
         if root.is_null() {
             return false;
         }
-        let mut node = ffi::php_xsl_glue_node_children(root);
+        let mut node = bridge::node_children(root);
         while !node.is_null() {
-            if ffi::php_xsl_glue_node_type(node) == php_libxml::ffi::XML_ELEMENT_NODE
-                && opt_bytes(ffi::php_xsl_glue_node_name(node)).as_deref() == Some(b"key")
-                && opt_bytes(ffi::php_xsl_glue_node_ns_href(node)).as_deref()
-                    == Some(XSLT_NAMESPACE)
+            if bridge::node_type(node) == php_libxml::ffi::XML_ELEMENT_NODE
+                && opt_bytes(bridge::node_name(node)).as_deref() == Some(b"key")
+                && opt_bytes(bridge::node_ns_href(node)).as_deref() == Some(XSLT_NAMESPACE)
             {
                 return true;
             }
-            node = ffi::php_xsl_glue_node_next(node);
+            node = bridge::node_next(node);
         }
         false
     }
@@ -578,8 +545,8 @@ impl<'s> Transform<'s> {
         // SAFETY: live context; the pointer is only read back by our
         // extension functions while the context is active.
         unsafe {
-            ffi::php_xsl_glue_ctxt_configure(
-                self.ctxt.as_ptr(),
+            bridge::ctxt_configure(
+                self.ctxt.as_ptr().cast(),
                 dispatcher.cast_mut().cast(),
                 c_int::from(xinclude),
                 max_depth,
@@ -661,7 +628,7 @@ impl Drop for Transform<'_> {
         ACTIVE.with(|a| a.borrow_mut().retain(|&c| c != addr));
         // SAFETY: we own the context, then the prefs it referenced.
         unsafe {
-            ffi::php_xsl_glue_ctxt_clear_private(self.ctxt.as_ptr());
+            bridge::ctxt_clear_private(self.ctxt.as_ptr().cast());
             ffi::xsltFreeTransformContext(self.ctxt.as_ptr());
             if let Some(sec) = self.sec {
                 ffi::xsltFreeSecurityPrefs(sec.as_ptr());
@@ -736,13 +703,13 @@ impl XPathValue {
     pub(crate) fn kind(&self) -> ValueKind {
         // SAFETY: obj is a live XPath object.
         unsafe {
-            let o = self.obj.as_ptr();
-            match ffi::php_xsl_glue_xpobj_type(o) {
-                ffi::XPATH_STRING => ValueKind::Str(
-                    opt_bytes(ffi::php_xsl_glue_xpobj_stringval(o)).unwrap_or_default(),
-                ),
-                ffi::XPATH_BOOLEAN => ValueKind::Bool(ffi::php_xsl_glue_xpobj_boolval(o) != 0),
-                ffi::XPATH_NUMBER => ValueKind::Number(ffi::php_xsl_glue_xpobj_floatval(o)),
+            let o = self.obj.as_ptr().cast();
+            match bridge::xpobj_type(o) {
+                ffi::XPATH_STRING => {
+                    ValueKind::Str(opt_bytes(bridge::xpobj_stringval(o)).unwrap_or_default())
+                }
+                ffi::XPATH_BOOLEAN => ValueKind::Bool(bridge::xpobj_boolval(o) != 0),
+                ffi::XPATH_NUMBER => ValueKind::Number(bridge::xpobj_floatval(o)),
                 ffi::XPATH_NODESET => ValueKind::NodeSet,
                 _ => ValueKind::Other,
             }
@@ -752,7 +719,7 @@ impl XPathValue {
     /// `obj->stringval` (NULL unless the value is a string).
     pub(crate) fn stringval(&self) -> Option<Vec<u8>> {
         // SAFETY: obj is live; stringval is NULL or a valid string.
-        unsafe { opt_bytes(ffi::php_xsl_glue_xpobj_stringval(self.obj.as_ptr())) }
+        unsafe { opt_bytes(bridge::xpobj_stringval(self.obj.as_ptr().cast())) }
     }
 
     /// `xmlXPathCastToString`.
@@ -786,7 +753,8 @@ impl<'c> XPathCall<'c> {
     /// `valuePop`.
     pub(crate) fn pop(&mut self) -> Option<XPathValue> {
         // SAFETY: live parser context.
-        NonNull::new(unsafe { ffi::valuePop(self.ctxt.as_ptr()) }).map(|obj| XPathValue { obj })
+        NonNull::new(unsafe { bridge::xpath_value_pop(self.ctxt.as_ptr().cast()).cast() })
+            .map(|obj| XPathValue { obj })
     }
 
     /// `php_dom_xpath_callbacks_clean_argument_stack`.
@@ -799,7 +767,7 @@ impl<'c> XPathCall<'c> {
     fn push(&mut self, obj: *mut ffi::xmlXPathObject) {
         if !obj.is_null() {
             // SAFETY: live context; ownership of obj passes to the stack.
-            unsafe { ffi::valuePush(self.ctxt.as_ptr(), obj) };
+            unsafe { bridge::xpath_value_push(self.ctxt.as_ptr().cast(), obj.cast()) };
         }
     }
 
@@ -826,14 +794,13 @@ impl<'c> XPathCall<'c> {
     /// `ctxt->context->function`.
     pub(crate) fn function_name(&self) -> Vec<u8> {
         // SAFETY: live context; the name is NULL or a valid string.
-        unsafe { opt_bytes(ffi::php_xsl_glue_xpath_function(self.ctxt.as_ptr())) }
-            .unwrap_or_default()
+        unsafe { opt_bytes(bridge::xpath_function(self.ctxt.as_ptr().cast())) }.unwrap_or_default()
     }
 
     /// `ctxt->context->functionURI`.
     pub(crate) fn function_uri(&self) -> Option<Vec<u8>> {
         // SAFETY: live context; the URI is NULL or a valid string.
-        unsafe { opt_bytes(ffi::php_xsl_glue_xpath_function_uri(self.ctxt.as_ptr())) }
+        unsafe { opt_bytes(bridge::xpath_function_uri(self.ctxt.as_ptr().cast())) }
     }
 
     /// `xsl_proxy_factory`: nodes of other documents are deep-copied into
@@ -862,18 +829,17 @@ impl<'c> XPathCall<'c> {
         let mut out = Vec::new();
         // SAFETY: the value is a live node-set; its nodes are alive.
         unsafe {
-            let o = value.obj.as_ptr();
-            let count = ffi::php_xsl_glue_xpobj_node_count(o);
+            let o = value.obj.as_ptr().cast();
+            let count = bridge::xpobj_node_count(o);
             for i in 0..count {
-                let Some(node) = NonNull::new(ffi::php_xsl_glue_xpobj_node(o, i)) else {
+                let Some(node) = NonNull::new(bridge::xpobj_node(o, i)) else {
                     continue;
                 };
-                if ffi::php_xsl_glue_node_type(node.as_ptr()) == php_libxml::ffi::XML_NAMESPACE_DECL
-                {
+                if bridge::node_type(node.as_ptr()) == php_libxml::ffi::XML_NAMESPACE_DECL {
                     let ns = node.as_ptr().cast::<ffi::xmlNs>();
-                    let parent = ffi::php_xsl_glue_nsnode_parent(ns);
-                    let prefix = opt_bytes(ffi::php_xsl_glue_nsnode_prefix(ns));
-                    let href = opt_bytes(ffi::php_xsl_glue_nsnode_href(ns)).unwrap_or_default();
+                    let parent = bridge::nsnode_parent(ns);
+                    let prefix = opt_bytes(bridge::nsnode_prefix(ns));
+                    let href = opt_bytes(bridge::nsnode_href(ns)).unwrap_or_default();
                     if let Some(parent) = NonNull::new(parent).and_then(|p| self.proxy(p)) {
                         out.push(NodeArg::Namespace {
                             parent: Box::new(parent),
@@ -932,7 +898,7 @@ unsafe fn ext_function(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int, kind
         // SAFETY: tctxt is live; `_private` is only interpreted for
         // contexts this crate created (and configured with a DispatchRef
         // pointer).
-        unsafe { ffi::php_xsl_glue_ctxt_private(tctxt) }
+        unsafe { bridge::ctxt_private(tctxt.cast()) }
     } else {
         std::ptr::null_mut()
     };
@@ -942,7 +908,7 @@ unsafe fn ext_function(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int, kind
         return;
     }
     // SAFETY: tctxt is live.
-    call.main_doc = unsafe { ffi::php_xsl_glue_ctxt_main_doc(tctxt) };
+    call.main_doc = unsafe { bridge::ctxt_main_doc(tctxt.cast()) };
     if panic_pending() {
         call.clean_stack(n);
         call.push_string(b"");
@@ -954,7 +920,7 @@ unsafe fn ext_function(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int, kind
     if let Err(payload) = catch_unwind(AssertUnwindSafe(|| dispatcher.dispatch(&mut call, kind))) {
         stash_panic(payload);
         // SAFETY: tctxt is live; stopping the engine is always allowed.
-        unsafe { ffi::php_xsl_glue_ctxt_stop(tctxt) };
+        unsafe { bridge::ctxt_stop(tctxt.cast()) };
         call.push_string(b"");
     }
 }

@@ -135,6 +135,35 @@ use std::sync::Mutex;
 
 static LAST_XSLT_ERROR: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
+/// Process-global Rust error sink for libxslt generic/transform errors.
+/// `replace` is `true` when the message came through libxslt's `"%s"` path
+/// (where PHP's `xsl_libxslt_error_handler` rewrites libxslt option names
+/// into PHP property names), and `false` for `xsltPrintErrorContext` lines.
+pub type XsltRustErrorSink = fn(replace: bool, msg: &[u8]);
+
+static RUST_ERROR_SINK: core::sync::atomic::AtomicPtr<()> =
+    core::sync::atomic::AtomicPtr::new(ptr::null_mut());
+
+/// Install (or clear) the Rust XSLT error sink.
+pub(crate) fn set_rust_error_sink(sink: Option<XsltRustErrorSink>) {
+    let raw = match sink {
+        Some(f) => f as *mut (),
+        None => ptr::null_mut(),
+    };
+    RUST_ERROR_SINK.store(raw, core::sync::atomic::Ordering::Release);
+}
+
+/// Read the currently installed Rust XSLT error sink, if any.
+pub(crate) fn rust_error_sink() -> Option<XsltRustErrorSink> {
+    let raw = RUST_ERROR_SINK.load(core::sync::atomic::Ordering::Acquire);
+    if raw.is_null() {
+        None
+    } else {
+        // SAFETY: `raw` was stored from a valid `XsltRustErrorSink` fn pointer.
+        Some(unsafe { core::mem::transmute::<*mut (), XsltRustErrorSink>(raw) })
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// The messages this thread reports while [`capture_messages`] runs.
@@ -188,6 +217,10 @@ pub(crate) fn transform_error_msg(
 pub(crate) fn generic_error_msg(msg: &[u8]) {
     #[cfg(test)]
     if captured(msg) {
+        return;
+    }
+    if let Some(sink) = rust_error_sink() {
+        sink(true, msg);
         return;
     }
     let mut m = Vec::with_capacity(msg.len() + 1);
@@ -321,6 +354,14 @@ pub fn xsltTransformError(
     if captured(text.as_bytes()) {
         return;
     }
+    if per_ctxt_handler.is_none() {
+        if let Some(sink) = rust_error_sink() {
+            let ctx_line = format_error_context_line(node, errtype);
+            sink(false, ctx_line.as_bytes());
+            sink(true, text.as_bytes());
+            return;
+        }
+    }
     // UPSTREAM-PARITY (xsltutils.c xsltTransformError): the error context
     // line (xsltPrintErrorContext) and the message are emitted as TWO
     // separate calls with the printf FORMAT intact — consumers like lxml's
@@ -378,6 +419,12 @@ pub fn xsltEmitMessage(ctxt: *mut _xsltTransformContext, msg: &[u8]) {
         // SAFETY: ctxt must be a valid _xsltTransformContext.
         unsafe { (*ctxt).error }
     };
+    if per_ctxt.is_none() {
+        if let Some(sink) = rust_error_sink() {
+            sink(true, msg);
+            return;
+        }
+    }
     let (handler, errctx) = match per_ctxt {
         Some(h) => {
             let ctx = if ctxt.is_null() {
@@ -405,6 +452,67 @@ pub fn xsltEmitMessage(ctxt: *mut _xsltTransformContext, msg: &[u8]) {
         };
     } else {
         let _ = unsafe { libc::write(2, cmsg.as_ptr() as *const libc::c_void, msg.len()) };
+    }
+}
+
+/// Format the `xsltPrintErrorContext` context line as a Rust `String`.
+fn format_error_context_line(node: *mut _xmlNode, errtype: &'static str) -> String {
+    let mut line = 0i64;
+    let mut file: *const std::os::raw::c_char = ptr::null();
+    let mut name: *const std::os::raw::c_char = ptr::null();
+
+    if !node.is_null() {
+        // SAFETY: node must be valid.
+        let node_ref = unsafe { &*node };
+        if node_ref.type_ == crate::libxml2::abi::types::xmlElementType::XML_DOCUMENT_NODE as c_int
+            || node_ref.type_
+                == crate::libxml2::abi::types::xmlElementType::XML_HTML_DOCUMENT_NODE as c_int
+        {
+            let doc = node as *mut crate::libxml2::abi::structs::_xmlDoc;
+            // SAFETY: doc->URL is a valid NUL-terminated string or NULL.
+            file = unsafe { (*doc).URL } as *const std::os::raw::c_char;
+        } else {
+            line = crate::libxml2::abi::exports_xml2::xmlGetLineNo(node) as i64;
+            let doc = node_ref.doc;
+            if !doc.is_null() {
+                file = unsafe { (*doc).URL } as *const std::os::raw::c_char;
+            }
+            name = node_ref.name as *const std::os::raw::c_char;
+        }
+    }
+
+    let has_file = !file.is_null();
+    let has_name = !name.is_null();
+    let file_s = if file.is_null() {
+        String::new()
+    } else {
+        unsafe {
+            std::ffi::CStr::from_ptr(file)
+                .to_string_lossy()
+                .into_owned()
+        }
+    };
+    let name_s = if name.is_null() {
+        String::new()
+    } else {
+        unsafe {
+            std::ffi::CStr::from_ptr(name)
+                .to_string_lossy()
+                .into_owned()
+        }
+    };
+    if has_file && line != 0 && has_name {
+        format!("{errtype}: file {file_s} line {line} element {name_s}\n")
+    } else if has_file && has_name {
+        format!("{errtype}: file {file_s} element {name_s}\n")
+    } else if has_file && line != 0 {
+        format!("{errtype}: file {file_s} line {line}\n")
+    } else if has_file {
+        format!("{errtype}: file {file_s}\n")
+    } else if has_name {
+        format!("{errtype}: element {name_s}\n")
+    } else {
+        format!("{errtype}\n")
     }
 }
 

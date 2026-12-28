@@ -171,6 +171,12 @@ thread_local! {
         const { UnsafeCell::new(core::ptr::null_mut()) };
 }
 
+thread_local! {
+    /// Optional per-thread Rust generic error sink (avoids C variadic glue).
+    pub(crate) static RUST_GENERIC_ERROR: UnsafeCell<Option<fn(&[u8])>> =
+        const { UnsafeCell::new(None) };
+}
+
 // ── helpers ──────────────────────────────────────────────────────────────────
 
 /// Read the current thread's value of a TLS cell.

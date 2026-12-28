@@ -39,3 +39,4 @@ pub mod raw;
 pub mod tree;
 pub mod xml;
 pub mod xmlwriter;
+pub mod xslt;

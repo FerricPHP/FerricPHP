@@ -364,6 +364,20 @@ pub fn set_generic_error_ctx(ctx: *mut c_void) {
     tls_set(&tls::GENERIC_ERROR_CTX, ctx);
 }
 
+/// Swap the per-thread Rust generic error sink, returning the previous sink.
+pub fn swap_rust_generic_error_sink(sink: Option<fn(&[u8])>) -> Option<fn(&[u8])> {
+    let _guard = ERROR_HANDLER_LOCK.lock();
+    let prev = tls_get(&tls::RUST_GENERIC_ERROR);
+    tls_set(&tls::RUST_GENERIC_ERROR, sink);
+    prev
+}
+
+/// Get the per-thread Rust generic error sink, if installed.
+pub fn get_rust_generic_error_sink() -> Option<fn(&[u8])> {
+    let _guard = ERROR_HANDLER_LOCK.lock();
+    tls_get(&tls::RUST_GENERIC_ERROR)
+}
+
 /// Get the generic error handler function pointer (thread-local).
 pub fn get_generic_error_func() -> Option<xmlGenericErrorFunc> {
     let _guard = ERROR_HANDLER_LOCK.lock();

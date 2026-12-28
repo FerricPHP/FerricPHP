@@ -766,6 +766,10 @@ pub unsafe fn raise_ctxt_error(
             )
         }
         None => {
+            if let Some(sink) = globals::get_rust_generic_error_sink() {
+                sink(msg);
+                return;
+            }
             let (h, c) = globals::with_generic_error(|h, c| (h, c));
             (h, if pctxt.is_null() { c } else { pctxt.cast() })
         }
@@ -794,7 +798,9 @@ unsafe fn emit_legacy_message(level: &str, msg: *const c_char) {
     full.push(b':');
     full.push(b' ');
     full.extend_from_slice(text);
-    if let Some(handler) = globals::get_generic_error_func() {
+    if let Some(sink) = globals::get_rust_generic_error_sink() {
+        sink(&full);
+    } else if let Some(handler) = globals::get_generic_error_func() {
         let ctx = globals::get_generic_error_ctx();
         let mut cmsg = full.clone();
         cmsg.push(0);
@@ -1000,6 +1006,150 @@ unsafe fn ch_call2(
 /// - `source_window` bytes must be valid for the duration of the call.
 #[allow(clippy::too_many_arguments)]
 #[cfg(target_arch = "x86_64")]
+unsafe fn format_error_streamed_rust(
+    sink: fn(&[u8]),
+    domain: c_int,
+    code: c_int,
+    level: c_int,
+    message: *const c_char,
+    file: *const c_char,
+    line: c_int,
+    source_window: Option<(&[u8], usize)>,
+    enc_bytes: Option<([u8; 4], usize)>,
+    tail: Option<(c_int, Option<(&[u8], usize)>)>,
+) {
+    // 1. File/line prefix.
+    if !file.is_null() {
+        let f = core::ffi::CStr::from_ptr(file).to_bytes();
+        let mut buf = Vec::with_capacity(f.len() + 16);
+        buf.extend_from_slice(f);
+        buf.extend_from_slice(format!(":{line}: ").as_bytes());
+        sink(&buf);
+    } else if line != 0
+        && (domain == XML_FROM_PARSER
+            || domain == XML_FROM_SCHEMASV
+            || domain == XML_FROM_SCHEMASP
+            || domain == XML_FROM_DTD
+            || domain == XML_FROM_RELAXNGP
+            || domain == XML_FROM_RELAXNGV)
+    {
+        sink(format!("Entity: line {line}: ").as_bytes());
+    }
+
+    // 2. Domain fragment.
+    let dom: &[u8] = match domain {
+        XML_FROM_PARSER => b"parser ",
+        XML_FROM_NAMESPACE => b"namespace ",
+        XML_FROM_DTD | XML_FROM_VALID => b"validity ",
+        XML_FROM_HTML => b"HTML parser ",
+        XML_FROM_MEMORY => b"memory ",
+        XML_FROM_OUTPUT => b"output ",
+        XML_FROM_IO => b"I/O ",
+        XML_FROM_XINCLUDE => b"XInclude ",
+        XML_FROM_XPATH => b"XPath ",
+        XML_FROM_XPOINTER => b"parser ",
+        XML_FROM_REGEXP => b"regexp ",
+        XML_FROM_MODULE => b"module ",
+        XML_FROM_SCHEMASV => b"Schemas validity ",
+        XML_FROM_SCHEMASP => b"Schemas parser ",
+        XML_FROM_RELAXNGP => b"Relax-NG parser ",
+        XML_FROM_RELAXNGV => b"Relax-NG validity ",
+        XML_FROM_CATALOG => b"Catalog ",
+        XML_FROM_C14N => b"C14N ",
+        XML_FROM_XSLT => b"XSLT ",
+        XML_FROM_I18N => b"encoding ",
+        XML_FROM_SCHEMATRONV => b"schematron ",
+        XML_FROM_BUFFER => b"internal buffer ",
+        XML_FROM_URI => b"URI ",
+        _ => b"",
+    };
+    if !dom.is_empty() {
+        sink(dom);
+    }
+
+    // 3. Level fragment.
+    let lvl: &[u8] = if level == XML_ERR_NONE as c_int {
+        b": "
+    } else if level == XML_ERR_WARNING as c_int {
+        b"warning : "
+    } else if level == XML_ERR_ERROR as c_int || level == XML_ERR_FATAL as c_int {
+        b"error : "
+    } else {
+        b""
+    };
+    if !lvl.is_empty() {
+        sink(lvl);
+    }
+
+    // 4. Message fragment.
+    if !message.is_null() {
+        let bytes = core::ffi::CStr::from_ptr(message).to_bytes();
+        if bytes.last() == Some(&b'\n') {
+            sink(bytes);
+        } else {
+            let mut m = Vec::with_capacity(bytes.len() + 1);
+            m.extend_from_slice(bytes);
+            m.push(b'\n');
+            sink(&m);
+        }
+    }
+
+    // 4b. Invalid-encoding byte dump.
+    if code == XML_ERR_INVALID_ENCODING {
+        if let Some((bytes, len)) = enc_bytes {
+            sink(b"Bytes:");
+            for &b in bytes.iter().take(len) {
+                sink(format!(" 0x{b:02X}").as_bytes());
+            }
+            sink(b"\n");
+        }
+    }
+
+    // 5. Source window + caret.
+    if let Some((window, caret)) = source_window {
+        let mut win = Vec::with_capacity(window.len() + 1);
+        win.extend_from_slice(window);
+        win.push(b'\n');
+        sink(&win);
+        let mut caret_line = Vec::with_capacity(caret + 2);
+        for &b in window.iter().take(caret) {
+            caret_line.push(if b == b'\t' { b'\t' } else { b' ' });
+        }
+        caret_line.push(b'^');
+        caret_line.push(b'\n');
+        sink(&caret_line);
+    }
+
+    // 5b. "cur input" tail.
+    if let Some((tline, twindow)) = tail {
+        if tline != 0
+            && (domain == XML_FROM_PARSER
+                || domain == XML_FROM_SCHEMASV
+                || domain == XML_FROM_SCHEMASP
+                || domain == XML_FROM_DTD
+                || domain == XML_FROM_RELAXNGP
+                || domain == XML_FROM_RELAXNGV)
+        {
+            sink(format!("Entity: line {tline}: \n").as_bytes());
+        }
+        if let Some((window, caret)) = twindow {
+            let mut win = Vec::with_capacity(window.len() + 1);
+            win.extend_from_slice(window);
+            win.push(b'\n');
+            sink(&win);
+            let mut caret_line = Vec::with_capacity(caret + 2);
+            for &b in window.iter().take(caret) {
+                caret_line.push(if b == b'\t' { b'\t' } else { b' ' });
+            }
+            caret_line.push(b'^');
+            caret_line.push(b'\n');
+            sink(&caret_line);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg(target_arch = "x86_64")]
 unsafe fn format_error_streamed(
     domain: c_int,
     code: c_int,
@@ -1011,6 +1161,21 @@ unsafe fn format_error_streamed(
     enc_bytes: Option<([u8; 4], usize)>,
     tail: Option<(c_int, Option<(&[u8], usize)>)>,
 ) {
+    if let Some(sink) = globals::get_rust_generic_error_sink() {
+        format_error_streamed_rust(
+            sink,
+            domain,
+            code,
+            level,
+            message,
+            file,
+            line,
+            source_window,
+            enc_bytes,
+            tail,
+        );
+        return;
+    }
     // SAFETY: reads the exported C globals (upstream reads the same).
     let Some(handler) = globals::get_generic_error_func() else {
         return;
@@ -1184,6 +1349,8 @@ unsafe fn format_error_streamed(
 pub enum GenericDelivery {
     /// Custom SAX channel: single call `channel(ctx, msg)`.
     Custom(xmlGenericErrorFunc, *mut c_void),
+    /// Per-thread Rust generic error sink: single call with raw bytes.
+    RustSink(fn(&[u8])),
     /// Legacy/default channel: stream the `xmlFormatError` fragments through
     /// the global generic handler.
     Stream,
@@ -1483,8 +1650,17 @@ unsafe fn raise_error_streamed_x86_64(
                 unsafe { channel(ctx, msg) };
             }
         }
+        GenericDelivery::RustSink(sink) => {
+            if !msg.is_null() {
+                // SAFETY: `msg` is a valid NUL-terminated C string.
+                let bytes = unsafe { core::ffi::CStr::from_ptr(msg).to_bytes() };
+                sink(bytes);
+            }
+        }
         GenericDelivery::Stream => {
-            if globals::get_generic_error_func().is_some() {
+            if globals::get_rust_generic_error_sink().is_some()
+                || globals::get_generic_error_func().is_some()
+            {
                 unsafe {
                     format_error_streamed(
                         domain,
