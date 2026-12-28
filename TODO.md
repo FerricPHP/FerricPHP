@@ -242,7 +242,8 @@ liblzma has no row: only libxml2 and libxslt load it.
   `ftell()` straight after `curl_exec()` says 0 there and the log's length here.
 - [ ] **The nightly's community job, read from the run of 25 Dec** (run 51746958560;
   Laravel and Symfony at their HEAD of 24 Dec). A step of that job fails only on a crash or
-  a timeout (an exit status above 128, as upstream), so a green step can hold failing tests.
+  a timeout (an exit status above 128, as upstream, or 101, a panic), so a green step can
+  hold failing tests.
   The job runs the CLI with opcache on (`opcache.enable_cli=1`, `file_update_protection=0`,
   `revalidate_freq` 2, the tracing JIT asked for): a script that a run rewrites and includes
   again is served from the cache, under C as here, so suites that do that fail under C too.
