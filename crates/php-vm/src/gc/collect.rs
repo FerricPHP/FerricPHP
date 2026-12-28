@@ -238,12 +238,7 @@ impl Vm {
                 s.roots.drop_dead();
                 // `gc_compact` over the single buffer: the objects' order,
                 // and the references' and arrays' positions, follow.
-                let mut used: Vec<u32> = s.roots.root_positions().iter().map(|&(_, p)| p).collect();
-                used.extend(&ref_pos);
-                let map = super::compact_positions(used);
-                let at = |p: u32| map.get(&p).copied().unwrap_or(p);
-                s.roots.reorder(&at);
-                let ref_pos: Vec<u32> = ref_pos.iter().map(|&p| at(p)).collect();
+                s.roots.compact_by_position(&mut ref_pos);
                 s.ref_pending = 0;
                 (s.roots.roots(), take_self_arrays(s), ref_pos)
             })
@@ -281,7 +276,7 @@ impl Vm {
             // buffer order.
             // The references and arrays left are garbage too (one without
             // a node holds nothing collectable: never garbage).
-            let ref_left: Vec<u32> = held
+            let mut ref_left: Vec<u32> = held
                 .ref_pos
                 .iter()
                 .zip(&ref_nodes)
@@ -294,10 +289,7 @@ impl Vm {
                         s.roots.release(slot);
                     }
                 }
-                let mut used: Vec<u32> = s.roots.root_positions().iter().map(|&(_, p)| p).collect();
-                used.extend(&ref_left);
-                let map = super::compact_positions(used);
-                s.roots.reorder(&|p| map.get(&p).copied().unwrap_or(p));
+                s.roots.compact_by_position(&mut ref_left);
                 s.roots.roots()
             })
             .unwrap_or_default();

@@ -471,15 +471,8 @@ impl RootBuffer {
 
     /// Releases the slots of roots that were freed without notice.
     fn drop_dead(&mut self) {
-        let dead: Vec<usize> = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.as_ref().is_some_and(|r| r.weak.strong_count() == 0))
-            .map(|(i, _)| i)
-            .collect();
-        for i in dead {
-            self.release(i);
+        for i in 0..self.slots.len() {
+            self.release_dead(i);
         }
     }
 
@@ -535,33 +528,80 @@ impl RootBuffer {
             .collect()
     }
 
-    /// The buffered objects with their slots and positions.
-    fn root_positions(&self) -> Vec<(usize, u32)> {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| s.as_ref().map(|r| (i, r.pos)))
-            .collect()
-    }
-
-    /// Lays the entries out in the order of their new positions `map`
-    /// gives (`gc_compact` over php-src's single buffer, whose order the
-    /// collection follows): slots `0..num_roots`, no unused one.
-    fn reorder(&mut self, map: &dyn Fn(u32) -> u32) {
-        let mut all: Vec<Root> = self.slots.drain(..).flatten().collect();
-        for r in &mut all {
-            r.pos = map(r.pos);
-        }
-        all.sort_by_key(|r| r.pos);
+    /// `gc_compact` over php-src's single buffer, whose order the
+    /// collection follows: the positions of these roots and of the
+    /// references and arrays (`others`) are made dense, and the entries are
+    /// laid out in the order of their new ones: slots `0..num_roots`, no
+    /// unused one. Returns the slot each entry was in before, `None` when
+    /// every one stayed where it was.
+    fn compact_by_position(&mut self, others: &mut [u32]) -> Option<Vec<u32>> {
         self.unused.clear();
-        for (i, r) in all.into_iter().enumerate() {
-            let handle = r.handle;
-            self.slots.push(Some(r));
-            if handle != 0 {
-                self.set_index(handle, i);
+        let full = self.num_roots == self.slots.len();
+        // Objects alone, buffered one after the other: nothing moves.
+        if full && others.is_empty() {
+            let mut next = 0;
+            let dense = self.slots.iter().flatten().all(|r| {
+                next += 1;
+                r.pos + 1 == next
+            });
+            if dense {
+                return None;
             }
         }
+        let mine = self.slots.iter().flatten().map(|r| r.pos);
+        let map = Compaction::new(mine.chain(others.iter().copied()));
+        for p in others {
+            *p = map.at(*p);
+        }
+        let (mut in_order, mut last) = (full, 0);
+        for r in self.slots.iter_mut().flatten() {
+            r.pos = map.at(r.pos);
+            in_order &= last <= r.pos;
+            last = r.pos;
+        }
+        if in_order {
+            return None;
+        }
+        let from = self.slots_by_position(map.kept as usize);
+        #[allow(clippy::drain_collect)] // the buffer keeps its block
+        let mut old: Vec<Option<Root>> = self.slots.drain(..).collect();
+        for (i, &was) in from.iter().enumerate() {
+            let entry = old.get_mut(was as usize).and_then(Option::take);
+            if let Some(r) = &entry {
+                if r.handle != 0 {
+                    self.set_index(r.handle, i);
+                }
+            }
+            self.slots.push(entry);
+        }
         self.num_roots = self.slots.len();
+        Some(from)
+    }
+
+    /// The used slots in the order of their positions, all below `n`.
+    fn slots_by_position(&self, n: usize) -> Vec<u32> {
+        const NONE: u32 = u32::MAX;
+        let used = || {
+            let slots = self.slots.iter().zip(0u32..);
+            slots.filter_map(|(s, i)| s.as_ref().map(|r| (r.pos, i)))
+        };
+        let mut from = vec![NONE; n];
+        let mut distinct = true;
+        for (pos, i) in used() {
+            if let Some(e) = from.get_mut(pos as usize) {
+                distinct &= *e == NONE;
+                *e = i;
+            }
+        }
+        if distinct {
+            from.retain(|&i| i != NONE);
+            return from;
+        }
+        // (A destructor's root may have taken a position that a root of the
+        // running collection was moved to: those keep their slots' order.)
+        let mut all: Vec<(u32, u32)> = used().collect();
+        all.sort_by_key(|&(pos, _)| pos);
+        all.into_iter().map(|(_, i)| i).collect()
     }
 
     /// Buffers `later`'s roots after these (roots buffered while a due run
@@ -1692,32 +1732,53 @@ pub(crate) fn release_due_run(was_due: bool) {
     }
 }
 
-/// `gc_compact` over positions: the roots at `used` (distinct) are
-/// renumbered `0..used.len()`, those at a position past that moving into
-/// the holes below it, the last root into the first hole (php-src's two
-/// fingers). Returns each position's new one.
-fn compact_positions(mut used: Vec<u32>) -> std::collections::HashMap<u32, u32> {
-    used.sort_unstable();
-    used.dedup();
-    let m = u32::try_from(used.len()).unwrap_or(u32::MAX);
-    let mut holes = Vec::new();
-    let mut j = 0;
-    for p in 0..m {
-        while used.get(j).is_some_and(|&u| u < p) {
-            j += 1;
+/// `gc_compact` over positions: the roots are renumbered from 0 on, those
+/// at a position past their number moving into the holes below it, the
+/// last root into the first hole (php-src's two fingers).
+struct Compaction {
+    /// The number of positions in use: those below it stay.
+    kept: u32,
+    /// The new position of each position from `kept` on.
+    moved: Vec<u32>,
+}
+
+impl Compaction {
+    /// The compaction of the positions `used`.
+    fn new(used: impl Iterator<Item = u32> + Clone) -> Self {
+        let Some(last) = used.clone().max() else {
+            return Compaction {
+                kept: 0,
+                moved: Vec::new(),
+            };
+        };
+        let mut set = vec![0u64; last as usize / 64 + 1];
+        let mut kept = 0;
+        for p in used {
+            let (word, bit) = (&mut set[p as usize / 64], 1 << (p % 64));
+            kept += u32::from(*word & bit == 0);
+            *word |= bit;
         }
-        if used.get(j) != Some(&p) {
-            holes.push(p);
+        let in_use = |p: &u32| set[*p as usize / 64] >> (*p % 64) & 1 != 0;
+        // (Empty when the positions are dense.)
+        let mut moved = vec![0; last as usize + 1 - kept as usize];
+        if !moved.is_empty() {
+            let holes = (0..kept).filter(|p| !in_use(p));
+            let past = (kept..=last).rev().filter(in_use);
+            for (hole, p) in holes.zip(past) {
+                moved[(p - kept) as usize] = hole;
+            }
+        }
+        Compaction { kept, moved }
+    }
+
+    /// The new position of `p`, one of those in use.
+    #[inline]
+    fn at(&self, p: u32) -> u32 {
+        match p.checked_sub(self.kept) {
+            None => p,
+            Some(i) => self.moved.get(i as usize).copied().unwrap_or(p),
         }
     }
-    let mut map = std::collections::HashMap::with_capacity(used.len());
-    for &p in used.iter().take_while(|&&p| p < m) {
-        map.insert(p, p);
-    }
-    for (&h, &p) in holes.iter().zip(used.iter().rev()) {
-        map.insert(p, h);
-    }
-    map
 }
 
 /// `gc_compact` after a collection: the positions are dense again, the

@@ -930,3 +930,70 @@ fn the_handle_index_grows_past_the_handle_asked_for() {
     );
     assert_eq!(b.by_handle.iter().filter(|&&e| e != 0).count(), 3);
 }
+
+/// [`super::Compaction`] is `gc_compact`: roots past the new end move into
+/// the holes, the last one into the first; a position in use twice counts
+/// once.
+#[test]
+fn positions_are_compacted_with_two_fingers() {
+    let compact = |used: &[u32]| -> Vec<u32> {
+        let c = super::Compaction::new(used.iter().copied());
+        used.iter().map(|&p| c.at(p)).collect()
+    };
+    assert_eq!(compact(&[]), []);
+    assert_eq!(compact(&[0, 1, 2]), [0, 1, 2]);
+    assert_eq!(compact(&[2, 0, 1]), [2, 0, 1]);
+    assert_eq!(compact(&[5]), [0]);
+    assert_eq!(compact(&[1, 3, 7, 200]), [1, 3, 2, 0]);
+    assert_eq!(compact(&[4, 4, 9, 0]), [2, 2, 1, 0]);
+    // Many positions, against the definition.
+    let used: Vec<u32> = (0..500u32).map(|i| i * 7 % 1000).collect();
+    let mut sorted = used.clone();
+    sorted.sort_unstable();
+    let holes = (0..500).filter(|p| sorted.binary_search(p).is_err());
+    let moves: Vec<(u32, u32)> = sorted.iter().rev().copied().zip(holes).collect();
+    for (&p, at) in used.iter().zip(compact(&used)) {
+        let to = moves.iter().find(|m| m.0 == p).map_or(p, |m| m.1);
+        assert_eq!(at, to, "position {p}");
+    }
+}
+
+/// [`super::RootBuffer::compact_by_position`] lays the roots out in the
+/// order of their new positions and says where each one was.
+#[test]
+fn roots_follow_their_compacted_positions() {
+    let vm = Vm::new(&VmOptions::default(), Box::new(Sink::default()));
+    let class = vm.find_class(b"stdClass").expect("stdClass");
+    let objs: Vec<php_runtime::Obj> = (0..4)
+        .map(|_| crate::object::new_object(class.clone(), Vec::new()))
+        .collect();
+    let handles = |b: &super::RootBuffer| -> Vec<u32> {
+        b.slots.iter().flatten().map(|r| r.handle).collect()
+    };
+    let h: Vec<u32> = objs
+        .iter()
+        .map(|o| crate::object::data(o).handle.get())
+        .collect();
+    let mut b = super::RootBuffer::default();
+    for (o, pos) in objs.iter().zip([6, 1, 3, 9]) {
+        let i = b.push(o).expect("slot");
+        if let Some(r) = &mut b.slots[i] {
+            r.pos = pos;
+        }
+    }
+    // A reference at 0; 9 moves to 2, 6 to 4.
+    let mut others = [0];
+    assert_eq!(b.compact_by_position(&mut others), Some(vec![1, 3, 2, 0]));
+    assert_eq!(others, [0]);
+    assert_eq!(handles(&b), [h[1], h[3], h[2], h[0]]);
+    for (i, &k) in [1, 3, 2, 0].iter().enumerate() {
+        assert_eq!(b.slot_of(h[k], objs[k].addr()), Some(i));
+    }
+    // Once compacted nothing moves; roots at one position keep their order
+    // (4 moves to 0, 3 to 1).
+    assert_eq!(b.compact_by_position(&mut others), None);
+    for r in b.slots.iter_mut().flatten().take(2) {
+        r.pos = 3;
+    }
+    assert_eq!(b.compact_by_position(&mut []), Some(vec![3, 0, 1, 2]));
+}
