@@ -133,6 +133,7 @@ gaps! {
     pragma_settings_engine,
     pragma_effects,
     pragma_effects_engine,
+    vacuum_connections,
     vacuum_page_size,
     collation_page_size,
 

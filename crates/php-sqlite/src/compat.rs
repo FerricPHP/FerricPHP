@@ -488,9 +488,9 @@ pub(crate) trait Settings {
     fn data_version(&self) -> i64 {
         1
     }
-    /// Whether the main database is a file database using multiprocess WAL
-    /// (where `VACUUM` runs in [`crate::ffi::Connection::prepare_vacuum`]).
-    fn multiprocess_file(&self) -> bool {
+    /// Whether nothing is left for the engine to do for a `VACUUM` of the main
+    /// database: [`crate::ffi::Connection::prepare_vacuum`] does that of a file.
+    fn vacuums_itself(&self) -> bool {
         false
     }
     fn set_case_sensitive_like(&self, _on: bool) {}
@@ -621,14 +621,13 @@ pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize
     } else if body[0].is(sql, "create") {
         create(sql, body)
     } else if body[0].is(sql, "vacuum") {
-        // The engine refuses a database in memory, where it has no effect,
-        // multiprocess WAL files, and all but main: `Connection::prepare_vacuum`
-        // handles those when the statement runs.
+        // The engine refuses a database in memory, where it has no effect, and
+        // all but main; that of a file `Connection::prepare_vacuum` has done
+        // when the statement runs.
         match vacuumed(sql, body) {
-            Some(name) if name.eq_ignore_ascii_case("main") => {
-                (conn.idle_in_memory() || conn.multiprocess_file())
-                    .then(|| Instead::Sql(NOTHING.to_string()))
-            }
+            Some(name) if name.eq_ignore_ascii_case("main") => (conn.idle_in_memory()
+                || conn.vacuums_itself())
+            .then(|| Instead::Sql(NOTHING.to_string())),
             Some(name) if name.eq_ignore_ascii_case("temp") || conn.is_attached(&name) => {
                 Some(Instead::Sql(NOTHING.to_string()))
             }
