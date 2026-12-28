@@ -30,6 +30,7 @@ use crate::authorize::{self, Stop};
 use crate::compat::{self, Instead};
 use crate::dialect::Opens;
 use crate::disk::{self, DiskIo, FileState, DB_MAGIC};
+use crate::gate::{self, Gate};
 use crate::host::Cx;
 use crate::{collations, dialect, explain, joins, messages, pragmas, rewrite, sorter, texts};
 use php_runtime::fiber_local::FiberLocal;
@@ -1935,7 +1936,7 @@ const MULTIPROCESS_WAL: bool = cfg!(all(
 
 /// Byte offset on the coordination file used for cross-process `BEGIN EXCLUSIVE`
 /// locking (`SQLite`'s canonical `PENDING_BYTE`, never holding database data).
-const EXCLUSIVE_LOCK_OFFSET: u64 = 0x4000_0000;
+pub(crate) const EXCLUSIVE_LOCK_OFFSET: u64 = 0x4000_0000;
 
 fn shared_wal_lock_kind() -> tc::io::SharedWalLockKind {
     if cfg!(target_os = "linux") {
@@ -2508,6 +2509,17 @@ fn remove_unused_tshm(tshm: &Path) {
     }
 }
 
+/// Whether an opening failed for something another process does right now: it
+/// holds a lock, or begins the log anew and has cut it off while it was read.
+fn is_transient(error: &LimboError) -> bool {
+    matches!(
+        error,
+        LimboError::LockingError(_)
+            | LimboError::Busy
+            | LimboError::CompletionError(tc::CompletionError::ShortReadWalFrame { .. })
+    )
+}
+
 /// The engine database `sqlite3_open_v2()` opens for `target` (made
 /// read-only when its file or directory is).
 fn open_engine(
@@ -2515,10 +2527,12 @@ fn open_engine(
     flags: i32,
     state: &Arc<FileState>,
     multiprocess: bool,
-) -> Result<Arc<tc::Database>, OpenError> {
+    first: bool,
+) -> Result<(Arc<tc::Database>, Option<Gate>), OpenError> {
     let dialect: Arc<dyn tc::dialect::Dialect> = Arc::new(dialect::PhpDialect::new());
     if let Some(shared) = &target.shared {
         tc::Database::open_shared_memory(shared, dialect)
+            .map(|db| (db, None))
             .map_err(|_| OpenError::new(SQLITE_CANTOPEN))
     } else {
         let mut exists = false;
@@ -2546,6 +2560,12 @@ fn open_engine(
         let tshm_file = (!target.memory && multiprocess)
             .then(|| disk::tshm_path(Path::new(&target.path)))
             .flatten();
+        let gate = match tshm_file.as_deref().filter(|_| first) {
+            Some(tshm) => Gate::enter(tshm, !target.readonly)
+                .map_err(|gate::Shut| OpenError::new(SQLITE_CANTOPEN))?
+                .map(Gate::beside_others),
+            None => None,
+        };
         let tshm_id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
         let try_open = |readonly: bool, mp: bool| {
             let before = tshm_file.as_deref().and_then(tshm_id);
@@ -2579,12 +2599,7 @@ fn open_engine(
             // retry briefly before giving up.
             let mut delay_ms = 1u64;
             let mut waited_ms = 0u64;
-            while waited_ms < 250
-                && matches!(
-                    &res,
-                    Err(LimboError::LockingError(_) | LimboError::Busy)
-                )
-            {
+            while waited_ms < 250 && res.as_ref().is_err_and(is_transient) {
                 std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                 waited_ms += delay_ms;
                 delay_ms = (delay_ms * 2).min(25);
@@ -2615,7 +2630,7 @@ fn open_engine(
                 remove_unused_tshm(tshm);
             }
         }
-        res.map_err(|e| match e {
+        res.map(|db| (db, gate)).map_err(|e| match e {
             LimboError::NotADB => OpenError::new(SQLITE_NOTADB),
             // Something of the schema that can't be read at all.
             LimboError::ParseError(message) if collations::any() => OpenError {
@@ -2671,13 +2686,14 @@ impl Connection {
             state.touch();
         }
         let mut deferred_error = None;
-        let db = match open_engine(
+        let (db, gate) = match open_engine(
             &mut target,
             flags,
             &state,
             MULTIPROCESS_WAL && kind == DbKind::File,
+            open.is_none(),
         ) {
-            Ok(db) => db,
+            Ok(opened) => opened,
             Err(OpenError {
                 code: SQLITE_NOTADB,
                 ..
@@ -2691,7 +2707,7 @@ impl Connection {
                     shared: None,
                     readonly: false,
                 };
-                open_engine(&mut mem, 0, &state, false)?
+                open_engine(&mut mem, 0, &state, false, true)?
             }
             Err(err) => return Err(err),
         };
@@ -2703,6 +2719,7 @@ impl Connection {
         let conn = db
             .connect(tc::ConnectOpts::new(tc::SessionRole::Superuser))
             .map_err(|_| OpenError::new(SQLITE_CANTOPEN))?;
+        drop(gate);
         if target.readonly {
             // The process shares one engine database per file, which may be
             // open read-write already; this connection refuses writes itself.
@@ -4558,6 +4575,8 @@ impl Connection {
             };
             let mut roots = Vec::new();
             let mut exchange = None;
+            // No other process opens the file until this one has tidied up.
+            let mut gate = Ok(None);
             if alive {
                 if last.as_ref().is_some_and(|o| o.state.touched()) {
                     if let Ok(mut stmt) = conn.prepare_internal(
@@ -4578,16 +4597,22 @@ impl Connection {
                         exchange = resized(&conn, key, &o.state);
                     }
                 }
+                if let Some(o) = &last {
+                    if let Some(tshm) = o.tshm.as_deref().filter(|_| MULTIPROCESS_WAL) {
+                        gate = Gate::enter(tshm, o.state.touched());
+                    }
+                }
                 let _ = conn.close();
                 drop(conn);
             } else {
                 std::mem::forget(conn);
             }
             if let (Some(key), Some(o)) = (&self.file, &last) {
-                if alive {
+                if alive && gate.is_ok() {
                     finish_file(key, o.wal, &o.state, o.tshm.as_deref(), &roots, exchange);
                 }
             }
+            drop(gate);
             drop(files);
         }
         if let Some(p) = &self.temp_path {

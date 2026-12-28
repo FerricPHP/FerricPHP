@@ -45,6 +45,7 @@ mod disk;
 pub mod error;
 mod explain;
 mod ffi;
+mod gate;
 pub mod host;
 mod joins;
 mod messages;
