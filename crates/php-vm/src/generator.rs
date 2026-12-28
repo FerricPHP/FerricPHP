@@ -22,8 +22,9 @@ use crate::class::{cflags, InternalKind};
 use crate::func::{flags, Args};
 use crate::object;
 use crate::vm::{Frame, FrameKind, Throw, Vm, VmResult};
+use crate::vm_stack::ExecuteData;
 use php_runtime::Owned;
-use php_runtime::{ArrayKey, HashTable, Obj, Value, ZArray, ZStr};
+use php_runtime::{ArrayKey, HashTable, Obj, ObjWeak, Value, ZArray, ZStr};
 use std::cell::Cell;
 
 /// Generator state.
@@ -80,9 +81,13 @@ pub struct GenData {
     /// The generator delegated to (`node.parent`).
     pub parent: Option<Obj>,
     /// Generators delegating to this one (`node.children`).
-    children: Vec<php_runtime::ObjWeak>,
-    /// Cached root and the tree epoch it was computed in.
-    root: Option<(php_runtime::ObjWeak, u64)>,
+    children: Children,
+    /// The root [`current_root`] found last (`node.ptr.root`) and the
+    /// [`EPOCH`] it was found in.
+    root: Option<(ObjWeak, u64)>,
+    /// The address of the generator that found this one as its root last
+    /// (`node.ptr.leaf`), to be compared only.
+    leaf: usize,
     /// `ZEND_GENERATOR_DO_INIT`.
     do_init: bool,
     /// `ZEND_GENERATOR_AT_FIRST_YIELD`.
@@ -91,9 +96,10 @@ pub struct GenData {
     forced_close: bool,
     /// Exception to throw at the suspension point on the next resume.
     pending_exc: Option<Obj>,
-    /// The frame is on the VM stack below a running delegate (for
-    /// backtraces), not in `frame`.
-    lent: bool,
+    /// The generator it delegates to is running for it: its frame stands
+    /// for the delegating generators' in the chain of frames
+    /// ([`Vm::gen_enter`]).
+    resuming: bool,
     /// Function name for `__debugInfo()`.
     func_name: ZStr,
     /// The closure a closure's generator runs (`generator->func`): kept
@@ -109,9 +115,65 @@ pub struct GenData {
     pub(crate) zf: Option<crate::zend_execute::ZendGenFrame>,
 }
 
+/// `node.child`: the generators delegating to one (each holds it).
+#[derive(Debug, Default)]
+enum Children {
+    #[default]
+    None,
+    One(ObjWeak),
+    Many(Vec<ObjWeak>),
+}
+
+impl Children {
+    fn add(&mut self, child: ObjWeak) {
+        *self = match std::mem::take(self) {
+            Children::None => Children::One(child),
+            Children::One(first) => Children::Many(vec![first, child]),
+            Children::Many(mut all) => {
+                all.push(child);
+                Children::Many(all)
+            }
+        };
+    }
+
+    fn remove(&mut self, child: &ObjWeak) {
+        match self {
+            Children::One(c) if ObjWeak::ptr_eq(c, child) => *self = Children::None,
+            Children::Many(all) => {
+                all.retain(|c| !ObjWeak::ptr_eq(c, child) && c.strong_count() > 0);
+                if all.len() < 2 {
+                    *self = all.pop().map_or(Children::None, Children::One);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(self, Children::None)
+    }
+
+    /// The child when it is the only one.
+    fn only(&self) -> Option<Obj> {
+        match self {
+            Children::One(c) => c.upgrade(),
+            _ => None,
+        }
+    }
+
+    fn all(&self) -> Vec<Obj> {
+        match self {
+            Children::None => Vec::new(),
+            Children::One(c) => c.upgrade().into_iter().collect(),
+            Children::Many(all) => all.iter().filter_map(ObjWeak::upgrade).collect(),
+        }
+    }
+}
+
 thread_local! {
-    /// Bumped whenever a delegation link is removed, invalidating cached
-    /// roots.
+    /// Bumped when a generator stops delegating to one that goes on, for
+    /// the generators that delegate to it: the root each of them found
+    /// ([`GenData::root`]) may no longer be its own.
     static EPOCH: Cell<u64> = const { Cell::new(0) };
     /// The unwind markers `gen_destroy` throws into the generators it is
     /// force-closing (innermost last).
@@ -174,38 +236,147 @@ fn parent_of(g: &Obj) -> Option<Obj> {
 }
 
 fn children_of(g: &Obj) -> Vec<Obj> {
-    with(g, |d| {
-        d.children
-            .iter()
-            .filter_map(php_runtime::ObjWeak::upgrade)
-            .collect()
-    })
-    .unwrap_or_default()
+    with(g, |d| d.children.all()).unwrap_or_default()
 }
 
 fn remove_child(parent: &Obj, child: &Obj) {
-    let target = child.downgrade();
-    with(parent, |d| {
-        d.children
-            .retain(|w| !php_runtime::ObjWeak::ptr_eq(w, &target) && w.strong_count() > 0);
-    });
+    let child = child.downgrade();
+    with(parent, |d| d.children.remove(&child));
 }
 
 /// Removes `g` from its parent's children and clears its parent link.
 fn detach(g: &Obj) {
-    if let Some(p) = with(g, |d| d.parent.take()).flatten() {
-        remove_child(&p, g);
+    let Some((parent, leaf)) = with(g, |d| {
+        d.root = None;
+        d.parent.take().map(|p| (p, d.children.is_empty()))
+    })
+    .flatten() else {
+        return;
+    };
+    remove_child(&parent, g);
+    // (A finished root is nobody's any more: [`current_root`] asks.)
+    if !leaf && !finished(&parent) {
         bump_epoch();
     }
 }
 
-/// The root of `g`'s delegation tree, without updating anything.
-fn root_of(g: &Obj) -> Obj {
-    let mut root = g.clone();
+/// The root of the delegation tree of `g` as it was left
+/// (`zend_generator_update_root`; it may have finished meanwhile), or
+/// `None` when `g` delegates to nothing.
+fn current_root(g: &Obj) -> Option<Obj> {
+    parent_of(g)?;
+    find_root(g)
+}
+
+/// [`current_root`] looked for: from the one found last, which delegates
+/// itself by now, or from the generator `g` delegates to.
+fn find_root(g: &Obj) -> Option<Obj> {
+    let now = epoch();
+    let last = with(g, |d| match &d.root {
+        Some((w, e)) if *e == now => w.upgrade(),
+        _ => None,
+    })
+    .flatten();
+    let mut root = match last {
+        Some(last) => {
+            let (done, mine) = with(&last, |d| {
+                (d.state == GenState::Finished, d.leaf == g.addr())
+            })
+            .unwrap_or((true, false));
+            if done && mine {
+                return Some(last);
+            }
+            // (Another leaf may have gone on past one that finished.)
+            if done {
+                parent_of(g)?
+            } else {
+                last
+            }
+        }
+        None => parent_of(g)?,
+    };
     while let Some(p) = parent_of(&root) {
         root = p;
     }
-    root
+    keep_root(g, &root);
+    Some(root)
+}
+
+/// Notes `root` as the one `g` exposes (`node.ptr.root`), and in it that `g`
+/// was the last to ask (`node.ptr.leaf`).
+fn keep_root(g: &Obj, root: &Obj) {
+    let w = root.downgrade();
+    let now = epoch();
+    with(g, |d| d.root = Some((w, now)));
+    with(root, |d| d.leaf = g.addr());
+}
+
+/// `check_node_running_in_fiber`: whether `g` runs, or a generator that
+/// delegates to it, directly or not, waits for the one running for it.
+fn on_running_path(g: &Obj) -> bool {
+    let mut todo = vec![g.clone()];
+    while let Some(g) = todo.pop() {
+        if with(&g, |d| d.state == GenState::Running || d.resuming).unwrap_or(false) {
+            return true;
+        }
+        todo.extend(children_of(&g));
+    }
+    false
+}
+
+/// Where the generator of the frame `ex` was resumed from, when it
+/// delegates: its frame stands for C's placeholder then, which is no user
+/// code. (Called from there is only a destructor, of what the frame of the
+/// generator it delegates to held, that frame being left already.)
+///
+/// # Safety
+/// `ex` is a live generator frame.
+pub(crate) unsafe fn resumed_from(ex: *mut ExecuteData) -> Option<*mut ExecuteData> {
+    // SAFETY: the caller's.
+    unsafe {
+        with(crate::zend_execute::running_generator(ex), |d| d.resuming)
+            .unwrap_or(false)
+            .then(|| (*ex).prev_execute_data)
+    }
+}
+
+/// `zend_generator_check_placeholder_frame` for a walk over the frames that
+/// comes from `callee` (null at its start) to the generator frame `ex`.
+/// A generator run for one that delegates to it through others has the
+/// frame of that one, the leaf, as its caller ([`Vm::gen_enter`]): the
+/// frames of the generators between them are linked here, and the innermost
+/// of them is the one the walk goes on with. Any other frame is itself.
+///
+/// # Safety
+/// `ex` is a live generator frame, `callee` null or a live frame.
+pub(crate) unsafe fn delegating_frames(
+    ex: *mut ExecuteData,
+    callee: *mut ExecuteData,
+) -> *mut ExecuteData {
+    use crate::zend_execute::running_generator;
+    // SAFETY: the caller's; a generator that delegates is suspended, and
+    // its frame its own.
+    unsafe {
+        let Some(mut g) = parent_of(running_generator(ex)) else {
+            return ex;
+        };
+        // The generator it delegates to itself: nothing is between them.
+        if !callee.is_null()
+            && (*callee).call_info() & crate::vm_stack::call_info::GENERATOR != 0
+            && Obj::ptr_eq(running_generator(callee), &g)
+        {
+            return ex;
+        }
+        let mut link = ex;
+        while let Some(p) = parent_of(&g) {
+            if let Some(f) = with(&g, |d| d.zf.as_ref().map(|zf| zf.ex)).flatten() {
+                (*f).prev_execute_data = link;
+                link = f;
+            }
+            g = p;
+        }
+        link
+    }
 }
 
 /// Closes a generator whose frame is gone (`zend_generator_close`).
@@ -256,7 +427,7 @@ pub(crate) fn close_on_release(g: &Obj) -> bool {
     let simple = with(g, |d| {
         d.state != GenState::Running
             && d.zf.is_none()
-            && !d.lent
+            && !d.resuming
             && d.parent.is_none()
             && d.children.is_empty()
             && d.frame.as_ref().is_none_or(|f| f.calls().is_empty())
@@ -418,13 +589,14 @@ impl Vm {
                 values: None,
                 yield_from: None,
                 parent: None,
-                children: Vec::new(),
+                children: Children::None,
                 root: None,
+                leaf: 0,
                 do_init: false,
                 at_first_yield: false,
                 forced_close: false,
                 pending_exc: None,
-                lent: false,
+                resuming: false,
                 func_name,
                 closure: None,
                 spare: None,
@@ -509,7 +681,7 @@ impl Vm {
                 }
                 // `zend_generator_yield_from`.
                 let weak = g.downgrade();
-                with(&o, |d| d.children.push(weak));
+                with(&o, |d| d.children.add(weak));
                 with(g, |d| {
                     d.parent = Some(o.clone());
                     d.do_init = true;
@@ -538,41 +710,11 @@ impl Vm {
     /// `zend_generator_get_current`: the generator whose key/value `g`
     /// currently exposes (the root of its delegation tree).
     pub(crate) fn gen_get_current(&mut self, g: &Obj) -> VmResult<Obj> {
-        let now = epoch();
-        let (delegating, cached) = with(g, |d| match (&d.parent, &d.root) {
-            (None, _) => (false, None),
-            (Some(_), Some((w, e))) if *e == now => (true, w.upgrade()),
-            (Some(_), _) => (true, None),
-        })
-        .unwrap_or_default();
-        if !delegating {
-            return Ok(g.clone());
+        match current_root(g) {
+            None => Ok(g.clone()),
+            Some(root) if finished(&root) => self.gen_update_current(g, &root, false),
+            Some(root) => Ok(root),
         }
-        let mut root = match cached {
-            Some(root) => {
-                // The root found last, still running its own code: the answer.
-                if with(&root, |d| {
-                    d.parent.is_none() && d.state != GenState::Finished
-                }) == Some(true)
-                {
-                    return Ok(root);
-                }
-                root
-            }
-            None => match parent_of(g) {
-                Some(parent) => parent,
-                None => return Ok(g.clone()),
-            },
-        };
-        while let Some(p) = parent_of(&root) {
-            root = p;
-        }
-        let w = root.downgrade();
-        with(g, |d| d.root = Some((w, now)));
-        if !finished(&root) {
-            return Ok(root);
-        }
-        self.gen_update_current(g, &root, false)
     }
 
     /// `zend_generator_update_current`: the root finished; its child on
@@ -591,11 +733,10 @@ impl Vm {
                 found = Some(cur);
                 break;
             }
-            let ch = children_of(&cur);
-            if ch.len() != 1 {
+            let Some(child) = with(&cur, |d| d.children.only()).flatten() else {
                 break;
-            }
-            cur = ch[0].clone();
+            };
+            cur = child;
         }
         let new_root = found.unwrap_or_else(|| {
             let mut n = g.clone();
@@ -610,8 +751,12 @@ impl Vm {
         let Some(new_parent) = parent_of(&new_root) else {
             return Ok(new_root);
         };
+        // `zend_generator_remove_child`.
+        detach(&new_root);
+        if !Obj::ptr_eq(&new_root, g) {
+            keep_root(g, &new_root);
+        }
         let at_yield_from = with(&new_root, |d| d.yield_from).flatten();
-        let mut closed_exc = None;
         if !exception_pending {
             if let Some(YieldFrom { dst }) = at_yield_from {
                 let ret = with(&new_parent, |d| d.ret.clone()).flatten();
@@ -635,23 +780,13 @@ impl Vm {
                         }
                     });
                 } else {
-                    closed_exc = Some(self.gen_exception_in(
-                        &new_root,
-                        "ClosedGeneratorException",
-                        "Generator yielded from aborted, no return value available",
-                    )?);
+                    let e = self.gen_closed_exception(g, &new_root)?;
+                    with(&new_root, |d| d.pending_exc = Some(e));
+                    if state(old_root) != GenState::Running {
+                        self.gen_resume(g)?;
+                        return self.gen_get_current(g);
+                    }
                 }
-            }
-        }
-        detach(&new_root);
-        let w = new_root.downgrade();
-        let now = epoch();
-        with(g, |d| d.root = Some((w, now)));
-        if let Some(e) = closed_exc {
-            with(&new_root, |d| d.pending_exc = Some(e));
-            if state(old_root) != GenState::Running {
-                self.gen_resume(g)?;
-                return self.gen_get_current(g);
             }
         }
         Ok(new_root)
@@ -672,17 +807,21 @@ impl Vm {
         r
     }
 
-    /// Runs `f` with `g`'s frame on C's ops current (linked to the running
-    /// code), as `zend_generator_resume` has it while a delegated
+    /// Runs `f` with `g`'s frame on C's ops current (called from `caller`),
+    /// as `zend_generator_resume` has it while a delegated
     /// iterator runs; without one, just `f`.
-    fn with_zend_gen_current<R>(&mut self, g: &Obj, f: impl FnOnce(&mut Vm) -> R) -> R {
+    fn with_zend_gen_current<R>(
+        &mut self,
+        g: &Obj,
+        caller: *mut ExecuteData,
+        f: impl FnOnce(&mut Vm) -> R,
+    ) -> R {
         let Some(ex) = with(g, |d| d.zf.as_ref().map(|zf| zf.ex)).flatten() else {
             return f(self);
         };
         let orig = self.current_execute_data;
-        let link = std::mem::replace(&mut self.zend_gen_link, std::ptr::null_mut());
         // SAFETY: the generator's suspended frame.
-        unsafe { (*ex).prev_execute_data = if link.is_null() { orig } else { link } };
+        unsafe { (*ex).prev_execute_data = caller };
         self.current_execute_data = ex;
         let saved_base = std::mem::replace(&mut self.zend_old_base, self.frames.len());
         let r = f(self);
@@ -693,20 +832,33 @@ impl Vm {
         r
     }
 
-    fn gen_exception_in(&mut self, g: &Obj, class: &str, msg: &str) -> VmResult<Obj> {
-        if with(g, |d| d.zf.is_some()).unwrap_or(false) {
-            return self.with_zend_gen_current(g, |vm| vm.create_exception(class, msg, 0));
+    /// `zend_generator_update_current`'s exception, thrown in the frame of
+    /// `new_root`, which goes on for `g`.
+    fn gen_closed_exception(&mut self, g: &Obj, new_root: &Obj) -> VmResult<Obj> {
+        let mut caller = self.gen_enter(g, new_root);
+        let resumer = self.current_execute_data;
+        // C's trace shows the generator twice here: it still delegates for
+        // `zend_generator_check_placeholder_frame`, which puts its frame
+        // among the delegating ones.
+        let again = with(new_root, |d| {
+            d.zf.as_ref()
+                .filter(|_| caller != resumer)
+                .map(|zf| zf.shown_again(caller))
+        })
+        .flatten();
+        let linked = caller != resumer;
+        if let Some(b) = &again {
+            caller = b.as_ptr().cast_mut().cast();
         }
-        let frame = with(g, |d| d.frame.take()).flatten();
-        let pushed = frame.is_some();
-        if let Some(f) = frame {
-            self.frames.push_box(f);
-        }
-        let r = self.create_exception(class, msg, 0);
-        if pushed {
-            if let Some(f) = self.frames.pop_box() {
-                with(g, |d| d.frame = Some(f));
-            }
+        let r = self.with_zend_gen_current(new_root, caller, |vm| {
+            vm.create_exception(
+                "ClosedGeneratorException",
+                "Generator yielded from aborted, no return value available",
+                0,
+            )
+        });
+        if linked {
+            with(g, |d| d.resuming = false);
         }
         r
     }
@@ -781,8 +933,9 @@ impl Vm {
     }
 
     /// Runs `g`'s frame until it suspends or finishes, throwing its
-    /// pending exception (if any) at the suspension point first.
-    fn gen_run(&mut self, g: &Obj) -> VmResult<()> {
+    /// pending exception (if any) at the suspension point first. `caller`
+    /// is the frame it is called from ([`Vm::gen_enter`]).
+    fn gen_run(&mut self, g: &Obj, caller: *mut ExecuteData) -> VmResult<()> {
         // A frame on C's ops: `zend_generator_resume`'s `zend_execute_ex`.
         let stack = self.vm_stack;
         if let Some((gex, exc, values)) = with(g, |d| {
@@ -803,7 +956,9 @@ impl Vm {
         {
             // SAFETY: the suspended frame the generator owns; it stays
             // while it runs (only its return or unwinding frees it).
-            let r = unsafe { crate::zend_execute::zend_generator_execute(self, gex, exc, values) };
+            let r = unsafe {
+                crate::zend_execute::zend_generator_execute(self, gex, caller, exc, values)
+            };
             // `zend_observer_fcall_end(generator->execute_data,
             // &generator->value)` of a generator that still has its frame
             // (it yielded; its return's is `ZEND_GENERATOR_RETURN`'s).
@@ -848,15 +1003,7 @@ impl Vm {
         }
         self.observer_begin_top();
         let base = self.frames.len() - 1;
-        // The generators on C's ops delegating to this one (`gen_lend_chain`):
-        // its frames' caller in backtraces (`execute_fake`), as a generator
-        // on C's ops is linked to them.
-        let link = std::mem::replace(&mut self.zend_gen_link, std::ptr::null_mut());
-        let resumer = if link.is_null() {
-            None
-        } else {
-            Some(std::mem::replace(&mut self.current_execute_data, link))
-        };
+        let resumer = std::mem::replace(&mut self.current_execute_data, caller);
         // `zend_generator_throw_exception`: an array or iterator delegated
         // to is released with the generator's frame current, the
         // exception thrown in first (a destructor's chained to it).
@@ -875,9 +1022,7 @@ impl Vm {
             },
             Ok(None) => self.execute(base).map(|_| ()),
         };
-        if let Some(ex) = resumer {
-            self.current_execute_data = ex;
-        }
+        self.current_execute_data = resumer;
         if r.is_err() && state(g) != GenState::Finished {
             // The frame was unwound (exit, fatal error).
             close(g);
@@ -913,9 +1058,9 @@ impl Vm {
 
     /// [`Vm::gen_resume`] of a generator [`resumes_plainly`] answered for:
     /// the steps the general loop would take (its current generator is
-    /// `orig` itself and the lent chain is empty).
+    /// `orig` itself).
     fn gen_resume_plain(&mut self, orig: &Obj) -> VmResult<()> {
-        self.gen_run(orig)?;
+        self.gen_run(orig, self.current_execute_data)?;
         if with(orig, |d| {
             d.state == GenState::Finished || d.yield_from.is_none()
         })
@@ -964,15 +1109,11 @@ impl Vm {
                         return Err(Throw::Exception(e));
                     }
                     // Rethrow into the generator that delegated to it.
-                    let next = match parent_of(orig) {
-                        Some(_) => {
-                            let root = root_of(orig);
-                            if finished(&root) {
-                                self.gen_update_current(orig, &root, true)?
-                            } else {
-                                root
-                            }
+                    let next = match current_root(orig) {
+                        Some(root) if finished(&root) => {
+                            self.gen_update_current(orig, &root, true)?
                         }
+                        Some(root) => root,
                         None => orig.clone(),
                     };
                     if finished(&next) {
@@ -1061,24 +1202,13 @@ impl Vm {
         }
         if has_values {
             // The delegated iterator runs "inside" the generator: its
-            // frame (and the `yield from` chain) is current.
-            let mut chain = self.gen_lend_chain(orig, gen);
-            let own = with(gen, |d| {
-                let f = d.frame.take();
-                d.lent = f.is_some();
-                d.state = GenState::Running;
-                f
-            })
-            .flatten();
-            if let Some(f) = own {
-                self.frames.push_box(f);
-                self.observer_begin_top();
-                chain.push(gen.clone());
-            }
+            // frame is current.
+            let caller = self.gen_enter(orig, gen);
+            with(gen, |d| d.state = GenState::Running);
             let r = self.holding(&[gen, delegator], |vm| {
-                vm.with_zend_gen_current(gen, |vm| vm.gen_next_delegated(gen))
+                vm.with_zend_gen_current(gen, caller, |vm| vm.gen_next_delegated(gen))
             });
-            self.gen_return_chain(chain, r.as_ref().err());
+            self.gen_leave(orig, caller);
             with(gen, |d| {
                 if d.state == GenState::Running {
                     d.state = GenState::Suspended;
@@ -1096,173 +1226,45 @@ impl Vm {
                 Err(t) => return Err(t),
             }
         }
-        if self.gen_lend_direct(orig, gen) {
-            let r = self.holding(&[gen, delegator], |vm| vm.gen_run(gen));
-            self.gen_return_direct(orig);
-            return Ok(Some(r));
-        }
-        let chain = self.gen_lend_chain(orig, gen);
-        let r = self.holding(&[gen, delegator], |vm| vm.gen_run(gen));
-        self.gen_return_chain(chain, r.as_ref().err());
+        let caller = self.gen_enter(orig, gen);
+        let r = self.holding(&[gen, delegator], |vm| vm.gen_run(gen, caller));
+        self.gen_leave(orig, caller);
         Ok(Some(r))
     }
 
-    /// [`Vm::gen_lend_chain`] for the usual `yield from`: `leaf`, on C's
-    /// ops, delegates to `root` itself. Its frame is linked behind the
-    /// resumer's for the run (nothing is listed in [`Vm::zend_lent`]);
-    /// [`Vm::gen_return_direct`] unlinks it. `false`, nothing done, for
-    /// any other chain.
-    fn gen_lend_direct(&mut self, leaf: &Obj, root: &Obj) -> bool {
-        let link = self.current_execute_data;
-        let ex = with(leaf, |d| {
-            if d.frame.is_some() || !d.parent.as_ref().is_some_and(|p| Obj::ptr_eq(p, root)) {
-                return None;
+    /// The caller of `gen`'s frame while it runs for `orig`: the frame
+    /// running now, or, when `orig` delegates to `gen`, that of `orig`, which
+    /// is linked to the one running now (`orig_generator->execute_fake`).
+    /// The frames of the generators between the two are linked only when a
+    /// walk over the frames comes by ([`delegating_frames`]).
+    /// [`Vm::gen_leave`] ends it.
+    fn gen_enter(&mut self, orig: &Obj, gen: &Obj) -> *mut ExecuteData {
+        let resumer = self.current_execute_data;
+        if Obj::ptr_eq(orig, gen) {
+            return resumer;
+        }
+        with(orig, |d| {
+            // (Linked already when a destructor resumes it that runs as
+            // its root's frame is closed: a second link would make the
+            // frames a circle.)
+            if d.resuming {
+                return resumer;
             }
-            let zf = d.zf.as_ref()?;
-            // SAFETY: the delegating generator's suspended frame.
-            unsafe { (*zf.ex).prev_execute_data = link };
-            d.lent = true;
-            // (`zend_generator_resume` cleared it before the run.)
-            d.at_first_yield = false;
-            Some(zf.ex)
+            let Some(zf) = d.zf.as_ref() else {
+                return resumer;
+            };
+            d.resuming = true;
+            // SAFETY: a delegating generator's frame, suspended and its own.
+            unsafe { (*zf.ex).prev_execute_data = resumer };
+            zf.ex
         })
-        .flatten();
-        match ex {
-            Some(ex) => {
-                self.zend_gen_link = ex;
-                true
-            }
-            None => false,
-        }
+        .unwrap_or(resumer)
     }
 
-    /// Takes back what [`Vm::gen_lend_direct`] linked: `leaf`'s frame, if
-    /// the generator still has it. Whether `leaf` still delegates.
-    fn gen_return_direct(&mut self, leaf: &Obj) -> bool {
-        self.zend_gen_link = std::ptr::null_mut();
-        with(leaf, |d| {
-            d.lent = false;
-            if let Some(zf) = d.zf.as_ref() {
-                // SAFETY: the generator's frame, live while it has one.
-                unsafe { (*zf.ex).prev_execute_data = std::ptr::null_mut() };
-            }
-            d.parent.is_some()
-        })
-        .unwrap_or(false)
-    }
-
-    /// Pushes the suspended frames of the generators delegating from
-    /// `leaf` down to `root` (exclusive), so that backtraces show the
-    /// `yield from` chain as php-src's placeholder frames do.
-    fn gen_lend_chain(&mut self, leaf: &Obj, root: &Obj) -> Vec<Obj> {
-        // Bounded: deep delegation chains (recursive `yield from`) would
-        // make every resumption linear in the depth.
-        const MAX_LENT: usize = 64;
-        // What this resume links starts here ([`Vm::gen_return_chain`]).
-        self.zend_lent_marks.push(self.zend_lent.len());
-        if Obj::ptr_eq(leaf, root) {
-            return Vec::new();
-        }
-        let mut lent = Vec::new();
-        // Frames on C's ops chain from the resumer through each delegating
-        // generator to the one that runs.
-        let mut link = self.current_execute_data;
-        let Some(next) = parent_of(leaf) else {
-            return lent;
-        };
-        if Obj::ptr_eq(&next, root) {
-            // One generator delegates to the one that runs (the usual
-            // `yield from`): no list of the chain is needed.
-            self.gen_lend_one(leaf, &mut link, &mut lent);
-        } else {
-            let mut chain = vec![leaf.clone()];
-            let mut cur = next;
-            while !Obj::ptr_eq(&cur, root) {
-                if chain.len() == MAX_LENT {
-                    return lent;
-                }
-                chain.push(cur.clone());
-                match parent_of(&cur) {
-                    Some(p) => cur = p,
-                    None => return lent,
-                }
-            }
-            for g in &chain {
-                self.gen_lend_one(g, &mut link, &mut lent);
-            }
-        }
-        if self
-            .zend_lent_marks
-            .last()
-            .is_some_and(|&m| m < self.zend_lent.len())
-        {
-            self.zend_gen_link = link;
-        }
-        lent
-    }
-
-    /// [`Vm::gen_lend_chain`]'s step for one delegating generator `g`: a
-    /// frame on C's ops is linked behind `link` and noted in
-    /// [`Vm::zend_lent`], an old frame pushed as a placeholder and `g`
-    /// added to `lent`.
-    fn gen_lend_one(
-        &mut self,
-        g: &Obj,
-        link: &mut *mut crate::vm_stack::ExecuteData,
-        lent: &mut Vec<Obj>,
-    ) {
-        let zend_lent = &mut self.zend_lent;
-        let frame = with(g, |d| {
-            let f = d.frame.take();
-            d.lent = f.is_some();
-            if let Some(zf) = d.zf.as_ref() {
-                // SAFETY: the delegating generator's suspended frame.
-                unsafe { (*zf.ex).prev_execute_data = *link };
-                *link = zf.ex;
-                zend_lent.push(zf.ex);
-                d.lent = true;
-            }
-            f
-        })
-        .flatten();
-        if let Some(f) = frame {
-            // Placeholders only: observers see the leaf generator
-            // run, not the ones delegating to it.
-            self.frames.push_box(f);
-            lent.push(g.clone());
-        }
-    }
-
-    /// Takes back the frames lent by [`Vm::gen_lend_chain`].
-    fn gen_return_chain(&mut self, lent: Vec<Obj>, thrown: Option<&Throw>) {
-        self.zend_gen_link = std::ptr::null_mut();
-        // The delegating generators' frames on C's ops: unlinked (each
-        // still owned by its generator: a delegating generator is held by
-        // the one delegating to it, or by the resumer).
-        let mark = self.zend_lent_marks.pop().unwrap_or(self.zend_lent.len());
-        for &ex in self.zend_lent.iter().skip(mark) {
-            // SAFETY: as above.
-            unsafe {
-                (*ex).prev_execute_data = std::ptr::null_mut();
-                if let Some(g) = crate::zend_execute::running_generator_of(ex) {
-                    with(g, |d| d.lent = false);
-                }
-            }
-        }
-        self.zend_lent.truncate(mark);
-        for g in lent.into_iter().rev() {
-            if self.observer.enabled && !self.frames.is_empty() {
-                let value = with(&g, |d| d.value.clone()).flatten();
-                self.observer_end_frame(self.frames.len() - 1, value.as_ref(), thrown);
-            }
-            if let Some(f) = self.frames.pop_box() {
-                with(&g, |d| {
-                    d.lent = false;
-                    if d.state != GenState::Finished {
-                        d.frame = Some(f);
-                    }
-                });
-            }
+    /// Ends the run [`Vm::gen_enter`] gave `caller` for.
+    fn gen_leave(&mut self, orig: &Obj, caller: *mut ExecuteData) {
+        if caller != self.current_execute_data {
+            with(orig, |d| d.resuming = false);
         }
     }
 
@@ -1369,9 +1371,11 @@ impl Vm {
             }
             return Ok(Stepped::No);
         };
+        let caller = self.current_execute_data;
         // SAFETY: the suspended frame the generator owns; it stays while
         // it runs (only its return or unwinding frees it).
-        let r = unsafe { crate::zend_execute::zend_generator_execute(self, gex, None, None) };
+        let r =
+            unsafe { crate::zend_execute::zend_generator_execute(self, gex, caller, None, None) };
         let stack = self.vm_stack;
         let left = with(g, |d| {
             if let Some(zf) = d.zf.as_mut() {
@@ -1419,21 +1423,17 @@ impl Vm {
     }
 
     /// [`Vm::gen_step_plain`] of a generator `g` that delegates (`yield
-    /// from`) to a generator on C's ops which is suspended at a plain
-    /// `yield` and delegates to nothing itself: that one is what `g`
-    /// exposes ([`Vm::gen_get_current`]), and [`Vm::gen_resume_chain`]
-    /// comes down to one run of its frame linked behind `g`'s. Its new key
+    /// from`), itself or through others, to one that is suspended at a plain
+    /// `yield`: that one is what `g` exposes ([`Vm::gen_get_current`]), and
+    /// [`Vm::gen_resume_chain`] comes down to one run of its frame. Its new key
     /// and value are read in the state access that follows the run; when
     /// it did anything but yield, the general loop goes on from there.
     #[inline(never)]
     fn gen_step_delegated(&mut self, g: &Obj) -> VmResult<Stepped> {
-        let Some(root) = with(g, |d| {
-            if d.do_init || d.frame.is_some() || d.zf.is_none() {
-                return None;
-            }
-            d.parent.clone()
-        })
-        .flatten() else {
+        if with(g, |d| d.do_init || d.resuming).unwrap_or(true) {
+            return Ok(Stepped::No);
+        }
+        let Some(root) = current_root(g) else {
             return Ok(Stepped::No);
         };
         let stack = self.vm_stack;
@@ -1459,13 +1459,14 @@ impl Vm {
         .flatten() else {
             return Ok(Stepped::No);
         };
-        // (It can link `g`'s frame: what it asks of `g` was seen above.)
-        let linked = self.gen_lend_direct(g, &root);
-        debug_assert!(linked);
+        // (`zend_generator_resume` clears it before the run.)
+        with(g, |d| d.at_first_yield = false);
+        let caller = self.gen_enter(g, &root);
         let (r, own) = self.holding(&[&root, g], |vm| {
             // SAFETY: the suspended frame its generator owns; it stays
             // while it runs (only its return or unwinding frees it).
-            let r = unsafe { crate::zend_execute::zend_generator_execute(vm, gex, None, None) };
+            let r =
+                unsafe { crate::zend_execute::zend_generator_execute(vm, gex, caller, None, None) };
             let stack = vm.vm_stack;
             let own = with(&root, |d| {
                 if let Some(zf) = d.zf.as_mut() {
@@ -1492,9 +1493,9 @@ impl Vm {
             }
             (r, own)
         });
-        let delegates = self.gen_return_direct(g);
+        self.gen_leave(g, caller);
         match (r, own) {
-            (Ok(()), Some(own)) if delegates => Ok(Stepped::Own(Some(own))),
+            (Ok(()), Some(own)) if parent_of(g).is_some() => Ok(Stepped::Own(Some(own))),
             (r, _) => {
                 self.gen_resume_loop(g, root, Some(r))?;
                 Ok(Stepped::Other)
@@ -1676,7 +1677,7 @@ impl Vm {
     fn gen_destroy(&mut self, g: &Obj) -> VmResult<()> {
         // Executing (possibly suspended inside a fiber): the frames are
         // unwound with their owner; only forbid yielding from `finally`.
-        if with(g, |d| d.state == GenState::Running || d.lent).unwrap_or(false) {
+        if on_running_path(g) {
             with(g, |d| d.forced_close = true);
             return Ok(());
         }
@@ -1687,9 +1688,8 @@ impl Vm {
         }
         // Releasing the delegate destroys it first when this was its last
         // reference (`OBJ_RELEASE(&parent->std)`).
-        if let Some(p) = with(g, |d| d.parent.take()).flatten() {
-            remove_child(&p, g);
-            bump_epoch();
+        if let Some(p) = parent_of(g) {
+            detach(g);
             if (p.refcount() as usize) == 1 {
                 self.gen_destroy(&p)?;
             }
@@ -1714,7 +1714,11 @@ impl Vm {
                     d.pending_exc = None;
                 }
             });
-            let r = if enter { self.gen_run(g) } else { Ok(()) };
+            let r = if enter {
+                self.gen_run(g, self.current_execute_data)
+            } else {
+                Ok(())
+            };
             close(g);
             self.free_closed_gen_frames();
             return r;
@@ -1758,7 +1762,7 @@ impl Vm {
         drop(released);
         self.run_pending_destructors()?;
         CLOSE_MARKERS.with(|m| m.borrow_mut().push(ge_marker));
-        let r = self.gen_run(g);
+        let r = self.gen_run(g, self.current_execute_data);
         CLOSE_MARKERS.with(|m| m.borrow_mut().pop());
         close(g);
         self.free_closed_gen_frames();

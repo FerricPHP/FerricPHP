@@ -135,11 +135,6 @@ pub struct FiberData {
 /// [`FiberData::zend`].
 #[derive(Debug)]
 struct ZendState {
-    /// [`Vm::zend_lent`] and [`Vm::zend_lent_marks`]: the frames of the
-    /// generators that delegate to one the fiber suspended in. Fibers end in
-    /// any order, so theirs are not on one stack with the resumer's.
-    lent: Vec<*mut crate::vm_stack::ExecuteData>,
-    lent_marks: Vec<usize>,
     /// [`Vm::gc_aliases`] of the suspended fiber's native code.
     aliases: Vec<usize>,
     /// [`Vm::attribute_call_sites`] of the attributes the fiber is making.
@@ -650,8 +645,6 @@ impl Vm {
             (std::ptr::null_mut(), 0, std::ptr::null()),
         );
         let resumer_old_base = self.zend_old_base;
-        let resumer_lent = std::mem::take(&mut self.zend_lent);
-        let resumer_lent_marks = std::mem::take(&mut self.zend_lent_marks);
         // `fiber->stack_bottom->prev_execute_data = EG(current_execute_data)`:
         // the fiber's frames start from its bottom frame, linked to this
         // resumer's.
@@ -693,8 +686,6 @@ impl Vm {
         let mut fiber_including = None;
         if let Some(z) = with(fiber, |d| d.zend.take()).flatten() {
             self.current_execute_data = z.current_execute_data;
-            self.zend_lent = z.lent;
-            self.zend_lent_marks = z.lent_marks;
             self.zend_bridges.extend(z.bridges);
             self.gc_aliases.extend(z.aliases);
             self.attribute_call_sites.extend(z.attribute_sites);
@@ -724,8 +715,6 @@ impl Vm {
             unsafe { (*b).prev_execute_data = std::ptr::null_mut() };
         }
         let fiber_zend = ZendState {
-            lent: std::mem::replace(&mut self.zend_lent, resumer_lent),
-            lent_marks: std::mem::replace(&mut self.zend_lent_marks, resumer_lent_marks),
             current_execute_data: std::mem::replace(&mut self.current_execute_data, resumer_ced),
             bridges: self
                 .zend_bridges

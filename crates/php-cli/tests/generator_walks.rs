@@ -50,3 +50,22 @@ fn a_generator_walk_sees_what_c_shows() {
 fn a_generator_loop_steps_as_c_does() {
     check("foreach.php", include_str!("generator_walks/foreach.out"));
 }
+
+/// A chain of `yield from`, of which only the ends are linked while it runs:
+/// backtraces and exceptions at every depth (three hundred generators), the
+/// trace of a `ClosedGeneratorException`, a destructor that runs as the
+/// frame of the one at the end is closed, calls in preparation, `throw()`,
+/// two leaves of one generator, a generator that resumes or delegates to
+/// its own leaf, a chain let go in the middle of a run, and one in a fiber.
+#[test]
+fn a_chain_shows_all_its_generators() {
+    check("chains.php", include_str!("generator_walks/chains.out"));
+}
+
+/// A destructor that runs as the frame at the end of a chain is closed and
+/// resumes the leaf: the frames must not become a circle (C's do: its
+/// backtrace there fills the memory).
+#[test]
+fn a_leaf_resumed_while_its_chain_ends_has_a_finite_trace() {
+    check("circle.php", "v 1\n1\nR 4\nm1 2\n2\nv m2\nv l\n");
+}
