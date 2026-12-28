@@ -2641,8 +2641,7 @@ unsafe fn reader_from_input(
 ///
 /// - `input` must be a valid `_xmlParserInputBuffer` pointer or NULL.
 /// - `URI` must be a valid C string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlNewTextReader(
+pub(crate) unsafe fn xmlNewTextReader(
     input: *mut _xmlParserInputBuffer,
     URI: *const c_char,
 ) -> *mut XmlTextReader {
@@ -2664,8 +2663,7 @@ pub unsafe extern "C" fn xmlNewTextReader(
 ///
 /// - `filename` must be a valid C string or NULL.
 /// - `encoding` must be a valid C string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlReaderForFile(
+pub(crate) unsafe fn xmlReaderForFile(
     filename: *const c_char,
     encoding: *const c_char,
     options: c_int,
@@ -2748,8 +2746,7 @@ pub unsafe extern "C" fn xmlReaderForFile(
 /// - `ioread` and `ioclose` must be valid function pointers or None.
 /// - `ioctx` must be a valid context pointer for the callbacks.
 /// - `URL` and `encoding` must be valid C strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlReaderForIO(
+pub(crate) unsafe fn xmlReaderForIO(
     ioread: Option<xmlInputReadCallback>,
     ioclose: Option<xmlInputCloseCallback>,
     ioctx: *mut c_void,
@@ -2817,8 +2814,7 @@ pub unsafe extern "C" fn xmlReaderForIO(
 ///
 /// `reader` must be a valid pointer returned by `xmlNewTextReader` or one of the
 /// `xmlReaderFor*` functions, or NULL (in which case -1 is returned).
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderRead(reader: *mut XmlTextReader) -> c_int {
+pub(crate) unsafe fn xmlTextReaderRead(reader: *mut XmlTextReader) -> c_int {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return -1;
@@ -2841,8 +2837,7 @@ pub unsafe extern "C" fn xmlTextReaderRead(reader: *mut XmlTextReader) -> c_int 
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderNext(reader: *mut XmlTextReader) -> c_int {
+pub(crate) unsafe fn xmlTextReaderNext(reader: *mut XmlTextReader) -> c_int {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return -1;
@@ -2867,8 +2862,7 @@ pub unsafe extern "C" fn xmlTextReaderNext(reader: *mut XmlTextReader) -> c_int 
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderMoveToElement(reader: *mut XmlTextReader) -> c_int {
+pub(crate) unsafe fn xmlTextReaderMoveToElement(reader: *mut XmlTextReader) -> c_int {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return -1;
@@ -2891,8 +2885,7 @@ pub unsafe extern "C" fn xmlTextReaderMoveToElement(reader: *mut XmlTextReader) 
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL. `name` must be a valid C string or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderMoveToAttribute(
+pub(crate) unsafe fn xmlTextReaderMoveToAttribute(
     reader: *mut XmlTextReader,
     name: *const xmlChar,
 ) -> c_int {
@@ -2918,8 +2911,7 @@ pub unsafe extern "C" fn xmlTextReaderMoveToAttribute(
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderMoveToAttributeNo(
+pub(crate) unsafe fn xmlTextReaderMoveToAttributeNo(
     reader: *mut XmlTextReader,
     index: c_int,
 ) -> c_int {
@@ -2945,8 +2937,7 @@ pub unsafe extern "C" fn xmlTextReaderMoveToAttributeNo(
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderMoveToFirstAttribute(reader: *mut XmlTextReader) -> c_int {
+pub(crate) unsafe fn xmlTextReaderMoveToFirstAttribute(reader: *mut XmlTextReader) -> c_int {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return -1;
@@ -2969,8 +2960,7 @@ pub unsafe extern "C" fn xmlTextReaderMoveToFirstAttribute(reader: *mut XmlTextR
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderMoveToNextAttribute(reader: *mut XmlTextReader) -> c_int {
+pub(crate) unsafe fn xmlTextReaderMoveToNextAttribute(reader: *mut XmlTextReader) -> c_int {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return -1;
@@ -2997,8 +2987,7 @@ pub unsafe extern "C" fn xmlTextReaderMoveToNextAttribute(reader: *mut XmlTextRe
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderAttributeCount(reader: *mut XmlTextReader) -> c_int {
+pub(crate) unsafe fn xmlTextReaderAttributeCount(reader: *mut XmlTextReader) -> c_int {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return -1;
@@ -3021,8 +3010,7 @@ pub unsafe extern "C" fn xmlTextReaderAttributeCount(reader: *mut XmlTextReader)
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderDepth(reader: *mut XmlTextReader) -> c_int {
+pub(crate) unsafe fn xmlTextReaderDepth(reader: *mut XmlTextReader) -> c_int {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return -1;
@@ -3045,8 +3033,7 @@ pub unsafe extern "C" fn xmlTextReaderDepth(reader: *mut XmlTextReader) -> c_int
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderNodeType(reader: *mut XmlTextReader) -> c_int {
+pub(crate) unsafe fn xmlTextReaderNodeType(reader: *mut XmlTextReader) -> c_int {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return -1;
@@ -3072,8 +3059,7 @@ pub unsafe extern "C" fn xmlTextReaderNodeType(reader: *mut XmlTextReader) -> c_
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderConstName(reader: *mut XmlTextReader) -> *const xmlChar {
+pub(crate) unsafe fn xmlTextReaderConstName(reader: *mut XmlTextReader) -> *const xmlChar {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return ptr::null();
@@ -3097,8 +3083,7 @@ pub unsafe extern "C" fn xmlTextReaderConstName(reader: *mut XmlTextReader) -> *
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderConstValue(reader: *mut XmlTextReader) -> *const xmlChar {
+pub(crate) unsafe fn xmlTextReaderConstValue(reader: *mut XmlTextReader) -> *const xmlChar {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return ptr::null();
@@ -3125,8 +3110,7 @@ pub unsafe extern "C" fn xmlTextReaderConstValue(reader: *mut XmlTextReader) -> 
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderHasValue(reader: *mut XmlTextReader) -> c_int {
+pub(crate) unsafe fn xmlTextReaderHasValue(reader: *mut XmlTextReader) -> c_int {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return 0;
@@ -3149,8 +3133,7 @@ pub unsafe extern "C" fn xmlTextReaderHasValue(reader: *mut XmlTextReader) -> c_
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderHasAttributes(reader: *mut XmlTextReader) -> c_int {
+pub(crate) unsafe fn xmlTextReaderHasAttributes(reader: *mut XmlTextReader) -> c_int {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return 0;
@@ -3173,8 +3156,7 @@ pub unsafe extern "C" fn xmlTextReaderHasAttributes(reader: *mut XmlTextReader) 
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderIsEmptyElement(reader: *mut XmlTextReader) -> c_int {
+pub(crate) unsafe fn xmlTextReaderIsEmptyElement(reader: *mut XmlTextReader) -> c_int {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return 0;
@@ -3202,8 +3184,7 @@ pub unsafe extern "C" fn xmlTextReaderIsEmptyElement(reader: *mut XmlTextReader)
 /// # Safety
 ///
 /// `reader` and `name` must be valid pointers or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderGetAttribute(
+pub(crate) unsafe fn xmlTextReaderGetAttribute(
     reader: *mut XmlTextReader,
     name: *const xmlChar,
 ) -> *mut xmlChar {
@@ -3229,8 +3210,7 @@ pub unsafe extern "C" fn xmlTextReaderGetAttribute(
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderGetAttributeNo(
+pub(crate) unsafe fn xmlTextReaderGetAttributeNo(
     reader: *mut XmlTextReader,
     index: c_int,
 ) -> *mut xmlChar {
@@ -3258,8 +3238,7 @@ pub unsafe extern "C" fn xmlTextReaderGetAttributeNo(
 /// # Safety
 ///
 /// `reader`, `localName`, and `namespaceURI` must be valid pointers or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderGetAttributeNs(
+pub(crate) unsafe fn xmlTextReaderGetAttributeNs(
     reader: *mut XmlTextReader,
     localName: *const xmlChar,
     namespaceURI: *const xmlChar,
@@ -3286,8 +3265,7 @@ pub unsafe extern "C" fn xmlTextReaderGetAttributeNs(
 /// # Safety
 ///
 /// `reader` and `prefix` must be valid pointers or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderLookupNamespace(
+pub(crate) unsafe fn xmlTextReaderLookupNamespace(
     reader: *mut XmlTextReader,
     prefix: *const xmlChar,
 ) -> *mut xmlChar {
@@ -3317,8 +3295,7 @@ pub unsafe extern "C" fn xmlTextReaderLookupNamespace(
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderGetParserProp(
+pub(crate) unsafe fn xmlTextReaderGetParserProp(
     reader: *mut XmlTextReader,
     prop: c_int,
 ) -> c_int {
@@ -3344,8 +3321,7 @@ pub unsafe extern "C" fn xmlTextReaderGetParserProp(
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderSetParserProp(
+pub(crate) unsafe fn xmlTextReaderSetParserProp(
     reader: *mut XmlTextReader,
     prop: c_int,
     value: c_int,
@@ -3375,8 +3351,7 @@ pub unsafe extern "C" fn xmlTextReaderSetParserProp(
 ///
 /// `reader` must be a valid pointer returned by `xmlNewTextReader` or one of the
 /// `xmlReaderFor*` functions, or NULL (in which case this is a no-op).
-#[no_mangle]
-pub unsafe extern "C" fn xmlFreeTextReader(reader: *mut XmlTextReader) {
+pub(crate) unsafe fn xmlFreeTextReader(reader: *mut XmlTextReader) {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return;
@@ -3404,8 +3379,7 @@ pub unsafe extern "C" fn xmlFreeTextReader(reader: *mut XmlTextReader) {
 /// - `reader` must be a valid pointer or NULL.
 /// - `input` must be a valid `_xmlParserInputBuffer` pointer or NULL.
 /// - `URL` and `encoding` must be valid C strings or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderSetup(
+pub(crate) unsafe fn xmlTextReaderSetup(
     reader: *mut XmlTextReader,
     input: *mut _xmlParserInputBuffer,
     URL: *const c_char,
@@ -3580,8 +3554,7 @@ pub unsafe extern "C" fn xmlTextReaderSetup(
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderExpand(reader: *mut XmlTextReader) -> *mut _xmlNode {
+pub(crate) unsafe fn xmlTextReaderExpand(reader: *mut XmlTextReader) -> *mut _xmlNode {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return ptr::null_mut();
@@ -3609,8 +3582,7 @@ pub unsafe extern "C" fn xmlTextReaderExpand(reader: *mut XmlTextReader) -> *mut
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderIsValid(reader: *mut XmlTextReader) -> c_int {
+pub(crate) unsafe fn xmlTextReaderIsValid(reader: *mut XmlTextReader) -> c_int {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return -1;
@@ -3659,8 +3631,7 @@ pub unsafe extern "C" fn xmlTextReaderIsValid(reader: *mut XmlTextReader) -> c_i
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderReadString(reader: *mut XmlTextReader) -> *mut xmlChar {
+pub(crate) unsafe fn xmlTextReaderReadString(reader: *mut XmlTextReader) -> *mut xmlChar {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return ptr::null_mut();
@@ -3692,8 +3663,7 @@ pub unsafe extern "C" fn xmlTextReaderReadString(reader: *mut XmlTextReader) -> 
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderReadInnerXml(reader: *mut XmlTextReader) -> *mut xmlChar {
+pub(crate) unsafe fn xmlTextReaderReadInnerXml(reader: *mut XmlTextReader) -> *mut xmlChar {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return ptr::null_mut();
@@ -3741,8 +3711,7 @@ pub unsafe extern "C" fn xmlTextReaderReadInnerXml(reader: *mut XmlTextReader) -
 /// # Safety
 ///
 /// `reader` must be a valid pointer or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderReadOuterXml(reader: *mut XmlTextReader) -> *mut xmlChar {
+pub(crate) unsafe fn xmlTextReaderReadOuterXml(reader: *mut XmlTextReader) -> *mut xmlChar {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return ptr::null_mut();
@@ -3826,8 +3795,7 @@ pub type xmlTextReaderErrorFunc = unsafe extern "C" fn(
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderConstBaseUri(reader: *mut XmlTextReader) -> *const xmlChar {
+pub(crate) unsafe fn xmlTextReaderConstBaseUri(reader: *mut XmlTextReader) -> *const xmlChar {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return ptr::null();
@@ -3865,8 +3833,7 @@ pub unsafe extern "C" fn xmlTextReaderConstBaseUri(reader: *mut XmlTextReader) -
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderConstLocalName(reader: *mut XmlTextReader) -> *const xmlChar {
+pub(crate) unsafe fn xmlTextReaderConstLocalName(reader: *mut XmlTextReader) -> *const xmlChar {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return ptr::null();
@@ -3928,8 +3895,7 @@ pub unsafe extern "C" fn xmlTextReaderConstLocalName(reader: *mut XmlTextReader)
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderConstNamespaceUri(
+pub(crate) unsafe fn xmlTextReaderConstNamespaceUri(
     reader: *mut XmlTextReader,
 ) -> *const xmlChar {
     crate::libxml2::c_heap(|| {
@@ -3989,8 +3955,7 @@ pub unsafe extern "C" fn xmlTextReaderConstNamespaceUri(
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderConstPrefix(reader: *mut XmlTextReader) -> *const xmlChar {
+pub(crate) unsafe fn xmlTextReaderConstPrefix(reader: *mut XmlTextReader) -> *const xmlChar {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return ptr::null();
@@ -4046,8 +4011,7 @@ pub unsafe extern "C" fn xmlTextReaderConstPrefix(reader: *mut XmlTextReader) ->
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderConstXmlLang(reader: *mut XmlTextReader) -> *const xmlChar {
+pub(crate) unsafe fn xmlTextReaderConstXmlLang(reader: *mut XmlTextReader) -> *const xmlChar {
     crate::libxml2::c_heap(|| {
         if reader.is_null() {
             return ptr::null();
@@ -4100,8 +4064,7 @@ pub unsafe extern "C" fn xmlTextReaderConstXmlLang(reader: *mut XmlTextReader) -
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub const unsafe extern "C" fn xmlTextReaderIsDefault(reader: *mut XmlTextReader) -> c_int {
+pub(crate) const unsafe fn xmlTextReaderIsDefault(reader: *mut XmlTextReader) -> c_int {
     if reader.is_null() {
         return -1;
     }
@@ -4121,8 +4084,7 @@ pub const unsafe extern "C" fn xmlTextReaderIsDefault(reader: *mut XmlTextReader
 /// # SAFETY
 ///
 /// - `localName`/`namespaceURI` must be valid strings (non-NULL).
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderMoveToAttributeNs(
+pub(crate) unsafe fn xmlTextReaderMoveToAttributeNs(
     reader: *mut XmlTextReader,
     localName: *const xmlChar,
     namespaceURI: *const xmlChar,
@@ -4222,8 +4184,7 @@ pub unsafe extern "C" fn xmlTextReaderMoveToAttributeNs(
 /// # SAFETY
 ///
 /// - `xsd` must be a valid path or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderSchemaValidate(
+pub(crate) unsafe fn xmlTextReaderSchemaValidate(
     reader: *mut XmlTextReader,
     xsd: *const c_char,
 ) -> c_int {
@@ -4291,8 +4252,7 @@ pub unsafe extern "C" fn xmlTextReaderSchemaValidate(
 /// Exercised by the C-API differential courts
 /// (courts/suites/data-abi/*-family-probe.c) and the CLI differential
 /// courts; those pass byte-for-byte against the upstream oracle.
-#[no_mangle]
-pub unsafe extern "C" fn xmlTextReaderRelaxNGSetSchema(
+pub(crate) unsafe fn xmlTextReaderRelaxNGSetSchema(
     reader: *mut XmlTextReader,
     schema: *mut c_void,
 ) -> c_int {

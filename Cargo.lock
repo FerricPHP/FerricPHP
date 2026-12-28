@@ -3500,7 +3500,6 @@ dependencies = [
 name = "php-xsl"
 version = "0.1.0"
 dependencies = [
- "cc",
  "php-libxml",
  "php-runtime",
 ]

@@ -125,8 +125,7 @@ pub struct _xsltExtElement {
 /// - `ctxt` must be a valid `_xsltTransformContext`.
 /// - `name` and `NS_uri` must be valid NUL-terminated strings.
 /// - `f` must be a valid function pointer.
-#[no_mangle]
-pub unsafe extern "C" fn xsltRegisterExtFunction(
+pub unsafe fn xsltRegisterExtFunction(
     ctxt: *mut _xsltTransformContext,
     name: *const xmlChar,
     NS_uri: *const xmlChar,

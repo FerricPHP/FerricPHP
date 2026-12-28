@@ -135,8 +135,7 @@ static DEFAULT_SECURITY_PREFS: Mutex<Option<SecurityPrefsPtr>> = Mutex::new(None
 ///
 /// The returned pointer must eventually be freed with
 /// [`xsltFreeSecurityPrefs`] to avoid memory leaks.
-#[no_mangle]
-pub unsafe extern "C" fn xsltNewSecurityPrefs() -> *mut c_void {
+pub unsafe fn xsltNewSecurityPrefs() -> *mut c_void {
     let prefs = Box::new(XsltSecurityPrefs {
         readFile: None,
         createFile: None,
@@ -154,8 +153,7 @@ pub unsafe extern "C" fn xsltNewSecurityPrefs() -> *mut c_void {
 /// - `sec` must be a pointer returned by [`xsltNewSecurityPrefs`] that has
 ///   not yet been freed.
 /// - After this call, `sec` is dangling and must not be dereferenced.
-#[no_mangle]
-pub unsafe extern "C" fn xsltFreeSecurityPrefs(sec: *mut c_void) {
+pub unsafe fn xsltFreeSecurityPrefs(sec: *mut c_void) {
     if !sec.is_null() {
         let _ = Box::from_raw(sec as *mut XsltSecurityPrefs);
     }
@@ -175,8 +173,7 @@ pub unsafe extern "C" fn xsltFreeSecurityPrefs(sec: *mut c_void) {
 ///
 /// `sec` must point to a valid [`XsltSecurityPrefs`] obtained from
 /// [`xsltNewSecurityPrefs`] that has not yet been freed.
-#[no_mangle]
-pub unsafe extern "C" fn xsltSetSecurityPrefs(
+pub unsafe fn xsltSetSecurityPrefs(
     sec: *mut c_void,
     option: c_int,
     func: Option<xsltSecurityCheck>,

@@ -136,8 +136,7 @@ unsafe fn user_param(
 /// QName, skips when a stylesheet TOP-LEVEL `xsl:variable` owns the name
 /// (only `xsl:param` defaults may be overridden), then stores a COMPUTED
 /// literal-string stack element in the context's global pool.
-#[no_mangle]
-pub unsafe extern "C" fn xsltQuoteOneUserParam(
+pub unsafe fn xsltQuoteOneUserParam(
     ctxt: *mut _xsltTransformContext,
     name: *const xmlChar,
     value: *const xmlChar,

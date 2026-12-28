@@ -36,6 +36,7 @@ pub fn php_heap<R>(f: impl FnOnce() -> R) -> R {
 }
 pub mod port;
 pub mod raw;
+pub mod reader;
 pub mod tree;
 pub mod xml;
 pub mod xmlwriter;

@@ -431,8 +431,7 @@ unsafe fn append_serialized_node(out: &mut Vec<u8>, node: *mut _xmlNode, format:
 /// - `doc_txt_ptr` and `doc_txt_len` must be valid non-null pointers.
 /// - `result` must be a valid document.
 /// - `style` must be a valid stylesheet (or NULL for empty output).
-#[no_mangle]
-pub unsafe extern "C" fn xsltSaveResultToString(
+pub unsafe fn xsltSaveResultToString(
     doc_txt_ptr: *mut *mut xmlChar,
     doc_txt_len: *mut c_int,
     result: *mut _xmlDoc,
@@ -603,8 +602,7 @@ pub unsafe fn xsltSaveResultToFile(
 ///
 /// - `URL` must be a valid NUL-terminated path/URI.
 /// - `result` must be a valid document.
-#[no_mangle]
-pub unsafe extern "C" fn xsltSaveResultToFilename(
+pub unsafe fn xsltSaveResultToFilename(
     URL: *const c_char,
     result: *mut _xmlDoc,
     style: *mut _xsltStylesheet,

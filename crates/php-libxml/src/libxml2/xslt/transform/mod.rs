@@ -138,11 +138,9 @@ pub(crate) static XSLT_COMP_TYPE_WITHPARAM: c_int = 24;
 
 /// Maximum template recursion depth (upstream `xsltMaxDepth`, transform.c).
 /// Default 3000 (upstream transform.c `int xsltMaxDepth = 3000`).
-#[no_mangle]
 pub static mut xsltMaxDepth: c_int = 3000;
 
 /// Maximum number of variables/params (upstream `xsltMaxVars`, transform.c).
-#[no_mangle]
 pub static mut xsltMaxVars: c_int = 15000;
 
 
@@ -154,8 +152,7 @@ pub static mut xsltMaxVars: c_int = 15000;
 ///
 /// - `style` must be a valid compiled `_xsltStylesheet`.
 /// - `doc` must be a valid source document (may be NULL).
-#[no_mangle]
-pub unsafe extern "C" fn xsltNewTransformContext(
+pub unsafe fn xsltNewTransformContext(
     style: *mut _xsltStylesheet,
     doc: *mut _xmlDoc,
 ) -> *mut _xsltTransformContext {
@@ -253,8 +250,7 @@ pub unsafe extern "C" fn xsltNewTransformContext(
 ///
 /// - `ctxt` must be a valid `_xsltTransformContext` allocated by
 ///   `xsltNewTransformContext`, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltFreeTransformContext(ctxt: *mut _xsltTransformContext) {
+pub unsafe fn xsltFreeTransformContext(ctxt: *mut _xsltTransformContext) {
     crate::libxml2::c_heap(|| {
         if ctxt.is_null() {
             return;
@@ -308,8 +304,7 @@ pub unsafe extern "C" fn xsltFreeTransformContext(ctxt: *mut _xsltTransformConte
 /// # SAFETY
 ///
 /// - All pointers must be valid or NULL where permitted.
-#[no_mangle]
-pub unsafe extern "C" fn xsltApplyStylesheetUser(
+pub unsafe fn xsltApplyStylesheetUser(
     style: *mut _xsltStylesheet,
     doc: *mut _xmlDoc,
     params: *mut *const c_char,

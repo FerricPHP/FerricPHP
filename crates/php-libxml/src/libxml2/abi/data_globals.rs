@@ -528,7 +528,6 @@ pub static xmlStringComment: [xmlChar; 8] = [b'c', b'o', b'm', b'm', b'e', b'n',
 /// `const int xsltLibxmlVersion` = 20914 — the libxml2 version libxslt was
 /// compiled against (upstream xslt.c `LIBXML_VERSION`), as the reference
 /// system's libxslt 1.1.39 reports it (PHP's phpinfo() shows it).
-#[no_mangle]
 pub static xsltLibxmlVersion: c_int = 20914;
 
 /// `const int xsltLibxsltVersion` = 10139 — the libxslt version, as the
@@ -536,7 +535,6 @@ pub static xsltLibxmlVersion: c_int = 20914;
 /// (upstream xslt.c `XSLTPUBVAR const int xsltLibxsltVersion = LIBXSLT_VERSION`;
 /// oracle DSO symbol type R). Was previously exported as a function (T)
 /// — R-000167.
-#[no_mangle]
 pub static xsltLibxsltVersion: c_int = 10139;
 
 

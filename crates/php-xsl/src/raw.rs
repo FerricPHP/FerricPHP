@@ -51,16 +51,16 @@ thread_local! {
 pub(crate) fn ensure_init() {
     php_libxml::raw::ensure_init();
     GLOBAL_INIT.call_once(|| {
+        bridge::exslt_register_all();
         // SAFETY: plain registration calls with static NUL-terminated
         // strings and `extern "C"` functions valid for the whole process.
         unsafe {
-            ffi::exsltRegisterAll();
-            ffi::xsltRegisterExtModuleFunction(
+            bridge::register_ext_module_function(
                 c"functionString".as_ptr().cast(),
                 c"http://php.net/xsl".as_ptr().cast(),
                 Some(ext_function_string),
             );
-            ffi::xsltRegisterExtModuleFunction(
+            bridge::register_ext_module_function(
                 c"function".as_ptr().cast(),
                 c"http://php.net/xsl".as_ptr().cast(),
                 Some(ext_function_object),
@@ -151,21 +151,29 @@ fn libxml_generic_error_sink(msg: &[u8]) {
 /// Routes libxml2's generic error channel (`xmlGenericError`, used e.g.
 /// by the XPath engine for "function not found") to PHP's handler while
 /// alive, restoring the previous handler on drop.
-pub(crate) struct GenericErrorScope(bridge::GenericErrorScope);
+pub(crate) struct GenericErrorScope {
+    _guard: bridge::GenericErrorScope,
+}
 
 impl GenericErrorScope {
     pub(crate) fn new() -> Self {
-        Self(bridge::GenericErrorScope::push(libxml_generic_error_sink))
+        Self {
+            _guard: bridge::GenericErrorScope::push(libxml_generic_error_sink),
+        }
     }
 }
 
 /// `PHP_LIBXML_SANITIZE_GLOBALS(parse)` plus XSL's parser overrides, undone
 /// on drop (`PHP_LIBXML_RESTORE_GLOBALS(parse)`).
-struct ParseGlobalsScope(bridge::ParseGlobalsScope);
+struct ParseGlobalsScope {
+    _guard: bridge::ParseGlobalsScope,
+}
 
 impl ParseGlobalsScope {
     fn new() -> Self {
-        Self(bridge::ParseGlobalsScope::enter())
+        Self {
+            _guard: bridge::ParseGlobalsScope::enter(),
+        }
     }
 }
 
@@ -364,7 +372,7 @@ impl Stylesheet {
             }
             let globals = ParseGlobalsScope::new();
             let errors = GenericErrorScope::new();
-            let sheet = ffi::xsltParseStylesheetDoc(doc);
+            let sheet = bridge::parse_stylesheet_doc(doc).cast::<ffi::xsltStylesheet>();
             drop(errors);
             drop(globals);
             sheet
@@ -418,7 +426,7 @@ unsafe fn sheet_uses_keys(sheet: NonNull<ffi::xsltStylesheet>) -> bool {
 impl Drop for Stylesheet {
     fn drop(&mut self) {
         // SAFETY: we own the stylesheet (and its document).
-        unsafe { ffi::xsltFreeStylesheet(self.ptr.as_ptr()) };
+        unsafe { bridge::free_stylesheet(self.ptr.as_ptr().cast()) };
     }
 }
 
@@ -507,8 +515,9 @@ impl<'s> Transform<'s> {
     /// `doc` must stay alive for the lifetime of the transform.
     pub(crate) unsafe fn new(style: &'s Stylesheet, doc: NonNull<ffi::xmlDoc>) -> Option<Self> {
         // SAFETY: style and doc are live.
-        let ctxt =
-            NonNull::new(unsafe { ffi::xsltNewTransformContext(style.as_ptr(), doc.as_ptr()) })?;
+        let ctxt = NonNull::new(
+            unsafe { bridge::new_transform_context(style.as_ptr().cast(), doc.as_ptr()) }.cast(),
+        )?;
         ACTIVE.with(|a| a.borrow_mut().push(ctxt.as_ptr() as usize));
         Some(Self {
             ctxt,
@@ -524,7 +533,11 @@ impl<'s> Transform<'s> {
         let v = c_string(value);
         // SAFETY: live context, valid C strings (copied by libxslt).
         let r = unsafe {
-            ffi::xsltQuoteOneUserParam(self.ctxt.as_ptr(), n.as_ptr().cast(), v.as_ptr().cast())
+            bridge::quote_one_user_param(
+                self.ctxt.as_ptr().cast(),
+                n.as_ptr().cast(),
+                v.as_ptr().cast(),
+            )
         };
         resume_panic();
         r >= 0
@@ -561,23 +574,20 @@ impl<'s> Transform<'s> {
         // SAFETY: fresh prefs object owned by self (freed on drop, after the
         // context that references it).
         unsafe {
-            let Some(sec) = NonNull::new(ffi::xsltNewSecurityPrefs()) else {
+            let Some(sec) = NonNull::new(bridge::new_security_prefs().cast()) else {
                 return false;
             };
             self.sec = Some(sec);
             let mut ok = true;
             for (bit, option) in SECURITY_OPTIONS {
                 if prefs & bit != 0
-                    && ffi::xsltSetSecurityPrefs(
-                        sec.as_ptr(),
-                        option,
-                        Some(ffi::xsltSecurityForbid),
-                    ) != 0
+                    && bridge::set_security_forbid(sec.as_ptr().cast(), option) != 0
                 {
                     ok = false;
                 }
             }
-            if ffi::xsltSetCtxtSecurityPrefs(sec.as_ptr(), self.ctxt.as_ptr()) != 0 {
+            if bridge::set_ctxt_security_prefs(sec.as_ptr().cast(), self.ctxt.as_ptr().cast()) != 0
+            {
                 ok = false;
             }
             ok
@@ -590,8 +600,8 @@ impl<'s> Transform<'s> {
         let ns = c_string(namespace);
         // SAFETY: live context; libxslt copies the strings.
         unsafe {
-            ffi::xsltRegisterExtFunction(
-                self.ctxt.as_ptr(),
+            bridge::register_ext_function(
+                self.ctxt.as_ptr().cast(),
                 n.as_ptr().cast(),
                 ns.as_ptr().cast(),
                 Some(ext_function_trampoline),
@@ -605,13 +615,13 @@ impl<'s> Transform<'s> {
         // SAFETY: style, doc and ctxt are live; params are applied
         // separately; the profile FILE is open.
         let result = unsafe {
-            ffi::xsltApplyStylesheetUser(
-                self.style.as_ptr(),
+            bridge::apply_stylesheet_user(
+                self.style.as_ptr().cast(),
                 self.doc.as_ptr(),
                 std::ptr::null_mut(),
                 std::ptr::null(),
-                profile.map_or(std::ptr::null_mut(), |f| f.0.as_ptr()),
-                self.ctxt.as_ptr(),
+                profile.map_or(std::ptr::null_mut(), |f| f.0.as_ptr().cast()),
+                self.ctxt.as_ptr().cast(),
             )
         };
         drop(errors);
@@ -629,9 +639,9 @@ impl Drop for Transform<'_> {
         // SAFETY: we own the context, then the prefs it referenced.
         unsafe {
             bridge::ctxt_clear_private(self.ctxt.as_ptr().cast());
-            ffi::xsltFreeTransformContext(self.ctxt.as_ptr());
+            bridge::free_transform_context(self.ctxt.as_ptr().cast());
             if let Some(sec) = self.sec {
-                ffi::xsltFreeSecurityPrefs(sec.as_ptr());
+                bridge::free_security_prefs(sec.as_ptr().cast());
             }
         }
     }
@@ -648,7 +658,12 @@ pub(crate) fn save_to_string(
     let errors = GenericErrorScope::new();
     // SAFETY: live document and stylesheet; ptr receives a fresh buffer.
     let ret = unsafe {
-        ffi::xsltSaveResultToString(&raw mut ptr, &raw mut len, result.as_ptr(), style.as_ptr())
+        bridge::save_result_to_string(
+            &raw mut ptr,
+            &raw mut len,
+            result.as_ptr(),
+            style.as_ptr().cast(),
+        )
     };
     drop(errors);
     let text = if ptr.is_null() {
@@ -673,8 +688,9 @@ pub(crate) fn save_to_filename(uri: &[u8], result: &ResultDocument, style: &Styl
     let c = c_string(uri);
     let errors = GenericErrorScope::new();
     // SAFETY: live document and stylesheet, valid C string.
-    let ret =
-        unsafe { ffi::xsltSaveResultToFilename(c.as_ptr(), result.as_ptr(), style.as_ptr(), 0) };
+    let ret = unsafe {
+        bridge::save_result_to_filename(c.as_ptr(), result.as_ptr(), style.as_ptr().cast(), 0)
+    };
     drop(errors);
     resume_panic();
     ret
@@ -856,19 +872,19 @@ impl<'c> XPathCall<'c> {
     }
 }
 
-unsafe extern "C" fn ext_function_string(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
+unsafe extern "C" fn ext_function_string(ctxt: *mut std::ffi::c_void, nargs: c_int) {
     // SAFETY: called by libxslt with a live parser context.
-    php_libxml::php_heap(|| unsafe { ext_function(ctxt, nargs, CallKind::PhpString) })
+    php_libxml::php_heap(|| unsafe { ext_function(ctxt.cast(), nargs, CallKind::PhpString) })
 }
 
-unsafe extern "C" fn ext_function_object(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
+unsafe extern "C" fn ext_function_object(ctxt: *mut std::ffi::c_void, nargs: c_int) {
     // SAFETY: called by libxslt with a live parser context.
-    php_libxml::php_heap(|| unsafe { ext_function(ctxt, nargs, CallKind::PhpNodeset) })
+    php_libxml::php_heap(|| unsafe { ext_function(ctxt.cast(), nargs, CallKind::PhpNodeset) })
 }
 
-unsafe extern "C" fn ext_function_trampoline(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
+unsafe extern "C" fn ext_function_trampoline(ctxt: *mut std::ffi::c_void, nargs: c_int) {
     // SAFETY: called by libxslt with a live parser context.
-    php_libxml::php_heap(|| unsafe { ext_function(ctxt, nargs, CallKind::Namespaced) })
+    php_libxml::php_heap(|| unsafe { ext_function(ctxt.cast(), nargs, CallKind::Namespaced) })
 }
 
 /// `xsl_ext_function_php` / `xsl_ext_function_trampoline`.
@@ -881,7 +897,8 @@ unsafe fn ext_function(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int, kind
     };
     let n = usize::try_from(nargs).unwrap_or(0);
     // SAFETY: ctxt is live (caller contract).
-    let tctxt = unsafe { ffi::xsltXPathGetTransformContext(ctxt.as_ptr()) };
+    let tctxt = unsafe { bridge::xpath_get_transform_context(ctxt.as_ptr().cast()) }
+        .cast::<ffi::xsltTransformContext>();
     let mut call = XPathCall {
         ctxt,
         main_doc: std::ptr::null_mut(),

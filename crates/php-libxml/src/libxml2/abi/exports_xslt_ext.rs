@@ -218,22 +218,32 @@ pub unsafe fn xsltRegisterExtModuleElement(
 /// int xsltRegisterExtModuleFunction(const xmlChar *name, const xmlChar *URI,
 ///                                   xmlXPathFunction function);
 /// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltRegisterExtModuleFunction(
+pub unsafe fn xsltRegisterExtModuleFunction(
     name: *const xmlChar,
     URI: *const xmlChar,
     function: Option<crate::libxml2::abi::exports_xslt_compile::xmlXPathFunction>,
 ) -> c_int {
-    let Some(key) = ext_key(name, URI) else {
+    unsafe { register_ext_module_function_addr(name, URI, function.map_or(0, |f| f as usize)) }
+}
+
+/// Register an extension module function by its raw function address.
+///
+/// # Safety
+/// `name` and `uri` must be valid NUL-terminated C strings; `addr` must be a
+/// valid `xmlXPathFunction` address when non-zero.
+pub(crate) unsafe fn register_ext_module_function_addr(
+    name: *const xmlChar,
+    uri: *const xmlChar,
+    addr: usize,
+) -> c_int {
+    let Some(key) = ext_key(name, uri) else {
         return -1;
     };
-    if function.is_none() {
+    if addr == 0 {
         return -1;
     }
     registry_first_use(Registry::Functions);
-    EXT_FUNCTIONS
-        .write()
-        .insert(key, function.map_or(0, |f| f as usize));
+    EXT_FUNCTIONS.write().insert(key, addr);
     0
 }
 

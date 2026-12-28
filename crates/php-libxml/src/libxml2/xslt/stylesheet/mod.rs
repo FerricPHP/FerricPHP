@@ -503,8 +503,7 @@ fn stylesheet_create() -> *mut _xsltStylesheet {
 /// After calling this function the pointer must not be dereferenced.
 /// Calling `xsltFreeStylesheet` twice on the same pointer is undefined
 /// behaviour.
-#[no_mangle]
-pub unsafe extern "C" fn xsltFreeStylesheet(style: *mut _xsltStylesheet) {
+pub unsafe fn xsltFreeStylesheet(style: *mut _xsltStylesheet) {
     if style.is_null() {
         return;
     }
@@ -635,8 +634,7 @@ unsafe fn free_owned_str(s: *const xmlChar) {
 /// The caller must not use `doc` after calling this function, even if
 /// the function returns `NULL` (ownership is consumed either way in the
 /// full implementation).
-#[no_mangle]
-pub unsafe extern "C" fn xsltParseStylesheetDoc(doc: *mut _xmlDoc) -> *mut _xsltStylesheet {
+pub unsafe fn xsltParseStylesheetDoc(doc: *mut _xmlDoc) -> *mut _xsltStylesheet {
     unsafe { parse_stylesheet_doc_as(doc, StyleKind::Principal, ptr::null_mut()) }
 }
 

@@ -496,8 +496,8 @@ impl PropValue {
     }
 }
 
-type IntFn = unsafe extern "C" fn(*mut fx::xmlTextReader) -> c_int;
-type StrFn = unsafe extern "C" fn(*mut fx::xmlTextReader) -> *const u8;
+type IntFn = unsafe fn(*mut fx::xmlTextReader) -> c_int;
+type StrFn = unsafe fn(*mut fx::xmlTextReader) -> *const u8;
 
 enum Getter {
     Int(IntFn),
@@ -785,7 +785,7 @@ impl XmlReader {
         func: &str,
         arg: &str,
         value: &[u8],
-        f: unsafe extern "C" fn(*mut fx::xmlTextReader, *const u8) -> *mut u8,
+        f: unsafe fn(*mut fx::xmlTextReader, *const u8) -> *mut u8,
     ) -> Result<Option<Vec<u8>>, ReaderError> {
         if value.is_empty() {
             return Err(ReaderError::argument(func, 1, arg, "must not be empty"));
@@ -896,7 +896,7 @@ impl XmlReader {
         Ok(true)
     }
 
-    fn no_arg(&mut self, f: unsafe extern "C" fn(*mut fx::xmlTextReader) -> c_int) -> bool {
+    fn no_arg(&mut self, f: unsafe fn(*mut fx::xmlTextReader) -> c_int) -> bool {
         // SAFETY: live reader.
         self.ptr().is_some_and(|ptr| unsafe { f(ptr) } == 1)
     }
@@ -967,7 +967,7 @@ impl XmlReader {
 
     fn no_arg_string(
         &mut self,
-        f: unsafe extern "C" fn(*mut fx::xmlTextReader) -> *mut u8,
+        f: unsafe fn(*mut fx::xmlTextReader) -> *mut u8,
     ) -> Vec<u8> {
         let Some(ptr) = self.ptr() else {
             return Vec::new();

@@ -2701,8 +2701,7 @@ pub unsafe fn xsltEvalXPathPredicate(
 /// # SAFETY
 ///
 /// - `ctxt` must be a valid parser context or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn xsltXPathGetTransformContext(
+pub unsafe fn xsltXPathGetTransformContext(
     ctxt: *mut c_void,
 ) -> *mut _xsltTransformContext {
     unsafe { transform_context_from_parser(ctxt) }

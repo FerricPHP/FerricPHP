@@ -226,8 +226,7 @@ pub fn register_all() {
 /// Registers every EXSLT function so it becomes available to subsequently
 /// created transform contexts. Calling it twice is a no-op (re-registration
 /// overwrites identical entries).
-#[no_mangle]
-pub extern "C" fn exsltRegisterAll() {
+pub fn exsltRegisterAll() {
     register_all();
 }
 

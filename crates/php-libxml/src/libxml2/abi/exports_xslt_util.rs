@@ -119,7 +119,6 @@ const LC_COLLATE_MASK: c_int = 1 << libc::LC_COLLATE;
 /// Always returns 0 (forbidden).
 /// R-000160: upstream 1.1.45 security.c body is literally `return(0)` — same
 /// trivial-body disposition as xsltSecurityAllow.
-#[no_mangle]
 pub const unsafe extern "C" fn xsltSecurityForbid(
     _sec: *mut c_void,
     _ctxt: *mut _xsltTransformContext,
@@ -139,8 +138,7 @@ pub const unsafe extern "C" fn xsltSecurityForbid(
 /// ```
 ///
 /// Returns 0 on success, -1 on error (NULL ctxt).
-#[no_mangle]
-pub unsafe extern "C" fn xsltSetCtxtSecurityPrefs(
+pub unsafe fn xsltSetCtxtSecurityPrefs(
     sec: *mut c_void,
     ctxt: *mut _xsltTransformContext,
 ) -> c_int {
@@ -236,32 +234,6 @@ unsafe fn url_scheme(url: *const xmlChar) -> Option<Vec<u8>> {
         Some(i) if i > 0 => Some(bytes[..i].to_ascii_lowercase()),
         _ => None,
     }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Parser options / generic errors / transform errors (xslt.c, xsltutils.c)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-
-/// `xsltSetGenericErrorFunc` (xslt.c): set the global generic error handler.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// void xsltSetGenericErrorFunc(void *ctx, xmlGenericErrorFunc handler);
-/// ```
-#[no_mangle]
-pub unsafe extern "C" fn xsltSetGenericErrorFunc(
-    ctx: *mut c_void,
-    handler: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
-) {
-    // Upstream xsltutils.c xsltSetGenericErrorFunc: NULL resets to the
-    // built-in default stderr printer (xsltGenericErrorDefaultFunc).
-    crate::libxml2::abi::data_globals::xsltGenericErrorContext = ctx;
-    crate::libxml2::abi::data_globals::xsltGenericError = match handler {
-        Some(h) => Some(h),
-        None => crate::libxml2::abi::data_globals::default_generic_error_func(),
-    };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

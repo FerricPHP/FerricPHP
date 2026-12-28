@@ -1,14 +1,8 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Raw declarations for the in-tree libxslt / libexslt and libxml2 XPath
-//! functions the crate calls, plus libc `fopen`/`fclose` for profiling.
-//!
-//! All struct field access, error handlers, parser-global guards, and XPath
-//! value-stack operations go directly through [`php_libxml::xslt`] in pure Rust
-//! (zero C glue).
-//!
-//! Everything in here is a raw declaration; the safe surface is built in
-//! the private `raw` module.
+//! Raw types and minimal declarations for `php-xsl`: all libxslt/libexslt
+//! operations go directly through [`php_libxml::xslt`] in Rust (zero C glue
+//! and zero XSLT `extern "C"` declarations).
 
 #![allow(
     non_camel_case_types,
@@ -59,27 +53,12 @@ pub struct xmlXPathObject {
     _opaque: [u8; 0],
 }
 
-/// Opaque `xmlNodeSet`.
-#[repr(C)]
-#[derive(Debug)]
-pub struct xmlNodeSet {
-    _opaque: [u8; 0],
-}
-
 /// Opaque C `FILE`.
 #[repr(C)]
 #[derive(Debug)]
 pub struct FILE {
     _opaque: [u8; 0],
 }
-
-/// `xmlXPathFunction`.
-pub type xmlXPathFunction = Option<unsafe extern "C" fn(*mut xmlXPathParserContext, c_int)>;
-
-/// `xsltSecurityCheck`.
-pub type xsltSecurityCheck = Option<
-    unsafe extern "C" fn(*mut xsltSecurityPrefs, *mut xsltTransformContext, *const c_char) -> c_int,
->;
 
 // xmlXPathObjectType
 pub const XPATH_UNDEFINED: c_int = 0;
@@ -94,78 +73,6 @@ pub const XSLT_SECPREF_WRITE_FILE: c_int = 2;
 pub const XSLT_SECPREF_CREATE_DIRECTORY: c_int = 3;
 pub const XSLT_SECPREF_READ_NETWORK: c_int = 4;
 pub const XSLT_SECPREF_WRITE_NETWORK: c_int = 5;
-
-unsafe extern "C" {
-    pub fn xsltParseStylesheetDoc(doc: *mut xmlDoc) -> *mut xsltStylesheet;
-    pub fn xsltFreeStylesheet(style: *mut xsltStylesheet);
-    pub fn xsltNewTransformContext(
-        style: *mut xsltStylesheet,
-        doc: *mut xmlDoc,
-    ) -> *mut xsltTransformContext;
-    pub fn xsltFreeTransformContext(ctxt: *mut xsltTransformContext);
-    pub fn xsltApplyStylesheetUser(
-        style: *mut xsltStylesheet,
-        doc: *mut xmlDoc,
-        params: *mut *const c_char,
-        output: *const c_char,
-        profile: *mut FILE,
-        userCtxt: *mut xsltTransformContext,
-    ) -> *mut xmlDoc;
-    pub fn xsltQuoteOneUserParam(
-        ctxt: *mut xsltTransformContext,
-        name: *const xmlChar,
-        value: *const xmlChar,
-    ) -> c_int;
-
-    pub safe fn xsltNewSecurityPrefs() -> *mut xsltSecurityPrefs;
-    pub fn xsltFreeSecurityPrefs(sec: *mut xsltSecurityPrefs);
-    pub fn xsltSetSecurityPrefs(
-        sec: *mut xsltSecurityPrefs,
-        option: c_int,
-        func: xsltSecurityCheck,
-    ) -> c_int;
-    pub fn xsltSetCtxtSecurityPrefs(
-        sec: *mut xsltSecurityPrefs,
-        ctxt: *mut xsltTransformContext,
-    ) -> c_int;
-    pub fn xsltSecurityForbid(
-        sec: *mut xsltSecurityPrefs,
-        ctxt: *mut xsltTransformContext,
-        value: *const c_char,
-    ) -> c_int;
-
-    pub fn xsltSaveResultToString(
-        doc_txt_ptr: *mut *mut xmlChar,
-        doc_txt_len: *mut c_int,
-        result: *mut xmlDoc,
-        style: *mut xsltStylesheet,
-    ) -> c_int;
-    pub fn xsltSaveResultToFilename(
-        uri: *const c_char,
-        result: *mut xmlDoc,
-        style: *mut xsltStylesheet,
-        compression: c_int,
-    ) -> c_int;
-
-    pub fn xsltRegisterExtModuleFunction(
-        name: *const xmlChar,
-        uri: *const xmlChar,
-        function: xmlXPathFunction,
-    ) -> c_int;
-    pub fn xsltRegisterExtFunction(
-        ctxt: *mut xsltTransformContext,
-        name: *const xmlChar,
-        uri: *const xmlChar,
-        function: xmlXPathFunction,
-    ) -> c_int;
-    pub fn xsltXPathGetTransformContext(
-        ctxt: *mut xmlXPathParserContext,
-    ) -> *mut xsltTransformContext;
-}
-
-extern "C" {
-    pub fn exsltRegisterAll();
-}
 
 unsafe extern "C" {
     pub fn xmlXPathFreeObject(obj: *mut xmlXPathObject);

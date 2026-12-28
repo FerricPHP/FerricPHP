@@ -3,7 +3,7 @@
 //! Direct Rust bridge between `php-xsl` and the in-tree `libxml2`/`libxslt`
 //! port, replacing `php-xsl`'s former C glue (`csrc/glue.c`) completely.
 
-use std::ffi::{c_double, c_int, c_void, CStr};
+use std::ffi::{c_char, c_double, c_int, c_void, CStr};
 use std::ptr;
 
 use crate::ffi::{xmlChar, xmlDoc, xmlNode, xmlNs};
@@ -13,16 +13,218 @@ use crate::libxml2::abi::data_globals::{xsltLibxmlVersion, xsltLibxsltVersion};
 use crate::libxml2::abi::exports_tree::xmlFreeProp;
 use crate::libxml2::abi::exports_treedump::xmlNodeListGetString;
 use crate::libxml2::abi::exports_xml2::xmlUnlinkNode;
+use crate::libxml2::abi::exports_xslt_ext::register_ext_module_function_addr;
+use crate::libxml2::abi::exports_xslt_functions::xsltXPathGetTransformContext;
+use crate::libxml2::abi::exports_xslt_util::xsltSetCtxtSecurityPrefs;
+use crate::libxml2::abi::exports_xslt_vars::xsltQuoteOneUserParam;
 use crate::libxml2::abi::structs::{
     _xmlDoc, _xmlNode, _xmlNodeSet, _xmlNs, _xmlXPathObject, _xsltStylesheet,
     _xsltTransformContext,
 };
 use crate::libxml2::abi::types::{xmlElementType, XML_LOCAL_NAMESPACE};
+use crate::libxml2::exslt::exsltRegisterAll;
 use crate::libxml2::xml::globals::{self, tls};
 use crate::libxml2::xml::xpath::exports::{xmlXPathValuePop, xmlXPathValuePush};
 use crate::libxml2::xml::xpath::parser_context::XmlXPathParserContext;
 use crate::libxml2::xslt::errors::XsltRustErrorSink;
-use crate::libxml2::xslt::transform::{xsltMaxDepth, xsltMaxVars, XSLT_STATE_STOPPED};
+use crate::libxml2::xslt::extensions::xsltRegisterExtFunction;
+use crate::libxml2::xslt::security::{
+    xsltFreeSecurityPrefs, xsltNewSecurityPrefs, xsltSetSecurityPrefs,
+};
+use crate::libxml2::xslt::serialization::{xsltSaveResultToFilename, xsltSaveResultToString};
+use crate::libxml2::xslt::stylesheet::{xsltFreeStylesheet, xsltParseStylesheetDoc};
+use crate::libxml2::xslt::transform::{
+    xsltApplyStylesheetUser, xsltFreeTransformContext, xsltMaxDepth, xsltMaxVars,
+    xsltNewTransformContext, XSLT_STATE_STOPPED,
+};
+
+/// `xmlXPathFunction` callback signature.
+pub type XPathFunction = Option<unsafe extern "C" fn(*mut c_void, c_int)>;
+
+/// Registers all built-in EXSLT extension functions.
+pub fn exslt_register_all() {
+    exsltRegisterAll();
+}
+
+/// `xsltParseStylesheetDoc`.
+///
+/// # Safety
+/// `doc` must be a live, exclusively owned `xmlDoc`.
+pub unsafe fn parse_stylesheet_doc(doc: *mut xmlDoc) -> *mut c_void {
+    // SAFETY: forwarded to in-tree libxslt.
+    unsafe { xsltParseStylesheetDoc(doc.cast()) }.cast()
+}
+
+/// `xsltFreeStylesheet`.
+///
+/// # Safety
+/// `style` must be NULL or an owned `xsltStylesheet`.
+pub unsafe fn free_stylesheet(style: *mut c_void) {
+    // SAFETY: forwarded to in-tree libxslt.
+    unsafe { xsltFreeStylesheet(style.cast()) };
+}
+
+/// `xsltNewTransformContext`.
+///
+/// # Safety
+/// `style` and `doc` must be live pointers.
+pub unsafe fn new_transform_context(style: *mut c_void, doc: *mut xmlDoc) -> *mut c_void {
+    // SAFETY: forwarded to in-tree libxslt.
+    unsafe { xsltNewTransformContext(style.cast(), doc.cast()) }.cast()
+}
+
+/// `xsltFreeTransformContext`.
+///
+/// # Safety
+/// `ctxt` must be NULL or an owned `xsltTransformContext`.
+pub unsafe fn free_transform_context(ctxt: *mut c_void) {
+    // SAFETY: forwarded to in-tree libxslt.
+    unsafe { xsltFreeTransformContext(ctxt.cast()) };
+}
+
+/// `xsltApplyStylesheetUser`.
+///
+/// # Safety
+/// `style`, `doc`, `user_ctxt`, and any non-NULL `params`/`output`/`profile` must be valid.
+pub unsafe fn apply_stylesheet_user(
+    style: *mut c_void,
+    doc: *mut xmlDoc,
+    params: *mut *const c_char,
+    output: *const c_char,
+    profile: *mut c_void,
+    user_ctxt: *mut c_void,
+) -> *mut xmlDoc {
+    // SAFETY: forwarded to in-tree libxslt.
+    unsafe {
+        xsltApplyStylesheetUser(
+            style.cast(),
+            doc.cast(),
+            params,
+            output,
+            profile,
+            user_ctxt.cast(),
+        )
+    }
+    .cast()
+}
+
+/// `xsltQuoteOneUserParam`.
+///
+/// # Safety
+/// `ctxt`, `name`, and `value` must be valid pointers.
+pub unsafe fn quote_one_user_param(
+    ctxt: *mut c_void,
+    name: *const xmlChar,
+    value: *const xmlChar,
+) -> c_int {
+    // SAFETY: forwarded to in-tree libxslt.
+    unsafe { xsltQuoteOneUserParam(ctxt.cast(), name, value) }
+}
+
+/// `xsltNewSecurityPrefs`.
+pub fn new_security_prefs() -> *mut c_void {
+    // SAFETY: allocates a fresh `XsltSecurityPrefs`.
+    unsafe { xsltNewSecurityPrefs() }
+}
+
+/// `xsltFreeSecurityPrefs`.
+///
+/// # Safety
+/// `sec` must be NULL or an owned security-prefs pointer.
+pub unsafe fn free_security_prefs(sec: *mut c_void) {
+    // SAFETY: forwarded to in-tree libxslt.
+    unsafe { xsltFreeSecurityPrefs(sec) };
+}
+
+unsafe extern "C" fn security_forbid(
+    _sec: *mut c_void,
+    _ctxt: *mut c_void,
+    _value: *const c_char,
+) -> c_int {
+    0
+}
+
+/// Sets a security preference option to forbid the operation (`xsltSecurityForbid`).
+///
+/// # Safety
+/// `sec` must be a live security-prefs pointer.
+pub unsafe fn set_security_forbid(sec: *mut c_void, option: c_int) -> c_int {
+    // SAFETY: forwarded to in-tree libxslt with static forbid callback.
+    unsafe { xsltSetSecurityPrefs(sec, option, Some(security_forbid)) }
+}
+
+/// `xsltSetCtxtSecurityPrefs`.
+///
+/// # Safety
+/// `sec` and `ctxt` must be live pointers.
+pub unsafe fn set_ctxt_security_prefs(sec: *mut c_void, ctxt: *mut c_void) -> c_int {
+    // SAFETY: forwarded to in-tree libxslt.
+    unsafe { xsltSetCtxtSecurityPrefs(sec, ctxt.cast()) }
+}
+
+/// `xsltSaveResultToString`.
+///
+/// # Safety
+/// Output pointers, `result`, and `style` must be valid.
+pub unsafe fn save_result_to_string(
+    doc_txt_ptr: *mut *mut xmlChar,
+    doc_txt_len: *mut c_int,
+    result: *mut xmlDoc,
+    style: *mut c_void,
+) -> c_int {
+    // SAFETY: forwarded to in-tree libxslt.
+    unsafe { xsltSaveResultToString(doc_txt_ptr, doc_txt_len, result.cast(), style.cast()) }
+}
+
+/// `xsltSaveResultToFilename`.
+///
+/// # Safety
+/// `uri`, `result`, and `style` must be valid pointers.
+pub unsafe fn save_result_to_filename(
+    uri: *const c_char,
+    result: *mut xmlDoc,
+    style: *mut c_void,
+    compression: c_int,
+) -> c_int {
+    // SAFETY: forwarded to in-tree libxslt.
+    unsafe { xsltSaveResultToFilename(uri, result.cast(), style.cast(), compression) }
+}
+
+/// `xsltRegisterExtModuleFunction`.
+///
+/// # Safety
+/// `name` and `uri` must be valid NUL-terminated strings.
+pub unsafe fn register_ext_module_function(
+    name: *const xmlChar,
+    uri: *const xmlChar,
+    function: XPathFunction,
+) -> c_int {
+    // SAFETY: forwarded to in-tree libxslt.
+    unsafe { register_ext_module_function_addr(name, uri, function.map_or(0, |f| f as usize)) }
+}
+
+/// `xsltRegisterExtFunction`.
+///
+/// # Safety
+/// `ctxt`, `name`, and `uri` must be valid pointers.
+pub unsafe fn register_ext_function(
+    ctxt: *mut c_void,
+    name: *const xmlChar,
+    uri: *const xmlChar,
+    function: XPathFunction,
+) -> c_int {
+    // SAFETY: forwarded to in-tree libxslt.
+    unsafe { xsltRegisterExtFunction(ctxt.cast(), name, uri, function) }
+}
+
+/// `xsltXPathGetTransformContext`.
+///
+/// # Safety
+/// `ctxt` must be a live `xmlXPathParserContext`.
+pub unsafe fn xpath_get_transform_context(ctxt: *mut c_void) -> *mut c_void {
+    // SAFETY: forwarded to in-tree libxslt.
+    unsafe { xsltXPathGetTransformContext(ctxt) }.cast()
+}
 
 /// Compile-time `LIBXSLT_VERSION` (from `include/libxslt/xsltconfig.h`).
 pub const LIBXSLT_VERSION: c_int = 10139;
