@@ -125,7 +125,7 @@ const XSLT_NAMESPACE: &[u8] = b"http://www.w3.org/1999/XSL/Transform\0";
 
 /// `xsltStyleType` values (xsltInternals.h, non-refactored enum).
 const XSLT_FUNC_DOCUMENT: c_int = 17;
-const XSLT_FUNC_EXTENSION: c_int = 22;
+pub(crate) const XSLT_FUNC_EXTENSION: c_int = 22;
 
 
 
@@ -998,7 +998,21 @@ pub unsafe fn xsltStylePreCompute(style: *mut _xsltStylesheet, inst: *mut _xmlNo
             }
         }
     } else {
-        (*inst).psvi = XSLT_EXT_MARKER.as_ptr() as *mut c_void;
+        let ns = (*inst).ns;
+        let comp = if ns.is_null() {
+            ptr::null_mut()
+        } else {
+            crate::libxml2::abi::exports_xslt_ext::xsltPreComputeExtModuleElement(
+                style,
+                inst,
+                (*ns).href,
+            )
+        };
+        (*inst).psvi = if comp.is_null() {
+            XSLT_EXT_MARKER.as_ptr() as *mut c_void
+        } else {
+            comp
+        };
     }
 }
 

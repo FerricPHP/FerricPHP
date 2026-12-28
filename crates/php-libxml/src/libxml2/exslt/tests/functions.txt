@@ -1,0 +1,244 @@
+<func:function name='my:sq'><xsl:param name='n'/><func:result select="$n * $n"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:sq(7)"/></o></xsl:template>
+  = <o>49</o>
+<func:function name='my:sq'><xsl:param name='n'/><func:result select="$n * $n"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:sq()"/></o></xsl:template>
+  = <o>NaN</o>
+<func:function name='my:sq'><xsl:param name='n'/><func:result select="$n * $n"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:sq(1, 2)"/></o></xsl:template>
+  = false
+    ! {urn:my}sq: called with too many arguments
+    ! XPath evaluation returned no result.
+<func:function name='my:sq'><xsl:param name='n'/><func:result select="$n * $n"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:sq('x')"/></o></xsl:template>
+  = <o>NaN</o>
+<func:function name='my:sq'><xsl:param name='n'/><func:result select="$n * $n"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:sq(v)"/></o></xsl:template>
+  = <o>9</o>
+<func:function name='my:sq'><xsl:param name='n'/><func:result select="$n * $n"/></func:function><xsl:template match='/r'><o><xsl:copy-of select="my:sq(my:sq(v[2]))"/></o></xsl:template>
+  = <o>10000</o>
+<func:function name='my:fact'><xsl:param name='n'/><xsl:choose><xsl:when test='$n &lt;= 1'><func:result select="1"/></xsl:when><xsl:otherwise><func:result select="$n * my:fact($n - 1)"/></xsl:otherwise></xsl:choose></func:function><xsl:template match='/r'><o><xsl:value-of select="my:fact(5)"/></o></xsl:template>
+  = <o>120</o>
+<func:function name='my:fact'><xsl:param name='n'/><xsl:choose><xsl:when test='$n &lt;= 1'><func:result select="1"/></xsl:when><xsl:otherwise><func:result select="$n * my:fact($n - 1)"/></xsl:otherwise></xsl:choose></func:function><xsl:template match='/r'><o><xsl:value-of select="my:fact(10)"/></o></xsl:template>
+  = <o>3628800</o>
+<func:function name='my:deep'><xsl:param name='n'/><xsl:if test='$n &gt; 0'><func:result select="my:deep($n - 1)"/></xsl:if><xsl:if test='$n = 0'><func:result select="'end'"/></xsl:if></func:function><xsl:template match='/r'><o><xsl:value-of select="my:deep(50)"/></o></xsl:template>
+  = <o>end</o>
+<func:function name='my:a'><xsl:param name='x' select="'d'"/><xsl:param name='y' select="$x"/><func:result select="concat($x, '-', $y)"/></func:function><xsl:template match='/r'><o><xsl:value-of select="concat(my:a(), '|', my:a(1), '|', my:a(1, 2))"/></o></xsl:template>
+  = <o>d-d|1-1|1-2</o>
+<func:function name='my:a'><xsl:param name='x' select="'d'"/><func:result select="$x"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a(nosuch)"/></o></xsl:template>
+  = <o/>
+<func:function name='my:a'><xsl:param name='x' select="'d'"/><func:result select="count($x)"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a(v)"/></o></xsl:template>
+  = <o>5</o>
+<func:function name='my:a'><func:result><b>c</b>d</func:result></func:function><xsl:template match='/r'><o><xsl:copy-of select="my:a()"/></o></xsl:template>
+  = <o><b>c</b>d</o>
+<func:function name='my:a'><func:result><b>c</b>d</func:result></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = <o>cd</o>
+<func:function name='my:a'><func:result><b>c</b>d</func:result></func:function><xsl:template match='/r'><o><xsl:value-of select="exsl:object-type(my:a())"/></o></xsl:template>
+  = <o>RTF</o>
+<func:function name='my:a'><func:result><b>c</b>d</func:result></func:function><xsl:template match='/r'><o><xsl:copy-of select="exsl:node-set(my:a())/b"/></o></xsl:template>
+  = <o><b>c</b></o>
+<func:function name='my:a'><func:result><b>c</b>d</func:result></func:function><xsl:template match='/r'><o><xsl:copy-of select="my:a()/b"/></o></xsl:template>
+  = false
+    ! Invalid type
+<func:function name='my:a'><func:result><b>c</b>d</func:result></func:function><xsl:variable name='g' select='my:a()'/><xsl:template match='/r'><o><xsl:copy-of select="$g"/></o></xsl:template>
+  = <o><b>c</b>d</o>
+<func:function name='my:a'><func:result/></func:function><xsl:template match='/r'><o><xsl:value-of select="concat(exsl:object-type(my:a()), '[', my:a(), ']')"/></o></xsl:template>
+  = <o>string[]</o>
+<func:function name='my:a'></func:function><xsl:template match='/r'><o><xsl:value-of select="concat(exsl:object-type(my:a()), '[', my:a(), ']')"/></o></xsl:template>
+  = <o>string[]</o>
+<func:function name='my:a'><xsl:param name='x'/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a(1)"/></o></xsl:template>
+  = <o>1</o>
+    ! exsltFuncFunctionFunction: nargs != 0 and param == NULL
+<func:function name='my:a'><func:result select="1"/><func:result select="2"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = no stylesheet
+    ! exsltFuncResultElem: only xsl:fallback is allowed to follow func:result
+<func:function name='my:a'><xsl:for-each select="v"><func:result select="."/></xsl:for-each></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = false
+    ! func:result already instanciated
+    ! func:result already instanciated
+    ! func:result already instanciated
+    ! func:result already instanciated
+    ! Stack usage error
+    ! XPath evaluation returned no result.
+<func:function name='my:a'><xsl:for-each select="v"><xsl:if test="position()=2"><func:result select="."/></xsl:if></xsl:for-each></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = <o>10</o>
+<func:function name='my:a'><func:result select="1"/><x/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = no stylesheet
+    ! exsltFuncResultElem: only xsl:fallback is allowed to follow func:result
+<func:function name='my:a'><x/><func:result select="1"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = false
+    ! {urn:my}a: cannot write to result tree while executing a function
+    ! Stack usage error
+    ! XPath evaluation returned no result.
+<func:function name='my:a'>text<func:result select="1"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = false
+    ! {urn:my}a: cannot write to result tree while executing a function
+    ! Stack usage error
+    ! XPath evaluation returned no result.
+<func:function name='my:a'><xsl:text>text</xsl:text></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = false
+    ! {urn:my}a: cannot write to result tree while executing a function
+    ! Stack usage error
+    ! XPath evaluation returned no result.
+<func:function name='my:a'><xsl:value-of select="1"/><func:result select="1"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = false
+    ! {urn:my}a: cannot write to result tree while executing a function
+    ! Stack usage error
+    ! XPath evaluation returned no result.
+<func:function name='my:a'><xsl:message>said</xsl:message><func:result select="1"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = <o>1</o>
+    ! said
+<func:function name='my:a'><func:result select="1">x</func:result></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = false
+    ! func:result content must be empty if the function has a select attribute
+    ! Stack usage error
+    ! XPath evaluation returned no result.
+<func:function name='my:a'><func:result select="1"> </func:result></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = <o>1</o>
+<func:function name='my:a'><func:result select="1 +"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = <o/>
+    ! Invalid expression
+<func:function name='my:a'><func:result select=""/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = <o/>
+    ! Invalid expression
+<xsl:template match='/r'><o><func:result select="1"/><xsl:value-of select="1"/></o></xsl:template>
+  = no stylesheet
+    ! exsltFuncResultElem: only xsl:fallback is allowed to follow func:result
+<xsl:template name='q'><func:result select="5"/></xsl:template><func:function name='my:a'><xsl:call-template name="q"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = no stylesheet
+    ! func:result element not a descendant of a func:function
+<xsl:template match='v'><func:result select="."/></xsl:template><func:function name='my:a'><xsl:apply-templates select="v[2]"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = no stylesheet
+    ! func:result element not a descendant of a func:function
+<func:function name='my:a'><xsl:variable name="q"><func:result select="5"/></xsl:variable><func:result select="6"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = no stylesheet
+    ! func:result element not allowed within a variable binding element
+<func:function name='my:a'><xsl:variable name="q">z</xsl:variable><func:result select="$q"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = <o>z</o>
+<func:function name='my:a'><xsl:variable name="q"><b>z</b></xsl:variable><func:result select="$q"/></func:function><xsl:template match='/r'><o><xsl:copy-of select="my:a()"/></o></xsl:template>
+  = <o><b>z</b></o>
+<func:function name='my:a'><xsl:variable name="q"><b>z</b></xsl:variable><func:result select="exsl:node-set($q)/b"/></func:function><xsl:template match='/r'><o><xsl:copy-of select="my:a()"/></o></xsl:template>
+  = <o><b>z</b></o>
+<func:function name='my:a'><xsl:variable name="q"><b>z</b><b>y</b></xsl:variable><func:result select="exsl:node-set($q)/b"/></func:function><xsl:template match='/r'><o><xsl:for-each select='my:a()'>[<xsl:value-of select='.'/>]</xsl:for-each></o></xsl:template>
+  = <o>[z][y]</o>
+<func:function><func:result select='1'/></func:function><xsl:template match='/r'><o><xsl:value-of select="1"/></o></xsl:template>
+  = <o>1</o>
+    ! func:function: not a QName
+<func:function name='a'><func:result select='1'/></func:function><xsl:template match='/r'><o><xsl:value-of select="1"/></o></xsl:template>
+  = <o>1</o>
+    ! func:function: not a QName
+<func:function name='zz:a'><func:result select='1'/></func:function><xsl:template match='/r'><o><xsl:value-of select="1"/></o></xsl:template>
+  = <o>1</o>
+    ! func:function: undeclared prefix zz
+<func:function name=''><func:result select='1'/></func:function><xsl:template match='/r'><o><xsl:value-of select="1"/></o></xsl:template>
+  = <o>1</o>
+    ! func:function: not a QName
+<func:function name='my:'><func:result select='1'/></func:function><xsl:template match='/r'><o><xsl:value-of select="1"/></o></xsl:template>
+  = <o>1</o>
+    ! func:function: not a QName
+<func:function name='my:a'><func:result select="1"/></func:function><func:function name='my:a'><func:result select="2"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = no stylesheet
+    ! Failed to register function {urn:my}a
+<func:function name='math:max'><func:result select="'mine'"/></func:function><xsl:template match='/r'><o><xsl:value-of select="math:max(v)"/></o></xsl:template>
+  = false
+    ! {http://exslt.org/math}max: called with too many arguments
+    ! XPath evaluation returned no result.
+<func:function name='math:mine'><func:result select="'mine'"/></func:function><xsl:template match='/r'><o><xsl:value-of select="math:mine()"/></o></xsl:template>
+  = <o>mine</o>
+<func:function name='my:a'><func:result select="position()"/></func:function><xsl:template match='/r'><o><xsl:for-each select='v'><xsl:value-of select='my:a()'/>,</xsl:for-each></o></xsl:template>
+  = <o>1,2,3,4,5,</o>
+<func:function name='my:a'><func:result select="last()"/></func:function><xsl:template match='/r'><o><xsl:for-each select='v'><xsl:value-of select='my:a()'/>,</xsl:for-each></o></xsl:template>
+  = <o>5,5,5,5,5,</o>
+<func:function name='my:a'><func:result select="current()"/></func:function><xsl:template match='/r'><o><xsl:for-each select='v'><xsl:value-of select='my:a()'/>,</xsl:for-each></o></xsl:template>
+  = <o>3,10,-2,10,2.5,</o>
+<func:function name='my:a'><func:result select="."/></func:function><xsl:template match='/r'><o><xsl:for-each select='v'><xsl:value-of select='my:a()'/>,</xsl:for-each></o></xsl:template>
+  = <o>3,10,-2,10,2.5,</o>
+<func:function name='my:a'><func:result select="position()"/></func:function><xsl:template match='/r'><o><xsl:value-of select="count(v[my:a() = 2])"/></o></xsl:template>
+  = <o>1</o>
+<func:function name='my:a'><func:result select=". &gt; 3"/></func:function><xsl:template match='/r'><o><xsl:copy-of select="v[my:a()]"/></o></xsl:template>
+  = <o/>
+<func:function name='my:a'><func:result select="name()"/></func:function><xsl:template match='/r'><o><xsl:value-of select="concat(v[2]/@x, my:a(), s[my:a() = 1])"/></o></xsl:template>
+  = <o>r</o>
+<func:function name='my:sq'><xsl:param name='n'/><func:result select="$n * $n"/></func:function><xsl:template match='/r'><o><xsl:for-each select='v'><xsl:sort select='my:sq(.)' data-type='number'/><xsl:value-of select='.'/>,</xsl:for-each></o></xsl:template>
+  = <o>-2,2.5,3,10,10,</o>
+<func:function name='my:sq'><xsl:param name='n'/><func:result select="$n * $n"/></func:function><xsl:key name='k' match='v' use='my:sq(.)'/><xsl:template match='/r'><o><xsl:value-of select="count(key('k', 100))"/></o></xsl:template>
+  = <o>2</o>
+<func:function name='my:sq'><xsl:param name='n'/><func:result select="$n * $n"/></func:function><xsl:template match='v[my:sq(.) = 100]'>*</xsl:template><xsl:template match='v'>-</xsl:template><xsl:template match='/r'><o><xsl:apply-templates select='v'/></o></xsl:template>
+  = <o>-*-*-</o>
+<func:function name='my:sq'><xsl:param name='n'/><func:result select="$n * $n"/></func:function><xsl:template match='/r'><o a='{my:sq(3)}'><xsl:if test='my:sq(2) = 4'>y</xsl:if><xsl:number value='my:sq(3)' format='i'/></o></xsl:template>
+  = <o a="9">yix</o>
+<func:function name='my:sq'><xsl:param name='n'/><func:result select="$n * $n"/></func:function><xsl:variable name='g' select='my:sq(12)'/><xsl:template match='/r'><o><xsl:value-of select="$g"/></o></xsl:template>
+  = <o>144</o>
+<xsl:variable name='g' select='4'/><func:function name='my:a'><func:result select="$g + $g"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = <o>8</o>
+<func:function name='my:a'><xsl:param name='x'/><func:result select="$x"/></func:function><xsl:template match='/r'><xsl:variable name='x' select='3'/><o><xsl:value-of select='my:a(4)'/><xsl:value-of select='$x'/></o></xsl:template>
+  = <o>43</o>
+<func:function name='my:a'><xsl:variable name='x' select='9'/><func:result select="$x"/></func:function><xsl:template match='/r'><xsl:variable name='x' select='3'/><o><xsl:value-of select='my:a()'/><xsl:value-of select='$x'/></o></xsl:template>
+  = <o>93</o>
+<func:function name='my:a'><xsl:param name='x'/><xsl:for-each select='$x'><xsl:if test='position() = last()'><func:result select="."/></xsl:if></xsl:for-each></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a(v)"/></o></xsl:template>
+  = <o>2.5</o>
+<func:function name='my:e'><xsl:param name='n'/><func:result select="$n = 0 or my:o($n - 1)"/></func:function><func:function name='my:o'><xsl:param name='n'/><func:result select="$n != 0 and my:e($n - 1)"/></func:function><xsl:template match='/r'><o><xsl:value-of select="concat(my:e(4), my:e(5))"/></o></xsl:template>
+  = <o>truefalse</o>
+<func:function name='my:a'><func:result select="1"/></func:function><xsl:template match='/r'><o><xsl:value-of select="function-available('my:a')"/></o></xsl:template>
+  = <o>true</o>
+<xsl:template match='/r'><o><xsl:value-of select="function-available('my:nosuch')"/></o></xsl:template>
+  = <o>false</o>
+<xsl:template match='/r'><o><xsl:value-of select="concat(element-available('func:result'), element-available('func:function'), element-available('func:script'))"/></o></xsl:template>
+  = <o>truefalsefalse</o>
+<func:function name='my:a'><xsl:param name="x"><b>dflt</b></xsl:param><func:result select="$x"/></func:function><xsl:template match='/r'><o><xsl:copy-of select="my:a()"/></o></xsl:template>
+  = <o><b>dflt</b></o>
+<func:function name='my:a'><xsl:variable name="v" select="1"/><xsl:param name="x" select="2"/><func:result select="$x"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a(7)"/></o></xsl:template>
+  = false
+    ! {urn:my}a: called with too many arguments
+    ! XPath evaluation returned no result.
+<func:function name='my:a'><xsl:comment>c</xsl:comment><func:result select="1"/></func:function><xsl:template match='/r'><o><xsl:copy-of select="my:a()"/></o></xsl:template>
+  = false
+    ! {urn:my}a: cannot write to result tree while executing a function
+    ! Stack usage error
+<func:function name='my:a'><xsl:copy-of select="v"/><func:result select="1"/></func:function><xsl:template match='/r'><o><xsl:copy-of select="my:a()"/></o></xsl:template>
+  = false
+    ! {urn:my}a: cannot write to result tree while executing a function
+    ! Stack usage error
+<func:function name='my:a'><func:result><xsl:copy-of select="v[1]"/><xsl:apply-templates select="s"/></func:result></func:function><xsl:template match='/r'><o><xsl:copy-of select="my:a()"/></o></xsl:template>
+  = <o><v xmlns:n="urn:n">3</v>bab</o>
+<func:function name='my:a'><func:result select="v|s"/></func:function><xsl:template match='/r'><o><xsl:copy-of select="my:a()[3]"/></o></xsl:template>
+  = <o><v xmlns:n="urn:n">-2</v></o>
+<func:function name='my:a'><func:result select="v"/></func:function><xsl:template match='/r'><o><xsl:copy-of select="my:a()/..//k"/></o></xsl:template>
+  = <o><k xmlns:n="urn:n">2</k></o>
+<func:function name='my:a'><func:result select="/"/></func:function><xsl:template match='/r'><o><xsl:value-of select="exsl:object-type(my:a())"/></o></xsl:template>
+  = <o>node-set</o>
+<func:function name='my:a'><func:result select="1 div 0"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = <o>Infinity</o>
+<func:function name='my:a'><func:result><func:result select="3"/></func:result></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = no stylesheet
+    ! func:result element not allowed within another func:result element
+<func:function name='my:a'><func:result><xsl:value-of select="my:b()"/></func:result></func:function><func:function name='my:b'><func:result select="7"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = <o>7</o>
+<func:function name='my:a'><xsl:message terminate="yes">stop</xsl:message><func:result select="1"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = false
+    ! stop
+<xsl:template match='/r'><o><func:function name='my:x'/></o></xsl:template>
+  = false
+    ! xsltApplySequenceConstructor: failed to find extension function
+<func:function name='my:a'><func:function name='my:b'><func:result select="1"/></func:function></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = false
+    ! xsltApplySequenceConstructor: failed to find extension function
+<func:function name='my:a'><xsl:param name='x'/><func:result select="dyn:evaluate('$x + 1')"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a(4)"/></o></xsl:template>
+  = <o>5</o>
+<func:function name='my:a'><func:result select="document('')/*/@version"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = <o/>
+<func:function name='my:a'><func:result select="generate-id(.) = generate-id(/r)"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = <o>true</o>
+<func:function name='my:a'><xsl:number value='5'/><func:result select="1"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template>
+  = false
+    ! {urn:my}a: cannot write to result tree while executing a function
+    ! Stack usage error
+    ! XPath evaluation returned no result.
+<xsl:stylesheet version='1.0' NS><func:function name='my:sq'><xsl:param name='n'/><func:result select="$n * $n"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:sq(7)"/></o></xsl:template></xsl:stylesheet>
+  = no stylesheet
+    ! element param only allowed within a template, variable or param
+<xsl:stylesheet version='1.0' NS><func:function name='my:a'><func:result select="1"/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template></xsl:stylesheet>
+  = false
+    ! {urn:my}a: cannot write to result tree while executing a function
+    ! Stack usage error
+    ! XPath evaluation returned no result.
+<xsl:stylesheet version='1.0' NS><func:function name='my:a'><b/></func:function><xsl:template match='/r'><o><xsl:value-of select="my:a()"/></o></xsl:template></xsl:stylesheet>
+  = false
+    ! {urn:my}a: cannot write to result tree while executing a function
+    ! Stack usage error
+    ! XPath evaluation returned no result.
