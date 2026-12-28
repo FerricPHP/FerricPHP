@@ -155,9 +155,10 @@ pub(super) struct Graph {
     /// entry more than nodes once the graph is built.
     starts: Vec<u32>,
     edges: Vec<u32>,
-    /// Object nodes by object handle (`NONE`: not in the graph). Handles
-    /// are dense and cannot be reused while the graph holds the objects;
-    /// this costs 4 bytes per handle instead of a hash entry per node.
+    /// The number + 1 of the object node with each handle (0: not in the
+    /// graph). Handles are dense and cannot be reused while the graph is
+    /// used; this costs 4 bytes a handle of the part of the store that the
+    /// graph reaches (zeroed memory takes no page before it is written).
     obj_index: Vec<u32>,
     /// The array and reference nodes whose number is in their block's
     /// `GC_INFO` ([`GC_NODE`]), which is cleared with the graph: those with
@@ -190,11 +191,49 @@ pub(super) struct Graph {
     immutable_seen: bool,
 }
 
-impl Drop for Graph {
-    /// Gives the nodes' `GC_INFO` back: the graph goes before anything it
-    /// is made of does.
+/// A handle of a node's block of its own (one word, where a `Value` is
+/// two).
+pub(super) struct Owned(Node);
+
+impl Owned {
+    fn new(n: Node) -> Owned {
+        match n.handle() {
+            Handle::Obj(o) => std::mem::forget(Obj::clone(&o)),
+            Handle::Arr(a) => std::mem::forget(ZArray::clone(&a)),
+            Handle::Ref(r) => std::mem::forget(PhpRef::clone(&r)),
+        }
+        Owned(n)
+    }
+
+    /// The block, by its kind.
+    #[inline]
+    pub fn handle(&self) -> Handle {
+        self.0.handle()
+    }
+}
+
+impl Drop for Owned {
     fn drop(&mut self) {
-        for &i in &self.numbered {
+        // The count taken in `new`.
+        match self.0.handle() {
+            Handle::Obj(o) => drop(ManuallyDrop::into_inner(o)),
+            Handle::Arr(a) => drop(ManuallyDrop::into_inner(a)),
+            Handle::Ref(r) => drop(ManuallyDrop::into_inner(r)),
+        }
+    }
+}
+
+impl Drop for Graph {
+    /// The graph goes before anything it is made of does.
+    fn drop(&mut self) {
+        self.clear_numbers();
+    }
+}
+
+impl Graph {
+    /// Gives the nodes' `GC_INFO` back.
+    fn clear_numbers(&mut self) {
+        for i in std::mem::take(&mut self.numbered) {
             match self.nodes[i as usize].handle() {
                 Handle::Arr(a) => a.set_gc_info(0),
                 Handle::Ref(r) => r.set_gc_info(0),
@@ -205,6 +244,20 @@ impl Drop for Graph {
 }
 
 impl Graph {
+    /// The empty graph of a pass over a store of `objects` handles. It has
+    /// room for that many nodes and some more: a vector that grows is
+    /// copied, pages that stay untouched cost nothing.
+    pub fn new(objects: usize) -> Graph {
+        let room = objects + objects / 8;
+        let mut g = Graph::default();
+        g.nodes.reserve_exact(room);
+        g.marks.reserve_exact(room);
+        g.starts.reserve_exact(room + 1);
+        g.edges.reserve_exact(room);
+        g.obj_index = vec![0; objects + 1];
+        g
+    }
+
     /// The number of nodes.
     pub fn len(&self) -> usize {
         self.nodes.len()
@@ -267,21 +320,14 @@ impl Graph {
         Some(i)
     }
 
-    /// Adds the `n` object roots, given by their blocks and handles in slot
+    /// Adds the object roots, given by their blocks and handles in slot
     /// order, to the empty graph: the root in slot `i` is node `i`. The
     /// buffer holds them weakly and the pass takes no handle of them, so
     /// all their references are the program's.
     ///
     /// # Safety
     /// The blocks are those of live objects of the VM's, each given once.
-    pub unsafe fn add_root_objs(
-        &mut self,
-        n: usize,
-        roots: impl Iterator<Item = (NonNull<()>, u32)>,
-    ) {
-        self.nodes.reserve(n);
-        self.marks.reserve(n);
-        self.starts.reserve(n + 1);
+    pub unsafe fn add_root_objs(&mut self, roots: impl Iterator<Item = (NonNull<()>, u32)>) {
         for (p, h) in roots {
             self.push_obj(p, h);
         }
@@ -310,15 +356,16 @@ impl Graph {
         if self.obj_index.len() <= h {
             self.grow_index(h);
         }
-        self.obj_index[h] = i;
+        self.obj_index[h] = i + 1;
         i
     }
 
-    /// Makes room in the object index for handle `h`.
+    /// Makes room in the object index for handle `h` (past the end of the
+    /// store: an object that an aborted shutdown left behind).
     #[cold]
     #[inline(never)]
     fn grow_index(&mut self, h: usize) {
-        self.obj_index.resize(h + 1, NONE);
+        self.obj_index.resize(h + 1, 0);
     }
 
     #[inline]
@@ -346,7 +393,7 @@ impl Graph {
         // collector knows about: leaves.
         let h = o.downcast_ref::<ObjectData>()?.handle.get();
         match self.obj_index.get(h as usize) {
-            Some(&i) if i != NONE => Some(i),
+            Some(&i) if i != 0 => Some(i - 1),
             _ => Some(self.push_obj(o.as_raw(), h)),
         }
     }
@@ -619,7 +666,7 @@ impl Graph {
     /// nodes.
     pub fn analyze(&mut self) -> usize {
         for c in &mut self.cond {
-            let node = |h| self.obj_index.get(h as usize).copied();
+            let node = |h| self.obj_index.get(h as usize)?.checked_sub(1);
             c.key = c.key_handle.and_then(node).unwrap_or(NONE);
         }
         // Nodes behind the sweep found live: what they hold is still to be
@@ -700,9 +747,20 @@ impl Graph {
         n
     }
 
+    /// Appends handles of the garbage nodes that `keep` names to `out`, in
+    /// node order.
+    pub fn own(&self, keep: impl Fn(usize, &Handle) -> bool, out: &mut Vec<Owned>) {
+        for (i, &n) in self.nodes.iter().enumerate() {
+            if !self.live(i) && keep(i, &n.handle()) {
+                out.push(Owned::new(n));
+            }
+        }
+    }
+
     /// Releases the edges and the object index once the analysis and the
     /// nested-data removal are done ([`Graph::children`] is empty
-    /// afterwards). The marks stay.
+    /// afterwards), so that what the free phase needs takes no more than
+    /// they did. The nodes and the marks stay.
     pub fn drop_edges(&mut self) {
         self.edges = Vec::new();
         self.starts = Vec::new();
@@ -732,14 +790,17 @@ impl Graph {
     ///
     /// Only the objects of it unless `all`: the arrays' places matter to
     /// the destructor phase alone.
-    pub fn white_order(&mut self, roots: &[u32], all: bool) -> Vec<u32> {
+    pub fn white_order<R>(&mut self, roots: impl Fn() -> R, all: bool) -> Vec<u32>
+    where
+        R: Iterator<Item = u32>,
+    {
         let nodes = u32::try_from(self.nodes.len()).unwrap_or(LEAF);
-        for &r in roots {
+        for r in roots() {
             self.marks[r as usize] |= ROOT;
         }
         let mut added = Vec::new();
         let mut stack: Vec<u32> = Vec::new();
-        for start in roots.iter().copied().chain(0..nodes) {
+        for start in roots().chain(0..nodes) {
             let mark = &mut self.marks[start as usize];
             if *mark & (LIVE | SEEN) != 0 {
                 continue;
