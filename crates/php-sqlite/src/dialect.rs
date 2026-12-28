@@ -626,6 +626,12 @@ pub(crate) fn preparing(conn: &Arc<tc::Connection>) -> Preparing {
     Preparing(PREPARING.with(|p| p.replace(Arc::as_ptr(conn) as usize)))
 }
 
+/// Says that the engine runs something for no connection of the application:
+/// also not for one with a statement under way.
+pub(crate) fn preparing_nothing() -> Preparing {
+    Preparing(PREPARING.with(|p| p.replace(0)))
+}
+
 impl Drop for Preparing {
     fn drop(&mut self) {
         PREPARING.with(|p| p.set(self.0));

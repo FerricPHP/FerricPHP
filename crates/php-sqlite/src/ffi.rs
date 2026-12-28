@@ -2372,23 +2372,29 @@ fn compacted(conn: &Arc<tc::Connection>, size: u32) -> Result<Vec<u8>, LimboErro
 }
 
 /// What the last connection `conn` to the file at `path` leaves there after
-/// `PRAGMA page_size` and `VACUUM`, if they asked for pages of another `size`.
-/// The log is empty.
-fn resized(conn: &Arc<tc::Connection>, path: &Path, size: u32) -> Option<disk::Exchange> {
+/// `PRAGMA page_size` and `VACUUM`, if they asked for pages of another size.
+/// The log is empty. There may be no PHP left that could run the callback of a
+/// collation: where an index needs one and the database was written to since
+/// the `VACUUM`, the file keeps its page size.
+fn resized(conn: &Arc<tc::Connection>, path: &Path, state: &FileState) -> Option<disk::Exchange> {
+    let size = state.next_page_size();
     if size == 0 {
         return None;
     }
     let old = std::fs::read(path).ok()?;
-    let new = compacted(conn, size).ok()?;
+    let new = match state.next_image(&old) {
+        Some(new) => new,
+        None => collations::without_callbacks(|| compacted(conn, size))?.ok()?,
+    };
     disk::Exchange::new(old, new, conn.get_sync_mode() != tc::SyncMode::Off)
 }
 
 /// Writes all pages of the database file `image` to the log of `conn`, which is
 /// in a write transaction, the last one with the commit. The schema cookie goes
 /// up as in `sqlite3RunVacuum()`: the tables have other root pages.
-fn write_image(conn: &Arc<tc::Connection>, mut image: Vec<u8>) -> Result<(), LimboError> {
+fn write_image(conn: &Arc<tc::Connection>, image: &mut [u8]) -> Result<(), LimboError> {
     let corrupt = || LimboError::Corrupt("the vacuumed image is no database".into());
-    let size = disk::page_size(&image).ok_or_else(corrupt)?;
+    let size = disk::page_size(image).ok_or_else(corrupt)?;
     let count = u32::try_from(image.len() / size).map_err(|_| corrupt())?;
     let mut cookie = conn.prepare("PRAGMA main.schema_version")?;
     let mut now = 0;
@@ -4569,7 +4575,7 @@ impl Connection {
                     }
                     checkpoint_truncate(&conn);
                     if let (Some(key), Some(o)) = (&self.file, &last) {
-                        exchange = resized(&conn, key, o.state.next_page_size());
+                        exchange = resized(&conn, key, &o.state);
                     }
                 }
                 let _ = conn.close();
@@ -5947,15 +5953,29 @@ impl Connection {
         // size a pragma set is for the last close ([`resized`]).
         let wanted = self.kept.borrow().get("page_size").copied();
         let wanted = wanted.and_then(|n| u32::try_from(n).ok()).unwrap_or(size);
-        let written = compacted(&conn, size).and_then(|image| write_image(&log, image));
+        let resizes = self.journal.get() != JOURNAL_WAL && wanted != size;
+        // The callbacks of collations can be called now, also where a prepared
+        // statement runs this.
+        let _preparing = dialect::preparing(&conn);
+        let new = (resizes && collations::any()).then(|| compacted(&conn, wanted));
+        let written = compacted(&conn, size).and_then(|mut image| {
+            // A collation this connection doesn't have: the indexes in the
+            // image are in the order of the bytes.
+            if let Some(name) = collations::missed() {
+                return Err(collations::unknown(&name));
+            }
+            write_image(&log, &mut image).map(|()| image)
+        });
         // Ends the transaction, and takes away frames without a commit.
         let ended = log.wal_insert_end(false);
-        written
-            .and(ended)
+        let image = written
+            .and_then(|image| ended.map(|()| image))
             .map_err(|e| self.error_in(e, b"VACUUM"))?;
         if self.journal.get() != JOURNAL_WAL {
+            let new = new.and_then(Result::ok);
+            let new = new.and_then(|new| disk::NextImage::new(new, image));
             self.state
-                .set_next_page_size(if wanted == size { 0 } else { wanted });
+                .set_next_page_size(if resizes { wanted } else { 0 }, new);
         }
         checkpoint_truncate(&conn);
         self.state.refresh_version();
@@ -7954,6 +7974,56 @@ mod tests {
 
     /// The process ends before each write in turn that gives the file pages of
     /// another size: the next one finds all rows, in the old pages or the new.
+    #[test]
+    fn an_index_with_a_collation_stays_in_order_when_the_page_size_changes() {
+        struct Lower;
+        impl CollationFunction for Lower {
+            fn compare(&self, a: &[u8], b: &[u8]) -> i32 {
+                a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()) as i32
+            }
+        }
+        let name = format!("page_size_collation_{}.db", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let open = || {
+            let name = path.to_string_lossy().into_owned();
+            let db = Connection::open(name.as_bytes(), 0x6).expect("open");
+            let made = db.create_collation(b"ci", Some(Box::new(Lower)));
+            assert_eq!(made, SQLITE_OK);
+            db
+        };
+        // What was written after the VACUUM isn't in the image made then, and
+        // no callback can be called at the end: the pages stay as they are.
+        for (sql, size, rows) in [
+            ("", 1024, "A b C d"),
+            ("pragma user_version = 0", 1024, "A b C d"),
+            (
+                "delete from t where a = 'b'; insert into t values('e'), ('B')",
+                4096,
+                "A B C d e",
+            ),
+        ] {
+            let _ = std::fs::remove_file(&path);
+            let db = open();
+            let made = "create table t(a collate ci unique);
+                insert into t values('b'), ('A'), ('C'), ('d'); pragma page_size = 1024; vacuum";
+            db.exec(made.as_bytes()).expect("vacuum");
+            db.exec(sql.as_bytes()).expect(sql);
+            db.close();
+            let file = std::fs::read(&path).expect("read");
+            assert_eq!(disk::page_size(&file), Some(size), "{sql}");
+            let db = open();
+            assert_eq!(rows_of(&db, "pragma integrity_check"), "ok", "{sql}");
+            assert_eq!(rows_of(&db, "select a from t order by a"), rows, "{sql}");
+            assert_eq!(
+                rows_of(&db, "select count(*) from t where a = 'B'"),
+                "1",
+                "{sql}"
+            );
+            db.close();
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn a_process_that_dies_while_the_page_size_changes() {
         let dir = std::env::temp_dir().join(format!("php_sqlite_resize_{}", std::process::id()));

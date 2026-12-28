@@ -1,0 +1,40 @@
+sqlite3 closed: goes on, ok, pages of 8192: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+sqlite3 closed: goes on, ok, pages of 8192: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+sqlite3 smaller: goes on, ok, pages of 512: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+sqlite3 smaller: goes on, ok, pages of 512: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+sqlite3 twice: goes on, ok, pages of 1024: A a1 b B2 c d X y Z 1 1 1 1 1 1 1 1
+sqlite3 twice: goes on, ok, pages of 1024: A a1 b B2 c d X y Z 1 1 1 1 1 1 1 1
+sqlite3 back: goes on, ok, pages of 4096: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+sqlite3 back: goes on, ok, pages of 4096: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+sqlite3 read since: goes on, ok, pages of 8192: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+sqlite3 read since: goes on, ok, pages of 8192: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+sqlite3 written since: goes on, ok: A a1 b B2 D x1 y Z 1 1 0 1 1 1 1 0
+sqlite3 written since: goes on, ok: A a1 b B2 D x1 y Z 1 1 0 1 1 1 1 0
+pdo closed: goes on, ok, pages of 8192: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+pdo closed: goes on, ok, pages of 8192: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+pdo smaller: goes on, ok, pages of 512: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+pdo smaller: goes on, ok, pages of 512: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+pdo twice: goes on, ok, pages of 1024: A a1 b B2 c d X y Z 1 1 1 1 1 1 1 1
+pdo twice: goes on, ok, pages of 1024: A a1 b B2 c d X y Z 1 1 1 1 1 1 1 1
+pdo back: goes on, ok, pages of 4096: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+pdo back: goes on, ok, pages of 4096: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+pdo read since: goes on, ok, pages of 8192: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+pdo read since: goes on, ok, pages of 8192: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+pdo written since: goes on, ok: A a1 b B2 D x1 y Z 1 1 0 1 1 1 1 0
+pdo written since: goes on, ok: A a1 b B2 D x1 y Z 1 1 0 1 1 1 1 0
+query: ok ok, pages of 4096: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+prepare: ok ok, pages of 4096: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+SQLite3: ok ok, pages of 4096: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+query: ok ok, pages of 8192: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+prepare: ok ok, pages of 8192: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+SQLite3: ok ok, pages of 8192: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+two: 8
+ok, pages of 8192: A a1 b B2 c X y Z 1 1 1 1 1 1 1 1
+two: 8
+ok: A a1 b B2 c D X y Z 1 1 1 1 1 1 1 1
+false no such collation sequence: ci
+10
+ok: A a1 b B2 c D E0 X y Z 1 1 1 1 1 1 1 1
+false no such collation sequence: ci
+11
+ok: A a1 b B2 c D E0 E1 X y Z 1 1 1 1 1 1 1 1
