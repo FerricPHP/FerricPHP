@@ -149,21 +149,19 @@ struct RootBuffer {
     current: bool,
     slots: Vec<Option<Root>>,
     /// The unused list (`GC_G(unused)`): freed slots, the last freed on top.
-    unused: Vec<usize>,
+    unused: Vec<u32>,
     /// Used slots (`GC_G(num_roots)`).
     num_roots: usize,
     /// Slot + 1 of the buffered object with each handle (0: none).
     by_handle: Vec<u32>,
 }
 
-/// A buffered object.
+/// A buffered object (two words: php-src's entry is one, the block itself
+/// having the slot that [`RootBuffer::by_handle`] keeps here).
 struct Root {
     weak: php_runtime::ObjWeak,
     /// Its handle (0 for a garbage placeholder: handles start at 1).
     handle: u32,
-    /// Its data, for the [`oflags::GC_ROOTED`] mark (null for a
-    /// placeholder): read only while `weak` says the object is alive.
-    data: *const ObjectData,
     /// Its position in php-src's single buffer
     /// (`php_runtime::ref_roots::alloc_position`).
     pos: u32,
@@ -173,16 +171,22 @@ impl Root {
     /// Sets or clears the [`oflags::GC_ROOTED`] mark of the entry's object,
     /// if it is alive (without taking a handle of it).
     fn set_rooted(&self, on: bool) {
-        if self.data.is_null() || self.weak.strong_count() == 0 {
+        // (A placeholder's weak handle is one of no object.)
+        if self.weak.strong_count() == 0 {
             return;
         }
-        // SAFETY: `data` points into the allocation `weak` keeps (it was
-        // taken from the object's handle when the entry was made, and a
-        // block reused for a new object keeps its data in place); a
-        // strong count above zero means the object, so its data, is alive;
-        // the collector runs on the object's thread only, and `flags` is
-        // a `Cell`.
-        let d = unsafe { &*self.data };
+        // SAFETY: a handle is the block's address (`repr(transparent)`); a
+        // strong count above zero means that the object is alive, and
+        // nothing releases it here (`flags` is a `Cell`, and the collector
+        // runs on the object's thread only). The copy is never dropped, so
+        // it gives no count back.
+        let o = unsafe {
+            std::mem::transmute::<std::ptr::NonNull<()>, std::mem::ManuallyDrop<Obj>>(
+                self.weak.as_raw(),
+            )
+        };
+        // SAFETY: only the VM's own objects are buffered.
+        let d = unsafe { crate::object::data_unchecked(&o) };
         set_rooted(d, on);
     }
 }
@@ -348,6 +352,7 @@ impl RootBuffer {
     #[inline]
     fn fetch(&mut self) -> usize {
         while let Some(i) = self.unused.pop() {
+            let i = i as usize;
             if matches!(self.slots.get(i), Some(None)) {
                 return i;
             }
@@ -379,7 +384,6 @@ impl RootBuffer {
             *slot = Some(Root {
                 weak: o.downgrade(),
                 handle,
-                data: std::ptr::from_ref(d),
                 pos: php_runtime::ref_roots::alloc_position(),
             });
         }
@@ -400,7 +404,6 @@ impl RootBuffer {
         self.slots[i] = Some(Root {
             weak: empty,
             handle: 0,
-            data: std::ptr::null(),
             pos: php_runtime::ref_roots::alloc_position(),
         });
         self.num_roots += 1;
@@ -419,7 +422,7 @@ impl RootBuffer {
         php_runtime::ref_roots::release_position(r.pos);
         self.clear_index(handle, i);
         self.slots[i] = None;
-        push_persistent(&mut self.unused, i);
+        push_persistent(&mut self.unused, slot_number(i));
         self.num_roots = self.num_roots.saturating_sub(1);
     }
 
@@ -438,7 +441,7 @@ impl RootBuffer {
     fn remove(&mut self, addr: usize, handle: u32) -> bool {
         match self.take_slot(addr, handle) {
             Some(i) => {
-                push_persistent(&mut self.unused, i);
+                push_persistent(&mut self.unused, slot_number(i));
                 true
             }
             None => false,
@@ -1295,7 +1298,14 @@ fn takes_root(d: &ObjectData) -> bool {
 #[inline(always)]
 #[allow(clippy::inline_always, clippy::cast_possible_truncation)]
 fn slot_info(i: usize) -> u32 {
-    i as u32 + 1
+    slot_number(i) + 1
+}
+
+/// Slot `i` as the unused list has it.
+#[inline(always)]
+#[allow(clippy::inline_always, clippy::cast_possible_truncation)]
+fn slot_number(i: usize) -> u32 {
+    i as u32
 }
 
 /// Marks `d` as [`RootBuffer::insert_new_with_data`] and
@@ -1317,6 +1327,7 @@ fn root_reusing(s: &mut GcState, o: &Obj, d: &ObjectData) -> bool {
     let Some(&i) = s.roots.unused.last() else {
         return false;
     };
+    let i = i as usize;
     if !takes_root(d) {
         return false;
     }
@@ -1336,7 +1347,6 @@ fn root_reusing(s: &mut GcState, o: &Obj, d: &ObjectData) -> bool {
     std::mem::forget(slot.replace(Root {
         weak: o.downgrade(),
         handle,
-        data: std::ptr::from_ref(d),
         pos,
     }));
     mark_root(d);
@@ -1385,7 +1395,6 @@ fn root_in_new_slot(s: &mut GcState, o: &Obj, d: &ObjectData) -> bool {
     s.roots.slots.push(Some(Root {
         weak: o.downgrade(),
         handle,
-        data: std::ptr::from_ref(d),
         pos: ref_roots::alloc_ready_position(),
     }));
     mark_root(d);
@@ -1514,7 +1523,7 @@ fn forget_quick(s: &mut GcState, addr: usize, handle: u32) -> Option<u32> {
     // (Its count is given back: there is nothing to drop.)
     std::mem::forget(slot.take());
     *e = 0;
-    b.unused.push(i);
+    b.unused.push(slot_number(i));
     b.num_roots -= 1;
     Some(pos)
 }
