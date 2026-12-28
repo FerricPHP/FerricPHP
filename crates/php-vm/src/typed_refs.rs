@@ -826,6 +826,26 @@ impl Vm {
         self.verify_prop_assignable_by_ref_ex(pi, v, false, Some(true))
     }
 
+    /// Whether `r` cannot be property `pi` because its value, which `pi` would
+    /// coerce, has another type by one of the properties that hold it: what
+    /// `zend_throw_ref_type_error_type()` reports, with an exception pending
+    /// too.
+    pub(crate) fn sources_refuse_strict(
+        &mut self,
+        pi: &Rc<PropInfo>,
+        r: &PhpRef,
+    ) -> VmResult<bool> {
+        let target = SourceProp {
+            prop: pi.clone(),
+            decl: self.find_class_named(&pi.class),
+        };
+        let val = r.get();
+        Ok(
+            self.type_assignable(&target, &val, true) == Assignable::Coerce
+                && self.weak_coerced(&target, &val)?.is_some(),
+        )
+    }
+
     /// The value returned by `__get()` for an unset typed property
     /// (`zend_std_read_property`, `ZEND_VERIFY_PROP_ASSIGNABLE_BY_REF_CONTEXT_MAGIC_GET`):
     /// must be compatible with the property type (and is coerced to it).

@@ -1,0 +1,289 @@
+== \000 in Few
+[8] Illegal member variable name
+[2] unserialize(): Error at offset 21 of 26 bytes
+  bool
+== \000 in Any
+[8] Illegal member variable name
+[2] unserialize(): Error at offset 21 of 26 bytes
+  bool
+== \000 in None
+[8] Illegal member variable name
+[8192] Creation of dynamic property None::$ is deprecated
+  \000 => 7
+  None
+== \000 in stdClass
+  \000 => 7
+  stdClass
+== \000\000 in Few
+[8] Illegal member variable name
+[2] unserialize(): Error at offset 22 of 27 bytes
+  bool
+== \000\000 in Any
+[8] Illegal member variable name
+[2] unserialize(): Error at offset 22 of 27 bytes
+  bool
+== \000\000 in None
+[8] Illegal member variable name
+[8192] Creation of dynamic property None::$ is deprecated
+  \000\000 => 7
+  None
+== \000\000 in stdClass
+  \000\000 => 7
+  stdClass
+== \000\000a in Few
+[8] Illegal member variable name
+[2] unserialize(): Error at offset 23 of 28 bytes
+  bool
+== \000\000a in Any
+[8] Illegal member variable name
+[2] unserialize(): Error at offset 23 of 28 bytes
+  bool
+== \000\000a in None
+[8] Illegal member variable name
+[8192] Creation of dynamic property None::$ is deprecated
+  \000\000a => 7
+  None
+== \000\000a in stdClass
+  \000\000a => 7
+  stdClass
+== \000a in Few
+[8] Illegal member variable name
+[2] unserialize(): Error at offset 22 of 27 bytes
+  bool
+== \000a in Any
+[8] Illegal member variable name
+[2] unserialize(): Error at offset 22 of 27 bytes
+  bool
+== \000a in None
+[8] Illegal member variable name
+[8192] Creation of dynamic property None::$ is deprecated
+  \000a => 7
+  None
+== \000a in stdClass
+  \000a => 7
+  stdClass
+== \000ab in Few
+[8] Corrupt member variable name
+[2] unserialize(): Error at offset 23 of 28 bytes
+  bool
+== \000ab in Any
+[8] Corrupt member variable name
+[2] unserialize(): Error at offset 23 of 28 bytes
+  bool
+== \000ab in None
+[8] Corrupt member variable name
+[8192] Creation of dynamic property None::$ is deprecated
+  \000ab => 7
+  None
+== \000ab in stdClass
+  \000ab => 7
+  stdClass
+== \000Few\000p in Few
+  a => 1
+  \000Few\000p => 7
+  Few
+== \000Few\000p in Any
+  a => 1
+  \000Few\000p => 7
+  Any
+== \000Few\000p in None
+[8192] Creation of dynamic property None::$p is deprecated
+  \000Few\000p => 7
+  None
+== \000Few\000p in stdClass
+  \000Few\000p => 7
+  stdClass
+== \000Few\000 in Few
+[8] Corrupt member variable name
+[2] unserialize(): Error at offset 25 of 30 bytes
+  bool
+== \000Few\000 in Any
+[8] Corrupt member variable name
+[2] unserialize(): Error at offset 25 of 30 bytes
+  bool
+== \000Few\000 in None
+[8] Corrupt member variable name
+[8192] Creation of dynamic property None::$ is deprecated
+  \000Few\000 => 7
+  None
+== \000Few\000 in stdClass
+  \000Few\000 => 7
+  stdClass
+== \000X\000y in Few
+[8192] Creation of dynamic property Few::$y is deprecated
+  a => 1
+  \000Few\000p => 2
+  \000X\000y => 7
+  Few
+== \000X\000y in Any
+  a => 1
+  \000X\000y => 7
+  Any
+== \000X\000y in None
+[8192] Creation of dynamic property None::$y is deprecated
+  \000X\000y => 7
+  None
+== \000X\000y in stdClass
+  \000X\000y => 7
+  stdClass
+== \000*\000 in Few
+[8] Corrupt member variable name
+[2] unserialize(): Error at offset 23 of 28 bytes
+  bool
+== \000*\000 in Any
+[8] Corrupt member variable name
+[2] unserialize(): Error at offset 23 of 28 bytes
+  bool
+== \000*\000 in None
+[8] Corrupt member variable name
+[8192] Creation of dynamic property None::$ is deprecated
+  \000*\000 => 7
+  None
+== \000*\000 in stdClass
+  \000*\000 => 7
+  stdClass
+== \000*\000a in Few
+  a => 7
+  \000Few\000p => 2
+  Few
+== \000*\000a in Any
+  a => 7
+  Any
+== \000*\000a in None
+[8192] Creation of dynamic property None::$a is deprecated
+  \000*\000a => 7
+  None
+== \000*\000a in stdClass
+  \000*\000a => 7
+  stdClass
+== x\000y in Few
+[8192] Creation of dynamic property Few::$x is deprecated
+  a => 1
+  \000Few\000p => 2
+  x\000y => 7
+  Few
+== x\000y in Any
+  a => 1
+  x\000y => 7
+  Any
+== x\000y in None
+[8192] Creation of dynamic property None::$x is deprecated
+  x\000y => 7
+  None
+== x\000y in stdClass
+  x\000y => 7
+  stdClass
+== \000X\000y\000z in Few
+[8192] Creation of dynamic property Few::$z is deprecated
+  a => 1
+  \000Few\000p => 2
+  \000X\000y\000z => 7
+  Few
+== \000X\000y\000z in Any
+  a => 1
+  \000X\000y\000z => 7
+  Any
+== \000X\000y\000z in None
+[8192] Creation of dynamic property None::$z is deprecated
+  \000X\000y\000z => 7
+  None
+== \000X\000y\000z in stdClass
+  \000X\000y\000z => 7
+  stdClass
+==  in Few
+[8192] Creation of dynamic property Few::$ is deprecated
+  a => 1
+  \000Few\000p => 2
+   => 7
+  Few
+==  in Any
+  a => 1
+   => 7
+  Any
+==  in None
+[8192] Creation of dynamic property None::$ is deprecated
+   => 7
+  None
+==  in stdClass
+   => 7
+  stdClass
+== S, then nothing
+[8192] unserialize(): Unserializing the 'S' format is deprecated
+Exception: unserialize(): Unserializing the 'S' format is deprecated
+== S, then another
+[8192] unserialize(): Unserializing the 'S' format is deprecated
+Exception: unserialize(): Unserializing the 'S' format is deprecated
+== S, then too large a number
+[8192] unserialize(): Unserializing the 'S' format is deprecated
+Exception: unserialize(): Unserializing the 'S' format is deprecated
+== S, then an object
+[8192] unserialize(): Unserializing the 'S' format is deprecated
+Exception: unserialize(): Unserializing the 'S' format is deprecated
+== S, then an unknown class
+[8192] unserialize(): Unserializing the 'S' format is deprecated
+Exception: unserialize(): Unserializing the 'S' format is deprecated
+== S, then a deprecated property
+[8192] unserialize(): Unserializing the 'S' format is deprecated
+Exception: unserialize(): Unserializing the 'S' format is deprecated
+== S, then an object with data
+[8192] unserialize(): Unserializing the 'S' format is deprecated
+Exception: unserialize(): Unserializing the 'S' format is deprecated
+== S, then a method to call
+[8192] unserialize(): Unserializing the 'S' format is deprecated
+Exception: unserialize(): Unserializing the 'S' format is deprecated
+== S, then a type error
+[8192] unserialize(): Unserializing the 'S' format is deprecated
+Exception: unserialize(): Unserializing the 'S' format is deprecated
+== S, then an enum without a colon
+[8192] unserialize(): Unserializing the 'S' format is deprecated
+Exception: unserialize(): Unserializing the 'S' format is deprecated
+== S, then a broken text
+[8192] unserialize(): Unserializing the 'S' format is deprecated
+Exception: unserialize(): Unserializing the 'S' format is deprecated
+== S, then more text
+[8192] unserialize(): Unserializing the 'S' format is deprecated
+Exception: unserialize(): Unserializing the 'S' format is deprecated
+-- a handler throws, then the text names classes nobody has
+an object
+  unserialize(): Unserializing the 'S' format is deprecated
+  ErrorException: thrown
+an object, asked before
+load Nobody
+  asked for Nobody
+  unserialize(): Unserializing the 'S' format is deprecated
+  ErrorException: thrown
+an own format
+  unserialize(): Unserializing the 'S' format is deprecated
+  ErrorException: thrown
+an own format, asked before
+load Nobody
+  asked for Nobody
+  Class __PHP_Incomplete_Class has no unserializer
+  ErrorException: thrown
+a case
+  unserialize(): Unserializing the 'S' format is deprecated
+  ErrorException: thrown
+a case, asked before
+load Nobody
+  asked for Nobody
+  unserialize(): Class 'Nobody' not found
+  ErrorException: thrown
+one a loader has
+  unserialize(): Unserializing the 'S' format is deprecated
+  ErrorException: thrown
+one a loader has, asked before
+load Late
+  asked for Late
+  unserialize(): Unserializing the 'S' format is deprecated
+  ErrorException: thrown
+with a callback
+  unserialize(): Unserializing the 'S' format is deprecated
+  ErrorException: thrown
+the callback, then another
+load Nobody
+  asked for Nobody
+  callback for Nobody
+load Nobody
+  asked for Nobody
+  unserialize(): Function nobody_else() hasn't defined the class it was called for
+  ErrorException: thrown
