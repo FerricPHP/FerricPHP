@@ -1,0 +1,56 @@
+== a stream in its own method, 0011
+wr://a bool(false)
+wr://a bool(false)
+string(4) "data"
+wr://b bool(false)
+wr://b bool(false)
+string(4) "data"
+released wr://a
+released wr://b
+== filters, 0011
+p bool(true)
+q bool(true)
+abcpdef
+abcqdef
+== a stream in its own method, 0101
+wr://a bool(false)
+wr://b bool(false)
+wr://a bool(false)
+string(4) "data"
+wr://b bool(false)
+string(4) "data"
+released wr://a
+released wr://b
+== filters, 0101
+p bool(true)
+q bool(true)
+abcpdef
+abcqdef
+== a stream in its own method, 1010
+wr://b bool(false)
+wr://a bool(false)
+wr://b bool(false)
+string(4) "data"
+wr://a bool(false)
+string(4) "data"
+released wr://a
+released wr://b
+== filters, 1010
+q bool(true)
+p bool(true)
+abcpdef
+abcqdef
+== a stream in its own method, 1100
+wr://b bool(false)
+wr://b bool(false)
+string(4) "data"
+wr://a bool(false)
+wr://a bool(false)
+string(4) "data"
+released wr://a
+released wr://b
+== filters, 1100
+q bool(true)
+p bool(true)
+abcpdef
+abcqdef
