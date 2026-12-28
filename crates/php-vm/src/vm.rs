@@ -4746,6 +4746,10 @@ impl<T> std::ops::DerefMut for Versioned<T> {
 /// ops it runs above.
 pub(crate) type AttributeSite = (usize, ZStr, u32, *mut crate::vm_stack::ExecuteData);
 
+/// [`Vm::icall_mirror`]: the argument slots, their count, and the function
+/// (null: none waits for its converted arguments).
+pub(crate) type IcallMirror = (*mut Value, usize, *const crate::func::Builtin);
+
 /// [`Vm::zend_bare_icall`]: a frameless call's fallback to its handler,
 /// running without a frame of its own.
 #[derive(Clone, Copy, Debug)]
@@ -4851,7 +4855,7 @@ pub struct Vm {
     /// their count: the builtin protocol writes its arguments there once
     /// coerced (C's ZPP converts them in the frame), so a backtrace reads
     /// what the handler reads ([`Vm::mirror_icall_args`]).
-    pub(crate) icall_mirror: (*mut Value, usize, *const crate::func::Builtin),
+    pub(crate) icall_mirror: IcallMirror,
     /// A frameless call running bare (`ZEND_FRAMELESS_ICALL_*`: no frame of
     /// its own, as C runs it), for `get_active_function_name()` and its
     /// arguments in an error's origin ([`Vm::running_bare_icall`]).

@@ -137,6 +137,9 @@ pub struct FiberData {
 struct ZendState {
     /// [`Vm::gc_aliases`] of the suspended fiber's native code.
     aliases: Vec<usize>,
+    /// [`Vm::icall_mirror`] of the call whose argument was being converted
+    /// when the fiber suspended.
+    icall_mirror: crate::vm::IcallMirror,
     current_execute_data: *mut crate::vm_stack::ExecuteData,
     bridges: Vec<(usize, *mut crate::vm_stack::ExecuteData)>,
     old_base: usize,
@@ -629,6 +632,10 @@ impl Vm {
         let resumer_ced = self.current_execute_data;
         let resumer_bridges = self.zend_bridges.len();
         let resumer_aliases = self.gc_aliases.len();
+        let resumer_mirror = std::mem::replace(
+            &mut self.icall_mirror,
+            (std::ptr::null_mut(), 0, std::ptr::null()),
+        );
         let resumer_old_base = self.zend_old_base;
         // `fiber->stack_bottom->prev_execute_data = EG(current_execute_data)`:
         // the fiber's frames start from its bottom frame, linked to this
@@ -671,6 +678,7 @@ impl Vm {
             self.current_execute_data = z.current_execute_data;
             self.zend_bridges.extend(z.bridges);
             self.gc_aliases.extend(z.aliases);
+            self.icall_mirror = z.icall_mirror;
             self.zend_old_base = z.old_base;
             fiber_icall = z.bare_icall;
         } else if let Some(b) = bottom {
@@ -698,6 +706,7 @@ impl Vm {
             aliases: self
                 .gc_aliases
                 .split_off(resumer_aliases.min(self.gc_aliases.len())),
+            icall_mirror: std::mem::replace(&mut self.icall_mirror, resumer_mirror),
             old_base: std::mem::replace(&mut self.zend_old_base, resumer_old_base),
             bare_icall: std::mem::replace(&mut self.zend_bare_icall, resumer_icall),
         };

@@ -43,3 +43,10 @@ fn classes_linked_at_a_time_report_their_own_errors() {
 fn xml_parsers_suspended_by_the_entity_loader() {
     compare("xml");
 }
+
+/// The arguments a backtrace shows are the converted ones, whatever the
+/// conversion called.
+#[test]
+fn a_backtrace_shows_converted_arguments() {
+    compare("arguments");
+}
