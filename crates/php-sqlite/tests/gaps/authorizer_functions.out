@@ -1,0 +1,62 @@
+-- SQLite3
+SELECT CAST(b AS TEXT), CAST(a AS BLOB), CAST(n AS varchar(3)) FROM t
+   => 79,78,31
+SELECT a || CAST(b AS TEXT) || 'x' FROM t WHERE a || b = 'xy'
+   => 787978
+SELECT DISTINCT a COLLATE ci FROM t
+   => 78
+SELECT count(DISTINCT a COLLATE ci) FROM t
+  count => 31
+SELECT hex(CAST(b AS TEXT)), mine(a || b), group_concat(CAST(b AS TEXT)) FROM t
+  hex mine group_concat => 3739,7879,792ce9
+UPDATE t SET a = CAST(b AS TEXT) || a WHERE n = 5
+   => false
+DELETE FROM t WHERE CAST(b AS TEXT) || a = 'z'
+   => false
+SELECT body FROM f WHERE f MATCH 'one'
+  match => 6f6e652074776f
+SELECT snippet(f, 0, '<', '>', '...', 5), highlight(f, 0, '<', '>'), bm25(f) < 0 FROM f WHERE f MATCH 'one'
+  snippet highlight bm25 match => 3c6f6e653e2074776f,3c6f6e653e2074776f,31
+SELECT snippet(f4) FROM f4 WHERE body MATCH 'one'
+  snippet match => 3c623e6f6e653c2f623e2074776f
+SELECT 1 FROM t WHERE a LIKE 'x' AND a GLOB 'x'
+  like glob => 31
+SELECT upper(a || '-' || CAST(b AS TEXT)) FROM t
+  upper => 582d59
+SELECT lower(a || b) FROM t
+  lower => "not authorized to use function: lower"
+SELECT body FROM f WHERE f MATCH 'one'
+  match => 6f6e652074776f
+SELECT highlight(f, 0, '<', '>') FROM f WHERE f MATCH 'one'
+  highlight => "not authorized to use function: highlight"
+-- Pdo
+SELECT CAST(b AS TEXT), CAST(a AS BLOB), CAST(n AS varchar(3)) FROM t
+   => 79,78,31
+SELECT a || CAST(b AS TEXT) || 'x' FROM t WHERE a || b = 'xy'
+   => 787978
+SELECT DISTINCT a COLLATE ci FROM t
+   => 78
+SELECT count(DISTINCT a COLLATE ci) FROM t
+  count => 31
+SELECT hex(CAST(b AS TEXT)), mine(a || b), group_concat(CAST(b AS TEXT)) FROM t
+  hex mine group_concat => 3739,7879,792ce9
+UPDATE t SET a = CAST(b AS TEXT) || a WHERE n = 5
+   => false
+DELETE FROM t WHERE CAST(b AS TEXT) || a = 'z'
+   => false
+SELECT body FROM f WHERE f MATCH 'one'
+  match => 6f6e652074776f
+SELECT snippet(f, 0, '<', '>', '...', 5), highlight(f, 0, '<', '>'), bm25(f) < 0 FROM f WHERE f MATCH 'one'
+  snippet highlight bm25 match => 3c6f6e653e2074776f,3c6f6e653e2074776f,31
+SELECT snippet(f4) FROM f4 WHERE body MATCH 'one'
+  snippet match => 3c623e6f6e653c2f623e2074776f
+SELECT 1 FROM t WHERE a LIKE 'x' AND a GLOB 'x'
+  like glob => 31
+SELECT upper(a || '-' || CAST(b AS TEXT)) FROM t
+  upper => 582d59
+SELECT lower(a || b) FROM t
+  lower => "SQLSTATE[HY000]: General error: 1 not authorized to use function: lower"
+SELECT body FROM f WHERE f MATCH 'one'
+  match => 6f6e652074776f
+SELECT highlight(f, 0, '<', '>') FROM f WHERE f MATCH 'one'
+  highlight => "SQLSTATE[HY000]: General error: 1 not authorized to use function: highlight"
