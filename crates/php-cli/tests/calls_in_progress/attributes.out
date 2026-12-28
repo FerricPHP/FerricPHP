@@ -1,0 +1,131 @@
+== without a fiber
+in a callback of the constructor 1, line 5
+  {closure} -
+  trigger_error 5
+  {closure} -
+  array_map 5
+  __construct 10
+  newInstance 24
+in the constructor 1, line 7
+  {closure} -
+  trigger_error 7
+  __construct 10
+  newInstance 24
+== fibers end 01
+in a callback of the constructor 1, line 5
+  {closure} -
+  trigger_error 5
+  {closure} -
+  array_map 5
+  __construct 10
+  newInstance 25
+  {closure} -
+  start 29
+in a callback of the constructor 2, line 5
+  {closure} -
+  trigger_error 5
+  {closure} -
+  array_map 5
+  __construct 12
+  newInstance 25
+  {closure} -
+  start 29
+main, line 30
+  {closure} -
+  trigger_error 30
+in array_map(), line 31
+  {closure} -
+  trigger_error 31
+  {closure} -
+  array_map 31
+Undefined variable $undefined, line 32
+  {closure} 32
+in __get(foo), line 16
+  {closure} -
+  trigger_error 16
+  __get 32
+1in __toString(), line 15
+  {closure} -
+  trigger_error 15
+  __toString 32
+xin __toString(), line 15
+  {closure} -
+  trigger_error 15
+  __toString 32
+1
+in the constructor 1, line 7
+  {closure} -
+  trigger_error 7
+  __construct 10
+  newInstance 25
+  {closure} -
+  resume 33
+in the constructor 2, line 7
+  {closure} -
+  trigger_error 7
+  __construct 12
+  newInstance 25
+  {closure} -
+  resume 33
+after, line 34
+  {closure} -
+  trigger_error 34
+== fibers end 10
+in a callback of the constructor 1, line 5
+  {closure} -
+  trigger_error 5
+  {closure} -
+  array_map 5
+  __construct 10
+  newInstance 25
+  {closure} -
+  start 29
+in a callback of the constructor 2, line 5
+  {closure} -
+  trigger_error 5
+  {closure} -
+  array_map 5
+  __construct 12
+  newInstance 25
+  {closure} -
+  start 29
+main, line 30
+  {closure} -
+  trigger_error 30
+in array_map(), line 31
+  {closure} -
+  trigger_error 31
+  {closure} -
+  array_map 31
+Undefined variable $undefined, line 32
+  {closure} 32
+in __get(foo), line 16
+  {closure} -
+  trigger_error 16
+  __get 32
+1in __toString(), line 15
+  {closure} -
+  trigger_error 15
+  __toString 32
+xin __toString(), line 15
+  {closure} -
+  trigger_error 15
+  __toString 32
+1
+in the constructor 2, line 7
+  {closure} -
+  trigger_error 7
+  __construct 12
+  newInstance 25
+  {closure} -
+  resume 33
+in the constructor 1, line 7
+  {closure} -
+  trigger_error 7
+  __construct 10
+  newInstance 25
+  {closure} -
+  resume 33
+after, line 34
+  {closure} -
+  trigger_error 34
