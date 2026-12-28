@@ -4089,148 +4089,24 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
     // document() — loads an external document (first argument) and returns
     // its root node-set.
     //
-    // UPSTREAM-PARITY (functions.c xsltDocumentFunction): a NODE-SET argument
-    // resolves document() against each node's string value; an EMPTY node-set
-    // yields an empty node-set and must not fall back to `document('')` (the
-    // stylesheet itself). Treating an empty node-set's string value as `''`
-    // made RNG2Schtrn's `$schemas | document(<no-includes>)` pull the
-    // stylesheet into `$schemas`.
-    /// Load one `document()` URI target (the string form of the argument).
-    unsafe fn xslt_document_load(
-        tctxt: *mut _xsltTransformContext,
-        value: &str,
-    ) -> Result<XPathValue, String> {
-        // UPSTREAM-PARITY (functions.c xsltDocumentFunction): `document('')`
-        // resolves through `xmlBuildURI("", base)` to the stylesheet's own URL,
-        // so upstream's `xsltLoadDocument` security check runs against that
-        // URL BEFORE the "stylesheet's doc itself" fallback selects it. The
-        // read_file/read_network denial that lxml's XSLTAccessControl tests
-        // exercise must therefore fire here too.
-        if value.is_empty() {
-            unsafe {
-                let style = (*tctxt).style;
-                if !style.is_null() && !(*style).doc.is_null() {
-                    let url = (*(*style).doc).URL;
-                    if !url.is_null() && !(*tctxt).sec.is_null() {
-                        let allowed = crate::libxml2::abi::exports_xslt_util::xsltCheckRead(
-                            (*tctxt).sec,
-                            tctxt,
-                            url,
-                        );
-                        if allowed == 0 {
-                            let mut m: Vec<u8> = Vec::new();
-                            m.extend_from_slice(b"xsltLoadDocument: read rights for ");
-                            m.extend_from_slice(core::ffi::CStr::from_ptr(url.cast()).to_bytes());
-                            m.extend_from_slice(b" denied\n");
-                            m.push(0);
-                            crate::libxml2::xslt::errors::xsltTransformError(
-                                tctxt,
-                                ptr::null_mut(),
-                                ptr::null_mut(),
-                                m.as_ptr() as *const c_char,
-                            );
-                            return Ok(XPathValue::NodeSet(NodeSet::new()));
-                        }
-                    }
-                    let mut ns = NodeSet::new();
-                    ns.push((*style).doc as *mut _xmlNode);
-                    return Ok(XPathValue::NodeSet(ns));
-                }
-            }
-            return Ok(XPathValue::NodeSet(NodeSet::new()));
-        }
-        unsafe {
-            // UPSTREAM-PARITY (functions.c xsltDocumentFunction): the URI is
-            // resolved against the current instruction's document (the
-            // stylesheet) with xmlBuildURI, then loaded through the
-            // transform's document loader (xsltLoadDocument), which invokes
-            // the registered xsltDocLoaderFunc — lxml's loader records
-            // resolver failures so XSLTApplyError("Cannot resolve URI ...")
-            // surfaces after the run, exactly like the oracle.
-            let mut base: *mut xmlChar = ptr::null_mut();
-            let inst = (*tctxt).inst;
-            if !inst.is_null() {
-                base = crate::libxml2::abi::exports_tree::xmlNodeGetBase((*inst).doc, inst);
-            } else if !(*tctxt).style.is_null() && !(*(*tctxt).style).doc.is_null() {
-                base = crate::libxml2::abi::exports_tree::xmlNodeGetBase(
-                    (*(*tctxt).style).doc,
-                    (*(*tctxt).style).doc as *mut _xmlNode,
-                );
-            }
-            let value_c = crate::libxml2::xml::string::bytes_to_xmlstr(value.as_bytes());
-            let resolved = crate::libxml2::abi::exports_uri::xmlBuildURI(
-                value_c as *const c_char,
-                base as *const c_char,
-            );
-            if !base.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl(base as *mut c_void);
-            }
-            if !value_c.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl(value_c as *mut c_void);
-            }
-            let load_uri: Vec<u8> = if resolved.is_null() {
-                value.as_bytes().to_vec()
-            } else {
-                core::ffi::CStr::from_ptr(resolved.cast()).to_bytes().to_vec()
-            };
-            if !resolved.is_null() {
-                crate::libxml2::abi::allocator::xmlFreeImpl(resolved as *mut c_void);
-            }
-            let mut load_c = load_uri;
-            load_c.push(0);
-            let doc = crate::libxml2::xslt::documents::xsltLoadDocument(
-                tctxt,
-                load_c.as_ptr() as *const xmlChar,
-            );
-            if doc.is_null() {
-                // UPSTREAM-PARITY: a failed load selects the stylesheet doc
-                // only for the special URIs (handled by the load failure
-                // fallback in xsltDocumentFunctionLoadDocument); otherwise an
-                // empty node-set is pushed and the transform continues — the
-                // loader's recorded exception surfaces at the end.
-                return Ok(XPathValue::NodeSet(NodeSet::new()));
-            }
-            // The node-set contains the DOCUMENT node (upstream pushes
-            // xmlXPathNewNodeSet((xmlNodePtr) doc)); child steps like
-            // document('x')/r/v navigate from it.
-            let mut ns = NodeSet::new();
-            ns.push(doc as *mut _xmlNode);
-            Ok(XPathValue::NodeSet(ns))
-        }
-    }
-
+    // document() (functions.c xsltDocumentFunction), through the parser
+    // context it takes its arguments from.
     internal.register_function("document", |ctx, args| {
-        let arg = match args.first() {
-            Some(v) => v.clone(),
-            None => return Err("document() requires an argument".to_string()),
-        };
         let tctxt = ctx.func_lookup_data as *mut _xsltTransformContext;
         if tctxt.is_null() {
             return Ok(XPathValue::NodeSet(NodeSet::new()));
         }
-        // A node-set argument contributes one URI per node (each node's string
-        // value). An EMPTY node-set contributes NONE — the result is the empty
-        // node-set, never document('').
-        let uris: Vec<String> = match &arg {
-            XPathValue::NodeSet(ns) => {
-                if ns.iter().count() == 0 {
-                    return Ok(XPathValue::NodeSet(NodeSet::new()));
-                }
-                ns.iter()
-                    .map(|n| crate::libxml2::xml::xpath::types::node_string_value(n))
-                    .collect()
-            }
-            other => vec![other.as_string()],
-        };
-        let mut out = NodeSet::new();
-        for uri in uris {
-            if let Ok(XPathValue::NodeSet(ns)) = unsafe { xslt_document_load(tctxt, &uri) } {
-                for n in ns.iter() {
-                    out.push(n);
-                }
-            }
+        // SAFETY: a live transformation and its XPath context.
+        unsafe {
+            crate::libxml2::abi::exports_xml2::call_xslt_ext_function(
+                Some(crate::libxml2::abi::exports_xslt_functions::xsltDocumentFunction),
+                tctxt,
+                (*tctxt).xpathCtxt,
+                "document",
+                None,
+                args,
+            )
         }
-        Ok(XPathValue::NodeSet(out))
     });
 
     // key() (functions.c xsltKeyFunction): the key's document is the
@@ -4304,16 +4180,21 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
     // generate-id() — returns a unique ID for the first node of the
     // node-set argument (or the context node).
     internal.register_function("generate-id", |ctx, args| {
-        let node = match args.first() {
-            Some(XPathValue::NodeSet(ns)) => ns.first().unwrap_or(ctx.context_node),
-            _ => ctx.context_node,
-        };
-        if node.is_null() {
-            return Ok(XPathValue::String(String::new()));
+        let tctxt = ctx.func_lookup_data as *mut _xsltTransformContext;
+        if tctxt.is_null() {
+            return Ok(XPathValue::NodeSet(NodeSet::new()));
         }
-        // SAFETY: node must be valid.
-        let id = { format!("id{:p}", node) };
-        Ok(XPathValue::String(id))
+        // SAFETY: a live transformation and its XPath context.
+        unsafe {
+            crate::libxml2::abi::exports_xml2::call_xslt_ext_function(
+                Some(crate::libxml2::abi::exports_xslt_functions::xsltGenerateIdFunction),
+                tctxt,
+                (*tctxt).xpathCtxt,
+                "generate-id",
+                None,
+                args,
+            )
+        }
     });
 
     // format-number() — formats a number with an XSLT decimal-format

@@ -152,3 +152,9 @@ fn saxon_as_php85() {
 fn crypto_as_php85() {
     check(include_str!("crypto.txt"));
 }
+
+/// `document()` and `generate-id()`.
+#[test]
+fn documents_as_php85() {
+    check(include_str!("documents.txt"));
+}

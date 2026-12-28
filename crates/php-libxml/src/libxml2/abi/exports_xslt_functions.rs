@@ -560,6 +560,9 @@ unsafe fn xslt_document_function_load_document(
                 return;
             }
             cleanup_source_doc(copy);
+            // xsltNewDocument: the transformation keeps it, and the next
+            // document("") finds it by its URL.
+            crate::libxml2::xslt::documents::cache_store(tctxt, uri, copy);
             doc = copy;
         } else {
             value_push(
@@ -620,9 +623,11 @@ pub unsafe fn xsltDocumentFunction(ctxt: *mut c_void, nargs: c_int) {
     let mut fragment: *mut xmlChar = ptr::null_mut();
 
     if !(1..=2).contains(&nargs) {
-        xslt_error(
+        crate::libxml2::xslt::errors::transform_error_msg(
             transform_context_from_parser(ctxt),
-            b"document() : invalid number of args %d\n\0",
+            ptr::null_mut(),
+            ptr::null_mut(),
+            format!("document() : invalid number of args {nargs}\n").as_bytes(),
         );
         (*pc).error = XPATH_INVALID_ARITY as c_int;
         return;
@@ -735,7 +740,15 @@ pub unsafe fn xsltDocumentFunction(ctxt: *mut c_void, nargs: c_int) {
 
         let uri = crate::libxml2::abi::exports_xml2::xmlParseURI(url as *const c_char);
         if uri.is_null() {
-            xslt_error(tctxt, b"document() : failed to parse URI '%s'\n\0");
+            let mut msg = b"document() : failed to parse URI '".to_vec();
+            msg.extend_from_slice(CStr::from_ptr(url.cast()).to_bytes());
+            msg.extend_from_slice(b"'\n");
+            crate::libxml2::xslt::errors::transform_error_msg(
+                tctxt,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &msg,
+            );
             value_push(
                 pc,
                 crate::libxml2::abi::exports_xml2::xmlXPathNewNodeSet(ptr::null_mut()),
@@ -2059,7 +2072,12 @@ pub unsafe fn xsltGenerateIdFunction(ctxt: *mut c_void, nargs: c_int) {
             i += 1;
         }
     } else {
-        xslt_error(tctxt, b"generate-id() : invalid number of args %d\n\0");
+        crate::libxml2::xslt::errors::transform_error_msg(
+            tctxt,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            format!("generate-id() : invalid number of args {nargs}\n").as_bytes(),
+        );
         (*pc).error = XPATH_INVALID_ARITY as c_int;
         // goto out
         crate::libxml2::abi::exports_xml2::xmlXPathFreeObject(obj);
