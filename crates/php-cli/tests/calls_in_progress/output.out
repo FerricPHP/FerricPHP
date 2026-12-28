@@ -1,0 +1,21 @@
+shout(): Producing output from user output handler {closure} is deprecated
+[abcd]ob_end_clean(): Producing output from user output handler {closure} is deprecated
+
+shout(): Producing output from user output handler {closure} is deprecated
+[abcd]ob_end_clean(): Producing output from user output handler {closure} is deprecated
+
+C::m(): Producing output from user output handler {closure} is deprecated
+abcdob_end_clean(): Producing output from user output handler {closure} is deprecated
+
+shout(): Producing output from user output handler {closure} is deprecated
+[abcd]ob_end_clean(): Producing output from user output handler {closure} is deprecated
+
+shout(): Producing output from user output handler {closure} is deprecated
+[abcd]ob_end_clean(): Producing output from user output handler {closure} is deprecated
+
+C::m(): Producing output from user output handler {closure} is deprecated
+abcdob_end_clean(): Producing output from user output handler {closure} is deprecated
+
+main(): Producing output from user output handler {closure} is deprecated
+mainob_end_clean(): Producing output from user output handler {closure} is deprecated
+

@@ -248,6 +248,24 @@ impl Vm {
         self.docref_bytes(level, &undiag(msg))
     }
 
+    /// [`Self::docref`] for what an op of user code may raise as well as a
+    /// builtin: `echo` that runs an output handler. The active function is
+    /// the one the op is in then, not a builtin further out
+    /// (`Fiber::resume()` of the fiber it runs on).
+    pub(crate) fn docref_in_op(&mut self, level: i64, msg: &str) -> VmResult<()> {
+        let in_op = self.frames.len() == self.zend_old_base && self.running_bare_icall().is_none();
+        let Some(name) = in_op.then(|| self.active_user_origin()).flatten() else {
+            return self.docref(level, msg);
+        };
+        let msg = undiag(msg);
+        if self.ini.get_bool("html_errors") {
+            return self.docref_html(level, &format!("{name}()"), &name, &msg);
+        }
+        let mut m = php_runtime::message::bytes(&format!("{name}(): ")).into_owned();
+        m.extend_from_slice(&msg);
+        self.error_bytes(level, &m)
+    }
+
     /// Returns the active `ExecuteData` frame when a builtin is running
     /// directly on `ExecuteData` (without a shadow old `Frame`) and no newer
     /// old frame was pushed on top of it.
