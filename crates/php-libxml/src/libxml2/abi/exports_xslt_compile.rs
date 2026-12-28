@@ -931,7 +931,10 @@ pub unsafe fn xsltStylePreCompute(style: *mut _xsltStylesheet, inst: *mut _xmlNo
                 xslt_check_instruction_element(style, inst);
             }
             // xsltAttributeComp — lazy.
-        } else if is_xslt_name(inst, b"element") || is_xslt_name(inst, b"text") {
+        } else if is_xslt_name(inst, b"element") {
+            xslt_check_instruction_element(style, inst);
+            xslt_element_comp(style, inst);
+        } else if is_xslt_name(inst, b"text") {
             xslt_check_instruction_element(style, inst);
         } else if is_xslt_name(inst, b"sort") {
             xslt_check_parent_element(
@@ -965,7 +968,11 @@ pub unsafe fn xsltStylePreCompute(style: *mut _xsltStylesheet, inst: *mut _xmlNo
         } else if is_xslt_name(inst, b"stylesheet") || is_xslt_name(inst, b"transform") {
             let parent = (*inst).parent;
             if parent.is_null() || (*parent).type_ != XML_DOCUMENT_NODE as c_int {
-                report_error(style, inst, b"element only allowed only as root element\n");
+                report_error(
+                    style,
+                    inst,
+                    &named(inst, "only allowed only as root element"),
+                );
                 (*style).errors += 1;
             }
         } else if is_xslt_name(inst, b"key") {
@@ -985,11 +992,7 @@ pub unsafe fn xsltStylePreCompute(style: *mut _xsltStylesheet, inst: *mut _xmlNo
             xslt_check_instruction_element(style, inst);
             (*inst).psvi = xsltDocumentComp(style, inst, None) as *mut c_void;
         } else if style.is_null() || (*style).forwards_compatible == 0 {
-            report_error(
-                style,
-                inst,
-                b"xsltStylePreCompute: unknown xsl: instruction\n",
-            );
+            report_error(style, inst, &unknown_instruction(inst));
             if !style.is_null() {
                 (*style).warnings += 1;
             }
@@ -997,6 +1000,111 @@ pub unsafe fn xsltStylePreCompute(style: *mut _xsltStylesheet, inst: *mut _xmlNo
     } else {
         (*inst).psvi = XSLT_EXT_MARKER.as_ptr() as *mut c_void;
     }
+}
+
+/// The checks of xsltElementComp (preproc.c): a name that is no attribute
+/// value template has to be a QName whose prefix is bound, unless the
+/// instruction has a namespace.
+unsafe fn xslt_element_comp(style: *mut _xsltStylesheet, inst: *mut _xmlNode) {
+    use crate::libxml2::xml::tree::{get_prop, search_ns};
+    if style.is_null() {
+        return;
+    }
+    let attribute = |name: &core::ffi::CStr| {
+        let value = get_prop(inst, name.as_ptr().cast());
+        if value.is_null() {
+            return None;
+        }
+        let text = core::ffi::CStr::from_ptr(value.cast()).to_owned();
+        libc::free(value.cast());
+        Some(text)
+    };
+    let fail = |msg: String| {
+        report_error(style, inst, msg.as_bytes());
+        (*style).errors += 1;
+    };
+    let Some(name) = attribute(c"name") else {
+        fail("xsl:element: The attribute 'name' is missing.\n".to_owned());
+        return;
+    };
+    let bytes = name.as_bytes();
+    if bytes.contains(&b'{') {
+        return;
+    }
+    let shown = name.to_string_lossy();
+    if crate::libxml2::xml::validation::validate_qname(name.as_ptr().cast(), 0) != 0 {
+        fail(format!(
+            "xsl:element: The value '{shown}' of the attribute 'name' is not a valid QName.\n"
+        ));
+        return;
+    }
+    let Some(colon) = bytes.iter().position(|&b| b == b':') else {
+        return;
+    };
+    // A prefix that begins with "xml" makes the instruction do nothing.
+    if colon >= 3 && bytes[..3].eq_ignore_ascii_case(b"xml") {
+        return;
+    }
+    let prefix = std::ffi::CString::new(&bytes[..colon]).unwrap_or_default();
+    if attribute(c"namespace").is_none()
+        && search_ns((*inst).doc, inst, prefix.as_ptr().cast()).is_null()
+    {
+        fail(format!(
+            "xsl:element: The prefixed QName '{shown}' has no namespace binding in scope in the \
+             stylesheet; this is an error, since the namespace was not specified by the \
+             instruction itself.\n"
+        ));
+    }
+}
+
+/// "element NAME ..." and a newline.
+unsafe fn named(inst: *mut _xmlNode, rest: &str) -> Vec<u8> {
+    let name = crate::libxml2::abi::versioning::c_str_to_bytes((*inst).name.cast());
+    let mut msg = b"element ".to_vec();
+    msg.extend_from_slice(name.unwrap_or_default());
+    msg.push(b' ');
+    msg.extend_from_slice(rest.as_bytes());
+    msg.push(b'\n');
+    msg
+}
+
+/// xsltStylePreCompute's word for an element XSLT doesn't have.
+unsafe fn unknown_instruction(inst: *mut _xmlNode) -> Vec<u8> {
+    let name = crate::libxml2::abi::versioning::c_str_to_bytes((*inst).name.cast());
+    let mut msg = b"xsltStylePreCompute: unknown xsl:".to_vec();
+    msg.extend_from_slice(name.unwrap_or_default());
+    msg.push(b'\n');
+    msg
+}
+
+/// Whether `node` is in the namespace of a module with data of its own in
+/// the stylesheet (`style->extInfos`), below which instructions are
+/// allowed. Of libexslt's modules that is `func`: it has data once its
+/// prefix is an extension prefix, or a function has been compiled.
+unsafe fn is_module_element(style: *mut _xsltStylesheet, node: *mut _xmlNode) -> bool {
+    use crate::libxml2::abi::versioning::c_str_to_bytes;
+    let functions = |node: *mut _xmlNode| {
+        !(*node).ns.is_null()
+            && c_str_to_bytes((*(*node).ns).href.cast())
+                == Some(crate::libxml2::exslt::EXSLT_NS_FUNCTIONS.as_bytes())
+    };
+    if !functions(node) {
+        return false;
+    }
+    if crate::libxml2::xslt::stylesheet::check_ext_prefix(
+        style,
+        c_str_to_bytes((*(*node).ns).prefix.cast()),
+    ) {
+        return true;
+    }
+    let mut before = (*node).prev;
+    while !before.is_null() {
+        if (*before).type_ == XML_ELEMENT_NODE as c_int && functions(before) {
+            return true;
+        }
+        before = (*before).prev;
+    }
+    false
 }
 
 /// `xsltCheckTopLevelElement` (preproc.c): check that the instruction is
@@ -1029,7 +1137,7 @@ unsafe fn xslt_check_top_level_element(
             report_error(
                 style,
                 inst,
-                b"element only allowed as child of stylesheet\n",
+                &named(inst, "only allowed as child of stylesheet"),
             );
             (*style).errors += 1;
         }
@@ -1062,13 +1170,15 @@ unsafe fn xslt_check_instruction_element(style: *mut _xsltStylesheet, inst: *mut
         {
             return;
         }
-
+        if is_module_element(style, parent) {
+            return;
+        }
         parent = (*parent).parent;
     }
     report_error(
         style,
         inst,
-        b"element only allowed within a template, variable or param\n",
+        &named(inst, "only allowed within a template, variable or param"),
     );
     (*style).errors += 1;
 }
@@ -1104,7 +1214,18 @@ unsafe fn xslt_check_parent_element(
         return;
     }
 
-    report_error(style, inst, b"element is not allowed within that context\n");
+    let mut above = parent;
+    while !above.is_null() && (*above).type_ != XML_DOCUMENT_NODE as c_int {
+        if is_module_element(style, above) {
+            return;
+        }
+        above = (*above).parent;
+    }
+    report_error(
+        style,
+        inst,
+        &named(inst, "is not allowed within that context"),
+    );
     (*style).errors += 1;
 }
 

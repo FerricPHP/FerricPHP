@@ -1490,7 +1490,11 @@ pub(crate) unsafe fn report_xpath_eval_failure(
         // here. The transformation stops (XSLT_STATE_STOPPED, not ERROR —
         // xsltproc exits 10). The element name for the context line comes
         // from the instruction node itself (upstream xsltPrintErrorContext).
-        let _ = elem_name;
+        // xsltIf and xsltChoose stop without a word of their own.
+        if matches!(elem_name, "if" | "when") {
+            (*ctxt).state = XSLT_STATE_STOPPED;
+            return;
+        }
         let style = if ctxt.is_null() {
             ptr::null_mut()
         } else {
@@ -2344,7 +2348,8 @@ pub(crate) unsafe fn process_copy_of(ctxt: *mut _xsltTransformContext, inst: *mu
     let obj = eval_xpath(ctxt, select);
     libc::free(select as *mut libc::c_void);
     if obj.is_null() {
-        report_xpath_eval_failure(ctxt, inst, "copy-of");
+        // xsltCopyOf adds nothing to what the evaluation said.
+        (*ctxt).state = XSLT_STATE_STOPPED;
         return;
     }
     if (*obj).type_ == xmlXPathObjectType::XPATH_NODESET as c_int {
@@ -3362,6 +3367,15 @@ pub(crate) unsafe fn process_element(ctxt: *mut _xsltTransformContext, inst: *mu
     if name_str.is_null() {
         return;
     }
+    if crate::libxml2::xml::validation::validate_qname(name_str, 0) != 0 {
+        // xsltElement goes on "to catch any following errors".
+        let name = core::ffi::CStr::from_ptr(name_str.cast()).to_string_lossy();
+        instruction_error(
+            ctxt,
+            inst,
+            &format!("xsl:element: The effective name '{name}' is not a valid QName.\n"),
+        );
+    }
     // Check for the namespace attribute.
     let ns_attr = get_prop(inst, c"namespace".as_ptr() as *const xmlChar);
     let had_ns_attr = !ns_attr.is_null();
@@ -3633,6 +3647,16 @@ pub(crate) unsafe fn process_comment(ctxt: *mut _xsltTransformContext, inst: *mu
     // value of the instantiated sequence constructor, and a comment node is
     // ALWAYS added — even when the result is empty (xmlNewComment(NULL)).
     let value = eval_template_string(ctxt, inst);
+    if !value.is_null() {
+        let text = core::ffi::CStr::from_ptr(value.cast()).to_bytes();
+        if text.ends_with(b"-") || text.windows(2).any(|w| w == b"--") {
+            instruction_error(
+                ctxt,
+                inst,
+                "xsl:comment : '--' or ending '-' not allowed in comment\n",
+            );
+        }
+    }
     let node = new_comment(value as *const xmlChar);
     if !value.is_null() {
         libc::free(value as *mut libc::c_void);
@@ -3659,7 +3683,20 @@ pub(crate) unsafe fn process_pi(ctxt: *mut _xsltTransformContext, inst: *mut _xm
         return;
     }
     let content = eval_template_string(ctxt, inst);
-    append_pi_node(ctxt, name_str, content);
+    let closes = !content.is_null()
+        && core::ffi::CStr::from_ptr(content.cast())
+            .to_bytes()
+            .windows(2)
+            .any(|w| w == b"?>");
+    if closes {
+        instruction_error(
+            ctxt,
+            inst,
+            "xsl:processing-instruction: '?>' not allowed within PI content\n",
+        );
+    } else {
+        append_pi_node(ctxt, name_str, content);
+    }
     if !content.is_null() {
         libc::free(content as *mut libc::c_void);
     }
@@ -3711,6 +3748,18 @@ unsafe fn xpath_obj_boolean(obj: *mut _xmlXPathObject) -> bool {
 ///
 /// - All pointers must be valid.
 pub(crate) unsafe fn process_choose(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode) {
+    // xsltChoose checks its content each time it runs.
+    let wrong = if (*inst).children.is_null() {
+        Some("xsl:choose: The instruction has no content.\n")
+    } else if !is_xslt_element((*inst).children, "when") {
+        Some("xsl:choose: xsl:when expected first\n")
+    } else {
+        None
+    };
+    if let Some(msg) = wrong {
+        instruction_error(ctxt, inst, msg);
+        return;
+    }
     let mut child = (*inst).children;
     let mut executed = false;
     while !child.is_null() {
@@ -3738,6 +3787,11 @@ pub(crate) unsafe fn process_choose(ctxt: *mut _xsltTransformContext, inst: *mut
         }
         child = next;
     }
+}
+
+/// xsltTransformError for an instruction: the transformation fails.
+unsafe fn instruction_error(ctxt: *mut _xsltTransformContext, inst: *mut _xmlNode, msg: &str) {
+    crate::libxml2::xslt::errors::transform_error_msg(ctxt, ptr::null_mut(), inst, msg.as_bytes());
 }
 
 /// Process `xsl:if`.
