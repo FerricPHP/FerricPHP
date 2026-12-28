@@ -504,6 +504,9 @@ impl Dialect for PhpDialect {
     }
 
     fn resolve_function(&self, name: &str, arg_count: usize) -> tc::Result<Option<Func>> {
+        if name.starts_with(collations::UNKEPT) {
+            return Ok(Some(Func::Dialect(name.to_string())));
+        }
         let rules = current();
         if rules
             .as_ref()
@@ -574,7 +577,13 @@ impl Dialect for PhpDialect {
                 .ok()
                 .and_then(|n| COMPILE_OPTIONS.get(n))
                 .map_or(tc::Value::Null, |o| tc::Value::build_text((*o).to_string()))),
-            _ => self.0.exec_scalar_function(conn, name, args),
+            // A statement prepared again; others are refused before they run.
+            _ => match name.strip_prefix(collations::UNKEPT) {
+                Some(why) => Err(LimboError::ParseError(
+                    why.trim_start_matches('\u{1}').to_string(),
+                )),
+                None => self.0.exec_scalar_function(conn, name, args),
+            },
         }
     }
 }

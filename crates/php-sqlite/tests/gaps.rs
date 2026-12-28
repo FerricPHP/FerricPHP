@@ -103,9 +103,10 @@ gaps! {
     rtree,
     #[ignore = "no dbstat and sqlite_stmt"]
     dbstat,
-    #[ignore = "no index with a COLLATE of its own that names one of the application"]
+    #[ignore = "an index with a COLLATE of its own that names one of the application can't be made"]
     collation_in_schema,
     collation_in_columns,
+    collation_in_indexes,
     #[ignore = "no collation of the application in DISTINCT"]
     collation_distinct,
     collation_not_used,

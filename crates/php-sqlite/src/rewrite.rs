@@ -52,8 +52,10 @@ pub(crate) fn parse(sql: &str, rules: Option<&Rules>) -> tc::Result<(Option<Cmd>
 /// Parses the text of an object of the schema.
 pub(crate) fn parse_stored(sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
     let (mut cmd, used) = parse_unnamed(sql)?;
-    if let Some(Stmt::CreateView { select, .. }) = cmd.as_mut().map(statement) {
-        visit_select(select, &mut ViewNames);
+    match cmd.as_mut().map(statement) {
+        Some(Stmt::CreateView { select, .. }) => visit_select(select, &mut ViewNames),
+        Some(stmt) => crate::collations::stored(sql, stmt),
+        None => {}
     }
     Ok((cmd, used))
 }
@@ -806,6 +808,15 @@ fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
             }
         }
     }
+    /// Where the engine looks for a locale of the name.
+    struct Seen;
+    impl Visit for Seen {
+        fn expr(&mut self, e: &mut Expr) {
+            if let Expr::Collate(_, name) = e {
+                crate::collations::seen(name.as_str());
+            }
+        }
+    }
     struct Unknown<'a>(&'a Rules, Option<String>);
     impl Visit for Unknown<'_> {
         fn expr(&mut self, e: &mut Expr) {
@@ -845,6 +856,7 @@ fn collations(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
         }
     }
     visit(stmt, &mut Inside(rules));
+    visit(stmt, &mut Seen);
     let mut unknown = Unknown(rules, None);
     visit(stmt, &mut unknown);
     unknown.1.map_or(Ok(()), |name| {
@@ -1157,7 +1169,7 @@ impl Words {
 }
 
 #[allow(clippy::vec_box)] // what the tree has
-fn function_call(name: &str, args: Vec<Box<Expr>>) -> Expr {
+pub(crate) fn function_call(name: &str, args: Vec<Box<Expr>>) -> Expr {
     Expr::FunctionCall {
         name: Name::exact(name.to_string()),
         distinctness: None,
