@@ -42,6 +42,8 @@ pub(crate) struct Rules {
     pub functions: RefCell<HashMap<String, Overloads>>,
     /// The collations registered.
     collations: RefCell<Vec<(String, Rc<dyn crate::ffi::CollationFunction>)>>,
+    /// `PRAGMA recursive_triggers`.
+    pub recursive_triggers: Cell<bool>,
     /// Whether a statement runs: what the engine reads now it prepares again.
     pub running: Cell<bool>,
     /// `PRAGMA case_sensitive_like`.
@@ -434,6 +436,11 @@ impl Dialect for PhpDialect {
             }
         }
         let read = rewrite::parse(sql, rules.as_deref())?;
+        if let Some(rules) = rules.as_ref().filter(|r| r.recursive_triggers.get()) {
+            if let Some(Cmd::Stmt(stmt) | Cmd::Explain(stmt)) = &read.0 {
+                crate::triggers::check(stmt, rules)?;
+            }
+        }
         let opens = match &read.0 {
             Some(Cmd::Stmt(Stmt::Attach { .. })) => Opens::Attached,
             Some(Cmd::Stmt(Stmt::Vacuum { into: Some(_), .. })) => Opens::VacuumInto,

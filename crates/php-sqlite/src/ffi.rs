@@ -1446,6 +1446,9 @@ impl compat::Settings for Connection {
     }
 
     fn keep(&self, pragma: &'static str, value: i64) {
+        if pragma == "recursive_triggers" {
+            self.rules.recursive_triggers.set(value != 0);
+        }
         self.kept.borrow_mut().insert(pragma, value);
     }
 
@@ -4589,6 +4592,47 @@ mod tests {
         }
         assert_eq!(db.errcode(), SQLITE_DONE, "{sql}");
         rows.join(" ")
+    }
+
+    #[test]
+    fn recursive_triggers_are_refused_where_they_would_recurse() {
+        let db = open();
+        db.exec(
+            b"create table t(id integer primary key, a, seen); create table log(x);
+              create table child(p references t(id) on delete cascade); create table r(a unique on conflict replace);
+              create trigger logs after insert on t begin insert into log values(new.a); update t set seen = 1 where id = new.id; end;
+              create trigger names after update of a on t begin update t set seen = 2 where id = new.id; end;
+              create trigger again after insert on log when new.x > 5 begin insert into log values(new.x - 1); end;
+              create trigger gone after delete on child begin delete from child where p = old.p + 1; end;
+              create trigger rests after delete on r begin select 1; end;",
+        )
+        .expect("tables");
+        let sql: [(&[u8], bool); 8] = [
+            (b"update t set a = 2", true),
+            (b"update t set seen = 1", true),
+            (b"insert into t(a) values(1)", false),
+            (b"delete from t", false),
+            (b"replace into t values(1, 2, 3)", false),
+            (b"insert into child values(null)", true),
+            (b"insert into r values(1)", false),
+            (b"delete from r", true),
+        ];
+        for on in [false, true] {
+            db.exec(if on {
+                b"pragma recursive_triggers = on"
+            } else {
+                b"pragma recursive_triggers = 0"
+            })
+            .expect("pragma");
+            assert_eq!(
+                rows_of(&db, "pragma recursive_triggers"),
+                if on { "1" } else { "0" }
+            );
+            for (sql, same) in sql {
+                let ok = db.exec(sql).is_ok();
+                assert_eq!(ok, !on || same, "{} {on}", String::from_utf8_lossy(sql));
+            }
+        }
     }
 
     #[test]

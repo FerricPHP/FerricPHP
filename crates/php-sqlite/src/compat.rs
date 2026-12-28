@@ -744,11 +744,22 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
         "wal_checkpoint" if main && !conn.wal() => Some(Instead::Sql(
             "SELECT 0 AS busy, -1 AS log, -1 AS checkpointed".to_string(),
         )),
+        // A write that would need it is refused ([`crate::triggers`]).
+        "recursive_triggers" => {
+            if let Some(v) = value {
+                let on = ["on", "yes", "true"]
+                    .iter()
+                    .any(|w| v.eq_ignore_ascii_case(w));
+                let on = on || number.is_some_and(|n| n > 0);
+                conn.keep("recursive_triggers", i64::from(on));
+                return nothing();
+            }
+            answer(&conn.kept("recursive_triggers").unwrap_or(0).to_string())
+        }
         // What the engine always does.
         "cell_size_check"
         | "empty_result_callbacks"
         | "legacy_alter_table"
-        | "recursive_triggers"
         | "reverse_unordered_selects" => match value {
             Some(_) => nothing(),
             None => answer("0"),

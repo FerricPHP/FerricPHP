@@ -52,6 +52,7 @@ mod pragmas;
 mod rewrite;
 pub mod sqlite3;
 mod texts;
+mod triggers;
 
 pub use blob::BlobStream;
 pub use error::{Exception, ExceptionClass, PhpError};

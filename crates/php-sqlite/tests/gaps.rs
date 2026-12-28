@@ -53,9 +53,10 @@ gaps! {
     bytes_are_text,
     #[ignore = "text that isn't UTF-8 in a file of SQLite's can't be read"]
     text_written_by_sqlite,
-    #[ignore = "a trigger never fires itself"]
+    #[ignore = "a trigger that would fire itself is refused"]
     recursive_triggers,
-    #[ignore = "REPLACE never fires delete triggers"]
+    recursive_triggers_set,
+    #[ignore = "REPLACE on a table with delete triggers is refused"]
     replace_fires_delete_triggers,
     case_sensitive_like,
     functions_replace_builtins,
@@ -146,7 +147,7 @@ gaps! {
     #[ignore = "deleted content stays in the file, so PRAGMA secure_delete answers 0"]
     pragma_answers_engine,
     pragma_settings,
-    #[ignore = "recursive_triggers, secure_delete, schema_version and trusted_schema can't be set"]
+    #[ignore = "secure_delete, schema_version and trusted_schema can't be set"]
     pragma_settings_engine,
     pragma_effects,
     #[ignore = "reverse_unordered_selects does nothing, VACUUM keeps the page size"]

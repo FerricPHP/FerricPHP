@@ -1,0 +1,47 @@
+pragma recursive_triggers = 1
+pragma recursive_triggers
+  [1]
+pragma recursive_triggers = on
+pragma recursive_triggers
+  [1]
+pragma recursive_triggers = 'yes'
+pragma recursive_triggers
+  [1]
+pragma recursive_triggers = TRUE
+pragma recursive_triggers
+  [1]
+pragma recursive_triggers = 0
+pragma recursive_triggers
+  [0]
+pragma recursive_triggers = off
+pragma recursive_triggers
+  [0]
+pragma recursive_triggers = maybe
+pragma recursive_triggers
+  [0]
+pragma recursive_triggers = -1
+pragma recursive_triggers
+  [0]
+pragma recursive_triggers = 2
+pragma recursive_triggers
+  [1]
+pragma foreign_keys = 1
+insert into t(a) values('one'), ('two')
+insert into child values(1), (2)
+update t set a = 'three' where id = 2
+select * from t
+  [1, "one", 1]
+  [2, "three", "renamed"]
+delete from t where id = 1
+select * from log
+  ["one"]
+  ["two"]
+  ["child of 1"]
+insert or replace into log values('x')
+replace into t values(5, 'three', null)
+select * from t
+  [5, "three", 1]
+select * from child
+insert into t(a) values('three') on conflict(a) do update set a = 'four'
+select * from t
+  [5, "four", "renamed"]
