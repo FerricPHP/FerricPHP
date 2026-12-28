@@ -41,8 +41,9 @@ use icu_provider::{
 };
 
 use super::rbt::{self, last_len, Group, Text};
-use super::transreg::{self, Entry, RULE_SETS};
-use super::tridpars::{self, Rules, FORWARD, REVERSE};
+use super::rbt_pars::{self, nowhere, place, with_apostrophes, with_explicit_sets, Rules};
+use super::transreg::{self, Entry};
+use super::tridpars::{self, FORWARD, REVERSE};
 use super::uset::{code_point, is_white_space, push_code_point, Points, UnicodeSet};
 use crate::error::UErrorCode;
 use crate::ffi::UParseError;
@@ -171,14 +172,13 @@ impl Step {
         Some(set.step(filtered))
     }
 
-    /// The step a rule set calls for, by ICU4X's id.
-    pub fn called(id: &SimpleId<'_>) -> Option<Self> {
+    /// The step a rule set calls for, by ICU4X's id or its number in `names`.
+    pub fn called(id: &SimpleId<'_>, names: &[String]) -> Option<Self> {
         let filter = Points::of(&id.filter);
         // The data has its keys in lower case, not what rules call for.
         let name = id.id.to_ascii_lowercase();
-        let ours = STEPS_OF_RULES.iter().find(|s| s.0 == name);
-        let step = if let Some((_, id, _)) = ours {
-            Self::named(id, filter.is_some())?
+        let step = if let Some(n) = rbt_pars::named_id(&name) {
+            Self::named(names.get(n)?, filter.is_some())?
         } else if let Some(step) = Self::in_code(&name) {
             step
         } else {
@@ -221,6 +221,16 @@ impl Step {
             Self::Filtered(it) => run_end(&it.0, run, 0, false) == run.len(),
             Self::Chain(steps) => steps.iter().all(|s| s.leaves(before, run, after)),
             _ => run.is_empty(),
+        }
+    }
+
+    /// A rule of a script's own that an earlier one hides: that one, and it.
+    fn hidden_rule(&self) -> Option<(String, String)> {
+        match self {
+            Self::Group(group) => group.hidden_rule(),
+            Self::Filtered(it) => it.1.hidden_rule(),
+            Self::Chain(steps) => steps.iter().find_map(Self::hidden_rule),
+            _ => None,
         }
     }
 
@@ -341,8 +351,8 @@ impl RuleSet {
     }
 
     /// `None` when it calls for one that doesn't exist.
-    fn new(data: DataPayload<TransliteratorRulesV1>, kept: bool) -> Option<Self> {
-        let (filter, step) = rbt::steps(data, kept)?;
+    fn new(data: DataPayload<TransliteratorRulesV1>, names: &[String], kept: bool) -> Option<Self> {
+        let (filter, step) = rbt::steps(data, names, kept)?;
         if let Some(filter) = filter.as_ref().filter(|_| kept) {
             keeps(filter.bytes());
         }
@@ -361,6 +371,31 @@ struct Compiled {
     /// The ids of a compound's parts that do something, for `toRules()`.
     parts: Option<Vec<Vec<u16>>>,
     step: Step,
+}
+
+/// What a transliterator does, shared with what the thread keeps. ICU has its
+/// memory from the system, so none of this counts as the script's.
+#[derive(Debug, Clone)]
+struct Shared(Option<Rc<Compiled>>);
+
+impl Shared {
+    fn new<E>(make: impl FnOnce() -> Result<Rc<Compiled>, E>) -> Result<Self, E> {
+        php_memlimit::persistent(make).map(|it| Self(Some(it)))
+    }
+}
+
+impl std::ops::Deref for Shared {
+    type Target = Compiled;
+
+    fn deref(&self) -> &Compiled {
+        self.0.as_ref().unwrap_or_else(|| unreachable!())
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        php_memlimit::persistent(|| drop(self.0.take()));
+    }
 }
 
 /// What a thread keeps from one request to the next: nothing in it belongs
@@ -392,12 +427,13 @@ pub fn keeps(bytes: usize) {
     KEPT_BYTES.set(KEPT_BYTES.get() + bytes);
 }
 
-/// Starts anew when the thread keeps too much.
+/// Starts anew when the thread keeps too much. This and all else that keeps
+/// something runs in [`Shared::new()`].
 fn make_room() {
     if KEPT_BYTES.get() > MOST_KEPT {
         let old =
             KEPT.with_borrow_mut(|k| (std::mem::take(&mut k.sets), std::mem::take(&mut k.ids)));
-        php_memlimit::persistent(|| drop(old));
+        drop(old);
         KEPT_BYTES.set(0);
     }
 }
@@ -412,19 +448,17 @@ fn kept(name: &str, make: impl FnOnce() -> Option<RuleSet>) -> Option<RuleSet> {
     if found.is_some() {
         return found;
     }
-    php_memlimit::persistent(|| {
-        let set = make()?;
-        keeps(size_of::<(Box<str>, RuleSet)>() + 2 * name.len());
-        KEPT.with_borrow_mut(|k| k.sets.push((name.into(), set.clone())));
-        Some(set)
-    })
+    let set = make()?;
+    keeps(size_of::<(Box<str>, RuleSet)>() + 2 * name.len());
+    KEPT.with_borrow_mut(|k| k.sets.push((name.into(), set.clone())));
+    Some(set)
 }
 
 /// One of CLDR's rule sets, by its BCP 47 id.
 fn baked(bcp: &str) -> Option<RuleSet> {
     kept(bcp, || {
         let id = DataMarkerAttributes::try_from_str(bcp).ok()?;
-        RuleSet::new(load(&icu_experimental::provider::Baked, id)?, true)
+        RuleSet::new(load(&icu_experimental::provider::Baked, id)?, &[], true)
     })
 }
 
@@ -740,7 +774,7 @@ impl AnyScript {
 #[derive(Debug, Clone)]
 pub struct Transliterator {
     /// The id and what it does; for rules, the id is what the caller says.
-    it: Rc<Compiled>,
+    it: Shared,
     dir: i32,
     rules: Option<String>,
 }
@@ -767,16 +801,8 @@ fn invert_rules_for_export(rules: &str) -> String {
     out.join("\n")
 }
 
-/// The steps of ours that rules may name, under an id for ICU4X.
-const STEPS_OF_RULES: [(&str, &str, &[&str]); 3] = [
-    ("und-t-d0-title", "any-title", &["title", "any-title"]),
-    (
-        "und-t-d0-hex",
-        "any-hex",
-        &["hex", "any-hex", "hex/java", "any-hex/java"],
-    ),
-    ("und-latn-t-any", "any-latin", &["latin", "any-latin"]),
-];
+/// What ICU says to rules of which an earlier one hides a later one.
+const U_RULE_MASK_ERROR: UErrorCode = UErrorCode(65557);
 
 /// `Transliterator::createInstance()`.
 fn compile_id(id: &[u16], dir: i32) -> Option<Compiled> {
@@ -820,17 +846,15 @@ fn compile_id_once(id: &[u16], dir: i32) -> Option<Rc<Compiled>> {
         return found;
     }
     make_room();
-    php_memlimit::persistent(|| {
-        let made = Rc::new(compile_id(id, dir)?);
-        let last = KEPT.with_borrow_mut(|k| {
-            let last = (k.ids.len() == IDS_KEPT).then(|| k.ids.pop());
-            k.ids.insert(0, (id.into(), dir, Rc::clone(&made)));
-            last
-        });
-        let last = last.flatten().map_or(0, |(_, _, old)| old.bytes());
-        KEPT_BYTES.set((KEPT_BYTES.get() + made.bytes()).saturating_sub(last));
-        Some(made)
-    })
+    let made = Rc::new(compile_id(id, dir)?);
+    let last = KEPT.with_borrow_mut(|k| {
+        let last = (k.ids.len() == IDS_KEPT).then(|| k.ids.pop());
+        k.ids.insert(0, (id.into(), dir, Rc::clone(&made)));
+        last
+    });
+    let last = last.flatten().map_or(0, |(_, _, old)| old.bytes());
+    KEPT_BYTES.set((KEPT_BYTES.get() + made.bytes()).saturating_sub(last));
+    Some(made)
 }
 
 impl Compiled {
@@ -884,383 +908,6 @@ fn unescape_icu_escapes(s: &str) -> String {
     out
 }
 
-fn unescape_non_ascii_icu_escapes(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let n = bytes.len();
-    let mut i = 0;
-    let mut out = String::with_capacity(n);
-    while i < n {
-        if bytes[i] == b'\\' && i + 1 < n {
-            if bytes[i + 1] == b'U' && i + 10 <= n {
-                if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 10]) {
-                    if let Ok(cp) = u32::from_str_radix(hex, 16) {
-                        if cp >= 0x80 {
-                            if let Some(ch) = char::from_u32(cp) {
-                                out.push(ch);
-                                i += 10;
-                                continue;
-                            }
-                        }
-                    }
-                }
-            } else if bytes[i + 1] == b'u' && i + 6 <= n {
-                if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 6]) {
-                    if let Ok(cp) = u32::from_str_radix(hex, 16) {
-                        if cp >= 0x80 {
-                            if let Some(ch) = char::from_u32(cp) {
-                                out.push(ch);
-                                i += 6;
-                                continue;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let ch = s[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn find_matching_bracket(s: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut escaped = false;
-    for (i, ch) in s.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' => escaped = true,
-            '[' => depth += 1,
-            ']' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn make_parse_error(line: i32, offset: i32, pre: &str, post: &str) -> UParseError {
-    let mut pe = UParseError {
-        line,
-        offset,
-        preContext: [0; 16],
-        postContext: [0; 16],
-    };
-    for (dst, u) in pe.preContext[..15].iter_mut().zip(pre.encode_utf16()) {
-        *dst = u;
-    }
-    for (dst, u) in pe.postContext[..15].iter_mut().zip(post.encode_utf16()) {
-        *dst = u;
-    }
-    pe
-}
-
-/// Formats a literal string segment as ICU's `TransliterationRule::toRule()` does:
-/// wraps runs of non-alphanumeric ASCII syntax chars in single quotes.
-fn format_rule_segment(raw: &str) -> String {
-    let mut unescaped = String::new();
-    let mut chars = raw.chars().peekable();
-    let mut in_quote = false;
-    while let Some(c) = chars.next() {
-        if in_quote {
-            if c == '\'' {
-                if chars.peek() == Some(&'\'') {
-                    chars.next();
-                    unescaped.push('\'');
-                } else {
-                    in_quote = false;
-                }
-            } else {
-                unescaped.push(c);
-            }
-        } else if c == '\'' {
-            in_quote = true;
-        } else if c == '\\' {
-            if let Some(next) = chars.next() {
-                unescaped.push(next);
-            }
-        } else if !c.is_whitespace() {
-            unescaped.push(c);
-        }
-    }
-    // Quote non-alphanumeric ASCII characters like `` ` `` in single quotes.
-    let mut out = String::new();
-    let mut quoting = false;
-    for ch in unescaped.chars() {
-        let needs_quote = ch.is_ascii() && !ch.is_ascii_alphanumeric();
-        if needs_quote && !quoting {
-            out.push('\'');
-            quoting = true;
-        } else if !needs_quote && quoting {
-            out.push('\'');
-            quoting = false;
-        }
-        if ch == '\'' {
-            out.push_str("''");
-        } else {
-            out.push(ch);
-        }
-    }
-    if quoting {
-        out.push('\'');
-    }
-    out
-}
-
-/// Validates rule syntax for `U_MISSING_OPERATOR` (65547) and rule masking
-/// (`U_RULE_MASK_ERROR`, 65557) with ICU-compatible `UParseError` context.
-fn validate_rules(rules: &str, dir: i32) -> Result<(), (UErrorCode, UParseError)> {
-    const U_MISSING_OPERATOR: UErrorCode = UErrorCode(65547);
-    const U_RULE_MASK_ERROR: UErrorCode = UErrorCode(65557);
-
-    // Split into statements while tracking 0-based line and column of each statement start.
-    let mut stmts: Vec<(i32, i32, String)> = Vec::new();
-    let mut cur = String::new();
-    let mut cur_line: i32 = 0;
-    let mut cur_col: i32 = 0;
-    let mut have_start = false;
-    let mut line: i32 = 0;
-    let mut col: i32 = 0;
-    let mut in_quote = false;
-    let mut bracket_depth = 0usize;
-    let mut escaped = false;
-    let mut in_comment = false;
-
-    let mut chars = rules.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if in_comment {
-            if ch == '\n' {
-                in_comment = false;
-                line += 1;
-                col = 0;
-            } else {
-                col += 1;
-            }
-            continue;
-        }
-        if ch == '\n' {
-            if !in_quote && !escaped {
-                if !cur.trim().is_empty() && bracket_depth == 0 {
-                    // Unterminated statement (Wait: conversion/variable rules can span lines if not `;`,
-                    // so only accumulate; we check at EOF or `;`).
-                }
-            }
-            cur.push(ch);
-            line += 1;
-            col = 0;
-            escaped = false;
-            continue;
-        }
-        if escaped {
-            if !have_start {
-                have_start = true;
-                cur_line = line;
-                cur_col = col.saturating_sub(1);
-            }
-            cur.push(ch);
-            escaped = false;
-            col += 1;
-            continue;
-        }
-        if !in_quote && bracket_depth == 0 && ch == '#' {
-            in_comment = true;
-            col += 1;
-            continue;
-        }
-        if ch == '\'' && bracket_depth == 0 {
-            if !have_start {
-                have_start = true;
-                cur_line = line;
-                cur_col = col;
-            }
-            in_quote = !in_quote;
-            cur.push(ch);
-            col += 1;
-            continue;
-        }
-        if !in_quote && ch == '\\' {
-            if !have_start {
-                have_start = true;
-                cur_line = line;
-                cur_col = col;
-            }
-            escaped = true;
-            cur.push(ch);
-            col += 1;
-            continue;
-        }
-        if !in_quote {
-            if ch == '[' {
-                bracket_depth += 1;
-            } else if ch == ']' {
-                bracket_depth = bracket_depth.saturating_sub(1);
-            } else if ch == ';' && bracket_depth == 0 {
-                if have_start {
-                    stmts.push((cur_line, cur_col, std::mem::take(&mut cur)));
-                    have_start = false;
-                } else {
-                    cur.clear();
-                }
-                col += 1;
-                continue;
-            }
-        }
-        if !have_start && !ch.is_whitespace() {
-            have_start = true;
-            cur_line = line;
-            cur_col = col;
-        }
-        if have_start {
-            cur.push(ch);
-        }
-        col += 1;
-    }
-    if have_start && !cur.trim().is_empty() {
-        stmts.push((cur_line, cur_col, cur));
-    }
-
-    // Track (normalized_lhs_key, canonical_rule_text) within the current rule block.
-    let mut block_rules: Vec<(String, String)> = Vec::new();
-    for (s_line, s_col, raw_stmt) in stmts {
-        let stmt = raw_stmt.trim();
-        if stmt.is_empty() {
-            continue;
-        }
-        if stmt.starts_with("::") {
-            // Compound ID directive starts a new rule block.
-            block_rules.clear();
-            continue;
-        }
-        if stmt.starts_with('[') && find_matching_bracket(stmt) == Some(stmt.len() - 1) {
-            continue;
-        }
-        // Find top-level operator (`<>`, `>`, `<`, `=`) outside quotes, brackets, and escapes.
-        let mut op_info: Option<(usize, &'static str)> = None;
-        let mut in_q = false;
-        let mut bdepth = 0usize;
-        let mut esc = false;
-        let bytes = stmt.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if esc {
-                esc = false;
-                i += 1;
-                continue;
-            }
-            if b == b'\'' && bdepth == 0 {
-                in_q = !in_q;
-                i += 1;
-                continue;
-            }
-            if !in_q {
-                if b == b'\\' {
-                    esc = true;
-                    i += 1;
-                    continue;
-                }
-                if b == b'[' {
-                    bdepth += 1;
-                } else if b == b']' {
-                    bdepth = bdepth.saturating_sub(1);
-                } else if bdepth == 0 {
-                    if b == b'<' && bytes.get(i + 1) == Some(&b'>') {
-                        op_info = Some((i, "<>"));
-                        break;
-                    } else if b == b'>' {
-                        op_info = Some((i, ">"));
-                        break;
-                    } else if b == b'<' {
-                        op_info = Some((i, "<"));
-                        break;
-                    } else if b == b'=' {
-                        op_info = Some((i, "="));
-                        break;
-                    }
-                }
-            }
-            i += 1;
-        }
-        let Some((op_pos, op)) = op_info else {
-            return Err((
-                U_MISSING_OPERATOR,
-                make_parse_error(s_line, s_col, "", stmt),
-            ));
-        };
-        if op == "=" {
-            continue;
-        }
-        let active = (dir == 0 && (op == ">" || op == "<>"))
-            || (dir == REVERSE && (op == "<" || op == "<>"));
-        if !active {
-            continue;
-        }
-        let (lhs_raw, rhs_raw) = if dir == 0 {
-            (stmt[..op_pos].trim(), stmt[op_pos + op.len()..].trim())
-        } else {
-            (stmt[op_pos + op.len()..].trim(), stmt[..op_pos].trim())
-        };
-        // Split LHS into ante } key { post (respecting escapes/quotes).
-        let (ante, rest) = if let Some(p) = lhs_raw.find('}') {
-            (lhs_raw[..p].trim(), lhs_raw[p + 1..].trim())
-        } else {
-            ("", lhs_raw)
-        };
-        let (key, post) = if let Some(p) = rest.find('{') {
-            (rest[..p].trim(), rest[p + 1..].trim())
-        } else {
-            (rest, "")
-        };
-        // Skip variable/set/regex-style rules for conservative masking detection.
-        if ante.contains('[')
-            || key.contains('[')
-            || post.contains('[')
-            || ante.contains('$')
-            || key.contains('$')
-            || post.contains('$')
-            || key.contains('(')
-        {
-            continue;
-        }
-        let ante_fmt = format_rule_segment(ante);
-        let key_fmt = format_rule_segment(key);
-        let post_fmt = format_rule_segment(post);
-        let rhs_fmt = format_rule_segment(rhs_raw);
-        let match_key = format!("{ante_fmt}\x00{key_fmt}\x00{post_fmt}");
-        let mut canonical = String::new();
-        if !ante_fmt.is_empty() {
-            canonical.push('{');
-            canonical.push_str(&ante_fmt);
-            canonical.push('}');
-        }
-        canonical.push_str(&key_fmt);
-        if !post_fmt.is_empty() {
-            canonical.push('{');
-            canonical.push_str(&post_fmt);
-            canonical.push('}');
-        }
-        canonical.push_str(" > ");
-        canonical.push_str(&rhs_fmt);
-        canonical.push(';');
-        if let Some((_, prev_canon)) = block_rules.iter().find(|(k, _)| *k == match_key) {
-            return Err((
-                U_RULE_MASK_ERROR,
-                make_parse_error(-1, -1, prev_canon, &canonical),
-            ));
-        }
-        block_rules.push((match_key, canonical));
-    }
-    Ok(())
-}
-
 /// The step of rules, or `None` when they do nothing. `kept` says that the
 /// thread keeps it.
 fn compile_rules(
@@ -1270,51 +917,51 @@ fn compile_rules(
 ) -> Result<Option<Step>, (UErrorCode, UParseError)> {
     /// ICU4X's name for them.
     const ID: &str = "und-t-d0-custom";
-    validate_rules(rules, dir)?;
-    let refused = || (UErrorCode(65548), UParseError::default());
-    let read = match tridpars::read_rules(rules, dir) {
-        Some(Rules::Nothing) => return Ok(None),
-        Some(Rules::Ids(id)) => {
-            let made = compile_id(&id, dir)
-                .ok_or_else(|| (UErrorCode::INVALID_ID, UParseError::default()))?;
+    let (rules, names) = match rbt_pars::read_rules(rules, dir)? {
+        Rules::Nothing => return Ok(None),
+        Rules::Ids(id) => {
+            let made = compile_id(&id, dir).ok_or_else(|| (UErrorCode::INVALID_ID, nowhere()))?;
             return Ok(Some(made.step));
         }
-        Some(Rules::Mixed(rules, forgotten)) => Some((rules, forgotten)),
-        None => None,
+        Rules::Mixed(rules, names) => (rules, names),
     };
     let compile = |rules: &str| {
         let mut collection = RuleCollection::default();
-        // Ids are in `::id;` and `&id(...)`.
-        if rules.contains("::") || rules.contains('&') {
-            for &(alias, bcp) in RULE_SETS {
-                if let Ok(loc) = bcp.parse::<Locale>() {
-                    collection.register_aliases(&loc, [alias]);
-                }
-            }
-            for (id, _, aliases) in STEPS_OF_RULES {
-                if let Ok(loc) = id.parse::<Locale>() {
-                    collection.register_aliases(&loc, aliases.iter().copied());
-                }
-            }
-        }
         let id: Locale = ID.parse().ok()?;
-        collection.register_source(&id, rules, [], dir == REVERSE, true);
+        collection.register_source(
+            &id,
+            with_apostrophes(rules).as_ref(),
+            [],
+            dir == REVERSE,
+            true,
+        );
         let id = DataMarkerAttributes::try_from_str(ID).ok()?;
-        let set = RuleSet::new(load(&collection.as_provider(), id)?, kept)?;
+        let set = RuleSet::new(load(&collection.as_provider(), id)?, &names, kept)?;
         Some(set.step(false))
     };
-    let rules = unescape_non_ascii_icu_escapes(match &read {
-        Some((read, true)) => read,
-        _ => rules,
-    });
-    compile(&rules)
-        // ICU4X reads fewer ways to write a set than ICU.
-        .or_else(|| {
-            let read = unescape_non_ascii_icu_escapes(&read.as_ref()?.0);
-            compile(&tridpars::with_explicit_sets(&read))
-        })
-        .map(Some)
-        .ok_or_else(refused)
+    // ICU4X reads fewer ways to write a set than ICU, and these otherwise.
+    let otherwise =
+        |w: &[u8]| w[0] == b'\\' && w[1].is_ascii_alphanumeric() && !b"uUxpPN".contains(&w[1]);
+    let step = Some(&rules)
+        .filter(|r| !r.as_bytes().windows(2).any(otherwise))
+        .and_then(|r| compile(r))
+        .or_else(|| compile(&with_explicit_sets(&rules)))
+        .ok_or_else(|| {
+            // Not all that ICU takes is known to it.
+            let known = names.iter().all(|n| transreg::find(n).is_some());
+            let code = if known {
+                UErrorCode::UNSUPPORTED_ERROR
+            } else {
+                UErrorCode::INVALID_ID
+            };
+            (code, nowhere())
+        })?;
+    if let Some((by, rule)) = step.hidden_rule() {
+        // `maskingError()`
+        let place = place(-1, by.encode_utf16(), rule.encode_utf16());
+        return Err((U_RULE_MASK_ERROR, place));
+    }
+    Ok(Some(step))
 }
 
 /// `Any-Hex`.
@@ -1520,22 +1167,27 @@ impl Transliterator {
     ) -> Result<Self, (UErrorCode, UParseError)> {
         if let Some(rules) = rules {
             let rules = ustr::from_u16(rules).map_err(|c| (c, UParseError::default()))?;
-            let Some(step) = compile_rules(&rules, dir, false)? else {
+            let mut nothing = false;
+            let it = Shared::new(|| {
+                let step = compile_rules(&rules, dir, false)?;
+                nothing = step.is_none();
+                Ok(Rc::new(Compiled {
+                    id: id.to_vec(),
+                    parts: None,
+                    step: step.unwrap_or_else(|| Step::all(Vec::new())),
+                }))
+            })?;
+            if nothing {
                 return Self::open(&ustr::str_u16("Any-Null"), FORWARD, None);
-            };
-            let it = Compiled {
-                id: id.to_vec(),
-                parts: None,
-                step,
-            };
+            }
             return Ok(Self {
-                it: Rc::new(it),
+                it,
                 dir,
                 rules: Some(rules),
             });
         }
-        let it = compile_id_once(id, dir)
-            .ok_or_else(|| (UErrorCode::INVALID_ID, UParseError::default()))?;
+        let none = || (UErrorCode::INVALID_ID, UParseError::default());
+        let it = Shared::new(|| compile_id_once(id, dir).ok_or_else(none))?;
         Ok(Self {
             it,
             dir,
@@ -1871,7 +1523,7 @@ mod tests {
     fn all_rule_sets() {
         let text =
             "Hello, Wörld! Ψυχή Привет 東京 カガ 서울 مرحبا שלום नमस्ते ไทย x1 ab\u{301}\u{302}";
-        for (id, _) in RULE_SETS {
+        for (id, _) in transreg::RULE_SETS {
             assert!(!done(&made(id), text).is_empty(), "{id}");
             assert!(KEPT_BYTES.get() < MOST_KEPT + 256 * 1024);
         }
@@ -1879,6 +1531,41 @@ mod tests {
             made(&format!("[a{i}] Remove"));
         }
         assert_eq!(KEPT.with_borrow(|k| k.ids.len()), IDS_KEPT);
+    }
+
+    /// Rules that an earlier one hides are refused, as far as ICU sees it.
+    /// Expected: `/usr/bin/php8.5`.
+    #[test]
+    fn hidden_rules() {
+        for (rules, refused) in [
+            ("a > x; a > y;", true),
+            ("[a] > x; [a] > y;", false),
+            ("(a) > x; (a) > y;", false),
+            ("a+ > x; a+ > y;", false),
+            ("$l=[a]; $l > x; $l > y;", true),
+            ("$a=ab; $a > x; abc > y;", true),
+            ("a > x; a } b > y;", true),
+            ("a } b > x; ab > y;", true),
+            ("ab > x; a } b > y;", false),
+            ("^ a > x; a > y;", false),
+            ("a > x; ^ a > y;", true),
+            ("^ a > x; ^ a > y;", true),
+            ("a $ > x; ^ a $ > y;", true),
+            ("a $ > x; ^ a > y;", false),
+            ("ab > x; a > y;", false),
+            ("a > b; ::Lower; a > c;", false),
+            ("> b; a > c;", true),
+            ("a > b; > c;", false),
+            ("c { a > x; a > y;", false),
+            ("c { a > x; b c { a > y;", true),
+            ("a > x; b > y; a > z;", true),
+            ("{} a > x; a > y;", true),
+            ("a {} > x; a > y;", false),
+        ] {
+            let made = Transliterator::open(&[], FORWARD, Some(&utf16(rules)));
+            let error = made.err().map(|e| e.0);
+            assert_eq!(error, refused.then_some(U_RULE_MASK_ERROR), "{rules}");
+        }
     }
 
     /// Rules that match nothing, or what they write, end as in C: after 16

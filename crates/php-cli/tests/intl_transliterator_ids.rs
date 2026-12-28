@@ -53,3 +53,17 @@ fn ids_are_read_as_icu_does() {
         .expect("run the CLI");
     assert_eq!(String::from_utf8_lossy(&out.stdout), WANT);
 }
+
+/// What a transliterator takes, and what the process keeps of it, isn't the
+/// script's memory: ICU has its own from the system.
+#[test]
+fn a_transliterator_takes_no_memory_of_the_script() {
+    const CODE: &str = r"$use = memory_get_usage(); $use = memory_get_usage();
+transliterator_transliterate('Any-Latin; NFKC; [:Nonspacing Mark:] Remove', '漢字 Ψυχή é');
+var_dump(memory_get_usage() - $use);";
+    let out = Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-r", CODE])
+        .output()
+        .expect("runs");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "int(0)\n");
+}

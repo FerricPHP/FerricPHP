@@ -1041,5 +1041,23 @@ s:rules	s:::[:Lu:] Lower; ::[c] Any-Hex;	i:0	s:RulesTransPHP	s:ärger, l'été; 
 s:rules	s:::[:Lu:] Lower; ::[c] Any-Hex;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
 s:rules	s:::Upper; a > b; ::Lower;	i:0	s:RulesTransPHP	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
 s:rules	s:::Upper; a > b; ::Lower;	i:1	s:RulesTransPHP	s:ärger, l'été; οδος ψυχή привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > 'it''s';	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ it'sb\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > 'it''s';	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > '''';	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ''b\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > '''';	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > 'x''';	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ x'b\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > 'x''';	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > '''x';	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ 'xb\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > '''x';	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:'a''b' > c; [''a] > z;	i:0	s:RulesTransPHP	s:Ärger, Lzété; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ zb\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:'a''b' > c; [''a] > z;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:# don't; a''b\n a > 'l''e';	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ l'eb\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:# don't; a''b\n a > 'l''e';	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > '';	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ 'b\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > '';	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > 'b' ''c;	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ b'cb\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > 'b' ''c;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > 'b;''c';	i:0	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ b;'cb\\u0041 &#x42; é̂ 1_2-3 😀
+s:rules	s:a > 'b;''c';	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ｶﾞ ab\\u0041 &#x42; é̂ 1_2-3 😀
 s:rules	s:::NFKD; [\\u0300-\\u036f] > ;	i:0	s:RulesTransPHP	s:Arger, L'ete; ΟΔΟΣ Ψυχη Привет カガ ガ ab\\u0041 &#x42; e 1_2-3 😀
 s:rules	s:::NFKD; [\\u0300-\\u036f] > ;	i:1	s:RulesTransPHP	s:Ärger, L'été; ΟΔΟΣ Ψυχή Привет カガ ガ ab\\u0041 &#x42; é̂ 1_2-3 😀

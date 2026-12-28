@@ -2,7 +2,8 @@
 // i18n/rbt_set.cpp (TransliterationRuleSet), i18n/rbt_rule.cpp
 // (TransliterationRule), i18n/strmatch.cpp (StringMatcher), i18n/quant.cpp
 // (Quantifier), i18n/strrepl.cpp (StringReplacer), i18n/funcrepl.cpp
-// (FunctionReplacer) and common/uniset.cpp (UnicodeSet::matches).
+// (FunctionReplacer), common/uniset.cpp (UnicodeSet::matches) and
+// common/util.cpp (ICU_Utility::appendToRule).
 //   © 2016 and later: Unicode, Inc. and others.
 //   Copyright (C) 1999-2015, International Business Machines
 //   Corporation and others.  All Rights Reserved.
@@ -12,6 +13,8 @@
 //   and others.  All Rights Reserved.
 //   Copyright (c) 2002-2012, International Business Machines Corporation
 //   and others.  All Rights Reserved.
+//   Copyright (c) 2001-2011, International Business Machines
+//   Corporation and others.  All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Unicode-3.0
 //! Rule sets of `Transliterator`: ICU's engine over the rules as ICU4X's
@@ -35,7 +38,7 @@ use icu_provider::prelude::zerofrom::ZeroFrom;
 use icu_provider::DataPayload;
 use zerovec::{vecs::Index32, VarZeroSlice};
 
-use super::uset::{code_point, push_code_point, Points};
+use super::uset::{code_point, is_white_space, push_code_point, Points};
 use super::utrans::{self, Step};
 
 /// `U_ETHER`, as ICU4X writes the `$` in a set: the places before and after
@@ -329,6 +332,163 @@ impl Index {
     }
 }
 
+/// What a rule matches as one string, the text before it included.
+#[derive(Default)]
+struct Pattern {
+    text: String,
+    /// Where the text to replace starts and how long it is, in bytes.
+    key: usize,
+    len: usize,
+    /// Whether it has a `^`, and a `$`.
+    anchors: (bool, bool),
+}
+
+impl Pattern {
+    fn new(rules: &Rules, rule: &Rule<'_>) -> Self {
+        let mut it = Self::default();
+        it.push(rules, &rule.ante);
+        it.key = it.text.len();
+        it.push(rules, &rule.key);
+        it.len = it.text.len() - it.key;
+        it.push(rules, &rule.post);
+        it
+    }
+
+    fn push(&mut self, rules: &Rules, part: &str) {
+        for c in part.chars() {
+            match rules.variable(c) {
+                Some(Variable::Text(s)) => self.push(rules, s),
+                Some(Variable::Start) => self.anchors.0 = true,
+                Some(Variable::End) => self.anchors.1 = true,
+                _ => self.text.push(c),
+            }
+        }
+    }
+
+    /// Where the index of ICU has the rule, for one that starts with a
+    /// character.
+    fn bin(&self) -> u16 {
+        let first = self.text[self.key..].encode_utf16().next();
+        first.map_or(0, |u| u & 0xFF)
+    }
+
+    /// `TransliterationRule::masks()`: whether this rule matches wherever
+    /// `other` does. As in ICU, two sets are different if written twice.
+    fn hides(&self, other: &Self) -> bool {
+        let (before, after) = self.text.as_bytes().split_at(self.key);
+        let (before2, after2) = other.text.as_bytes().split_at(other.key);
+        if !after2.starts_with(after) || !before2.ends_with(before) {
+            return false;
+        }
+        if after.len() < after2.len() {
+            return true;
+        }
+        self.len <= other.len
+            && (before.len() < before2.len()
+                || self.anchors == other.anchors
+                || self.anchors == (false, false)
+                || other.anchors == (true, true))
+    }
+}
+
+/// A rule as text: `ICU_Utility::appendToRule()`.
+#[derive(Default)]
+struct Written {
+    text: String,
+    /// What goes between quotes.
+    quoted: String,
+}
+
+impl Written {
+    /// `TransliterationRule::toRule()`; `None` for what can't be told from
+    /// the rule as ICU4X holds it: sets, calls and a `|` with `@`.
+    fn rule(rules: &Rules, rule: &Rule<'_>, (start, end): (bool, bool)) -> Option<String> {
+        let [ante, key, post] = [&rule.ante, &rule.key, &rule.post].map(|s| Self::part(rules, s));
+        let (ante, post) = (ante?, post?);
+        let braces = !ante.is_empty() || !post.is_empty();
+        let mut it = Self::default();
+        it.text.extend(start.then_some('^'));
+        it.literal(&ante);
+        it.text.extend(braces.then_some('{'));
+        it.literal(&key?);
+        it.text.extend(braces.then_some('}'));
+        it.literal(&post);
+        it.text.extend(end.then_some('$'));
+        it.literal(" > ");
+        it.literal(&Self::part(rules, &rule.replacer)?);
+        it.literal(";");
+        Some(it.text)
+    }
+
+    /// `StringMatcher::toPattern()`, `StringReplacer::toReplacerPattern()`.
+    fn part(rules: &Rules, part: &str) -> Option<String> {
+        let mut it = Self::default();
+        it.push(rules, part)?;
+        it.literal("");
+        Some(it.text)
+    }
+
+    fn push(&mut self, rules: &Rules, part: &str) -> Option<()> {
+        let mut chars = part.chars();
+        while let Some(c) = chars.next() {
+            let inner = |s| Self::part(rules, s);
+            match rules.variable(c) {
+                None => self.character(c),
+                Some(Variable::Text(s)) => self.push(rules, s)?,
+                Some(Variable::Repeat(0, 1, s)) => self.literal(&(inner(s)? + "?")),
+                Some(Variable::Repeat(0, _, s)) => self.literal(&(inner(s)? + "*")),
+                Some(Variable::Repeat(_, _, s)) => self.literal(&(inner(s)? + "+")),
+                Some(Variable::Segment(_, s)) => self.literal(&format!("({})", inner(s)?)),
+                Some(Variable::Reference(n)) => self.literal(&format!(" ${n} ")),
+                // At the end, where it is anyway, ICU doesn't write it.
+                Some(Variable::Cursor) if chars.as_str().is_empty() => {}
+                Some(Variable::Cursor) => self.literal("|"),
+                Some(Variable::Start | Variable::End) => {}
+                Some(_) => return None,
+            }
+        }
+        Some(())
+    }
+
+    /// Text that isn't to be quoted; what is waiting goes before it.
+    fn literal(&mut self, s: &str) {
+        let mut quoted = self.quoted.as_str();
+        while let Some(rest) = quoted.strip_prefix("''") {
+            self.text.push_str("\\'");
+            quoted = rest;
+        }
+        let mut after = 0;
+        while let Some(rest) = quoted.strip_suffix("''") {
+            after += 1;
+            quoted = rest;
+        }
+        if !quoted.is_empty() {
+            self.text.extend(["'", quoted, "'"]);
+        }
+        self.text.push_str(&"\\'".repeat(after));
+        self.quoted.clear();
+        for c in s.chars() {
+            if c != ' ' || !(self.text.is_empty() || self.text.ends_with(' ')) {
+                self.text.push(c);
+            }
+        }
+    }
+
+    /// A character that stands for itself.
+    fn character(&mut self, c: char) {
+        let special = c.is_ascii_graphic() && !c.is_ascii_alphanumeric();
+        let space = u16::try_from(u32::from(c)).is_ok_and(is_white_space);
+        if self.quoted.is_empty() && matches!(c, '\'' | '\\') {
+            self.text.extend(['\\', c]);
+        } else if !self.quoted.is_empty() || special || space {
+            self.quoted.push(c);
+            self.quoted.extend((c == '\'').then_some(c));
+        } else {
+            self.text.push(c);
+        }
+    }
+}
+
 /// The most rules of a group that an [`Index`] holds.
 pub const MAX_RULES: usize = 0xFFFF;
 
@@ -362,19 +522,39 @@ impl Group {
         self.rules.data.get().rule_group_list.get(self.number)
     }
 
+    /// The check of `TransliterationRuleSet::freeze()`: whether a rule never
+    /// gets its turn, as an earlier one matches wherever it does; both as
+    /// ICU writes them, the earlier one first. ICU's own rule sets have
+    /// none, and ICU refuses rules that do.
+    pub fn hidden_rule(&self) -> Option<(String, String)> {
+        let rules = self.rules().filter(|_| !self.rules.kept)?;
+        let all: Vec<_> = rules
+            .iter()
+            .map(|rule| Pattern::new(&self.rules, &Rule::zero_from(rule)))
+            .collect();
+        let pairs = (0..all.len()).flat_map(|a| (a + 1..all.len()).map(move |b| (a, b)));
+        // ICU looks through its bins one by one.
+        let (a, b) = pairs
+            .filter(|&(a, b)| all[a].hides(&all[b]))
+            .min_by_key(|&(_, b)| all[b].bin())?;
+        let write = |n: usize| {
+            let rule = Rule::zero_from(rules.get(n)?);
+            Written::rule(&self.rules, &rule, all[n].anchors)
+        };
+        Some(write(a).zip(write(b)).unwrap_or_default())
+    }
+
     fn index(&self) -> &Index {
         self.index.get_or_init(|| {
-            let make = || {
+            // As all of a transliterator, it isn't the script's memory.
+            let index = php_memlimit::persistent(|| {
                 self.rules()
                     .map_or_else(|| unreachable!(), |g| Index::new(&self.rules, g))
-            };
+            });
             if self.rules.kept {
-                let index = php_memlimit::persistent(make);
                 utrans::keeps(index.bytes());
-                index
-            } else {
-                make()
             }
+            index
         })
     }
 
@@ -712,10 +892,11 @@ fn segment(segments: &mut Segments, n: usize) -> &mut Option<(bool, usize, usize
 }
 
 /// The passes of a rule set, without the filter it brings along, which
-/// comes apart; `None` when one it calls for doesn't exist. `kept` says that
-/// the thread keeps it.
+/// comes apart; `None` when one it calls for doesn't exist. `names` are the
+/// ids of [`super::rbt_pars::named_id`]; `kept` says that the thread keeps it.
 pub fn steps(
     data: DataPayload<TransliteratorRulesV1>,
+    names: &[String],
     kept: bool,
 ) -> Option<(Option<Points>, Step)> {
     let set = data.get();
@@ -738,7 +919,7 @@ pub fn steps(
     let calls = table
         .function_calls
         .iter()
-        .map(|call| Step::called(&FunctionCall::zero_from(call).translit))
+        .map(|call| Step::called(&FunctionCall::zero_from(call).translit, names))
         .collect::<Option<Vec<_>>>()?;
     let rules = Rc::new(Rules {
         data,
@@ -750,7 +931,7 @@ pub fn steps(
     let mut steps = Vec::new();
     for (number, ids) in set.id_group_list.iter().enumerate() {
         for id in ids.iter() {
-            steps.push(Step::called(&SimpleId::zero_from(id))?);
+            steps.push(Step::called(&SimpleId::zero_from(id), names)?);
         }
         match set.rule_group_list.get(number).map(VarZeroSlice::len) {
             None | Some(0) => {}
