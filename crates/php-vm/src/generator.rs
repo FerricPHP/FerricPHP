@@ -64,8 +64,6 @@ pub struct YieldFrom {
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)] // mirrors php-src's flag bits
 pub struct GenData {
-    /// The suspended frame (`None` while running or once finished).
-    pub frame: Option<Box<Frame>>,
     /// State.
     pub state: GenState,
     /// Current key (`None` = UNDEF).
@@ -111,12 +109,8 @@ pub struct GenData {
     /// until the generator object is freed, not just while its frame
     /// lives (`zend_generator_free_storage`).
     pub(crate) closure: Option<Obj>,
-    /// While the frame runs: the released frame whose place it took on
-    /// the stack (`FrameStack::push_boxed`), which goes back there at the
-    /// next `yield` or at the return. It holds no value.
-    spare: Option<Box<Frame>>,
-    /// The generator's frame on C's ops (`generator->execute_data`), for a
-    /// function compiled to them (instead of `frame`).
+    /// The generator's frame (`generator->execute_data`), `None` once
+    /// finished.
     pub(crate) zf: Option<crate::zend_execute::ZendGenFrame>,
 }
 
@@ -180,10 +174,6 @@ thread_local! {
     /// the generators that delegate to it: the root each of them found
     /// ([`GenData::root`]) may no longer be its own.
     static EPOCH: Cell<u64> = const { Cell::new(0) };
-    /// The unwind markers `gen_destroy` throws into the generators it is
-    /// force-closing (innermost last).
-    static CLOSE_MARKERS: std::cell::RefCell<Vec<Obj>> =
-        const { std::cell::RefCell::new(Vec::new()) };
     /// Frames on C's ops of generators [`close`] closed, which the VM
     /// releases next ([`Vm::free_closed_gen_frames`]).
     static ZF_CLOSED: std::cell::RefCell<Vec<crate::zend_execute::ZendGenFrame>> =
@@ -224,16 +214,10 @@ pub(crate) fn set_closure(g: &Obj, c: Obj) {
 }
 
 /// Whether the generator's function yields by reference (declared
-/// `function &`): the old frame's function, or the op array of a frame on
-/// C's ops.
+/// `function &`).
 pub(crate) fn yields_by_ref(d: &GenData) -> bool {
-    if let Some(zf) = &d.zf {
-        return zf.returns_ref();
-    }
-    d.frame
-        .as_ref()
-        .and_then(|f| f.ufunc())
-        .is_some_and(|u| u.flags & flags::RETURN_REF != 0)
+    d.zf.as_ref()
+        .is_some_and(crate::zend_execute::ZendGenFrame::returns_ref)
 }
 
 /// The state of generator `g`, for the steps taken once per element, where
@@ -440,16 +424,9 @@ pub(crate) unsafe fn delegating_frames(
 fn close(g: &Obj) {
     with(g, |d| {
         d.state = GenState::Finished;
-        // The frame's variables are released: those that stay referenced
-        // become possible roots (`zend_generator_close`).
-        if let Some(f) = &d.frame {
-            crate::gc::root_frame(f);
-        }
-        d.frame = None;
         if let Some(zf) = d.zf.take() {
             ZF_CLOSED.with(|z| z.borrow_mut().push(zf));
         }
-        d.spare = None;
         d.values = None;
         d.yield_from = None;
         d.send_target = None;
@@ -487,7 +464,6 @@ pub(crate) fn close_on_release(g: &Obj) -> bool {
             && !d.resuming
             && d.parent.is_none()
             && d.children.is_empty()
-            && d.frame.as_ref().is_none_or(|f| f.calls().is_empty())
     })
     .unwrap_or(false);
     if simple {
@@ -610,11 +586,6 @@ pub(crate) unsafe fn zend_yielded(
     true
 }
 
-/// Marks a generator as finished (its frame was unwound by an exception).
-pub(crate) fn mark_finished(g: &Obj) {
-    close(g);
-}
-
 /// The internal "graceful exit" object used to unwind a force-closed
 /// generator through its `finally` blocks.
 fn is_graceful(e: &Obj) -> bool {
@@ -670,8 +641,6 @@ impl Vm {
             resuming: false,
             func: std::ptr::from_ref(oa),
             closure: None,
-            frame: None,
-            spare: None,
             zf: Some(zf),
         })
     }
@@ -836,9 +805,7 @@ impl Vm {
                         if pv.is_some() {
                             d.value = pv;
                         }
-                        if let (Some(t), Some(f)) = (dst, d.frame.as_mut()) {
-                            f.slots.tmps_mut()[t as usize] = r;
-                        } else if let (Some(t), Some(zf)) = (dst, d.zf.as_ref()) {
+                        if let (Some(t), Some(zf)) = (dst, d.zf.as_ref()) {
                             // The `yield from`'s result variable on C's ops.
                             // SAFETY: the suspended frame's variable.
                             unsafe {
@@ -862,7 +829,6 @@ impl Vm {
         Ok(new_root)
     }
 
-    /// Creates an exception as if thrown inside `g`'s frame.
     /// Runs `f` with `objs` registered as handles native code holds
     /// ([`Vm::gc_aliases`]): each must stay alive meanwhile.
     fn holding<R>(&mut self, objs: &[&Obj], f: impl FnOnce(&mut Vm) -> R) -> R {
@@ -1047,66 +1013,8 @@ impl Vm {
             }
             return r;
         }
-        let Some((frame, exc)) = with(g, |d| {
-            d.state = GenState::Running;
-            d.yield_from = None;
-            (d.frame.take(), d.pending_exc.take())
-        }) else {
-            return Ok(());
-        };
-        let Some(mut frame) = frame else {
-            close(g);
-            return exc.map_or(Ok(()), |e| Err(Throw::Exception(e)));
-        };
-        frame.cold_mut().generator = Some(g.clone());
-        let spare = self.frames.push_boxed(frame);
-        if spare.is_some() {
-            with(g, |d| d.spare = spare);
-        }
-        self.observer_begin_top();
-        let base = self.frames.len() - 1;
-        let resumer = std::mem::replace(&mut self.current_execute_data, caller);
-        // `zend_generator_throw_exception`: an array or iterator delegated
-        // to is released with the generator's frame current, the
-        // exception thrown in first (a destructor's chained to it).
-        let exc = match exc {
-            Some(e) => match with(g, |d| d.values.take()).flatten() {
-                Some(v) => self.release_with_pending(e, v).map(Some),
-                None => Ok(Some(e)),
-            },
-            None => Ok(None),
-        };
-        let r = match exc {
-            Err(t) => Err(t),
-            Ok(Some(e)) => match self.handle_exception(e, base) {
-                Ok(()) => self.execute(base).map(|_| ()),
-                Err(t) => Err(t),
-            },
-            Ok(None) => self.execute(base).map(|_| ()),
-        };
-        self.current_execute_data = resumer;
-        if r.is_err() && state(g) != GenState::Finished {
-            // The frame was unwound (exit, fatal error).
-            close(g);
-        }
-        r
-    }
-
-    /// Releases `values` while exception `e` is being thrown (the
-    /// destructors it queues run now, `zend_objects_destroy_object` with
-    /// the exception pending): the exception to throw, a destructor's with
-    /// `e` as its innermost `previous`; anything else a destructor raises
-    /// (`exit`) instead.
-    fn release_with_pending(&mut self, e: Obj, values: Delegate) -> Result<Obj, Throw> {
-        drop(values);
-        match self.run_pending_destructors() {
-            Ok(()) => Ok(e),
-            Err(Throw::Exception(n)) => {
-                crate::exceptions::chain_previous(&n, &e);
-                Ok(n)
-            }
-            Err(t) => Err(t),
-        }
+        close(g);
+        Ok(())
     }
 
     /// `zend_generator_resume`.
@@ -1370,9 +1278,7 @@ impl Vm {
         let root = self.gen_get_current(g)?;
         with(&root, |d| {
             if d.state != GenState::Running {
-                if let (Some(t), Some(f)) = (d.send_target, d.frame.as_mut()) {
-                    f.slots.tmps_mut()[t as usize] = v;
-                } else if let (Some(t), Some(zf)) = (d.send_target, d.zf.as_ref()) {
+                if let (Some(t), Some(zf)) = (d.send_target, d.zf.as_ref()) {
                     // `ZVAL_COPY(generator->send_target, value)`.
                     // SAFETY: the suspended frame's variable the yield set.
                     unsafe {
@@ -1718,57 +1624,8 @@ impl Vm {
             self.free_closed_gen_frames();
             return r;
         }
-        // `zend_generator_cleanup_unfinished_execution`
-        // (`cleanup_unfinished_calls`): a `new` suspended during its
-        // argument evaluation is never destructed (gh9750-008).
-        with(g, |d| {
-            if let Some(f) = &d.frame {
-                crate::exec::ctor_failed_unfinished(f.calls());
-            }
-        });
-        let in_finally_scope = false;
-        if state(g) != GenState::Suspended || !in_finally_scope {
-            close(g);
-            self.free_closed_gen_frames();
-            return Ok(());
-        }
-        let Some(ge) = crate::fiber::create_graceful_exit() else {
-            close(g);
-            self.free_closed_gen_frames();
-            return Ok(());
-        };
-        let ge_marker = ge.clone();
-        // zend_generator_cleanup_unfinished_execution: release pending
-        // calls and loop variables before entering `finally`.
-        let released = with(g, |d| {
-            d.forced_close = true;
-            d.pending_exc = Some(ge.clone());
-            d.frame.as_mut().map(|f| {
-                (
-                    std::mem::take(f.calls_mut()),
-                    f.iters_mut()
-                        .iter_mut()
-                        .map(Option::take)
-                        .collect::<Vec<_>>(),
-                )
-            })
-        })
-        .flatten();
-        drop(released);
-        self.run_pending_destructors()?;
-        CLOSE_MARKERS.with(|m| m.borrow_mut().push(ge_marker));
-        let r = self.gen_run(g, self.current_execute_data);
-        CLOSE_MARKERS.with(|m| m.borrow_mut().pop());
         close(g);
-        self.free_closed_gen_frames();
-        match r {
-            Err(Throw::Exception(e)) if is_graceful(&e) => Ok(()),
-            Err(Throw::Exception(e)) => {
-                strip_graceful_previous(&e);
-                Err(Throw::Exception(e))
-            }
-            other => other,
-        }
+        Ok(())
     }
 }
 

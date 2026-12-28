@@ -895,42 +895,6 @@ impl Vm {
             .is_some_and(|t| t.contains_key(&ArrayKey::Str(name.clone())))
     }
 
-    pub(crate) fn op_fe_free(&mut self, iter: u32) {
-        drop(self.fe_take(iter));
-    }
-
-    /// Takes iterator `iter` out of the frame, detaching a by-reference
-    /// array iterator from its array. The reference a by-reference loop
-    /// holds (`FE_RESET_RW` made the subject one) is released here the way
-    /// `FE_FREE` does, with `zval_ptr_dtor_nogc`: no possible root is
-    /// buffered for it.
-    fn fe_take(&mut self, iter: u32) -> Option<ForeachIter> {
-        let it = self
-            .frame_mut()
-            .iters_mut()
-            .get_mut(iter as usize)
-            .and_then(Option::take);
-        match it {
-            Some(ForeachIter::ArrayRef { r, id }) => {
-                if r.try_borrow().is_some() {
-                    let mut b = r.borrow_mut();
-                    if let KindMut::Array(mut a) = b.kind_mut() {
-                        if a.has_iterators() {
-                            a.make_mut().iterator_del(id);
-                        }
-                    };
-                }
-                crate::gc::release_duplicate(Value::Reference(r));
-                None
-            }
-            Some(ForeachIter::Props { subject, .. }) if subject.is_reference() => {
-                crate::gc::release_duplicate(subject);
-                None
-            }
-            other => other,
-        }
-    }
-
     /// Collects the (key, value) pairs of an array or `Traversable`
     /// (`ZEND_SEND_UNPACK`, `ZEND_ADD_ARRAY_UNPACK`).
     pub(crate) fn iterate_to_vec(&mut self, v: &Value) -> VmResult<Vec<(Value, Value)>> {

@@ -16,8 +16,7 @@ use crate::types::{mask, TypeDecl};
 use crate::vm::{Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, Value, ZArray, ZStr};
 use php_runtime::{KeyRef, Kind, Owned};
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::Cell;
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------
@@ -329,35 +328,6 @@ struct GenFrame {
 }
 
 impl GenFrame {
-    fn of(f: &crate::vm::Frame) -> Self {
-        GenFrame {
-            file: f.code().filename.clone(),
-            line: f.line(),
-            func: f.func_ref().clone(),
-            this: f.this().cloned(),
-            closure: f.closure().clone(),
-            scope: f.scope().cloned(),
-            args: f
-                .args()
-                .iter()
-                .map(|a| {
-                    a.as_opt()
-                        .map(php_runtime::Value::deref)
-                        .unwrap_or_default()
-                })
-                .collect(),
-        }
-    }
-}
-
-thread_local! {
-    /// Generator handle → function, remembered while the frame was seen
-    /// (a frame lent to a running delegate is not marked with its
-    /// generator).
-    static GEN_FUNCS: RefCell<HashMap<u32, Func>> = RefCell::new(HashMap::new());
-}
-
-impl GenFrame {
     /// The frame on C's ops of a generator (`generator->execute_data`).
     fn of_zend(vm: &Vm, zf: &crate::zend_execute::ZendGenFrame) -> Self {
         let oa = zf.op_array();
@@ -401,49 +371,12 @@ impl GenFrame {
 }
 
 fn gen_frame(vm: &Vm, g: &Obj) -> Option<GenFrame> {
-    let suspended = object::internal::<crate::generator::GenData, _>(g, |d| {
-        if d.state == crate::generator::GenState::Finished {
-            return Some(None);
-        }
-        d.frame
-            .as_ref()
-            .map(|f| Some(GenFrame::of(f)))
-            .or_else(|| d.zf.as_ref().map(|zf| Some(GenFrame::of_zend(vm, zf))))
+    object::internal::<crate::generator::GenData, _>(g, |d| {
+        d.zf.as_ref()
+            .filter(|_| d.state != crate::generator::GenState::Finished)
+            .map(|zf| GenFrame::of_zend(vm, zf))
     })
-    .flatten();
-    let found = match suspended {
-        Some(x) => x,
-        None => {
-            let own = vm
-                .frames
-                .iter()
-                .rev()
-                .find(|f| f.generator().is_some_and(|x| x.handle() == g.handle()));
-            match own {
-                Some(f) => Some(GenFrame::of(f)),
-                None => {
-                    // Lent to a delegate: find the frame running its function.
-                    let func = GEN_FUNCS.with(|m| m.borrow().get(&g.handle()).cloned());
-                    func.and_then(|func| {
-                        vm.frames
-                            .iter()
-                            .rev()
-                            .find(|f| {
-                                f.generator().is_none()
-                                    && f.func_ref()
-                                        .as_ref()
-                                        .is_some_and(|x| Func::ptr_eq(x, &func))
-                            })
-                            .map(GenFrame::of)
-                    })
-                }
-            }
-        }
-    };
-    if let Some(f) = found.as_ref().and_then(|f| f.func.clone()) {
-        GEN_FUNCS.with(|m| m.borrow_mut().insert(g.handle(), f));
-    }
-    found
+    .flatten()
 }
 
 fn gen_closed(vm: &mut Vm) -> crate::vm::Throw {
