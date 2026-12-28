@@ -2280,6 +2280,21 @@ fn copy_log(conn: &Arc<tc::Connection>) {
     }
 }
 
+#[allow(dead_code)] // see `mod wal`
+/// Gives the file made beside the database at `path` the database file's mode,
+/// as `SQLite` makes its journals (`robust_open()` with the main file's
+/// permissions).
+pub(crate) fn match_mode(path: &Path, suffix: &str) {
+    let name = sibling(path, suffix);
+    let (Ok(db), Ok(other)) = (std::fs::metadata(path), std::fs::metadata(&name)) else {
+        return;
+    };
+    let mode = db.permissions().mode() & 0o777;
+    if other.permissions().mode() & 0o777 != mode {
+        let _ = std::fs::set_permissions(name, std::fs::Permissions::from_mode(mode));
+    }
+}
+
 /// `PRAGMA wal_checkpoint(TRUNCATE)`: the log's frames into the database
 /// file, and the log emptied.
 fn checkpoint_truncate(conn: &Arc<tc::Connection>) {

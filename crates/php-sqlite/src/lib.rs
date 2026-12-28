@@ -53,6 +53,8 @@ mod gate;
 pub mod host;
 mod joins;
 #[allow(dead_code)] // used from the commits on that follow
+mod index;
+#[allow(dead_code)] // used from the commits on that follow
 mod journal;
 #[allow(dead_code)] // used from the commits on that follow
 mod locks;
@@ -69,6 +71,8 @@ pub mod sqlite3;
 mod texts;
 mod views;
 mod vtabs;
+#[allow(dead_code)] // used from the commits on that follow
+mod wal;
 
 pub use blob::BlobStream;
 pub use error::{Exception, ExceptionClass, PhpError};
