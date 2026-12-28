@@ -59,6 +59,7 @@ gaps! {
     persistent_beside_another,
     authorizer_ignore,
     authorizer_calls,
+    authorizer_functions,
     authorizer_schema,
 
     // Several connections and processes.

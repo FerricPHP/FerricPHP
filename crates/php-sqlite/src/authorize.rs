@@ -1132,11 +1132,17 @@ fn source_of(name: String, object: Option<Object>) -> Source {
     }
 }
 
-/// The function an expression calls, if it calls one.
+/// The function an expression calls, if it calls one. Those of this crate that
+/// a statement is rewritten to are what they stand for: one of `SQLite`'s for
+/// the full-text search, else an operator, a `CAST` or a comparison.
 fn function(e: &Expr) -> Option<String> {
     let name = match e {
         Expr::FunctionCall { name, .. } | Expr::FunctionCallStar { name, .. } => {
-            return Some(name.as_str().to_ascii_lowercase());
+            let name = name.as_str().to_ascii_lowercase();
+            return match name.strip_prefix("__ferric_") {
+                Some(own) => own.strip_prefix("fts_").map(ToString::to_string),
+                None => Some(name),
+            };
         }
         Expr::Like { op, .. } => match op {
             LikeOperator::Glob => "glob",
