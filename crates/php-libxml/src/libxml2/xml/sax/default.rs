@@ -1742,7 +1742,9 @@ pub(crate) mod default_sax_handler {
     /// - `ch` must be a valid pointer to a buffer of at least `len` bytes.
     pub unsafe fn characters(ctx: *mut c_void, ch: *const xmlChar, len: c_int) {
         let ctxt = unsafe { ctxt_from_ctx(ctx) };
-        if ctxt.is_null() || ch.is_null() || len <= 0 {
+        // A length of 0 is an empty CDATA section under XML_PARSE_NOCDATA: it
+        // makes an empty text node unless there is a text to go into.
+        if ctxt.is_null() || ch.is_null() || len < 0 {
             return;
         }
 
@@ -1976,7 +1978,8 @@ pub(crate) mod default_sax_handler {
 
     /// Default `cdataBlock` handler.
     ///
-    /// Creates a CDATA section node and adds it to the current element.
+    /// Creates a CDATA section node, also for an empty section, and adds it
+    /// to the current element.
     ///
     /// # SAFETY
     ///
@@ -1984,7 +1987,7 @@ pub(crate) mod default_sax_handler {
     /// - `value` must be a valid pointer to a buffer of at least `len` bytes.
     pub unsafe fn cdataBlock(ctx: *mut c_void, value: *const xmlChar, len: c_int) {
         let ctxt = unsafe { ctxt_from_ctx(ctx) };
-        if ctxt.is_null() || value.is_null() || len <= 0 {
+        if ctxt.is_null() || value.is_null() || len < 0 {
             return;
         }
 

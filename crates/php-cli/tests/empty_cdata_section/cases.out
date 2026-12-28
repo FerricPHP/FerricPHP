@@ -1,0 +1,161 @@
+<a><![CDATA[]]></a>
+  DOM: (cdata "") <a><![CDATA[]]></a>
+  DOM NOCDATA: (text "") <a></a>
+  DOM NOENT: (cdata "") <a><![CDATA[]]></a>
+  DOM NOBLANKS: (cdata "") <a><![CDATA[]]></a>
+    copy <a><![CDATA[]]></a>
+    canonical <a></a>
+    normalized (cdata "")
+  Dom\XMLDocument: (cdata "") <![CDATA[]]>
+  SimpleXML: "" {} root <a><![CDATA[]]></a>
+  SimpleXML NOCDATA: "" {} root <a></a>
+  XMLReader: 1 a; 4 #cdata-section ""; 15 a;
+  ext/xml: ""
+  XSLT: <r n="1"><a></a><s></s></r>
+
+<a>x<![CDATA[]]></a>
+  DOM: (text "x", cdata "") <a>x<![CDATA[]]></a>
+  DOM NOCDATA: (text "x") <a>x</a>
+  DOM NOENT: (text "x", cdata "") <a>x<![CDATA[]]></a>
+  DOM NOBLANKS: (text "x", cdata "") <a>x<![CDATA[]]></a>
+    copy <a>x<![CDATA[]]></a>
+    canonical <a>x</a>
+    normalized (text "x", cdata "")
+  Dom\XMLDocument: (text "x", cdata "") x<![CDATA[]]>
+  SimpleXML: "x" {} root <a>x<![CDATA[]]></a>
+  SimpleXML NOCDATA: "x" {"0":"x"} root <a>x</a>
+  XMLReader: 1 a; 3 #text "x"; 4 #cdata-section ""; 15 a;
+  ext/xml: "x" ""
+  XSLT: <r n="2"><a>x</a><s></s></r>
+
+<a><![CDATA[]]>x</a>
+  DOM: (cdata "", text "x") <a><![CDATA[]]>x</a>
+  DOM NOCDATA: (text "x") <a>x</a>
+  DOM NOENT: (cdata "", text "x") <a><![CDATA[]]>x</a>
+  DOM NOBLANKS: (cdata "", text "x") <a><![CDATA[]]>x</a>
+    copy <a><![CDATA[]]>x</a>
+    canonical <a>x</a>
+    normalized (cdata "", text "x")
+  Dom\XMLDocument: (cdata "", text "x") <![CDATA[]]>x
+  SimpleXML: "x" {} root <a><![CDATA[]]>x</a>
+  SimpleXML NOCDATA: "x" {"0":"x"} root <a>x</a>
+  XMLReader: 1 a; 4 #cdata-section ""; 3 #text "x"; 15 a;
+  ext/xml: "" "x"
+  XSLT: <r n="2"><a>x</a><s></s></r>
+
+<a>x<![CDATA[]]>y</a>
+  DOM: (text "x", cdata "", text "y") <a>x<![CDATA[]]>y</a>
+  DOM NOCDATA: (text "xy") <a>xy</a>
+  DOM NOENT: (text "x", cdata "", text "y") <a>x<![CDATA[]]>y</a>
+  DOM NOBLANKS: (text "x", cdata "", text "y") <a>x<![CDATA[]]>y</a>
+    copy <a>x<![CDATA[]]>y</a>
+    canonical <a>xy</a>
+    normalized (text "x", cdata "", text "y")
+  Dom\XMLDocument: (text "x", cdata "", text "y") x<![CDATA[]]>y
+  SimpleXML: "xy" {} root <a>x<![CDATA[]]>y</a>
+  SimpleXML NOCDATA: "xy" {"0":"xy"} root <a>xy</a>
+  XMLReader: 1 a; 3 #text "x"; 4 #cdata-section ""; 3 #text "y"; 15 a;
+  ext/xml: "x" "" "y"
+  XSLT: <r n="3"><a>xy</a><s></s></r>
+
+<a><b/><![CDATA[]]><b/></a>
+  DOM: (b(), cdata "", b()) <a><b/><![CDATA[]]><b/></a>
+  DOM NOCDATA: (b(), text "", b()) <a><b/><b/></a>
+  DOM NOENT: (b(), cdata "", b()) <a><b/><![CDATA[]]><b/></a>
+  DOM NOBLANKS: (b(), cdata "", b()) <a><b/><![CDATA[]]><b/></a>
+    copy <a><b/><![CDATA[]]><b/></a>
+    canonical <a><b></b><b></b></a>
+    normalized (b(), cdata "", b())
+  Dom\XMLDocument: (b(), cdata "", b()) <b/><![CDATA[]]><b/>
+  SimpleXML: "" {"b":[{},{}]} root <a><b/><![CDATA[]]><b/></a>
+  SimpleXML NOCDATA: "" {"b":[{},{}]} root <a><b/><b/></a>
+  XMLReader: 1 a; 1 b empty; 4 #cdata-section ""; 1 b empty; 15 a;
+  ext/xml: ""
+  XSLT: <r n="1"><a><b/><b/></a><s></s></r>
+
+<a> <![CDATA[]]> </a>
+  DOM: (text " ", cdata "", text " ") <a> <![CDATA[]]> </a>
+  DOM NOCDATA: (text "  ") <a>  </a>
+  DOM NOENT: (text " ", cdata "", text " ") <a> <![CDATA[]]> </a>
+  DOM NOBLANKS: (cdata "") <a><![CDATA[]]></a>
+    copy <a><![CDATA[]]></a>
+    canonical <a></a>
+    normalized (cdata "")
+  Dom\XMLDocument: (text " ", cdata "", text " ")  <![CDATA[]]> 
+  SimpleXML: "  " {} root <a> <![CDATA[]]> </a>
+  SimpleXML NOCDATA: "  " {} root <a>  </a>
+  XMLReader: 1 a; 14 #text " "; 4 #cdata-section ""; 14 #text " "; 15 a;
+  ext/xml: " " "" " "
+  XSLT: <r n="3"><a>  </a><s></s></r>
+
+<a><![CDATA[ ]]></a>
+  DOM: (cdata " ") <a><![CDATA[ ]]></a>
+  DOM NOCDATA: (text " ") <a> </a>
+  DOM NOENT: (cdata " ") <a><![CDATA[ ]]></a>
+  DOM NOBLANKS: (cdata " ") <a><![CDATA[ ]]></a>
+    copy <a><![CDATA[ ]]></a>
+    canonical <a> </a>
+    normalized (cdata " ")
+  Dom\XMLDocument: (cdata " ") <![CDATA[ ]]>
+  SimpleXML: " " {} root <a><![CDATA[ ]]></a>
+  SimpleXML NOCDATA: " " {} root <a> </a>
+  XMLReader: 1 a; 4 #cdata-section " "; 15 a;
+  ext/xml: " "
+  XSLT: <r n="1"><a> </a><s></s></r>
+
+<!DOCTYPE a [<!ENTITY e "<![CDATA[]]>">]><a>&e;<b>&e;</b></a>
+  DOM: (e, b(e)) <a>&e;<b>&e;</b></a>
+  DOM NOCDATA: (e, b(e)) <a>&e;<b>&e;</b></a>
+  DOM NOENT: (cdata "", b(cdata "")) <a><![CDATA[]]><b><![CDATA[]]></b></a>
+  DOM NOBLANKS: (e, b(e)) <a>&e;<b>&e;</b></a>
+    copy <a>&e;<b>&e;</b></a>
+    normalized (e, b(e))
+  Dom\XMLDocument: (e, b(e)) &e;<b>&e;</b>
+  SimpleXML: "" {"e":{"e":{}},"b":{"e":{"e":{}}}} root <a>&e;<b>&e;</b></a>
+  SimpleXML NOCDATA: "" {"e":{"e":{}},"b":{"e":{"e":{}}}} root <a>&e;<b>&e;</b></a>
+  XMLReader: 1 a; 5 e; 1 b; 5 e; 15 b; 15 a;
+  ext/xml: "<![CDATA[]]>" "<![CDATA[]]>"
+  XSLT: <r n="0"><a>&e;<b>&e;</b></a><s></s></r>
+
+<!DOCTYPE a [<!ENTITY e "p<![CDATA[]]>q">]><a>x&e;y</a>
+  DOM: (text "x", e, text "y") <a>x&e;y</a>
+  DOM NOCDATA: (text "x", e, text "y") <a>x&e;y</a>
+  DOM NOENT: (text "xp", cdata "", text "qy") <a>xp<![CDATA[]]>qy</a>
+  DOM NOBLANKS: (text "x", e, text "y") <a>x&e;y</a>
+    copy <a>x&e;y</a>
+    normalized (text "x", e, text "y")
+  Dom\XMLDocument: (text "x", e, text "y") x&e;y
+  SimpleXML: "xpqy" {"e":{"e":"pq"}} root <a>x&e;y</a>
+  SimpleXML NOCDATA: "xpqy" {"e":{"e":"pq"}} root <a>x&e;y</a>
+  XMLReader: 1 a; 3 #text "x"; 5 e; 3 #text "y"; 15 a;
+  ext/xml: "x" "p<![CDATA[]]>q" "y"
+  XSLT: <r n="2"><a>x&e;y</a><s></s></r>
+
+<!DOCTYPE a [<!ELEMENT a (b*)><!ELEMENT b EMPTY>]><a><![CDATA[]]><b/></a>
+  DOM DTDVALID: (cdata "", b()) <a><![CDATA[]]><b/></a>
+    error 504: Element a content does not follow the DTD, expecting (b)*, got (CDATA b)
+    copy <a><![CDATA[]]><b/></a>
+    canonical <a><b></b></a>
+    normalized (cdata "", b())
+  Dom\XMLDocument: (cdata "", b()) <![CDATA[]]><b/>
+  SimpleXML: "" {"b":{}} root <a><![CDATA[]]><b/></a>
+  SimpleXML NOCDATA: "" {"b":{}} root <a><b/></a>
+  XMLReader: 1 a; 4 #cdata-section ""; 1 b empty; 15 a;
+  ext/xml: ""
+  XSLT: <r n="1"><a><b/></a><s></s></r>
+
+<!DOCTYPE a [<!ELEMENT a EMPTY>]><a><![CDATA[]]></a>
+  DOM DTDVALID: (cdata "") <a><![CDATA[]]></a>
+    error 528: Element a was declared EMPTY this one has content
+    copy <a><![CDATA[]]></a>
+    canonical <a></a>
+    normalized (cdata "")
+  Dom\XMLDocument: (cdata "") <![CDATA[]]>
+  SimpleXML: "" {} root <a><![CDATA[]]></a>
+  SimpleXML NOCDATA: "" {} root <a></a>
+  XMLReader: 1 a; 4 #cdata-section ""; 15 a;
+  ext/xml: ""
+  XSLT: <r n="1"><a></a><s></s></r>
+
+fragment (text "x", cdata "", b(cdata ""))
+innerHTML (a(text "x", cdata "", b(cdata "")))

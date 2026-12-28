@@ -1268,8 +1268,10 @@ impl XmlTextReader {
         } else {
             self.node_type = element_type_to_reader_type(etype);
             // UPSTREAM-PARITY: whitespace-only text is reported as
-            // SIGNIFICANT_WHITESPACE (14) unless XML_PARSE_NOBLANKS (R-000144).
-            if etype == XML_TEXT_NODE as c_int || etype == XML_CDATA_SECTION_NODE as c_int {
+            // SIGNIFICANT_WHITESPACE (14) unless XML_PARSE_NOBLANKS (R-000144);
+            // a CDATA section is CDATA whatever it holds
+            // (xmlTextReaderNodeType).
+            if etype == XML_TEXT_NODE as c_int {
                 let content = unsafe { (*ev_node).content };
                 if !content.is_null() {
                     let slice = unsafe { core::ffi::CStr::from_ptr(content.cast()).to_bytes() };

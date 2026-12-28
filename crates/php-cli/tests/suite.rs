@@ -85,6 +85,7 @@ mod php_cli_tests {
     mod dom_register_node_class;
     mod element_writes_keep_chains;
     mod empty_array_results;
+    mod empty_cdata_section;
     mod enum_from_strictness;
     mod exception_file_string;
     mod exception_leftovers;
