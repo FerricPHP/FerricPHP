@@ -10,7 +10,7 @@
 
 use crate::compat::{quoted, tokens, unquoted, Token};
 use crate::dialect::Rules;
-use crate::joins;
+use crate::{collations, joins};
 use turso_core as tc;
 use turso_core::ast::error::Error;
 use turso_core::ast::{
@@ -42,6 +42,9 @@ pub(crate) fn parse(sql: &str, rules: Option<&Rules>) -> tc::Result<(Option<Cmd>
     if let Some(cmd) = &mut cmd {
         // Not what follows: `exec()` comes here for each of its statements.
         adapt(cmd, sql.get(..used).unwrap_or(sql), rules)?;
+        if sql.contains(collations::MARK) {
+            collations::not_indexed(statement(cmd));
+        }
         if let Some(rules) = rules.filter(|_| sql.contains(joins::MARK)) {
             joins::in_order(statement(cmd), rules);
         }

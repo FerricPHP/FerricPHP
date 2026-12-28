@@ -26,8 +26,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use turso_core as tc;
 use turso_core::ast::{
-    Cmd, ColumnConstraint, ColumnDefinition, CreateTableBody, Expr, Name, NamedColumnConstraint,
-    QualifiedName, SortedColumn, Stmt, TableConstraint,
+    Cmd, ColumnConstraint, ColumnDefinition, CreateTableBody, Expr, Indexed, Name,
+    NamedColumnConstraint, QualifiedName, SelectTable, SortedColumn, Stmt, TableConstraint, Update,
 };
 use turso_core::function::ExternalCollation;
 use turso_core::schema::{ident::IdentRules, BTreeTable, CheckConstraint};
@@ -677,13 +677,7 @@ fn lacking(stmt: &tc::Statement, rules: &Rules) -> Option<String> {
     if missing.is_empty() {
         return None;
     }
-    let within = |text: &str| {
-        // Each error takes the place of the one before: the last key counts.
-        let at = missing
-            .iter()
-            .filter_map(|m| Some((text.rfind(&m.0)?, &m.1)));
-        at.max().map(|(_, name)| name.clone())
-    };
+    let within = |text: &str| named_last(text, &missing);
     let program = stmt.get_program();
     let mut indexes = program.cursor_ref.iter().filter_map(|(_, cursor)| {
         let CursorType::BTreeIndex(index) = cursor else {
@@ -704,6 +698,47 @@ fn lacking(stmt: &tc::Statement, rules: &Rules) -> Option<String> {
         indexes.next().or_else(|| insns.next())
     }?;
     Some(as_written(&found, rules).unwrap_or(found))
+}
+
+/// Of the `missing` collations the one that stands last in `text`: each error
+/// takes the place of the one before.
+fn named_last(text: &str, missing: &Numbers) -> Option<String> {
+    let at = missing
+        .iter()
+        .filter_map(|m| Some((text.rfind(&m.0)?, &m.1)));
+    at.max().map(|(_, name)| name.clone())
+}
+
+/// At the end of a statement: read with [`not_indexed`].
+pub(crate) const MARK: &str = "\n/*\u{1}not indexed*/";
+
+/// Whether `stmt` needs a missing collation only for an index: `SQLite` does
+/// without the index then (`Index.bNoQuery`), except to count the rows.
+pub(crate) fn only_by_index(stmt: &tc::Statement, rules: &Rules) -> bool {
+    if lacking(stmt, rules).is_none() {
+        return false;
+    }
+    let missing = missing(rules);
+    let program = stmt.get_program();
+    let counts = |insn: &tc::Insn| matches!(insn, tc::Insn::Count { .. });
+    let compares = |insn: &tc::Insn| named_last(&format!("{insn:?}"), &missing).is_some();
+    !program.insns.iter().any(|i| counts(i) || compares(i))
+}
+
+/// Has `stmt` read its tables without their indexes.
+pub(crate) fn not_indexed(stmt: &mut Stmt) {
+    struct Tables;
+    impl Visit for Tables {
+        fn table(&mut self, t: &mut SelectTable) {
+            if let SelectTable::Table(_, _, indexed @ None) = t {
+                *indexed = Some(Indexed::NotIndexed);
+            }
+        }
+    }
+    if let Stmt::Delete { indexed, .. } | Stmt::Update(Update { indexed, .. }) = stmt {
+        indexed.get_or_insert(Indexed::NotIndexed);
+    }
+    rewrite::visit(stmt, &mut Tables);
 }
 
 /// The name of a collation as the schema has it first: `SQLite` keeps the name

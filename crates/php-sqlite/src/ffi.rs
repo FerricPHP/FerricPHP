@@ -1207,6 +1207,28 @@ fn in_order(
         .unwrap_or(stmt)
 }
 
+/// `stmt`, prepared from `sql`; without the indexes if one of them is all that
+/// needs a collation the connection doesn't have.
+fn without_index(
+    conn: &Arc<tc::Connection>,
+    rules: &dialect::Rules,
+    sql: &str,
+    stmt: tc::Statement,
+) -> tc::Statement {
+    if !collations::only_by_index(&stmt, rules) {
+        return stmt;
+    }
+    let sql = sql.trim_end();
+    let sql = sql.strip_suffix(';').unwrap_or(sql);
+    let sql = format!("{sql}{};", collations::MARK);
+    match conn.prepare(&sql) {
+        Ok(other) if collations::refuses(&other, rules).is_none() => {
+            in_order(conn, rules, &sql, other)
+        }
+        _ => stmt,
+    }
+}
+
 /// [`joins::in_order`] for the tree of `stmt`, but where its `ORDER BY` costs
 /// nothing.
 fn changes_order(stmt: &tc::Statement, tree: &mut tc::ast::Stmt, rules: &dialect::Rules) -> bool {
@@ -2585,10 +2607,17 @@ impl Connection {
                 self.set_error(SQLITE_OK, None);
                 let _busy = BusyGuard::new(&self.busy);
                 let mut again = stmt.clone();
+                let mut plain = stmt.clone();
                 let mut stmt = conn.prepare_ast_stmt(*stmt);
                 if let Some(first) = stmt.as_ref().ok().filter(|s| has_hash_join(s)) {
                     if changes_order(first, &mut again, &self.rules) {
                         stmt = conn.prepare_ast_stmt(*again).or(stmt);
+                    }
+                }
+                if let Ok(first) = stmt.as_ref() {
+                    if collations::only_by_index(first, &self.rules) {
+                        collations::not_indexed(&mut plain);
+                        stmt = conn.prepare_ast_stmt(*plain).or(stmt);
                     }
                 }
                 return match stmt {
@@ -2616,7 +2645,8 @@ impl Connection {
                 let stmt = conn.prepare(text);
                 let used = stmt.as_ref().map_or(0, |s| tail_of(sql, s.tail_offset()));
                 (
-                    stmt.map(|s| in_order(&conn, &self.rules, &text[..used], s)),
+                    stmt.map(|s| in_order(&conn, &self.rules, &text[..used], s))
+                        .map(|s| without_index(&conn, &self.rules, &text[..used], s)),
                     used,
                 )
             } else {
@@ -2630,7 +2660,9 @@ impl Connection {
                 let end = stmt
                     .as_ref()
                     .map_or(0, |s| tail_of(text.as_bytes(), s.tail_offset()));
-                let stmt = stmt.map(|s| in_order(&conn, &self.rules, &text[..end], s));
+                let stmt = stmt
+                    .map(|s| in_order(&conn, &self.rules, &text[..end], s))
+                    .map(|s| without_index(&conn, &self.rules, &text[..end], s));
                 (stmt, sql_position(&map, end))
             }
         };
@@ -4379,11 +4411,13 @@ impl RawStatement {
     /// whitespace around it comes from the text as given.
     pub fn expanded_sql(&self) -> Vec<u8> {
         self.with(|s| {
-            // As [`in_order`] left it.
+            // As [`in_order`] and [`without_index`] left it.
             let given = |sql: &str| {
                 let end = sql.strip_suffix(';').unwrap_or(sql);
-                let end = end.strip_suffix(joins::MARK);
-                end.unwrap_or(sql).to_string()
+                let one = end.strip_suffix(joins::MARK);
+                let one = one.map(|s| s.strip_suffix(';').unwrap_or(s));
+                let two = one.unwrap_or(end).strip_suffix(collations::MARK);
+                two.or(one).unwrap_or(sql).to_string()
             };
             let expanded = given(&turso_sqlite::expanded_sql(s));
             let trimmed = given(s.get_sql());
@@ -4725,6 +4759,26 @@ mod tests {
             );
         }
         assert_eq!(rows_of(&db, "SELECT count(*) FROM t"), "6");
+        // Without the collation the index of UNIQUE (b, a COLLATE ci) is left
+        // alone; what has to compare by it fails.
+        drop(db);
+        let db = Connection::open(file, 0x2).unwrap();
+        let sql = "SELECT id FROM t WHERE a = 'd'";
+        let query = db.prepare(sql.as_bytes()).unwrap();
+        assert_eq!(query.step(), SQLITE_ROW);
+        assert_eq!(query.expanded_sql(), sql.as_bytes());
+        drop(query);
+        assert_eq!(rows_of(&db, "SELECT id FROM t WHERE b = 'x'"), "1 4");
+        for sql in [
+            "SELECT count(*) FROM t",
+            "SELECT id FROM t ORDER BY a COLLATE ci",
+            "DELETE FROM t WHERE id = 1",
+            "UPDATE t SET b = 'y'",
+        ] {
+            assert!(db.prepare(sql.as_bytes()).is_err(), "{sql}");
+            let message = String::from_utf8_lossy(&db.errmsg()).into_owned();
+            assert_eq!(message, "no such collation sequence: ci", "{sql}");
+        }
         drop(db);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));
