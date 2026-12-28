@@ -75,6 +75,7 @@ gaps! {
     process_locked_out,
     process_waits,
     process_changes_schema,
+    changed_before_run,
     process_in_wal_mode,
 
     // SQL.

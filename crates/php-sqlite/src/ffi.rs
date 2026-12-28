@@ -137,6 +137,39 @@ thread_local! {
     static LIVE_FILES: RefCell<Vec<std::rc::Weak<Connection>>> = const { RefCell::new(Vec::new()) };
 }
 
+/// What a connection has seen of a database file ([`Connection::look`]).
+#[derive(Clone, Copy)]
+struct Seen {
+    /// [`FileState::changes`] when it began to read it last.
+    changes: u32,
+    /// Whether the file had all that was committed then.
+    whole: bool,
+}
+
+impl Seen {
+    /// Of a file that wasn't looked at yet.
+    const NOTHING: Seen = Seen {
+        changes: 0,
+        whole: false,
+    };
+}
+
+/// The database `id` in [`Connection::reading`].
+fn database_bit(id: usize) -> u64 {
+    u32::try_from(id)
+        .ok()
+        .and_then(|id| 1_u64.checked_shl(id))
+        .unwrap_or(0)
+}
+
+/// Those of [`LIVE_FILES`] that are open.
+fn live_files() -> Vec<Rc<Connection>> {
+    LIVE_FILES.with(|l| {
+        let l = l.borrow();
+        l.iter().filter_map(std::rc::Weak::upgrade).collect()
+    })
+}
+
 /// The value of [`ENGINE_TLS_MARK`]: it only needs a destructor, so that
 /// teardown destroys it.
 struct TlsMark;
@@ -470,9 +503,9 @@ fn is_end_tx(sql: &[u8]) -> bool {
         || starts_with_keyword(sql, b"rollback")
 }
 
-/// Whether `stmt`, made of `sql`, may write to the database file.
-fn writes(stmt: &tc::Statement, sql: &[u8]) -> bool {
-    !stmt.get_program().is_readonly() || is_end_tx(sql)
+/// Whether `stmt` may write to the database file; `ends_tx` is [`is_end_tx`].
+fn writes(stmt: &tc::Statement, ends_tx: bool) -> bool {
+    ends_tx || !stmt.get_program().is_readonly()
 }
 
 /// Whether `sql` is `PRAGMA [schema.]integrity_check` or `quick_check`.
@@ -1648,6 +1681,15 @@ pub(crate) struct Connection {
     kept: RefCell<HashMap<&'static str, i64>>,
     /// Whether something was written since the last [`Self::settle`].
     unsettled: Cell<bool>,
+    /// The databases of each query that has rows left ([`database_bit`]), and of
+    /// each blob that is open. The engine gives up its lock when any other
+    /// statement ends, and would end them without an error if it had to forget
+    /// its pages.
+    reading: RefCell<Vec<u64>>,
+    /// What was seen of the file when the engine began to read it last.
+    seen: Cell<Seen>,
+    /// The same for the attached files.
+    seen_attached: RefCell<Vec<(Arc<FileState>, Seen)>>,
     /// What the files of the database are to the engine.
     state: Arc<FileState>,
     /// The level a `synchronous` pragma set: the engine has no `EXTRA`.
@@ -2133,6 +2175,27 @@ fn checkpoint_truncate(conn: &Arc<tc::Connection>) {
     if let Ok(mut stmt) = conn.prepare("PRAGMA wal_checkpoint(TRUNCATE)") {
         while let Ok(true) = step_blocking(&mut stmt) {}
     }
+}
+
+/// Empties the log of a database that isn't in WAL mode, all of whose frames are
+/// in its file. `SQLite` takes a log with something in it for WAL mode: another
+/// program would commit to it, and copy that into the file later without a new
+/// change counter. The engine begins such a log anew at the next write anyway.
+/// Answers whether it is empty: somebody may still read it, or write to it.
+fn empty_log(pager: &tc::Pager, state: &FileState) -> bool {
+    if pager.begin_read_tx().is_err() {
+        return false;
+    }
+    let (generation, _) = pager.wal_pos();
+    let locked = pager.begin_write_tx(tc::WalAutoActions::Restart);
+    let mut empty = false;
+    if matches!(locked, Ok(tc::IOResult::Done(()))) {
+        // It has another number if it was begun anew.
+        empty = pager.wal_pos().0 != generation && state.cut_log().unwrap_or(false);
+        pager.end_write_tx();
+    }
+    pager.end_read_tx();
+    empty
 }
 
 /// The last connection to the file database `path` has closed: it is left
@@ -2847,6 +2910,7 @@ impl Connection {
             .as_deref()
             .and_then(|k| std::fs::metadata(k).ok())
             .map(|m| (m.dev(), m.ino()));
+        let changes = state.changes();
         let init_counter = state.change_counter();
         let journal = match kind {
             DbKind::Memory => JOURNAL_MEMORY,
@@ -2874,6 +2938,12 @@ impl Connection {
             as_written: Cell::new(true),
             kept: RefCell::default(),
             unsettled: Cell::new(false),
+            reading: RefCell::default(),
+            seen: Cell::new(Seen {
+                changes,
+                whole: false,
+            }),
+            seen_attached: RefCell::default(),
             auto_vacuum_mode: Cell::new(state.auto_vacuum()),
             state,
             synchronous: Cell::new(None),
@@ -3455,6 +3525,9 @@ impl Connection {
                 if triggers.is_empty() {
                     return Ok(false);
                 }
+                if self.is_outdated(&conn) {
+                    return Err((SQLITE_BUSY, None));
+                }
                 let Some(obj) = dialect::find(&conn, None, &view) else {
                     return Ok(false);
                 };
@@ -3547,6 +3620,9 @@ impl Connection {
                 if triggers.is_empty() {
                     return Ok(false);
                 }
+                if self.is_outdated(&conn) {
+                    return Err((SQLITE_BUSY, None));
+                }
                 let Some(obj) = dialect::find(&conn, None, &view) else {
                     return Ok(false);
                 };
@@ -3616,6 +3692,9 @@ impl Connection {
                 let triggers = self.rules.instead_of_triggers_for(&view, "update");
                 if triggers.is_empty() {
                     return Ok(false);
+                }
+                if self.is_outdated(&conn) {
+                    return Err((SQLITE_BUSY, None));
                 }
                 let Some(obj) = dialect::find(&conn, None, &view) else {
                     return Ok(false);
@@ -4478,13 +4557,22 @@ impl Connection {
         }
         self.release_locks();
         self.keep_reading(&conn);
-        if !self.unsettled.replace(false) || self.kind != DbKind::File {
+        let wrote = self.unsettled.replace(false);
+        if wrote && self.rules.attached.get() {
+            for (id, file) in Self::attached_files(&conn) {
+                if let (Some(own), false) = (file.engine(), self.reads(&conn, id)) {
+                    file.settle_log(&own);
+                }
+            }
+        }
+        if self.kind != DbKind::File {
             return;
         }
-        if self.journal.get() != JOURNAL_WAL {
-            let _level = Unsynced::new(self, true);
-            copy_log(&conn);
-            self.state.refresh_version();
+        if wrote || (self.state.log_is_left() && !self.is_read()) {
+            self.settle_log(&conn);
+        }
+        if !wrote {
+            return;
         }
         if let Some(key) = self.file.as_deref() {
             let mut files = open_files();
@@ -4585,44 +4673,202 @@ impl Connection {
         }
     }
 
-    /// Has the engine read the database again when its file was emptied (as
-    /// Laravel's `migrate:fresh` does) or replaced while it was open.
-    fn read_again(&self, conn: &Arc<tc::Connection>) -> Result<(), LimboError> {
-        if self.kind != DbKind::File || !conn.get_auto_commit() {
-            return Ok(());
-        }
+    /// The part of [`Self::settle`] that is about the log.
+    fn settle_log(&self, conn: &Arc<tc::Connection>) {
         let pager = conn.get_pager();
-        // An open query goes on with what it began to read, and frames that
-        // are not in the file yet would go into the new one.
-        if self.is_reading(0)
-            || pager.wal_max_frame() != pager.wal_backfill_frame()
-            || !self.state.replaced()?
-        {
+        if self.journal.get() == JOURNAL_WAL || pager.wal_max_frame() == Some(0) {
+            self.state.leave_log(false);
+            return;
+        }
+        let _level = Unsynced::new(self, true);
+        copy_log(conn);
+        // Whoever ends the query that was in the way does it.
+        let empty = !self.is_read() && empty_log(&pager, &self.state);
+        self.state.leave_log(!empty);
+    }
+
+    /// Whether a connection of this thread reads the file of this one: it would
+    /// have to forget its pages if the log began anew.
+    fn is_read(&self) -> bool {
+        live_files().iter().any(|c| {
+            let Some(conn) = c.engine() else {
+                return false;
+            };
+            let is_own = |c: &Connection| Arc::ptr_eq(&c.state, &self.state);
+            (is_own(c) && c.reads(&conn, tc::MAIN_DB_ID))
+                || (c.rules.attached.get()
+                    && Self::attached_files(&conn)
+                        .iter()
+                        .any(|(id, file)| is_own(file) && c.reads(&conn, *id)))
+        })
+    }
+
+    /// Has the engine read a database again when somebody else changed its file
+    /// while it was open: another process committed, emptied it (as Laravel's
+    /// `migrate:fresh` does) or replaced it. The engine compares the schema of a
+    /// statement with that of the file whenever it runs one, and prepares it
+    /// again then, but by the pages it knows, and it only forgets those when its
+    /// own log moves. So this comes before each statement is prepared and before
+    /// each run, where `SQLite` takes its lock and looks at the file.
+    fn read_again(&self) -> Result<(), LimboError> {
+        let Some(conn) = self.engine() else {
+            return Ok(());
+        };
+        // Who has begun to read goes on with that ([`Self::outdated`]).
+        if self.kind == DbKind::File && !self.reads(&conn, tc::MAIN_DB_ID) {
+            let seen = Self::look(&conn, tc::MAIN_DB_ID, self, self.seen.get())?;
+            self.seen.set(seen);
+        }
+        if !self.rules.attached.get() {
             return Ok(());
         }
-        if self.state.is_blank()
-            || self
-                .file
-                .as_deref()
-                .is_none_or(|p| !other_process_open(p))
-        {
-            checkpoint_truncate(conn);
+        let files = Self::attached_files(&conn);
+        self.seen_attached
+            .borrow_mut()
+            .retain(|(state, _)| files.iter().any(|(_, f)| Arc::ptr_eq(&f.state, state)));
+        for (id, file) in files {
+            if self.reads(&conn, id) {
+                continue;
+            }
+            let state = &file.state;
+            let mut all = self.seen_attached.borrow_mut();
+            let at = all.iter().position(|(known, _)| Arc::ptr_eq(known, state));
+            let known = at.map_or(Seen::NOTHING, |at| all.swap_remove(at).1);
+            let seen = Self::look(&conn, id, &file, known)?;
+            all.push((Arc::clone(state), seen));
         }
-        let open = LIVE_FILES.with(|l| {
-            l.borrow()
-                .iter()
-                .filter_map(std::rc::Weak::upgrade)
-                .collect()
+        Ok(())
+    }
+
+    /// The attached databases whose files are open in this thread by themselves
+    /// too, as whom [`Self::read_again`] can have them read.
+    fn attached_files(conn: &Arc<tc::Connection>) -> Vec<(usize, Rc<Connection>)> {
+        let open = live_files();
+        let all = conn.list_all_databases();
+        let files = all.into_iter().filter(|(id, ..)| *id != tc::MAIN_DB_ID);
+        let found = files.filter_map(|(id, _, path)| {
+            let is = |c: &&Rc<Connection>| c.file.as_deref() == Some(Path::new(&path));
+            Some((id, Rc::clone(open.iter().find(is)?)))
         });
-        let open: Vec<Rc<Connection>> = open;
-        for other in open.iter().filter(|c| c.file == self.file) {
-            if let Some(conn) = other.engine() {
-                conn.get_pager().clear_page_cache(false);
-                conn.get_pager().set_schema_cookie(None);
-                other.states.set(other.states.get() + 1);
+        found.collect()
+    }
+
+    /// Whether something of `conn`, the engine's connection of this one, is being
+    /// read from its database `id`, or written to it.
+    fn reads(&self, conn: &tc::Connection, id: usize) -> bool {
+        let pager = conn.get_pager_from_database_index(&id);
+        pager.is_ok_and(|p| p.holds_read_lock())
+            || self.rules.running.get()
+            || self
+                .reading
+                .borrow()
+                .iter()
+                .any(|all| all & database_bit(id) != 0)
+    }
+
+    /// Notes that something that was read is no more.
+    fn stops_reading(&self, databases: u64) {
+        let mut all = self.reading.borrow_mut();
+        if let Some(at) = all.iter().position(|each| *each == databases) {
+            all.swap_remove(at);
+        }
+    }
+
+    /// Looks at the file of the database `id` of `conn`, whose pages are from
+    /// when it had `seen` it, and says what it has seen now. `own` is the
+    /// connection that has the file open by itself: the schema is read by it.
+    fn look(
+        conn: &Arc<tc::Connection>,
+        id: usize,
+        own: &Connection,
+        seen: Seen,
+    ) -> Result<Seen, LimboError> {
+        let (pager, state) = (conn.get_pager_from_database_index(&id)?, &own.state);
+        // Frames that are not in the file yet would go into the new one.
+        let whole = pager.wal_max_frame() == pager.wal_backfill_frame();
+        if whole && state.changed() && state.replaced()? {
+            let path = own.file.as_deref();
+            if id == tc::MAIN_DB_ID
+                && (state.is_blank() || path.is_none_or(|p| !other_process_open(p)))
+            {
+                checkpoint_truncate(conn);
             }
         }
-        conn.maybe_reparse_schema()
+        let now = Seen {
+            changes: state.changes(),
+            whole,
+        };
+        if now.changes == seen.changes {
+            return Ok(now);
+        }
+        pager.clear_page_cache(false);
+        pager.set_schema_cookie(None);
+        if let Some(main) = own.engine().filter(|c| !own.reads(c, tc::MAIN_DB_ID)) {
+            let _preparing = dialect::preparing(&main);
+            main.get_pager().clear_page_cache(false);
+            main.get_pager().set_schema_cookie(None);
+            main.maybe_reparse_schema()?;
+        }
+        Ok(now)
+    }
+
+    /// Whether somebody else has changed the file of the database `id` since
+    /// this connection, which had `seen` it, began to read it or to write to it.
+    /// `own` is the connection that has the file open by itself.
+    fn changed_since(
+        &self,
+        conn: &tc::Connection,
+        id: usize,
+        own: &Connection,
+        seen: Seen,
+    ) -> bool {
+        // The rest of the log may have been moved into the file since.
+        seen.whole
+            && self.reads(conn, id)
+            && (own.state.changes() != seen.changes || own.state.changed())
+    }
+
+    /// Whether `stmt`, the text `sql`, would write to a file that somebody else
+    /// changed since the transaction, or the query that is being read, began to
+    /// read it, or would commit to it: what it writes would be put into the pages
+    /// as they were. `SQLite` lets nobody commit meanwhile, and in WAL mode it
+    /// refuses this write as well (`SQLITE_BUSY_SNAPSHOT`, at once: waiting
+    /// doesn't help).
+    fn outdated(&self, stmt: &tc::Statement, sql: &[u8]) -> bool {
+        let program = stmt.get_program();
+        let Some(conn) = self.engine() else {
+            return false;
+        };
+        let commits = !conn.get_auto_commit()
+            && [&b"commit"[..], b"end", b"release"]
+                .iter()
+                .any(|word| starts_with_keyword(sql, word));
+        if program.is_readonly() && !commits {
+            return false;
+        }
+        let writes = |id: usize| {
+            if commits {
+                let pager = conn.get_pager_from_database_index(&id);
+                pager.is_ok_and(|p| p.holds_write_lock())
+            } else {
+                program.prepared().write_databases.get(id)
+            }
+        };
+        if writes(tc::MAIN_DB_ID) && self.is_outdated(&conn) {
+            return true;
+        }
+        self.rules.attached.get()
+            && Self::attached_files(&conn).iter().any(|(id, file)| {
+                let all = self.seen_attached.borrow();
+                let seen = all.iter().find(|(s, _)| Arc::ptr_eq(s, &file.state));
+                writes(*id)
+                    && seen.is_some_and(|(_, seen)| self.changed_since(&conn, *id, file, *seen))
+            })
+    }
+
+    /// [`Self::outdated`] for something that writes to the main database.
+    fn is_outdated(&self, conn: &tc::Connection) -> bool {
+        self.kind == DbKind::File && self.changed_since(conn, tc::MAIN_DB_ID, self, self.seen.get())
     }
 
     /// Notes that `stmt` has run, for [`Self::settle`].
@@ -4874,6 +5120,10 @@ impl Connection {
                     }
                 }
             }
+            if stmt.as_ref().is_some_and(|stmt| self.outdated(stmt, text)) {
+                self.set_error(SQLITE_BUSY, None);
+                return Err((SQLITE_BUSY, Some(self.errmsg())));
+            }
             if let Err((rc, msg)) = self.prepare_vacuum(text) {
                 self.set_error(rc, msg);
                 return Err((rc, Some(self.errmsg())));
@@ -4896,7 +5146,7 @@ impl Connection {
                 }
                 continue;
             }
-            let _level = Unsynced::new(self, writes(&stmt, text));
+            let _level = Unsynced::new(self, writes(&stmt, is_end_tx(text)));
             let begun = match self.begin_change(change.as_ref()) {
                 Ok(begun) => begun,
                 Err((rc, msg)) => {
@@ -5119,7 +5369,7 @@ impl Connection {
         }
         self.rules.names_file.set(None);
         let _preparing = dialect::preparing(&conn);
-        self.read_again(&conn).map_err(|e| self.fail(e))?;
+        self.read_again().map_err(|e| self.fail(e))?;
         let asked = self.authorize(sql)?;
         self.changed.set(None);
         // A statement that is not to run as it is has no other effect either.
@@ -5308,6 +5558,7 @@ impl Connection {
             stmt: RefCell::new(stmt),
             sql: sql[..empty + used].into(),
             empty,
+            ends_tx: is_end_tx(text),
             conn: Rc::clone(self),
             stepping: Cell::new(0),
             finalize_pending: Cell::new(false),
@@ -5318,6 +5569,7 @@ impl Connection {
             holds_read: Cell::new(false),
             implicit: Cell::new(false),
             read_state: Cell::new(0),
+            reads: Cell::new(0),
         })
     }
 
@@ -5526,6 +5778,9 @@ impl Connection {
     /// makes itself comes through here.
     fn transaction(&self, sql: &str) -> Result<(), LimboError> {
         if let Some(conn) = self.engine() {
+            if sql == "BEGIN IMMEDIATE" && self.is_outdated(&conn) {
+                return Err(LimboError::Busy);
+            }
             let mut stmt = conn.prepare(sql)?;
             while step_blocking(&mut stmt)? {}
         }
@@ -6277,6 +6532,7 @@ impl Connection {
         let Some(conn) = self.engine() else {
             return Err(SQLITE_MISUSE);
         };
+        self.read_again().map_err(|e| self.fail(e))?;
         let dbname = text_of(until_nul(dbname));
         let table = text_of(until_nul(table));
         if !dbname.eq_ignore_ascii_case("main") {
@@ -6298,6 +6554,7 @@ impl Connection {
             Ok(blob) => {
                 self.set_error(SQLITE_OK, None);
                 self.live.set(self.live.get() + 1);
+                self.reading.borrow_mut().push(database_bit(tc::MAIN_DB_ID));
                 Ok(RawBlob {
                     blob: RefCell::new(Some(blob)),
                     conn: Rc::clone(self),
@@ -6706,6 +6963,8 @@ pub(crate) struct RawStatement {
     sql: Box<[u8]>,
     /// The length of the empty statements before it in `sql`.
     empty: usize,
+    /// [`is_end_tx`] of it.
+    ends_tx: bool,
     conn: Rc<Connection>,
     stepping: Cell<u32>,
     finalize_pending: Cell<bool>,
@@ -6724,6 +6983,8 @@ pub(crate) struct RawStatement {
     implicit: Cell<bool>,
     /// [`Connection::states`] when it began.
     read_state: Cell<u32>,
+    /// The databases it reads while it is open ([`Connection::reading`]).
+    reads: Cell<u64>,
 }
 
 impl std::fmt::Debug for RawStatement {
@@ -6858,6 +7119,10 @@ impl RawStatement {
             return SQLITE_MISUSE;
         }
         if self.state.get() != StepState::Row {
+            if let Err(e) = self.conn.read_again() {
+                let (code, message) = self.conn.error_in(e, self.text());
+                return self.failed(code, message);
+            }
             if let Err(code) = self.ask_again() {
                 return code;
             }
@@ -6874,6 +7139,10 @@ impl RawStatement {
             let _ = stmt.reset();
             *self.buffered.borrow_mut() = None;
             self.state.set(StepState::Ready);
+        }
+        if self.state.get() == StepState::Ready && self.conn.outdated(stmt, self.text()) {
+            drop(guard);
+            return self.failed(SQLITE_BUSY, None);
         }
         // Advancing through already-buffered rows (normalized EXPLAIN or
         // SQLite-compatible custom-collation ORDER BY).
@@ -6995,7 +7264,7 @@ impl RawStatement {
             _ => None,
         };
         let _preparing = engine.as_ref().map(dialect::preparing);
-        let _level = Unsynced::new(&self.conn, writes(stmt, self.text()));
+        let _level = Unsynced::new(&self.conn, writes(stmt, self.ends_tx));
         let mut begun = None;
         if let (Some(change), StepState::Ready) = (&self.change, self.state.get()) {
             match self.conn.begin_change(Some(change)) {
@@ -7194,7 +7463,7 @@ impl RawStatement {
             if self.conn.kind == DbKind::File
                 && !self.conn.get_autocommit()
                 && !is_begin_tx(self.text())
-                && !is_end_tx(self.text())
+                && !self.ends_tx
                 && !self.conn.holds_tx_read.get()
             {
                 self.conn.holds_tx_read.set(true);
@@ -7281,6 +7550,11 @@ impl RawStatement {
             self.implicit.set(self.conn.get_autocommit());
             self.conn.open.set(self.conn.open.get() + 1);
             self.conn.add_rollback_reader();
+            let stmt = self.stmt.borrow();
+            let reads = stmt.iter().flat_map(databases);
+            let reads = reads.fold(0, |all, (db, _)| all | database_bit(db));
+            self.reads.set(reads);
+            self.conn.reading.borrow_mut().push(reads);
         }
     }
 
@@ -7290,6 +7564,7 @@ impl RawStatement {
             self.implicit.set(false);
             self.conn.open.set(self.conn.open.get() - 1);
             self.conn.remove_rollback_reader();
+            self.conn.stops_reading(self.reads.take());
         }
     }
 
@@ -7786,6 +8061,15 @@ impl RawBlob {
             self.conn.set_error(SQLITE_ERROR, None);
             return SQLITE_ERROR;
         }
+        // It writes into the page as it was when it was opened.
+        if self
+            .conn
+            .engine()
+            .is_some_and(|conn| self.conn.is_outdated(&conn))
+        {
+            self.conn.set_error(SQLITE_BUSY, None);
+            return SQLITE_BUSY;
+        }
         match blob.write(offset, buf) {
             Ok(()) => SQLITE_OK,
             Err(err) => self.conn.fail(err),
@@ -7801,6 +8085,7 @@ impl RawBlob {
             } else {
                 std::mem::forget(blob);
             }
+            self.conn.stops_reading(database_bit(tc::MAIN_DB_ID));
             self.conn.live.set(self.conn.live.get().saturating_sub(1));
         }
     }
@@ -8498,6 +8783,158 @@ mod tests {
         assert_eq!(writes.step(), SQLITE_DONE);
         assert_eq!(db.exec(b"begin; commit; create  index j on t(a  )"), Ok(()));
         assert!(db.get_autocommit());
+    }
+
+    /// Runs `sql` as another process does: what it commits goes into the file.
+    fn another_process(path: &str, sql: &str) {
+        let copy = format!("{path}.copy");
+        std::fs::copy(path, &copy).expect("copy");
+        let changed = Connection::open(copy.as_bytes(), 0x2).expect("open");
+        changed.exec(sql.as_bytes()).expect("exec");
+        assert_eq!(changed.close(), SQLITE_OK);
+        std::fs::write(path, std::fs::read(&copy).expect("read")).expect("write");
+    }
+
+    #[test]
+    fn a_file_that_changes_while_it_is_read_is_not_written_to() {
+        let dir = std::env::temp_dir().join(format!("php_sqlite_changed_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("a.db").to_string_lossy().into_owned();
+        let open = |path: &str| Connection::open(path.as_bytes(), 0x2 | 0x4).expect("open");
+        let db = open(&path);
+        db.exec(b"create table t(a unique); insert into t values (1), (2), (3)")
+            .expect("exec");
+        let reads = db.prepare(b"select a from t").expect("prepare");
+        let writes = db.prepare(b"insert into t values (9)").expect("prepare");
+        for (begin, commit, added) in [("", "", 10), ("begin", "commit", 11)] {
+            db.exec(begin.as_bytes()).expect("begin");
+            assert_eq!(reads.step(), SQLITE_ROW);
+            another_process(&path, &format!("insert into t values ({added})"));
+            assert_eq!(writes.step(), SQLITE_BUSY);
+            assert_eq!(writes.reset(), SQLITE_BUSY);
+            let refused = db.exec(b"insert into t values (9)");
+            assert_eq!(refused.map_err(|e| e.0), Err(SQLITE_BUSY));
+            // The query goes on with what it began to read.
+            assert_eq!(reads.step(), SQLITE_ROW);
+            assert_eq!(reads.step(), SQLITE_ROW);
+            assert_eq!(reads.reset(), SQLITE_OK);
+            db.exec(commit.as_bytes()).expect("commit");
+            assert_eq!(writes.step(), SQLITE_DONE);
+            assert_eq!(writes.reset(), SQLITE_OK);
+            db.exec(b"delete from t where a = 9").expect("exec");
+        }
+        reads.finalize();
+        writes.finalize();
+        assert_eq!(rows_of(&db, "select a from t order by a"), "1 2 3 10 11");
+        assert_eq!(rows_of(&db, "pragma integrity_check"), "ok");
+        assert_eq!(db.close(), SQLITE_OK);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn beside_a_changed_file_the_rest_goes_on() {
+        let dir = std::env::temp_dir().join(format!("php_sqlite_beside_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("a.db").to_string_lossy().into_owned();
+        let db = Connection::open(path.as_bytes(), 0x2 | 0x4).expect("open");
+        // A new file is empty, and that is no change.
+        db.exec(b"begin; select * from sqlite_master; create table t(a); commit")
+            .expect("exec");
+        db.exec(b"insert into t values (1), (2), (3)")
+            .expect("exec");
+        db.exec(b"create table b(x); insert into b values ('abc')")
+            .expect("exec");
+        db.exec(b"create temp table own(a)").expect("exec");
+        // `SQLite` would commit to a log with something in it, not to the file.
+        let log = std::fs::metadata(format!("{path}-wal"));
+        assert_eq!(log.map_or(0, |log| log.len()), 0);
+        let busy = |sql: &str| db.exec(sql.as_bytes()).map_err(|e| e.0) == Err(SQLITE_BUSY);
+
+        // Another query beside the one that is open leaves it its rows.
+        let reads = db.prepare(b"select a from t").expect("prepare");
+        assert_eq!(reads.step(), SQLITE_ROW);
+        another_process(&path, "insert into t values (10)");
+        assert_eq!(rows_of(&db, "select 'one'"), "one");
+        assert_eq!(rows_of(&db, "select x from b"), "abc");
+        assert_eq!(reads.step(), SQLITE_ROW);
+        assert_eq!(reads.step(), SQLITE_ROW);
+        // What is written elsewhere isn't refused.
+        assert!(busy("insert into t values (9)"));
+        assert_eq!(db.exec(b"insert into own values (1)"), Ok(()));
+        reads.finalize();
+        assert_eq!(rows_of(&db, "select a from t"), "1 2 3 10");
+
+        // An open blob would write its old page.
+        let blob = db.blob_open(b"main", b"b", b"x", 1, true).expect("blob");
+        another_process(&path, "insert into b values ('def')");
+        assert_eq!(blob.write(b"x", 0), SQLITE_BUSY);
+        blob.close();
+        assert_eq!(rows_of(&db, "select x from b"), "abc def");
+
+        // A transaction that has written can only be rolled back.
+        db.exec(b"begin; insert into t values (20)").expect("exec");
+        another_process(&path, "insert into t values (11)");
+        assert!(busy("insert into t values (21)"));
+        assert!(busy("commit"));
+        assert!(!db.get_autocommit());
+        db.exec(b"rollback; insert into t values (22)")
+            .expect("exec");
+        assert_eq!(rows_of(&db, "select a from t"), "1 2 3 10 11 22");
+        assert_eq!(rows_of(&db, "pragma integrity_check"), "ok");
+        assert_eq!(db.close(), SQLITE_OK);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `SQLite` takes a log with something in it for WAL mode.
+    #[test]
+    fn the_log_is_empty_after_a_commit() {
+        let dir = std::env::temp_dir().join(format!("php_sqlite_emptied_{}", std::process::id()));
+        for level in ["full", "off"] {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            let path = dir.join("a.db").to_string_lossy().into_owned();
+            let open = || {
+                let db = Connection::open(path.as_bytes(), 0x2 | 0x4).expect("open");
+                db.exec(format!("pragma synchronous = {level}").as_bytes())
+                    .expect("exec");
+                db
+            };
+            let log = || std::fs::metadata(format!("{path}-wal")).map_or(0, |log| log.len());
+            let insert = |db: &Rc<Connection>| db.exec(b"insert into t values (1)").expect("exec");
+            let count = |db: &Rc<Connection>| rows_of(db, "select count(*) from t");
+            let (db, second) = (open(), open());
+            db.exec(b"create table t(a); create table s(b)")
+                .expect("exec");
+            for _ in 0..20 {
+                insert(&db);
+                assert_eq!(log(), 0, "{level}");
+                insert(&second);
+                assert_eq!(log(), 0, "{level}");
+            }
+            assert_eq!(count(&db), "40");
+            another_process(&path, "insert into t values (1)");
+            assert_eq!((count(&db), count(&second)), ("41".into(), "41".into()));
+
+            // Beside a query it keeps what is written, from its start.
+            let reads = db.prepare(b"select a from t").expect("prepare");
+            assert_eq!(reads.step(), SQLITE_ROW);
+            insert(&db);
+            assert!((4096..5 * 4120).contains(&log()), "{level}: {}", log());
+            // Nor does another connection empty it.
+            assert_eq!(count(&second), "42");
+            assert_ne!(log(), 0, "{level}");
+            assert_eq!(reads.step(), SQLITE_ROW);
+            reads.finalize();
+            assert_eq!(log(), 0, "{level}");
+            insert(&second);
+            another_process(&path, "insert into t values (1)");
+            assert_eq!((count(&db), count(&second)), ("44".into(), "44".into()));
+            assert_eq!(rows_of(&db, "pragma integrity_check"), "ok");
+            assert_eq!((db.close(), second.close()), (SQLITE_OK, SQLITE_OK));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
