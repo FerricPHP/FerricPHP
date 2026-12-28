@@ -25,7 +25,8 @@
 //!   and the per-call context [`Cx`] that tracks the pending exception the
 //!   way `EG(exception)` does.
 //!
-//! All `unsafe` code lives in the private `ffi` module.
+//! All `unsafe` code lives in the private modules `collations`, `ffi`, `index`,
+//! `journal` and `locks`.
 //!
 //! [`StreamOps`]: php_streams::stream::StreamOps
 
@@ -46,9 +47,15 @@ mod disk;
 pub mod error;
 mod explain;
 mod ffi;
+#[allow(dead_code)] // used from the commits on that follow
+mod files;
 mod gate;
 pub mod host;
 mod joins;
+#[allow(dead_code)] // used from the commits on that follow
+mod journal;
+#[allow(dead_code)] // used from the commits on that follow
+mod locks;
 mod norowid;
 mod messages;
 mod panics;

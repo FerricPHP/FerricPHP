@@ -13,6 +13,7 @@ rust-version.workspace = true
 bundled = []
 
 [dependencies]
+libc = "0.2"
 php-support = { path = "../php-support", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-streams = { path = "../php-streams", default-features = false }
