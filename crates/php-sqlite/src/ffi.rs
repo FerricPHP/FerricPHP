@@ -1850,37 +1850,26 @@ impl Drop for BusyGuard<'_> {
     }
 }
 
-/// `PRAGMA synchronous` while something is written. The engine counts what a
-/// checkpoint copied into the database file only if it synced that file: at
-/// `OFF` each one copies the whole log again, and the log never starts anew.
-/// So it writes at `NORMAL` then, and the files leave out the syncs.
-struct Unsynced<'a> {
-    conn: &'a Connection,
+/// `PRAGMA synchronous = OFF` while something is written: the engine syncs the
+/// log also then when it begins it anew, and what [`copy_log`] copies. The files
+/// leave that out. The engine isn't told another level for it: that would have
+/// it compile every statement again.
+struct Unsynced {
     before: usize,
 }
 
-impl<'a> Unsynced<'a> {
-    fn new(conn: &'a Connection, writes: bool) -> Self {
+impl Unsynced {
+    fn new(conn: &Connection, writes: bool) -> Self {
         let off = writes && conn.synchronous.get() == Some(0);
-        if let Some(engine) = conn.engine().filter(|_| off) {
-            engine.set_sync_mode(tc::SyncMode::Normal);
-        }
         Unsynced {
-            conn,
             before: FileState::leave_syncs(off.then_some(&*conn.state)),
         }
     }
 }
 
-impl Drop for Unsynced<'_> {
+impl Drop for Unsynced {
     fn drop(&mut self) {
         FileState::restore_syncs(self.before);
-        // What is asked of the engine about it (`pragma_synchronous`).
-        if self.conn.synchronous.get() == Some(0) {
-            if let Some(engine) = self.conn.engine() {
-                engine.set_sync_mode(tc::SyncMode::Off);
-            }
-        }
     }
 }
 
@@ -2052,6 +2041,42 @@ pub(crate) fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(suffix);
     PathBuf::from(s)
+}
+
+/// Copies what is committed from the log of `conn` into its database file. The
+/// engine counts what a checkpoint copied only if it synced the file: at `OFF`
+/// each one copies the whole log again, and the log never starts anew. So this
+/// one syncs, for the engine ([`Unsynced`]). As after a commit in WAL mode, the
+/// connection keeps the pages it knows.
+fn copy_log(conn: &Arc<tc::Connection>) {
+    if conn.has_active_root_statement() {
+        // The engine knows which of them are in the way.
+        if let Ok(mut stmt) = conn.prepare("PRAGMA wal_checkpoint(PASSIVE)") {
+            while let Ok(true) = step_blocking(&mut stmt) {}
+        }
+        return;
+    }
+    let pager = conn.get_pager();
+    let mode = tc::CheckpointMode::Passive {
+        upper_bound_inclusive: None,
+    };
+    let level = match conn.get_sync_mode() {
+        tc::SyncMode::Off => tc::SyncMode::Normal,
+        level => level,
+    };
+    let copied = loop {
+        let io = match pager.checkpoint(mode, level, false) {
+            Ok(tc::IOResult::Done(_)) => break true,
+            Ok(tc::IOResult::IO(io)) => io,
+            Err(_) => break false,
+        };
+        if io.wait(&*pager.io).is_err() {
+            break false;
+        }
+    };
+    if !copied {
+        pager.cleanup_after_checkpoint_failure();
+    }
 }
 
 /// `PRAGMA wal_checkpoint(TRUNCATE)`: the log's frames into the database
@@ -4407,12 +4432,13 @@ impl Connection {
             return;
         }
         self.unsettled.set(false);
+        let _level = Unsynced::new(self, true);
         if self.journal.get() != JOURNAL_WAL {
-            let _level = Unsynced::new(self, true);
-            if let Ok(mut stmt) = conn.prepare("PRAGMA wal_checkpoint(PASSIVE)") {
-                while let Ok(true) = step_blocking(&mut stmt) {}
-            }
+            copy_log(&conn);
             self.state.refresh_version();
+        } else if self.synchronous.get() == Some(0) && self.log_is_long(&conn) {
+            // The engine has copied it, too, but doesn't count that.
+            copy_log(&conn);
         }
         if let Some(key) = self.file.as_deref() {
             let mut files = open_files();
@@ -4423,6 +4449,17 @@ impl Connection {
                 self.seen_version.set((seq, self.state.change_counter()));
             }
         }
+    }
+
+    /// Whether the log of a database in WAL mode is so long that the engine copies
+    /// it into the file after a commit (`PRAGMA wal_autocheckpoint`).
+    fn log_is_long(&self, conn: &tc::Connection) -> bool {
+        let pager = conn.get_pager();
+        let copied = pager.wal_backfill_frame().unwrap_or(0);
+        let frames = pager.wal_max_frame().unwrap_or(0).saturating_sub(copied);
+        let most = self.kept.borrow().get("wal_autocheckpoint").copied();
+        let most = u64::try_from(most.unwrap_or(1000)).unwrap_or(0);
+        most > 0 && frames > most
     }
 
     /// Has the engine read the database again when its file was emptied (as
@@ -8115,6 +8152,36 @@ mod tests {
             assert_eq!(rows_of(&db, "select * from pragma_synchronous"), "0");
             assert_eq!(rows_of(&db, "select count(*) from t"), "5011", "{mode}");
             assert_eq!(rows_of(&db, "pragma integrity_check"), "ok", "{mode}");
+            db.close();
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_statement_without_sync_is_compiled_once() {
+        let path = std::env::temp_dir().join(format!("php_sqlite_once_{}", std::process::id()));
+        for mode in ["delete", "wal"] {
+            let _ = std::fs::remove_file(&path);
+            let db = Connection::open(path.to_str().expect("path").as_bytes(), 0x6).expect("open");
+            assert_eq!(rows_of(&db, &format!("pragma journal_mode = {mode}")), mode);
+            db.exec(b"pragma synchronous = off; create table t(a)")
+                .expect("exec");
+            let insert = db.prepare(b"insert into t values (1)").expect("prepare");
+            let select = db.prepare(b"select a from t").expect("prepare");
+            for _ in 0..3 {
+                assert_eq!((insert.step(), insert.reset()), (SQLITE_DONE, SQLITE_OK));
+                assert_eq!((select.step(), select.reset()), (SQLITE_ROW, SQLITE_OK));
+                // The engine compiles one again that doesn't fit.
+                let engine = db.engine().expect("engine");
+                for stmt in [&insert, &select] {
+                    let stmt = stmt.stmt.borrow();
+                    let program = stmt.as_ref().expect("statement").get_program();
+                    assert!(program.is_compatible_with(&engine), "{mode}");
+                }
+            }
+            assert_eq!(rows_of(&db, "pragma synchronous"), "0", "{mode}");
+            insert.finalize();
+            select.finalize();
             db.close();
         }
         let _ = std::fs::remove_file(&path);
