@@ -1039,3 +1039,127 @@ fn a_shared_block_is_one_node() {
     assert_eq!(info(), (0, 7, 0));
     buffered.set_gc_info(0);
 }
+
+/// An array of scalars gets no node, but takes its place in the walk.
+#[test]
+fn garbage_is_freed_in_the_order_it_is_reached() {
+    let out = run(r"<?php
+// What a run without destructors frees first shows in the handles given out next.
+class N { public $a; public $b; public $c; }
+class E {}
+function ids($n) { $k = []; for ($i = 0; $i < $n; $i++) { $k[] = new E; } foreach ($k as $o) { var_dump($o); } }
+// An array of scalars as the first child: the objects after it are stacked.
+function leaf_first($v) { $r = new N; $x = new N; $y = new N; $z = new N;
+  $r->a = [$v, 2]; $r->b = $x; $r->c = $y; $x->a = $r; $y->a = [$v]; $y->b = $z; $y->c = $r; $z->a = $r; }
+leaf_first(1); var_dump(gc_collect_cycles()); ids(4);
+// An object as the first child is visited next.
+function object_first($v) { $r = new N; $x = new N; $y = new N; $z = new N;
+  $r->a = $x; $r->b = [$v, 2]; $r->c = $y; $x->a = $z; $x->b = [$v]; $x->c = $r; $y->a = $r; $z->a = $r; }
+object_first(1); var_dump(gc_collect_cycles()); ids(4);
+");
+    assert_eq!(
+        out,
+        "int(6)\nobject(E)#1 (0) {\n}\nobject(E)#3 (0) {\n}\nobject(E)#4 (0) {\n}\nobject(E)#2 (0) {\n}\nint(6)\nobject(E)#4 (0) {\n}\nobject(E)#2 (0) {\n}\nobject(E)#1 (0) {\n}\nobject(E)#3 (0) {\n}\n"
+    );
+}
+
+/// Entries whose map, key or value alone is garbage, and chains of them.
+#[test]
+fn weakmap_entries_across_live_and_garbage() {
+    let out = run(r#"<?php
+class K { public $n; public $o; function __construct($n) { $this->n = $n; } function __destruct() { if ($this->n < 5 || $this->n > 7) { echo "d{$this->n} "; } } }
+function show($what, ...$maps) { echo $what, ": ", gc_collect_cycles(); foreach ($maps as $m) { echo " ", count($m); } echo "\n"; }
+// Garbage keys whose values lead back to them, in a live map.
+$m = new WeakMap;
+for ($i = 1; $i <= 4; $i++) { $k = new K($i); $m[$k] = [$k, $i]; }
+unset($k); show("keys", $m);
+// The value of one map is the key of the next.
+$n = new WeakMap; $live = new K(5); $a = new K(6); $b = new K(7);
+$m[$live] = [$a]; $n[$a] = [$b, $n]; $m[$b] = [$a, $live]; unset($a, $b);
+show("chain", $m, $n);
+$live2 = $live; unset($live); show("held", $m, $n);
+unset($live2); show("let go", $m, $n);
+// A garbage map with a live key, and one that holds itself.
+$k = new K(8); (function ($k) { $w = new WeakMap; $w[$k] = [$w, new K(9)]; $s = new WeakMap; $s[$s] = [$s, $w]; })($k);
+show("map"); echo $k->n, "\n";
+"#);
+    assert_eq!(
+        out,
+        "keys: d1 d2 d3 d4 8 0\n\
+         chain: 0 2 1\n\
+         held: 0 2 1\n\
+         let go: 6 0 0\n\
+         map: d9 4\n\
+         8\n\
+         d8 "
+    );
+}
+
+/// The numbers a run writes into shared arrays and references are gone after
+/// it: they can be buffered, separated and collected later.
+#[test]
+fn blocks_shared_with_live_values_keep_working() {
+    let out = run(r#"<?php
+// Arrays and references that garbage and live variables share are as before after each run.
+class N { public $a; public $b; }
+function garbage(array $shared, &$ref) { $x = new N; $y = new N; $x->a = $shared; $x->b = &$ref; $y->a = $shared; $y->b = $x; $ref[] = 1; $x->a[] = $y; }
+$inner = new N; $inner->a = 'inner'; $shared = [$inner, [$inner]]; $ref = [$inner]; $ref[] = &$ref;
+for ($i = 0; $i < 3; $i++) { garbage($shared, $ref); echo gc_collect_cycles(), " "; }
+echo count($shared), " ", count($ref), " ", $ref[1][0]->a, "\n";
+$copy = $shared; $copy[] = 2; echo count($shared), " ", count($copy), "\n";
+$self = [$shared]; $self[] = &$self; unset($self); echo gc_collect_cycles(), " ";
+unset($ref); echo gc_collect_cycles(), " "; unset($inner); echo gc_collect_cycles(), " ", $shared[1][0]->a, "\n";
+$cycle = new N; $cycle->a = $shared; $cycle->b = $cycle; unset($shared, $copy, $cycle); echo gc_collect_cycles(), " ", gc_collect_cycles(), "\n";
+"#);
+    assert_eq!(
+        out,
+        "3 3 3 2 5 inner\n\
+         2 3\n\
+         1 1 0 inner\n\
+         4 0\n"
+    );
+}
+
+/// The first pass leaves the nested data alone, whatever holds it.
+#[test]
+fn destructors_keep_what_they_reach_for_the_second_pass() {
+    let out = run(r#"<?php
+class D { public $n; public $a; public $b; function __construct($n) { $this->n = $n; }
+  function __destruct() { echo "d{$this->n}[", is_array($this->a) ? count($this->a) : '-', "] "; if ($this->n === 2) { $GLOBALS['kept'] = $this->a; } } }
+class P { public $n; public $o; public $p; }
+function make($v) { $r = []; $p = new P; $p->n = 'plain'; $q = new P; $q->n = 'alone'; $q->o = $q; $q->p = [$v, [$v]];
+  $x = new D(1); $y = new D(2); $z = new D(3);
+  $x->a = [$v, $y]; $x->b = &$r; $y->a = [[$v, $v], $p, &$r]; $p->o = $p; $p->p = [$v]; $r[] = $x; $r[] = [$v]; $z->a = [$z, $p]; }
+make(1); $before = gc_status()['runs'];
+echo gc_collect_cycles(), "\n"; echo gc_status()['runs'] - $before, " ", gc_status()['collected'], "\n";
+echo $kept[1]->n, " ", $kept[1]->o === $kept[1] ? 'same' : 'other', " ", count($kept[2]), " ", $kept[2][0]->n, " ", $kept[2][0]->a[1]->n, "\n";
+unset($kept); echo gc_collect_cycles(), " ", gc_collect_cycles(), "\n";
+"#);
+    assert_eq!(
+        out,
+        "d1[2] d2[3] d3[2] 5\n\
+         2 5\n\
+         plain same 2 1 2\n\
+         9 0\n"
+    );
+}
+
+/// Runs of the threshold, over roots of every kind.
+#[test]
+fn a_due_run_collects_arrays_and_references() {
+    let out = run(r#"<?php
+class N { public $a; public $b; }
+function garbage($i) { $x = new N; $x->a = [$i, $x]; $x->b = &$x->a; $s = [$i]; $s[] = &$s; }
+$keep = [];
+for ($i = 0; $i < 12000; $i++) { garbage($i); if ($i % 100 === 0) { $l = new N; $l->a = [$l, $i]; $keep[] = $l; } }
+$s = gc_status(); echo $s['runs'], " ", $s['collected'], " ", $s['threshold'], " ", $s['roots'], "\n";
+unset($l); echo gc_collect_cycles(), " "; $sum = 0; foreach ($keep as $l) { $sum += $l->a[1] + ($l->a[0] === $l ? 1 : 0); } echo $sum, "\n";
+unset($keep, $l); echo gc_collect_cycles(), " ", gc_status()['roots'], "\n";
+"#);
+    assert_eq!(
+        out,
+        "2 29852 10001 4119\n\
+         6148 714120\n\
+         240 0\n"
+    );
+}
