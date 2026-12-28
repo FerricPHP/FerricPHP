@@ -52,7 +52,6 @@ gaps! {
     functions_replace_builtins,
     removed_file,
     attach_read_only,
-    #[ignore = "auto_vacuum is off from the first write on"]
     auto_vacuum_kept,
     persistent_beside_another,
     authorizer_ignore,

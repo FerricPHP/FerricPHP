@@ -1538,6 +1538,8 @@ pub(crate) struct Connection {
     state: Arc<FileState>,
     /// The level a `synchronous` pragma set: the engine has no `EXTRA`.
     synchronous: Cell<Option<u8>>,
+    /// Configured `PRAGMA auto_vacuum` mode (`0` = none, `1` = full, `2` = incremental).
+    auto_vacuum_mode: Cell<u8>,
     /// Whether `PRAGMA writable_schema` is on.
     writable_schema: Cell<bool>,
     /// `sqlite3_changes()` after [`Connection::delete_schema`].
@@ -1608,7 +1610,13 @@ enum Asked {
 
 impl compat::Settings for Connection {
     fn auto_vacuum(&self) -> u8 {
-        self.state.auto_vacuum()
+        self.auto_vacuum_mode.get()
+    }
+
+    fn set_auto_vacuum(&self, mode: u8) {
+        if !self.has_pages() || (self.auto_vacuum_mode.get() > 0 && mode > 0) {
+            self.auto_vacuum_mode.set(mode);
+        }
     }
 
     fn synchronous(&self) -> Option<u8> {
@@ -2579,6 +2587,7 @@ impl Connection {
             as_written: Cell::new(true),
             kept: RefCell::default(),
             unsettled: Cell::new(false),
+            auto_vacuum_mode: Cell::new(state.auto_vacuum()),
             state,
             synchronous: Cell::new(None),
             writable_schema: Cell::new(false),
@@ -4534,15 +4543,19 @@ impl Connection {
                 return Err((rc, Some(self.errmsg())));
             }
             self.rules.clear_distinct_seen();
-            let mut done = match self.exec_instead_of(text) {
-                Ok(true) => Ok(false),
-                Ok(false) => loop {
-                    match step_blocking(&mut stmt) {
-                        Ok(true) => {}
-                        done => break done.map_err(|e| self.error_in(e, text)),
-                    }
+            let mut done = match self.exec_incremental_vacuum(text) {
+                Some(Ok(_)) => Ok(false),
+                Some(Err(e)) => Err(e),
+                None => match self.exec_instead_of(text) {
+                    Ok(true) => Ok(false),
+                    Ok(false) => loop {
+                        match step_blocking(&mut stmt) {
+                            Ok(true) => {}
+                            done => break done.map_err(|e| self.error_in(e, text)),
+                        }
+                    },
+                    Err(e) => Err(e),
                 },
-                Err(e) => Err(e),
             };
             if done.is_ok() {
                 self.ran(&stmt);
@@ -4572,6 +4585,7 @@ impl Connection {
             if done.is_ok() {
                 self.cleanup_autoincrement_backing(text);
                 self.sync_vtab_shadow(text);
+                self.maybe_auto_vacuum(text);
             }
             if let Err((rc, message)) = done {
                 self.set_error(rc, message);
@@ -4600,6 +4614,103 @@ impl Connection {
         }
         self.set_error(SQLITE_OK, None);
         Ok(())
+    }
+
+    /// Compacts the main database to reclaim freelist pages, preserving
+    /// `changes()` and `last_insert_rowid()`.
+    fn compact_database(&self) -> Result<(), Failure> {
+        let Some(conn) = self.engine() else {
+            return Err((SQLITE_MISUSE, None));
+        };
+        let saved_changes = conn.changes();
+        let res = if self.kind == DbKind::File {
+            self.vacuum_multiprocess_main()
+        } else {
+            let mut stmt = conn
+                .prepare_internal("VACUUM")
+                .map_err(|e| self.error_in(e, b"VACUUM"))?;
+            loop {
+                match step_blocking(&mut stmt) {
+                    Ok(true) => {}
+                    Ok(false) => break Ok(()),
+                    Err(e) => break Err(self.error_in(e, b"VACUUM")),
+                }
+            }
+        };
+        conn.set_changes(saved_changes);
+        res
+    }
+
+    /// Executes `PRAGMA [main.]incremental_vacuum[(N)]`, returning `Some(Ok(n))`
+    /// with the number of reclaimed pages (each yielding an empty 0-column row
+    /// as C SQLite does), or `None` if `sql` is not `incremental_vacuum`.
+    fn exec_incremental_vacuum(&self, sql: &[u8]) -> Option<Result<usize, Failure>> {
+        if !starts_with_keyword(sql, b"pragma") {
+            return None;
+        }
+        let toks = compat::tokens(sql);
+        let body = match toks.last() {
+            Some(t) if t.is(sql, ";") => &toks[..toks.len() - 1],
+            _ => &toks[..],
+        };
+        if body.len() < 2 || !body[0].is(sql, "pragma") {
+            return None;
+        }
+        let rest = match &body[1..] {
+            [schema, dot, rest @ ..] if dot.is(sql, ".") => {
+                if !schema.name(sql).eq_ignore_ascii_case("main") {
+                    return None;
+                }
+                rest
+            }
+            other => other,
+        };
+        let (name, tail) = rest.split_first()?;
+        if !name.name(sql).eq_ignore_ascii_case("incremental_vacuum") {
+            return None;
+        }
+        let limit: Option<usize> = match tail {
+            [] => None,
+            [eq, v] if eq.is(sql, "=") => v.name(sql).parse::<i64>().ok().filter(|n| *n > 0).map(|n| n as usize),
+            [open, v, close] if open.is(sql, "(") && close.is(sql, ")") => {
+                v.name(sql).parse::<i64>().ok().filter(|n| *n > 0).map(|n| n as usize)
+            }
+            _ => None,
+        };
+        if self.auto_vacuum_mode.get() != 2 || !self.get_autocommit() {
+            return Some(Ok(0));
+        }
+        let freelist = self
+            .pragma_value("main", "freelist_count")
+            .unwrap_or(0)
+            .max(0) as usize;
+        if freelist == 0 {
+            return Some(Ok(0));
+        }
+        let count = limit.map_or(freelist, |n| freelist.min(n));
+        if let Err(err) = self.compact_database() {
+            return Some(Err(err));
+        }
+        Some(Ok(count))
+    }
+
+    /// Reclaims freelist pages automatically after a write in `auto_vacuum = FULL`.
+    fn maybe_auto_vacuum(&self, sql: &[u8]) {
+        if self.auto_vacuum_mode.get() != 1 || !self.get_autocommit() || self.is_readonly.get() {
+            return;
+        }
+        if !starts_with_keyword(sql, b"delete")
+            && !starts_with_keyword(sql, b"drop")
+            && !starts_with_keyword(sql, b"update")
+            && !starts_with_keyword(sql, b"replace")
+            && !starts_with_keyword(sql, b"commit")
+            && !starts_with_keyword(sql, b"end")
+        {
+            return;
+        }
+        if self.pragma_value("main", "freelist_count").unwrap_or(0) > 0 {
+            let _ = self.compact_database();
+        }
     }
 
     /// Prepares the first statement of `sql`, returning it (`None` when the
@@ -6266,6 +6377,30 @@ impl RawStatement {
             }
         }
         if self.state.get() == StepState::Ready {
+            if let Some(iv) = self.conn.exec_incremental_vacuum(self.text()) {
+                drop(guard);
+                match iv {
+                    Ok(0) => {
+                        self.state.set(StepState::Halted);
+                        *self.result.borrow_mut() = LastError::default();
+                        self.conn.set_error(SQLITE_DONE, None);
+                        self.conn.settle();
+                        return SQLITE_DONE;
+                    }
+                    Ok(n) => {
+                        *self.buffered.borrow_mut() = Some(BufferedRows {
+                            rows: vec![Vec::new(); n],
+                            cursor: 0,
+                        });
+                        self.state.set(StepState::Row);
+                        *self.result.borrow_mut() = LastError::default();
+                        self.conn.set_error(SQLITE_ROW, None);
+                        self.conn.settle();
+                        return SQLITE_ROW;
+                    }
+                    Err((code, message)) => return self.failed(code, message),
+                }
+            }
             match self.conn.exec_instead_of(self.text()) {
                 Ok(true) => {
                     drop(guard);
@@ -6474,6 +6609,7 @@ impl RawStatement {
         if matches!(res, Ok(false)) {
             self.conn.cleanup_autoincrement_backing(self.text());
             self.conn.sync_vtab_shadow(self.text());
+            self.conn.maybe_auto_vacuum(self.text());
             if self.holds_read.replace(false) {
                 self.conn.remove_rollback_reader();
             }

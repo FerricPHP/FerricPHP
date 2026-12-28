@@ -439,6 +439,7 @@ pub(crate) fn empty_statements(sql: &[u8]) -> usize {
 pub(crate) trait Settings {
     /// What `PRAGMA auto_vacuum` answers.
     fn auto_vacuum(&self) -> u8;
+    fn set_auto_vacuum(&self, _mode: u8) {}
     /// The level `PRAGMA synchronous` set, if the engine has not the same.
     fn synchronous(&self) -> Option<u8>;
     fn set_synchronous(&self, level: u8);
@@ -963,8 +964,20 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
             }
             NOTHING.to_string()
         }
-        // The engine does not keep such a file as `SQLite` does.
-        ("auto_vacuum", Some(_)) => "PRAGMA auto_vacuum=NONE".to_string(),
+        ("auto_vacuum", Some(v)) if main => {
+            let mode = match v.to_ascii_lowercase().as_str() {
+                "full" | "1" => 1,
+                "incremental" | "2" => 2,
+                _ => match v.parse::<i64>() {
+                    Ok(1) => 1,
+                    Ok(2) => 2,
+                    _ => 0,
+                },
+            };
+            conn.set_auto_vacuum(mode);
+            NOTHING.to_string()
+        }
+        ("incremental_vacuum", _) if main => NOTHING.to_string(),
         ("synchronous", None) if main => {
             format!("SELECT {} AS synchronous", conn.synchronous()?)
         }
