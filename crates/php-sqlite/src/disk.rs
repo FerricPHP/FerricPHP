@@ -23,9 +23,12 @@
 //!   over what the engine wrote.
 //! * A file that is emptied while it is open, or has another one copied over
 //!   it, is read again from the next statement on ([`FileState::replaced`]).
+//! * A file that is empty when it is opened gets its first page with the first
+//!   write, unless another process was faster ([`FileState::made`]).
 
-use crate::ffi::{match_log_mode, sibling};
+use crate::ffi::{match_log_mode, shared_wal_lock_kind, sibling};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -210,9 +213,47 @@ fn sync_now(file: &dyn File) -> tc::Result<()> {
     finished(&file.sync(Completion::new_sync(|_| {}), FileSyncType::Fsync)?)
 }
 
+/// The byte of a database file (`SHARED_FIRST`) that every process of `SQLite`
+/// locks to read it, and alone to write to it.
+const SHARED: u64 = 0x4000_0002;
+
+/// A lock on [`SHARED`], until it is dropped.
+struct Held<'a>(&'a dyn File);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .0
+            .shared_wal_unlock_byte(SHARED, shared_wal_lock_kind());
+    }
+}
+
+thread_local! {
+    /// Set while the engine takes over the first page of another process.
+    static TAKING_OVER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `begin`, by which the engine puts the first page it made up into the
+/// file, without that page: the file has one from another process.
+pub(crate) fn taking_over<T>(begin: impl FnOnce() -> T) -> T {
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            TAKING_OVER.set(self.0);
+        }
+    }
+    let _before = Before(TAKING_OVER.replace(true));
+    begin()
+}
+
 /// What is known of an open database file.
 #[derive(Default)]
 pub(crate) struct FileState {
+    /// Set while the file was always empty as far as the engine knows: it made
+    /// up a first page then, which its first write is to put into the file.
+    new: AtomicBool,
+    /// The file's name, and whether this process has it for itself.
+    name: Mutex<(PathBuf, bool)>,
     /// Whether it is in WAL mode, for its header.
     wal: AtomicBool,
     /// Whether the database file was written to since its change counter
@@ -283,6 +324,10 @@ impl FileState {
         self.next_page_size.load(Ordering::Relaxed)
     }
 
+    pub fn is_wal(&self) -> bool {
+        self.wal.load(Ordering::Relaxed)
+    }
+
     /// Notes the mode a `journal_mode` pragma set.
     pub fn set_wal(&self, wal: bool) {
         self.wal.store(wal, Ordering::Relaxed);
@@ -295,7 +340,7 @@ impl FileState {
     }
 
     pub fn touched(&self) -> bool {
-        self.touched.load(Ordering::Relaxed)
+        self.touched.load(Ordering::Relaxed) && !self.new.load(Ordering::Relaxed)
     }
 
     pub fn written(&self) -> bool {
@@ -393,6 +438,66 @@ impl FileState {
         Ok(true)
     }
 
+    /// Says whether the engine found the file empty.
+    pub fn set_new(&self, new: bool) {
+        self.new.store(new, Ordering::Relaxed);
+    }
+
+    /// Whether another process made a database in the `new` file.
+    pub fn overtaken(&self) -> bool {
+        self.new.load(Ordering::Relaxed)
+            && self
+                .file()
+                .is_some_and(|db| db.size().is_ok_and(|size| size > 0))
+    }
+
+    /// Locks a `new` file: `alone` to write to it, else to read it. The error is
+    /// [`LimboError::Busy`] when another process is in the way, or died and left
+    /// a journal: the next one to open the file rolls that back.
+    fn hold<'a>(&self, db: &'a dyn File, alone: bool) -> tc::Result<Option<Held<'a>>> {
+        let (path, ours) = lock(&self.name).clone();
+        if ours {
+            return Ok(None);
+        }
+        let held = match db.shared_wal_try_lock_byte(SHARED, alone, shared_wal_lock_kind()) {
+            Ok(true) => Some(Held(db)),
+            Ok(false) => return Err(LimboError::Busy),
+            // There are no such locks here.
+            Err(_) => None,
+        };
+        match hot_journal(&path) {
+            Some(_) => Err(LimboError::Busy),
+            None => Ok(held),
+        }
+    }
+
+    /// Whether another process made a database in the `new` file, which the
+    /// engine can take over: it goes on with the empty one it made up, with
+    /// pages of `size` bytes, and would write that over the other one.
+    pub fn made(&self, size: u32) -> tc::Result<bool> {
+        let Some(db) = self.file() else {
+            return Ok(false);
+        };
+        if db.size()? == 0 {
+            return Ok(false);
+        }
+        let _held = self.hold(&*db, false)?;
+        let header = read_at(&*db, 0, 512)?;
+        let Some(page) = page_size(&header) else {
+            return Err(LimboError::NotADB);
+        };
+        let mapped = PointerMap::of(&header, db.size()?).is_some();
+        if mapped || header[20] != 0 || u32::try_from(page) != Ok(size) {
+            // As in `replaced()`. Opened anew it can be used.
+            return Err(LimboError::Corrupt("another file".into()));
+        }
+        *lock(&self.version) = version_of(&header);
+        if header[18..20] == [2, 2] {
+            self.wal.store(true, Ordering::Relaxed);
+        }
+        Ok(true)
+    }
+
     /// Fills `bytes`, the start of the first page, with that of an empty
     /// database like the one there was.
     fn empty_page(&self, bytes: &mut [u8]) {
@@ -432,6 +537,7 @@ impl FileState {
             done?;
         }
         *lock(&self.db) = Some(Arc::downgrade(file));
+        *lock(&self.name) = (PathBuf::from(path), locked);
         if self.mapped.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -1401,6 +1507,21 @@ impl DbFile {
         self.changed.store(true, Ordering::Release);
         Ok(())
     }
+
+    /// Writes the first page of a file that was empty when it was opened. When
+    /// another process has made a database in it since, nothing is written:
+    /// [`LimboError::BusySnapshot`] says that what the engine knows of the file
+    /// is out of date ([`FileState::made`]).
+    fn begin(&self, page: Arc<Buffer>, c: Completion) -> tc::Result<Completion> {
+        let _held = self.state.hold(&*self.inner, true)?;
+        if self.inner.size()? != 0 {
+            return Err(LimboError::BusySnapshot);
+        }
+        self.writes()?;
+        let done = self.inner.pwrite(0, self.state.stored(0, page), c)?;
+        self.state.set_new(false);
+        Ok(done)
+    }
 }
 
 impl File for DbFile {
@@ -1436,6 +1557,14 @@ impl File for DbFile {
     }
 
     fn pwrite(&self, pos: u64, buffer: Arc<Buffer>, c: Completion) -> tc::Result<Completion> {
+        if pos == 0 && self.state.new.load(Ordering::Relaxed) {
+            if !TAKING_OVER.get() {
+                return self.begin(buffer, c);
+            }
+            self.state.set_new(false);
+            c.complete(i32::try_from(buffer.len()).unwrap_or(0));
+            return Ok(c);
+        }
         self.writes()?;
         self.inner.pwrite(pos, self.state.stored(pos, buffer), c)
     }
@@ -1465,7 +1594,13 @@ impl File for DbFile {
         self.inner.size()
     }
 
+    /// No database has 0 pages but the one the engine makes up for an empty
+    /// file: that one is to be left alone, it may have got a real one since.
     fn truncate(&self, len: u64, c: Completion) -> tc::Result<Completion> {
+        if len == 0 {
+            c.complete(0);
+            return Ok(c);
+        }
         self.writes()?;
         self.inner.truncate(len, c)
     }

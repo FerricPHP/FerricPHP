@@ -52,6 +52,7 @@ gaps! {
     replace_fires_delete_triggers,
     recursive_triggers_set,
     case_sensitive_like,
+    empty_at_open,
     functions_replace_builtins,
     removed_file,
     attach_read_only,

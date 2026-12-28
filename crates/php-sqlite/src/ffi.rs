@@ -323,7 +323,10 @@ fn error_state(err: LimboError) -> (i32, Option<Vec<u8>>) {
         LimboError::ParseError(m) if QUERY_ONLY_REFUSALS.contains(&m.as_str()) => {
             return (SQLITE_READONLY, None)
         }
-        LimboError::Busy | LimboError::Interrupt | LimboError::ReadOnly => {
+        LimboError::Busy
+        | LimboError::BusySnapshot
+        | LimboError::Interrupt
+        | LimboError::ReadOnly => {
             return (err.sqlite_extended_result_code(), None);
         }
         _ => {}
@@ -340,6 +343,12 @@ fn error_state(err: LimboError) -> (i32, Option<Vec<u8>>) {
 /// engine's I/O. Constraint violations keep their kind, for the extended
 /// result code.
 pub(crate) fn step_blocking(stmt: &mut tc::Statement) -> Result<bool, LimboError> {
+    step_unless(stmt, || false)
+}
+
+/// [`step_blocking`], but where the engine waits for another process only
+/// `unless` that is of no use.
+fn step_unless(stmt: &mut tc::Statement, unless: impl Fn() -> bool) -> Result<bool, LimboError> {
     loop {
         match stmt.step_with_structured_errors()? {
             tc::StepResult::Row => return Ok(true),
@@ -347,6 +356,9 @@ pub(crate) fn step_blocking(stmt: &mut tc::Statement) -> Result<bool, LimboError
             tc::StepResult::Interrupt => return Err(LimboError::Interrupt),
             tc::StepResult::Busy => return Err(LimboError::Busy),
             tc::StepResult::Sleep { duration } => {
+                if unless() {
+                    return Err(LimboError::Busy);
+                }
                 if !duration.is_zero() {
                     std::thread::sleep(duration);
                 }
@@ -1624,6 +1636,9 @@ pub(crate) struct Connection {
     seen_version: Cell<(u64, u32)>,
     /// `(st_dev, st_ino)` captured when `file` was opened, to detect unlinked files.
     opened_id: Option<(u64, u64)>,
+    /// Set while this connection only knows the empty database the engine made
+    /// up for a file that was empty ([`Self::read_made`]).
+    made_up: Cell<bool>,
     /// Attached schema aliases opened with `mode=ro` (lowercase).
     readonly_attached: RefCell<HashSet<String>>,
     /// Whether this connection was opened read-only (including read-only directory fallback).
@@ -1937,7 +1952,7 @@ const MULTIPROCESS_WAL: bool = cfg!(all(
 /// locking (`SQLite`'s canonical `PENDING_BYTE`, never holding database data).
 const EXCLUSIVE_LOCK_OFFSET: u64 = 0x4000_0000;
 
-fn shared_wal_lock_kind() -> tc::io::SharedWalLockKind {
+pub(crate) fn shared_wal_lock_kind() -> tc::io::SharedWalLockKind {
     if cfg!(target_os = "linux") {
         tc::io::SharedWalLockKind::LinuxOfd
     } else {
@@ -2715,16 +2730,19 @@ impl Connection {
                     o.conns += 1;
                     init_seq = o.write_seq;
                 }
-                None => f.push(OpenFile {
-                    path: k.clone(),
-                    tshm: disk::tshm_path(k),
-                    conns: 1,
-                    wal,
-                    state: Arc::clone(&state),
-                    write_seq: 1,
-                    exclusive_owner: None,
-                    rollback_readers: HashMap::new(),
-                }),
+                None => {
+                    state.set_new(!conn.get_pager().db_initialized());
+                    f.push(OpenFile {
+                        path: k.clone(),
+                        tshm: disk::tshm_path(k),
+                        conns: 1,
+                        wal,
+                        state: Arc::clone(&state),
+                        write_seq: 1,
+                        exclusive_owner: None,
+                        rollback_readers: HashMap::new(),
+                    });
+                }
             }
         }
         drop(files);
@@ -2742,6 +2760,7 @@ impl Connection {
             DbKind::Private | DbKind::File => JOURNAL_DELETE,
         };
         let rules = dialect::Handle::new(&conn);
+        let made_up = kind == DbKind::File && !conn.get_pager().db_initialized();
         let c = Rc::new(Connection {
             conn: RefCell::new(Some(conn)),
             busy: Cell::new(0),
@@ -2774,6 +2793,7 @@ impl Connection {
             data_version: Cell::new(1),
             seen_version: Cell::new((init_seq, init_counter)),
             opened_id,
+            made_up: Cell::new(made_up),
             readonly_attached: RefCell::default(),
             is_readonly: Cell::new(target.readonly),
             deferred_error: Cell::new(deferred_error),
@@ -3003,6 +3023,83 @@ impl Connection {
             }
             delay_ms = (delay_ms * 2).min(25);
         }
+    }
+
+    /// Has the engine take over the database another process made in the file,
+    /// which was empty when it was opened. Until then the engine goes on with
+    /// an empty one that is in no file. A transaction that has read that one
+    /// goes on with it too, and cannot write.
+    fn read_made(&self, conn: &Arc<tc::Connection>) -> Result<(), LimboError> {
+        if !self.made_up.get() {
+            return Ok(());
+        }
+        let reads = |c: &Rc<Connection>| {
+            c.file == self.file && c.engine().is_some_and(|c| c.get_pager().holds_read_lock())
+        };
+        if LIVE_FILES.with(|l| {
+            l.borrow()
+                .iter()
+                .filter_map(std::rc::Weak::upgrade)
+                .any(|c| reads(&c))
+        }) {
+            return Ok(());
+        }
+        let pager = conn.get_pager();
+        if !pager.db_initialized() {
+            let size = pager.get_page_size_unchecked().get();
+            let mut made = Ok(false);
+            let _ = self.retry_busy(|| {
+                made = self.state.made(size);
+                !matches!(made, Err(LimboError::Busy))
+            });
+            if !made? {
+                return Ok(());
+            }
+            disk::taking_over(|| loop {
+                match pager.maybe_allocate_page1()? {
+                    IOResult::Done(()) => return Ok::<_, LimboError>(()),
+                    IOResult::IO(io) => io.wait(&*pager.io)?,
+                }
+            })?;
+        }
+        if self.state.is_wal() {
+            self.journal.set(JOURNAL_WAL);
+            if let Some(o) = open_files()
+                .iter_mut()
+                .find(|o| self.file.as_ref() == Some(&o.path))
+            {
+                o.wal = true;
+            }
+        }
+        self.made_up.set(false);
+        pager.clear_page_cache(false);
+        pager.set_schema_cookie(None);
+        let mut read = Ok(());
+        let _ = self.retry_busy(|| {
+            read = conn.maybe_reparse_schema();
+            !matches!(read, Err(LimboError::Busy))
+        });
+        read
+    }
+
+    /// Runs `stmt` from its beginning to its first row. When another process
+    /// made the database just as this one was to write the first page, `stmt`
+    /// begins again, on that database.
+    fn start(&self, stmt: &mut tc::Statement) -> Result<bool, LimboError> {
+        if !self.made_up.get() {
+            return step_blocking(stmt);
+        }
+        let res = step_unless(stmt, || self.state.overtaken());
+        let busy = matches!(res, Err(LimboError::Busy | LimboError::BusySnapshot));
+        let Some(conn) = self.engine().filter(|_| busy && self.state.overtaken()) else {
+            return res;
+        };
+        self.read_made(&conn)?;
+        if self.made_up.get() {
+            return res;
+        }
+        stmt.reset()?;
+        step_blocking(stmt)
     }
 
     fn acquire_exclusive(&self) -> Result<(), (i32, Option<Vec<u8>>)> {
@@ -4387,6 +4484,7 @@ impl Connection {
     /// Has the engine read the database again when its file was emptied (as
     /// Laravel's `migrate:fresh` does) or replaced while it was open.
     fn read_again(&self, conn: &Arc<tc::Connection>) -> Result<(), LimboError> {
+        self.read_made(conn)?;
         if self.kind != DbKind::File || !conn.get_auto_commit() {
             return Ok(());
         }
@@ -4732,12 +4830,13 @@ impl Connection {
                     Some(Err(e)) => Err(e),
                     None => match self.exec_instead_of(text) {
                         Ok(true) => Ok(false),
-                        Ok(false) => loop {
-                            match step_blocking(&mut stmt) {
-                                Ok(true) => {}
-                                done => break done.map_err(|e| self.error_in(e, text)),
+                        Ok(false) => {
+                            let mut done = self.start(&mut stmt);
+                            while let Ok(true) = done {
+                                done = step_blocking(&mut stmt);
                             }
-                        },
+                            done.map_err(|e| self.error_in(e, text))
+                        }
                         Err(e) => Err(e),
                     },
                 },
@@ -6644,6 +6743,14 @@ impl RawStatement {
             if let Err(code) = self.ask_again() {
                 return code;
             }
+            if self.conn.made_up.get() {
+                let conn = self.conn.engine();
+                let made = conn.map_or(Ok(()), |c| self.conn.read_made(&c));
+                if let Err(e) = made {
+                    let (code, message) = self.conn.error_state(e);
+                    return self.failed(code, message);
+                }
+            }
         }
         let Ok(mut guard) = self.stmt.try_borrow_mut() else {
             return SQLITE_MISUSE;
@@ -6901,7 +7008,11 @@ impl RawStatement {
                 Err(e) => Err(e),
             }
         } else {
-            let mut res = step_blocking(stmt);
+            let mut res = if self.state.get() == StepState::Ready {
+                self.conn.start(stmt)
+            } else {
+                step_blocking(stmt)
+            };
             while begun.is_some() && matches!(res, Ok(true)) {
                 // It has no rows for the caller, and its transaction ends here.
                 res = step_blocking(stmt);
@@ -8085,6 +8196,99 @@ mod tests {
             assert!(sizes.iter().all(|s| s == "4096"), "{sizes:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A database file that was empty when it was opened, and has one of another
+    /// process by the first statement, the first write or the end.
+    #[test]
+    fn what_another_process_made_in_an_empty_file_is_not_written_over() {
+        let name = format!("empty_at_open_{}.db", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let journal = sibling(&path, "-journal");
+        let file = path.to_str().unwrap().as_bytes();
+        let open = || {
+            let _ = std::fs::remove_file(&path);
+            Connection::open(file, 0x2 | SQLITE_OPEN_CREATE).unwrap()
+        };
+        let bytes = || std::fs::read(&path).unwrap();
+        let made = b"CREATE TABLE a(b); CREATE TABLE c(d); INSERT INTO a VALUES(1)";
+        assert_eq!(open().exec(made), Ok(()));
+        let theirs = bytes();
+        let tables = "SELECT count(*) FROM sqlite_schema WHERE type = 'table'";
+
+        // Closed without a statement, and with a pragma that writes nothing.
+        for sql in ["", "PRAGMA journal_mode"] {
+            let db = open();
+            assert_eq!(db.exec(sql.as_bytes()), Ok(()));
+            std::fs::write(&path, &theirs).unwrap();
+            drop(db);
+            assert!(bytes() == theirs, "{sql}");
+        }
+
+        // A transaction that has read the empty database can't write.
+        let db = open();
+        assert_eq!(db.exec(b"BEGIN"), Ok(()));
+        assert_eq!(rows_of(&db, tables), "0");
+        std::fs::write(&path, &theirs).unwrap();
+        assert_eq!(rows_of(&db, tables), "0");
+        assert_eq!(db.exec(b"CREATE TABLE x(a)").unwrap_err().0, SQLITE_BUSY);
+        assert!(bytes() == theirs);
+        assert_eq!(db.exec(b"ROLLBACK"), Ok(()));
+        assert_eq!(rows_of(&db, tables), "2");
+        assert_eq!(db.exec(b"CREATE TABLE x(a)"), Ok(()));
+        drop(db);
+        assert_eq!(rows_of(&Connection::open(file, 0x2).unwrap(), tables), "3");
+
+        // Who reads an empty file as SQLite does is waited for.
+        let db = open();
+        let io = tc::PlatformIO::new().unwrap();
+        let name = path.to_str().unwrap();
+        let other = io.open_file(name, tc::OpenFlags::NoLock, false).unwrap();
+        let (byte, kind) = (0x4000_0002, shared_wal_lock_kind());
+        if let Ok(locked) = other.shared_wal_try_lock_byte(byte, false, kind) {
+            assert!(locked);
+            assert_eq!(db.exec(b"CREATE TABLE x(a)").unwrap_err().0, SQLITE_BUSY);
+            assert_eq!(bytes(), b"");
+            other.shared_wal_unlock_byte(byte, kind).unwrap();
+        }
+        // One that died left it half made: that is for the next one to open it.
+        std::fs::write(&path, &theirs).unwrap();
+        std::fs::write(&journal, b"\xd9").unwrap();
+        for sql in ["SELECT 1 FROM sqlite_schema", "CREATE TABLE x(a)"] {
+            assert_eq!(db.exec(sql.as_bytes()).unwrap_err().0, SQLITE_BUSY);
+        }
+        assert!(bytes() == theirs);
+        std::fs::remove_file(&journal).unwrap();
+        assert_eq!(rows_of(&db, tables), "2");
+        drop((db, other));
+
+        // What the engine can't take over, also after a write that was refused:
+        // reserved bytes, another page size, a pointer map, no database.
+        let with = |at: usize, byte: u8| {
+            let mut other = theirs.clone();
+            other[at] = byte;
+            (other, SQLITE_CORRUPT)
+        };
+        for (content, code) in [
+            with(20, 8),
+            with(16, 0x20),
+            with(55, 2),
+            (b"text".to_vec(), SQLITE_NOTADB),
+        ] {
+            let db = open();
+            assert_eq!(db.exec(b"BEGIN"), Ok(()));
+            assert_eq!(rows_of(&db, tables), "0");
+            std::fs::write(&path, &content).unwrap();
+            assert_eq!(db.exec(b"CREATE TABLE x(a)").unwrap_err().0, SQLITE_BUSY);
+            assert_eq!(db.errmsg(), b"database is locked");
+            assert_eq!(db.exec(b"COMMIT"), Ok(()));
+            for sql in ["SELECT 1 FROM sqlite_schema", "CREATE TABLE x(a)"] {
+                assert_eq!(db.exec(sql.as_bytes()).unwrap_err().0, code, "{sql}");
+            }
+            drop(db);
+            assert!(bytes() == content);
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
