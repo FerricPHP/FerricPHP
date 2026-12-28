@@ -57,6 +57,7 @@ gaps! {
     attach_read_only,
     auto_vacuum_kept,
     persistent_beside_another,
+    exit_in_callback,
     authorizer_ignore,
     authorizer_calls,
     authorizer_functions,

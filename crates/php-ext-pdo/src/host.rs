@@ -81,8 +81,15 @@ pub fn rt_throw(vm: &mut Vm, e: RuntimeError) -> Throw {
 }
 
 /// Converts an error of `php-sqlite` into a VM throw (with its previous
-/// chain and code).
+/// chain and code). A callback that ended the script (`exit`, a fatal error)
+/// wins over the exception raised for the statement it ran in:
+/// `zend_throw_exception_internal()` doesn't replace an unwind exit.
 pub fn sqlite_throw(vm: &mut Vm, e: PhpError) -> Throw {
+    if !matches!(vm.pending_throw, None | Some(Throw::Exception(_))) {
+        if let Some(end) = vm.pending_throw.take() {
+            return end;
+        }
+    }
     match e {
         PhpError::Runtime(r) => rt_throw(vm, r),
         PhpError::Exception(ex) => {
@@ -288,7 +295,36 @@ impl<'a> VmHost<'a> {
         r.map_err(|t| to_rt(self.vm, t))
     }
 
+    /// Whether a callback ended in a fatal error. C has left the library by a
+    /// `longjmp()` then, so nothing more is said about its statement.
+    fn bailed_out(&self) -> bool {
+        matches!(self.vm.pending_throw, Some(Throw::Fatal))
+    }
+
+    /// Runs the destructors of what a callback's frame held when it was left
+    /// by `t`: before the library goes on, which may have a warning to raise.
+    #[cold]
+    fn left_by(&mut self, t: Throw) -> Throw {
+        if matches!(t, Throw::Fatal | Throw::FiberSuspend) {
+            return t;
+        }
+        let Err(later) = self.vm.run_released_destructors() else {
+            return t;
+        };
+        match (t, later) {
+            (Throw::Exception(old), Throw::Exception(new)) => {
+                set_previous(&new, &old);
+                Throw::Exception(new)
+            }
+            // (An exit, too, gives way to what a destructor throws.)
+            (_, later) => later,
+        }
+    }
+
     fn docref_impl(&mut self, level: ErrorLevel, message: &str) -> RtResult<()> {
+        if self.bailed_out() {
+            return Ok(());
+        }
         let r = self.vm.php_error_bytes(
             i64::from(level.bits()),
             &php_runtime::message::bytes(message),
@@ -352,6 +388,9 @@ pub fn with_sqlite<T>(
 
 impl RuntimeContext for VmHost<'_> {
     fn diagnostic(&mut self, level: ErrorLevel, message: &str) -> RtResult<()> {
+        if self.bailed_out() {
+            return Ok(());
+        }
         self.vm.diagnostic(level, message)
     }
     fn precision(&self) -> i64 {
@@ -414,6 +453,7 @@ impl RuntimeContext for VmHost<'_> {
 impl PdoHost for VmHost<'_> {
     fn call(&mut self, callable: &Value, args: &[Value]) -> RtResult<Value> {
         let r = self.vm.call_value(callable, args.to_vec());
+        let r = r.map_err(|t| self.left_by(t));
         self.rt(r)
     }
 
@@ -705,11 +745,18 @@ use crate::streams::read_stream;
 
 impl php_sqlite::Host for VmHost<'_> {
     fn call(&mut self, callable: &Value, args: &[Value]) -> RtResult<Value> {
-        let r = self.vm.call_value(callable, args.to_vec());
-        self.rt(r)
+        PdoHost::call(self, callable, args)
     }
     fn docref(&mut self, level: ErrorLevel, message: &str) -> RtResult<()> {
         self.docref_impl(level, message)
+    }
+    fn docref_ex(
+        &mut self,
+        level: ErrorLevel,
+        message: &str,
+        exception_pending: bool,
+    ) -> RtResult<()> {
+        PdoHost::docref_ex(self, level, message, exception_pending)
     }
     fn active_function_name(&self) -> String {
         active_function_name(self.vm)
