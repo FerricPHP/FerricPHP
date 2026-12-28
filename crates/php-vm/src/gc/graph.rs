@@ -79,21 +79,13 @@ impl Node {
         unsafe {
             let p = self.0.as_ptr().map_addr(|a| a & !KIND);
             let p = NonNull::new_unchecked(p);
+            // (`Node::new` was given one of the three.)
+            std::hint::assert_unchecked(kind <= REF);
             match kind {
                 OBJ => Handle::Obj(std::mem::transmute::<NonNull<()>, ManuallyDrop<Obj>>(p)),
                 ARR => Handle::Arr(std::mem::transmute::<NonNull<()>, ManuallyDrop<ZArray>>(p)),
                 _ => Handle::Ref(std::mem::transmute::<NonNull<()>, ManuallyDrop<PhpRef>>(p)),
             }
-        }
-    }
-
-    /// `GC_REFCOUNT`.
-    #[inline]
-    fn refcount(self) -> u32 {
-        match self.handle() {
-            Handle::Obj(o) => o.refcount(),
-            Handle::Arr(a) => a.refcount(),
-            Handle::Ref(r) => r.refcount(),
         }
     }
 
@@ -110,20 +102,39 @@ impl Node {
     }
 }
 
-/// [`Graph::marks`]: must be considered live whatever the counts say
+/// [`Entry::mark`]: must be considered live whatever the counts say
 /// (contents could not be enumerated).
 const PINNED: u32 = 2;
-/// [`Graph::marks`] of garbage, once the graph is analysed: visited by
+/// [`Entry::mark`] of garbage, once the graph is analysed: visited by
 /// [`Graph::white_order`].
 const SEEN: u32 = 1;
-/// [`Graph::marks`] of garbage, once the graph is analysed: a root in the
+/// [`Entry::mark`] of garbage, once the graph is analysed: a root in the
 /// buffer (a pinned node is live).
 const ROOT: u32 = PINNED;
-/// [`Graph::marks`]: scanned black.
+/// [`Entry::mark`]: scanned black.
 const LIVE: u32 = 4;
-/// [`Graph::marks`]: one reference from a candidate node (or the pass);
-/// the count of them is the mark word above the three flags.
+/// [`Entry::mark`]: one reference; the count of them is the mark word above
+/// the three flags.
 const EDGE: u32 = 8;
+/// A node with this many references is not counted down, but live (that many
+/// handles are 2 GB).
+const MANY: u32 = 1 << 28;
+
+/// A node with what the analysis keeps of it: two words.
+struct Entry {
+    node: Node,
+    /// `PINNED`, `LIVE`, and above them, in units of `EDGE`, the node's
+    /// references less those found from candidate nodes and from the pass
+    /// (`GC_REFCOUNT` as `gc_mark_grey` counts it down). An edge may be
+    /// found before the node is expanded, which adds its references: the
+    /// count wraps. Once the graph is built the references from outside are
+    /// left, so 0 is a node that nothing keeps, unless a live node is found
+    /// to hold it.
+    mark: u32,
+    /// Where the node's children begin in `edges`: they end where the next
+    /// node's begin (nodes are expanded in order).
+    start: u32,
+}
 
 /// A `WeakMap` entry: `value` is reachable only while both the map and
 /// the key are (`GC_FROM_WEAKMAP` / `GC_FROM_WEAKMAP_KEY`).
@@ -136,24 +147,10 @@ struct CondEdge {
     value: u32,
 }
 
-/// The candidate subgraph: about 16 bytes a node, one word an edge.
-///
-/// What an edge into a node reads or writes (the count of such edges, the
-/// marks) is kept beside the node list: four bytes a node, the random
-/// accesses of a run (one per edge while the graph is built, one per edge
-/// while liveness spreads).
+/// The candidate subgraph: 16 bytes a node, one word an edge.
 #[derive(Default)]
 pub(super) struct Graph {
-    nodes: Vec<Node>,
-    /// Per node: `PINNED`, `LIVE`, and above them (in units of `EDGE`) the
-    /// references from candidate nodes (edges into it) and from the pass:
-    /// one word, so making a node is one push and counting an edge one
-    /// access.
-    marks: Vec<u32>,
-    /// Where each node's children begin in `edges`: they end where the
-    /// next node's begin (nodes are expanded in order), so there is one
-    /// entry more than nodes once the graph is built.
-    starts: Vec<u32>,
+    nodes: Vec<Entry>,
     edges: Vec<u32>,
     /// The number + 1 of the object node with each handle (0: not in the
     /// graph). Handles are dense and cannot be reused while the graph is
@@ -234,7 +231,7 @@ impl Graph {
     /// Gives the nodes' `GC_INFO` back.
     fn clear_numbers(&mut self) {
         for i in std::mem::take(&mut self.numbered) {
-            match self.nodes[i as usize].handle() {
+            match self.nodes[i as usize].node.handle() {
                 Handle::Arr(a) => a.set_gc_info(0),
                 Handle::Ref(r) => r.set_gc_info(0),
                 Handle::Obj(_) => {}
@@ -244,16 +241,15 @@ impl Graph {
 }
 
 impl Graph {
-    /// The empty graph of a pass over a store of `objects` handles. It has
-    /// room for that many nodes and some more: a vector that grows is
-    /// copied, pages that stay untouched cost nothing.
-    pub fn new(objects: usize) -> Graph {
-        let room = objects + objects / 8;
+    /// The empty graph of a pass over a store of `objects` handles that
+    /// starts from `others` references and arrays. It has room for about as
+    /// many nodes as those may lead to: a vector that grows is copied, pages
+    /// that stay untouched cost nothing.
+    pub fn new(objects: usize, others: usize) -> Graph {
+        let room = objects + objects / 8 + 2 * others;
         let mut g = Graph::default();
         g.nodes.reserve_exact(room);
-        g.marks.reserve_exact(room);
-        g.starts.reserve_exact(room + 1);
-        g.edges.reserve_exact(room);
+        g.edges.reserve_exact(2 * room);
         g.obj_index = vec![0; objects + 1];
         g
     }
@@ -277,13 +273,13 @@ impl Graph {
     /// The block of node `i`.
     #[inline]
     pub fn handle(&self, i: usize) -> Handle {
-        self.nodes[i].handle()
+        self.nodes[i].node.handle()
     }
 
     /// The object of node `i`, if it is one (a leaf array's id is none).
     #[inline]
     pub fn obj(&self, i: usize) -> Option<ManuallyDrop<Obj>> {
-        match self.nodes.get(i)?.handle() {
+        match self.nodes.get(i)?.node.handle() {
             Handle::Obj(o) => Some(o),
             _ => None,
         }
@@ -294,13 +290,14 @@ impl Graph {
     /// compatibility"; a leaf array is counted).
     #[inline]
     pub fn counted(&self, i: usize) -> bool {
-        self.nodes.get(i).is_none_or(|n| !n.is_ref())
+        self.nodes.get(i).is_none_or(|e| !e.node.is_ref())
     }
 
     /// The edges of node `i` (none once they are dropped).
     #[inline]
     fn edges_of(&self, i: usize) -> &[u32] {
-        edges_in(&self.starts, &self.edges, i)
+        let range = edge_range(&self.nodes, self.edges.len(), i);
+        self.edges.get(range).unwrap_or_default()
     }
 
     /// The leaf arrays node `i` holds (none once the edges are dropped).
@@ -314,10 +311,10 @@ impl Graph {
 
     /// Adds a candidate root, a handle the pass holds while the graph is
     /// used; its node (none for a value that holds nothing collectable).
+    /// The handle is counted like an edge, so that only the program's others
+    /// are external.
     pub fn add_root(&mut self, v: &Value) -> Option<u32> {
-        let i = self.intern(v)?;
-        self.held(i);
-        Some(i)
+        self.reach(v)
     }
 
     /// Adds the object roots, given by their blocks and handles in slot
@@ -329,34 +326,28 @@ impl Graph {
     /// The blocks are those of live objects of the VM's, each given once.
     pub unsafe fn add_root_objs(&mut self, roots: impl Iterator<Item = (NonNull<()>, u32)>) {
         for (p, h) in roots {
-            self.push_obj(p, h);
+            self.push_obj(p, h, 0);
         }
     }
 
     /// [`Graph::add_root`] of an array handle the pass holds.
     pub fn add_root_arr(&mut self, a: &ZArray) -> u32 {
         // (A registered self-containing array is never the empty one.)
-        let i = self.intern_arr_node(a);
-        self.held(i);
-        i
+        self.reach_arr_node(a)
     }
 
-    /// The pass holds one handle of node `i`: counted like an edge, so
-    /// that only the program's other handles are external.
-    fn held(&mut self, i: u32) {
-        self.count_edge(i);
-    }
-
-    /// Adds the node of the object at `p`, whose handle is `h`, and indexes
-    /// it.
+    /// Adds the node of the object at `p`, whose handle is `h`, reached by
+    /// `edges` (in units of `EDGE`), and indexes it.
     #[inline]
-    fn push_obj(&mut self, p: NonNull<()>, h: u32) -> u32 {
-        let i = self.push_node(Node::new(p, OBJ));
+    fn push_obj(&mut self, p: NonNull<()>, h: u32, edges: u32) -> u32 {
+        let i = self.push_node(Node::new(p, OBJ), edges);
         let h = h as usize;
         if self.obj_index.len() <= h {
             self.grow_index(h);
         }
-        self.obj_index[h] = i + 1;
+        if let Some(e) = self.obj_index.get_mut(h) {
+            *e = i + 1;
+        }
         i
     }
 
@@ -368,33 +359,49 @@ impl Graph {
         self.obj_index.resize(h + 1, 0);
     }
 
+    /// Adds node `node`, reached by `edges` (in units of `EDGE`).
     #[inline]
-    fn push_node(&mut self, n: Node) -> u32 {
+    fn push_node(&mut self, node: Node, edges: u32) -> u32 {
         let i = u32::try_from(self.nodes.len()).unwrap_or(NONE - 1);
-        self.nodes.push(n);
-        self.marks.push(0);
+        self.nodes.push(Entry {
+            node,
+            mark: 0u32.wrapping_sub(edges),
+            start: 0,
+        });
         i
     }
 
-    /// The node for a collectable value (creating it), or `None` for
-    /// scalars, strings and resources.
-    fn intern(&mut self, v: &Value) -> Option<u32> {
+    /// Node `i` is reached by `edges` more (in units of `EDGE`).
+    #[inline]
+    fn count(&mut self, i: u32, edges: u32) {
+        if let Some(e) = self.nodes.get_mut(i as usize) {
+            e.mark = e.mark.wrapping_sub(edges);
+        }
+    }
+
+    /// The node a reference to a collectable value leads to (creating it);
+    /// the reference is counted. `None` for scalars, strings and resources.
+    fn reach(&mut self, v: &Value) -> Option<u32> {
         match v.kind() {
-            Kind::Object(o) => self.intern_obj(o),
-            Kind::Array(a) => self.intern_arr(a),
-            Kind::Reference(r) => Some(self.intern_ref(r)),
+            Kind::Object(o) => self.reach_obj(o, EDGE),
+            Kind::Array(a) => self.reach_arr(a),
+            Kind::Reference(r) => Some(self.reach_ref(r)),
             _ => None,
         }
     }
 
+    /// The node of an object, reached by `edges` (in units of `EDGE`).
     #[inline]
-    pub(super) fn intern_obj(&mut self, o: &Obj) -> Option<u32> {
+    fn reach_obj(&mut self, o: &Obj, edges: u32) -> Option<u32> {
         // Objects of other `PhpObject` implementations hold nothing the
         // collector knows about: leaves.
         let h = o.downcast_ref::<ObjectData>()?.handle.get();
         match self.obj_index.get(h as usize) {
-            Some(&i) if i != 0 => Some(i - 1),
-            _ => Some(self.push_obj(o.as_raw(), h)),
+            Some(&i) if i != 0 => {
+                self.count(i - 1, edges);
+                Some(i - 1)
+            }
+            _ => Some(self.push_obj(o.as_raw(), h, edges)),
         }
     }
 
@@ -404,20 +411,22 @@ impl Graph {
     /// looked up nor numbered: the node is made at once. (The graph holds
     /// no handle, and nothing makes one while it is built; a root the pass
     /// holds has a second.) `None` for the immutable empty array.
-    pub(super) fn intern_arr(&mut self, a: &ZArray) -> Option<u32> {
+    #[inline]
+    fn reach_arr(&mut self, a: &ZArray) -> Option<u32> {
         if a.gc_root_mark() == ZArray::GC_IMMUTABLE {
             // No node (see `immutable_seen`).
             self.immutable_seen = true;
             return None;
         }
-        Some(self.intern_arr_node(a))
+        Some(self.reach_arr_node(a))
     }
 
-    /// [`Graph::intern_arr`] of an array that is not the immutable one.
-    fn intern_arr_node(&mut self, a: &ZArray) -> u32 {
+    /// [`Graph::reach_arr`] of an array that is not the immutable one.
+    #[inline]
+    fn reach_arr_node(&mut self, a: &ZArray) -> u32 {
         let n = Node::new(a.as_raw(), ARR);
         if a.refcount() == 1 {
-            return self.push_node(n);
+            return self.push_node(n, EDGE);
         }
         let info = a.gc_root_mark();
         self.numbered_node(info, a.addr())
@@ -425,34 +434,60 @@ impl Graph {
     }
 
     /// The node of a reference; one with a single handle is not numbered
-    /// ([`Graph::intern_arr`]).
-    pub(super) fn intern_ref(&mut self, r: &PhpRef) -> u32 {
+    /// ([`Graph::reach_arr`]).
+    #[inline]
+    fn reach_ref(&mut self, r: &PhpRef) -> u32 {
         let n = Node::new(r.as_raw(), REF);
         if r.refcount() == 1 {
-            return self.push_node(n);
+            return self.push_node(n, EDGE);
         }
         let info = r.gc_mark();
         self.numbered_node(info, r.addr())
             .unwrap_or_else(|| self.push_shared(n, info, r.addr()))
     }
 
-    /// The node of the array or reference at `addr` whose `GC_INFO` is
-    /// `info`, if it has one.
+    /// An edge to an object from the node being expanded.
     #[inline]
-    fn numbered_node(&self, info: u32, addr: usize) -> Option<u32> {
-        if info & GC_NODE != 0 {
-            Some(info & !GC_NODE)
-        } else if info == 0 {
-            None
-        } else {
-            self.index.get(&addr).copied()
+    pub(super) fn edge_obj(&mut self, o: &Obj) {
+        if let Some(t) = self.reach_obj(o, EDGE) {
+            self.edges.push(t);
         }
+    }
+
+    /// An edge to an array.
+    #[inline]
+    pub(super) fn edge_arr(&mut self, a: &ZArray) {
+        if let Some(t) = self.reach_arr(a) {
+            self.edges.push(t);
+        }
+    }
+
+    /// An edge to a reference.
+    #[inline]
+    pub(super) fn edge_ref(&mut self, r: &PhpRef) {
+        let t = self.reach_ref(r);
+        self.edges.push(t);
+    }
+
+    /// The node of the array or reference at `addr` whose `GC_INFO` is
+    /// `info`, if it has one, reached once more.
+    #[inline]
+    fn numbered_node(&mut self, info: u32, addr: usize) -> Option<u32> {
+        let i = if info & GC_NODE != 0 {
+            info & !GC_NODE
+        } else if info == 0 {
+            return None;
+        } else {
+            self.index.get(&addr).copied()?
+        };
+        self.count(i, EDGE);
+        Some(i)
     }
 
     /// Adds node `n`, an array or a reference at `addr` with several
     /// handles, whose `GC_INFO` is `info`: its number goes there.
     fn push_shared(&mut self, n: Node, info: u32, addr: usize) -> u32 {
-        let i = self.push_node(n);
+        let i = self.push_node(n, EDGE);
         if info != 0 || i >= GC_NODE {
             self.index.insert(addr, i);
             return i;
@@ -481,47 +516,30 @@ impl Graph {
     }
 
     /// [`Graph::edge`] of an array, an object or a reference.
-    #[inline]
     fn edge_to(&mut self, v: &Value) {
-        let t = match v.kind() {
-            Kind::Object(o) => match self.intern_obj(o) {
-                Some(t) => t,
-                None => return,
-            },
+        match v.kind() {
+            Kind::Object(o) => self.edge_obj(o),
             Kind::Array(a) => {
-                if a.refcount() == 1 && self.nodes.len() < LEAF as usize && is_leaf(a) {
-                    if let Ok(k) = u32::try_from(self.leaves) {
-                        if k < LEAF {
-                            self.leaves += 1;
-                            self.edges.push(LEAF | k);
-                            return;
-                        }
+                if a.refcount() == 1 && is_leaf(a) {
+                    if let Some(k) = self.next_leaf() {
+                        self.leaves += 1;
+                        self.edges.push(LEAF | k);
+                        return;
                     }
                 }
-                match self.intern_arr(a) {
-                    Some(t) => t,
-                    None => return,
-                }
+                self.edge_arr(a);
             }
-            Kind::Reference(r) => self.intern_ref(r),
-            _ => return,
-        };
-        self.link(t);
-    }
-
-    #[inline]
-    pub(super) fn link(&mut self, t: u32) {
-        self.edges.push(t);
-        self.count_edge(t);
-    }
-
-    /// One more edge into node `t`.
-    #[inline]
-    fn count_edge(&mut self, t: u32) {
-        if let Some(m) = self.marks.get_mut(t as usize) {
-            // Saturating: a count that cannot grow keeps the node live.
-            *m = m.saturating_add(EDGE);
+            Kind::Reference(r) => self.edge_ref(r),
+            _ => {}
         }
+    }
+
+    /// The number of the next leaf array, while it and the nodes' numbers
+    /// stay below the tag.
+    #[inline]
+    fn next_leaf(&self) -> Option<u32> {
+        let fits = self.leaves.max(self.nodes.len()) < LEAF as usize;
+        fits.then(|| u32::try_from(self.leaves).ok()).flatten()
     }
 
     /// Whether node `i` was scanned black (after [`Graph::analyze`]). A
@@ -529,13 +547,12 @@ impl Graph {
     /// holder, in walks over garbage.
     #[inline]
     pub fn live(&self, i: usize) -> bool {
-        self.marks.get(i).is_some_and(|m| m & LIVE != 0)
+        self.nodes.get(i).is_some_and(|e| e.mark & LIVE != 0)
     }
 
     /// Records a `WeakMap` entry of the map being expanded.
     pub(super) fn cond_edge(&mut self, map: u32, key: &ObjWeak, v: &Value) {
-        if let Some(t) = self.intern(v) {
-            self.count_edge(t);
+        if let Some(t) = self.reach(v) {
             self.cond.push(CondEdge {
                 map,
                 key_handle: key.upgrade().map(|o| object::data(&o).handle.get()),
@@ -547,8 +564,8 @@ impl Graph {
 
     /// Marks the node being expanded as live.
     pub(super) fn pin(&mut self, i: u32) {
-        if let Some(m) = self.marks.get_mut(i as usize) {
-            *m |= PINNED;
+        if let Some(e) = self.nodes.get_mut(i as usize) {
+            e.mark |= PINNED;
         }
     }
 
@@ -556,61 +573,78 @@ impl Graph {
     pub fn build(&mut self) {
         let mut i = 0;
         while i < self.nodes.len() {
-            self.start_node();
             self.expand(i);
             i += 1;
         }
-        self.start_node();
     }
 
-    /// The next node's edges begin here.
-    #[inline]
-    fn start_node(&mut self) {
-        // (That many edges are 64 GB of values.)
-        self.starts
-            .push(u32::try_from(self.edges.len()).unwrap_or(u32::MAX));
-    }
-
+    /// Enumerates the contents of node `i`, whose children come next in
+    /// `edges`, and counts its references. (Here and not when the node is
+    /// made: a traversal may hold a handle of what it reports for a moment.)
     #[inline]
     fn expand(&mut self, i: usize) {
-        let me = u32::try_from(i).unwrap_or(NONE - 1);
-        match self.nodes[i].handle() {
-            Handle::Obj(o) => self.expand_object(me, object::data(&o)),
+        // (That many edges are 64 GB of values.)
+        let start = u32::try_from(self.edges.len()).unwrap_or(u32::MAX);
+        let Some(e) = self.nodes.get_mut(i) else {
+            return;
+        };
+        e.start = start;
+        let node = e.node;
+        let mut counted = |refcount: u32| {
+            if refcount < MANY {
+                e.mark = e.mark.wrapping_add(refcount * EDGE);
+            } else {
+                e.mark |= PINNED;
+            }
+        };
+        match node.handle() {
+            Handle::Obj(o) => {
+                counted(o.refcount());
+                // SAFETY: only the VM's own objects are nodes
+                // (`Graph::reach_obj`, `Graph::add_root_objs`).
+                let d = unsafe { object::data_unchecked(&o) };
+                self.expand_object(i, d);
+            }
             Handle::Arr(a) => {
+                counted(a.refcount());
                 for v in a.values() {
                     self.edge(v);
                 }
             }
-            Handle::Ref(r) => match r.try_borrow() {
-                Some(v) => self.edge(&v),
-                None => self.pin(me),
-            },
+            Handle::Ref(r) => {
+                counted(r.refcount());
+                match r.try_borrow() {
+                    Some(v) => self.edge(&v),
+                    None => self.pin(number(i)),
+                }
+            }
         }
     }
 
     #[inline]
-    fn expand_object(&mut self, me: u32, d: &ObjectData) {
+    fn expand_object(&mut self, i: usize, d: &ObjectData) {
         /// What an object may hold beside its properties.
         const STATE: u32 =
             oflags::INLINE_NATIVE | oflags::TAIL_STATE | oflags::EXTRA | oflags::WEAKLY_REF;
-        match d.slots.try_borrow() {
-            Ok(slots) => {
-                for v in slots.iter() {
+        // SAFETY: recording an edge reads the values and writes the graph
+        // (and the `GC_INFO` of arrays and references): it borrows no
+        // object's slots and releases nothing.
+        match unsafe { d.slots.peek() } {
+            Some(slots) => {
+                for v in slots {
                     self.edge(v);
                 }
             }
-            Err(_) => self.pin(me),
+            None => self.pin(number(i)),
         }
-        match d.dynamic.try_borrow() {
-            Ok(dynamic) => {
-                if let Some(t) = dynamic.as_ref() {
-                    self.expand_dynamic(t);
-                }
-            }
-            Err(_) => self.pin(me),
+        // SAFETY: as above, of the dynamic property table.
+        match unsafe { d.dynamic.try_borrow_unguarded() } {
+            Ok(None) => {}
+            Ok(Some(t)) => self.expand_dynamic(t),
+            Err(_) => self.pin(number(i)),
         }
         if d.flags.get() & STATE != 0 {
-            self.expand_state(me, d);
+            self.expand_state(number(i), d);
         }
     }
 
@@ -622,12 +656,12 @@ impl Graph {
             for v in t.values() {
                 self.edge(v);
             }
-        } else if let Some(n) = self.intern_arr(t) {
+        } else {
             // A table shared with arrays (`get_object_vars()`, `clone`,
             // `(object) $array`) is a node of its own, as C's `get_gc`
             // hands `zobj->properties` over: a holder outside the graph
             // keeps it, and what it holds, alive.
-            self.link(n);
+            self.edge_arr(t);
         }
     }
 
@@ -657,7 +691,7 @@ impl Graph {
             // holds no count of its map), and their expansion records the
             // entries, each value counted once.
             for m in crate::weakref::maps_keyed_by(d.handle.get()) {
-                let _ = self.intern_obj(&m);
+                let _ = self.reach_obj(&m, 0);
             }
         }
     }
@@ -675,16 +709,14 @@ impl Graph {
         let mut work: Vec<u32> = Vec::new();
         let mut live_nodes = 0;
         for i in 0..self.nodes.len() {
-            let mark = self.marks[i];
-            if mark & LIVE == 0 {
-                // All its references are edges, and nothing pins it (a flag
-                // in the word). More edges than references would mean that
-                // one was enumerated twice: live too.
-                if u64::from(mark) == u64::from(self.nodes[i].refcount()) * u64::from(EDGE) {
-                    continue;
-                }
-                self.marks[i] = mark | LIVE;
+            let mark = &mut self.nodes[i].mark;
+            // All its references are edges, and nothing pins it. (More edges
+            // than references would mean that one was enumerated twice: live
+            // too.)
+            if *mark == 0 {
+                continue;
             }
+            *mark |= LIVE;
             live_nodes += 1;
             self.spread(i, i, &mut work);
             live_nodes += self.spread_all(i, &mut work);
@@ -695,8 +727,8 @@ impl Graph {
             for c in &self.cond {
                 let key_live = c.key == NONE || self.live(c.key as usize);
                 if key_live && self.live(c.map as usize) && !self.live(c.value as usize) {
-                    if let Some(mark) = self.marks.get_mut(c.value as usize) {
-                        *mark |= LIVE;
+                    if let Some(e) = self.nodes.get_mut(c.value as usize) {
+                        e.mark |= LIVE;
                     }
                     work.push(c.value);
                 }
@@ -721,13 +753,14 @@ impl Graph {
     /// `work`, the sweep comes to the others.
     #[inline]
     fn spread(&mut self, i: usize, at: usize, work: &mut Vec<u32>) {
-        for &t in edges_in(&self.starts, &self.edges, i) {
+        let range = edge_range(&self.nodes, self.edges.len(), i);
+        for &t in self.edges.get(range).unwrap_or_default() {
             // (A leaf's number is past every node.)
-            let Some(mark) = self.marks.get_mut(t as usize) else {
+            let Some(e) = self.nodes.get_mut(t as usize) else {
                 continue;
             };
-            if *mark & LIVE == 0 {
-                *mark |= LIVE;
+            if e.mark & LIVE == 0 {
+                e.mark |= LIVE;
                 if (t as usize) < at {
                     work.push(t);
                 }
@@ -750,9 +783,9 @@ impl Graph {
     /// Appends handles of the garbage nodes that `keep` names to `out`, in
     /// node order.
     pub fn own(&self, keep: impl Fn(usize, &Handle) -> bool, out: &mut Vec<Owned>) {
-        for (i, &n) in self.nodes.iter().enumerate() {
-            if !self.live(i) && keep(i, &n.handle()) {
-                out.push(Owned::new(n));
+        for (i, e) in self.nodes.iter().enumerate() {
+            if e.mark & LIVE == 0 && keep(i, &e.node.handle()) {
+                out.push(Owned::new(e.node));
             }
         }
     }
@@ -763,7 +796,6 @@ impl Graph {
     /// they did. The nodes and the marks stay.
     pub fn drop_edges(&mut self) {
         self.edges = Vec::new();
-        self.starts = Vec::new();
         self.cond = Vec::new();
         self.cond_values = Vec::new();
         self.obj_index = Vec::new();
@@ -796,12 +828,12 @@ impl Graph {
     {
         let nodes = u32::try_from(self.nodes.len()).unwrap_or(LEAF);
         for r in roots() {
-            self.marks[r as usize] |= ROOT;
+            self.nodes[r as usize].mark |= ROOT;
         }
         let mut added = Vec::new();
         let mut stack: Vec<u32> = Vec::new();
         for start in roots().chain(0..nodes) {
-            let mark = &mut self.marks[start as usize];
+            let mark = &mut self.nodes[start as usize].mark;
             if *mark & (LIVE | SEEN) != 0 {
                 continue;
             }
@@ -810,9 +842,9 @@ impl Graph {
             loop {
                 let i = x as usize;
                 let adds = match self.nodes.get(i) {
-                    Some(_) if self.marks[i] & ROOT != 0 => false,
-                    Some(n) if all => !n.is_ref(),
-                    Some(n) => n.is_obj(),
+                    Some(e) if e.mark & ROOT != 0 => false,
+                    Some(e) if all => !e.node.is_ref(),
+                    Some(e) => e.node.is_obj(),
                     None => true,
                 };
                 if adds {
@@ -820,10 +852,11 @@ impl Graph {
                 }
                 let (mut next, mut first) = (None, true);
                 let values = values_in(&self.cond_values, x).iter().map(|&(_, v)| v);
-                let edges = edges_in(&self.starts, &self.edges, i).iter().copied();
+                let range = edge_range(&self.nodes, self.edges.len(), i);
+                let edges = self.edges.get(range).unwrap_or_default().iter().copied();
                 for t in edges.chain(values) {
                     let child = if t & LEAF == 0 {
-                        let mark = &mut self.marks[t as usize];
+                        let mark = &mut self.nodes[t as usize].mark;
                         if *mark & (LIVE | SEEN) != 0 {
                             continue;
                         }
@@ -854,15 +887,21 @@ impl Graph {
     }
 }
 
-/// The edges of node `i` ([`Graph::starts`]): none for a leaf's id, or once
-/// they are dropped.
+/// Where the edges of node `i` are among `edges` of them: nowhere for a
+/// leaf's id (past them once they are dropped).
 #[inline]
-fn edges_in<'a>(starts: &[u32], edges: &'a [u32], i: usize) -> &'a [u32] {
-    let range = match (starts.get(i), starts.get(i + 1)) {
-        (Some(&start), Some(&end)) => start as usize..end as usize,
-        _ => 0..0,
+fn edge_range(nodes: &[Entry], edges: usize, i: usize) -> std::ops::Range<usize> {
+    let Some(e) = nodes.get(i) else {
+        return 0..0;
     };
-    edges.get(range).unwrap_or_default()
+    let end = nodes.get(i + 1).map_or(edges, |next| next.start as usize);
+    e.start as usize..end
+}
+
+/// Node `i` as a number (there are fewer than [`NONE`]).
+#[inline]
+fn number(i: usize) -> u32 {
+    u32::try_from(i).unwrap_or(NONE - 1)
 }
 
 /// The entries of node `i` in [`Graph::cond_values`]: the `WeakMap` values

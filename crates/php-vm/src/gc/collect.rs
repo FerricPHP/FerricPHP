@@ -94,7 +94,7 @@ impl Held {
     /// references and arrays and of the self-containing arrays.
     /// (`NONE`: one without a node).
     fn graph(&self) -> (Graph, Vec<u32>, Vec<u32>) {
-        let mut g = Graph::new(object::store_len());
+        let mut g = Graph::new(object::store_len(), self.refs.len());
         with_state(|s| {
             // SAFETY: the pass dropped the dead roots from the buffer when
             // it compacted it, and has released nothing since; an object
