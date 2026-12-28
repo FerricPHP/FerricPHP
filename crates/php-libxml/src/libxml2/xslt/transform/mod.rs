@@ -105,6 +105,8 @@
 //! the XPath context.
 
 use crate::libxml2::abi::allocator::xmlFreeImpl;
+use crate::libxml2::abi::exports_tree::xmlNewNsProp;
+use crate::libxml2::abi::exports_treedump::{xmlDocCopyNode, xmlNodeListGetString};
 use crate::libxml2::abi::exports_xml2::*;
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::xmlElementType::*;
@@ -2352,7 +2354,7 @@ pub(crate) unsafe fn process_copy_of(ctxt: *mut _xsltTransformContext, inst: *mu
             while i < (*nodes).nodeNr {
                 let n = *(*nodes).nodeTab.offset(i as isize);
                 if !n.is_null() {
-                    copy_node_deep(ctxt, n);
+                    copy_tree(ctxt, inst, n, true);
                 }
                 i += 1;
             }
@@ -2364,7 +2366,7 @@ pub(crate) unsafe fn process_copy_of(ctxt: *mut _xsltTransformContext, inst: *mu
             let mut child = (*frag).children;
             while !child.is_null() {
                 let next = (*child).next;
-                copy_node_deep(ctxt, child);
+                copy_tree(ctxt, inst, child, true);
                 child = next;
             }
         }
@@ -2384,143 +2386,299 @@ pub(crate) unsafe fn process_copy_of(ctxt: *mut _xsltTransformContext, inst: *mu
     xmlXPathFreeObject(obj);
 }
 
-/// Deep-copy a source node into the result tree.
+/// Copy a node, and what is below it, to the insertion point (transform.c
+/// xsltCopyTree, for no literal result element). `inst` is the instruction
+/// an error names, and `top` holds for the topmost elements copied.
+///
+/// The copy has namespace declarations of its own, or uses those in scope
+/// where it is put: the document it is copied from may be freed before the
+/// result is (a result tree fragment, a document that document() loaded).
 ///
 /// # SAFETY
 ///
 /// - All pointers must be valid.
-pub(crate) unsafe fn copy_node_deep(ctxt: *mut _xsltTransformContext, node: *mut _xmlNode) {
-    if node.is_null() {
+unsafe fn copy_tree(
+    ctxt: *mut _xsltTransformContext,
+    inst: *mut _xmlNode,
+    node: *mut _xmlNode,
+    top: bool,
+) {
+    let insert = (*ctxt).insert;
+    if node.is_null() || insert.is_null() {
         return;
     }
     let typ = (*node).type_;
     if typ == XML_TEXT_NODE as c_int {
-        // xsltCopyTreeInternal keeps a text node's disable-output-escaping
-        // mark.
+        // A text node keeps its disable-output-escaping mark.
         copy_text_string(ctxt, (*node).content, is_noenc_text(node));
     } else if typ == XML_CDATA_SECTION_NODE as c_int {
         copy_text_string(ctxt, (*node).content, false);
     } else if typ == XML_COMMENT_NODE as c_int {
-        if !(*node).content.is_null() {
-            append_comment_node(ctxt, (*node).content);
-        }
+        append_comment_node(ctxt, (*node).content);
     } else if typ == XML_PI_NODE as c_int {
-        if !(*node).name.is_null() {
-            append_pi_node(ctxt, (*node).name, (*node).content);
-        }
+        append_pi_node(ctxt, (*node).name, (*node).content);
+    } else if typ == XML_ENTITY_REF_NODE as c_int {
+        add_child(insert, xmlDocCopyNode(node, (*insert).doc, 0));
     } else if typ == XML_NAMESPACE_DECL as c_int {
-        // UPSTREAM-PARITY (transform.c xsltCopyOf -> xsltCopyNamespace):
-        // copying a namespace node declares it on the current insertion
-        // element. The Schematron skeleton copies the namespace axis of a
-        // synthetic element (`exsl:node-set($ns-dummy-elements)/*/
-        // namespace::*[local-name()='xsi']`) onto the generated
-        // `<axsl:stylesheet>`; without this arm the declaration was dropped and
-        // every `@xsi:...` expression in the validator failed as
-        // "Undefined namespace prefix: xsi".
-        let target = (*ctxt).insert;
-        if !target.is_null() && (*target).type_ == XML_ELEMENT_NODE as c_int {
-            let ns = node as *mut _xmlNs;
-            let href = (*ns).href;
-            let prefix = (*ns).prefix;
-            if !href.is_null() {
-                let existing =
-                    crate::libxml2::abi::exports_xml2::xmlSearchNs((*target).doc, target, prefix);
-                let same = !existing.is_null()
-                    && !(*existing).href.is_null()
-                    && crate::libxml2::abi::exports_xml2::xmlStrEqual((*existing).href, href) != 0;
-                if !same {
-                    new_ns(target, href, prefix);
-                }
-            }
-        }
+        shallow_copy_ns_node(ctxt, inst, node.cast());
     } else if typ == XML_ATTRIBUTE_NODE as c_int {
-        // UPSTREAM-PARITY (transform.c xsltCopyOf -> xsltCopyNode): an
-        // attribute in the copied node-set is added to the current insertion
-        // element with namespace fixup, exactly as `xsl:copy` of an attribute
-        // does. Before this arm existed, `xsl:copy-of select="@*"` silently
-        // dropped EVERY attribute (the `node()`-copy templates in
-        // iso_dsdl_include.xsl lost name/id/context/test and the result no
-        // longer matched the oracle).
-        let target = (*ctxt).insert;
-        if !target.is_null()
-            && (*target).type_ == XML_ELEMENT_NODE as c_int
-            && (*target).children.is_null()
-        {
-            let attr = node as *mut _xmlAttr;
-            let val = node_get_content((*attr).children);
-            let ns = if (*attr).ns.is_null() {
-                ptr::null_mut()
-            } else {
-                crate::libxml2::abi::exports_xslt_avt::xsltGetSpecialNamespace(
-                    ctxt,
-                    ptr::null_mut(),
-                    (*(*attr).ns).href,
-                    (*(*attr).ns).prefix,
-                    target,
-                )
-            };
-            crate::libxml2::abi::exports_xml2::xmlSetNsProp(target, ns, (*attr).name, val);
-            if !val.is_null() {
-                libc::free(val as *mut libc::c_void);
-            }
-        }
+        shallow_copy_attr(ctxt, inst, node.cast());
     } else if typ == XML_ELEMENT_NODE as c_int {
-        // Create the element.
-        let name = (*node).name;
-        let new_elem = new_element_node(ctxt, name, (*node).ns);
-        if new_elem.is_null() {
+        let copy = xmlDocCopyNode(node, (*insert).doc, 0);
+        if copy.is_null() {
             return;
         }
-        // Copy attributes.
-        let mut prop = (*node).properties;
-        while !prop.is_null() {
-            let attr_name = (*prop).name;
-            let attr_val = node_get_content((*prop).children);
-            if !attr_name.is_null() && !attr_val.is_null() {
-                set_prop(new_elem, attr_name, attr_val);
-                libc::free(attr_val as *mut libc::c_void);
-            }
-            prop = (*prop).next;
-        }
-        // Recurse into children.
-        let saved_insert = (*ctxt).insert;
-        (*ctxt).insert = new_elem;
+        append_to_result(ctxt, copy);
+        copy_tree_namespaces(ctxt, inst, node, copy, top);
+        copy_attr_list(ctxt, inst, copy, (*node).properties);
+        (*ctxt).insert = copy;
         let mut child = (*node).children;
         while !child.is_null() {
-            let next = (*child).next;
-            copy_node_deep(ctxt, child);
-            child = next;
+            copy_tree(ctxt, inst, child, false);
+            child = (*child).next;
         }
-        (*ctxt).insert = saved_insert;
+        (*ctxt).insert = insert;
     } else if typ == XML_DOCUMENT_NODE as c_int || typ == XML_HTML_DOCUMENT_NODE as c_int {
-        // Document node: copy its children (the root element and any
-        // top-level nodes). `xsl:copy-of select="document('')"` must emit
-        // the stylesheet's root element (lxml test_xslt_document_*).
+        // xsltCopyOf: a document's children, each a topmost node.
         let mut child = (*node).children;
         while !child.is_null() {
-            let next = (*child).next;
-            copy_node_deep(ctxt, child);
-            child = next;
+            copy_tree(ctxt, inst, child, true);
+            child = (*child).next;
         }
     }
 }
 
-/// Create an element node in the result tree.
+/// The namespaces of the element `copy` made of `node` (transform.c
+/// xsltCopyTree): a topmost element below another one declares all that
+/// were in scope of the original, any other one those declared on it, as
+/// far as they are not in scope yet; then its own namespace.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid; `copy` is in the result tree.
+unsafe fn copy_tree_namespaces(
+    ctxt: *mut _xsltTransformContext,
+    inst: *mut _xmlNode,
+    node: *mut _xmlNode,
+    copy: *mut _xmlNode,
+    top: bool,
+) {
+    use crate::libxml2::abi::exports_xslt_avt::xsltGetSpecialNamespace;
+    let insert = (*ctxt).insert;
+    let parent = (*node).parent;
+    if top
+        && !parent.is_null()
+        && (*parent).type_ != XML_DOCUMENT_NODE as c_int
+        && (*parent).type_ != XML_HTML_DOCUMENT_NODE as c_int
+    {
+        let list = xmlGetNsList((*node).doc, node);
+        if !list.is_null() {
+            let mut cur = list;
+            while !(*cur).is_null() {
+                let orig = *cur;
+                let mut ns = xmlSearchNs((*insert).doc, insert, (*orig).prefix);
+                if ns.is_null() || xmlStrEqual((*ns).href, (*orig).href) == 0 {
+                    ns = xmlNewNs(copy, (*orig).href, (*orig).prefix);
+                }
+                if (*node).ns == orig {
+                    (*copy).ns = ns;
+                }
+                cur = cur.add(1);
+            }
+            xmlFreeImpl(list.cast::<c_void>());
+        }
+    } else {
+        copy_ns_defs(copy, (*node).nsDef);
+    }
+    let ns = (*node).ns;
+    if !ns.is_null() {
+        if (*copy).ns.is_null() {
+            (*copy).ns = xsltGetSpecialNamespace(ctxt, inst, (*ns).href, (*ns).prefix, copy);
+        }
+    } else if (*insert).type_ == XML_ELEMENT_NODE as c_int && !(*insert).ns.is_null() {
+        // "Undeclare" the default namespace.
+        xsltGetSpecialNamespace(ctxt, inst, ptr::null(), ptr::null(), copy);
+    }
+}
+
+/// Declare the namespaces of the list `ns` on `elem` that are not in scope
+/// there (transform.c xsltCopyNamespaceListInternal).
+///
+/// # SAFETY
+///
+/// - All pointers must be valid; `ns` may be NULL.
+unsafe fn copy_ns_defs(elem: *mut _xmlNode, mut ns: *mut _xmlNs) {
+    while !ns.is_null() {
+        let in_scope = xmlSearchNs((*elem).doc, elem, (*ns).prefix);
+        if in_scope.is_null() || xmlStrEqual((*in_scope).href, (*ns).href) == 0 {
+            xmlNewNs(elem, (*ns).href, (*ns).prefix);
+        }
+        ns = (*ns).next;
+    }
+}
+
+/// Copy the attributes of an element to its new copy (transform.c
+/// xsltCopyAttrListNoOverwrite).
+///
+/// # SAFETY
+///
+/// - All pointers must be valid; `attr` may be NULL.
+unsafe fn copy_attr_list(
+    ctxt: *mut _xsltTransformContext,
+    inst: *mut _xmlNode,
+    copy: *mut _xmlNode,
+    mut attr: *mut _xmlAttr,
+) {
+    let mut orig_ns: *mut _xmlNs = ptr::null_mut();
+    let mut ns: *mut _xmlNs = ptr::null_mut();
+    while !attr.is_null() {
+        // The namespace of the attribute before needs no second search.
+        if (*attr).ns != orig_ns {
+            orig_ns = (*attr).ns;
+            ns = ptr::null_mut();
+            if !orig_ns.is_null() {
+                ns = crate::libxml2::abi::exports_xslt_avt::xsltGetSpecialNamespace(
+                    ctxt,
+                    inst,
+                    (*orig_ns).href,
+                    (*orig_ns).prefix,
+                    copy,
+                );
+                if ns.is_null() {
+                    return;
+                }
+            }
+        }
+        let text = (*attr).children;
+        let new = if !text.is_null()
+            && ((*text).type_ != XML_TEXT_NODE as c_int || !(*text).next.is_null())
+        {
+            // A value with entity references.
+            let value = xmlNodeListGetString((*attr).doc, text, 1);
+            let new = xmlNewNsProp(copy, ns, (*attr).name, value);
+            xmlFreeImpl(value.cast::<c_void>());
+            new
+        } else {
+            let value = if text.is_null() {
+                ptr::null()
+            } else {
+                (*text).content.cast_const()
+            };
+            xmlNewNsProp(copy, ns, (*attr).name, value)
+        };
+        if new.is_null() {
+            return;
+        }
+        attr = (*attr).next;
+    }
+}
+
+/// Copy an attribute to the element at the insertion point (transform.c
+/// xsltShallowCopyAttr).
 ///
 /// # SAFETY
 ///
 /// - All pointers must be valid.
-unsafe fn new_element_node(
+unsafe fn shallow_copy_attr(
     ctxt: *mut _xsltTransformContext,
-    name: *const xmlChar,
-    ns: *mut _xmlNs,
-) -> *mut _xmlNode {
-    let elem = new_node(ns, name);
-    if elem.is_null() {
-        return ptr::null_mut();
+    inst: *mut _xmlNode,
+    attr: *mut _xmlAttr,
+) {
+    use crate::libxml2::xslt::errors::{transform_error_msg, xsltTransformError};
+    let target = (*ctxt).insert;
+    if target.is_null() || (*target).type_ != XML_ELEMENT_NODE as c_int {
+        xsltTransformError(
+            ctxt,
+            ptr::null_mut(),
+            inst,
+            c"Cannot add an attribute node to a non-element node.\n".as_ptr(),
+        );
+        return;
     }
-    append_to_result(ctxt, elem);
-    elem
+    if !(*target).children.is_null() {
+        xsltTransformError(
+            ctxt,
+            ptr::null_mut(),
+            inst,
+            c"Attribute nodes must be added before any child nodes to an element.\n".as_ptr(),
+        );
+        return;
+    }
+    let value = xmlNodeListGetString((*attr).doc, (*attr).children, 1);
+    let mut ns = (*attr).ns;
+    if !ns.is_null() {
+        let href = (*ns).href;
+        ns = crate::libxml2::abi::exports_xslt_avt::xsltGetSpecialNamespace(
+            ctxt,
+            inst,
+            href,
+            (*ns).prefix,
+            target,
+        );
+        if ns.is_null() {
+            let mut msg = b"Namespace fixup error: Failed to acquire an in-scope namespace binding of the copied attribute '{".to_vec();
+            msg.extend_from_slice(cbytes_of(href).unwrap_or(b"(null)"));
+            msg.push(b'}');
+            msg.extend_from_slice(cbytes_of((*attr).name).unwrap_or(b"(null)"));
+            msg.extend_from_slice(b"'.\n");
+            transform_error_msg(ctxt, ptr::null_mut(), inst, &msg);
+        }
+    }
+    // xmlSetNsProp: duplicates are replaced, and the namespace is assigned
+    // even to a duplicate. A NULL value makes an empty attribute.
+    xmlSetNsProp(target, ns, (*attr).name, value);
+    if !value.is_null() {
+        xmlFreeImpl(value.cast::<c_void>());
+    }
+}
+
+/// Declare the namespace of a namespace node on the element at the
+/// insertion point (transform.c xsltShallowCopyNsNode), unless its prefix
+/// is taken there.
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+unsafe fn shallow_copy_ns_node(
+    ctxt: *mut _xsltTransformContext,
+    inst: *mut _xmlNode,
+    ns: *mut _xmlNs,
+) {
+    let target = (*ctxt).insert;
+    if target.is_null() || (*target).type_ != XML_ELEMENT_NODE as c_int {
+        return;
+    }
+    if !(*target).children.is_null() {
+        crate::libxml2::xslt::errors::xsltTransformError(
+            ctxt,
+            ptr::null_mut(),
+            inst,
+            c"Namespace nodes must be added before any child nodes are added to an element.\n"
+                .as_ptr(),
+        );
+        return;
+    }
+    let prefix = (*ns).prefix;
+    if prefix.is_null() {
+        // No default namespace on an element in no namespace: it would
+        // move the element into it.
+        if (*target).ns.is_null() {
+            return;
+        }
+    } else if xmlStrEqual(prefix, c"xml".as_ptr().cast::<xmlChar>()) != 0 {
+        return;
+    }
+    let mut def = (*target).nsDef;
+    while !def.is_null() {
+        if xmlStrEqual((*def).prefix, prefix) != 0 {
+            return;
+        }
+        def = (*def).next;
+    }
+    let in_scope = xmlSearchNs((*target).doc, target, prefix);
+    if in_scope.is_null() || xmlStrEqual((*in_scope).href, (*ns).href) == 0 {
+        xmlNewNs(target, (*ns).href, prefix);
+    }
 }
 
 /// Append a node to the result tree at the current insertion point.
@@ -3095,17 +3253,7 @@ pub(crate) unsafe fn process_copy(ctxt: *mut _xsltTransformContext, inst: *mut _
             return;
         }
         append_to_result(ctxt, new_elem);
-        // Declare the copied element's namespace declarations (upstream
-        // xsltCopyNamespaceListInternal — plain copies, no aliasing).
-        let mut nsdef = (*node).nsDef;
-        while !nsdef.is_null() {
-            unsafe {
-                if !(*nsdef).href.is_null() {
-                    crate::libxml2::xml::tree::new_ns(new_elem, (*nsdef).href, (*nsdef).prefix);
-                }
-            }
-            nsdef = unsafe { (*nsdef).next };
-        }
+        copy_ns_defs(new_elem, (*node).nsDef);
         if !(*node).ns.is_null() {
             let src_ns = &*(*node).ns;
             if src_ns.href.is_null() || *src_ns.href == 0 {
@@ -3157,65 +3305,23 @@ pub(crate) unsafe fn process_copy(ctxt: *mut _xsltTransformContext, inst: *mut _
             append_pi_node(ctxt, (*node).name, (*node).content);
         }
     } else if typ == XML_ATTRIBUTE_NODE as c_int {
-        // UPSTREAM-PARITY (transform.c xsltCopy -> xsltShallowCopyAttr): an
-        // xsl:copy of an attribute node creates an ATTRIBUTE copy on the
-        // current result element — namespace fixup through
-        // xsltGetSpecialNamespace + xmlSetNsProp — never a text node.
-        // Modern DOM documents expose xmlns declarations as attributes in
-        // the xmlns namespace (php_dom_ns_compat_mark_attribute_list);
-        // copying such an attribute must reproduce the declaration literally
-        // (gh21357_2: ns_1:xmlns="..."), not splat its value as text.
-        let target = (*ctxt).insert;
-        let copy_ok = if target.is_null() || (*target).type_ != XML_ELEMENT_NODE as c_int {
-            crate::libxml2::xslt::errors::xsltTransformError(
-                ctxt,
-                ptr::null_mut(),
-                inst,
-                c"Cannot add an attribute node to a non-element node.\n"
-                    .as_ptr()
-                    .cast::<libc::c_char>(),
-            );
-            false
-        } else if !(*target).children.is_null() {
-            crate::libxml2::xslt::errors::xsltTransformError(
-                ctxt,
-                ptr::null_mut(),
-                inst,
-                c"Attribute nodes must be added before any child nodes to an element.\n"
-                    .as_ptr()
-                    .cast::<libc::c_char>()
-                    .add(0),
-            );
-            false
-        } else {
-            let val = node_get_content((*node).children);
-            let attr = node as *mut _xmlAttr;
-            let attr_ref = &*attr;
-            let ns = if attr_ref.ns.is_null() {
-                ptr::null_mut()
-            } else {
-                crate::libxml2::abi::exports_xslt_avt::xsltGetSpecialNamespace(
-                    ctxt,
-                    inst,
-                    (*attr_ref.ns).href,
-                    (*attr_ref.ns).prefix,
-                    target,
-                )
-            };
-            // xmlSetNsProp(target, ns, attr->name, value): duplicates are
-            // replaced and the namespace is assigned even to a duplicate
-            // (upstream note). NULL value is tolerated (xmlSetNsProp with
-            // NULL content creates an empty attribute).
-            crate::libxml2::abi::exports_xml2::xmlSetNsProp(target, ns, attr_ref.name, val);
-            if !val.is_null() {
-                libc::free(val as *mut libc::c_void);
-            }
-            true
-        };
-        let _ = copy_ok;
+        // An ATTRIBUTE copy on the current result element, never a text
+        // node. Modern DOM documents expose xmlns declarations as
+        // attributes in the xmlns namespace
+        // (php_dom_ns_compat_mark_attribute_list); copying such an attribute
+        // must reproduce the declaration literally (gh21357_2:
+        // ns_1:xmlns="..."), not splat its value as text.
+        shallow_copy_attr(ctxt, inst, node.cast());
+    } else if typ == XML_NAMESPACE_DECL as c_int {
+        shallow_copy_ns_node(ctxt, inst, node.cast());
     }
-    // Process children (attributes and content).
-    execute_content(ctxt, (*inst).children);
+    // The content, which only an element and the document node have.
+    if typ == XML_ELEMENT_NODE as c_int
+        || typ == XML_DOCUMENT_NODE as c_int
+        || typ == XML_HTML_DOCUMENT_NODE as c_int
+    {
+        execute_content(ctxt, (*inst).children);
+    }
     (*ctxt).insert = saved_insert;
 }
 
@@ -4701,6 +4807,10 @@ mod availability_tests;
 #[cfg(test)]
 mod cdata_tests;
 #[cfg(test)]
+mod copy_table;
+#[cfg(test)]
+mod copy_tests;
+#[cfg(test)]
 mod doe_tests;
 
 #[cfg(test)]
@@ -6017,8 +6127,7 @@ mod tests {
 
     #[test]
     /// `xsl:copy-of select="@*"` must copy the selected ATTRIBUTE nodes onto
-    /// the current result element. `copy_node_deep` had no attribute arm, so
-    /// every attribute was silently dropped.
+    /// the current result element.
     fn test_xslt_copy_of_copies_attributes() {
         unsafe {
             let xsl = b"<?xml version=\"1.0\"?>\
