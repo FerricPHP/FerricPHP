@@ -89,6 +89,7 @@ gaps! {
     collation_inside,
     collation_unused,
     collation_alter,
+    collation_compound,
     order_of_joins,
     utf16_database,
     long_conditions,

@@ -1,0 +1,96 @@
+SELECT a, b FROM t UNION SELECT a, b FROM p ORDER BY 1 COLLATE ci, 2
+  a/Z A/r b/Q B/z C/p d/y
+SELECT a, b FROM t UNION SELECT a, b FROM p ORDER BY a COLLATE back
+  d/y b/Q a/Z C/p B/z A/r
+SELECT a, b FROM t UNION SELECT a, b FROM p ORDER BY b COLLATE ci DESC LIMIT 2
+  a/Z B/z
+SELECT a, b FROM t UNION SELECT a, b FROM p ORDER BY 2 COLLATE nocase
+  C/p b/Q A/r d/y a/Z B/z
+SELECT a, b FROM t UNION SELECT a, b FROM p ORDER BY 3 COLLATE ci
+  SQLSTATE[HY000]: General error: 1 1st ORDER BY term out of range - should be between 1 and 2
+SELECT a, b FROM t UNION SELECT a, b FROM p ORDER BY 1 COLLATE nope
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+SELECT a, b FROM t UNION ALL SELECT a, b FROM p ORDER BY 1 COLLATE ci, 2
+  a/Z A/r b/Q B/z C/p d/y
+SELECT a, b FROM t UNION ALL SELECT a, b FROM p ORDER BY a COLLATE back
+  d/y b/Q a/Z C/p B/z A/r
+SELECT a, b FROM t UNION ALL SELECT a, b FROM p ORDER BY b COLLATE ci DESC LIMIT 2
+  B/z a/Z
+SELECT a, b FROM t UNION ALL SELECT a, b FROM p ORDER BY 2 COLLATE nocase
+  C/p b/Q A/r d/y B/z a/Z
+SELECT a, b FROM t UNION ALL SELECT a, b FROM p ORDER BY 3 COLLATE ci
+  SQLSTATE[HY000]: General error: 1 1st ORDER BY term out of range - should be between 1 and 2
+SELECT a, b FROM t UNION ALL SELECT a, b FROM p ORDER BY 1 COLLATE nope
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+SELECT a, b FROM t EXCEPT SELECT a, b FROM p ORDER BY 1 COLLATE ci, 2
+  A/r b/Q C/p
+SELECT a, b FROM t EXCEPT SELECT a, b FROM p ORDER BY a COLLATE back
+  b/Q C/p A/r
+SELECT a, b FROM t EXCEPT SELECT a, b FROM p ORDER BY b COLLATE ci DESC LIMIT 2
+  A/r b/Q
+SELECT a, b FROM t EXCEPT SELECT a, b FROM p ORDER BY 2 COLLATE nocase
+  C/p b/Q A/r
+SELECT a, b FROM t EXCEPT SELECT a, b FROM p ORDER BY 3 COLLATE ci
+  SQLSTATE[HY000]: General error: 1 1st ORDER BY term out of range - should be between 1 and 2
+SELECT a, b FROM t EXCEPT SELECT a, b FROM p ORDER BY 1 COLLATE nope
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+SELECT a, b FROM t INTERSECT SELECT a, b FROM p ORDER BY 1 COLLATE ci, 2
+  
+SELECT a, b FROM t INTERSECT SELECT a, b FROM p ORDER BY a COLLATE back
+  
+SELECT a, b FROM t INTERSECT SELECT a, b FROM p ORDER BY b COLLATE ci DESC LIMIT 2
+  
+SELECT a, b FROM t INTERSECT SELECT a, b FROM p ORDER BY 2 COLLATE nocase
+  
+SELECT a, b FROM t INTERSECT SELECT a, b FROM p ORDER BY 3 COLLATE ci
+  SQLSTATE[HY000]: General error: 1 1st ORDER BY term out of range - should be between 1 and 2
+SELECT a, b FROM t INTERSECT SELECT a, b FROM p ORDER BY 1 COLLATE nope
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+SELECT a, b FROM p UNION SELECT a, b FROM t ORDER BY 1 COLLATE ci, 2
+  a/Z A/r b/Q B/z C/p d/y
+SELECT a, b FROM p UNION SELECT a, b FROM t ORDER BY a COLLATE back
+  d/y b/Q a/Z C/p B/z A/r
+SELECT a, b FROM p UNION SELECT a, b FROM t ORDER BY b COLLATE ci DESC LIMIT 2
+  B/z a/Z
+SELECT a, b FROM p UNION SELECT a, b FROM t ORDER BY 2 COLLATE nocase
+  C/p b/Q A/r d/y B/z a/Z
+SELECT a, b FROM p UNION SELECT a, b FROM t ORDER BY 3 COLLATE ci
+  SQLSTATE[HY000]: General error: 1 1st ORDER BY term out of range - should be between 1 and 2
+SELECT a, b FROM p UNION SELECT a, b FROM t ORDER BY 1 COLLATE nope
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+SELECT a, b FROM p UNION ALL SELECT a, b FROM t ORDER BY 1 COLLATE ci, 2
+  a/Z A/r b/Q B/z C/p d/y
+SELECT a, b FROM p UNION ALL SELECT a, b FROM t ORDER BY a COLLATE back
+  d/y b/Q a/Z C/p B/z A/r
+SELECT a, b FROM p UNION ALL SELECT a, b FROM t ORDER BY b COLLATE ci DESC LIMIT 2
+  B/z a/Z
+SELECT a, b FROM p UNION ALL SELECT a, b FROM t ORDER BY 2 COLLATE nocase
+  C/p b/Q A/r d/y B/z a/Z
+SELECT a, b FROM p UNION ALL SELECT a, b FROM t ORDER BY 3 COLLATE ci
+  SQLSTATE[HY000]: General error: 1 1st ORDER BY term out of range - should be between 1 and 2
+SELECT a, b FROM p UNION ALL SELECT a, b FROM t ORDER BY 1 COLLATE nope
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+SELECT a, b FROM p EXCEPT SELECT a, b FROM t ORDER BY 1 COLLATE ci, 2
+  a/Z B/z d/y
+SELECT a, b FROM p EXCEPT SELECT a, b FROM t ORDER BY a COLLATE back
+  d/y a/Z B/z
+SELECT a, b FROM p EXCEPT SELECT a, b FROM t ORDER BY b COLLATE ci DESC LIMIT 2
+  B/z a/Z
+SELECT a, b FROM p EXCEPT SELECT a, b FROM t ORDER BY 2 COLLATE nocase
+  d/y B/z a/Z
+SELECT a, b FROM p EXCEPT SELECT a, b FROM t ORDER BY 3 COLLATE ci
+  SQLSTATE[HY000]: General error: 1 1st ORDER BY term out of range - should be between 1 and 2
+SELECT a, b FROM p EXCEPT SELECT a, b FROM t ORDER BY 1 COLLATE nope
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+SELECT a, b FROM p INTERSECT SELECT a, b FROM t ORDER BY 1 COLLATE ci, 2
+  
+SELECT a, b FROM p INTERSECT SELECT a, b FROM t ORDER BY a COLLATE back
+  
+SELECT a, b FROM p INTERSECT SELECT a, b FROM t ORDER BY b COLLATE ci DESC LIMIT 2
+  
+SELECT a, b FROM p INTERSECT SELECT a, b FROM t ORDER BY 2 COLLATE nocase
+  
+SELECT a, b FROM p INTERSECT SELECT a, b FROM t ORDER BY 3 COLLATE ci
+  SQLSTATE[HY000]: General error: 1 1st ORDER BY term out of range - should be between 1 and 2
+SELECT a, b FROM p INTERSECT SELECT a, b FROM t ORDER BY 1 COLLATE nope
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
