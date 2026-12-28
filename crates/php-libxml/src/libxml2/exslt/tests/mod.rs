@@ -141,3 +141,8 @@ fn dates_as_php85() {
 fn dynamic_as_php85() {
     check(include_str!("dynamic.txt"));
 }
+
+#[test]
+fn saxon_as_php85() {
+    check(include_str!("saxon.txt"));
+}
