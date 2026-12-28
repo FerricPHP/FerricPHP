@@ -1,0 +1,26 @@
+<xsl:template match='/'><o><xsl:value-of select="count(document('%zz'))"/></o></xsl:template>
+  = false
+    ! document() : failed to parse URI '%zz'
+<xsl:template match='/'><o><xsl:value-of select="count(document('a b.xml'))"/></o></xsl:template>
+  = false
+    ! document() : failed to parse URI 'a b.xml'
+<xsl:template match='/'><o><xsl:value-of select="count(document(1, 2, 3))"/></o></xsl:template>
+  = false
+    ! document() : invalid number of args 3
+    ! XPath evaluation returned no result.
+<xsl:variable name='g'><b xml:space='preserve' xml:lang='de'> </b></xsl:variable><xsl:template match='/'><o><xsl:copy-of select="exsl:node-set($g)/b"/><xsl:copy-of select="$g"/></o></xsl:template>
+  = <o><b xml:space="preserve" xml:lang="de"> </b><b xml:space="preserve" xml:lang="de"> </b></o>
+<xsl:template match='/'><o><xsl:variable name='x'><a>1</a><a>2</a></xsl:variable><xsl:value-of select="$x + 1"/><xsl:if test="$x">y</xsl:if><xsl:value-of select="string-length($x)"/><xsl:value-of select="$x = 12"/><xsl:value-of select="concat($x, '!')"/></o></xsl:template>
+  = <o>13y2true12!</o>
+<xsl:template match='/'><o><xsl:value-of select='concat(generate-id(//v[1]), generate-id(//v[2]), generate-id(/), generate-id(//@a), generate-id(nosuch), generate-id(//v[1]))'/></o></xsl:template>
+  = <o>id1id2id3id4id1</o>
+<xsl:template match='/'><o><xsl:value-of select='generate-id(//v[1]/text())'/><xsl:value-of select='generate-id(//text()[2]) = generate-id(//text()[2])'/><xsl:value-of select="count(//v[generate-id() = generate-id(//v[2])])"/><xsl:value-of select='generate-id(1, 2)'/></o></xsl:template>
+  = false
+    ! generate-id() : invalid number of args 2
+    ! XPath evaluation returned no result.
+<xsl:template name='t'/><xsl:template match='/'><xsl:param name='x' select='1'>y</xsl:param><o><xsl:call-template name='t'><xsl:with-param name='x' select='1'>y</xsl:with-param></xsl:call-template></o></xsl:template>
+  = <o/>
+    ! XSLT-param: The content should be empty since the attribute 'select' is present.
+    ! XSLT-with-param: The content should be empty since the attribute select is present.
+<xsl:template match='/'><o><xsl:element name='my:x'/><xsl:element name='zz:x' namespace='u'/><xsl:element name='xml:x'/><xsl:element name='{name(*)}'>1</xsl:element></o></xsl:template>
+  = <o><my:x xmlns:my="urn:my"/><zz:x xmlns:zz="u"/><r>1</r></o>

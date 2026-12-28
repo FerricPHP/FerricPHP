@@ -178,10 +178,6 @@ pub unsafe fn xsltLoadDocument(
     if ctxt.is_null() || URI.is_null() {
         return ptr::null_mut();
     }
-    // Check the cache first.
-    if let Some(cached) = cache_lookup(ctxt, URI) {
-        return cached;
-    }
     // UPSTREAM-PARITY (documents.c xsltLoadDocument): access control applies
     // to `document()` loads (NOT to `xsl:import`/`xsl:include`, which upstream
     // documents as unaffected). A denied read must fail the load, which the
@@ -206,28 +202,23 @@ pub unsafe fn xsltLoadDocument(
             }
         }
     }
-    // Resolve the URI against the source document's base.
-    let base = if !(*ctxt).document.is_null()
-        && !(*(*ctxt).document).doc.is_null()
-        && !(*(*(*ctxt).document).doc).URL.is_null()
-    {
-        Some(core::ffi::CStr::from_ptr((*(*(*ctxt).document).doc).URL.cast()).to_bytes())
-    } else {
-        None
-    };
-    let uri_bytes = core::ffi::CStr::from_ptr(URI.cast()).to_bytes();
-    let resolved: Option<Vec<u8>> = match base {
-        Some(b) => crate::libxml2::xml::uri::resolve_uri(b, uri_bytes),
-        None => Some(uri_bytes.to_vec()),
-    };
-    let resolved = match resolved {
-        Some(r) if !r.is_empty() => r,
-        _ => return ptr::null_mut(),
-    };
+    // The source document counts by its URL, as do the ones loaded before.
+    let mut docu = (*ctxt).docList;
+    while !docu.is_null() {
+        let doc = (*docu).doc;
+        if !doc.is_null()
+            && !(*doc).URL.is_null()
+            && crate::libxml2::abi::exports_xml2::xmlStrEqual((*doc).URL, URI) != 0
+        {
+            return doc;
+        }
+        docu = (*docu).next;
+    }
+    if let Some(cached) = cache_lookup(ctxt, URI) {
+        return cached;
+    }
     // Load via the configured loader or the default file loader.
-    let mut cstr = resolved.clone();
-    cstr.push(0);
-    let doc = load_via_loader(ctxt, cstr.as_ptr() as *mut xmlChar);
+    let doc = load_via_loader(ctxt, URI.cast_mut());
     if !doc.is_null() {
         // UPSTREAM-PARITY (documents.c xsltLoadDocument): when
         // XInclude processing is enabled on the context
@@ -248,6 +239,8 @@ pub unsafe fn xsltLoadDocument(
                 );
             }
         }
+        // xsltApplyStripSpaces, when the stylesheet strips any.
+        crate::libxml2::xslt::whitespace::xsltApplyStripSpaces((*ctxt).style, doc);
         cache_store(ctxt, URI, doc);
     }
     doc
@@ -305,7 +298,11 @@ unsafe fn cache_lookup(
 /// # SAFETY
 ///
 /// - All pointers must be valid.
-unsafe fn cache_store(ctxt: *mut _xsltTransformContext, uri: *const xmlChar, doc: *mut _xmlDoc) {
+pub(crate) unsafe fn cache_store(
+    ctxt: *mut _xsltTransformContext,
+    uri: *const xmlChar,
+    doc: *mut _xmlDoc,
+) {
     let entry =
         libc::calloc(1, core::mem::size_of::<_xsltDocCacheEntry>()) as *mut _xsltDocCacheEntry;
     if entry.is_null() {
