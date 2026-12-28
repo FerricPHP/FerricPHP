@@ -3098,12 +3098,29 @@ pub(crate) unsafe fn internal_mut_unguarded<T: 'static>(o: &Obj) -> Option<&mut 
 /// `o` is such an object of a `T`.
 #[inline]
 pub(crate) unsafe fn native_state<T: 'static>(o: &Obj) -> *mut Option<T> {
+    // SAFETY: the caller's.
+    unsafe { native_cell(o) }.as_ptr()
+}
+
+/// [`native_state`] in its cell: what [`internal`] looks for, for who knows
+/// what `o` is.
+///
+/// # Safety
+/// `o` is an object made with a state of type `T` inline.
+#[inline]
+pub(crate) unsafe fn native_cell<T: 'static>(o: &Obj) -> &RefCell<Option<T>> {
+    debug_assert!(is_native::<T>(o));
     // SAFETY: the caller's: `NativeBlock<T>` starts with the `ObjectData`.
-    unsafe {
-        let d = data_unchecked(o);
-        debug_assert!(d.flags.get() & oflags::INLINE_NATIVE != 0);
-        (*ptr::from_ref(d).cast::<NativeBlock<T>>()).state.as_ptr()
-    }
+    unsafe { &(*ptr::from_ref(data_unchecked(o)).cast::<NativeBlock<T>>()).state }
+}
+
+/// Whether `o` was made with a state of type `T` inline.
+fn is_native<T: 'static>(o: &Obj) -> bool {
+    let d = data(o);
+    d.flags.get() & oflags::INLINE_NATIVE != 0
+        // SAFETY: as in `internal`.
+        && unsafe { &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>() }.type_id
+            == TypeId::of::<T>()
 }
 
 /// Typed access to an object's internal state.
