@@ -555,6 +555,17 @@ impl php_sqlite::Host for DriverHost<'_> {
         }
         self.host.docref(level, message)
     }
+    fn docref_ex(
+        &mut self,
+        level: ErrorLevel,
+        message: &str,
+        exception_pending: bool,
+    ) -> RtResult<()> {
+        if self.throw_warnings {
+            return self.docref(level, message);
+        }
+        self.host.docref_ex(level, message, exception_pending)
+    }
     fn active_function_name(&self) -> String {
         self.host.active_function_name()
     }

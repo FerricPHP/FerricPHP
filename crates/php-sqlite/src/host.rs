@@ -26,6 +26,19 @@ pub trait Host: RuntimeContext {
         self.diagnostic(level, message)
     }
 
+    /// [`Host::docref`], told whether an exception (or an exit) is pending.
+    /// `zend_error_impl()` calls no user error handler then, and where there
+    /// is one displays nothing. The default ignores `exception_pending`.
+    fn docref_ex(
+        &mut self,
+        level: ErrorLevel,
+        message: &str,
+        exception_pending: bool,
+    ) -> Result<(), RuntimeError> {
+        let _ = exception_pending;
+        self.docref(level, message)
+    }
+
     /// `get_active_function_or_method_name()` (e.g. `"PDO::query"`), used by
     /// messages that embed it.
     fn active_function_name(&self) -> String {
@@ -176,7 +189,8 @@ impl<'h> Cx<'h> {
 
     /// `php_error_docref(NULL, level, "%s", msg)`.
     pub fn docref(&mut self, level: ErrorLevel, message: &str) {
-        let r = self.host.docref(level, message);
+        let pending = self.pending.is_some();
+        let r = self.host.docref_ex(level, message, pending);
         self.check(r);
     }
 

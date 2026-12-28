@@ -61,6 +61,7 @@ gaps! {
     persistent_beside_another,
     query_beside_failure,
     query_half_read,
+    exit_in_callback,
     authorizer_ignore,
     authorizer_calls,
     authorizer_functions,

@@ -1,0 +1,64 @@
+SQLite3, fetchArray: 1,(exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+SQLite3, query: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+SQLite3, querySingle: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+SQLite3, exec: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+SQLite3, execute: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+SQLite3, step of an aggregate: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+SQLite3, end of an aggregate: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+SQLite3, collation: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+SQLite3, authorizer: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+SQLite3, warnings: (exit)[callback]
+    Warning: SQLite3::exec():  in e.php on line 13
+    [function][shutdown][outside]
+  status 7, 2 rows
+SQLite3, warnings and a handler: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+SQLite3, exception, warnings and a handler: Exception own,finally,after,[function]end of the script[shutdown][outside]
+  status 0, 2 rows
+SQLite3, transaction: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+SQLite3, transaction, committed at the end: (exit)[callback][function][shutdown][outside]
+  status 7, 3 rows
+SQLite3, fatal error: Fatal error: Allowed memory size of 3145728 bytes exhausted (tried to allocate 268439552 bytes) in e.php on line 13
+    Stack trace:
+    #0 e.php(13): str_repeat()
+    #1 {main}
+    [shutdown]
+  status 255, 2 rows
+SQLite3, fatal error, warnings: Fatal error: Allowed memory size of 3145728 bytes exhausted (tried to allocate 268439552 bytes) in e.php on line 13
+    Stack trace:
+    #0 e.php(13): str_repeat()
+    #1 {main}
+    [shutdown]
+  status 255, 2 rows
+PDO, query: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+PDO, fetch: 1,(exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+PDO, end of an aggregate: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+PDO, collation: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+PDO, authorizer: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+PDO, warnings: (exit)[callback]
+    Warning: PDO::exec(): SQLSTATE[HY000]: General error: 1  in e.php on line 13
+    [function][shutdown][outside]
+  status 7, 2 rows
+PDO, transaction: (exit)[callback][function][shutdown][outside]
+  status 7, 2 rows
+PDO, fatal error, warnings: Fatal error: Allowed memory size of 3145728 bytes exhausted (tried to allocate 268439552 bytes) in e.php on line 13
+    Stack trace:
+    #0 e.php(13): str_repeat()
+    #1 {main}
+    [shutdown]
+  status 255, 2 rows
