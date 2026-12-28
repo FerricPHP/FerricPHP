@@ -3,332 +3,287 @@
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: MIT AND (MIT OR Apache-2.0)
-//! EXSLT Strings (str:) — str:tokenize, str:replace, str:padding, str:align,
-//! str:concat, str:split, str:encode-uri, str:decode-uri (§35).
-//!
-//! # UPSTREAM-PARITY
-//!
-//! Upstream libxslt (libexslt/strings.c) semantics:
-//!
-//! - `str:tokenize(string, delimiters)` — splits the string on any of the
-//!   delimiter characters (default: whitespace); returns a node-set of text
-//!   nodes.
-//! - `str:replace(string, search, replace)` — replaces every occurrence of
-//!   the search string with the replacement.
-//! - `str:padding(length, character)` — a string of `length` copies of the
-//!   first character of `character` (default: space).
-//! - `str:align(string, padding, alignment)` — pads/truncates `string` to
-//!   the length of `padding`, aligning left, right, or center.
-//! - `str:concat(sep, node-set)` — concatenates the string values of the
-//!   node-set separated by `sep`.
-//! - `str:split(string, delimiter)` — splits on the exact delimiter
-//!   (default: space) and returns a node-set of text nodes.
-//! - `str:encode-uri(string, escape)` — percent-encodes the string;
-//!   `escape` selects which characters are escaped (default: none beyond
-//!   the required set). Non-ASCII characters are UTF-8 encoded.
-//! - `str:decode-uri(string)` — percent-decodes the string.
-//!
-//! # Ownership & safety invariants
-//!
-//! `str:tokenize`/`str:split` return node-sets of freshly allocated text
-//! nodes owned by the returned XPathValue's document (freed with the
-//! value); the string functions return fresh string values. No module state
-//! is retained across calls, so there is no global registry to
-//! initialize/tear down.
-//!
-//! # Historical quirks & epochs
-//!
-//! E-008: the libxslt epoch is stable (1.1.26..1.1.45). The subtle
-//! boundaries are the tokenize-vs-split distinction (ANY delimiter
-//! character vs the exact delimiter string) and the encode-uri default
-//! escape set — both must match upstream strings.c exactly, not the
-//! generic RFC 3986 set.
-//!
-//! # Proving courts
-//!
-//! CLI-XSLTPROC-0003 exercises str: alongside exsl:node-set and math:/set:
-//! byte-identical against the oracle xsltproc; the module unit tests
-//! (cargo test --lib exslt::strings) cover tokenize/split/replace/padding/
-//! align/encode-uri/decode-uri including delimiter edge cases.
-//!
-//! # Tempting simplifications that would break parity
-//!
-//! A tempting simplification is to implement str:encode-uri with a generic
-//! percent-encoding crate. Upstream's escape-set selection (which
-//! characters are left unescaped depends on the `escape` argument and the
-//! required RFC set) is hand-rolled and does not match general encoders.
-//! Another shortcut, treating str:tokenize like str:split (exact
-//! delimiter), changes results whenever multi-character delimiters appear;
-//! the differential CLI court regresses both.
+//! The `str:` functions of libexslt. `str:tokenize` and `str:split` return
+//! `token` elements, `str:replace` a text node, each in a fragment of the
+//! transformation.
 
+use core::ptr;
+
+use super::stack::{
+    arity, c_string, new_fragment, node_set, take_c_string, text_node_set, transform_context,
+    transform_error, STACK_USAGE,
+};
 use super::{register, ExsltFunction};
 use crate::libxml2::xml::xpath::context::XPathContext;
 use crate::libxml2::xml::xpath::types::{node_string_value, NodeSet, XPathValue};
 
-/// str:tokenize(string, delimiters) — split on any delimiter character.
-fn tokenize_fn(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let s = str_at(args, 0);
-    let delims: Vec<u8> = match args.get(1) {
-        Some(v) => v.as_string().into_bytes(),
-        None => b" \t\n\r".to_vec(),
-    };
-    let mut out = NodeSet::new();
-    let mut current: Vec<u8> = Vec::new();
-    for b in s.bytes() {
-        if delims.contains(&b) {
-            if !current.is_empty() {
-                push_text(&mut out, &current);
-                current.clear();
+/// A node-set of a `token` element for each of `tokens`.
+fn token_elements<'a>(ctx: &XPathContext, tokens: impl Iterator<Item = &'a [u8]>) -> XPathValue {
+    let mut set = NodeSet::new();
+    let tctxt = transform_context(ctx);
+    if tctxt.is_null() {
+        transform_error(
+            tctxt,
+            ptr::null_mut(),
+            "exslt:tokenize : internal error tctxt == NULL\n",
+        );
+        return XPathValue::NodeSet(set);
+    }
+    // SAFETY: the transformation is live; the elements belong to its new
+    // fragment.
+    unsafe {
+        let container = new_fragment(tctxt);
+        if container.is_null() {
+            return XPathValue::NodeSet(set);
+        }
+        for token in tokens {
+            let content = c_string(token);
+            let node = crate::libxml2::abi::exports_tree::xmlNewDocRawNode(
+                container,
+                ptr::null_mut(),
+                c"token".as_ptr().cast(),
+                content.as_ptr(),
+            );
+            if !node.is_null() {
+                crate::libxml2::abi::exports_xml2::xmlAddChild(container.cast(), node);
+                set.push(node);
             }
-        } else {
-            current.push(b);
         }
     }
-    if !current.is_empty() {
-        push_text(&mut out, &current);
-    }
-    Ok(XPathValue::NodeSet(out))
+    XPathValue::NodeSet(set)
 }
 
-/// str:split(string, delimiter) — split on the exact delimiter substring.
-fn split_fn(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let s = str_at(args, 0);
-    let delim = match args.get(1) {
-        Some(v) => v.as_string(),
-        None => " ".to_string(),
-    };
-    let mut out = NodeSet::new();
-    if delim.is_empty() {
-        push_text(&mut out, s.as_bytes());
-        return Ok(XPathValue::NodeSet(out));
+/// `str:tokenize(string, delimiters?)`: any of the characters ends a
+/// token; none at all makes each character one.
+fn tokenize_fn(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
+    arity(args, 1, 2)?;
+    let delimiters = args
+        .get(1)
+        .map_or_else(|| "\t\r\n ".to_string(), XPathValue::as_string);
+    let string = args[0].as_string();
+    if delimiters.is_empty() {
+        let chars = string
+            .char_indices()
+            .map(|(i, c)| &string.as_bytes()[i..i + c.len_utf8()]);
+        return Ok(token_elements(ctx, chars));
     }
-    for part in s.split(&delim) {
-        push_text(&mut out, part.as_bytes());
-    }
-    Ok(XPathValue::NodeSet(out))
+    let tokens = string
+        .split(|c| delimiters.contains(c))
+        .filter(|t| !t.is_empty())
+        .map(str::as_bytes);
+    Ok(token_elements(ctx, tokens))
 }
 
-/// str:replace(string, search, replace) — replace all occurrences.
-fn replace_fn(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let s = str_at(args, 0);
-    let search = str_at(args, 1);
-    let replace = str_at(args, 2);
-    if search.is_empty() {
-        return Ok(XPathValue::String(s));
+/// The tokens of `str:split`: the delimiter is a string, compared without
+/// regard to ASCII case (`xmlStrncasecmp`); an empty one makes each byte a
+/// token.
+fn split<'a>(string: &'a [u8], delimiter: &[u8]) -> Vec<&'a [u8]> {
+    let mut tokens = Vec::new();
+    let (mut cur, mut token) = (0, 0);
+    while cur < string.len() {
+        if delimiter.is_empty() {
+            if cur != token {
+                tokens.push(&string[token..cur]);
+                token += 1;
+            }
+        } else if string
+            .get(cur..cur + delimiter.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(delimiter))
+        {
+            if cur != token {
+                tokens.push(&string[token..cur]);
+            }
+            cur += delimiter.len() - 1;
+            token = cur + 1;
+        }
+        cur += 1;
     }
-    Ok(XPathValue::String(s.replace(&search, &replace)))
-}
-
-/// str:padding(length, character) — a repeated-character padding string.
-fn padding_fn(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let len = match args.first() {
-        Some(v) => v.as_number().round() as i64,
-        None => return Ok(XPathValue::String(String::new())),
-    };
-    if len <= 0 {
-        return Ok(XPathValue::String(String::new()));
+    if token != cur {
+        tokens.push(&string[token..cur]);
     }
-    let ch = match args.get(1) {
-        Some(v) => v.as_string().chars().next().unwrap_or(' '),
-        None => ' ',
-    };
-    Ok(XPathValue::String(ch.to_string().repeat(len as usize)))
+    tokens
 }
 
-/// str:align(string, padding, alignment) — pad/truncate to padding's length.
-fn align_fn(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    // UPSTREAM-PARITY (libexslt strings.c exsltStrAlignFunction): the padding
-    // string is the alignment canvas, not a source of repeated spaces. A
-    // string shorter than the padding is centred (floor) / right-aligned by
-    // slicing the padding's own characters, and a string at least as long as
-    // the padding is truncated to the padding's width.
-    let s = str_at(args, 0);
-    let padding = str_at(args, 1);
-    let alignment = match args.get(2) {
-        Some(v) => v.as_string(),
-        None => String::new(),
-    };
-    let str_l = s.chars().count();
-    let padding_l = padding.chars().count();
-
-    if str_l == padding_l {
-        return Ok(XPathValue::String(s));
-    }
-    if str_l > padding_l {
-        return Ok(XPathValue::String(s.chars().take(padding_l).collect()));
-    }
-
-    let out = if alignment == "right" {
-        let head: String = padding.chars().take(padding_l - str_l).collect();
-        format!("{head}{s}")
-    } else if alignment == "center" {
-        let left = (padding_l - str_l) / 2;
-        let head: String = padding.chars().take(left).collect();
-        let right_start = char_byte_offset(&padding, left + str_l);
-        format!("{head}{s}{}", &padding[right_start..])
-    } else {
-        let str_s = char_byte_offset(&padding, str_l);
-        format!("{s}{}", &padding[str_s..])
-    };
-    Ok(XPathValue::String(out))
+fn split_fn(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
+    arity(args, 1, 2)?;
+    let delimiter = args
+        .get(1)
+        .map_or_else(|| " ".to_string(), XPathValue::as_string);
+    let string = args[0].as_string();
+    let tokens = split(string.as_bytes(), delimiter.as_bytes());
+    Ok(token_elements(ctx, tokens.into_iter()))
 }
 
-/// Byte offset of the `n`-th character of `s` (`s.len()` when `s` has fewer
-/// than `n` characters). Mirrors `xmlUTF8Strsize`.
-fn char_byte_offset(s: &str, n: usize) -> usize {
-    s.char_indices().nth(n).map(|(i, _)| i).unwrap_or(s.len())
+/// The encoding argument of the URI functions, when there is one, is
+/// `UTF-8`, or the result is empty.
+fn is_utf8(encoding: Option<&XPathValue>) -> bool {
+    encoding.is_none_or(|e| e.as_string() == "UTF-8")
 }
 
-/// str:concat(sep, node-set) — concatenate string values with a separator.
-fn concat_fn(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let sep = str_at(args, 0);
-    let ns = match args.get(1) {
-        Some(XPathValue::NodeSet(ns)) => ns.clone(),
-        _ => NodeSet::new(),
-    };
-    let parts: Vec<String> = ns.iter().map(node_string_value).collect();
-    Ok(XPathValue::String(parts.join(&sep)))
-}
-
-/// str:encode-uri(string, escape) — percent-encode a URI.
+/// `str:encode-uri(string, escape-reserved, encoding?)`.
 fn encode_uri_fn(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let s = str_at(args, 0);
-    let escape = match args.get(1) {
-        Some(v) => v.as_string(),
-        None => String::new(),
-    };
-    // Characters allowed unescaped in a URI (RFC 3986 unreserved + reserved,
-    // plus '%'); everything else (space, controls, non-ASCII) is escaped.
-    let allowed = |c: char| {
-        c.is_ascii_alphanumeric()
-            || matches!(
-                c,
-                '-' | '_'
-                    | '.'
-                    | '~'
-                    | ':'
-                    | '/'
-                    | '?'
-                    | '#'
-                    | '['
-                    | ']'
-                    | '@'
-                    | '!'
-                    | '$'
-                    | '&'
-                    | '\''
-                    | '('
-                    | ')'
-                    | '*'
-                    | '+'
-                    | ','
-                    | ';'
-                    | '='
-                    | '%'
-            )
-    };
-    // The `escape` parameter selects additional characters to escape
-    // (e.g. "all" escapes everything except the unreserved set).
-    let escape_all = escape == "all" || escape.contains("ALL");
-    let mut out = String::new();
-    for c in s.chars() {
-        let mut buf = [0u8; 4];
-        let bytes = c.encode_utf8(&mut buf).as_bytes();
-        let need_escape = if escape_all {
-            !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~'))
-        } else {
-            !allowed(c) || !c.is_ascii() || (escape.contains(c) && c.is_ascii())
-        };
-        if need_escape {
-            for b in bytes {
-                out.push_str(&format!("%{:02X}", b));
-            }
-        } else {
-            out.push(c);
-        }
+    arity(args, 2, 3)?;
+    if !is_utf8(args.get(2)) {
+        // The other arguments stay on libxml2's stack, below the empty string.
+        return Err(STACK_USAGE.to_owned());
     }
+    let keep = if args[1].as_boolean() {
+        c"-_.!~*'()"
+    } else {
+        c"-_.!~*'();/?:@&=+$,[]"
+    };
+    let string = c_string(args[0].as_string().as_bytes());
+    // SAFETY: both strings end in a NUL; the result is ours.
+    let escaped = unsafe {
+        take_c_string(
+            crate::libxml2::abi::exports_xml2::xmlURIEscapeStr(
+                string.as_ptr(),
+                keep.as_ptr().cast(),
+            )
+            .cast(),
+        )
+    };
+    let escaped = String::from_utf8(escaped.unwrap_or_default()).unwrap_or_default();
+    Ok(XPathValue::String(escaped))
+}
+
+/// `str:decode-uri(string, encoding?)`: empty when the bytes are no UTF-8.
+fn decode_uri_fn(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
+    arity(args, 1, 2)?;
+    if !is_utf8(args.get(1)) {
+        return Err(STACK_USAGE.to_owned());
+    }
+    let string = c_string(args[0].as_string().as_bytes());
+    // SAFETY: the string ends in a NUL; the result is ours.
+    let decoded = unsafe {
+        take_c_string(crate::libxml2::abi::exports_xml2::xmlURIUnescapeString(
+            string.as_ptr().cast(),
+            0,
+            ptr::null_mut(),
+        ))
+    };
+    let decoded = String::from_utf8(decoded.unwrap_or_default()).unwrap_or_default();
+    Ok(XPathValue::String(decoded))
+}
+
+/// The first `n` characters of `s`, and the rest (`xmlUTF8Strsize`).
+fn split_chars(s: &str, n: usize) -> (&str, &str) {
+    let at = s.char_indices().nth(n).map_or(s.len(), |(i, _)| i);
+    s.split_at(at)
+}
+
+/// `str:padding(number, string?)`: at most 100,000 characters.
+fn padding_fn(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
+    arity(args, 1, 2)?;
+    let mut string = args.get(1).map(XPathValue::as_string).unwrap_or_default();
+    if string.is_empty() {
+        string.push(' ');
+    }
+    let number = args[0].as_number();
+    // NaN and negative numbers are 0.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let number = number.clamp(0.0, 100_000.0) as usize;
+    let len = string.chars().count();
+    let mut out = string.repeat(number / len);
+    out.push_str(split_chars(&string, number % len).0);
     Ok(XPathValue::String(out))
 }
 
-/// str:decode-uri(string) — percent-decode a URI.
-fn decode_uri_fn(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
-    let s = str_at(args, 0);
-    let bytes = s.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let h = hex_val(bytes[i + 1]);
-            let l = hex_val(bytes[i + 2]);
-            if let (Some(h), Some(l)) = (h, l) {
-                out.push((h << 4) | l);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
+/// `str:align(string, padding, alignment?)`: as long as the padding, whose
+/// characters stay where the string doesn't reach.
+fn align_fn(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
+    arity(args, 2, 3)?;
+    let alignment = args.get(2).map(XPathValue::as_string).unwrap_or_default();
+    let padding = args[1].as_string();
+    let string = args[0].as_string();
+    let (len, width) = (string.chars().count(), padding.chars().count());
+    if len == width {
+        return Ok(XPathValue::String(string));
     }
+    if len > width {
+        return Ok(XPathValue::String(
+            split_chars(&string, width).0.to_string(),
+        ));
+    }
+    let left = match alignment.as_str() {
+        "right" => width - len,
+        "center" => (width - len) / 2,
+        _ => 0,
+    };
+    let before = split_chars(&padding, left).0;
+    let behind = split_chars(&padding, left + len).1;
+    Ok(XPathValue::String(format!("{before}{string}{behind}")))
+}
+
+/// `str:concat(node-set)`.
+fn concat_fn(_ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
+    arity(args, 1, 1)?;
+    let set = node_set(&args[0])?;
     Ok(XPathValue::String(
-        String::from_utf8_lossy(&out).into_owned(),
+        set.iter().map(node_string_value).collect(),
     ))
 }
 
-const fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn str_at(args: &[XPathValue], index: usize) -> String {
-    match args.get(index) {
-        Some(v) => v.as_string(),
-        None => String::new(),
-    }
-}
-
-/// Create a text node with the given bytes and push it into a node-set.
-///
-/// # Safety
-///
-/// - `buf` is a NUL-terminated copy of `bytes` (a trailing `\0` is
-///   pushed) that stays alive for the duration of the `new_text` call,
-///   which duplicates the content into heap-owned node memory before
-///   returning; the node is NULL or a valid text node and is pushed only
-///   when non-NULL.
-fn push_text(ns: &mut NodeSet, bytes: &[u8]) {
-    let mut buf = bytes.to_vec();
-    buf.push(0);
-    let node = unsafe {
-        crate::libxml2::xml::tree::new_text(
-            buf.as_ptr() as *const crate::libxml2::abi::types::xmlChar
-        )
+/// `str:replace(string, search, replace)`: at each place the longest
+/// search string found is replaced. Of node-sets, the string of a node of
+/// the second replaces that of the node with the same number in the first,
+/// a missing one deletes it, and a single string goes with the first node.
+/// An empty search string puts its replacement between the characters that
+/// no other one takes.
+fn replace_fn(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, String> {
+    let strings = |value: &XPathValue| match value {
+        XPathValue::NodeSet(set) => set.iter().map(node_string_value).collect(),
+        other => vec![other.as_string()],
     };
-    if !node.is_null() {
-        ns.push(node);
+    arity(args, 3, 3)?;
+    let replace = strings(&args[2]);
+    let search = strings(&args[1]);
+    let string = args[0].as_string();
+    let replacement = |i: usize| replace.get(i).map_or("", String::as_str);
+    let empty = search
+        .iter()
+        .position(String::is_empty)
+        .map_or("", replacement);
+
+    let mut out = String::with_capacity(string.len());
+    let mut rest = string.as_str();
+    // Whether characters no search string took are waiting before `rest`.
+    let mut kept = false;
+    while let Some(c) = rest.chars().next() {
+        let mut found: Option<usize> = None;
+        for (i, s) in search.iter().enumerate() {
+            if s.len() > found.map_or(0, |f| search[f].len()) && rest.starts_with(s.as_str()) {
+                found = Some(i);
+            }
+        }
+        if let Some(i) = found {
+            out.push_str(replacement(i));
+            rest = &rest[search[i].len()..];
+            kept = false;
+        } else {
+            if kept {
+                out.push_str(empty);
+            }
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            kept = true;
+        }
     }
+    Ok(XPathValue::NodeSet(text_node_set(ctx, out.as_bytes())))
 }
 
-/// `(local-name, implementation)` pairs for the EXSLT Strings module, in
-/// upstream `exsltStrXpathCtxtRegister` order.
-pub const FUNCTIONS: &[(&str, ExsltFunction)] = &[
-    ("tokenize", tokenize_fn as ExsltFunction),
-    ("split", split_fn as ExsltFunction),
-    ("replace", replace_fn as ExsltFunction),
-    ("padding", padding_fn as ExsltFunction),
-    ("align", align_fn as ExsltFunction),
-    ("concat", concat_fn as ExsltFunction),
-    ("encode-uri", encode_uri_fn as ExsltFunction),
-    ("decode-uri", decode_uri_fn as ExsltFunction),
-];
-
-/// Register all `str:` functions.
+/// `exsltStrRegister`.
 pub fn register_all() {
-    for (name, f) in FUNCTIONS {
-        register(&format!("str:{name}"), *f);
+    for (name, f) in [
+        ("tokenize", tokenize_fn as ExsltFunction),
+        ("split", split_fn),
+        ("encode-uri", encode_uri_fn),
+        ("decode-uri", decode_uri_fn),
+        ("padding", padding_fn),
+        ("align", align_fn),
+        ("concat", concat_fn),
+        ("replace", replace_fn),
+    ] {
+        register(&format!("str:{name}"), f);
     }
 }
-
