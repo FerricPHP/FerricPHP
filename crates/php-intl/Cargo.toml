@@ -10,6 +10,7 @@ rust-version.workspace = true
 [dependencies]
 php-runtime = { path = "../php-runtime" }
 php-date = { path = "../php-date" }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 # ICU4X (Unicode-3.0): the collator, over ICU 74.2's data baked into
 # src/icu4x/data by tools/icu4x-datagen.
 icu_collator = { version = "2.4.1", default-features = false }

@@ -3037,6 +3037,7 @@ dependencies = [
  "icu_time",
  "libc",
  "php-date",
+ "php-memlimit",
  "php-runtime",
  "unicode-bidi",
  "writeable",

@@ -21,7 +21,7 @@
 //! parser that says what is a set at all (`[a&b]` and `[z-a]` are not).
 
 use icu_casemap::{CaseMapCloser, CaseMapper, ClosureSink};
-use icu_collections::codepointinvlist::CodePointInversionListBuilder;
+use icu_collections::codepointinvlist::{CodePointInversionList, CodePointInversionListBuilder};
 
 use crate::error::UErrorCode;
 use crate::uprops;
@@ -111,11 +111,10 @@ impl UnicodeSet {
         &self.ranges
     }
 
-    /// Whether the code point `c` is in the set.
+    /// The set's code points; a filter has no use for its strings.
     #[must_use]
-    pub fn contains(&self, c: u32) -> bool {
-        let i = self.ranges.partition_point(|r| r.1 < c);
-        self.ranges.get(i).is_some_and(|r| r.0 <= c)
+    pub fn points(&self) -> Points {
+        Points::new(self.ranges.as_slice().into())
     }
 
     /// The set written with nothing but ranges and strings of
@@ -221,6 +220,46 @@ impl UnicodeSet {
         for s in other {
             self.add_string(s);
         }
+    }
+}
+
+/// The code points of a set, for a set that is asked often.
+#[derive(Debug)]
+pub struct Points {
+    /// Those below U+0100, a bit for each.
+    latin: [u64; 4],
+    ranges: Box<[(u32, u32)]>,
+}
+
+impl Points {
+    fn new(ranges: Box<[(u32, u32)]>) -> Self {
+        let mut latin = [0; 4];
+        for &(lo, hi) in &ranges {
+            for c in lo..=hi.min(0xFF) {
+                latin[(c >> 6) as usize] |= 1 << (c & 63);
+            }
+        }
+        Self { latin, ranges }
+    }
+
+    /// Those of one of ICU4X's sets, or `None` for the set of all.
+    pub fn of(set: &CodePointInversionList<'_>) -> Option<Self> {
+        let ranges = set.iter_ranges().map(|r| (*r.start(), *r.end()));
+        let ranges: Box<[_]> = ranges.collect();
+        (*ranges != [(0, MAX)]).then(|| Self::new(ranges))
+    }
+
+    pub fn contains(&self, c: u32) -> bool {
+        if c < 0x100 {
+            return self.latin[(c >> 6) as usize] >> (c & 63) & 1 != 0;
+        }
+        let i = self.ranges.partition_point(|r| r.1 < c);
+        self.ranges.get(i).is_some_and(|r| r.0 <= c)
+    }
+
+    /// How much memory it takes.
+    pub fn bytes(&self) -> usize {
+        size_of::<Self>() + size_of_val(&*self.ranges)
     }
 }
 
