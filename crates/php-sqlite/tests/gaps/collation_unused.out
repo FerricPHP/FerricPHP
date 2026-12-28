@@ -1,0 +1,99 @@
+create table t(s, ts)
+insert into t values('a', 1)
+select cast('A' collate nope as text)
+  ["A"]
+select (cast('A' collate nope as text)) collate binary
+  ["A"]
+select ('A' collate nope) || 'b'
+  ["Ab"]
+select ('A' collate nope || 'b') collate nocase = 'ab'
+  [1]
+select 'A' collate nope || 'b' = 'Ab'
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select cast('A' collate nope as text) = 'A'
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select cast('A' collate nope as text) collate binary = 'A'
+  [1]
+select s collate binary = 'a' from (select cast('a' collate nope as text) collate binary as s)
+  [1]
+select s = 'a' from (select cast('a' collate nope as text) as s)
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select s collate binary = 'a' from (select cast('a' collate nope as text) as s)
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select s = 'a' collate binary from (select 'a' collate nope as s)
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select case when 'a' collate nope then 1 else 2 end
+  [2]
+select case when 1 then 'a' collate nope end collate nocase = 'A'
+  [1]
+select case when 1 then 'a' collate nope end = 'A'
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select upper('a' collate nope) = 'A'
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select upper('a' collate nope) collate nocase = 'a'
+  [1]
+select +('a' collate nope) = 'a'
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select (select 'a' collate nope) = 'a'
+  [1]
+select -('1' collate nope)
+  [-1]
+update t set s = 'A' collate nope
+update t set (s, ts) = (select s, case when t.s is not s collate binary then 5 else t.ts end from (select (cast('B' collate nope as text)) collate binary as s))
+insert into t values('x' collate nope, 1)
+select s from t order by s collate nope
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select 'a' collate nope from t group by 1
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select distinct 'a' collate nope from t
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select max('a' collate nope)
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select max('a' collate nope, 'b')
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select 'a' collate nope in ('a')
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select 'a' collate nope between 'a' and 'b'
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select 'a' collate nope like 'A'
+  [1]
+select 'a' collate nope is null
+  [0]
+select 'a' collate nope isnull
+  [0]
+select s from t where s collate nope
+select 'a' collate nope union select 'b'
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select 'a' collate nope union all select 'b'
+  ["a"]
+  ["b"]
+select coalesce('a' collate nope, 'b')
+  ["a"]
+select nullif('a' collate nope, 'b')
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select * from t
+  ["B", 5]
+  ["x", 1]
+update t set s = 'x' where s like 'B' collate nope
+delete from t where s collate nope = 'x'
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+delete from t where s || 'y' collate nope
+select exists(select 'a' collate nope)
+  [1]
+select 1 where 'a' collate nope = 'a' collate binary
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select 1 where 'a' collate binary = 'a' collate nope
+  [1]
+select s from t where s in (select 'x' collate nope)
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+insert into t select 'y' collate nope, 3
+insert into t select 'y' collate nope, 3 order by 1
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select iif(1, 'a' collate nope, 'b') = 'a'
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select group_concat(distinct s collate nope) from t
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope
+select group_concat(s collate nope) from t
+  ["x,x,y"]
+select case 'a' collate nope when 'a' then 1 end
+  SQLSTATE[HY000]: General error: 1 no such collation sequence: nope

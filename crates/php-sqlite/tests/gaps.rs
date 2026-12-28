@@ -111,6 +111,7 @@ gaps! {
     collation_distinct,
     collation_not_used,
     collation_inside,
+    collation_unused,
     order_of_joins,
     #[ignore = "no databases in UTF-16"]
     utf16_database,
