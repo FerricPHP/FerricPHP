@@ -136,3 +136,8 @@ fn strings_as_php85() {
 fn dates_as_php85() {
     check(include_str!("dates.txt"));
 }
+
+#[test]
+fn dynamic_as_php85() {
+    check(include_str!("dynamic.txt"));
+}
