@@ -1592,6 +1592,20 @@ pub(crate) fn forget_root(addr: usize, handle: u32) {
     }
 }
 
+/// The object in slot `i` of the buffer, if the running collection found it
+/// to be garbage ([`oflags::GC_GARBAGE`]).
+#[inline]
+fn garbage_in_slot(i: usize) -> Option<Obj> {
+    let object = |s: &mut GcState| s.roots.slots.get(i)?.as_ref()?.weak.upgrade();
+    // SAFETY: it reads the slot and raises the object's count.
+    let quick = unsafe { with_state_quick(object) };
+    let o = quick.or_else(|| with_state(object)).flatten()?;
+    // SAFETY: only the VM's own objects are buffered (a placeholder's weak
+    // handle is one of no object, which never upgrades).
+    let d = unsafe { crate::object::data_unchecked(&o) };
+    (d.flags.get() & oflags::GC_GARBAGE != 0).then_some(o)
+}
+
 /// [`RootBuffer::remove`] where it takes no call (the unused list has
 /// room, and the object being freed still holds its block): the emptied
 /// slot's position, for the caller to give back. `None`, with nothing

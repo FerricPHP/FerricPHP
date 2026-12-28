@@ -112,6 +112,10 @@ pub mod oflags {
     /// unless it was taken out again): what [`EXTRA`] says of an object
     /// whose state is in the side table.
     pub const TAIL_STATE: u32 = 1 << 16;
+    /// The running collection found the object to be garbage and frees it
+    /// (`GC_MAKE_GARBAGE` of its root buffer entry). Never seen outside the
+    /// collector.
+    pub const GC_GARBAGE: u32 = 1 << 17;
 }
 
 /// The cell of an object's boxed internal state: in its [`ObjectExtra`],

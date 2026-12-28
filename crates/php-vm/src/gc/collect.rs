@@ -151,7 +151,11 @@ struct Tally {
 }
 
 impl Tally {
-    fn of(g: &Graph) -> Tally {
+    /// Marks the garbage among the first `roots` nodes, the object roots
+    /// ([`oflags::GC_GARBAGE`]), as it counts. (Other garbage may be buffered
+    /// in the free phase, in the slot of a root already freed: its turn is
+    /// after the roots.)
+    fn of(g: &Graph, roots: usize) -> Tally {
         let mut t = Tally::default();
         for i in 0..g.len() {
             if g.live(i) {
@@ -160,6 +164,9 @@ impl Tally {
             match g.handle(i) {
                 Handle::Obj(o) => {
                     let d = object::data(&o);
+                    if i < roots {
+                        d.flags.set(d.flags.get() | oflags::GC_GARBAGE);
+                    }
                     t.count += 1;
                     t.objects += 1;
                     if d.flags.get() & oflags::PROPS_TABLE != 0
@@ -176,6 +183,15 @@ impl Tally {
         }
         t.slots += t.count;
         t
+    }
+
+    /// Takes the marks back: destructors run first.
+    #[cold]
+    fn unmark(g: &Graph) {
+        for o in (0..g.len()).filter_map(|i| g.obj(i)) {
+            let flags = &object::data(&o).flags;
+            flags.set(flags.get() & !oflags::GC_GARBAGE);
+        }
     }
 }
 
@@ -293,6 +309,9 @@ struct Found {
     first: Destructors,
     /// The pass's result.
     count: i64,
+    /// The garbage roots are in the first slots of the buffer, so many (0
+    /// if destructors run first: `order` has them then).
+    roots: usize,
     /// The garbage objects, in the buffer's order (the roots in slot order,
     /// then what `gc_collect_white` added), held weakly: the free phase
     /// destroys them in that order, and one whose last holder is destroyed
@@ -366,8 +385,13 @@ fn scan(providers: &[RootProvider], extra: Vec<Value>) -> (bool, Option<Found>) 
             s.roots.release_all();
             return White::default();
         }
-        s.roots.release_live(|i| g.live(i));
-        let from = s.roots.compact_by_position(&mut ref_left);
+        let from = if garbage == g.len() && ref_left.len() == held.ref_pos.len() {
+            // Every root is garbage, and compacted already.
+            None
+        } else {
+            s.roots.release_live(|i| g.live(i));
+            s.roots.compact_by_position(&mut ref_left)
+        };
         White {
             len: u32::try_from(s.roots.num_roots).unwrap_or(0),
             from,
@@ -379,7 +403,7 @@ fn scan(providers: &[RootProvider], extra: Vec<Value>) -> (bool, Option<Found>) 
         drop(held);
         return (had_roots, None);
     }
-    let tally = Tally::of(&g);
+    let tally = Tally::of(&g, roots);
     with_state(|s| super::grow_buffer_to(s, super::FIRST_ROOT + tally.slots));
     // What the garbage roots reach, unless they are all there is.
     let added = if tally.dtors || tally.objects > white.len as usize {
@@ -387,17 +411,19 @@ fn scan(providers: &[RootProvider], extra: Vec<Value>) -> (bool, Option<Found>) 
     } else {
         Vec::new()
     };
-    let first = if tally.dtors {
-        Destructors::prepare(&g, &white, &added)
+    let (first, roots) = if tally.dtors {
+        Tally::unmark(&g);
+        (Destructors::prepare(&g, &white, &added), 0)
     } else {
-        Destructors::default()
+        (Destructors::default(), white.len as usize)
     };
     // What is left to do needs the nodes alone, and less room than this.
     g.drop_edges();
-    let mut order = Uncounted::with_capacity(white.len as usize + added.len());
+    let mut order = Uncounted::with_capacity(white.len as usize - roots + added.len());
     order.0.extend(
         white
             .nodes()
+            .skip(roots)
             .chain(added.iter().copied())
             .filter(|&x| !first.removed(x as usize))
             .filter_map(|x| g.obj(x as usize).map(|o| o.downgrade())),
@@ -434,6 +460,7 @@ fn scan(providers: &[RootProvider], extra: Vec<Value>) -> (bool, Option<Found>) 
         dtors: tally.dtors,
         count: i64::try_from(tally.count).unwrap_or(0) - first.count,
         first,
+        roots,
         order,
         to_free,
     };
@@ -562,6 +589,7 @@ impl Vm {
             dtors,
             first,
             count,
+            roots,
             mut order,
             to_free,
         }) = found
@@ -591,6 +619,13 @@ impl Vm {
         // which frees every object that was its last holder's, then its
         // handle goes on the free list (`ZEND_OBJECTS_STORE_ADD_TO_FREE_LIST`),
         // whoever still points at the emptied object.
+        for slot in 0..roots {
+            // (A slot whose object was freed may have another root by now.)
+            if let Some(o) = super::garbage_in_slot(slot) {
+                clear_object(object::data(&o), &mut trash);
+                object::gc_retire(&o);
+            }
+        }
         for w in order.0.drain(..) {
             if let Some(o) = w.upgrade() {
                 // (The block goes with the object's last handle then.)
@@ -705,6 +740,29 @@ impl Vm {
 /// the object itself). All of it is taken out before any of it is released
 /// (`trash`, empty before and after, is the room for the values).
 fn clear_object(d: &ObjectData, trash: &mut Vec<Value>) {
+    /// What needs more than the release of the declared slots.
+    const MORE: u32 =
+        oflags::INLINE_NATIVE | oflags::TAIL_STATE | oflags::EXTRA | oflags::WEAKLY_REF;
+    if d.flags.get() & MORE == 0 && d.dynamic.try_borrow().is_ok_and(|t| t.is_none()) {
+        // Mostly one slot holds something: only others need the room.
+        let mut first = None;
+        if let Ok(mut slots) = d.slots.try_borrow_mut() {
+            for v in slots.iter_mut().filter(|v| v.is_refcounted()) {
+                if first.is_none() {
+                    first = v.take();
+                } else {
+                    trash.extend(v.take());
+                }
+            }
+        }
+        if let Some(v) = first {
+            v.release();
+        }
+        for v in trash.drain(..) {
+            v.release();
+        }
+        return;
+    }
     // `zend_object_std_dtor`: the dynamic property table, then the
     // declared slots in order. What owns nothing can stay: nobody reads
     // the object any more.
