@@ -507,6 +507,32 @@ mod tests {
         }
     }
 
+    /// Only root can give a file away: there is nothing to see where somebody
+    /// else runs the tests.
+    #[test]
+    fn what_root_makes_beside_a_database_is_its_owners() {
+        let (path, file) = database("owner", &[1, 2]);
+        // SAFETY: as in `give_to_owner()`.
+        if unsafe { libc::geteuid() } == 0 {
+            std::os::unix::fs::fchown(&file, Some(65534), Some(65534)).expect("given");
+        }
+        let owner = |name: PathBuf| {
+            let there = std::fs::metadata(name).expect("there");
+            (there.uid(), there.gid())
+        };
+        begin(&file, &path).expect("made");
+        let log = crate::wal::SharedLog::open(&path).expect("open");
+        for suffix in ["-journal", "-wal", "-shm"] {
+            assert_eq!(
+                owner(sibling(&path, suffix)),
+                owner(path.clone()),
+                "{suffix}"
+            );
+            std::fs::remove_file(sibling(&path, suffix)).expect("removed");
+        }
+        drop(log);
+    }
+
     #[test]
     fn a_journal_that_was_left_is_rolled_back() {
         let (path, file) = database("hot", &[1, 2, 3, 4]);

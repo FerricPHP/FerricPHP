@@ -55,6 +55,50 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Why a file cannot be used now.
+#[derive(Debug)]
+#[allow(dead_code)] // see `mod wal`
+pub(crate) enum Refusal {
+    Lock(crate::locks::LockError),
+    /// A journal has to be rolled back, and the file cannot be written.
+    ReadOnly,
+    /// No journal can be made in its directory.
+    Directory,
+    /// The file was removed, or has another name now.
+    Moved,
+    /// Another file is there now, which the engine cannot go on with.
+    Other,
+    /// The file is no database.
+    NotADatabase,
+    /// The file has fewer pages than its header says.
+    Damaged,
+    /// What a database in WAL mode has beside it cannot be opened.
+    CannotOpen,
+    Engine(Box<LimboError>),
+}
+
+impl crate::locks::Busy for Refusal {
+    fn busy(&self) -> bool {
+        matches!(self, Refusal::Lock(crate::locks::LockError::Busy))
+    }
+}
+
+impl From<crate::locks::LockError> for Refusal {
+    fn from(e: crate::locks::LockError) -> Self {
+        Refusal::Lock(e)
+    }
+}
+
+impl From<std::io::Error> for Refusal {
+    fn from(e: std::io::Error) -> Self {
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            // A link, which is not followed ([`journal::beside`]).
+            return Refusal::CannotOpen;
+        }
+        Refusal::Lock(crate::locks::LockError::Io(e))
+    }
+}
+
 /// The big-endian number at `at` (0 past the end).
 pub(crate) fn number(bytes: &[u8], at: usize) -> u32 {
     bytes
