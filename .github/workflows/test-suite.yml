@@ -377,7 +377,8 @@ jobs:
           echo opcache.jit_hot_side_exit=1 >> /etc/php.d/opcache.ini
           php -v
       # As upstream: a project's failing tests are reported, and only a crash (an exit
-      # status above 128) fails the step.
+      # status above 128) fails the step. Ours: a Rust panic ends php with 101, no signal,
+      # and is a crash too; PHPUnit itself exits with 0, 1 or 2.
       - name: Test AMPHP
         if: ${{ !cancelled() }}
         run: |
@@ -392,7 +393,7 @@ jobs:
             EXIT_CODE=0
             timeout -s KILL "$PROJECT_TIMEOUT" vendor/bin/phpunit || EXIT_CODE=$?
             echo -e "\n::endgroup::"
-            if [ ${EXIT_CODE:-0} -gt 128 ]; then
+            if [ ${EXIT_CODE:-0} -gt 128 ] || [ ${EXIT_CODE:-0} -eq 101 ]; then
               X=1;
               echo "Failed"
             fi
@@ -409,7 +410,7 @@ jobs:
           # Hack to disable a test that hangs
           php -r '$c = file_get_contents("tests/Filesystem/FilesystemTest.php"); $c = str_replace("public function testSharedGet()", "#[\\PHPUnit\\Framework\\Attributes\\Group('"'"'skip'"'"')]\n    public function testSharedGet()", $c); file_put_contents("tests/Filesystem/FilesystemTest.php", $c);'
           timeout -s KILL "$PROJECT_TIMEOUT" php vendor/bin/phpunit --exclude-group skip || EXIT_CODE=$?
-          if [ ${EXIT_CODE:-0} -gt 128 ]; then
+          if [ ${EXIT_CODE:-0} -gt 128 ] || [ ${EXIT_CODE:-0} -eq 101 ]; then
             exit 1
           fi
       - name: Test ReactPHP
@@ -427,7 +428,7 @@ jobs:
             timeout -s KILL "$PROJECT_TIMEOUT" vendor/bin/phpunit || EXIT_CODE=$?
             echo -e "\n::endgroup::"
             # (Upstream has `$[EXIT_CODE:-0}` here, a typo for the expansion below.)
-            if [ ${EXIT_CODE:-0} -gt 128 ]; then
+            if [ ${EXIT_CODE:-0} -gt 128 ] || [ ${EXIT_CODE:-0} -eq 101 ]; then
               X=1;
               echo "Failed"
             fi
@@ -444,7 +445,7 @@ jobs:
           # Broken since https://github.com/php/php-src/pull/14452.
           php -r '$c = file_get_contents("test/Driver/StreamSelectDriverTest.php"); $c = str_replace("public function testTooLargeFileDescriptorSet(): void", "/** @group skip */\n    #[\\PHPUnit\\Framework\\Attributes\\Group('"'"'skip'"'"')]\n    public function testTooLargeFileDescriptorSet(): void", $c); file_put_contents("test/Driver/StreamSelectDriverTest.php", $c);'
           timeout -s KILL "$PROJECT_TIMEOUT" vendor/bin/phpunit --exclude-group skip || EXIT_CODE=$?
-          if [ ${EXIT_CODE:-0} -gt 128 ]; then
+          if [ ${EXIT_CODE:-0} -gt 128 ] || [ ${EXIT_CODE:-0} -eq 101 ]; then
             exit 1
           fi
       - name: Test Symfony
@@ -470,7 +471,7 @@ jobs:
             EXIT_CODE=0
             timeout -s KILL "$PROJECT_TIMEOUT" php ./phpunit $component --exclude-group tty --exclude-group benchmark --exclude-group intl-data --exclude-group transient --exclude-group skip || EXIT_CODE=$?
             echo -e "\n::endgroup::"
-            if [ ${EXIT_CODE:-0} -gt 128 ]; then
+            if [ ${EXIT_CODE:-0} -gt 128 ] || [ ${EXIT_CODE:-0} -eq 101 ]; then
               X=1;
               echo "Failed"
             fi
@@ -484,7 +485,7 @@ jobs:
           git rev-parse HEAD
           php /usr/bin/composer install --no-progress --ignore-platform-req=php+
           timeout -s KILL "$PROJECT_TIMEOUT" php ./phpunit || EXIT_CODE=$?
-          if [ ${EXIT_CODE:-0} -gt 128 ]; then
+          if [ ${EXIT_CODE:-0} -gt 128 ] || [ ${EXIT_CODE:-0} -eq 101 ]; then
             exit 1
           fi
       - name: 'Symfony Preloading'
@@ -511,7 +512,7 @@ jobs:
           sed -i 's/yourusernamehere/root/g' wp-tests-config.php
           sed -i 's/yourpasswordhere/root/g' wp-tests-config.php
           timeout -s KILL "$PROJECT_TIMEOUT" php vendor/bin/phpunit || EXIT_CODE=$?
-          if [ ${EXIT_CODE:-0} -gt 128 ]; then
+          if [ ${EXIT_CODE:-0} -gt 128 ] || [ ${EXIT_CODE:-0} -eq 101 ]; then
             exit 1
           fi
   BENCHMARKING:
