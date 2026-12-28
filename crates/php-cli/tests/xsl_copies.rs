@@ -33,3 +33,10 @@ fn copies_have_namespaces_of_their_own() {
 fn copies_of_namespace_nodes_and_attributes() {
     compare("nodes");
 }
+
+/// `getLineNo()` of what a stylesheet makes: the line of the original for a
+/// copy, the stylesheet's for a literal element.
+#[test]
+fn elements_of_the_result_have_line_numbers() {
+    compare("lines");
+}
