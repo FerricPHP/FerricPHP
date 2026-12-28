@@ -83,3 +83,10 @@ fn stream_errors_go_by_the_context_of_their_operation() {
 fn an_object_dumped_in_its_own_debug_info() {
     compare("dumps");
 }
+
+/// The function an output handler's deprecation names is the one that
+/// printed.
+#[test]
+fn a_deprecation_names_the_function_that_printed() {
+    compare("output");
+}

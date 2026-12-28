@@ -1050,7 +1050,7 @@ impl OutputHost for Vm {
         let msg = diagnostic.message.clone();
         let level = i64::from(diagnostic.level.0);
         let r = if diagnostic.docref {
-            self.docref(level, &msg)
+            self.docref_in_op(level, &msg)
         } else {
             self.error(level, &msg)
         };
