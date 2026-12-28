@@ -12,10 +12,12 @@
 //! `var_hash`; calls made from `__sleep()`, `__serialize()`, `__wakeup()`,
 //! `__unserialize()` and autoloaders get a fresh one (`serialize_lock`).
 //!
-//! Unserialization stores every value in a cell (a [`PhpRef`]) that its
-//! container holds as `Value::Reference`, so `R:` can turn any earlier slot
-//! into a reference; once the payload is complete, cells nobody else shares
-//! are unwrapped back into plain values.
+//! Plain data (no object, no reference) is built from the inside out, without
+//! a `var_hash` ([`PlainParser`]). Otherwise user code can see what is there
+//! so far: [`Unserializer`] reads the text as php-src does, each value in its
+//! place ([`Spot`]).
+
+mod places;
 
 use super::util::{arr, s, sv};
 use crate::class::{cflags, Class, PropInfo};
@@ -23,17 +25,19 @@ use crate::func::{flags, Args};
 use crate::object;
 use crate::typecheck::{given_type, TypeCtx};
 use crate::vm::{Throw, Vm, VmResult};
-use php_runtime::dump::unmangle_property_name;
+use php_runtime::dump::{broken_property_name, unmangle_property_name};
 use php_runtime::float::zend_gcvt;
 use php_runtime::numeric::{handle_numeric_str, strtod};
 use php_runtime::serialize::{AllowedClasses, UnserializeOptions};
-use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, PropertyPurpose, Value, ZArray, ZStr};
-use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
+use php_runtime::{ArrayKey, HashTable, Obj, PropertyPurpose, Value, ZArray, ZStr};
+use php_runtime::{KeyOwned, KeyRef, Kind, Owned};
+use places::{Holder, Spot};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 const E_WARNING: i64 = 2;
+const E_NOTICE: i64 = 8;
 const E_DEPRECATED: i64 = 8192;
 
 const INCOMPLETE_CLASS: &str = "__PHP_Incomplete_Class";
@@ -78,7 +82,6 @@ impl std::hash::Hasher for AddrHasher {
     }
 }
 
-type AddrSet = HashSet<usize, std::hash::BuildHasherDefault<AddrHasher>>;
 pub(crate) type AddrMap<V> = HashMap<usize, V, std::hash::BuildHasherDefault<AddrHasher>>;
 
 #[derive(Default)]
@@ -100,20 +103,19 @@ enum Dtor {
 }
 
 struct UnserData {
-    /// `var_hash` entries (`None`: invalidated after a failure).
-    slots: Vec<Option<PhpRef>>,
+    /// The `var_hash`: where each value is (`None`: forgotten after a
+    /// failure).
+    values: Vec<Option<Spot>>,
+    /// The arrays and objects they are in.
+    holders: Vec<Holder>,
+    roots: Vec<Value>,
+    /// Typed properties whose values are being read.
+    reading: Vec<Spot>,
     dtors: Vec<Dtor>,
     /// Lowercase allowed class names (`None`: all classes).
     allowed: Option<HashSet<Vec<u8>>>,
     cur_depth: i64,
     max_depth: i64,
-    /// Objects created, whose properties need their cells unwrapped.
-    objects: Vec<Obj>,
-    /// Cells targeted by `R:` (true references): an overwritten location
-    /// holding one is detached instead of reused.
-    shared: AddrSet,
-    /// Every cell created by this context.
-    cells: AddrSet,
 }
 
 type SerRc = Rc<RefCell<SerData>>;
@@ -125,6 +127,8 @@ thread_local! {
     static UNSER: RefCell<(u32, Option<UnserRc>)> = const { RefCell::new((0, None)) };
     static ABANDONED_SER: RefCell<Vec<SerRc>> = const { RefCell::new(Vec::new()) };
     static ABANDONED_UNSER: RefCell<Vec<UnserRc>> = const { RefCell::new(Vec::new()) };
+    /// See [`Unserializer::put`].
+    static LOST_REFERENCES: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
     /// The contexts opened by [`Vm::begin_unserialize_context`] (and
     /// whether each is the outermost), innermost last.
     static OPENED_UNSER: RefCell<Vec<(UnserRc, bool)>> = const { RefCell::new(Vec::new()) };
@@ -139,7 +143,15 @@ fn request_startup(_vm: &mut Vm) {
     let abandoned_ser = ABANDONED_SER.with(|s| std::mem::take(&mut *s.borrow_mut()));
     let abandoned_unser = ABANDONED_UNSER.with(|s| std::mem::take(&mut *s.borrow_mut()));
     let opened_unser = OPENED_UNSER.with(|s| std::mem::take(&mut *s.borrow_mut()));
-    drop((ser, unser, abandoned_ser, abandoned_unser, opened_unser));
+    let lost = LOST_REFERENCES.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    drop((
+        ser,
+        unser,
+        abandoned_ser,
+        abandoned_unser,
+        opened_unser,
+        lost,
+    ));
 }
 
 /// Request shutdown (`RSHUTDOWN`): what the contexts a bailout left
@@ -161,13 +173,10 @@ fn request_shutdown(_vm: &mut Vm) {
     }
     fn release_unser(d: &UnserRc) {
         if let Ok(mut d) = d.try_borrow_mut() {
-            let dtors = std::mem::take(&mut d.dtors);
-            let objects = std::mem::take(&mut d.objects);
-            let slots = std::mem::take(&mut d.slots);
-            d.shared.clear();
-            d.cells.clear();
+            d.forget_all();
+            let held = (std::mem::take(&mut d.roots), std::mem::take(&mut d.dtors));
             drop(d);
-            without_root_recording(|| drop((dtors, objects, slots)));
+            without_root_recording(|| drop(held));
         }
     }
     let ser = SER.with(|s| s.borrow().1.clone());
@@ -182,6 +191,8 @@ fn request_shutdown(_vm: &mut Vm) {
     for d in unser.iter().chain(&abandoned_unser).chain(&opened_unser) {
         release_unser(d);
     }
+    let lost = LOST_REFERENCES.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    without_root_recording(|| drop(lost));
 }
 
 impl Vm {
@@ -392,7 +403,7 @@ fn incomplete_name(o: &Obj) -> Option<ZStr> {
     }
 }
 
-fn is_incomplete(cls: &Class) -> bool {
+pub(crate) fn is_incomplete(cls: &Class) -> bool {
     cls.lc_name.as_bytes() == b"__php_incomplete_class"
 }
 
@@ -713,9 +724,9 @@ fn uninit_typed(o: &Obj, cls: &Class, mangled: &[u8]) -> bool {
 }
 
 /// The declared property whose mangled name is exactly `key`.
-fn declared_exact<'c>(cls: &'c Class, key: &[u8]) -> Option<&'c PropInfo> {
+fn declared_exact<'c>(cls: &'c Class, key: &[u8]) -> Option<&'c Rc<PropInfo>> {
     let (c, name) = unmangle_property_name(key);
-    cls.props.iter().map(|p| &**p).find(|p| {
+    cls.props.iter().find(|p| {
         if p.flags & flags::STATIC != 0 || p.name.as_bytes() != name {
             return false;
         }
@@ -814,6 +825,7 @@ struct Cursor<'a> {
 }
 
 impl Cursor<'_> {
+    #[inline]
     fn at(&self, i: usize) -> u8 {
         self.data.get(i).copied().unwrap_or(0)
     }
@@ -835,8 +847,9 @@ impl Cursor<'_> {
         (j > i).then_some((v, j))
     }
 
-    /// `parse_iv2()`: optional sign, digits; warns on overflow.
-    fn parse_iv2(&self, vm: &mut Vm, i: usize) -> VmResult<(i64, usize)> {
+    /// `parse_iv2()`: optional sign, digits; the number, where it ends, and
+    /// whether it is in range.
+    fn parse_iv2(&self, i: usize) -> (i64, usize, bool) {
         let mut j = i;
         let neg = self.at(j) == b'-';
         if matches!(self.at(j), b'+' | b'-') {
@@ -854,8 +867,7 @@ impl Cursor<'_> {
         let limit: u128 = if neg { 1 << 63 } else { (1 << 63) - 1 };
         // MAX_LENGTH_OF_LONG - 1 = 19 digits at most.
         if j - start > 19 || v > limit {
-            vm.docref(E_WARNING, "Numerical result out of range")?;
-            return Ok((if neg { i64::MIN } else { i64::MAX }, j));
+            return (if neg { i64::MIN } else { i64::MAX }, j, false);
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         let r = if neg {
@@ -863,7 +875,7 @@ impl Cursor<'_> {
         } else {
             v as i64
         };
-        Ok((r, j))
+        (r, j, true)
     }
 
     /// End of a `d:` payload matching `iv | nv | nvexp`.
@@ -911,6 +923,38 @@ type Step = VmResult<Option<Value>>;
 struct Unserializer<'a> {
     cur: Cursor<'a>,
     d: UnserRc,
+    /// What a handler threw ([`Self::say`]).
+    pending: Option<Obj>,
+}
+
+impl<'a> Unserializer<'a> {
+    fn new(data: &'a [u8], pos: usize, d: UnserRc) -> Self {
+        Self {
+            cur: Cursor { data, pos },
+            d,
+            pending: None,
+        }
+    }
+
+    /// The reader of usual scalars, at `pos` of the same text.
+    #[inline]
+    fn scalars_at(&self, pos: usize) -> PlainParser<'a> {
+        PlainParser {
+            data: self.cur.data,
+            pos,
+            max_depth: 0,
+        }
+    }
+
+    /// `N;`, `b:`, `i:`, `d:` and `s:` in their usual forms; the rest (and
+    /// what is wrong) is [`Self::scalar`]'s.
+    #[inline]
+    fn quick_scalar(&mut self) -> Option<Value> {
+        let mut p = self.scalars_at(self.cur.pos);
+        let v = p.value(0)?;
+        self.cur.pos = p.pos;
+        Some(v)
+    }
 }
 
 #[cold]
@@ -924,22 +968,68 @@ fn warn_depth(vm: &mut Vm, max: i64) -> VmResult<()> {
 }
 
 impl Unserializer<'_> {
+    /// Reports something and goes on. What a handler throws doesn't stop
+    /// php-src's parser: with an exception pending the rest is read as before,
+    /// but nothing is reported and no user function called.
+    fn say(&mut self, report: impl FnOnce() -> VmResult<()>) -> VmResult<()> {
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        match report() {
+            Err(Throw::Exception(e)) => {
+                self.pending = Some(e);
+                Ok(())
+            }
+            said => said,
+        }
+    }
+
+    /// `parse_iv2()`, which warns on overflow.
+    fn parse_iv2(&mut self, vm: &mut Vm, i: usize) -> VmResult<(i64, usize)> {
+        let (v, end, in_range) = self.cur.parse_iv2(i);
+        if !in_range {
+            self.say(|| vm.docref(E_WARNING, "Numerical result out of range"))?;
+        }
+        Ok((v, end))
+    }
+
+    /// The outcome of a whole text, an exception from [`Self::say`] included;
+    /// and whether it was read to its end.
+    fn finish(&mut self, parsed: VmResult<bool>) -> (VmResult<bool>, bool) {
+        let complete = matches!(parsed, Ok(true));
+        let parsed = match (parsed, self.pending.take()) {
+            (Err(Throw::Exception(e)), Some(p)) => {
+                crate::exceptions::chain_previous(&e, &p);
+                Err(Throw::Exception(e))
+            }
+            (Ok(_), Some(p)) => Err(Throw::Exception(p)),
+            (parsed, _) => parsed,
+        };
+        (parsed, complete)
+    }
+
     fn push_dtor(&self, d: Dtor) {
         self.d.borrow_mut().dtors.push(d);
     }
 
-    /// Whether `c` is a cell of this unserialization.
-    fn own(&self, c: &PhpRef) -> bool {
-        self.d.borrow().cells.contains(&c.addr())
+    /// Puts `v` in the place `at`.
+    fn put(&self, at: &Spot, v: Value) {
+        let old = self.d.borrow_mut().with(at, |s| s.replace(v));
+        if let Some(old) = old.filter(|old| old.ty_in(php_runtime::tymask::REFERENCE)) {
+            // An `unserialize('R:3;')` in an error handler made a reference of
+            // the place: php-src writes over it, and one count of the reference
+            // too many stays (whoever else holds it shows it as `&`).
+            LOST_REFERENCES.with(|l| l.borrow_mut().push(old));
+        }
     }
 
-    fn enter_depth(&self, vm: &mut Vm) -> VmResult<bool> {
+    fn enter_depth(&mut self, vm: &mut Vm) -> VmResult<bool> {
         let (cur, max) = {
             let d = self.d.borrow();
             (d.cur_depth, d.max_depth)
         };
         if max > 0 && cur >= max {
-            warn_depth(vm, max)?;
+            self.say(|| warn_depth(vm, max))?;
             return Ok(false);
         }
         self.d.borrow_mut().cur_depth += 1;
@@ -972,21 +1062,36 @@ impl Unserializer<'_> {
                 return Ok(None);
             }
             b'}' => {
-                vm.docref(E_WARNING, "Unexpected end of serialized data")?;
+                self.say(|| vm.docref(E_WARNING, "Unexpected end of serialized data"))?;
                 return Ok(None);
             }
             _ => {}
         }
-        Ok(match self.scalar(vm, true)?.map(Value::into_owned) {
+        let mut p = self.scalars_at(start + 2);
+        if self.cur.at(start + 1) == b':' {
+            let k = match self.cur.at(start) {
+                b'i' => p.int().map(ArrayKey::Int),
+                b's' => p.string().map(|b| ArrayKey::Str(ZStr::from(b))),
+                _ => None,
+            };
+            if k.is_some() {
+                self.cur.pos = p.pos;
+                return Ok(k);
+            }
+        }
+        Ok(match self.scalar(vm, None)?.map(Value::into_owned) {
             Some(Owned::Int(i)) => Some(ArrayKey::Int(i)),
             Some(Owned::Str(s)) => Some(ArrayKey::Str(s)),
             _ => None,
         })
     }
 
-    /// `N;`, `b:`, `i:`, `d:`, `s:`, `S:` (shared by keys and values).
+    /// `N;`, `b:`, `i:`, `d:`, `s:`, `S:` (shared by keys and values). `at`
+    /// is where a value goes (`None`: a key); an `S:` puts it there itself
+    /// and returns undef.
     #[allow(clippy::too_many_lines)]
-    fn scalar(&mut self, vm: &mut Vm, is_key: bool) -> Step {
+    fn scalar(&mut self, vm: &mut Vm, at: Option<&Spot>) -> Step {
+        let is_key = at.is_none();
         let start = self.cur.pos;
         let tag = self.cur.at(start);
         let colon = self.cur.at(start + 1) == b':';
@@ -1014,7 +1119,7 @@ impl Unserializer<'_> {
                     return Ok(None);
                 }
                 self.cur.pos = end + 1;
-                let (v, _) = self.cur.parse_iv2(vm, start + 2)?;
+                let (v, _) = self.parse_iv2(vm, start + 2)?;
                 Ok(Some(Value::Int(v)))
             }
             b'd' if colon => {
@@ -1073,7 +1178,16 @@ impl Unserializer<'_> {
                 }
                 self.cur.pos = end + 2;
                 if tag == b'S' {
-                    vm.docref(E_DEPRECATED, "Unserializing the 'S' format is deprecated")?;
+                    // (The value is in its place when the handler looks.)
+                    if let Some(at) = at {
+                        self.put(at, Value::Str(ZStr::from(&*bytes)));
+                    }
+                    self.say(|| {
+                        vm.docref(E_DEPRECATED, "Unserializing the 'S' format is deprecated")
+                    })?;
+                    if !is_key {
+                        return Ok(Some(Value::UNDEF));
+                    }
                 }
                 // `zend_string_finit_fast`: empty and one-byte `s:` values
                 // are the interned `ZSTR_EMPTY_ALLOC()` / `ZSTR_CHAR(c)`
@@ -1091,123 +1205,119 @@ impl Unserializer<'_> {
         }
     }
 
-    /// `php_var_unserialize_internal()` with a `var_hash`: returns the
-    /// container value (`Value::Reference(cell)`). `loc` is the cell of the
-    /// location being overwritten (a duplicate key), which PHP reuses.
-    fn value(&mut self, vm: &mut Vm, loc: Option<PhpRef>) -> Step {
+    /// `php_var_unserialize_internal()` with a `var_hash`: reads the next
+    /// value into the place `at`, where null is now.
+    fn value(&mut self, vm: &mut Vm, at: &Spot) -> VmResult<bool> {
         let start = self.cur.pos;
         if start >= self.cur.max() {
-            return Ok(None);
+            return Ok(false);
         }
         let tag = self.cur.data[start];
-        let loc = loc.filter(|c| !self.d.borrow().shared.contains(&c.addr()));
-        if let Some(c) = &loc {
-            let old = c.replace(Value::Null);
-            self.push_dtor(Dtor::Keep(old));
-        }
         if tag == b'R' {
-            return Ok(self.back_ref(start, loc.as_ref()));
+            return Ok(self.back_ref(vm, start, at));
         }
-        let cell = loc.unwrap_or_else(|| PhpRef::new(Value::Null));
-        {
-            let mut d = self.d.borrow_mut();
-            d.cells.insert(cell.addr());
-            d.slots.push(Some(cell.clone()));
-        }
-        let ok = match tag {
-            b'r' => self.obj_ref(start, &cell),
-            b'a' => self.array(vm, start, &cell)?,
-            b'O' | b'C' => self.object(vm, start, tag == b'C', &cell)?,
+        self.d.borrow_mut().values.push(Some(at.clone()));
+        let v = match tag {
+            b'r' => self.obj_ref(start, at),
+            b'a' => return self.array(vm, start, at),
+            b'O' | b'C' => return self.object(vm, start, tag == b'C', at),
             b'E' => self.enum_case(vm, start)?,
             b'}' => {
-                vm.docref(E_WARNING, "Unexpected end of serialized data")?;
+                self.say(|| vm.docref(E_WARNING, "Unexpected end of serialized data"))?;
                 None
             }
-            _ => self.scalar(vm, false)?,
+            _ => match self.quick_scalar() {
+                Some(v) => Some(v),
+                None => self.scalar(vm, Some(at))?,
+            },
         };
-        Ok(ok.map(|v| {
-            if !matches!(tag, b'a' | b'O' | b'C') {
-                cell.set(v);
-            }
-            Value::Reference(cell)
-        }))
+        let Some(v) = v else {
+            return Ok(false);
+        };
+        if !v.is_undef() {
+            self.put(at, v);
+        }
+        Ok(true)
+    }
+
+    /// The number of `R:` or `r:` at `start`.
+    fn back_number(&mut self, start: usize) -> Option<Spot> {
+        if self.cur.at(start + 1) != b':' {
+            return None;
+        }
+        let (id, end) = self.cur.uiv(start + 2)?;
+        if self.cur.at(end) != b';' {
+            return None;
+        }
+        self.cur.pos = end + 1;
+        // `var_access()`.
+        let i = usize::try_from(id).ok()?.checked_sub(1)?;
+        self.d.borrow().values.get(i).cloned().flatten()
     }
 
     /// `"R:" uiv ";"`.
-    fn back_ref(&mut self, start: usize, loc: Option<&PhpRef>) -> Option<Value> {
-        if self.cur.at(start + 1) != b':' {
-            return None;
-        }
-        let (id, end) = self.cur.uiv(start + 2)?;
-        if self.cur.at(end) != b';' {
-            return None;
-        }
-        self.cur.pos = end + 1;
-        let target = {
-            let d = self.d.borrow();
-            usize::try_from(id)
-                .ok()
-                .filter(|&i| i >= 1)
-                .and_then(|i| d.slots.get(i - 1).cloned().flatten())
+    fn back_ref(&mut self, vm: &mut Vm, start: usize, at: &Spot) -> bool {
+        // (A reference to the place being written: none.)
+        let Some(target) = self.back_number(start).filter(|t| t != at) else {
+            return false;
         };
-        let target = target?;
-        // A reference to the location being written.
-        if loc.is_some_and(|l| PhpRef::ptr_eq(l, &target)) {
-            return None;
+        let mut d = self.d.borrow_mut();
+        let Some((r, made)) = d.reference(&target) else {
+            return false;
+        };
+        // `ref_props`: a typed property that was read becomes a source.
+        let typed = match target {
+            Spot::Declared(n, slot) if made && !d.reading.contains(&target) => {
+                match d.holders.get(n) {
+                    Some(Holder::Object(o)) => o.upgrade().map(|o| (o, slot)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        drop(d);
+        if let Some((o, slot)) = typed {
+            vm.add_slot_type_source(&o, slot, &r);
         }
-        self.d.borrow_mut().shared.insert(target.addr());
-        Some(Value::Reference(target))
+        self.put(at, Value::Reference(r));
+        true
     }
 
-    /// `"r:" uiv ";"`: the same object as an earlier slot.
-    fn obj_ref(&mut self, start: usize, cell: &PhpRef) -> Option<Value> {
-        if self.cur.at(start + 1) != b':' {
-            return None;
-        }
-        let (id, end) = self.cur.uiv(start + 2)?;
-        if self.cur.at(end) != b';' {
-            return None;
-        }
-        self.cur.pos = end + 1;
-        let target = {
-            let d = self.d.borrow();
-            usize::try_from(id)
-                .ok()
-                .filter(|&i| i >= 1)
-                .and_then(|i| d.slots.get(i - 1).cloned().flatten())
-        };
-        match target {
-            Some(t) if PhpRef::ptr_eq(&t, cell) => None,
-            Some(t) => match t.get().into_owned() {
-                Owned::Object(o) => Some(Value::Object(o)),
-                _ => None,
-            },
-            None => None,
-        }
+    /// `"r:" uiv ";"`: the same object as an earlier value.
+    fn obj_ref(&mut self, start: usize, at: &Spot) -> Option<Value> {
+        let target = self.back_number(start).filter(|t| t != at)?;
+        let v = self.d.borrow_mut().with(&target, |s| s.deref())?;
+        v.ty_in(php_runtime::tymask::OBJECT).then_some(v)
     }
 
-    /// `process_nested_array_data()` into an ordered key list.
-    fn nested_array(&mut self, vm: &mut Vm, elements: i64) -> VmResult<Option<HashTable>> {
+    /// `process_nested_array_data()`: the elements go into the array at `at`
+    /// one by one, each before its value is read, since an error handler may
+    /// look at it (`unserialize('r:1;')`).
+    fn nested_array(&mut self, vm: &mut Vm, elements: i64, at: &Spot) -> VmResult<bool> {
         if !self.enter_depth(vm)? {
-            return Ok(None);
+            return Ok(false);
         }
-        let r = self.nested_array_inner(vm, elements);
+        let n = self.d.borrow_mut().holder(Holder::Array(at.clone()));
+        let r = self.nested_array_inner(vm, elements, n);
         self.leave_depth();
         r
     }
 
-    fn nested_array_inner(&mut self, vm: &mut Vm, elements: i64) -> VmResult<Option<HashTable>> {
-        // `array_finit_size_mixed`: never packed, since `var_hash` may keep
-        // pointers to the elements.
+    /// An array for `elements` elements: `array_finit_size_mixed`, never
+    /// packed.
+    fn sized_array(&self, elements: i64) -> Value {
         let cap = usize::try_from(elements)
             .unwrap_or(0)
             .min(self.cur.max().saturating_sub(self.cur.pos));
-        let mut t = HashTable::with_capacity_mixed(cap);
+        Value::Array(ZArray::from_table(HashTable::with_capacity_mixed(cap)))
+    }
+
+    fn nested_array_inner(&mut self, vm: &mut Vm, elements: i64, n: usize) -> VmResult<bool> {
         let mut remaining = elements;
         while remaining > 0 {
             remaining -= 1;
             let Some(key) = self.key(vm)? else {
-                return Ok(None);
+                return Ok(false);
             };
             let key = match key.into_owned() {
                 KeyOwned::Str(s) => match handle_numeric_str(s.as_bytes()) {
@@ -1216,28 +1326,41 @@ impl Unserializer<'_> {
                 },
                 KeyOwned::Int(i) => ArrayKey::Int(i),
             };
-            let loc = match t.get(&key).map(Value::kind) {
-                Some(Kind::Reference(c)) => Some(c.clone()),
-                _ => None,
+            let quick = self.quick_scalar();
+            let done = quick.is_some();
+            let at = {
+                let mut d = self.d.borrow_mut();
+                let old = d.set_element(n, &key, quick.unwrap_or_default());
+                let at = Spot::Element(n, key);
+                if let Some(old) = old {
+                    d.keep_old(&at, old);
+                }
+                if done {
+                    d.values.push(Some(at));
+                    None
+                } else {
+                    Some(at)
+                }
             };
-            let Some(v) = self.value(vm, loc)? else {
-                return Ok(None);
-            };
-            t.insert(key, v);
+            if let Some(at) = at {
+                if !self.value(vm, &at)? {
+                    return Ok(false);
+                }
+            }
             if remaining > 0 {
                 let prev = self.cur.at(self.cur.pos.wrapping_sub(1));
                 if prev != b';' && prev != b'}' {
                     self.cur.pos -= 1;
-                    return Ok(None);
+                    return Ok(false);
                 }
             }
             // `ZEND_HAS_OOM()`: stop at the element that crossed
             // `memory_limit` (the fatal follows the call).
             if php_memlimit::is_pending() {
-                return Ok(None);
+                return Ok(false);
             }
         }
-        Ok(Some(t))
+        Ok(true)
     }
 
     fn finish_nested(&mut self) -> bool {
@@ -1249,37 +1372,33 @@ impl Unserializer<'_> {
     }
 
     /// `"a:" uiv ":" "{"`.
-    fn array(&mut self, vm: &mut Vm, start: usize, cell: &PhpRef) -> Step {
+    fn array(&mut self, vm: &mut Vm, start: usize, at: &Spot) -> VmResult<bool> {
         if self.cur.at(start + 1) != b':' {
-            return Ok(None);
+            return Ok(false);
         }
         let Some((_, end)) = self.cur.uiv(start + 2) else {
-            return Ok(None);
+            return Ok(false);
         };
         if self.cur.at(end) != b':' || self.cur.at(end + 1) != b'{' {
-            return Ok(None);
+            return Ok(false);
         }
-        let (elements, _) = self.cur.parse_iv2(vm, start + 2)?;
+        let (elements, _) = self.parse_iv2(vm, start + 2)?;
         self.cur.pos = end + 2;
         let remaining = i64::try_from(self.cur.max() - self.cur.pos).unwrap_or(i64::MAX);
         if !(0..HT_MAX_SIZE).contains(&elements) || elements > remaining / 2 {
-            return Ok(None);
+            return Ok(false);
         }
         if elements == 0 {
-            cell.set(Value::Array(ZArray::new()));
-            return Ok(self.finish_nested().then_some(Value::Null));
+            self.put(at, Value::Array(ZArray::new()));
+            return Ok(self.finish_nested());
         }
-        let Some(t) = self.nested_array(vm, elements)? else {
-            return Ok(None);
-        };
-        cell.set(Value::Array(ZArray::from_table(t)));
-        Ok(self.finish_nested().then_some(Value::Null))
+        let array = self.sized_array(elements);
+        self.put(at, array);
+        Ok(self.nested_array(vm, elements, at)? && self.finish_nested())
     }
 
     /// Resolves the class of an `O:`/`C:` entry; `(class, incomplete)`.
     fn resolve_class(&mut self, vm: &mut Vm, name: &ZStr) -> VmResult<Option<(Rc<Class>, bool)>> {
-        let ic = || -> Option<Rc<Class>> { None };
-        let _ = ic;
         let lc = name.as_bytes().to_ascii_lowercase();
         // A huge class name: the lowercase copy may already have crossed
         // `memory_limit`; php-src's lookup fails the same way
@@ -1307,6 +1426,10 @@ impl Unserializer<'_> {
             }
         }
         if !valid_class_name(name.as_bytes()) {
+            return Ok(None);
+        }
+        // (With an exception pending no loader is asked.)
+        if self.pending.is_some() {
             return Ok(None);
         }
         if let Some(c) = locked(|| vm.lookup_class(name))? {
@@ -1339,52 +1462,50 @@ impl Unserializer<'_> {
         if let Some(c) = locked(|| vm.lookup_class(name))? {
             Ok(Some((c, false)))
         } else {
-            vm.docref(
-                E_WARNING,
-                &format!(
-                    "Function {}() hasn't defined the class it was called for",
-                    php_runtime::message::text(&func)
-                ),
-            )?;
+            let what = format!(
+                "Function {}() hasn't defined the class it was called for",
+                php_runtime::message::text(&func)
+            );
+            self.say(|| locked(|| vm.docref(E_WARNING, &what)))?;
             Ok(incomplete(vm))
         }
     }
 
     /// `object ":" uiv ":" ["]`.
     #[allow(clippy::too_many_lines)]
-    fn object(&mut self, vm: &mut Vm, start: usize, custom: bool, cell: &PhpRef) -> Step {
+    fn object(&mut self, vm: &mut Vm, start: usize, custom: bool, at: &Spot) -> VmResult<bool> {
         if self.cur.at(start + 1) != b':' {
-            return Ok(None);
+            return Ok(false);
         }
         let Some((len, after)) = self.cur.uiv(start + 2) else {
-            return Ok(None);
+            return Ok(false);
         };
         if self.cur.at(after) != b':' || self.cur.at(after + 1) != b'"' {
-            return Ok(None);
+            return Ok(false);
         }
         let body = after + 2;
         let len = usize::try_from(len).unwrap_or(usize::MAX);
         let maxlen = self.cur.max().saturating_sub(body);
         if maxlen < len || len == 0 {
             self.cur.pos = start + 2;
-            return Ok(None);
+            return Ok(false);
         }
         let end = body + len;
         if self.cur.at(end) != b'"' {
             self.cur.pos = end;
-            return Ok(None);
+            return Ok(false);
         }
         if self.cur.at(end + 1) != b':' {
             self.cur.pos = end + 1;
-            return Ok(None);
+            return Ok(false);
         }
         let name_bytes = &self.cur.data[body..end];
         if name_bytes[0] == 0 || name_bytes[0] == b'\\' {
-            return Ok(None);
+            return Ok(false);
         }
         let name = ZStr::from(name_bytes);
         let Some((cls, incomplete)) = self.resolve_class(vm, &name)? else {
-            return Ok(None);
+            return Ok(false);
         };
         self.cur.pos = end;
         if not_serializable(&cls) {
@@ -1394,24 +1515,24 @@ impl Unserializer<'_> {
             ));
         }
         if custom {
-            return self.object_custom(vm, &cls, incomplete, &name, cell);
+            return self.object_custom(vm, &cls, incomplete, &name, at);
         }
         if self.cur.pos >= self.cur.max().saturating_sub(2) {
-            vm.warning("Bad unserialize data")?;
-            return Ok(None);
+            self.say(|| vm.warning("Bad unserialize data"))?;
+            return Ok(false);
         }
-        let (elements, n_end) = self.cur.parse_iv2(vm, self.cur.pos + 2)?;
+        let (elements, n_end) = self.parse_iv2(vm, self.cur.pos + 2)?;
         self.cur.pos = n_end;
-        let remaining = i64::try_from(self.cur.max().saturating_sub(end + 2)).unwrap_or(i64::MAX);
+        let remaining = i64::try_from(self.cur.max().saturating_sub(end)).unwrap_or(i64::MAX);
         if elements < 0 || elements > remaining / 2 {
-            return Ok(None);
+            return Ok(false);
         }
         if self.cur.at(n_end) != b':' {
-            return Ok(None);
+            return Ok(false);
         }
         if self.cur.at(n_end + 1) != b'{' {
             self.cur.pos = n_end + 1;
-            return Ok(None);
+            return Ok(false);
         }
         self.cur.pos = n_end + 2;
         // `ce->__unserialize`: a native `unserialize` hook only stands in
@@ -1419,15 +1540,16 @@ impl Unserializer<'_> {
         // `RegexIterator` restore plain properties (gc_043).
         let has_unserialize = !incomplete && cls.magic.unserialize.is_some();
         if !incomplete && cls.instance_of_name(b"serializable") && !has_unserialize {
-            vm.warning(&format!(
-                "Erroneous data format for unserializing '{}'",
-                cls.name
-            ))?;
-            return Ok(None);
+            self.say(|| {
+                vm.warning(&format!(
+                    "Erroneous data format for unserializing '{}'",
+                    cls.name
+                ))
+            })?;
+            return Ok(false);
         }
         let o = vm.instantiate(&cls)?;
-        cell.set(Value::Object(o.clone()));
-        self.d.borrow_mut().objects.push(o.clone());
+        self.put(at, Value::Object(o.clone()));
         if incomplete {
             vm.write_dynamic_prop(&o, ZStr::from(MAGIC_MEMBER), Value::Str(name));
         }
@@ -1441,35 +1563,44 @@ impl Unserializer<'_> {
         o: &Obj,
         elements: i64,
         has_unserialize: bool,
-    ) -> Step {
+    ) -> VmResult<bool> {
         let cls = object::class_of(o).clone();
         if has_unserialize {
             if elements >= HT_MAX_SIZE {
-                return Ok(None);
+                return Ok(false);
             }
-            let t = self.nested_array(vm, elements)?;
-            let ok = t.is_some() && self.finish_nested();
-            let ary = Value::Array(ZArray::from_table(t.unwrap_or_default()));
+            let array = self.sized_array(elements);
+            let at = {
+                let mut d = self.d.borrow_mut();
+                d.roots.push(array);
+                Spot::Root(d.roots.len() - 1)
+            };
+            let parsed = self.nested_array(vm, elements, &at);
+            let ok = matches!(parsed, Ok(true)) && self.finish_nested();
+            let mut d = self.d.borrow_mut();
+            d.moved(&at);
+            let array = d.roots.pop().unwrap_or_default();
             if !ok {
                 mark_destructed(o);
-                self.push_dtor(Dtor::Keep(ary));
-                return Ok(None);
+                d.dtors.push(Dtor::Keep(array));
+                return parsed.map(|_| false);
             }
-            self.push_dtor(Dtor::Unserialize(o.clone(), ary));
-            return Ok(Some(Value::Null));
+            d.dtors.push(Dtor::Unserialize(o.clone(), array));
+            return Ok(true);
         }
         let has_wakeup = !is_incomplete(&cls) && cls.magic.wakeup.is_some();
-        let ok = self.nested_object(vm, o, elements)? && self.finish_nested();
-        if !ok {
+        object::note_property_table(object::data(o));
+        let parsed = self.nested_object(vm, o, elements);
+        if !matches!(parsed, Ok(true)) || !self.finish_nested() {
             if has_wakeup {
                 mark_destructed(o);
             }
-            return Ok(None);
+            return parsed.map(|_| false);
         }
         if has_wakeup {
             self.push_dtor(Dtor::Wakeup(o.clone()));
         }
-        Ok(Some(Value::Null))
+        Ok(true)
     }
 
     /// `process_nested_object_data()`.
@@ -1477,13 +1608,19 @@ impl Unserializer<'_> {
         if !self.enter_depth(vm)? {
             return Ok(false);
         }
-        let r = self.nested_object_inner(vm, o, elements);
+        let n = self.d.borrow_mut().holder(Holder::Object(o.downgrade()));
+        let r = self.nested_object_inner(vm, o, elements, n);
         self.leave_depth();
         r
     }
 
-    #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
-    fn nested_object_inner(&mut self, vm: &mut Vm, o: &Obj, elements: i64) -> VmResult<bool> {
+    fn nested_object_inner(
+        &mut self,
+        vm: &mut Vm,
+        o: &Obj,
+        elements: i64,
+        n: usize,
+    ) -> VmResult<bool> {
         let cls = object::class_of(o).clone();
         let mut remaining = elements;
         while remaining > 0 {
@@ -1495,129 +1632,18 @@ impl Unserializer<'_> {
                 KeyOwned::Str(s) => s,
                 KeyOwned::Int(i) => ZStr::from(i.to_string()),
             };
-            let Some(target) = Self::prop_target(vm, o, &cls, &key)? else {
+            let Some(target) = self.prop_target(vm, o, &cls, &key)? else {
                 return Ok(false);
             };
-            let loc = match &target {
-                Target::Declared(pi) => {
-                    match object::data(o)
-                        .slots
-                        .borrow()
-                        .get(pi.slot as usize)
-                        .and_then(Value::as_opt)
-                        .map(Value::kind)
-                    {
-                        Some(Kind::Reference(c)) if self.own(c) => Some(c.clone()),
-                        _ => None,
-                    }
-                }
-                Target::Dynamic(k) => match object::data(o)
-                    .dynamic
-                    .borrow()
-                    .as_ref()
-                    .and_then(|t| t.get(&ArrayKey::Str(k.clone())).cloned())
-                    .map(Value::into_owned)
-                {
-                    Some(Owned::Reference(c)) if self.own(&c) => Some(c),
-                    _ => None,
-                },
-            };
-            // A reused location (duplicate key) drops its old value, and
-            // with it this slot's type source.
-            let reused = loc.is_some();
-            let Some(v) = self.value(vm, loc)? else {
-                return Ok(false);
-            };
-            match &target {
-                Target::Declared(pi) => {
-                    let cell = match v.kind() {
-                        Kind::Reference(c) => Some(c.clone()),
-                        _ => None,
-                    };
-                    let typed_ref = !reused
-                        && cell
-                            .as_ref()
-                            .is_some_and(crate::typed_refs::has_type_sources);
-                    if typed_ref && pi.ty.is_some() {
-                        // `R:` to a value an earlier typed property holds:
-                        // the reference must satisfy this type too,
-                        // without coercion.
-                        let info = cls
-                            .props
-                            .get(pi.slot as usize)
-                            .cloned()
-                            .unwrap_or_else(|| Rc::new(pi.clone()));
-                        let mut checked = v.clone();
-                        vm.verify_prop_assignable_by_ref_strict(&info, &mut checked)?;
-                    } else if let Some(ty) = pi.ty.clone() {
-                        let mut inner = v.deref();
-                        let was_int = inner.ty_in(php_runtime::tymask::LONG);
-                        let decl = vm.find_class_named(&pi.class);
-                        let ctx = TypeCtx {
-                            scope: decl.as_ref(),
-                            called: Some(&cls),
-                            strict: true,
-                            internal_arg: None,
-                        };
-                        if !vm.verify_type(&ty, &mut inner, &ctx)? {
-                            let tyname = ty.display(
-                                decl.as_ref().map(|c| &c.name),
-                                decl.as_ref().and_then(|c| c.parent_name()),
-                                None,
-                            );
-                            return Err(vm.make_throw(
-                                "TypeError",
-                                &format!(
-                                    "Cannot assign {} to property {}::${} of type {tyname}",
-                                    given_type(&inner),
-                                    object::display_name(&pi.class),
-                                    pi.name
-                                ),
-                            ));
-                        }
-                        // The strict-mode int -> float coercion is kept.
-                        if was_int && inner.ty_in(php_runtime::tymask::DOUBLE) {
-                            if let Some(c) = &cell {
-                                c.set(inner);
-                            }
-                        }
-                    }
-                    let d = object::data(o);
-                    let mut slots = d.slots.borrow_mut();
-                    if let Some(s) = slots.get_mut(pi.slot as usize) {
-                        let old = s.replace(v);
-                        drop(slots);
-                        if let Some(old) = old.filter(|o| !o.ty_in(php_runtime::tymask::REFERENCE))
-                        {
-                            self.push_dtor(Dtor::Keep(old));
-                        }
-                    } else {
-                        drop(slots);
-                    }
-                    d.set_slot_unset(pi.slot as usize, true);
-                    // `ZEND_REF_ADD_TYPE_SOURCE` / `ref_props`: the parse
-                    // cell becomes a typed reference if a later `R:`
-                    // shares it (a source only counts while the slot
-                    // still holds the cell, i.e. after unwrapping only
-                    // for shared cells).
-                    if let Some(c) = &cell {
-                        vm.add_slot_type_source(o, pi.slot as usize, c);
-                    }
-                }
+            let ok = match target {
+                Target::Declared(pi) => self.declared(vm, o, &cls, &pi, n)?,
                 Target::Dynamic(k) => {
-                    let d = object::data(o);
-                    let mut dynp = d.dynamic.borrow_mut();
-                    let t = dynp
-                        .get_or_insert_with(php_runtime::ZArray::init)
-                        .make_mut();
-                    let key = ArrayKey::Str(k.clone());
-                    let old = t.get(&key).cloned();
-                    t.insert(key, v);
-                    drop(dynp);
-                    if let Some(old) = old.filter(|o| !o.ty_in(php_runtime::tymask::REFERENCE)) {
-                        self.push_dtor(Dtor::Keep(old));
-                    }
+                    let at = self.dynamic(o, ArrayKey::Str(k), n);
+                    self.value(vm, &at)?
                 }
+            };
+            if !ok {
+                return Ok(false);
             }
             if remaining > 0 {
                 let prev = self.cur.at(self.cur.pos.wrapping_sub(1));
@@ -1633,24 +1659,197 @@ impl Unserializer<'_> {
         Ok(true)
     }
 
-    /// Where a serialized property goes (`process_nested_object_data` +
-    /// `is_property_visibility_changed`); `None` fails the parse.
-    fn prop_target(vm: &mut Vm, o: &Obj, cls: &Rc<Class>, key: &ZStr) -> VmResult<Option<Target>> {
-        if let Some(pi) = declared_exact(cls, key.as_bytes()) {
-            if pi.is_virtual() {
-                vm.docref(
-                    E_WARNING,
-                    &format!(
-                        "Cannot unserialize value for virtual property {}::${}",
-                        pi.class, pi.name
-                    ),
-                )?;
-                return Ok(None);
+    /// The place of property `key` of `o`, null now.
+    fn dynamic(&self, o: &Obj, key: ArrayKey, n: usize) -> Spot {
+        let old = {
+            let mut table = object::data(o).dynamic.borrow_mut();
+            let t = table.get_or_insert_with(ZArray::init).make_mut();
+            if let Some(s) = t.get_mut(&key) {
+                Some(s.take())
+            } else {
+                t.insert(key.clone(), Value::Null);
+                None
             }
-            return Ok(Some(Target::Declared(pi.clone())));
+        };
+        let at = Spot::Dynamic(n, key);
+        if let Some(old) = old {
+            self.d.borrow_mut().keep_old(&at, old);
+        }
+        at
+    }
+
+    /// Reads the value of declared property `pi` of `o`, object number `n`.
+    fn declared(
+        &mut self,
+        vm: &mut Vm,
+        o: &Obj,
+        cls: &Rc<Class>,
+        pi: &Rc<PropInfo>,
+        n: usize,
+    ) -> VmResult<bool> {
+        let slot = pi.slot as usize;
+        let at = Spot::Declared(n, slot);
+        // (With its old value a reference loses the property as a source.)
+        self.vacate(&at);
+        object::data(o).set_slot_unset(slot, true);
+        let Some(ty) = &pi.ty else {
+            return self.value(vm, &at);
+        };
+        self.d.borrow_mut().reading.push(at.clone());
+        let parsed = self.value(vm, &at);
+        self.d.borrow_mut().reading.pop();
+        let verified = match parsed {
+            Ok(true) => {
+                let source_refuses =
+                    self.pending.is_some() && self.refused_by_source(vm, pi, &at)?;
+                match without_root_recording(|| self.verify(vm, o, cls, pi, ty, &at)) {
+                    // `zend_verify_property_type_error()` says nothing then.
+                    Err(Throw::Exception(_)) if self.pending.is_some() && !source_refuses => {
+                        Ok(false)
+                    }
+                    r => r.map(|()| true),
+                }
+            }
+            failed => failed,
+        };
+        if !matches!(verified, Ok(true) | Err(Throw::Fatal)) {
+            // `var_restore_prop_default()`.
+            self.vacate(&at);
+            let (first, len, _) = cls.defaults_raw();
+            if slot < len && !first.is_null() {
+                // SAFETY: the evaluated defaults of the class, one for each
+                // slot, live as long as it.
+                let default = unsafe { (*first.add(slot)).clone() };
+                self.put(&at, default);
+            }
+        }
+        verified
+    }
+
+    /// Whether the value read at `at` is a reference another typed property
+    /// holds, whose type is what `pi` refuses.
+    fn refused_by_source(&self, vm: &mut Vm, pi: &Rc<PropInfo>, at: &Spot) -> VmResult<bool> {
+        let r = self.d.borrow_mut().with(at, |s| s.as_php_ref().cloned());
+        let Some(r) = r.flatten() else {
+            return Ok(false);
+        };
+        let refused =
+            crate::typed_refs::has_type_sources(&r) && vm.sources_refuse_strict(pi, &r)?;
+        Value::Reference(r).drop_nogc();
+        Ok(refused)
+    }
+
+    /// Null at `at`; what was there lives until the end.
+    fn vacate(&self, at: &Spot) {
+        let mut d = self.d.borrow_mut();
+        if let Some(old) = d.with(at, php_runtime::Slot::take) {
+            d.keep_old(at, old);
+        }
+    }
+
+    /// `zend_verify_prop_assignable_by_ref(info, data, /* strict */ 1)` of the
+    /// value read for property `pi`, and `ZEND_REF_ADD_TYPE_SOURCE`.
+    fn verify(
+        &self,
+        vm: &mut Vm,
+        o: &Obj,
+        cls: &Rc<Class>,
+        pi: &Rc<PropInfo>,
+        ty: &crate::types::TypeDecl,
+        at: &Spot,
+    ) -> VmResult<()> {
+        let Some(mut v) = self.d.borrow_mut().with(at, |s| (**s).clone()) else {
+            return Ok(());
+        };
+        let slot = pi.slot as usize;
+        let r = v.as_php_ref().cloned();
+        if r.as_ref().is_some_and(crate::typed_refs::has_type_sources) {
+            // `R:` to a value an earlier typed property holds: the reference
+            // must satisfy this type too, without coercion.
+            let info = cls.props.get(slot).unwrap_or(pi).clone();
+            vm.verify_prop_assignable_by_ref_strict(&info, &mut v)?;
+        } else {
+            let mut inner = v.deref();
+            let was_int = inner.ty_in(php_runtime::tymask::LONG);
+            Self::check_prop_type(vm, cls, pi, ty, &mut inner)?;
+            // The strict-mode int -> float coercion is kept.
+            if was_int && inner.ty_in(php_runtime::tymask::DOUBLE) {
+                match &r {
+                    Some(r) => r.set(inner),
+                    None => self.put(at, inner),
+                }
+            }
+        }
+        if let Some(r) = &r {
+            vm.add_slot_type_source(o, slot, r);
+        }
+        Ok(())
+    }
+
+    /// Whether property `pi` of an object of `cls` takes `v`, by strict rules
+    /// (an integer becomes a float).
+    fn check_type(
+        vm: &mut Vm,
+        cls: &Rc<Class>,
+        pi: &PropInfo,
+        ty: &crate::types::TypeDecl,
+        v: &mut Value,
+    ) -> VmResult<bool> {
+        let decl = vm.find_class_named(&pi.class);
+        let ctx = TypeCtx {
+            scope: decl.as_ref(),
+            called: Some(cls),
+            strict: true,
+            internal_arg: None,
+        };
+        vm.verify_type(ty, v, &ctx)
+    }
+
+    /// `zend_verify_prop_assignable_by_ref(info, data, strict)`.
+    fn check_prop_type(
+        vm: &mut Vm,
+        cls: &Rc<Class>,
+        pi: &PropInfo,
+        ty: &crate::types::TypeDecl,
+        v: &mut Value,
+    ) -> VmResult<()> {
+        if Self::check_type(vm, cls, pi, ty, v)? {
+            return Ok(());
+        }
+        let decl = vm.find_class_named(&pi.class);
+        let tyname = ty.display(
+            decl.as_ref().map(|c| &c.name),
+            decl.as_ref().and_then(|c| c.parent_name()),
+            None,
+        );
+        Err(vm.make_throw(
+            "TypeError",
+            &format!(
+                "Cannot assign {} to property {}::${} of type {tyname}",
+                given_type(v),
+                object::display_name(&pi.class),
+                pi.name
+            ),
+        ))
+    }
+
+    /// Where a serialized property goes (`process_nested_object_data` +
+    /// `is_property_visibility_changed`), what is said about it included.
+    fn place<'c>(cls: &'c Class, key: &[u8]) -> Place<'c> {
+        if let Some(pi) = declared_exact(cls, key) {
+            return if pi.is_virtual() {
+                Place::Virtual(pi)
+            } else {
+                Place::Declared(pi)
+            };
+        }
+        if !(cls.props.is_empty() && cls.prop_map.is_empty()) {
+            if let Some(what) = broken_property_name(key) {
+                return Place::Broken(what);
+            }
         }
         // Visibility changed since serialization?
-        let (c, name) = unmangle_property_name(key.as_bytes());
+        let (c, name) = unmangle_property_name(key);
         let candidate = match c {
             None => true,
             Some(cn) => cn == b"*" || cn.eq_ignore_ascii_case(cls.name.as_bytes()),
@@ -1671,42 +1870,119 @@ impl Unserializer<'_> {
                         .find(|p| p.flags & flags::STATIC == 0 && p.name.as_bytes() == name)
                 })
             {
-                if pi.is_virtual() {
+                return if pi.is_virtual() {
+                    Place::Virtual(pi)
+                } else {
+                    Place::Declared(pi)
+                };
+            }
+        }
+        if candidate {
+            // (A static one is found, and has no slot.)
+            // `ce->properties_info` has the private ones of the parents too.
+            let name = ZStr::from(name);
+            let mut from = Some(cls);
+            while let Some(c) = from {
+                if let Some(sp) = c.find_static(&name) {
+                    return Place::Static(sp);
+                }
+                from = c.parent.as_deref();
+            }
+        }
+        if is_incomplete(cls) || cls.lc_name.as_bytes() == b"stdclass" {
+            Place::Dynamic
+        } else if cls.flags & (cflags::NO_DYNAMIC_PROPERTIES | cflags::READONLY) != 0 {
+            // A readonly class is `ZEND_ACC_NO_DYNAMIC_PROPERTIES` (GH-9186).
+            Place::Forbidden
+        } else if cls.flags & cflags::ALLOW_DYNAMIC == 0 {
+            Place::Deprecated
+        } else {
+            Place::Dynamic
+        }
+    }
+
+    /// [`Self::place`], and says it; `None` fails the parse.
+    fn prop_target(
+        &mut self,
+        vm: &mut Vm,
+        o: &Obj,
+        cls: &Rc<Class>,
+        key: &ZStr,
+    ) -> VmResult<Option<Target>> {
+        let place = Self::place(cls, key.as_bytes());
+        match place {
+            Place::Declared(pi) => return Ok(Some(Target::Declared(pi.clone()))),
+            Place::Virtual(pi) => {
+                let shown = if declared_exact(cls, key.as_bytes()).is_some() {
+                    pi.name.to_string_lossy()
+                } else {
+                    key.to_string_lossy()
+                };
+                self.say(|| {
                     vm.docref(
                         E_WARNING,
                         &format!(
-                            "Cannot unserialize value for virtual property {}::${}",
-                            pi.class,
-                            key.to_string_lossy()
+                            "Cannot unserialize value for virtual property {}::${shown}",
+                            pi.class
                         ),
-                    )?;
-                    return Ok(None);
+                    )
+                })?;
+                return Ok(None);
+            }
+            Place::Broken(what) => {
+                self.say(|| vm.error(E_NOTICE, what))?;
+                return Ok(None);
+            }
+            Place::Dynamic => {}
+            Place::Static(sp) => {
+                let mut name = if sp.flags & flags::PRIVATE != 0 {
+                    [b"\0", sp.class.as_bytes(), b"\0"].concat()
+                } else if sp.flags & flags::PROTECTED != 0 {
+                    b"\0*\0".to_vec()
+                } else {
+                    Vec::new()
+                };
+                name.extend_from_slice(sp.name.as_bytes());
+                return Ok(Some(Target::Dynamic(ZStr::from(name.as_slice()))));
+            }
+            Place::Forbidden | Place::Deprecated => {
+                let exists = object::data(o)
+                    .dynamic
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|t| t.get(&ArrayKey::Str(key.clone())).is_some());
+                if !exists {
+                    // `zend_get_unmangled_property_name()`.
+                    let broken = broken_property_name(key.as_bytes());
+                    if let Some(what) = broken {
+                        self.say(|| vm.error(E_NOTICE, what))?;
+                    }
+                    let (_, name) = match broken {
+                        Some(_) => (None, &b""[..]),
+                        None => unmangle_property_name(key.as_bytes()),
+                    };
+                    // (Printed with `%s`.)
+                    let name = name.split(|&c| c == 0).next().unwrap_or(name);
+                    let shown = php_runtime::message::text(name).into_owned();
+                    if matches!(place, Place::Forbidden) {
+                        return Err(vm.make_throw(
+                            "Error",
+                            &format!("Cannot create dynamic property {}::${shown}", cls.name),
+                        ));
+                    }
+                    self.say(|| {
+                        vm.error(
+                            E_DEPRECATED,
+                            &format!(
+                                "Creation of dynamic property {}::${shown} is deprecated",
+                                cls.name
+                            ),
+                        )
+                    })?;
+                    if self.pending.is_some() {
+                        return Ok(None);
+                    }
                 }
-                return Ok(Some(Target::Declared((**pi).clone())));
-            }
-        }
-        let exists = object::data(o)
-            .dynamic
-            .borrow()
-            .as_ref()
-            .is_some_and(|t| t.get(&ArrayKey::Str(key.clone())).is_some());
-        if !exists && !is_incomplete(cls) && cls.lc_name.as_bytes() != b"stdclass" {
-            let shown = php_runtime::message::text(name).into_owned();
-            // A readonly class is `ZEND_ACC_NO_DYNAMIC_PROPERTIES` (GH-9186).
-            if cls.flags & (cflags::NO_DYNAMIC_PROPERTIES | cflags::READONLY) != 0 {
-                return Err(vm.make_throw(
-                    "Error",
-                    &format!("Cannot create dynamic property {}::${shown}", cls.name),
-                ));
-            }
-            if cls.flags & cflags::ALLOW_DYNAMIC == 0 {
-                vm.error(
-                    E_DEPRECATED,
-                    &format!(
-                        "Creation of dynamic property {}::${shown} is deprecated",
-                        cls.name
-                    ),
-                )?;
             }
         }
         Ok(Some(Target::Dynamic(key.clone())))
@@ -1719,46 +1995,49 @@ impl Unserializer<'_> {
         cls: &Rc<Class>,
         incomplete: bool,
         name: &ZStr,
-        cell: &PhpRef,
-    ) -> Step {
-        let (datalen, p) = self.cur.parse_iv2(vm, self.cur.pos + 2)?;
+        at: &Spot,
+    ) -> VmResult<bool> {
+        let (datalen, p) = self.parse_iv2(vm, self.cur.pos + 2)?;
         self.cur.pos = p;
         if self.cur.max() - self.cur.pos.min(self.cur.max()) < 2 || self.cur.at(p) != b':' {
-            return Ok(None);
+            return Ok(false);
         }
         if self.cur.at(p + 1) != b'{' {
             self.cur.pos += 1;
-            return Ok(None);
+            return Ok(false);
         }
         self.cur.pos += 2;
         let avail = self.cur.max() - self.cur.pos;
         let dlen = usize::try_from(datalen).unwrap_or(usize::MAX);
         if datalen < 0 || avail <= dlen {
-            vm.warning(&format!(
-                "Insufficient data for unserializing - {datalen} required, {avail} present"
-            ))?;
-            return Ok(None);
+            self.say(|| {
+                vm.warning(&format!(
+                    "Insufficient data for unserializing - {datalen} required, {avail} present"
+                ))
+            })?;
+            return Ok(false);
         }
         if self.cur.data[self.cur.pos + dlen] != b'}' {
             self.cur.pos += dlen;
-            return Ok(None);
+            return Ok(false);
         }
         let payload = ZStr::from(&self.cur.data[self.cur.pos..self.cur.pos + dlen]);
         if incomplete || !has_custom_unserializer(cls) {
-            vm.warning(&format!("Class {} has no unserializer", cls.name))?;
+            self.say(|| vm.warning(&format!("Class {} has no unserializer", cls.name)))?;
             if !is_incomplete(cls) {
-                return Ok(None);
+                return Ok(false);
             }
             let o = vm.instantiate(cls)?;
-            cell.set(Value::Object(o.clone()));
-            self.d.borrow_mut().objects.push(o.clone());
+            self.put(at, Value::Object(o.clone()));
             if incomplete {
                 vm.write_dynamic_prop(&o, ZStr::from(MAGIC_MEMBER), Value::Str(name.clone()));
             }
         } else {
             let o = vm.instantiate(cls)?;
-            cell.set(Value::Object(o.clone()));
-            self.d.borrow_mut().objects.push(o.clone());
+            self.put(at, Value::Object(o.clone()));
+            if self.pending.is_some() {
+                return Ok(false);
+            }
             // `zend_user_unserialize`: no lock, nested unserialize() calls
             // share this context. An internal class's own `ce->unserialize`
             // (`gmp_unserialize`) is a C callback, not a method call: it
@@ -1782,7 +2061,7 @@ impl Unserializer<'_> {
             }
         }
         self.cur.pos += dlen + 1;
-        Ok(Some(Value::Null))
+        Ok(true)
     }
 
     /// `"E:" uiv ":" ["]`.
@@ -1813,13 +2092,17 @@ impl Unserializer<'_> {
         }
         let text = &self.cur.data[body..end];
         let Some(colon) = text.iter().position(|&c| c == b':') else {
-            vm.docref(
-                E_WARNING,
-                &format!(
-                    "Invalid enum name '{}' (missing colon)",
-                    php_runtime::message::text(text)
-                ),
-            )?;
+            // (`%.*s`)
+            let text = text.split(|&c| c == 0).next().unwrap_or(text);
+            self.say(|| {
+                vm.docref(
+                    E_WARNING,
+                    &format!(
+                        "Invalid enum name '{}' (missing colon)",
+                        php_runtime::message::text(text)
+                    ),
+                )
+            })?;
             return Ok(None);
         };
         let enum_name = ZStr::from(&text[..colon]);
@@ -1827,49 +2110,78 @@ impl Unserializer<'_> {
         if !valid_class_name(enum_name.as_bytes()) {
             return Ok(None);
         }
-        let Some(cls) = locked(|| vm.lookup_class(&enum_name))? else {
-            vm.docref(
-                E_WARNING,
-                &format!("Class '{}' not found", enum_name.to_string_lossy()),
-            )?;
+        let found = if self.pending.is_some() {
+            vm.find_class(enum_name.as_bytes())
+        } else {
+            locked(|| vm.lookup_class(&enum_name))?
+        };
+        let Some(cls) = found else {
+            self.say(|| {
+                vm.docref(
+                    E_WARNING,
+                    &format!("Class '{}' not found", enum_name.to_string_lossy()),
+                )
+            })?;
             return Ok(None);
         };
         if !cls.is_enum() {
-            vm.docref(
-                E_WARNING,
-                &format!("Class '{}' is not an enum", enum_name.to_string_lossy()),
-            )?;
+            self.say(|| {
+                vm.docref(
+                    E_WARNING,
+                    &format!("Class '{}' is not an enum", enum_name.to_string_lossy()),
+                )
+            })?;
             return Ok(None);
         }
         self.cur.pos = end + 2;
         let Some(c) = cls.find_const(&case).cloned() else {
-            vm.docref(
-                E_WARNING,
-                &format!(
-                    "Undefined constant {}::{}",
-                    enum_name.to_string_lossy(),
-                    case.to_string_lossy()
-                ),
-            )?;
+            self.say(|| {
+                vm.docref(
+                    E_WARNING,
+                    &format!(
+                        "Undefined constant {}::{}",
+                        enum_name.to_string_lossy(),
+                        case.to_string_lossy()
+                    ),
+                )
+            })?;
             return Ok(None);
         };
         if !c.is_case {
-            vm.docref(
-                E_WARNING,
-                &format!(
-                    "{}::{} is not an enum case",
-                    enum_name.to_string_lossy(),
-                    case.to_string_lossy()
-                ),
-            )?;
+            self.say(|| {
+                vm.docref(
+                    E_WARNING,
+                    &format!(
+                        "{}::{} is not an enum case",
+                        enum_name.to_string_lossy(),
+                        case.to_string_lossy()
+                    ),
+                )
+            })?;
             return Ok(None);
         }
-        Ok(Some(locked(|| vm.enum_case_by_name(&cls, &case))?))
+        Ok(Some(locked(|| vm.enum_case_alone(&cls, &c))?))
     }
 }
 
+/// [`Unserializer::place`].
+enum Place<'c> {
+    Declared(&'c Rc<PropInfo>),
+    /// No name of a property (what is said about it): a notice, and the end.
+    Broken(&'static str),
+    /// A property without a value of its own: a warning, and the end.
+    Virtual(&'c Rc<PropInfo>),
+    Dynamic,
+    /// Dynamic, under the name the static property has in C's table.
+    Static(&'c crate::class::StaticProp),
+    /// Dynamic, with a deprecation unless it is there already.
+    Deprecated,
+    /// An exception, likewise.
+    Forbidden,
+}
+
 enum Target {
-    Declared(PropInfo),
+    Declared(Rc<PropInfo>),
     Dynamic(ZStr),
 }
 
@@ -1928,117 +2240,17 @@ fn unescape(data: &[u8], body: usize, len: usize) -> Option<(Vec<u8>, usize)> {
     Some((out, i))
 }
 
-// ---------------------------------------------------------------------------
-// Unwrapping cells
-// ---------------------------------------------------------------------------
-
-/// Replaces cells only their container holds (plus the `var_hash` entry)
-/// by their values, recursively.
-struct Unwrapper {
-    seen_refs: AddrSet,
-    seen_objs: AddrSet,
-    /// Handles each cell has in the `var_hash` (a reused location is
-    /// registered once per value parsed into it).
-    slot_counts: AddrMap<usize>,
-}
-
-/// Drops parse-cell handles without offering them to the cycle collector's
-/// possible-root buffer. php-src's `var_hash` holds no refcounts, so its
-/// teardown never buffers roots; here a buffered weak handle would also
-/// keep the cell's allocation alive until the buffer is compacted, which
-/// `memory_get_usage()` sees as a leak (bug #81142). Shared cells are
-/// buffered when the user later releases the result.
+/// Drops the parser's own handles of references without offering them to the
+/// cycle collector's possible-root buffer. php-src's `var_hash` holds no
+/// refcounts, so its teardown never buffers roots; here a buffered weak
+/// handle would also keep the cell's allocation alive until the buffer is
+/// compacted, which `memory_get_usage()` sees as a leak (bug #81142). Shared
+/// cells are buffered when the user later releases the result.
 fn without_root_recording<R>(f: impl FnOnce() -> R) -> R {
     let prev = php_runtime::ref_roots::set_recording(false);
     let r = f();
     php_runtime::ref_roots::set_recording(prev);
     r
-}
-
-impl Unwrapper {
-    /// An unwrapper for the cells of context `d` (none: only lone cells are
-    /// unwrapped), counting each cell's `var_hash` entries.
-    fn new(d: Option<&UnserRc>) -> Self {
-        let mut slot_counts = AddrMap::default();
-        if let Some(d) = d {
-            for c in d.borrow().slots.iter().flatten() {
-                *slot_counts.entry(c.addr()).or_insert(0) += 1;
-            }
-        }
-        Self {
-            seen_refs: AddrSet::default(),
-            seen_objs: AddrSet::default(),
-            slot_counts,
-        }
-    }
-
-    /// Unwraps what the delayed calls of `d` will see: the properties of
-    /// every object created and the `__unserialize()` data arrays.
-    fn pending(&mut self, d: &UnserRc) {
-        let objects = std::mem::take(&mut d.borrow_mut().objects);
-        for o in &objects {
-            self.object(o);
-        }
-        let mut dtors = std::mem::take(&mut d.borrow_mut().dtors);
-        for dt in &mut dtors {
-            if let Dtor::Unserialize(_, data) = dt {
-                self.value(php_runtime::Slot::from_mut(data));
-            }
-        }
-        d.borrow_mut().dtors = dtors;
-    }
-
-    fn value(&mut self, v: &mut php_runtime::Slot) {
-        if let Some(r) = v.as_php_ref() {
-            let (addr, rc) = (r.addr(), r.refcount() as usize);
-            let in_table = self.slot_counts.get(&addr).copied().unwrap_or(0);
-            let lone = rc <= in_table + 1;
-            if !lone && !self.seen_refs.insert(addr) {
-                return;
-            }
-            let mut inner = r.replace(Value::Null);
-            self.value(php_runtime::Slot::from_mut(&mut inner));
-            if let Some(r) = v.as_php_ref() {
-                r.set(inner.clone());
-            }
-            if lone {
-                without_root_recording(|| v.set(inner));
-            }
-            return;
-        }
-        if let Some(o) = v.as_object() {
-            self.object(o);
-            return;
-        }
-        if let KindMut::Array(mut a) = v.kind_mut() {
-            let t = a.make_mut();
-            for (_, e) in t.iter_mut() {
-                self.value(e);
-            }
-        }
-    }
-
-    fn object(&mut self, o: &Obj) {
-        if !self.seen_objs.insert(o.addr()) {
-            return;
-        }
-        let d = object::data(o);
-        let n = d.slots.borrow().len();
-        for i in 0..n {
-            let taken = d.slots.borrow_mut()[i].take();
-            if let Some(mut v) = taken {
-                self.value(php_runtime::Slot::from_mut(&mut v));
-                d.slots.borrow_mut()[i] = v;
-            }
-        }
-        let dynp = d.dynamic.borrow_mut().take();
-        if let Some(mut t) = dynp {
-            for (_, e) in t.make_mut().iter_mut() {
-                self.value(e);
-            }
-            *d.dynamic.borrow_mut() = Some(t);
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2049,14 +2261,14 @@ impl Unwrapper {
 fn unser_init(vm: &Vm) -> (UnserRc, bool) {
     let fresh = || {
         Rc::new(RefCell::new(UnserData {
-            slots: Vec::new(),
+            values: Vec::new(),
+            holders: Vec::new(),
+            roots: Vec::new(),
+            reading: Vec::new(),
             dtors: Vec::new(),
             allowed: None,
             cur_depth: 0,
             max_depth: vm.ini_long("unserialize_max_depth"),
-            objects: Vec::new(),
-            shared: AddrSet::default(),
-            cells: AddrSet::default(),
         }))
     };
     if is_locked() {
@@ -2144,60 +2356,35 @@ fn unser_destroy(vm: &mut Vm, d: &UnserRc, outermost: bool, run: bool) -> VmResu
     if !outermost {
         return Ok(());
     }
-    let dtors = std::mem::take(&mut d.borrow_mut().dtors);
-    without_root_recording(|| d.borrow_mut().slots.clear());
+    let dtors = {
+        let mut d = d.borrow_mut();
+        d.forget_all();
+        std::mem::take(&mut d.dtors)
+    };
     // With an exception pending the calls do not run (and count as failed).
     let mut failed = !run;
     let mut result = Ok(());
     let mut dtors = dtors.into_iter();
-    while let Some(dt) = dtors.next() {
-        match dt {
-            Dtor::Keep(_) => {}
-            Dtor::Wakeup(o) => {
-                if failed {
-                    mark_destructed(&o);
-                    continue;
-                }
+    // (What an entry holds goes after its call, the data of an
+    // `__unserialize()` as an entry of its own.)
+    let mut data_next = None;
+    while let Some(dt) = data_next.take().or_else(|| dtors.next()) {
+        if let Dtor::Keep(v) = dt {
+            crate::gc::possible_root(&v);
+            drop(v);
+        } else {
+            let (o, data) = match dt {
+                Dtor::Unserialize(o, data) => (o, Some(data)),
+                Dtor::Wakeup(o) => (o, None),
+                Dtor::Keep(_) => continue,
+            };
+            if failed {
+                mark_destructed(&o);
+            } else {
                 if php_memlimit::is_pending() {
                     return abandon_for_oom(vm, d, dtors);
                 }
-                let cls = object::class_of(&o).clone();
-                if let Some(m) = cls.magic.wakeup.clone() {
-                    if let Err(t) = locked(|| vm.call_method(&o, &m, Vec::new())) {
-                        if matches!(t, Throw::Fatal) {
-                            d.borrow_mut().dtors.extend(dtors);
-                            ABANDONED_UNSER.with(|u| u.borrow_mut().push(d.clone()));
-                            return Err(t);
-                        }
-                        failed = true;
-                        mark_destructed(&o);
-                        result = Err(t);
-                    }
-                }
-            }
-            Dtor::Unserialize(o, data) => {
-                if failed {
-                    mark_destructed(&o);
-                    continue;
-                }
-                if php_memlimit::is_pending() {
-                    return abandon_for_oom(vm, d, dtors);
-                }
-                let cls = object::class_of(&o).clone();
-                let r = if let Some(m) = cls.magic.unserialize.clone() {
-                    // Readonly properties may be initialized once more
-                    // (`zend_object_set_properties_reinitable`).
-                    locked(|| vm.with_reinitable_props(&o, |vm| vm.call_method(&o, &m, vec![data])))
-                        .map(|_| ())
-                } else if let Some(f) = cls.hooks.as_ref().and_then(|h| h.unserialize) {
-                    let Owned::Array(a) = data.into_owned() else {
-                        continue;
-                    };
-                    locked(|| f(vm, &o, a)).map(|_| ())
-                } else {
-                    Ok(())
-                };
-                if let Err(t) = r {
+                if let Err(t) = delayed_call(vm, &o, data.as_ref()) {
                     if matches!(t, Throw::Fatal) {
                         d.borrow_mut().dtors.extend(dtors);
                         ABANDONED_UNSER.with(|u| u.borrow_mut().push(d.clone()));
@@ -2208,9 +2395,81 @@ fn unser_destroy(vm: &mut Vm, d: &UnserRc, outermost: bool, run: bool) -> VmResu
                     result = Err(t);
                 }
             }
+            crate::gc::possible_root(&Value::Object(o));
+            data_next = data.map(Dtor::Keep);
         }
+        // (php-src runs a destructor where it frees the object.)
+        if let Err(t) = run_destructors(vm, &mut result) {
+            d.borrow_mut()
+                .dtors
+                .extend(data_next.into_iter().chain(dtors));
+            ABANDONED_UNSER.with(|u| u.borrow_mut().push(d.clone()));
+            return Err(t);
+        }
+        failed |= result.is_err();
     }
     result
+}
+
+/// Runs the destructors due by now, with the exception of `result` set
+/// aside (`zend_objects_destroy_object`): it becomes the previous one of what
+/// a destructor throws. An error ends the script.
+fn run_destructors(vm: &mut Vm, result: &mut VmResult<()>) -> VmResult<()> {
+    if !object::has_pending_destructors() {
+        return Ok(());
+    }
+    match vm.run_pending_destructors() {
+        Err(Throw::Exception(new)) => {
+            if let Err(Throw::Exception(old)) = result {
+                crate::exceptions::chain_previous(&new, old);
+            }
+            *result = Err(Throw::Exception(new));
+            Ok(())
+        }
+        r => r,
+    }
+}
+
+/// The `__wakeup()` of `o`, or its `__unserialize($data)`.
+fn delayed_call(vm: &mut Vm, o: &Obj, data: Option<&Value>) -> VmResult<()> {
+    let cls = object::class_of(o).clone();
+    let Some(data) = data else {
+        let Some(m) = cls.magic.wakeup.clone() else {
+            return Ok(());
+        };
+        return locked(|| vm.call_method(o, &m, Vec::new())).map(|_| ());
+    };
+    if let Some(m) = cls.magic.unserialize.clone() {
+        // Readonly properties may be initialized once more
+        // (`zend_object_set_properties_reinitable`).
+        let args = vec![data.clone()];
+        return locked(|| vm.with_reinitable_props(o, |vm| vm.call_method(o, &m, args)))
+            .map(|_| ());
+    }
+    let native = cls.hooks.as_ref().and_then(|h| h.unserialize);
+    match (native, data.kind()) {
+        (Some(f), Kind::Array(a)) => locked(|| f(vm, o, a.clone())).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+/// [`unser_destroy`] with the exception of `thrown` pending.
+fn destroy_after_throw(
+    vm: &mut Vm,
+    d: &UnserRc,
+    outermost: bool,
+    thrown: &mut VmResult<()>,
+) -> VmResult<()> {
+    match unser_destroy(vm, d, outermost, false) {
+        Err(Throw::Exception(new)) => {
+            if let Err(Throw::Exception(old)) = thrown {
+                crate::exceptions::chain_previous(&new, old);
+            }
+            *thrown = Err(Throw::Exception(new));
+            Ok(())
+        }
+        r => r,
+    }
 }
 
 /// A delayed `__wakeup()`/`__unserialize()` call with an OOM pending:
@@ -2559,78 +2818,89 @@ fn unserialize_with_options(
             return Err(t);
         }
     }
-    let first_slot = d.borrow().slots.len();
-    let mut u = Unserializer {
-        cur: Cursor { data: buf, pos: 0 },
-        d: d.clone(),
-    };
-    let parsed = u.value(vm, None);
+    let at = d.borrow_mut().place_for_result(outermost);
+    let first = d.borrow().values.len();
+    let mut u = Unserializer::new(buf, 0, d.clone());
+    let parsed = u.value(vm, &at);
     if matches!(parsed, Err(Throw::Fatal)) {
         ABANDONED_UNSER.with(|u| u.borrow_mut().push(d));
         return Err(Throw::Fatal);
     }
     let pos = u.cur.pos;
-    let result = match parsed {
-        Ok(Some(v)) => {
-            // A handler that throws must not skip the restore and the
-            // destroy below: the context would stay open, and every later
-            // call would join it and inherit this call's options.
-            let warned = if pos < buf.len() {
-                vm.docref(
-                    E_WARNING,
-                    &format!("Extra data starting at offset {pos} of {} bytes", buf.len()),
-                )
-            } else {
-                Ok(())
-            };
-            warned.map(|()| Some(v))
+    let (parsed, complete) = u.finish(parsed);
+    if !complete {
+        d.borrow_mut().forget(first);
+    }
+    // (A handler that throws must not skip the restore and the destroy
+    // below: the context would stay open, and every later call would join it
+    // and inherit this call's options.)
+    let mut done = parsed.and_then(|complete| {
+        if !complete {
+            let what = format!("Error at offset {pos} of {} bytes", buf.len());
+            vm.docref(E_WARNING, &what)
+        } else if pos < buf.len() {
+            let what = format!("Extra data starting at offset {pos} of {} bytes", buf.len());
+            vm.docref(E_WARNING, &what)
+        } else {
+            Ok(())
         }
-        Ok(None) => {
-            // Forbid later references to the slots of the failed part.
-            for s in d.borrow_mut().slots.iter_mut().skip(first_slot) {
-                *s = None;
-            }
-            vm.docref(
-                E_WARNING,
-                &format!("Error at offset {pos} of {} bytes", buf.len()),
-            )
-            .map(|()| None)
+    });
+    let value = if outermost {
+        let v = {
+            let mut d = d.borrow_mut();
+            d.forget_all();
+            d.roots.pop()
+        };
+        if complete {
+            v
+        } else {
+            // `zval_ptr_dtor(return_value)`.
+            v.inspect(crate::gc::possible_root);
+            run_destructors(vm, &mut done)?;
+            None
         }
-        Err(t) => {
-            for s in d.borrow_mut().slots.iter_mut().skip(first_slot) {
-                *s = None;
-            }
-            Err(t)
-        }
+    } else if complete {
+        d.borrow_mut().with(&at, |s| (**s).clone())
+    } else {
+        None
     };
     restore(&d);
-    // Unwrap cells nobody shares, in the result and in everything the
-    // delayed calls will see.
-    let mut value = match result {
-        Ok(Some(v)) => Some(v),
-        Ok(None) => None,
-        Err(t) => {
-            let _ = unser_destroy(vm, &d, outermost, false);
-            return Err(t);
-        }
-    };
-    let mut uw = Unwrapper::new(Some(&d));
-    if let Some(v) = value.as_mut() {
-        uw.value(php_runtime::Slot::from_mut(v));
+    if done.is_err() {
+        destroy_after_throw(vm, &d, outermost, &mut done)?;
+        value.inspect(crate::gc::possible_root);
+        return done.map(|()| Value::Bool(false));
     }
     if outermost {
-        uw.pending(&d);
         // `gc_check_possible_root()` of the outermost call's result, before
         // `PHP_VAR_UNSERIALIZE_DESTROY` runs the delayed calls.
         if let Some(v) = value.as_ref() {
-            crate::gc::root_live_value(v);
+            root_result(v);
         }
     }
-    unser_destroy(vm, &d, outermost, true)?;
+    if let Err(t) = unser_destroy(vm, &d, outermost, true) {
+        value.inspect(crate::gc::possible_root);
+        return Err(t);
+    }
     Ok(match value {
-        Some(v) => v.deref(),
+        Some(v) => unwrapped(v),
         None => Value::Bool(false),
     })
+}
+
+/// `gc_check_possible_root()` of a result: of a reference its value.
+fn root_result(v: &Value) {
+    crate::gc::root_live_value(&v.deref());
+}
+
+/// `zend_unwrap_reference()`: a reference that lives on is no possible root
+/// for it.
+fn unwrapped(v: Value) -> Value {
+    if !v.ty_in(php_runtime::tymask::REFERENCE) {
+        return v;
+    }
+    let inner = v.deref();
+    v.drop_nogc();
+    inner
 }
 
 impl Vm {
@@ -2688,11 +2958,6 @@ impl Vm {
             ABANDONED_UNSER.with(|u| u.borrow_mut().push(d));
             return Ok(());
         }
-        if outermost {
-            // What the delayed calls see is unwrapped first, as for
-            // `unserialize()`'s own outermost context.
-            Unwrapper::new(Some(&d)).pending(&d);
-        }
         unser_destroy(self, &d, outermost, run)
     }
 
@@ -2720,9 +2985,9 @@ impl Vm {
 
     /// `php_var_unserialize()` into a `var_tmp_var()` of the shared
     /// `var_hash`: like [`Vm::unserialize_nested`], but the value comes back
-    /// as its parse cell (a `Value::Reference`), not yet unwrapped, so `R:`
-    /// back-references in later values of the same context turn it, or a
-    /// cell inside it, into a true reference in place. The session decoders
+    /// in a cell (a `Value::Reference`) which the context holds too, so `R:`
+    /// back-references in later values of the same context share it, or make
+    /// a reference of what is inside it. The session decoders
     /// store it into `$_SESSION` as PHP stores the `IS_PTR` placeholder and
     /// finish with [`Vm::unwrap_unserialized_cells`] before ending the
     /// context (`php_session_normalize_vars()`).
@@ -2734,13 +2999,11 @@ impl Vm {
         unserialize_one(self, data, offset, false)
     }
 
-    /// Replaces the cells that only `values` (and the active context's
-    /// `var_hash`) hold by their values, recursively, as
-    /// [`Vm::unserialize_nested`] does for each of its results: a cell an
-    /// `R:` back-reference targeted stays a reference, shared by every
-    /// value holding it. `values` must hold every handle of a cell outside
-    /// the `var_hash` (moved in, not cloned), as the decision counts
-    /// handles; without an active context only lone cells are unwrapped.
+    /// Replaces the cells of [`Vm::unserialize_nested_cell`] that only
+    /// `values` (and the active context) hold by their values: a cell an `R:`
+    /// back-reference targeted stays a reference, shared by every value
+    /// holding it. `values` must hold every other handle of a cell (moved
+    /// in, not cloned), as the decision counts handles.
     pub fn unwrap_unserialized_cells(&mut self, values: &mut [Value]) {
         let active = if is_locked() {
             None
@@ -2750,17 +3013,20 @@ impl Vm {
                 u.1.clone().filter(|_| u.0 > 0)
             })
         };
-        let mut uw = Unwrapper::new(active.as_ref());
+        // (`dtors` of the context holds each cell too.)
+        let handles = if active.is_some() { 2 } else { 1 };
         for v in values {
-            uw.value(php_runtime::Slot::from_mut(v));
+            if let Some(r) = v.as_php_ref().filter(|r| r.refcount() <= handles) {
+                let inner = r.get();
+                without_root_recording(|| *v = inner);
+            }
         }
     }
 }
 
 /// `php_var_unserialize()` of one value of `data` at `offset` in the
-/// active context. With `unwrap`, the cells only the value holds are
-/// unwrapped and the result dereferenced; otherwise the parse cell itself
-/// is returned (see [`Vm::unserialize_nested_cell`]).
+/// active context. Without `unwrap` it comes in a cell (see
+/// [`Vm::unserialize_nested_cell`]).
 fn unserialize_one(
     vm: &mut Vm,
     data: &[u8],
@@ -2768,41 +3034,34 @@ fn unserialize_one(
     unwrap: bool,
 ) -> VmResult<Result<(Value, usize), usize>> {
     let (d, outermost) = unser_init(vm);
-    let first_slot = d.borrow().slots.len();
-    let mut u = Unserializer {
-        cur: Cursor { data, pos: offset },
-        d: d.clone(),
-    };
-    let parsed = u.value(vm, None);
+    let at = d.borrow_mut().place_for_result(false);
+    let first = d.borrow().values.len();
+    let mut u = Unserializer::new(data, offset, d.clone());
+    let parsed = u.value(vm, &at);
     if matches!(parsed, Err(Throw::Fatal)) {
         ABANDONED_UNSER.with(|u| u.borrow_mut().push(d));
         return Err(Throw::Fatal);
     }
     let pos = u.cur.pos;
-    let mut value = match parsed {
-        Ok(Some(v)) => Some(v),
-        Ok(None) => {
-            for s in d.borrow_mut().slots.iter_mut().skip(first_slot) {
-                *s = None;
-            }
+    let value = match u.finish(parsed).0 {
+        Ok(true) if unwrap => d.borrow_mut().with(&at, |s| s.deref()),
+        Ok(true) => {
+            let cell = d.borrow_mut().reference(&at);
+            cell.map(|(r, _)| Value::Reference(r))
+        }
+        Ok(false) => {
+            d.borrow_mut().forget(first);
             None
         }
         Err(t) => {
-            for s in d.borrow_mut().slots.iter_mut().skip(first_slot) {
-                *s = None;
-            }
-            let _ = unser_destroy(vm, &d, outermost, false);
-            return Err(t);
+            d.borrow_mut().forget(first);
+            let mut thrown = Err(t);
+            destroy_after_throw(vm, &d, outermost, &mut thrown)?;
+            return thrown.map(|()| Err(pos));
         }
     };
-    if unwrap {
-        if let Some(v) = value.as_mut() {
-            Unwrapper::new(Some(&d)).value(php_runtime::Slot::from_mut(v));
-        }
-    }
     unser_destroy(vm, &d, outermost, true)?;
     Ok(match value {
-        Some(v) if unwrap => Ok((v.deref(), pos)),
         Some(v) => Ok((v, pos)),
         None => Err(pos),
     })

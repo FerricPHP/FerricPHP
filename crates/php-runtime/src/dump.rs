@@ -43,6 +43,18 @@ pub fn unmangle_property_name(name: &[u8]) -> (Option<&[u8]>, &[u8]) {
     (Some(class), after)
 }
 
+/// What `zend_unmangle_property_name_ex` says (`E_NOTICE`) about a name that
+/// starts like a mangled one and is none.
+#[must_use]
+#[inline]
+pub fn broken_property_name(name: &[u8]) -> Option<&'static str> {
+    let [0, rest @ ..] = name else { return None };
+    if rest.len() < 2 || rest[0] == 0 {
+        return Some("Illegal member variable name");
+    }
+    (!rest[..rest.len() - 1].contains(&0)).then_some("Corrupt member variable name")
+}
+
 /// Bytes up to the first NUL (C-string semantics of `%s`).
 fn cstr(b: &[u8]) -> &[u8] {
     b.iter().position(|&c| c == 0).map_or(b, |p| &b[..p])
