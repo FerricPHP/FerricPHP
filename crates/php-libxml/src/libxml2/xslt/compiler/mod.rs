@@ -251,7 +251,17 @@ unsafe fn precompute_walk(
                 continue;
             }
             let foreign = (*cur).type_ == XML_ELEMENT_NODE as c_int && !is_xslt_namespace(cur);
-            let mark_ext = mark_ext && !(top_level && foreign);
+            if top_level && foreign && (*cur).ns.is_null() {
+                let name = std::ffi::CStr::from_ptr((*cur).name.cast()).to_string_lossy();
+                crate::libxml2::xslt::errors::transform_error_msg(
+                    ptr::null_mut(),
+                    style,
+                    cur,
+                    format!("Found a top-level element {name} with null namespace URI\n")
+                        .as_bytes(),
+                );
+                (*style).errors += 1;
+            }
             let content = content && !(top_level && foreign && !is_exslt_function(cur));
             // xsltParseStylesheetTop leaves the content of other
             // namespaces' top-level elements alone.
@@ -263,6 +273,7 @@ unsafe fn precompute_walk(
             // an extension prefix of the stylesheet is an extension
             // element, precomputed by xsltStylePreCompute.
             if mark_ext
+                && !top_level
                 && foreign
                 && !(*cur).ns.is_null()
                 && crate::libxml2::xslt::stylesheet::check_ext_prefix(
@@ -278,12 +289,18 @@ unsafe fn precompute_walk(
             {
                 crate::libxml2::abi::exports_xslt_compile::xsltStylePreCompute(style, cur);
             }
+            if mark_ext && !top_level && is_xslt_namespace(cur) && is_template_content(cur) {
+                crate::libxml2::abi::exports_xslt_compile::xsltStylePreCompute(style, cur);
+            }
             // xsltCallTemplateComp and xsltApplyTemplatesComp take the
             // QName attribute before anything else.
             if is_xslt_element(cur, "call-template") {
                 let _ = qname_property(style, cur, c"name", true);
             } else if is_xslt_element(cur, "apply-templates") {
                 let _ = qname_property(style, cur, c"mode", false);
+            }
+            if !top_level && is_template_content(cur) {
+                variable_comp(style, cur);
             }
             validate_one_select(style, cur);
             if is_xslt_element(cur, "sort") {
@@ -838,6 +855,77 @@ pub(crate) fn report_xpath_compile_error(message: &str) {
     }
 }
 
+
+/// The error of an expression that `compile_result` refused.
+pub(crate) fn report_xpath_parse_error(error: &crate::libxml2::xml::xpath::parser::ParseError) {
+    use crate::libxml2::abi::types::{
+        XPATH_INVALID_PREDICATE_ERROR, XPATH_RECURSION_LIMIT_EXCEEDED,
+    };
+    report_xpath_compile_error(if error.error_code == XPATH_RECURSION_LIMIT_EXCEEDED {
+        "Recursion limit exceeded"
+    } else if error.error_code == XPATH_INVALID_PREDICATE_ERROR {
+        "Invalid predicate"
+    } else {
+        "Invalid expression"
+    });
+}
+
+/// The checks of xsltVariableComp, xsltParamComp and xsltWithParamComp
+/// (preproc.c): a name that is a QName, and content or `select`, not both,
+/// which only a variable takes for an error.
+unsafe fn variable_comp(style: *mut _xsltStylesheet, inst: *mut _xmlNode) {
+    let (msg, error) = if is_xslt_element(inst, "variable") {
+        (
+            "XSLT-variable: There must be no child nodes, since the attribute 'select' was \
+             specified.\n",
+            true,
+        )
+    } else if is_xslt_element(inst, "param") {
+        (
+            "XSLT-param: The content should be empty since the attribute 'select' is present.\n",
+            false,
+        )
+    } else if is_xslt_element(inst, "with-param") {
+        (
+            "XSLT-with-param: The content should be empty since the attribute select is \
+             present.\n",
+            false,
+        )
+    } else {
+        return;
+    };
+    let _ = qname_property(style, inst, c"name", true);
+    let select = get_prop(inst, c"select".as_ptr().cast());
+    if select.is_null() {
+        return;
+    }
+    libc::free(select.cast());
+    if (*inst).children.is_null() {
+        return;
+    }
+    crate::libxml2::xslt::errors::transform_error_msg(ptr::null_mut(), style, inst, msg.as_bytes());
+    if error {
+        (*style).errors += 1;
+    }
+}
+
+/// Whether `node` is below a top-level element whose content
+/// xsltParseTemplateContent compiles, or no top-level element at all (the
+/// content of a stylesheet that is one literal result element).
+unsafe fn is_template_content(node: *mut _xmlNode) -> bool {
+    let mut top = node;
+    while !(*top).parent.is_null() {
+        let parent = (*top).parent;
+        if is_xslt_element(parent, "stylesheet") || is_xslt_element(parent, "transform") {
+            return is_xslt_element(top, "template")
+                || is_xslt_element(top, "variable")
+                || is_xslt_element(top, "param")
+                || is_exslt_function(top);
+        }
+        top = parent;
+    }
+    true
+}
 
 /// Resolve an `xsl:include`/`xsl:import` href against the stylesheet
 /// document's base URI (upstream imports.c xsltParseStylesheetImport /

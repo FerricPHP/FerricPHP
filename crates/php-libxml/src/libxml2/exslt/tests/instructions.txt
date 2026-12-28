@@ -1,0 +1,439 @@
+<xsl:template match='/'><HTML><br/></HTML></xsl:template>
+  = <HTML><br></HTML>
+<xsl:template match='/'><html><br/></html></xsl:template>
+  = <html><br></html>
+<xsl:template match='/'><Html><br/></Html></xsl:template>
+  = <Html><br></Html>
+<xsl:template match='/'><p><br/></p></xsl:template>
+  = <p><br/></p>
+<xsl:template match='/'><html xmlns='http://www.w3.org/1999/xhtml'><br/></html></xsl:template>
+  = <html xmlns="http://www.w3.org/1999/xhtml"><br/></html>
+<xsl:template match='/'>text<html/></xsl:template>
+  = text<html/>
+<xsl:template match='/'>  <xsl:text> </xsl:text><html/></xsl:template>
+  = <html></html>
+<xsl:template match='/'><xsl:comment>c</xsl:comment><html/></xsl:template>
+  = <!--c--><html></html>
+<xsl:template match='/'>just text &lt;</xsl:template>
+  = just text &lt;
+<xsl:template match='/'><a/><b/></xsl:template>
+  = <a/><b/>
+<xsl:template match='/'><xsl:text disable-output-escaping='yes'>&lt;b&gt;</xsl:text><a/></xsl:template>
+  = <b><a/>
+<xsl:template match='/'><o>1<xsl:message >m</xsl:message>2</o></xsl:template>
+  = <o>12</o>
+    ! m
+<xsl:template match='/'><o>1<xsl:message terminate='yes'>m</xsl:message>2</o></xsl:template>
+  = false
+    ! m
+<xsl:template match='/'><o>1<xsl:message terminate='no'>m</xsl:message>2</o></xsl:template>
+  = <o>12</o>
+    ! m
+<xsl:template match='/'><o>1<xsl:message terminate='maybe'>m</xsl:message>2</o></xsl:template>
+  = false
+    ! xsl:message : terminate expecting 'yes' or 'no'
+    ! m
+<xsl:template match='/'><o>1<xsl:message ><b>m</b></xsl:message>2</o></xsl:template>
+  = <o>12</o>
+    ! m
+<xsl:template match='/'><o>1<xsl:message terminate='yes'><b>m</b></xsl:message>2</o></xsl:template>
+  = false
+    ! m
+<xsl:template match='/'><o>1<xsl:message terminate='no'><b>m</b></xsl:message>2</o></xsl:template>
+  = <o>12</o>
+    ! m
+<xsl:template match='/'><o>1<xsl:message terminate='maybe'><b>m</b></xsl:message>2</o></xsl:template>
+  = false
+    ! xsl:message : terminate expecting 'yes' or 'no'
+    ! m
+<xsl:template match='/'><o>1<xsl:message ><xsl:value-of select='//v[1]'/></xsl:message>2</o></xsl:template>
+  = <o>12</o>
+    ! 3
+<xsl:template match='/'><o>1<xsl:message terminate='yes'><xsl:value-of select='//v[1]'/></xsl:message>2</o></xsl:template>
+  = false
+    ! 3
+<xsl:template match='/'><o>1<xsl:message terminate='no'><xsl:value-of select='//v[1]'/></xsl:message>2</o></xsl:template>
+  = <o>12</o>
+    ! 3
+<xsl:template match='/'><o>1<xsl:message terminate='maybe'><xsl:value-of select='//v[1]'/></xsl:message>2</o></xsl:template>
+  = false
+    ! xsl:message : terminate expecting 'yes' or 'no'
+    ! 3
+<xsl:template match='/'><o>1<xsl:message ></xsl:message>2</o></xsl:template>
+  = <o>12</o>
+<xsl:template match='/'><o>1<xsl:message terminate='yes'></xsl:message>2</o></xsl:template>
+  = false
+<xsl:template match='/'><o>1<xsl:message terminate='no'></xsl:message>2</o></xsl:template>
+  = <o>12</o>
+<xsl:template match='/'><o>1<xsl:message terminate='maybe'></xsl:message>2</o></xsl:template>
+  = false
+    ! xsl:message : terminate expecting 'yes' or 'no'
+<xsl:template match='/'><o>1<xsl:message >a\nb</xsl:message>2</o></xsl:template>
+  = <o>12</o>
+    ! a\nb
+<xsl:template match='/'><o>1<xsl:message terminate='yes'>a\nb</xsl:message>2</o></xsl:template>
+  = false
+    ! a\nb
+<xsl:template match='/'><o>1<xsl:message terminate='no'>a\nb</xsl:message>2</o></xsl:template>
+  = <o>12</o>
+    ! a\nb
+<xsl:template match='/'><o>1<xsl:message terminate='maybe'>a\nb</xsl:message>2</o></xsl:template>
+  = false
+    ! xsl:message : terminate expecting 'yes' or 'no'
+    ! a\nb
+<xsl:template match='/'><o>1<xsl:message >é&amp;&lt;</xsl:message>2</o></xsl:template>
+  = <o>12</o>
+    ! é&<
+<xsl:template match='/'><o>1<xsl:message terminate='yes'>é&amp;&lt;</xsl:message>2</o></xsl:template>
+  = false
+    ! é&<
+<xsl:template match='/'><o>1<xsl:message terminate='no'>é&amp;&lt;</xsl:message>2</o></xsl:template>
+  = <o>12</o>
+    ! é&<
+<xsl:template match='/'><o>1<xsl:message terminate='maybe'>é&amp;&lt;</xsl:message>2</o></xsl:template>
+  = false
+    ! xsl:message : terminate expecting 'yes' or 'no'
+    ! é&<
+<xsl:template match='/'><o>1<xsl:message ><a b='1'>x</a>y</xsl:message>2</o></xsl:template>
+  = <o>12</o>
+    ! xy
+<xsl:template match='/'><o>1<xsl:message terminate='yes'><a b='1'>x</a>y</xsl:message>2</o></xsl:template>
+  = false
+    ! xy
+<xsl:template match='/'><o>1<xsl:message terminate='no'><a b='1'>x</a>y</xsl:message>2</o></xsl:template>
+  = <o>12</o>
+    ! xy
+<xsl:template match='/'><o>1<xsl:message terminate='maybe'><a b='1'>x</a>y</xsl:message>2</o></xsl:template>
+  = false
+    ! xsl:message : terminate expecting 'yes' or 'no'
+    ! xy
+<xsl:template match='/'><o><xsl:when test="1"/></o></xsl:template>
+  = no stylesheet
+    ! element when is not allowed within that context
+<xsl:template match='/'><o><xsl:otherwise/></o></xsl:template>
+  = no stylesheet
+    ! element otherwise is not allowed within that context
+<xsl:template match='/'><o><xsl:choose/></o></xsl:template>
+  = false
+    ! xsl:choose: The instruction has no content.
+<xsl:template match='/'><o><xsl:choose><xsl:when/></xsl:choose></o></xsl:template>
+  = no stylesheet
+    ! xsl:when : test is not defined
+<xsl:template match='/'><o><xsl:choose><xsl:otherwise/><xsl:when test="1"/></xsl:choose></o></xsl:template>
+  = false
+    ! xsl:choose: xsl:when expected first
+<xsl:template match='/'><o><xsl:choose>x</xsl:choose></o></xsl:template>
+  = false
+    ! xsl:choose: xsl:when expected first
+<xsl:template match='/'><o><xsl:choose><xsl:when test="0">a</xsl:when><xsl:otherwise>b</xsl:otherwise></xsl:choose></o></xsl:template>
+  = <o>b</o>
+<xsl:template match='/'><o><xsl:if/></o></xsl:template>
+  = no stylesheet
+    ! xsl:if : test is not defined
+<xsl:template match='/'><o><xsl:if test="("/></o></xsl:template>
+  = no stylesheet
+    ! Invalid expression
+    ! xsl:if : could not compile test expression '('
+<xsl:template match='/'><o><xsl:with-param name="x"/></o></xsl:template>
+  = no stylesheet
+    ! element with-param is not allowed within that context
+<xsl:template match='/'><o><xsl:template match="x"/></o></xsl:template>
+  = no stylesheet
+    ! element template only allowed as child of stylesheet
+<xsl:template match='/'><o><xsl:key name="k" match="v" use="."/></o></xsl:template>
+  = no stylesheet
+    ! element key only allowed as child of stylesheet
+<xsl:template match='/'><o><xsl:import href="x"/></o></xsl:template>
+  = no stylesheet
+    ! element import only allowed as child of stylesheet
+<xsl:template match='/'><o><xsl:stylesheet/></o></xsl:template>
+  = no stylesheet
+    ! element stylesheet only allowed only as root element
+<xsl:template match='/'><o><xsl:call-template/></o></xsl:template>
+  = no stylesheet
+    ! The attribute 'name' is missing.
+<xsl:template match='/'><o><xsl:call-template name="nosuch"/></o></xsl:template>
+  = false
+    ! The called template 'nosuch' was not found.
+<xsl:template match='/'><o><xsl:call-template name="zz:x"/></o></xsl:template>
+  = no stylesheet
+    ! No namespace bound to prefix 'zz'.
+<xsl:template match='/'><o><xsl:value-of/></o></xsl:template>
+  = no stylesheet
+    ! xsl:value-of : select is missing
+<xsl:template match='/'><o><xsl:copy-of/></o></xsl:template>
+  = no stylesheet
+    ! xsl:copy-of : select is missing
+<xsl:template match='/'><o><xsl:for-each/></o></xsl:template>
+  = no stylesheet
+    ! xsl:for-each : select is missing
+<xsl:template match='/'><o><xsl:for-each select="1"/></o></xsl:template>
+  = false
+    ! The 'select' expression does not evaluate to a node set.
+<xsl:template match='/'><o><xsl:for-each select="("/></o></xsl:template>
+  = no stylesheet
+    ! Invalid expression
+    ! xsl:for-each : could not compile select expression '('
+<xsl:template match='/'><o><xsl:apply-templates select="1"/></o></xsl:template>
+  = false
+    ! The 'select' expression did not evaluate to a node set.
+<xsl:template match='/'><o><xsl:apply-templates mode="zz:x"/></o></xsl:template>
+  = no stylesheet
+    ! No namespace bound to prefix 'zz'.
+<xsl:template match='/'><o><xsl:element/></o></xsl:template>
+  = no stylesheet
+    ! xsl:element: The attribute 'name' is missing.
+<xsl:template match='/'><o><xsl:element name="1"/></o></xsl:template>
+  = no stylesheet
+    ! xsl:element: The value '1' of the attribute 'name' is not a valid QName.
+<xsl:template match='/'><o><xsl:element name="zz:x"/></o></xsl:template>
+  = no stylesheet
+    ! xsl:element: The prefixed QName 'zz:x' has no namespace binding in scope in the stylesheet; this is an error, since the namespace was not specified by the instruction itself.
+<xsl:template match='/'><o><xsl:element name="{//v}"/></o></xsl:template>
+  = false
+    ! xsl:element: The effective name '3' is not a valid QName.
+<xsl:template match='/'><o><xsl:element name="x" namespace="{//s}"/></o></xsl:template>
+  = <o><x xmlns="b"/></o>
+<xsl:template match='/'><o><xsl:attribute/></o></xsl:template>
+  = no stylesheet
+    ! XSLT-attribute: The attribute 'name' is missing.
+<xsl:template match='/'><o><xsl:attribute name="1">x</xsl:attribute></o></xsl:template>
+  = no stylesheet
+    ! xsl:attribute: The value '1' of the attribute 'name' is not a valid QName.
+<xsl:template match='/'><o><xsl:attribute name="xmlns">x</xsl:attribute></o></xsl:template>
+  = no stylesheet
+    ! xsl:attribute: The attribute name 'xmlns' is not allowed.
+<xsl:template match='/'><o>x<xsl:attribute name="a">x</xsl:attribute></o></xsl:template>
+  = false
+    ! xsl:attribute: Cannot add attributes to an element if children have been already added to the element.
+<xsl:template match='/'><o><xsl:attribute name="a"><b/>x</xsl:attribute></o></xsl:template>
+  = <o a="x"/>
+<xsl:template match='/'><o><xsl:attribute name="zz:a">x</xsl:attribute></o></xsl:template>
+  = no stylesheet
+    ! xsl:attribute: The prefixed QName 'zz:a' has no namespace binding in scope in the stylesheet; this is an error, since the namespace was not specified by the instruction itself.
+<xsl:template match='/'><o><xsl:attribute name="q:a" namespace="u">x</xsl:attribute></o></xsl:template>
+  = <o xmlns:q="u" q:a="x"/>
+<xsl:template match='/'><o><xsl:processing-instruction/></o></xsl:template>
+  = <o/>
+<xsl:template match='/'><o><xsl:processing-instruction name="xml">x</xsl:processing-instruction></o></xsl:template>
+  = <o><?xml x?></o>
+<xsl:template match='/'><o><xsl:processing-instruction name="p">x?&gt;y</xsl:processing-instruction></o></xsl:template>
+  = false
+    ! xsl:processing-instruction: '?>' not allowed within PI content
+<xsl:template match='/'><o><xsl:comment>a--b-</xsl:comment></o></xsl:template>
+  = false
+    ! xsl:comment : '--' or ending '-' not allowed in comment
+<xsl:template match='/'><o><xsl:text><b/></xsl:text></o></xsl:template>
+  = no stylesheet
+    ! xsltParseTemplateContent: xslt:text content problem
+<xsl:template match='/'><o><xsl:text>a<!--c-->b</xsl:text></o></xsl:template>
+  = <o>ab</o>
+<xsl:template match='/'><o><xsl:variable/></o></xsl:template>
+  = no stylesheet
+    ! The attribute 'name' is missing.
+<xsl:template match='/'><o><xsl:variable name="1" select="1"/></o></xsl:template>
+  = no stylesheet
+    ! The value '1' of the attribute 'name' is not a valid QName.
+<xsl:template match='/'><o><xsl:variable name="x" select="1">y</xsl:variable></o></xsl:template>
+  = no stylesheet
+    ! XSLT-variable: There must be no child nodes, since the attribute 'select' was specified.
+<xsl:template match='/'><o><xsl:variable name="x" select="1"/><xsl:variable name="x" select="2"/></o></xsl:template>
+  = false
+    ! XSLT-variable: Redefinition of variable 'x'.
+<xsl:template match='/'><o><xsl:copy use-attribute-sets="nosuch"/></o></xsl:template>
+  = <o/>
+<xsl:template match='/'><o><b xsl:use-attribute-sets="nosuch"/></o></xsl:template>
+  = <o><b/></o>
+<xsl:template match='/'><o><b xsl:nosuch="1"/></o></xsl:template>
+  = <o><b/></o>
+<xsl:template match='/'><o><b a="{{}}"/></o></xsl:template>
+  = <o><b a="{}"/></o>
+<xsl:template match='/'><o><xsl:apply-imports/></o></xsl:template>
+  = <o>310-2102.5babx121x1e400P1DPT12H-P2DP1M</o>
+<xsl:template match='/'><o><xsl:value-of select="generate-id(1)"/></o></xsl:template>
+  = false
+    ! generate-id() : invalid arg expecting a node-set
+    ! XPath evaluation returned no result.
+<xsl:template match='/'><o><xsl:value-of select="unparsed-entity-uri('x')"/></o></xsl:template>
+  = <o/>
+<xsl:template match='/'><o><xsl:value-of select="current()/r/v"/></o></xsl:template>
+  = <o>3</o>
+<xsl:template match='/'><o><xsl:value-of select="key('nosuch', 1)"/></o></xsl:template>
+  = <o/>
+<xsl:template match='/'><o><xsl:value-of select="key(1)"/></o></xsl:template>
+  = false
+    ! key() : expects two arguments
+    ! XPath evaluation returned no result.
+<xsl:template match='/'><o><xsl:value-of select="document(1, 2, 3)"/></o></xsl:template>
+  = false
+    ! document() : invalid number of args 3
+    ! XPath evaluation returned no result.
+<xsl:template match='/'><o><xsl:value-of select="element-available(1, 2)"/></o></xsl:template>
+  = false
+    ! element-available() : expects one string arg
+    ! XPath evaluation returned no result.
+<xsl:template match='/'><o><xsl:value-of select="function-available('zz:x')"/></o></xsl:template>
+  = false
+    ! function-available() : prefix zz is not bound
+<xsl:key name='k' match='v' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 10))"/></o></xsl:template>
+  = <o>2</o>
+<xsl:key name='k' match='v' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', //v))"/></o></xsl:template>
+  = <o>5</o>
+<xsl:key name='k' match='v' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 1))"/></o></xsl:template>
+  = <o>0</o>
+<xsl:key name='k' match='v' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 'a'))"/></o></xsl:template>
+  = <o>0</o>
+<xsl:key name='k' match='v' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('my:k', 1))"/></o></xsl:template>
+  = <o>0</o>
+<xsl:key name='k' match='v'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 10))"/></o></xsl:template>
+  = no stylesheet
+    ! xsl:key : error missing use
+<xsl:key name='k' match='v'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', //v))"/></o></xsl:template>
+  = no stylesheet
+    ! xsl:key : error missing use
+<xsl:key name='k' match='v'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 1))"/></o></xsl:template>
+  = no stylesheet
+    ! xsl:key : error missing use
+<xsl:key name='k' match='v'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 'a'))"/></o></xsl:template>
+  = no stylesheet
+    ! xsl:key : error missing use
+<xsl:key name='k' match='v'/><xsl:template match='/'><o><xsl:value-of select="count(key('my:k', 1))"/></o></xsl:template>
+  = no stylesheet
+    ! xsl:key : error missing use
+<xsl:key name='k' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 10))"/></o></xsl:template>
+  = no stylesheet
+    ! xsl:key : error missing match
+<xsl:key name='k' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', //v))"/></o></xsl:template>
+  = no stylesheet
+    ! xsl:key : error missing match
+<xsl:key name='k' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 1))"/></o></xsl:template>
+  = no stylesheet
+    ! xsl:key : error missing match
+<xsl:key name='k' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 'a'))"/></o></xsl:template>
+  = no stylesheet
+    ! xsl:key : error missing match
+<xsl:key name='k' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('my:k', 1))"/></o></xsl:template>
+  = no stylesheet
+    ! xsl:key : error missing match
+<xsl:key name='k' match='(' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 10))"/></o></xsl:template>
+  = no stylesheet
+    ! Invalid expression
+    ! xsl:key : 'match' pattern compilation failed '//('
+<xsl:key name='k' match='(' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', //v))"/></o></xsl:template>
+  = no stylesheet
+    ! Invalid expression
+    ! xsl:key : 'match' pattern compilation failed '//('
+<xsl:key name='k' match='(' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 1))"/></o></xsl:template>
+  = no stylesheet
+    ! Invalid expression
+    ! xsl:key : 'match' pattern compilation failed '//('
+<xsl:key name='k' match='(' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 'a'))"/></o></xsl:template>
+  = no stylesheet
+    ! Invalid expression
+    ! xsl:key : 'match' pattern compilation failed '//('
+<xsl:key name='k' match='(' use='.'/><xsl:template match='/'><o><xsl:value-of select="count(key('my:k', 1))"/></o></xsl:template>
+  = no stylesheet
+    ! Invalid expression
+    ! xsl:key : 'match' pattern compilation failed '//('
+<xsl:key name='k' match='v' use='('/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 10))"/></o></xsl:template>
+  = no stylesheet
+    ! Invalid expression
+    ! xsl:key : 'use' expression compilation failed '('
+<xsl:key name='k' match='v' use='('/><xsl:template match='/'><o><xsl:value-of select="count(key('k', //v))"/></o></xsl:template>
+  = no stylesheet
+    ! Invalid expression
+    ! xsl:key : 'use' expression compilation failed '('
+<xsl:key name='k' match='v' use='('/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 1))"/></o></xsl:template>
+  = no stylesheet
+    ! Invalid expression
+    ! xsl:key : 'use' expression compilation failed '('
+<xsl:key name='k' match='v' use='('/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 'a'))"/></o></xsl:template>
+  = no stylesheet
+    ! Invalid expression
+    ! xsl:key : 'use' expression compilation failed '('
+<xsl:key name='k' match='v' use='('/><xsl:template match='/'><o><xsl:value-of select="count(key('my:k', 1))"/></o></xsl:template>
+  = no stylesheet
+    ! Invalid expression
+    ! xsl:key : 'use' expression compilation failed '('
+<xsl:key name='k' match='v|s' use='string-length(.)'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 10))"/></o></xsl:template>
+  = <o>0</o>
+<xsl:key name='k' match='v|s' use='string-length(.)'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', //v))"/></o></xsl:template>
+  = <o>1</o>
+<xsl:key name='k' match='v|s' use='string-length(.)'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 1))"/></o></xsl:template>
+  = <o>4</o>
+<xsl:key name='k' match='v|s' use='string-length(.)'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 'a'))"/></o></xsl:template>
+  = <o>0</o>
+<xsl:key name='k' match='v|s' use='string-length(.)'/><xsl:template match='/'><o><xsl:value-of select="count(key('my:k', 1))"/></o></xsl:template>
+  = <o>0</o>
+<xsl:key name='k' match='v' use='../s'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 10))"/></o></xsl:template>
+  = <o>0</o>
+<xsl:key name='k' match='v' use='../s'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', //v))"/></o></xsl:template>
+  = <o>0</o>
+<xsl:key name='k' match='v' use='../s'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 1))"/></o></xsl:template>
+  = <o>0</o>
+<xsl:key name='k' match='v' use='../s'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 'a'))"/></o></xsl:template>
+  = <o>5</o>
+<xsl:key name='k' match='v' use='../s'/><xsl:template match='/'><o><xsl:value-of select="count(key('my:k', 1))"/></o></xsl:template>
+  = <o>0</o>
+<xsl:key name='k' match='/r/v[2]' use='1'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 10))"/></o></xsl:template>
+  = <o>0</o>
+<xsl:key name='k' match='/r/v[2]' use='1'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', //v))"/></o></xsl:template>
+  = <o>0</o>
+<xsl:key name='k' match='/r/v[2]' use='1'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 1))"/></o></xsl:template>
+  = <o>1</o>
+<xsl:key name='k' match='/r/v[2]' use='1'/><xsl:template match='/'><o><xsl:value-of select="count(key('k', 'a'))"/></o></xsl:template>
+  = <o>0</o>
+<xsl:key name='k' match='/r/v[2]' use='1'/><xsl:template match='/'><o><xsl:value-of select="count(key('my:k', 1))"/></o></xsl:template>
+  = <o>0</o>
+<xsl:strip-space elements='*'/><xsl:template match='/'><o>1</o></xsl:template>
+  = <o>1</o>
+<xsl:preserve-space elements='x'/><xsl:template match='/'><o>1</o></xsl:template>
+  = <o>1</o>
+<xsl:strip-space elements='x'/><xsl:preserve-space elements='x'/><xsl:template match='/'><o>1</o></xsl:template>
+  = <o>1</o>
+<xsl:template/><xsl:template match='/'><o>1</o></xsl:template>
+  = no stylesheet
+    ! xsl:template: need to specify match or name attribute
+<xsl:template match='v' priority='x'/><xsl:template match='/'><o>1</o></xsl:template>
+  = <o>1</o>
+<xsl:template name='1'/><xsl:template match='/'><o>1</o></xsl:template>
+  = no stylesheet
+    ! xsl:template : error invalid name '1'
+<xsl:template name='a'/><xsl:template name='a'/><xsl:template match='/'><o>1</o></xsl:template>
+  = no stylesheet
+    ! xsl:template: error duplicate name 'a'
+<xsl:template match='v' mode='1'/><xsl:template match='/'><o>1</o></xsl:template>
+  = <o>1</o>
+<xsl:nosuch/><xsl:template match='/'><o>1</o></xsl:template>
+  = no stylesheet
+    ! xsltParseStylesheetTop: unknown nosuch element
+<xsl:value-of select='1'/><xsl:template match='/'><o>1</o></xsl:template>
+  = no stylesheet
+    ! xsltParseStylesheetTop: unknown value-of element
+text<xsl:template match='/'><o>1</o></xsl:template>
+  = no stylesheet
+    ! Invalid expression
+    ! XSLT-variable: Failed to compile the XPath expression 'text<xsl:template match='/'><o>1</o></xsl:template>'.
+<x/><xsl:template match='/'><o>1</o></xsl:template>
+  = no stylesheet
+    ! Found a top-level element x with null namespace URI
+<my:x/><xsl:template match='/'><o>1</o></xsl:template>
+  = <o>1</o>
+<xsl:variable name='x' select='1'/><xsl:variable name='x' select='2'/><xsl:template match='/'><o>1</o></xsl:template>
+  = no stylesheet
+    ! redefinition of global variable x
+<xsl:namespace-alias stylesheet-prefix='zz' result-prefix='my'/><xsl:template match='/'><o>1</o></xsl:template>
+  = <o>1</o>
+    ! namespace-alias: prefix zz not bound to any namespace
+<xsl:namespace-alias/><xsl:template match='/'><o>1</o></xsl:template>
+  = <o>1</o>
+    ! namespace-alias: stylesheet-prefix attribute missing
+<xsl:attribute-set/><xsl:template match='/'><o>1</o></xsl:template>
+  = <o>1</o>
+    ! xsl:attribute-set : name is missing
+<xsl:attribute-set name='a'><xsl:value-of select='1'/></xsl:attribute-set><xsl:template match='/'><o>1</o></xsl:template>
+  = <o>1</o>
+    ! xsl:attribute-set : unexpected child xsl:value-of
+<xsl:attribute-set name='a' use-attribute-sets='a'/><xsl:template match='/'><o>1</o></xsl:template>
+  = no stylesheet
+    ! xsl:attribute-set : use-attribute-sets recursion detected on a

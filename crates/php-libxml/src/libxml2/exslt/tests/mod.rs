@@ -164,3 +164,9 @@ fn crypto_as_php85() {
 fn documents_as_php85() {
     check(include_str!("documents.txt"));
 }
+
+/// What libxslt says of instructions that are wrong or in the wrong place.
+#[test]
+fn instructions_as_php85() {
+    check(include_str!("instructions.txt"));
+}
