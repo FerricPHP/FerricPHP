@@ -812,6 +812,13 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
             }
             answer(&conn.kept("threads").unwrap_or(0).to_string())
         }
+        "wal_autocheckpoint" => {
+            // The engine gets it too, and doesn't tell it.
+            if let Some(n) = number {
+                conn.keep("wal_autocheckpoint", u32::try_from(n).map_or(0, i64::from));
+            }
+            None
+        }
         "cache_size" if main => match number {
             // The engine gets it too, and takes at least 200 pages.
             Some(n) => {
