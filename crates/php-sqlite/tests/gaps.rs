@@ -156,4 +156,7 @@ gaps! {
     vacuum_empty,
     unknown_database,
     pragma_encoding,
+
+    // A file that can't grow.
+    io_errors,
 }
