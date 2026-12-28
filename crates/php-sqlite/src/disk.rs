@@ -297,6 +297,14 @@ pub(crate) struct FileState {
     /// The database in such pages, if it can't be made when the file is closed.
     next_image: Mutex<Option<NextImage>>,
     db: Mutex<Option<Weak<dyn File>>>,
+    /// Its own descriptor of the file ([`data_of`]).
+    data: Mutex<Option<Weak<std::fs::File>>>,
+    /// The file of its log, and whether something was left in it after a commit.
+    log: Mutex<Option<Weak<LogFile>>>,
+    log_left: AtomicBool,
+    /// How often somebody else's change was found: a connection that has seen
+    /// fewer has pages from before it.
+    changes: AtomicU32,
 }
 
 impl std::fmt::Debug for FileState {
@@ -430,6 +438,9 @@ impl FileState {
         if header.len() < 100 || !header.starts_with(DB_MAGIC) {
             return Ok(());
         }
+        if version_of(&header) != *lock(&self.version) {
+            self.found_change();
+        }
         let counter = number(&header, 24).wrapping_add(1);
         write_at(&*db, 24, counter.to_be_bytes().to_vec())?;
         *lock(&self.counter) = Some(counter);
@@ -440,6 +451,65 @@ impl FileState {
 
     fn file(&self) -> Option<Arc<dyn File>> {
         lock(&self.db).as_ref().and_then(Weak::upgrade)
+    }
+
+    /// Whether the file has another version than this process knows: somebody
+    /// else wrote to it. Not in WAL mode, where the log says that.
+    pub fn changed(&self) -> bool {
+        !self.wal.load(Ordering::Relaxed)
+            && self
+                .version_now()
+                .is_some_and(|now| now != *lock(&self.version))
+    }
+
+    /// [`version_of`] the file as it is. Each run of a statement asks for it, so
+    /// it goes past the engine's files where there is a descriptor for that.
+    fn version_now(&self) -> Option<[u8; 16]> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            let data = lock(&self.data).as_ref().and_then(Weak::upgrade);
+            if let Some(data) = data {
+                let mut now = [0; 16];
+                let whole = data.read_at(&mut now, 24).ok()? == now.len();
+                return Some(if whole { now } else { [0; 16] });
+            }
+        }
+        let header = read_at(&*self.file()?, 0, 40).ok()?;
+        Some(version_of(&header))
+    }
+
+    pub fn log_is_left(&self) -> bool {
+        self.log_left.load(Ordering::Relaxed)
+    }
+
+    pub fn leave_log(&self, left: bool) {
+        self.log_left.store(left, Ordering::Relaxed);
+    }
+
+    /// Empties the file of the log, all of whose frames are in the database file,
+    /// and which the engine is about to begin anew: the caller has its write
+    /// lock. Answers whether it is empty. It isn't touched while `SQLite` has it
+    /// open, whose index of the log would point to nothing.
+    pub fn cut_log(&self) -> tc::Result<bool> {
+        let Some(log) = lock(&self.log).as_ref().and_then(Weak::upgrade) else {
+            return Ok(false);
+        };
+        let path = log.path.strip_suffix("-wal").unwrap_or(&log.path);
+        if Path::new(&format!("{path}-shm")).exists() {
+            return Ok(false);
+        }
+        finished(&log.truncate(0, Completion::new_trunc(|_| {}))?)?;
+        Ok(true)
+    }
+
+    /// How often somebody else's change was found ([`Self::replaced`]).
+    pub fn changes(&self) -> u32 {
+        self.changes.load(Ordering::Relaxed)
+    }
+
+    fn found_change(&self) {
+        self.changes.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Whether something else than the engine wrote to the file since this
@@ -473,6 +543,7 @@ impl FileState {
         let cookie = number(&known, 40).wrapping_add(1);
         self.cookie.store(cookie, Ordering::Relaxed);
         *lock(&self.version) = version_of(&now);
+        self.found_change();
         Ok(true)
     }
 
@@ -580,7 +651,10 @@ impl FileState {
             return Ok(());
         }
         let header = read_at(&**file, 0, 100)?;
-        *lock(&self.version) = version_of(&header);
+        let known = std::mem::replace(&mut *lock(&self.version), version_of(&header));
+        if known != version_of(&header) {
+            self.found_change();
+        }
         let map = PointerMap::of(&header, file.size()?);
         if map.is_some() && has_log(Path::new(path)) {
             // The log may hold another first page ([`needs_recovery`]).
@@ -588,6 +662,18 @@ impl FileState {
         }
         self.mapped.store(map.is_some(), Ordering::Relaxed);
         *lock(&self.map) = map;
+        Ok(())
+    }
+
+    /// Takes note of the database file the engine opened only to read it, unless
+    /// it has it open to write too.
+    fn opened_to_read(&self, file: &Arc<dyn File>) -> tc::Result<()> {
+        if self.file().is_none() {
+            *lock(&self.db) = Some(Arc::downgrade(file));
+            let header = read_at(&**file, 0, 100)?;
+            *lock(&self.version) = version_of(&header);
+            self.note(&header);
+        }
         Ok(())
     }
 
@@ -1472,6 +1558,7 @@ impl IO for DiskIo {
                 changed: AtomicBool::new(false),
                 fresh: AtomicBool::new(false),
                 frames: AtomicBool::new(false),
+                header: Mutex::default(),
             };
             if Path::new(path).exists() {
                 log.file()?;
@@ -1479,7 +1566,9 @@ impl IO for DiskIo {
                 // What another process left in it may not be synced.
                 log.changed.store(true, Ordering::Release);
             }
-            return Ok(Arc::new(log));
+            let log = Arc::new(log);
+            *lock(&self.state.log) = Some(Arc::downgrade(&log));
+            return Ok(log);
         }
         let inner = self.inner.open_file(path, flags, direct)?;
         if path != self.path {
@@ -1495,14 +1584,20 @@ impl IO for DiskIo {
             // It cannot be rolled back, and is not to be read without.
             return match hot_journal(Path::new(path)) {
                 Some(_) => Err(LimboError::ReadOnly),
-                None => Ok(Arc::new(RawTextFile::new(inner))),
+                None => {
+                    let file: Arc<dyn File> = Arc::new(RawTextFile::new(inner));
+                    self.state.opened_to_read(&file)?;
+                    Ok(file)
+                }
             };
         }
         self.state
             .opened(&inner, path, !flags.contains(OpenFlags::NoLock))?;
+        let data = data_of(path).map(Arc::new);
+        *lock(&self.state.data) = data.as_ref().map(Arc::downgrade);
         Ok(Arc::new(DbFile {
             inner,
-            data: data_of(path),
+            data,
             state: Arc::clone(&self.state),
             changed: AtomicBool::new(false),
         }))
@@ -1807,7 +1902,7 @@ impl File for RawTextFile {
 /// The database file.
 struct DbFile {
     inner: Arc<dyn File>,
-    data: Option<std::fs::File>,
+    data: Option<Arc<std::fs::File>>,
     state: Arc<FileState>,
     /// Whether it was written to since it was last synced.
     changed: AtomicBool,
@@ -1914,7 +2009,7 @@ impl File for DbFile {
             c.complete(0);
             return Ok(c);
         }
-        sync_changed(&*self.inner, self.data.as_ref(), &self.changed, c, kind)
+        sync_changed(&*self.inner, self.data.as_deref(), &self.changed, c, kind)
     }
 
     fn size(&self) -> tc::Result<u64> {
@@ -1994,6 +2089,10 @@ struct LogFile {
     fresh: AtomicBool,
     /// Whether it had more than its header since it was made.
     frames: AtomicBool,
+    /// The header of an empty log, until there is a frame: the engine writes it
+    /// also when it has nothing to commit, and `SQLite` takes a log that isn't
+    /// empty for WAL mode.
+    header: Mutex<Option<Arc<Buffer>>>,
 }
 
 impl LogFile {
@@ -2063,6 +2162,12 @@ impl LogFile {
         }
         if pos >= LOG_HEADER {
             self.frames.store(true, Ordering::Release);
+            // Behind the first frame there is one already, maybe a newer one.
+            let header = lock(&self.header).take().filter(|_| pos == LOG_HEADER);
+            if let Some(header) = header {
+                let c = Completion::new_write(|_| {});
+                finished(&file.pwrite(0, header, c)?)?;
+            }
         }
         self.changed.store(true, Ordering::Release);
         Ok(file)
@@ -2087,6 +2192,15 @@ impl File for LogFile {
     }
 
     fn pwrite(&self, pos: u64, buffer: Arc<Buffer>, c: Completion) -> tc::Result<Completion> {
+        if pos == 0
+            && buffer.len() as u64 == LOG_HEADER
+            && !self.state.mapped.load(Ordering::Relaxed)
+            && self.size()? == 0
+        {
+            *lock(&self.header) = Some(buffer);
+            c.complete(32);
+            return Ok(c);
+        }
         self.written(pos)?.pwrite(pos, buffer, c)
     }
 

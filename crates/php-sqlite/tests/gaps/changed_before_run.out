@@ -1,0 +1,186 @@
+== a row
+INSERT INTO names(name) VALUES(:name), first run: done | [[1,"Ada"],[2,"Bob"],[3,"Eve"],[4,"Cleo"]] [] [] ok
+INSERT INTO names(name) VALUES(:name), second run: done, UNIQUE constraint failed: names.name | [[1,"Ada"],[2,"Bob"],[3,"Cleo"],[4,"Eve"]] [] [] ok
+INSERT INTO names(name) VALUES(:name), in a transaction: done, committed | [[1,"Ada"],[2,"Bob"],[3,"Eve"],[4,"Cleo"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, first run: done | [[1,"Ada"],[2,"BobCleo"],[3,"EveCleo"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, second run: done, done | [[1,"Ada"],[2,"BobCleoCleo"],[3,"EveCleo"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, in a transaction: done, committed | [[1,"Ada"],[2,"BobCleo"],[3,"EveCleo"]] [] [] ok
+DELETE FROM names WHERE name < :name, first run: done | [[3,"Eve"]] [] [] ok
+DELETE FROM names WHERE name < :name, second run: done, done | [[1,"Eve"]] [] [] ok
+DELETE FROM names WHERE name < :name, in a transaction: done, committed | [[3,"Eve"]] [] [] ok
+SELECT * FROM names WHERE name <> :name, first run: id,name [[1,"Ada"],[2,"Bob"],[3,"Eve"]] | [[1,"Ada"],[2,"Bob"],[3,"Eve"]] [] [] ok
+SELECT * FROM names WHERE name <> :name, second run: id,name [[1,"Ada"],[2,"Bob"]], id,name [[1,"Ada"],[2,"Bob"],[3,"Eve"]] | [[1,"Ada"],[2,"Bob"],[3,"Eve"]] [] [] ok
+SELECT * FROM names WHERE name <> :name, in a transaction: id,name [[1,"Ada"],[2,"Bob"],[3,"Eve"]], committed | [[1,"Ada"],[2,"Bob"],[3,"Eve"]] [] [] ok
+SELECT count(*), max(name) FROM names, first run: count(*),max(name) [[3,"Eve"]] | [[1,"Ada"],[2,"Bob"],[3,"Eve"]] [] [] ok
+SELECT count(*), max(name) FROM names, second run: count(*),max(name) [[2,"Bob"]], count(*),max(name) [[3,"Eve"]] | [[1,"Ada"],[2,"Bob"],[3,"Eve"]] [] [] ok
+SELECT count(*), max(name) FROM names, in a transaction: count(*),max(name) [[3,"Eve"]], committed | [[1,"Ada"],[2,"Bob"],[3,"Eve"]] [] [] ok
+INSERT INTO log SELECT * FROM v, first run: done | [[1,"Ada"],[2,"Bob"],[3,"Eve"]] [["Ada"],["Bob"],["Eve"]] [] ok
+INSERT INTO log SELECT * FROM v, second run: done, done | [[1,"Ada"],[2,"Bob"],[3,"Eve"]] [["Ada"],["Bob"],["Ada"],["Bob"],["Eve"]] [] ok
+INSERT INTO log SELECT * FROM v, in a transaction: done, committed | [[1,"Ada"],[2,"Bob"],[3,"Eve"]] [["Ada"],["Bob"],["Eve"]] [] ok
+== many rows
+INSERT INTO names(name) VALUES(:name), first run: done | [[1,"Ada"],[2,"Bob"],[3,"Cleo"]] [] [] ok
+INSERT INTO names(name) VALUES(:name), second run: done, UNIQUE constraint failed: names.name | [[1,"Ada"],[2,"Bob"],[3,"Cleo"]] [] [] ok
+INSERT INTO names(name) VALUES(:name), in a transaction: done, committed | [[1,"Ada"],[2,"Bob"],[3,"Cleo"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, first run: done | [[1,"Ada"],[2,"BobCleo"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, second run: done, done | [[1,"Ada"],[2,"BobCleoCleo"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, in a transaction: done, committed | [[1,"Ada"],[2,"BobCleo"]] [] [] ok
+DELETE FROM names WHERE name < :name, first run: done | [] [] [] ok
+DELETE FROM names WHERE name < :name, second run: done, done | [] [] [] ok
+DELETE FROM names WHERE name < :name, in a transaction: done, committed | [] [] [] ok
+SELECT * FROM names WHERE name <> :name, first run: id,name [[1,"Ada"],[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT * FROM names WHERE name <> :name, second run: id,name [[1,"Ada"],[2,"Bob"]], id,name [[1,"Ada"],[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT * FROM names WHERE name <> :name, in a transaction: id,name [[1,"Ada"],[2,"Bob"]], committed | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, first run: count(*),max(name) [[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, second run: count(*),max(name) [[2,"Bob"]], count(*),max(name) [[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, in a transaction: count(*),max(name) [[2,"Bob"]], committed | [[1,"Ada"],[2,"Bob"]] [] [] ok
+INSERT INTO log SELECT * FROM v, first run: done | [[1,"Ada"],[2,"Bob"]] [["Ada"],["Bob"]] [] ok
+INSERT INTO log SELECT * FROM v, second run: done, done | [[1,"Ada"],[2,"Bob"]] [["Ada"],["Bob"]] [] ok
+INSERT INTO log SELECT * FROM v, in a transaction: done, committed | [[1,"Ada"],[2,"Bob"]] [["Ada"],["Bob"]] [] ok
+== another table in its place
+INSERT INTO names(name) VALUES(:name), first run: no such table: names | [] [] [] ok
+INSERT INTO names(name) VALUES(:name), second run: done, no such table: names | [] [] [] ok
+INSERT INTO names(name) VALUES(:name), in a transaction: no such table: names, committed | [] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, first run: no such table: names | [] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, second run: done, no such table: names | [] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, in a transaction: no such table: names, committed | [] [] [] ok
+DELETE FROM names WHERE name < :name, first run: no such table: names | [] [] [] ok
+DELETE FROM names WHERE name < :name, second run: done, no such table: names | [] [] [] ok
+DELETE FROM names WHERE name < :name, in a transaction: no such table: names, committed | [] [] [] ok
+SELECT * FROM names WHERE name <> :name, first run: no such table: names | [] [] [] ok
+SELECT * FROM names WHERE name <> :name, second run: id,name [[1,"Ada"],[2,"Bob"]], no such table: names | [] [] [] ok
+SELECT * FROM names WHERE name <> :name, in a transaction: no such table: names, committed | [] [] [] ok
+SELECT count(*), max(name) FROM names, first run: no such table: names | [] [] [] ok
+SELECT count(*), max(name) FROM names, second run: count(*),max(name) [[2,"Bob"]], no such table: names | [] [] [] ok
+SELECT count(*), max(name) FROM names, in a transaction: no such table: names, committed | [] [] [] ok
+INSERT INTO log SELECT * FROM v, first run: no such table: main.names | [] [] [] ok
+INSERT INTO log SELECT * FROM v, second run: done, no such table: main.names | [] [["Ada"],["Bob"]] [] ok
+INSERT INTO log SELECT * FROM v, in a transaction: no such table: main.names, committed | [] [] [] ok
+== the table made anew
+INSERT INTO names(name) VALUES(:name), first run: done | [["Zoe",5,7],["Cleo",null,9]] [] [] ok
+INSERT INTO names(name) VALUES(:name), second run: done, done | [["Zoe",5,7],["Cleo",null,9]] [] [] ok
+INSERT INTO names(name) VALUES(:name), in a transaction: done, committed | [["Zoe",5,7],["Cleo",null,9]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, first run: done | [["ZoeCleo",5,7]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, second run: done, done | [["ZoeCleo",5,7]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, in a transaction: done, committed | [["ZoeCleo",5,7]] [] [] ok
+DELETE FROM names WHERE name < :name, first run: done | [["Zoe",5,7]] [] [] ok
+DELETE FROM names WHERE name < :name, second run: done, done | [["Zoe",5,7]] [] [] ok
+DELETE FROM names WHERE name < :name, in a transaction: done, committed | [["Zoe",5,7]] [] [] ok
+SELECT * FROM names WHERE name <> :name, first run: name,id,age [["Zoe",5,7]] | [["Zoe",5,7]] [] [] ok
+SELECT * FROM names WHERE name <> :name, second run: id,name [[1,"Ada"],[2,"Bob"]], name,id,age [["Zoe",5,7]] | [["Zoe",5,7]] [] [] ok
+SELECT * FROM names WHERE name <> :name, in a transaction: name,id,age [["Zoe",5,7]], committed | [["Zoe",5,7]] [] [] ok
+SELECT count(*), max(name) FROM names, first run: count(*),max(name) [[1,"Zoe"]] | [["Zoe",5,7]] [] [] ok
+SELECT count(*), max(name) FROM names, second run: count(*),max(name) [[2,"Bob"]], count(*),max(name) [[1,"Zoe"]] | [["Zoe",5,7]] [] [] ok
+SELECT count(*), max(name) FROM names, in a transaction: count(*),max(name) [[1,"Zoe"]], committed | [["Zoe",5,7]] [] [] ok
+INSERT INTO log SELECT * FROM v, first run: done | [["Zoe",5,7]] [["Zoe"]] [] ok
+INSERT INTO log SELECT * FROM v, second run: done, done | [["Zoe",5,7]] [["Ada"],["Bob"],["Zoe"]] [] ok
+INSERT INTO log SELECT * FROM v, in a transaction: done, committed | [["Zoe",5,7]] [["Zoe"]] [] ok
+== a column
+INSERT INTO names(name) VALUES(:name), first run: done | [[1,"Ada",3],[2,"Bob",3],[3,"Cleo",3]] [] [] ok
+INSERT INTO names(name) VALUES(:name), second run: done, UNIQUE constraint failed: names.name | [[1,"Ada",3],[2,"Bob",3],[3,"Cleo",3]] [] [] ok
+INSERT INTO names(name) VALUES(:name), in a transaction: done, committed | [[1,"Ada",3],[2,"Bob",3],[3,"Cleo",3]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, first run: done | [[1,"Ada",3],[2,"BobCleo",3]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, second run: done, done | [[1,"Ada",3],[2,"BobCleoCleo",3]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, in a transaction: done, committed | [[1,"Ada",3],[2,"BobCleo",3]] [] [] ok
+DELETE FROM names WHERE name < :name, first run: done | [] [] [] ok
+DELETE FROM names WHERE name < :name, second run: done, done | [] [] [] ok
+DELETE FROM names WHERE name < :name, in a transaction: done, committed | [] [] [] ok
+SELECT * FROM names WHERE name <> :name, first run: id,name,age [[1,"Ada",3],[2,"Bob",3]] | [[1,"Ada",3],[2,"Bob",3]] [] [] ok
+SELECT * FROM names WHERE name <> :name, second run: id,name [[1,"Ada"],[2,"Bob"]], id,name,age [[1,"Ada",3],[2,"Bob",3]] | [[1,"Ada",3],[2,"Bob",3]] [] [] ok
+SELECT * FROM names WHERE name <> :name, in a transaction: id,name,age [[1,"Ada",3],[2,"Bob",3]], committed | [[1,"Ada",3],[2,"Bob",3]] [] [] ok
+SELECT count(*), max(name) FROM names, first run: count(*),max(name) [[2,"Bob"]] | [[1,"Ada",3],[2,"Bob",3]] [] [] ok
+SELECT count(*), max(name) FROM names, second run: count(*),max(name) [[2,"Bob"]], count(*),max(name) [[2,"Bob"]] | [[1,"Ada",3],[2,"Bob",3]] [] [] ok
+SELECT count(*), max(name) FROM names, in a transaction: count(*),max(name) [[2,"Bob"]], committed | [[1,"Ada",3],[2,"Bob",3]] [] [] ok
+INSERT INTO log SELECT * FROM v, first run: done | [[1,"Ada",3],[2,"Bob",3]] [["Ada"],["Bob"]] [] ok
+INSERT INTO log SELECT * FROM v, second run: done, done | [[1,"Ada",3],[2,"Bob",3]] [["Ada"],["Bob"],["Ada"],["Bob"]] [] ok
+INSERT INTO log SELECT * FROM v, in a transaction: done, committed | [[1,"Ada",3],[2,"Bob",3]] [["Ada"],["Bob"]] [] ok
+== a column renamed
+INSERT INTO names(name) VALUES(:name), first run: table names has no column named name | [[1,"Ada"],[2,"Bob"]] [] [] ok
+INSERT INTO names(name) VALUES(:name), second run: done, table names has no column named name | [[1,"Ada"],[2,"Bob"],[3,"Cleo"]] [] [] ok
+INSERT INTO names(name) VALUES(:name), in a transaction: table names has no column named name, committed | [[1,"Ada"],[2,"Bob"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, first run: no such column: name | [[1,"Ada"],[2,"Bob"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, second run: done, no such column: name | [[1,"Ada"],[2,"BobCleo"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, in a transaction: no such column: name, committed | [[1,"Ada"],[2,"Bob"]] [] [] ok
+DELETE FROM names WHERE name < :name, first run: no such column: name | [[1,"Ada"],[2,"Bob"]] [] [] ok
+DELETE FROM names WHERE name < :name, second run: done, no such column: name | [] [] [] ok
+DELETE FROM names WHERE name < :name, in a transaction: no such column: name, committed | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT * FROM names WHERE name <> :name, first run: no such column: name | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT * FROM names WHERE name <> :name, second run: id,name [[1,"Ada"],[2,"Bob"]], no such column: name | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT * FROM names WHERE name <> :name, in a transaction: no such column: name, committed | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, first run: no such column: name | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, second run: count(*),max(name) [[2,"Bob"]], no such column: name | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, in a transaction: no such column: name, committed | [[1,"Ada"],[2,"Bob"]] [] [] ok
+INSERT INTO log SELECT * FROM v, first run: done | [[1,"Ada"],[2,"Bob"]] [["Ada"],["Bob"]] [] ok
+INSERT INTO log SELECT * FROM v, second run: done, done | [[1,"Ada"],[2,"Bob"]] [["Ada"],["Bob"],["Ada"],["Bob"]] [] ok
+INSERT INTO log SELECT * FROM v, in a transaction: done, committed | [[1,"Ada"],[2,"Bob"]] [["Ada"],["Bob"]] [] ok
+== triggers
+INSERT INTO names(name) VALUES(:name), first run: done | [[1,"Ada"],[2,"Bob"],[3,"Cleo"]] [["+Cleo"]] [] ok
+INSERT INTO names(name) VALUES(:name), second run: done, UNIQUE constraint failed: names.name | [[1,"Ada"],[2,"Bob"],[3,"Cleo"]] [] [] ok
+INSERT INTO names(name) VALUES(:name), in a transaction: done, committed | [[1,"Ada"],[2,"Bob"],[3,"Cleo"]] [["+Cleo"]] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, first run: done | [[1,"Ada"],[2,"BobCleo"]] [["=BobCleo"]] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, second run: done, done | [[1,"Ada"],[2,"BobCleoCleo"]] [["=BobCleoCleo"]] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, in a transaction: done, committed | [[1,"Ada"],[2,"BobCleo"]] [["=BobCleo"]] [] ok
+DELETE FROM names WHERE name < :name, first run: done | [] [["-Ada"],["-Bob"]] [] ok
+DELETE FROM names WHERE name < :name, second run: done, done | [] [] [] ok
+DELETE FROM names WHERE name < :name, in a transaction: done, committed | [] [["-Ada"],["-Bob"]] [] ok
+SELECT * FROM names WHERE name <> :name, first run: id,name [[1,"Ada"],[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT * FROM names WHERE name <> :name, second run: id,name [[1,"Ada"],[2,"Bob"]], id,name [[1,"Ada"],[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT * FROM names WHERE name <> :name, in a transaction: id,name [[1,"Ada"],[2,"Bob"]], committed | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, first run: count(*),max(name) [[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, second run: count(*),max(name) [[2,"Bob"]], count(*),max(name) [[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, in a transaction: count(*),max(name) [[2,"Bob"]], committed | [[1,"Ada"],[2,"Bob"]] [] [] ok
+INSERT INTO log SELECT * FROM v, first run: done | [[1,"Ada"],[2,"Bob"]] [["Ada"],["Bob"]] [] ok
+INSERT INTO log SELECT * FROM v, second run: done, done | [[1,"Ada"],[2,"Bob"]] [["Ada"],["Bob"],["Ada"],["Bob"]] [] ok
+INSERT INTO log SELECT * FROM v, in a transaction: done, committed | [[1,"Ada"],[2,"Bob"]] [["Ada"],["Bob"]] [] ok
+== an index
+INSERT INTO names(name) VALUES(:name), first run: UNIQUE constraint failed: index 'one' | [[1,"Ada"],[2,"Bob"]] [] [] ok
+INSERT INTO names(name) VALUES(:name), second run: done, UNIQUE constraint failed: names.name | [[1,"Ada"],[2,"Bob"],[3,"Cleo"]] [] [] ok
+INSERT INTO names(name) VALUES(:name), in a transaction: UNIQUE constraint failed: index 'one', committed | [[1,"Ada"],[2,"Bob"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, first run: done | [[1,"Ada"],[2,"BobCleo"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, second run: done, done | [[1,"Ada"],[2,"BobCleoCleo"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, in a transaction: done, committed | [[1,"Ada"],[2,"BobCleo"]] [] [] ok
+DELETE FROM names WHERE name < :name, first run: done | [] [] [] ok
+DELETE FROM names WHERE name < :name, second run: done, done | [] [] [] ok
+DELETE FROM names WHERE name < :name, in a transaction: done, committed | [] [] [] ok
+SELECT * FROM names WHERE name <> :name, first run: id,name [[1,"Ada"],[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT * FROM names WHERE name <> :name, second run: id,name [[1,"Ada"],[2,"Bob"]], id,name [[1,"Ada"],[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT * FROM names WHERE name <> :name, in a transaction: id,name [[1,"Ada"],[2,"Bob"]], committed | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, first run: count(*),max(name) [[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, second run: count(*),max(name) [[2,"Bob"]], count(*),max(name) [[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, in a transaction: count(*),max(name) [[2,"Bob"]], committed | [[1,"Ada"],[2,"Bob"]] [] [] ok
+INSERT INTO log SELECT * FROM v, first run: done | [[1,"Ada"],[2,"Bob"]] [["Ada"],["Bob"]] [] ok
+INSERT INTO log SELECT * FROM v, second run: done, done | [[1,"Ada"],[2,"Bob"]] [["Ada"],["Bob"],["Ada"],["Bob"]] [] ok
+INSERT INTO log SELECT * FROM v, in a transaction: done, committed | [[1,"Ada"],[2,"Bob"]] [["Ada"],["Bob"]] [] ok
+== the view
+INSERT INTO names(name) VALUES(:name), first run: done | [[1,"Ada"],[2,"Bob"],[3,"Cleo"]] [] [] ok
+INSERT INTO names(name) VALUES(:name), second run: done, UNIQUE constraint failed: names.name | [[1,"Ada"],[2,"Bob"],[3,"Cleo"]] [] [] ok
+INSERT INTO names(name) VALUES(:name), in a transaction: done, committed | [[1,"Ada"],[2,"Bob"],[3,"Cleo"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, first run: done | [[1,"Ada"],[2,"BobCleo"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, second run: done, done | [[1,"Ada"],[2,"BobCleoCleo"]] [] [] ok
+UPDATE names SET name = name || :name WHERE id > 1, in a transaction: done, committed | [[1,"Ada"],[2,"BobCleo"]] [] [] ok
+DELETE FROM names WHERE name < :name, first run: done | [] [] [] ok
+DELETE FROM names WHERE name < :name, second run: done, done | [] [] [] ok
+DELETE FROM names WHERE name < :name, in a transaction: done, committed | [] [] [] ok
+SELECT * FROM names WHERE name <> :name, first run: id,name [[1,"Ada"],[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT * FROM names WHERE name <> :name, second run: id,name [[1,"Ada"],[2,"Bob"]], id,name [[1,"Ada"],[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT * FROM names WHERE name <> :name, in a transaction: id,name [[1,"Ada"],[2,"Bob"]], committed | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, first run: count(*),max(name) [[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, second run: count(*),max(name) [[2,"Bob"]], count(*),max(name) [[2,"Bob"]] | [[1,"Ada"],[2,"Bob"]] [] [] ok
+SELECT count(*), max(name) FROM names, in a transaction: count(*),max(name) [[2,"Bob"]], committed | [[1,"Ada"],[2,"Bob"]] [] [] ok
+INSERT INTO log SELECT * FROM v, first run: done | [[1,"Ada"],[2,"Bob"]] [[1],[2]] [] ok
+INSERT INTO log SELECT * FROM v, second run: done, done | [[1,"Ada"],[2,"Bob"]] [["Ada"],["Bob"],[1],[2]] [] ok
+INSERT INTO log SELECT * FROM v, in a transaction: done, committed | [[1,"Ada"],[2,"Bob"]] [[1],[2]] [] ok
+== an authorizer is asked again
+1 not authorized 18 names , 18 log 
+[[1,"Ada"],[2,"Bob"]] [] [] ok
+== a blob and a schema that others change
+2
+Gus
+done
+[[1,"Ada"],[2,"Bob"],[7,"Gus"]] [] [[1,"CHF"]] ok
+== another connection of this process
+delete: id,name [[1,"Ada"],[2,"Bob"]] done id,name,age [[1,"Ada",3],[2,"Bob",3],[3,"Cleo",3]]
+no such table: names, no such table: names
+[] [["+Cleo"]] [] ok
+wal: id,name [[1,"Ada"],[2,"Bob"]] done id,name,age [[1,"Ada",3],[2,"Bob",3],[3,"Cleo",3]]
+no such table: names, no such table: names
+[] [["+Cleo"]] [] ok
