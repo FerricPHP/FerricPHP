@@ -16,45 +16,48 @@
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Unicode-3.0
 //! The `Transliterator` behind PHP's: ids are read by [`super::tridpars`]
-//! and looked up by [`super::transreg`]; rule sets run on
-//! `icu_experimental::transliterate`, the rest here.
+//! and looked up by [`super::transreg`]; the rule sets of ICU4X's data run
+//! on [`super::rbt`], the rest here.
 //!
 //! A filter cuts the text into runs, and each run goes through all that the
 //! filter stands before; the text around a run is not changed but seen
 //! (`[Σ] Lower` makes the sigma of `ΑΣ` a final one). So every step works
-//! on a run with what is before and after it: see [`Step::apply`].
+//! on a run of a [`Text`]: see [`Step::apply`].
+//!
+//! PHP's `transliterator_transliterate($id, …)` makes the transliterator
+//! anew at each call. So a thread keeps the rule sets it has used and what
+//! the last ids came to, up to [`MOST_KEPT`].
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::marker::PhantomData;
 use std::rc::Rc;
 
-use icu_casemap::CaseMapper;
-use icu_collections::codepointinvlist::CodePointInversionList;
-use icu_experimental::transliterate::provider::{RuleBasedTransliterator, TransliteratorRulesV1};
-use icu_experimental::transliterate::{
-    CustomTransliterator, RuleCollection, Transliterator as Icu4xTrans,
-};
+use icu_casemap::{CaseMapper, CaseMapperBorrowed};
+use icu_experimental::transliterate::provider::{SimpleId, TransliteratorRulesV1};
+use icu_experimental::transliterate::RuleCollection;
 use icu_locale_core::{LanguageIdentifier, Locale};
-use icu_provider::{DataError, DataProvider, DataRequest, DataResponse};
+use icu_provider::{
+    DataIdentifierBorrowed, DataMarkerAttributes, DataPayload, DataProvider, DataRequest,
+};
 
+use super::rbt::{self, last_len, Group, Text};
 use super::transreg::{self, Entry, RULE_SETS};
 use super::tridpars::{self, Rules, FORWARD, REVERSE};
-use super::uset::{code_point, is_white_space, push_code_point, UnicodeSet};
+use super::uset::{code_point, is_white_space, push_code_point, Points, UnicodeSet};
 use crate::error::UErrorCode;
 use crate::ffi::UParseError;
 use crate::norm::{self, Form};
 use crate::uprops;
 use crate::ustr;
 
-/// How much of the text around a run a step gets to see, in code units.
-/// ICU shows all of it; no rule looks further than a few characters.
+/// How far a step looks for a cased letter or a script around a run, in
+/// code units. ICU goes on to the end; there is one within a word or two.
 const CONTEXT: usize = 256;
 
 /// One executable transliteration step.
 #[derive(Clone)]
-enum Step {
-    Rules(Rc<RuleSet>),
+pub enum Step {
+    Group(Rc<Group>),
     Normalize(Form),
     Case(Case),
     Remove,
@@ -65,12 +68,9 @@ enum Step {
     NameAny,
     AnyScript(Rc<AnyScript>),
     /// A step on the runs of characters in a set.
-    Filtered {
-        filter: Rc<UnicodeSet>,
-        inner: Box<Step>,
-    },
+    Filtered(Rc<(Points, Step)>),
     /// Steps run in order.
-    Chain(Vec<Step>),
+    Chain(Rc<[Step]>),
 }
 
 impl fmt::Debug for Step {
@@ -80,14 +80,14 @@ impl fmt::Debug for Step {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Case {
+pub enum Case {
     Lower,
     Upper,
     Title,
 }
 
 #[derive(Debug, Clone, Copy)]
-enum HexStyle {
+pub enum HexStyle {
     /// Default / Java (`\uXXXX`, surrogate pairs for > U+FFFF).
     Java,
     /// `Hex/Unicode` (`U+XXXX`).
@@ -103,7 +103,7 @@ enum HexStyle {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum HexAnyStyle {
+pub enum HexAnyStyle {
     Any,
     Unicode,
     Java,
@@ -148,41 +148,99 @@ impl Step {
     /// The step an id `S-T` or `S-T/V` names (`createBasicInstance()`). A
     /// filter before it takes the place of the one a rule set brings along.
     fn named(id: &str, filtered: bool) -> Option<Self> {
-        match transreg::find(id)? {
-            Entry::Code(id) => Self::in_code(&id),
-            Entry::Rules(bcp) => RuleSet::baked(bcp, !filtered).map(|r| Self::Rules(Rc::new(r))),
-            Entry::Text(rules) => compile_rules(rules, FORWARD).ok()?,
-            Entry::AnyScript { target, script } => Some(Self::AnyScript(Rc::new(AnyScript {
-                target,
-                script,
-                by_source: RefCell::new(Vec::new()),
-            }))),
-        }
+        let entry = transreg::find(id)?;
+        let set = match &entry {
+            Entry::Code(id) => return Self::in_code(id),
+            Entry::Rules(bcp) => baked(bcp)?,
+            Entry::Text(rules) => kept(rules, || {
+                let step = compile_rules(rules, FORWARD, true).ok()??;
+                Some(RuleSet { filter: None, step })
+            })?,
+            Entry::AnyScript { target, script } => kept(&format!(">{target}"), || {
+                let any = AnyScript {
+                    target: target.clone(),
+                    script: *script,
+                    by_source: RefCell::new(Vec::new()),
+                };
+                Some(RuleSet {
+                    filter: None,
+                    step: Self::AnyScript(Rc::new(any)),
+                })
+            })?,
+        };
+        Some(set.step(filtered))
     }
 
-    fn filtered(self, filter: Option<UnicodeSet>) -> Self {
+    /// The step a rule set calls for, by ICU4X's id.
+    pub fn called(id: &SimpleId<'_>) -> Option<Self> {
+        let filter = Points::of(&id.filter);
+        // The data has its keys in lower case, not what rules call for.
+        let name = id.id.to_ascii_lowercase();
+        let ours = STEPS_OF_RULES.iter().find(|s| s.0 == name);
+        let step = if let Some((_, id, _)) = ours {
+            Self::named(id, filter.is_some())?
+        } else if let Some(step) = Self::in_code(&name) {
+            step
+        } else {
+            baked(&name)?.step(filter.is_some())
+        };
+        Some(step.filtered(filter))
+    }
+
+    fn filtered(self, filter: Option<Points>) -> Self {
         match filter {
-            Some(filter) => Self::Filtered {
-                filter: Rc::new(filter),
-                inner: Box::new(self),
-            },
+            Some(filter) => Self::Filtered(Rc::new((filter, self))),
             None => self,
         }
     }
 
-    /// Transliterates `src[..limit]` and appends the result to `out`. The
-    /// end of `out` is the text before the run (what is there already is
-    /// not changed), the rest of `src` the text after it.
-    fn apply(&self, out: &mut Vec<u16>, src: &[u16], limit: usize) {
-        let run = &src[..limit];
-        if run.is_empty() {
+    /// `steps` in order.
+    pub fn all(mut steps: Vec<Self>) -> Self {
+        match steps.len() {
+            0 => Self::Null,
+            1 => steps.remove(0),
+            _ => Self::Chain(steps.into()),
+        }
+    }
+
+    /// Whether the step leaves `run`, between `before` and `after`, as it
+    /// is, by a look at each character; it may do so all the same if not.
+    /// Most steps of an id have nothing to do in most texts.
+    fn leaves(&self, before: &[u16], run: &[u16], after: &[u16]) -> bool {
+        let ascii = |change: fn(&u8) -> bool| {
+            run.iter()
+                .all(|&u| u8::try_from(u).is_ok_and(|b| b.is_ascii() && !change(&b)))
+        };
+        match self {
+            Self::Null => true,
+            Self::Group(group) => group.leaves(run),
+            Self::Normalize(form) => norm::is_all_plain(*form, run),
+            Self::Case(Case::Lower) => ascii(u8::is_ascii_uppercase),
+            Self::Case(Case::Upper) => ascii(u8::is_ascii_lowercase),
+            Self::AnyScript(any) => any.leaves(before, run, after),
+            Self::Filtered(it) => run_end(&it.0, run, 0, false) == run.len(),
+            Self::Chain(steps) => steps.iter().all(|s| s.leaves(before, run, after)),
+            _ => run.is_empty(),
+        }
+    }
+
+    /// Transliterates the run that `text` is at, and goes to its end.
+    pub fn apply(&self, text: &mut Text<'_>) {
+        let limit = text.limit();
+        if text.at == limit {
             return;
         }
         match self {
-            Self::Null => out.extend(run),
-            Self::Remove => {}
-            Self::Normalize(form) => out.extend(norm::normalize(*form, run)),
-            Self::Case(case) => map_case(*case, out, src, limit),
+            Self::Group(group) => return group.apply(text),
+            Self::AnyScript(any) => return any.apply(text),
+            Self::Filtered(it) => return apply_filtered(&it.0, &it.1, text),
+            Self::Chain(steps) => return apply_chain(steps, text),
+            _ => {}
+        }
+        let (run, out) = (&text.right[text.at..limit], &mut text.left);
+        match self {
+            Self::Normalize(form) => norm::normalize_into(*form, run, out),
+            Self::Case(case) => map_case(*case, out, run, &text.right[limit..]),
             Self::Hex(style) => encode_hex(run, *style, out),
             Self::HexAny(style) => out.extend(decode_hex_u16(run, *style)),
             Self::Name => {
@@ -196,51 +254,190 @@ impl Step {
                 }
             }
             Self::NameAny => names_to_characters(run, out),
-            Self::Rules(rules) => rules.apply(out, src, limit),
-            Self::AnyScript(any) => any.apply(out, src, limit),
-            Self::Filtered { filter, inner } => {
-                let mut i = 0;
-                while i < limit {
-                    // Up to the next character in the set, then up to the
-                    // next that isn't.
-                    let run_end = |mut i: usize, inside: bool| {
-                        while i < limit {
-                            match code_point(run, i) {
-                                Some((c, n)) if filter.contains(c) == inside => i += n,
-                                _ => break,
-                            }
-                        }
-                        i
-                    };
-                    let start = run_end(i, false);
-                    out.extend(&run[i..start]);
-                    i = run_end(start, true);
-                    inner.apply(out, &src[start..], i - start);
-                }
-            }
-            Self::Chain(steps) => {
-                let base = out.len();
-                let after = &src[limit..src.len().min(limit + CONTEXT)];
-                let mut text: Option<Vec<u16>> = None;
-                for step in steps {
-                    let len = match &text {
-                        None => limit,
-                        Some(t) => t.len() - after.len(),
-                    };
-                    if text.is_some() {
-                        out.truncate(base);
-                    }
-                    step.apply(out, text.as_deref().unwrap_or(src), len);
-                    let mut next = out[base..].to_vec();
-                    next.extend(after);
-                    text = Some(next);
-                }
-                if steps.is_empty() {
-                    out.extend(run);
-                }
-            }
+            Self::Remove => {}
+            _ => out.extend_from_slice(run),
+        }
+        text.at = limit;
+    }
+}
+
+/// Where the characters from `text[from]` on that are in `set`, or that
+/// aren't, end.
+fn run_end(set: &Points, text: &[u16], from: usize, inside: bool) -> usize {
+    let mut i = from;
+    while let Some((c, n)) = code_point(text, i) {
+        if set.contains(c) != inside {
+            break;
+        }
+        i += n;
+    }
+    i
+}
+
+/// `Transliterator::filteredTransliterate()`.
+fn apply_filtered(filter: &Points, step: &Step, text: &mut Text<'_>) {
+    let (after, base) = (text.after, text.base);
+    loop {
+        let limit = text.limit();
+        text.keep_to(run_end(filter, &text.right[..limit], text.at, false));
+        if text.at == limit {
+            break;
+        }
+        let end = run_end(filter, &text.right[..limit], text.at, true);
+        if matches!(step, Step::Remove) {
+            text.at = end;
+            continue;
+        }
+        text.after = text.right.len() - end;
+        text.base = text.left.len();
+        step.apply(text);
+        text.after = after;
+    }
+    text.base = base;
+}
+
+/// `CompoundTransliterator::handleTransliterate()`.
+fn apply_chain(steps: &[Step], text: &mut Text<'_>) {
+    let base = std::mem::replace(&mut text.base, text.left.len());
+    // Whether the run is before the place already, done by the last step.
+    let mut done = false;
+    for step in steps {
+        let rest = &text.right[text.at..];
+        let (before, left) = text.left.split_at(text.base);
+        let (run, after) = if done {
+            (left, rest)
+        } else {
+            rest.split_at(rest.len() - text.after)
+        };
+        if step.leaves(before, run, after) {
+            continue;
+        }
+        if done {
+            text.back(text.left.len() - text.base);
+        }
+        step.apply(text);
+        done = true;
+    }
+    if !done {
+        text.keep_to(text.limit());
+    }
+    text.base = base;
+}
+
+/// A rule set, with the filter it brings along: `::[...];` at its start.
+#[derive(Clone)]
+struct RuleSet {
+    filter: Option<Rc<(Points, Step)>>,
+    step: Step,
+}
+
+impl RuleSet {
+    /// The step it is, where another filter takes the place of its own.
+    fn step(self, filtered: bool) -> Step {
+        match self.filter {
+            Some(own) if !filtered => Step::Filtered(own),
+            _ => self.step,
         }
     }
+
+    /// `None` when it calls for one that doesn't exist.
+    fn new(data: DataPayload<TransliteratorRulesV1>, kept: bool) -> Option<Self> {
+        let (filter, step) = rbt::steps(data, kept)?;
+        if let Some(filter) = filter.as_ref().filter(|_| kept) {
+            keeps(filter.bytes());
+        }
+        Some(Self {
+            filter: filter.map(|f| Rc::new((f, step.clone()))),
+            step,
+        })
+    }
+}
+
+/// What an id came to, in the direction it was read.
+#[derive(Debug)]
+struct Compiled {
+    /// The id as shown.
+    id: Vec<u16>,
+    /// The ids of a compound's parts that do something, for `toRules()`.
+    parts: Option<Vec<Vec<u16>>>,
+    step: Step,
+}
+
+/// What a thread keeps from one request to the next: nothing in it belongs
+/// to a request, and to drop it takes nothing but memory.
+struct Kept {
+    /// Rule sets and [`AnyScript`]s, by a name of their own.
+    sets: Vec<(Box<str>, RuleSet)>,
+    /// The last ids, the last one first.
+    ids: Vec<(Box<[u16]>, i32, Rc<Compiled>)>,
+}
+
+/// How much memory a thread keeps, in bytes, before it starts anew. `Any-Latin;
+/// Latin-ASCII` takes 14 KB for Latin, 3 more for Greek or Cyrillic, 124 for
+/// Han, and 205 for all scripts.
+const MOST_KEPT: usize = 512 * 1024;
+/// How many ids a thread keeps, and the length of one that it keeps.
+const IDS_KEPT: usize = 16;
+const ID_KEPT: usize = 256;
+
+thread_local! {
+    static KEPT: RefCell<Kept> = const {
+        RefCell::new(Kept { sets: Vec::new(), ids: Vec::new() })
+    };
+    static KEPT_BYTES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Counts what the thread keeps.
+pub fn keeps(bytes: usize) {
+    KEPT_BYTES.set(KEPT_BYTES.get() + bytes);
+}
+
+/// Starts anew when the thread keeps too much.
+fn make_room() {
+    if KEPT_BYTES.get() > MOST_KEPT {
+        let old =
+            KEPT.with_borrow_mut(|k| (std::mem::take(&mut k.sets), std::mem::take(&mut k.ids)));
+        php_memlimit::persistent(|| drop(old));
+        KEPT_BYTES.set(0);
+    }
+}
+
+/// The rule set the thread keeps under `name`, or else the one that `make`
+/// makes, which it then keeps.
+fn kept(name: &str, make: impl FnOnce() -> Option<RuleSet>) -> Option<RuleSet> {
+    let found = KEPT.with_borrow(|k| {
+        let mut sets = k.sets.iter();
+        sets.find(|s| *s.0 == *name).map(|s| s.1.clone())
+    });
+    if found.is_some() {
+        return found;
+    }
+    php_memlimit::persistent(|| {
+        let set = make()?;
+        keeps(size_of::<(Box<str>, RuleSet)>() + 2 * name.len());
+        KEPT.with_borrow_mut(|k| k.sets.push((name.into(), set.clone())));
+        Some(set)
+    })
+}
+
+/// One of CLDR's rule sets, by its BCP 47 id.
+fn baked(bcp: &str) -> Option<RuleSet> {
+    kept(bcp, || {
+        let id = DataMarkerAttributes::try_from_str(bcp).ok()?;
+        RuleSet::new(load(&icu_experimental::provider::Baked, id)?, true)
+    })
+}
+
+fn load(
+    from: &impl DataProvider<TransliteratorRulesV1>,
+    id: &DataMarkerAttributes,
+) -> Option<DataPayload<TransliteratorRulesV1>> {
+    let id = DataIdentifierBorrowed::for_marker_attributes(id);
+    let request = DataRequest {
+        id,
+        ..DataRequest::default()
+    };
+    Some(from.load(request).ok()?.payload)
 }
 
 /// `U_EXTENDED_CHAR_NAME`.
@@ -316,7 +513,7 @@ const CASE_IGNORABLE: i32 = 50;
 /// `isFollowedByCasedLetter()`: whether a cased letter comes, after
 /// nothing but characters that case ignores.
 fn cased_letter_comes(chars: impl Iterator<Item = u32>) -> bool {
-    for c in chars {
+    for c in chars.take(CONTEXT) {
         if !uprops::has_binary_property(c, CASE_IGNORABLE) {
             return uprops::has_binary_property(c, CASED);
         }
@@ -324,47 +521,71 @@ fn cased_letter_comes(chars: impl Iterator<Item = u32>) -> bool {
     false
 }
 
-/// The code points of a text.
-fn code_points(s: &[u16]) -> impl DoubleEndedIterator<Item = u32> + '_ {
-    let units = char::decode_utf16(s.iter().copied()).map(|r| match r {
-        Ok(c) => u32::from(c),
-        Err(e) => u32::from(e.unpaired_surrogate()),
-    });
-    // Decoded a stretch at a time, so that it can be read from the end.
-    units.collect::<Vec<_>>().into_iter()
+/// The characters of a text from its start.
+fn forward(text: &[u16]) -> impl Iterator<Item = u32> + '_ {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let (c, n) = code_point(text, at)?;
+        at += n;
+        Some(c)
+    })
+}
+
+/// The characters of a text from its end.
+fn backward(text: &[u16]) -> impl Iterator<Item = u32> + '_ {
+    let mut at = text.len();
+    std::iter::from_fn(move || {
+        at -= last_len(&text[..at]);
+        Some(code_point(text, at).filter(|_| at < text.len())?.0)
+    })
+    .take(text.len())
+}
+
+/// The characters whose upper case is not one character
+/// (`SpecialCasing.txt`), and some more.
+fn has_long_upper_case(c: char) -> bool {
+    matches!(u32::from(c), 0xDF | 0x149 | 0x1F0 | 0x390 | 0x3B0 | 0x587 | 0x1E96..=0x1E9A
+        | 0x1F50..=0x1FFC | 0xFB00..=0xFB17)
+}
+
+/// Appends a character in another case, by its full mapping in the root
+/// locale.
+fn push_case(mapper: CaseMapperBorrowed<'_>, case: Case, c: char, out: &mut Vec<u16>) {
+    let one = match case {
+        Case::Lower if c != '\u{130}' => mapper.simple_lowercase(c),
+        Case::Upper if !has_long_upper_case(c) => mapper.simple_uppercase(c),
+        _ => {
+            let root = &LanguageIdentifier::UNKNOWN;
+            let mut buf = [0u8; 4];
+            let text: &str = c.encode_utf8(&mut buf);
+            let result = match case {
+                Case::Lower => mapper.lowercase_to_string(text, root),
+                Case::Upper => mapper.uppercase_to_string(text, root),
+                Case::Title => mapper.titlecase_segment_with_only_case_data_to_string(
+                    text,
+                    root,
+                    icu_casemap::options::TitlecaseOptions::default(),
+                ),
+            };
+            out.extend(result.encode_utf16());
+            return;
+        }
+    };
+    push_code_point(out, u32::from(one));
 }
 
 /// `Any-Lower`, `Any-Upper` and `Any-Title`: each character by its full
 /// mapping in the root locale. Title maps a character to title case after
 /// one that is neither cased nor ignored by case, else to lower case; ICU
 /// takes an ignored one for cased, so `'abc` stays as it is.
-#[allow(clippy::similar_names)] // before and after a run
-fn map_case(case: Case, out: &mut Vec<u16>, src: &[u16], limit: usize) {
+fn map_case(case: Case, out: &mut Vec<u16>, run: &[u16], after: &[u16]) {
     let mapper = CaseMapper::new();
-    let root = &LanguageIdentifier::UNKNOWN;
-    if case != Case::Title && out.is_empty() && limit == src.len() {
-        if let Ok(s) = String::from_utf16(src) {
-            let mapped = match case {
-                Case::Upper => mapper.uppercase_to_string(&s, root),
-                _ => mapper.lowercase_to_string(&s, root),
-            };
-            out.extend(mapped.encode_utf16());
-            return;
-        }
-    }
     let in_word = |c: u32| {
         uprops::has_binary_property(c, CASED) || uprops::has_binary_property(c, CASE_IGNORABLE)
     };
-    let context = out.len() - tail(out).len();
-    let mut title = case == Case::Title
-        && !code_points(&out[context..])
-            .next_back()
-            .is_some_and(in_word);
+    let mut title = case == Case::Title && !backward(out).next().is_some_and(in_word);
     let mut i = 0;
-    while i < limit {
-        let Some((c, n)) = code_point(src, i) else {
-            break;
-        };
+    while let Some((c, n)) = code_point(run, i) {
         i += n;
         let this = match case {
             Case::Title if title => Case::Title,
@@ -374,198 +595,61 @@ fn map_case(case: Case, out: &mut Vec<u16>, src: &[u16], limit: usize) {
         if case == Case::Title {
             title = !in_word(c);
         }
-        let Some(ch) = char::from_u32(c) else {
-            push_code_point(out, c);
-            continue;
-        };
-        if ch.is_ascii() {
-            let ch = if this == Case::Lower {
-                ch.to_ascii_lowercase()
-            } else {
-                ch.to_ascii_uppercase()
-            };
-            push_code_point(out, u32::from(ch));
-            continue;
-        }
-        if ch == 'Σ' && this == Case::Lower {
-            // Final after a cased letter and before none.
-            let before = out.len() - out.len().min(CONTEXT);
-            let last = cased_letter_comes(code_points(&out[before..]).rev())
-                && !cased_letter_comes(code_points(&src[i..src.len().min(i + CONTEXT)]));
-            push_code_point(out, u32::from(if last { 'ς' } else { 'σ' }));
-            continue;
-        }
-        let mut buf = [0u8; 4];
-        let one: &str = ch.encode_utf8(&mut buf);
-        let mapped = match this {
-            Case::Lower => mapper.lowercase_to_string(one, root),
-            Case::Upper => mapper.uppercase_to_string(one, root),
-            Case::Title => mapper.titlecase_segment_with_only_case_data_to_string(
-                one,
-                root,
-                icu_casemap::options::TitlecaseOptions::default(),
-            ),
-        };
-        out.extend(mapped.encode_utf16());
-    }
-}
-
-/// The last [`CONTEXT`] units of a text, from the start of a character.
-fn tail(text: &[u16]) -> &[u16] {
-    let mut from = text.len().saturating_sub(CONTEXT);
-    if from > 0 && matches!(text[from], 0xDC00..=0xDFFF) {
-        from += 1;
-    }
-    &text[from..]
-}
-
-/// The first [`CONTEXT`] units of a text, to the end of a character.
-fn front(text: &[u16]) -> &[u16] {
-    let mut to = text.len().min(CONTEXT);
-    if to < text.len() && matches!(text[to], 0xDC00..=0xDFFF) {
-        to -= 1;
-    }
-    &text[..to]
-}
-
-/// The first of the private use code points that stand in for unpaired
-/// surrogates while a rule set of ICU4X's, which works on Rust strings,
-/// goes over a text that has some (`Hex-Any` makes them).
-const STAND_IN: u32 = 0xF_0000;
-
-fn to_rust(s: &[u16], stand_in: bool) -> String {
-    char::decode_utf16(s.iter().copied())
-        .filter_map(|r| match r {
-            Err(e) if stand_in => {
-                char::from_u32(STAND_IN + u32::from(e.unpaired_surrogate()) - 0xD800)
+        match char::from_u32(c) {
+            None => push_code_point(out, c),
+            Some(c) if c.is_ascii() => {
+                let c = if this == Case::Lower {
+                    c.to_ascii_lowercase()
+                } else {
+                    c.to_ascii_uppercase()
+                };
+                push_code_point(out, u32::from(c));
             }
-            r => Some(r.unwrap_or(char::REPLACEMENT_CHARACTER)),
-        })
-        .collect()
-}
-
-fn from_rust(s: &str, stand_in: bool, out: &mut Vec<u16>) {
-    if !stand_in {
-        out.extend(s.encode_utf16());
-        return;
-    }
-    for c in s.chars().map(u32::from) {
-        let lone = (STAND_IN..STAND_IN + 0x800).contains(&c);
-        push_code_point(out, if lone { c - STAND_IN + 0xD800 } else { c });
-    }
-}
-
-/// A rule set on ICU4X's engine.
-struct RuleSet {
-    whole: Icu4xTrans,
-    /// The BCP 47 id of one of CLDR's; none for rules from a string, which
-    /// never have a filter before them.
-    bcp: Option<&'static str>,
-    /// Whether the filter it brings along counts.
-    own_filter: bool,
-    in_context: OnceCell<Option<InContext>>,
-}
-
-/// The same rule set for a run inside a text: ICU4X transliterates whole
-/// texts only, or, by a filter, all runs of a set of characters. So the
-/// run is one character that is nowhere else ([`HOLE`]), the filter takes
-/// that, and the first step fills in the run.
-struct InContext {
-    trans: Icu4xTrans,
-    run: Rc<RefCell<String>>,
-}
-
-/// The character that keeps a run's place: a noncharacter.
-const HOLE: char = '\u{10FFFE}';
-
-#[derive(Debug)]
-struct Fill(Rc<RefCell<String>>);
-impl CustomTransliterator for Fill {
-    fn transliterate(&self, _: &str, _: std::ops::Range<usize>) -> String {
-        self.0.borrow().clone()
-    }
-}
-
-/// The ids, valid only here, of the rules around a rule set in its context
-/// and of the step that fills in the run.
-const IN_CONTEXT_ID: &str = "und-t-d0-xcontext";
-const FILL_ID: &str = "und-t-d0-xfill";
-
-impl RuleSet {
-    fn baked(bcp: &'static str, own_filter: bool) -> Option<Self> {
-        let locale: Locale = bcp.parse().ok()?;
-        let whole = if own_filter {
-            Icu4xTrans::try_new_with_override(&locale, lookup_override)
-        } else {
-            let rules = RuleCollection::default();
-            try_new(&rules, &locale, Some(bcp), lookup_override)
-        };
-        Some(Self {
-            whole: whole.ok()?,
-            bcp: Some(bcp),
-            own_filter,
-            in_context: OnceCell::new(),
-        })
-    }
-
-    fn in_context(&self) -> Option<&InContext> {
-        self.in_context
-            .get_or_init(|| {
-                let run = Rc::new(RefCell::new(String::new()));
-                let mut rules = RuleCollection::default();
-                rules.register_aliases(&FILL_ID.parse().ok()?, ["any-xfill"]);
-                rules.register_aliases(&self.bcp?.parse().ok()?, ["any-xrules"]);
-                let id: Locale = IN_CONTEXT_ID.parse().ok()?;
-                let source = format!("::[{HOLE}]; ::Any-XFill; ::Any-XRules;");
-                rules.register_source(&id, &source, [], false, true);
-                let unfiltered = self.bcp.filter(|_| !self.own_filter);
-                let trans = try_new(&rules, &id, unfiltered, |locale| {
-                    if *locale == FILL_ID.parse::<Locale>().ok()? {
-                        return Some(Ok(Box::new(Fill(Rc::clone(&run)))));
-                    }
-                    lookup_override(locale)
-                })
-                .ok()?;
-                Some(InContext { trans, run })
-            })
-            .as_ref()
-    }
-
-    fn apply(&self, out: &mut Vec<u16>, src: &[u16], limit: usize) {
-        let (before, after) = (tail(out), front(&src[limit..]));
-        let run = &src[..limit];
-        let stand_in = char::decode_utf16(src.iter().copied()).any(|r| r.is_err());
-        let run = to_rust(run, stand_in);
-        if !before.is_empty() || !after.is_empty() {
-            if let Some(context) = self.in_context() {
-                let around = |s: &[u16]| to_rust(s, stand_in).replace(HOLE, "\u{10FFFF}");
-                let (before, after) = (around(before), around(after));
-                context.run.replace(run);
-                let all = context
-                    .trans
-                    .transliterate(format!("{before}{HOLE}{after}"));
-                if let Some(run) = all.get(before.len()..all.len() - after.len()) {
-                    from_rust(run, stand_in, out);
-                    return;
-                }
-                let run = context.run.take();
-                from_rust(&self.whole.transliterate(run), stand_in, out);
-                return;
+            Some('Σ') if this == Case::Lower => {
+                // Final after a cased letter and before none.
+                let last = cased_letter_comes(backward(out))
+                    && !cased_letter_comes(forward(&run[i..]).chain(forward(after)));
+                push_code_point(out, u32::from(if last { 'ς' } else { 'σ' }));
             }
+            Some(c) => push_case(mapper, this, c, out),
         }
-        from_rust(&self.whole.transliterate(run), stand_in, out);
     }
 }
 
-/// `USCRIPT_COMMON` and `USCRIPT_INHERITED`.
+/// `USCRIPT_COMMON`, `USCRIPT_INHERITED` and scripts that are known without
+/// a look at the data.
 const COMMON: i32 = 0;
 const INHERITED: i32 = 1;
+const CYRILLIC: i32 = 8;
+const HAN: i32 = 17;
+const LATIN: i32 = 25;
 /// `U_SHORT_PROPERTY_NAME`.
 const SHORT_NAME: i32 = 0;
 
+fn script(c: u32) -> i32 {
+    match c {
+        0x41..=0x5A | 0x61..=0x7A | 0xC0..=0xD6 | 0xD8..=0xF6 | 0xF8..=0x2B8 => LATIN,
+        0..=0x7F => COMMON,
+        0x400..=0x481 => CYRILLIC,
+        0x4E00..=0x9FA5 => HAN,
+        _ => i32::from(uprops::script(c)),
+    }
+}
+
+/// Whether a script is none.
+fn no_script(s: i32) -> bool {
+    s == COMMON || s == INHERITED
+}
+
+/// The first script in some characters.
+fn first_script(chars: impl Iterator<Item = u32>) -> Option<i32> {
+    chars.take(CONTEXT).map(script).find(|&s| !no_script(s))
+}
+
 /// `Any-Latin` and its like: the text goes script by script through the
 /// transliterator from that script, if there is one.
-struct AnyScript {
+#[derive(Debug)]
+pub struct AnyScript {
     /// The target, with its variant.
     target: String,
     /// The target's script: text in it stays.
@@ -582,110 +666,83 @@ impl AnyScript {
         if let Some((_, step)) = self.by_source.borrow().iter().find(|s| s.0 == script) {
             return step.clone();
         }
-        let step = uprops::property_value_name(uprops::prop::SCRIPT, script, SHORT_NAME)
-            .and_then(|name| Step::named(&format!("{name}-{}", self.target), false));
-        self.by_source.borrow_mut().push((script, step.clone()));
-        step
+        php_memlimit::persistent(|| {
+            let step = uprops::property_value_name(uprops::prop::SCRIPT, script, SHORT_NAME)
+                .and_then(|name| Step::named(&format!("{name}-{}", self.target), false));
+            keeps(size_of::<(i32, Option<Step>)>());
+            self.by_source.borrow_mut().push((script, step.clone()));
+            step
+        })
     }
 
-    /// `AnyTransliterator::handleTransliterate()`. A run takes in the
-    /// characters of no script on both sides of it, so those between two
-    /// runs go through both transliterators.
-    fn apply(&self, out: &mut Vec<u16>, src: &[u16], limit: usize) {
-        let before = tail(out);
-        let all_start = before.len();
-        let mut all_limit = all_start + limit;
-        let mut text = [before, &src[..limit], front(&src[limit..])].concat();
-        let script = |text: &[u16], i: usize| {
-            // The code point the unit at `i` is a part of.
-            let c = match (text[i], i.checked_sub(1).map(|h| text[h])) {
-                (0xDC00..=0xDFFF, Some(0xD800..=0xDBFF)) => code_point(text, i - 1),
-                _ => code_point(text, i),
-            };
-            c.map_or(COMMON, |(c, _)| i32::from(uprops::script(c)))
-        };
-        let none = |s: i32| s == COMMON || s == INHERITED;
-        let mut run_limit = 0;
-        while run_limit < text.len() {
-            let mut start = run_limit;
-            while start > 0 && none(script(&text, start - 1)) {
-                start -= 1;
+    fn leaves(&self, before: &[u16], run: &[u16], after: &[u16]) -> bool {
+        let ours = |s: i32| no_script(s) || s == self.script;
+        forward(run).all(|c| ours(script(c)))
+            && first_script(backward(before)).is_none_or(ours)
+            && first_script(forward(after)).is_none_or(ours)
+    }
+
+    /// `AnyTransliterator::handleTransliterate()`. A run of a script takes
+    /// in the characters of no script on both sides of it, so those between
+    /// two runs go through both transliterators.
+    fn apply(&self, text: &mut Text<'_>) {
+        let (start, after) = (text.left.len(), text.after);
+        // The script of the run that reaches in from before the text.
+        let mut source = first_script(backward(&text.left));
+        loop {
+            let limit = text.limit();
+            let mut end = text.at;
+            // Whether the run goes on after the text: how far doesn't matter.
+            let mut beyond = false;
+            while let Some((c, n)) = code_point(&text.right, end) {
+                let s = script(c);
+                if !no_script(s) {
+                    if *source.get_or_insert(s) != s {
+                        break;
+                    }
+                    beyond = end >= limit;
+                    if beyond {
+                        break;
+                    }
+                }
+                end += n;
             }
-            let mut source = None;
-            while run_limit < text.len() {
-                let s = script(&text, run_limit);
-                if !none(s) && *source.get_or_insert(s) != s {
+            if let Some(step) = source.take().and_then(|s| self.from(s)) {
+                text.after = text.right.len() - end.min(limit);
+                step.apply(text);
+                text.after = after;
+                if end >= limit {
                     break;
                 }
-                run_limit += 1;
+            } else {
+                text.keep_to(end.min(limit));
+                if beyond || end == text.right.len() {
+                    break;
+                }
             }
-            if run_limit <= all_start {
-                continue;
+            let mut from = text.left.len();
+            while from > start {
+                let to = from - last_len(&text.left[..from]);
+                match code_point(&text.left, to) {
+                    Some((c, _)) if no_script(script(c)) => from = to,
+                    _ => break,
+                }
             }
-            let Some(step) = source.and_then(|s| self.from(s)) else {
-                continue;
-            };
-            let (from, to) = (start.max(all_start), run_limit.min(all_limit));
-            if from >= to {
-                break;
-            }
-            let mut result = tail(&text[..from]).to_vec();
-            let context = result.len();
-            step.apply(&mut result, &text[from..], to - from);
-            let new_len = result.len() - context;
-            text.splice(from..to, result.drain(context..));
-            all_limit = all_limit - (to - from) + new_len;
-            run_limit = run_limit - (to - from) + new_len;
-            if run_limit >= all_limit {
+            text.back(text.left.len() - from);
+            if text.at == text.limit() {
                 break;
             }
         }
-        out.extend(&text[all_start..all_limit]);
     }
 }
 
-/// A `Transliterator` handle (`UTransliterator`).
+/// A `utrans` handle.
 #[derive(Debug, Clone)]
 pub struct Transliterator {
-    id: Vec<u16>,
+    /// The id and what it does; for rules, the id is what the caller says.
+    it: Rc<Compiled>,
     dir: i32,
     rules: Option<String>,
-    /// The ids of the parts of a compound that do something, for
-    /// `toRules()`.
-    parts: Option<Vec<Vec<u16>>>,
-    step: Step,
-}
-
-/// Provider combining user-compiled rules with baked CLDR transliterators.
-struct CombinedProvider<'a, P> {
-    custom: &'a P,
-    /// The one of CLDR's whose own filter doesn't count.
-    unfiltered: Option<&'a str>,
-}
-
-impl<P: DataProvider<TransliteratorRulesV1>> DataProvider<TransliteratorRulesV1>
-    for CombinedProvider<'_, P>
-{
-    fn load(&self, req: DataRequest) -> Result<DataResponse<TransliteratorRulesV1>, DataError> {
-        if let Ok(resp) = self.custom.load(req) {
-            return Ok(resp);
-        }
-        let mut resp = icu_experimental::provider::Baked.load(req)?;
-        if self.unfiltered == Some(req.id.marker_attributes.as_str()) {
-            resp.payload = resp
-                .payload
-                .map_project::<TransliteratorRulesV1, _>(without_filter);
-        }
-        Ok(resp)
-    }
-}
-
-fn without_filter<'a>(
-    mut rules: RuleBasedTransliterator<'a>,
-    _: PhantomData<&'a ()>,
-) -> RuleBasedTransliterator<'a> {
-    rules.filter = CodePointInversionList::all();
-    rules
 }
 
 /// Rewrites simple rule strings for `UTRANS_REVERSE` so `toRules()` emits
@@ -710,21 +767,6 @@ fn invert_rules_for_export(rules: &str) -> String {
     out.join("\n")
 }
 
-/// One of our steps where a rule set calls for it (`::Any-Latin;`).
-#[derive(Debug)]
-struct StepOfRules(Step);
-impl CustomTransliterator for StepOfRules {
-    fn transliterate(&self, input: &str, range: std::ops::Range<usize>) -> String {
-        let mut out: Vec<u16> = input[..range.start].encode_utf16().collect();
-        let base = out.len();
-        let mut src: Vec<u16> = input[range.clone()].encode_utf16().collect();
-        let limit = src.len();
-        src.extend(input[range.end..].encode_utf16());
-        self.0.apply(&mut out, &src, limit);
-        String::from_utf16_lossy(&out[base..])
-    }
-}
-
 /// The steps of ours that rules may name, under an id for ICU4X.
 const STEPS_OF_RULES: [(&str, &str, &[&str]); 3] = [
     ("und-t-d0-title", "any-title", &["title", "any-title"]),
@@ -736,65 +778,74 @@ const STEPS_OF_RULES: [(&str, &str, &[&str]); 3] = [
     ("und-latn-t-any", "any-latin", &["latin", "any-latin"]),
 ];
 
-fn lookup_override(loc: &Locale) -> Option<Result<Box<dyn CustomTransliterator>, DataError>> {
-    let id = loc.to_string().to_ascii_lowercase();
-    let (_, name, _) = STEPS_OF_RULES.iter().find(|s| s.0 == id)?;
-    Some(Ok(Box::new(StepOfRules(Step::named(name, false)?))))
-}
-
-/// The transliterator `id` of `rules`, which may call for CLDR's; that of
-/// the id `unfiltered` without its filter.
-fn try_new<F>(
-    rules: &RuleCollection,
-    id: &Locale,
-    unfiltered: Option<&str>,
-    lookup: F,
-) -> Result<Icu4xTrans, DataError>
-where
-    F: Fn(&Locale) -> Option<Result<Box<dyn CustomTransliterator>, DataError>>,
-{
-    Icu4xTrans::try_new_with_override_unstable(
-        &CombinedProvider {
-            custom: &rules.as_provider(),
-            unfiltered,
-        },
-        &icu_normalizer::provider::Baked,
-        &icu_casemap::provider::Baked,
-        id,
-        lookup,
-    )
-}
-
-/// `Transliterator::createInstance()`: the id as shown, the parts of a
-/// compound, and what to do.
-#[allow(clippy::type_complexity)] // the three things an id stands for
-fn compile_id(id: &[u16], dir: i32) -> Option<(Vec<u16>, Option<Vec<Vec<u16>>>, Step)> {
+/// `Transliterator::createInstance()`.
+fn compile_id(id: &[u16], dir: i32) -> Option<Compiled> {
     let parsed = tridpars::parse_compound_id(id, dir)?;
     let compound = parsed.list.len() > 1 || parsed.canon.contains(&u16::from(b';'));
     let (mut parts, mut steps) = (Vec::new(), Vec::new());
     for single in parsed.list {
         // `(Lower)` read forward does nothing.
         if !single.basic.is_empty() {
-            let step = Step::named(&single.basic, single.filter.is_some())?;
-            steps.push(step.filtered(single.filter));
+            let filter = single.filter.as_ref().map(UnicodeSet::points);
+            let step = Step::named(&single.basic, filter.is_some())?;
+            steps.push(step.filtered(filter));
             parts.push(single.canon);
         }
     }
     if steps.is_empty() {
         parts.push("Any-Null".encode_utf16().collect());
-        steps.push(Step::Null);
     }
-    let step = if steps.len() == 1 {
-        steps.remove(0)
-    } else {
-        Step::Chain(steps)
-    };
-    let step = if compound {
-        step.filtered(parsed.filter)
-    } else {
-        step
-    };
-    Some((parsed.canon, compound.then_some(parts), step))
+    let mut step = Step::all(steps);
+    if compound {
+        step = step.filtered(parsed.filter.as_ref().map(UnicodeSet::points));
+    }
+    Some(Compiled {
+        id: parsed.canon,
+        parts: compound.then_some(parts),
+        step,
+    })
+}
+
+/// [`compile_id`], for an id that may have come before.
+fn compile_id_once(id: &[u16], dir: i32) -> Option<Rc<Compiled>> {
+    if id.len() > ID_KEPT {
+        return compile_id(id, dir).map(Rc::new);
+    }
+    let found = KEPT.with_borrow_mut(|k| {
+        let i = k.ids.iter().position(|e| e.1 == dir && *e.0 == *id)?;
+        k.ids[..=i].rotate_right(1);
+        Some(Rc::clone(&k.ids[0].2))
+    });
+    if found.is_some() {
+        return found;
+    }
+    make_room();
+    php_memlimit::persistent(|| {
+        let made = Rc::new(compile_id(id, dir)?);
+        let last = KEPT.with_borrow_mut(|k| {
+            let last = (k.ids.len() == IDS_KEPT).then(|| k.ids.pop());
+            k.ids.insert(0, (id.into(), dir, Rc::clone(&made)));
+            last
+        });
+        let last = last.flatten().map_or(0, |(_, _, old)| old.bytes());
+        KEPT_BYTES.set((KEPT_BYTES.get() + made.bytes()).saturating_sub(last));
+        Some(made)
+    })
+}
+
+impl Compiled {
+    /// How much memory it takes, without the rule sets.
+    fn bytes(&self) -> usize {
+        fn filters(step: &Step) -> usize {
+            match step {
+                Step::Filtered(it) => it.0.bytes() + filters(&it.1),
+                Step::Chain(steps) => steps.iter().map(|s| size_of::<Step>() + filters(s)).sum(),
+                _ => 0,
+            }
+        }
+        // The id as given and as shown, and that of each part.
+        size_of::<Self>() + 6 * self.id.len() + filters(&self.step)
+    }
 }
 
 fn unescape_icu_escapes(s: &str) -> String {
@@ -1139,7 +1190,10 @@ fn validate_rules(rules: &str, dir: i32) -> Result<(), (UErrorCode, UParseError)
             i += 1;
         }
         let Some((op_pos, op)) = op_info else {
-            return Err((U_MISSING_OPERATOR, make_parse_error(s_line, s_col, "", stmt)));
+            return Err((
+                U_MISSING_OPERATOR,
+                make_parse_error(s_line, s_col, "", stmt),
+            ));
         };
         if op == "=" {
             continue;
@@ -1207,53 +1261,60 @@ fn validate_rules(rules: &str, dir: i32) -> Result<(), (UErrorCode, UParseError)
     Ok(())
 }
 
-/// The step of rules, or `None` when they do nothing.
-fn compile_rules(rules: &str, dir: i32) -> Result<Option<Step>, (UErrorCode, UParseError)> {
+/// The step of rules, or `None` when they do nothing. `kept` says that the
+/// thread keeps it.
+fn compile_rules(
+    rules: &str,
+    dir: i32,
+    kept: bool,
+) -> Result<Option<Step>, (UErrorCode, UParseError)> {
+    /// ICU4X's name for them.
+    const ID: &str = "und-t-d0-custom";
     validate_rules(rules, dir)?;
     let refused = || (UErrorCode(65548), UParseError::default());
     let read = match tridpars::read_rules(rules, dir) {
         Some(Rules::Nothing) => return Ok(None),
         Some(Rules::Ids(id)) => {
-            let (_, _, step) = compile_id(&id, dir)
+            let made = compile_id(&id, dir)
                 .ok_or_else(|| (UErrorCode::INVALID_ID, UParseError::default()))?;
-            return Ok(Some(step));
+            return Ok(Some(made.step));
         }
         Some(Rules::Mixed(rules, forgotten)) => Some((rules, forgotten)),
         None => None,
     };
     let compile = |rules: &str| {
         let mut collection = RuleCollection::default();
-        for &(alias, bcp) in RULE_SETS {
-            if let Ok(loc) = bcp.parse::<Locale>() {
-                collection.register_aliases(&loc, [alias]);
+        // Ids are in `::id;` and `&id(...)`.
+        if rules.contains("::") || rules.contains('&') {
+            for &(alias, bcp) in RULE_SETS {
+                if let Ok(loc) = bcp.parse::<Locale>() {
+                    collection.register_aliases(&loc, [alias]);
+                }
+            }
+            for (id, _, aliases) in STEPS_OF_RULES {
+                if let Ok(loc) = id.parse::<Locale>() {
+                    collection.register_aliases(&loc, aliases.iter().copied());
+                }
             }
         }
-        for (id, _, aliases) in STEPS_OF_RULES {
-            if let Ok(loc) = id.parse::<Locale>() {
-                collection.register_aliases(&loc, aliases.iter().copied());
-            }
-        }
-        let custom_id: Locale = "und-t-d0-custom".parse().expect("valid locale");
-        collection.register_source(&custom_id, rules, [], dir == REVERSE, true);
-        try_new(&collection, &custom_id, None, lookup_override)
+        let id: Locale = ID.parse().ok()?;
+        collection.register_source(&id, rules, [], dir == REVERSE, true);
+        let id = DataMarkerAttributes::try_from_str(ID).ok()?;
+        let set = RuleSet::new(load(&collection.as_provider(), id)?, kept)?;
+        Some(set.step(false))
     };
     let rules = unescape_non_ascii_icu_escapes(match &read {
         Some((read, true)) => read,
         _ => rules,
     });
-    let whole = compile(&rules)
+    compile(&rules)
         // ICU4X reads fewer ways to write a set than ICU.
-        .or_else(|_| {
-            let read = unescape_non_ascii_icu_escapes(&read.as_ref().ok_or(())?.0);
-            compile(&tridpars::with_explicit_sets(&read)).map_err(|_| ())
+        .or_else(|| {
+            let read = unescape_non_ascii_icu_escapes(&read.as_ref()?.0);
+            compile(&tridpars::with_explicit_sets(&read))
         })
-        .map_err(|()| refused())?;
-    Ok(Some(Step::Rules(Rc::new(RuleSet {
-        whole,
-        bcp: None,
-        own_filter: true,
-        in_context: OnceCell::new(),
-    }))))
+        .map(Some)
+        .ok_or_else(refused)
 }
 
 /// `Any-Hex`.
@@ -1459,32 +1520,33 @@ impl Transliterator {
     ) -> Result<Self, (UErrorCode, UParseError)> {
         if let Some(rules) = rules {
             let rules = ustr::from_u16(rules).map_err(|c| (c, UParseError::default()))?;
-            let Some(step) = compile_rules(&rules, dir)? else {
+            let Some(step) = compile_rules(&rules, dir, false)? else {
                 return Self::open(&ustr::str_u16("Any-Null"), FORWARD, None);
             };
-            return Ok(Self {
+            let it = Compiled {
                 id: id.to_vec(),
-                dir,
-                rules: Some(rules),
                 parts: None,
                 step,
+            };
+            return Ok(Self {
+                it: Rc::new(it),
+                dir,
+                rules: Some(rules),
             });
         }
-        let (id, parts, step) =
-            compile_id(id, dir).ok_or((UErrorCode::INVALID_ID, UParseError::default()))?;
+        let it = compile_id_once(id, dir)
+            .ok_or_else(|| (UErrorCode::INVALID_ID, UParseError::default()))?;
         Ok(Self {
-            id,
+            it,
             dir,
             rules: None,
-            parts,
-            step,
         })
     }
 
     /// `utrans_openInverse()`: the id read in reverse. One made from rules
     /// has an id that names nothing, so it has no inverse.
     pub fn inverse(&self) -> Result<Self, UErrorCode> {
-        Self::open(&self.id, REVERSE, None).map_err(|(c, _)| c)
+        Self::open(&self.it.id, REVERSE, None).map_err(|(c, _)| c)
     }
 
     /// `utrans_clone()`.
@@ -1493,8 +1555,8 @@ impl Transliterator {
     }
 
     /// `utrans_getUnicodeID()`.
-    pub fn id(&self) -> Vec<u16> {
-        self.id.clone()
+    pub fn id(&self) -> &[u16] {
+        &self.it.id
     }
 
     /// `utrans_toRules()`.
@@ -1507,8 +1569,8 @@ impl Transliterator {
                 unesc
             }
         } else {
-            let one = std::slice::from_ref(&self.id);
-            let ids = self.parts.as_deref().unwrap_or(one).iter();
+            let one = std::slice::from_ref(&self.it.id);
+            let ids = self.it.parts.as_deref().unwrap_or(one).iter();
             ids.map(|id| ustr::from_u16(id).map(|id| format!("::{id};")))
                 .collect::<Result<Vec<_>, _>>()?
                 .join("\n")
@@ -1545,13 +1607,12 @@ impl Transliterator {
         if s > e {
             return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
         }
-        let mut mid = Vec::with_capacity(e - s);
-        self.step.apply(&mut mid, &text[s..e], e - s);
-        let mut out = Vec::with_capacity(s + mid.len() + (n - e));
-        out.extend_from_slice(&text[..s]);
-        out.extend_from_slice(&mid);
-        out.extend_from_slice(&text[e..]);
-        Ok(out)
+        let mut run = Text::new(&text[s..e]);
+        self.it.step.apply(&mut run);
+        if e - s == n {
+            return Ok(run.left);
+        }
+        Ok([&text[..s], &run.left, &text[e..]].concat())
     }
 }
 
@@ -1761,4 +1822,86 @@ pub fn ids() -> Result<Vec<Vec<u16>>, UErrorCode> {
         .into_iter()
         .map(|s| s.encode_utf16().collect())
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn utf16(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    fn made(id: &str) -> Transliterator {
+        Transliterator::open(&utf16(id), FORWARD, None).expect(id)
+    }
+
+    fn done(t: &Transliterator, text: &str) -> String {
+        String::from_utf16_lossy(&t.trans(&utf16(text), 0, -1).expect("a text"))
+    }
+
+    /// The scripts and the case mappings known without a look at the data,
+    /// or by a shorter way.
+    #[test]
+    fn shortcuts() {
+        let (mapper, root) = (CaseMapper::new(), &LanguageIdentifier::UNKNOWN);
+        for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
+            let n = u32::from(c);
+            assert_eq!(script(n), i32::from(uprops::script(n)), "U+{n:04X}");
+            // ICU4X knows the case of some characters that are newer than
+            // our data.
+            if uprops::char_type(n) == 0 {
+                continue;
+            }
+            let one = c.to_string();
+            for (case, want) in [
+                (Case::Lower, mapper.lowercase_to_string(&one, root)),
+                (Case::Upper, mapper.uppercase_to_string(&one, root)),
+            ] {
+                let mut out = Vec::new();
+                push_case(mapper, case, c, &mut out);
+                assert_eq!(out, utf16(&want), "{case:?} U+{n:04X}");
+            }
+        }
+    }
+
+    /// Every rule set of the table is there, with all that it calls for,
+    /// and runs. What a thread keeps has a bound.
+    #[test]
+    fn all_rule_sets() {
+        let text =
+            "Hello, Wörld! Ψυχή Привет 東京 カガ 서울 مرحبا שלום नमस्ते ไทย x1 ab\u{301}\u{302}";
+        for (id, _) in RULE_SETS {
+            assert!(!done(&made(id), text).is_empty(), "{id}");
+            assert!(KEPT_BYTES.get() < MOST_KEPT + 256 * 1024);
+        }
+        for i in 0..100 {
+            made(&format!("[a{i}] Remove"));
+        }
+        assert_eq!(KEPT.with_borrow(|k| k.ids.len()), IDS_KEPT);
+    }
+
+    /// Rules that match nothing, or what they write, end as in C: after 16
+    /// times the length of the text. Expected: `/usr/bin/php8.5`.
+    #[test]
+    fn rules_without_an_end() {
+        for (rules, text, len, start, end) in [
+            ("> b;", "a", 18, "bbbb", "bbba"),
+            ("> b;", "x y", 52, "bbbb", "bx y"),
+            ("a > b | a;", "xay", 51, "xbbb", "bbay"),
+            ("a > | a;", "xay", 3, "xay", "xay"),
+            ("[a-z]* > x;", "ab 12", 84, "xxxx", "x 12"),
+            ("[a-z]* > x;", "", 0, "", ""),
+            ("{} b > c;", "abab", 68, "accc", "cbab"),
+            ("x > b; > c;", "xx", 2, "bb", "bb"),
+        ] {
+            let t = Transliterator::open(&[], FORWARD, Some(&utf16(rules))).expect(rules);
+            let got = done(&t, text);
+            assert_eq!(got.len(), len, "{rules} {text}");
+            assert!(
+                got.starts_with(start) && got.ends_with(end),
+                "{rules} {got}"
+            );
+        }
+    }
 }

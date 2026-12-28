@@ -33,7 +33,7 @@ fn check_direction(d: i64) -> Result<i32> {
 
 impl Transliterator {
     fn wrap(t: Utrans) -> Result<Self> {
-        let id = ustr::from_u16(&t.id())
+        let id = ustr::from_u16(t.id())
             .map_err(|c| Error::global(c, "internal constructor call failed"))?;
         Ok(Self { t, id })
     }

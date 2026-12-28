@@ -11,6 +11,7 @@
 #![allow(unsafe_code)]
 
 pub mod loc;
+pub mod rbt;
 pub mod transreg;
 pub mod tridpars;
 pub mod ubidi;
