@@ -82,11 +82,7 @@ impl<'a> GcVisitor<'a> {
     /// An owned object handle.
     pub fn obj(&mut self, o: &Obj) {
         match &mut self.graph {
-            Some(g) => {
-                if let Some(t) = g.intern_obj(o) {
-                    g.link(t);
-                }
-            }
+            Some(g) => g.edge_obj(o),
             None => super::possible_root_obj(o),
         }
     }
@@ -94,11 +90,7 @@ impl<'a> GcVisitor<'a> {
     /// An owned array handle.
     pub fn array(&mut self, a: &ZArray) {
         match &mut self.graph {
-            Some(g) => {
-                if let Some(t) = g.intern_arr(a) {
-                    g.link(t);
-                }
-            }
+            Some(g) => g.edge_arr(a),
             None => super::possible_root_array(a),
         }
     }
@@ -106,10 +98,7 @@ impl<'a> GcVisitor<'a> {
     /// An owned reference handle.
     pub fn reference(&mut self, r: &PhpRef) {
         match &mut self.graph {
-            Some(g) => {
-                let t = g.intern_ref(r);
-                g.link(t);
-            }
+            Some(g) => g.edge_ref(r),
             None => super::possible_root_ref(r),
         }
     }
