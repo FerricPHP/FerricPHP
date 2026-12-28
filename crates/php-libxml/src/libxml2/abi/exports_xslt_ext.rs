@@ -399,6 +399,41 @@ pub unsafe fn xsltExtModuleElementLookup(
     })
 }
 
+/// `xsltPreComputeExtModuleElement` (extensions.c): what the element's own
+/// compiler makes of `inst`. NULL when the element has none or it failed;
+/// the element's function is looked up when it runs then.
+pub(crate) unsafe fn xsltPreComputeExtModuleElement(
+    style: *mut _xsltStylesheet,
+    inst: *mut _xmlNode,
+    uri: *const xmlChar,
+) -> *mut c_void {
+    let Some(key) = ext_key((*inst).name, uri) else {
+        return ptr::null_mut();
+    };
+    let found = EXT_ELEMENTS
+        .read()
+        .get(&key)
+        .map(|e| (e.precomp, e.transform));
+    let Some((precomp, transform)) = found.filter(|(precomp, _)| *precomp != 0) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: xsltRegisterExtModuleElement stored functions of these two
+    // types; 0 is None.
+    let (precomp, transform) = unsafe {
+        (
+            core::mem::transmute::<
+                usize,
+                crate::libxml2::abi::exports_xslt_compile::xsltPreComputeFunction,
+            >(precomp),
+            core::mem::transmute::<
+                usize,
+                Option<crate::libxml2::abi::exports_xslt_compile::xsltTransformFunction>,
+            >(transform),
+        )
+    };
+    precomp(style, inst, transform).cast()
+}
+
 /// `xsltExtModuleFunctionLookup` (extensions.c): global function lookup.
 ///
 /// # UPSTREAM-PARITY

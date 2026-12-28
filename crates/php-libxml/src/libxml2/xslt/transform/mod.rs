@@ -1900,6 +1900,22 @@ pub(crate) unsafe fn evaluate_with_param(
     )
 }
 
+/// A parameter of a `func:function` with its default (functions.c calls
+/// xsltParseStylesheetCallerParam on the `xsl:param`).
+///
+/// # SAFETY
+///
+/// - All pointers must be valid.
+pub(crate) unsafe fn evaluate_function_param(
+    ctxt: *mut _xsltTransformContext,
+    inst: *mut _xmlNode,
+) -> *mut _xsltStackElem {
+    let Some((local, uri)) = variable_name(inst) else {
+        return ptr::null_mut();
+    };
+    build_variable(ctxt, inst, &local, uri.as_deref(), &XSLT_COMP_TYPE_PARAM, 2)
+}
+
 /// variables.c xsltBuildVariable and xsltEvalVariable: a stack element
 /// named (`local`, `uri`) for `inst`, its value its `select` evaluated on
 /// the current node with the namespaces in scope at `inst`, else its
@@ -4553,13 +4569,7 @@ pub(crate) unsafe fn register_xslt_functions(ctxt: *mut _xsltTransformContext) {
         }
     }
     // Register <func:function> definitions found in the stylesheet.
-    crate::libxml2::exslt::functions::register_stylesheet_functions(
-        internal,
-        (*ctxt)
-            .style
-            .as_ref()
-            .map_or(std::ptr::null_mut(), |s| s.doc),
-    );
+    crate::libxml2::exslt::functions::register_stylesheet_functions(internal, ctxt);
 
     // Extension functions: `prefix:local(...)` resolves the prefix against
     // the stylesheet's namespace declarations and dispatches to the

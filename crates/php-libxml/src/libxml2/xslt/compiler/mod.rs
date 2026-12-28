@@ -1334,22 +1334,7 @@ unsafe fn apply_default_alias(style: *mut _xsltStylesheet, node: *mut _xmlNode) 
 ///
 /// - `style` and `inst` must be valid.
 unsafe fn note_func_function(style: *mut _xsltStylesheet, inst: *mut _xmlNode) {
-    let name = get_prop(inst, c"name".as_ptr() as *const xmlChar);
-    if name.is_null() {
-        return;
-    }
-    let bytes = core::ffi::CStr::from_ptr(name.cast()).to_bytes().to_vec();
-    libc::free(name as *mut libc::c_void);
-    // xmlSplitQName2: a prefix and a local part, both non-empty.
-    let Some(colon) = bytes.iter().position(|b| *b == b':') else {
-        return;
-    };
-    if colon == 0 || colon + 1 == bytes.len() {
-        return;
-    }
-    let mut prefix = bytes[..colon].to_vec();
-    prefix.push(0);
-    if search_ns((*inst).doc, inst, prefix.as_ptr()).is_null() {
+    if !crate::libxml2::exslt::functions::compile_function(style, inst) {
         return;
     }
     crate::libxml2::xslt::stylesheet::style_uses_module(

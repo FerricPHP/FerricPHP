@@ -298,6 +298,8 @@ fn draw_for_no_table(owner: *const c_void) {
 /// Forget what `owner` drew for, and its extension prefixes, as it is
 /// freed.
 pub(crate) fn forget_tables(owner: *const c_void) {
+    crate::libxml2::exslt::functions::forget(owner);
+    crate::libxml2::exslt::saxon::forget(owner.cast());
     if let Some(drawn) = TABLES_DRAWN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

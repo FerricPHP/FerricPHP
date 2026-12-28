@@ -159,6 +159,11 @@ fn crypto_as_php85() {
     check(include_str!("crypto.txt"));
 }
 
+#[test]
+fn functions_as_php85() {
+    check(include_str!("functions.txt"));
+}
+
 /// `document()` and `generate-id()`.
 #[test]
 fn documents_as_php85() {
@@ -169,4 +174,27 @@ fn documents_as_php85() {
 #[test]
 fn instructions_as_php85() {
     check(include_str!("instructions.txt"));
+}
+
+/// A function that never ends is stopped at `maxTemplateDepth`, not by the
+/// stack (a debug build's frames are large).
+#[test]
+fn endless_functions_as_php85() {
+    let case = "<func:function name='my:d'><xsl:param name='n'/>\
+                <func:result select='my:d(1)'/></func:function>\
+                <xsl:template match='/r'><o><xsl:value-of select='my:d(1)'/></o></xsl:template>";
+    let said = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            register_all();
+            ours(case)
+        })
+        .expect("a thread")
+        .join()
+        .expect("no panic");
+    assert_eq!(
+        said,
+        "  = false\n    ! exsltFuncFunctionFunction: Potentially infinite recursion detected \
+         in function {urn:my}d.\n"
+    );
 }
