@@ -1,0 +1,60 @@
+== fibers end 012
+  DOMDocument::loadXML(): Opening and ending tag mismatch: a line 1 and b in Entity, line: 1
+bool(false)
+bool(true)
+entity of first
+entity of second
+  DOMDocument::loadXML(): Extra content at the end of the document in Entity, line: 1
+bool(false)
+  simplexml_load_string(): Entity: line 1: parser error : Opening and ending tag mismatch: a line 1 and b
+  simplexml_load_string(): <a></b>
+  simplexml_load_string():        ^
+bool(false)
+== fibers end 210
+  DOMDocument::loadXML(): Opening and ending tag mismatch: a line 1 and b in Entity, line: 1
+bool(false)
+  DOMDocument::loadXML(): Extra content at the end of the document in Entity, line: 1
+bool(false)
+entity of second
+bool(true)
+entity of first
+  simplexml_load_string(): Entity: line 1: parser error : Opening and ending tag mismatch: a line 1 and b
+  simplexml_load_string(): <a></b>
+  simplexml_load_string():        ^
+bool(false)
+== fibers end 120
+  DOMDocument::loadXML(): Opening and ending tag mismatch: a line 1 and b in Entity, line: 1
+bool(false)
+entity of second
+  DOMDocument::loadXML(): Extra content at the end of the document in Entity, line: 1
+bool(false)
+bool(true)
+entity of first
+  simplexml_load_string(): Entity: line 1: parser error : Opening and ending tag mismatch: a line 1 and b
+  simplexml_load_string(): <a></b>
+  simplexml_load_string():        ^
+bool(false)
+== fibers end 102
+  DOMDocument::loadXML(): Opening and ending tag mismatch: a line 1 and b in Entity, line: 1
+bool(false)
+entity of second
+bool(true)
+entity of first
+  DOMDocument::loadXML(): Extra content at the end of the document in Entity, line: 1
+bool(false)
+  simplexml_load_string(): Entity: line 1: parser error : Opening and ending tag mismatch: a line 1 and b
+  simplexml_load_string(): <a></b>
+  simplexml_load_string():        ^
+bool(false)
+== fibers end 021
+  DOMDocument::loadXML(): Opening and ending tag mismatch: a line 1 and b in Entity, line: 1
+bool(false)
+bool(true)
+entity of first
+  DOMDocument::loadXML(): Extra content at the end of the document in Entity, line: 1
+bool(false)
+entity of second
+  simplexml_load_string(): Entity: line 1: parser error : Opening and ending tag mismatch: a line 1 and b
+  simplexml_load_string(): <a></b>
+  simplexml_load_string():        ^
+bool(false)

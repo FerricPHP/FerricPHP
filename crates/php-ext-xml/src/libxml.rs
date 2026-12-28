@@ -32,6 +32,7 @@
 //! The stream hooks routing libxml2's file I/O through `php-streams` are
 //! installed at module startup and on every request startup.
 
+use php_runtime::fiber_local::FiberLocal;
 use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 use std::io::{Read, Write};
@@ -62,7 +63,7 @@ thread_local! {
     static CONTEXT: RefCell<Option<Value>> = const { RefCell::new(None) };
     /// The native functions inside [`run`] (innermost last) with the class
     /// each was called on, for messages built outside `php_error_docref`.
-    static ACTIVE: RefCell<Vec<ActiveCall>> = const { RefCell::new(Vec::new()) };
+    static ACTIVE: FiberLocal<Vec<ActiveCall>> = const { FiberLocal::new(Vec::new()) };
     /// What emits the diagnostics queued so far before a PHP callback runs
     /// (see [`flush_before_callback`]); `None` is [`flush_diagnostics`].
     static CALLBACK_FLUSH: std::cell::Cell<Option<Flush>> = const { std::cell::Cell::new(None) };
@@ -195,9 +196,9 @@ fn active_call(a: &Args) -> ActiveCall {
 /// emitted and an exception thrown by a callback is returned as `Err`.
 pub fn run<R>(vm: &mut Vm, a: &Args, f: impl FnOnce() -> R) -> VmResult<R> {
     ensure_hooks();
-    ACTIVE.with(|s| s.borrow_mut().push(active_call(a)));
+    ACTIVE.with(|s| s.get().borrow_mut().push(active_call(a)));
     let r = bridge::run(vm, f);
-    ACTIVE.with(|s| s.borrow_mut().pop());
+    ACTIVE.with(|s| s.get().borrow_mut().pop());
     match r {
         Ok(v) => {
             flush_diagnostics(vm)?;
@@ -462,7 +463,7 @@ fn call_loader(vm: &mut Vm, callable: &Value, req: &EntityRequest) -> EntityLoad
             }
             _ => {
                 let func = ACTIVE
-                    .with(|s| s.borrow().last().map(qualified_function_name))
+                    .with(|s| s.get().borrow().last().map(qualified_function_name))
                     .unwrap_or_default();
                 let msg = format!(
                     "{func}(): The user entity loader callback \"{}\" has returned a resource, but it is not a stream",
@@ -562,7 +563,7 @@ fn reset_request(_vm: &mut Vm) {
     xerr::reset_request_state();
     install_loader(None);
     CONTEXT.with(|c| *c.borrow_mut() = None);
-    ACTIVE.with(|s| s.borrow_mut().clear());
+    ACTIVE.with(|s| s.get().borrow_mut().clear());
     ensure_hooks();
 }
 

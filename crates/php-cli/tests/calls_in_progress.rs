@@ -36,3 +36,10 @@ fn sqlite_functions_suspend_their_query() {
 fn classes_linked_at_a_time_report_their_own_errors() {
     compare("links");
 }
+
+/// The entity loader suspends a parse: each document's errors are reported
+/// as its own, and those after the last parse too.
+#[test]
+fn xml_parsers_suspended_by_the_entity_loader() {
+    compare("xml");
+}

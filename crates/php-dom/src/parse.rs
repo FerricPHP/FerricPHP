@@ -14,9 +14,11 @@
 //! module swaps in its own handler that replays PHP's choice for the
 //! parser context it owns and forwards everything else.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_void, CStr};
 use std::ptr;
+
+use php_runtime::fiber_local::FiberLocal;
 
 use php_libxml::error::{self as lxerr, DiagnosticLevel, ParserPosition};
 
@@ -26,12 +28,33 @@ use crate::raw::{cs, opt_cstr};
 struct ScopeState {
     ctxt: *mut ffi::xmlParserCtxt,
     handlers_installed: bool,
-    prev: ffi::xmlStructuredErrorFunc,
-    prev_data: *mut c_void,
+    /// Its number in [`HANDLERS`].
+    id: u64,
+}
+
+/// The libxml2 error handler a scope found in place.
+#[derive(Clone, Copy)]
+struct Found {
+    id: u64,
+    handler: ffi::xmlStructuredErrorFunc,
+    data: *mut c_void,
 }
 
 thread_local! {
-    static SCOPES: RefCell<Vec<ScopeState>> = const { RefCell::new(Vec::new()) };
+    /// The scopes under way of each fiber (innermost last): a stream
+    /// wrapper or the entity loader may suspend one in the middle of a
+    /// parse.
+    static SCOPES: FiberLocal<Vec<ScopeState>> = const { FiberLocal::new(Vec::new()) };
+    /// What the scopes under way found, of all fibers, in the order they
+    /// began: libxml2 has one handler for all.
+    static HANDLERS: RefCell<Vec<Found>> = const { RefCell::new(Vec::new()) };
+    static LAST_ID: Cell<u64> = const { Cell::new(0) };
+}
+
+fn is_trampoline(handler: ffi::xmlStructuredErrorFunc) -> bool {
+    handler.is_some_and(|h| {
+        std::ptr::fn_addr_eq(h, trampoline as unsafe fn(*mut c_void, *mut ffi::xmlError))
+    })
 }
 
 /// While alive, libxml2 errors are routed like PHP's DOM extension does.
@@ -43,18 +66,22 @@ impl ErrorScope {
     pub(crate) fn new() -> Self {
         php_libxml::raw::ensure_init();
         // SAFETY: reading/writing libxml2's per-thread globals.
-        let (prev, prev_data) = unsafe {
+        let (handler, data) = unsafe {
             let p = *ffi::__xmlStructuredError();
             let d = *ffi::__xmlStructuredErrorContext();
             php_libxml::ffi::xmlSetStructuredErrorFunc(ptr::null_mut(), Some(trampoline));
             (p, d)
         };
+        let id = LAST_ID.with(|l| {
+            l.set(l.get() + 1);
+            l.get()
+        });
+        HANDLERS.with(|h| h.borrow_mut().push(Found { id, handler, data }));
         SCOPES.with(|s| {
-            s.borrow_mut().push(ScopeState {
+            s.get().borrow_mut().push(ScopeState {
                 ctxt: ptr::null_mut(),
                 handlers_installed: false,
-                prev,
-                prev_data,
+                id,
             });
         });
         ErrorScope { _private: () }
@@ -64,7 +91,7 @@ impl ErrorScope {
     #[allow(clippy::unused_self)]
     pub(crate) fn set_ctxt(&self, ctxt: *mut ffi::xmlParserCtxt) {
         SCOPES.with(|s| {
-            if let Some(top) = s.borrow_mut().last_mut() {
+            if let Some(top) = s.get().borrow_mut().last_mut() {
                 top.ctxt = ctxt;
             }
         });
@@ -74,21 +101,57 @@ impl ErrorScope {
     #[allow(clippy::unused_self)]
     pub(crate) fn install_ctx_handlers(&self) {
         SCOPES.with(|s| {
-            if let Some(top) = s.borrow_mut().last_mut() {
+            if let Some(top) = s.get().borrow_mut().last_mut() {
                 top.handlers_installed = true;
             }
         });
     }
 }
 
+/// Scope `id` ends: libxml2 gets back the handler it found, unless a scope
+/// that began after it (another fiber's) is still under way: that one's
+/// then.
+fn end_handler(id: u64) {
+    let restore = HANDLERS.with(|h| {
+        let mut h = h.borrow_mut();
+        let i = h.iter().position(|f| f.id == id)?;
+        let found = h.remove(i);
+        match h.get_mut(i) {
+            None => Some(found),
+            Some(next) => {
+                if is_trampoline(next.handler) {
+                    (next.handler, next.data) = (found.handler, found.data);
+                }
+                None
+            }
+        }
+    });
+    if let Some(f) = restore {
+        // SAFETY: restoring the previous per-thread handler.
+        unsafe { php_libxml::ffi::xmlSetStructuredErrorFunc(f.data, f.handler) };
+    }
+}
+
+/// The handler errors go to that are none of scope `id`'s: the one it
+/// found, or, in a scope inside another one, that one's.
+fn outer_handler(id: u64) -> (ffi::xmlStructuredErrorFunc, *mut c_void) {
+    HANDLERS.with(|h| {
+        h.borrow()
+            .iter()
+            .rev()
+            .skip_while(|f| f.id != id)
+            .find(|f| !is_trampoline(f.handler))
+            .map_or((None, ptr::null_mut()), |f| (f.handler, f.data))
+    })
+}
+
 impl Drop for ErrorScope {
     fn drop(&mut self) {
-        let state = SCOPES.with(|s| s.borrow_mut().pop());
+        let state = SCOPES.with(|s| s.get().borrow_mut().pop());
         if let Some(state) = state {
-            // SAFETY: restoring the previous per-thread handler.
-            unsafe { php_libxml::ffi::xmlSetStructuredErrorFunc(state.prev_data, state.prev) };
+            end_handler(state.id);
         }
-        if SCOPES.with(|s| s.borrow().is_empty()) && !std::thread::panicking() {
+        if SCOPES.with(|s| s.get().borrow().is_empty()) && !std::thread::panicking() {
             resume_panic();
         }
     }
@@ -294,19 +357,20 @@ unsafe fn trampoline_inner(err: *mut ffi::xmlError) {
         return;
     }
     let top = SCOPES.with(|s| {
-        s.borrow()
+        s.get()
+            .borrow()
             .last()
-            .map(|t| (t.ctxt, t.handlers_installed, t.prev, t.prev_data))
+            .map(|t| (t.ctxt, t.handlers_installed, t.id))
     });
-    let Some((ctxt, installed, prev, prev_data)) = top else {
+    let Some((ctxt, installed, id)) = top else {
         return;
     };
     // SAFETY: libxml2 passes a valid error record for the call's duration.
     let e = unsafe { &*err };
     let forward = || {
-        if let Some(f) = prev {
+        if let (Some(f), data) = outer_handler(id) {
             // SAFETY: forwarding to the previously installed handler.
-            unsafe { f(prev_data, err) };
+            unsafe { f(data, err) };
         }
     };
     if lxerr::uses_internal_errors() {
