@@ -50,6 +50,7 @@ gaps! {
     text_written_by_sqlite,
     recursive_triggers,
     replace_fires_delete_triggers,
+    recursive_triggers_set,
     case_sensitive_like,
     functions_replace_builtins,
     removed_file,
