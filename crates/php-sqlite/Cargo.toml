@@ -16,7 +16,7 @@ bundled = []
 php-support = { path = "../php-support", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-streams = { path = "../php-streams", default-features = false }
-turso_core = { version = "=0.9.0-pre.10", default-features = false, features = ["fs", "json", "autovacuum", "pure-rust-crypto"] }
+turso_core = { version = "=0.9.0-pre.10", default-features = false, features = ["fs", "json", "autovacuum", "pure-rust-crypto", "conn_raw_api"] }
 turso_sqlite = { version = "=0.9.0-pre.10", default-features = false }
 turso_ext = { version = "=0.9.0-pre.10", default-features = false }
 turso_macros = { version = "=0.9.0-pre.10", default-features = false }
