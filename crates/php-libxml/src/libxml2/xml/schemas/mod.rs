@@ -887,6 +887,9 @@ unsafe fn xsd_parse_element(node: *mut _xmlNode, schema: &XsdSchema) -> XsdCompo
         let mut comp = XsdComponent::new(XsdComponentType::Element);
         comp.name = get_attr(node, "name");
         comp.ref_name = get_attr(node, "ref");
+        if let Some(ref ref_qname) = comp.ref_name {
+            comp.target_namespace = resolve_qname_ns(node, ref_qname);
+        }
         comp.min_occurs = get_attr_occurs(node, "minOccurs", 1);
         comp.max_occurs = get_attr_occurs(node, "maxOccurs", 1);
         comp.is_abstract = get_attr_bool(node, "abstract");
@@ -2390,10 +2393,13 @@ fn xsd_validate_complex_type(
             }
         }
 
-        // Validate child content (sequence, choice, all)
+        // Validate child content (sequence, choice, all, group)
         for child in &component.children {
             match child.component_type {
-                XsdComponentType::Sequence | XsdComponentType::Choice | XsdComponentType::All => {
+                XsdComponentType::Sequence
+                | XsdComponentType::Choice
+                | XsdComponentType::All
+                | XsdComponentType::Group => {
                     valid &= xsd_validate_model_group(child, node, schema, ctxt);
                 }
                 XsdComponentType::Restriction | XsdComponentType::Extension => {
@@ -2453,7 +2459,634 @@ unsafe fn inject_default_attribute(component: &XsdComponent, node: *mut _xmlNode
     }
 }
 
-/// Validate a model group (sequence, choice, all) against an element's children.
+const MAX_PARTICLE_DEPTH: usize = 64;
+
+/// Resolve a QName attribute (such as `ref="xlf:file"`) against the in-scope
+/// namespace declarations on `node` and its ancestors.
+///
+/// # SAFETY
+///
+/// - `node` must be a valid `_xmlNode` pointer (or NULL).
+unsafe fn resolve_qname_ns(node: *mut _xmlNode, qname: &str) -> Option<String> {
+    let prefix_opt = qname.split_once(':').map(|(p, _)| p);
+    if prefix_opt == Some("xml") {
+        return Some("http://www.w3.org/XML/1998/namespace".to_string());
+    }
+    let mut cur = node;
+    while !cur.is_null() {
+        // SAFETY: `cur` is non-null and points into the schema document tree.
+        let typ = unsafe { (*cur).type_ };
+        if typ != XML_ELEMENT_NODE as c_int {
+            break;
+        }
+        // SAFETY: `cur` is a valid element node.
+        let mut ns = unsafe { (*cur).nsDef };
+        while !ns.is_null() {
+            // SAFETY: `ns` is a valid `_xmlNs` node in `nsDef`.
+            let ns_prefix = unsafe { cstr_bytes((*ns).prefix) }
+                .and_then(|b| std::str::from_utf8(b).ok());
+            if ns_prefix == prefix_opt {
+                // SAFETY: `ns` is a valid `_xmlNs` node.
+                let href = unsafe { cstr_bytes((*ns).href) }
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .unwrap_or("");
+                return if href.is_empty() {
+                    None
+                } else {
+                    Some(href.to_string())
+                };
+            }
+            // SAFETY: `ns` is a valid `_xmlNs` node.
+            ns = unsafe { (*ns).next };
+        }
+        // SAFETY: `cur` is a valid element node.
+        cur = unsafe { (*cur).parent };
+    }
+    None
+}
+
+/// W3C XML Schema 1.0 §3.10.4 wildcard namespace constraint check (`<xs:any namespace="...">`).
+fn wildcard_allows_ns(
+    any_ns: Option<&str>,
+    elem_ns: Option<&str>,
+    schema_target_ns: Option<&str>,
+) -> bool {
+    let Some(spec) = any_ns else {
+        return true; // default / "##any"
+    };
+    if spec == "##any" {
+        return true;
+    }
+    if spec == "##other" {
+        return elem_ns.is_some() && elem_ns != schema_target_ns;
+    }
+    spec.split_whitespace().any(|tok| match tok {
+        "##any" => true,
+        "##other" => elem_ns.is_some() && elem_ns != schema_target_ns,
+        "##targetNamespace" => elem_ns == schema_target_ns,
+        "##local" => elem_ns.is_none(),
+        uri => elem_ns == Some(uri),
+    })
+}
+
+/// Resolve an `<xs:element ref="..."/>` particle to its top-level declaration in `schema`.
+fn resolve_element_ref<'a>(
+    part: &'a XsdComponent,
+    schema: &'a XsdSchema,
+) -> Option<&'a XsdComponent> {
+    let ref_name = part.ref_name.as_deref()?;
+    let local = xsd_qname_local(ref_name);
+    schema.components.iter().find(|c| {
+        c.component_type == XsdComponentType::Element
+            && c.name.as_deref() == Some(local)
+            && c.target_namespace.as_deref() == part.target_namespace.as_deref()
+    })
+}
+
+/// Resolve an `<xs:group>` particle (reference or inline) to its inner model group.
+fn resolve_group_body<'a>(
+    part: &'a XsdComponent,
+    schema: &'a XsdSchema,
+) -> Option<&'a XsdComponent> {
+    let target = if let Some(ref ref_name) = part.ref_name {
+        let local = xsd_qname_local(ref_name);
+        schema.components.iter().find(|c| {
+            c.component_type == XsdComponentType::Group && c.name.as_deref() == Some(local)
+        })?
+    } else {
+        part
+    };
+    target.children.iter().find(|c| {
+        matches!(
+            c.component_type,
+            XsdComponentType::Sequence | XsdComponentType::Choice | XsdComponentType::All
+        )
+    })
+}
+
+/// Whether an `<xs:element>` particle (local declaration or `ref="..."`) matches
+/// `child_node` by expanded name (local name + namespace URI).
+///
+/// # SAFETY
+///
+/// - `child_node` must be a valid element `_xmlNode` pointer.
+unsafe fn element_particle_matches(
+    part: &XsdComponent,
+    child_node: *mut _xmlNode,
+    schema: &XsdSchema,
+) -> bool {
+    // SAFETY: `child_node` is a valid element node per contract.
+    let child_local = unsafe { get_node_local_name(child_node) };
+    // SAFETY: `child_node` is a valid element node per contract.
+    let child_ns = unsafe { get_node_ns_href(child_node) };
+    if let Some(ref ref_name) = part.ref_name {
+        let expected_local = xsd_qname_local(ref_name);
+        child_local == expected_local && child_ns.as_deref() == part.target_namespace.as_deref()
+    } else if let Some(ref name) = part.name {
+        let expected_local = xsd_qname_local(name);
+        let expected_ns = element_decl_ns(part, schema);
+        child_local == expected_local && child_ns.as_deref() == expected_ns.as_deref()
+    } else {
+        false
+    }
+}
+
+/// Whether `part` can legitimately match zero element nodes.
+fn particle_is_nullable(part: &XsdComponent, schema: &XsdSchema, depth: usize) -> bool {
+    if depth > MAX_PARTICLE_DEPTH || part.min_occurs <= 0 {
+        return true;
+    }
+    match part.component_type {
+        XsdComponentType::Element | XsdComponentType::Any => false,
+        XsdComponentType::Group => resolve_group_body(part, schema)
+            .is_none_or(|inner| particle_is_nullable(inner, schema, depth + 1)),
+        XsdComponentType::Sequence | XsdComponentType::All => part
+            .children
+            .iter()
+            .all(|c| particle_is_nullable(c, schema, depth + 1)),
+        XsdComponentType::Choice => {
+            part.children.is_empty()
+                || part
+                    .children
+                    .iter()
+                    .any(|c| particle_is_nullable(c, schema, depth + 1))
+        }
+        _ => true,
+    }
+}
+
+/// Lookahead: whether `child_node` can start a match of `part`.
+///
+/// # SAFETY
+///
+/// - `child_node` must be a valid element `_xmlNode` pointer.
+unsafe fn particle_starts_with(
+    part: &XsdComponent,
+    child_node: *mut _xmlNode,
+    schema: &XsdSchema,
+    depth: usize,
+) -> bool {
+    if depth > MAX_PARTICLE_DEPTH {
+        return false;
+    }
+    match part.component_type {
+        XsdComponentType::Element => {
+            // SAFETY: `child_node` is a valid element node per contract.
+            unsafe { element_particle_matches(part, child_node, schema) }
+        }
+        XsdComponentType::Any => {
+            // SAFETY: `child_node` is a valid element node per contract.
+            let child_ns = unsafe { get_node_ns_href(child_node) };
+            wildcard_allows_ns(
+                part.target_namespace.as_deref(),
+                child_ns.as_deref(),
+                schema.target_namespace.as_deref(),
+            )
+        }
+        XsdComponentType::Group => resolve_group_body(part, schema).is_some_and(|inner| {
+            // SAFETY: `child_node` is a valid element node per contract.
+            unsafe { particle_starts_with(inner, child_node, schema, depth + 1) }
+        }),
+        XsdComponentType::Choice | XsdComponentType::All => part.children.iter().any(|c| {
+            // SAFETY: `child_node` is a valid element node per contract.
+            unsafe { particle_starts_with(c, child_node, schema, depth + 1) }
+        }),
+        XsdComponentType::Sequence => {
+            for c in &part.children {
+                // SAFETY: `child_node` is a valid element node per contract.
+                if unsafe { particle_starts_with(c, child_node, schema, depth + 1) } {
+                    return true;
+                }
+                if !particle_is_nullable(c, schema, depth + 1) {
+                    return false;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Collect display names of elements that can begin `part` for diagnostics.
+fn collect_expected_names(
+    part: &XsdComponent,
+    schema: &XsdSchema,
+    out: &mut Vec<String>,
+    depth: usize,
+) {
+    if depth > MAX_PARTICLE_DEPTH {
+        return;
+    }
+    let mut push_unique = |s: String| {
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    match part.component_type {
+        XsdComponentType::Element => {
+            if let Some(ref name) = part.name {
+                push_unique(name.clone());
+            } else if let Some(ref ref_name) = part.ref_name {
+                push_unique(xsd_qname_local(ref_name).to_string());
+            }
+        }
+        XsdComponentType::Group => {
+            if let Some(inner) = resolve_group_body(part, schema) {
+                collect_expected_names(inner, schema, out, depth + 1);
+            }
+        }
+        XsdComponentType::Choice | XsdComponentType::All => {
+            for c in &part.children {
+                collect_expected_names(c, schema, out, depth + 1);
+            }
+        }
+        XsdComponentType::Sequence => {
+            for c in &part.children {
+                collect_expected_names(c, schema, out, depth + 1);
+                if !particle_is_nullable(c, schema, depth + 1) {
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Validate a child element node that has already matched an `<xs:element>` particle.
+///
+/// # SAFETY
+///
+/// - `child_node` must be a valid element `_xmlNode` pointer.
+unsafe fn validate_matched_element(
+    part: &XsdComponent,
+    child_node: *mut _xmlNode,
+    schema: &XsdSchema,
+    ctxt: &mut XsdValidCtxt,
+) -> bool {
+    if part.ref_name.is_some() {
+        if let Some(decl) = resolve_element_ref(part, schema) {
+            return xsd_validate_element(decl, child_node, schema, ctxt);
+        }
+        return true;
+    }
+
+    let mut valid = true;
+    // UPSTREAM-PARITY (xmlschemas.c xmlSchemaValidatorPopElem): every matched
+    // child is checked against its type; a bad value raises
+    // "Element '%s': '%s' is not a valid value of the atomic type '%s'."
+    // BEFORE the parent's content model is checked.
+    if let Some(ref dt) = part.datatype {
+        // SAFETY: `child_node` is a valid element node per contract.
+        let text = unsafe { get_node_text(child_node) };
+        if !xsd_validate_datatype(dt, &text, &part.facets) {
+            // SAFETY: `child_node` is a valid element node per contract.
+            let child_name = unsafe { get_node_qname(child_node) };
+            let type_name = datatype_kind_qname(dt);
+            ctxt.push_error(
+                child_node,
+                format!(
+                    "Element '{}': '{}' is not a valid value of the atomic type '{}'.",
+                    child_name, text, type_name
+                ),
+            );
+            valid = false;
+        }
+    }
+    // UPSTREAM-PARITY: a matched child that itself carries a complex/simple
+    // inline type or named type reference is validated recursively.
+    if part.datatype.is_none() && (!part.children.is_empty() || part.base.is_some()) {
+        valid &= xsd_validate_element(part, child_node, schema, ctxt);
+    }
+    valid
+}
+
+/// Format an unexpected-child diagnostic matching libxml2's wording.
+fn format_unexpected_msg(child_name: &str, expected: &[String]) -> String {
+    if expected.len() > 1 {
+        format!(
+            "Element '{}': This element is not expected. Expected is one of ( {} ).",
+            child_name,
+            expected.join(", ")
+        )
+    } else if expected.len() == 1 {
+        format!(
+            "Element '{}': This element is not expected. Expected is ( {} ).",
+            child_name, expected[0]
+        )
+    } else {
+        format!("Element '{}': This element is not expected.", child_name)
+    }
+}
+
+/// Format a missing-child diagnostic matching libxml2's wording.
+fn format_missing_msg(node_name: &str, expected: &[String]) -> String {
+    if expected.len() > 1 {
+        format!(
+            "Element '{}': Missing child element(s). Expected is one of ( {} ).",
+            node_name,
+            expected.join(", ")
+        )
+    } else if expected.len() == 1 {
+        format!(
+            "Element '{}': Missing child element(s). Expected is ( {} ).",
+            node_name, expected[0]
+        )
+    } else {
+        format!("Element '{}': Missing child element(s).", node_name)
+    }
+}
+
+/// Outcome of matching a content-model particle against `child_nodes[*child_idx..]`.
+enum ParticleMatch {
+    /// Particle matched cleanly; bool indicates whether recursive child validation passed.
+    Ok(bool),
+    /// Content-model mismatch already reported via `ctxt.push_error`.
+    Bad,
+    /// Ran out of child elements before meeting `minOccurs`; carries expected names.
+    Missing(Vec<String>),
+}
+
+/// Recursively match a single XSD particle (with its own `min_occurs..=max_occurs`)
+/// against `child_nodes[*child_idx..]`.
+///
+/// # SAFETY
+///
+/// - Every pointer in `child_nodes` must be a valid element `_xmlNode`.
+unsafe fn match_particle(
+    part: &XsdComponent,
+    child_nodes: &[*mut _xmlNode],
+    child_idx: &mut usize,
+    schema: &XsdSchema,
+    ctxt: &mut XsdValidCtxt,
+    depth: usize,
+) -> ParticleMatch {
+    if depth > MAX_PARTICLE_DEPTH {
+        return ParticleMatch::Ok(true);
+    }
+    let gmin = part.min_occurs.max(0);
+    let gmax = part.max_occurs;
+
+    match part.component_type {
+        XsdComponentType::Element => {
+            let mut valid = true;
+            let mut count = 0;
+            while *child_idx < child_nodes.len() && (gmax == -1 || count < gmax) {
+                let child_node = child_nodes[*child_idx];
+                // SAFETY: `child_node` is a valid element node per contract.
+                if unsafe { element_particle_matches(part, child_node, schema) } {
+                    // SAFETY: `child_node` is a valid element node per contract.
+                    valid &= unsafe { validate_matched_element(part, child_node, schema, ctxt) };
+                    count += 1;
+                    *child_idx += 1;
+                } else if count >= gmin {
+                    break;
+                } else {
+                    // SAFETY: `child_node` is a valid element node per contract.
+                    let child_name = unsafe { get_node_qname(child_node) };
+                    let mut expected = Vec::new();
+                    collect_expected_names(part, schema, &mut expected, depth);
+                    ctxt.push_error(child_node, format_unexpected_msg(&child_name, &expected));
+                    return ParticleMatch::Bad;
+                }
+            }
+            if count < gmin {
+                let mut expected = Vec::new();
+                collect_expected_names(part, schema, &mut expected, depth);
+                return ParticleMatch::Missing(expected);
+            }
+            ParticleMatch::Ok(valid)
+        }
+        XsdComponentType::Any => {
+            let mut count = 0;
+            while *child_idx < child_nodes.len() && (gmax == -1 || count < gmax) {
+                let child_node = child_nodes[*child_idx];
+                // SAFETY: `child_node` is a valid element node per contract.
+                let child_ns = unsafe { get_node_ns_href(child_node) };
+                if wildcard_allows_ns(
+                    part.target_namespace.as_deref(),
+                    child_ns.as_deref(),
+                    schema.target_namespace.as_deref(),
+                ) {
+                    count += 1;
+                    *child_idx += 1;
+                } else if count >= gmin {
+                    break;
+                } else {
+                    // SAFETY: `child_node` is a valid element node per contract.
+                    let child_name = unsafe { get_node_qname(child_node) };
+                    ctxt.push_error(child_node, format_unexpected_msg(&child_name, &[]));
+                    return ParticleMatch::Bad;
+                }
+            }
+            if count < gmin {
+                return ParticleMatch::Missing(Vec::new());
+            }
+            ParticleMatch::Ok(true)
+        }
+        XsdComponentType::Group => {
+            let Some(inner) = resolve_group_body(part, schema) else {
+                return ParticleMatch::Ok(true);
+            };
+            let mut valid = true;
+            let mut reps = 0;
+            while gmax == -1 || reps < gmax {
+                if *child_idx >= child_nodes.len() {
+                    break;
+                }
+                if reps >= gmin {
+                    // SAFETY: `child_nodes[*child_idx]` is a valid element node.
+                    if !unsafe { particle_starts_with(inner, child_nodes[*child_idx], schema, depth + 1) }
+                    {
+                        break;
+                    }
+                }
+                let start_idx = *child_idx;
+                // SAFETY: `child_nodes` elements are valid per contract.
+                match unsafe { match_particle(inner, child_nodes, child_idx, schema, ctxt, depth + 1) }
+                {
+                    ParticleMatch::Ok(v) => {
+                        valid &= v;
+                        reps += 1;
+                        if *child_idx == start_idx {
+                            if reps < gmin {
+                                reps = gmin;
+                            }
+                            break;
+                        }
+                    }
+                    ParticleMatch::Bad => return ParticleMatch::Bad,
+                    ParticleMatch::Missing(exp) => return ParticleMatch::Missing(exp),
+                }
+            }
+            if reps < gmin && !particle_is_nullable(inner, schema, depth + 1) {
+                let mut expected = Vec::new();
+                collect_expected_names(inner, schema, &mut expected, depth + 1);
+                return ParticleMatch::Missing(expected);
+            }
+            ParticleMatch::Ok(valid)
+        }
+        XsdComponentType::Sequence => {
+            let mut valid = true;
+            let mut part_counts: Vec<i32> = vec![0; part.children.len()];
+            let mut reps = 0;
+
+            while gmax == -1 || reps < gmax {
+                if *child_idx >= child_nodes.len() {
+                    break;
+                }
+                if reps >= gmin {
+                    // SAFETY: `child_nodes[*child_idx]` is a valid element node.
+                    if !unsafe { particle_starts_with(part, child_nodes[*child_idx], schema, depth) }
+                    {
+                        break;
+                    }
+                }
+                let start_idx = *child_idx;
+                for (k, sub) in part.children.iter().enumerate() {
+                    let sub_start = *child_idx;
+                    // SAFETY: `child_nodes` elements are valid per contract.
+                    match unsafe {
+                        match_particle(sub, child_nodes, child_idx, schema, ctxt, depth + 1)
+                    } {
+                        ParticleMatch::Ok(v) => {
+                            valid &= v;
+                            part_counts[k] += (*child_idx - sub_start) as i32;
+                        }
+                        ParticleMatch::Bad => return ParticleMatch::Bad,
+                        ParticleMatch::Missing(sub_exp) => {
+                            // UPSTREAM-PARITY (xmlschemas.c xmlSchemaComplexTypeErr):
+                            // list still-expected earlier repeatable parts up to `k`,
+                            // followed by the failed particle's expected names.
+                            let mut expected = Vec::new();
+                            for (j, p) in part.children.iter().enumerate().take(k) {
+                                let cj = part_counts[j];
+                                if p.max_occurs == -1 || cj < p.max_occurs.max(0) {
+                                    collect_expected_names(p, schema, &mut expected, depth + 1);
+                                }
+                            }
+                            for name in sub_exp {
+                                if !expected.contains(&name) {
+                                    expected.push(name);
+                                }
+                            }
+                            return ParticleMatch::Missing(expected);
+                        }
+                    }
+                }
+                reps += 1;
+                if *child_idx == start_idx {
+                    if reps < gmin {
+                        reps = gmin;
+                    }
+                    break;
+                }
+            }
+
+            if reps < gmin && !particle_is_nullable(part, schema, depth) {
+                let mut expected = Vec::new();
+                collect_expected_names(part, schema, &mut expected, depth);
+                return ParticleMatch::Missing(expected);
+            }
+            ParticleMatch::Ok(valid)
+        }
+        XsdComponentType::Choice => {
+            let mut valid = true;
+            let mut reps = 0;
+
+            while gmax == -1 || reps < gmax {
+                if *child_idx >= child_nodes.len() {
+                    break;
+                }
+                let child_node = child_nodes[*child_idx];
+                let branch = part.children.iter().find(|b| {
+                    // SAFETY: `child_node` is a valid element node per contract.
+                    unsafe { particle_starts_with(b, child_node, schema, depth + 1) }
+                });
+                if let Some(b) = branch {
+                    let start_idx = *child_idx;
+                    // SAFETY: `child_nodes` elements are valid per contract.
+                    match unsafe {
+                        match_particle(b, child_nodes, child_idx, schema, ctxt, depth + 1)
+                    } {
+                        ParticleMatch::Ok(v) => {
+                            valid &= v;
+                            reps += 1;
+                            if *child_idx == start_idx {
+                                if reps < gmin {
+                                    reps = gmin;
+                                }
+                                break;
+                            }
+                        }
+                        ParticleMatch::Bad => return ParticleMatch::Bad,
+                        ParticleMatch::Missing(exp) => return ParticleMatch::Missing(exp),
+                    }
+                } else if reps >= gmin || particle_is_nullable(part, schema, depth) {
+                    break;
+                } else {
+                    // SAFETY: `child_node` is a valid element node per contract.
+                    let child_name = unsafe { get_node_qname(child_node) };
+                    let mut expected = Vec::new();
+                    collect_expected_names(part, schema, &mut expected, depth);
+                    ctxt.push_error(child_node, format_unexpected_msg(&child_name, &expected));
+                    return ParticleMatch::Bad;
+                }
+            }
+
+            if reps < gmin && !particle_is_nullable(part, schema, depth) {
+                let mut expected = Vec::new();
+                collect_expected_names(part, schema, &mut expected, depth);
+                return ParticleMatch::Missing(expected);
+            }
+            ParticleMatch::Ok(valid)
+        }
+        XsdComponentType::All => {
+            let mut valid = true;
+            let mut seen = vec![0i32; part.children.len()];
+            while *child_idx < child_nodes.len() {
+                let child_node = child_nodes[*child_idx];
+                let matched_pos = part.children.iter().position(|sub| {
+                    // SAFETY: `child_node` is a valid element node per contract.
+                    unsafe { particle_starts_with(sub, child_node, schema, depth + 1) }
+                });
+                let Some(idx) = matched_pos else {
+                    break;
+                };
+                let sub = &part.children[idx];
+                if sub.max_occurs != -1 && seen[idx] >= sub.max_occurs {
+                    // SAFETY: `child_node` is a valid element node per contract.
+                    let child_name = unsafe { get_node_qname(child_node) };
+                    ctxt.push_error(
+                        child_node,
+                        format!("Element '{}': This element is not expected.", child_name),
+                    );
+                    return ParticleMatch::Bad;
+                }
+                if sub.component_type == XsdComponentType::Element {
+                    // SAFETY: `child_node` is a valid element node per contract.
+                    valid &= unsafe { validate_matched_element(sub, child_node, schema, ctxt) };
+                }
+                seen[idx] += 1;
+                *child_idx += 1;
+            }
+            if gmin > 0 {
+                let mut missing = Vec::new();
+                for (i, sub) in part.children.iter().enumerate() {
+                    if seen[i] < sub.min_occurs.max(0) {
+                        collect_expected_names(sub, schema, &mut missing, depth + 1);
+                    }
+                }
+                if !missing.is_empty() {
+                    return ParticleMatch::Missing(missing);
+                }
+            }
+            ParticleMatch::Ok(valid)
+        }
+        _ => ParticleMatch::Ok(true),
+    }
+}
+
+/// Validate a model group (sequence, choice, all, group) against an element's children.
 ///
 /// # SAFETY
 ///
@@ -2464,9 +3097,9 @@ pub fn xsd_validate_model_group(
     schema: &XsdSchema,
     ctxt: &mut XsdValidCtxt,
 ) -> bool {
+    // SAFETY: `node` is a valid element node per contract; we walk its child list
+    // without mutating the tree.
     unsafe {
-        let mut valid = true;
-
         // Collect element children
         let mut child_nodes: Vec<*mut _xmlNode> = Vec::new();
         let mut child = (*node).children;
@@ -2477,243 +3110,29 @@ pub fn xsd_validate_model_group(
             child = (*child).next;
         }
 
-        let mut content_bad = false;
-
-        match component.component_type {
-            XsdComponentType::Sequence => {
-                // Validate in-order. A model group's OWN minOccurs/maxOccurs
-                // multiplies its content: the default 1..1 is a single pass,
-                // while minOccurs="4" maxOccurs="4" makes the whole sequence
-                // repeat. Verified against libxml2 2.15.3: a
-                // <sequence minOccurs="4" maxOccurs="4"><element name="b"/>
-                // </sequence> accepts exactly four <b/> children.
-                let gmin = component.min_occurs.max(0);
-                let gmax = component.max_occurs;
-                let mut child_idx = 0;
-                let mut part_counts: Vec<i32> = vec![0; component.children.len()];
-                let mut reps: i32 = 0;
-                let mut ended_incomplete = false;
-                let mut missing_at: Option<usize> = None;
-
-                while gmax == -1 || reps < gmax {
-                    if child_idx >= child_nodes.len() {
-                        break;
-                    }
-                    let start_idx = child_idx;
-                    let mut pass_complete = true;
-
-                    for (k, part) in component.children.iter().enumerate() {
-                        let min = part.min_occurs;
-                        let max = part.max_occurs;
-                        let match_name = part.name.as_deref().unwrap_or("");
-                        let match_ref = part.ref_name.as_deref().unwrap_or("");
-
-                        let mut count = 0;
-                        while child_idx < child_nodes.len() && (max == -1 || count < max) {
-                            let child_node = child_nodes[child_idx];
-                            let child_name = get_node_qname(child_node);
-
-                            if part.component_type == XsdComponentType::Any
-                                || (!match_name.is_empty() && child_name == match_name)
-                                || (!match_ref.is_empty() && child_name == match_ref)
-                            {
-                                // UPSTREAM-PARITY (xmlschemas.c
-                                // xmlSchemaValidatorPopElem): every matched
-                                // child is checked against its type; a bad value
-                                // raises "Element '%s': '%s' is not a valid value
-                                // of the atomic type '%s'." BEFORE the parent's
-                                // content model is checked.
-                                if let Some(ref dt) = part.datatype {
-                                    let text = get_node_text(child_node);
-                                    if !xsd_validate_datatype(dt, &text, &part.facets) {
-                                        let type_name = datatype_kind_qname(dt);
-                                        ctxt.push_error(
-                                            child_node,
-                                            format!(
-                                                "Element '{}': '{}' is not a valid value of the atomic type '{}'.",
-                                                child_name, text, type_name
-                                            ),
-                                        );
-                                        valid = false;
-                                    }
-                                }
-                                // UPSTREAM-PARITY: a matched child that itself
-                                // carries a named type reference is validated
-                                // recursively (e.g. <shipTo type="USAddress">
-                                // against the USAddress content model), so a
-                                // missing required sub-child is reported.
-                                if part.component_type == XsdComponentType::Element
-                                    && (part.datatype.is_none())
-                                    && (!part.children.is_empty() || part.base.is_some())
-                                {
-                                    valid &= xsd_validate_element(part, child_node, schema, ctxt);
-                                }
-                                count += 1;
-                                child_idx += 1;
-                            } else if count >= min {
-                                break;
-                            } else {
-                                // UPSTREAM-PARITY (xmlschemas.c
-                                // xmlSchemaValidateChildElem): on the first
-                                // content-model mismatch the offending child is
-                                // reported once and the element's content is
-                                // marked BAD — downstream parts are NOT
-                                // validated (no cascading "missing child" /
-                                // "unexpected extra" errors), matching the
-                                // oracle's single-error-per-address behavior.
-                                ctxt.push_error(
-                                    child_node,
-                                    format!(
-                                        "Element '{}': This element is not expected. Expected is ( {} ).",
-                                        child_name, match_name
-                                    ),
-                                );
-                                valid = false;
-                                content_bad = true;
-                                break;
-                            }
-                        }
-                        part_counts[k] += count;
-                        if content_bad {
-                            break;
-                        }
-                        if count < min {
-                            // Not enough of this part to complete the
-                            // repetition. The error itself is emitted once,
-                            // after the loop, so that repeated passes do not
-                            // stack diagnostics (upstream reports a single
-                            // error per address).
-                            pass_complete = false;
-                            ended_incomplete = true;
-                            if missing_at.is_none() {
-                                missing_at = Some(k);
-                            }
-                            break;
-                        }
-                    }
-
-                    if content_bad {
-                        break;
-                    }
-                    if child_idx == start_idx {
-                        // No progress in this repetition: stop rather than spin.
-                        break;
-                    }
-                    if !pass_complete {
-                        break;
-                    }
-                    reps += 1;
+        let mut child_idx = 0;
+        match match_particle(component, &child_nodes, &mut child_idx, schema, ctxt, 0) {
+            ParticleMatch::Ok(mut valid) => {
+                if child_idx < child_nodes.len() {
+                    // UPSTREAM-PARITY: children left over once the automaton is
+                    // satisfied are reported with the bare "This element is not
+                    // expected." form (no "Expected is (...)" clause).
+                    let extra = get_node_qname(child_nodes[child_idx]);
+                    ctxt.push_error(
+                        child_nodes[child_idx],
+                        format!("Element '{}': This element is not expected.", extra),
+                    );
+                    valid = false;
                 }
-
-                if !content_bad {
-                    if !ended_incomplete && reps >= gmin && child_idx < child_nodes.len() {
-                        // UPSTREAM-PARITY: children left over once the
-                        // automaton is satisfied are reported with the bare
-                        // "This element is not expected." form (no
-                        // "Expected is (...)" clause).
-                        let extra = get_node_qname(child_nodes[child_idx]);
-                        ctxt.push_error(
-                            child_nodes[child_idx],
-                            format!("Element '{}': This element is not expected.", extra),
-                        );
-                        valid = false;
-                    } else if ended_incomplete || reps < gmin {
-                        // UPSTREAM-PARITY (xmlschemas.c
-                        // xmlSchemaComplexTypeErr): the missing-child error
-                        // lists the automaton's still-expected particles —
-                        // for a sequence, every part up to and including the
-                        // failed one with remaining capacity (an unbounded or
-                        // not-yet-saturated earlier part can still appear).
-                        let k = missing_at.unwrap_or(0);
-                        let mut expected: Vec<String> = Vec::new();
-                        for (j, p) in component.children.iter().enumerate().take(k + 1) {
-                            let name = p.name.as_deref().unwrap_or("");
-                            if name.is_empty() {
-                                continue;
-                            }
-                            let still_expected = if j == k {
-                                true
-                            } else {
-                                let cj = part_counts[j];
-                                p.max_occurs == -1 || cj < p.max_occurs.max(0)
-                            };
-                            if still_expected {
-                                expected.push(name.to_string());
-                            }
-                        }
-                        let node_name = get_node_qname(node);
-                        let msg = if expected.len() > 1 {
-                            format!(
-                                "Element '{}': Missing child element(s). Expected is one of ( {} ).",
-                                node_name,
-                                expected.join(", ")
-                            )
-                        } else if expected.len() == 1 {
-                            format!(
-                                "Element '{}': Missing child element(s). Expected is ( {} ).",
-                                node_name, expected[0]
-                            )
-                        } else {
-                            format!("Element '{}': Missing child element(s).", node_name)
-                        };
-                        ctxt.push_error(node, msg);
-                        valid = false;
-                    }
-                }
+                valid
             }
-            XsdComponentType::Choice => {
-                // At least one of the choices must match
-                let mut matched = false;
-                for child_node in &child_nodes {
-                    let child_name = get_node_qname(*child_node);
-                    for part in &component.children {
-                        let match_name = part.name.as_deref().unwrap_or("");
-                        let match_ref = part.ref_name.as_deref().unwrap_or("");
-
-                        if part.component_type == XsdComponentType::Any {
-                            matched = true;
-                        } else if (!match_name.is_empty() && child_name == match_name)
-                            || (!match_ref.is_empty() && child_name == match_ref)
-                        {
-                            matched = true;
-                            break;
-                        }
-                    }
-                    if !matched {
-                        ctxt.push_error(
-                            *child_node,
-                            format!("Element '{}' is not valid in choice", child_name),
-                        );
-                        valid = false;
-                    }
-                    matched = false; // Reset for next child
-                }
+            ParticleMatch::Bad => false,
+            ParticleMatch::Missing(expected) => {
+                let node_name = get_node_qname(node);
+                ctxt.push_error(node, format_missing_msg(&node_name, &expected));
+                false
             }
-            XsdComponentType::All => {
-                // All children must match in any order (maxOccurs=1)
-                for child_node in &child_nodes {
-                    let child_name = get_node_qname(*child_node);
-                    let mut matched = false;
-                    for part in &component.children {
-                        let match_name = part.name.as_deref().unwrap_or("");
-                        if !match_name.is_empty() && child_name == match_name {
-                            matched = true;
-                            break;
-                        }
-                    }
-                    if !matched {
-                        ctxt.push_error(
-                            *child_node,
-                            format!("Element '{}' is not valid in all group", child_name),
-                        );
-                        valid = false;
-                    }
-                }
-            }
-            _ => {}
         }
-
-        valid
     }
 }
 
@@ -2741,7 +3160,10 @@ fn xsd_validate_restriction_extension(
         // Validate child content
         for child in &component.children {
             match child.component_type {
-                XsdComponentType::Sequence | XsdComponentType::Choice | XsdComponentType::All => {
+                XsdComponentType::Sequence
+                | XsdComponentType::Choice
+                | XsdComponentType::All
+                | XsdComponentType::Group => {
                     valid &= xsd_validate_model_group(child, node, schema, ctxt);
                 }
                 _ => {}
@@ -3415,4 +3837,213 @@ pub unsafe fn xmlSchemaNewValidCtxt(schema: *mut c_void) -> *mut c_void {
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::libxml2::abi::exports_xml2::{xmlFreeDoc, xmlReadMemory};
+
+    fn validate_xsd(xsd: &str, xml: &str) -> (bool, Vec<String>) {
+        // SAFETY: `xsd` and `xml` are valid byte slices passed with exact lengths
+        // to the libxml2 schema/parser entry points; all returned handles are freed.
+        unsafe {
+            let pctxt = xmlSchemaNewMemParserCtxt(xsd.as_ptr().cast(), xsd.len() as c_int);
+            assert!(!pctxt.is_null(), "schema parser context null");
+            let schema = xmlSchemaParse(pctxt);
+            xmlSchemaFreeParserCtxt(pctxt);
+            assert!(!schema.is_null(), "schema failed to parse");
+
+            let doc = xmlReadMemory(
+                xml.as_ptr().cast(),
+                xml.len() as c_int,
+                ptr::null(),
+                ptr::null(),
+                0,
+            );
+            assert!(!doc.is_null(), "xml failed to parse");
+
+            let res = xsd_validate_doc_compiled(schema, doc, false);
+            xmlFreeDoc(doc);
+            xmlSchemaFree(schema);
+            res
+        }
+    }
+
+    const XLIFF12_XSD: &str = r###"<?xml version="1.0" encoding="UTF-8"?>
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+            xmlns:xlf="urn:oasis:names:tc:xliff:document:1.2"
+            targetNamespace="urn:oasis:names:tc:xliff:document:1.2"
+            elementFormDefault="qualified">
+  <xsd:group name="TextContent">
+    <xsd:choice>
+      <xsd:element ref="xlf:g"/>
+      <xsd:element ref="xlf:ph"/>
+    </xsd:choice>
+  </xsd:group>
+  <xsd:element name="g" type="xsd:string"/>
+  <xsd:element name="ph" type="xsd:string"/>
+  <xsd:element name="xliff">
+    <xsd:complexType>
+      <xsd:sequence maxOccurs="unbounded">
+        <xsd:any maxOccurs="unbounded" minOccurs="0" namespace="##other" processContents="skip"/>
+        <xsd:element ref="xlf:file"/>
+      </xsd:sequence>
+      <xsd:attribute name="version" type="xsd:string" use="required"/>
+    </xsd:complexType>
+  </xsd:element>
+  <xsd:element name="file">
+    <xsd:complexType>
+      <xsd:sequence>
+        <xsd:element minOccurs="0" ref="xlf:header"/>
+        <xsd:element ref="xlf:body"/>
+      </xsd:sequence>
+      <xsd:attribute name="original" type="xsd:string" use="required"/>
+    </xsd:complexType>
+  </xsd:element>
+  <xsd:element name="header">
+    <xsd:complexType>
+      <xsd:sequence>
+        <xsd:element minOccurs="0" name="skl" type="xsd:string"/>
+        <xsd:choice maxOccurs="unbounded" minOccurs="0">
+          <xsd:element ref="xlf:note"/>
+          <xsd:element ref="xlf:tool"/>
+        </xsd:choice>
+        <xsd:any maxOccurs="unbounded" minOccurs="0" namespace="##other" processContents="skip"/>
+      </xsd:sequence>
+    </xsd:complexType>
+  </xsd:element>
+  <xsd:element name="note" type="xsd:string"/>
+  <xsd:element name="tool" type="xsd:string"/>
+  <xsd:element name="body">
+    <xsd:complexType>
+      <xsd:choice maxOccurs="unbounded" minOccurs="0">
+        <xsd:element maxOccurs="unbounded" minOccurs="0" ref="xlf:group"/>
+        <xsd:element maxOccurs="unbounded" minOccurs="0" ref="xlf:trans-unit"/>
+      </xsd:choice>
+    </xsd:complexType>
+  </xsd:element>
+  <xsd:element name="group">
+    <xsd:complexType>
+      <xsd:sequence>
+        <xsd:sequence>
+          <xsd:element maxOccurs="unbounded" minOccurs="0" ref="xlf:note"/>
+          <xsd:any maxOccurs="unbounded" minOccurs="0" namespace="##other" processContents="skip"/>
+        </xsd:sequence>
+        <xsd:choice maxOccurs="unbounded">
+          <xsd:element maxOccurs="unbounded" minOccurs="0" ref="xlf:group"/>
+          <xsd:element maxOccurs="unbounded" minOccurs="0" ref="xlf:trans-unit"/>
+        </xsd:choice>
+      </xsd:sequence>
+    </xsd:complexType>
+  </xsd:element>
+  <xsd:element name="trans-unit">
+    <xsd:complexType>
+      <xsd:sequence>
+        <xsd:element ref="xlf:source"/>
+        <xsd:element minOccurs="0" ref="xlf:target"/>
+      </xsd:sequence>
+      <xsd:attribute name="id" type="xsd:string" use="required"/>
+    </xsd:complexType>
+  </xsd:element>
+  <xsd:element name="source">
+    <xsd:complexType mixed="true">
+      <xsd:group maxOccurs="unbounded" minOccurs="0" ref="xlf:TextContent"/>
+    </xsd:complexType>
+  </xsd:element>
+  <xsd:element name="target">
+    <xsd:complexType mixed="true">
+      <xsd:group maxOccurs="unbounded" minOccurs="0" ref="xlf:TextContent"/>
+    </xsd:complexType>
+  </xsd:element>
+</xsd:schema>"###;
+
+    #[test]
+    fn xsd_xliff12_any_other_and_element_refs() {
+        // Case 1: valid default-ns XLIFF 1.2 (C PHP 8.5: PASS)
+        let (ok, errs) = validate_xsd(
+            XLIFF12_XSD,
+            r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" version="1.2"><file original="a"><body><trans-unit id="1"><source>hi <g>world</g></source><target>hola</target></trans-unit></body></file></xliff>"#,
+        );
+        assert!(ok, "valid default-ns xliff should pass, got: {errs:?}");
+
+        // Case 2: valid prefixed XLIFF 1.2 with ##other ext + header choice + nested group (C PHP 8.5: PASS)
+        let (ok, errs) = validate_xsd(
+            XLIFF12_XSD,
+            r#"<x:xliff xmlns:x="urn:oasis:names:tc:xliff:document:1.2" xmlns:ext="urn:example:ext" version="1.2"><ext:meta/><x:file original="a"><x:header><x:skl>s</x:skl><x:tool>t</x:tool><x:note>n</x:note><ext:h/></x:header><x:body><x:group><x:trans-unit id="1"><x:source>a</x:source></x:trans-unit></x:group></x:body></x:file></x:xliff>"#,
+        );
+        assert!(ok, "valid prefixed xliff should pass, got: {errs:?}");
+
+        // Case 3: empty xliff missing required file (C PHP 8.5: FAIL)
+        let (ok, _) = validate_xsd(
+            XLIFF12_XSD,
+            r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" version="1.2"/>"#,
+        );
+        assert!(!ok, "empty xliff must fail");
+
+        // Case 4: no-ns element rejected by ##other (C PHP 8.5: FAIL)
+        let (ok, _) = validate_xsd(
+            XLIFF12_XSD,
+            r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" version="1.2"><unqualified xmlns=""/><file original="a"><body/></file></xliff>"#,
+        );
+        assert!(!ok, "no-ns child must not satisfy ##other");
+
+        // Case 5: referenced global element missing required attribute (C PHP 8.5: FAIL)
+        let (ok, _) = validate_xsd(
+            XLIFF12_XSD,
+            r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" version="1.2"><file><body/></file></xliff>"#,
+        );
+        assert!(!ok, "file missing required attr original must fail");
+
+        // Case 6: referenced global element missing required child body (C PHP 8.5: FAIL)
+        let (ok, _) = validate_xsd(
+            XLIFF12_XSD,
+            r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" version="1.2"><file original="a"><header/></file></xliff>"#,
+        );
+        assert!(!ok, "file missing required body must fail");
+
+        // Case 7: unexpected child inside group ref (C PHP 8.5: FAIL)
+        let (ok, _) = validate_xsd(
+            XLIFF12_XSD,
+            r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" version="1.2"><file original="a"><body><trans-unit id="1"><source><bogus/></source></trans-unit></body></file></xliff>"#,
+        );
+        assert!(!ok, "bogus child inside group ref must fail");
+
+        // Case 8: unknown target-ns element before file must NOT be swallowed by ##other (C PHP 8.5: FAIL)
+        let (ok, _) = validate_xsd(
+            XLIFF12_XSD,
+            r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" version="1.2"><bogus/><file original="a"><body/></file></xliff>"#,
+        );
+        assert!(!ok, "unknown target-ns child must not satisfy ##other");
+    }
+
+    #[test]
+    fn xsd_any_namespace_constraints() {
+        let any_xsd = r###"<?xml version="1.0"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:t" elementFormDefault="qualified">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:any namespace="##local" minOccurs="0" processContents="skip"/>
+        <xs:any namespace="urn:a urn:b" minOccurs="0" processContents="skip"/>
+        <xs:any namespace="##targetNamespace" minOccurs="0" processContents="skip"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"###;
+
+        // Case 9: valid ##local + uri-list + ##targetNamespace (C PHP 8.5: PASS)
+        let (ok, errs) = validate_xsd(
+            any_xsd,
+            r#"<root xmlns="urn:t"><loc xmlns=""/><a xmlns="urn:a"/><t/></root>"#,
+        );
+        assert!(ok, "valid wildcard namespaces should pass, got: {errs:?}");
+
+        // Case 10: invalid foreign uri not in list (C PHP 8.5: FAIL)
+        let (ok, _) = validate_xsd(
+            any_xsd,
+            r#"<root xmlns="urn:t"><c xmlns="urn:c"/></root>"#,
+        );
+        assert!(!ok, "disallowed namespace urn:c must fail");
+    }
+}
 
