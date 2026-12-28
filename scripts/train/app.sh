@@ -9,7 +9,7 @@
 #
 # DBAL is fetched once, by
 #   app-tests/run-all-app-tests.sh --fetch-only doctrine-dbal
-# Without it this prints one line and ends well: the training is then the benchmarks alone.
+# Without it this prints one line and ends well: the training then has no such application.
 # Never WordPress or MediaWiki here (owner's rule, TODO.md), nor Laravel: the builds are
 # measured on them.
 #
@@ -35,7 +35,7 @@ if [ -z "${TRAIN_DBAL+set}" ]; then
     fi
 fi
 if [ ! -f "$TRAIN_DBAL/vendor/autoload.php" ]; then
-    echo "train/app: no Doctrine DBAL (${TRAIN_DBAL:-TRAIN_DBAL is empty}): training on the benchmarks alone (app-tests/run-all-app-tests.sh --fetch-only doctrine-dbal)"
+    echo "train/app: no Doctrine DBAL (${TRAIN_DBAL:-TRAIN_DBAL is empty}): training without it (app-tests/run-all-app-tests.sh --fetch-only doctrine-dbal)"
     exit 0
 fi
 TRAIN_DBAL=$(realpath "$TRAIN_DBAL")
