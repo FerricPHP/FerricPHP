@@ -427,6 +427,11 @@ fn is_end_tx(sql: &[u8]) -> bool {
         || starts_with_keyword(sql, b"rollback")
 }
 
+/// Whether `stmt`, made of `sql`, may write to the database file.
+fn writes(stmt: &tc::Statement, sql: &[u8]) -> bool {
+    !stmt.get_program().is_readonly() || is_end_tx(sql)
+}
+
 /// Whether `sql` is `PRAGMA [schema.]integrity_check` or `quick_check`.
 fn is_integrity_pragma(sql: &[u8]) -> bool {
     let Some(rest) = after_keyword(sql, b"pragma") else {
@@ -1845,6 +1850,40 @@ impl Drop for BusyGuard<'_> {
     }
 }
 
+/// `PRAGMA synchronous` while something is written. The engine counts what a
+/// checkpoint copied into the database file only if it synced that file: at
+/// `OFF` each one copies the whole log again, and the log never starts anew.
+/// So it writes at `NORMAL` then, and the files leave out the syncs.
+struct Unsynced<'a> {
+    conn: &'a Connection,
+    before: usize,
+}
+
+impl<'a> Unsynced<'a> {
+    fn new(conn: &'a Connection, writes: bool) -> Self {
+        let off = writes && conn.synchronous.get() == Some(0);
+        if let Some(engine) = conn.engine().filter(|_| off) {
+            engine.set_sync_mode(tc::SyncMode::Normal);
+        }
+        Unsynced {
+            conn,
+            before: FileState::leave_syncs(off.then_some(&*conn.state)),
+        }
+    }
+}
+
+impl Drop for Unsynced<'_> {
+    fn drop(&mut self) {
+        FileState::restore_syncs(self.before);
+        // What is asked of the engine about it (`pragma_synchronous`).
+        if self.conn.synchronous.get() == Some(0) {
+            if let Some(engine) = self.conn.engine() {
+                engine.set_sync_mode(tc::SyncMode::Off);
+            }
+        }
+    }
+}
+
 /// Where and how a database name opens.
 struct Target {
     /// The engine path (`:memory:` for a private in-memory database).
@@ -2178,6 +2217,7 @@ pub fn checkpoint_open_files() {
         for c in conns {
             if let Some(conn) = c.engine() {
                 if conn.get_auto_commit() {
+                    let _level = Unsynced::new(&c, true);
                     checkpoint_truncate(&conn);
                 }
             }
@@ -2386,7 +2426,7 @@ fn resized(conn: &Arc<tc::Connection>, path: &Path, state: &FileState) -> Option
         Some(new) => new,
         None => collations::without_callbacks(|| compacted(conn, size))?.ok()?,
     };
-    disk::Exchange::new(old, new, conn.get_sync_mode() != tc::SyncMode::Off)
+    disk::Exchange::new(old, new, state.syncs())
 }
 
 /// Writes all pages of the database file `image` to the log of `conn`, which is
@@ -4368,6 +4408,7 @@ impl Connection {
         }
         self.unsettled.set(false);
         if self.journal.get() != JOURNAL_WAL {
+            let _level = Unsynced::new(self, true);
             if let Ok(mut stmt) = conn.prepare("PRAGMA wal_checkpoint(PASSIVE)") {
                 while let Ok(true) = step_blocking(&mut stmt) {}
             }
@@ -4542,6 +4583,7 @@ impl Connection {
     /// leaves it as `SQLite` does ([`finish_file`]).
     fn shut(&self) {
         self.release_locks();
+        let _level = Unsynced::new(self, true);
         *self.lock_fd.borrow_mut() = None;
         if let Some(name) = &self.shared {
             clear_shared_exclusive(name, std::ptr::from_ref(self) as usize);
@@ -4692,6 +4734,7 @@ impl Connection {
                 }
                 continue;
             }
+            let _level = Unsynced::new(self, writes(&stmt, text));
             let begun = match self.begin_change(change.as_ref()) {
                 Ok(begun) => begun,
                 Err((rc, msg)) => {
@@ -6772,6 +6815,7 @@ impl RawStatement {
             _ => None,
         };
         let _preparing = engine.as_ref().map(dialect::preparing);
+        let _level = Unsynced::new(&self.conn, writes(stmt, self.text()));
         let mut begun = None;
         if let (Some(change), StepState::Ready) = (&self.change, self.state.get()) {
             match self.conn.begin_change(Some(change)) {
@@ -8019,6 +8063,58 @@ mod tests {
                 "1",
                 "{sql}"
             );
+            db.close();
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// What this thread wrote to files since it began, in bytes.
+    #[cfg(target_os = "linux")]
+    fn written() -> u64 {
+        let io = std::fs::read_to_string("/proc/thread-self/io").expect("io");
+        let line = io.lines().find_map(|l| l.strip_prefix("wchar: "));
+        line.expect("wchar").parse().expect("a number")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_commit_without_sync_writes_its_own_pages_only() {
+        let path = std::env::temp_dir().join(format!("php_sqlite_unsynced_{}", std::process::id()));
+        let log = sibling(&path, "-wal");
+        for mode in ["delete", "wal"] {
+            let _ = std::fs::remove_file(&path);
+            let db = Connection::open(path.to_str().expect("path").as_bytes(), 0x6).ok();
+            let db = db.expect("open");
+            let run = |sql: &str| db.exec(sql.as_bytes()).expect(sql);
+            assert_eq!(rows_of(&db, &format!("pragma journal_mode = {mode}")), mode);
+            run("pragma synchronous = off; create table t(id integer primary key, a)");
+            // 1,250 pages: more than the 1,000 after which a commit copies the
+            // log into the file in WAL mode.
+            run(
+                "with n(i) as (select 1 union all select i + 1 from n where i < 5000)
+                insert into t(a) select hex(zeroblob(480)) from n",
+            );
+            run("insert into t(a) values('first')");
+            let counter = |at: usize| {
+                let file = std::fs::read(&path).expect("read");
+                u32::from_be_bytes(file[at..at + 4].try_into().expect("4 bytes"))
+            };
+            let (before, count) = (written(), counter(24));
+            for _ in 0..10 {
+                run("insert into t(a) values('one more')");
+            }
+            let each = (written() - before) / 10;
+            assert!(each < 50_000, "{mode}: {each} bytes a commit");
+            let size = std::fs::metadata(&log).map_or(0, |m| m.len());
+            if mode == "delete" {
+                // As SQLite does, for the processes that have the file open.
+                assert_eq!(counter(24), count + 10);
+                assert!(size < 50_000, "{size} bytes of log");
+            }
+            assert_eq!(rows_of(&db, "pragma synchronous"), "0", "{mode}");
+            assert_eq!(rows_of(&db, "select * from pragma_synchronous"), "0");
+            assert_eq!(rows_of(&db, "select count(*) from t"), "5011", "{mode}");
+            assert_eq!(rows_of(&db, "pragma integrity_check"), "ok", "{mode}");
             db.close();
         }
         let _ = std::fs::remove_file(&path);

@@ -13,7 +13,8 @@
 //! * The log is made when the first thing is written to it.
 //! * A file is synced only when it changed since its last sync. An emptied
 //!   log is not synced: what a crash could bring back of it is in the
-//!   database file, which was synced before.
+//!   database file, which was synced before. `PRAGMA synchronous = OFF` leaves
+//!   the syncs out here ([`FileState::leave_syncs`]), not in the engine.
 //! * A database with `auto_vacuum` on becomes an ordinary one before it is
 //!   first written to ([`PointerMap`]): the engine does not keep the pointer
 //!   map, and `SQLite` takes a file with a wrong one for damaged.
@@ -26,6 +27,7 @@
 
 use crate::ffi::{match_log_mode, sibling};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -40,6 +42,11 @@ use turso_core::LimboError;
 
 /// The first 16 bytes of every database file.
 pub(crate) const DB_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+
+thread_local! {
+    /// The address of the [`FileState`] whose files aren't synced now, or 0.
+    static UNSYNCED: Cell<usize> = const { Cell::new(0) };
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -257,6 +264,20 @@ impl FileState {
         state.wal.store(wal, Ordering::Relaxed);
         state.secure_delete.store(true, Ordering::Relaxed);
         Arc::new(state)
+    }
+
+    /// Leaves out the syncs of the files of `state` on this thread from now on,
+    /// and of no others. Returns what [`Self::restore_syncs`] is given then.
+    pub fn leave_syncs(state: Option<&FileState>) -> usize {
+        UNSYNCED.replace(state.map_or(0, |s| std::ptr::from_ref(s) as usize))
+    }
+
+    pub fn restore_syncs(before: usize) {
+        UNSYNCED.set(before);
+    }
+
+    pub fn syncs(&self) -> bool {
+        UNSYNCED.get() != std::ptr::from_ref(self) as usize
     }
 
     pub fn set_secure_delete(&self, on: bool) {
@@ -1227,7 +1248,10 @@ impl IO for DiskIo {
 
     fn open_shared_wal_file(&self, path: &str) -> tc::Result<Arc<dyn File>> {
         let mapped = self.map_tshm(path);
-        self.inner.open_shared_wal_file(&mapped)
+        Ok(Arc::new(SharedFile {
+            inner: self.inner.open_shared_wal_file(&mapped)?,
+            state: Arc::clone(&self.state),
+        }))
     }
 
     fn remove_file(&self, path: &str) -> tc::Result<()> {
@@ -1280,6 +1304,97 @@ fn sync_changed(
         None => file.sync(c, kind),
     };
     done.inspect_err(|_| changed.store(true, Ordering::Release))
+}
+
+/// What the processes share of the log.
+struct SharedFile {
+    inner: Arc<dyn File>,
+    state: Arc<FileState>,
+}
+
+impl File for SharedFile {
+    fn lock_file(&self, exclusive: bool) -> tc::Result<()> {
+        self.inner.lock_file(exclusive)
+    }
+
+    fn unlock_file(&self) -> tc::Result<()> {
+        self.inner.unlock_file()
+    }
+
+    fn pread(&self, pos: u64, c: Completion) -> tc::Result<Completion> {
+        self.inner.pread(pos, c)
+    }
+
+    fn pwrite(&self, pos: u64, buffer: Arc<Buffer>, c: Completion) -> tc::Result<Completion> {
+        self.inner.pwrite(pos, buffer, c)
+    }
+
+    fn sync(&self, c: Completion, kind: FileSyncType) -> tc::Result<Completion> {
+        if self.state.syncs() {
+            return self.inner.sync(c, kind);
+        }
+        c.complete(0);
+        Ok(c)
+    }
+
+    fn size(&self) -> tc::Result<u64> {
+        self.inner.size()
+    }
+
+    fn truncate(&self, len: u64, c: Completion) -> tc::Result<Completion> {
+        self.inner.truncate(len, c)
+    }
+
+    fn shared_wal_lock_byte(
+        &self,
+        offset: u64,
+        exclusive: bool,
+        kind: SharedWalLockKind,
+    ) -> tc::Result<()> {
+        self.inner.shared_wal_lock_byte(offset, exclusive, kind)
+    }
+
+    fn shared_wal_try_lock_byte(
+        &self,
+        offset: u64,
+        exclusive: bool,
+        kind: SharedWalLockKind,
+    ) -> tc::Result<bool> {
+        self.inner.shared_wal_try_lock_byte(offset, exclusive, kind)
+    }
+
+    fn shared_wal_probe_exclusive_byte(
+        &self,
+        offset: u64,
+        kind: SharedWalLockKind,
+    ) -> tc::Result<bool> {
+        self.inner.shared_wal_probe_exclusive_byte(offset, kind)
+    }
+
+    fn shared_wal_probe_exclusive_while_shared_byte(
+        &self,
+        offset: u64,
+        kind: SharedWalLockKind,
+    ) -> tc::Result<bool> {
+        self.inner
+            .shared_wal_probe_exclusive_while_shared_byte(offset, kind)
+    }
+
+    fn shared_wal_unlock_byte(&self, offset: u64, kind: SharedWalLockKind) -> tc::Result<()> {
+        self.inner.shared_wal_unlock_byte(offset, kind)
+    }
+
+    fn shared_wal_set_len(&self, len: u64) -> tc::Result<()> {
+        self.inner.shared_wal_set_len(len)
+    }
+
+    fn shared_wal_map(
+        &self,
+        offset: u64,
+        len: usize,
+    ) -> tc::Result<Box<dyn SharedWalMappedRegion>> {
+        self.inner.shared_wal_map(offset, len)
+    }
 }
 
 /// Read-only wrapper that transcodes non-UTF-8 SQLite leaf B-tree pages into
@@ -1458,6 +1573,10 @@ impl File for DbFile {
     /// close it.
     fn sync(&self, c: Completion, kind: FileSyncType) -> tc::Result<Completion> {
         self.state.raise_counter()?;
+        if !self.state.syncs() {
+            c.complete(0);
+            return Ok(c);
+        }
         sync_changed(&*self.inner, self.data.as_ref(), &self.changed, c, kind)
     }
 
@@ -1640,7 +1759,7 @@ impl File for LogFile {
             // cannot leave them under the old one. A log that never had
             // frames has nothing an old header could bring back: its header
             // is synced with the first ones, which count only with it.
-            Some(_) if !self.frames.load(Ordering::Acquire) => {
+            Some(_) if !(self.frames.load(Ordering::Acquire) && self.state.syncs()) => {
                 c.complete(0);
                 Ok(c)
             }
