@@ -65,6 +65,7 @@ const SQLITE_READONLY: i32 = 8;
 /// `SQLITE_INTERRUPT`.
 pub(crate) const SQLITE_INTERRUPT: i32 = 9;
 /// `SQLITE_CORRUPT`.
+const SQLITE_IOERR: i32 = 10;
 const SQLITE_CORRUPT: i32 = 11;
 /// `SQLITE_NOTFOUND`.
 pub(crate) const SQLITE_NOTFOUND: i32 = 12;
@@ -2343,7 +2344,7 @@ fn temp_database_path() -> std::path::PathBuf {
 }
 
 /// The image `VACUUM INTO` makes of the database of `conn`, in pages of `size`
-/// bytes.
+/// bytes. Its texts have the engine's form ([`crate::rawtext`]).
 fn compacted(conn: &Arc<tc::Connection>, size: u32) -> Result<Vec<u8>, LimboError> {
     let mut stmt = conn.prepare(format!("PRAGMA main.page_size = {size}"))?;
     while step_blocking(&mut stmt)? {}
@@ -2414,8 +2415,6 @@ fn write_image(conn: &Arc<tc::Connection>, image: &mut [u8]) -> Result<(), Limbo
         frame[..4].copy_from_slice(&no.to_be_bytes());
         frame[4..8].copy_from_slice(&(if no == count { count } else { 0 }).to_be_bytes());
         frame[24..].copy_from_slice(page);
-        // The log has the pages as the engine is shown them.
-        crate::rawtext::transcode_btree_page(&mut frame[24..], if no == 1 { 100 } else { 0 }, true);
         conn.wal_insert_frame(first + u64::from(no) - 1, &frame)?;
     }
     Ok(())
@@ -4400,10 +4399,13 @@ impl Connection {
             return;
         }
         self.release_locks();
-        if !self.unsettled.get() || self.kind != DbKind::File {
+        if !self.unsettled.get() {
             return;
         }
-        self.unsettled.set(false);
+        self.unsettled.set(!self.settle_attached(&conn));
+        if self.kind != DbKind::File {
+            return;
+        }
         if self.journal.get() != JOURNAL_WAL {
             if let Ok(mut stmt) = conn.prepare("PRAGMA wal_checkpoint(PASSIVE)") {
                 while let Ok(true) = step_blocking(&mut stmt) {}
@@ -4419,6 +4421,41 @@ impl Connection {
                 self.seen_version.set((seq, self.state.change_counter()));
             }
         }
+    }
+
+    /// The same for the attached files, once there was a text that isn't UTF-8:
+    /// the engine leaves their logs as they are, with such texts in its own
+    /// form, also when it closes the files. `false`: a reader is in the way.
+    fn settle_attached(&self, conn: &Arc<tc::Connection>) -> bool {
+        if !crate::rawtext::in_use() {
+            return true;
+        }
+        let mut done = true;
+        let readonly = self.readonly_attached.borrow().clone();
+        for (id, name, file) in conn.list_all_databases() {
+            let log = sibling(Path::new(&file), "-wal");
+            let left = || std::fs::metadata(&log).is_ok_and(|log| log.len() > 0);
+            if id == 0
+                || name == "temp"
+                || file.is_empty()
+                || readonly.contains(&name.to_ascii_lowercase())
+                || !left()
+            {
+                continue;
+            }
+            // A connection that has it as its main database looks after it.
+            let key = file_key(&file);
+            if key.is_some_and(|key| open_files().iter().any(|o| o.path == key)) {
+                continue;
+            }
+            let name = name.replace('"', "\"\"");
+            let sql = format!("PRAGMA \"{name}\".wal_checkpoint(TRUNCATE)");
+            if let Ok(mut stmt) = conn.prepare(sql) {
+                while let Ok(true) = step_blocking(&mut stmt) {}
+            }
+            done &= !left();
+        }
+        done
     }
 
     /// Has the engine read the database again when its file was emptied (as
@@ -4585,6 +4622,9 @@ impl Connection {
         }
         if let Some(conn) = self.conn.borrow_mut().take() {
             let alive = engine_tls_alive();
+            if alive && self.unsettled.get() {
+                self.settle_attached(&conn);
+            }
             let mut files = self.file.as_ref().map(|_| open_files());
             let last = match (&self.file, files.as_mut()) {
                 (Some(key), Some(f)) => f.iter().position(|o| &o.path == key).and_then(|i| {
@@ -4787,6 +4827,7 @@ impl Connection {
             if done.is_ok() {
                 self.ran(&stmt);
                 self.note_attach_or_detach(text);
+                done = self.convert_made(&stmt, text).map(|()| false);
             } else if !had_excl && self.holds_exclusive.get() && self.get_autocommit() {
                 self.release_locks();
             }
@@ -5764,6 +5805,30 @@ impl Connection {
         }
     }
 
+    /// Brings the texts in the file that `stmt` made, if it is a `VACUUM INTO`,
+    /// to the form `SQLite` has them in: the engine writes that file past
+    /// [`DiskIo`]. The statement is one of [`Self::with_full_name`].
+    fn convert_made(&self, stmt: &tc::Statement, sql: &[u8]) -> Result<(), Failure> {
+        use turso_core::ast::{Cmd, Stmt};
+        if !crate::rawtext::in_use() || !starts_with_keyword(sql, b"vacuum") {
+            return Ok(());
+        }
+        let sql = turso_sqlite::expanded_sql(stmt);
+        let Ok((Some(Cmd::Stmt(Stmt::Vacuum { into, .. })), _)) =
+            rewrite::parse(&sql, Some(&self.rules))
+        else {
+            return Ok(());
+        };
+        let name = into.as_deref().and_then(name_argument);
+        let target = name.and_then(|name| resolve_target(&name, SQLITE_OPEN_URI).ok());
+        match target {
+            Some(made) if !made.memory && !made.path.is_empty() => {
+                disk::file_to_file(Path::new(&made.path)).map_err(|_| (SQLITE_IOERR, None))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// What is to run in place of `stmt`, an `ATTACH` or a `VACUUM INTO`: the
     /// same with the name of its file in full, as it is now. So the engine
     /// opens the file that was asked about: it would evaluate the name once
@@ -5820,10 +5885,12 @@ impl Connection {
         // It is a C string to `SQLite`.
         let name = name.split('\0').next().unwrap_or_default();
         // Before the authorizer, which may call chdir().
-        let full = Expr::Literal(Literal::String(format!(
-            "'{}'",
-            full_name(name).replace('\'', "''")
-        )));
+        let mut whole = full_name(name);
+        if !vacuum && self.file.is_none() {
+            whole = disk::name_for_memory(&whole)
+                .map_err(|e| (SQLITE_CANTOPEN, e.to_string().into_bytes()))?;
+        }
+        let full = Expr::Literal(Literal::String(format!("'{}'", whole.replace('\'', "''"))));
         if let Some(auth) = self.authorizer.borrow().clone().filter(|_| ask) {
             let args = [Some(name.as_bytes()), None, None, None];
             if auth.authorize(SQLITE_ATTACH, args) != SQLITE_OK {
@@ -6970,7 +7037,9 @@ impl RawStatement {
         } else if !had_excl && self.conn.holds_exclusive.get() && self.conn.get_autocommit() {
             self.conn.release_locks();
         }
-        let mut res = res.map_err(|e| self.conn.error_in(e, self.text()));
+        let mut res = res
+            .map_err(|e| self.conn.error_in(e, self.text()))
+            .and_then(|row| self.conn.convert_made(stmt, self.text()).map(|()| row));
         if let (Some(change), Some(begun)) = (&self.change, begun) {
             if res.is_err() {
                 let _ = stmt.reset();

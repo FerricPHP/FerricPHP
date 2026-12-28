@@ -27,8 +27,9 @@
 use crate::ffi::{match_log_mode, sibling};
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use turso_core as tc;
 use turso_core::io::clock::{MonotonicInstant, WallClockInstant};
@@ -471,8 +472,13 @@ impl FileState {
         }
         if bytes.len() >= 512 && bytes.len().is_power_of_two() {
             let hdr_off = if pos == 0 { 100 } else { 0 };
-            crate::rawtext::transcode_btree_page(bytes, hdr_off, true);
+            crate::rawtext::transcode_btree_page(bytes, hdr_off, self.reserved(), true);
         }
+    }
+
+    /// The bytes at the end of a page that aren't the B-tree's.
+    fn reserved(&self) -> u8 {
+        lock(&self.header).map_or(0, |header| header[20])
     }
 
     fn note(&self, page: &[u8]) {
@@ -508,7 +514,7 @@ impl FileState {
         }
         if has_pua {
             let hdr_off = if pos == 0 { 100 } else { 0 };
-            crate::rawtext::transcode_btree_page(&mut out, hdr_off, false);
+            crate::rawtext::transcode_btree_page(&mut out, hdr_off, self.reserved(), false);
         }
         Arc::new(Buffer::new(out))
     }
@@ -662,9 +668,33 @@ fn hash_of(image: &[u8]) -> u64 {
 /// Brings the pages of `image`, which the engine wrote past [`DiskIo`], to what
 /// a file has.
 fn to_file(image: &mut [u8], size: usize) {
+    let reserved = crate::rawtext::reserved_bytes(image).unwrap_or(0);
     for (n, page) in image.chunks_exact_mut(size).enumerate() {
-        crate::rawtext::transcode_btree_page(page, if n == 0 { 100 } else { 0 }, false);
+        let hdr_off = if n == 0 { 100 } else { 0 };
+        crate::rawtext::transcode_btree_page(page, hdr_off, reserved, false);
     }
+}
+
+/// [`to_file`] for the database at `path`, the one of a `VACUUM INTO`.
+pub(crate) fn file_to_file(path: &Path) -> std::io::Result<()> {
+    let mut file = std::fs::File::options().read(true).write(true).open(path)?;
+    let mut first = Vec::new();
+    Read::by_ref(&mut file).take(512).read_to_end(&mut first)?;
+    let Some(size) = page_size(&first) else {
+        return Ok(());
+    };
+    let reserved = first[20];
+    let mut page = vec![0; size];
+    for at in (0..file.metadata()?.len()).step_by(size) {
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(&mut page)?;
+        let hdr_off = if at == 0 { 100 } else { 0 };
+        if crate::rawtext::transcode_btree_page(&mut page, hdr_off, reserved, false) {
+            file.seek(SeekFrom::Start(at))?;
+            file.write_all(&page)?;
+        }
+    }
+    Ok(())
 }
 
 /// A database in pages of another size, made by `VACUUM` for the last close.
@@ -1167,6 +1197,46 @@ impl DiskIo {
     }
 }
 
+/// The name of the VFS an `ATTACH` to a database in memory asks for: a
+/// [`DiskIo`] without a main database.
+const OTHERS: &str = "ferric-files";
+
+/// The file name of an `ATTACH`, given in full, for a connection whose main
+/// database is in memory. The engine opens the file past [`DiskIo`] then, but
+/// for a URI that names a VFS. A name of no file, or with a VFS, stays.
+pub(crate) fn name_for_memory(full: &str) -> tc::Result<String> {
+    static KNOWN: Mutex<bool> = Mutex::new(false);
+    let uri = full.strip_prefix("file:");
+    let stays = match uri {
+        None => full.is_empty() || full == ":memory:",
+        Some(uri) => {
+            uri.is_empty()
+                || uri.starts_with(['?', '#', ':'])
+                || uri.contains("mode=memory")
+                || uri.contains("vfs=")
+        }
+    };
+    if stays {
+        return Ok(full.to_string());
+    }
+    let mut known = lock(&KNOWN);
+    if !*known {
+        let others = DiskIo::new("", &FileState::new(false))?;
+        tc::io::register_io(OTHERS, Arc::new(others))?;
+        *known = true;
+    }
+    if uri.is_some() {
+        let name = full.split('#').next().unwrap_or(full);
+        let and = if name.contains('?') { '&' } else { '?' };
+        return Ok(format!("{name}{and}vfs={OTHERS}"));
+    }
+    let path = full
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23");
+    Ok(format!("file:{path}?vfs={OTHERS}"))
+}
+
 impl Clock for DiskIo {
     fn current_time_monotonic(&self) -> MonotonicInstant {
         self.inner.current_time_monotonic()
@@ -1206,13 +1276,19 @@ impl IO for DiskIo {
         }
         let inner = self.inner.open_file(path, flags, direct)?;
         if path != self.path {
-            return Ok(inner);
+            // The engine asks for databases like this, not for logs and what it
+            // sorts, which hold no pages in their places.
+            return Ok(if direct {
+                Arc::new(RawTextFile::new(inner))
+            } else {
+                inner
+            });
         }
         if !ours {
             // It cannot be rolled back, and is not to be read without.
             return match hot_journal(Path::new(path)) {
                 Some(_) => Err(LimboError::ReadOnly),
-                None => Ok(Arc::new(RawTextReadFile(inner))),
+                None => Ok(Arc::new(RawTextFile::new(inner))),
             };
         }
         self.state
@@ -1282,66 +1358,110 @@ fn sync_changed(
     done.inspect_err(|_| changed.store(true, Ordering::Release))
 }
 
-/// Read-only wrapper that transcodes non-UTF-8 SQLite leaf B-tree pages into
-/// PUA-escaped UTF-8 in memory without ever writing to disk.
-struct RawTextReadFile(Arc<dyn File>);
+/// A database that is not the main one, or can't be written to: the engine is
+/// shown its texts in the form of [`crate::rawtext`], and the file gets them as
+/// `SQLite` has them.
+struct RawTextFile {
+    inner: Arc<dyn File>,
+    /// [`crate::rawtext::reserved_bytes`] of the first page, which the engine
+    /// reads or writes before any other.
+    reserved: Arc<AtomicU8>,
+}
 
-impl File for RawTextReadFile {
+impl RawTextFile {
+    fn new(inner: Arc<dyn File>) -> Self {
+        RawTextFile {
+            inner,
+            reserved: Arc::default(),
+        }
+    }
+
+    /// `buffer` as it is written at `pos`.
+    fn stored(&self, pos: u64, buffer: Arc<Buffer>) -> Arc<Buffer> {
+        let bytes = buffer.as_slice();
+        let reserved = reserved_at(&self.reserved, pos, bytes);
+        if !crate::rawtext::has_sentinel_bytes(bytes) {
+            return buffer;
+        }
+        let mut out = bytes.to_vec();
+        let hdr_off = if pos == 0 { 100 } else { 0 };
+        crate::rawtext::transcode_btree_page(&mut out, hdr_off, reserved, false);
+        Arc::new(Buffer::new(out))
+    }
+}
+
+/// What is `known` of the bytes at the end of a page after the page `bytes` at
+/// `pos` was seen.
+fn reserved_at(known: &AtomicU8, pos: u64, bytes: &[u8]) -> u8 {
+    if let Some(reserved) = crate::rawtext::reserved_bytes(bytes).filter(|_| pos == 0) {
+        known.store(reserved, Ordering::Relaxed);
+    }
+    known.load(Ordering::Relaxed)
+}
+
+impl File for RawTextFile {
     fn lock_file(&self, exclusive: bool) -> tc::Result<()> {
-        self.0.lock_file(exclusive)
+        self.inner.lock_file(exclusive)
     }
 
     fn unlock_file(&self) -> tc::Result<()> {
-        self.0.unlock_file()
+        self.inner.unlock_file()
     }
 
     fn pread(&self, pos: u64, c: Completion) -> tc::Result<Completion> {
         let reader = c.clone();
+        let known = Arc::clone(&self.reserved);
         let read = Completion::new_read(c.as_read().buf_arc(), move |result| {
             match result {
                 Ok((buffer, n)) => {
                     let len = usize::try_from(n).unwrap_or(0).min(buffer.len());
                     let slice = &mut buffer.as_mut_slice()[..len];
-                    if slice.len() >= 512 && slice.len().is_power_of_two() {
-                        let hdr_off = if pos == 0 { 100 } else { 0 };
-                        crate::rawtext::transcode_btree_page(slice, hdr_off, true);
-                    }
+                    let reserved = reserved_at(&known, pos, slice);
+                    let hdr_off = if pos == 0 { 100 } else { 0 };
+                    crate::rawtext::transcode_btree_page(slice, hdr_off, reserved, true);
                     reader.complete(n);
                 }
                 Err(e) => reader.error(e),
             }
             None
         });
-        drop(self.0.pread(pos, read)?);
+        drop(self.inner.pread(pos, read)?);
         Ok(c)
     }
 
     fn pwrite(&self, pos: u64, buffer: Arc<Buffer>, c: Completion) -> tc::Result<Completion> {
-        self.0.pwrite(pos, buffer, c)
+        self.inner.pwrite(pos, self.stored(pos, buffer), c)
     }
 
     fn pwritev(&self, pos: u64, buffers: Vec<Arc<Buffer>>, c: Completion) -> tc::Result<Completion> {
-        self.0.pwritev(pos, buffers, c)
+        let mut at = pos;
+        let stored = |buffer: Arc<Buffer>| {
+            let page = at;
+            at += buffer.len() as u64;
+            self.stored(page, buffer)
+        };
+        let buffers = buffers.into_iter().map(stored).collect();
+        self.inner.pwritev(pos, buffers, c)
     }
 
     fn sync(&self, c: Completion, kind: FileSyncType) -> tc::Result<Completion> {
-        self.0.sync(c, kind)
+        self.inner.sync(c, kind)
     }
 
     fn size(&self) -> tc::Result<u64> {
-        self.0.size()
+        self.inner.size()
     }
 
     fn truncate(&self, len: u64, c: Completion) -> tc::Result<Completion> {
-        self.0.truncate(len, c)
+        self.inner.truncate(len, c)
     }
 
     fn has_hole(&self, pos: usize, len: usize) -> tc::Result<bool> {
-        self.0.has_hole(pos, len)
+        self.inner.has_hole(pos, len)
     }
 
     fn punch_hole(&self, pos: usize, len: usize) -> tc::Result<()> {
-        self.0.punch_hole(pos, len)
+        self.inner.punch_hole(pos, len)
     }
 
     fn shared_wal_lock_byte(
@@ -1350,7 +1470,7 @@ impl File for RawTextReadFile {
         exclusive: bool,
         kind: SharedWalLockKind,
     ) -> tc::Result<()> {
-        self.0.shared_wal_lock_byte(offset, exclusive, kind)
+        self.inner.shared_wal_lock_byte(offset, exclusive, kind)
     }
 
     fn shared_wal_try_lock_byte(
@@ -1359,15 +1479,15 @@ impl File for RawTextReadFile {
         exclusive: bool,
         kind: SharedWalLockKind,
     ) -> tc::Result<bool> {
-        self.0.shared_wal_try_lock_byte(offset, exclusive, kind)
+        self.inner.shared_wal_try_lock_byte(offset, exclusive, kind)
     }
 
     fn shared_wal_unlock_byte(&self, offset: u64, kind: SharedWalLockKind) -> tc::Result<()> {
-        self.0.shared_wal_unlock_byte(offset, kind)
+        self.inner.shared_wal_unlock_byte(offset, kind)
     }
 
     fn shared_wal_set_len(&self, len: u64) -> tc::Result<()> {
-        self.0.shared_wal_set_len(len)
+        self.inner.shared_wal_set_len(len)
     }
 
     fn shared_wal_map(
@@ -1375,7 +1495,7 @@ impl File for RawTextReadFile {
         offset: u64,
         len: usize,
     ) -> tc::Result<Box<dyn SharedWalMappedRegion>> {
-        self.0.shared_wal_map(offset, len)
+        self.inner.shared_wal_map(offset, len)
     }
 }
 
@@ -1447,8 +1567,12 @@ impl File for DbFile {
         c: Completion,
     ) -> tc::Result<Completion> {
         self.writes()?;
-        if let Some(first) = buffers.first_mut() {
-            *first = self.state.stored(pos, Arc::clone(first));
+        // A page each, one beside the other.
+        let mut at = pos;
+        for buffer in &mut buffers {
+            let page = at;
+            at += buffer.len() as u64;
+            *buffer = self.state.stored(page, Arc::clone(buffer));
         }
         self.inner.pwritev(pos, buffers, c)
     }
@@ -1724,6 +1848,41 @@ mod tests {
         let map = PointerMap::of(&h, 512 * 50).expect("a map");
         assert_eq!((map.count, map.pages), (50, vec![2]));
         assert!(PointerMap::of(&header(512, 7, 210, 0, [0, 0]), 0).is_none());
+    }
+
+    /// Another database gets its texts as `SQLite` has them, on each of the
+    /// pages that are written at once; a log and what the engine sorts stay as
+    /// they are.
+    #[test]
+    fn texts_are_converted_in_databases_only() {
+        let page = |text: &[u8]| {
+            let len = text.len() as u8;
+            let cell = [&[len + 2, 1, 2, len * 2 + 13], text].concat();
+            let at = 512 - cell.len();
+            let mut page = vec![0; 512];
+            page[..5].copy_from_slice(&[0x0d, 0, 0, 0, 1]);
+            page[5..7].copy_from_slice(&(at as u16).to_be_bytes());
+            page[8..10].copy_from_slice(&(at as u16).to_be_bytes());
+            page[at..].copy_from_slice(&cell);
+            page
+        };
+        let (engine, file) = (page("Z\u{f00fc}ri".as_bytes()), page(b"Z\xfcri"));
+        let path = std::env::temp_dir().join(format!("php_sqlite_texts_{}", std::process::id()));
+        let io = DiskIo::new("main.db", &FileState::new(false)).expect("io");
+        for (direct, stored) in [(true, &file), (false, &engine)] {
+            let _ = std::fs::remove_file(&path);
+            let name = path.to_string_lossy();
+            let open = io.open_file(&name, OpenFlags::Create, direct);
+            let open = open.expect("open");
+            let pages = vec![Arc::new(Buffer::new(engine.clone())); 3];
+            let c = open.pwritev(512, pages, Completion::new_write(|_| {}));
+            finished(&c.expect("write")).expect("written");
+            let bytes = std::fs::read(&path).expect("read");
+            assert_eq!(bytes[512..], stored.repeat(3), "{direct}");
+            let shown = read_at(&*open, 1024, 512).expect("read");
+            assert_eq!(shown, engine, "{direct}");
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

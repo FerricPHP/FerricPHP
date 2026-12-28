@@ -48,6 +48,7 @@ gaps! {
     function_results_keep_bytes,
     bytes_are_text,
     text_written_by_sqlite,
+    raw_text_neighbours,
     recursive_triggers,
     replace_fires_delete_triggers,
     recursive_triggers_set,

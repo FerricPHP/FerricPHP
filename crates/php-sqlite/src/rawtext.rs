@@ -13,11 +13,20 @@
 //! `length()`, `substr()`, `upper()`, `lower()`, `trim()`, `replace()`,
 //! `quote()`, `printf()`, `typeof()`, `CHECK`, `STRICT`, and `ORDER BY`
 //! preserve invalid bytes as 1-character `TEXT` values automatically.
-//! On disk (`DbFile::pread` / `DbFile::pwrite`), leaf B-tree pages with
-//! non-UTF-8 `TEXT` cells are transcoded transparently so files written by
-//! SQLite can be read and files written by us store raw bytes on disk.
+//! On disk (`disk::DbFile`, `disk::RawTextFile`), B-tree pages with non-UTF-8
+//! `TEXT` cells are transcoded transparently so files written by SQLite can be
+//! read and files written by us store raw bytes on disk.
 
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether a text of this process was ever other than UTF-8.
+static IN_USE: AtomicBool = AtomicBool::new(false);
+
+/// Whether anything can have been written in the engine's form.
+pub(crate) fn in_use() -> bool {
+    IN_USE.load(Ordering::Relaxed)
+}
 
 /// Base of the Plane 15 PUA range used for raw invalid bytes (`U+F0080..=U+F00FF`).
 const RAW_BASE: u32 = 0x000F_0000;
@@ -73,6 +82,7 @@ pub(crate) fn encode_bytes(bytes: &[u8]) -> Cow<'_, str> {
             return Cow::Borrowed(s);
         }
     }
+    IN_USE.store(true, Ordering::Relaxed);
     let mut out = String::with_capacity(bytes.len() + 8);
     let mut rest = bytes;
     while !rest.is_empty() {
@@ -331,18 +341,37 @@ fn transcode_record(payload: &[u8], to_pua: bool) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Rewrites inline non-UTF-8 `TEXT` cells in a SQLite leaf B-tree page (`0x0d`
-/// or `0x0a`) into PUA-escaped UTF-8 (`to_pua = true`) or back to raw bytes
-/// (`to_pua = false`). Returns `true` if the page buffer was modified.
-pub(crate) fn transcode_btree_page(page: &mut [u8], hdr_off: usize, to_pua: bool) -> bool {
-    let usable = page.len();
-    if usable < 512 || !usable.is_power_of_two() || usable < hdr_off + 12 {
+/// How many bytes at the end of each page the first `page` of a database says
+/// are not the B-tree's; `None`: it is no first page.
+pub(crate) fn reserved_bytes(page: &[u8]) -> Option<u8> {
+    page.get(20)
+        .copied()
+        .filter(|_| page.starts_with(b"SQLite format 3\0"))
+}
+
+/// Rewrites inline non-UTF-8 `TEXT` cells in a SQLite B-tree page with records
+/// (`0x0d`, `0x0a` or `0x02`) into PUA-escaped UTF-8 (`to_pua = true`) or back
+/// to raw bytes (`to_pua = false`). The last `reserved` bytes of the page stay
+/// as they are. Returns `true` if the page buffer was modified.
+pub(crate) fn transcode_btree_page(
+    page: &mut [u8],
+    hdr_off: usize,
+    reserved: u8,
+    to_pua: bool,
+) -> bool {
+    if page.len() < 512 || !page.len().is_power_of_two() {
         return false;
     }
+    let usable = page.len() - usize::from(reserved);
+    let page = &mut page[..usable];
     let page_type = page[hdr_off];
-    if page_type != 0x0d && page_type != 0x0a {
-        return false;
-    }
+    // The page before the keys of an index page above the leaves, whose
+    // header ends with the one after them.
+    let child = match page_type {
+        0x0d | 0x0a => 0,
+        0x02 => 4,
+        _ => return false,
+    };
     // Quick scan: skip pages without relevant bytes.
     if to_pua {
         if !page[hdr_off + 8..].iter().any(|&b| b >= 0x80) {
@@ -352,7 +381,7 @@ pub(crate) fn transcode_btree_page(page: &mut [u8], hdr_off: usize, to_pua: bool
         return false;
     }
     let cell_count = u16::from_be_bytes([page[hdr_off + 3], page[hdr_off + 4]]) as usize;
-    let ptr_start = hdr_off + 8;
+    let ptr_start = hdr_off + 8 + child;
     let ptr_end = ptr_start + cell_count * 2;
     if cell_count == 0 || ptr_end > usable {
         return false;
@@ -370,22 +399,23 @@ pub(crate) fn transcode_btree_page(page: &mut [u8], hdr_off: usize, to_pua: bool
         if cell_off < ptr_end || cell_off >= usable {
             return false;
         }
-        let Some((payload_sz_u64, sz_len)) = read_varint(page, cell_off) else {
+        let size_off = cell_off + child;
+        let Some((payload_sz_u64, sz_len)) = read_varint(page, size_off) else {
             return false;
         };
         let Ok(payload_sz) = usize::try_from(payload_sz_u64) else {
             return false;
         };
         let (rowid_slice, payload_start) = if page_type == 0x0d {
-            let Some((_, rlen)) = read_varint(page, cell_off + sz_len) else {
+            let Some((_, rlen)) = read_varint(page, size_off + sz_len) else {
                 return false;
             };
             (
-                &page[cell_off + sz_len..cell_off + sz_len + rlen],
-                cell_off + sz_len + rlen,
+                &page[size_off + sz_len..size_off + sz_len + rlen],
+                size_off + sz_len + rlen,
             )
         } else {
-            (&[][..], cell_off + sz_len)
+            (&[][..], size_off + sz_len)
         };
         if payload_sz > max_local {
             // Overflow cell: compute local payload size and keep raw cell bytes as-is.
@@ -405,7 +435,8 @@ pub(crate) fn transcode_btree_page(page: &mut [u8], hdr_off: usize, to_pua: bool
         }
         let payload = &page[payload_start..cell_end];
         if let Some(new_payload) = transcode_record(payload, to_pua) {
-            let mut rebuilt = Vec::with_capacity(new_payload.len() + 18);
+            let mut rebuilt = Vec::with_capacity(new_payload.len() + 22);
+            rebuilt.extend_from_slice(&page[cell_off..size_off]);
             write_varint(new_payload.len() as u64, &mut rebuilt);
             rebuilt.extend_from_slice(rowid_slice);
             rebuilt.extend_from_slice(&new_payload);
@@ -497,13 +528,46 @@ mod tests {
         page[5..7].copy_from_slice(&(off as u16).to_be_bytes());
         page[8..10].copy_from_slice(&(off as u16).to_be_bytes());
 
-        assert!(transcode_btree_page(&mut page, 0, true));
+        assert!(transcode_btree_page(&mut page, 0, 0, true));
         // Now the cell should contain PUA-encoded valid UTF-8.
         let new_off = u16::from_be_bytes([page[8], page[9]]) as usize;
         assert!(has_sentinel_bytes(&page[new_off..]));
         // Reverse transcode back to raw bytes.
-        assert!(transcode_btree_page(&mut page, 0, false));
+        assert!(transcode_btree_page(&mut page, 0, 0, false));
         let back_off = u16::from_be_bytes([page[8], page[9]]) as usize;
         assert_eq!(&page[back_off..back_off + cell.len()], &cell);
+    }
+
+    /// A page above the leaves of an index has keys too, each after the number
+    /// of a page; the bytes a database reserves at the end of its pages stay.
+    #[test]
+    fn index_page_above_the_leaves_roundtrip() {
+        let mut page = vec![0u8; 1024];
+        page[992..].fill(0xee);
+        page[0] = 0x02;
+        page[8..12].copy_from_slice(&9u32.to_be_bytes());
+        let mut at = 992;
+        for (n, text) in [b"caf\xe9", b"Z\xfcri"].iter().enumerate() {
+            let cell = [&[0, 0, 0, n as u8 + 7, 6, 2, 21][..], &text[..]].concat();
+            at -= cell.len();
+            page[at..at + cell.len()].copy_from_slice(&cell);
+            page[12 + n * 2..14 + n * 2].copy_from_slice(&(at as u16).to_be_bytes());
+        }
+        page[3..5].copy_from_slice(&2u16.to_be_bytes());
+        page[5..7].copy_from_slice(&(at as u16).to_be_bytes());
+        let file = page.clone();
+
+        assert!(transcode_btree_page(&mut page, 0, 32, true));
+        let shown: Vec<&[u8]> = [12, 14]
+            .iter()
+            .map(|&p| usize::from(u16::from_be_bytes([page[p], page[p + 1]])))
+            .map(|at| &page[at..at + 14])
+            .collect();
+        assert_eq!(shown[0], b"\x00\x00\x00\x07\x09\x02\x1bcaf\xf3\xb0\x83\xa9");
+        assert_eq!(shown[1], b"\x00\x00\x00\x08\x09\x02\x1bZ\xf3\xb0\x83\xbcri");
+        assert_eq!(page[8..12], file[8..12], "the page after the last key");
+        assert_eq!(page[992..], file[992..], "the reserved bytes");
+        assert!(transcode_btree_page(&mut page, 0, 32, false));
+        assert_eq!(page, file);
     }
 }
