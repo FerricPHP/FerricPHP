@@ -102,9 +102,7 @@ impl TNode {
                 return Vec::new();
             }
             let v = std::ffi::CStr::from_ptr(p.cast()).to_bytes().to_vec();
-            if let Some(free) = php_libxml::ffi::xmlFree {
-                free(p.cast());
-            }
+            (php_libxml::ffi::xmlFree)(p.cast());
             v
         }
     }
@@ -124,9 +122,7 @@ impl TNode {
                 return Vec::new();
             }
             let v = std::ffi::CStr::from_ptr(p.cast()).to_bytes().to_vec();
-            if let Some(free) = php_libxml::ffi::xmlFree {
-                free(p.cast());
-            }
+            (php_libxml::ffi::xmlFree)(p.cast());
             v
         }
     }
