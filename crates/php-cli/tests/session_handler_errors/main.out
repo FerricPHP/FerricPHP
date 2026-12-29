@@ -1,0 +1,334 @@
+== end-write-type
+open, status 2
+create_sid, status 2
+read, status 2
+end
+shutdown function, status 2
+handler destroyed
+write, status 2
+
+Fatal error: Uncaught TypeError: Session callback must have a return value of type bool, string returned in [no active file]:0
+Stack trace:
+#0 {main}
+  thrown in [no active file] on line 0
+close, status 2
+
+exit status Some(255)
+== end-write-exit
+open, status 2
+create_sid, status 2
+read, status 2
+end
+shutdown function, status 2
+handler destroyed
+write, status 2
+
+Warning: PHP Request Shutdown: Cannot call session save handler in a recursive manner in Unknown on line 0
+
+exit status Some(3)
+== end-write-throw
+open, status 2
+create_sid, status 2
+read, status 2
+end
+shutdown function, status 2
+handler destroyed
+write, status 2
+
+Fatal error: Uncaught Exception: in write in /main.php:12
+Stack trace:
+#0 /main.php(22): Handler->run('write', true)
+#1 [internal function]: Handler->write('id', 'a|i:1;')
+#2 {main}
+  thrown in /main.php on line 12
+
+Warning: PHP Request Shutdown: Cannot call session save handler in a recursive manner in Unknown on line 0
+
+exit status Some(255)
+== end-write-fatal
+open, status 2
+create_sid, status 2
+read, status 2
+end
+shutdown function, status 2
+handler destroyed
+write, status 2
+
+Fatal error: Cannot redeclare class Handler (previously declared in /main.php:2) in /main.php(13) : eval()'d code on line 1
+Stack trace:
+#0 /main.php(13): eval()
+#1 /main.php(22): Handler->run('write', true)
+#2 [internal function]: Handler->write('id', 'a|i:1;')
+#3 {main}
+
+Warning: PHP Request Shutdown: Cannot call session save handler in a recursive manner in Unknown on line 0
+
+exit status Some(255)
+== end-close-type
+open, status 2
+create_sid, status 2
+read, status 2
+end
+shutdown function, status 2
+handler destroyed
+write, status 2
+close, status 2
+
+exit status Some(0)
+== end-open-fatal
+open, status 2
+
+Fatal error: Cannot redeclare class Handler (previously declared in /main.php:2) in /main.php(13) : eval()'d code on line 1
+Stack trace:
+#0 /main.php(13): eval()
+#1 /main.php(17): Handler->run('open', true)
+#2 [internal function]: Handler->open('', 'PHPSESSID')
+#3 /main.php(40): session_start()
+#4 /main.php(49): start(Array)
+#5 {main}
+shutdown function, status 1
+
+exit status Some(255)
+== end-read-fatal
+open, status 2
+create_sid, status 2
+read, status 2
+
+Fatal error: Cannot redeclare class Handler (previously declared in /main.php:2) in /main.php(13) : eval()'d code on line 1
+Stack trace:
+#0 /main.php(13): eval()
+#1 /main.php(20): Handler->run('read', '')
+#2 [internal function]: Handler->read('id')
+#3 /main.php(40): session_start()
+#4 /main.php(49): start(Array)
+#5 {main}
+shutdown function, status 2
+
+Warning: PHP Request Shutdown: Cannot call session save handler in a recursive manner in Unknown on line 0
+
+Warning: PHP Request Shutdown: Failed to write session data using user defined save handler. (session.save_path: , handler: Handler::write) in Unknown on line 0
+close, status 2
+
+exit status Some(255)
+== end-create_sid-fatal
+open, status 2
+create_sid, status 2
+
+Fatal error: Cannot redeclare class Handler (previously declared in /main.php:2) in /main.php(13) : eval()'d code on line 1
+Stack trace:
+#0 /main.php(13): eval()
+#1 /main.php(26): Handler->run('create_sid', 'id')
+#2 [internal function]: Handler->create_sid()
+#3 /main.php(40): session_start()
+#4 /main.php(49): start(Array)
+#5 {main}
+shutdown function, status 2
+
+Warning: PHP Request Shutdown: Cannot call session save handler in a recursive manner in Unknown on line 0
+
+exit status Some(255)
+== registered-write-throw
+open, status 2
+create_sid, status 2
+read, status 2
+end
+shutdown function, status 2
+write, status 2
+
+Fatal error: Uncaught Exception: in write in /main.php:12
+Stack trace:
+#0 /main.php(22): Handler->run('write', true)
+#1 [internal function]: Handler->write('id', 'a|i:1;')
+#2 [internal function]: session_write_close()
+#3 {main}
+  thrown in /main.php on line 12
+handler destroyed
+
+exit status Some(255)
+== registered-write-fatal
+open, status 2
+create_sid, status 2
+read, status 2
+end
+shutdown function, status 2
+write, status 2
+
+Fatal error: Cannot redeclare class Handler (previously declared in /main.php:2) in /main.php(13) : eval()'d code on line 1
+Stack trace:
+#0 /main.php(13): eval()
+#1 /main.php(22): Handler->run('write', true)
+#2 [internal function]: Handler->write('id', 'a|i:1;')
+#3 [internal function]: session_write_close()
+#4 {main}
+
+Warning: PHP Request Shutdown: Cannot call session save handler in a recursive manner in Unknown on line 0
+
+Warning: PHP Request Shutdown: Failed to write session data using user defined save handler. (session.save_path: , handler: Handler::write) in Unknown on line 0
+close, status 2
+
+exit status Some(255)
+== registered-close-fatal
+open, status 2
+create_sid, status 2
+read, status 2
+end
+shutdown function, status 2
+write, status 2
+close, status 2
+
+Fatal error: Cannot redeclare class Handler (previously declared in /main.php:2) in /main.php(13) : eval()'d code on line 1
+Stack trace:
+#0 /main.php(13): eval()
+#1 /main.php(18): Handler->run('close', true)
+#2 [internal function]: Handler->close()
+#3 [internal function]: session_write_close()
+#4 {main}
+
+Warning: PHP Request Shutdown: Failed to write session data (user). Please verify that the current setting of session.save_path is correct () in Unknown on line 0
+
+exit status Some(255)
+== close-write-fatal
+open, status 2
+create_sid, status 2
+read, status 2
+write, status 2
+
+Fatal error: Cannot redeclare class Handler (previously declared in /main.php:2) in /main.php(13) : eval()'d code on line 1
+Stack trace:
+#0 /main.php(13): eval()
+#1 /main.php(22): Handler->run('write', true)
+#2 [internal function]: Handler->write('id', 'a|i:1;')
+#3 /main.php(56): session_write_close()
+#4 {main}
+shutdown function, status 2
+
+Warning: PHP Request Shutdown: Cannot call session save handler in a recursive manner in Unknown on line 0
+
+Warning: PHP Request Shutdown: Failed to write session data using user defined save handler. (session.save_path: , handler: Handler::write) in Unknown on line 0
+close, status 2
+
+exit status Some(255)
+== destroy-destroy-fatal
+open, status 2
+create_sid, status 2
+read, status 2
+destroy, status 2
+
+Fatal error: Cannot redeclare class Handler (previously declared in /main.php:2) in /main.php(13) : eval()'d code on line 1
+Stack trace:
+#0 /main.php(13): eval()
+#1 /main.php(24): Handler->run('destroy', true)
+#2 [internal function]: Handler->destroy('id')
+#3 /main.php(60): session_destroy()
+#4 {main}
+shutdown function, status 2
+
+Warning: PHP Request Shutdown: Cannot call session save handler in a recursive manner in Unknown on line 0
+
+Warning: PHP Request Shutdown: Failed to write session data using user defined save handler. (session.save_path: , handler: Handler::write) in Unknown on line 0
+close, status 2
+
+exit status Some(255)
+== destroy-close-fatal
+open, status 2
+create_sid, status 2
+read, status 2
+destroy, status 2
+close, status 2
+
+Fatal error: Cannot redeclare class Handler (previously declared in /main.php:2) in /main.php(13) : eval()'d code on line 1
+Stack trace:
+#0 /main.php(13): eval()
+#1 /main.php(18): Handler->run('close', true)
+#2 [internal function]: Handler->close()
+#3 /main.php(60): session_destroy()
+#4 {main}
+bool(true)
+end
+shutdown function, status 1
+
+exit status Some(255)
+== decode-destroy-fatal
+open, status 2
+create_sid, status 2
+read, status 2
+destroy, status 2
+
+Fatal error: Cannot redeclare class Handler (previously declared in /main.php:2) in /main.php(13) : eval()'d code on line 1
+Stack trace:
+#0 /main.php(13): eval()
+#1 /main.php(24): Handler->run('destroy', true)
+#2 [internal function]: Handler->destroy('id')
+#3 /main.php(64): session_decode('b|broken')
+#4 {main}
+
+Warning: Unknown: Cannot call session save handler in a recursive manner in Unknown on line 0
+
+Warning: Unknown: Session object destruction failed in Unknown on line 0
+close, status 2
+
+Warning: Unknown: Failed to decode session object. Session has been destroyed in Unknown on line 0
+shutdown function, status 1
+
+exit status Some(255)
+== regenerate-destroy-fatal
+open, status 2
+create_sid, status 2
+read, status 2
+destroy, status 2
+
+Fatal error: Cannot redeclare class Handler (previously declared in /main.php:2) in /main.php(13) : eval()'d code on line 1
+Stack trace:
+#0 /main.php(13): eval()
+#1 /main.php(24): Handler->run('destroy', true)
+#2 [internal function]: Handler->destroy('id')
+#3 /main.php(68): session_regenerate_id(true)
+#4 {main}
+shutdown function, status 2
+
+Warning: PHP Request Shutdown: Cannot call session save handler in a recursive manner in Unknown on line 0
+
+Warning: PHP Request Shutdown: Failed to write session data using user defined save handler. (session.save_path: , handler: Handler::write) in Unknown on line 0
+close, status 2
+
+exit status Some(255)
+== function-destroy-throw
+open, status 2
+create_sid, status 2
+read, status 2
+end
+shutdown function, status 2
+destroy, status 2
+
+Fatal error: Uncaught Exception: in destroy in /main.php:12
+Stack trace:
+#0 /main.php(24): Handler->run('destroy', true)
+#1 [internal function]: Handler->destroy('id')
+#2 [internal function]: session_regenerate_id(true)
+#3 {main}
+  thrown in /main.php on line 12
+handler destroyed
+
+exit status Some(255)
+== function-destroy-fatal
+open, status 2
+create_sid, status 2
+read, status 2
+end
+shutdown function, status 2
+destroy, status 2
+
+Fatal error: Cannot redeclare class Handler (previously declared in /main.php:2) in /main.php(13) : eval()'d code on line 1
+Stack trace:
+#0 /main.php(13): eval()
+#1 /main.php(24): Handler->run('destroy', true)
+#2 [internal function]: Handler->destroy('id')
+#3 [internal function]: session_regenerate_id(true)
+#4 {main}
+
+Warning: PHP Request Shutdown: Cannot call session save handler in a recursive manner in Unknown on line 0
+
+Warning: PHP Request Shutdown: Failed to write session data using user defined save handler. (session.save_path: , handler: Handler::write) in Unknown on line 0
+close, status 2
+
+exit status Some(255)

@@ -1339,7 +1339,7 @@ impl Vm {
     }
 
     /// Prints "Fatal error: Uncaught ...".
-    pub(crate) fn report_uncaught(&mut self, e: &Obj) {
+    pub fn report_uncaught(&mut self, e: &Obj) {
         self.exception_error(e, level::ERROR);
     }
 

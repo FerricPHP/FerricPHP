@@ -448,19 +448,32 @@ impl SessionHost for VmHost<'_> {
 
     fn call_handler(&mut self, callable: &Value, args: &[Value]) -> RtResult<Option<Value>> {
         self.parked(|vm| {
-            // With no frame at all (request shutdown) an exception cannot
-            // propagate: `zend_call_function()` reports it as uncaught
-            // right away and bails out.
-            let toplevel = vm.frames.is_empty();
-            match vm.call_value(callable, args.to_vec()) {
-                Ok(v) => Ok(Some(v)),
-                Err(Throw::Exception(o)) if toplevel => {
-                    crate::shutdown::report_uncaught(vm, &o);
-                    Err(to_rt(vm, Throw::Fatal))
-                }
-                Err(t) => Err(to_rt(vm, t)),
-            }
+            vm.call_value(callable, args.to_vec())
+                .map(Some)
+                .map_err(|t| to_rt(vm, t))
         })
+    }
+
+    fn raised(&mut self, e: RuntimeError) -> RuntimeError {
+        // (A session function that is itself a shutdown function has a frame in
+        // C, but none in `frames`.)
+        if matches!(e, RuntimeError::Fatal(_))
+            || phase() != Phase::Shutdown
+            || !self.vm.frames.is_empty()
+        {
+            return e;
+        }
+        self.parked(|vm| {
+            // (`exit()` unwinds the same way and reports nothing.)
+            if let Throw::Exception(o) = to_throw(vm, e) {
+                vm.report_uncaught(&o);
+            }
+            to_rt(vm, Throw::Fatal)
+        })
+    }
+
+    fn bailout_caught(&mut self) {
+        self.vm.pending_throw = None;
     }
 
     fn callable_name(&mut self, callable: &Value) -> String {

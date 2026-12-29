@@ -581,7 +581,8 @@ fn shutdown_bailout_reports_recursion() {
     h.take_log();
     assert!(h.call("session_start", |h| session_start(h, None)).unwrap());
     h.func = "PHP Request Shutdown".into();
-    assert!(php_session::request_shutdown(&mut h).is_err());
+    // (The `zend_try` around the write catches it; `close()` still runs.)
+    assert!(php_session::request_shutdown(&mut h).is_ok());
     assert_eq!(
         h.take_log(),
         vec![

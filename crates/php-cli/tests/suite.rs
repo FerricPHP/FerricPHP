@@ -201,6 +201,7 @@ mod php_cli_tests {
     mod rtd_key_order;
     mod self_holding_array;
     mod server_client_abort;
+    mod session_handler_errors;
     mod short_circuit_conditions;
     mod short_merges;
     mod single_file_app;

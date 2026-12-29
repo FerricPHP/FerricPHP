@@ -140,6 +140,17 @@ pub trait SessionHost: RuntimeContext {
     /// `longjmp` (the next handler call reports the recursion).
     fn call_handler(&mut self, callable: &Value, args: &[Value]) -> RtResult<Option<Value>>;
 
+    /// `zend_throw_exception_internal()`: an exception raised while no PHP
+    /// frame runs (at request shutdown) can't be caught. The host reports
+    /// it as uncaught at once and returns [`RuntimeError::Fatal`], the
+    /// bailout that follows. Any other error comes back as it is.
+    fn raised(&mut self, e: RuntimeError) -> RuntimeError {
+        e
+    }
+
+    /// `zend_end_try()` after a fatal error: the request goes on.
+    fn bailout_caught(&mut self) {}
+
     /// `zend_get_callable_name()` (closures are named after their function,
     /// e.g. `{closure:/path/file.php:12}`). The default handles strings,
     /// `[object|class, method]` arrays and invokable objects.
