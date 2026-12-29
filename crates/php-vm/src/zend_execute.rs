@@ -3257,6 +3257,19 @@ unsafe fn fetch_dim_w_body<const T1: u8, const T2: u8, const RW: bool>(
     }
 }
 
+/// [`ZArray::separate_unwritten`](php_runtime::ZArray::separate_unwritten) of
+/// the array at `v`, in which an `unset()` found nothing to unset.
+///
+/// # Safety
+/// `v` is a live slot nobody else borrows.
+#[inline]
+unsafe fn separate_unwritten(v: *mut Value) {
+    // SAFETY: the caller's.
+    if let php_runtime::KindMut::Array(mut a) = unsafe { (*v).kind_mut() } {
+        a.separate_unwritten();
+    }
+}
+
 /// `ZEND_FETCH_DIM_UNSET` / `ZEND_FETCH_OBJ_UNSET` (`OBJ`): the container
 /// of an `unset()` fetched without creating anything
 /// (`zend_fetch_dimension_address_UNSET`, `zend_fetch_property_address`
@@ -3327,7 +3340,8 @@ unsafe fn zend_fetch_unset_handler<const T1: u8, const T2: u8, const OBJ: bool>(
         }
         // Direct C-style `zend_fetch_dimension_address_UNSET` fast path: avoids
         // `Vec<RSeg>` and `zend_walk_slot` on arrays and missing (`null`)
-        // containers; never separates a shared array when the key is absent.
+        // containers; separates a shared array when the key is absent only
+        // where that shows (`separate_unwritten`).
         if !OBJ
             && (T1 == IS_CV
                 || (T1 == IS_VAR && ((*op1).ty() == ty::INDIRECT || (*op1).ty() == ty::NULL)))
@@ -3350,6 +3364,7 @@ unsafe fn zend_fetch_unset_handler<const T1: u8, const T2: u8, const OBJ: bool>(
                                         (*target).as_array_mut().unwrap().get_int_mut(i).unwrap();
                                     Value::indirect(ptr::from_mut(slot).cast())
                                 } else {
+                                    separate_unwritten(target);
                                     Value::Null
                                 };
                                 free_op::<T2>(dp);
@@ -3375,6 +3390,7 @@ unsafe fn zend_fetch_unset_handler<const T1: u8, const T2: u8, const OBJ: bool>(
                                         .unwrap();
                                         Value::indirect(ptr::from_mut(slot).cast())
                                     } else {
+                                        separate_unwritten(target);
                                         Value::Null
                                     };
                                     free_op::<T2>(dp);
@@ -6743,6 +6759,7 @@ unsafe fn unset_dim_in<const T1: u8, const T2: u8>(
                             {
                                 (*target).as_array_mut().unwrap().remove_int(i)
                             } else {
+                                separate_unwritten(target);
                                 None
                             };
                             free_op::<T2>(dp);
@@ -6771,6 +6788,7 @@ unsafe fn unset_dim_in<const T1: u8, const T2: u8>(
                                         .unwrap()
                                         .remove_sym(s, T2 != IS_CONST)
                                 } else {
+                                    separate_unwritten(target);
                                     None
                                 };
                                 free_op::<T2>(dp);

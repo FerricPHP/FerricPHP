@@ -981,7 +981,10 @@ pub(crate) fn descend(
                         Kind::Str(s) => ArrayKey::from_zstr(s),
                         _ => match slow_key(&mut arr, k, segs, i, is_unset, diags) {
                             Ok(key) => key,
-                            Err(step) => return step,
+                            Err(step) => {
+                                arr.separate_unwritten();
+                                return step;
+                            }
                         },
                     };
                     if is_unset {
@@ -995,10 +998,13 @@ pub(crate) fn descend(
                                     crate::gc::possible_root(&old);
                                     *wop = WOp::Assign(old);
                                 }
+                            } else {
+                                arr.separate_unwritten();
                             }
                             return Step::Done(Value::Null);
                         }
                         if !arr.contains_key(&key) {
+                            arr.separate_unwritten();
                             return Step::Done(Value::Null);
                         }
                         let t = arr.make_mut();

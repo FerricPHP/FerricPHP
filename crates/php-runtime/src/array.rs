@@ -1830,8 +1830,11 @@ impl HashTable {
                 }
                 to += 1;
             }
-            if self.pos > to {
-                self.pos = to;
+            // A pointer past the end stays where it is, and points at an
+            // element again once there are as many (an empty table's: at the
+            // start).
+            if to == 0 {
+                self.pos = 0;
             }
             self.used = to;
             if iters {
@@ -4336,6 +4339,16 @@ impl HashTable {
                 self.insert(k, unsafe { dup_merge_val(v) });
             }
         }
+    }
+
+    /// Whether a program can tell a copy of this table (`zend_array_dup`)
+    /// from the table itself: the copy's internal pointer is at the start
+    /// where this one's is past the end, and a hash is copied without its
+    /// holes, which `array_rand()` counts.
+    #[inline]
+    #[must_use]
+    pub fn copy_differs(&self) -> bool {
+        (self.pos >= self.used || (self.count != self.used && !self.is_packed())) && self.count != 0
     }
 
     /// `zend_hash_sort`: reorders the elements with php-src's sort
@@ -8538,6 +8551,17 @@ impl ZArray {
             } else {
                 self.separate()
             }
+        }
+    }
+
+    /// `SEPARATE_ARRAY` before a write that then has nothing to write, such
+    /// as an `unset()` of a key that isn't there. The copy would hold what
+    /// the shared array does, so it is made only where a program can tell the
+    /// two apart ([`HashTable::copy_differs`]).
+    #[inline]
+    pub fn separate_unwritten(&mut self) {
+        if unexpected(self.table().copy_differs()) && self.refcount() > 1 {
+            self.separate();
         }
     }
 
