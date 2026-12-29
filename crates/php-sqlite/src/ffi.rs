@@ -7744,7 +7744,7 @@ impl Connection {
         let version = |id| conn.with_schema(id, |s| s.schema_version);
         let mut others = Vec::new();
         if self.temp_open.get() || self.rules.attached.get() {
-            let all = conn.list_all_databases().into_iter().map(|d| d.0);
+            let all = dialect::databases(&conn).into_iter().map(|d| d.0);
             others.extend(all.filter(|id| *id != 0).map(|id| (id, version(id))));
         }
         (version(0), others)

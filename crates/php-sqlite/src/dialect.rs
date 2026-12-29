@@ -514,6 +514,24 @@ pub(crate) struct Object {
     pub view: Option<Arc<View>>,
 }
 
+/// The numbers and names of the databases of a connection. The engine's own list
+/// has the file of each too, and asks the system for its path every time, which
+/// is too much for each statement that names a table.
+pub(crate) fn databases(conn: &Arc<tc::Connection>) -> Vec<(usize, String)> {
+    let mut all = vec![(tc::MAIN_DB_ID, "main".to_string())];
+    if conn.has_temp_database() {
+        all.push((tc::TEMP_DB_ID, "temp".to_string()));
+    }
+    for name in conn.attached_database_names() {
+        let Ok(id) = conn.get_database_id_by_name(&name) else {
+            let listed = conn.list_all_databases().into_iter();
+            return listed.map(|(id, name, _)| (id, name)).collect();
+        };
+        all.push((id, name));
+    }
+    all
+}
+
 /// The first answer of `f` for the databases of a connection, or for the one
 /// named: `temp`, `main`, then the attached ones, as `sqlite3FindTable()`.
 pub(crate) fn find_all<T>(
@@ -521,11 +539,11 @@ pub(crate) fn find_all<T>(
     database: Option<&str>,
     mut f: impl FnMut(usize, &str) -> Option<T>,
 ) -> Option<T> {
-    let mut all = conn.list_all_databases();
-    all.sort_by_key(|(id, _, _)| if *id < 2 { 1 - *id } else { *id });
+    let mut all = databases(conn);
+    all.sort_by_key(|(id, _)| if *id < 2 { 1 - *id } else { *id });
     all.iter()
-        .filter(|(_, name, _)| database.is_none_or(|d| d.eq_ignore_ascii_case(name)))
-        .find_map(|(id, name, _)| f(*id, name))
+        .filter(|(_, name)| database.is_none_or(|d| d.eq_ignore_ascii_case(name)))
+        .find_map(|(id, name)| f(*id, name))
 }
 
 pub(crate) fn find(
