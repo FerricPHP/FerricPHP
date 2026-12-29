@@ -551,6 +551,17 @@ fn read_varint(data: &[u8], pos: usize) -> Option<(u64, usize)> {
     None
 }
 
+/// Overwrites `bytes` with zeros. Returns whether one of them was something else,
+/// which hardly any is: every page of every commit comes here.
+fn clear(bytes: &mut [u8]) -> bool {
+    // No way out at the first one that is: so many are looked at in one step.
+    let other = bytes.iter().fold(0, |all, &b| all | b) != 0;
+    if other {
+        bytes.fill(0);
+    }
+    other
+}
+
 /// Overwrites all free/deleted bytes in a SQLite B-tree page (`unallocated`
 /// region, freeblock payloads, and fragmented gaps between leaf-table cells)
 /// with zeros while preserving every live cell and freeblock header.
@@ -597,24 +608,14 @@ fn zero_btree_page_free(page: &mut [u8], hdr_off: usize, usable_size: usize) -> 
         freeblocks.push((fb, size));
         fb = next;
     }
-    let mut changed = false;
-    for b in &mut page[ptr_end..content_start] {
-        if *b != 0 {
-            *b = 0;
-            changed = true;
-        }
-    }
+    let mut changed = clear(&mut page[ptr_end..content_start]);
     for &(fb, size) in &freeblocks {
-        for b in &mut page[fb + 4..fb + size] {
-            if *b != 0 {
-                *b = 0;
-                changed = true;
-            }
-        }
+        changed |= clear(&mut page[fb + 4..fb + size]);
     }
     // For leaf table pages (0x0d), also zero any fragmented free bytes
-    // between live cells inside `content_start..usable_size`.
-    if page_type == 0x0d && usable_size >= 40 {
+    // between live cells inside `content_start..usable_size`. The header says
+    // how many there are.
+    if page_type == 0x0d && usable_size >= 40 && page[hdr_off + 7] != 0 {
         let mut live = vec![false; usable_size];
         let max_local = usable_size - 35;
         let min_local = ((usable_size - 12) * 32 / 255).saturating_sub(23);
@@ -2329,6 +2330,56 @@ mod tests {
             h[at..at + 4].copy_from_slice(&n.to_be_bytes());
         }
         h
+    }
+
+    /// A leaf page of a table with the row numbers and texts of `rows`, each cell
+    /// `gap` bytes before the one after it, and 0xaa where no cell is.
+    fn leaf(rows: &[(u8, &[u8])], gap: usize) -> (Vec<u8>, Vec<std::ops::Range<usize>>) {
+        let (mut page, mut at, mut cells) = (vec![0xaa; 512], 512, Vec::new());
+        for (i, (rowid, text)) in rows.iter().enumerate() {
+            let serial = u8::try_from(text.len() * 2 + 13).expect("a short text");
+            let size = u8::try_from(text.len() + 2).expect("a short text");
+            let cell = [&[size, *rowid, 2, serial], *text].concat();
+            at -= cell.len() + if i == 0 { 0 } else { gap };
+            page[at..at + cell.len()].copy_from_slice(&cell);
+            page[8 + 2 * i..][..2].copy_from_slice(&u16::try_from(at).expect("512").to_be_bytes());
+            cells.push(at..at + cell.len());
+        }
+        let [high, low] = u16::try_from(at).expect("512").to_be_bytes();
+        let count = u8::try_from(rows.len()).expect("few rows");
+        let gaps = u8::try_from(gap * (rows.len() - 1)).expect("few bytes");
+        page[..8].copy_from_slice(&[0x0d, 0, 0, 0, count, high, low, gaps]);
+        (page, cells)
+    }
+
+    #[test]
+    fn nothing_of_what_was_deleted_stays_in_a_page() {
+        let rows: [(u8, &[u8]); 3] = [(1, b"first"), (2, b"the second"), (3, b"3")];
+        for gap in [0, 1, 3] {
+            let (before, cells) = leaf(&rows, gap);
+            let mut page = before.clone();
+            assert!(zero_btree_page_free(&mut page, 0, 512), "gap {gap}");
+            for (i, (&now, &then)) in page.iter().zip(&before).enumerate() {
+                let used = i < 14 || cells.iter().any(|c| c.contains(&i));
+                assert_eq!(now, if used { then } else { 0 }, "gap {gap}, byte {i}");
+            }
+            assert!(!zero_btree_page_free(&mut page, 0, 512), "gap {gap}, again");
+        }
+        // The second cell is deleted: its place is a freeblock, whose own four
+        // bytes stay.
+        let (mut page, cells) = leaf(&rows, 0);
+        zero_btree_page_free(&mut page, 0, 512);
+        let free = cells[1].clone();
+        let size = u8::try_from(free.len()).expect("a short cell");
+        page[free.start..free.start + 4].copy_from_slice(&[0, 0, 0, size]);
+        page.copy_within(12..14, 10);
+        page[12..14].fill(0);
+        page[1..3].copy_from_slice(&u16::try_from(free.start).expect("512").to_be_bytes());
+        page[4] = 2;
+        let mut wiped = page.clone();
+        assert!(zero_btree_page_free(&mut wiped, 0, 512));
+        page[free.start + 4..free.end].fill(0);
+        assert_eq!(wiped, page);
     }
 
     #[test]
