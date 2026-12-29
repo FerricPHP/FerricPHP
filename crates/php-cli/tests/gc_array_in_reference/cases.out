@@ -1,0 +1,23 @@
+unset: 4
+null: 4
+another array: 2
+end of the function: 2
+dropped by the function called: 2
+shuffle: 6
+array_push: 2
+keys: 4
+nested: 4
+the inner array too: 2
+foreach by reference: 4
+two references: 2
+a copy is left: 0 then 2
+an object is left: 0 then 2
+property: 2
+static property: 2
+closure: 2
+generator: 2
+destructors: gone gone 4
+holds itself: 1
+the array in a node: 3
+scalars: 0
+arrays only: 0

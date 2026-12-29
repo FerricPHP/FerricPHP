@@ -1040,10 +1040,9 @@ fn released_ref(r: &php_runtime::PhpRef) {
     if let Some(inner) = r.try_borrow() {
         match inner.kind() {
             Kind::Object(o) => root_obj(o),
-            // `zend_reference` freed: `i_zval_ptr_dtor` of its array.
-            Kind::Array(a) if a.refcount() >= 2 && a.gc_root_mark() == 0 => {
-                php_runtime::ref_roots::array_released(a);
-            }
+            // `zend_reference` freed: `i_zval_ptr_dtor` of its array, which
+            // releases the elements when nobody else holds it.
+            Kind::Array(a) => possible_root_array(a),
             _ => {}
         }
     }
