@@ -15,6 +15,7 @@ fn a_write_to_the_result_leaves_the_source_alone() {
         .arg(here.join("ways.php"))
         .output()
         .expect("run the CLI");
+    let got = String::from_utf8_lossy(&out.stdout).replace(&format!("{}/", here.display()), "");
     let expected = std::fs::read_to_string(here.join("ways.out")).expect("C's output");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+    assert_eq!(got, expected);
 }

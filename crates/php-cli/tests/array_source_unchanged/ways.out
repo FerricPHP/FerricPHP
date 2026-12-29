@@ -117,10 +117,10 @@ func_args hash: same [3,1,2] 0 0
 variadic list: same [3,1,2] 0 0
 variadic hash: same [3,1,2] 0 0
 
-Warning: foreach() argument must be of type array|object, string given in /home/agora/r10log/plus/wt/crates/php-cli/tests/array_source_unchanged/ways.php on line 131
+Warning: foreach() argument must be of type array|object, string given in ways.php on line 131
 compact list: SOURCE "changed" {"b":[3,1,2],"p_0":3,"p_1":1,"p_2":2} 1 0
 
-Warning: foreach() argument must be of type array|object, string given in /home/agora/r10log/plus/wt/crates/php-cli/tests/array_source_unchanged/ways.php on line 131
+Warning: foreach() argument must be of type array|object, string given in ways.php on line 131
 compact hash: SOURCE "changed" {"b":{"x":3,"y":1,"z":2},"p_x":3,"p_y":1,"p_z":2} 1 0
 iter list: same [3,1,2] 0 0
 iter hash: same {"x":3,"y":1,"z":2} 0 0
