@@ -639,3 +639,62 @@ close 1
 "
     );
 }
+
+/// The end of an `XMLWriter` closes its output (`xmlFreeTextWriter()`), be it
+/// a file or a user stream.
+#[test]
+fn the_end_of_an_xmlwriter_closes_its_output() {
+    const CODE: &str = r#"<?php
+class U {
+    public $context;
+    function stream_open($path) { return true; }
+    function stream_write($s) { echo "write $s\n"; return strlen($s); }
+    function stream_flush() { echo "flush\n"; return true; }
+    function stream_close() { echo "close\n"; }
+    function __destruct() { echo "destruct\n"; }
+}
+stream_wrapper_register('us', 'U');
+function writer($uri) { $x = new XMLWriter; $x->openUri($uri); $x->writeElement('a', 'b'); return $x; }
+$streams = count(get_resources('stream'));
+for ($i = 0; $i < 3; $i++) { writer($argv[1]); }
+echo count(get_resources('stream')) - $streams, " left open\n";
+$x = writer('us://1');
+unset($x);
+echo "unset\n";
+$x = writer('us://1');
+$x->flush();
+$x->openMemory();
+echo "opened again\n";
+try { $x = writer('us://1'); (function ($x) { throw new Exception; })(writer('us://2')); } catch (Exception $e) { unset($e); echo "caught\n"; }
+echo "end\n";
+"#;
+    let file = temp("writer.xml");
+    let out = php_script("xml.php", CODE, &[file.to_str().unwrap()]);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "\
+0 left open
+write <a>b</a>
+flush
+close
+destruct
+unset
+write <a>b</a>
+flush
+close
+destruct
+opened again
+write <a>b</a>
+flush
+close
+destruct
+caught
+end
+write <a>b</a>
+flush
+close
+destruct
+"
+    );
+}
