@@ -171,12 +171,32 @@ impl Index {
 
     /// The number of two bytes at the byte `at`.
     pub fn half(&self, at: usize) -> io::Result<u16> {
-        let word = self.word(at)?.to_ne_bytes();
-        Ok(u16::from_ne_bytes(if at.is_multiple_of(4) {
-            [word[0], word[1]]
-        } else {
-            [word[2], word[3]]
-        }))
+        self.word(at).map(|word| half_of(word, at))
+    }
+
+    /// The first of the `count` numbers of two bytes at the byte `start` that is
+    /// 0: from the one `from` on, and after the last one from the first. None if
+    /// `most` of them are something else.
+    pub fn free(
+        &self,
+        start: usize,
+        count: usize,
+        from: usize,
+        most: usize,
+    ) -> io::Result<Option<usize>> {
+        // Many are looked at when the log has the same page many times.
+        let words = self.words();
+        for slot in (from..count).chain(0..from).take(most) {
+            let at = start + 2 * slot;
+            let half = match words.get(at / 4) {
+                Some(word) => half_of(word.load(Ordering::Relaxed), at),
+                None => self.half(at)?,
+            };
+            if half == 0 {
+                return Ok(Some(slot));
+            }
+        }
+        Ok(None)
     }
 
     /// Only one process at a time writes to the index, so nobody changes the
@@ -186,6 +206,16 @@ impl Index {
         word[at % 4..at % 4 + 2].copy_from_slice(&new.to_ne_bytes());
         self.set_word(at, u32::from_ne_bytes(word))
     }
+}
+
+/// The number of two bytes at the byte `at` in the `word` that is there.
+fn half_of(word: u32, at: usize) -> u16 {
+    let word = word.to_ne_bytes();
+    u16::from_ne_bytes(if at.is_multiple_of(4) {
+        [word[0], word[1]]
+    } else {
+        [word[2], word[3]]
+    })
 }
 
 impl Drop for Index {
@@ -231,6 +261,21 @@ mod tests {
         plain.clear(4..BLOCK + 4).expect("cleared");
         assert_eq!([8, BLOCK].map(|at| mapped.word(at).expect("read")), [0, 0]);
         assert_eq!(mapped.word(0).expect("read"), !7);
+        for slot in [0, 5, 6, 7] {
+            plain.set_half(BLOCK + 2 * slot, 1).expect("written");
+        }
+        for index in [&mapped, &plain] {
+            let free = |from, most| index.free(BLOCK, 8, from, most).expect("read");
+            assert_eq!(
+                [free(5, 8), free(5, 5), free(5, 4)],
+                [Some(1), Some(1), None]
+            );
+            assert_eq!(
+                [free(1, 1), free(4, 8), free(7, 0)],
+                [Some(1), Some(4), None]
+            );
+            assert!(index.free(2 * BLOCK, 8, 0, 8).is_err());
+        }
         assert!(plain.word(last + 4).is_err() && plain.clear(last..last + 8).is_err());
         drop((mapped, plain));
         std::fs::remove_file(&path).expect("removed");
