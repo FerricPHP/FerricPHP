@@ -29,6 +29,13 @@ thread_local! {
     static EH_THROW_PENDING: RefCell<Option<Obj>> = const { RefCell::new(None) };
 }
 
+/// Closes the persistent connections (module shutdown).
+pub(crate) fn close_persistent() {
+    if let Some(mut list) = PERSISTENT.take() {
+        list.shutdown();
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Error conversions
 // ---------------------------------------------------------------------------

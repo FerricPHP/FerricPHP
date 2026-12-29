@@ -302,7 +302,9 @@ pub(crate) fn main() {
         .stack_size(usize::try_from(VM_STACK).unwrap_or(usize::MAX))
         .spawn(move || {
             sys::mask_process_signals(false);
-            run(&argv)
+            let status = run(&argv);
+            php_vm::ext::module_shutdown();
+            status
         })
         .ok()
         .and_then(|h| h.join().ok())
@@ -312,6 +314,7 @@ pub(crate) fn main() {
 
 /// Flushes the standard streams and ends the process with `status`.
 fn finish(status: i32) -> ! {
+    php_vm::ext::module_shutdown();
     // Startup errors php_printf() put into C's stdout buffer.
     startup::flush_deferred_display();
     let _ = std::io::stdout().flush();

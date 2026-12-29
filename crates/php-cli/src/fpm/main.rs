@@ -217,6 +217,7 @@ pub(crate) fn main() {
 
 /// Flushes the standard streams and ends the process with `status`.
 fn finish(status: i32) -> ! {
+    php_vm::ext::module_shutdown();
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
     std::process::exit(status)

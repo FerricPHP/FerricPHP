@@ -421,6 +421,59 @@ end
     );
 }
 
+/// `EG(persistent_list)` goes when the process ends: what a closed `SQLite`
+/// connection leaves is its database alone.
+#[test]
+fn persistent_connections_are_closed_when_the_process_ends() {
+    let code = "<?php
+$dir = $argv[1]; $end = $argv[2];
+echo basename($dir), ' ', $end, ': ', count(glob(\"$dir/*\")), PHP_EOL;
+$db = new PDO(\"sqlite:$dir/a\", null, null, [PDO::ATTR_PERSISTENT => true]);
+$db->exec('pragma journal_mode = wal');
+$db->exec('create table if not exists t(a)');
+$db->sqliteCreateFunction('f', fn($x) => [$x, $db][0]);
+$db->exec('insert into t values (f(1))');
+$db->beginTransaction();
+$db->exec('insert into t values (2)');
+$other = new PDO(\"sqlite:$dir/b\", null, null, [PDO::ATTR_PERSISTENT => 'other']);
+$other->exec('pragma journal_mode = wal');
+$other->exec('create table if not exists t(a)');
+if ($end === 'unset') { unset($db, $other); }
+if ($end === 'exit') { exit(3); }
+if ($end === 'fatal') { eval('class PDO {}'); }
+";
+    for end in ["end", "unset", "exit", "fatal"] {
+        for repeat in ["1", "2"] {
+            let dir = temp(&format!("persistent-{end}-{repeat}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let script = dir.with_extension("php");
+            std::fs::write(&script, code).unwrap();
+            php(&[
+                "--repeat",
+                repeat,
+                script.to_str().unwrap(),
+                dir.to_str().unwrap(),
+                end,
+            ]);
+            let mut left: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            left.sort();
+            let rows = php(&[
+                "-r",
+                "echo implode(',', (new PDO(\"sqlite:$argv[1]/a\"))->query('select a from t')->fetchAll(PDO::FETCH_COLUMN));",
+                dir.to_str().unwrap(),
+            ]);
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_file(&script);
+            assert_eq!(left, ["a", "b"], "{end}, {repeat} requests");
+            let rows = String::from_utf8_lossy(&rows.stdout).into_owned();
+            assert_eq!(rows, ["1", "1,1"][usize::from(repeat == "2")], "{end}");
+        }
+    }
+}
+
 /// The process of a `popen()` stream is waited for when the stream is
 /// released, not in `pclose()` only.
 #[test]
