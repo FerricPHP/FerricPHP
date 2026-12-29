@@ -1,0 +1,89 @@
+SELECT * FROM two
+  ["b",1]
+  ["C",2]
+  ["a",3]
+SELECT * FROM mail
+  [1,"b"]
+  [2,"C"]
+  [3,"a"]
+SELECT * FROM two_w
+  ["C",2]
+  ["a",3]
+  ["b",1]
+SELECT * FROM w
+  ["b",1]
+  ["C",2]
+  ["a",3]
+SELECT * FROM r
+  ["b",1]
+  ["a",1]
+  ["B",1]
+  ["A",2]
+INSERT INTO two VALUES('A', 4)
+  Unable to execute statement: UNIQUE constraint failed: two.a
+INSERT INTO two VALUES('a', 4)
+  Unable to execute statement: UNIQUE constraint failed: two.a
+INSERT OR REPLACE INTO two VALUES('A', 4)
+UPDATE mail SET m = 'c' WHERE m = 'a'
+  Unable to execute statement: UNIQUE constraint failed: mail.m
+UPDATE mail SET m = 'c' WHERE m = 'C'
+SELECT id FROM mail WHERE m = 'C' COLLATE NOCASE
+  [2]
+INSERT INTO two_w VALUES('A', 4)
+  Unable to execute statement: UNIQUE constraint failed: two_w.a
+INSERT INTO two_w VALUES('A', 4) ON CONFLICT DO UPDATE SET b = b + 10
+DELETE FROM two_w WHERE a = 'C'
+INSERT INTO w VALUES('A', 4)
+  Unable to execute statement: UNIQUE constraint failed: w.a
+INSERT INTO w VALUES('A', 4) ON CONFLICT DO UPDATE SET a = excluded.a
+UPDATE w SET n = 9 WHERE a = 'c'
+UPDATE w SET a = 'c' WHERE a = 'C'
+DELETE FROM w WHERE a = 'b' COLLATE NOCASE
+SELECT a FROM w WHERE n > 1 ORDER BY n
+  ["c"]
+  ["A"]
+INSERT INTO r VALUES('A', 1)
+INSERT INTO r VALUES('a', 1)
+  Unable to execute statement: UNIQUE constraint failed: r.n, r.a
+SELECT a FROM r WHERE n = 1 AND a = 'B'
+  ["b"]
+  ["B"]
+DELETE FROM r WHERE a = 'b' AND n = 1
+CREATE TABLE new(a, b, UNIQUE(a), UNIQUE(a COLLATE NOCASE), PRIMARY KEY(b COLLATE NOCASE)) WITHOUT ROWID
+INSERT INTO new VALUES('x', 'k'), ('y', 'L')
+INSERT INTO new VALUES('X', 'm')
+  Unable to execute statement: UNIQUE constraint failed: new.a
+INSERT INTO new VALUES('z', 'K')
+  Unable to execute statement: UNIQUE constraint failed: new.b
+SELECT * FROM two
+  ["b",1]
+  ["C",2]
+  ["A",4]
+SELECT * FROM mail
+  [1,"b"]
+  [2,"c"]
+  [3,"a"]
+SELECT * FROM two_w
+  ["a",13]
+  ["b",1]
+SELECT * FROM w
+  ["c",2]
+  ["A",3]
+SELECT * FROM r
+  ["a",1]
+  ["A",1]
+  ["A",2]
+SELECT * FROM new
+  ["x","k"]
+  ["y","L"]
+SELECT name FROM sqlite_schema WHERE type = 'index' ORDER BY name
+  ["sqlite_autoindex_mail_1"]
+  ["sqlite_autoindex_mail_2"]
+  ["sqlite_autoindex_new_1"]
+  ["sqlite_autoindex_new_2"]
+  ["sqlite_autoindex_two_1"]
+  ["sqlite_autoindex_two_2"]
+  ["sqlite_autoindex_two_w_2"]
+  ["wn"]
+PRAGMA integrity_check
+  ["ok"]
