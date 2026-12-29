@@ -31,3 +31,10 @@ fn a_copy_is_what_php_makes_of_it() {
 fn the_internal_pointer_stands_where_php_leaves_it() {
     as_php("pointer.php", "pointer.out");
 }
+
+/// What is written in place and what is copied first: `+=`, `array_walk()`,
+/// sorts of one element, `array_replace()` of a temporary and other writes.
+#[test]
+fn an_array_held_alone_is_written_in_place() {
+    as_php("in_place.php", "in_place.out");
+}

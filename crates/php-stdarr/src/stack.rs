@@ -21,7 +21,9 @@ pub fn array_push(array: &PhpRef, values: &[Value]) -> RtResult<i64> {
 /// written in place ([`with_array_in_place`]).
 pub fn array_push_owned(array: &PhpRef, values: Vec<Value>) -> RtResult<i64> {
     with_array_in_place(array, "array_push", 1, "array", |a| {
-        if !values.is_empty() {
+        if values.is_empty() {
+            a.separate_unwritten();
+        } else {
             let t = a.make_mut();
             for v in values {
                 t.push(v).map_err(|_| cannot_add_element())?;
@@ -47,7 +49,9 @@ pub fn array_push_one(array: &PhpRef, value: Value) -> RtResult<i64> {
 /// could alias `array` under [`with_array_in_place`].
 pub fn array_push_plain(array: &PhpRef, values: &[Value]) -> RtResult<i64> {
     with_array_in_place(array, "array_push", 1, "array", |a| {
-        if !values.is_empty() {
+        if values.is_empty() {
+            a.separate_unwritten();
+        } else {
             let t = a.make_mut();
             for v in values {
                 let elem = match v.kind() {

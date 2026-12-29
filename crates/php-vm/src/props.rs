@@ -592,6 +592,33 @@ impl Vm {
         rhs: &Value,
         want: bool,
     ) -> Option<Value> {
+        Self::dynamic_prop_slot(data, name, php_runtime::value::ty::STRING, |slot| {
+            let php_runtime::KindMut::Str(mut s) = slot.kind_mut() else {
+                return None;
+            };
+            match rhs.kind() {
+                Kind::Str(add) => s.append_str(add),
+                Kind::Int(i) => s.append_long(*i),
+                _ => return None,
+            }
+            Some(if want {
+                Value::Str(s.clone())
+            } else {
+                Value::Null
+            })
+        })
+    }
+
+    /// `write` on the slot of the existing dynamic property `name` holding a
+    /// value of the type `ty`; `None` where [`Self::dynamic_prop_concat`]
+    /// leaves the property to the general path.
+    #[inline]
+    pub(crate) fn dynamic_prop_slot(
+        data: &ObjectData,
+        name: &ZStr,
+        ty: u8,
+        write: impl FnOnce(&mut php_runtime::Slot) -> Option<Value>,
+    ) -> Option<Value> {
         let cls = &data.class;
         if cls.hooks.is_some()
             || cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0
@@ -603,23 +630,10 @@ impl Vm {
         }
         let mut dynp = data.dynamic.try_borrow_mut().ok()?;
         let t = dynp.as_mut()?;
-        if t.get_str(name)?.ty() != php_runtime::value::ty::STRING {
+        if t.get_str(name)?.ty() != ty {
             return None;
         }
-        let slot = t.make_mut().get_str_mut(name)?;
-        let php_runtime::KindMut::Str(mut s) = slot.kind_mut() else {
-            return None;
-        };
-        match rhs.kind() {
-            Kind::Str(add) => s.append_str(add),
-            Kind::Int(i) => s.append_long(*i),
-            _ => return None,
-        }
-        Some(if want {
-            Value::Str(s.clone())
-        } else {
-            Value::Null
-        })
+        write(t.make_mut().get_str_mut(name)?)
     }
 
     /// Reads `$o->name`.

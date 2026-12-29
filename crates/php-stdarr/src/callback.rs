@@ -197,8 +197,12 @@ fn php_walk<C: ArrayContext + ?Sized>(
     recursive: bool,
 ) -> RtResult<()> {
     let mut guard = Guard::default();
+    // (No handle of the array is kept: the walk's first write to an array
+    // the variable alone holds would copy it.)
+    if array.borrow().is_array() {
+        return walk_inner(ctx, array, callback, userdata, recursive, &mut guard);
+    }
     match array.get().into_owned() {
-        Owned::Array(_) => walk_inner(ctx, array, callback, userdata, recursive, &mut guard),
         Owned::Object(o) => {
             deprecated(
                 ctx,

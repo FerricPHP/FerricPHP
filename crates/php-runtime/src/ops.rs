@@ -159,15 +159,26 @@ fn arith(
     arith_fast(op, &x, &y).ok_or_else(|| binop_error(op, &a, &b))
 }
 
-/// The array union `$a + $b`: keys of `$b` missing from `$a` are appended.
+/// The array union `$a + $b` (`add_function_array`): a copy of `$a` with
+/// the keys of `$b` it lacks appended.
 #[must_use]
 pub fn array_union(a: &ZArray, b: &ZArray) -> ZArray {
-    if ZArray::ptr_eq(a, b) {
-        return a.clone();
-    }
     let mut out = a.clone();
-    out.make_mut().merge(b, false);
+    if ZArray::ptr_eq(a, b) {
+        out.separate_unwritten();
+    } else {
+        out.make_mut().merge(b, false);
+    }
     out
+}
+
+/// `$a += $b` of two arrays (`add_function_array` with `result == op1`):
+/// `$a` itself is added to, separated first if it is shared. `$a += $a`
+/// changes nothing.
+pub fn array_union_assign(a: &mut ZArray, b: &ZArray) {
+    if !ZArray::ptr_eq(a, b) {
+        a.make_mut().merge(b, false);
+    }
 }
 
 /// `+` (`add_function`).

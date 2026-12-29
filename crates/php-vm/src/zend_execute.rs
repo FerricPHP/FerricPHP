@@ -1764,6 +1764,23 @@ unsafe fn assign_op_in_place(
                 return Ok((*var_ptr).clone());
             }
         }
+        // Two arrays: the variable's own is added to. (Not when both are the
+        // same: `b` may then be the variable itself, or a reference to it.)
+        if (*var_ptr).ty() == ty::ARRAY && opcode == op::ADD {
+            let rhs = b.deref();
+            if let Some(rhs) = rhs.as_array() {
+                if (*var_ptr)
+                    .as_array()
+                    .is_some_and(|a| php_runtime::ZArray::ptr_eq(a, rhs))
+                {
+                    return Ok((*var_ptr).clone());
+                }
+                let var = php_runtime::Slot::from_mut(&mut *var_ptr);
+                if let Some(sum) = crate::place::union_in_place(var, rhs) {
+                    return Ok(sum);
+                }
+            }
+        }
         // The `*_function` with `result == op1`: the variable keeps its
         // value while the operands are converted (a `__toString()` or an
         // error handler reading it sees it), and the result replaces
@@ -3644,6 +3661,15 @@ unsafe fn zend_assign_dim_op_handler<const T1: u8, const T2: u8, const T3: u8>(
             } else {
                 ((*vp).deref(), None)
             };
+            // `$a['x']['y'] += $a`: the op before left `c`, a slot in the
+            // very table that is added. The walk borrows `c`, so it reads
+            // the elements to add from a copy.
+            let rhs = match rhs.as_array() {
+                Some(a) if T1 == IS_VAR && a.table().holds_slot(c) => {
+                    Value::Array(php_runtime::ZArray::from_table(a.table().clone()))
+                }
+                _ => rhs,
+            };
             let (seg, pending) = write_dim::<T2>(ex, opline, c);
             let bop = binary_op_of((*opline).extended_value as u8);
             vm.zend_walk_slot(
@@ -3798,6 +3824,26 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
                             if let Some(n) = n {
                                 zval_long(cur, n);
                                 return Ok(Value::Int(n));
+                            }
+                        } else if matches!((*cur).ty(), ty::ARRAY | ty::REFERENCE) {
+                            // `$this->list += [...]`: added to in place. A
+                            // property with a type gets a new array in C
+                            // (`zend_binary_assign_op_typed_prop`): the
+                            // general path, where the two differ. (So is
+                            // everything else a reference can hold.)
+                            #[allow(clippy::cast_possible_truncation)] // a type mask
+                            let typed = *pair.add(2) as u32 != u32::MAX;
+                            if opc == op::ADD
+                                && !(typed
+                                    && (*cur).as_array().is_some_and(|a| a.table().copy_differs()))
+                            {
+                                let sum = rhs.as_array().and_then(|rhs| {
+                                    let slot = php_runtime::Slot::from_mut(&mut *cur);
+                                    crate::place::union_in_place(slot, rhs)
+                                });
+                                if let Some(sum) = sum {
+                                    return Ok(sum);
+                                }
                             }
                         } else if let Some(r) =
                             assign_op_same_type(vm, ex, opline, cur, &raw const rhs)
@@ -21480,6 +21526,25 @@ unsafe fn zend_icall_array_reverse(
     }
 }
 
+/// The array in a call's argument `slot`, to be written to as the result:
+/// taken out of the slot when only the call holds it
+/// (`zend_may_modify_arg_in_place`), else shared, so that the first write
+/// copies it (`zend_array_dup`).
+///
+/// # Safety
+/// `slot` is a live argument, an array or a reference to one.
+unsafe fn array_arg_to_fill(slot: *mut Value) -> php_runtime::ZArray {
+    // SAFETY: the caller's.
+    unsafe {
+        let shared = (*zval_deref(slot)).as_array().cloned().unwrap_or_default();
+        // (The slot's handle and this one.)
+        if (*slot).ty() == ty::ARRAY && shared.refcount() == 2 && !shared.is_uncounted() {
+            drop(php_runtime::Slot::from_mut(&mut *slot).replace(Value::Null));
+        }
+        shared
+    }
+}
+
 unsafe fn zend_icall_array_replace(
     vm: &mut Vm,
     b: &InternalFunction,
@@ -21499,8 +21564,10 @@ unsafe fn zend_icall_array_replace(
                 if len == 0
                     || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16))
                 {
-                    let res =
-                        Value::Array(php_stdarr::merge::array_replace_tables(a0, &[a1.table()]));
+                    let res = Value::Array(php_stdarr::merge::array_replace_tables(
+                        array_arg_to_fill(slots),
+                        &[a1.table()],
+                    ));
                     Vm::free_icall_slots(slots, 2);
                     return icall_done(vm, res, ret);
                 }
@@ -21520,7 +21587,10 @@ unsafe fn zend_icall_array_replace(
                     );
                 }
                 if php_memlimit::would_fit(a0.len().saturating_mul(256).saturating_add(1 << 16)) {
-                    let res = Value::Array(php_stdarr::merge::array_replace_tables(a0, &[]));
+                    let res = Value::Array(php_stdarr::merge::array_replace_tables(
+                        array_arg_to_fill(slots),
+                        &[],
+                    ));
                     return icall_done_free1(vm, res, ret, slots);
                 }
             }
@@ -21537,7 +21607,7 @@ unsafe fn zend_icall_array_replace(
                     || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16))
                 {
                     let res = Value::Array(php_stdarr::merge::array_replace_tables(
-                        a0,
+                        array_arg_to_fill(slots),
                         &[a1.table(), a2.table()],
                     ));
                     Vm::free_icall_slots(slots, 3);
@@ -22785,7 +22855,11 @@ unsafe fn zend_icall_sort<const KIND: u8>(
                         if a.is_empty() {
                             handled = true;
                         } else if a.len() == 1 {
-                            if KIND >= 2 || (a.is_packed() && a.table().is_without_holes()) {
+                            if KIND >= 2 {
+                                // `zend_hash_sort`: nothing to sort.
+                                a.separate_unwritten();
+                                handled = true;
+                            } else if a.is_packed() && a.table().is_without_holes() {
                                 if a.table().internal_pointer() != 0 {
                                     a.make_mut().set_internal_pointer(0);
                                 }
@@ -22852,7 +22926,7 @@ unsafe fn zend_icall_natsort<const FOLD_CASE: bool>(
                         if a.is_empty() {
                             handled = true;
                         } else if a.len() == 1 {
-                            a.make_mut().reset();
+                            a.separate_unwritten();
                             handled = true;
                         } else {
                             let ht = a.make_mut();
