@@ -22,44 +22,48 @@
 //! sets them, because what `uloc_getDisplayName()` and
 //! `uloc_getDisplayScript()` produce depends on the capacity.
 
+mod layout;
 pub mod resbund;
+#[cfg(test)]
+mod writer;
 
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use crate::error::UErrorCode;
 use resbund::{Opened, Res, Tree};
 
-/// Decompresses a build-time deflate-compressed UTF-8 table once into a
-/// `'static str` (only invoked inside `OnceLock` on first access).
-pub(crate) fn inflate_static(compressed: &[u8]) -> &'static str {
-    use std::io::Read;
-    let mut dec = flate2::read::DeflateDecoder::new(compressed);
-    let mut out = String::new();
-    dec.read_to_string(&mut out)
-        .expect("built-in intl data is valid deflate UTF-8");
-    Box::leak(out.into_boxed_str())
+/// The tree `build.rs` laid out (`layout.rs`): constant data of the program.
+macro_rules! tree {
+    ($name:literal) => {
+        $crate::locdisp::resbund::Tree::new(
+            include_str!(concat!(env!("OUT_DIR"), "/", $name, ".strings")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".nodes")),
+        )
+    };
 }
+pub(crate) use tree;
 
 pub(crate) fn lang() -> &'static Tree {
-    static T: OnceLock<Tree> = OnceLock::new();
-    T.get_or_init(|| Tree::new(inflate_static(include_bytes!(concat!(env!("OUT_DIR"), "/lang.deflate")))))
+    static T: Tree = tree!("lang");
+    &T
 }
 
 pub(crate) fn region() -> &'static Tree {
-    static T: OnceLock<Tree> = OnceLock::new();
-    T.get_or_init(|| Tree::new(inflate_static(include_bytes!(concat!(env!("OUT_DIR"), "/region.deflate")))))
+    static T: Tree = tree!("region");
+    &T
 }
 
 /// ICU's `curr` bundles: `Currencies` and `Currencies%narrow`.
 pub(crate) fn curr() -> &'static Tree {
-    static T: OnceLock<Tree> = OnceLock::new();
-    T.get_or_init(|| Tree::new(inflate_static(include_bytes!(concat!(env!("OUT_DIR"), "/curr.deflate")))))
+    static T: Tree = tree!("curr");
+    &T
 }
 
 /// ICU's locale bundles' `NumberElements`, and `numberingSystems`.
 pub(crate) fn num() -> &'static Tree {
-    static T: OnceLock<Tree> = OnceLock::new();
-    T.get_or_init(|| Tree::new(inflate_static(include_bytes!(concat!(env!("OUT_DIR"), "/num.deflate")))))
+    static T: Tree = tree!("num");
+    &T
 }
 
 /// `uloc_getDefault()`.
@@ -369,7 +373,7 @@ fn table_string_with_fallback(
     status: &mut UErrorCode,
 ) -> Option<&'static str> {
     let default = default_locale();
-    let mut rb: Opened = match resbund::open(tree, locale, &default) {
+    let mut rb: Rc<Opened> = match resbund::open(tree, locale, &default) {
         Ok(o) => o,
         Err(e) => {
             *status = e;

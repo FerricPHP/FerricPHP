@@ -395,14 +395,14 @@ fn open_fs_bundle(
     ))
 }
 
-fn convert_disp_node(node: &DispNode) -> ResVal {
+fn convert_disp_node(node: DispNode) -> ResVal {
     match node {
         DispNode::Str(s) | DispNode::Alias(s) => ResVal::Str(s.encode_utf16().collect()),
         DispNode::Array(items) => ResVal::Array(items.iter().map(convert_disp_node).collect()),
         DispNode::Table(entries) => ResVal::Table(
             entries
                 .iter()
-                .map(|(k, v)| ((*k).to_owned(), convert_disp_node(v)))
+                .map(|(k, v)| (k.to_owned(), convert_disp_node(v)))
                 .collect(),
         ),
     }
@@ -414,20 +414,17 @@ fn open_disp_tree(
 ) -> Result<(Bundle, UErrorCode), UErrorCode> {
     let def = crate::common::default_locale();
     let opened = crate::locdisp::resbund::open(tree, locale.as_bytes(), &def)?;
-    let primary_name = opened.chain.first().copied().unwrap_or("root").to_owned();
-    let primary_val = Arc::new(convert_disp_node(tree.root(&primary_name)));
+    let primary_name = opened.chain[0].name().to_owned();
+    let primary_val = Arc::new(convert_disp_node(opened.root(0)));
     let mut fallbacks = Vec::new();
-    for &name in opened.chain.iter().skip(1) {
+    for b in opened.chain.iter().skip(1) {
+        let name = b.name();
         let w = if name == "root" {
             UErrorCode::USING_DEFAULT_WARNING
         } else {
             UErrorCode::USING_FALLBACK_WARNING
         };
-        fallbacks.push((
-            name.to_owned(),
-            Arc::new(convert_disp_node(tree.root(name))),
-            w,
-        ));
+        fallbacks.push((name.to_owned(), Arc::new(convert_disp_node(b.root())), w));
     }
     Ok((
         Bundle {
@@ -572,7 +569,7 @@ fn open_icudata(
     ];
     // Populate real NumberElements from locdisp::num() if present
     if let Ok(opened_num) = crate::locdisp::resbund::open(crate::locdisp::num(), actual.as_bytes(), "root") {
-        if let Some(root_node) = opened_num.chain.first().map(|&n| crate::locdisp::num().root(n)) {
+        if let Some(root_node) = opened_num.chain.first().map(|b| b.root()) {
             if let Some(ne) = root_node.item_by_key("NumberElements") {
                 if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| k == "NumberElements") {
                     *slot = convert_disp_node(ne);

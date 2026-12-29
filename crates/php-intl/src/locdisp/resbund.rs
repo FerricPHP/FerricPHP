@@ -16,168 +16,278 @@
 //! `curr`, `num`) opened with `URES_OPEN_LOCALE_DEFAULT_ROOT` fallback,
 //! and the item lookups that walk the opened chain.
 //!
-//! The trees come from `tools/gen_display_names.py`; a bundle is parsed
-//! the first time a chain reaches it.
+//! The trees come from `tools/gen_display_names.py`. They are read where
+//! they lie in the program, in the layout `layout.rs` describes: nothing of
+//! them is copied, so all processes of the program share them.
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::ptr;
+use std::rc::Rc;
 
+use super::layout::{self, HEAD, LONG, SHORT};
 use crate::error::UErrorCode;
 use crate::icu4x::locale_fallback::parent_locale_id;
 
 /// A resource: a string, a table (items in key order), an array, or an
 /// alias (`/LOCALE/` and a key path; only `num` has them).
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum Node {
     Str(&'static str),
-    Table(Vec<(&'static str, Node)>),
-    Array(Vec<Node>),
+    Table(Table),
+    Array(Array),
     Alias(&'static str),
 }
 
 impl Node {
-    fn is_container(&self) -> bool {
+    fn is_container(self) -> bool {
         !matches!(self, Self::Str(_))
     }
 
     /// `res_countArrayItems()`: 1 for a scalar.
-    fn size(&self) -> usize {
+    fn size(self) -> usize {
         match self {
             Self::Str(_) | Self::Alias(_) => 1,
-            Self::Table(t) => t.len(),
-            Self::Array(a) => a.len(),
+            Self::Table(t) => t.len,
+            Self::Array(a) => a.len,
         }
     }
 
     /// `res_getTableItemByKey()`: tables only.
-    pub fn item_by_key(&self, key: &str) -> Option<&Self> {
+    pub fn item_by_key(self, key: &str) -> Option<Self> {
         match self {
-            Self::Table(t) => t
-                .binary_search_by(|(k, _)| k.as_bytes().cmp(key.as_bytes()))
-                .ok()
-                .map(|i| &t[i].1),
+            Self::Table(t) => t.get(key),
             _ => None,
         }
     }
 
     /// The item at `i` of a table or array.
-    fn item_by_index(&self, i: usize) -> Option<&Self> {
+    fn item_by_index(self, i: usize) -> Option<Self> {
         match self {
-            Self::Table(t) => t.get(i).map(|(_, n)| n),
+            Self::Table(t) => (i < t.len).then(|| t.item(i)),
             Self::Array(a) => a.get(i),
             Self::Str(_) | Self::Alias(_) => None,
         }
     }
 }
 
-/// One bundle of a tree.
-#[derive(Debug)]
-struct Bundle {
-    /// Its lines after `@B name`.
-    body: &'static str,
-    alias: Option<&'static str>,
-    parent: Option<&'static str>,
-    root: OnceLock<Node>,
+/// The items of a table, in key order.
+#[derive(Debug, Clone, Copy)]
+pub struct Table {
+    tree: &'static Tree,
+    /// Where the nodes have the keys' offsets and the items' resources.
+    keys: usize,
+    items: usize,
+    len: usize,
 }
 
-/// A tree of bundles (`lang`, `region`, `curr`).
-#[derive(Debug)]
+impl Table {
+    /// The offset of the key at `i`.
+    fn key(self, i: usize) -> usize {
+        self.tree.short(self.keys + i * SHORT)
+    }
+
+    fn item(self, i: usize) -> Node {
+        self.tree.node(self.tree.long(self.items + i * LONG))
+    }
+
+    /// The item with key `key`.
+    pub fn get(self, key: &str) -> Option<Node> {
+        let i = self.tree.search(self.len, |i| self.key(i), key)?;
+        Some(self.item(i))
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = (&'static str, Node)> {
+        (0..self.len).map(move |i| (self.tree.string(self.key(i)), self.item(i)))
+    }
+}
+
+/// The items of an array.
+#[derive(Debug, Clone, Copy)]
+pub struct Array {
+    tree: &'static Tree,
+    /// Where the nodes have the items' resources.
+    items: usize,
+    len: usize,
+}
+
+impl Array {
+    /// The item at `i`.
+    pub fn get(self, i: usize) -> Option<Node> {
+        (i < self.len).then(|| self.tree.node(self.tree.long(self.items + i * LONG)))
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Node> {
+        (0..self.len).map_while(move |i| self.get(i))
+    }
+}
+
+/// One bundle of a tree.
+#[derive(Debug, Clone, Copy)]
+pub struct Bundle {
+    tree: &'static Tree,
+    /// Where the nodes have its name, alias, parent and root table.
+    place: usize,
+}
+
+impl Bundle {
+    fn string(self, field: usize) -> Option<&'static str> {
+        let at = self.tree.long(self.place + field * LONG);
+        (at != layout::NONE).then(|| self.tree.string(at))
+    }
+
+    pub fn name(self) -> &'static str {
+        self.string(0).unwrap_or_default()
+    }
+
+    pub fn alias(self) -> Option<&'static str> {
+        self.string(1)
+    }
+
+    pub fn parent(self) -> Option<&'static str> {
+        self.string(2)
+    }
+
+    pub fn root(self) -> Node {
+        self.tree.node(self.tree.long(self.place + 3 * LONG))
+    }
+}
+
+/// A tree of bundles (`lang`, `region`, `curr`, `num`, and the rules of
+/// `rbnf.rs`): its strings and nodes, as `layout.rs` writes them.
 pub struct Tree {
-    bundles: HashMap<&'static str, Bundle>,
+    strings: &'static str,
+    nodes: &'static [u8],
+}
+
+impl std::fmt::Debug for Tree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tree").finish_non_exhaustive()
+    }
 }
 
 impl Tree {
-    /// Indexes the bundles of a `tools/gen_display_names.py` tree.
-    pub fn new(data: &'static str) -> Self {
-        let mut bundles = HashMap::new();
-        let data = data.strip_prefix("@B ").unwrap_or("");
-        for section in data.split("\n@B ") {
-            let (name, body) = section.split_once('\n').unwrap_or((section, ""));
-            let mut alias = None;
-            let mut parent = None;
-            for line in body.lines().take(2) {
-                if let Some(a) = line.strip_prefix("@A ") {
-                    alias = Some(a);
-                } else if let Some(p) = line.strip_prefix("@P ") {
-                    parent = Some(p);
-                }
+    pub const fn new(strings: &'static str, nodes: &'static [u8]) -> Self {
+        Self { strings, nodes }
+    }
+
+    /// The number of items or the key's offset at `at`.
+    fn short(&self, at: usize) -> usize {
+        let b = &self.nodes[at..at + SHORT];
+        u16::from_le_bytes([b[0], b[1]]).into()
+    }
+
+    /// The offset or the resource at `at`.
+    fn long(&self, at: usize) -> usize {
+        let b = &self.nodes[at..at + LONG];
+        u32::from_le_bytes([b[0], b[1], b[2], 0]) as usize
+    }
+
+    fn string(&self, at: usize) -> &'static str {
+        let s = &self.strings[at..];
+        s.split_once('\n').map_or(s, |(s, _)| s)
+    }
+
+    fn node(&'static self, resource: usize) -> Node {
+        let at = resource >> 2;
+        match resource & 3 {
+            layout::STRING => Node::Str(self.string(at)),
+            layout::TABLE => {
+                let keys = self.long(at);
+                Node::Table(Table {
+                    tree: self,
+                    keys: keys + SHORT,
+                    items: at + LONG,
+                    len: self.short(keys),
+                })
             }
-            bundles.insert(
-                name,
-                Bundle {
-                    body,
-                    alias,
-                    parent,
-                    root: OnceLock::new(),
-                },
-            );
+            layout::ARRAY => Node::Array(Array {
+                tree: self,
+                items: at + SHORT,
+                len: self.short(at),
+            }),
+            kind => {
+                debug_assert_eq!(kind, layout::ALIAS);
+                Node::Alias(self.string(at))
+            }
         }
-        Self { bundles }
+    }
+
+    /// The index below `len` of the string `s`; `at` gives the strings'
+    /// offsets, which are in byte order.
+    fn search(&self, len: usize, at: impl Fn(usize) -> usize, s: &str) -> Option<usize> {
+        // The newline that ends a string is below all bytes of those
+        // searched here, so it takes part in the comparison: first of up to
+        // `HEAD` bytes as one number, as most strings are shorter or differ
+        // there.
+        let s = s.as_bytes();
+        let whole = || s.iter().chain(b"\n");
+        let number = |n, b: &u8| n << 8 | u64::from(*b);
+        let head = whole().take(HEAD).fold(0, number);
+        let unused = 8 * (HEAD - 1).saturating_sub(s.len());
+        let (mut from, mut to) = (0, len);
+        while from < to {
+            let mid = usize::midpoint(from, to);
+            let there = &self.strings.as_bytes()[at(mid)..];
+            // (The strings end with as many newlines more.)
+            let there_head = there.first_chunk().map_or(0, |b| u64::from_be_bytes(*b)) >> unused;
+            if there_head != head {
+                if there_head < head {
+                    from = mid + 1;
+                } else {
+                    to = mid;
+                }
+                continue;
+            }
+            match there.iter().take(s.len() + 1).cmp(whole()) {
+                Ordering::Less => from = mid + 1,
+                Ordering::Greater => to = mid,
+                // (An `s` with a newline goes on in the next string.)
+                Ordering::Equal => return (!s.contains(&b'\n')).then_some(mid),
+            }
+        }
+        None
+    }
+
+    /// The bundle `name`.
+    pub fn bundle(&'static self, name: &str) -> Option<Bundle> {
+        let place = |i: usize| SHORT + LONG + i * 4 * LONG;
+        let i = self.search(self.short(0), |i| self.long(place(i)), name)?;
+        Some(Bundle {
+            tree: self,
+            place: place(i),
+        })
+    }
+
+    /// The bundle `root`, the last of each chain.
+    fn root_bundle(&'static self) -> Bundle {
+        Bundle {
+            tree: self,
+            place: self.long(SHORT),
+        }
     }
 
     /// The root table of bundle `name` (an empty one when it does not
     /// exist).
-    pub fn root(&self, name: &str) -> &Node {
-        static EMPTY: Node = Node::Table(Vec::new());
-        self.bundles
-            .get(name)
-            .map_or(&EMPTY, |b| b.root.get_or_init(|| parse(b.body)))
+    pub fn root(&'static self, name: &str) -> Node {
+        let empty = Table {
+            tree: self,
+            keys: 0,
+            items: 0,
+            len: 0,
+        };
+        self.bundle(name).map_or(Node::Table(empty), Bundle::root)
     }
 
     /// `init_entry()`: the bundle `name` opens, following `%%ALIAS`, if
     /// it has real data.
-    fn init_entry(&self, name: &str) -> Option<&'static str> {
+    fn init_entry(&'static self, name: &str) -> Option<Bundle> {
         let name = if name.is_empty() { "root" } else { name };
-        let (&key, b) = self.bundles.get_key_value(name)?;
-        match b.alias {
+        let b = self.bundle(name)?;
+        match b.alias() {
             Some(target) if !target.is_empty() => self.init_entry(target),
-            _ => Some(key),
+            _ => Some(b),
         }
-    }
-}
-
-/// Parses a bundle's lines into its root table.
-fn parse(body: &'static str) -> Node {
-    enum Frame {
-        Table(&'static str, Vec<(&'static str, Node)>),
-        Array(&'static str, Vec<Node>),
-    }
-    fn push(stack: &mut [Frame], key: &'static str, node: Node) {
-        match stack.last_mut() {
-            Some(Frame::Table(_, items)) => items.push((key, node)),
-            Some(Frame::Array(_, items)) => items.push(node),
-            None => {}
-        }
-    }
-    let mut stack = vec![Frame::Table("", Vec::new())];
-    for line in body.lines() {
-        if line.starts_with('@') {
-            continue;
-        }
-        if let Some(k) = line.strip_prefix('{') {
-            stack.push(Frame::Table(k, Vec::new()));
-        } else if let Some(k) = line.strip_prefix('[') {
-            stack.push(Frame::Array(k, Vec::new()));
-        } else if line == "}" || line == "]" {
-            if stack.len() > 1 {
-                let (key, node) = match stack.pop() {
-                    Some(Frame::Table(k, items)) => (k, Node::Table(items)),
-                    Some(Frame::Array(k, items)) => (k, Node::Array(items)),
-                    None => continue,
-                };
-                push(&mut stack, key, node);
-            }
-        } else if let Some(a) = line.strip_prefix('>') {
-            let (k, v) = a.split_once('\t').unwrap_or((a, ""));
-            push(&mut stack, k, Node::Alias(v));
-        } else {
-            let (k, v) = line.split_once('\t').unwrap_or((line, ""));
-            push(&mut stack, k, Node::Str(v));
-        }
-    }
-    match stack.into_iter().next() {
-        Some(Frame::Table(_, items)) => Node::Table(items),
-        _ => Node::Table(Vec::new()),
     }
 }
 
@@ -201,7 +311,7 @@ fn may_have_parent(name: &str) -> bool {
 /// parameters).
 #[allow(clippy::struct_excessive_bools)]
 struct Found {
-    bundle: Option<&'static str>,
+    bundle: Option<Bundle>,
     is_root: bool,
     has_chopped: bool,
     is_default: bool,
@@ -211,7 +321,7 @@ struct Found {
 
 /// `findFirstExisting()` for `URES_OPEN_LOCALE_DEFAULT_ROOT`; `name` is
 /// left as the next locale ID to try.
-fn find_first_existing(tree: &Tree, name: &mut String, default: &str) -> Found {
+fn find_first_existing(tree: &'static Tree, name: &mut String, default: &str) -> Found {
     let orig = name.clone();
     let mut found = Found {
         bundle: None,
@@ -224,7 +334,7 @@ fn find_first_existing(tree: &Tree, name: &mut String, default: &str) -> Found {
         let r = tree.init_entry(name);
         found.is_default = default.as_bytes().starts_with(name.as_bytes());
         match r {
-            Some(r) => r.clone_into(name),
+            Some(r) => r.name().clone_into(name),
             None => found.missed = true,
         }
         found.bundle = r;
@@ -249,10 +359,10 @@ fn find_first_existing(tree: &Tree, name: &mut String, default: &str) -> Found {
 
 /// `loadParentsExceptRoot()`: the parents of the chain's last bundle, from
 /// `%%Parent` or truncation; bundles without data stay in the chain.
-fn load_parents(tree: &Tree, chain: &mut Vec<Option<&'static str>>, name: &mut String) {
+fn load_parents(tree: &'static Tree, chain: &mut Vec<Option<Bundle>>, name: &mut String) {
     loop {
         if let Some(Some(t1)) = chain.last() {
-            if let Some(p) = tree.bundles.get(t1).and_then(|b| b.parent) {
+            if let Some(p) = t1.parent() {
                 p.clone_into(name);
                 if name == "root" {
                     return;
@@ -260,9 +370,11 @@ fn load_parents(tree: &Tree, chain: &mut Vec<Option<&'static str>>, name: &mut S
             }
         }
         let t2 = tree.init_entry(name);
-        if chain.last() == Some(&t2) && t2.is_some() {
-            // ICU links the entry to itself, which ends its loop.
-            return;
+        if let (Some(Some(t1)), Some(t2)) = (chain.last(), t2) {
+            if t1.place == t2.place {
+                // ICU links the entry to itself, which ends its loop.
+                return;
+            }
         }
         chain.push(t2);
         if !(chop(name) || may_have_parent(name)) {
@@ -276,18 +388,48 @@ fn load_parents(tree: &Tree, chain: &mut Vec<Option<&'static str>>, name: &mut S
 #[derive(Debug)]
 pub struct Opened {
     pub tree: &'static Tree,
-    pub chain: Vec<&'static str>,
+    pub chain: Vec<Bundle>,
     pub status: UErrorCode,
     /// `uloc_getDefault()`, for the warnings of fallback lookups.
     default: String,
 }
 
-/// `ures_open(path, locale_id)`: `uloc_getBaseName()`, then
-/// `entryOpen(URES_OPEN_LOCALE_DEFAULT_ROOT)`.
-pub fn open(tree: &'static Tree, locale_id: &[u8], default: &str) -> Result<Opened, UErrorCode> {
+thread_local! {
+    /// The bundle opened last of each tree, with its locale ID. A display
+    /// name is made twice (the first time for its length), and a currency
+    /// takes several of its locale's resources.
+    static LAST: RefCell<Vec<(Vec<u8>, Rc<Opened>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `ures_open(path, locale_id)`; `default` is `uloc_getDefault()`. What it
+/// gives depends on nothing else.
+pub fn open(
+    tree: &'static Tree,
+    locale_id: &[u8],
+    default: &str,
+) -> Result<Rc<Opened>, UErrorCode> {
+    let of_tree = |(_, o): &&mut (Vec<u8>, Rc<Opened>)| ptr::eq(o.tree, tree);
+    let last = LAST.with_borrow_mut(|last| {
+        let (id, o) = last.iter_mut().find(of_tree)?;
+        (id == locale_id && o.default == default).then(|| Rc::clone(o))
+    });
+    if let Some(o) = last {
+        return Ok(o);
+    }
+    let opened = Rc::new(open_chain(tree, locale_id, default)?);
+    let entry = (locale_id.to_vec(), Rc::clone(&opened));
+    LAST.with_borrow_mut(|last| match last.iter_mut().find(of_tree) {
+        Some(e) => *e = entry,
+        None => last.push(entry),
+    });
+    Ok(opened)
+}
+
+/// `uloc_getBaseName()`, then `entryOpen(URES_OPEN_LOCALE_DEFAULT_ROOT)`.
+fn open_chain(tree: &'static Tree, locale_id: &[u8], default: &str) -> Result<Opened, UErrorCode> {
     let base = crate::uloc::base_name(locale_id).map_err(|_| UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
     let mut name = String::from_utf8_lossy(&base).into_owned();
-    let mut chain: Vec<Option<&'static str>> = Vec::new();
+    let mut chain: Vec<Option<Bundle>> = Vec::new();
     let mut status = UErrorCode::ZERO;
     let mut f = find_first_existing(tree, &mut name, default);
     if f.missed {
@@ -306,9 +448,10 @@ pub fn open(tree: &'static Tree, locale_id: &[u8], default: &str) -> Result<Open
     } else {
         status = UErrorCode::USING_DEFAULT_WARNING;
     }
-    let mut chain: Vec<&'static str> = chain.into_iter().flatten().collect();
-    if chain.last() != Some(&"root") {
-        chain.push("root");
+    let mut chain: Vec<Bundle> = chain.into_iter().flatten().collect();
+    let root = tree.root_bundle();
+    if chain.last().is_none_or(|b| b.place != root.place) {
+        chain.push(root);
     }
     Ok(Opened {
         tree,
@@ -325,15 +468,15 @@ pub struct Res {
     entry: usize,
     /// `fResPath`: the keys to it, each followed by `/`.
     path: String,
-    node: &'static Node,
+    node: Node,
     /// `fHasFallback`: the opened bundle itself.
     top: bool,
 }
 
 impl Opened {
     /// The root table of bundle `entry` of the chain.
-    pub fn root(&self, entry: usize) -> &'static Node {
-        self.tree.root(self.chain[entry])
+    pub fn root(&self, entry: usize) -> Node {
+        self.chain[entry].root()
     }
 
     /// The resource at key path `path` (`a/b/0`: an array part is an
@@ -342,7 +485,7 @@ impl Opened {
     /// its key path with the rest of `path` from the opened bundle
     /// (`getAliasTargetAsResourceBundle()`, for the aliases ICU's locale
     /// data has).
-    pub fn lookup_node(&self, path: &str) -> Option<&'static Node> {
+    pub fn lookup_node(&self, path: &str) -> Option<Node> {
         self.lookup_at(path, 0)
     }
 
@@ -354,7 +497,7 @@ impl Opened {
         }
     }
 
-    fn lookup_at(&self, path: &str, depth: u32) -> Option<&'static Node> {
+    fn lookup_at(&self, path: &str, depth: u32) -> Option<Node> {
         // URES_MAX_ALIAS_LEVEL
         if depth > 256 {
             return None;
@@ -400,7 +543,7 @@ impl Opened {
 
     /// The warning for an item found in bundle `entry` of the chain.
     fn fallback_warning(&self, entry: usize) -> UErrorCode {
-        let name = self.chain[entry];
+        let name = self.chain[entry].name();
         if name == self.default || name == "root" {
             UErrorCode::USING_DEFAULT_WARNING
         } else {
@@ -408,7 +551,7 @@ impl Opened {
         }
     }
 
-    fn child(res: &Res, entry: usize, key: &str, node: &'static Node) -> Res {
+    fn child(res: &Res, entry: usize, key: &str, node: Node) -> Res {
         let mut path = res.path.clone();
         path.push_str(key);
         if !path.ends_with('/') {
@@ -564,7 +707,7 @@ pub fn string_by_index(
 }
 
 /// `getTableItemByKeyPath()`: `a/b/c` from `table`.
-fn table_item_by_key_path<'a>(table: &'a Node, key: &str) -> Option<&'a Node> {
+fn table_item_by_key_path(table: Node, key: &str) -> Option<Node> {
     let mut res = table;
     let mut rest = key;
     while !rest.is_empty() && res.is_container() {
@@ -603,7 +746,7 @@ fn strtol_index(s: &str) -> Option<i32> {
 /// `res_findResource()`: walks `path` from `r` until it is used up, a part
 /// is missing, or a scalar is reached; returns the resource and the rest
 /// of the path.
-fn find_resource<'a, 'p>(r: &'a Node, path: &'p str) -> (Option<&'a Node>, &'p str) {
+fn find_resource(r: Node, path: &str) -> (Option<Node>, &str) {
     if path.is_empty() {
         return (Some(r), path);
     }
@@ -637,22 +780,26 @@ fn find_resource<'a, 'p>(r: &'a Node, path: &'p str) -> (Option<&'a Node>, &'p s
 
 #[cfg(test)]
 mod tests {
+    use std::sync::OnceLock;
+
+    use super::super::writer::{self, Bundle as Source, Item};
     use super::*;
 
     fn tree() -> &'static Tree {
         static T: OnceLock<Tree> = OnceLock::new();
         T.get_or_init(|| {
-            Tree::new(concat!(
+            let (strings, nodes) = writer::write(writer::parse_tree(concat!(
                 "@B de\n{Keys\ncalendar\tKalender\n}\n{Languages\nde\tDeutsch\nen\tEnglisch\n}\n",
                 "@B de_AT\n{Keys\ncalendar\tKalender AT\n}\n{Languages\nde\tÖsterreichisches Deutsch\n}\n",
                 "@B de_CH\n@P de\n",
-                "@B en\n{Languages\nen\tEnglish\nfr\t\u{2205}\u{2205}\u{2205}\n}\n[Arr\n\ta\n\tb\n]\n",
+                "@B en\n[Arr\n\ta\n\tb\n]\n{Languages\nen\tEnglish\nfr\t\u{2205}\u{2205}\u{2205}\n}\n",
                 "@B root\n{Languages\nund\tUnknown\n}\n",
                 "@B zh_TW\n@A zh_Hant_TW\n",
                 "@B zh_Hant_TW\n",
                 "@B zh_Hant\n",
                 "@B zh\n",
-            ))
+            )));
+            Tree::new(strings.leak(), nodes.leak())
         })
     }
 
@@ -660,23 +807,46 @@ mod tests {
         UErrorCode::ZERO
     }
 
+    fn names(o: &Opened) -> Vec<&'static str> {
+        o.chain.iter().map(|b| b.name()).collect()
+    }
+
     #[test]
     fn chains() {
         let t = tree();
         let o = open(t, b"de_AT", "en_US").unwrap();
-        assert_eq!(o.chain, ["de_AT", "de", "root"]);
+        assert_eq!(names(&o), ["de_AT", "de", "root"]);
         assert_eq!(o.status, UErrorCode::ZERO);
         let o = open(t, b"de_DE", "en_US").unwrap();
-        assert_eq!(o.chain, ["de", "root"]);
+        assert_eq!(names(&o), ["de", "root"]);
         assert_eq!(o.status, UErrorCode::USING_FALLBACK_WARNING);
         let o = open(t, b"xx", "en_US").unwrap();
-        assert_eq!(o.chain, ["en", "root"]);
+        assert_eq!(names(&o), ["en", "root"]);
         assert_eq!(o.status, UErrorCode::USING_DEFAULT_WARNING);
         let o = open(t, b"zh_TW", "en_US").unwrap();
-        assert_eq!(o.chain, ["zh_Hant_TW", "zh_Hant", "zh", "root"]);
+        assert_eq!(names(&o), ["zh_Hant_TW", "zh_Hant", "zh", "root"]);
         let o = open(t, b"", "en_US").unwrap();
-        assert_eq!(o.chain, ["root"]);
+        assert_eq!(names(&o), ["root"]);
         assert_eq!(o.status, UErrorCode::ZERO);
+    }
+
+    /// The chain kept is only given for the same tree, locale and default.
+    #[test]
+    fn the_last_chain_is_kept() {
+        let t = tree();
+        let a = open(t, b"xx", "en_US").unwrap();
+        assert!(Rc::ptr_eq(&a, &open(t, b"xx", "en_US").unwrap()));
+        assert_eq!(names(&a), ["en", "root"]);
+        let b = open(t, b"xx", "de").unwrap();
+        assert_eq!(names(&b), ["de", "root"]);
+        let c = open(t, b"de_AT", "de").unwrap();
+        assert_eq!(names(&c), ["de_AT", "de", "root"]);
+        let other = open(crate::locdisp::lang(), b"de_AT", "de").unwrap();
+        assert!(ptr::eq(other.tree, crate::locdisp::lang()));
+        assert!(Rc::ptr_eq(&c, &open(t, b"de_AT", "de").unwrap()));
+        // What is held stays as it is.
+        open(t, b"en", "de").unwrap();
+        assert_eq!(names(&c), ["de_AT", "de", "root"]);
     }
 
     #[test]
@@ -733,8 +903,77 @@ mod tests {
         assert_eq!(string_by_index(arr.as_ref(), 1, &mut st), Some("b"));
         assert_eq!(string_by_index(arr.as_ref(), 2, &mut st), None);
         assert_eq!(st, UErrorCode::MISSING_RESOURCE_ERROR);
+        // The keys follow each other in the strings: a key with a newline is
+        // none of them, nor is a part of one.
+        for missing in [
+            "",
+            "e",
+            "en\nfr",
+            "en\nfr\n",
+            "en\n",
+            "en\x01",
+            "\n",
+            "Languages\nde",
+        ] {
+            assert!(langs.as_ref().unwrap().node.item_by_key(missing).is_none());
+        }
         assert_eq!(strtol_index("+1"), Some(1));
         assert_eq!(strtol_index("4294967297"), Some(1));
         assert_eq!(strtol_index("1x"), None);
+    }
+
+    /// Whether the tree in the program has just what its text file has.
+    fn same(tree: &'static Tree, bundles: &[Source]) {
+        fn same_item(node: Node, item: &Item) -> bool {
+            match (node, item) {
+                (Node::Str(a), Item::Str(b)) => a == b,
+                (Node::Alias(a), Item::Alias(b)) => a == *b,
+                (Node::Array(a), Item::Array(b)) => {
+                    a.len == b.len() && a.iter().zip(b).all(|(a, b)| same_item(a, b))
+                }
+                (Node::Table(a), Item::Table(b)) => {
+                    a.len == b.len()
+                        && a.iter()
+                            .zip(b)
+                            .all(|((k, a), (key, b))| k == *key && same_item(a, b))
+                        && b.iter()
+                            .all(|(key, b)| a.get(key).is_some_and(|a| same_item(a, b)))
+                }
+                _ => false,
+            }
+        }
+        assert_eq!(tree.short(0), bundles.len());
+        assert_eq!(tree.root_bundle().name(), "root");
+        for b in bundles {
+            let found = tree.bundle(b.name).expect(b.name);
+            assert_eq!(
+                (found.name(), found.alias(), found.parent()),
+                (b.name, b.alias, b.parent)
+            );
+            assert!(same_item(found.root(), &b.root), "{}", b.name);
+        }
+        for missing in ["", "a", "de_", "de\n", "de\x01", "de\nde_AT", "rooz", "zzz"] {
+            assert!(tree.bundle(missing).is_none(), "{missing}");
+            assert_eq!(tree.root(missing).size(), 0);
+        }
+    }
+
+    #[test]
+    fn the_program_has_what_the_text_files_have() {
+        use crate::locdisp::{curr, lang, num, region};
+        same(lang(), &writer::parse_tree(include_str!("lang.txt")));
+        same(region(), &writer::parse_tree(include_str!("region.txt")));
+        same(curr(), &writer::parse_tree(include_str!("curr.txt")));
+        same(num(), &writer::parse_tree(include_str!("num.txt")));
+        same(
+            crate::icu4x::rbnf::rules(),
+            &writer::parse_rules(include_str!("../icu4x/rbnf_data.txt")),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "not in order")]
+    fn a_table_out_of_order_is_refused() {
+        writer::write(writer::parse_tree("@B root\nb\t1\na\t2\n"));
     }
 }
