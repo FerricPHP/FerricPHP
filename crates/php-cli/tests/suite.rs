@@ -208,6 +208,7 @@ mod php_cli_tests {
     mod serialize_shapes;
     mod server_client_abort;
     mod session_handler_errors;
+    mod session_regenerate_throw;
     mod short_circuit_conditions;
     mod short_merges;
     mod single_file_app;

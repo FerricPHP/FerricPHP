@@ -1,0 +1,38 @@
+== php sleep throw files none
+[sleep] caught sleep
+active with a new ID, the old session is free
+
+new session: a|i:2;sleep|O:5:"Sleep":1:{s:1:"v";i:1;}serialize|a:2:{i:0;i:1;i:1;O:9:"Serialize":1:{s:1:"v";i:1;}}z|i:3;
+== php_serialize serialize exit files none
+[serialize]
+active with a new ID, the old session is free
+
+new session: a:4:{s:1:"a";i:2;s:5:"sleep";O:5:"Sleep":1:{s:1:"v";i:1;}s:9:"serialize";a:2:{i:0;i:1;i:1;O:9:"Serialize":1:{s:1:"v";i:1;}}s:1:"z";i:3;}
+== php_binary closure throw files none
+ caught Serialization of 'Closure' is not allowed
+active with a new ID, the old session is free
+
+new session: ai:2;sleepO:5:"Sleep":1:{s:1:"v";i:1;}	serializea:2:{i:0;i:1;i:1;O:9:"Serialize":1:{s:1:"v";i:1;}}zi:3;
+== php sleep throw user none
+[sleep]
+Warning: session_regenerate_id(): Session write failed. ID: user (path: DIR) in /main.php on line 58
+ caught sleep
+closed with the old ID, the old session is locked
+
+== php serialize exit user none
+[serialize]
+Warning: session_regenerate_id(): Session write failed. ID: user (path: DIR) in /main.php on line 58
+
+closed with the old ID, the old session is locked
+
+== php sleep throw user handler
+[sleep] caught sleep
+closed with the old ID, the old session is locked
+
+== php key none files none
+
+Warning: session_regenerate_id(): Failed to write session data. Data contains invalid key "a|b" in /main.php on line 58
+bool(false)
+
+closed with the old ID, the old session is free
+

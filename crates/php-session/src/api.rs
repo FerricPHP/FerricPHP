@@ -16,7 +16,7 @@ use crate::ini::{alter, IniStage, INI_USER};
 use crate::sid::{valid_key, PS_MAX_SID_LENGTH};
 use crate::state::{
     self, already_started_error, clear_session_array, destruct_released, finish,
-    headers_sent_error, name_and_path, session_array, throw, warn, SessionStatus,
+    headers_sent_error, name_and_path, session_array, throw, warn, NotEncoded, SessionStatus,
 };
 use php_runtime::numeric::{is_numeric_string_ex, Number};
 use php_runtime::{ErrorLevel, RtResult, RuntimeError, Value, ZArray, ZStr};
@@ -604,26 +604,34 @@ pub fn session_regenerate_id(h: &mut dyn SessionHost, delete_old_session: bool) 
             return finish(h, false);
         }
     } else {
-        let Some(data) = state::encode(h) else {
-            if h.session().bailed_out() {
-                return finish(h, false);
-            }
-            mod_close(h, &m);
-            h.session().status = SessionStatus::None;
-            return finish(h, false);
+        let encoded = state::encode(h);
+        let written = match &encoded {
+            Ok(data) => state::write_with(h, &m, id.as_bytes(), data),
+            // A value threw: the session goes on under its new ID, and is
+            // written there when it closes. (C writes the part it has to the
+            // old session, which can't be decoded any more then; here that one
+            // keeps its data. `zend_call_function()` calls no user handler
+            // now, which counts as a failed write.)
+            Err(NotEncoded::CutOff) => !m.is_user(),
+            Err(NotEncoded::Null) => false,
         };
-        if !state::write_with(h, &m, id.as_bytes(), &data) {
+        if !written {
             if h.session().bailed_out() {
                 return finish(h, false);
             }
             mod_close(h, &m);
             h.session().status = SessionStatus::None;
-            let (name, path) = name_and_path(h);
-            warn(
-                h,
-                ErrorLevel::Warning,
-                &format!("Session write failed. ID: {name} (path: {path})"),
-            );
+            if encoded != Err(NotEncoded::Null) {
+                let (name, path) = name_and_path(h);
+                warn(
+                    h,
+                    ErrorLevel::Warning,
+                    &format!("Session write failed. ID: {name} (path: {path})"),
+                );
+            }
+            return finish(h, false);
+        }
+        if h.session().bailed_out() {
             return finish(h, false);
         }
     }
@@ -853,8 +861,8 @@ pub fn session_encode(h: &mut dyn SessionHost) -> RtResult<Value> {
         return finish(h, Value::Bool(false));
     }
     let v = match state::encode(h) {
-        Some(data) => Value::Str(ZStr::from(data)),
-        None => Value::Bool(false),
+        Ok(data) => Value::Str(ZStr::from(data)),
+        Err(_) => Value::Bool(false),
     };
     finish(h, v)
 }

@@ -427,6 +427,14 @@ impl SessionHost for VmHost<'_> {
     }
 
     fn emit_diagnostic(&mut self, level: ErrorLevel, message: &str) -> RtResult<()> {
+        // `zend_call_function()` doesn't call the user's error handler while an
+        // exception is pending, and the message isn't displayed either.
+        let handled = self.vm.error_handlers.last().is_some_and(|handler| {
+            !handler.callback.is_null() && handler.mask & i64::from(level.bits()) != 0
+        });
+        if handled && self.state().has_exception() {
+            return Ok(());
+        }
         self.parked(|vm| {
             docref(
                 vm,
