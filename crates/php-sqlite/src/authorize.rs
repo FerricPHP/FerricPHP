@@ -11,13 +11,14 @@
 
 use crate::dialect::{find, Object, Rules};
 use crate::ffi::{SQLITE_DENY, SQLITE_IGNORE};
+use crate::views;
 use std::sync::Arc;
 use turso_core as tc;
 use turso_core::ast::{
     As, CreateTableBody, Expr, FrameBound, FromClause, InsertBody, JoinConstraint, JoinOperator,
-    JoinType, LikeOperator, Literal, Name, OneSelect, Operator, ResultColumn, Select,
-    SelectDistinctness, SelectTable, Set, SortedColumn, Stmt, TriggerCmd, TriggerEvent, Upsert,
-    UpsertDo, With,
+    JoinType, LikeOperator, Literal, Name, OneSelect, Operator, QualifiedName, ResultColumn,
+    Select, SelectDistinctness, SelectTable, Set, SortedColumn, Stmt, TriggerCmd, TriggerEvent,
+    Upsert, UpsertDo, With,
 };
 use turso_core::schema::Trigger;
 use turso_core::{walk_expr, walk_expr_mut, NamespaceId, WalkControl};
@@ -922,6 +923,7 @@ impl Walk<'_> {
         }
         self.scopes.push(scope);
         let changed = self.sets(&object, sets)?;
+        let within = self.whole_view(&object)?;
         self.optional(condition)?;
         if let Some(from) = from {
             self.joined(from)?;
@@ -930,6 +932,7 @@ impl Walk<'_> {
         self.keys(&object, Some(&changed))?;
         self.triggers(&object, &Event::Update(&changed))?;
         self.returning(name, Some(object), returning)?;
+        self.within = within;
         self.depth -= 1;
         Ok(())
     }
@@ -953,12 +956,38 @@ impl Walk<'_> {
             sources: vec![source_of(name.to_string(), Some(object.clone()))],
             ..Scope::default()
         });
+        let within = self.whole_view(&object)?;
         self.optional(condition)?;
         self.scopes.pop();
         self.triggers(&object, &Event::Delete)?;
         self.returning(name, Some(object), returning)?;
+        self.within = within;
         self.depth -= 1;
         Ok(())
+    }
+
+    /// `sqlite3MaterializeView()`: an `UPDATE` or `DELETE` reads all columns
+    /// of a view, for its triggers. What follows is asked in the name of the
+    /// view; gives the name before it.
+    fn whole_view(&mut self, object: &Object) -> Done<Option<String>> {
+        let within = self.within.clone();
+        if object.view.is_none() {
+            return Ok(within);
+        }
+        self.within = Some(object.name.clone());
+        let view = QualifiedName {
+            namespace: Some(Name::exact(object.database.clone())),
+            name: Name::exact(object.name.clone()),
+            alias: None,
+        };
+        let mut all = views::select(vec![ResultColumn::Star], &view, None, None);
+        let changed = std::mem::take(&mut self.changed);
+        self.nested(&mut all)?;
+        if std::mem::replace(&mut self.changed, changed) {
+            // The triggers would see what has to be hidden.
+            return Err(refused());
+        }
+        Ok(within)
     }
 
     fn returning(

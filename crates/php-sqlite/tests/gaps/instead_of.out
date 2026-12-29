@@ -1,0 +1,202 @@
+writes
+  CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t VALUES(new.id, new.a, new.b); INSERT INTO log VALUES('ins', new.a, new.b); END => 0
+  CREATE TRIGGER u INSTEAD OF UPDATE ON v BEGIN UPDATE t SET a = new.a, b = new.b WHERE id = old.id; INSERT INTO log VALUES('upd', old.a, new.a); END => 0
+  CREATE TRIGGER d INSTEAD OF DELETE ON v BEGIN DELETE FROM t WHERE id = old.id; INSERT INTO log VALUES('del', old.a, old.b); END => 0
+  SELECT type, name, tbl_name, rootpage, sql FROM sqlite_schema => [["table","t","t",2,"CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT)"],["table","log","log",3,"CREATE TABLE log(what, x, y)"],["view","v","v",0,"CREATE VIEW v AS SELECT id, a, b FROM t"],["trigger","i","v",0,"CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t VALUES(new.id, new.a, new.b); INSERT INTO log VALUES('ins', new.a, new.b); END"],["trigger","u","v",0,"CREATE TRIGGER u INSTEAD OF UPDATE ON v BEGIN UPDATE t SET a = new.a, b = new.b WHERE id = old.id; INSERT INTO log VALUES('upd', old.a, new.a); END"],["trigger","d","v",0,"CREATE TRIGGER d INSTEAD OF DELETE ON v BEGIN DELETE FROM t WHERE id = old.id; INSERT INTO log VALUES('del', old.a, old.b); END"]]
+  INSERT INTO v VALUES(1, 'x', 'y'), (2, 2.5, 'z') => 0
+  SELECT changes(), total_changes(), last_insert_rowid() => [[0,4,0]]
+  UPDATE v SET a = a || '!' WHERE id > 0 => 0
+  SELECT changes(), total_changes() => [[0,8]]
+  DELETE FROM v WHERE id = 1 => 0
+  SELECT * FROM t => [[2,"2.5!","z"]]
+  SELECT * FROM log => [["ins","x","y"],["ins",2.5,"z"],["upd","x","x!"],["upd",2.5,"2.5!"],["del","x!","y"]]
+  INSERT INTO v(b, id) VALUES(?, ?) ["bound",7] => 0
+  INSERT INTO v(b, id) SELECT b || 'c', id + 10 FROM t => 0
+  UPDATE v SET b = ? WHERE id = ? ["new",7] => 0
+  DELETE FROM v WHERE id = ? [2] => 0
+  SELECT * FROM t => [[7,null,"new"],[12,null,"zc"],[17,null,"boundc"]]
+  INSERT INTO v DEFAULT VALUES => 0
+  REPLACE INTO v VALUES(1, 2, 3) => 0
+  INSERT OR IGNORE INTO v VALUES(1, 2, 3) => 0
+  INSERT OR REPLACE INTO v VALUES(1, 5, 5) => 0
+  SELECT * FROM t => [[1,5,"5"],[7,null,"new"],[12,null,"zc"],[17,null,"boundc"],[18,null,null]]
+  INSERT INTO v VALUES(1, 2) => error 1 table v has 3 columns but 2 values were supplied
+  INSERT INTO v(nope) VALUES(1) => error 1 table v has no column named nope
+  UPDATE v SET nope = 1 => error 1 no such column: nope
+  DELETE FROM v WHERE nope = 1 => error 1 no such column: nope
+  WITH c(x) AS (VALUES(30)) INSERT INTO v SELECT x, x, x FROM c => 0
+  WITH c(x) AS (VALUES(30)) DELETE FROM v WHERE id IN c => 0
+  UPDATE v SET a = o.a + 1 FROM t AS o WHERE o.id = v.id => 0
+  UPDATE v SET (a, b) = (3, 4) WHERE id = 1 => 0
+  UPDATE v SET (a, b) = (SELECT 5, 6) WHERE id = 7 => 0
+  UPDATE v SET (a, b) = (3, 4, 5) => error 1 2 columns assigned 3 values
+  INSERT INTO v(id) VALUES(1) ON CONFLICT DO NOTHING => error 1 cannot UPSERT a view
+  UPDATE v INDEXED BY x SET a = 1 => error 1 no such index: x
+  INSERT INTO main.v VALUES(40, 1, 1) => 0
+  SELECT * FROM t => [[1,3,"4"],[7,5,"6"],[12,null,"zc"],[17,null,"boundc"],[18,null,null],[40,1,"1"]]
+names
+  CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN SELECT 1; END => 0
+  CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN SELECT 1; END => error 1 trigger i already exists
+  CREATE TRIGGER IF NOT EXISTS i INSTEAD OF INSERT ON v BEGIN SELECT 1; END => 0
+  CREATE TRIGGER t2 INSTEAD OF INSERT ON t BEGIN SELECT 1; END => error 1 cannot create INSTEAD OF trigger on table: t
+  CREATE TRIGGER t3 INSTEAD OF INSERT ON missing BEGIN SELECT 1; END => error 1 no such table: main.missing
+  CREATE TRIGGER i INSTEAD OF INSERT ON missing BEGIN SELECT 1; END => error 1 no such table: main.missing
+  CREATE TEMP TRIGGER t3 INSTEAD OF INSERT ON missing BEGIN SELECT 1; END => error 1 no such table: missing
+  CREATE TRIGGER t4 BEFORE INSERT ON v BEGIN SELECT 1; END => error 1 cannot create BEFORE trigger on view: v
+  CREATE TRIGGER sqlite_x INSTEAD OF INSERT ON v BEGIN SELECT 1; END => error 1 object name reserved for internal use: sqlite_x
+  CREATE TRIGGER main.m INSTEAD OF INSERT ON v BEGIN SELECT 1; END => 0
+  CREATE TRIGGER main.m2 INSTEAD OF INSERT ON temp.v BEGIN SELECT 1; END => error 1 trigger m2 cannot reference objects in database temp
+  create   trigger  "q n"
+ instead of insert on v begin select 'a''b'; /* c */ end ; => 0
+  CREATE TRIGGER [w] INSTEAD OF UPDATE OF a, b ON v FOR EACH ROW WHEN new.a > 1 BEGIN SELECT raise(ABORT, 'no'); END => 0
+  SELECT type, name, tbl_name, rootpage, sql FROM sqlite_schema => [["table","t","t",2,"CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT)"],["table","log","log",3,"CREATE TABLE log(what, x, y)"],["view","v","v",0,"CREATE VIEW v AS SELECT id, a, b FROM t"],["trigger","i","v",0,"CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN SELECT 1; END"],["trigger","m","v",0,"CREATE TRIGGER m INSTEAD OF INSERT ON v BEGIN SELECT 1; END"],["trigger","q n","v",0,"CREATE TRIGGER \"q n\"\n instead of insert on v begin select 'a''b'; \/* c *\/ end"],["trigger","w","v",0,"CREATE TRIGGER [w] INSTEAD OF UPDATE OF a, b ON v FOR EACH ROW WHEN new.a > 1 BEGIN SELECT raise(ABORT, 'no'); END"]]
+  DROP TRIGGER i => 0
+  DROP TRIGGER i => error 1 no such trigger: i
+  DROP TRIGGER IF EXISTS i => 0
+  DROP TRIGGER main.m => 0
+  DROP VIEW v => 0
+  SELECT type, name, tbl_name, rootpage, sql FROM sqlite_schema => [["table","t","t",2,"CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT)"],["table","log","log",3,"CREATE TABLE log(what, x, y)"]]
+transactions
+  BEGIN => 0
+  CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES(1, 2, 3); END => 0
+  INSERT INTO v VALUES(1, 2, 3) => 0
+  ROLLBACK => 0
+  INSERT INTO v VALUES(1, 2, 3) => error 1 cannot modify v because it is a view
+  SELECT * FROM log => []
+  BEGIN => 0
+  SAVEPOINT s => 0
+  CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES(1, 2, 3); END => 0
+  ROLLBACK TO s => 0
+  INSERT INTO v VALUES(1, 2, 3) => error 1 cannot modify v because it is a view
+  COMMIT => 0
+  SELECT type, name, tbl_name, rootpage, sql FROM sqlite_schema => [["table","t","t",2,"CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT)"],["table","log","log",3,"CREATE TABLE log(what, x, y)"],["view","v","v",0,"CREATE VIEW v AS SELECT id, a, b FROM t"]]
+  CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES(1, 2, 3); END => 0
+  BEGIN => 0
+  DROP TRIGGER i => 0
+  ROLLBACK => 0
+  INSERT INTO v VALUES(1, 2, 3) => 0
+  SELECT * FROM log => [[1,2,3]]
+raise
+  CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES('b', new.a, 0); SELECT CASE WHEN new.a = 1 THEN raise(ABORT, 'aborted') WHEN new.a = 2 THEN raise(IGNORE) WHEN new.a = 3 THEN raise(FAIL, 'failed') WHEN new.a = 4 THEN raise(ROLLBACK, 'rolled') END; INSERT INTO log VALUES('e', new.a, 0); END => 0
+  INSERT INTO v(a) VALUES(9), (?), (8) [0] => 0
+  SELECT * FROM log => [["b",9,0],["e",9,0],["b","0",0],["e","0",0],["b",8,0],["e",8,0]]
+  DELETE FROM log => 6
+  INSERT INTO v(a) VALUES(9), (?), (8) [1] => 0
+  SELECT * FROM log => [["b",9,0],["e",9,0],["b","1",0],["e","1",0],["b",8,0],["e",8,0]]
+  DELETE FROM log => 6
+  INSERT INTO v(a) VALUES(9), (?), (8) [2] => 0
+  SELECT * FROM log => [["b",9,0],["e",9,0],["b","2",0],["e","2",0],["b",8,0],["e",8,0]]
+  DELETE FROM log => 6
+  INSERT INTO v(a) VALUES(9), (?), (8) [3] => 0
+  SELECT * FROM log => [["b",9,0],["e",9,0],["b","3",0],["e","3",0],["b",8,0],["e",8,0]]
+  DELETE FROM log => 6
+  BEGIN => 6
+  INSERT INTO log VALUES('mine', 0, 0) => 1
+  INSERT INTO v(a) VALUES(4) => error 19 rolled
+  COMMIT => error 1 cannot commit - no transaction is active
+  SELECT * FROM log => []
+order
+  CREATE TRIGGER one INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES('one', new.a, 0); END => 0
+  CREATE TEMP TRIGGER t1 INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES('t1', new.a, 0); END => 0
+  CREATE TRIGGER two INSTEAD OF INSERT ON v WHEN new.a > 1 BEGIN INSERT INTO log VALUES('two', new.a, 0); END => 0
+  CREATE TEMP TRIGGER t2 INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES('t2', new.a, 0); END => 0
+  INSERT INTO v(a) VALUES(1), (2) => 0
+  SELECT * FROM log => [["t1",1,0],["t2",1,0],["one",1,0],["t1",2,0],["t2",2,0],["two",2,0],["one",2,0]]
+  DELETE FROM log => 7
+  CREATE TRIGGER ua INSTEAD OF UPDATE OF a ON v BEGIN INSERT INTO log VALUES('ua', old.a, new.a); END => 7
+  CREATE TRIGGER ub INSTEAD OF UPDATE OF b ON v BEGIN INSERT INTO log VALUES('ub', old.b, new.b); END => 7
+  INSERT INTO t VALUES(1, 'a', 'b') => 1
+  UPDATE v SET a = 5 => 0
+  UPDATE v SET b = 5 => 0
+  UPDATE v SET a = 5, b = a => 0
+  UPDATE v SET id = 5 => error 1 cannot modify v because it is a view
+  SELECT * FROM log => [["ua","a",5],["ub","b","5"],["ub","b","a"],["ua","a",5]]
+triggers that write to views
+  CREATE TRIGGER vi INSTEAD OF INSERT ON v BEGIN INSERT INTO t VALUES(new.id, new.a, new.b); END => 0
+  CREATE TRIGGER wi INSTEAD OF INSERT ON w BEGIN INSERT INTO v(a, b) VALUES(new.a, new.b); END => 0
+  CREATE TRIGGER ti AFTER INSERT ON t BEGIN INSERT INTO log VALUES('t', new.id, new.a); END => 0
+  CREATE TRIGGER li AFTER INSERT ON log WHEN new.what = 'go' BEGIN INSERT INTO w VALUES('from log', new.x); END => 0
+  INSERT INTO w VALUES('p', 'q') => 0
+  INSERT INTO log VALUES('go', 1, 2) => 1
+  SELECT * FROM t => [[1,"p","q"],[2,"from log","1"]]
+  SELECT * FROM log => [["t",1,"p"],["go",1,2],["t",2,"from log"]]
+  SELECT last_insert_rowid(), changes(), total_changes() => [[2,1,5]]
+  CREATE TRIGGER ld AFTER UPDATE ON log BEGIN DELETE FROM w; END => 1
+  DELETE FROM log WHERE what = 'go' => 1
+  UPDATE log SET what = 'x' => error 1 cannot modify w because it is a view
+  CREATE TRIGGER bad INSTEAD OF INSERT ON v BEGIN DELETE FROM w; END => 1
+  INSERT INTO v(a) VALUES(1) => error 1 cannot modify w because it is a view
+values
+  INSERT INTO v VALUES('7', 7, 7, '7', '7', 7), (7, '7', '7', 7, 7, '7') => 0
+  UPDATE v SET i = '7', r = 7, s = 7, n = '7', e = '7', c = 7 => 0
+  SELECT * FROM log => [["textrealintegertext","textinteger7.0"],["integertexttextinteger","integertext'7'"],["integerrealtexttext","texttext1.0"]]
+  DELETE FROM log => 3
+  DROP TRIGGER i => 3
+  CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES(quote(new.n), typeof(new.n)); END => 3
+  INSERT INTO v(n) VALUES(1e999), (1.0), (0.1), (x'00ff'), (-9223372036854775808), (-0.0), ('a''b'), (NULL) => 0
+  SELECT * FROM log => [["9.0e+999","real"],["1.0","real"],["0.1","real"],["X'00FF'","blob"],["-9223372036854775808","integer"],["0.0","real"],["'a''b'","text"],["NULL","null"]]
+  CREATE VIEW "n n"("a b", "x""y", [select]) AS SELECT i, r, s FROM t => 0
+  CREATE TRIGGER ni INSTEAD OF INSERT ON "n n" BEGIN INSERT INTO log SELECT new."a b", new."x""y" || new.[select]; END => 0
+  INSERT INTO "N N" VALUES(1, 2, 3) => 0
+  INSERT INTO "n n"("X""Y") VALUES(4) => 0
+  SELECT * FROM log WHERE x = 1 => [[1,"2.03"]]
+  CREATE TABLE k(a TEXT COLLATE NOCASE, b) => 0
+  INSERT INTO k VALUES('X', 'X') => 1
+  CREATE VIEW kv AS SELECT * FROM k => 1
+  CREATE TRIGGER ku INSTEAD OF UPDATE ON kv WHEN new.a = 'y' BEGIN INSERT INTO log VALUES(old.a = 'x', old.b = 'x'); END => 1
+  UPDATE kv SET a = 'Y' => 0
+  SELECT * FROM log WHERE typeof(x) = typeof(y) => [["9.0e+999","real"],["1.0","real"],["0.1","real"],["X'00FF'","blob"],["-9223372036854775808","integer"],["0.0","real"],["'a''b'","text"],["NULL","null"],[null,null],[1,0]]
+rowid
+  CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES('i', new.rowid, new.a); END => 0
+  INSERT INTO v(a) VALUES(1) => 0
+  INSERT INTO v VALUES(1, 2, 3) => 0
+  INSERT INTO v VALUES(1, 2) => error 1 table v has 3 columns but 2 values were supplied
+  INSERT INTO v SELECT 1, 2, 3 => 0
+  INSERT INTO v(rowid, a) VALUES(7, 2), (NULL, 3) => 0
+  INSERT INTO v(a, _rowid_) SELECT 4, 8 => 0
+  INSERT INTO v DEFAULT VALUES => 0
+  CREATE TRIGGER d INSTEAD OF DELETE ON v BEGIN INSERT INTO log VALUES('d', old.id, old.a); INSERT INTO v(oid) VALUES(old.id + 100); END => 0
+  INSERT INTO t VALUES(1, 1, 1) => 1
+  DELETE FROM v => 0
+  SELECT * FROM log => [["i",-1,1],["i",-1,2],["i",-1,2],["i",7,2],["i",-1,3],["i",8,4],["i",-1,null],["d",1,1],["i",101,null]]
+other databases
+  CREATE TRIGGER temp.named INSTEAD OF DELETE ON v BEGIN INSERT INTO log VALUES('named', old.a, 0); END => 0
+  INSERT INTO t VALUES(1, 1, 1) => 1
+  DELETE FROM v => 0
+  CREATE TEMP TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES('temp', new.a, 0); END => 0
+  INSERT INTO v(a) VALUES(1) => 0
+  SELECT name, tbl_name, sql FROM sqlite_temp_schema => [["named","v","CREATE TRIGGER named INSTEAD OF DELETE ON v BEGIN INSERT INTO log VALUES('named', old.a, 0); END"],["i","v","CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES('temp', new.a, 0); END"]]
+  CREATE TEMP VIEW tv AS SELECT a FROM t => 0
+  CREATE TEMP TRIGGER j INSTEAD OF INSERT ON tv BEGIN INSERT INTO log VALUES('tv', new.a, 0); END => 0
+  INSERT INTO tv(a) VALUES(1) => 0
+  SELECT * FROM log => [["named",1,0],["temp",1,0],["tv",1,0]]
+  DROP VIEW v => 0
+  SELECT name FROM sqlite_temp_schema => [["tv"],["j"]]
+  SELECT type, name, tbl_name, rootpage, sql FROM sqlite_schema => [["table","t","t",2,"CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT)"],["table","log","log",3,"CREATE TABLE log(what, x, y)"]]
+  INSERT INTO v(a) VALUES(1) => error 1 no such table: v
+  CREATE TABLE other.o(a) => 0
+  CREATE VIEW other.ov AS SELECT a FROM o => 0
+  CREATE TRIGGER other.oi INSTEAD OF INSERT ON ov BEGIN INSERT INTO o SELECT new.a + count(*) FROM o; END => 0
+  INSERT INTO other.ov VALUES(5) => 0
+  INSERT INTO ov VALUES(6) => 0
+  SELECT * FROM other.o => [[5],[7]]
+  SELECT type, name, tbl_name, sql FROM other.sqlite_schema => [["table","o","o","CREATE TABLE o(a)"],["view","ov","ov","CREATE VIEW ov AS SELECT a FROM o"],["trigger","oi","ov","CREATE TRIGGER oi INSTEAD OF INSERT ON ov BEGIN INSERT INTO o SELECT new.a + count(*) FROM o; END"]]
+within itself
+  CREATE TRIGGER a INSTEAD OF UPDATE ON v WHEN new.a > 2 BEGIN UPDATE v SET b = new.a WHERE id = 1; INSERT INTO log VALUES('a', old.id, new.b); END => 2
+  CREATE TRIGGER b INSTEAD OF UPDATE OF b, a ON v BEGIN INSERT INTO log VALUES('b', old.id, new.b); UPDATE v SET id = 3 WHERE id = 2; END => 2
+  CREATE TRIGGER c INSTEAD OF UPDATE OF id ON v BEGIN INSERT INTO log VALUES('c', old.id, new.id); UPDATE v SET a = 9 WHERE id = 1; END => 2
+  UPDATE v SET id = '2' => 0
+  SELECT * FROM log => [["c",1,2],["b",1,"one"],["a",2,null],["b",1,"9"],["a",1,"one"],["b",1,"5"],["c",2,3],["a",1,"one"],["c",2,2],["b",1,"one"],["a",2,null],["b",1,"9"],["a",1,"one"],["b",1,"x"],["c",2,3],["a",2,null]]
+  DELETE FROM log => 16
+  UPDATE v SET b = id || 'n' RETURNING id, b => 0 [[1,"1n"],[2,"2n"]]
+  SELECT * FROM log => [["b",1,"1n"],["c",2,3],["a",1,"one"],["a",2,null],["b",1,"5"],["c",2,3],["a",1,"1n"],["b",2,"2n"],["c",2,3],["a",1,"one"],["a",2,null],["b",1,"x"],["c",2,3],["a",2,"2n"]]
+  SELECT changes(), total_changes() => [[0,48]]
+900 columns, UPDATE mv SET c2 = 5: ok [[[1,"51",null,null]],[["last",1],["c5",6]]]
+900 columns, UPDATE mv SET c5 = c1 + 1, c4 = c2: ok [[[1,"511",null,null]],[["last",1],["c5",6],["c5",2],["last",1],["c5",6]]]
+900 columns, INSERT INTO mv(c900) VALUES(8): ok [[[1,"511",null,null],[8,null,null,null]],[["last",1],["c5",6],["c5",2],["last",1],["c5",6]]]
+1100 columns, UPDATE mv SET c2 = 5: ok [[[1,"51",null,null]],[["last",1],["c5",6]]]
+1100 columns, UPDATE mv SET c5 = c1 + 1, c4 = c2: ok [[[1,"511",null,null]],[["last",1],["c5",6],["c5",2],["last",1],["c5",6]]]
+1100 columns, INSERT INTO mv(c1100) VALUES(8): ok [[[1,"511",null,null],[8,null,null,null]],[["last",1],["c5",6],["c5",2],["last",1],["c5",6]]]
+1999 columns, UPDATE mv SET c2 = 5: ok [[[1,"51",null,null]],[["last",1],["c5",6]]]
+1999 columns, UPDATE mv SET c5 = c1 + 1, c4 = c2: ok [[[1,"511",null,null]],[["last",1],["c5",6],["c5",2],["last",1],["c5",6]]]
+1999 columns, INSERT INTO mv(c1999) VALUES(8): ok [[[1,"511",null,null],[8,null,null,null]],[["last",1],["c5",6],["c5",2],["last",1],["c5",6]]]

@@ -462,6 +462,14 @@ pub(crate) fn change(sql: &[u8]) -> Option<Change> {
     })
 }
 
+/// The text `SQLite` stores of the object that `sql` creates.
+pub(crate) fn created(sql: &[u8]) -> Option<String> {
+    match change(sql)?.edit {
+        Edit::Created { text, .. } => Some(text),
+        _ => None,
+    }
+}
+
 fn alter(sql: &str, tokens: &[Token]) -> Option<Change> {
     let bytes = sql.as_bytes();
     let is = |i: usize, w: &str| tokens.get(i).is_some_and(|t| t.is(bytes, w));
@@ -556,6 +564,16 @@ impl Change {
     /// Whether the objects as they are before the statement are needed.
     pub fn edits(&self) -> bool {
         !matches!(self.edit, Edit::Created { unless: false, .. })
+    }
+
+    /// What it is called in the error of a trigger that can't run after it;
+    /// none if `SQLite` doesn't look at the triggers then.
+    pub fn after(&self) -> Option<&'static str> {
+        match self.edit {
+            Edit::RenameTable { .. } | Edit::RenameColumn { .. } => Some("rename"),
+            Edit::Drop { .. } => Some("drop column"),
+            Edit::Created { .. } | Edit::Add { .. } => None,
+        }
     }
 
     /// The text `SQLite` has after the change for an object of the schema,

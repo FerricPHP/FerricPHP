@@ -1,0 +1,383 @@
+plain: ALTER TABLE o RENAME COLUMN m TO m2 => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT, z)
+    CREATE TABLE o(k, m2)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v AS SELECT id, a FROM t
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.id, new.a); INSERT INTO log VALUES('i', new.a); END
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE o RENAME COLUMN m TO m2 => ok
+  writes: ok, cannot modify v because it is a view [1,1]
+plain: ALTER TABLE t RENAME COLUMN z TO z2 => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT, z2)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v AS SELECT id, a FROM t
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.id, new.a); INSERT INTO log VALUES('i', new.a); END
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE t RENAME COLUMN z TO z2 => ok
+  writes: ok, cannot modify v because it is a view [1,1]
+plain: ALTER TABLE t RENAME COLUMN a TO a2 => error in trigger i after rename: no such column: new.a, as it was
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE t RENAME COLUMN a TO a2 => error in trigger i after rename: no such column: new.a, as it was
+  writes: ok, cannot modify v because it is a view [1,1]
+plain: ALTER TABLE t RENAME COLUMN id TO id2 => error in trigger i after rename: no such column: new.id, as it was
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE t RENAME COLUMN id TO id2 => error in trigger i after rename: no such column: new.id, as it was
+  writes: ok, cannot modify v because it is a view [1,1]
+plain: ALTER TABLE log RENAME COLUMN x TO x2 => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT, z)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x2)
+    CREATE VIEW v AS SELECT id, a FROM t
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.id, new.a); INSERT INTO log VALUES('i', new.a); END
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE log RENAME COLUMN x TO x2 => ok
+  writes: ok, cannot modify v because it is a view [1,1]
+plain: ALTER TABLE t DROP COLUMN z => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v AS SELECT id, a FROM t
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.id, new.a); INSERT INTO log VALUES('i', new.a); END
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE t DROP COLUMN z => ok
+  writes: ok, cannot modify v because it is a view [1,1]
+plain: ALTER TABLE t DROP COLUMN b => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, z)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v AS SELECT id, a FROM t
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.id, new.a); INSERT INTO log VALUES('i', new.a); END
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE t DROP COLUMN b => ok
+  writes: ok, cannot modify v because it is a view [1,1]
+plain: ALTER TABLE t RENAME TO t2 => ok
+    CREATE TABLE "t2"(id INTEGER PRIMARY KEY, a, b TEXT, z)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v AS SELECT id, a FROM "t2"
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO "t2"(id, a) VALUES(new.id, new.a); INSERT INTO log VALUES('i', new.a); END
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE t RENAME TO t2 => ok
+  writes: ok, cannot modify v because it is a view [1,1]
+plain: ALTER TABLE o ADD COLUMN n => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT, z)
+    CREATE TABLE o(k, m, n)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v AS SELECT id, a FROM t
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.id, new.a); INSERT INTO log VALUES('i', new.a); END
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE o ADD COLUMN n => ok
+  writes: ok, cannot modify v because it is a view [1,1]
+star: ALTER TABLE o RENAME COLUMN m TO m2 => error in trigger i after rename: no such column: new.m, as it was
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE o RENAME COLUMN m TO m2 => error in trigger i after rename: no such column: new.m, as it was
+  writes: ok, cannot modify v because it is a view [1,1]
+star: ALTER TABLE t RENAME COLUMN z TO z2 => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT, z2)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v AS SELECT * FROM o
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES(new.k, new.m); END
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE t RENAME COLUMN z TO z2 => ok
+  writes: ok, cannot modify v because it is a view [1,1]
+star: ALTER TABLE t RENAME COLUMN a TO a2 => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a2, b TEXT, z)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v AS SELECT * FROM o
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES(new.k, new.m); END
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE t RENAME COLUMN a TO a2 => ok
+  writes: ok, cannot modify v because it is a view [1,1]
+star: ALTER TABLE t RENAME COLUMN id TO id2 => ok
+    CREATE TABLE t(id2 INTEGER PRIMARY KEY, a, b TEXT, z)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v AS SELECT * FROM o
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES(new.k, new.m); END
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE t RENAME COLUMN id TO id2 => ok
+  writes: ok, cannot modify v because it is a view [1,1]
+star: ALTER TABLE log RENAME COLUMN x TO x2 => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT, z)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x2)
+    CREATE VIEW v AS SELECT * FROM o
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES(new.k, new.m); END
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE log RENAME COLUMN x TO x2 => ok
+  writes: ok, cannot modify v because it is a view [1,1]
+star: ALTER TABLE t DROP COLUMN z => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v AS SELECT * FROM o
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES(new.k, new.m); END
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE t DROP COLUMN z => ok
+  writes: ok, cannot modify v because it is a view [1,1]
+star: ALTER TABLE t DROP COLUMN b => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, z)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v AS SELECT * FROM o
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES(new.k, new.m); END
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE t DROP COLUMN b => ok
+  writes: ok, cannot modify v because it is a view [1,1]
+star: ALTER TABLE t RENAME TO t2 => ok
+    CREATE TABLE "t2"(id INTEGER PRIMARY KEY, a, b TEXT, z)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v AS SELECT * FROM o
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES(new.k, new.m); END
+  writes: ok, cannot modify v because it is a view [1,0]
+  in a transaction: ALTER TABLE t RENAME TO t2 => ok
+  writes: ok, cannot modify v because it is a view [1,1]
+star: ALTER TABLE o ADD COLUMN n => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT, z)
+    CREATE TABLE o(k, m, n)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v AS SELECT * FROM o
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO log VALUES(new.k, new.m); END
+  writes: table v has 3 columns but 2 values were supplied, cannot modify v because it is a view [0,0]
+  in a transaction: ALTER TABLE o ADD COLUMN n => ok
+  writes: table v has 3 columns but 2 values were supplied, cannot modify v because it is a view [0,1]
+named: ALTER TABLE o RENAME COLUMN m TO m2 => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT, z)
+    CREATE TABLE o(k, m2)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v(x, y) AS SELECT id, a FROM t
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.x, new.y); INSERT INTO log SELECT 'i', a FROM t WHERE id = new.x; END
+    CREATE TRIGGER u INSTEAD OF UPDATE OF y ON v WHEN old.x > 0 BEGIN UPDATE t SET a = new.y WHERE id = old.x; UPDATE v SET y = 1 WHERE x = 77; END
+  writes: ok, ok [1,0]
+  in a transaction: ALTER TABLE o RENAME COLUMN m TO m2 => ok
+  writes: ok, ok [1,1]
+named: ALTER TABLE t RENAME COLUMN z TO z2 => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT, z2)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v(x, y) AS SELECT id, a FROM t
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.x, new.y); INSERT INTO log SELECT 'i', a FROM t WHERE id = new.x; END
+    CREATE TRIGGER u INSTEAD OF UPDATE OF y ON v WHEN old.x > 0 BEGIN UPDATE t SET a = new.y WHERE id = old.x; UPDATE v SET y = 1 WHERE x = 77; END
+  writes: ok, ok [1,0]
+  in a transaction: ALTER TABLE t RENAME COLUMN z TO z2 => ok
+  writes: ok, ok [1,1]
+named: ALTER TABLE t RENAME COLUMN a TO a2 => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a2, b TEXT, z)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v(x, y) AS SELECT id, a2 FROM t
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a2) VALUES(new.x, new.y); INSERT INTO log SELECT 'i', a2 FROM t WHERE id = new.x; END
+    CREATE TRIGGER u INSTEAD OF UPDATE OF y ON v WHEN old.x > 0 BEGIN UPDATE t SET a2 = new.y WHERE id = old.x; UPDATE v SET y = 1 WHERE x = 77; END
+  writes: ok, ok [1,0]
+  in a transaction: ALTER TABLE t RENAME COLUMN a TO a2 => ok
+  writes: ok, ok [1,1]
+named: ALTER TABLE t RENAME COLUMN id TO id2 => ok
+    CREATE TABLE t(id2 INTEGER PRIMARY KEY, a, b TEXT, z)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v(x, y) AS SELECT id2, a FROM t
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id2, a) VALUES(new.x, new.y); INSERT INTO log SELECT 'i', a FROM t WHERE id2 = new.x; END
+    CREATE TRIGGER u INSTEAD OF UPDATE OF y ON v WHEN old.x > 0 BEGIN UPDATE t SET a = new.y WHERE id2 = old.x; UPDATE v SET y = 1 WHERE x = 77; END
+  writes: ok, ok [1,0]
+  in a transaction: ALTER TABLE t RENAME COLUMN id TO id2 => ok
+  writes: ok, ok [1,1]
+named: ALTER TABLE log RENAME COLUMN x TO x2 => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT, z)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x2)
+    CREATE VIEW v(x, y) AS SELECT id, a FROM t
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.x, new.y); INSERT INTO log SELECT 'i', a FROM t WHERE id = new.x; END
+    CREATE TRIGGER u INSTEAD OF UPDATE OF y ON v WHEN old.x > 0 BEGIN UPDATE t SET a = new.y WHERE id = old.x; UPDATE v SET y = 1 WHERE x = 77; END
+  writes: ok, ok [1,0]
+  in a transaction: ALTER TABLE log RENAME COLUMN x TO x2 => ok
+  writes: ok, ok [1,1]
+named: ALTER TABLE t DROP COLUMN z => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v(x, y) AS SELECT id, a FROM t
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.x, new.y); INSERT INTO log SELECT 'i', a FROM t WHERE id = new.x; END
+    CREATE TRIGGER u INSTEAD OF UPDATE OF y ON v WHEN old.x > 0 BEGIN UPDATE t SET a = new.y WHERE id = old.x; UPDATE v SET y = 1 WHERE x = 77; END
+  writes: ok, ok [1,0]
+  in a transaction: ALTER TABLE t DROP COLUMN z => ok
+  writes: ok, ok [1,1]
+named: ALTER TABLE t DROP COLUMN b => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, z)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v(x, y) AS SELECT id, a FROM t
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.x, new.y); INSERT INTO log SELECT 'i', a FROM t WHERE id = new.x; END
+    CREATE TRIGGER u INSTEAD OF UPDATE OF y ON v WHEN old.x > 0 BEGIN UPDATE t SET a = new.y WHERE id = old.x; UPDATE v SET y = 1 WHERE x = 77; END
+  writes: ok, ok [1,0]
+  in a transaction: ALTER TABLE t DROP COLUMN b => ok
+  writes: ok, ok [1,1]
+named: ALTER TABLE t RENAME TO t2 => ok
+    CREATE TABLE "t2"(id INTEGER PRIMARY KEY, a, b TEXT, z)
+    CREATE TABLE o(k, m)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v(x, y) AS SELECT id, a FROM "t2"
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO "t2"(id, a) VALUES(new.x, new.y); INSERT INTO log SELECT 'i', a FROM "t2" WHERE id = new.x; END
+    CREATE TRIGGER u INSTEAD OF UPDATE OF y ON v WHEN old.x > 0 BEGIN UPDATE "t2" SET a = new.y WHERE id = old.x; UPDATE v SET y = 1 WHERE x = 77; END
+  writes: ok, ok [1,0]
+  in a transaction: ALTER TABLE t RENAME TO t2 => ok
+  writes: ok, ok [1,1]
+named: ALTER TABLE o ADD COLUMN n => ok
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a, b TEXT, z)
+    CREATE TABLE o(k, m, n)
+    CREATE TABLE log(what, x)
+    CREATE VIEW v(x, y) AS SELECT id, a FROM t
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.x, new.y); INSERT INTO log SELECT 'i', a FROM t WHERE id = new.x; END
+    CREATE TRIGGER u INSTEAD OF UPDATE OF y ON v WHEN old.x > 0 BEGIN UPDATE t SET a = new.y WHERE id = old.x; UPDATE v SET y = 1 WHERE x = 77; END
+  writes: ok, ok [1,0]
+  in a transaction: ALTER TABLE o ADD COLUMN n => ok
+  writes: ok, ok [1,1]
+VACUUM: ok
+INTO: ok
+[[5,"new"],[10,"after"]] ok
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.x, new.y); INSERT INTO log SELECT 'i', a FROM t WHERE id = new.x; END
+    CREATE TRIGGER u INSTEAD OF UPDATE OF y ON v WHEN old.x > 0 BEGIN UPDATE t SET a = new.y WHERE id = old.x; UPDATE v SET y = 1 WHERE x = 77; END
+[[5,"new"],[10,"after"],[11,"after"]] ok
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.x, new.y); INSERT INTO log SELECT 'i', a FROM t WHERE id = new.x; END
+    CREATE TRIGGER u INSTEAD OF UPDATE OF y ON v WHEN old.x > 0 BEGIN UPDATE t SET a = new.y WHERE id = old.x; UPDATE v SET y = 1 WHERE x = 77; END
+[[5,"new"],[12,"after"]] ok
+    CREATE TRIGGER i INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES(new.x, new.y); INSERT INTO log SELECT 'i', a FROM t WHERE id = new.x; END
+    CREATE TRIGGER u INSTEAD OF UPDATE OF y ON v WHEN old.x > 0 BEGIN UPDATE t SET a = new.y WHERE id = old.x; UPDATE v SET y = 1 WHERE x = 77; END
+cannot modify v because it is a view
+EXPLAIN INSERT INTO v VALUES(1, 2): ok
+EXPLAIN UPDATE v SET y = 1: ok
+EXPLAIN INSERT INTO v(y) VALUES(1) RETURNING y: ok
+EXPLAIN CREATE TRIGGER j INSTEAD OF DELETE ON v BEGIN SELECT 1; END: ok
+EXPLAIN DROP TRIGGER i: ok
+EXPLAIN DROP VIEW v: ok
+EXPLAIN QUERY PLAN INSERT INTO v VALUES(1, 2): ok
+EXPLAIN QUERY PLAN UPDATE v SET y = 1: ok
+EXPLAIN QUERY PLAN INSERT INTO v(y) VALUES(1) RETURNING y: ok
+EXPLAIN QUERY PLAN CREATE TRIGGER j INSTEAD OF DELETE ON v BEGIN SELECT 1; END: ok
+EXPLAIN QUERY PLAN DROP TRIGGER i: ok
+EXPLAIN QUERY PLAN DROP VIEW v: ok
+["i","u","v"] 5
+attached: ok, ok 2
+    CREATE VIEW w AS SELECT a, e AS k FROM n
+    CREATE TRIGGER wi INSTEAD OF INSERT ON w BEGIN INSERT INTO n(a, e) VALUES(new.a, new.k); INSERT INTO log SELECT e FROM n; END
+  ok
+attached, opened again: ok, ok 2
+  ok
+attached: ok, ok 2
+    CREATE VIEW w AS SELECT a, c AS k FROM n
+    CREATE TRIGGER wi INSTEAD OF INSERT ON w BEGIN INSERT INTO n(a, c) VALUES(new.a, new.k); INSERT INTO log SELECT c FROM n; END
+  ok
+attached, opened again: ok, ok 2
+  ok
+attached: ok, ok 2
+    CREATE VIEW w AS SELECT a, c AS k FROM n
+    CREATE TRIGGER wi INSTEAD OF INSERT ON w BEGIN INSERT INTO n(a, c) VALUES(new.a, new.k); INSERT INTO log SELECT c FROM n; END
+  ok
+attached, opened again: ok, ok 2
+  ok
+attached: ok, ok 2
+    CREATE VIEW w AS SELECT a, c AS k FROM "m"
+    CREATE TRIGGER wi INSTEAD OF INSERT ON w BEGIN INSERT INTO "m"(a, c) VALUES(new.a, new.k); INSERT INTO log SELECT c FROM "m"; END
+  ok
+attached, opened again: ok, ok 2
+  ok
+attached: ok, ok 2
+    CREATE VIEW w AS SELECT a, c AS k FROM n
+    CREATE TRIGGER wi INSTEAD OF INSERT ON w BEGIN INSERT INTO n(a, c) VALUES(new.a, new.k); INSERT INTO log SELECT c FROM n; END
+  ok
+attached, opened again: ok, ok 2
+  ok
+star: error in trigger wi after rename: no such column: old.c, ok 1
+    CREATE VIEW w AS SELECT * FROM n
+    CREATE TRIGGER wi INSTEAD OF DELETE ON "w" WHEN old.d IS NULL BEGIN INSERT INTO log VALUES(old.c); END
+  ok
+star, opened again: error in trigger wi after rename: no such column: old.c, ok 1
+  ok
+star: error in trigger wi after rename: no such column: old.d, ok 1
+    CREATE VIEW w AS SELECT * FROM n
+    CREATE TRIGGER wi INSTEAD OF DELETE ON "w" WHEN old.d IS NULL BEGIN INSERT INTO log VALUES(old.c); END
+  ok
+star, opened again: error in trigger wi after rename: no such column: old.d, ok 1
+  ok
+star: error in trigger wi after drop column: no such column: old.d, ok 1
+    CREATE VIEW w AS SELECT * FROM n
+    CREATE TRIGGER wi INSTEAD OF DELETE ON "w" WHEN old.d IS NULL BEGIN INSERT INTO log VALUES(old.c); END
+  ok
+star, opened again: error in trigger wi after drop column: no such column: old.d, ok 1
+  ok
+star: ok, ok 1
+    CREATE VIEW w AS SELECT * FROM "m"
+    CREATE TRIGGER wi INSTEAD OF DELETE ON "w" WHEN old.d IS NULL BEGIN INSERT INTO log VALUES(old.c); END
+  ok
+star, opened again: ok, ok 1
+  ok
+star: ok, ok 1
+    CREATE VIEW w AS SELECT * FROM n
+    CREATE TRIGGER wi INSTEAD OF DELETE ON "w" WHEN old.d IS NULL BEGIN INSERT INTO log VALUES(old.c); END
+  ok
+star, opened again: ok, ok 1
+  ok
+both: ok, ok 0
+    CREATE VIEW w AS SELECT a, e AS k FROM n
+    CREATE TRIGGER wi INSTEAD OF UPDATE OF k ON w BEGIN SELECT old.a, new.k; END
+  ok
+both, opened again: ok, ok 0
+  ok
+both: ok, ok 0
+    CREATE VIEW w AS SELECT a, c AS k FROM n
+    CREATE TRIGGER wi INSTEAD OF UPDATE OF k ON w BEGIN SELECT old.a, new.k; END
+  ok
+both, opened again: ok, ok 0
+  ok
+both: ok, ok 0
+    CREATE VIEW w AS SELECT a, c AS k FROM n
+    CREATE TRIGGER wi INSTEAD OF UPDATE OF k ON w BEGIN SELECT old.a, new.k; END
+  ok
+both, opened again: ok, ok 0
+  ok
+both: ok, ok 0
+    CREATE VIEW w AS SELECT a, c AS k FROM "m"
+    CREATE TRIGGER wi INSTEAD OF UPDATE OF k ON w BEGIN SELECT old.a, new.k; END
+  ok
+both, opened again: ok, ok 0
+  ok
+both: ok, ok 0
+    CREATE VIEW w AS SELECT a, c AS k FROM n
+    CREATE TRIGGER wi INSTEAD OF UPDATE OF k ON w BEGIN SELECT old.a, new.k; END
+  ok
+both, opened again: ok, ok 0
+  ok
+temp: ok, ok 0
+    CREATE VIEW w AS SELECT a, e AS k FROM n
+    a trigger ON o.w
+  ok
+temp: ok, ok 0
+    CREATE VIEW w AS SELECT a, c AS k FROM n
+    a trigger ON o.w
+  ok
+temp: ok, ok 0
+    CREATE VIEW w AS SELECT a, c AS k FROM n
+    a trigger ON o.w
+  ok
+temp: ok, ok 0
+    CREATE VIEW w AS SELECT a, c AS k FROM "m"
+    a trigger ON o.w
+  ok
+temp: ok, ok 0
+    CREATE VIEW w AS SELECT a, c AS k FROM n
+    a trigger ON o.w
+  ok
+main.w RENAME COLUMN c TO d: no such table: main.w, ok, ok
+main.w DROP COLUMN c: no such table: main.w, ok, ok
+w RENAME COLUMN c TO d: cannot rename columns of view "w", ok, ok
+o.w RENAME COLUMN a TO d: cannot rename columns of view "w", ok, ok
+o.w DROP COLUMN a: cannot drop column from view "w", ok, ok
+o.nope RENAME COLUMN a TO d: no such table: o.nope, ok, ok
+o.n RENAME COLUMN b TO d: ok, ok, ok
+t RENAME COLUMN b TO d: ok, ok, ok
+o.n RENAME COLUMN d TO b: ok, ok, ok
+o.n DROP COLUMN nope: no such column: "nope", ok, ok
+["CREATE TABLE n(a, b)","CREATE VIEW w AS SELECT a, b FROM n","CREATE TRIGGER i INSTEAD OF INSERT ON w BEGIN SELECT 1; END","CREATE TABLE t(a, d)","CREATE TABLE s(c)"]
