@@ -375,20 +375,32 @@ pub(crate) fn clear_session_array(h: &mut dyn SessionHost) {
     }
 }
 
+/// Why [`encode`] has no data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotEncoded {
+    /// `php_session_encode()` returns `NULL`: there is no `$_SESSION`, or it
+    /// has a key the serializer can't write.
+    Null,
+    /// A value threw or called `exit()`. C returns what it has up to there,
+    /// without the values that follow: nothing that can be decoded.
+    CutOff,
+}
+
 /// `php_session_encode()`.
-pub(crate) fn encode(h: &mut dyn SessionHost) -> Option<Vec<u8>> {
+pub(crate) fn encode(h: &mut dyn SessionHost) -> Result<Vec<u8>, NotEncoded> {
     // `php_session_encode()`: only `IF_SESSION_VARS()` is checked, so
     // `$_SESSION` still encodes after `session_write_close()`.
     let Some(vars) = session_array(h) else {
         warn(h, ErrorLevel::Warning, "Cannot encode non-existent session");
-        return None;
+        return Err(NotEncoded::Null);
     };
     let ser = h
         .session()
         .ini
         .get("session.serialize_handler")
         .and_then(Serializer::find)
-        .or(h.session().serializer)?;
+        .or(h.session().serializer)
+        .ok_or(NotEncoded::Null)?;
     h.session().serializer = Some(ser);
 
     // `php_session_serialize_init()`: the upload progress update writes
@@ -413,7 +425,11 @@ pub(crate) fn encode(h: &mut dyn SessionHost) -> Option<Vec<u8>> {
         if let Some(e) = enc.exception {
             throw(h, e);
         }
-        enc.data
+        enc.data.ok_or(if enc.invalid_key {
+            NotEncoded::Null
+        } else {
+            NotEncoded::CutOff
+        })
     })
 }
 
@@ -894,7 +910,9 @@ pub(crate) fn save_current_state(h: &mut dyn SessionHost, write: bool) {
         let mut ret = false;
         let mut handler = Slot::Write;
         if module_open(h) {
-            let Some(val) = encode(h) else {
+            // (Cut off by a throw, C writes the part it has over the data the
+            // session had; here that data stays.)
+            let Ok(val) = encode(h) else {
                 close_current(h);
                 return;
             };

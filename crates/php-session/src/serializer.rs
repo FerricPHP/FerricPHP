@@ -73,6 +73,9 @@ pub struct Encoded {
     /// The encoded data, `None` when encoding failed (a `php` key containing
     /// `|`, or an exception thrown while serializing).
     pub data: Option<Vec<u8>>,
+    /// Whether it failed because of a key (the C encoder returns `NULL`
+    /// then, and only then).
+    pub invalid_key: bool,
     /// Docref warnings to emit, in order (`Skipping numeric key N`,
     /// `Failed to write session data. Data contains invalid key "…"`).
     pub warnings: Vec<String>,
@@ -192,6 +195,7 @@ pub fn encode_with(ser: Serializer, vars: &ZArray, values: &mut SerializeValues<
         ));
         return Encoded {
             data: None,
+            invalid_key: true,
             warnings,
             exception,
         };
@@ -199,6 +203,7 @@ pub fn encode_with(ser: Serializer, vars: &ZArray, values: &mut SerializeValues<
     if exception.is_some() {
         return Encoded {
             data: None,
+            invalid_key: false,
             warnings,
             exception,
         };
@@ -222,6 +227,7 @@ pub fn encode_with(ser: Serializer, vars: &ZArray, values: &mut SerializeValues<
     }
     Encoded {
         data: Some(out),
+        invalid_key: false,
         warnings,
         exception: None,
     }
