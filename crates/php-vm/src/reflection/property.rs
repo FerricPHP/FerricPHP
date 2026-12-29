@@ -248,7 +248,7 @@ fn object_arg(a: &Args, n: usize) -> Option<Obj> {
 fn decl_class(vm: &Vm, p: &PropRef) -> Rc<Class> {
     p.meta
         .as_ref()
-        .and_then(|m| vm.find_class(m.class.as_bytes()))
+        .and_then(|m| vm.find_class_named(&m.class))
         .unwrap_or_else(|| p.class.clone())
 }
 
@@ -359,6 +359,20 @@ fn effective(vm: &Vm, p: &PropRef, o: &Obj) -> Option<PropMeta> {
         Some(m) if m.flags & flags::PRIVATE != 0 => Some((**m).clone()),
         _ if Rc::ptr_eq(&oc, &p.class) => p.meta.as_deref().cloned(),
         _ => order::find_prop(vm, &oc, p.name.as_bytes()),
+    }
+}
+
+/// The instance property's record of [`effective`]: `None` for a static
+/// property and for a dynamic one.
+fn effective_info(vm: &Vm, p: &PropRef, o: &Obj) -> Option<Rc<PropInfo>> {
+    let oc = object::class_of(o);
+    match &p.meta {
+        Some(m) if m.flags & flags::PRIVATE != 0 => m.info.clone(),
+        meta if Rc::ptr_eq(oc, &p.class) => meta.as_ref().and_then(|m| m.info.clone()),
+        _ => match order::visible_prop(oc, &p.name) {
+            Some(pi) => Some(pi.clone()),
+            None => order::find_prop(vm, oc, p.name.as_bytes()).and_then(|m| m.info),
+        },
     }
 }
 
@@ -502,12 +516,20 @@ fn rp_is_initialized(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             "Given object is not an instance of the class this property was declared in",
         ));
     }
-    let target = vm.lazy_object_for(&o, Some(&p.name))?;
-    let m = effective(vm, &p, &target);
-    if m.as_ref().and_then(|m| m.info.as_ref()).is_none() {
+    let mut target = o;
+    let mut info = effective_info(vm, &p, &target);
+    if !object::data(&target).not_lazy() {
+        // The slot is asked for, past the hooks.
+        target = match info.filter(|pi| pi.hooks.is_some() && !pi.is_virtual()) {
+            Some(pi) => vm.lazy_object_for_slot(&target, pi.slot as usize)?,
+            None => vm.lazy_object_for(&target, Some(&p.name))?,
+        };
+        info = effective_info(vm, &p, &target);
+    }
+    if info.is_none() {
         vm.sync_native_props(&target)?;
     }
-    Ok(Value::Bool(match m.as_ref().and_then(|m| m.info.clone()) {
+    Ok(Value::Bool(match info {
         Some(pi) => {
             if pi.is_virtual() {
                 true
