@@ -4425,8 +4425,7 @@ dependencies = [
 [[package]]
 name = "turso_ast"
 version = "0.9.0-pre.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c373b67ce713aa7b55afb940f373af0679714d83da50141757003c436e624cc3"
+source = "git+https://github.com/FerricPHP/turso?rev=9ab13cebee41d14d7588ed8431bedecaa5172f54#9ab13cebee41d14d7588ed8431bedecaa5172f54"
 dependencies = [
  "bitflags",
  "miette",
@@ -4439,8 +4438,7 @@ dependencies = [
 [[package]]
 name = "turso_core"
 version = "0.9.0-pre.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fd49cceaa4081e54b2b69279d73f745c1cc308aa65a04b499b01620182c7528"
+source = "git+https://github.com/FerricPHP/turso?rev=9ab13cebee41d14d7588ed8431bedecaa5172f54#9ab13cebee41d14d7588ed8431bedecaa5172f54"
 dependencies = [
  "aegis",
  "aes",
@@ -4510,8 +4508,7 @@ dependencies = [
 [[package]]
 name = "turso_ext"
 version = "0.9.0-pre.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fbf64fbeac479fb8e157b49fbb1dccb549f04f771a862aa32bd3442239c67b51"
+source = "git+https://github.com/FerricPHP/turso?rev=9ab13cebee41d14d7588ed8431bedecaa5172f54#9ab13cebee41d14d7588ed8431bedecaa5172f54"
 dependencies = [
  "chrono",
  "getrandom 0.4.3",
@@ -4521,8 +4518,7 @@ dependencies = [
 [[package]]
 name = "turso_macros"
 version = "0.9.0-pre.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46888d63d89f3c3fef5eee33088934e68f1547390b9fedce2e95b14b61ec6d2a"
+source = "git+https://github.com/FerricPHP/turso?rev=9ab13cebee41d14d7588ed8431bedecaa5172f54#9ab13cebee41d14d7588ed8431bedecaa5172f54"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4532,8 +4528,7 @@ dependencies = [
 [[package]]
 name = "turso_parser"
 version = "0.9.0-pre.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f481617a88dabb3427fd17da41e0047bc5a458d6c83a4797936dfd2ab11a926"
+source = "git+https://github.com/FerricPHP/turso?rev=9ab13cebee41d14d7588ed8431bedecaa5172f54#9ab13cebee41d14d7588ed8431bedecaa5172f54"
 dependencies = [
  "memchr",
  "turso_ast",
@@ -4543,8 +4538,7 @@ dependencies = [
 [[package]]
 name = "turso_sqlite"
 version = "0.9.0-pre.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2054cd03669454d85b0ae35e8c643270605ec4298ead22c469ac73559a113aa3"
+source = "git+https://github.com/FerricPHP/turso?rev=9ab13cebee41d14d7588ed8431bedecaa5172f54#9ab13cebee41d14d7588ed8431bedecaa5172f54"
 dependencies = [
  "turso_core",
  "turso_parser",

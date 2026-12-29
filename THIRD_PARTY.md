@@ -120,7 +120,8 @@ image-format libraries the libgd port calls: libpng, libjpeg, libwebp,
 libXpm and FreeType, and Oniguruma, which only php-mbstring's
 `onig-oracle` tests link) keep their own licenses, and so do the
 Rust crates it depends on, among them Turso (`turso_core`, `turso_sqlite`,
-MIT), the database engine of `php-sqlite`, and ICU4X (`icu_collator`,
+MIT), the database engine of `php-sqlite`, taken with our patches from
+[FerricPHP/turso](https://github.com/FerricPHP/turso), and ICU4X (`icu_collator`,
 `icu_normalizer`, `icu_provider` and the other `icu_*` crates, © 2020–2024
 Unicode, Inc., Unicode-3.0, [ICU4X-Unicode-3.0.txt](LICENSES/ICU4X-Unicode-3.0.txt)),
 the collation engine of `php-intl`. Apart from the ports listed in
