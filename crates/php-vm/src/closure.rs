@@ -525,6 +525,20 @@ pub(crate) unsafe fn free_closure_data(d: &mut ClosureData) {
     }
 }
 
+/// Releases the bound variables of `o` at the end of the request
+/// ([`object::free_native_states`]); whether `o` is a closure.
+pub(crate) fn release_bound_variables(o: &Obj) -> bool {
+    if object::data(o).class.internal != crate::class::InternalKind::Closure {
+        return false;
+    }
+    if !object::inline_state_busy::<ClosureData>(object::data(o)) {
+        drop(object::internal::<ClosureData, _>(o, |d| {
+            std::mem::take(&mut d.vars)
+        }));
+    }
+    true
+}
+
 /// A closure's static-variable store.
 type StaticsStore = Rc<RefCell<Vec<Option<PhpRef>>>>;
 
