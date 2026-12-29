@@ -420,3 +420,25 @@ end
 <global>x<static>x<cycle>x[Invalid or uninitialized XMLWriter object]"
     );
 }
+
+/// The process of a `popen()` stream is waited for when the stream is
+/// released, not in `pclose()` only.
+#[test]
+fn a_released_popen_stream_waits_for_its_process() {
+    const CODE: &str = r#"<?php
+class K { public $me; public $held; }
+[, $f] = $argv;
+$p = popen("sleep 0.2; echo first > $f", 'w');
+unset($p);
+echo file_get_contents($f);
+$k = new K;
+$k->me = $k;
+$k->held = popen("sleep 0.2; echo second > $f", 'w');
+unset($k);
+"#;
+    let file = temp("popen.txt");
+    let out = run_script("popen.php", CODE, &[], &[file.to_str().unwrap()]);
+    assert_eq!(out, "first");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "second\n");
+    std::fs::remove_file(&file).unwrap();
+}

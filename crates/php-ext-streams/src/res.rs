@@ -186,6 +186,7 @@ impl Drop for StreamCell {
         } else {
             s.close();
             unrelease(id);
+            crate::process::reap(id);
         }
     }
 }
@@ -577,6 +578,7 @@ pub fn close_deferred(vm: &mut Vm) {
             let _ = bridge::run(vm, || s.close());
             drop(ctx);
             unrelease(id);
+            crate::process::reap(id);
         }
     }
 }
@@ -645,6 +647,7 @@ pub fn shutdown(vm: &mut Vm) {
         }
         if let Some(mut s) = c.take() {
             let _ = bridge::run(vm, || s.close());
+            crate::process::reap(c.id());
         }
         c.release_context();
         close_bailed(vm);

@@ -109,7 +109,8 @@ fn pclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }))
 }
 
-/// Reaps the child of a closed `popen()` stream (called by `fclose()`).
+/// Waits for the process of a closed `popen()` stream, as `pclose()` in
+/// `php_stdiop_close()` does.
 pub fn reap(stream_id: u64) {
     // Every fclose() comes here: most streams are not pipes.
     let child = CHILDREN.with(|m| {
