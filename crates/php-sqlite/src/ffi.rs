@@ -489,6 +489,10 @@ fn keep_pages(conn: &tc::Connection) -> bool {
 /// the empty statements before it. The engine skips a leading `;` too, so
 /// what is asked about a statement must not stop there.
 fn skip_space(sql: &[u8]) -> &[u8] {
+    if sql.first().is_some_and(u8::is_ascii_alphabetic) {
+        // Nearly always, and each statement is asked for its keyword many times.
+        return sql;
+    }
     let mut i = 0;
     loop {
         while sql
@@ -8190,7 +8194,9 @@ enum StepState {
 fn tail_of(sql: &[u8], consumed: usize) -> usize {
     let text = &sql[..consumed.min(sql.len())];
     let comment = |w: &[u8]| w == b"--" || w == b"/*";
-    if !text.windows(2).any(comment) && text.iter().filter(|b| **b == b';').nth(1).is_none() {
+    let comments = (text.contains(&b'-') || text.contains(&b'/')) && text.windows(2).any(comment);
+    let first = text.iter().position(|b| *b == b';');
+    if !comments && first.is_none_or(|at| !text[at + 1..].contains(&b';')) {
         let trimmed = text.trim_ascii_end();
         return if trimmed.ends_with(b";") {
             trimmed.len()

@@ -542,8 +542,21 @@ pub(crate) fn unquoted(sql: &[u8], mut done: impl FnMut(&[u8]) -> bool) {
         let found = rest.iter().position(|b| *b == end);
         found.map_or(sql.len(), |i| at + i)
     }
+    /// The bytes that are looked at, as each statement comes here several times.
+    const SPECIAL: [bool; 256] = {
+        let (mut special, bytes, mut n) = ([false; 256], b";'\"`[-/", 0);
+        while n < bytes.len() {
+            special[bytes[n] as usize] = true;
+            n += 1;
+        }
+        special
+    };
     let (mut from, mut at) = (0, 0);
     while let Some(&b) = sql.get(at) {
+        if !SPECIAL[usize::from(b)] {
+            at += 1;
+            continue;
+        }
         if b == b';' && from < at {
             if done(&sql[from..at]) {
                 return;
@@ -580,6 +593,9 @@ pub(crate) fn unquoted(sql: &[u8], mut done: impl FnMut(&[u8]) -> bool) {
 /// follows its `;` isn't read: `exec()` asks for each of its statements.
 fn names_pragma(sql: &[u8]) -> bool {
     const FUNCTION: &[u8] = b"pragma";
+    if !sql.contains(&b'_') {
+        return false;
+    }
     let mut found = false;
     unquoted(sql, |part| {
         let named = |at: usize| {
