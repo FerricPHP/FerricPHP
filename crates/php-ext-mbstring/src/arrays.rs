@@ -380,8 +380,16 @@ fn object_values(o: &php_runtime::Obj) -> Vec<Value> {
 /// Why a conversion stopped (`mb_recursive_convert_variable` returning
 /// `true`).
 enum Stop {
-    /// Recursion detected (or an exception is pending).
+    /// Recursion detected (or the memory limit was reached).
     Recursion,
+    /// An exception is pending (`EG(exception)`).
+    Thrown(php_vm::Throw),
+}
+
+impl From<php_vm::Throw> for Stop {
+    fn from(t: php_vm::Throw) -> Stop {
+        Stop::Thrown(t)
+    }
 }
 
 /// Depth standing in for `mb_check_stack_limit()`.
@@ -418,154 +426,154 @@ impl VarConverter {
     /// Converts one slot in place. A slot holding a reference to a string
     /// is replaced by the converted string (as PHP does); references to
     /// arrays and objects are converted through the reference.
-    fn slot(
+    ///
+    /// Like PHP's, a walk that stops leaves the values where they are: those
+    /// before that point converted, the others as they were.
+    fn slot(&mut self, vm: &mut Vm, arg_num: usize, slot: &mut Value) -> Result<(), Stop> {
+        let Kind::Reference(r) = slot.kind() else {
+            return self.value(vm, arg_num, slot);
+        };
+        let r = r.clone();
+        if self.refs.iter().any(|x| php_runtime::PhpRef::ptr_eq(x, &r)) {
+            return Err(Stop::Recursion);
+        }
+        if let Kind::Str(s) = r.get().kind() {
+            *slot = self.string(s.as_bytes());
+            return Ok(());
+        }
+        self.reference(vm, arg_num, &r)
+    }
+
+    /// Converts what `r` holds. (An error handler may run meanwhile: it
+    /// sees the old value.)
+    fn reference(
         &mut self,
         vm: &mut Vm,
         arg_num: usize,
-        slot: &mut Value,
-    ) -> VmResult<Result<(), Stop>> {
-        if let Kind::Reference(r) = slot.kind() {
-            let r = r.clone();
-            if self.refs.iter().any(|x| php_runtime::PhpRef::ptr_eq(x, &r)) {
-                return Ok(Err(Stop::Recursion));
-            }
-            let inner = r.get();
-            if let Kind::Str(s) = inner.kind() {
-                *slot = self.string(s.as_bytes());
-                return Ok(Ok(()));
-            }
-            self.refs.push(r.clone());
-            let res = self.value(vm, arg_num, inner)?;
-            self.refs.pop();
-            return Ok(match res {
-                Ok(nv) => {
-                    r.set(nv);
-                    Ok(())
-                }
-                Err(e) => Err(e),
-            });
-        }
-        let inner = std::mem::take(slot);
-        let res = self.value(vm, arg_num, inner)?;
-        Ok(match res {
-            Ok(nv) => {
-                *slot = nv;
-                Ok(())
-            }
-            Err(e) => Err(e),
-        })
+        r: &php_runtime::PhpRef,
+    ) -> Result<(), Stop> {
+        self.refs.push(r.clone());
+        let mut inner = r.get();
+        let res = self.value(vm, arg_num, &mut inner);
+        r.set(inner);
+        self.refs.pop();
+        res
     }
 
-    /// Converts a dereferenced value.
-    fn value(&mut self, vm: &mut Vm, arg_num: usize, v: Value) -> VmResult<Result<Value, Stop>> {
+    /// Converts a dereferenced value, which no PHP code can reach meanwhile.
+    fn value(&mut self, vm: &mut Vm, arg_num: usize, v: &mut Value) -> Result<(), Stop> {
         self.depth += 1;
         let r = self.value_inner(vm, arg_num, v);
         self.depth -= 1;
         r
     }
 
-    #[allow(clippy::many_single_char_names)]
-    fn value_inner(
-        &mut self,
-        vm: &mut Vm,
-        arg_num: usize,
-        v: Value,
-    ) -> VmResult<Result<Value, Stop>> {
+    fn value_inner(&mut self, vm: &mut Vm, arg_num: usize, v: &mut Value) -> Result<(), Stop> {
         if self.depth > STACK_DEPTH {
-            return Err(stack_limit_error(vm));
+            return Err(stack_limit_error(vm).into());
         }
-        match v.into_owned() {
-            Owned::Str(s) => Ok(Ok(self.string(s.as_bytes()))),
+        match std::mem::take(v).into_owned() {
+            Owned::Str(s) => {
+                *v = self.string(s.as_bytes());
+                Ok(())
+            }
             Owned::Array(mut arr) => {
-                let addr = arr.addr();
-                if self.arrays.contains(&addr) {
-                    return Ok(Err(Stop::Recursion));
-                }
-                self.arrays.push(addr);
-                let t = arr.make_mut();
-                let keys: Vec<ArrayKey> = t.keys().cloned().collect();
-                for k in keys {
-                    let Some(mut e) = t.get_mut(&k).map(php_runtime::Slot::take) else {
-                        continue;
-                    };
-                    let res = self.slot(vm, arg_num, &mut e);
-                    if let Some(s) = t.get_mut(&k) {
-                        s.set(e);
-                    }
-                    if mem::pending() {
-                        self.arrays.pop();
-                        return Ok(Err(Stop::Recursion));
-                    }
-                    if res?.is_err() {
-                        self.arrays.pop();
-                        return Ok(Err(Stop::Recursion));
-                    }
-                }
-                self.arrays.pop();
-                Ok(Ok(Value::Array(arr)))
+                let res = self.array(vm, arg_num, &mut arr);
+                *v = Value::Array(arr);
+                res
             }
             Owned::Object(o) => {
-                vm.php_deprecated(&format!(
-                    "Passing an object for argument #{arg_num} $vars to mb_convert_variables() is deprecated, call get_object_vars() first instead"
-                ))?;
-                let addr = o.handle() as usize | (1usize << (usize::BITS - 2));
-                if self.arrays.contains(&addr) {
-                    return Ok(Err(Stop::Recursion));
-                }
-                self.arrays.push(addr);
-                let d = php_vm::object::data(&o);
-                let n = d.slots.borrow().len();
-                for i in 0..n {
-                    let Some(mut e) = d.slots.borrow_mut().get_mut(i).and_then(Value::take) else {
-                        continue;
-                    };
-                    let res = self.slot(vm, arg_num, &mut e);
-                    if let Some(s) = d.slots.borrow_mut().get_mut(i) {
-                        *s = e;
-                    }
-                    if res?.is_err() {
-                        self.arrays.pop();
-                        return Ok(Err(Stop::Recursion));
-                    }
-                }
-                let keys: Vec<ArrayKey> = d
-                    .dynamic
-                    .borrow()
-                    .as_ref()
-                    .map(|t| t.keys().cloned().collect())
-                    .unwrap_or_default();
-                for k in keys {
-                    let Some(mut e) = d
-                        .dynamic
-                        .borrow_mut()
-                        .as_mut()
-                        .and_then(|t| t.make_mut().get_mut(&k).map(php_runtime::Slot::take))
-                    else {
-                        continue;
-                    };
-                    let res = self.slot(vm, arg_num, &mut e);
-                    if let Some(t) = d.dynamic.borrow_mut().as_mut() {
-                        if let Some(s) = t.make_mut().get_mut(&k) {
-                            s.set(e);
-                        }
-                    }
-                    if res?.is_err() {
-                        self.arrays.pop();
-                        return Ok(Err(Stop::Recursion));
-                    }
-                }
-                self.arrays.pop();
-                Ok(Ok(Value::Object(o)))
+                let res = self.object(vm, arg_num, &o);
+                *v = Value::Object(o);
+                res
+            }
+            // (An unset property is left out.)
+            Owned::Undef => {
+                *v = Value::UNDEF;
+                Ok(())
             }
             other => {
-                let other = Value::from(other);
+                *v = Value::from(other);
                 vm.php_warning(&format!(
                     "Argument #{arg_num} must be of type string|array|object or only contain entries of type string|array|object, {} given",
-                    zval_type_name(&other)
+                    zval_type_name(v)
                 ))?;
-                Ok(Ok(other))
+                Ok(())
             }
         }
+    }
+
+    /// Runs `walk` with the array or object `id` marked as being walked.
+    fn protected(
+        &mut self,
+        id: usize,
+        walk: impl FnOnce(&mut Self) -> Result<(), Stop>,
+    ) -> Result<(), Stop> {
+        if self.arrays.contains(&id) {
+            return Err(Stop::Recursion);
+        }
+        self.arrays.push(id);
+        let res = walk(self);
+        self.arrays.pop();
+        res
+    }
+
+    fn array(&mut self, vm: &mut Vm, arg_num: usize, arr: &mut ZArray) -> Result<(), Stop> {
+        self.protected(arr.addr(), |this| {
+            let t = arr.make_mut();
+            let keys: Vec<ArrayKey> = t.keys().cloned().collect();
+            for k in keys {
+                let Some(mut e) = t.get_mut(&k).map(php_runtime::Slot::take) else {
+                    continue;
+                };
+                let res = this.slot(vm, arg_num, &mut e);
+                if let Some(s) = t.get_mut(&k) {
+                    s.set(e);
+                }
+                res?;
+                if mem::pending() {
+                    return Err(Stop::Recursion);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Converts the properties of an object: each is a copy until it is
+    /// converted, as an error handler can see the object.
+    fn object(&mut self, vm: &mut Vm, arg_num: usize, o: &php_runtime::Obj) -> Result<(), Stop> {
+        vm.php_deprecated(&format!(
+            "Passing an object for argument #{arg_num} $vars to mb_convert_variables() is deprecated, call get_object_vars() first instead"
+        ))?;
+        let id = o.handle() as usize | (1usize << (usize::BITS - 2));
+        self.protected(id, |this| {
+            let d = php_vm::object::data(o);
+            let n = d.slots.borrow().len();
+            for i in 0..n {
+                let e = d.slots.borrow().get(i).filter(|e| e.is_def()).cloned();
+                let Some(mut e) = e else { continue };
+                let res = this.slot(vm, arg_num, &mut e);
+                let old = d
+                    .slots
+                    .borrow_mut()
+                    .get_mut(i)
+                    .map(|s| std::mem::replace(s, e));
+                drop(old);
+                res?;
+            }
+            let table = d.dynamic.borrow().clone();
+            for (k, e) in table.iter().flat_map(|t| t.iter()) {
+                let mut e = e.clone();
+                let res = this.slot(vm, arg_num, &mut e);
+                if let Some(t) = d.dynamic.borrow_mut().as_mut() {
+                    if let Some(s) = t.make_mut().get_mut(k) {
+                        s.set(e);
+                    }
+                }
+                res?;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -631,17 +639,13 @@ fn mb_convert_variables(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let Kind::Reference(r) = v.kind() else {
             continue;
         };
-        conv.refs.push(r.clone());
-        let previous = r.get();
-        let res = conv.value(vm, i + 3, previous)?;
-        conv.refs.pop();
-        match res {
-            Ok(nv) => {
-                r.set(nv);
-            }
-            Err(Stop::Recursion) if mem::pending() => return Ok(Value::Bool(false)),
+        match conv.reference(vm, i + 3, r) {
+            Ok(()) => {}
+            Err(Stop::Thrown(t)) => return Err(t),
             Err(Stop::Recursion) => {
-                vm.php_warning("Cannot handle recursive references")?;
+                if !mem::pending() {
+                    vm.php_warning("Cannot handle recursive references")?;
+                }
                 return Ok(Value::Bool(false));
             }
         }
@@ -713,6 +717,39 @@ try { mb_convert_encoding("abc", "UTF-8", [[1]]); } catch (ValueError $e) { echo
             "mb_convert_encoding(): Argument #2 ($to_encoding) must be a valid encoding, \"nope\" given\n\
              [2] Array to string conversion\n\
              mb_convert_encoding(): Argument #3 ($from_encoding) contains invalid encoding \"Array\"\n"
+        );
+    }
+
+    /// `mb_convert_variables()` that stops, at a recursion or an exception,
+    /// leaves every value where it is, those before that point converted
+    /// (values of php-src master).
+    #[test]
+    fn convert_variables_that_stops_loses_nothing() {
+        let out = run(r#"class A { public $s = "\xe9"; public $a; public $n = 5; }
+function show($v, $d = 0) { if ($d > 4) return '..'; if (is_string($v)) return bin2hex($v); if (!is_array($v) && !is_object($v)) return var_export($v, true);
+  $s = is_object($v) ? get_class($v) : ''; foreach ((array)$v as $k => $x) $s .= ($s === '' ? '[' : ' ') . "$k:" . show($x, $d + 1); return $s . ']'; }
+function convert($name, &...$v) { global $throw; echo "$name: "; try { echo var_export(mb_convert_variables('UTF-8', 'ISO-8859-1', ...$v), true); } catch (Exception $e) { echo $e->getMessage(); } foreach ($v as $x) echo ' ', show($x); echo "\n"; }
+set_error_handler(function ($n, $m) { global $throw; if ($throw && str_contains($m, $throw)) throw new Exception('thrown'); return true; });
+$o = new A; $o->a = $o; $k = ['t' => "\xe9", 'o' => $o, 'u' => "\xe9"]; convert('object that holds itself', $k);
+$r = ['x' => "\xe9", 'n' => ["\xe9", 1.5]]; $r['me'] = &$r; $r['z'] = "\xe9"; convert('array that holds itself', $r); unset($r);
+$v = ["\xe9", $o]; $w = [[&$v], "\xe9"]; convert('through a reference', $w); echo '  ', show($v), "\n"; unset($v);
+$d = new stdClass; $d->a = "\xe9"; $d->me = $d; $d->b = "\xe9"; convert('dynamic properties', $d);
+$p = "\xe9"; $q = "\xe9"; convert('three variables', $p, $d, $q);
+$throw = 'Argument'; $k = ['t' => "\xe9", 'n' => ["\xe9", 5, "\xe9"], 'u' => "\xe9"]; convert('thrown at a number', $k);
+$f = new A; $f->a = "\xe9"; $k = [$f, "\xe9"]; convert('thrown in an object', $k);
+$throw = 'Passing'; $k = ["\xe9", [$f], "\xe9"]; convert('thrown at an object', $k);"#);
+        assert_eq!(
+            out,
+            r"object that holds itself: false [t:c3a9 o:A s:c3a9 a:A s:c3a9 a:A s:c3a9 a:A s:.. a:.. n:..] n:5] n:5] n:5] u:e9]
+array that holds itself: false [x:c3a9 n:[0:c3a9 1:1.5] me:[x:c3a9 n:[0:c3a9 1:1.5] me:[x:c3a9 n:[0:c3a9 1:1.5] me:[x:c3a9 n:[0:.. 1:..] me:[x:.. n:.. me:.. z:..] z:e9] z:e9] z:e9] z:e9]
+through a reference: false [0:[0:[0:c3a9 1:A s:c383c2a9 a:A s:.. a:.. n:..] n:5]]] 1:e9]
+  [0:c3a9 1:A s:c383c2a9 a:A s:c383c2a9 a:A s:c383c2a9 a:A s:.. a:.. n:..] n:5] n:5] n:5]]
+dynamic properties: false stdClass a:c3a9 me:stdClass a:c3a9 me:stdClass a:c3a9 me:stdClass a:c3a9 me:stdClass a:.. me:.. b:..] b:e9] b:e9] b:e9] b:e9]
+three variables: false c3a9 stdClass a:c383c2a9 me:stdClass a:c383c2a9 me:stdClass a:c383c2a9 me:stdClass a:c383c2a9 me:stdClass a:.. me:.. b:..] b:e9] b:e9] b:e9] b:e9] e9
+thrown at a number: thrown [t:c3a9 n:[0:c3a9 1:5 2:e9] u:e9]
+thrown in an object: thrown [0:A s:c3a9 a:c3a9 n:5] 1:e9]
+thrown at an object: thrown [0:c3a9 1:[0:A s:c3a9 a:c3a9 n:5]] 2:e9]
+"
         );
     }
 
