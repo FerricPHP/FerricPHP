@@ -9531,7 +9531,7 @@ unsafe fn zend_do_mcall_lean(
         };
         if (*opline).result_type == IS_UNUSED {
             if v.is_refcounted() {
-                drop(v);
+                release_unused_counted(v);
                 poll_oom(vm)?;
             }
         } else if (*opline).result_type == IS_TMP_VAR && v.is_reference() {
@@ -9598,7 +9598,7 @@ unsafe fn mcall_released_due(
     // SAFETY: the caller's; the op's result slot holds nothing.
     unsafe {
         if (*opline).result_type == IS_UNUSED {
-            drop(v);
+            release_unused(v);
         } else {
             if (*opline).result_type == IS_TMP_VAR && v.is_reference() {
                 v = v.deref();
@@ -9741,7 +9741,7 @@ unsafe fn zend_do_fcall_method_general(
                     }
                     vm.check_interrupt()?;
                     if (*opline).result_type == IS_UNUSED {
-                        drop(v);
+                        release_unused(v);
                     } else {
                         if (*opline).result_type == IS_TMP_VAR && v.is_reference() {
                             v = v.deref();
@@ -9776,7 +9776,7 @@ unsafe fn zend_do_fcall_method_general(
                         if (*opline).result_type != IS_UNUSED {
                             ptr::write(ex_var(ex, (*opline).result), v);
                         } else {
-                            drop(v);
+                            release_unused(v);
                         }
                         return next(opline);
                     }
@@ -9810,7 +9810,7 @@ unsafe fn zend_do_fcall_method_general(
                     }
                     ptr::write(ex_var(ex, (*opline).result), v);
                 } else {
-                    drop(v);
+                    release_unused(v);
                 }
                 poll_oom(vm)?;
                 return next(opline);
@@ -9851,7 +9851,7 @@ unsafe fn zend_do_fcall_method_general(
                         }
                         ptr::write(ex_var(ex, (*opline).result), v);
                     } else {
-                        drop(v);
+                        release_unused(v);
                     }
                     poll_oom(vm)?;
                     return next(opline);
@@ -16537,6 +16537,25 @@ fn zval_ptr_dtor(v: Value) {
         // `IS_STRING`, `IS_RESOURCE`: not collectable, never a GC root.
         _ => drop(v),
     }
+}
+
+/// `i_zval_ptr_dtor(ret)`: the result of an internal function or method that
+/// the call has no use for (`!RETURN_VALUE_USED`). A temporary, but not
+/// released as one: what others hold becomes a possible root
+/// (`array_pop($objects);`, `$stack->pop();`).
+#[inline(always)]
+fn release_unused(v: Value) {
+    if v.is_refcounted() {
+        release_unused_counted(v);
+    } else {
+        std::mem::forget(v);
+    }
+}
+
+/// [`release_unused`] of a counted value.
+#[inline(never)]
+fn release_unused_counted(v: Value) {
+    zval_ptr_dtor(v);
 }
 
 /// `zval_ptr_dtor_nogc`, the release of a temporary (`FREE_OP`): a value
@@ -23511,15 +23530,18 @@ unsafe fn icall_after_slow(vm: &mut Vm, ret: *mut Value, used: bool) -> VmResult
     unsafe {
         if crate::object::has_pending_destructors() {
             if let Err(t) = icall_run_pending_destructors(vm, Ok(Value::UNDEF)) {
-                ptr::drop_in_place(ret);
                 if used {
+                    // (`zval_ptr_dtor_nogc`, `ZEND_HANDLE_EXCEPTION`.)
+                    ptr::drop_in_place(ret);
                     ptr::write(ret, Value::UNDEF);
+                } else {
+                    release_unused(ptr::read(ret));
                 }
                 return Err(t);
             }
         }
         if !used {
-            ptr::drop_in_place(ret);
+            release_unused(ptr::read(ret));
         }
     }
     poll_oom(vm)
