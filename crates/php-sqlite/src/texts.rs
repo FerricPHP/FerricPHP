@@ -113,7 +113,9 @@ pub(crate) fn virtual_table(name: &str) -> Option<String> {
         let own = all.get(using.checked_sub(1)?)?;
         let last = all.iter().rfind(|t| !t.is(bytes, ";"))?;
         let text = sql.get(own.start..last.end)?;
-        (own.name(bytes) == name).then(|| format!("CREATE VIRTUAL TABLE {text}"))
+        own.name(bytes)
+            .eq_ignore_ascii_case(name)
+            .then(|| format!("CREATE VIRTUAL TABLE {text}"))
     })
 }
 
@@ -884,5 +886,19 @@ mod tests {
             );
         }
         assert_eq!(change(b"select 1"), None);
+    }
+
+    #[test]
+    fn virtual_table_matches_case_insensitively() {
+        note_virtual_table("create virtual table if not exists main.Notes using FTS5(body);");
+        assert_eq!(
+            virtual_table("notes").as_deref(),
+            Some("CREATE VIRTUAL TABLE Notes using FTS5(body)")
+        );
+        assert_eq!(
+            virtual_table("Notes").as_deref(),
+            Some("CREATE VIRTUAL TABLE Notes using FTS5(body)")
+        );
+        assert_eq!(virtual_table("other"), None);
     }
 }
