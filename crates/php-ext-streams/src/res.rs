@@ -181,8 +181,14 @@ impl Drop for StreamCell {
             // the close runs PHP code, so it waits for the next safe point
             // (`zend_list_free` closes at once in php-src).
             let ctx = self.ctx_keep.take();
-            let _ = DEFERRED.try_with(|d| d.borrow_mut().push((s, ctx)));
-            php_vm::interrupt::request_release();
+            php_vm::object::queue_close(Box::new(move |vm| {
+                let r = bridge::run(vm, || s.close());
+                drop(s);
+                drop(ctx);
+                unrelease(id);
+                crate::process::reap(id);
+                r.map(|_| ())
+            }));
         } else {
             s.close();
             unrelease(id);
@@ -311,9 +317,6 @@ impl Registry {
 // multiply), not SipHash: every stream open and close touches them.
 thread_local! {
     static STREAMS: RefCell<Registry> = const { RefCell::new(Registry::new()) };
-    /// Streams to close at the next safe point, with the reference each
-    /// holds to its context's resource.
-    static DEFERRED: RefCell<Vec<(Stream, Option<Resource>)>> = const { RefCell::new(Vec::new()) };
     /// Streams a fatal error left open (see [`park_bailed`]).
     static BAILED: RefCell<Vec<Stream>> = const { RefCell::new(Vec::new()) };
     /// Streams whose resource was released while they still close (one per
@@ -565,31 +568,10 @@ pub fn filter_stream_value(id: u64) -> Value {
     }
 }
 
-/// Closes streams whose last reference was dropped while no native call
-/// was running.
-pub fn close_deferred(vm: &mut Vm) {
-    loop {
-        let pending = DEFERRED.with(|d| std::mem::take(&mut *d.borrow_mut()));
-        if pending.is_empty() {
-            break;
-        }
-        for (mut s, ctx) in pending {
-            let id = s.id();
-            let _ = bridge::run(vm, || s.close());
-            drop(ctx);
-            unrelease(id);
-            crate::process::reap(id);
-        }
-    }
-}
-
-/// Interrupt handler: closes the streams [`StreamCell`]'s `Drop` deferred
-/// right after the opcode that released them.
-pub fn close_deferred_on_interrupt(vm: &mut Vm) -> VmResult<()> {
-    if DEFERRED.with(|d| !d.borrow().is_empty()) {
-        close_deferred(vm);
-    }
-    Ok(())
+/// Closes the streams whose last reference went while the request ended
+/// ([`StreamCell`]'s `Drop`).
+pub fn close_released(vm: &mut Vm) {
+    let _ = vm.run_released_destructors();
 }
 
 /// Keeps a stream without a resource of its own (opened by `include`) that
@@ -626,7 +608,7 @@ fn close_bailed(vm: &mut Vm) {
 /// Request shutdown: closes every stream still open, most recent first
 /// (`zend_close_rsrc_list`).
 pub fn shutdown(vm: &mut Vm) {
-    close_deferred(vm);
+    close_released(vm);
     close_bailed(vm);
     let mut cells: Vec<Rc<StreamCell>> = STREAMS.with(|m| m.borrow().cells());
     cells.sort_by_key(|c| std::cmp::Reverse(c.handle()));
@@ -652,7 +634,7 @@ pub fn shutdown(vm: &mut Vm) {
         c.release_context();
         close_bailed(vm);
     }
-    close_deferred(vm);
+    close_released(vm);
     close_bailed(vm);
     let _ = STREAMS.try_with(|m| {
         if let Ok(mut m) = m.try_borrow_mut() {

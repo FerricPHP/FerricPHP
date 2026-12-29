@@ -251,17 +251,9 @@ impl Vm {
             }
             return Ok(exc);
         }
-        let exc = match self.run_pending_destructors() {
-            Ok(()) => exc,
-            Err(Throw::Exception(new)) if !self.is_executing() => {
-                self.destructor_threw_without_frame(new)?;
-                exc
-            }
-            Err(Throw::Exception(new)) => {
-                crate::exceptions::chain_previous(&new, &exc);
-                new
-            }
-            Err(t) => return Err(t),
+        let exc = match self.run_due_after::<()>(Err(Throw::Exception(exc))) {
+            Err(Throw::Exception(exc)) => exc,
+            r => return Err(r.err().unwrap_or(Throw::Fatal)),
         };
         if crate::gc::wants_run() {
             return self.collect_while_unwinding(exc);
@@ -459,41 +451,101 @@ impl Vm {
         }
     }
 
-    /// Runs the destructors of objects released since the last check.
+    /// Runs the destructors of objects released since the last check, and
+    /// the closes of resources, in the order of the releases.
     pub(crate) fn run_pending_destructors(&mut self) -> VmResult<()> {
+        use object::Due;
+        let was = self.unwinding;
+        let mut thrown: Option<Throw> = None;
         loop {
             let mut pending = object::take_pending_destructors();
             if pending.is_empty() {
                 object::return_pending_buffer(pending);
-                return Ok(());
+                break;
             }
-            // `zend_objects_destroy_object`: a destructor runs with the
-            // pending exception set aside; a new exception gets the pending
-            // one as its innermost `previous`.
-            let mut pending_err: Option<Throw> = None;
-            for o in pending.drain(..) {
-                if let Err(e) = self.call_destructor(&o) {
-                    pending_err = Some(match (pending_err.take(), e) {
-                        (Some(Throw::Exception(old)), Throw::Exception(new)) => {
-                            crate::exceptions::chain_previous(&new, &old);
-                            Throw::Exception(new)
-                        }
-                        (Some(old), Throw::Exception(_)) => old,
-                        (_, e) => e,
-                    });
+            let mut rest = pending.drain(..);
+            while let Some(due) = rest.next() {
+                let mut r = match due {
+                    Due::Destructor(o) => {
+                        let r = self.call_destructor(&o);
+                        self.unwinding |= r.is_err();
+                        // Freed here unless the destructor stored it
+                        // somewhere; either way the handles of the objects
+                        // whose release queued it are free now.
+                        let h = o.handle();
+                        drop(o);
+                        object::release_deferred_handles(h);
+                        r
+                    }
+                    Due::Close(close) => close(self),
+                };
+                // What this one released goes before the next one, as in
+                // `zval_ptr_dtor()`. (Without a next one the loop does it:
+                // a list of objects needs no stack here.)
+                if object::has_pending_destructors()
+                    && !rest.as_slice().is_empty()
+                    && !self.native_stack_exhausted()
+                {
+                    r = self.run_due_after(r);
                 }
-                // Freed here unless the destructor stored it somewhere;
-                // either way the handles of the objects whose release
-                // queued it are free now.
-                let h = o.handle();
-                drop(o);
-                object::release_deferred_handles(h);
+                // The others run with that throw pending
+                // (`zend_objects_destroy_object`); none does after a fatal
+                // error (`zend_bailout()`).
+                if let Err(new) = r {
+                    self.unwinding = true;
+                    let fatal = matches!(new, Throw::Fatal);
+                    thrown = Some(match thrown.take() {
+                        Some(old) => crate::exceptions::superseded(old, new),
+                        None => new,
+                    });
+                    if fatal {
+                        object::requeue_closes(rest);
+                        self.unwinding = was;
+                        return Err(Throw::Fatal);
+                    }
+                }
             }
+            drop(rest);
             object::return_pending_buffer(pending);
-            if let Some(e) = pending_err {
-                return Err(e);
-            }
         }
+        self.unwinding = was;
+        thrown.map_or(Ok(()), Err)
+    }
+
+    /// [`Vm::run_pending_destructors`] of what a call that gave `r`
+    /// released: with its throw in flight, if there is one. (After a fatal
+    /// error nothing runs: `zend_bailout()`.)
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn run_due_after<T>(&mut self, r: VmResult<T>) -> VmResult<T> {
+        let old = match r {
+            Ok(v) => return self.run_pending_destructors().map(|()| v),
+            Err(Throw::Fatal) => return Err(Throw::Fatal),
+            Err(old) => old,
+        };
+        let was = std::mem::replace(&mut self.unwinding, true);
+        let r = self.run_pending_destructors();
+        self.unwinding = was;
+        Err(match r {
+            Ok(()) => old,
+            Err(Throw::Exception(new)) if !self.is_executing() => {
+                match self.destructor_threw_without_frame(new) {
+                    Ok(()) => old,
+                    Err(t) => t,
+                }
+            }
+            Err(new) => crate::exceptions::superseded(old, new),
+        })
+    }
+
+    /// Whether what is released now is released by a throw that unwinds the
+    /// stack (`EG(exception)` is set: an exception, `exit()`, the end of a
+    /// destroyed fiber). php-src makes no call then (`zend_call_function()`
+    /// returns at once), so the close of a user stream calls no method of
+    /// its wrapper; a destructor runs with the throw put aside.
+    #[must_use]
+    pub fn is_unwinding(&self) -> bool {
+        self.unwinding
     }
 
     /// Calls `__destruct` on an object.
@@ -512,7 +564,16 @@ impl Vm {
         if m.visibility() != crate::func::flags::PUBLIC && !self.destructor_accessible(&cls, &m)? {
             return Ok(());
         }
-        self.call_method(o, &m, Vec::new())?;
+        // With the throw in flight put aside, also when the method's own
+        // variables go. (A generator does that for its `finally` only.)
+        let was = self.unwinding;
+        self.unwinding = was && cls.internal == crate::class::InternalKind::Generator;
+        let mut r = self.call_method(o, &m, Vec::new());
+        if object::has_pending_destructors() {
+            r = self.run_due_after(r);
+        }
+        self.unwinding = was;
+        r?;
         // A native destructor hook also runs after a user `__destruct`
         // (the internal free path of the native parent).
         if let Some(f) = hook.filter(|_| !first) {

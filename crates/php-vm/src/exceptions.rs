@@ -64,6 +64,20 @@ pub(crate) fn chain_previous(exc: &Obj, prev: &Obj) {
     }
 }
 
+/// What goes on when `new` is thrown by code that runs with `old` put aside
+/// (`zend_objects_destroy_object()`): an exception with the old one as its
+/// previous, `exit()`, or a fatal error in its place.
+pub(crate) fn superseded(old: Throw, new: Throw) -> Throw {
+    if let (Throw::Exception(old), Throw::Exception(new)) = (&old, &new) {
+        chain_previous(new, old);
+    }
+    if matches!(old, Throw::Fatal) {
+        old
+    } else {
+        new
+    }
+}
+
 fn base_slot(o: &Obj, name: &str) -> Option<usize> {
     let cls = object::class_of(o);
     // The base class's properties come first, in their declared order

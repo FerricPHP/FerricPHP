@@ -16,6 +16,15 @@ fn php(args: &[&str]) -> Output {
         .expect("spawn php")
 }
 
+/// Runs `code` from a file `name` with `args`.
+fn php_script(name: &str, code: &str, args: &[&str]) -> Output {
+    let script = temp(name);
+    std::fs::write(&script, code).unwrap();
+    let out = php(&[&[script.to_str().unwrap()], args].concat());
+    std::fs::remove_file(&script).unwrap();
+    out
+}
+
 fn temp(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("php-cli-release-{}-{name}", std::process::id()))
 }
@@ -441,4 +450,139 @@ unset($k);
     assert_eq!(out, "first");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "second\n");
     std::fs::remove_file(&file).unwrap();
+}
+
+/// No method of a wrapper or a user filter is called while an exception,
+/// `exit()` or the end of a destroyed fiber unwinds the stack
+/// (`zend_call_function()`); destructors run, and what they and a `finally`
+/// block close is closed as always.
+#[test]
+fn a_throw_that_unwinds_calls_no_wrapper_method() {
+    const CODE: &str = r#"<?php
+class U {
+    public $context; private $path;
+    function stream_open($path) { $this->path = $path; return true; }
+    function stream_write($s) { echo " write"; return strlen($s); }
+    function stream_flush() { echo " flush"; return true; }
+    function stream_close() { echo " close"; }
+    function __destruct() { echo " destruct"; }
+}
+class Upper extends php_user_filter {
+    function filter($in, $out, &$consumed, bool $closing): int {
+        echo $closing ? " last" : " filter";
+        while ($b = stream_bucket_make_writeable($in)) { $consumed += $b->datalen; stream_bucket_append($out, $b); }
+        return PSFS_PASS_ON;
+    }
+    function onClose(): void { echo " onClose"; }
+}
+class Holder {
+    public $stream;
+    function __construct(private $release = false) { $this->stream = o(); }
+    function __destruct() { echo " holder"; if ($this->release) { $this->stream = null; } }
+}
+stream_wrapper_register('us', 'U');
+stream_filter_register('upper', 'Upper');
+function o() { $f = fopen('us://1', 'w'); fwrite($f, 'x'); return $f; }
+function filtered() { $f = fopen('php://memory', 'w'); stream_filter_append($f, 'upper'); fwrite($f, 'x'); return $f; }
+function thrower() { throw new Exception; }
+function test($name, $f) { echo $name, ':'; try { $f(); } catch (Exception) { echo ' caught'; } echo "\n"; }
+$file = $argv[1];
+test('returned', function () { $f = o(); });
+test('variable', function () { $f = o(); throw new Exception; });
+test('two frames', function () { (function () { $f = o(); throw new Exception; })(); });
+test('filter', function () { $f = filtered(); throw new Exception; });
+test('argument', function () { var_dump(o(), thrower()); });
+test('temporary', function () { $x = [o(), thrower()]; });
+test('callback', function () { array_map(function () { $f = o(); throw new Exception; }, [1]); });
+test('in an object', function () { $h = new Holder; throw new Exception; });
+test('by a destructor', function () { $h = new Holder(true); throw new Exception; });
+test('finally unset', function () { $f = o(); try { throw new Exception; } finally { unset($f); } });
+test('finally fclose', function () { $f = o(); try { throw new Exception; } finally { fclose($f); } });
+test('generator', function () { $g = (function () { $f = o(); yield 1; })(); $g->current(); throw new Exception; });
+test('generator finally', function () { $g = (function () { try { $f = o(); yield 1; } finally { echo ' finally'; unset($f); } })(); $g->current(); throw new Exception; });
+test('fiber', function () { $f = new Fiber(function () { $f = o(); Fiber::suspend(); }); $f->start(); unset($f); });
+test('error handler', function () { set_error_handler(function () { echo ' handler'; }); $f = o(); throw new Exception; });
+test('plain file', function () use ($file) { $f = fopen($file, 'w'); stream_filter_append($f, 'string.toupper'); fwrite($f, 'plain'); throw new Exception; });
+echo file_get_contents($file), "\nexit:";
+(function () { $f = o(); $h = new Holder; $m = filtered(); exit(3); })();
+"#;
+    let file = temp("unwind.txt");
+    let out = php_script("unwind.php", CODE, &[file.to_str().unwrap()]);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "\
+returned: write flush close destruct
+variable: write destruct caught
+two frames: write destruct caught
+filter: filter caught
+argument: write destruct caught
+temporary: write destruct caught
+callback: write destruct caught
+in an object: write holder destruct caught
+by a destructor: write holder flush close destruct caught
+finally unset: write flush close destruct caught
+finally fclose: write flush close destruct caught
+generator: write destruct caught
+generator finally: write finally flush close destruct caught
+fiber: write destruct
+error handler: write destruct caught
+plain file: caught
+PLAIN
+exit: write write filter destruct holder destruct"
+    );
+}
+
+/// What a release destroys goes in its order: an object, what it held, then
+/// the next one, closes of user streams among them. An exception takes effect
+/// where the release is.
+#[test]
+fn a_release_destructs_and_closes_in_its_order() {
+    const CODE: &str = r#"<?php
+class D {
+    public $held;
+    function __construct(public $name, $held = null) { $this->held = $held; }
+    function __destruct() { echo " $this->name"; }
+}
+class Thrower extends D { function __destruct() { parent::__destruct(); throw new Exception($this->name); } }
+class U {
+    public $context; private $name;
+    function stream_open($path) { $this->name = substr($path, 5); return true; }
+    function stream_close() { echo " close-$this->name"; if ($this->name === 'bad') { throw new Exception('bad'); } }
+    function __destruct() { echo " end-$this->name"; }
+}
+stream_wrapper_register('us', 'U');
+function o($name) { return fopen("us://$name", 'w'); }
+function test($name, $f) {
+    echo $name, ':';
+    try { $f(); } catch (Exception $e) { do { echo ' caught ', $e->getMessage(); } while ($e = $e->getPrevious()); }
+    echo "\n";
+}
+test('objects', function () { $a = new D('a', new D('in-a', new D('in-in-a'))); $b = new D('b'); });
+test('array', function () { $a = [new D('a', [new D('in-a'), new D('in-a2', new D('deep'))]), new D('b')]; unset($a); echo ' unset'; });
+test('streams', function () { $a = new D('a'); $f = o(1); $b = new D('b'); $g = o(2); });
+test('nested', function () { $a = new D('a', o(1)); $b = new D('b', o(2)); $f = o(3); });
+test('close throws', function () { $f = o('bad'); $f = null; echo ' not here'; });
+test('at the return', function () { $f = o('bad'); $g = o(2); $a = new D('a'); });
+test('destructor throws', function () { $a = new Thrower('a', new D('in-a')); $f = o(1); $b = new Thrower('b'); $g = o(2); });
+test('unwinding', function () { $a = new D('a', new D('in-a')); $f = o(1); $b = new Thrower('b'); throw new Exception('first'); });
+test('exit replaced', function () { $a = new Thrower('a', o(1)); exit(' never'); });
+echo 'end';
+"#;
+    let out = php_script("order.php", CODE, &[]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "\
+objects: a in-a in-in-a b
+array: a in-a in-a2 deep b unset
+streams: a close-1 end-1 b close-2 end-2
+nested: a close-1 end-1 b close-2 end-2 close-3 end-3
+close throws: close-bad end-bad caught bad
+at the return: close-bad end-bad end-2 a caught bad
+destructor throws: a in-a end-1 b end-2 caught b caught a
+unwinding: a in-a end-1 b caught b caught first
+exit replaced: never a end-1 caught a
+end"
+    );
 }

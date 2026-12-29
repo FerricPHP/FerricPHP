@@ -363,7 +363,6 @@ pub(crate) fn resync_safe_point() {
                 || INTERRUPT.load(Ordering::Acquire)
                 || php_memlimit::is_pending()
                 || TRACE_FATAL.with(Cell::get)
-                || RELEASE_PENDING.with(Cell::get)
         });
     }
     #[cfg(feature = "zts")]
@@ -375,7 +374,6 @@ pub(crate) fn resync_safe_point() {
                 || THREAD_SIGNALS.with(|s| s.interrupt.load(Ordering::Acquire))
                 || php_memlimit::is_pending()
                 || TRACE_FATAL.with(Cell::get)
-                || RELEASE_PENDING.with(Cell::get)
             {
                 d.store(true, Ordering::Release);
             }
@@ -420,34 +418,6 @@ pub fn interrupt_flag() -> &'static AtomicBool {
 
 /// An interrupt handler (`zend_interrupt_function`).
 pub type InterruptFn = fn(&mut Vm) -> VmResult<()>;
-
-thread_local! {
-    /// Set when a release deferred work that runs PHP code (a stream with a
-    /// user filter closing): the release points on C's ops run the
-    /// [`Vm::release_handlers`] then, as php-src's synchronous release
-    /// would have.
-    static RELEASE_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Flags deferred release work for the next release point on C's ops (and
-/// requests an interrupt for the old ops' safe point).
-pub fn request_release() {
-    RELEASE_PENDING.with(|r| r.set(true));
-    request_interrupt();
-}
-
-/// Whether [`request_release`] flagged work, without taking the flag.
-#[must_use]
-#[inline]
-pub fn release_pending() -> bool {
-    RELEASE_PENDING.with(std::cell::Cell::get)
-}
-
-/// Takes the flag [`request_release`] set.
-#[must_use]
-pub fn take_release_pending() -> bool {
-    RELEASE_PENDING.with(std::cell::Cell::take)
-}
 
 /// A native tick handler (`php_add_tick_function`); receives N of
 /// `declare(ticks=N)`.

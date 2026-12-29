@@ -263,7 +263,7 @@ pub(crate) fn run_frameless<R>(
         // `zend_bailout()`); after a bailout during the shutdown
         // destructors PHP marks every object destructed, so values the
         // callbacks released meanwhile never run their destructors.
-        drop(php_vm::object::take_pending_destructors());
+        php_vm::object::discard_pending_destructors();
         php_vm::object::set_destructors_enabled(false);
     }
     if r.is_ok() {

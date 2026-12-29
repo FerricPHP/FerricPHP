@@ -648,6 +648,7 @@ impl Vm {
         // entered, a write walk's variable, a resolved callable argument.
         self.tape_throw = None;
         self.bailouts = 0;
+        self.unclean_shutdown = false;
         self.including = None;
         self.trampoline_entry = None;
         self.checked_callable = None;

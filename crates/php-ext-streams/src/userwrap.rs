@@ -122,10 +122,11 @@ impl UserWrapperClass for WrapperClass {
 }
 
 /// Calls `method` on `obj` with library arguments, converting by-ref
-/// arguments (`by_ref[i]`) back. Shared with user filters.
+/// arguments (`by_ref[i]`) back. Shared with user filters. While a throw
+/// unwinds the stack the method is not called ([`Vm::is_unwinding`]).
 pub fn call_method(obj: &Obj, method: &str, args: &mut [SValue], by_ref: &[usize]) -> UserCall {
     bridge::with_vm(|vm| {
-        if bridge::has_pending() {
+        if bridge::has_pending() || vm.is_unwinding() {
             return UserCall::Threw;
         }
         if !method_exists(vm, obj, method) {

@@ -34,6 +34,7 @@
 //! same refcount — as php-src's one `zend_object *` per handle does.
 
 use crate::class::{cflags, Class};
+use crate::vm::{Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, ObjWeak, PhpObject, Value, ZArray, ZStr};
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell, UnsafeCell};
@@ -1167,7 +1168,7 @@ pub(crate) fn clear_inline_native(d: &ObjectData, release: &mut dyn FnMut()) {
 
 thread_local! {
     static STORE: RefCell<ObjectStore> = RefCell::new(ObjectStore::default());
-    static PENDING: RefCell<Vec<Obj>> = const { RefCell::new(Vec::new()) };
+    static PENDING: RefCell<Vec<Due>> = const { RefCell::new(Vec::new()) };
     static HAS_PENDING: Cell<bool> = const { Cell::new(false) };
     /// Bumped whenever an object is queued on [`PENDING`]: lets
     /// `ObjectData::drop` see whether releasing its contents queued
@@ -1183,6 +1184,18 @@ thread_local! {
     /// releasing its old value runs destructors (see
     /// [`begin_stale_count`]); one entry per pending unset.
     static STALE_COUNTS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The close of a released resource that runs PHP code.
+pub type ReleasedClose = Box<dyn FnOnce(&mut Vm) -> VmResult<()>>;
+
+/// What a release left for the next safe point: PHP code that php-src runs
+/// inside the release. Queued in the order of the releases.
+pub(crate) enum Due {
+    /// The `__destruct` of an object whose last handle went.
+    Destructor(Obj),
+    /// The close of a resource whose last handle went.
+    Close(ReleasedClose),
 }
 
 /// Smallest [`PROP_ORDERS`] size that triggers pruning.
@@ -1633,11 +1646,25 @@ fn queue_destructor(d: &ObjectData, this: &Obj) {
     // without its destructor, as before.
     let _ = PENDING.try_with(|p| {
         if let Ok(mut p) = p.try_borrow_mut() {
-            p.push(this.clone());
+            p.push(Due::Destructor(this.clone()));
             HAS_PENDING.with(|h| h.set(true));
             // The executor runs the queue at its next safe point.
             crate::interrupt::raise_safe_point();
             PENDING_SEQ.with(|c| c.set(c.get().wrapping_add(1)));
+        }
+    });
+}
+
+/// Queues the close of a resource whose last handle went outside a native
+/// call, when closing it runs PHP code (a stream of a user wrapper, or one
+/// with a user filter): it takes its turn among the destructors.
+#[cold]
+pub fn queue_close(close: ReleasedClose) {
+    let _ = PENDING.try_with(|p| {
+        if let Ok(mut p) = p.try_borrow_mut() {
+            p.push(Due::Close(close));
+            HAS_PENDING.with(|h| h.set(true));
+            crate::interrupt::raise_safe_point();
         }
     });
 }
@@ -2658,7 +2685,7 @@ pub fn class_of(o: &Obj) -> &Rc<Class> {
     &data(o).class
 }
 
-/// Whether destructors are pending.
+/// Whether destructors (or closes, [`queue_close`]) are pending.
 pub fn has_pending_destructors() -> bool {
     HAS_PENDING.with(Cell::get)
 }
@@ -2668,7 +2695,14 @@ pub fn has_pending_destructors() -> bool {
 #[inline(never)]
 fn last_pending_handle() -> Option<u32> {
     PENDING
-        .try_with(|p| p.try_borrow().ok().and_then(|p| p.last().map(Obj::handle)))
+        .try_with(|p| {
+            p.try_borrow().ok().and_then(|p| {
+                p.iter().rev().find_map(|d| match d {
+                    Due::Destructor(o) => Some(o.handle()),
+                    Due::Close(_) => None,
+                })
+            })
+        })
         .ok()
         .flatten()
 }
@@ -2693,8 +2727,8 @@ pub fn release_deferred_handles(handle: u32) {
     });
 }
 
-/// Takes the objects whose destructors must run now.
-pub fn take_pending_destructors() -> Vec<Obj> {
+/// Takes the destructors and closes that must run now.
+pub(crate) fn take_pending_destructors() -> Vec<Due> {
     HAS_PENDING.with(|h| h.set(false));
     PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()))
 }
@@ -2703,7 +2737,7 @@ pub fn take_pending_destructors() -> Vec<Obj> {
 /// queue when nothing was queued meanwhile, so that the next destructor
 /// queued does not allocate a new one (an allocation and its growth per
 /// destructor when objects are freed one at a time).
-pub fn return_pending_buffer(buf: Vec<Obj>) {
+pub(crate) fn return_pending_buffer(buf: Vec<Due>) {
     if !buf.is_empty() || buf.capacity() == 0 || buf.capacity() > 256 {
         return;
     }
@@ -2714,6 +2748,22 @@ pub fn return_pending_buffer(buf: Vec<Obj>) {
             }
         }
     });
+}
+
+/// After a fatal error: the objects of `due` go without their destructors
+/// (`zend_objects_store_mark_destructed()`), the closes wait for the end of
+/// the request (`zend_close_rsrc_list()`).
+pub(crate) fn requeue_closes(due: impl Iterator<Item = Due>) {
+    for d in due {
+        if let Due::Close(close) = d {
+            queue_close(close);
+        }
+    }
+}
+
+/// [`requeue_closes`] of what is queued.
+pub fn discard_pending_destructors() {
+    requeue_closes(take_pending_destructors().into_iter());
 }
 
 /// Marks `o` weakly referenced ([`oflags::WEAKLY_REF`]).

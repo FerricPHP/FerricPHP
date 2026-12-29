@@ -5102,8 +5102,6 @@ pub struct Vm {
     pub tick_functions: Vec<Value>,
     /// Extension interrupt handlers (run when the interrupt flag is set).
     pub interrupt_handlers: Vec<crate::interrupt::InterruptFn>,
-    /// Handlers of deferred release work ([`crate::interrupt::request_release`]).
-    pub release_handlers: Vec<crate::interrupt::InterruptFn>,
     /// Extension tick handlers (`php_add_tick_function`).
     pub tick_hooks: Vec<crate::interrupt::TickFn>,
     /// `register_tick_function()` entries.
@@ -5176,9 +5174,14 @@ pub struct Vm {
     /// Unix timestamp in seconds when the current request started
     /// (`(time_t)sapi_get_request_time()`).
     pub request_time: i64,
+    /// See [`Vm::is_unwinding`].
+    pub(crate) unwinding: bool,
     /// Bailouts so far (fatal errors that end the script): a module's
     /// `RSHUTDOWN` that bails out ends the process (`zend_deactivate_modules`).
     pub bailouts: u32,
+    /// `CG(unclean_shutdown)`: a fatal error ended the script (an uncaught
+    /// exception alone doesn't count).
+    pub unclean_shutdown: bool,
     /// Request startup hooks of extensions (`RINIT`).
     pub startup_hooks: Vec<fn(&mut Vm)>,
     /// Set by a request startup hook that bails out (`zend_bailout()`
