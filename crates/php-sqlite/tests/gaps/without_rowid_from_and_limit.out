@@ -1,0 +1,38 @@
+UPDATE one SET v = src.v + one.v FROM src WHERE src.k = one.k
+  1 changed 
+  ["a",1,"x"] ["b",23,"y"] ["c",3,"z"] ["d",4,null]
+UPDATE two AS t SET v = s.v FROM src AS s WHERE t.k = s.k AND "the key" = 1 RETURNING k, v
+  2 changed ["B",21] ["a",10]
+  [2,2,"A"] [4,1,"c"] [10,1,"a"] [21,1,"B"]
+WITH s(k, n) AS (VALUES ('c', 'cc'), ('d', 'dd')) UPDATE one SET k = s.n FROM s WHERE s.k = one.k
+  2 changed 
+  ["a",1,"x"] ["b",23,"y"] ["cc",3,"z"] ["dd",4,null]
+UPDATE one SET w = 'x' FROM src WHERE one.k = src.k
+  Unable to execute statement: UNIQUE constraint failed: one.w
+  ["a",1,"x"] ["b",23,"y"] ["cc",3,"z"] ["dd",4,null]
+UPDATE OR REPLACE one SET w = 'x' FROM src WHERE one.k = src.k
+  1 changed 
+  ["b",23,"x"] ["cc",3,"z"] ["dd",4,null]
+UPDATE two SET v = -v ORDER BY v DESC LIMIT 2
+  2 changed 
+  [-21,1,"B"] [-10,1,"a"] [2,2,"A"] [4,1,"c"]
+DELETE FROM two WHERE v < 0 RETURNING k, v ORDER BY k, "the key" LIMIT 1 OFFSET 1
+  0 changed 
+  [-10,1,"a"] [2,2,"A"] [4,1,"c"]
+DELETE FROM one ORDER BY v DESC LIMIT 1
+  1 changed 
+  ["cc",3,"z"] ["dd",4,null]
+UPDATE "the other".three SET v = v || k ORDER BY k DESC LIMIT 1
+  1 changed 
+  [1,"a"] [2,"b"] [3,"c3"]
+DELETE FROM three LIMIT 1
+  1 changed 
+  [2,"b"] [3,"c3"]
+DELETE FROM three LIMIT 0
+  0 changed 
+  [2,"b"] [3,"c3"]
+SELECT count(*) FROM two
+  1 changed [2]
+  [2,2,"A"] [4,1,"c"]
+PRAGMA integrity_check
+  1 changed ["ok"]

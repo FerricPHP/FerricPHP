@@ -107,6 +107,8 @@ gaps! {
     without_rowid_replace,
     #[ignore = "needs the patched engine"]
     without_rowid_transactions,
+    #[ignore = "needs the patched engine"]
+    without_rowid_from_and_limit,
     full_text_search_3_4,
     fts_of_sqlite,
     module_in_capitals,
