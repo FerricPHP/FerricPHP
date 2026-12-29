@@ -1,0 +1,23 @@
+select id, name, mail from users order by id
+  [1, "Bob", "bob@x"]
+  [2, "Ann", null]
+  [3, "Ann", "ann@x"]
+select id from users where mail = 'bob@x'
+  [1]
+select id, mail from users where name = 'Ann' order by id
+  [2, null]
+  [3, "ann@x"]
+select name from users where id = 3
+  ["Ann"]
+select name, tbl_name from sqlite_schema where type = 'index' order by name
+  ["plain_b", "plain"]
+  ["sqlite_autoindex_users_1", "users"]
+  ["sqlite_autoindex_users_2", "users"]
+insert into plain values(5, 6)
+select a from plain where b = 6
+  [5]
+select u.name, p.a from plain p join users u on u.id = p.a order by 2
+  ["Bob", 1]
+  ["Ann", 3]
+pragma integrity_check
+  ["ok"]

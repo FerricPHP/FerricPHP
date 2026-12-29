@@ -1,0 +1,58 @@
+update cells set line = line + 1, value = case when line = 20 and col = 3 then abs(-9223372036854775807 - 1) else value end
+  SQLSTATE[HY000]: General error: 1 integer overflow
+select count(*), sum(line), sum(col), sum(length(value)) from cells
+  [240, 3480, 840, 25762]
+update cells set line = case line when 25 then null else line + 100 end
+  SQLSTATE[23000]: Integrity constraint violation: 19 NOT NULL constraint failed: cells.line
+select count(*), sum(line), sum(col), sum(length(value)) from cells
+  [240, 3480, 840, 25762]
+update cells set line = case line when 25 then 7 else line + 100 end, sheet = 'A', col = col % 3
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: cells.sheet, cells.line, cells.col
+select count(*), sum(line), sum(col), sum(length(value)) from cells
+  [240, 3480, 840, 25762]
+update or fail prices set cents = cents - 100
+  SQLSTATE[23000]: Integrity constraint violation: 19 CHECK constraint failed: cents >= 0
+select * from prices
+  ["tea", "a-1", 150]
+  ["milk", "a-2", 20]
+  ["salt", "b-1", 80]
+update or fail prices set sku = 'b-2' where sku > 'a-1'
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: prices.sku
+select * from prices
+  ["tea", "a-1", 150]
+  ["salt", "b-1", 80]
+  ["milk", "b-2", 20]
+begin
+update cells set line = line + 1000
+select count(*), sum(line), sum(col), sum(length(value)) from cells
+  [240, 243480, 840, 25762]
+delete from cells where sheet = 'B'
+savepoint s
+update cells set col = col * 2, line = -line
+select count(*), sum(line), sum(col), sum(length(value)) from cells
+  [160, -162320, 1120, 17455]
+rollback to s
+select count(*), sum(line), sum(col), sum(length(value)) from cells
+  [160, 162320, 560, 17455]
+release s
+insert into cells select * from cells
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: cells.sheet, cells.line, cells.col
+rollback
+select count(*), sum(line), sum(col), sum(length(value)) from cells
+  [240, 3480, 840, 25762]
+begin
+delete from cells where line % 2
+update or rollback cells set line = 1, col = 1
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: cells.sheet, cells.line, cells.col
+commit
+  SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active
+select count(*), sum(line), sum(col), sum(length(value)) from cells
+  [240, 3480, 840, 25762]
+begin
+update cells set line = line + 1 where col < 5
+delete from cells where sheet = 'c'
+commit
+select count(*), sum(line), sum(col), sum(length(value)) from cells
+  [160, 2340, 560, 17028]
+pragma integrity_check
+  ["ok"]

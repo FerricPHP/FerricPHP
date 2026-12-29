@@ -95,6 +95,18 @@ gaps! {
     update_delete_limit,
     without_rowid_unique,
     without_rowid_foreign_keys,
+    #[ignore = "needs the patched engine"]
+    without_rowid_types,
+    #[ignore = "needs the patched engine"]
+    without_rowid_with_unique,
+    #[ignore = "needs the patched engine"]
+    without_rowid_delete,
+    #[ignore = "needs the patched engine"]
+    without_rowid_update,
+    #[ignore = "needs the patched engine"]
+    without_rowid_replace,
+    #[ignore = "needs the patched engine"]
+    without_rowid_transactions,
     full_text_search_3_4,
     fts_of_sqlite,
     module_in_capitals,

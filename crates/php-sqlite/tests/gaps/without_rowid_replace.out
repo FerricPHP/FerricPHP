@@ -1,0 +1,44 @@
+replace into notes values('new', 7, 1), ('other', 8, 2)
+insert or replace into notes(id, note) values(1, 'first')
+select * from notes
+  ["first", 1, null]
+  [null, 3, null]
+  ["new", 7, 1.0]
+  ["other", 8, 2.0]
+insert into notes values('again', 7, 9)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: notes.id
+insert or ignore into notes values('again', 7, 9)
+insert into notes(id, note, stars) values(7, 'seven', 10), (9, 'nine', 1) on conflict(id) do update set stars = stars + excluded.stars, note = excluded.note
+insert into notes(id, note) values(7, 'no') on conflict do nothing
+insert into notes(id) values(8) on conflict(id) do update set id = id + 10 returning id, note
+  [18, "other"]
+insert into notes(id) values(9) on conflict(id) do update set id = 7
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: notes.id
+select * from notes
+  ["first", 1, null]
+  [null, 3, null]
+  ["seven", 7, 11.0]
+  ["nine", 9, 1.0]
+  ["other", 18, 2.0]
+insert into cells values('mine', 'a', 0, 0) on conflict(col, line, sheet) do update set value = 'yours' where col = 0
+insert into cells values('mine', 'a', 0, 0) on conflict(sheet, line) do nothing
+  SQLSTATE[HY000]: General error: 1 ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint
+replace into cells select 'r', sheet, col, line from cells where line = 3
+select sheet, line, col, value from cells where line = 0 and col = 0 or line = 3 and sheet = 'B'
+  ["A", 0, 0, "yours"]
+select count(*), sum(length(value)) from cells
+  [240, 25014]
+insert into last values(3, 'a'), (4, 'c')
+select * from last
+  [3, "a"]
+  [2, "b"]
+  [4, "c"]
+replace into prices values('tea', 'a-1', -1)
+  SQLSTATE[23000]: Integrity constraint violation: 19 CHECK constraint failed: cents >= 0
+replace into prices values('tee', 'a-1', 260)
+select * from prices
+  ["tee", "a-1", 260]
+  ["milk", "a-2", 120]
+  ["salt", "b-1", 80]
+pragma integrity_check
+  ["ok"]

@@ -1,0 +1,46 @@
+select note, typeof(note), id, typeof(id), stars, typeof(stars) from notes order by id
+  ["one", "text", 1, "integer", 1.0, "real"]
+  [null, "null", 3, "integer", null, "null"]
+  ["007", "text", 7, "integer", 2.5, "real"]
+insert into notes values('009', '12', '3'), (9, 13.0, 4), ('x', 14, '2.50')
+select note, typeof(note), id, typeof(id), stars, typeof(stars) from notes order by id
+  ["one", "text", 1, "integer", 1.0, "real"]
+  [null, "null", 3, "integer", null, "null"]
+  ["007", "text", 7, "integer", 2.5, "real"]
+  ["009", "text", 12, "integer", 3.0, "real"]
+  ["9", "text", 13, "integer", 4.0, "real"]
+  ["x", "text", 14, "integer", 2.5, "real"]
+insert into cells values('007', 'Z', '1', '2'), (8, 'z', 2.0, 2)
+select value, typeof(value), sheet, typeof(col), typeof(line) from cells where sheet = 'z' order by col
+  ["007", "text", "Z", "integer", "integer"]
+  [8, "integer", "z", "integer", "integer"]
+insert into prices values('oil', 'c-1', '99')
+insert into prices values('oil', 'c-2', 'much')
+  SQLSTATE[23000]: Integrity constraint violation: 19 cannot store TEXT value in INTEGER column prices.cents
+insert into prices values('oil', 5, 5)
+select label, sku, typeof(sku), cents, typeof(cents) from prices order by sku
+  ["oil", "5", "text", 5, "integer"]
+  ["tea", "a-1", "text", 250, "integer"]
+  ["milk", "a-2", "text", 120, "integer"]
+  ["salt", "b-1", "text", 80, "integer"]
+  ["oil", "c-1", "text", 99, "integer"]
+insert into sums(code, a) values(12, '34')
+select code, typeof(code), a, typeof(a), twice, half, typeof(half) from sums order by code
+  ["12", "text", 34, "integer", 68, 17.0, "real"]
+  ["x", "text", 5, "integer", 10, 2.5, "real"]
+  ["y", "text", 8, "integer", 16, 4.0, "real"]
+alter table notes add column more text default 5
+insert into notes(id, note) values(15, 1)
+select id, more, typeof(more) from notes order by id
+  [1, "5", "text"]
+  [3, "5", "text"]
+  [7, "5", "text"]
+  [12, "5", "text"]
+  [13, "5", "text"]
+  [14, "5", "text"]
+  [15, "5", "text"]
+pragma integrity_check
+  ["ok"]
+select note, typeof(note), id, typeof(id) from notes where id >= 20 order by id
+  ["0020", "text", 20, "integer"]
+  ["21", "text", 21, "integer"]
