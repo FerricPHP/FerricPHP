@@ -1,0 +1,105 @@
+Cannot assign null to property P::$i of type int
+null 0: [0=>NULL, 1=>NULL, 2=>NULL, 9=>NULL]
+null 1: [k=>NULL, new=>NULL, 7=>NULL]
+null 2: [0=>NULL]
+null 3: [a=>NULL]
+null 4: NULL
+null 5: NULL
+null 6: NULL
+null 7: NULL
+null 8: 0
+null 9: NULL
+Cannot assign false to property P::$t of type ?array
+false 0: [0=>false, 1=>false, 2=>false, 9=>false]
+false 1: [k=>false, new=>false, 7=>false]
+false 2: [0=>false]
+false 3: [a=>false]
+false 4: false
+false 5: false
+false 6: false
+false 7: NULL
+false 8: 0
+false 9: false
+Cannot assign true to property P::$t of type ?array
+true 0: [0=>true, 1=>true, 2=>true, 9=>true]
+true 1: [k=>true, new=>true, 7=>true]
+true 2: [0=>true]
+true 3: [a=>true]
+true 4: true
+true 5: true
+true 6: true
+true 7: NULL
+true 8: 1
+true 9: true
+Cannot assign int to property P::$t of type ?array
+int 0: [0=>5, 1=>5, 2=>5, 9=>5]
+int 1: [k=>5, new=>5, 7=>5]
+int 2: [0=>5]
+int 3: [a=>5]
+int 4: 5
+int 5: 5
+int 6: 5
+int 7: NULL
+int 8: 5
+int 9: 5
+Cannot assign float to property P::$t of type ?array
+float 0: [0=>2.0, 1=>2.0, 2=>2.0, 9=>2.0]
+float 1: [k=>2.0, new=>2.0, 7=>2.0]
+float 2: [0=>2.0]
+float 3: [a=>2.0]
+float 4: 2.0
+float 5: 2.0
+float 6: 2.0
+float 7: NULL
+float 8: 2
+float 9: 2.0
+Cannot assign string to property P::$t of type ?array
+Cannot assign string to property P::$i of type int
+string 0: [0=>'sss', 1=>'sss', 2=>'sss', 9=>'sss']
+string 1: [k=>'sss', new=>'sss', 7=>'sss']
+string 2: [0=>'sss']
+string 3: [a=>'sss']
+string 4: 'sss'
+string 5: 'sss'
+string 6: 'sss'
+string 7: NULL
+string 8: 0
+string 9: 'sss'
+Cannot assign array to property P::$i of type int
+array 0: [0=>array(0 1), 1=>array(0 1), 2=>array(0 1), 9=>array(0 1)]
+array 1: [k=>array(0 1), new=>array(0 1), 7=>array(0 1)]
+array 2: [0=>array(0 1)]
+array 3: [a=>array(0 1)]
+array 4: [0=>1, 1=>2]
+array 5: [0=>1, 1=>2]
+array 6: [0=>1, 1=>2]
+array 7: [0=>1, 1=>2]
+array 8: 0
+array 9: [0=>1, 1=>2]
+Cannot assign ArrayObject to property P::$t of type ?array
+Cannot assign ArrayObject to property P::$i of type int
+object 0: [0=>ArrayObject, 1=>ArrayObject, 2=>ArrayObject, 9=>ArrayObject]
+object 1: [k=>ArrayObject, new=>ArrayObject, 7=>ArrayObject]
+object 2: [0=>ArrayObject]
+object 3: [a=>ArrayObject]
+object 4: ArrayObject
+object 5: ArrayObject
+object 6: ArrayObject
+object 7: NULL
+object 8: 0
+object 9: ArrayObject
+[0=>1, 1=>2, 2=>array(0 1 2), 3=>'after'][0=>1, 1=>2, 2=>array(0 1 2)]
+[0=>array(0 1), 1=>2]
+[0=>array(0 1), 1=>'only here'][0=>1, 1=>2]
+[q=>array(0 1)][q=>array(0 1)]
+[0=>array(0)]
+[0=>NULL, k=>NULL]
+1 2 3 4 by reference by reference resultresult laterlater
+[0=>array(0 1), 1=>array(0 1), 2=>array(0 1)]
+~first second kept ~second end
+~inside 'gone'
+~inside [0=>1]
+Cannot assign array to reference held by property P::$i of type int
+Cannot assign array to reference held by property P::$s of type string
+int(12)
+string(1) "7"
