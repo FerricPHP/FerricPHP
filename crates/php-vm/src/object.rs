@@ -848,6 +848,10 @@ impl<const N: usize> PhpObject for ObjectBlock<N> {
         // SAFETY: the caller's, for this type.
         unsafe { release_plain(o) }
     }
+    unsafe fn possible_root(o: &Obj) {
+        // SAFETY: the caller's: an object of this VM's.
+        unsafe { crate::gc::possible_root_vm_obj(o) }
+    }
 }
 
 /// The free (see [`free_object`]), once the last handle is gone for good.
@@ -917,6 +921,10 @@ impl<const N: usize> PhpObject for TailBlock<N> {
     unsafe fn release(o: &Obj) {
         // SAFETY: the caller's, for this type.
         unsafe { release_tailed(o) }
+    }
+    unsafe fn possible_root(o: &Obj) {
+        // SAFETY: the caller's: an object of this VM's.
+        unsafe { crate::gc::possible_root_vm_obj(o) }
     }
 }
 
@@ -1039,6 +1047,10 @@ impl<T: 'static> PhpObject for NativeBlock<T> {
     #[inline]
     fn release_last(&self, this: &Obj) {
         self.data.release_last(this);
+    }
+    unsafe fn possible_root(o: &Obj) {
+        // SAFETY: the caller's: an object of this VM's.
+        unsafe { crate::gc::possible_root_vm_obj(o) }
     }
     unsafe fn release(o: &Obj) {
         // SAFETY: the caller's: the last handle of an object whose payload
@@ -1923,17 +1935,13 @@ fn free_contents(d: &mut ObjectData, slots: &mut [Value], flags: u32, tail: Opti
     // with a clone or a `get_object_vars()` result only loses a count
     // (`zend_object_dtor_dynamic_properties`' plain `GC_DELREF`), and
     // nothing in it becomes a possible root.
-    if let Some(table) = dynamic.as_ref().filter(|t| t.refcount() == 1) {
-        for val in table.values() {
-            crate::gc::possible_root(val);
-        }
-    }
+    drop(dynamic);
     // The native state (`free_obj` of the class: a closure's bound
     // variables, an `ArrayObject`'s storage).
     if let Some(state) = &internal {
         root_state(&**state, in_block);
     }
-    drop((dynamic, internal, stale));
+    drop((internal, stale));
 }
 
 /// The tail of `zend_objects_store_del`: the store slot of `handle` is

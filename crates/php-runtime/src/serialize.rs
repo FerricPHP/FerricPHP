@@ -259,7 +259,7 @@ impl Serializer {
                 let _guard = ObjGuard(o.addr());
                 match ctx.serialize_object(o)? {
                     SerializedObject::Object { class, props } => {
-                        self.table(b"O", Some(&class), &props, ctx)?;
+                        self.table(b"O", Some(&class), &crate::Lent::new(props), ctx)?;
                     }
                     SerializedObject::Enum { class, case } => {
                         self.out.extend_from_slice(

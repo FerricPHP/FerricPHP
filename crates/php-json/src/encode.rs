@@ -12,7 +12,7 @@ use crate::host::{GuardKey, JsonHost};
 use php_runtime::float::zend_gcvt;
 use php_runtime::numeric::{is_numeric_string, Number};
 use php_runtime::string::ZStrBuilder;
-use php_runtime::{KeyRef, Kind};
+use php_runtime::{KeyRef, Kind, Lent};
 use php_runtime::{Obj, RtResult, Value, ZArray};
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -445,11 +445,13 @@ impl<'h> Encoder<'h> {
                 };
             }
         }
-        let owned_table: Option<ZArray> = match (val.kind(), native) {
-            (_, Some((table, _))) => Some(table),
+        // Lent: php-src looks at the object's own table, and
+        // `zend_release_properties` takes a count from it.
+        let owned_table: Option<Lent<ZArray>> = match (val.kind(), native) {
+            (_, Some((table, _))) => Some(Lent::new(table)),
             (Kind::Array(_), _) => None,
             (Kind::Object(o), _) => match self.host.json_properties(o) {
-                Ok(t) => t,
+                Ok(t) => t.map(Lent::new),
                 Err(e) => {
                     self.host.json_unprotect(guard);
                     return Err(e);

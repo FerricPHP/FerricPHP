@@ -1,0 +1,43 @@
+array_pop, unused                  2 2 0
+array_splice                       2 2 0
+array_walk writes                  2 2 0
+settype                            2 2 0
+typed static property              2 2 0
+array_pop by call_user_func_array  3 2 0
+SplStack::pop                      3 2 0
+SplDoublyLinkedList, deleting      3 2 0
+SplMinHeap::extract                3 2 0
+SplMinHeap::next                   3 2 0
+SplPriorityQueue::extract          3 2 0
+SplFixedArray, written over        2 2 0
+SplFixedArray, unset               2 2 0
+SplObjectStorage, data             2 2 0
+SplObjectStorage::setInfo          3 2 0
+SplObjectStorage, unset            3 2 0
+ArrayObject, written over          2 2 0
+ArrayObject, unset                 2 2 0
+ArrayObject::exchangeArray         3 2 0
+ArrayObject over an object         2 2 0
+IteratorIterator::next             3 2 0
+CachingIterator::rewind            3 2 0
+CallbackFilterIterator             5 2 0
+foreach over a user iterator       3 2 0
+a yielded value                    3 2 0
+a value sent                       3 2 0
+WeakMap, written over              2 2 0
+WeakMap, unset                     2 2 0
+WeakMap, its key gone              2 2 0
+ReflectionProperty::setValue       3 2 0
+setStaticPropertyValue             3 2 0
+resetAsLazyGhost                   3 2 0
+a dynamic property, unset          2 2 0
+__set                              3 2 0
+a static variable                  3 2 0
+unserialize, unused                2 1 0
+unserialize, a key twice           3 1 0
+a stream context option            2 2 0
+SQLite3Stmt::clear                 3 2 0
+var_export                         1 0 0
+count of ArrayObject               1 0 0
+current of an object               2 0 0
+xml_parse_into_struct              3 4 0

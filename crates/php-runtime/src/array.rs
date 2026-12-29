@@ -9075,8 +9075,43 @@ pub trait ElementRelease {
     }
 }
 
-/// [`ElementRelease`] as dropping does it (`Drop` of the last handle of an
-/// array): no root buffering beyond what the handles' own releases do.
+/// [`ElementRelease`] of `zend_array_destroy`, which every last handle of an
+/// array comes to ([`free_array`]): `i_zval_ptr_dtor` of each element, so what
+/// others still hold becomes a possible root.
+///
+/// It runs wherever an array is dropped, also while the code that drops it has
+/// something borrowed, and when a request or a thread ends. That is safe
+/// because noting a root writes the root buffer and the mark of what is noted,
+/// and nothing else: no value is dropped by it and no PHP code runs. A
+/// collection that becomes due waits for the executor's next safe point. With
+/// recording off (a request's end, a fatal error), and once a thread's buffers
+/// are gone, it does nothing.
+#[derive(Debug)]
+pub struct EngineRelease;
+
+impl ElementRelease for EngineRelease {
+    const BUFFER_ARRAY_ROOTS: bool = true;
+
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the body of the destroy loop
+    fn release_object(o: crate::Obj) {
+        drop(o);
+    }
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the body of the destroy loop
+    fn release_shared_object(o: &crate::Obj) {
+        o.note_possible_root();
+    }
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the body of the destroy loop
+    fn release_reference(r: crate::PhpRef) {
+        drop(r);
+    }
+}
+
+/// [`ElementRelease`] without a root noted, for a copy of a table that
+/// php-src does not make ([`Lent`](crate::Lent)): whatever is in it is held
+/// by the original too.
 #[derive(Debug)]
 pub struct PlainRelease;
 
@@ -9091,6 +9126,9 @@ impl ElementRelease for PlainRelease {
     fn release_reference(r: crate::PhpRef) {
         drop(r);
     }
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the body of the destroy loop
+    fn release_shared_reference(_r: &crate::PhpRef) {}
 }
 
 impl ZArray {
@@ -9240,8 +9278,8 @@ unsafe fn ask_ahead(at: *mut u8, end: *mut u8, step: usize) {
 /// [`release_slot`] with the hook `H` inlined, in one loop for elements
 /// without keys to release and one for those with, the data block freed
 /// after either, then the `ArrBox` (`FREE_HASHTABLE`). Both release paths
-/// come here: [`ZArray::release_last_with`] with the engine's
-/// root-buffering hook, and `Drop` ([`free_array`]) with [`PlainRelease`].
+/// come here: `Drop` ([`free_array`]) with [`EngineRelease`], and
+/// [`ZArray::release_last_with`] with the hook it is given.
 #[inline(never)]
 fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
     // SAFETY: the last handle is gone; the block came from a `Box` of an
@@ -9336,8 +9374,8 @@ const AHEAD: usize = 16;
 /// How many arrays found after it an array's elements wait for.
 const ARRAYS_AHEAD: usize = 8;
 
-/// Releases values as dropping them does ([`PlainRelease`]), but in no
-/// particular order: for what a request leaves behind when nothing can
+/// Releases values, but in no particular order and without noting a possible
+/// root: for what a request leaves behind when nothing can
 /// watch any more (its destructors have run, its output is gone). php-src
 /// does not release that at all, it empties the heap (`zend_mm_shutdown`).
 ///
@@ -9642,12 +9680,12 @@ fn array_unwatch(b: *mut ArrBox) {
 
 /// `rc_dtor_func` of an array (`zend_array_destroy`) whose last handle is
 /// dropped: [`free_array_with`] with each counted element released as
-/// `i_zval_ptr_dtor` does ([`PlainRelease`]). Inline: the call is the
+/// `i_zval_ptr_dtor` does ([`EngineRelease`]). Inline: the call is the
 /// one to the out-of-line destroy itself.
 #[inline(always)]
 #[allow(clippy::inline_always)] // a direct call to the destroy
 fn free_array(p: NonNull<ArrBox>) {
-    free_array_with::<PlainRelease>(p);
+    free_array_with::<EngineRelease>(p);
 }
 
 impl Default for ZArray {
@@ -9923,6 +9961,8 @@ mod tests {
     thread_local! {
         /// The tags [`Recording`] was handed, in order.
         static SEEN: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// The objects noted as possible roots ([`LastNoted`]'s).
+        static ROOTS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
         /// The objects whose last handle went ([`LastNoted::release_last`]).
         static LAST: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -9980,6 +10020,50 @@ mod tests {
         fn release_last(&self, _this: &crate::Obj) {
             LAST.with(|s| s.borrow_mut().push(self.0));
         }
+        unsafe fn possible_root(o: &crate::Obj) {
+            ROOTS.with(|s| s.borrow_mut().push(o.handle()));
+        }
+    }
+
+    /// What an array or a reference held and others hold too is offered to
+    /// its type's collector when the last handle is dropped, in the order of
+    /// the elements, nested ones in turn; what only it held is not, nor
+    /// anything while other handles stay or by a `Lent` handle. An object
+    /// without a collector (`PhpObject::possible_root` is empty) is let go.
+    #[test]
+    fn a_last_handle_offers_what_stays_held() {
+        let roots = || ROOTS.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        let held: Vec<_> = (1..=3).map(|n| crate::Obj::new(LastNoted(n))).collect();
+        let shared = |i: usize| Value::Object(held[i].clone());
+        let nested = || {
+            ZArray::from_values([
+                shared(0),
+                Value::Array(ZArray::from_values([
+                    Value::Object(crate::Obj::new(LastNoted(9))),
+                    Value::Reference(crate::PhpRef::new(shared(1))),
+                ])),
+                Value::Object(crate::Obj::dummy("X")),
+                shared(2),
+            ])
+        };
+        let dummy = crate::Obj::dummy("X");
+        drop(ZArray::from_values([Value::Object(dummy.clone())]));
+        let a = nested();
+        let b = a.clone();
+        drop(a);
+        assert_eq!(roots(), [0_u32; 0]);
+        drop(b);
+        assert_eq!(roots(), [1, 2, 3]);
+        drop(crate::PhpRef::new(Value::Array(nested())));
+        assert_eq!(roots(), [1, 2, 3]);
+        // A copy the original outlives: nothing is said of what is in both.
+        let a = nested();
+        drop(crate::Lent::new(ZArray::from_table((*a).clone())));
+        assert_eq!(roots(), [0_u32; 0]);
+        drop(a);
+        assert_eq!(roots(), [1, 2, 3]);
+        assert!(held.iter().all(|o| o.refcount() == 1));
+        take_last();
     }
 
     /// A packed array of nested arrays whose last handles it holds: each

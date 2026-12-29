@@ -23,7 +23,7 @@ use php_runtime::{
     ops, ArrayKey, ErrorLevel, HashTable, IterId, Obj, PhpRef, PropertyPurpose, RtResult,
     RuntimeError, Value, ZArray, ZStr,
 };
-use php_runtime::{KeyOwned, KeyRef, Kind, Owned};
+use php_runtime::{KeyOwned, KeyRef, Kind, Lent, Owned};
 use std::rc::Rc;
 
 /// `ArrayObject::STD_PROP_LIST`.
@@ -176,15 +176,18 @@ fn with_ht<R>(
     }
 }
 
-/// A copy of the storage table (cheap, shares the table).
-fn table(host: &mut dyn SplHost, tgt: &Target) -> RtResult<ZArray> {
-    match tgt {
+/// A copy of the storage table (cheap, shares the table; an object's
+/// properties are put into one of their own, where php-src reads them where
+/// they are, `spl_array_get_hash_table`).
+fn table(host: &mut dyn SplHost, tgt: &Target) -> RtResult<Lent<ZArray>> {
+    let t = match tgt {
         Target::Own(st) => st.array(|a| match a.array.kind() {
             Kind::Array(z) => z.clone(),
             _ => ZArray::new(),
-        }),
-        Target::Props(o) => Ok(host.std_properties(o)),
-    }
+        })?,
+        Target::Props(o) => host.std_properties(o),
+    };
+    Ok(Lent::new(t))
 }
 
 /// `spl_array_skip_protected` on a position.
@@ -924,7 +927,7 @@ pub fn properties_for(
     match purpose {
         PropertyPurpose::ArrayCast | PropertyPurpose::VarExport | PropertyPurpose::Json => {
             let (tgt, _) = target(host, obj, st)?;
-            table(host, &tgt).map(Some)
+            table(host, &tgt).map(|t| Some(Lent::into_inner(t)))
         }
         _ => Ok(None),
     }
@@ -1055,7 +1058,7 @@ pub fn clone_into(
         let old_rc = state_of(host, old)?;
         let (tgt, _) = target(host, old, &old_rc)?;
         let t = table(host, &tgt)?;
-        Value::Array(ZArray::from_table((*t).clone()))
+        Value::Array(ZArray::from_table((**t).clone()))
     } else {
         new_flags |= USE_OTHER;
         Value::Object(old.clone())
@@ -1708,7 +1711,7 @@ pub(crate) fn call(
                 Args::none(func, args)?;
                 let (tgt, _) = target(host, this, &st)?;
                 let t = table(host, &tgt)?;
-                Ok(Value::Array(ZArray::from_table((*t).clone())))
+                Ok(Value::Array(ZArray::from_table((**t).clone())))
             }
             "count" => {
                 Args::none(func, args)?;
@@ -1811,7 +1814,7 @@ pub(crate) fn call(
                 }
                 let (tgt, _) = target(host, this, &st)?;
                 let old = table(host, &tgt)?;
-                let copy = Value::Array(ZArray::from_table((*old).clone()));
+                let copy = Value::Array(ZArray::from_table((**old).clone()));
                 set_array(host, func, this, &st, &array, args.first(), 0, true)?;
                 Ok(copy)
             }
@@ -1916,7 +1919,7 @@ fn sort_method(
 ) -> RtResult<Value> {
     let (tgt, _) = target(host, this, st)?;
     let t = table(host, &tgt)?;
-    let r = PhpRef::new(Value::Array(t));
+    let r = PhpRef::new(Value::Array(Lent::into_inner(t)));
     st.array(|s| s.apply_count += 1)?;
     let sent = std::iter::once(Value::Reference(r.clone()));
     host.enter_function(func, sent.chain(extra.clone()).collect());
@@ -1948,10 +1951,12 @@ fn sort_method(
     })();
     let res = host.leave_function(res);
     st.array(|s| s.apply_count -= 1)?;
-    if let Owned::Array(sorted) = r.get().into_owned() {
+    // `ZVAL_NULL(Z_REFVAL(params[0]))`: the table is no more the reference's.
+    if let Owned::Array(sorted) = r.replace(Value::Null).into_owned() {
+        let sorted = Lent::new(sorted);
         with_ht(host, &tgt, |ht| {
             // The iterators of `foreach` by reference stay with the table.
-            drop(ht.replace_contents((*sorted).clone()));
+            drop(ht.replace_contents((**sorted).clone()));
         })?;
     }
     res?;

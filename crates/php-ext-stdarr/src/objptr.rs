@@ -8,7 +8,7 @@
 //! the current property (or "past the end"), and re-applied to a fresh
 //! `(array)`-style property table on every call.
 
-use php_runtime::{ArrayKey, HashTable, Obj, Value};
+use php_runtime::{ArrayKey, HashTable, Lent, Obj, Value};
 use php_vm::ext::VmResult;
 use php_vm::Vm;
 use std::cell::RefCell;
@@ -70,8 +70,8 @@ pub enum Op {
 /// object is deprecated" deprecation) and remembers the new position.
 pub fn run(vm: &mut Vm, func: &str, obj: &Obj, op: Op) -> VmResult<Value> {
     vm.php_deprecated(&format!("Calling {func}() on an object is deprecated"))?;
-    let table = vm.handler_properties(obj)?.unwrap_or_default();
-    let mut ht: HashTable = (*table).clone();
+    let table = Lent::new(vm.handler_properties(obj)?.unwrap_or_default());
+    let mut ht: HashTable = (**table).clone();
     match load(obj) {
         None => ht.reset(),
         Some(Cursor::At(k)) => match ht.position_of(&k) {

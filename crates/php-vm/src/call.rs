@@ -1489,9 +1489,8 @@ impl Vm {
         // SAFETY: the caller's.
         unsafe {
             if (*p).ty() == php_runtime::value::ty::ARRAY {
-                crate::gc::release_array(std::ptr::read(p.cast::<php_runtime::ZArray>()));
+                std::ptr::drop_in_place(p.cast::<php_runtime::ZArray>());
             } else {
-                crate::gc::possible_root(&*p);
                 std::ptr::drop_in_place(p);
             }
         }
@@ -2634,9 +2633,6 @@ impl Vm {
                 };
             }
         }
-        if let Some(f) = self.frames.get(live) {
-            root_released_args(f.args());
-        }
         self.pop_frames_to(live + 1);
         Ok(match r {
             Err(Throw::Exception(old)) if native => self.interrupt_after_throw(old),
@@ -3552,9 +3548,6 @@ impl Vm {
                     (Err(old), _) => Err(old),
                 };
             }
-        }
-        if let Some(f) = self.frames.get(depth - 1) {
-            root_released_args(f.args());
         }
         self.pop_frames_to(depth);
         if let Some(t) = &ctor_this {
@@ -5482,25 +5475,6 @@ pub(crate) fn clone_value(v: &Value) -> Value {
         Value::Null
     } else {
         v.clone()
-    }
-}
-
-/// The arguments of a returning native call, about to be dropped
-/// (`zend_vm_stack_free_args`, `zval_ptr_dtor_nogc`): an array or a
-/// reference whose last handle they hold releases its contents
-/// (`zend_array_destroy`), buffering the objects still referenced
-/// elsewhere as possible roots; the arguments themselves are not buffered.
-#[inline]
-fn root_released_args(args: &[Value]) {
-    for v in args.iter().filter(|v| v.is_def()) {
-        let last = match v.kind() {
-            Kind::Array(a) => a.refcount() == 1,
-            Kind::Reference(r) => r.refcount() == 1,
-            _ => false,
-        };
-        if last {
-            crate::gc::possible_root(v);
-        }
     }
 }
 

@@ -5,7 +5,7 @@
 
 use php_runtime::serialize::SerializedObject;
 use php_runtime::{
-    ArrayKey, BinaryOp, CastTarget, ErrorLevel, HashTable, Obj, ObjectDump, PropertyPurpose,
+    ArrayKey, BinaryOp, CastTarget, ErrorLevel, HashTable, Lent, Obj, ObjectDump, PropertyPurpose,
     RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
 use php_runtime::{KeyRef, Kind};
@@ -216,6 +216,8 @@ pub fn std_properties(obj: &Obj) -> ZArray {
         for (k, v) in &fresh {
             ht.insert(k.clone(), v.clone());
         }
+        // (php-src has the one table, the object's.)
+        drop(Lent::new(fresh));
         remember(obj, &cached);
         return cached;
     }
@@ -438,7 +440,7 @@ fn is_default_order(cls: &Class, order: &[PropKey]) -> bool {
 /// Binds newly installed references before the raw property-table writeback.
 fn set_std_properties_checked(vm: &mut Vm, obj: &Obj, props: &ZArray) -> VmResult<()> {
     let mut target = obj.clone();
-    let current = build_properties(obj);
+    let current = Lent::new(build_properties(obj));
     let mut original = None;
     let mut prepared: Vec<(php_runtime::PhpRef, Value)> = Vec::new();
     for (key, value) in props {
