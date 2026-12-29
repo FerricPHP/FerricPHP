@@ -27,6 +27,20 @@ fn init_slot(_vm: &mut Vm, o: &Obj) -> VmResult<()> {
     Ok(())
 }
 
+/// `xmlwriter_object_dtor()`: the writer writes what it still holds and goes,
+/// while the request's streams are open and before a `__destruct`.
+fn destruct(vm: &mut Vm, o: &Obj) -> VmResult<()> {
+    let writer = object::internal::<WriterSlot, _>(o, |s| s.0.take()).flatten();
+    if writer.is_none() {
+        return Ok(());
+    }
+    let a = Args {
+        this: Some(o.clone()),
+        ..Args::default()
+    };
+    crate::libxml::run(vm, &a, move || drop(writer))
+}
+
 fn set_writer(o: &Obj, w: XmlWriter) {
     object::set_internal(o, WriterSlot(Some(Rc::new(w))));
 }
@@ -383,6 +397,8 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
         .flags(php_vm::ext::class_flags::NO_CLONE | php_vm::ext::class_flags::NOT_SERIALIZABLE)
         .hooks(ClassHooks {
             create: Some(init_slot),
+            destruct: Some(destruct),
+            destruct_first: true,
             ..Default::default()
         })
         .method("openUri(string $uri): bool", acc::PUBLIC, m_open_uri)

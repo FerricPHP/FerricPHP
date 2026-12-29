@@ -383,3 +383,40 @@ if ($end == 'fatal') eval('class K {}');
         }
     }
 }
+
+/// `xmlwriter_object_dtor()`: the writer goes before the object's
+/// `__destruct`, and at the end of the request with the destructors, when
+/// what it writes to is still open.
+#[test]
+fn xmlwriter_objects_write_when_they_are_destroyed() {
+    const CODE: &str = r#"<?php
+class W extends XMLWriter {
+    public $me;
+    function __destruct() {
+        try { $this->text('late'); } catch (Error $e) { echo '[', $e->getMessage(), "]\n"; }
+    }
+}
+function writer($class, $name) {
+    $w = new $class;
+    $w->openUri('php://output');
+    $w->startElement($name);
+    $w->text('x');
+    return $w;
+}
+function keep($w) { static $kept; $kept = $w; }
+$w = writer('W', 'released');
+unset($w);
+$w = writer('XMLWriter', 'global');
+keep(writer('XMLWriter', 'static'));
+$c = writer('W', 'cycle');
+$c->me = $c;
+unset($c);
+echo "end\n";
+"#;
+    assert_eq!(
+        run_script("writers.php", CODE, &[], &[]),
+        "<released>x[Invalid or uninitialized XMLWriter object]
+end
+<global>x<static>x<cycle>x[Invalid or uninitialized XMLWriter object]"
+    );
+}

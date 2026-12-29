@@ -499,20 +499,23 @@ impl Vm {
     /// Calls `__destruct` on an object.
     pub(crate) fn call_destructor(&mut self, o: &php_runtime::Obj) -> VmResult<()> {
         let cls = object::class_of(o).clone();
+        let hooks = cls.hooks.as_ref();
+        let hook = hooks.and_then(|h| h.destruct);
         let Some(m) = cls.magic.destruct.clone() else {
             // Native destructor hook without a `__destruct` method.
-            if let Some(f) = cls.hooks.as_ref().and_then(|h| h.destruct) {
-                return f(self, o);
-            }
-            return Ok(());
+            return hook.map_or(Ok(()), |f| f(self, o));
         };
+        let first = hooks.is_some_and(|h| h.destruct_first);
+        if let Some(f) = hook.filter(|_| first) {
+            f(self, o)?;
+        }
         if m.visibility() != crate::func::flags::PUBLIC && !self.destructor_accessible(&cls, &m)? {
             return Ok(());
         }
         self.call_method(o, &m, Vec::new())?;
         // A native destructor hook also runs after a user `__destruct`
         // (the internal free path of the native parent).
-        if let Some(f) = cls.hooks.as_ref().and_then(|h| h.destruct) {
+        if let Some(f) = hook.filter(|_| !first) {
             f(self, o)?;
         }
         Ok(())
