@@ -3,7 +3,7 @@
 //! Glue between the VM's calling convention (`VmResult`, `Throw`, `Args`)
 //! and php-stdarr's (`RtResult`, `RuntimeError`, closures).
 
-use php_runtime::{ArrayKey, PhpRef, RtResult, Value, ZStr};
+use php_runtime::{ArrayKey, Lent, PhpRef, RtResult, Value, ZStr};
 use php_runtime::{Kind, Owned};
 use php_stdarr::ArrayCallback;
 use php_vm::ext::{Args, VmResult};
@@ -139,8 +139,11 @@ fn needs_resolution(cb: &Value) -> bool {
 
 /// The reference bound to by-reference argument `n` (a fresh reference
 /// when the VM passed a plain value).
-pub fn by_ref(a: &Args, n: usize) -> PhpRef {
-    a.reference(n).unwrap_or_else(|| PhpRef::new(a.at(n)))
+///
+/// Lent by the call's arguments, as php-src's functions take it from there
+/// (`Z_PARAM_ARRAY_EX2`): that it is let go of makes no possible root.
+pub fn by_ref(a: &Args, n: usize) -> Lent<PhpRef> {
+    Lent::new(a.reference(n).unwrap_or_else(|| PhpRef::new(a.at(n))))
 }
 
 /// All arguments from position `from` on, dereferenced (the variadic

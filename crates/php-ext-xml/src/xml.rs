@@ -16,7 +16,7 @@ use php_libxml::xml::{
     error_string, HandlerKind, OptionValue, StructEntry, StructSink, StructValue, XmlError,
     XmlHandlers, XmlOption, XmlParser, ERROR_CONSTANTS, OPTION_CONSTANTS, XML_SAX_IMPL,
 };
-use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, Value, ZArray, ZStr};
+use php_runtime::{ArrayKey, HashTable, Lent, Obj, PhpRef, Value, ZArray, ZStr};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ClassHooks, ModuleBuilder, VmResult};
 use php_vm::{object, Throw, Vm};
 
@@ -324,10 +324,11 @@ fn entry_value(entry: StructEntry) -> Value {
     Value::Array(out)
 }
 
-/// [`StructSink`] over the `$values` / `$index` references.
+/// [`StructSink`] over the `$values` / `$index` references, which the
+/// parser's state holds meanwhile.
 struct RefSink {
-    data: PhpRef,
-    info: Option<PhpRef>,
+    data: Lent<PhpRef>,
+    info: Option<Lent<PhpRef>>,
     budget: Rc<Budget>,
 }
 
@@ -527,8 +528,8 @@ fn run_parse(
 ) -> VmResult<Result<i64, XmlError>> {
     let budget = Rc::new(Budget::new(vm, string_cost(data_len)));
     let mut sink = st.data.borrow().clone().map(|data| RefSink {
-        data,
-        info: st.info.borrow().clone(),
+        data: Lent::new(data),
+        info: st.info.borrow().clone().map(Lent::new),
         budget: Rc::clone(&budget),
     });
     let mut h = VmHandlers {
@@ -1169,8 +1170,8 @@ mod tests {
         let data = PhpRef::new(Value::Array(ZArray::new()));
         let info = PhpRef::new(Value::Array(ZArray::new()));
         let mut sink = RefSink {
-            data: data.clone(),
-            info: Some(info.clone()),
+            data: Lent::new(data.clone()),
+            info: Some(Lent::new(info.clone())),
             budget: Rc::new(Budget {
                 limit: None,
                 used: std::cell::Cell::new(0),

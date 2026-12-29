@@ -930,3 +930,66 @@ fn the_handle_index_grows_past_the_handle_asked_for() {
     );
     assert_eq!(b.by_handle.iter().filter(|&&e| e != 0).count(), 3);
 }
+
+/// Values that native code holds until the thread ends (a `thread_local!` of
+/// an extension) may be released when this thread's root buffers are gone:
+/// their last handles note nothing then.
+#[test]
+fn last_handles_released_after_the_root_buffers() {
+    use php_runtime::{PhpRef, Value, ZArray};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static AFTER_THE_BUFFERS: AtomicU32 = AtomicU32::new(0);
+
+    struct Kept(RefCell<Vec<Value>>);
+
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            if super::STATE.try_with(|_| ()).is_err() {
+                AFTER_THE_BUFFERS.fetch_add(1, Ordering::Relaxed);
+            }
+            let values = std::mem::take(&mut *self.0.borrow_mut());
+            // In order: the array and the reference go while the objects
+            // they hold are still held here.
+            values.into_iter().for_each(drop);
+        }
+    }
+
+    thread_local! {
+        static KEPT: Kept = const { Kept(RefCell::new(Vec::new())) };
+    }
+
+    let keep = |with_vm: bool| {
+        // First of all, so that it goes last: the thread's locals are
+        // destroyed in the reverse order of their first use.
+        KEPT.with(|_| ());
+        let vm = Vm::new(&VmOptions::default(), Box::new(std::io::sink()));
+        let class = vm.find_class(b"stdClass").expect("stdClass");
+        let new = || Value::Object(crate::object::new_object(class.clone(), Vec::new()));
+        let (a, b) = (new(), new());
+        let list = || Value::Array(ZArray::from_values([a.clone(), b.clone()]));
+        let in_list = PhpRef::new(list());
+        let values = vec![
+            list(),
+            Value::Reference(PhpRef::new(list())),
+            Value::Array(ZArray::from_values([
+                Value::Reference(in_list.clone()),
+                list(),
+            ])),
+            Value::Reference(in_list),
+            a.clone(),
+            b.clone(),
+        ];
+        KEPT.with(|k| k.0.borrow_mut().extend(values));
+        // The buffers are in use before the thread ends.
+        drop(list());
+        assert!(super::with_state(|s| s.roots.num_roots).is_some_and(|n| n > 0));
+        if with_vm {
+            std::mem::forget(vm);
+        }
+    };
+    for with_vm in [false, true] {
+        std::thread::spawn(move || keep(with_vm)).join().unwrap();
+    }
+    assert_eq!(AFTER_THE_BUFFERS.load(Ordering::Relaxed), 2);
+}

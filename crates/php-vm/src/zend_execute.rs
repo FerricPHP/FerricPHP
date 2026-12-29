@@ -6321,7 +6321,7 @@ unsafe fn zend_fe_free_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const
             let a = ptr::read(var.cast::<php_runtime::ZArray>());
             debug_assert_eq!(a.refcount(), 1);
             var.cast::<u8>().add(8).cast::<u32>().write(0);
-            crate::gc::release_array(a);
+            drop(a);
             poll_destructors(vm)?;
             return next(opline);
         }
@@ -16537,13 +16537,10 @@ fn zval_ptr_dtor(v: Value) {
                 drop(o);
             }
         }
+        // (Its own release notes it.)
         ty::REFERENCE => {
             if let php_runtime::Owned::Reference(r) = v.into_owned() {
-                if r.refcount() == 1 {
-                    crate::gc::release_last_ref(r);
-                } else {
-                    drop(r);
-                }
+                drop(r);
             }
         }
         // `IS_STRING`, `IS_RESOURCE`: not collectable, never a GC root.
@@ -16588,13 +16585,7 @@ fn zval_ptr_dtor_nogc_counted(v: Value) {
     match v.ty() {
         ty::ARRAY => {
             if let php_runtime::Owned::Array(a) = v.into_owned() {
-                crate::gc::release_array(a);
-            }
-        }
-        ty::REFERENCE => {
-            // (Its count is 1, as tested above.)
-            if let php_runtime::Owned::Reference(r) = v.into_owned() {
-                crate::gc::release_last_ref(r);
+                drop(a);
             }
         }
         _ => drop(v),

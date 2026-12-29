@@ -314,8 +314,12 @@ pub(crate) unsafe fn drop_raw(p: *mut u8) {
                 // `gc_check_possible_root` of a reference that is not
                 // buffered yet (its `GC_INFO`, the word after the count),
                 // out of line so that every inline release stays the
-                // decrement. Arrays and objects are buffered by the
-                // engine's release sites (`php_vm::gc`), not by the release.
+                // decrement. Arrays and objects others hold are buffered by
+                // the engine's release sites (`php_vm::gc`), not by the
+                // release: php-src has two of them, `zval_ptr_dtor` and
+                // `zval_ptr_dtor_nogc`, and native code drops handles
+                // php-src never had. (What a last handle held is noted
+                // whoever drops it: `rc_dtor_func` is one function.)
                 if *p.add(TYPE_OFFSET) == ty::REFERENCE {
                     // SAFETY: the value word is a live `PhpRef`.
                     let r = &*p.cast::<PhpRef>();
@@ -1632,6 +1636,20 @@ impl Value {
         unsafe { drop_raw((&raw mut v).cast::<u8>()) }
     }
 
+    /// `gc_check_possible_root` of a value about to be released: an array or
+    /// object that others hold too becomes a possible root. (A last handle
+    /// needs nothing: what goes with it notes what it held.)
+    #[inline]
+    pub(crate) fn note_if_shared(&self) {
+        match self.kind() {
+            Kind::Object(o) if o.refcount() > 1 => o.note_possible_root(),
+            Kind::Array(a) if a.refcount() > 1 && a.gc_root_mark() == 0 => {
+                crate::ref_roots::array_released(a);
+            }
+            _ => {}
+        }
+    }
+
     /// [`release`](Self::release) of a slot that may be empty (`IS_UNDEF`
     /// is not counted): the same one test, as `None` has a tag that is not
     /// a handle tag.
@@ -2200,6 +2218,21 @@ pub trait PhpObject: Any {
         // SAFETY: the caller's.
         unsafe { Obj::release_by_steps(o) }
     }
+    /// `gc_check_possible_root` of an object that stays held while one handle
+    /// of it goes, `o` or the one it was read from: it may be garbage from now
+    /// on. Nothing here: only the VM's objects have a collector.
+    ///
+    /// Called inside any release, whatever the code that releases something
+    /// is in the middle of: an implementation writes the root down and no
+    /// more. It drops no value, runs no PHP code and starts no collection.
+    ///
+    /// # Safety
+    /// `o` is a live object whose payload is a `Self`.
+    unsafe fn possible_root(_o: &Obj)
+    where
+        Self: Sized,
+    {
+    }
 }
 
 /// The block an [`Obj`] points to: a 16-byte header, then the object.
@@ -2233,6 +2266,8 @@ struct ObjMeta {
     align: usize,
     /// The payload's [`PhpObject::release`].
     release: unsafe fn(&Obj),
+    /// The payload's [`PhpObject::possible_root`].
+    possible_root: unsafe fn(&Obj),
 }
 
 /// The [`ObjMeta`] of the blocks holding a `T` that
@@ -2250,6 +2285,7 @@ impl<T: PhpObject, F: 'static> MetaOf<T, F> {
         size: size_of::<ObjBox<T>>(),
         align: align_of::<ObjBox<T>>(),
         release: T::release,
+        possible_root: T::possible_root,
     };
 }
 
@@ -2272,6 +2308,7 @@ const EMPTY_META: ObjMeta = ObjMeta {
     size: size_of::<ObjHead>(),
     align: align_of::<ObjHead>(),
     release: Obj::release_by_steps,
+    possible_root: |_| {},
 };
 
 /// The offset of an object of type `T` inside its block: 16 for every type
@@ -2657,6 +2694,16 @@ impl Clone for Obj {
         debug_assert!(c.get() != u32::MAX, "object refcount overflow");
         c.set(c.get().wrapping_add(1));
         Obj(self.0)
+    }
+}
+
+impl Obj {
+    /// [`PhpObject::possible_root`]: the object is a possible root of a cycle
+    /// from now on.
+    #[inline]
+    pub(crate) fn note_possible_root(&self) {
+        // SAFETY: the block's `ObjMeta` is its payload type's.
+        unsafe { (self.head().meta.possible_root)(self) }
     }
 }
 

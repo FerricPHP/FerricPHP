@@ -105,12 +105,11 @@ impl<'a> GcVisitor<'a> {
 
     /// An owned reference handle.
     pub fn reference(&mut self, r: &PhpRef) {
-        match &mut self.graph {
-            Some(g) => {
-                let t = g.intern_ref(r);
-                g.link(t);
-            }
-            None => super::possible_root_ref(r),
+        // (Without a graph there is nothing to do: its own release notes
+        // it, or what it held.)
+        if let Some(g) = &mut self.graph {
+            let t = g.intern_ref(r);
+            g.link(t);
         }
     }
 

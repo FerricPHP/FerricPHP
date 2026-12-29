@@ -14,7 +14,7 @@ use crate::object::{state_of, SplObject};
 use crate::serial;
 use crate::util::{private_prop, this_obj, to_long, DimKind};
 use php_runtime::{ops, ArrayKey, HashTable, Obj, RtResult, RuntimeError, Value, ZArray, ZStr};
-use php_runtime::{Kind, Owned};
+use php_runtime::{Kind, Owned, Slot};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -201,6 +201,23 @@ fn make_entry(obj: &Obj, inf: Value) -> Value {
     Value::Array(ZArray::from_values([Value::Object(obj.clone()), inf]))
 }
 
+/// `spl_object_storage_attach_handle`: `inf` with the object `obj`, under
+/// `key`. An entry that is there stays, with its object: its old data is
+/// given back, to be released once the storage is not borrowed any more.
+fn put(s: &mut ObjectStorage, key: ArrayKey, obj: &Obj, inf: Value) -> Option<Value> {
+    if let Some(e) = s.storage.get_mut(&key) {
+        return replace_info(e, inf);
+    }
+    s.storage.insert(key, make_entry(obj, inf));
+    None
+}
+
+/// The data in the entry `e` replaced by `inf`; the old one.
+fn replace_info(e: &mut Slot, inf: Value) -> Option<Value> {
+    let old = e.as_array_mut()?.get_int_mut(1)?;
+    Some(old.replace(inf))
+}
+
 /// The data kept with the object `offset` in a storage whose keys are
 /// the objects' handles (no `getHash()` of a subclass; the caller has
 /// seen to that): `f` gets `None` for an object that is not there.
@@ -297,18 +314,7 @@ pub fn attach(
         ArrayKey::Int(i64::from(obj.handle()))
     };
     let inf = inf.unwrap_or_default();
-    let garbage = st.storage(|s| {
-        if let Some(existing) = s.storage.get_mut(&key) {
-            let old = existing.clone();
-            if let Some((o, _)) = entry(&old) {
-                existing.set(make_entry(&o, inf));
-            }
-            Some(old)
-        } else {
-            s.storage.insert(key, make_entry(obj, inf));
-            None
-        }
-    })?;
+    let garbage = st.storage(|s| put(s, key, obj, inf))?;
     drop(garbage);
     Ok(())
 }
@@ -471,11 +477,7 @@ pub(crate) fn call(
                 mutating_within_get_hash()?;
                 let garbage = st.storage(|s| {
                     let p = s.storage.valid_pos(s.pos);
-                    let slot = s.storage.at_mut(p)?;
-                    let old = slot.clone();
-                    let (o, _) = entry(&old)?;
-                    slot.set(make_entry(&o, inf));
-                    Some(old)
+                    replace_info(s.storage.at_mut(p)?, inf)
                 })?;
                 drop(garbage);
                 Ok(Value::Null)
@@ -959,7 +961,7 @@ pub fn write_dimension(
         ));
     }
     let key = ArrayKey::Int(i64::from(o.handle()));
-    let garbage = st.storage(|s| s.storage.insert(key, make_entry(&o, value)))?;
+    let garbage = st.storage(|s| put(s, key, &o, value))?;
     drop(garbage);
     Ok(())
 }

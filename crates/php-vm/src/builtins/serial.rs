@@ -27,7 +27,7 @@ use php_runtime::dump::unmangle_property_name;
 use php_runtime::float::zend_gcvt;
 use php_runtime::numeric::{handle_numeric_str, strtod};
 use php_runtime::serialize::{AllowedClasses, UnserializeOptions};
-use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, PropertyPurpose, Value, ZArray, ZStr};
+use php_runtime::{ArrayKey, HashTable, Lent, Obj, PhpRef, PropertyPurpose, Value, ZArray, ZStr};
 use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -606,7 +606,7 @@ impl Serializer<'_> {
             (cls.name.clone(), false)
         };
         put_class_header(&mut self.buf, name.as_bytes());
-        let t = serialize_table(vm, o)?;
+        let t = Lent::new(serialize_table(vm, o)?);
         let mut count = t.len();
         if count > 0 && incomplete {
             count -= 1;
@@ -616,7 +616,7 @@ impl Serializer<'_> {
 
     /// `php_var_serialize_get_sleep_props()`.
     fn sleep_props(vm: &mut Vm, o: &Obj, cls: &Rc<Class>, names: &ZArray) -> VmResult<HashTable> {
-        let props = serialize_table(vm, o)?;
+        let props = Lent::new(serialize_table(vm, o)?);
         let mut out = HashTable::new();
         for (_, nv) in names {
             let nv = nv.deref();

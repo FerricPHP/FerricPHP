@@ -40,6 +40,7 @@ pub mod error;
 pub mod fiber_local;
 pub mod float;
 pub mod hint;
+pub mod lent;
 pub mod message;
 pub mod numeric;
 pub mod ops;
@@ -57,6 +58,7 @@ pub use error::{
     BinaryOp, CastTarget, CollectingContext, Diagnostic, ErrorLevel, ObjectDump, ObjectKind,
     PropertyPurpose, PropertySlot, RtResult, RuntimeContext, RuntimeError,
 };
+pub use lent::Lent;
 pub use ops::{GuardKind, RecursionGuard};
 pub use plain::PlainObject;
 pub use string::{InternScope, ZStr};

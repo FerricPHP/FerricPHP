@@ -298,29 +298,6 @@ impl PhpRef {
         drop(old);
     }
 
-    /// The array in the reference, moved out, if this is the reference's
-    /// last handle, the reference the array's only holder, and no typed
-    /// property is bound to it: the reference is gone then, and out of the
-    /// root buffer (`GC_REMOVE_FROM_BUFFER`, which in C comes before the
-    /// array's elements are released). Otherwise the reference as it was.
-    #[inline]
-    pub fn into_own_array(self) -> Result<crate::ZArray, PhpRef> {
-        let own = self
-            .try_borrow()
-            .is_some_and(|v| matches!(v.kind(), Kind::Array(a) if a.refcount() == 1));
-        if !own {
-            return Err(self);
-        }
-        let r = std::mem::ManuallyDrop::new(self);
-        // SAFETY: a live reference's block; the handle is not dropped, but
-        // rebuilt where the value stayed inside.
-        match unsafe { into_inner(r.0.as_ptr().cast()) }.map(Value::into_owned) {
-            Some(Owned::Array(a)) => Ok(a),
-            Some(_) => unreachable!("the reference holds an array, as just tested"),
-            None => Err(std::mem::ManuallyDrop::into_inner(r)),
-        }
-    }
-
     /// Whether the reference is in the possible-root buffer (`GC_INFO`).
     #[inline(always)]
     #[must_use]
@@ -462,6 +439,19 @@ impl PhpRef {
             crate::ref_roots::released(self);
         }
     }
+
+    /// Drops a handle php-src does not have ([`Lent`](crate::Lent)): the
+    /// reference does not become a possible root by it.
+    #[inline]
+    pub(crate) fn release_unnoted(self) {
+        let this = std::mem::ManuallyDrop::new(self);
+        let c = &this.inner().count;
+        let n = c.get() - 1;
+        c.set(n);
+        if n == 0 {
+            free_ref(this.0);
+        }
+    }
 }
 
 impl Drop for PhpRef {
@@ -504,14 +494,20 @@ pub(crate) unsafe fn into_inner(block: *mut u32) -> Option<Value> {
     }
 }
 
-/// `rc_dtor_func` of a reference: out of line and cold, so that the
-/// inline release stays the decrement and the possible-root check.
+/// `rc_dtor_func` of a reference (`zend_reference_destroy`:
+/// `i_zval_ptr_dtor` of its value, then the block): out of line and cold, so
+/// that the inline release stays the decrement and the possible-root check.
 #[cold]
 #[inline(never)]
 fn free_ref(p: NonNull<RefBox>) {
     // SAFETY: the last handle is gone; a buffered reference leaves the
-    // buffer first, then the value is dropped, then the block.
+    // buffer first, then the value is dropped, then the block. (Noting a
+    // root drops nothing and runs nothing: `EngineRelease` says why that is
+    // safe wherever a reference is dropped.)
     unsafe {
+        // What others hold too is noted while it is still inside: a shared
+        // array takes the reference's place in the root buffer.
+        (*(*p.as_ptr()).value.get()).note_if_shared();
         leave_buffer(p.as_ptr());
         std::ptr::drop_in_place(p.as_ptr());
         alloc::dealloc(p.as_ptr().cast(), Layout::new::<RefBox>());

@@ -9,7 +9,7 @@ use crate::object;
 use crate::vm::{Throw, Vm, VmResult};
 use php_runtime::serialize::{EnumCaseLookup, SerializedObject};
 use php_runtime::{
-    ArrayKey, BinaryOp, CastTarget, ErrorLevel, HashTable, Obj, ObjectDump, ObjectKind,
+    ArrayKey, BinaryOp, CastTarget, ErrorLevel, HashTable, Lent, Obj, ObjectDump, ObjectKind,
     PropertyPurpose, PropertySlot, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
 use php_runtime::{KeyRef, Kind, Owned};
@@ -392,6 +392,22 @@ impl Vm {
     }
 }
 
+/// What a dump shows of the property table `t` made for `purpose`. Only the
+/// one for debugging is a table of its own in php-src
+/// (`zend_get_debug_info`), released as such; `var_export()` looks at the
+/// object's.
+fn dumped_properties(t: ZArray, purpose: PropertyPurpose) -> Vec<(ArrayKey, PropertySlot)> {
+    let t = Lent::new(t);
+    let shown = t
+        .iter()
+        .map(|(k, v)| (k.clone(), PropertySlot::Value(v.clone())))
+        .collect();
+    if purpose == PropertyPurpose::Debug {
+        drop(Lent::into_inner(t));
+    }
+    shown
+}
+
 impl RuntimeContext for Vm {
     fn diagnostic(&mut self, level: ErrorLevel, message: &str) -> RtResult<()> {
         let r = match self.origin_with_args(message) {
@@ -529,13 +545,9 @@ impl RuntimeContext for Vm {
         // Native `get_properties_for` / `get_debug_info` handlers.
         if let Some(f) = cls.hooks.as_ref().and_then(|h| h.properties_for) {
             if let Some(t) = f(self, obj, purpose).map_err(|t| self.to_rt(t))? {
-                let properties = t
-                    .iter()
-                    .map(|(k, v)| (k.clone(), PropertySlot::Value(v.clone())))
-                    .collect();
                 return Ok(ObjectDump {
                     kind,
-                    properties: Some(properties),
+                    properties: Some(dumped_properties(t, purpose)),
                 });
             }
         }
@@ -546,11 +558,7 @@ impl RuntimeContext for Vm {
             let props = self.props_for(obj, purpose).map_err(|t| self.to_rt(t))?;
             return Ok(ObjectDump {
                 kind,
-                properties: props.map(|t| {
-                    t.iter()
-                        .map(|(k, v)| (k.clone(), PropertySlot::Value(v.clone())))
-                        .collect()
-                }),
+                properties: props.map(|t| dumped_properties(t, purpose)),
             });
         }
         let include_uninit = matches!(purpose, PropertyPurpose::Debug);
@@ -755,9 +763,10 @@ impl Vm {
                 )),
             };
         }
-        let table = self
-            .props_for(obj, PropertyPurpose::Serialize)?
-            .unwrap_or_default();
+        let table = Lent::new(
+            self.props_for(obj, PropertyPurpose::Serialize)?
+                .unwrap_or_default(),
+        );
         if let Some(m) = cls.magic.sleep.clone() {
             let r =
                 php_runtime::serialize::serialize_locked(|| self.call_method(obj, &m, Vec::new()))?;
@@ -770,7 +779,7 @@ impl Vm {
                 let n = self.to_zstr(&n.deref())?;
                 // Find the property by plain or mangled name.
                 let mut found = None;
-                for (k, v) in &table {
+                for (k, v) in table.iter() {
                     if let KeyRef::Str(ks) = k.kind() {
                         let (_, un) = php_runtime::dump::unmangle_property_name(ks.as_bytes());
                         if un == n.as_bytes() {
@@ -798,7 +807,7 @@ impl Vm {
         }
         Ok(SerializedObject::Object {
             class: cls.name.clone(),
-            props: table,
+            props: Lent::into_inner(table),
         })
     }
 

@@ -692,9 +692,9 @@ thread_local! {
     /// Set when an automatic run is due; setting it also raises the
     /// executor's safe-point flag (`crate::interrupt::raise_safe_point`).
     static WANT_RUN: Cell<bool> = const { Cell::new(false) };
-    /// [`GcState::protected`], readable without borrowing the state: the
-    /// release of an unshared array tests it before walking its elements
-    /// (`zend_array_destroy` of every local array of a returning frame).
+    /// [`GcState::protected`], readable without borrowing the state: what is
+    /// released once a request is over holds many objects
+    /// ([`root_shared_obj_slow`]).
     /// Written with the state's field, by [`mirror_protected`].
     static PROTECTED: Cell<bool> = const { Cell::new(true) };
     /// The inside of this thread's [`STATE`] while [`with_state_quick`] may
@@ -867,27 +867,17 @@ pub fn add_root_provider(p: RootProvider) {
 /// [`RootProvider`], as are arrays: an array that stays held elsewhere is
 /// buffered unless its header mark says it is buffered already or
 /// immutable (`GC_MAY_LEAK`; [`php_runtime::ref_roots::array_released`]).
-/// Releasing the last handle of an array releases its elements
-/// (`zend_array_destroy`), which buffers those still held elsewhere.
-/// Cheap when the value is not an object or an unshared non-empty array:
-/// inline, the release of an object's last handle (the common case of an
-/// overwritten variable) is a count test, and that of a shared array
-/// already buffered a count test and a test of its mark.
+/// The last handle of an array or a reference needs nothing here: its
+/// release (`rc_dtor_func`) notes what it held, whoever drops it
+/// ([`php_runtime::array::EngineRelease`]).
+/// Cheap, inline: the release of a last handle (the common case of an
+/// overwritten variable) is a count test, and that of a shared array or
+/// object already buffered a count test and a test of its mark.
 #[inline]
 pub fn possible_root(v: &Value) {
     match v.kind() {
         Kind::Object(o) => root_obj(o),
-        // Releasing the last handle of a reference releases its value.
-        Kind::Reference(r) if r.refcount() == 1 => released_ref(r),
-        Kind::Array(a) => {
-            if a.refcount() == 1 {
-                if !a.is_empty() {
-                    released_array(a);
-                }
-            } else if a.gc_root_mark() == 0 {
-                php_runtime::ref_roots::array_released(a);
-            }
-        }
+        Kind::Array(a) => possible_root_array(a),
         _ => {}
     }
 }
@@ -949,58 +939,39 @@ fn root_unless_rooted(o: &Obj) {
     }
 }
 
-/// Single-pass `zend_array_destroy` hook for `ZArray::release_last_with`:
-/// buffers shared child arrays/objects and releases unshared nested arrays
-/// in the same walk that frees the table (replacing the two-pass
-/// `released_array` + `free_array_with::<PlainRelease>` path).
-struct EngineRelease;
-
-impl php_runtime::array::ElementRelease for EngineRelease {
-    const BUFFER_ARRAY_ROOTS: bool = true;
-
-    #[inline(always)]
-    fn release_object(o: Obj) {
-        possible_root_obj(&o);
-        drop(o);
-    }
-
-    #[inline(always)]
-    fn release_shared_object(o: &Obj) {
-        root_unless_rooted(o);
-    }
-
-    #[inline(always)]
-    fn release_reference(r: php_runtime::PhpRef) {
-        release_last_ref(r);
+/// [`PhpObject::possible_root`](php_runtime::PhpObject::possible_root) of the
+/// VM's objects: what php-runtime calls for an object held by an array or a
+/// reference whose last handle goes. The root buffer is written and nothing
+/// else ([`root_shared_obj`]); a run that is due by it waits for the next
+/// safe point ([`note_new_slot`]).
+///
+/// # Safety
+/// `o` is an object of the VM's, held by somebody else than the handle that
+/// goes.
+#[inline]
+pub(crate) unsafe fn possible_root_vm_obj(o: &Obj) {
+    // SAFETY: the caller's.
+    unsafe {
+        if crate::object::data_unchecked(o).flags.get() & oflags::GC_ROOTED == 0 {
+            root_shared_obj(o);
+        }
     }
 }
 
-/// Releases an array value (`zval_ptr_dtor`) in a single pass: buffers as a
-/// possible GC root when shared, or destroys with [`EngineRelease`] when this
-/// is the last handle.
+/// Releases an array value (`zval_ptr_dtor`): a possible root when others
+/// hold it, else destroyed (`zend_array_destroy`).
 #[inline]
 pub(crate) fn release_array(a: php_runtime::ZArray) {
-    if a.refcount() == 1 {
-        if is_protected() {
-            drop(a);
-        } else {
-            a.release_last_with::<EngineRelease>();
-        }
-    } else {
-        if a.gc_root_mark() == 0 && !a.is_empty() {
-            php_runtime::ref_roots::array_released(&a);
-        }
-        drop(a);
+    if a.refcount() > 1 && a.gc_root_mark() == 0 && !a.is_empty() {
+        php_runtime::ref_roots::array_released(&a);
     }
+    drop(a);
 }
 
 /// [`possible_root`] of an array handle.
+#[inline]
 pub(crate) fn possible_root_array(a: &php_runtime::ZArray) {
-    if a.refcount() == 1 {
-        if !a.is_empty() {
-            released_array(a);
-        }
-    } else if a.gc_root_mark() == 0 {
+    if a.refcount() > 1 && a.gc_root_mark() == 0 {
         php_runtime::ref_roots::array_released(a);
     }
 }
@@ -1019,81 +990,10 @@ pub fn implode_released(pieces: &php_runtime::ZArray) {
     }
 }
 
-/// [`possible_root`] of a reference handle.
-pub(crate) fn possible_root_ref(r: &php_runtime::PhpRef) {
-    if r.refcount() == 1 {
-        released_ref(r);
-    }
-}
-
 pub(crate) use traverse::{
     free_block_state, is_traversed, root_block_state, root_closure_state, root_frame,
     root_native_state, root_statics,
 };
-
-/// Releases the last handle of a reference (`rc_dtor_func` of a
-/// `zend_reference`: `i_zval_ptr_dtor` of its value, then the block). An
-/// array nobody else holds goes in the one walk of [`release_array`].
-#[inline(never)]
-pub(crate) fn release_last_ref(r: php_runtime::PhpRef) {
-    debug_assert_eq!(r.refcount(), 1);
-    match r.into_own_array() {
-        Ok(a) => release_array(a),
-        // (A shared array stays inside until the reference is freed: it
-        // takes the reference's place in the root buffer.)
-        Err(r) => {
-            released_ref(&r);
-            drop(r);
-        }
-    }
-}
-
-/// [`possible_root`] of the last handle of a reference: its value.
-#[inline(never)]
-fn released_ref(r: &php_runtime::PhpRef) {
-    if let Some(inner) = r.try_borrow() {
-        match inner.kind() {
-            Kind::Object(o) => root_obj(o),
-            // `zend_reference` freed: `i_zval_ptr_dtor` of its array, which
-            // releases the elements when nobody else holds it.
-            Kind::Array(a) => possible_root_array(a),
-            _ => {}
-        }
-    }
-}
-
-/// `zend_array_destroy` → `i_zval_ptr_dtor` on every element of an array
-/// whose last handle is being released: objects and arrays that stay
-/// referenced become possible roots; unshared nested arrays are released
-/// in turn.
-#[inline(never)]
-fn released_array(a: &php_runtime::ZArray) {
-    // One load: the state is borrowed only to buffer a root.
-    if is_protected() {
-        return;
-    }
-    // The unshared arrays found inside that are still to walk: none in a
-    // table of scalars and strings, for which nothing is allocated.
-    let mut pending: Vec<&php_runtime::ZArray> = Vec::new();
-    let mut arr = a;
-    loop {
-        // Only the elements that can be or hold a root: a table of scalars
-        // and strings costs a tag test an element.
-        arr.for_each_counted(|v| match v.kind() {
-            Kind::Array(inner) if inner.refcount() == 1 => {
-                if !inner.is_empty() {
-                    pending.push(inner);
-                }
-            }
-            Kind::Array(_) | Kind::Object(_) | Kind::Reference(_) => possible_root(v),
-            _ => {}
-        });
-        let Some(next) = pending.pop() else {
-            break;
-        };
-        arr = next;
-    }
-}
 
 /// Drops `v`, an extra handle of a reference that stays bound elsewhere
 /// (e.g. the unused result of `$a = &$b`), without buffering the
@@ -1210,6 +1110,9 @@ fn root_shared_obj_new(o: &Obj, d: &ObjectData) {
 #[cold]
 #[inline(never)]
 fn root_shared_obj_slow(o: &Obj, d: &ObjectData) {
+    if is_protected() {
+        return;
+    }
     with_state(|s| buffer_obj_data(s, o, d));
 }
 
