@@ -1144,6 +1144,26 @@ object_first(1); var_dump(gc_collect_cycles()); ids(4);
     );
 }
 
+/// Garbage that is no root is freed by its last holder or after the roots,
+/// also when the free phase buffers it in the slot of a root it has just
+/// freed (`$r2`'s, before the turn of the roots behind it).
+#[test]
+fn garbage_that_is_no_root_is_not_freed_with_the_roots() {
+    let out = run(r#"<?php
+class N { public $a; public $b; }
+function ids($n) { $k = []; for ($i = 0; $i < $n; $i++) { $k[] = $o = new N; echo " ", spl_object_id($o); } echo "\n"; }
+// $r1 is the last holder of $r2, which holds the object that $r4 holds too.
+function held_by_a_root() { $r1 = new N; $r2 = new N; $r3 = new N; $r4 = new N;
+  $r1->a = $r1; $r3->a = $r3; $r4->a = $r4; $r1->b = $r2; $r2->a = new N; $r4->b = $r2->a; }
+held_by_a_root(); echo gc_collect_cycles(), ":"; ids(5);
+// The object and $r3 hold each other: the one that is freed first frees the other.
+function in_a_cycle() { $r1 = new N; $r2 = new N; $r3 = new N;
+  $r1->a = $r1; $r1->b = $r2; $r2->a = new N; $r3->a = $r2->a; $r3->a->a = $r3; }
+in_a_cycle(); echo gc_collect_cycles(), ":"; ids(4);
+"#);
+    assert_eq!(out, "5: 4 5 3 1 2\n4: 3 5 2 1\n");
+}
+
 /// Entries whose map, key or value alone is garbage, and chains of them.
 #[test]
 fn weakmap_entries_across_live_and_garbage() {
