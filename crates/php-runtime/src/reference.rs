@@ -298,6 +298,29 @@ impl PhpRef {
         drop(old);
     }
 
+    /// The array in the reference, moved out, if this is the reference's
+    /// last handle, the reference the array's only holder, and no typed
+    /// property is bound to it: the reference is gone then, and out of the
+    /// root buffer (`GC_REMOVE_FROM_BUFFER`, which in C comes before the
+    /// array's elements are released). Otherwise the reference as it was.
+    #[inline]
+    pub fn into_own_array(self) -> Result<crate::ZArray, PhpRef> {
+        let own = self
+            .try_borrow()
+            .is_some_and(|v| matches!(v.kind(), Kind::Array(a) if a.refcount() == 1));
+        if !own {
+            return Err(self);
+        }
+        let r = std::mem::ManuallyDrop::new(self);
+        // SAFETY: a live reference's block; the handle is not dropped, but
+        // rebuilt where the value stayed inside.
+        match unsafe { into_inner(r.0.as_ptr().cast()) }.map(Value::into_owned) {
+            Some(Owned::Array(a)) => Ok(a),
+            Some(_) => unreachable!("the reference holds an array, as just tested"),
+            None => Err(std::mem::ManuallyDrop::into_inner(r)),
+        }
+    }
+
     /// Whether the reference is in the possible-root buffer (`GC_INFO`).
     #[inline(always)]
     #[must_use]

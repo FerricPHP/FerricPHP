@@ -16538,12 +16538,13 @@ fn zval_ptr_dtor(v: Value) {
             }
         }
         ty::REFERENCE => {
-            if let Some(r) = v.as_php_ref() {
+            if let php_runtime::Owned::Reference(r) = v.into_owned() {
                 if r.refcount() == 1 {
-                    crate::gc::possible_root_ref(r);
+                    crate::gc::release_last_ref(r);
+                } else {
+                    drop(r);
                 }
             }
-            drop(v);
         }
         // `IS_STRING`, `IS_RESOURCE`: not collectable, never a GC root.
         _ => drop(v),
@@ -16591,10 +16592,10 @@ fn zval_ptr_dtor_nogc_counted(v: Value) {
             }
         }
         ty::REFERENCE => {
-            if let Some(r) = v.as_php_ref() {
-                crate::gc::possible_root_ref(r);
+            // (Its count is 1, as tested above.)
+            if let php_runtime::Owned::Reference(r) = v.into_owned() {
+                crate::gc::release_last_ref(r);
             }
-            drop(v);
         }
         _ => drop(v),
     }
