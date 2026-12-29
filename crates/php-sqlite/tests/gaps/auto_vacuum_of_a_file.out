@@ -1,0 +1,18 @@
+pragma auto_vacuum
+  [1]
+insert into t values(100, 'x')
+pragma auto_vacuum
+  [1]
+delete from t where i > 4
+pragma auto_vacuum
+  [1]
+pragma freelist_count
+  [0]
+select i, length(b) from t
+  [1, 900]
+  [2, 900]
+  [3, 900]
+  [4, 900]
+pragma integrity_check
+  ["ok"]
+smaller

@@ -1,0 +1,107 @@
+create table t(a)
+insert into t values(1), (2)
+pragma user_version = 5
+attach 'other.db' as other
+create table other.u(a)
+insert into other.u values('other')
+vacuum into 'b.db'
+vacuum into 'b.db'
+  SQLSTATE[HY000]: General error: 1 output file already exists
+vacuum into 'empty'
+vacuum into 'it is no database'
+  SQLSTATE[HY000]: General error: 26 file is not a database
+vacuum into 'directory'
+  SQLSTATE[HY000]: General error: 14 unable to open database: directory
+vacuum main into 'c' || '.db'
+vacuum other into 'it''s.db'
+vacuum into 'file:d.db?mode=rwc'
+vacuum into "e.db"
+vacuum into 5 + 'x'
+  SQLSTATE[HY000]: General error: 1 non-text filename
+vacuum into null
+  SQLSTATE[HY000]: General error: 1 non-text filename
+vacuum into 'missing/x.db'
+  SQLSTATE[HY000]: General error: 14 unable to open database: missing/x.db
+vacuum into 'a.db'
+  SQLSTATE[HY000]: General error: 1 output file already exists
+vacuum into ''
+vacuum into ':memory:'
+bool(true)
+begin
+vacuum into 'h.db'
+  SQLSTATE[HY000]: General error: 1 cannot VACUUM from within a transaction
+rollback
+select count(*) from t
+  [2]
+select name from sqlite_master
+  ["t"]
+pragma user_version
+  [5]
+pragma integrity_check
+  ["ok"]
+select name from sqlite_master
+  ["t"]
+pragma user_version
+  [5]
+pragma integrity_check
+  ["ok"]
+select name from sqlite_master
+  ["t"]
+pragma user_version
+  [5]
+pragma integrity_check
+  ["ok"]
+select name from sqlite_master
+  ["u"]
+pragma user_version
+  [0]
+pragma integrity_check
+  ["ok"]
+select name from sqlite_master
+  ["t"]
+pragma user_version
+  [5]
+pragma integrity_check
+  ["ok"]
+select name from sqlite_master
+  ["t"]
+pragma user_version
+  [5]
+pragma integrity_check
+  ["ok"]
+select name from sqlite_master
+  ["t"]
+pragma user_version
+  [5]
+pragma integrity_check
+  ["ok"]
+a.db b.db c.db d.db directory e.db empty g.db it is no database it's.db other.db
+open_basedir
+create table t(a): 0
+vacuum into 'k0.db': 0
+vacuum into '../l0.db': 0
+vacuum into '../../m0.db': Warning: PDO::exec(): open_basedir restriction in effect. File(DIR/m0.db) is not within the allowed path(s): (DIR/allowed)
+SQLSTATE[HY000]: General error: 23 authorization denied
+vacuum into 'DIR/m0.db': Warning: PDO::exec(): open_basedir restriction in effect. File(DIR/m0.db) is not within the allowed path(s): (DIR/allowed)
+SQLSTATE[HY000]: General error: 23 authorization denied
+attach '../../m0.db' as m: Warning: PDO::exec(): open_basedir restriction in effect. File(DIR/m0.db) is not within the allowed path(s): (DIR/allowed)
+SQLSTATE[HY000]: General error: 23 not authorized
+attach 'n0.db' as n: 0
+create table n.t(a): 0
+create table t(a): true
+vacuum into 'k1.db': true
+vacuum into '../l1.db': true
+vacuum into '../../m1.db': Warning: SQLite3::exec(): open_basedir restriction in effect. File(../../m1.db) is not within the allowed path(s): (DIR/allowed)
+Warning: SQLite3::exec(): authorization denied
+false
+vacuum into 'DIR/m1.db': Warning: SQLite3::exec(): open_basedir restriction in effect. File(DIR/m1.db) is not within the allowed path(s): (DIR/allowed)
+Warning: SQLite3::exec(): authorization denied
+false
+attach '../../m1.db' as m: Warning: SQLite3::exec(): open_basedir restriction in effect. File(../../m1.db) is not within the allowed path(s): (DIR/allowed)
+Warning: SQLite3::exec(): not authorized
+false
+attach 'n1.db' as n: true
+create table n.t(a): true
+i.db j.db k0.db k1.db n0.db n1.db, in l0.db l1.db
+Warning: file_exists(): open_basedir restriction in effect. File(DIR/m0.db) is not within the allowed path(s): (DIR/allowed)
+bool(false)

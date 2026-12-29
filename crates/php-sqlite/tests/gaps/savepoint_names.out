@@ -1,0 +1,2275 @@
+== delete
+- 0
+savepoint a: [] true
+savepoint b: [] true
+rollback: [] false
+pragma foreign_keys = 1: [] false
+savepoint a: [] true
+release a: [] false
+savepoint b: [] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+release B: [] false
+[[0, 0, 3]] [[1]]
+- 1
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+begin immediate: [] true
+select 1: [[1]] true
+insert into t values(1): [] true
+select 1: [[1]] true
+select count(*) from t: [[1]] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+commit: []
+[[1, 0, 3]] [[0]]
+- 2
+insert into t values(1): [] false
+insert into temp.x values(1): [] false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint a: [] true
+savepoint A: [] true
+pragma foreign_keys = 1: [] true
+release a: [] true
+commit: []
+[[1, 1, 3]] [[0]]
+- 3
+savepoint A: [] true
+release a: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+savepoint a: [] true
+release a: [] false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+savepoint "b c": [] true
+commit: [] false
+[[0, 0, 3]] [[0]]
+- 4
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+savepoint A: [] true
+select count(*) from t: [[0]] true
+savepoint A: [] true
+select 1: [[1]] true
+pragma foreign_keys = 1: [] true
+insert into t values(2): [] true
+insert into temp.x values(1): [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+commit: []
+[[1, 1, 3]] [[0]]
+- 5
+savepoint A: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+commit: [] false
+create table if not exists u(a): [] false
+savepoint A: [] true
+rollback: [] false
+begin immediate: [] true
+commit: [] false
+insert into t values(1): [] false
+[[1, 0, 4]] [[0]]
+- 6
+savepoint A: [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+select count(*) from t: [[0]] true
+select 1: [[1]] true
+create table if not exists u(a): [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+release a: [] false
+begin immediate: [] true
+pragma foreign_keys = 1: [] true
+commit: []
+[[0, 0, 4]] [[0]]
+- 7
+pragma foreign_keys = 1: [] false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+savepoint b: [] true
+pragma foreign_keys = 1: [] true
+savepoint A: [] true
+savepoint A: [] true
+rollback to a: [] true
+commit: []
+[[0, 0, 3]] [[1]]
+- 8
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+savepoint b: [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert into t values(1): [] true
+pragma foreign_keys = 1: [] true
+insert into t values(1): [] true
+rollback transaction to b: [] true
+savepoint a: [] true
+commit: [] false
+[[0, 0, 3]] [[0]]
+- 9
+insert into t values(1): [] false
+begin immediate: [] true
+insert into t values(1): [] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+savepoint A: [] true
+rollback to a: [] true
+savepoint a: [] true
+commit: []
+[[2, 0, 3]] [[0]]
+- 10
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint a: [] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+insert into t values(2): [] false
+insert into temp.x values(1): [] false
+begin immediate: [] true
+insert into temp.x values(1): [] true
+commit: []
+[[1, 2, 3]] [[0]]
+- 11
+select count(*) from t: [[0]] false
+insert into t values(1): [] false
+savepoint "b c": [] true
+rollback to savepoint "b c": [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+select 1: [[1]] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+select 1: [[1]] false
+[[1, 0, 3]] [[0]]
+- 12
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+insert into temp.x values(1): [] false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+insert into temp.x values(1): [] false
+select count(*) from t: [[0]] false
+insert into t values(2): [] false
+pragma foreign_keys = 1: [] false
+[[1, 2, 3]] [[1]]
+- 13
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+begin immediate: [] true
+insert into t values(1): [] true
+savepoint a: [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+commit: []
+[[1, 0, 3]] [[0]]
+- 14
+pragma foreign_keys = 1: [] false
+begin: [] true
+create table if not exists u(a): [] true
+savepoint "b c": [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+rollback to savepoint "b c": [] true
+insert into temp.x values(1): [] true
+savepoint a: [] true
+insert into t values(2): [] true
+commit: []
+[[1, 1, 4]] [[1]]
+- 15
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+begin: [] true
+savepoint b: [] true
+savepoint a: [] true
+insert into temp.x values(1): [] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+savepoint A: [] true
+select 1: [[1]] true
+release a: [] false
+[[0, 0, 3]] [[0]]
+- 16
+insert into t values(2): [] false
+savepoint "b c": [] true
+savepoint "b c": [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+pragma foreign_keys = 1: [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+create table if not exists u(a): [] true
+insert into t values(1): [] true
+savepoint "b c": [] true
+commit: []
+[[2, 0, 4]] [[0]]
+- 17
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+begin: [] true
+select count(*) from t: [[0]] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+savepoint "b c": [] true
+pragma foreign_keys = 1: [] true
+rollback to savepoint "b c": [] true
+rollback: [] false
+[[0, 0, 3]] [[0]]
+- 18
+savepoint "b c": [] true
+create table if not exists u(a): [] true
+create table if not exists u(a): [] true
+create table if not exists u(a): [] true
+create table if not exists u(a): [] true
+commit: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+begin immediate: [] true
+commit: []
+[[0, 0, 4]] [[0]]
+- 19
+savepoint b: [] true
+pragma foreign_keys = 1: [] true
+rollback transaction to b: [] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert into temp.x values(1): [] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert into t values(1): [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+rollback transaction to b: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 20
+savepoint "b c": [] true
+savepoint "b c": [] true
+pragma foreign_keys = 1: [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+savepoint a: [] true
+insert into t values(1): [] true
+savepoint "b c": [] true
+select count(*) from t: [[1]] true
+savepoint a: [] true
+commit: []
+[[1, 0, 3]] [[0]]
+- 21
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+savepoint A: [] true
+savepoint b: [] true
+savepoint a: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+rollback to a: [] true
+select count(*) from t: [[0]] true
+insert into t values(1): [] true
+rollback to a: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 22
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint a: [] true
+savepoint "b c": [] true
+rollback to a: [] true
+savepoint a: [] true
+pragma foreign_keys = 1: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 23
+begin: [] true
+savepoint A: [] true
+rollback: [] false
+begin: [] true
+savepoint "b c": [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert into temp.x values(1): [] true
+commit: []
+[[0, 1, 3]] [[0]]
+- 24
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+begin: [] true
+insert into t values(1): [] true
+insert into t values(2): [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+savepoint a: [] true
+insert into t values(1): [] true
+savepoint "b c": [] true
+commit: []
+[[3, 0, 3]] [[0]]
+- 25
+create table if not exists u(a): [] false
+select 1: [[1]] false
+select 1: [[1]] false
+savepoint b: [] true
+insert into temp.x values(1): [] true
+insert into t values(2): [] true
+savepoint a: [] true
+commit: [] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+[[1, 1, 4]] [[0]]
+- 26
+create table if not exists u(a): [] false
+insert into t values(2): [] false
+savepoint a: [] true
+insert into t values(2): [] true
+savepoint "b c": [] true
+savepoint b: [] true
+insert into temp.x values(1): [] true
+insert into t values(2): [] true
+commit: [] false
+[[3, 1, 4]] [[0]]
+- 27
+select count(*) from t: [[0]] false
+savepoint a: [] true
+select count(*) from t: [[0]] true
+select count(*) from t: [[0]] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+rollback: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+insert into t values(1): [] false
+[[1, 0, 3]] [[0]]
+- 28
+pragma foreign_keys = 1: [] false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+savepoint a: [] true
+commit: [] false
+begin immediate: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+select 1: [[1]] true
+savepoint "b c": [] true
+commit: []
+[[0, 0, 3]] [[1]]
+- 29
+pragma foreign_keys = 1: [] false
+savepoint b: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+savepoint b: [] true
+savepoint "b c": [] true
+insert into t values(1): [] true
+rollback to savepoint "b c": [] true
+savepoint a: [] true
+insert into t values(1): [] true
+commit: []
+[[1, 0, 3]] [[1]]
+- 30
+pragma foreign_keys = 1: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+begin immediate: [] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+savepoint "b c": [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+commit: []
+[[0, 0, 3]] [[1]]
+- 31
+pragma foreign_keys = 1: [] false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+insert into t values(1): [] false
+savepoint A: [] true
+savepoint a: [] true
+savepoint "b c": [] true
+rollback to savepoint "b c": [] true
+select 1: [[1]] true
+select count(*) from t: [[1]] true
+commit: []
+[[1, 0, 3]] [[1]]
+- 32
+select 1: [[1]] false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+pragma foreign_keys = 1: [] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+select 1: [[1]] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+begin immediate: [] true
+savepoint a: [] true
+commit: []
+[[0, 0, 3]] [[1]]
+- 33
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+begin immediate: [] true
+savepoint b: [] true
+savepoint "b c": [] true
+release savepoint "B C": [] true
+insert into temp.x values(1): [] true
+rollback: [] false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+savepoint b: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 34
+savepoint b: [] true
+savepoint a: [] true
+pragma foreign_keys = 1: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+savepoint b: [] true
+insert into temp.x values(1): [] true
+rollback to a: [] true
+rollback transaction to b: [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+commit: []
+[[0, 0, 3]] [[0]]
+- 35
+select count(*) from t: [[0]] false
+savepoint "b c": [] true
+savepoint A: [] true
+insert into temp.x values(1): [] true
+release savepoint "B C": [] false
+create table if not exists u(a): [] false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+[[0, 1, 4]] [[0]]
+- 36
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+pragma foreign_keys = 1: [] false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+savepoint a: [] true
+rollback to a: [] true
+savepoint b: [] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+insert into t values(2): [] true
+savepoint b: [] true
+commit: []
+[[1, 0, 3]] [[1]]
+- 37
+savepoint b: [] true
+commit: [] false
+savepoint "b c": [] true
+rollback to savepoint "b c": [] true
+savepoint "b c": [] true
+insert into temp.x values(1): [] true
+rollback to savepoint "b c": [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+[[0, 0, 3]] [[0]]
+- 38
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+savepoint a: [] true
+insert into t values(1): [] true
+savepoint "b c": [] true
+release a: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+select 1: [[1]] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+[[1, 0, 3]] [[0]]
+- 39
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+savepoint a: [] true
+savepoint b: [] true
+select count(*) from t: [[0]] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+savepoint a: [] true
+savepoint a: [] true
+select 1: [[1]] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 40
+savepoint a: [] true
+savepoint b: [] true
+release a: [] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+pragma foreign_keys = 1: [] false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+[[0, 0, 3]] [[1]]
+- 41
+create table if not exists u(a): [] false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+pragma foreign_keys = 1: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+savepoint a: [] true
+insert into t values(1): [] true
+savepoint A: [] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+[[0, 0, 4]] [[1]]
+- 42
+savepoint b: [] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+begin immediate: [] true
+insert into temp.x values(1): [] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+commit: []
+[[0, 1, 3]] [[0]]
+- 43
+select count(*) from t: [[0]] false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+insert into t values(1): [] false
+begin: [] true
+savepoint "b c": [] true
+insert into temp.x values(1): [] true
+create table if not exists u(a): [] true
+pragma foreign_keys = 1: [] true
+insert into t values(1): [] true
+commit: []
+[[2, 1, 4]] [[0]]
+- 44
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint A: [] true
+savepoint a: [] true
+rollback to a: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+savepoint a: [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+savepoint b: [] true
+release a: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 45
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+savepoint a: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+rollback to a: [] true
+savepoint a: [] true
+savepoint a: [] true
+savepoint "b c": [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 46
+savepoint "b c": [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+rollback to savepoint "b c": [] true
+savepoint "b c": [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+select 1: [[1]] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+insert into temp.x values(1): [] false
+[[0, 1, 3]] [[0]]
+- 47
+begin immediate: [] true
+insert into t values(2): [] true
+create table if not exists u(a): [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+rollback: [] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint b: [] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+[[0, 0, 3]] [[0]]
+- 48
+select 1: [[1]] false
+savepoint A: [] true
+pragma foreign_keys = 1: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+savepoint "b c": [] true
+savepoint a: [] true
+release savepoint "B C": [] true
+insert into t values(2): [] true
+release a: [] false
+[[1, 0, 3]] [[0]]
+- 49
+select 1: [[1]] false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+insert into t values(1): [] false
+savepoint b: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+select count(*) from t: [[1]] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+[[1, 0, 3]] [[0]]
+- 50
+savepoint a: [] true
+savepoint b: [] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+rollback transaction to b: [] true
+insert into temp.x values(1): [] true
+insert into t values(1): [] true
+savepoint a: [] true
+insert into t values(2): [] true
+insert into temp.x values(1): [] true
+commit: []
+[[2, 2, 3]] [[0]]
+- 51
+select count(*) from t: [[0]] false
+begin immediate: [] true
+insert into temp.x values(1): [] true
+select count(*) from t: [[0]] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+pragma foreign_keys = 1: [] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+commit: []
+[[0, 1, 3]] [[0]]
+- 52
+insert into t values(1): [] false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+savepoint a: [] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+commit: [] false
+insert into t values(1): [] false
+insert into t values(2): [] false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+[[3, 0, 3]] [[0]]
+- 53
+select count(*) from t: [[0]] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+create table if not exists u(a): [] false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+insert into t values(2): [] false
+select count(*) from t: [[1]] false
+[[1, 0, 4]] [[0]]
+- 54
+select 1: [[1]] false
+insert into t values(1): [] false
+insert into temp.x values(1): [] false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+select 1: [[1]] false
+select 1: [[1]] false
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+create table if not exists u(a): [] false
+[[1, 1, 4]] [[0]]
+- 55
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+pragma foreign_keys = 1: [] false
+begin immediate: [] true
+insert into t values(1): [] true
+rollback: [] false
+savepoint a: [] true
+create table if not exists u(a): [] true
+commit: [] false
+savepoint b: [] true
+commit: []
+[[0, 0, 4]] [[1]]
+- 56
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+select 1: [[1]] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+pragma foreign_keys = 1: [] false
+begin immediate: [] true
+select 1: [[1]] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+[[0, 0, 3]] [[1]]
+- 57
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+begin: [] true
+savepoint a: [] true
+select 1: [[1]] true
+rollback to a: [] true
+savepoint b: [] true
+rollback transaction to b: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+rollback: [] false
+[[0, 0, 3]] [[0]]
+- 58
+insert into temp.x values(1): [] false
+savepoint b: [] true
+insert into temp.x values(1): [] true
+commit: [] false
+begin immediate: [] true
+select count(*) from t: [[0]] true
+insert into t values(2): [] true
+rollback: [] false
+select 1: [[1]] false
+[[0, 2, 3]] [[0]]
+- 59
+insert into t values(1): [] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+select count(*) from t: [[1]] false
+select count(*) from t: [[1]] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+begin: [] true
+savepoint A: [] true
+insert into temp.x values(1): [] true
+commit: []
+[[1, 1, 3]] [[0]]
+savepoint /* x */ [a b] ; 
+RELEASE SAVEPOINT Nowhere
+  SQLSTATE[HY000]: General error: 1 no such savepoint: Nowhere
+rollback to `A b`
+release 'A B' -- x
+release Nowhere
+  SQLSTATE[HY000]: General error: 1 no such savepoint: Nowhere
+rollback to Nowhere
+  SQLSTATE[HY000]: General error: 1 no such savepoint: Nowhere
+savepoint a
+release a
+bool(false)
+-- prepared
+true
+true
+true
+true
+true
+true
+true
+true
+true
+false
+true
+true
+false
+select count(*) from t
+  [3]
+-- beside statements that have not ended
+savepoint a
+insert into t values(4)
+release a
+begin
+savepoint a
+release a
+commit
+begin
+savepoint a
+insert into t values(4)
+release a
+commit
+-- foreign keys at the end
+savepoint a
+savepoint b
+insert into c values(1)
+release b
+release a
+  SQLSTATE[23000]: Integrity constraint violation: 19 FOREIGN KEY constraint failed
+insert into p values(1)
+release a
+select * from c
+  [1]
+bool(false)
+== wal
+- 0
+savepoint a: [] true
+savepoint b: [] true
+rollback: [] false
+pragma foreign_keys = 1: [] false
+savepoint a: [] true
+release a: [] false
+savepoint b: [] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+release B: [] false
+[[0, 0, 3]] [[1]]
+- 1
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+begin immediate: [] true
+select 1: [[1]] true
+insert into t values(1): [] true
+select 1: [[1]] true
+select count(*) from t: [[1]] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+commit: []
+[[1, 0, 3]] [[0]]
+- 2
+insert into t values(1): [] false
+insert into temp.x values(1): [] false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint a: [] true
+savepoint A: [] true
+pragma foreign_keys = 1: [] true
+release a: [] true
+commit: []
+[[1, 1, 3]] [[0]]
+- 3
+savepoint A: [] true
+release a: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+savepoint a: [] true
+release a: [] false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+savepoint "b c": [] true
+commit: [] false
+[[0, 0, 3]] [[0]]
+- 4
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+savepoint A: [] true
+select count(*) from t: [[0]] true
+savepoint A: [] true
+select 1: [[1]] true
+pragma foreign_keys = 1: [] true
+insert into t values(2): [] true
+insert into temp.x values(1): [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+commit: []
+[[1, 1, 3]] [[0]]
+- 5
+savepoint A: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+commit: [] false
+create table if not exists u(a): [] false
+savepoint A: [] true
+rollback: [] false
+begin immediate: [] true
+commit: [] false
+insert into t values(1): [] false
+[[1, 0, 4]] [[0]]
+- 6
+savepoint A: [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+select count(*) from t: [[0]] true
+select 1: [[1]] true
+create table if not exists u(a): [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+release a: [] false
+begin immediate: [] true
+pragma foreign_keys = 1: [] true
+commit: []
+[[0, 0, 4]] [[0]]
+- 7
+pragma foreign_keys = 1: [] false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+savepoint b: [] true
+pragma foreign_keys = 1: [] true
+savepoint A: [] true
+savepoint A: [] true
+rollback to a: [] true
+commit: []
+[[0, 0, 3]] [[1]]
+- 8
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+savepoint b: [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert into t values(1): [] true
+pragma foreign_keys = 1: [] true
+insert into t values(1): [] true
+rollback transaction to b: [] true
+savepoint a: [] true
+commit: [] false
+[[0, 0, 3]] [[0]]
+- 9
+insert into t values(1): [] false
+begin immediate: [] true
+insert into t values(1): [] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+savepoint A: [] true
+rollback to a: [] true
+savepoint a: [] true
+commit: []
+[[2, 0, 3]] [[0]]
+- 10
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint a: [] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+insert into t values(2): [] false
+insert into temp.x values(1): [] false
+begin immediate: [] true
+insert into temp.x values(1): [] true
+commit: []
+[[1, 2, 3]] [[0]]
+- 11
+select count(*) from t: [[0]] false
+insert into t values(1): [] false
+savepoint "b c": [] true
+rollback to savepoint "b c": [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+select 1: [[1]] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+select 1: [[1]] false
+[[1, 0, 3]] [[0]]
+- 12
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+insert into temp.x values(1): [] false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+insert into temp.x values(1): [] false
+select count(*) from t: [[0]] false
+insert into t values(2): [] false
+pragma foreign_keys = 1: [] false
+[[1, 2, 3]] [[1]]
+- 13
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+begin immediate: [] true
+insert into t values(1): [] true
+savepoint a: [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+commit: []
+[[1, 0, 3]] [[0]]
+- 14
+pragma foreign_keys = 1: [] false
+begin: [] true
+create table if not exists u(a): [] true
+savepoint "b c": [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+rollback to savepoint "b c": [] true
+insert into temp.x values(1): [] true
+savepoint a: [] true
+insert into t values(2): [] true
+commit: []
+[[1, 1, 4]] [[1]]
+- 15
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+begin: [] true
+savepoint b: [] true
+savepoint a: [] true
+insert into temp.x values(1): [] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+savepoint A: [] true
+select 1: [[1]] true
+release a: [] false
+[[0, 0, 3]] [[0]]
+- 16
+insert into t values(2): [] false
+savepoint "b c": [] true
+savepoint "b c": [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+pragma foreign_keys = 1: [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+create table if not exists u(a): [] true
+insert into t values(1): [] true
+savepoint "b c": [] true
+commit: []
+[[2, 0, 4]] [[0]]
+- 17
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+begin: [] true
+select count(*) from t: [[0]] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+savepoint "b c": [] true
+pragma foreign_keys = 1: [] true
+rollback to savepoint "b c": [] true
+rollback: [] false
+[[0, 0, 3]] [[0]]
+- 18
+savepoint "b c": [] true
+create table if not exists u(a): [] true
+create table if not exists u(a): [] true
+create table if not exists u(a): [] true
+create table if not exists u(a): [] true
+commit: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+begin immediate: [] true
+commit: []
+[[0, 0, 4]] [[0]]
+- 19
+savepoint b: [] true
+pragma foreign_keys = 1: [] true
+rollback transaction to b: [] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert into temp.x values(1): [] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert into t values(1): [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+rollback transaction to b: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 20
+savepoint "b c": [] true
+savepoint "b c": [] true
+pragma foreign_keys = 1: [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+savepoint a: [] true
+insert into t values(1): [] true
+savepoint "b c": [] true
+select count(*) from t: [[1]] true
+savepoint a: [] true
+commit: []
+[[1, 0, 3]] [[0]]
+- 21
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+savepoint A: [] true
+savepoint b: [] true
+savepoint a: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+rollback to a: [] true
+select count(*) from t: [[0]] true
+insert into t values(1): [] true
+rollback to a: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 22
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint a: [] true
+savepoint "b c": [] true
+rollback to a: [] true
+savepoint a: [] true
+pragma foreign_keys = 1: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 23
+begin: [] true
+savepoint A: [] true
+rollback: [] false
+begin: [] true
+savepoint "b c": [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert into temp.x values(1): [] true
+commit: []
+[[0, 1, 3]] [[0]]
+- 24
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+begin: [] true
+insert into t values(1): [] true
+insert into t values(2): [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+savepoint a: [] true
+insert into t values(1): [] true
+savepoint "b c": [] true
+commit: []
+[[3, 0, 3]] [[0]]
+- 25
+create table if not exists u(a): [] false
+select 1: [[1]] false
+select 1: [[1]] false
+savepoint b: [] true
+insert into temp.x values(1): [] true
+insert into t values(2): [] true
+savepoint a: [] true
+commit: [] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+[[1, 1, 4]] [[0]]
+- 26
+create table if not exists u(a): [] false
+insert into t values(2): [] false
+savepoint a: [] true
+insert into t values(2): [] true
+savepoint "b c": [] true
+savepoint b: [] true
+insert into temp.x values(1): [] true
+insert into t values(2): [] true
+commit: [] false
+[[3, 1, 4]] [[0]]
+- 27
+select count(*) from t: [[0]] false
+savepoint a: [] true
+select count(*) from t: [[0]] true
+select count(*) from t: [[0]] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+rollback: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+insert into t values(1): [] false
+[[1, 0, 3]] [[0]]
+- 28
+pragma foreign_keys = 1: [] false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+savepoint a: [] true
+commit: [] false
+begin immediate: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+select 1: [[1]] true
+savepoint "b c": [] true
+commit: []
+[[0, 0, 3]] [[1]]
+- 29
+pragma foreign_keys = 1: [] false
+savepoint b: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+savepoint b: [] true
+savepoint "b c": [] true
+insert into t values(1): [] true
+rollback to savepoint "b c": [] true
+savepoint a: [] true
+insert into t values(1): [] true
+commit: []
+[[1, 0, 3]] [[1]]
+- 30
+pragma foreign_keys = 1: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+begin immediate: [] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+savepoint "b c": [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+commit: []
+[[0, 0, 3]] [[1]]
+- 31
+pragma foreign_keys = 1: [] false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+insert into t values(1): [] false
+savepoint A: [] true
+savepoint a: [] true
+savepoint "b c": [] true
+rollback to savepoint "b c": [] true
+select 1: [[1]] true
+select count(*) from t: [[1]] true
+commit: []
+[[1, 0, 3]] [[1]]
+- 32
+select 1: [[1]] false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+pragma foreign_keys = 1: [] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+select 1: [[1]] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+begin immediate: [] true
+savepoint a: [] true
+commit: []
+[[0, 0, 3]] [[1]]
+- 33
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+begin immediate: [] true
+savepoint b: [] true
+savepoint "b c": [] true
+release savepoint "B C": [] true
+insert into temp.x values(1): [] true
+rollback: [] false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+savepoint b: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 34
+savepoint b: [] true
+savepoint a: [] true
+pragma foreign_keys = 1: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+savepoint b: [] true
+insert into temp.x values(1): [] true
+rollback to a: [] true
+rollback transaction to b: [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+commit: []
+[[0, 0, 3]] [[0]]
+- 35
+select count(*) from t: [[0]] false
+savepoint "b c": [] true
+savepoint A: [] true
+insert into temp.x values(1): [] true
+release savepoint "B C": [] false
+create table if not exists u(a): [] false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+[[0, 1, 4]] [[0]]
+- 36
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+pragma foreign_keys = 1: [] false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+savepoint a: [] true
+rollback to a: [] true
+savepoint b: [] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+insert into t values(2): [] true
+savepoint b: [] true
+commit: []
+[[1, 0, 3]] [[1]]
+- 37
+savepoint b: [] true
+commit: [] false
+savepoint "b c": [] true
+rollback to savepoint "b c": [] true
+savepoint "b c": [] true
+insert into temp.x values(1): [] true
+rollback to savepoint "b c": [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+[[0, 0, 3]] [[0]]
+- 38
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+savepoint a: [] true
+insert into t values(1): [] true
+savepoint "b c": [] true
+release a: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+select 1: [[1]] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+[[1, 0, 3]] [[0]]
+- 39
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+savepoint a: [] true
+savepoint b: [] true
+select count(*) from t: [[0]] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+savepoint a: [] true
+savepoint a: [] true
+select 1: [[1]] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 40
+savepoint a: [] true
+savepoint b: [] true
+release a: [] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+pragma foreign_keys = 1: [] false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+[[0, 0, 3]] [[1]]
+- 41
+create table if not exists u(a): [] false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+pragma foreign_keys = 1: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+savepoint a: [] true
+insert into t values(1): [] true
+savepoint A: [] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+[[0, 0, 4]] [[1]]
+- 42
+savepoint b: [] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+begin immediate: [] true
+insert into temp.x values(1): [] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+commit: []
+[[0, 1, 3]] [[0]]
+- 43
+select count(*) from t: [[0]] false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+insert into t values(1): [] false
+begin: [] true
+savepoint "b c": [] true
+insert into temp.x values(1): [] true
+create table if not exists u(a): [] true
+pragma foreign_keys = 1: [] true
+insert into t values(1): [] true
+commit: []
+[[2, 1, 4]] [[0]]
+- 44
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint A: [] true
+savepoint a: [] true
+rollback to a: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+savepoint a: [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+savepoint b: [] true
+release a: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 45
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+savepoint a: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+rollback to a: [] true
+savepoint a: [] true
+savepoint a: [] true
+savepoint "b c": [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 46
+savepoint "b c": [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+rollback to savepoint "b c": [] true
+savepoint "b c": [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+select 1: [[1]] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+insert into temp.x values(1): [] false
+[[0, 1, 3]] [[0]]
+- 47
+begin immediate: [] true
+insert into t values(2): [] true
+create table if not exists u(a): [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+rollback: [] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint b: [] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+[[0, 0, 3]] [[0]]
+- 48
+select 1: [[1]] false
+savepoint A: [] true
+pragma foreign_keys = 1: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+savepoint "b c": [] true
+savepoint a: [] true
+release savepoint "B C": [] true
+insert into t values(2): [] true
+release a: [] false
+[[1, 0, 3]] [[0]]
+- 49
+select 1: [[1]] false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+insert into t values(1): [] false
+savepoint b: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+select count(*) from t: [[1]] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+[[1, 0, 3]] [[0]]
+- 50
+savepoint a: [] true
+savepoint b: [] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+rollback transaction to b: [] true
+insert into temp.x values(1): [] true
+insert into t values(1): [] true
+savepoint a: [] true
+insert into t values(2): [] true
+insert into temp.x values(1): [] true
+commit: []
+[[2, 2, 3]] [[0]]
+- 51
+select count(*) from t: [[0]] false
+begin immediate: [] true
+insert into temp.x values(1): [] true
+select count(*) from t: [[0]] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+pragma foreign_keys = 1: [] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+commit: []
+[[0, 1, 3]] [[0]]
+- 52
+insert into t values(1): [] false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+savepoint a: [] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+commit: [] false
+insert into t values(1): [] false
+insert into t values(2): [] false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+[[3, 0, 3]] [[0]]
+- 53
+select count(*) from t: [[0]] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+create table if not exists u(a): [] false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+insert into t values(2): [] false
+select count(*) from t: [[1]] false
+[[1, 0, 4]] [[0]]
+- 54
+select 1: [[1]] false
+insert into t values(1): [] false
+insert into temp.x values(1): [] false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+select 1: [[1]] false
+select 1: [[1]] false
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+create table if not exists u(a): [] false
+[[1, 1, 4]] [[0]]
+- 55
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+pragma foreign_keys = 1: [] false
+begin immediate: [] true
+insert into t values(1): [] true
+rollback: [] false
+savepoint a: [] true
+create table if not exists u(a): [] true
+commit: [] false
+savepoint b: [] true
+commit: []
+[[0, 0, 4]] [[1]]
+- 56
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+select 1: [[1]] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+pragma foreign_keys = 1: [] false
+begin immediate: [] true
+select 1: [[1]] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+[[0, 0, 3]] [[1]]
+- 57
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+begin: [] true
+savepoint a: [] true
+select 1: [[1]] true
+rollback to a: [] true
+savepoint b: [] true
+rollback transaction to b: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+rollback: [] false
+[[0, 0, 3]] [[0]]
+- 58
+insert into temp.x values(1): [] false
+savepoint b: [] true
+insert into temp.x values(1): [] true
+commit: [] false
+begin immediate: [] true
+select count(*) from t: [[0]] true
+insert into t values(2): [] true
+rollback: [] false
+select 1: [[1]] false
+[[0, 2, 3]] [[0]]
+- 59
+insert into t values(1): [] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+select count(*) from t: [[1]] false
+select count(*) from t: [[1]] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+begin: [] true
+savepoint A: [] true
+insert into temp.x values(1): [] true
+commit: []
+[[1, 1, 3]] [[0]]
+savepoint /* x */ [a b] ; 
+RELEASE SAVEPOINT Nowhere
+  SQLSTATE[HY000]: General error: 1 no such savepoint: Nowhere
+rollback to `A b`
+release 'A B' -- x
+release Nowhere
+  SQLSTATE[HY000]: General error: 1 no such savepoint: Nowhere
+rollback to Nowhere
+  SQLSTATE[HY000]: General error: 1 no such savepoint: Nowhere
+savepoint a
+release a
+bool(false)
+-- prepared
+true
+true
+true
+true
+true
+true
+true
+true
+true
+false
+true
+true
+false
+select count(*) from t
+  [3]
+-- beside statements that have not ended
+savepoint a
+insert into t values(4)
+release a
+begin
+savepoint a
+release a
+commit
+begin
+savepoint a
+insert into t values(4)
+release a
+commit
+-- foreign keys at the end
+savepoint a
+savepoint b
+insert into c values(1)
+release b
+release a
+  SQLSTATE[23000]: Integrity constraint violation: 19 FOREIGN KEY constraint failed
+insert into p values(1)
+release a
+select * from c
+  [1]
+bool(false)
+== memory
+- 0
+savepoint a: [] true
+savepoint b: [] true
+rollback: [] false
+pragma foreign_keys = 1: [] false
+savepoint a: [] true
+release a: [] false
+savepoint b: [] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+release B: [] false
+[[0, 0, 3]] [[1]]
+- 1
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+begin immediate: [] true
+select 1: [[1]] true
+insert into t values(1): [] true
+select 1: [[1]] true
+select count(*) from t: [[1]] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+commit: []
+[[1, 0, 3]] [[0]]
+- 2
+insert into t values(1): [] false
+insert into temp.x values(1): [] false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint a: [] true
+savepoint A: [] true
+pragma foreign_keys = 1: [] true
+release a: [] true
+commit: []
+[[1, 1, 3]] [[0]]
+- 3
+savepoint A: [] true
+release a: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+savepoint a: [] true
+release a: [] false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+savepoint "b c": [] true
+commit: [] false
+[[0, 0, 3]] [[0]]
+- 4
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+savepoint A: [] true
+select count(*) from t: [[0]] true
+savepoint A: [] true
+select 1: [[1]] true
+pragma foreign_keys = 1: [] true
+insert into t values(2): [] true
+insert into temp.x values(1): [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+commit: []
+[[1, 1, 3]] [[0]]
+- 5
+savepoint A: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+commit: [] false
+create table if not exists u(a): [] false
+savepoint A: [] true
+rollback: [] false
+begin immediate: [] true
+commit: [] false
+insert into t values(1): [] false
+[[1, 0, 4]] [[0]]
+- 6
+savepoint A: [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+select count(*) from t: [[0]] true
+select 1: [[1]] true
+create table if not exists u(a): [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+release a: [] false
+begin immediate: [] true
+pragma foreign_keys = 1: [] true
+commit: []
+[[0, 0, 4]] [[0]]
+- 7
+pragma foreign_keys = 1: [] false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+savepoint b: [] true
+pragma foreign_keys = 1: [] true
+savepoint A: [] true
+savepoint A: [] true
+rollback to a: [] true
+commit: []
+[[0, 0, 3]] [[1]]
+- 8
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+savepoint b: [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert into t values(1): [] true
+pragma foreign_keys = 1: [] true
+insert into t values(1): [] true
+rollback transaction to b: [] true
+savepoint a: [] true
+commit: [] false
+[[0, 0, 3]] [[0]]
+- 9
+insert into t values(1): [] false
+begin immediate: [] true
+insert into t values(1): [] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+savepoint A: [] true
+rollback to a: [] true
+savepoint a: [] true
+commit: []
+[[2, 0, 3]] [[0]]
+- 10
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint a: [] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+insert into t values(2): [] false
+insert into temp.x values(1): [] false
+begin immediate: [] true
+insert into temp.x values(1): [] true
+commit: []
+[[1, 2, 3]] [[0]]
+- 11
+select count(*) from t: [[0]] false
+insert into t values(1): [] false
+savepoint "b c": [] true
+rollback to savepoint "b c": [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+select 1: [[1]] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+select 1: [[1]] false
+[[1, 0, 3]] [[0]]
+- 12
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+insert into temp.x values(1): [] false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+insert into temp.x values(1): [] false
+select count(*) from t: [[0]] false
+insert into t values(2): [] false
+pragma foreign_keys = 1: [] false
+[[1, 2, 3]] [[1]]
+- 13
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+begin immediate: [] true
+insert into t values(1): [] true
+savepoint a: [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+commit: []
+[[1, 0, 3]] [[0]]
+- 14
+pragma foreign_keys = 1: [] false
+begin: [] true
+create table if not exists u(a): [] true
+savepoint "b c": [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+rollback to savepoint "b c": [] true
+insert into temp.x values(1): [] true
+savepoint a: [] true
+insert into t values(2): [] true
+commit: []
+[[1, 1, 4]] [[1]]
+- 15
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+begin: [] true
+savepoint b: [] true
+savepoint a: [] true
+insert into temp.x values(1): [] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+savepoint A: [] true
+select 1: [[1]] true
+release a: [] false
+[[0, 0, 3]] [[0]]
+- 16
+insert into t values(2): [] false
+savepoint "b c": [] true
+savepoint "b c": [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+pragma foreign_keys = 1: [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+create table if not exists u(a): [] true
+insert into t values(1): [] true
+savepoint "b c": [] true
+commit: []
+[[2, 0, 4]] [[0]]
+- 17
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+begin: [] true
+select count(*) from t: [[0]] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+savepoint "b c": [] true
+pragma foreign_keys = 1: [] true
+rollback to savepoint "b c": [] true
+rollback: [] false
+[[0, 0, 3]] [[0]]
+- 18
+savepoint "b c": [] true
+create table if not exists u(a): [] true
+create table if not exists u(a): [] true
+create table if not exists u(a): [] true
+create table if not exists u(a): [] true
+commit: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+begin immediate: [] true
+commit: []
+[[0, 0, 4]] [[0]]
+- 19
+savepoint b: [] true
+pragma foreign_keys = 1: [] true
+rollback transaction to b: [] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert into temp.x values(1): [] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert into t values(1): [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+rollback transaction to b: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 20
+savepoint "b c": [] true
+savepoint "b c": [] true
+pragma foreign_keys = 1: [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+savepoint a: [] true
+insert into t values(1): [] true
+savepoint "b c": [] true
+select count(*) from t: [[1]] true
+savepoint a: [] true
+commit: []
+[[1, 0, 3]] [[0]]
+- 21
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+savepoint A: [] true
+savepoint b: [] true
+savepoint a: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+rollback to a: [] true
+select count(*) from t: [[0]] true
+insert into t values(1): [] true
+rollback to a: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 22
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint a: [] true
+savepoint "b c": [] true
+rollback to a: [] true
+savepoint a: [] true
+pragma foreign_keys = 1: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 23
+begin: [] true
+savepoint A: [] true
+rollback: [] false
+begin: [] true
+savepoint "b c": [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert into temp.x values(1): [] true
+commit: []
+[[0, 1, 3]] [[0]]
+- 24
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+begin: [] true
+insert into t values(1): [] true
+insert into t values(2): [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+savepoint a: [] true
+insert into t values(1): [] true
+savepoint "b c": [] true
+commit: []
+[[3, 0, 3]] [[0]]
+- 25
+create table if not exists u(a): [] false
+select 1: [[1]] false
+select 1: [[1]] false
+savepoint b: [] true
+insert into temp.x values(1): [] true
+insert into t values(2): [] true
+savepoint a: [] true
+commit: [] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+[[1, 1, 4]] [[0]]
+- 26
+create table if not exists u(a): [] false
+insert into t values(2): [] false
+savepoint a: [] true
+insert into t values(2): [] true
+savepoint "b c": [] true
+savepoint b: [] true
+insert into temp.x values(1): [] true
+insert into t values(2): [] true
+commit: [] false
+[[3, 1, 4]] [[0]]
+- 27
+select count(*) from t: [[0]] false
+savepoint a: [] true
+select count(*) from t: [[0]] true
+select count(*) from t: [[0]] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+rollback: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+insert into t values(1): [] false
+[[1, 0, 3]] [[0]]
+- 28
+pragma foreign_keys = 1: [] false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+savepoint a: [] true
+commit: [] false
+begin immediate: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+select 1: [[1]] true
+savepoint "b c": [] true
+commit: []
+[[0, 0, 3]] [[1]]
+- 29
+pragma foreign_keys = 1: [] false
+savepoint b: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+savepoint b: [] true
+savepoint "b c": [] true
+insert into t values(1): [] true
+rollback to savepoint "b c": [] true
+savepoint a: [] true
+insert into t values(1): [] true
+commit: []
+[[1, 0, 3]] [[1]]
+- 30
+pragma foreign_keys = 1: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+begin immediate: [] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+savepoint "b c": [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+commit: []
+[[0, 0, 3]] [[1]]
+- 31
+pragma foreign_keys = 1: [] false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+insert into t values(1): [] false
+savepoint A: [] true
+savepoint a: [] true
+savepoint "b c": [] true
+rollback to savepoint "b c": [] true
+select 1: [[1]] true
+select count(*) from t: [[1]] true
+commit: []
+[[1, 0, 3]] [[1]]
+- 32
+select 1: [[1]] false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+pragma foreign_keys = 1: [] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+select 1: [[1]] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+begin immediate: [] true
+savepoint a: [] true
+commit: []
+[[0, 0, 3]] [[1]]
+- 33
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+begin immediate: [] true
+savepoint b: [] true
+savepoint "b c": [] true
+release savepoint "B C": [] true
+insert into temp.x values(1): [] true
+rollback: [] false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+savepoint b: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 34
+savepoint b: [] true
+savepoint a: [] true
+pragma foreign_keys = 1: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+savepoint b: [] true
+insert into temp.x values(1): [] true
+rollback to a: [] true
+rollback transaction to b: [] true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+commit: []
+[[0, 0, 3]] [[0]]
+- 35
+select count(*) from t: [[0]] false
+savepoint "b c": [] true
+savepoint A: [] true
+insert into temp.x values(1): [] true
+release savepoint "B C": [] false
+create table if not exists u(a): [] false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+[[0, 1, 4]] [[0]]
+- 36
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+pragma foreign_keys = 1: [] false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+savepoint a: [] true
+rollback to a: [] true
+savepoint b: [] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+insert into t values(2): [] true
+savepoint b: [] true
+commit: []
+[[1, 0, 3]] [[1]]
+- 37
+savepoint b: [] true
+commit: [] false
+savepoint "b c": [] true
+rollback to savepoint "b c": [] true
+savepoint "b c": [] true
+insert into temp.x values(1): [] true
+rollback to savepoint "b c": [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+[[0, 0, 3]] [[0]]
+- 38
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+savepoint a: [] true
+insert into t values(1): [] true
+savepoint "b c": [] true
+release a: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+select 1: [[1]] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+[[1, 0, 3]] [[0]]
+- 39
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+savepoint a: [] true
+savepoint b: [] true
+select count(*) from t: [[0]] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+savepoint a: [] true
+savepoint a: [] true
+select 1: [[1]] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 40
+savepoint a: [] true
+savepoint b: [] true
+release a: [] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+pragma foreign_keys = 1: [] false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+[[0, 0, 3]] [[1]]
+- 41
+create table if not exists u(a): [] false
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+pragma foreign_keys = 1: [] false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+savepoint a: [] true
+insert into t values(1): [] true
+savepoint A: [] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+[[0, 0, 4]] [[1]]
+- 42
+savepoint b: [] true
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+begin immediate: [] true
+insert into temp.x values(1): [] true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+commit: []
+[[0, 1, 3]] [[0]]
+- 43
+select count(*) from t: [[0]] false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+insert into t values(1): [] false
+begin: [] true
+savepoint "b c": [] true
+insert into temp.x values(1): [] true
+create table if not exists u(a): [] true
+pragma foreign_keys = 1: [] true
+insert into t values(1): [] true
+commit: []
+[[2, 1, 4]] [[0]]
+- 44
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint A: [] true
+savepoint a: [] true
+rollback to a: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+savepoint a: [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+savepoint b: [] true
+release a: [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 45
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+savepoint a: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+rollback to a: [] true
+savepoint a: [] true
+savepoint a: [] true
+savepoint "b c": [] true
+commit: []
+[[0, 0, 3]] [[0]]
+- 46
+savepoint "b c": [] true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+rollback to savepoint "b c": [] true
+savepoint "b c": [] true
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B true
+select 1: [[1]] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+insert into temp.x values(1): [] false
+[[0, 1, 3]] [[0]]
+- 47
+begin immediate: [] true
+insert into t values(2): [] true
+create table if not exists u(a): [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+rollback: [] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+savepoint b: [] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+[[0, 0, 3]] [[0]]
+- 48
+select 1: [[1]] false
+savepoint A: [] true
+pragma foreign_keys = 1: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+savepoint "b c": [] true
+savepoint a: [] true
+release savepoint "B C": [] true
+insert into t values(2): [] true
+release a: [] false
+[[1, 0, 3]] [[0]]
+- 49
+select 1: [[1]] false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+insert into t values(1): [] false
+savepoint b: [] true
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C true
+select count(*) from t: [[1]] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+[[1, 0, 3]] [[0]]
+- 50
+savepoint a: [] true
+savepoint b: [] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+rollback transaction to b: [] true
+insert into temp.x values(1): [] true
+insert into t values(1): [] true
+savepoint a: [] true
+insert into t values(2): [] true
+insert into temp.x values(1): [] true
+commit: []
+[[2, 2, 3]] [[0]]
+- 51
+select count(*) from t: [[0]] false
+begin immediate: [] true
+insert into temp.x values(1): [] true
+select count(*) from t: [[0]] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b true
+pragma foreign_keys = 1: [] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a true
+commit: []
+[[0, 1, 3]] [[0]]
+- 52
+insert into t values(1): [] false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+savepoint a: [] true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+begin: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction true
+commit: [] false
+insert into t values(1): [] false
+insert into t values(2): [] false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+[[3, 0, 3]] [[0]]
+- 53
+select count(*) from t: [[0]] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+create table if not exists u(a): [] false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+insert into t values(2): [] false
+select count(*) from t: [[1]] false
+[[1, 0, 4]] [[0]]
+- 54
+select 1: [[1]] false
+insert into t values(1): [] false
+insert into temp.x values(1): [] false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+select 1: [[1]] false
+select 1: [[1]] false
+rollback transaction to b: SQLSTATE[HY000]: General error: 1 no such savepoint: b false
+create table if not exists u(a): [] false
+[[1, 1, 4]] [[0]]
+- 55
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c false
+pragma foreign_keys = 1: [] false
+begin immediate: [] true
+insert into t values(1): [] true
+rollback: [] false
+savepoint a: [] true
+create table if not exists u(a): [] true
+commit: [] false
+savepoint b: [] true
+commit: []
+[[0, 0, 4]] [[1]]
+- 56
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+rollback: SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active false
+select 1: [[1]] false
+rollback to a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+pragma foreign_keys = 1: [] false
+begin immediate: [] true
+select 1: [[1]] true
+insert or rollback into k values(1): SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a false
+[[0, 0, 3]] [[1]]
+- 57
+release B: SQLSTATE[HY000]: General error: 1 no such savepoint: B false
+begin: [] true
+savepoint a: [] true
+select 1: [[1]] true
+rollback to a: [] true
+savepoint b: [] true
+rollback transaction to b: [] true
+rollback to savepoint "b c": SQLSTATE[HY000]: General error: 1 no such savepoint: b c true
+rollback: [] false
+[[0, 0, 3]] [[0]]
+- 58
+insert into temp.x values(1): [] false
+savepoint b: [] true
+insert into temp.x values(1): [] true
+commit: [] false
+begin immediate: [] true
+select count(*) from t: [[0]] true
+insert into t values(2): [] true
+rollback: [] false
+select 1: [[1]] false
+[[0, 2, 3]] [[0]]
+- 59
+insert into t values(1): [] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+release savepoint "B C": SQLSTATE[HY000]: General error: 1 no such savepoint: B C false
+select count(*) from t: [[1]] false
+select count(*) from t: [[1]] false
+release a: SQLSTATE[HY000]: General error: 1 no such savepoint: a false
+begin: [] true
+savepoint A: [] true
+insert into temp.x values(1): [] true
+commit: []
+[[1, 1, 3]] [[0]]
+savepoint /* x */ [a b] ; 
+RELEASE SAVEPOINT Nowhere
+  SQLSTATE[HY000]: General error: 1 no such savepoint: Nowhere
+rollback to `A b`
+release 'A B' -- x
+release Nowhere
+  SQLSTATE[HY000]: General error: 1 no such savepoint: Nowhere
+rollback to Nowhere
+  SQLSTATE[HY000]: General error: 1 no such savepoint: Nowhere
+savepoint a
+release a
+bool(false)
+-- prepared
+true
+true
+true
+true
+true
+true
+true
+true
+true
+false
+true
+true
+false
+select count(*) from t
+  [3]
+-- beside statements that have not ended
+savepoint a
+insert into t values(4)
+release a
+begin
+savepoint a
+release a
+commit
+begin
+savepoint a
+insert into t values(4)
+release a
+commit
+-- foreign keys at the end
+savepoint a
+savepoint b
+insert into c values(1)
+release b
+release a
+  SQLSTATE[23000]: Integrity constraint violation: 19 FOREIGN KEY constraint failed
+insert into p values(1)
+release a
+select * from c
+  [1]
+bool(false)
+== authorizer
+begin
+  22 ["BEGIN", null, null, null]
+true not an error
+savepoint a
+  32 ["BEGIN", "a", null, null]
+true not an error
+savepoint no
+  32 ["BEGIN", "no", null, null]
+false not authorized
+savepoint ignored
+  32 ["BEGIN", "ignored", null, null]
+true not an error
+savepoint B
+  32 ["BEGIN", "B", null, null]
+true not an error
+insert into t values(1)
+  18 ["t", null, "main", null]
+true not an error
+rollback to b
+  32 ["ROLLBACK", "b", null, null]
+true not an error
+release ignored
+  32 ["RELEASE", "ignored", null, null]
+true not an error
+release a
+  32 ["RELEASE", "a", null, null]
+true not an error
+commit
+  22 ["COMMIT", null, null, null]
+true not an error

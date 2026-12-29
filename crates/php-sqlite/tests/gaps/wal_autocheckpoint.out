@@ -1,0 +1,11 @@
+: 1000, now 1000, the log: 1 2 3 4 5 6 7 8 9
+ = 3: 3, now 3, the log: 1 2 3 3 3 3 3 3 3
+ = 1: 1, now 1, the log: 1 1 1 1 1 1 1 1 1
+ = 0: 0, now 0, the log: 1 2 3 4 5 6 7 8 9
+ = -5: 0, now 0, the log: 1 2 3 4 5 6 7 8 9
+(4): 4, now 4, the log: 1 2 3 4 4 4 4 4 4
+: 4, now 4, the log: 1 2 3 4 4 4 4 4 4
+: 1000, now 1000, the log: 1 2 3 4 5 6 7 8 9
+ = 2: 2, now 2, the log: 1 2 2 2 2 2 2 2 2
+: 4, now 4, the log: 1 2 3 4 4 4 4 4 4
+attached: 4, 9 rows

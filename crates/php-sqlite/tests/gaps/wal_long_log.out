@@ -1,0 +1,40 @@
+pragma journal_mode = wal
+  ["wal"]
+create table t(a, b)
+insert into t values(0, 0)
+begin
+select count(*) from t
+  [1]
+with recursive c(n) as (select 1 union all select n + 1 from c where n < 1500) insert into t select n, zeroblob(3000) from c
+the file is short, the log long
+  other process:
+    select count(*), sum(length(b)) from t
+      [1501, 4500001]
+    insert into t values(1501, 1)
+select count(*) from t
+  [1]
+commit
+select count(*) from t
+  [1502]
+  other process:
+    insert into t values(1502, 1)
+the file is long, the log long
+delete from t where a > 10
+select count(*) from t
+  [11]
+  other process:
+    select count(*), sum(length(b)) from t
+      [11, 30001]
+    pragma integrity_check
+      ["ok"]
+    with recursive c(n) as (select 1 union all select n + 1 from c where n < 50) insert into t select n, zeroblob(3000) from c
+select count(*), sum(length(b)) from t
+  [61, 180001]
+pragma integrity_check
+  ["ok"]
+bool(false)
+  other process:
+    select count(*), sum(length(b)) from t
+      [61, 180001]
+    pragma integrity_check
+      ["ok"]

@@ -1,0 +1,73 @@
+a new file
+pragma journal_mode = wal
+  ["wal"]
+  4096 bytes, 1000020200402020000000010000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001, log none
+  other process:
+    pragma journal_mode
+      ["wal"]
+    create table b(a)
+    insert into b values(1)
+select * from b
+  [1]
+create table t(a)
+insert into t values(2)
+pragma journal_mode
+  ["wal"]
+  other process:
+    select * from t
+      [2]
+    pragma integrity_check
+      ["ok"]
+a new file
+pragma page_size = 1024
+pragma journal_mode = wal
+  ["wal"]
+pragma page_size
+  [1024]
+  1024 bytes, 0400020200402020000000010000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001, log none
+create table t(a)
+insert into t values(1)
+pragma wal_checkpoint
+  [0, 3, 3]
+a new file
+pragma journal_mode = wal
+  ["wal"]
+pragma journal_mode = delete
+  ["delete"]
+  4096 bytes, 1000010100402020000000020000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002, log none
+a new file
+pragma journal_mode = truncate
+  ["truncate"]
+  0 bytes, , log none
+a new file
+begin
+pragma journal_mode = wal
+  SQLSTATE[HY000]: General error: 1 cannot change into wal mode from within a transaction
+commit
+  0 bytes, , log none
+begin
+select count(*) from sqlite_master
+  [0]
+pragma journal_mode = wal
+  SQLSTATE[HY000]: General error: 5 database is locked
+pragma journal_mode
+  ["delete"]
+  0 bytes, , log none
+commit
+pragma journal_mode = wal
+  ["wal"]
+create table t(a)
+insert into t values(1)
+  4096 bytes, 1000020200402020000000010000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001, log 12392
+a new file
+pragma journal_mode = wal
+  ["wal"]
+  4096 bytes, 1000020200402020000000010000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001, log none
+  4096 bytes, 1000020200402020000000010000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001, log none
+create table [an other].t(a)
+insert into t values(3)
+pragma [an other].wal_checkpoint(nonsense)
+  [0, 3, 3]
+  other process:
+    select * from t
+      [3]

@@ -1,0 +1,56 @@
+create table t(a)
+insert into t values(1)
+begin
+select a from t
+  [1]
+begin immediate
+insert into t values(2)
+commit
+  SQLSTATE[HY000]: General error: 5 database is locked
+commit
+  SQLSTATE[HY000]: General error: 5 database is locked
+rollback
+rollback
+  SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active
+select a from t
+  [1]
+begin exclusive
+  SQLSTATE[HY000]: General error: 5 database is locked
+begin immediate
+rollback
+beginTransaction()
+SQLSTATE[HY000]: General error: 5 database is locked
+bool(true)
+bool(true)
+bool(false)
+SQLite3
+bool(true)
+bool(false)
+string(18) "database is locked"
+bool(true)
+two files
+begin
+insert into y.u values(5)
+insert into t values(5)
+commit
+  SQLSTATE[HY000]: General error: 5 database is locked
+rollback
+select * from y.u
+  other process:
+    begin immediate
+    insert into t values(6)
+    commit
+      SQLSTATE[HY000]: General error: 5 database is locked
+    rollback
+    select a from t
+      [1]
+bool(false)
+commit
+insert into t values(7)
+insert into t values(8)
+select a from t
+  [1]
+  [7]
+  [8]
+pragma integrity_check
+  ["ok"]

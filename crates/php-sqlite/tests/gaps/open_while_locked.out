@@ -1,0 +1,48 @@
+pragma foreign_keys = 1
+begin
+select * from t
+  SQLSTATE[HY000]: General error: 5 database is locked
+commit
+select * from t
+  SQLSTATE[HY000]: General error: 5 database is locked
+insert into t values(3)
+  SQLSTATE[HY000]: General error: 5 database is locked
+create table t(a)
+  SQLSTATE[HY000]: General error: 5 database is locked
+pragma table_info(t)
+  SQLSTATE[HY000]: General error: 5 database is locked
+pragma user_version
+  SQLSTATE[HY000]: General error: 5 database is locked
+attach 'a.db' as x
+  SQLSTATE[HY000]: General error: 5 database is locked
+select * from x.t
+  SQLSTATE[HY000]: General error: 1 no such table: x.t
+begin exclusive
+create table u(b)
+insert into u values(2)
+commit
+select * from t
+  [1]
+select * from u
+  [2]
+insert into t values(3)
+insert into u values(4)
+pragma table_info(u)
+  [0, "b", "", 0, null, 0]
+select * from u
+  [2]
+  [4]
+pragma integrity_check
+  ["ok"]
+in this process
+begin exclusive
+create table v(c)
+select * from v
+  SQLSTATE[HY000]: General error: 5 database is locked
+begin
+rollback
+commit
+select * from v
+insert into v values(7)
+select * from v
+  [7]

@@ -1,0 +1,9 @@
+pragma page_size = 512
+create table t(v)
+insert into t values('before')
+update t set v = 'half'
+select v from t
+  ["before"]
+pragma integrity_check
+  ["ok"]
+bool(false)

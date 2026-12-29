@@ -1,0 +1,104 @@
+pragma wal_checkpoint
+  [0, -1, -1]
+pragma wal_checkpoint(truncate)
+  [0, -1, -1]
+pragma journal_mode = wal
+  ["wal"]
+pragma wal_checkpoint
+  [0, 0, 0]
+create table t(a)
+insert into t values(1)
+pragma wal_checkpoint
+  [0, 3, 3]
+a copy has 1 rows
+insert into t values(2)
+pragma wal_checkpoint(full)
+  [0, 1, 1]
+insert into t values(3)
+pragma wal_checkpoint(restart)
+  [0, 1, 1]
+insert into t values(4)
+the log: 12392 bytes
+pragma main.wal_checkpoint = truncate
+  [0, 0, 0]
+the log: 0 bytes
+a copy has 4 rows
+int(1)
+the log: 0 bytes
+a copy has 5 rows
+begin
+select count(*) from t
+  [5]
+pragma wal_checkpoint
+  SQLSTATE[HY000]: General error: 6 database table is locked
+commit
+begin
+pragma wal_checkpoint
+  [0, 0, 0]
+commit
+pragma temp.wal_checkpoint
+  [0, -1, -1]
+pragma wal_checkpoint(nonsense)
+  [0, 0, 0]
+busy log checkpointed
+a reader in the way
+insert into t values(6)
+begin
+select count(*) from t
+  [6]
+pragma wal_checkpoint(full)
+  [0, 1, 1]
+pragma wal_checkpoint(truncate)
+  [1, 1, 1]
+insert into t values(7)
+  other process:
+    pragma wal_checkpoint(full)
+      [1, 2, 1]
+    pragma wal_checkpoint(truncate)
+      [1, 2, 1]
+    insert into t values(8)
+select count(*) from t
+  [6]
+commit
+a writer in the way
+begin immediate
+  other process:
+    pragma wal_checkpoint(full)
+      [1, 3, 3]
+pragma wal_checkpoint(truncate)
+  [1, 3, 3]
+  other process:
+    pragma wal_checkpoint(full)
+      [1, 3, 3]
+    insert into t values(0)
+      SQLSTATE[HY000]: General error: 5 database is locked
+commit
+pragma wal_checkpoint(truncate)
+  [0, 0, 0]
+select count(*) from t
+  [8]
+the log: 0 bytes
+a copy has 8 rows
+another process sees it
+insert into t values(9)
+  other process:
+    pragma wal_checkpoint(truncate)
+      [0, 0, 0]
+    select count(*) from t
+      [9]
+select count(*) from t
+  [9]
+insert into t values(10)
+select count(*) from t
+  [10]
+pragma integrity_check
+  ["ok"]
+attached
+create table b.t(a)
+pragma b.journal_mode = wal
+  ["wal"]
+insert into b.t values(1)
+pragma b.wal_checkpoint
+  [0, 1, 1]
+pragma wal_checkpoint(truncate)
+  [0, 0, 0]

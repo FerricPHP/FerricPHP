@@ -1,0 +1,255 @@
+inside: a reader keeps a writer out
+  a begin: ok
+  a select a from t: []
+  b insert into t values(1): SQLSTATE[HY000]: General error: 5 database is locked
+  b select a from t: []
+  a commit: ok
+  b insert into t values(1): ok
+  a select a from t: [1]
+inside: a writer lets others read
+  b begin immediate: ok
+  a select a from t: [1]
+  a insert into t values(2): SQLSTATE[HY000]: General error: 5 database is locked
+  a begin immediate: SQLSTATE[HY000]: General error: 5 database is locked
+  b insert into t values(3): ok
+  a select a from t: [1]
+  b select a from t: [1,3]
+  b commit: ok
+  a select a from t: [1,3]
+inside: nobody reads beside an exclusive one
+  b begin exclusive: ok
+  a select a from t: SQLSTATE[HY000]: General error: 5 database is locked
+  a pragma foreign_keys=1: ok
+  a pragma foreign_keys: [1]
+  a begin: ok
+  a select a from t: SQLSTATE[HY000]: General error: 5 database is locked
+  a rollback: ok
+  b rollback: ok
+  a select a from t: [1,3]
+inside: a commit that has to wait can be tried again
+  a begin: ok
+  a select a from t: [1,3]
+  b begin: ok
+  b insert into t values(4): ok
+  b commit: SQLSTATE[HY000]: General error: 5 database is locked
+  b insert into t values(5): ok
+  c select a from t: SQLSTATE[HY000]: General error: 5 database is locked
+  a select a from t: [1,3]
+  a commit: ok
+  b commit: ok
+  c select a from t: [1,3,4,5]
+  a commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active
+inside: two that read and want to write
+  a begin: ok
+  a select a from t: [1,3,4,5]
+  b begin: ok
+  b select a from t: [1,3,4,5]
+  a insert into t values(6): ok
+  b insert into t values(7): SQLSTATE[HY000]: General error: 5 database is locked
+  a commit: SQLSTATE[HY000]: General error: 5 database is locked
+  b rollback: ok
+  a commit: ok
+  b select a from t: [1,3,4,5,6]
+inside: a statement that is not at its end
+  a fetch: 1
+  b insert into t values(8): SQLSTATE[HY000]: General error: 5 database is locked
+  a close: closed
+  b insert into t values(8): ok
+  b fetch: 1
+  b insert into t values(9): ok
+  a insert into t values(10): SQLSTATE[HY000]: General error: 5 database is locked
+  b close: closed
+  a insert into t values(10): ok
+  a select a from t: [1,3,4,5,6,8,9,10]
+inside: the schema of another one
+  a create table u(x): ok
+  b select * from u: []
+  b alter table u add column y default 5: ok
+  a insert into u(x) values(1): ok
+  a select y from u: [5]
+  b begin: ok
+  a create table w(z): ok
+  a insert into w values(1): ok
+  b select z from w: [1]
+  b commit: ok
+  a drop table u: ok
+  b select x from u: SQLSTATE[HY000]: General error: 1 no such table: u
+  b create table u(only): ok
+  a select only from u: []
+inside: nothing written
+  a begin: ok
+  a select a from t: [1,3,4,5,6,8,9,10]
+  b begin immediate: ok
+  b commit: SQLSTATE[HY000]: General error: 5 database is locked
+  b begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction
+  b update t set a = 1 where a = 99: ok
+  b commit: SQLSTATE[HY000]: General error: 5 database is locked
+  b pragma user_version=7: ok
+  b commit: SQLSTATE[HY000]: General error: 5 database is locked
+  b rollback: ok
+  b update t set a = 1 where a = 99: SQLSTATE[HY000]: General error: 5 database is locked
+  b select count(*) from t: [8]
+  a rollback: ok
+  b begin: ok
+  b pragma user_version=7: ok
+  b commit: ok
+  a pragma user_version: [7]
+inside: savepoints
+  a savepoint one: ok
+  a insert into t values(11): ok
+  a savepoint two: ok
+  a insert into t values(12): ok
+  a rollback to two: ok
+  b insert into t values(13): SQLSTATE[HY000]: General error: 5 database is locked
+  b select max(a) from t: [10]
+  a release two: ok
+  a release one: ok
+  b select max(a) from t: [11]
+inside: a smaller file
+  a insert into w values(zeroblob(50000)): ok
+  b select length(z) from w: [1,50000]
+  b delete from w: ok
+  b vacuum: ok
+  a select count(*) from w: [0]
+  a insert into w values(2): ok
+  b select z from w: [2]
+  b pragma integrity_check: ["ok"]
+inside: journal modes
+  a pragma journal_mode=persist: ["persist"]
+  a insert into t values(14): ok
+  b select max(a) from t: [14]
+  b pragma journal_mode=truncate: ["truncate"]
+  b insert into t values(15): ok
+  a insert into t values(16): ok
+  a pragma journal_mode=delete: ["delete"]
+  b select max(a) from t: [16]
+  a pragma journal_mode: ["delete"]
+inside.db
+[0]
+outside: a reader keeps a writer out
+  a begin: ok
+  a select a from t: []
+  b insert into t values(1): SQLSTATE[HY000]: General error: 5 database is locked
+  b select a from t: []
+  a commit: ok
+  b insert into t values(1): ok
+  a select a from t: [1]
+outside: a writer lets others read
+  b begin immediate: ok
+  a select a from t: [1]
+  a insert into t values(2): SQLSTATE[HY000]: General error: 5 database is locked
+  a begin immediate: SQLSTATE[HY000]: General error: 5 database is locked
+  b insert into t values(3): ok
+  a select a from t: [1]
+  b select a from t: [1,3]
+  b commit: ok
+  a select a from t: [1,3]
+outside: nobody reads beside an exclusive one
+  b begin exclusive: ok
+  a select a from t: SQLSTATE[HY000]: General error: 5 database is locked
+  a pragma foreign_keys=1: ok
+  a pragma foreign_keys: [1]
+  a begin: ok
+  a select a from t: SQLSTATE[HY000]: General error: 5 database is locked
+  a rollback: ok
+  b rollback: ok
+  a select a from t: [1,3]
+outside: a commit that has to wait can be tried again
+  a begin: ok
+  a select a from t: [1,3]
+  b begin: ok
+  b insert into t values(4): ok
+  b commit: SQLSTATE[HY000]: General error: 5 database is locked
+  b insert into t values(5): ok
+  c select a from t: SQLSTATE[HY000]: General error: 5 database is locked
+  a select a from t: [1,3]
+  a commit: ok
+  b commit: ok
+  c select a from t: [1,3,4,5]
+  a commit: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active
+outside: two that read and want to write
+  a begin: ok
+  a select a from t: [1,3,4,5]
+  b begin: ok
+  b select a from t: [1,3,4,5]
+  a insert into t values(6): ok
+  b insert into t values(7): SQLSTATE[HY000]: General error: 5 database is locked
+  a commit: SQLSTATE[HY000]: General error: 5 database is locked
+  b rollback: ok
+  a commit: ok
+  b select a from t: [1,3,4,5,6]
+outside: a statement that is not at its end
+  a fetch: 1
+  b insert into t values(8): SQLSTATE[HY000]: General error: 5 database is locked
+  a close: closed
+  b insert into t values(8): ok
+  b fetch: 1
+  b insert into t values(9): ok
+  a insert into t values(10): SQLSTATE[HY000]: General error: 5 database is locked
+  b close: closed
+  a insert into t values(10): ok
+  a select a from t: [1,3,4,5,6,8,9,10]
+outside: the schema of another one
+  a create table u(x): ok
+  b select * from u: []
+  b alter table u add column y default 5: ok
+  a insert into u(x) values(1): ok
+  a select y from u: [5]
+  b begin: ok
+  a create table w(z): ok
+  a insert into w values(1): ok
+  b select z from w: [1]
+  b commit: ok
+  a drop table u: ok
+  b select x from u: SQLSTATE[HY000]: General error: 1 no such table: u
+  b create table u(only): ok
+  a select only from u: []
+outside: nothing written
+  a begin: ok
+  a select a from t: [1,3,4,5,6,8,9,10]
+  b begin immediate: ok
+  b commit: SQLSTATE[HY000]: General error: 5 database is locked
+  b begin immediate: SQLSTATE[HY000]: General error: 1 cannot start a transaction within a transaction
+  b update t set a = 1 where a = 99: ok
+  b commit: SQLSTATE[HY000]: General error: 5 database is locked
+  b pragma user_version=7: ok
+  b commit: SQLSTATE[HY000]: General error: 5 database is locked
+  b rollback: ok
+  b update t set a = 1 where a = 99: SQLSTATE[HY000]: General error: 5 database is locked
+  b select count(*) from t: [8]
+  a rollback: ok
+  b begin: ok
+  b pragma user_version=7: ok
+  b commit: ok
+  a pragma user_version: [7]
+outside: savepoints
+  a savepoint one: ok
+  a insert into t values(11): ok
+  a savepoint two: ok
+  a insert into t values(12): ok
+  a rollback to two: ok
+  b insert into t values(13): SQLSTATE[HY000]: General error: 5 database is locked
+  b select max(a) from t: [10]
+  a release two: ok
+  a release one: ok
+  b select max(a) from t: [11]
+outside: a smaller file
+  a insert into w values(zeroblob(50000)): ok
+  b select length(z) from w: [1,50000]
+  b delete from w: ok
+  b vacuum: ok
+  a select count(*) from w: [0]
+  a insert into w values(2): ok
+  b select z from w: [2]
+  b pragma integrity_check: ["ok"]
+outside: journal modes
+  a pragma journal_mode=persist: ["persist"]
+  a insert into t values(14): ok
+  b select max(a) from t: [14]
+  b pragma journal_mode=truncate: ["truncate"]
+  b insert into t values(15): ok
+  a insert into t values(16): ok
+  a pragma journal_mode=delete: ["delete"]
+  b select max(a) from t: [16]
+  a pragma journal_mode: ["delete"]
+outside.db

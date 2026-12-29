@@ -1,0 +1,18 @@
+pragma journal_mode = wal
+  ["wal"]
+create table t(a)
+insert into t values(1), (2), (3)
+1
+insert into t values(4)
+insert into t values(5)
+2
+3
+4
+insert into t values(6)
+select a from t
+  [1]
+  [2]
+  [3]
+  [4]
+  [5]
+  [6]

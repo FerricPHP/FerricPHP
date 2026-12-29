@@ -1,0 +1,399 @@
+== wal: nobody else
+  update t set b = 'x' where a = 100: 1
+  the other sees [[0, 1]]
+  update t set b = 'x' where a = 101: 1
+  the other sees [[0, 2]]
+  update t set b = 'x' where a = 102: 1
+  the other sees [[0, 3]]
+  rows 3000
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [3, 1, 0]
+pragma integrity_check
+  ["ok"]
+== wal: another process commits
+  other process:
+    insert into o values(1)
+  update t set b = 'x' where a = 100:   update t set b = 'x' where a = 100: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  update t set b = 'x' where a = 101:   update t set b = 'x' where a = 101: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  update t set b = 'x' where a = 102:   update t set b = 'x' where a = 102: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  rows 3000
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [0, 1, 1]
+pragma integrity_check
+  ["ok"]
+== wal: it commits after the first write
+  update t set b = 'x' where a = 100: 1
+  the other sees [[0, 1]]
+  other process:
+    insert into o values(1)
+  update t set b = 'x' where a = 101:   update t set b = 'x' where a = 101: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 1]]
+  update t set b = 'x' where a = 102:   update t set b = 'x' where a = 102: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 1]]
+  rows 3000
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [1, 1, 1]
+pragma integrity_check
+  ["ok"]
+== wal: in a transaction
+  other process:
+    insert into o values(1)
+  update t set b = 'x' where a = 100:   update t set b = 'x' where a = 100: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  update t set b = 'x' where a = 101:   update t set b = 'x' where a = 101: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  update t set b = 'x' where a = 102:   update t set b = 'x' where a = 102: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  rows 3000
+  commit: 0
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [0, 1, 1]
+pragma integrity_check
+  ["ok"]
+== wal: in a transaction, the reader has ended
+  other process:
+    insert into o values(1)
+  update t set b = 'x' where a = 100:   update t set b = 'x' where a = 100: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  update t set b = 'x' where a = 101:   update t set b = 'x' where a = 101: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  update t set b = 'x' where a = 102:   update t set b = 'x' where a = 102: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  rows 3000
+  commit: 0
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [0, 1, 1]
+pragma integrity_check
+  ["ok"]
+== wal: the reader has ended
+  other process:
+    insert into o values(1)
+  update t set b = 'x' where a = 100: 1
+  the other sees [[1, 1]]
+  update t set b = 'x' where a = 101: 1
+  the other sees [[1, 2]]
+  update t set b = 'x' where a = 102: 1
+  the other sees [[1, 3]]
+  rows 3000
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [3, 1, 1]
+pragma integrity_check
+  ["ok"]
+== wal: a second connection writes
+  other process:
+    insert into o values(1)
+  update t set b = 'x' where a = 100: 1
+  the other sees [[1, 1]]
+  update t set b = 'x' where a = 101: 1
+  the other sees [[1, 2]]
+  update t set b = 'x' where a = 102: 1
+  the other sees [[1, 3]]
+  rows 3000
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [3, 1, 1]
+pragma integrity_check
+  ["ok"]
+== wal: a second connection writes, another process after its first write
+  update t set b = 'x' where a = 100: 1
+  the other sees [[0, 1]]
+  other process:
+    insert into o values(1)
+  update t set b = 'x' where a = 101: 1
+  the other sees [[1, 2]]
+  update t set b = 'x' where a = 102: 1
+  the other sees [[1, 3]]
+  rows 3000
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [3, 1, 1]
+pragma integrity_check
+  ["ok"]
+== wal: a second connection writes beside a transaction that has read
+  other process:
+    insert into o values(1)
+  update t set b = 'x' where a = 100: 1
+  the other sees [[1, 1]]
+  update t set b = 'x' where a = 101: 1
+  the other sees [[1, 2]]
+  update t set b = 'x' where a = 102: 1
+  the other sees [[1, 3]]
+  rows 3000
+  commit: 3000
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [3, 1, 1]
+pragma integrity_check
+  ["ok"]
+== delete: nobody else
+  update t set b = 'x' where a = 100: 1
+  the other sees [[0, 1]]
+  update t set b = 'x' where a = 101: 1
+  the other sees [[0, 2]]
+  update t set b = 'x' where a = 102: 1
+  the other sees [[0, 3]]
+  rows 3000
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [3, 1, 0]
+pragma integrity_check
+  ["ok"]
+== delete: another process commits
+  other process:
+    insert into o values(1)
+      SQLSTATE[HY000]: General error: 5 database is locked
+  update t set b = 'x' where a = 100: 1
+  the other sees [[0, 1]]
+  update t set b = 'x' where a = 101: 1
+  the other sees [[0, 2]]
+  update t set b = 'x' where a = 102: 1
+  the other sees [[0, 3]]
+  rows 3000
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [3, 1, 0]
+pragma integrity_check
+  ["ok"]
+== delete: it commits after the first write
+  update t set b = 'x' where a = 100: 1
+  the other sees [[0, 1]]
+  other process:
+    insert into o values(1)
+      SQLSTATE[HY000]: General error: 5 database is locked
+  update t set b = 'x' where a = 101: 1
+  the other sees [[0, 2]]
+  update t set b = 'x' where a = 102: 1
+  the other sees [[0, 3]]
+  rows 3000
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [3, 1, 0]
+pragma integrity_check
+  ["ok"]
+== delete: in a transaction
+  other process:
+    insert into o values(1)
+      SQLSTATE[HY000]: General error: 5 database is locked
+  update t set b = 'x' where a = 100: 1
+  the other sees [[0, 1]]
+  update t set b = 'x' where a = 101: 1
+  the other sees [[0, 2]]
+  update t set b = 'x' where a = 102: 1
+  the other sees [[0, 3]]
+  rows 3000
+  commit: 1
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [3, 1, 0]
+pragma integrity_check
+  ["ok"]
+== delete: in a transaction, the reader has ended
+  other process:
+    insert into o values(1)
+      SQLSTATE[HY000]: General error: 5 database is locked
+  update t set b = 'x' where a = 100: 1
+  the other sees [[0, 1]]
+  update t set b = 'x' where a = 101: 1
+  the other sees [[0, 2]]
+  update t set b = 'x' where a = 102: 1
+  the other sees [[0, 3]]
+  rows 3000
+  commit: 1
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [3, 1, 0]
+pragma integrity_check
+  ["ok"]
+== delete: the reader has ended
+  other process:
+    insert into o values(1)
+  update t set b = 'x' where a = 100: 1
+  the other sees [[1, 1]]
+  update t set b = 'x' where a = 101: 1
+  the other sees [[1, 2]]
+  update t set b = 'x' where a = 102: 1
+  the other sees [[1, 3]]
+  rows 3000
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [3, 1, 1]
+pragma integrity_check
+  ["ok"]
+== delete: a second connection writes
+  other process:
+    insert into o values(1)
+      SQLSTATE[HY000]: General error: 5 database is locked
+  update t set b = 'x' where a = 100:   update t set b = 'x' where a = 100: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  update t set b = 'x' where a = 101:   update t set b = 'x' where a = 101: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  update t set b = 'x' where a = 102:   update t set b = 'x' where a = 102: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  rows 3000
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [0, 1, 0]
+pragma integrity_check
+  ["ok"]
+== delete: a second connection writes, another process after its first write
+  update t set b = 'x' where a = 100:   update t set b = 'x' where a = 100: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  other process:
+    insert into o values(1)
+      SQLSTATE[HY000]: General error: 5 database is locked
+  update t set b = 'x' where a = 101:   update t set b = 'x' where a = 101: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  update t set b = 'x' where a = 102:   update t set b = 'x' where a = 102: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  rows 3000
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [0, 1, 0]
+pragma integrity_check
+  ["ok"]
+== delete: a second connection writes beside a transaction that has read
+  other process:
+    insert into o values(1)
+      SQLSTATE[HY000]: General error: 5 database is locked
+  update t set b = 'x' where a = 100:   update t set b = 'x' where a = 100: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  update t set b = 'x' where a = 101:   update t set b = 'x' where a = 101: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  update t set b = 'x' where a = 102:   update t set b = 'x' where a = 102: SQLSTATE[HY000]: General error: 5 database is locked
+  the other sees [[0, 0]]
+  rows 3000
+  commit: 3000
+  update t set b = 'y' where a = 1: 1
+select (select count(*) from t where b = 'x'), (select count(*) from t where b = 'y'), (select count(*) from o)
+  [0, 1, 0]
+pragma integrity_check
+  ["ok"]
+== wal: schema, attached files and closing
+create table t(a)
+insert into t values(1)
+select * from t
+  [1]
+alter table t add column b default 5
+pragma data_version
+  [2]
+select * from t
+  [1, 5]
+insert into t values(2, 2)
+pragma user_version = 3
+select * from t
+  [1, 5]
+  [2, 2]
+pragma data_version
+  [3]
+pragma user_version
+  [3]
+begin immediate
+select count(*) from t
+  [2]
+insert into t values(3, 3)
+  SQLSTATE[HY000]: General error: 5 database is locked
+begin
+savepoint x
+select count(*) from t
+  [2]
+insert into t values(4, 4)
+commit
+insert into t values(5, 5)
+  SQLSTATE[HY000]: General error: 5 database is locked
+commit
+select count(*) from t
+  [3]
+rollback
+  SQLSTATE[HY000]: General error: 1 cannot rollback - no transaction is active
+attach 'wal.db' as again
+select count(*) from again.t
+  [3]
+insert into main.t values(6, 6)
+select count(*) from again.t
+  [4]
+detach again
+attach 'wal.db' as f
+insert into f.t values(9, 9)
+attach 'wal.db' as f
+select count(*) from f.t
+  [5]
+insert into f.t values(10, 10)
+select count(*) from f.t
+  [6]
+detach f
+wal.db wal.db-shm wal.db-wal
+select count(*) from t
+  [6]
+vacuum
+pragma integrity_check
+  ["ok"]
+wal.db
+== delete: schema, attached files and closing
+create table t(a)
+insert into t values(1)
+select * from t
+  [1]
+alter table t add column b default 5
+pragma data_version
+  [1]
+select * from t
+  [1, 5]
+insert into t values(2, 2)
+pragma user_version = 3
+select * from t
+  [1, 5]
+  [2, 2]
+pragma data_version
+  [2]
+pragma user_version
+  [3]
+begin immediate
+select count(*) from t
+  [2]
+insert into t values(3, 3)
+  SQLSTATE[HY000]: General error: 5 database is locked
+begin
+savepoint x
+select count(*) from t
+  [2]
+insert into t values(4, 4)
+commit
+  SQLSTATE[HY000]: General error: 5 database is locked
+insert into t values(5, 5)
+  SQLSTATE[HY000]: General error: 5 database is locked
+commit
+select count(*) from t
+  SQLSTATE[HY000]: General error: 5 database is locked
+rollback
+attach 'delete.db' as again
+select count(*) from again.t
+  [2]
+insert into main.t values(6, 6)
+select count(*) from again.t
+  [3]
+detach again
+attach 'delete.db' as f
+insert into f.t values(9, 9)
+attach 'delete.db' as f
+select count(*) from f.t
+  [4]
+insert into f.t values(10, 10)
+select count(*) from f.t
+  [5]
+detach f
+delete.db
+select count(*) from t
+  [5]
+vacuum
+pragma integrity_check
+  ["ok"]
+delete.db

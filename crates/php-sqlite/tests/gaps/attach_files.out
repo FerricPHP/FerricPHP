@@ -1,0 +1,76 @@
+bool(true)
+select * from b.t
+  [1]
+create table u(a)
+insert into t values(2)
+select * from b.t
+  [1]
+  [2]
+begin
+insert into b.t values(3)
+insert into u values(3)
+select * from t
+  [1]
+  [2]
+insert into t values(4)
+  SQLSTATE[HY000]: General error: 5 database is locked
+rollback
+select count(*) from b.t
+  [2]
+begin
+insert into b.t values(5)
+insert into u values(5)
+commit
+select * from t
+  [1]
+  [2]
+  [5]
+create table v(a)
+insert into v values(6)
+begin
+select * from t
+  [1]
+  [2]
+  [5]
+the other one reads: nothing is written to main either
+select * from b.v
+  [6]
+begin
+insert into b.t values(7)
+insert into u values(7)
+commit
+  SQLSTATE[HY000]: General error: 5 database is locked
+commit
+commit
+select * from u
+  [5]
+  [7]
+pragma b.journal_mode
+  ["delete"]
+pragma b.journal_mode = truncate
+  ["truncate"]
+pragma main.journal_mode
+  ["delete"]
+SQLSTATE[HY000]: General error: 1 database b is already in use
+SQLSTATE[HY000]: General error: 1 database main is already in use
+attached c
+select * from c.v
+  [6]
+detach b
+select * from b.t
+  SQLSTATE[HY000]: General error: 1 no such table: b.t
+select count(*) from c.t
+  [4]
+attached n
+create table n.x(a integer primary key, b)
+insert into n.x(b) values(1), (2)
+select * from n.x
+  [1, 1]
+  [2, 2]
+int(2)
+SQLSTATE[HY000]: General error: 26 file is not a database
+SQLSTATE[HY000]: General error: 14 unable to open database: file:DIR/none.db?mode=rw
+SQLSTATE[HY000]: General error: 1 no such access mode: odd
+insert into b.t values(8)
+select count(*) from t
+  [5]

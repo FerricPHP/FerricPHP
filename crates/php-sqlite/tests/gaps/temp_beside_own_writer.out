@@ -1,0 +1,8 @@
+create table t(a)
+begin immediate
+insert into t values(1)
+create temp table u(a)
+insert into u values(2)
+select * from u
+  [2]
+commit

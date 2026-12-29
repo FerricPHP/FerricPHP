@@ -1,0 +1,92 @@
+== delete
+begin
+  other process:
+    pragma page_size = 8192
+    pragma journal_mode = delete
+      ["delete"]
+    create table t(a)
+    insert into t values(1)
+insert into t values(2)
+select * from t
+  [1]
+  [2]
+commit
+savepoint a
+  other process:
+    alter table t add column b default 3
+insert into t values(4, 4)
+  SQLSTATE[HY000]: General error: 1 table t has 1 columns but 2 values were supplied
+rollback to a
+insert into t values(5, 5)
+  SQLSTATE[HY000]: General error: 1 table t has 1 columns but 2 values were supplied
+release a
+select * from t
+  [1, 3]
+  [2, 3]
+begin
+  other process:
+    insert into t values(6, 6)
+    create table w(a)
+select count(*) from t
+  [3]
+insert into w values(1)
+rollback
+select count(*) from w
+  [0]
+begin
+  other process:
+    alter table w add column b default 8
+insert into w values(1, 2)
+  SQLSTATE[HY000]: General error: 1 table w has 1 columns but 2 values were supplied
+select * from w
+rollback
+select count(*) from w
+  [0]
+pragma integrity_check
+  ["ok"]
+== wal
+begin
+  other process:
+    pragma page_size = 8192
+    pragma journal_mode = wal
+      ["wal"]
+    create table t(a)
+    insert into t values(1)
+insert into t values(2)
+select * from t
+  [1]
+  [2]
+commit
+savepoint a
+  other process:
+    alter table t add column b default 3
+insert into t values(4, 4)
+  SQLSTATE[HY000]: General error: 1 table t has 1 columns but 2 values were supplied
+rollback to a
+insert into t values(5, 5)
+  SQLSTATE[HY000]: General error: 1 table t has 1 columns but 2 values were supplied
+release a
+select * from t
+  [1, 3]
+  [2, 3]
+begin
+  other process:
+    insert into t values(6, 6)
+    create table w(a)
+select count(*) from t
+  [3]
+insert into w values(1)
+rollback
+select count(*) from w
+  [0]
+begin
+  other process:
+    alter table w add column b default 8
+insert into w values(1, 2)
+  SQLSTATE[HY000]: General error: 1 table w has 1 columns but 2 values were supplied
+select * from w
+rollback
+select count(*) from w
+  [0]
+pragma integrity_check
+  ["ok"]

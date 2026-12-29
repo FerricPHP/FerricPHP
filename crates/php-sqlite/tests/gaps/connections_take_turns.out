@@ -1,0 +1,52 @@
+41 2e2710b4 9 locked, 
+SELECT count(*), sum(b) FROM o.t: [[1,29]]
+42 cc18c3a6 23 locked, 
+SELECT count(*), sum(b) FROM o.t: [[1,16]]
+43 1b8aafa3 14 locked, 
+SELECT count(*), sum(b) FROM o.t: [[1,65]]
+44 212f8351 19 locked, 
+SELECT count(*), sum(b) FROM o.t: [[3,77]]
+45 eeaf6da5 23 locked, 
+SELECT count(*), sum(b) FROM o.t: [[1,21]]
+46 288b56ab 24 locked, 
+SELECT count(*), sum(b) FROM o.t: [[2,81]]
+47 b9c58994 18 locked, 
+SELECT count(*), sum(b) FROM o.t: [[0,null]]
+48 8735e569 28 locked, 
+SELECT count(*), sum(b) FROM o.t: [[0,null]]
+49 3fd446d9 21 locked, 
+SELECT count(*), sum(b) FROM o.t: [[1,50]]
+50 02ef7932 15 locked, 
+SELECT count(*), sum(b) FROM o.t: [[1,57]]
+51 2fd99bfe 19 locked, 
+SELECT count(*), sum(b) FROM o.t: [[2,52]]
+52 36fe9aa7 9 locked, 
+SELECT count(*), sum(b) FROM o.t: [[0,null]]
+53 f876b89d 13 locked, 
+SELECT count(*), sum(b) FROM o.t: [[0,null]]
+54 ad6e24ee 26 locked, 
+SELECT count(*), sum(b) FROM o.t: [[2,109]]
+55 bbdef174 19 locked, 
+SELECT count(*), sum(b) FROM o.t: [[3,52]]
+56 49a35030 23 locked, 
+SELECT count(*), sum(b) FROM o.t: [[2,78]]
+57 51bca6d1 27 locked, 
+SELECT count(*), sum(b) FROM o.t: [[2,49]]
+58 e3327b7e 26 locked, 
+SELECT count(*), sum(b) FROM o.t: [[2,173]]
+59 1db53b8b 23 locked, 
+SELECT count(*), sum(b) FROM o.t: [[1,21]]
+60 2d681c86 34 locked, 
+SELECT count(*), sum(b) FROM o.t: [[0,null]]
+61 51a199d4 4 locked, 
+SELECT count(*), sum(b) FROM o.t: [[1,47]]
+62 0a42c2f4 19 locked, 
+SELECT count(*), sum(b) FROM o.t: [[2,91]]
+63 952d03d4 15 locked, 
+SELECT count(*), sum(b) FROM o.t: [[0,null]]
+64 29e69f9d 11 locked, 
+SELECT count(*), sum(b) FROM o.t: [[1,29]]
+65 b9b31627 16 locked, 
+SELECT count(*), sum(b) FROM o.t: [[1,22]]
+66 7259190d 16 locked, 
+SELECT count(*), sum(b) FROM o.t: [[0,null]]

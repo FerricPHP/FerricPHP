@@ -1,0 +1,45 @@
+PRAGMA synchronous: 2
+PRAGMA two.synchronous: 2
+PRAGMA three.synchronous: 2
+PRAGMA temp.synchronous: 0
+PRAGMA synchronous=OFF: NULL
+PRAGMA synchronous: 0
+PRAGMA two.synchronous: 2
+PRAGMA three.synchronous: 2
+PRAGMA temp.synchronous: 0
+PRAGMA two.synchronous=EXTRA: NULL
+PRAGMA synchronous: 0
+PRAGMA two.synchronous: 3
+PRAGMA three.synchronous: 2
+PRAGMA temp.synchronous: 0
+PRAGMA "two".synchronous(1): NULL
+PRAGMA synchronous: 0
+PRAGMA two.synchronous: 1
+PRAGMA three.synchronous: 2
+PRAGMA temp.synchronous: 0
+PRAGMA three.synchronous=0: NULL
+PRAGMA synchronous: 0
+PRAGMA two.synchronous: 1
+PRAGMA three.synchronous: 0
+PRAGMA temp.synchronous: 0
+BEGIN: NULL
+PRAGMA synchronous=2: Safety level may not be changed inside a transaction
+PRAGMA two.synchronous=2: Safety level may not be changed inside a transaction
+PRAGMA synchronous: 0
+PRAGMA two.synchronous: 1
+PRAGMA three.synchronous: 0
+PRAGMA temp.synchronous: 0
+COMMIT: NULL
+PRAGMA main.synchronous=NORMAL: NULL
+PRAGMA synchronous: 1
+PRAGMA two.synchronous: 1
+PRAGMA three.synchronous: 0
+PRAGMA temp.synchronous: 0
+PRAGMA nix.synchronous: unknown database nix
+PRAGMA nix.synchronous=1: unknown database nix
+DETACH two: NULL
+ATTACH 'b.db' AS two: NULL
+PRAGMA synchronous: 1
+PRAGMA two.synchronous: 2
+PRAGMA three.synchronous: 0
+PRAGMA temp.synchronous: 0

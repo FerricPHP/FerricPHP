@@ -1,0 +1,45 @@
+  other process:
+    pragma journal_mode = delete
+      ["delete"]
+    create table t(v)
+    begin
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    commit
+    select count(*), sum(length(v)) from t
+      [12, 12000000]
+    pragma integrity_check
+      ["ok"]
+  other process:
+    pragma journal_mode = wal
+      ["wal"]
+    create table t(v)
+    begin
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    insert into t values(zeroblob(1000000))
+    commit
+    select count(*), sum(length(v)) from t
+      [12, 12000000]
+    pragma integrity_check
+      ["ok"]
+delete.db wal.db

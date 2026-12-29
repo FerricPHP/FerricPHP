@@ -1,0 +1,180 @@
+== delete
+create table t(a)
+insert into t values(1)
+-- waits for a writer
+begin
+savepoint trans2
+insert into t values(2)
+waited
+commit
+select count(*) from t
+  [3]
+savepoint a
+insert into t values(2)
+waited
+release a
+select count(*) from t
+  [5]
+begin
+savepoint a
+savepoint b
+rollback to a
+savepoint c
+insert into t values(2)
+waited
+commit
+select count(*) from t
+  [7]
+-- somebody commits after the savepoint
+begin
+savepoint trans2
+  other process:
+    insert into t values(3)
+insert into t values(4)
+release trans2
+commit
+select count(*) from t
+  [9]
+savepoint s
+  other process:
+    insert into t values(5)
+select count(*) from t
+  [10]
+release s
+begin
+savepoint s
+  other process:
+    create table u(a)
+    alter table t add column b default 7
+insert into u values(1)
+select max(b) from t
+  [7]
+rollback to s
+select count(*) from u
+  [0]
+commit
+-- nobody has to wait for a savepoint
+begin
+savepoint a
+select 1
+  [1]
+  other process:
+    begin exclusive
+    insert into u values(2)
+    commit
+release a
+commit
+-- it stays when it is locked for too long
+begin
+savepoint a
+savepoint b
+insert into u values(3)
+  SQLSTATE[HY000]: General error: 5 database is locked
+true
+insert into u values(4)
+rollback to b
+insert into u values(5)
+rollback to a
+insert into u values(6)
+release a
+commit
+select * from u
+  [2]
+  [6]
+release a
+  SQLSTATE[HY000]: General error: 1 no such savepoint: a
+  other process:
+    pragma integrity_check
+      ["ok"]
+    select count(*) from t
+      [10]
+== wal
+create table t(a)
+insert into t values(1)
+-- waits for a writer
+begin
+savepoint trans2
+insert into t values(2)
+waited
+commit
+select count(*) from t
+  [3]
+savepoint a
+insert into t values(2)
+waited
+release a
+select count(*) from t
+  [5]
+begin
+savepoint a
+savepoint b
+rollback to a
+savepoint c
+insert into t values(2)
+waited
+commit
+select count(*) from t
+  [7]
+-- somebody commits after the savepoint
+begin
+savepoint trans2
+  other process:
+    insert into t values(3)
+insert into t values(4)
+release trans2
+commit
+select count(*) from t
+  [9]
+savepoint s
+  other process:
+    insert into t values(5)
+select count(*) from t
+  [10]
+release s
+begin
+savepoint s
+  other process:
+    create table u(a)
+    alter table t add column b default 7
+insert into u values(1)
+select max(b) from t
+  [7]
+rollback to s
+select count(*) from u
+  [0]
+commit
+-- nobody has to wait for a savepoint
+begin
+savepoint a
+select 1
+  [1]
+  other process:
+    begin exclusive
+    insert into u values(2)
+    commit
+release a
+commit
+-- it stays when it is locked for too long
+begin
+savepoint a
+savepoint b
+insert into u values(3)
+  SQLSTATE[HY000]: General error: 5 database is locked
+true
+insert into u values(4)
+rollback to b
+insert into u values(5)
+rollback to a
+insert into u values(6)
+release a
+commit
+select * from u
+  [2]
+  [6]
+release a
+  SQLSTATE[HY000]: General error: 1 no such savepoint: a
+  other process:
+    pragma integrity_check
+      ["ok"]
+    select count(*) from t
+      [10]

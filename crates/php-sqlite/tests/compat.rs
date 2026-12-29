@@ -44,6 +44,7 @@ compat! {
     hot_journal,
     integrity_check_of_a_table,
     killed_while_writing,
+    locks,
     missing_modules,
     pragma_values,
     quoted_unique_columns,

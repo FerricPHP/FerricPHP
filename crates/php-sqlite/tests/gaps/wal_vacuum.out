@@ -1,0 +1,16 @@
+pragma journal_mode = wal
+  ["wal"]
+create table t(a)
+insert into t values(1), (2)
+begin
+select count(*) from t
+  [2]
+delete from t where a = 1
+vacuum
+select count(*) from t
+  [2]
+commit
+select count(*) from t
+  [1]
+pragma integrity_check
+  ["ok"]

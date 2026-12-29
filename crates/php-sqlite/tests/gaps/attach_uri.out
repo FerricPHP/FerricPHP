@@ -1,0 +1,8 @@
+Array
+(
+    [0] => a b.db
+)
+int(1)
+bool(false)
+int(8)
+string(36) "attempt to write a readonly database"

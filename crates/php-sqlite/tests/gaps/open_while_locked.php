@@ -1,0 +1,26 @@
+<?php // A file can be opened while somebody else has it for himself: only what reads it fails, and works later.
+require __DIR__ . '/ask.php';
+chdir($argv[1]);
+$f = 'a.db';
+$open = fn(string $f) => new PDO("sqlite:$f", null, null, [PDO::ATTR_TIMEOUT => 0]);
+$open($f)->exec('create table t(a); insert into t values(1)');
+$g = getcwd() . "/$f";
+$other = start_process($g, 0, 'begin exclusive', 'create table u(b)', 'insert into u values(2)', "ready $g.ready", "until $g.go", 'commit');
+for ($i = 0; $i < 1000 && !file_exists("$f.ready"); $i++) usleep(10000);
+$d = $open($f);
+$e = $open(':memory:');
+$s = $open($f);
+ask($d, 'pragma foreign_keys = 1', 'begin', 'select * from t', 'commit', 'select * from t', 'insert into t values(3)', 'create table t(a)', 'pragma table_info(t)', 'pragma user_version');
+ask($e, "attach '$f' as x", 'select * from x.t');
+touch("$f.go");
+echo stream_get_contents($other);
+pclose($other);
+ask($d, 'select * from t', 'select * from u', 'insert into t values(3)');
+ask($s, 'insert into u values(4)', 'pragma table_info(u)', 'select * from u', 'pragma integrity_check');
+echo "in this process\n";
+ask($d, 'begin exclusive', 'create table v(c)');
+$g = $open($f);
+ask($g, 'select * from v', 'begin', 'rollback');
+ask($d, 'commit');
+ask($g, 'select * from v', 'insert into v values(7)');
+ask($d, 'select * from v');

@@ -1,0 +1,111 @@
+pragma journal_mode = delete
+  ["delete"]
+create table t(a)
+== delete-journal-there
+pragma journal_mode = delete
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+insert into t values(1)
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+select * from t
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+  text of somebody else, the link is there
+pragma journal_mode = delete
+  ["delete"]
+create table t(a)
+== delete-journal-missing
+pragma journal_mode = delete
+  ["delete"]
+insert into t values(1)
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+select * from t
+  no file, the link is there
+pragma journal_mode = persist
+  ["persist"]
+create table t(a)
+== persist-journal-there
+pragma journal_mode = persist
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+insert into t values(1)
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+select * from t
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+  text of somebody else, the link is there
+pragma journal_mode = persist
+  ["persist"]
+create table t(a)
+== persist-journal-missing
+pragma journal_mode = persist
+  ["persist"]
+insert into t values(1)
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+select * from t
+  no file, the link is there
+pragma journal_mode = truncate
+  ["truncate"]
+create table t(a)
+== truncate-journal-there
+pragma journal_mode = truncate
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+insert into t values(1)
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+select * from t
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+  text of somebody else, the link is there
+pragma journal_mode = truncate
+  ["truncate"]
+create table t(a)
+== truncate-journal-missing
+pragma journal_mode = truncate
+  ["truncate"]
+insert into t values(1)
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+select * from t
+  no file, the link is there
+pragma journal_mode = wal
+  ["wal"]
+create table t(a)
+== wal-wal-there
+pragma journal_mode = wal
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+insert into t values(1)
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+select * from t
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+  text of somebody else, the link is there
+pragma journal_mode = wal
+  ["wal"]
+create table t(a)
+== wal-wal-missing
+pragma journal_mode = wal
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+insert into t values(1)
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+select * from t
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+  no file, the link is there
+pragma journal_mode = WAL
+  ["wal"]
+create table t(a)
+== wal-shm-there
+pragma journal_mode = WAL
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+insert into t values(1)
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+select * from t
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+  text of somebody else, the link is there
+pragma journal_mode = WAL
+  ["wal"]
+create table t(a)
+== wal-shm-missing
+pragma journal_mode = WAL
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+insert into t values(1)
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+select * from t
+  SQLSTATE[HY000]: General error: 14 unable to open database file
+  no file, the link is there
+insert into t values(1)
+select * from t
+  [1]
+out/delete-journal-there out/persist-journal-there out/truncate-journal-there out/wal-shm-there out/wal-wal-there

@@ -1,0 +1,132 @@
+pragma journal_mode = delete
+  ["delete"]
+pragma secure_delete
+  [0]
+long rows: gone there, long there, word there, ok
+two of three: gone there, long there, word there, ok
+table dropped: gone there, long there, word there, ok
+all rows: gone there, long there, word there, ok
+made and dropped: gone there, long there, word there, ok
+zeros: gone there, long there, word there, ok
+all again: gone there, long there, word there, ok
+pragma journal_mode = delete
+  ["delete"]
+pragma secure_delete
+  [1]
+long rows: gone there, long not there, word there, ok
+two of three: gone there, long not there, word there, ok
+table dropped: gone there, long not there, word not there, ok
+all rows: gone not there, long not there, word not there, ok
+made and dropped: gone not there, long not there, word not there, ok
+zeros: gone not there, long not there, word not there, ok
+all again: gone not there, long not there, word not there, ok
+pragma journal_mode = delete
+  ["delete"]
+pragma secure_delete
+  [2]
+long rows: gone there, long there, word there, ok
+two of three: gone there, long there, word there, ok
+table dropped: gone there, long there, word there, ok
+all rows: gone there, long there, word there, ok
+made and dropped: gone there, long there, word there, ok
+zeros: gone there, long there, word there, ok
+all again: gone there, long there, word there, ok
+pragma journal_mode = delete
+  ["delete"]
+pragma secure_delete
+  [1]
+long rows: gone there, long not there, word there, ok
+two of three: gone there, long not there, word there, ok
+table dropped: gone there, long not there, word not there, ok
+all rows: gone not there, long not there, word not there, ok
+made and dropped: gone not there, long not there, word not there, ok
+zeros: gone not there, long not there, word not there, ok
+all again: gone not there, long not there, word not there, ok
+pragma journal_mode = wal
+  ["wal"]
+pragma secure_delete
+  [0]
+long rows: gone there, long there, word there, ok
+two of three: gone there, long there, word there, ok
+table dropped: gone there, long there, word there, ok
+all rows: gone there, long there, word there, ok
+made and dropped: gone there, long there, word there, ok
+zeros: gone there, long there, word there, ok
+all again: gone there, long there, word there, ok
+pragma journal_mode = wal
+  ["wal"]
+pragma secure_delete
+  [1]
+long rows: gone there, long not there, word there, ok
+two of three: gone there, long not there, word there, ok
+table dropped: gone there, long not there, word not there, ok
+all rows: gone not there, long not there, word not there, ok
+made and dropped: gone not there, long not there, word not there, ok
+zeros: gone not there, long not there, word not there, ok
+all again: gone not there, long not there, word not there, ok
+pragma journal_mode = wal
+  ["wal"]
+pragma secure_delete
+  [2]
+long rows: gone there, long there, word there, ok
+two of three: gone there, long there, word there, ok
+table dropped: gone there, long there, word there, ok
+all rows: gone there, long there, word there, ok
+made and dropped: gone there, long there, word there, ok
+zeros: gone there, long there, word there, ok
+all again: gone there, long there, word there, ok
+pragma journal_mode = wal
+  ["wal"]
+pragma secure_delete
+  [1]
+long rows: gone there, long not there, word there, ok
+two of three: gone there, long not there, word there, ok
+table dropped: gone there, long not there, word not there, ok
+all rows: gone not there, long not there, word not there, ok
+made and dropped: gone not there, long not there, word not there, ok
+zeros: gone not there, long not there, word not there, ok
+all again: gone not there, long not there, word not there, ok
+pragma journal_mode = delete
+  ["delete"]
+pragma secure_delete
+  [0]
+long rows: gone there, long there, word there, ok
+two of three: gone there, long there, word there, ok
+table dropped: gone there, long there, word there, ok
+all rows: gone there, long there, word there, ok
+made and dropped: gone there, long there, word there, ok
+zeros: gone there, long there, word there, ok
+all again: gone there, long there, word there, ok
+pragma journal_mode = delete
+  ["delete"]
+pragma secure_delete
+  [1]
+long rows: gone there, long not there, word there, ok
+two of three: gone there, long not there, word there, ok
+table dropped: gone there, long not there, word not there, ok
+all rows: gone not there, long not there, word not there, ok
+made and dropped: gone not there, long not there, word not there, ok
+zeros: gone not there, long not there, word not there, ok
+all again: gone not there, long not there, word not there, ok
+pragma journal_mode = delete
+  ["delete"]
+pragma secure_delete
+  [2]
+long rows: gone there, long there, word there, ok
+two of three: gone there, long there, word there, ok
+table dropped: gone there, long there, word there, ok
+all rows: gone there, long there, word there, ok
+made and dropped: gone there, long there, word there, ok
+zeros: gone there, long there, word there, ok
+all again: gone there, long there, word there, ok
+pragma journal_mode = delete
+  ["delete"]
+pragma secure_delete
+  [1]
+long rows: gone there, long not there, word there, ok
+two of three: gone there, long not there, word there, ok
+table dropped: gone there, long not there, word not there, ok
+all rows: gone not there, long not there, word not there, ok
+made and dropped: gone not there, long not there, word not there, ok
+zeros: gone not there, long not there, word not there, ok
+all again: gone not there, long not there, word not there, ok
