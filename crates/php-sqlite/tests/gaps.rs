@@ -223,6 +223,7 @@ gaps! {
     ends_of_statements,
     vacuum_empty,
     unknown_database,
+    nothing_to_do,
     pragma_encoding,
 
     // A file that can't grow.

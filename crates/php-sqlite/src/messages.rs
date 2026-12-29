@@ -5,6 +5,7 @@
 
 use crate::compat::{statement_end, tokens, Token};
 use crate::dialect::{find, rules};
+use crate::nothing;
 use std::sync::Arc;
 use turso_core as tc;
 
@@ -77,7 +78,7 @@ fn unexplained<'a>(all: &'a [Token], sql: &[u8]) -> &'a [Token] {
 
 /// The object a statement that starts with `DROP`, `ALTER` or `CREATE` is
 /// about: its kind, and its name as `(database, object)` if it has both.
-fn object(all: &[Token], sql: &[u8]) -> Option<(String, Option<(String, String)>)> {
+pub(crate) fn object(all: &[Token], sql: &[u8]) -> Option<(String, Option<(String, String)>)> {
     let kinds = ["table", "index", "view", "trigger"];
     let at = all
         .iter()
@@ -106,21 +107,18 @@ pub(crate) fn nothing_to_drop(message: &str, sql: &[u8]) -> Option<(String, usiz
     let [drop, kind, word, exists, ..] = words else {
         return None;
     };
-    if !drop.is(sql, "drop") || !word.is(sql, "if") || !exists.is(sql, "exists") {
+    let kinds = ["table", "index", "view", "trigger"];
+    if !drop.is(sql, "drop") || !kinds.iter().any(|k| kind.is(sql, k)) {
+        return None;
+    }
+    if !word.is(sql, "if") || !exists.is(sql, "exists") {
         return None;
     }
     let explain: Vec<&str> = ["EXPLAIN ", "QUERY ", "PLAN "]
         .into_iter()
         .take(all.len() - words.len())
         .collect();
-    // No object can have a name that starts so. For `SQLite` a DROP TRIGGER
-    // that finds nothing is one that only reads.
-    let nothing = match kind.name(sql).to_ascii_lowercase().as_str() {
-        kind @ ("table" | "index" | "view") => format!("DROP {kind} IF EXISTS main.sqlite_none"),
-        "trigger" => "PRAGMA auto_vacuum=NONE".to_string(),
-        _ => return None,
-    };
-    Some((explain.concat() + &nothing, used))
+    Some((explain.concat() + nothing::NOWHERE, used))
 }
 
 /// What `SQLite` says where the engine says `message` about `sql`; none

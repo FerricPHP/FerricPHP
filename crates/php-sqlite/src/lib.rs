@@ -56,6 +56,7 @@ mod joins;
 mod journal;
 mod locks;
 mod messages;
+mod nothing;
 mod panics;
 pub mod pdo;
 mod pragmas;

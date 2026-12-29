@@ -41,7 +41,7 @@ use crate::rtree_sql::Step;
 use crate::savepoints::Savepoints;
 use crate::wal::{Mode, LONG};
 use crate::{
-    collations, dialect, explain, joins, messages, pragmas, rewrite, sorter, texts, views,
+    collations, dialect, explain, joins, messages, nothing, pragmas, rewrite, sorter, texts, views,
 };
 use php_runtime::fiber_local::FiberLocal;
 use php_runtime::{Value, ZStr};
@@ -91,6 +91,8 @@ const SQLITE_FULL: i32 = 13;
 pub(crate) const SQLITE_NOTFOUND: i32 = 12;
 /// `SQLITE_CANTOPEN`.
 const SQLITE_CANTOPEN: i32 = 14;
+/// `SQLITE_SCHEMA`: "database schema has changed".
+const SQLITE_SCHEMA: i32 = 17;
 /// `SQLITE_TOOBIG`.
 pub(crate) const SQLITE_TOOBIG: i32 = 18;
 /// `SQLITE_CONSTRAINT`.
@@ -507,7 +509,7 @@ fn skip_space(sql: &[u8]) -> &[u8] {
 
 /// `sql` past the keyword `kw` (lowercase) it starts with, after whitespace
 /// and comments.
-fn after_keyword<'a>(sql: &'a [u8], kw: &[u8]) -> Option<&'a [u8]> {
+pub(crate) fn after_keyword<'a>(sql: &'a [u8], kw: &[u8]) -> Option<&'a [u8]> {
     let rest = skip_space(sql);
     (rest.len() >= kw.len()
         && rest[..kw.len()].eq_ignore_ascii_case(kw)
@@ -519,7 +521,7 @@ fn after_keyword<'a>(sql: &'a [u8], kw: &[u8]) -> Option<&'a [u8]> {
 
 /// Whether `sql` starts with the keyword `kw` (lowercase), after whitespace
 /// and comments.
-fn starts_with_keyword(sql: &[u8], kw: &[u8]) -> bool {
+pub(crate) fn starts_with_keyword(sql: &[u8], kw: &[u8]) -> bool {
     after_keyword(sql, kw).is_some()
 }
 
@@ -1244,11 +1246,13 @@ fn authorizer_calls(
         }
         Stmt::CreateVirtualTable(t) => {
             let (db, temp) = schema_db(&t.tbl_name);
-            let table = s(t.tbl_name.name.as_str());
-            vec![
-                call(INSERT, schema_table(temp), None, Some(db.clone())),
-                call(29, table, s(t.module_name.as_str()), Some(db)),
-            ]
+            let table = t.tbl_name.name.as_str();
+            let known = there(&db, table);
+            let mut calls = vec![call(INSERT, schema_table(temp), None, Some(db.clone()))];
+            if !known {
+                calls.push(call(29, s(table), s(t.module_name.as_str()), Some(db)));
+            }
+            calls
         }
         Stmt::Detach { name } => vec![call(DETACH, name_argument(&name), None, None)],
         _ => Vec::new(),
@@ -5545,7 +5549,9 @@ impl Connection {
         };
         let _busy = BusyGuard::new(&self.busy);
         let _preparing = dialect::preparing(&conn);
-        panics::call(|| conn.prepare(sql)).map_err(|e| self.fail(e))
+        panics::call(|| nothing::prepare(&conn, sql))
+            .and_then(|stmt| nothing::only_reads(&conn, &self.rules, sql.as_bytes(), stmt))
+            .map_err(|e| self.fail(e))
     }
 
     /// The engine connection (`None` once closed).
@@ -5809,9 +5815,11 @@ impl Connection {
     fn exec_from(&self, next: &Cell<&[u8]>) -> Result<(), Failure> {
         self.set_error(SQLITE_OK, None);
         let mut rest = next.get();
+        let mut tries = 0;
         while !rest.is_empty() {
             next.set(rest);
             rest = &rest[compat::empty_statements(rest)..];
+            let given = rest;
             let (stmt, used) = match self.prepare_engine(rest) {
                 Ok(v) => v,
                 Err(rc) => return Err((rc, Some(self.errmsg()))),
@@ -5823,7 +5831,10 @@ impl Connection {
             let as_written = self.as_written.get();
             let runs = stmt.as_ref().filter(|_| as_written);
             let pragma = runs.and_then(|_| self.journal_pragma(text));
-            let change = runs.and_then(|_| self.schema_change(text));
+            let makes = nothing::makes_or_drops(text);
+            let change = runs
+                .filter(|stmt| !(makes && nothing::is(stmt)))
+                .and_then(|_| self.schema_change(text));
             if stmt.is_some() && opens_temp(&rest[..used]) {
                 self.temp_open.set(true);
             }
@@ -5907,6 +5918,8 @@ impl Connection {
                 let _ = stmt.reset();
                 done = Err(self.error_in(collations::unknown(&name), text));
             }
+            let nothing = makes && nothing::is(&stmt);
+            let stale = makes && done.is_ok() && nothing::is_stale(&stmt);
             if done.is_ok() {
                 self.count_moved(running.as_ref());
                 self.note_attach_or_detach(text);
@@ -5920,9 +5933,21 @@ impl Connection {
             if let (Some(change), Some(begun)) = (&change, begun) {
                 done = self.end_change(change, &begun, done);
             }
-            if done.is_ok() {
+            if stale && tries < nothing::MOST_TRIES {
+                self.settle();
+                tries += 1;
+                rest = given;
+                continue;
+            }
+            tries = 0;
+            if stale {
+                done = Err((SQLITE_SCHEMA, None));
+            }
+            if done.is_ok() && makes && !nothing {
                 self.cleanup_autoincrement_backing(text);
                 self.sync_vtab_shadow(text);
+            }
+            if done.is_ok() && !nothing {
                 self.maybe_auto_vacuum(text);
             }
             if let Err((rc, message)) = done {
@@ -6218,8 +6243,14 @@ impl Connection {
         }
         self.rules.copying.set(false);
         let _views = views::Scope::new(&conn, &self.rules);
+        let makes = nothing::makes_or_drops(sql);
         let instead = if matches!(asked, Asked::Nothing(_)) {
             None
+        } else if let Some(known) = makes
+            .then(|| nothing::virtual_table(&conn, &self.rules, sql))
+            .flatten()
+        {
+            Some(known)
         } else {
             compat::instead(self, sql).or_else(|| self.beside_schema(sql))
         };
@@ -6272,7 +6303,9 @@ impl Connection {
                 return match stmt {
                     Ok(stmt) => match refuses(&stmt, &self.rules) {
                         Some(e) => Err(self.fail(e)),
-                        None => Ok((Some(stmt), used)),
+                        None => nothing::only_reads(&conn, &self.rules, sql, stmt)
+                            .map(|stmt| (Some(stmt), used))
+                            .map_err(|e| self.fail_in(e, sql)),
                     },
                     Err(err) => Err(self.fail_in(err, sql)),
                 };
@@ -6294,7 +6327,7 @@ impl Connection {
         let (prepared, used) = {
             let _busy = BusyGuard::new(&self.busy);
             if let Some(text) = crate::rawtext::plain(sql) {
-                let stmt = conn.prepare(text);
+                let stmt = nothing::prepare(&conn, text);
                 let used = stmt.as_ref().map_or(0, |s| tail_of(sql, s.tail_offset()));
                 (
                     stmt.map(|s| in_order(&conn, &self.rules, &text[..used], s))
@@ -6303,11 +6336,11 @@ impl Connection {
                 )
             } else {
                 let (mut text, mut map) = engine_sql(sql, true);
-                let mut stmt = conn.prepare(&*text);
+                let mut stmt = nothing::prepare(&conn, &text);
                 if stmt.is_err() {
                     // A quoted string that is a name, where no BLOB can be.
                     (text, map) = engine_sql(sql, false);
-                    stmt = conn.prepare(&*text);
+                    stmt = nothing::prepare(&conn, &text);
                 }
                 let end = stmt
                     .as_ref()
@@ -6340,7 +6373,12 @@ impl Connection {
                     return Err(self.fail(e));
                 }
                 self.set_error(SQLITE_OK, None);
-                Ok((Some(stmt), used))
+                if !makes {
+                    return Ok((Some(stmt), used));
+                }
+                nothing::only_reads(&conn, &self.rules, sql, stmt)
+                    .map(|stmt| (Some(stmt), used))
+                    .map_err(|e| self.fail_in(e, sql))
             }
             Err(LimboError::InvalidArgument(msg))
                 if msg == "The supplied SQL string contains no statements" =>
@@ -6419,6 +6457,7 @@ impl Connection {
             stmt: RefCell::new(stmt),
             sql: sql[..empty + used].into(),
             empty,
+            makes: nothing::makes_or_drops(text),
             conn: Rc::clone(self),
             stepping: Cell::new(0),
             finalize_pending: Cell::new(false),
@@ -8046,6 +8085,8 @@ pub(crate) struct RawStatement {
     sql: Box<[u8]>,
     /// The length of the empty statements before it in `sql`.
     empty: usize,
+    /// [`nothing::makes_or_drops`] of it.
+    makes: bool,
     conn: Rc<Connection>,
     stepping: Cell<u32>,
     finalize_pending: Cell<bool>,
@@ -8130,10 +8171,12 @@ impl RawStatement {
 
     /// Prepares the statement again when the schema changed, as `SQLite` does:
     /// that asks the authorizer again. (The engine does so by itself, but from
-    /// the statement as the authorizer left it then.)
+    /// the statement as the authorizer left it then.) What a `CREATE` or `DROP`
+    /// has to do depends on the schema as well, with all that is done beside it.
     fn ask_again(&self) -> Result<(), i32> {
         let all = self.conn.asks_all();
-        if !all && !self.asked.borrow().0 {
+        let of_schema = || self.makes && self.with(|s| !nothing::is_nowhere(s)) == Some(true);
+        if !all && !self.asked.borrow().0 && !of_schema() {
             return Ok(());
         }
         // Another process may have changed it too.
@@ -8142,10 +8185,14 @@ impl RawStatement {
         if let Some(conn) = self.conn.engine() {
             conn.maybe_update_schema();
         }
-        let schemas = self.conn.schemas();
-        if self.asked.borrow().1 == schemas {
+        if self.asked.borrow().1 == self.conn.schemas() {
             return Ok(());
         }
+        self.prepare_anew()
+    }
+
+    /// Prepares the statement again for the schema as it is now.
+    fn prepare_anew(&self) -> Result<(), i32> {
         let prepared = self.prepare_again(self.isexplain()).and_then(|()| {
             // What runs beside it was decided on when it was made.
             let beside = self.journal.is_some() || self.change.is_some();
@@ -8162,7 +8209,7 @@ impl RawStatement {
             };
             return Err(code);
         }
-        *self.asked.borrow_mut() = (all, schemas);
+        *self.asked.borrow_mut() = (self.conn.asks_all(), self.conn.schemas());
         Ok(())
     }
 
@@ -8234,11 +8281,34 @@ impl RawStatement {
         }
         let stepping = self.stepping.get();
         let running = self.conn.rules.running.get();
-        self.conn.caught(|| self.step_once()).unwrap_or_else(|rc| {
+        let run = || {
+            if self.makes {
+                self.step_made()
+            } else {
+                self.step_once()
+            }
+        };
+        self.conn.caught(run).unwrap_or_else(|rc| {
             self.stepping.set(stepping);
             self.conn.rules.running.set(running);
             self.failed(rc, Some(self.conn.errmsg()))
         })
+    }
+
+    /// [`Self::step_once`] of a `CREATE` or `DROP`, which is prepared again when
+    /// the schema isn't the one in which there was nothing to do.
+    fn step_made(&self) -> i32 {
+        let mut tries = 0;
+        loop {
+            let rc = self.step_once();
+            if rc != SQLITE_SCHEMA || tries == nothing::MOST_TRIES {
+                return rc;
+            }
+            tries += 1;
+            if let Err(rc) = self.prepare_anew() {
+                return rc;
+            }
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -8426,6 +8496,7 @@ impl RawStatement {
                 }
             }
             let change = self.change.as_ref();
+            let change = change.filter(|_| !(self.makes && nothing::is(stmt)));
             match self.conn.begin_change(change, stmt, self.text()) {
                 Ok(b) => begun = b,
                 Err(e) => return self.refused(e),
@@ -8662,9 +8733,19 @@ impl RawStatement {
             }
         }
         if matches!(res, Ok(false)) {
-            self.conn.cleanup_autoincrement_backing(self.text());
-            self.conn.sync_vtab_shadow(self.text());
-            self.conn.maybe_auto_vacuum(self.text());
+            let nothing = self.makes && self.with(|s| nothing::is(s)) == Some(true);
+            if nothing && self.with(|s| nothing::is_stale(s)) == Some(true) {
+                self.closes();
+                self.conn.settle();
+                return self.failed(SQLITE_SCHEMA, None);
+            }
+            if self.makes && !nothing {
+                self.conn.cleanup_autoincrement_backing(self.text());
+                self.conn.sync_vtab_shadow(self.text());
+            }
+            if !nothing {
+                self.conn.maybe_auto_vacuum(self.text());
+            }
             self.closes();
             if is_begin_exclusive(self.text()) {
                 if let Some(name) = &self.conn.shared {
@@ -9153,7 +9234,14 @@ impl RawStatement {
         if self.journal.is_some() {
             return false;
         }
+        // `SQLite` says that a `CREATE` or `DROP` writes whatever it finds, but
+        // not of a trigger.
+        let of_trigger = || {
+            let all = compat::tokens(self.text());
+            messages::object(&all, self.text()).is_some_and(|(kind, _)| kind == "trigger")
+        };
         self.with(|s| s.get_program().is_readonly()).unwrap_or(true)
+            && (!self.makes || of_trigger())
     }
 
     /// `sqlite3_stmt_busy()`.
