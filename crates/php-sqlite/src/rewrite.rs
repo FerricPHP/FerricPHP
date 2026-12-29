@@ -2017,7 +2017,7 @@ pub(crate) trait Visit {
     fn check(&mut self, _: &mut Option<String>) {}
 }
 
-fn visit_expr(e: &mut Expr, v: &mut dyn Visit) {
+pub(crate) fn visit_expr(e: &mut Expr, v: &mut dyn Visit) {
     v.root(e);
     let _ = walk_expr_mut(e, &mut |e: &mut Expr| {
         v.expr(e);
@@ -2171,7 +2171,7 @@ fn visit_upsert(upsert: &mut Option<Box<Upsert>>, v: &mut dyn Visit) {
     }
 }
 
-fn visit_command(c: &mut TriggerCmd, v: &mut dyn Visit) {
+pub(crate) fn visit_command(c: &mut TriggerCmd, v: &mut dyn Visit) {
     match c {
         TriggerCmd::Update {
             sets,

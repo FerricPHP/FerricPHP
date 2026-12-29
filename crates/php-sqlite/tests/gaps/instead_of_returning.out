@@ -1,0 +1,116 @@
+triggers: all
+  INSERT INTO v(a, b) VALUES(5, 6), (2, 7), (7, 8) RETURNING id, a, b, typeof(b), a + 1, a+1 AS z => [[null,5,6,"integer",6,6],[null,7,8,"integer",8,8]] ["id","a","b","typeof(b)","a + 1","z"] 0
+  INSERT INTO v(a, b) VALUES(5, 6) RETURNING * => [[null,5,6]] ["id","a","b"] 0
+  INSERT INTO v(a) VALUES(1) RETURNING v.a, rowid, (SELECT count(*) FROM t) => [[1,-1,6]] ["a","rowid","(SELECT count(*) FROM t)"] 0
+    SQLite3: [[1,-1,10]]
+  INSERT INTO v(a) SELECT a + 100 FROM t RETURNING a, ? || a => [[101,"p101"],[102,"p102"],[105,"p105"],[107,"p107"],[105,"p105"],[101,"p101"]] ["a","? || a"] 0
+    SQLite3: [[101,"p101"],[102,"p102"],[105,"p105"],[107,"p107"],[105,"p105"],[107,"p107"],[105,"p105"],[105,"p105"],[101,"p101"],[101,"p101"],[201,"p201"],[202,"p202"],[205,"p205"],[207,"p207"],[205,"p205"],[207,"p207"],[205,"p205"],[205,"p205"],[201,"p201"],[201,"p201"]]
+  UPDATE v SET a = a + 10, b = 3 WHERE id < 3 RETURNING id, a, b, typeof(b) => [[1,11,"3","text"],[2,12,"3","text"]] ["id","a","b","typeof(b)"] 0
+    SQLite3: [[1,21,"3","text"],[2,22,"3","text"]]
+  UPDATE v SET b = 3 WHERE id = 1 RETURNING ? || b, rowid => [["p3",null]] ["? || b","rowid"] 0
+  UPDATE v AS w SET a = 1 WHERE id = 1 RETURNING w.a, * => error no such column: w.a
+  DELETE FROM v WHERE id < 3 RETURNING *, a || b => [[1,11,"3","113"],[2,12,"3","123"]] ["id","a","b","a || b"] 0
+    SQLite3: []
+  DELETE FROM v WHERE id > 100 RETURNING id => [] ["id"] 0
+  INSERT INTO v(a) VALUES(1) RETURNING nope => error no such column: nope
+  INSERT INTO v VALUES(1, 2) RETURNING a => error table v has 3 columns but 2 values were supplied
+  INSERT INTO v DEFAULT VALUES RETURNING id, a => [[null,null]] ["id","a"] 0
+  INSERT INTO v(a) VALUES(1) RETURNING v.* => error RETURNING may not use "TABLE.*" wildcards
+  SELECT changes(), total_changes() => [[0,46]]
+    SQLite3: [[0,140]]
+  SELECT * FROM t => [[3,5,"6"],[4,7,"8"],[5,5,"6"],[6,1,null],[7,101,null],[8,102,null],[9,105,null],[10,107,null],[11,105,null],[12,101,null],[13,null,null]]
+    SQLite3: [[3,5,"6"],[4,7,"8"],[5,5,"6"],[6,7,"8"],[7,5,"6"],[8,5,"6"],[9,1,null],[10,1,null],[11,101,null],[12,102,null],[13,105,null],[14,107,null],[15,105,null],[16,107,null],[17,105,null],[18,105,null],[19,101,null],[20,101,null],[21,101,null],[22,102,null],[23,105,null],[24,107,null],[25,105,null],[26,107,null],[27,105,null],[28,105,null],[29,101,null],[30,101,null],[31,201,null],[32,202,null],[33,205,null],[34,207,null],[35,205,null],[36,207,null],[37,205,null],[38,205,null],[39,201,null],[40,201,null],[41,null,null],[42,null,null]]
+  SELECT * FROM log => [["b",5,0],["i",null,"integer"],["b",2,0],["b",7,0],["i",null,"integer"],["b",5,0],["i",null,"integer"],["b",1,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",102,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",101,0],["i",null,"null"],["u","1","text"],["u","2","text"],["u","3","text"],["d",11,"3"],["d",12,"3"],["b",null,0],["i",null,"null"]]
+    SQLite3: [["b",5,0],["i",null,"integer"],["b",2,0],["b",7,0],["i",null,"integer"],["b",5,0],["i",null,"integer"],["b",2,0],["b",7,0],["i",null,"integer"],["b",5,0],["i",null,"integer"],["b",5,0],["i",null,"integer"],["b",1,0],["i",null,"null"],["b",1,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",102,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",102,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",201,0],["i",null,"null"],["b",202,0],["i",null,"null"],["b",205,0],["i",null,"null"],["b",207,0],["i",null,"null"],["b",205,0],["i",null,"null"],["b",207,0],["i",null,"null"],["b",205,0],["i",null,"null"],["b",205,0],["i",null,"null"],["b",201,0],["i",null,"null"],["b",201,0],["i",null,"null"],["u","1","text"],["u","2","text"],["u","3","text"],["u","3","text"],["u","3","text"],["u","3","text"],["d",21,"3"],["d",22,"3"],["b",null,0],["i",null,"null"],["b",null,0],["i",null,"null"]]
+triggers: one that writes to its view
+  INSERT INTO v(a, b) VALUES(5, 6), (2, 7), (7, 8) RETURNING id, a, b, typeof(b), a + 1, a+1 AS z => [[null,5,6,"integer",6,6],[null,7,8,"integer",8,8]] ["id","a","b","typeof(b)","a + 1","z"] 0
+  INSERT INTO v(a, b) VALUES(5, 6) RETURNING * => [[null,5,6]] ["id","a","b"] 0
+  INSERT INTO v(a) VALUES(1) RETURNING v.a, rowid, (SELECT count(*) FROM t) => [[1,-1,15]] ["a","rowid","(SELECT count(*) FROM t)"] 0
+    SQLite3: [[1,-1,28]]
+  INSERT INTO v(a) SELECT a + 100 FROM t RETURNING a, ? || a => [[101,"p101"],[102,"p102"],[106,"p106"],[109,"p109"],[105,"p105"],[103,"p103"],[109,"p109"],[108,"p108"],[109,"p109"],[107,"p107"],[106,"p106"],[109,"p109"],[105,"p105"],[109,"p109"],[101,"p101"]] ["a","? || a"] 0
+    SQLite3: [[101,"p101"],[102,"p102"],[106,"p106"],[109,"p109"],[105,"p105"],[103,"p103"],[109,"p109"],[108,"p108"],[109,"p109"],[107,"p107"],[106,"p106"],[109,"p109"],[105,"p105"],[103,"p103"],[109,"p109"],[108,"p108"],[109,"p109"],[107,"p107"],[106,"p106"],[109,"p109"],[105,"p105"],[106,"p106"],[109,"p109"],[105,"p105"],[109,"p109"],[101,"p101"],[109,"p109"],[101,"p101"],[201,"p201"],[202,"p202"],[206,"p206"],[209,"p209"],[205,"p205"],[203,"p203"],[209,"p209"],[208,"p208"],[209,"p209"],[207,"p207"],[206,"p206"],[209,"p209"],[205,"p205"],[203,"p203"],[209,"p209"],[208,"p208"],[209,"p209"],[207,"p207"],[206,"p206"],[209,"p209"],[205,"p205"],[206,"p206"],[209,"p209"],[205,"p205"],[209,"p209"],[201,"p201"],[209,"p209"],[201,"p201"]]
+  UPDATE v SET a = a + 10, b = 3 WHERE id < 3 RETURNING id, a, b, typeof(b) => [[1,11,3,"integer"],[2,12,3,"integer"]] ["id","a","b","typeof(b)"] 0
+  UPDATE v SET b = 3 WHERE id = 1 RETURNING ? || b, rowid => [["p3",null]] ["? || b","rowid"] 0
+  UPDATE v AS w SET a = 1 WHERE id = 1 RETURNING w.a, * => error no such column: w.a
+  DELETE FROM v WHERE id < 3 RETURNING *, a || b => [[1,1,"1","11"],[2,2,"2","22"]] ["id","a","b","a || b"] 0
+  DELETE FROM v WHERE id > 100 RETURNING id => [] ["id"] 0
+    SQLite3: [[101],[102],[103],[104],[105],[106],[107],[108],[109],[110],[111],[112]]
+  INSERT INTO v(a) VALUES(1) RETURNING nope => error no such column: nope
+  INSERT INTO v VALUES(1, 2) RETURNING a => error table v has 3 columns but 2 values were supplied
+  INSERT INTO v DEFAULT VALUES RETURNING id, a => [[null,null]] ["id","a"] 0
+  INSERT INTO v(a) VALUES(1) RETURNING v.* => error RETURNING may not use "TABLE.*" wildcards
+  SELECT changes(), total_changes() => [[0,96]]
+    SQLite3: [[0,352]]
+  SELECT * FROM t => [[1,1,"1"],[2,2,"2"],[3,6,null],[4,9,"9"],[5,5,"6"],[6,3,null],[7,9,"9"],[8,8,null],[9,9,"9"],[10,7,"8"],[11,6,null],[12,9,"9"],[13,5,"6"],[14,9,"9"],[15,1,null],[16,101,null],[17,102,null],[18,106,null],[19,109,null],[20,105,null],[21,103,null],[22,109,null],[23,108,null],[24,109,null],[25,107,null],[26,106,null],[27,109,null],[28,105,null],[29,109,null],[30,101,null],[31,null,null]]
+    SQLite3: [[1,1,"1"],[2,2,"2"],[3,6,null],[4,9,"9"],[5,5,"6"],[6,3,null],[7,9,"9"],[8,8,null],[9,9,"9"],[10,7,"8"],[11,6,null],[12,9,"9"],[13,5,"6"],[14,3,null],[15,9,"9"],[16,8,null],[17,9,"9"],[18,7,"8"],[19,6,null],[20,9,"9"],[21,5,"6"],[22,6,null],[23,9,"9"],[24,5,"6"],[25,9,"9"],[26,1,null],[27,9,"9"],[28,1,null],[29,101,null],[30,102,null],[31,106,null],[32,109,null],[33,105,null],[34,103,null],[35,109,null],[36,108,null],[37,109,null],[38,107,null],[39,106,null],[40,109,null],[41,105,null],[42,103,null],[43,109,null],[44,108,null],[45,109,null],[46,107,null],[47,106,null],[48,109,null],[49,105,null],[50,106,null],[51,109,null],[52,105,null],[53,109,null],[54,101,null],[55,109,null],[56,101,null],[57,101,null],[58,102,null],[59,106,null],[60,109,null],[61,105,null],[62,103,null],[63,109,null],[64,108,null],[65,109,null],[66,107,null],[67,106,null],[68,109,null],[69,105,null],[70,103,null],[71,109,null],[72,108,null],[73,109,null],[74,107,null],[75,106,null],[76,109,null],[77,105,null],[78,106,null],[79,109,null],[80,105,null],[81,109,null],[82,101,null],[83,109,null],[84,101,null],[85,201,null],[86,202,null],[87,206,null],[88,209,null],[89,205,null],[90,203,null],[91,209,null],[92,208,null],[93,209,null],[94,207,null],[95,206,null],[96,209,null],[97,205,null],[98,203,null],[99,209,null],[100,208,null],[101,209,null],[102,207,null],[103,206,null],[104,209,null],[105,205,null],[106,206,null],[107,209,null],[108,205,null],[109,209,null],[110,201,null],[111,209,null],[112,201,null],[113,null,null],[114,null,null]]
+  SELECT * FROM log => [["b",6,0],["i",null,"null"],["b",9,0],["i",0,"integer"],["r",5,0],["b",5,0],["i",null,"integer"],["b",3,0],["i",null,"null"],["b",9,0],["i",0,"integer"],["r",2,0],["b",2,0],["b",8,0],["i",null,"null"],["b",9,0],["i",0,"integer"],["r",7,0],["b",7,0],["i",null,"integer"],["b",6,0],["i",null,"null"],["b",9,0],["i",0,"integer"],["r",5,0],["b",5,0],["i",null,"integer"],["b",2,0],["b",9,0],["i",0,"integer"],["r",1,0],["b",1,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",102,0],["i",null,"null"],["b",106,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",103,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",108,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",106,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",null,0],["i",null,"null"]]
+    SQLite3: [["b",6,0],["i",null,"null"],["b",9,0],["i",0,"integer"],["r",5,0],["b",5,0],["i",null,"integer"],["b",3,0],["i",null,"null"],["b",9,0],["i",0,"integer"],["r",2,0],["b",2,0],["b",8,0],["i",null,"null"],["b",9,0],["i",0,"integer"],["r",7,0],["b",7,0],["i",null,"integer"],["b",6,0],["i",null,"null"],["b",9,0],["i",0,"integer"],["r",5,0],["b",5,0],["i",null,"integer"],["b",3,0],["i",null,"null"],["b",9,0],["i",0,"integer"],["r",2,0],["b",2,0],["b",8,0],["i",null,"null"],["b",9,0],["i",0,"integer"],["r",7,0],["b",7,0],["i",null,"integer"],["b",6,0],["i",null,"null"],["b",9,0],["i",0,"integer"],["r",5,0],["b",5,0],["i",null,"integer"],["b",6,0],["i",null,"null"],["b",9,0],["i",0,"integer"],["r",5,0],["b",5,0],["i",null,"integer"],["b",2,0],["b",9,0],["i",0,"integer"],["r",1,0],["b",1,0],["i",null,"null"],["b",2,0],["b",9,0],["i",0,"integer"],["r",1,0],["b",1,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",102,0],["i",null,"null"],["b",106,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",103,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",108,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",106,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",103,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",108,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",106,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",106,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",102,0],["i",null,"null"],["b",106,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",103,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",108,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",106,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",103,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",108,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",106,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",106,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",109,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",201,0],["i",null,"null"],["b",202,0],["i",null,"null"],["b",206,0],["i",null,"null"],["b",209,0],["i",null,"null"],["b",205,0],["i",null,"null"],["b",203,0],["i",null,"null"],["b",209,0],["i",null,"null"],["b",208,0],["i",null,"null"],["b",209,0],["i",null,"null"],["b",207,0],["i",null,"null"],["b",206,0],["i",null,"null"],["b",209,0],["i",null,"null"],["b",205,0],["i",null,"null"],["b",203,0],["i",null,"null"],["b",209,0],["i",null,"null"],["b",208,0],["i",null,"null"],["b",209,0],["i",null,"null"],["b",207,0],["i",null,"null"],["b",206,0],["i",null,"null"],["b",209,0],["i",null,"null"],["b",205,0],["i",null,"null"],["b",206,0],["i",null,"null"],["b",209,0],["i",null,"null"],["b",205,0],["i",null,"null"],["b",209,0],["i",null,"null"],["b",201,0],["i",null,"null"],["b",209,0],["i",null,"null"],["b",201,0],["i",null,"null"],["b",null,0],["i",null,"null"],["b",null,0],["i",null,"null"]]
+triggers: only INSERT
+  INSERT INTO v(a, b) VALUES(5, 6), (2, 7), (7, 8) RETURNING id, a, b, typeof(b), a + 1, a+1 AS z => [[null,5,6,"integer",6,6],[null,7,8,"integer",8,8]] ["id","a","b","typeof(b)","a + 1","z"] 0
+  INSERT INTO v(a, b) VALUES(5, 6) RETURNING * => [[null,5,6]] ["id","a","b"] 0
+  INSERT INTO v(a) VALUES(1) RETURNING v.a, rowid, (SELECT count(*) FROM t) => [[1,-1,6]] ["a","rowid","(SELECT count(*) FROM t)"] 0
+    SQLite3: [[1,-1,10]]
+  INSERT INTO v(a) SELECT a + 100 FROM t RETURNING a, ? || a => [[101,"p101"],[102,"p102"],[105,"p105"],[107,"p107"],[105,"p105"],[101,"p101"]] ["a","? || a"] 0
+    SQLite3: [[101,"p101"],[102,"p102"],[105,"p105"],[107,"p107"],[105,"p105"],[107,"p107"],[105,"p105"],[105,"p105"],[101,"p101"],[101,"p101"],[201,"p201"],[202,"p202"],[205,"p205"],[207,"p207"],[205,"p205"],[207,"p207"],[205,"p205"],[205,"p205"],[201,"p201"],[201,"p201"]]
+  UPDATE v SET a = a + 10, b = 3 WHERE id < 3 RETURNING id, a, b, typeof(b) => [[1,11,3,"integer"],[2,12,3,"integer"]] ["id","a","b","typeof(b)"] 0
+  UPDATE v SET b = 3 WHERE id = 1 RETURNING ? || b, rowid => [["p3",null]] ["? || b","rowid"] 0
+  UPDATE v AS w SET a = 1 WHERE id = 1 RETURNING w.a, * => error no such column: w.a
+  DELETE FROM v WHERE id < 3 RETURNING *, a || b => [[1,1,"1","11"],[2,2,"2","22"]] ["id","a","b","a || b"] 0
+  DELETE FROM v WHERE id > 100 RETURNING id => [] ["id"] 0
+  INSERT INTO v(a) VALUES(1) RETURNING nope => error no such column: nope
+  INSERT INTO v VALUES(1, 2) RETURNING a => error table v has 3 columns but 2 values were supplied
+  INSERT INTO v DEFAULT VALUES RETURNING id, a => [[null,null]] ["id","a"] 0
+  INSERT INTO v(a) VALUES(1) RETURNING v.* => error RETURNING may not use "TABLE.*" wildcards
+  SELECT changes(), total_changes() => [[0,36]]
+    SQLite3: [[0,124]]
+  SELECT * FROM t => [[1,1,"1"],[2,2,"2"],[3,5,"6"],[4,7,"8"],[5,5,"6"],[6,1,null],[7,101,null],[8,102,null],[9,105,null],[10,107,null],[11,105,null],[12,101,null],[13,null,null]]
+    SQLite3: [[1,1,"1"],[2,2,"2"],[3,5,"6"],[4,7,"8"],[5,5,"6"],[6,7,"8"],[7,5,"6"],[8,5,"6"],[9,1,null],[10,1,null],[11,101,null],[12,102,null],[13,105,null],[14,107,null],[15,105,null],[16,107,null],[17,105,null],[18,105,null],[19,101,null],[20,101,null],[21,101,null],[22,102,null],[23,105,null],[24,107,null],[25,105,null],[26,107,null],[27,105,null],[28,105,null],[29,101,null],[30,101,null],[31,201,null],[32,202,null],[33,205,null],[34,207,null],[35,205,null],[36,207,null],[37,205,null],[38,205,null],[39,201,null],[40,201,null],[41,null,null],[42,null,null]]
+  SELECT * FROM log => [["b",5,0],["i",null,"integer"],["b",2,0],["b",7,0],["i",null,"integer"],["b",5,0],["i",null,"integer"],["b",1,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",102,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",null,0],["i",null,"null"]]
+    SQLite3: [["b",5,0],["i",null,"integer"],["b",2,0],["b",7,0],["i",null,"integer"],["b",5,0],["i",null,"integer"],["b",2,0],["b",7,0],["i",null,"integer"],["b",5,0],["i",null,"integer"],["b",5,0],["i",null,"integer"],["b",1,0],["i",null,"null"],["b",1,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",102,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",102,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",107,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",105,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",101,0],["i",null,"null"],["b",201,0],["i",null,"null"],["b",202,0],["i",null,"null"],["b",205,0],["i",null,"null"],["b",207,0],["i",null,"null"],["b",205,0],["i",null,"null"],["b",207,0],["i",null,"null"],["b",205,0],["i",null,"null"],["b",205,0],["i",null,"null"],["b",201,0],["i",null,"null"],["b",201,0],["i",null,"null"],["b",null,0],["i",null,"null"],["b",null,0],["i",null,"null"]]
+triggers: none
+  INSERT INTO v(a, b) VALUES(5, 6), (2, 7), (7, 8) RETURNING id, a, b, typeof(b), a + 1, a+1 AS z => error cannot modify v because it is a view
+  INSERT INTO v(a, b) VALUES(5, 6) RETURNING * => error cannot modify v because it is a view
+  INSERT INTO v(a) VALUES(1) RETURNING v.a, rowid, (SELECT count(*) FROM t) => error cannot modify v because it is a view
+  INSERT INTO v(a) SELECT a + 100 FROM t RETURNING a, ? || a => error cannot modify v because it is a view
+  UPDATE v SET a = a + 10, b = 3 WHERE id < 3 RETURNING id, a, b, typeof(b) => error cannot modify v because it is a view
+  UPDATE v SET b = 3 WHERE id = 1 RETURNING ? || b, rowid => error cannot modify v because it is a view
+  UPDATE v AS w SET a = 1 WHERE id = 1 RETURNING w.a, * => error cannot modify v because it is a view
+  DELETE FROM v WHERE id < 3 RETURNING *, a || b => error cannot modify v because it is a view
+  DELETE FROM v WHERE id > 100 RETURNING id => error cannot modify v because it is a view
+  INSERT INTO v(a) VALUES(1) RETURNING nope => error cannot modify v because it is a view
+  INSERT INTO v VALUES(1, 2) RETURNING a => error cannot modify v because it is a view
+  INSERT INTO v DEFAULT VALUES RETURNING id, a => error cannot modify v because it is a view
+  INSERT INTO v(a) VALUES(1) RETURNING v.* => error cannot modify v because it is a view
+  SELECT changes(), total_changes() => [[1,1]]
+  SELECT * FROM t => [[1,1,"1"]]
+  SELECT * FROM log => []
+UPDATE v SET a = 5 WHERE id < 3, in the trigger UPDATE v SET b = 1 WHERE id = 1: cannot modify v because it is a view 0
+UPDATE v SET a = 5 WHERE id < 3 RETURNING a, in the trigger UPDATE v SET b = 1 WHERE id = 1: [5,5] 2
+UPDATE v SET a = 5 WHERE id < 3, in the trigger UPDATE v SET a = 1 WHERE id = 1: [] 2
+UPDATE v SET a = 5 WHERE id < 3 RETURNING a, in the trigger UPDATE v SET a = 1 WHERE id = 1: [5,5] 2
+UPDATE v SET a = 5 WHERE id < 3, in the trigger DELETE FROM v WHERE id = 1: cannot modify v because it is a view 0
+UPDATE v SET a = 5 WHERE id < 3 RETURNING a, in the trigger DELETE FROM v WHERE id = 1: cannot modify v because it is a view 0
+UPDATE v SET a = 5 WHERE id < 3, in the trigger INSERT INTO v(b) VALUES(8): cannot modify v because it is a view 0
+UPDATE v SET a = 5 WHERE id < 3 RETURNING a, in the trigger INSERT INTO v(b) VALUES(8): cannot modify v because it is a view 0
+UPDATE v SET a = 5 WHERE id < 3, in the trigger UPDATE w SET x = 1: cannot modify w because it is a view 0
+UPDATE v SET a = 5 WHERE id < 3 RETURNING a, in the trigger UPDATE w SET x = 1: cannot modify w because it is a view 0
+DELETE FROM v WHERE id < 3, in the trigger UPDATE v SET b = 1 WHERE id = 1: cannot modify v because it is a view 0
+DELETE FROM v WHERE id < 3 RETURNING a, in the trigger UPDATE v SET b = 1 WHERE id = 1: cannot modify v because it is a view 0
+DELETE FROM v WHERE id < 3, in the trigger UPDATE v SET a = 1 WHERE id = 1: cannot modify v because it is a view 0
+DELETE FROM v WHERE id < 3 RETURNING a, in the trigger UPDATE v SET a = 1 WHERE id = 1: cannot modify v because it is a view 0
+DELETE FROM v WHERE id < 3, in the trigger DELETE FROM v WHERE id = 1: [] 2
+DELETE FROM v WHERE id < 3 RETURNING a, in the trigger DELETE FROM v WHERE id = 1: [1,2] 2
+DELETE FROM v WHERE id < 3, in the trigger INSERT INTO v(b) VALUES(8): cannot modify v because it is a view 0
+DELETE FROM v WHERE id < 3 RETURNING a, in the trigger INSERT INTO v(b) VALUES(8): cannot modify v because it is a view 0
+DELETE FROM v WHERE id < 3, in the trigger UPDATE w SET x = 1: cannot modify w because it is a view 0
+DELETE FROM v WHERE id < 3 RETURNING a, in the trigger UPDATE w SET x = 1: cannot modify w because it is a view 0
+INSERT INTO v(a) VALUES(7), in the trigger UPDATE v SET b = 1 WHERE id = 1: cannot modify v because it is a view 0
+INSERT INTO v(a) VALUES(7) RETURNING a, in the trigger UPDATE v SET b = 1 WHERE id = 1: cannot modify v because it is a view 0
+INSERT INTO v(a) VALUES(7), in the trigger UPDATE v SET a = 1 WHERE id = 1: cannot modify v because it is a view 0
+INSERT INTO v(a) VALUES(7) RETURNING a, in the trigger UPDATE v SET a = 1 WHERE id = 1: cannot modify v because it is a view 0
+INSERT INTO v(a) VALUES(7), in the trigger DELETE FROM v WHERE id = 1: cannot modify v because it is a view 0
+INSERT INTO v(a) VALUES(7) RETURNING a, in the trigger DELETE FROM v WHERE id = 1: cannot modify v because it is a view 0
+INSERT INTO v(a) VALUES(7), in the trigger INSERT INTO v(b) VALUES(8): [] 1
+INSERT INTO v(a) VALUES(7) RETURNING a, in the trigger INSERT INTO v(b) VALUES(8): [7] 1
+INSERT INTO v(a) VALUES(7), in the trigger UPDATE w SET x = 1: cannot modify w because it is a view 0
+INSERT INTO v(a) VALUES(7) RETURNING a, in the trigger UPDATE w SET x = 1: cannot modify w because it is a view 0

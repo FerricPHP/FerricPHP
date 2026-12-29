@@ -13,7 +13,7 @@
 use crate::collations;
 use crate::compat::quoted;
 use crate::ffi::{call_function, step_blocking, CollationFunction, Overloads};
-use crate::{norowid, pragmas, rawtext, rewrite, texts, vtabs};
+use crate::{norowid, pragmas, rawtext, rewrite, texts, views, vtabs};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -22,7 +22,7 @@ use turso_core as tc;
 use turso_core::ast::{Cmd, CreateTableBody, QualifiedName, Stmt};
 use turso_core::dialect::{reject_postgres_table_sql, Dialect, ScalarFuncContext};
 use turso_core::schema::{BTreeTable, Column, SchemaBuilder, Table, View};
-use turso_core::{Func, LimboError, NamespaceId, ScalarFunc};
+use turso_core::{Catalog, Func, LimboError, NamespaceId, ScalarFunc};
 
 thread_local! {
     /// The rules of each open connection, by the address of the engine's.
@@ -31,17 +31,6 @@ thread_local! {
     static PREPARING: Cell<usize> = const { Cell::new(0) };
     /// The connections on which `LIKE` or `GLOB` isn't the engine's.
     static OTHER_LIKE: Cell<usize> = const { Cell::new(0) };
-}
-
-/// An `INSTEAD OF` trigger on a view (handled by [`crate::ffi::Connection`]
-/// since the engine does not yet compile `INSTEAD OF` triggers).
-#[derive(Clone, Debug)]
-pub(crate) struct InsteadOfTrigger {
-    pub name: String,
-    pub view_name: String,
-    pub event: tc::ast::TriggerEvent,
-    pub when_clause: Option<tc::ast::Expr>,
-    pub commands: Vec<tc::ast::TriggerCmd>,
 }
 
 /// What a connection has of its own.
@@ -65,8 +54,20 @@ pub(crate) struct Rules {
     /// Tables created with `WITHOUT ROWID` (stored as ordinary B-tree tables in Turso
     /// so UPDATE/DELETE/UNIQUE/FK all work, while preserving SQLite WITHOUT ROWID rules).
     without_rowid_tables: RefCell<std::collections::HashSet<String>>,
-    /// `INSTEAD OF` triggers on views.
-    instead_of_triggers: RefCell<Vec<InsteadOfTrigger>>,
+    /// What [`views`] has in the engine's schema now, and whether it has.
+    pub installed: RefCell<views::Installed>,
+    pub has_installed: Cell<bool>,
+    /// The `INSTEAD OF` trigger that is being made.
+    pub made_trigger: RefCell<Option<views::Stored>>,
+    /// Whether the engine copies the main database now, for `VACUUM`.
+    pub copying: Cell<bool>,
+    /// Whether there was an `ATTACH`.
+    pub attaches: Cell<bool>,
+    /// `PRAGMA recursive_triggers`.
+    pub recursive_triggers: Cell<bool>,
+    /// The rows of `RETURNING` of statements on views that run now.
+    pub returned: RefCell<Vec<Vec<tc::Value>>>,
+    pub returned_count: Cell<usize>,
     /// Cached metadata for FTS3/FTS4/FTS5 and R*Tree virtual tables (by lowercase name).
     vtabs: RefCell<HashMap<String, vtabs::VTabMeta>>,
     /// Virtual tables dropped by the current `DROP TABLE` whose shadow tables
@@ -278,53 +279,6 @@ impl Rules {
         self.without_rowid_tables
             .borrow()
             .contains(&table.to_ascii_lowercase())
-    }
-
-    pub fn add_instead_of_trigger(&self, trig: InsteadOfTrigger) -> bool {
-        let mut all = self.instead_of_triggers.borrow_mut();
-        if all
-            .iter()
-            .any(|t| t.name.eq_ignore_ascii_case(&trig.name))
-        {
-            return false;
-        }
-        all.push(trig);
-        true
-    }
-
-    pub fn remove_instead_of_trigger(&self, name: &str) -> bool {
-        let mut all = self.instead_of_triggers.borrow_mut();
-        let before = all.len();
-        all.retain(|t| !t.name.eq_ignore_ascii_case(name));
-        all.len() != before
-    }
-
-    pub fn has_instead_of_triggers(&self) -> bool {
-        !self.instead_of_triggers.borrow().is_empty()
-    }
-
-    pub fn instead_of_triggers_for(
-        &self,
-        view: &str,
-        event_kind: &str,
-    ) -> Vec<InsteadOfTrigger> {
-        self.instead_of_triggers
-            .borrow()
-            .iter()
-            .filter(|t| {
-                t.view_name.eq_ignore_ascii_case(view)
-                    && match (&t.event, event_kind) {
-                        (tc::ast::TriggerEvent::Insert, "insert")
-                        | (tc::ast::TriggerEvent::Delete, "delete")
-                        | (
-                            tc::ast::TriggerEvent::Update | tc::ast::TriggerEvent::UpdateOf(_),
-                            "update",
-                        ) => true,
-                        _ => false,
-                    }
-            })
-            .cloned()
-            .collect()
     }
 
     /// Candidate primary-key and unique-index column lists of `table`.
@@ -758,11 +712,15 @@ impl Dialect for PhpDialect {
                 return Err(collations::unknown(&name));
             }
         }
-        let read = rewrite::parse(sql, rules.as_deref())?;
+        let mut read = rewrite::parse(sql, rules.as_deref())?;
         if let Some(rules) = rules.as_ref().filter(|r| r.running.get()) {
             if let Some(e) = norowid::refuses_again(sql, read.0.as_ref(), rules) {
                 return Err(e);
             }
+        }
+        if let (Some(cmd), Some(rules)) = (&mut read.0, &rules) {
+            let text = sql.get(..read.1).unwrap_or(sql);
+            views::rewrite(rewrite::statement(cmd), text, rules)?;
         }
         let opens = match &read.0 {
             Some(Cmd::Stmt(Stmt::Attach { .. })) => Opens::Attached,
@@ -776,7 +734,9 @@ impl Dialect for PhpDialect {
     }
 
     fn parse_internal(&self, sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
-        rewrite::parse_stored(sql)
+        let mut read = rewrite::parse_stored(sql)?;
+        views::read_stored(read.0.as_mut(), sql);
+        Ok(read)
     }
 
     fn parse_table_sql(&self, sql: &str, root_page: i64) -> tc::Result<BTreeTable> {
@@ -820,6 +780,10 @@ impl Dialect for PhpDialect {
         Ok(own)
     }
 
+    fn catalog(&self) -> &dyn Catalog {
+        &views::PhpCatalog
+    }
+
     fn schema_builder(&self, enable_custom_types: bool) -> tc::Result<SchemaBuilder> {
         let mut builder = self.0.schema_builder(enable_custom_types)?;
         for (name, table) in pragmas::tables()? {
@@ -850,6 +814,9 @@ impl Dialect for PhpDialect {
         }
         if name.eq_ignore_ascii_case("__ferric_fts_bm25") && arg_count >= 3 {
             return Ok(Some(Func::Dialect("__ferric_fts_bm25".to_string())));
+        }
+        if name == views::KEEP {
+            return Ok(Some(Func::Dialect(views::KEEP.to_string())));
         }
         let of_ours = match arg_count {
             1 => [
@@ -979,6 +946,13 @@ impl Dialect for PhpDialect {
         args: &[tc::Value],
     ) -> tc::Result<tc::Value> {
         match (name, args) {
+            (views::KEEP, row) => {
+                if let Some(rules) = current() {
+                    rules.returned.borrow_mut().push(row.to_vec());
+                    rules.returned_count.set(rules.returned_count.get() + 1);
+                }
+                Ok(tc::Value::Null)
+            }
             ("__ferric_cast_text", [v]) => Ok(match v {
                 tc::Value::Null => tc::Value::Null,
                 tc::Value::Text(t) => tc::Value::Text(t.clone()),

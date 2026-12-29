@@ -1,0 +1,279 @@
+DELETE FROM v
+    18 log - main d
+    18 log - main u
+    20 log x main l
+    20 t a main v
+    20 t b main v
+    20 t id main v
+    20 t secret main v
+    20 v a main v
+    20 v c main d
+    20 v c main u
+    20 v c main v
+    20 v id main v
+    21 - - - v
+    23 v a main l
+    9 v - main -
+  t.secret denied: access to t.secret is prohibited, null
+  t.b denied: access to t.b is prohibited, null
+  v.c denied: access to v.c is prohibited, null
+  v.a denied: access to v.a is prohibited, null
+  log.x denied: access to log.x is prohibited, null
+DELETE FROM v WHERE c = 'x'
+    18 log - main d
+    18 log - main u
+    20 log x main l
+    20 t a main v
+    20 t b main v
+    20 t id main v
+    20 t secret main v
+    20 v a main v
+    20 v c main d
+    20 v c main u
+    20 v c main v
+    20 v id main v
+    21 - - - v
+    23 v a main l
+    9 v - main -
+  t.secret denied: access to t.secret is prohibited, null
+  t.b denied: access to t.b is prohibited, null
+  v.c denied: access to v.c is prohibited, null
+  v.a denied: access to v.a is prohibited, null
+  log.x denied: access to log.x is prohibited, null
+DELETE FROM v WHERE id = 1 RETURNING a
+    18 log - main d
+    18 log - main u
+    20 log x main l
+    20 t a main v
+    20 t b main v
+    20 t id main v
+    20 t secret main v
+    20 v a main v
+    20 v c main d
+    20 v c main u
+    20 v c main v
+    20 v id main v
+    21 - - - v
+    23 v a main l
+    9 v - main -
+  t.secret denied: access to t.secret is prohibited, null
+  t.b denied: access to t.b is prohibited, null
+  v.c denied: access to v.c is prohibited, null
+  v.a denied: access to v.a is prohibited, null
+  log.x denied: access to log.x is prohibited, null
+UPDATE v SET a = 7 WHERE c = 'x'
+    18 log - main u
+    20 log x main l
+    20 t a main v
+    20 t b main v
+    20 t id main v
+    20 t secret main v
+    20 v a main v
+    20 v c main u
+    20 v c main v
+    20 v id main v
+    21 - - - v
+    23 v a main -
+    23 v a main l
+  t.secret denied: access to t.secret is prohibited, null
+  t.b denied: access to t.b is prohibited, null
+  v.c denied: access to v.c is prohibited, null
+  v.a denied: access to v.a is prohibited, null
+  log.x denied: access to log.x is prohibited, null
+UPDATE v SET a = c
+    18 log - main u
+    20 log x main l
+    20 t a main v
+    20 t b main v
+    20 t id main v
+    20 t secret main v
+    20 v a main v
+    20 v c main -
+    20 v c main u
+    20 v c main v
+    20 v id main v
+    21 - - - v
+    23 v a main -
+    23 v a main l
+  t.secret denied: access to t.secret is prohibited, null
+  t.b denied: access to t.b is prohibited, null
+  v.c denied: access to v.c is prohibited, null
+  v.a denied: access to v.a is prohibited, null
+  log.x denied: access to log.x is prohibited, null
+UPDATE v SET a = 7 RETURNING c
+    18 log - main u
+    20 log x main l
+    20 t a main v
+    20 t b main v
+    20 t id main v
+    20 t secret main v
+    20 v a main v
+    20 v c main u
+    20 v c main v
+    20 v id main v
+    21 - - - v
+    23 v a main -
+    23 v a main l
+  t.secret denied: access to t.secret is prohibited, null
+  t.b denied: access to t.b is prohibited, null
+  v.c denied: access to v.c is prohibited, null
+  v.a denied: access to v.a is prohibited, null
+  log.x denied: access to log.x is prohibited, null
+DELETE FROM w WHERE x = 1
+    18 log - main d
+    18 log - main u
+    20 log x main l
+    20 t a main v
+    20 t b main v
+    20 t id main v
+    20 t secret main v
+    20 v a main v
+    20 v a main w
+    20 v c main d
+    20 v c main u
+    20 v c main v
+    20 v c main w
+    20 v id main v
+    20 w x main v
+    20 w x main w
+    20 w y main w
+    21 - - - v
+    21 - - - w
+    23 v a main l
+    31 - max - w
+    9 v - main wd
+    9 w - main -
+  t.secret denied: access to t.secret is prohibited, null
+  t.b denied: access to t.b is prohibited, null
+  v.c denied: access to v.c is prohibited, null
+  v.a denied: access to v.a is prohibited, null
+  log.x denied: access to log.x is prohibited, null
+UPDATE w SET x = 1
+    18 log - main u
+    18 log - main wu
+    20 log x main l
+    20 t a main v
+    20 t b main v
+    20 t id main v
+    20 t secret main v
+    20 v a main v
+    20 v a main w
+    20 v c main u
+    20 v c main v
+    20 v c main w
+    20 v id main v
+    20 w x main w
+    20 w y main w
+    20 w y main wu
+    21 - - - v
+    21 - - - w
+    23 v a main l
+    23 w x main -
+    31 - max - w
+  t.secret denied: access to t.secret is prohibited, null
+  t.b denied: access to t.b is prohibited, null
+  v.c denied: access to v.c is prohibited, null
+  v.a denied: access to v.a is prohibited, null
+  log.x denied: access to log.x is prohibited, null
+INSERT INTO v(a) VALUES(1)
+    18 log - main i
+    18 log - main u
+    18 v - main -
+    20 log x main l
+    20 t a main v
+    20 t b main v
+    20 t id main v
+    20 t secret main v
+    20 v a main i
+    20 v a main v
+    20 v c main u
+    20 v c main v
+    20 v id main v
+    21 - - - v
+    23 v a main l
+  t.secret denied: access to t.secret is prohibited, null
+  t.b denied: access to t.b is prohibited, null
+  v.c denied: access to v.c is prohibited, null
+  v.a denied: access to v.a is prohibited, null
+  log.x denied: access to log.x is prohibited, null
+INSERT INTO v(a) SELECT x FROM w
+    18 log - main i
+    18 log - main u
+    18 v - main -
+    20 log x main l
+    20 t a main v
+    20 t b main v
+    20 t id main v
+    20 t secret main v
+    20 v a main i
+    20 v a main v
+    20 v a main w
+    20 v c main u
+    20 v c main v
+    20 v c main w
+    20 v id main v
+    20 w x main -
+    21 - - - -
+    21 - - - v
+    21 - - - w
+    23 v a main l
+    31 - max - w
+  t.secret denied: access to t.secret is prohibited, null
+  t.b denied: access to t.b is prohibited, null
+  v.c denied: access to v.c is prohibited, null
+  v.a denied: access to v.a is prohibited, null
+  log.x denied: access to log.x is prohibited, null
+INSERT INTO v(a) VALUES(1) RETURNING a
+    18 log - main i
+    18 log - main u
+    18 v - main -
+    20 log x main l
+    20 t a main v
+    20 t b main v
+    20 t id main v
+    20 t secret main v
+    20 v a main -
+    20 v a main i
+    20 v a main v
+    20 v c main u
+    20 v c main v
+    20 v id main v
+    21 - - - v
+    23 v a main l
+  t.secret denied: access to t.secret is prohibited, null
+  t.b denied: access to t.b is prohibited, null
+  v.c denied: access to v.c is prohibited, null
+  v.a denied: access to v.a is prohibited, null
+  log.x denied: access to log.x is prohibited, null
+INSERT INTO log VALUES(5)
+    18 log - main -
+    18 log - main u
+    20 log x main l
+    20 t a main v
+    20 t b main v
+    20 t id main v
+    20 t secret main v
+    20 v a main v
+    20 v c main u
+    20 v c main v
+    20 v id main v
+    21 - - - v
+    23 v a main l
+  t.secret denied: access to t.secret is prohibited, null
+  t.b denied: access to t.b is prohibited, null
+  v.c denied: access to v.c is prohibited, null
+  v.a denied: access to v.a is prohibited, null
+  log.x denied: access to log.x is prohibited, null
+SELECT a FROM v
+    20 t a main v
+    20 t b main v
+    20 t id main v
+    20 t secret main v
+    20 v a main -
+    21 - - - -
+    21 - - - v
+  t.secret denied: access to t.secret is prohibited, null
+  t.b denied: access to t.b is prohibited, null
+  v.c denied: ok, null
+  v.a denied: access to v.a is prohibited, null
+  log.x denied: ok, null
