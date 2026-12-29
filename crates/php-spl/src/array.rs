@@ -1425,13 +1425,16 @@ fn current_value(
 // Methods
 // ---------------------------------------------------------------------------
 
-/// `spl_array_set_array`.
+/// `spl_array_set_array`. `from` is where the caller has `array` from: the
+/// argument, or the entry of `__unserialize()`'s data.
+#[allow(clippy::too_many_arguments)] // php-src's, and what its `zval *` says
 fn set_array(
     host: &mut dyn SplHost,
     func: &str,
     this: &Obj,
     st: &Rc<SplObject>,
     array: &Value,
+    from: Option<&Value>,
     mut ar_flags: i64,
     just_array: bool,
 ) -> RtResult<()> {
@@ -1439,9 +1442,15 @@ fn set_array(
         return Err(sorting_error());
     }
     // `Z_REFCOUNT_P(array) == 1`: an argument nothing else holds is
-    // stored itself, any other is copied (`zend_array_dup`).
+    // stored itself, any other is copied (`zend_array_dup`). php-src's one
+    // handle is up to three here: `array`, `from` and the frame's.
     let held_elsewhere = match array.kind() {
-        Kind::Array(a) => a.refcount() != 1,
+        Kind::Array(a) => {
+            let in_from =
+                from.is_some_and(|v| matches!(v.kind(), Kind::Array(b) if ZArray::ptr_eq(a, b)));
+            let own = 1 + usize::from(in_from) + host.frame_handles(a);
+            a.is_uncounted() || a.refcount() as usize > own
+        }
         _ => true,
     };
     let new_array = match array.deref().into_owned() {
@@ -1656,6 +1665,7 @@ pub(crate) fn call(
                     this,
                     &st,
                     &array,
+                    args.first(),
                     flags & !INT_MASK,
                     a.len() == 1,
                 )?;
@@ -1802,7 +1812,7 @@ pub(crate) fn call(
                 let (tgt, _) = target(host, this, &st)?;
                 let old = table(host, &tgt)?;
                 let copy = Value::Array(ZArray::from_table((*old).clone()));
-                set_array(host, func, this, &st, &array, 0, true)?;
+                set_array(host, func, this, &st, &array, args.first(), 0, true)?;
                 Ok(copy)
             }
             "setiteratorclass" => {
@@ -2002,7 +2012,7 @@ fn unserialize(
                 "Passed variable is not an array or object",
             ));
         }
-        set_array(host, func, this, st, &storage, 0, true)?;
+        set_array(host, func, this, st, &storage, data.get_int(1), 0, true)?;
     }
     host.properties_load(this, members)?;
     if let Some(Owned::Str(c)) = iterator_class.map(Value::into_owned) {
@@ -2081,7 +2091,7 @@ fn legacy_unserialize(
                 s.release_ht_iter();
                 s.array = array;
             })?;
-        } else if let Err(e) = set_array(host, func, this, st, &array, 0, true) {
+        } else if let Err(e) = set_array(host, func, this, st, &array, None, 0, true) {
             // `spl_array_set_array()` leaves its exception pending and
             // `ArrayObject::unserialize` goes on to load the members
             // (bug #70155): only a bailout stops it here.

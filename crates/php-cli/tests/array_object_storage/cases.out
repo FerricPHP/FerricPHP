@@ -1,0 +1,74 @@
+Arrays of 200,000 elements at the peak:
+new ArrayObject(result)            1, 200000 elements
+new ArrayIterator(result)          1, 200000 elements
+exchangeArray(result)              1, 200000 elements
+exchangeArray(result) again        2, 200000 elements
+__construct(result)                1, 200000 elements
+array: result                      1, 200000 elements
+[...result]                        2, 200000 elements
+__unserialize([0, result, []])     1, 200000 elements
+new ArrayObject(variable)          1, 200000 elements
+exchangeArray(variable)            1, 200000 elements
+a subclass passes its parameter    2, 200000 elements
+a variable
+  after the object: ["a","b","c"]
+  after the array:  ["object","b","c","object"] ["a","array","c"]
+a parameter
+  after the object: ["c","b","a"]
+  after the array:  ["object","b","a","object"] ["c","array","a"]
+  the caller's: ["c","b","a"]
+a parameter
+  after the object: ["c","b","a"]
+  after the array:  ["object","b","a","object"] ["c","array","a"]
+a parameter, the caller holds it
+  after the object: ["c","b","a"]
+  after the array:  ["object","b","a","object"] ["c","array","a"]
+a constant
+  after the object: ["a","b"]
+  after the array:  ["object","b","object"] ["a","b"]
+a literal
+  after the object: ["a","b"]
+  after the array:  ["object","b","object"] ["a","b"]
+a static variable
+  after the object: ["c","b","a"]
+  after the array:  ["object","b","a","object"] ["c","array","a"]
+in a reference
+  after the object: ["c","b","a"]
+  after the array:  ["object","b","a","object"] ["c","array","a"]
+an element
+  after the object: ["c","b","a"]
+  after the array:  ["object","b","a","object"] ["c","array","a"]
+func_get_args()
+  [["b","a"],2] ["object",2]
+func_get_arg(0)
+  [["b","a"],2] ["object","a"] ["b","a","object"]
+a variadic parameter
+  ["a","array"] ["object","b"]
+a subclass's parameter
+  the parameter: ["changed","array","a","added"]
+  the object: ["c","array","a"], the variable: ["c","array","a"]
+  the parameter: ["changed","a","added"]
+  the object: ["b","a"]
+unpacked and by callback
+  [["b","a"]] ["b","a","object"]
+__unserialize()
+  [0,["array","a"],[]] ["object","a"]
+copies
+  [["new"],["b","a"],["object","a"],["b","clone"],["b","a","old"]]
+elements that are references
+  [1,2] 1
+Possible roots:
+ArrayObject, a literal             2
+ArrayObject, a variable            2
+ArrayObject, a reference           2
+ArrayObject, integers              2
+ArrayObject, a parameter           3
+ArrayObject, a held parameter      3
+ArrayObject, func_get_arg          3
+ArrayObject, a subclass            3
+ArrayIterator, a literal           2
+exchangeArray, a literal           2
+exchangeArray, a variable          2
+exchangeArray, over objects        3
+__construct, a literal             2
+__unserialize, a literal           3

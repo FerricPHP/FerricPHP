@@ -793,6 +793,19 @@ impl SplHost for VmHost<'_> {
         self.vm_rt(r)
     }
 
+    fn frame_handles(&self, a: &ZArray) -> usize {
+        // A call on an `ExecuteData` has no other handles than the method's
+        // arguments; `frames` ends with its caller's frame then.
+        if self.vm.top_zend_builtin_scope().is_some() {
+            return 0;
+        }
+        let same = |v: &&Value| matches!(v.kind(), Kind::Array(b) if ZArray::ptr_eq(a, b));
+        let frame = self.vm.frames.last();
+        frame
+            .filter(|f| f.builtin_name().is_some())
+            .map_or(0, |f| f.args().iter().filter(same).count())
+    }
+
     fn enter_function(&mut self, name: &str, args: Vec<Value>) {
         self.vm.enter_internal_function(name, args);
     }
