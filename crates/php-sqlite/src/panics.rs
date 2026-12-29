@@ -82,7 +82,8 @@ thread_local! {
 
 fn place_of(file: &str) -> Place {
     let file = file.replace('\\', "/");
-    let Some(at) = file.rfind("/turso_") else {
+    // `turso_core-0.9.0` of a registry, or `turso-1a2b3c` of a git repository.
+    let Some(at) = file.rfind("/turso") else {
         return Place::Elsewhere;
     };
     if READS_PAGES.iter().any(|f| file[at..].ends_with(f)) {
@@ -198,6 +199,9 @@ mod tests {
         ] {
             assert!(place_of(&format!("{engine}{file}")) == place, "{file}");
         }
+        let checkout = "/home/x/.cargo/git/checkouts/turso-1a2b3c4d5e6f7a8b/9c0d1e2/core/";
+        assert!(place_of(&format!("{checkout}storage/btree.rs")) == Place::Page);
+        assert!(place_of(&format!("{checkout}storage/wal.rs")) == Place::Engine);
         assert!(place_of("crates/php-sqlite/src/types.rs") == Place::Elsewhere);
     }
 }
