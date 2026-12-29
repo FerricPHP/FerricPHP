@@ -18,7 +18,7 @@ use crate::serializer::{self, Decoded, Serializer};
 use crate::sid;
 use crate::user::{Slot, UserHandlers};
 use php_runtime::{ErrorLevel, PhpRef, RtResult, RuntimeError, Value, ZArray, ZStr};
-use php_runtime::{Kind, Owned};
+use php_runtime::{KeyRef, Kind, Owned};
 use std::rc::Rc;
 
 /// `MAX_MODULES`.
@@ -472,13 +472,35 @@ impl serializer::NestedDecode for SessionDecoder<'_> {
     }
 }
 
+/// The numeric keys of `$_SESSION`.
+fn numeric_keys(h: &mut dyn SessionHost) -> Vec<i64> {
+    let Some(r) = h.session().http_session_vars.clone() else {
+        return Vec::new();
+    };
+    let vars = r.borrow();
+    let Kind::Array(t) = vars.kind() else {
+        return Vec::new();
+    };
+    t.iter()
+        .filter_map(|(k, _)| match k.kind() {
+            KeyRef::Int(n) => Some(*n),
+            KeyRef::Str(_) => None,
+        })
+        .collect()
+}
+
 /// `php_session_normalize_vars()`: the placeholders of one decode — the
 /// entries of `stored` still holding the cell they were stored as — are
 /// taken out of `$_SESSION`, resolved together (a cell an `R:` targeted
 /// stays a reference shared by every entry holding it, the others become
 /// plain values) and put back in place. Entries user code replaced or
 /// removed meanwhile are left alone.
+///
+/// (`PS_ENCODE_LOOP` goes through the whole of `$_SESSION` for it.)
 fn normalize_session_vars(h: &mut dyn SessionHost, stored: &[(ZStr, PhpRef)]) {
+    for n in numeric_keys(h) {
+        warn(h, ErrorLevel::Warning, &format!("Skipping numeric key {n}"));
+    }
     if stored.is_empty() {
         return;
     }

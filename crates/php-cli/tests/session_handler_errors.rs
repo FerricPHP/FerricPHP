@@ -9,7 +9,7 @@ use std::fmt::Write;
 use std::path::Path;
 use std::process::Command;
 
-const CASES: [&str; 19] = [
+const CASES: [&str; 22] = [
     "end-write-type",
     "end-write-exit",
     "end-write-throw",
@@ -29,6 +29,9 @@ const CASES: [&str; 19] = [
     "function-destroy-throw",
     "function-destroy-fatal",
     "order",
+    "numeric-php-a|i:1;",
+    "numeric-php_binary-",
+    "numeric-php_binary-a",
 ];
 
 #[test]
