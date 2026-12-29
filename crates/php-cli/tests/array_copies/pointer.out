@@ -1,0 +1,68 @@
+list, a name: 'more' 0
+list, a number: 'more' 0
+list, variables: 'more' 0
+list, null: 'more' 0
+list, below what isn't there: 'more' 0
+list, two below: 'more' 0
+list, a property of what isn't there: 'more' 0
+list, an element's: 'more' 0
+list, an element's element's: 'more' 0
+list, a property's: 'more' 0
+list, a property's element's: 'more' 0
+list, a static property's: 'more' 0
+list, a global's: 'more' 0
+list, a variable variable's: 'more' 0
+list, a parameter by reference: 'more' 0
+list, a reference: 'more' 0
+Cannot unset offset of type array on array
+Cannot unset offset of type Holder on array
+list, no key at all: 'more' 0
+Cannot access offset of type array on array
+list, written to no key at all: 'more' 0
+list, held alone: 'more' 'more'
+list, on an element: 1 1
+list, an object's: 0 0
+hash, a name: 'more' 'a'
+hash, a number: 'more' 'a'
+hash, variables: 'more' 'a'
+hash, null: 'more' 'a'
+hash, below what isn't there: 'more' 'a'
+hash, two below: 'more' 'a'
+hash, a property of what isn't there: 'more' 'a'
+hash, an element's: 'more' 'a'
+hash, an element's element's: 'more' 'a'
+hash, a property's: 'more' 'a'
+hash, a property's element's: 'more' 'a'
+hash, a static property's: 'more' 'a'
+hash, a global's: 'more' 'a'
+hash, a variable variable's: 'more' 'a'
+hash, a parameter by reference: 'more' 'a'
+hash, a reference: 'more' 'a'
+Cannot unset offset of type array on array
+Cannot unset offset of type Holder on array
+hash, no key at all: 'more' 'a'
+Cannot access offset of type array on array
+hash, written to no key at all: 'more' 'a'
+hash, held alone: 'more' 'more'
+hash, on an element: 'b' 'b'
+hash, an object's: 'a' 'a'
+6 without 1: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k5
+6 without 2: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k5
+6 without 3: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k5
+6 without 4: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k5
+7 without 1: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k6
+7 without 2: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k6
+7 without 3: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k6
+7 without 4: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k5
+8 without 1: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k7
+8 without 2: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k7
+8 without 3: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k7
+8 without 4: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k7
+9 without 1: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k8
+9 without 2: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k8
+9 without 3: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k8
+9 without 4: n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0 n0, back to k8
+- - - - - - - n7 n7 
+b (b+) d (b+) e (b+) f (b+) g (b+) h (b+) b+ d+ e+ f+ g+ h+ 
+kept k17 k7 k5 k1 k19 k11 k5 k9 k9
+separated k18 k17 k15 k7 k13 k13 k1 k7 k17
