@@ -6,7 +6,7 @@
 // every kind of operand: the interpreter has a handler of its own for a constant, for a
 // variable of the function and for the result of an expression, on either side of an
 // operator, and which of them a program needs is chance. Part of the training of the
-// build's layout (scripts/train/site.py); written from the language reference, by crossing
+// build's layout (scripts/train/serve.py); written from the language reference, by crossing
 // lists, so that no operation is there because some application uses it.
 //
 // Usage: php scripts/train/operands.php > FILE      FILE defines `Operands::run(): string`.

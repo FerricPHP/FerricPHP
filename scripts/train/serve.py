@@ -299,10 +299,7 @@ def folder(php, name):
     failed = count["right"] * 4 < count["comparable"] * 3
     if failed:
         print(f"train/serve: {name}: only {count['right']} of {count['comparable']} tests as expected: not counted ({log})", file=sys.stderr)
-    if os.environ.get("BOLT_TESTS"):
-        with open(os.environ["BOLT_TESTS"], "a") as f:
-            f.writelines(f"{pid} failed\n" if failed else f"{pid}\n" for pid in pids)
-    return name, count
+    return name, count, pids, failed
 
 
 def tests(php):
@@ -327,8 +324,11 @@ def tests(php):
             shutil.copy(source, copy)
     total = collections.Counter()
     with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("TRAIN_JOBS", 3))) as pool:
-        for name, count in pool.map(lambda name: folder(php, name), folders):
+        for name, count, pids, failed in pool.map(lambda name: folder(php, name), folders):
             total += count
+            if os.environ.get("BOLT_TESTS"):
+                with open(os.environ["BOLT_TESTS"], "a") as f:
+                    f.writelines(f"{pid} failed\n" if failed else f"{pid}\n" for pid in pids)
             with open(os.path.join(WORK, "tests.log"), "a") as f:
                 print(name, dict(count), file=f)
     shutil.rmtree(root, ignore_errors=True)
