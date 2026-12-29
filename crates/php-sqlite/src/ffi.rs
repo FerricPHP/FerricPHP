@@ -514,7 +514,21 @@ fn skip_space(sql: &[u8]) -> &[u8] {
 
 /// `sql` past the keyword `kw` (lowercase) it starts with, after whitespace
 /// and comments.
+#[inline]
 pub(crate) fn after_keyword<'a>(sql: &'a [u8], kw: &[u8]) -> Option<&'a [u8]> {
+    // Each step asks a statement for a dozen keywords, and most begin with
+    // another letter.
+    match (sql.first(), kw.first()) {
+        (Some(first), Some(wanted))
+            if first.is_ascii_alphabetic() && !first.eq_ignore_ascii_case(wanted) =>
+        {
+            None
+        }
+        _ => keyword_of(sql, kw),
+    }
+}
+
+fn keyword_of<'a>(sql: &'a [u8], kw: &[u8]) -> Option<&'a [u8]> {
     let rest = skip_space(sql);
     (rest.len() >= kw.len()
         && rest[..kw.len()].eq_ignore_ascii_case(kw)
