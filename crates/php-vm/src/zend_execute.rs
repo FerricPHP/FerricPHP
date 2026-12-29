@@ -4769,6 +4769,20 @@ unsafe fn zend_assign_dim_handler<const T1: u8, const T2: u8, const T3: u8>(
     }
 }
 
+/// `zend_assign_to_variable` of an element that is a reference no typed
+/// property holds: what it holds and `value` exchanged. Whether it was one.
+/// (It may hold the array the element is in: nothing here reads that.)
+#[inline]
+fn assign_through(element: Option<&Value>, value: &mut Value) -> bool {
+    match element.map(Value::kind) {
+        Some(php_runtime::Kind::Reference(r)) if r.is_untyped() => {
+            *value = r.replace(std::mem::replace(value, Value::UNDEF));
+            true
+        }
+        _ => false,
+    }
+}
+
 /// [`zend_assign_dim_handler`] of the container `c`.
 #[inline(always)]
 unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
@@ -4786,7 +4800,8 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
         // through a reference, or `null`/`undef` autovivifying) with an int,
         // string, or append (`[]`) key and a defined non-reference RHS. Single
         // hash probe via `insert_*_if_not_ref` (falls through to slow path if
-        // the existing element is a reference or `push` hits `NextIndexOccupied`).
+        // the existing element is a typed reference or `push` hits
+        // `NextIndexOccupied`).
         {
             let target = zval_deref(c);
             let is_arr = (*target).ty() == ty::ARRAY;
@@ -4795,10 +4810,10 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
                 && matches!((*target).ty(), ty::UNDEF | ty::NULL);
             if is_arr || can_autoviv {
                 let vp_raw = operand::<T3>(ex, data, (*data).op1);
-                let vp = if T3 == IS_VAR {
-                    var_ptr(vp_raw)
-                } else {
-                    vp_raw
+                let vp = match T3 {
+                    IS_VAR => var_ptr(vp_raw),
+                    IS_CV => data_beside(vp_raw, target),
+                    _ => vp_raw,
                 };
                 let rhs_ok = !(*vp).is_reference() && !(T3 == IS_CV && (*vp).is_undef());
                 if rhs_ok {
@@ -4842,9 +4857,18 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
                             match (*d).kind() {
                                 php_runtime::Kind::Int(i) => {
                                     t.insert_int_if_not_ref(*i, &mut value)
+                                        || assign_through(t.get_int(*i), &mut value)
                                 }
                                 php_runtime::Kind::Str(k) => {
                                     t.insert_sym_if_not_ref(k, T2 != IS_CONST, &mut value)
+                                        || assign_through(
+                                            if T2 == IS_CONST {
+                                                t.get_str(k)
+                                            } else {
+                                                t.get_sym(k)
+                                            },
+                                            &mut value,
+                                        )
                                 }
                                 _ => unreachable!(),
                             }
@@ -4868,7 +4892,7 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
                             }
                             return Ok(Flow::Next(opline.add(2)));
                         }
-                        // Existing element is a reference: restore moved
+                        // Existing element is a typed reference: restore moved
                         // operand and fall through to slow path.
                         drop(result);
                         if T3 == IS_TMP_VAR {
@@ -25962,12 +25986,8 @@ impl<const T1: u8, const T2: u8> OpBody for Assign<T1, T2> {
                         return next(opline);
                     }
                 } else if T2 == IS_CV {
-                    let src = ex_var(ex, (*opline).op2);
-                    let st = (*src).ty();
-                    if st > ty::UNDEF
-                        && st != ty::REFERENCE
-                        && can_overwrite_cv_leaf(variable_ptr, ti)
-                    {
+                    let src = zval_deref(ex_var(ex, (*opline).op2));
+                    if (*src).ty() > ty::UNDEF && can_overwrite_cv_leaf(variable_ptr, ti) {
                         let old_rc =
                             if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
                                 *variable_ptr.cast::<*mut u32>()
@@ -26768,6 +26788,27 @@ unsafe fn zval_arr_keep_u2(dst: *mut Value, arr: php_runtime::ZArray) {
     }
 }
 
+/// The value of an `OP_DATA` variable assigned to an element of the
+/// container `c`: what a reference refers to (`ZVAL_DEREF`), unless that is
+/// the container itself, which is read only once it is fetched for writing
+/// (`WOp::AssignDeref`): then the reference.
+///
+/// # Safety
+/// `vp` and `c` are live values, `c` no reference.
+#[inline(always)]
+unsafe fn data_beside(vp: *mut Value, c: *const Value) -> *mut Value {
+    // SAFETY: the caller's.
+    unsafe {
+        if (*vp).ty() == ty::REFERENCE {
+            let inner = zval_deref(vp);
+            if !ptr::eq(inner, c) {
+                return inner;
+            }
+        }
+        vp
+    }
+}
+
 #[inline(always)]
 unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
     vm: &mut Vm,
@@ -26791,15 +26832,8 @@ unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
                 let c = zval_deref(container);
                 let data_op = opline.add(1);
                 let mut vp = operand::<T3>(ex, data_op, (*data_op).op1);
-                // A variable holding a reference gives what it refers to
-                // (`ZVAL_DEREF` of the `OP_DATA` CV), unless that is null,
-                // false or an array: those can be the container itself, read
-                // only once it is fetched for writing (`WOp::AssignDeref`).
-                if T3 == IS_CV && (*vp).ty() == ty::REFERENCE {
-                    let inner = zval_deref(vp);
-                    if !matches!((*inner).ty(), ty::NULL | ty::FALSE | ty::ARRAY) {
-                        vp = inner;
-                    }
+                if T3 == IS_CV {
+                    vp = data_beside(vp, c);
                 }
                 let ct = (*c).ty();
                 let can_autoviv = ct == ty::NULL && (*container).ty() == ty::NULL;
@@ -28503,7 +28537,10 @@ impl<const T1: u8, const T3: u8> OpBody for AssignObj<T1, T3> {
                     {
                         if let Some(p) = data.slots.slot_for_write(*pair.add(1)) {
                             let data_op = opline.add(1);
-                            let vp = operand::<T3>(ex, data_op, (*data_op).op1);
+                            let mut vp = operand::<T3>(ex, data_op, (*data_op).op1);
+                            if T3 == IS_CV {
+                                vp = zval_deref(vp);
+                            }
                             let accept = *pair.add(2) as u32;
                             if (*p).ty() > ty::UNDEF
                                 && !(*p).is_refcounted()
