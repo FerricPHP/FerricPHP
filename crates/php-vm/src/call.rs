@@ -4902,6 +4902,13 @@ impl Vm {
         same_callable(&v, callable).then_some(call)
     }
 
+    /// Whether `v` is a `Closure` object.
+    #[must_use]
+    #[allow(clippy::unused_self)] // a question about a value, asked as the others here
+    pub fn is_closure(&self, v: &Value) -> bool {
+        matches!(v.kind(), Kind::Object(o) if object::class_of(o).lc_name.as_bytes() == b"closure")
+    }
+
     /// Whether `v` can be called, for a function that checks its callback
     /// itself (`usort()`): the resolution is kept for
     /// [`Vm::take_checked_callable`] when finding it again would give the
