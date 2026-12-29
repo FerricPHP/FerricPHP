@@ -411,13 +411,18 @@ fn dir_open(fs: &mut FileState, func: &str, path: &[u8]) -> RtResult<()> {
 fn file_open(fs: &mut FileState, func: &str, use_include_path: bool) -> RtResult<()> {
     fs.kind = FsKind::File;
     let name = fs.file_name.clone().unwrap_or_default();
-    if matches!(
-        php_stat(name.as_bytes(), FsType::IsDir),
-        StatResult::Bool(true)
-    ) {
+    // (`EH_THROW` holds for the check too: a wrapper without `url_stat`
+    // warns.)
+    let (is_dir, diags) = capture(|| php_stat(name.as_bytes(), FsType::IsDir));
+    let failed = if matches!(is_dir, StatResult::Bool(true)) {
+        Some(logic("Cannot use SplFileObject with directories"))
+    } else {
+        diags_to_exception("RuntimeException", func, &diags, None)
+    };
+    if let Some(e) = failed {
         fs.open_mode = None;
         fs.file_name = None;
-        return Err(logic("Cannot use SplFileObject with directories"));
+        return Err(e);
     }
     let mode = fs
         .open_mode

@@ -53,3 +53,73 @@ string(11) "hello world"
 "#
     );
 }
+
+/// `new SplFileObject()` and `SplFileInfo::openFile()` ask whether the name
+/// is a directory with their warnings made exceptions already. What is
+/// expected is what PHP 8.5.4 and php-src master print.
+#[test]
+fn an_spl_file_object_needs_url_stat() {
+    let code = r#"class U
+{
+    public $context;
+    function stream_open($path) { echo "open $path\n"; return true; }
+    function stream_read($n) { return ''; }
+    function stream_write($s) { echo "write $s\n"; return strlen($s); }
+    function stream_eof() { return true; }
+    function stream_close() { echo "close\n"; }
+}
+class WithStat extends U { function url_stat($path, $flags) { return false; } }
+class Dir extends U { function url_stat($path, $flags) { return ['mode' => 040755]; } }
+stream_wrapper_register('none', 'U');
+stream_wrapper_register('stat', 'WithStat');
+stream_wrapper_register('dir', 'Dir');
+$ways = [
+    'new' => fn($url) => new SplFileObject($url, 'w'),
+    'openFile' => fn($url) => (new SplFileInfo($url))->openFile('w'),
+];
+foreach (['none', 'stat', 'dir'] as $wrapper) {
+    foreach ($ways as $way => $open) {
+        echo "$wrapper, $way: ";
+        try {
+            $file = $open("$wrapper://1");
+            $file->fwrite('x');
+            unset($file);
+        } catch (Exception $e) {
+            echo get_class($e), ': ', $e->getMessage(), "\n";
+        }
+    }
+}
+var_dump(is_dir('none://1'), fwrite(fopen('none://1', 'w'), 'y'));
+"#;
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_php"))
+        .args([
+            "-n",
+            "-d",
+            "display_errors=1",
+            "-d",
+            "log_errors=0",
+            "-r",
+            code,
+        ])
+        .output()
+        .expect("run the CLI");
+    let expected = r#"none, new: RuntimeException: SplFileObject::__construct(): U::url_stat is not implemented!
+none, openFile: RuntimeException: SplFileInfo::openFile(): U::url_stat is not implemented!
+stat, new: open stat://1
+write x
+close
+stat, openFile: open stat://1
+write x
+close
+dir, new: LogicException: Cannot use SplFileObject with directories
+dir, openFile: LogicException: Cannot use SplFileObject with directories
+
+Warning: is_dir(): U::url_stat is not implemented! in Command line code on line 31
+open none://1
+write y
+close
+bool(false)
+int(1)
+"#;
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+}
