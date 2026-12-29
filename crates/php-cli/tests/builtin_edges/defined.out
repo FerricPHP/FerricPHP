@@ -136,3 +136,100 @@ plain
 bool(true)
 bool(false)
 bool(true)
+== constant() names the class as it was written
+app\base::NONE Error: Undefined constant app\base::NONE
+  constant
+  {closure:defined.php:30}
+  App\show
+\app\base::NONE Error: Undefined constant app\base::NONE
+  constant
+  {closure:defined.php:30}
+  App\show
+app\base::HALF Error: Cannot access protected constant app\base::HALF
+  constant
+  {closure:defined.php:30}
+  App\show
+App\Base::OWN Error: Cannot access private constant App\Base::OWN
+  constant
+  {closure:defined.php:30}
+  App\show
+app\child::OWN Error: Undefined constant app\child::OWN
+  constant
+  {closure:defined.php:30}
+  App\show
+App\Base::class Error: Undefined constant App\Base::class
+  constant
+  {closure:defined.php:30}
+  App\show
+app\base::CLASS Error: Undefined constant app\base::CLASS
+  constant
+  {closure:defined.php:30}
+  App\show
+app\tool::T Error: Cannot access trait constant app\tool::T directly
+  constant
+  {closure:defined.php:30}
+  App\show
+App\Tool::NONE Error: Undefined constant App\Tool::NONE
+  constant
+  {closure:defined.php:30}
+  App\show
+app\suit::Spades Error: Undefined constant app\suit::Spades
+  constant
+  {closure:defined.php:30}
+  App\show
+app\haslimit::LIMIT 10
+App\Base::N~E Error: Undefined constant App\Base::N~E
+  constant
+  {closure:defined.php:30}
+  App\show
+HERE~x Error: Undefined constant "HERE"
+  constant
+  {closure:defined.php:30}
+  App\show
+App\None Error: Undefined constant "App\None"
+  constant
+  {closure:defined.php:30}
+  App\show
+\App\None Error: Undefined constant "App\None"
+  constant
+  {closure:defined.php:30}
+  App\show
+app\base::LOOP Error: Cannot declare self-referencing constant self::LOOP
+  [constant expression]
+  constant
+  {closure:defined.php:30}
+  App\show
+self::NONE Error: Undefined constant self::NONE
+  constant
+  App\Asks::{closure:App\Asks::all():31}
+  App\show
+  App\Asks::all
+SELF::OPEN 1
+self::OWN Error: Undefined constant self::OWN
+  constant
+  App\Asks::{closure:App\Asks::all():31}
+  App\show
+  App\Asks::all
+parent::OWN Error: Cannot access private constant parent::OWN
+  constant
+  App\Asks::{closure:App\Asks::all():31}
+  App\show
+  App\Asks::all
+Parent::NONE Error: Undefined constant Parent::NONE
+  constant
+  App\Asks::{closure:App\Asks::all():31}
+  App\show
+  App\Asks::all
+static::NONE Error: Undefined constant static::NONE
+  constant
+  App\Asks::{closure:App\Asks::all():31}
+  App\show
+  App\Asks::all
+STATIC::HALF 2
+static::LAST 1
+parent::class Error: Undefined constant parent::class
+  constant
+  App\Asks::{closure:App\Asks::all():31}
+  App\show
+  App\Asks::all
+\self::HALF 2

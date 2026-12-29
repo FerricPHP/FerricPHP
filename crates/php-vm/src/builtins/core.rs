@@ -401,19 +401,25 @@ fn constant_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 &format!("Class \"{}\" not found", crate::errors::diag(cb)),
             ));
         };
-        // Trait constants are only reachable through a using class; the
-        // undefined/visibility errors come first.
-        if c.is_trait() && c.find_const(&cn).is_some_and(|k| const_accessible(vm, k)) {
-            return Err(vm.make_throw(
-                "Error",
-                &format!(
-                    "Cannot access trait constant {}::{} directly",
-                    php_runtime::message::text(cb.strip_prefix(b"\\").unwrap_or(cb)),
-                    cn.to_string_lossy()
-                ),
-            ));
-        }
-        return vm.fetch_class_constant(&c, &cn);
+        // The class as the caller wrote it (`self`, `k1`); `C::class` is no
+        // constant here. Trait constants are only reachable through a using
+        // class.
+        let (refused, end) = match c.find_const(&cn) {
+            None => ("Undefined constant", ""),
+            Some(k) if !const_accessible(vm, k) => match k.flags & flags::VISIBILITY {
+                flags::PRIVATE => ("Cannot access private constant", ""),
+                _ => ("Cannot access protected constant", ""),
+            },
+            Some(_) if c.is_trait() => ("Cannot access trait constant", " directly"),
+            Some(k) => {
+                // With its value and nothing to report, it is this one.
+                let known = k.value.borrow().clone().filter(|_| !k.is_deprecated());
+                return known.map_or_else(|| vm.fetch_class_constant(&c, &cn), Ok);
+            }
+        };
+        let class = crate::errors::diag(cb.strip_prefix(b"\\").unwrap_or(cb));
+        let cn = crate::errors::diag(cn.as_bytes());
+        return Err(vm.make_throw("Error", &format!("{refused} {class}::{cn}{end}")));
     }
     let n = name
         .as_bytes()
@@ -428,10 +434,14 @@ fn constant_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             vm.constant_deprecation(&key)?;
             Ok(v)
         }
-        None => Err(vm.make_throw(
-            "Error",
-            &format!("Undefined constant \"{}\"", crate::errors::diag(n)),
-        )),
+        None => {
+            // `"%s"`: the name stops at a NUL byte.
+            let shown = n.split(|&c| c == 0).next().unwrap_or_default();
+            Err(vm.make_throw(
+                "Error",
+                &format!("Undefined constant \"{}\"", crate::errors::diag(shown)),
+            ))
+        }
     }
 }
 
