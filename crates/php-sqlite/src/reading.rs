@@ -540,7 +540,8 @@ impl Readings {
     /// Has all of them note their places, as something is rolled back next: in
     /// `all` databases, as the engine does it for a savepoint, or in those that
     /// were written to. Queries of a table that can't be written to are lost.
-    pub fn hold(&self, conn: &Arc<tc::Connection>, all: bool) {
+    /// `lock` says whether a database can be written to.
+    pub fn hold(&self, conn: &Arc<tc::Connection>, all: bool, lock: impl Fn(usize) -> bool) {
         let open: Vec<_> = self.open.borrow().clone();
         let mut known: Vec<((usize, String), bool)> = Vec::new();
         let (changes, total) = (conn.changes(), conn.total_changes());
@@ -555,7 +556,7 @@ impl Readings {
                     .find(|(t, _)| *t == table)
                     .map(|(_, done)| *done);
                 let done = done.unwrap_or_else(|| {
-                    let done = write_again(conn, table.0, &table.1).unwrap_or(false);
+                    let done = lock(table.0) && write_again(conn, table.0, &table.1).unwrap_or(false);
                     known.push((table, done));
                     done
                 });
@@ -811,6 +812,7 @@ impl Beside {
         conn: &Arc<tc::Connection>,
         stmt: &mut tc::Statement,
         run: impl Fn(&str) -> Result<()>,
+        lock: impl Fn(usize) -> bool,
     ) -> Result<Option<Self>> {
         if !readings.any() || stmt.get_program().is_readonly() {
             return Ok(None);
@@ -838,7 +840,7 @@ impl Beside {
         }
         let was_held = readings.held.get();
         if whole || rolls_back(conn, stmt) {
-            readings.hold(conn, true);
+            readings.hold(conn, true, lock);
             readings.held.set(true);
         }
         let alone = &stmt.get_program().needs_stmt_subtransactions;
@@ -859,6 +861,7 @@ impl Beside {
         stmt: &mut tc::Statement,
         done: Result<T>,
         run: impl Fn(&str) -> Result<()>,
+        lock: impl Fn(usize) -> bool,
     ) -> Result<T> {
         let program = stmt.get_program();
         let alone = &program.needs_stmt_subtransactions;
@@ -891,7 +894,7 @@ impl Beside {
         // A deferred key may refuse the end of the transaction.
         let ended = if keeps { run(release) } else { Ok(()) };
         if !keeps || ended.is_err() {
-            readings.hold(conn, !self.whole);
+            readings.hold(conn, !self.whole, lock);
             run(undo)?;
             if !self.whole {
                 run(release)?;

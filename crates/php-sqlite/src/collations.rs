@@ -148,16 +148,6 @@ pub(crate) fn missed() -> Option<String> {
     MISSED.with(|m| m.borrow_mut().take())
 }
 
-/// Runs `work`, in which no callback can be called; nothing if it compared by
-/// one, as it did that by the bytes then.
-pub(crate) fn without_callbacks<T>(work: impl FnOnce() -> T) -> Option<T> {
-    let _nothing = dialect::preparing_nothing();
-    let before = MISSED.try_with(RefCell::take).ok()?;
-    let done = work();
-    let missed = MISSED.try_with(|m| m.replace(before)).ok()?;
-    missed.is_none().then_some(done)
-}
-
 pub(crate) fn unknown(name: &str) -> LimboError {
     LimboError::ParseError(format!("no such collation sequence: {name}"))
 }

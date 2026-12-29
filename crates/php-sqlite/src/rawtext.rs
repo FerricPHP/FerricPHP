@@ -18,15 +18,6 @@
 //! read and files written by us store raw bytes on disk.
 
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Whether a text of this process was ever other than UTF-8.
-static IN_USE: AtomicBool = AtomicBool::new(false);
-
-/// Whether anything can have been written in the engine's form.
-pub(crate) fn in_use() -> bool {
-    IN_USE.load(Ordering::Relaxed)
-}
 
 /// Base of the Plane 15 PUA range used for raw invalid bytes (`U+F0080..=U+F00FF`).
 const RAW_BASE: u32 = 0x000F_0000;
@@ -83,7 +74,6 @@ pub(crate) fn encode_bytes(bytes: &[u8]) -> Cow<'_, str> {
             return Cow::Borrowed(s);
         }
     }
-    IN_USE.store(true, Ordering::Relaxed);
     let mut out = String::with_capacity(bytes.len() + 8);
     let mut rest = bytes;
     while !rest.is_empty() {

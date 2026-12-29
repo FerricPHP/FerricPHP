@@ -36,13 +36,16 @@ thread_local! {
 /// What a connection has of its own.
 #[derive(Default)]
 pub(crate) struct Rules {
-    conn: Weak<tc::Connection>,
+    conn: RefCell<Weak<tc::Connection>>,
     /// The functions registered, by lower-case name.
     pub functions: RefCell<HashMap<String, Overloads>>,
     /// The collations registered.
     collations: RefCell<Vec<(String, Rc<dyn CollationFunction>)>>,
     /// Whether a statement runs: what the engine reads now it prepares again.
     pub running: Cell<bool>,
+    /// Whether the text of a virtual table could not be read, as nobody had
+    /// locked the file: the statement is prepared again when it is.
+    pub unread: Cell<bool>,
     /// The queries that are read.
     pub readings: crate::reading::Readings,
     /// Per-statement canonical value buckets for custom-collation `DISTINCT`.
@@ -86,7 +89,7 @@ pub(crate) struct Rules {
 }
 
 /// A statement that opens a file, as the engine reads it.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Opens {
     Attached,
     VacuumInto,
@@ -103,6 +106,12 @@ impl Rules {
         let all = self.collations.borrow();
         let named = all.iter().find(|(n, _)| n.eq_ignore_ascii_case(name));
         named.map(|(_, f)| Rc::clone(f))
+    }
+
+    /// The names of the application's collations.
+    pub fn collation_names(&self) -> Vec<String> {
+        let all = self.collations.borrow();
+        all.iter().map(|(name, _)| name.clone()).collect()
     }
 
     pub fn has_custom_collations(&self) -> bool {
@@ -212,7 +221,7 @@ impl Rules {
         {
             return None;
         }
-        let conn = self.conn.upgrade()?;
+        let conn = self.conn.borrow().upgrade()?;
         let db_resolved = database.map(|d| self.attached_as(d).unwrap_or_else(|| d.to_string()));
         let found = find_all(&conn, db_resolved.as_deref(), |id, db_name| {
             let is_vtab = conn.with_schema(id, |schema| {
@@ -237,17 +246,26 @@ impl Rules {
         let query = format!(
             "SELECT sql FROM {schema_tbl} WHERE type = 'table' AND lower(name) = lower('{esc_name}')"
         );
-        let mut sql = None;
-        if let Ok(mut stmt) = conn.prepare_internal(&query) {
-            if matches!(step_blocking(&mut stmt), Ok(true)) {
-                if let Some(row) = stmt.row() {
-                    if let tc::Value::Text(t) = row.get_value(0) {
-                        sql = Some(t.to_string());
-                    }
+        let attached =
+            (db_id != tc::MAIN_DB_ID).then(|| conn.get_pager_from_database_index(&db_id));
+        let attached = attached.and_then(Result::ok);
+        let idle = attached.filter(|pager| !pager.holds_read_lock());
+        let read = conn.prepare_internal(&query).and_then(|mut stmt| {
+            let mut found = None;
+            while step_blocking(&mut stmt)? {
+                if let Some(tc::Value::Text(t)) = stmt.row().map(|row| row.get_value(0)) {
+                    found.get_or_insert(t.to_string());
                 }
             }
+            Ok(found)
+        });
+        // The engine leaves it to the statement around this one to end its
+        // reading of an attached file. That one may be refused.
+        if let Some(pager) = idle.filter(|pager| pager.holds_read_lock()) {
+            pager.end_read_tx();
         }
-        let sql = sql?;
+        self.unread.set(self.unread.get() || read.is_err());
+        let sql = read.ok()??;
         let (_, tbl, module, args) = vtabs::parse_create_vtab_sql(&sql)?;
         let engine = vtabs::VTabEngine::from_module(&module)?;
         let backing_name = format!("{tbl}_content");
@@ -275,7 +293,7 @@ impl Rules {
             "end_block",
             "root",
         ];
-        let Some(conn) = self.conn.upgrade() else {
+        let Some(conn) = self.conn.borrow().upgrade() else {
             return false;
         };
         let database = database.map(|d| self.attached_as(d).unwrap_or_else(|| d.to_string()));
@@ -296,7 +314,7 @@ impl Rules {
 
     /// Candidate primary-key and unique-index column lists of `table`.
     pub fn unique_keys(&self, database: Option<&str>, table: &str) -> Vec<Vec<String>> {
-        let Some(conn) = self.conn.upgrade() else {
+        let Some(conn) = self.conn.borrow().upgrade() else {
             return Vec::new();
         };
         let Some(obj) = find(&conn, database, table) else {
@@ -333,7 +351,7 @@ impl Rules {
     }
 
     pub fn connection(&self) -> Option<Arc<tc::Connection>> {
-        self.conn.upgrade()
+        self.conn.borrow().upgrade()
     }
 
     /// Whether the application has an aggregate of this name.
@@ -431,7 +449,7 @@ impl Rules {
     /// The database a table is in, looked up as `SQLite` does, and its
     /// columns.
     pub fn table(&self, database: Option<&str>, table: &str) -> Option<(String, Vec<String>)> {
-        let object = find(&self.conn.upgrade()?, database, table)?;
+        let object = find(&self.conn.borrow().upgrade()?, database, table)?;
         let columns = object.columns.into_iter().map(|(n, _)| n).collect();
         Some((object.database, columns))
     }
@@ -440,7 +458,7 @@ impl Rules {
     /// one. The engine reports a table that isn't there.
     pub fn rowid_name(&self, database: Option<&str>, table: &str) -> Option<&'static str> {
         let database = database.map(|d| self.attached_as(d).unwrap_or_else(|| d.to_string()));
-        let Some(object) = find(&self.conn.upgrade()?, database.as_deref(), table) else {
+        let Some(object) = find(&self.conn.borrow().upgrade()?, database.as_deref(), table) else {
             return Some("rowid");
         };
         object.rowid?;
@@ -540,7 +558,7 @@ pub(crate) struct Handle(Rc<Rules>);
 impl Handle {
     pub fn new(conn: &Arc<tc::Connection>) -> Self {
         let rules = Rc::new(Rules {
-            conn: Arc::downgrade(conn),
+            conn: RefCell::new(Arc::downgrade(conn)),
             ..Rules::default()
         });
         CONNECTIONS.with(|c| {
@@ -548,6 +566,25 @@ impl Handle {
                 .push((Arc::as_ptr(conn) as usize, Rc::clone(&rules)));
         });
         Handle(rules)
+    }
+
+    /// These are the rules of `conn` from now on, which has databases attached
+    /// by the `names`; those there were.
+    pub fn moved(
+        &self,
+        conn: &Arc<tc::Connection>,
+        names: Vec<(String, String)>,
+    ) -> Vec<(String, String)> {
+        self.0.conn.replace(Arc::downgrade(conn));
+        let before = self.0.names.replace(names);
+        CONNECTIONS.with(|c| {
+            for (key, rules) in c.borrow_mut().iter_mut() {
+                if Rc::ptr_eq(rules, &self.0) {
+                    *key = Arc::as_ptr(conn) as usize;
+                }
+            }
+        });
+        before
     }
 }
 
@@ -594,12 +631,6 @@ pub(crate) struct Preparing(usize);
 /// Says that `conn` prepares a statement now, or may prepare one again.
 pub(crate) fn preparing(conn: &Arc<tc::Connection>) -> Preparing {
     Preparing(PREPARING.with(|p| p.replace(Arc::as_ptr(conn) as usize)))
-}
-
-/// Says that the engine runs something for no connection of the application:
-/// also not for one with a statement under way.
-pub(crate) fn preparing_nothing() -> Preparing {
-    Preparing(PREPARING.with(|p| p.replace(0)))
 }
 
 impl Drop for Preparing {
@@ -924,7 +955,8 @@ impl Dialect for PhpDialect {
         args: &[tc::Value],
     ) -> tc::Result<tc::Value> {
         if name.contains("rtree") {
-            let own = rules_of(std::ptr::from_ref(conn) as usize).and_then(|r| r.conn.upgrade());
+            let own = rules_of(std::ptr::from_ref(conn) as usize)
+                .and_then(|r| r.conn.borrow().upgrade());
             if let Some(done) = own.and_then(|conn| crate::rtree::call(&conn, name, args)) {
                 return done;
             }

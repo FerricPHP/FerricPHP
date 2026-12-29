@@ -100,10 +100,37 @@ mod sys {
 #[cfg(not(target_os = "emscripten"))]
 pub(crate) fn of_open_files(path: &str) -> bool {
     static KNOWN: OnceLock<bool> = OnceLock::new();
+    #[cfg(test)]
+    if as_elsewhere::is() {
+        return false;
+    }
     let known = KNOWN.get_or_init(|| {
         File::open(path).is_ok_and(|file| fcntl(&file, Kind::Write, PENDING, 1, true).is_ok())
     });
     *known && sys::commands().0 != libc::F_SETLK
+}
+
+/// Tests of what other systems have, in one thread.
+#[cfg(test)]
+pub(crate) mod as_elsewhere {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ELSEWHERE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Whether this thread is to have no locks of open files, and an engine
+    /// without a `VACUUM` in place, as in WebAssembly.
+    pub fn is() -> bool {
+        ELSEWHERE.get()
+    }
+
+    pub fn run<T>(test: impl FnOnce() -> T) -> T {
+        ELSEWHERE.set(true);
+        let done = test();
+        ELSEWHERE.set(false);
+        done
+    }
 }
 
 /// In WebAssembly (Emscripten) files have no locks.

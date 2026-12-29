@@ -49,19 +49,13 @@ mod disk;
 pub mod error;
 mod explain;
 mod ffi;
-#[allow(dead_code)] // used from the commits on that follow
 mod files;
-mod gate;
 pub mod host;
-mod joins;
-#[allow(dead_code)] // used from the commits on that follow
 mod index;
-#[allow(dead_code)] // used from the commits on that follow
+mod joins;
 mod journal;
-#[allow(dead_code)] // used from the commits on that follow
 mod locks;
 mod messages;
-mod norowid;
 mod panics;
 pub mod pdo;
 mod pragmas;
@@ -71,12 +65,12 @@ mod rewrite;
 pub mod row_template;
 mod rtree;
 mod rtree_sql;
+mod savepoints;
 mod sorter;
 pub mod sqlite3;
 mod texts;
 mod views;
 mod vtabs;
-#[allow(dead_code)] // used from the commits on that follow
 mod wal;
 
 pub use blob::BlobStream;
