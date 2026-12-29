@@ -1,0 +1,15 @@
+array_pop                          2 2 0
+array_shift                        2 2 0
+SplStack::pop                      3 2 0
+SplQueue::dequeue                  3 2 0
+SplMinHeap::extract                3 2 0
+SplPriorityQueue::extract          3 2 0
+SplStack::top                      3 0 2
+SplFixedArray::offsetGet           3 0 2
+ArrayObject::offsetGet, named      3 0 2
+ArrayIterator::current             3 0 2
+Generator::current                 3 0 2
+WeakReference::get                 3 0 2
+ReflectionProperty::getValue       3 0 2
+set_error_handler                  2 0 0
+set_exception_handler              2 0 0
