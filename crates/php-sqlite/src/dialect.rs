@@ -195,7 +195,7 @@ impl Rules {
         std::mem::take(&mut *self.pending_vtab_drops.borrow_mut())
     }
 
-    /// Looks up FTS3/FTS4/FTS5 or R*Tree virtual table metadata, lazily
+    /// Looks up FTS3/FTS4/FTS5 virtual table metadata, lazily
     /// inspecting `sqlite_schema` (read-only) if the table was created on an
     /// earlier connection.
     pub fn vtab_meta(&self, database: Option<&str>, name: &str) -> Option<vtabs::VTabMeta> {
@@ -254,11 +254,7 @@ impl Rules {
         let sql = sql?;
         let (_, tbl, module, args) = vtabs::parse_create_vtab_sql(&sql)?;
         let engine = vtabs::VTabEngine::from_module(&module)?;
-        let backing_name = if engine.is_rtree() {
-            format!("{tbl}_rowid")
-        } else {
-            format!("{tbl}_content")
-        };
+        let backing_name = format!("{tbl}_content");
         let existing_cols = conn.with_schema(db_id, |schema| {
             schema
                 .get_btree_table(NamespaceId::ROOT, &backing_name)
@@ -272,8 +268,8 @@ impl Rules {
     }
 
     /// Whether the virtual table `name` has an index of `SQLite`: ours have only
-    /// `<name>_content` or `<name>_rowid`. An ordinary table of that name with
-    /// the same columns can't be told from it.
+    /// `<name>_content`. An ordinary table of that name with the same columns
+    /// can't be told from it.
     pub fn has_index_of_sqlite(&self, database: Option<&str>, name: &str) -> bool {
         const OF_FTS4: [&str; 6] = [
             "level",
@@ -296,11 +292,7 @@ impl Rules {
                         .get_btree_table(NamespaceId::ROOT, &format!("{name}_{shadow}"))
                         .is_some_and(|t| column_names(t.columns()) == columns)
                 };
-                is_virtual.then(|| {
-                    has("segdir", &OF_FTS4)
-                        || has("data", &["id", "block"])
-                        || has("node", &["nodeno", "data"])
-                })
+                is_virtual.then(|| has("segdir", &OF_FTS4) || has("data", &["id", "block"]))
             })
         });
         found == Some(true)
@@ -760,6 +752,7 @@ impl Dialect for PhpDialect {
             let text = sql.get(..read.1).unwrap_or(sql);
             views::rewrite(rewrite::statement(cmd), text, rules)?;
         }
+        crate::rtree::prepares(read.0.as_mut(), || rules.as_ref()?.connection());
         let opens = match &read.0 {
             Some(Cmd::Stmt(Stmt::Attach { .. })) => Opens::Attached,
             Some(Cmd::Stmt(Stmt::Vacuum { into: Some(_), .. })) => Opens::VacuumInto,
@@ -774,6 +767,9 @@ impl Dialect for PhpDialect {
     fn parse_internal(&self, sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
         let mut read = rewrite::parse_stored(sql)?;
         views::read_stored(read.0.as_mut(), sql);
+        if let Some(Cmd::Stmt(stmt)) = &mut read.0 {
+            crate::rtree::stored(stmt);
+        }
         Ok(read)
     }
 
@@ -840,6 +836,9 @@ impl Dialect for PhpDialect {
             .is_some_and(|r| r.function(name, arg_count).is_some())
         {
             return Ok(None);
+        }
+        if let Some(name) = crate::rtree::resolve(name, arg_count) {
+            return Ok(Some(Func::Dialect(name.to_string())));
         }
         if name.eq_ignore_ascii_case("__ferric_fts_match") && arg_count >= 4 {
             return Ok(Some(Func::Dialect("__ferric_fts_match".to_string())));
@@ -985,6 +984,12 @@ impl Dialect for PhpDialect {
         name: &str,
         args: &[tc::Value],
     ) -> tc::Result<tc::Value> {
+        if name.contains("rtree") {
+            let own = rules_of(std::ptr::from_ref(conn) as usize).and_then(|r| r.conn.upgrade());
+            if let Some(done) = own.and_then(|conn| crate::rtree::call(&conn, name, args)) {
+                return done;
+            }
+        }
         match (name, args) {
             (views::KEEP, row) => {
                 if let Some(rules) = current() {

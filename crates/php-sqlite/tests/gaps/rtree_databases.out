@@ -1,0 +1,86 @@
+create virtual table r using rtree(id, x0, x1)
+create virtual table other.r using rtree(id, x0, x1, y0, y1, +a)
+create virtual table temp.r using rtree_i32(id, x0, x1)
+insert into r values(1, 1, 1)
+insert into main.r values(2, 2, 2), (3, 2, 3)
+insert into other.r values(4, 1, 2, 3, 4, 'other')
+insert into temp.r values(5, 5.5, 6.5)
+select * from r
+  [1, 1, 1]
+  [5, 5, 6]
+select * from main.r
+  [2, 2.0, 2.0]
+  [3, 2.0, 3.0]
+select * from other.r
+  [4, 1.0, 2.0, 3.0, 4.0, "other"]
+select * from temp.r
+  [1, 1, 1]
+  [5, 5, 6]
+update other.r set a = a || id
+update main.r set x1 = x1 + 1 where id = 2
+delete from main.r where id = 3
+delete from r
+select * from main.r
+  [2, 2.0, 3.0]
+select * from other.r
+  [4, 1.0, 2.0, 3.0, 4.0, "other4"]
+select * from temp.r
+select m.id, o.id from main.r m, other.r o where m.x0 <= o.x1
+  [2, 4]
+insert into other.r(id, x0, x1) select id, x0, x1 from main.r
+select id from other.r
+  [4]
+  [2]
+select rtreecheck('r'), rtreecheck('other', 'r'), rtreecheck('temp', 'r')
+  ["ok", "ok", "ok"]
+pragma other.integrity_check
+  ["ok"]
+select name, sql from other.sqlite_schema
+  ["r", "CREATE VIRTUAL TABLE r using rtree(id, x0, x1, y0, y1, +a)"]
+  ["r_rowid", "CREATE TABLE \"r_rowid\"(rowid INTEGER PRIMARY KEY,nodeno,a0)"]
+  ["r_node", "CREATE TABLE \"r_node\"(nodeno INTEGER PRIMARY KEY,data)"]
+  ["r_parent", "CREATE TABLE \"r_parent\"(nodeno INTEGER PRIMARY KEY,parentnode)"]
+select name from temp.sqlite_schema
+  ["r"]
+  ["r_rowid"]
+  ["r_node"]
+  ["r_parent"]
+drop table r
+select * from r
+  [2, 2.0, 3.0]
+create trigger other.t after delete on r begin select 1; end
+  SQLSTATE[HY000]: General error: 1 cannot create triggers on virtual tables
+create table other.t(a)
+create trigger other.t after insert on t begin insert into r(id, x0, x1) values(new.a, 1, 2); delete from r where id = 4; end
+insert into t values(77)
+select id from other.r
+  [2]
+  [77]
+select id from main.r
+  [2]
+drop table other.r
+select name from other.sqlite_schema
+  ["t"]
+  ["t"]
+select id from r
+  [2]
+select * from [the first].r
+  [2, 2.0, 3.0]
+insert into [the first].r values(9, 9, 9)
+update [the first].r set x1 = 10
+select * from r
+  [2, 2.0, 10.0]
+  [9, 9.0, 10.0]
+create virtual table [the first].[a b] using rtree("an id", "x ""0", x1)
+insert into [a b] values(1, 2, 3)
+select "an id", "x ""0" from [a b]
+  [1, 2.0]
+select name, sql from [the first].sqlite_schema
+  ["r", "CREATE VIRTUAL TABLE r using rtree(id, x0, x1)"]
+  ["r_rowid", "CREATE TABLE \"r_rowid\"(rowid INTEGER PRIMARY KEY,nodeno)"]
+  ["r_node", "CREATE TABLE \"r_node\"(nodeno INTEGER PRIMARY KEY,data)"]
+  ["r_parent", "CREATE TABLE \"r_parent\"(nodeno INTEGER PRIMARY KEY,parentnode)"]
+  ["a b", "CREATE VIRTUAL TABLE [a b] using rtree(\"an id\", \"x \"\"0\", x1)"]
+  ["a b_rowid", "CREATE TABLE \"a b_rowid\"(rowid INTEGER PRIMARY KEY,nodeno)"]
+  ["a b_node", "CREATE TABLE \"a b_node\"(nodeno INTEGER PRIMARY KEY,data)"]
+  ["a b_parent", "CREATE TABLE \"a b_parent\"(nodeno INTEGER PRIMARY KEY,parentnode)"]

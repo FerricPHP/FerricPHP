@@ -1,0 +1,60 @@
+select name, sql from sqlite_schema order by rowid
+  ["r_rowid", "CREATE TABLE \"r_rowid\"(rowid INTEGER PRIMARY KEY,nodeno,a0)"]
+  ["r_node", "CREATE TABLE \"r_node\"(nodeno INTEGER PRIMARY KEY,data)"]
+  ["r_parent", "CREATE TABLE \"r_parent\"(nodeno INTEGER PRIMARY KEY,parentnode)"]
+  ["i_rowid", "CREATE TABLE \"i_rowid\"(rowid INTEGER PRIMARY KEY,nodeno)"]
+  ["i_node", "CREATE TABLE \"i_node\"(nodeno INTEGER PRIMARY KEY,data)"]
+  ["i_parent", "CREATE TABLE \"i_parent\"(nodeno INTEGER PRIMARY KEY,parentnode)"]
+  ["log", "CREATE TABLE log(what, n)"]
+  ["r", "CREATE VIRTUAL TABLE r using rtree(id, x0, x1, y0, y1, +name)"]
+  ["i", "CREATE VIRTUAL TABLE \"i\" USING rtree_i32(id, x0, x1)"]
+  ["lt", "CREATE TRIGGER lt after insert on log begin insert into r select new.n + 9000, 1, 2, 3, 4, new.what; update r set x1 = x1 + 1 where id = new.n; delete from r where id = 1; end"]
+select count(*), sum(id), sum(x0), sum(x1) from r
+  [1200, 720600, 617069.25, 619451.5]
+select rtreecheck('r'), rtreecheck('main', 'i')
+  ["ok", "ok"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(data)) from r_node
+  [49, 47040]
+select rtreedepth(data) from r_node where nodeno = 1
+  [2]
+select id, x0, x1, name from r where x0 > 100 and x1 < 104
+  [847, 101.1875, 101.25, null]
+  [1025, 100.6875, 101.5, "n1025"]
+select id, name from r where id in (17, 1200, 5000)
+  [17, null]
+  [1200, "n1200"]
+select * from i where x0 < 0
+  [1, -5, 5]
+select count(*) from r where y0 < 50 and y1 > 40
+  [9]
+not written
+insert into log values('by a trigger', 3)
+delete from r where id % 3 = 0
+update r set x0 = x0 - 5, name = 'moved' where id % 7 = 0
+insert into r(x0, x1, y0, y1) select x0, x1, y0, y1 from r where id < 200
+select count(*), sum(id), sum(x0), sum(x1) from r
+  [931, 647045, 481218.75, 483774.6875]
+select rtreecheck('r'), rtreecheck('main', 'i')
+  ["ok", "ok"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(data)) from r_node
+  [42, 40320]
+select rtreedepth(data) from r_node where nodeno = 1
+  [2]
+select count(*), sum(id), sum(x0), sum(x1) from r
+  [931, 647045, 481218.75, 483774.6875]
+select rtreecheck('r'), rtreecheck('main', 'i')
+  ["ok", "ok"]
+pragma integrity_check
+  ["ok"]
+select count(*), sum(length(data)) from r_node
+  [42, 40320]
+select rtreedepth(data) from r_node where nodeno = 1
+  [2]
+r_node f75f5971eef6f17f0e5b0ce7efb56892
+r_rowid fcf9a4e24c81a5936574b5c0f284655e
+r_parent 7d271975ca44c4109317fc979aaa00db
+i_node 7c0808a5161931c30d243f74c37faf4b

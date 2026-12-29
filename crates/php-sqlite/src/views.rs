@@ -19,7 +19,7 @@
 use crate::compat::quoted;
 use crate::dialect::{self, Object, PhpDialect, Rules};
 use crate::rewrite::{self, Visit};
-use crate::texts;
+use crate::{rtree_sql, texts};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -35,7 +35,8 @@ use turso_core::schema::view::extract_view_columns;
 use turso_core::schema::{BTreeTable, Schema, Table, Trigger, View};
 use turso_core::{
     Catalog, CatalogCmd, CmdContext, CreateTrigger, CreateVirtualTable, DropTrigger, Insn,
-    LimboError, NamespaceId, ProgramBuilder, RenameColumn, RewrittenTrigger, SqliteCatalog,
+    LimboError, LoadStep, NamespaceId, ProgramBuilder, RenameColumn, RewrittenTrigger,
+    SqliteCatalog,
 };
 
 /// The function that keeps a row of `RETURNING`.
@@ -113,6 +114,7 @@ pub(crate) struct Copying<'a>(&'a Rules, bool);
 
 impl<'a> Copying<'a> {
     pub fn new(rules: &'a Rules) -> Self {
+        crate::rtree::reads_triggers(None);
         Copying(rules, rules.copying.replace(true))
     }
 }
@@ -668,7 +670,10 @@ pub(crate) fn read_stored(cmd: Option<&mut Cmd>, sql: &str) {
 }
 
 /// The texts the engine made of such triggers, with the names of the views.
-fn moved_back(triggers: &[RewrittenTrigger]) -> tc::Result<Vec<RewrittenTrigger>> {
+fn moved_back(
+    conn: &tc::Connection,
+    triggers: &[RewrittenTrigger],
+) -> tc::Result<Vec<RewrittenTrigger>> {
     let rules = dialect::current();
     let installed = rules.as_ref().map(|r| r.installed.borrow());
     let moved = installed.iter().flat_map(|i| &i.moved);
@@ -678,8 +683,18 @@ fn moved_back(triggers: &[RewrittenTrigger]) -> tc::Result<Vec<RewrittenTrigger>
         if let Some((ours, own)) = names.iter().find(|(n, _)| trigger.sql.contains(n.as_str())) {
             trigger.sql = trigger.sql.replacen(ours.as_str(), own, 1);
         }
+        if crate::rtree::any() {
+            let of = trigger.namespace;
+            let before = conn.with_schema(of.database_id, |schema| {
+                let mut all = schema.triggers(of.id);
+                all.find(|t| t.name == trigger.name).map(|t| t.sql.clone())
+            });
+            if let Some(before) = before {
+                trigger.sql = rtree_sql::given_back(&trigger.sql, &before);
+            }
+        }
         // Nothing of ours is written.
-        if trigger.sql.contains('\0') {
+        if trigger.sql.contains('\0') || rtree_sql::is_ours(&trigger.sql) {
             return Err(refused("ALTER TABLE"));
         }
     }
@@ -1950,7 +1965,24 @@ impl Catalog for PhpCatalog {
         cmd: &CatalogCmd<'_>,
     ) -> tc::Result<()> {
         match cmd {
+            CatalogCmd::CreateView(view) if view.name == rtree_sql::REFRESH => {
+                rtree_sql::refreshed(program, ctx, view.select);
+                Ok(())
+            }
+            CatalogCmd::RenameTable(rename) => {
+                if rename
+                    .temp_triggers
+                    .iter()
+                    .any(|t| rtree_sql::is_ours(&t.sql))
+                {
+                    return Err(refused("ALTER TABLE"));
+                }
+                // It makes the texts while it runs.
+                rtree_sql::reads_triggers(program, None);
+                SqliteCatalog.emit(program, ctx, cmd)
+            }
             CatalogCmd::CreateTrigger(trigger) => {
+                rtree_sql::reads_triggers(program, Some(ctx.database_id));
                 let rules = dialect::current();
                 let made = rules.and_then(|r| r.made_trigger.borrow_mut().take());
                 let Some(Stored { view, sql }) = made else {
@@ -1991,9 +2023,11 @@ impl Catalog for PhpCatalog {
             }
             CatalogCmd::RenameColumn(rename) => {
                 let own = RenameColumn {
-                    triggers: &moved_back(rename.triggers)?,
+                    triggers: &moved_back(ctx.connection, rename.triggers)?,
                     ..*rename
                 };
+                // It has the texts already, and reads them to run them.
+                rtree_sql::reads_triggers(program, Some(ctx.database_id));
                 SqliteCatalog.emit(program, ctx, &CatalogCmd::RenameColumn(own))
             }
             CatalogCmd::CreateVirtualTable(CreateVirtualTable { name, sql }) => {
@@ -2004,6 +2038,12 @@ impl Catalog for PhpCatalog {
             }
             _ => SqliteCatalog.emit(program, ctx, cmd),
         }
+    }
+
+    fn load_steps(&self) -> Vec<Box<dyn LoadStep>> {
+        let mut steps = SqliteCatalog.load_steps();
+        steps.push(Box::new(crate::rtree::Triggers));
+        steps
     }
 }
 

@@ -31,14 +31,15 @@ const AFTER_INTERNAL: &str = "__turso_internal`";
 /// The modules of `SQLite` the engine has not.
 const MISSING: [&str; 3] = ["fts4aux", "fts5vocab", "geopoly"];
 
-/// Full-text and spatial modules implemented in [`crate::vtabs`] over shadow
+/// Full-text modules implemented in [`crate::vtabs`] over shadow
 /// B-tree tables.
-const SUPPORTED_VTABS: [&str; 5] = ["fts3", "fts4", "fts5", "rtree", "rtree_i32"];
+const SUPPORTED_VTABS: [&str; 3] = ["fts3", "fts4", "fts5"];
 
 /// The name the engine knows a module by, for it finds only that one: `SQLite`
 /// takes it in any case.
 pub(crate) fn module(name: &str) -> Option<&'static str> {
-    let mut all = MISSING.into_iter().chain(SUPPORTED_VTABS);
+    let ours = SUPPORTED_VTABS.into_iter().chain(["rtree", "rtree_i32"]);
+    let mut all = MISSING.into_iter().chain(ours);
     all.find(|known| known.eq_ignore_ascii_case(name))
 }
 
@@ -53,7 +54,22 @@ pub(crate) fn extend(mut options: tc::OpenOptions) -> tc::OpenOptions {
     for name in SUPPORTED_VTABS {
         options = options.native_module(name, VTabKind::VirtualTable, SupportedVTabModule(name));
     }
+    for (name, int) in [("rtree", false), ("rtree_i32", true)] {
+        let module = crate::rtree::Module { int };
+        options = options.native_module(name, VTabKind::VirtualTable, module);
+    }
     options
+}
+
+/// The schema table of a database, and the prefix of the names in it.
+pub(crate) fn schema_of(database: Option<&str>) -> (String, String) {
+    let prefix = database.map_or(String::new(), |d| format!("{}.", quoted(d)));
+    let schema = match database {
+        Some(d) if d.eq_ignore_ascii_case("temp") => "sqlite_temp_schema".to_string(),
+        Some(_) => format!("{prefix}sqlite_schema"),
+        None => "main.sqlite_schema".to_string(),
+    };
+    (schema, prefix)
 }
 
 /// A plan that uses none of the constraints: the engine checks them.
@@ -249,8 +265,7 @@ impl VirtualTable for MissingTable {
     }
 }
 
-/// Virtual table registration for `fts3`, `fts4`, `fts5`, `rtree`, and
-/// `rtree_i32`. Storage and query execution are handled via shadow B-tree
+/// Virtual table registration for `fts3`, `fts4` and `fts5`. Storage and query execution are handled via shadow B-tree
 /// tables in [`crate::vtabs`]; registering the module lets `CREATE VIRTUAL
 /// TABLE`, `DROP TABLE`, and existing SQLite databases load cleanly without
 /// touching disk on open.
@@ -266,9 +281,6 @@ impl VirtualTableModule for SupportedVTabModule {
             .collect();
         let meta = crate::vtabs::VTabMeta::from_spec("x", self.0, &raw_args, None)
             .ok_or_else(|| LimboError::SqlError(no_such_module(self.0)))?;
-        if meta.engine.is_rtree() {
-            crate::vtabs::validate_rtree_columns(&meta.columns).map_err(LimboError::SqlError)?;
-        }
         let columns: Vec<String> = meta.columns.iter().map(|n| quoted(n)).collect();
         Ok(format!("CREATE TABLE x({})", columns.join(", ")))
     }

@@ -595,7 +595,7 @@ impl InternalVirtualTableCursor for Cursor {
 }
 
 /// The rows of a statement of ours, inside the one that runs.
-fn query(conn: &Arc<tc::Connection>, sql: &str) -> tc::Result<Vec<Row>> {
+pub(crate) fn query(conn: &Arc<tc::Connection>, sql: &str) -> tc::Result<Vec<Row>> {
     let mut stmt = conn.prepare_internal(sql)?;
     let mut rows = Vec::new();
     while step_blocking(&mut stmt)? {
@@ -782,6 +782,7 @@ fn rows(
             }
         }
         "table_info" | "table_xinfo" => {
+            rows.retain(|r| text(r.get(1)) != crate::rtree::MARK);
             if let Some(view) = view {
                 for (row, declared) in rows.iter_mut().zip(declared(conn, &view)) {
                     if let (Some(kind), Some(cell)) = (declared, row.get_mut(2)) {
@@ -965,6 +966,25 @@ fn checks(
             rows.push(vec![Value::build_text("ok".to_string())]);
         }
     }
+    let table = arg.filter(|a| a.parse::<i64>().is_err());
+    let schema = schema.map(|s| {
+        let plain = dialect::rules(conn).and_then(|r| r.attached_as(s));
+        plain.unwrap_or_else(|| s.to_string())
+    });
+    for (database, name) in crate::rtree::all(conn, schema.as_deref()) {
+        if table.is_some_and(|t| !t.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        let report = match crate::rtree::check(conn, &database, &name) {
+            Ok(report) if report.is_empty() => continue,
+            Ok(report) => format!("In RTree {database}.{name}:\n{}", report.join("\n")),
+            Err(LimboError::Corrupt(e)) => e,
+            Err(e) => format!("In RTree {database}.{name}:\n{e}"),
+        };
+        rows.retain(|r| text(r.first()) != "ok");
+        rows.push(vec![Value::build_text(report)]);
+    }
+    rows.truncate(most);
     Ok(rows)
 }
 

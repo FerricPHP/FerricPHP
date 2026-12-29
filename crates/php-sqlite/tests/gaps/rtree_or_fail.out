@@ -1,0 +1,23 @@
+create virtual table r using rtree(id, x0, x1)
+insert into r values(1, 1, 2)
+insert or fail into r values(2, 1, 2), (1, 5, 6), (3, 1, 2)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: r.id
+select * from r
+  [1, 1.0, 2.0]
+  [2, 1.0, 2.0]
+begin
+insert into r values(7, 1, 2)
+insert or rollback into r values(8, 1, 2), (1, 5, 6)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: r.id
+select * from r
+  [1, 1.0, 2.0]
+  [2, 1.0, 2.0]
+commit
+  SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active
+create table t(a)
+create trigger t1 after insert on t begin insert or ignore into r values(new.a, 3, 4); end
+insert into t values(1)
+insert or replace into t values(1)
+select * from r
+  [2, 1.0, 2.0]
+  [1, 3.0, 4.0]

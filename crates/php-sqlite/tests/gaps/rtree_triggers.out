@@ -1,0 +1,76 @@
+create virtual table r using rtree(id, x0, x1, +a)
+create table t(id integer primary key, x, w, a)
+create trigger ti after insert on t begin insert into r values(new.id, new.x, new.x + new.w, new.a); end
+create trigger tu after update on t begin update r set id = new.id, x0 = new.x, x1 = new.x + new.w, a = new.a where id = old.id; end
+create trigger td after delete on t begin delete from r where id = old.id; end
+insert into t values(1, 1, 2, 'a'), (2, 5, 1, 'b'), (3, 7, 7, 'c')
+select * from r
+  [1, 1.0, 3.0, "a"]
+  [2, 5.0, 6.0, "b"]
+  [3, 7.0, 14.0, "c"]
+select changes(), last_insert_rowid()
+  [3, 3]
+update t set x = x + 10, a = a || '!' where id > 1
+select * from r
+  [1, 1.0, 3.0, "a"]
+  [2, 15.0, 16.0, "b!"]
+  [3, 17.0, 24.0, "c!"]
+update t set id = 20 where id = 2
+delete from t where id = 1
+select * from r
+  [3, 17.0, 24.0, "c!"]
+  [20, 15.0, 16.0, "b!"]
+update t set w = -1
+  SQLSTATE[23000]: Integrity constraint violation: 19 rtree constraint failed: r.(x0<=x1)
+select * from t
+  [3, 17, 7, "c!"]
+  [20, 15, 1, "b!"]
+select * from r
+  [3, 17.0, 24.0, "c!"]
+  [20, 15.0, 16.0, "b!"]
+select rtreecheck('r')
+  ["ok"]
+insert into t select id + 100, x, w, a from t
+select * from r
+  [3, 17.0, 24.0, "c!"]
+  [20, 15.0, 16.0, "b!"]
+  [103, 17.0, 24.0, "c!"]
+  [120, 15.0, 16.0, "b!"]
+select sql from sqlite_schema where type = 'trigger'
+  ["CREATE TRIGGER ti after insert on t begin insert into r values(new.id, new.x, new.x + new.w, new.a); end"]
+  ["CREATE TRIGGER tu after update on t begin update r set id = new.id, x0 = new.x, x1 = new.x + new.w, a = new.a where id = old.id; end"]
+  ["CREATE TRIGGER td after delete on t begin delete from r where id = old.id; end"]
+create table log(what, n)
+create trigger lg before insert on log when new.n > 0 begin ...
+insert into log values('a', 500), ('b', 0), ('c', 501)
+select * from r order by id
+  [3, 17.0, 24.0, "c!"]
+  [20, 15.0, 16.0, "b!"]
+  [103, 17.0, 24.0, "c!"]
+  [120, 15.0, 16.0, "b!"]
+  [500, 0.0, 1.0, null]
+  [501, 0.0, 1.0, null]
+  [502, 0.0, 2.0, null]
+  [503, 1.0, 2.0, "max"]
+select * from t
+  [3, 17, 7, "c!"]
+  [20, 15, 1, "b!"]
+  [103, 17, 7, "c!"]
+  [120, 15, 1, "b!"]
+  [502, 1, 1, "max"]
+  [503, 1, 1, "max"]
+select * from log
+  ["a", 500]
+  ["b", 0]
+  ["c", 501]
+select rtreecheck('r')
+  ["ok"]
+drop trigger lg
+drop trigger ti
+insert into t values(900, 1, 1, 'z')
+select count(*) from r where id = 900
+  [0]
+create temp trigger tt after insert on t begin insert into r values(new.id, 5, 6, 'temp'); end
+insert into t values(901, 1, 1, 'z')
+select * from r where id = 901
+  [901, 5.0, 6.0, "temp"]

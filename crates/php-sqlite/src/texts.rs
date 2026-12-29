@@ -587,6 +587,13 @@ fn renamed(sql: &str, engine: &str, from: &str, new: &str) -> Option<Vec<Token>>
     Some(own.into_iter().zip(engine).filter_map(changed).collect())
 }
 
+/// `sql` after what is called `from` in it got the name `new`: `engine` is the
+/// engine's text of that.
+pub(crate) fn after_rename(sql: &str, engine: &str, from: &str, new: &str) -> Option<String> {
+    let meant = renamed(sql, engine, from, new)?;
+    replaced(sql, &meant, |_| quoted(new))
+}
+
 impl Change {
     /// Whether the objects as they are before the statement are needed.
     pub fn edits(&self) -> bool {
@@ -624,9 +631,7 @@ impl Change {
                 .then(|| text.clone()),
             Edit::RenameTable { old: from, new } => {
                 let own = kind == "table" && eq(name, new);
-                let sql = old(if own { from } else { name })?;
-                let meant = renamed(sql, engine, from, new)?;
-                replaced(sql, &meant, |_| quoted(new))
+                after_rename(old(if own { from } else { name })?, engine, from, new)
             }
             Edit::RenameColumn {
                 old: from,
