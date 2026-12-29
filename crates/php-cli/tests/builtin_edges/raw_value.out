@@ -1,0 +1,222 @@
+plain set get: [1,false]
+plain set set 5: [5,false,1]
+plain set set "6": ["6",false,1]
+plain set set "x": ["x",false,1]
+plain set set null: [null,false,1]
+plain int get: [1,false]
+plain int set 5: [5,false,1]
+plain int set "6": [6,false,1]
+plain int set "x": TypeError: Cannot assign string to property P::$int of type ?int
+plain int set null: [null,false,1]
+plain get get: Error: Typed property P::$get must not be accessed before initialization
+plain get set 5: ["5",false,1]
+plain get set "6": ["6",false,1]
+plain get set "x": ["x",false,1]
+plain get set null: TypeError: Cannot assign null to property P::$get of type string
+plain both get: [1,false]
+plain both set 5: [5,false,1]
+plain both set "6": ["6",false,1]
+plain both set "x": ["x",false,1]
+plain both set null: [null,false,1]
+plain virtual get: Error: Must not read from virtual property P::$virtual
+plain virtual set 5: Error: Must not write to virtual property P::$virtual
+plain virtual set "6": Error: Must not write to virtual property P::$virtual
+plain virtual set "x": Error: Must not write to virtual property P::$virtual
+plain virtual set null: Error: Must not write to virtual property P::$virtual
+plain plain get: [1,false]
+plain plain set 5: [5,false,5]
+plain plain set "6": ["6",false,"6"]
+plain plain set "x": ["x",false,"x"]
+plain plain set null: [null,false,null]
+plain log get: [[],false]
+plain log set 5: [5,false,1]
+plain log set "6": ["6",false,1]
+plain log set "x": ["x",false,1]
+plain log set null: [null,false,1]
+ghost set get: (ghost)[1,false]
+ghost set set 5: (ghost)[5,false,2]
+ghost set set "6": (ghost)["6",false,2]
+ghost set set "x": (ghost)["x",false,2]
+ghost set set null: (ghost)[null,false,2]
+ghost int get: (ghost)[1,false]
+ghost int set 5: (ghost)[5,false,2]
+ghost int set "6": (ghost)[6,false,2]
+ghost int set "x": (ghost)TypeError: Cannot assign string to property P::$int of type ?int
+ghost int set null: (ghost)[null,false,2]
+ghost get get: (ghost)Error: Typed property P::$get must not be accessed before initialization
+ghost get set 5: (ghost)["5",false,2]
+ghost get set "6": (ghost)["6",false,2]
+ghost get set "x": (ghost)["x",false,2]
+ghost get set null: (ghost)TypeError: Cannot assign null to property P::$get of type string
+ghost both get: (ghost)[1,false]
+ghost both set 5: (ghost)[5,false,2]
+ghost both set "6": (ghost)["6",false,2]
+ghost both set "x": (ghost)["x",false,2]
+ghost both set null: (ghost)[null,false,2]
+ghost virtual get: Error: Must not read from virtual property P::$virtual
+ghost virtual set 5: Error: Must not write to virtual property P::$virtual
+ghost virtual set "6": Error: Must not write to virtual property P::$virtual
+ghost virtual set "x": Error: Must not write to virtual property P::$virtual
+ghost virtual set null: Error: Must not write to virtual property P::$virtual
+ghost plain get: (ghost)[2,false]
+ghost plain set 5: (ghost)[5,false,5]
+ghost plain set "6": (ghost)["6",false,"6"]
+ghost plain set "x": (ghost)["x",false,"x"]
+ghost plain set null: (ghost)[null,false,null]
+ghost log get: (ghost)[[],false]
+ghost log set 5: (ghost)[5,false,2]
+ghost log set "6": (ghost)["6",false,2]
+ghost log set "x": (ghost)["x",false,2]
+ghost log set null: (ghost)[null,false,2]
+proxy set get: (proxy)[1,false]
+proxy set set 5: (proxy)[5,false,3]
+proxy set set "6": (proxy)["6",false,3]
+proxy set set "x": (proxy)["x",false,3]
+proxy set set null: (proxy)[null,false,3]
+proxy int get: (proxy)[1,false]
+proxy int set 5: (proxy)[5,false,3]
+proxy int set "6": (proxy)[6,false,3]
+proxy int set "x": (proxy)TypeError: Cannot assign string to property P::$int of type ?int
+proxy int set null: (proxy)[null,false,3]
+proxy get get: (proxy)Error: Typed property P::$get must not be accessed before initialization
+proxy get set 5: (proxy)["5",false,3]
+proxy get set "6": (proxy)["6",false,3]
+proxy get set "x": (proxy)["x",false,3]
+proxy get set null: (proxy)TypeError: Cannot assign null to property P::$get of type string
+proxy both get: (proxy)[1,false]
+proxy both set 5: (proxy)[5,false,3]
+proxy both set "6": (proxy)["6",false,3]
+proxy both set "x": (proxy)["x",false,3]
+proxy both set null: (proxy)[null,false,3]
+proxy virtual get: Error: Must not read from virtual property P::$virtual
+proxy virtual set 5: Error: Must not write to virtual property P::$virtual
+proxy virtual set "6": Error: Must not write to virtual property P::$virtual
+proxy virtual set "x": Error: Must not write to virtual property P::$virtual
+proxy virtual set null: Error: Must not write to virtual property P::$virtual
+proxy plain get: (proxy)[3,false]
+proxy plain set 5: (proxy)[5,false,5]
+proxy plain set "6": (proxy)["6",false,"6"]
+proxy plain set "x": (proxy)["x",false,"x"]
+proxy plain set null: (proxy)[null,false,null]
+proxy log get: (proxy)[[],false]
+proxy log set 5: (proxy)[5,false,3]
+proxy log set "6": (proxy)["6",false,3]
+proxy log set "x": (proxy)["x",false,3]
+proxy log set null: (proxy)[null,false,3]
+throwing set get: (ghost)Exception: no
+throwing set set 5: (ghost)Exception: no
+throwing set set "6": (ghost)Exception: no
+throwing set set "x": (ghost)Exception: no
+throwing set set null: (ghost)Exception: no
+throwing int get: (ghost)Exception: no
+throwing int set 5: (ghost)Exception: no
+throwing int set "6": (ghost)Exception: no
+throwing int set "x": (ghost)Exception: no
+throwing int set null: (ghost)Exception: no
+throwing get get: (ghost)Exception: no
+throwing get set 5: (ghost)Exception: no
+throwing get set "6": (ghost)Exception: no
+throwing get set "x": (ghost)Exception: no
+throwing get set null: (ghost)Exception: no
+throwing both get: (ghost)Exception: no
+throwing both set 5: (ghost)Exception: no
+throwing both set "6": (ghost)Exception: no
+throwing both set "x": (ghost)Exception: no
+throwing both set null: (ghost)Exception: no
+throwing virtual get: Error: Must not read from virtual property P::$virtual
+throwing virtual set 5: Error: Must not write to virtual property P::$virtual
+throwing virtual set "6": Error: Must not write to virtual property P::$virtual
+throwing virtual set "x": Error: Must not write to virtual property P::$virtual
+throwing virtual set null: Error: Must not write to virtual property P::$virtual
+throwing plain get: (ghost)Exception: no
+throwing plain set 5: (ghost)Exception: no
+throwing plain set "6": (ghost)Exception: no
+throwing plain set "x": (ghost)Exception: no
+throwing plain set null: (ghost)Exception: no
+throwing log get: (ghost)Exception: no
+throwing log set 5: (ghost)Exception: no
+throwing log set "6": (ghost)Exception: no
+throwing log set "x": (ghost)Exception: no
+throwing log set null: (ghost)Exception: no
+set before set get: ["7",true]
+set before set set 5: (ghost)[5,true,1]
+set before set set "6": (ghost)["6",true,1]
+set before set set "x": (ghost)["x",true,1]
+set before set set null: (ghost)[null,true,1]
+set before int get: [7,true]
+set before int set 5: (ghost)[5,true,1]
+set before int set "6": (ghost)[6,true,1]
+set before int set "x": TypeError: Cannot assign string to property P::$int of type ?int
+set before int set null: (ghost)[null,true,1]
+set before get get: ["7",true]
+set before get set 5: (ghost)["5",true,1]
+set before get set "6": (ghost)["6",true,1]
+set before get set "x": (ghost)["x",true,1]
+set before get set null: TypeError: Cannot assign null to property P::$get of type string
+set before both get: ["7",true]
+set before both set 5: (ghost)[5,true,1]
+set before both set "6": (ghost)["6",true,1]
+set before both set "x": (ghost)["x",true,1]
+set before both set null: (ghost)[null,true,1]
+set before virtual get: Error: Must not read from virtual property P::$virtual
+set before virtual set 5: Error: Must not write to virtual property P::$virtual
+set before virtual set "6": Error: Must not write to virtual property P::$virtual
+set before virtual set "x": Error: Must not write to virtual property P::$virtual
+set before virtual set null: Error: Must not write to virtual property P::$virtual
+set before plain get: (ghost)[1,false]
+set before plain set 5: (ghost)[5,false,5]
+set before plain set "6": (ghost)["6",false,"6"]
+set before plain set "x": (ghost)["x",false,"x"]
+set before plain set null: (ghost)[null,false,null]
+set before log get: (ghost)[[],false]
+set before log set 5: (ghost)[5,false,1]
+set before log set "6": (ghost)["6",false,1]
+set before log set "x": (ghost)["x",false,1]
+set before log set null: (ghost)[null,false,1]
+initialized set get: [1,false]
+initialized set set 5: [5,false,1]
+initialized set set "6": ["6",false,1]
+initialized set set "x": ["x",false,1]
+initialized set set null: [null,false,1]
+initialized int get: [1,false]
+initialized int set 5: [5,false,1]
+initialized int set "6": [6,false,1]
+initialized int set "x": TypeError: Cannot assign string to property P::$int of type ?int
+initialized int set null: [null,false,1]
+initialized get get: Error: Typed property P::$get must not be accessed before initialization
+initialized get set 5: ["5",false,1]
+initialized get set "6": ["6",false,1]
+initialized get set "x": ["x",false,1]
+initialized get set null: TypeError: Cannot assign null to property P::$get of type string
+initialized both get: [1,false]
+initialized both set 5: [5,false,1]
+initialized both set "6": ["6",false,1]
+initialized both set "x": ["x",false,1]
+initialized both set null: [null,false,1]
+initialized virtual get: Error: Must not read from virtual property P::$virtual
+initialized virtual set 5: Error: Must not write to virtual property P::$virtual
+initialized virtual set "6": Error: Must not write to virtual property P::$virtual
+initialized virtual set "x": Error: Must not write to virtual property P::$virtual
+initialized virtual set null: Error: Must not write to virtual property P::$virtual
+initialized plain get: [1,false]
+initialized plain set 5: [5,false,5]
+initialized plain set "6": ["6",false,"6"]
+initialized plain set "x": ["x",false,"x"]
+initialized plain set null: [null,false,null]
+initialized log get: [[],false]
+initialized log set 5: [5,false,1]
+initialized log set "6": ["6",false,1]
+initialized log set "x": ["x",false,1]
+initialized log set null: [null,false,1]
+set over an object: (destructor of set, now "new")"new"
+both over an object: (destructor of both, now "new")"new"
+plain over an object: (destructor of plain, now "new")"new"
+through
+Down::same true: [true,true]
+Up::same true: (ghost)[true,false]
+Down::same false: (ghost)[true,false]
+Up::same false: [true,false]
+Down::typed true: [true,true]
+Up::typed true: (ghost)[false,false]
+Down::typed false: (ghost)[true,false]
+Up::typed false: [false,false]

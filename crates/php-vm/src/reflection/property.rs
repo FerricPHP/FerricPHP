@@ -461,6 +461,9 @@ pub(crate) fn set_raw(vm: &mut Vm, p: &PropRef, o: &Obj, v: Value) -> VmResult<(
             let Some(pi) = m.info.clone() else {
                 return Ok(());
             };
+            // Written past the hook, as any other property: that initializes
+            // a lazy object first.
+            let o = &vm.lazy_object_for_slot(o, pi.slot as usize)?;
             let v = vm.coerce_prop(Some(o), &pi, v)?;
             let d = object::data(o);
             let mut slots = d.slots.borrow_mut();
@@ -519,8 +522,9 @@ fn rp_is_initialized(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let mut target = o;
     let mut info = effective_info(vm, &p, &target);
     if !object::data(&target).not_lazy() {
-        // The slot is asked for, past the hooks.
-        target = match info.filter(|pi| pi.hooks.is_some() && !pi.is_virtual()) {
+        // The slot is asked for: past the hooks, and a private property's own
+        // where a child has one of the same name.
+        target = match info.filter(|pi| !pi.is_virtual()) {
             Some(pi) => vm.lazy_object_for_slot(&target, pi.slot as usize)?,
             None => vm.lazy_object_for(&target, Some(&p.name))?,
         };

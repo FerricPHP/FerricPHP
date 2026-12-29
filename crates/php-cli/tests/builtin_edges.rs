@@ -69,3 +69,10 @@ fn stat_functions() {
 fn callbacks_of_array_functions() {
     check("callbacks.php", include_str!("builtin_edges/callbacks.out"));
 }
+
+/// `getRawValue()` and `setRawValue()` past the hooks of a property: a lazy
+/// object is initialized first, and what an initializer throws comes out.
+#[test]
+fn raw_values_of_hooked_properties() {
+    check("raw_value.php", include_str!("builtin_edges/raw_value.out"));
+}
