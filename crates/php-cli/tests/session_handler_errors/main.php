@@ -67,6 +67,22 @@ switch ($case) {
         start([$method => $how]);
         var_dump(session_regenerate_id(true));
         break;
+    case 'order': // destructors run where the module lets go of an object
+        ob_start();
+        $_SESSION['item'] = new Item('variable of before');
+        session_set_save_handler(new Handler(name: 'first'), false);
+        session_set_save_handler(new Handler(name: 'second'), false);
+        echo "start\n";
+        session_start();
+        $_SESSION['item'] = new Item('replaced');
+        session_decode('item|i:1;');
+        $_SESSION['item'] = new Item('broken');
+        session_decode('item');
+        session_start();
+        $_SESSION['item'] = new Item('unset');
+        session_unset();
+        echo "unset\n";
+        break;
     case 'function': // a session function that is a shutdown function itself
         start([$method => $how]);
         register_shutdown_function('session_regenerate_id', true);

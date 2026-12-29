@@ -278,6 +278,14 @@ pub(crate) fn throw(h: &mut dyn SessionHost, e: RuntimeError) {
     h.session().set_exception(e);
 }
 
+/// Runs the destructors of the objects the module just let go of: C runs
+/// them in the `zval_ptr_dtor()` itself.
+pub(crate) fn destruct_released(h: &mut dyn SessionHost) {
+    if let Err(e) = h.run_released_destructors() {
+        throw(h, e);
+    }
+}
+
 /// The end of a `zend_try`: whether a fatal error ended the block, which
 /// is over then.
 fn catch_bailout(h: &mut dyn SessionHost) -> bool {
@@ -338,6 +346,9 @@ fn mod_name_and_path(h: &mut dyn SessionHost) -> (String, String) {
 
 /// `php_session_track_init()`: binds a fresh empty `$_SESSION`.
 pub(crate) fn track_init(h: &mut dyn SessionHost) {
+    h.bind_session_global(None);
+    h.session().http_session_vars = None;
+    destruct_released(h);
     let r = PhpRef::new(Value::empty_array());
     h.session().http_session_vars = Some(r.clone());
     h.bind_session_global(Some(r));
@@ -359,6 +370,8 @@ pub(crate) fn clear_session_array(h: &mut dyn SessionHost) {
         if let Some(t) = v.as_array_mut() {
             t.clear();
         }
+        drop(v);
+        destruct_released(h);
     }
 }
 
@@ -415,7 +428,10 @@ fn set_session_var(h: &mut dyn SessionHost, name: ZStr, value: Value) {
         .borrow_mut()
         .as_array_mut()
         .and_then(|t| t.insert_str_raw(name, value));
-    drop(old);
+    if old.is_some() {
+        drop(old);
+        destruct_released(h);
+    }
 }
 
 /// The session decoders' view of the host ([`serializer::NestedDecode`]).
@@ -568,6 +584,7 @@ pub(crate) fn decode(h: &mut dyn SessionHost, data: &[u8]) -> bool {
             let r = PhpRef::new(value);
             h.session().http_session_vars = Some(r.clone());
             h.bind_session_global(Some(r));
+            destruct_released(h);
             ok
         }
         Err(e) => {
@@ -653,7 +670,9 @@ fn close_current(h: &mut dyn SessionHost) {
 
 /// `php_rshutdown_session_globals()`.
 pub(crate) fn rshutdown_globals(h: &mut dyn SessionHost) {
-    h.session().http_session_vars = None;
+    if h.session().http_session_vars.take().is_some() {
+        destruct_released(h);
+    }
     if module_open(h) {
         close_current(h);
         catch_bailout(h);
@@ -1281,6 +1300,7 @@ pub fn request_shutdown(h: &mut dyn SessionHost) -> RtResult<()> {
     }
     rshutdown_globals(h);
     h.session().user = UserHandlers::default();
+    destruct_released(h);
     finish(h, ())
 }
 

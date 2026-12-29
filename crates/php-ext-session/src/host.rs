@@ -476,6 +476,10 @@ impl SessionHost for VmHost<'_> {
         self.vm.pending_throw = None;
     }
 
+    fn run_released_destructors(&mut self) -> RtResult<()> {
+        self.parked(|vm| vm.run_released_destructors().map_err(|t| to_rt(vm, t)))
+    }
+
     fn callable_name(&mut self, callable: &Value) -> String {
         crate::callable_name(self.vm, callable)
     }

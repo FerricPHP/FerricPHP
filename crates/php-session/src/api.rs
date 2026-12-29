@@ -15,8 +15,8 @@ use crate::host::SessionHost;
 use crate::ini::{alter, IniStage, INI_USER};
 use crate::sid::{valid_key, PS_MAX_SID_LENGTH};
 use crate::state::{
-    self, already_started_error, clear_session_array, finish, headers_sent_error, name_and_path,
-    session_array, throw, warn, SessionStatus,
+    self, already_started_error, clear_session_array, destruct_released, finish,
+    headers_sent_error, name_and_path, session_array, throw, warn, SessionStatus,
 };
 use php_runtime::numeric::{is_numeric_string_ex, Number};
 use php_runtime::{ErrorLevel, RtResult, RuntimeError, Value, ZArray, ZStr};
@@ -408,6 +408,7 @@ pub fn session_set_save_handler(h: &mut dyn SessionHost, args: &[Value]) -> RtRe
             u.gc = Some(method(&obj, "gc"));
             u.create_sid = None;
         }
+        destruct_released(h);
         if h.instance_of(&o, "SessionIdInterface") || h.has_method(&o, "create_sid") {
             h.session().user.create_sid = Some(method(&obj, "create_sid"));
         } else {
@@ -423,6 +424,7 @@ pub fn session_set_save_handler(h: &mut dyn SessionHost, args: &[Value]) -> RtRe
             u.validate_sid = None;
             u.update_timestamp = None;
         }
+        destruct_released(h);
         if h.instance_of(&o, "SessionUpdateTimestampHandlerInterface") {
             let u = &mut h.session().user;
             u.validate_sid = Some(method(&obj, "validateid"));
@@ -524,6 +526,7 @@ pub fn session_set_save_handler(h: &mut dyn SessionHost, args: &[Value]) -> RtRe
     if let Some(Some(v)) = it.next() {
         u.update_timestamp = Some(v);
     }
+    destruct_released(h);
     h.session().mod_user_uses_object_methods_as_handlers = false;
     finish(h, true)
 }
