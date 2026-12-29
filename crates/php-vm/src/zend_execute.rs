@@ -20155,6 +20155,7 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"get_mangled_object_vars" => zend_icall_get_mangled_object_vars,
         b"atan2" | b"fmod" | b"hypot" | b"fdiv" | b"fpow" => zend_icall_float2,
         b"defined" => zend_icall_defined,
+        b"func_get_args" => zend_icall_func_get_args,
         b"function_exists" => zend_icall_function_exists,
         b"class_exists" => zend_icall_class_exists,
         b"method_exists" => zend_icall_method_exists,
@@ -21954,6 +21955,31 @@ unsafe fn zend_icall_direct_fn(
                     return IcallRet::Done;
                 }
             }
+        }
+        icall_direct(vm, b, slots, n, ret)
+    }
+}
+
+/// `func_get_args()` called by a user function: its frame's arguments
+/// (`ZEND_FUNC_GET_ARGS` is the op of a call the compiler knows).
+unsafe fn zend_icall_func_get_args(
+    vm: &mut Vm,
+    b: &InternalFunction,
+    slots: *mut Value,
+    n: usize,
+    ret: *mut Value,
+) -> IcallRet {
+    // SAFETY: forwarded contract; the call's frame is current, and the
+    // frame below it live.
+    unsafe {
+        let ex = (*vm.current_execute_data).prev_execute_data;
+        if n == 0
+            && !ex.is_null()
+            && is_user_code((*ex).func)
+            && (*ex).call_info() & crate::vm_stack::call_info::CODE == 0
+            && !vm.zend_builtin_call_is_dynamic()
+        {
+            return icall_done(vm, frame_args_from(ex, 0), ret);
         }
         icall_direct(vm, b, slots, n, ret)
     }
