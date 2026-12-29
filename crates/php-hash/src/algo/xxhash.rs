@@ -301,6 +301,16 @@ impl HashState for Xxh64 {
     }
 }
 
+/// XXH3-64 or XXH3-128 (by the size of `out`) of `data` with no seed: the
+/// digest of a new context, without one.
+pub(crate) fn xxh3(data: &[u8], out: &mut [u8]) {
+    if out.len() == 8 {
+        out.copy_from_slice(&twox_hash::XxHash3_64::oneshot(data).to_be_bytes());
+    } else {
+        out.copy_from_slice(&twox_hash::XxHash3_128::oneshot(data).to_be_bytes());
+    }
+}
+
 /// How an XXH3 context was seeded.
 #[derive(Clone, Debug)]
 pub(crate) enum Xxh3Init {

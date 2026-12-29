@@ -1386,6 +1386,10 @@ fn hash_plain_slow(algo: &[u8], data: &[u8], out: &mut [u8; MAX_DIGEST_SIZE]) ->
     if size > MAX_DIGEST_SIZE {
         return None;
     }
+    if a.0.options == OptionKind::Xxh3 {
+        algo::xxhash::xxh3(data, &mut out[..size]);
+        return Some(size);
+    }
     let mut st = a.state(&InitArgs::none());
     st.update(data);
     st.finish(&mut out[..size]);
