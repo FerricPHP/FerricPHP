@@ -25,7 +25,7 @@ class Old implements Serializable { public $d; function serialize() { return ser
 class Old2 implements Serializable { public $d; function serialize() { return serialize($this->d); } function unserialize($s) { $this->d = unserialize($s); } function __serialize(): array { return [$this->d]; } function __unserialize(array $a): void { $this->d = $a; } }
 function brief($v) { return is_object($v) ? $v::class . '#' . spl_object_id($v) : (is_array($v) ? 'array' . count($v) : var_export($v, true)); }
 function say($s) { global $log; $log .= "$s\n"; }
-function dump($v) { ob_start(); try { var_dump($v); } catch (Throwable $t) { echo 'dump: ', $t->getMessage(); } $s = ob_get_clean(); return strlen($s) > 20000 ? substr($s, 0, 20000) . md5($s) : $s; }
+function dump($v) { ob_start(); try { var_dump($v); } catch (Throwable $t) { echo 'dump: ', $t->getMessage(); } $s = str_replace('string(' . strlen(__FILE__) . ') "' . __FILE__ . '"', 'string(10) "random.php"', ob_get_clean()); return strlen($s) > 20000 ? substr($s, 0, 20000) . md5($s) : $s; }
 $inside = false; $boom = 0;
 set_error_handler(function ($no, $msg) {
     global $inside, $boom; say("[$no] $msg"); if ($inside) return true; $inside = true;
