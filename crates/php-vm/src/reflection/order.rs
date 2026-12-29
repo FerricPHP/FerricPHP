@@ -147,6 +147,17 @@ pub(crate) fn find_prop(vm: &Vm, c: &Rc<Class>, name: &[u8]) -> Option<PropMeta>
         .map(PropMeta::from_info)
 }
 
+/// The instance property `name` of `c` where [`find_prop`] finds it first,
+/// among the properties visible in `c`: lent, for a caller that needs its
+/// record only. `None` for a static property, an own private one that
+/// another shadows and no property at all: [`find_prop`] knows.
+#[inline]
+pub(crate) fn visible_prop<'a>(c: &'a Class, name: &ZStr) -> Option<&'a Rc<PropInfo>> {
+    c.prop_map.get(name).filter(|pi| {
+        pi.visibility() != flags::PRIVATE || pi.class.eq_ignore_ascii_case(c.name.as_bytes())
+    })
+}
+
 /// Names of `properties_info` in php-src order (inherited private
 /// properties included).
 fn prop_names(c: &Rc<Class>, out: &mut Vec<ZStr>, seen: &mut crate::class::NameSet) {

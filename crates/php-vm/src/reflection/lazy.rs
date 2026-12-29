@@ -699,14 +699,19 @@ fn this_prop(vm: &mut Vm, a: &Args) -> VmResult<PropRef> {
     }
 }
 
+/// The real instance of `o`, an initialized lazy proxy.
+fn instance(o: &Obj) -> Option<Obj> {
+    let extra = object::data(o).extra()?;
+    let lazy = extra.lazy.borrow();
+    let i = lazy.as_deref().filter(|i| i.initialized)?;
+    i.instance.clone()
+}
+
 /// Follows initialized proxies to their instance.
 pub(crate) fn real(o: &Obj) -> Obj {
     let mut o = o.clone();
-    while let Some(i) = info(&o) {
-        match (i.initialized, i.instance) {
-            (true, Some(inst)) => o = inst,
-            _ => break,
-        }
+    while let Some(instance) = instance(&o) {
+        o = instance;
     }
     o
 }
@@ -727,6 +732,23 @@ fn prop_obj(vm: &mut Vm, a: &Args, p: &PropRef, method: &str) -> VmResult<Obj> {
 
 /// `reflection_property_check_lazy_compatible`; returns the slot.
 fn lazy_compatible(vm: &mut Vm, p: &PropRef, o: &Obj, method: &str) -> VmResult<usize> {
+    let oc = object::class_of(o);
+    let info = match &p.meta {
+        Some(m) if m.flags & flags::PRIVATE != 0 => m.info.as_ref(),
+        _ => super::order::visible_prop(oc, &p.name),
+    };
+    match info {
+        Some(pi) if pi.flags & flags::VIRTUAL == 0 && oc.flags & cflags::INTERNAL == 0 => {
+            Ok(pi.slot as usize)
+        }
+        _ => lazy_compatible_checked(vm, p, o, method),
+    }
+}
+
+/// [`lazy_compatible`] of anything but a plain instance property of a
+/// user class: its slot, or the error.
+#[inline(never)]
+fn lazy_compatible_checked(vm: &mut Vm, p: &PropRef, o: &Obj, method: &str) -> VmResult<usize> {
     let oc = object::class_of(o).clone();
     let meta = match &p.meta {
         Some(m) if m.flags & flags::PRIVATE != 0 => Some((**m).clone()),
@@ -778,15 +800,17 @@ fn lazy_compatible(vm: &mut Vm, p: &PropRef, o: &Obj, method: &str) -> VmResult<
 /// Writes a declared property slot directly (no hooks, no `__set`).
 fn set_slot_raw(vm: &mut Vm, p: &PropRef, o: &Obj, slot: usize, v: Value) -> VmResult<()> {
     let oc = object::class_of(o).clone();
-    let Some(pi) = oc
-        .props
-        .iter()
-        .find(|x| x.slot as usize == slot && x.name == p.name)
-        .cloned()
-    else {
+    // (Its place in the list is its slot, as a rule.)
+    let same = |x: &&Rc<crate::class::PropInfo>| x.slot as usize == slot && x.name == p.name;
+    let found = oc.props.get(slot).filter(same);
+    let Some(pi) = found.or_else(|| oc.props.iter().find(same)).cloned() else {
         return super::property::set_raw(vm, p, o, v);
     };
-    if pi.hooks.as_ref().is_some_and(|h| h.set.is_some()) {
+    // (A reference in the slot is written through, as its types allow.)
+    let is_ref = |s: &Value| matches!(s.kind(), Kind::Reference(_));
+    if pi.hooks.as_ref().is_some_and(|h| h.set.is_some())
+        || object::data(o).slots.borrow().get(slot).is_some_and(is_ref)
+    {
         return super::property::set_raw(vm, p, o, v);
     }
     if pi.is_readonly()
