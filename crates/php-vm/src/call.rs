@@ -1973,16 +1973,7 @@ impl Vm {
             }
         }
         if !bare && object::has_pending_destructors() {
-            if let Err(e) = self.run_pending_destructors() {
-                r = match (r, e) {
-                    (Ok(_), e) => Err(e),
-                    (Err(Throw::Exception(old)), Throw::Exception(new)) => {
-                        crate::exceptions::chain_previous(&new, &old);
-                        Err(Throw::Exception(new))
-                    }
-                    (Err(old), _) => Err(old),
-                };
-            }
+            r = self.run_due_after(r);
         }
         r
     }
@@ -2355,16 +2346,7 @@ impl Vm {
             if let Some(mut r) = res {
                 (*stack).free_call_frame(call);
                 if php_runtime::hint::unexpected(object::has_pending_destructors()) {
-                    if let Err(e) = self.run_pending_destructors() {
-                        r = match (r, e) {
-                            (Ok(_), e) => Err(e),
-                            (Err(Throw::Exception(old)), Throw::Exception(new)) => {
-                                crate::exceptions::chain_previous(&new, &old);
-                                Err(Throw::Exception(new))
-                            }
-                            (Err(old), _) => Err(old),
-                        };
-                    }
+                    r = self.run_due_after(r);
                 }
                 return Some(match r {
                     Err(Throw::Exception(old)) => self.interrupt_after_throw(old),
@@ -2443,16 +2425,7 @@ impl Vm {
         self.call_bufs.put_args(args);
         // Released by the handler, destructed while its frame is current.
         if object::has_pending_destructors() && self.frames.len() == live + 1 {
-            if let Err(e) = self.run_pending_destructors() {
-                r = match (r, e) {
-                    (Ok(_), e) => Err(e),
-                    (Err(Throw::Exception(old)), Throw::Exception(new)) => {
-                        crate::exceptions::chain_previous(&new, &old);
-                        Err(Throw::Exception(new))
-                    }
-                    (Err(old), _) => Err(old),
-                };
-            }
+            r = self.run_due_after(r);
         }
         if self.frames.len() == live + 1 && self.frames.pooled_at_mut(live).release_builtin() {
             self.frames.pop_cleared_top();
@@ -2623,16 +2596,7 @@ impl Vm {
         hargs.release_in_place();
         self.call_bufs.put_args(hargs);
         if object::has_pending_destructors() && self.frames.len() == live + 1 {
-            if let Err(e) = self.run_pending_destructors() {
-                r = match (r, e) {
-                    (Ok(_), e) => Err(e),
-                    (Err(Throw::Exception(old)), Throw::Exception(new)) => {
-                        crate::exceptions::chain_previous(&new, &old);
-                        Err(Throw::Exception(new))
-                    }
-                    (Err(old), _) => Err(old),
-                };
-            }
+            r = self.run_due_after(r);
         }
         if let Some(f) = self.frames.get(live) {
             root_released_args(f.args());
@@ -3542,16 +3506,7 @@ impl Vm {
         // Emptied by `release_into`: no drop glue to run.
         std::mem::forget(args);
         if object::has_pending_destructors() && self.frames.len() == depth {
-            if let Err(e) = self.run_pending_destructors() {
-                r = match (r, e) {
-                    (Ok(_), e) => Err(e),
-                    (Err(Throw::Exception(old)), Throw::Exception(new)) => {
-                        crate::exceptions::chain_previous(&new, &old);
-                        Err(Throw::Exception(new))
-                    }
-                    (Err(old), _) => Err(old),
-                };
-            }
+            r = self.run_due_after(r);
         }
         if let Some(f) = self.frames.get(depth - 1) {
             root_released_args(f.args());

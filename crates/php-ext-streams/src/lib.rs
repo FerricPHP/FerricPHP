@@ -120,7 +120,7 @@ fn shutdown(vm: &mut Vm) {
     // this one (the session's data at its shutdown): C closes each right
     // then, inside that `RSHUTDOWN`, where a fatal error ends the process
     // (GHSA-g3vh-838c-65v7).
-    res::close_deferred(vm);
+    res::close_released(vm);
     // `zend_close_rsrc_list()`: a fatal error in a destructor ends only it.
     vm.closing_resources(res::shutdown);
     userwrap::shutdown();
@@ -204,10 +204,6 @@ impl Extension for Streams {
             res::worker_request(phase);
             files::worker_request(phase);
         });
-        m.vm()
-            .register_interrupt_handler(res::close_deferred_on_interrupt);
-        m.vm()
-            .register_release_handler(res::close_deferred_on_interrupt);
         include::install(m.vm());
         ini::register(m);
     }

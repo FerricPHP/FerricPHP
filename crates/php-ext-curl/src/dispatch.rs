@@ -115,7 +115,7 @@ impl<'a> Dispatch<'a> {
         let was = curl.in_callback.replace(true);
         let r = self.vm.call_value(&cb, args);
         drop(cb);
-        let d = run_destructors(self.vm);
+        let d = self.vm.run_released_destructors();
         curl.in_callback.set(was);
         let r = self.check(r);
         self.check(d);
@@ -543,20 +543,6 @@ impl Dispatch<'_> {
         let r = get_long(self.vm, &v);
         i32::from(self.check(r) != Some(0))
     }
-}
-
-/// Runs the destructors of objects released by native code right away
-/// (the VM otherwise runs them after the next opcode).
-pub(crate) fn run_destructors(vm: &mut Vm) -> VmResult<()> {
-    while php_vm::object::has_pending_destructors() {
-        for o in php_vm::object::take_pending_destructors() {
-            let has = php_vm::object::class_of(&o).magic.destruct.is_some();
-            if has {
-                vm.call_method_by_name(&o, "__destruct", Vec::new())?;
-            }
-        }
-    }
-    Ok(())
 }
 
 /// `_php_curl_verify_handlers()`: resets handlers whose stream resource was

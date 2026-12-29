@@ -64,6 +64,7 @@ fn opener(vm: &mut Vm, name: &[u8], kind: &str) -> VmResult<IncludeOpen> {
             None => Ok(IncludeOpen::NotHandled),
         };
     }
+    let last_object = crate::userwrap::swap_last_object(None);
     let r = bridge::enter(vm, || {
         let mut opened = None;
         let s = php_streams::open::open_wrapper(
@@ -90,12 +91,16 @@ fn opener(vm: &mut Vm, name: &[u8], kind: &str) -> VmResult<IncludeOpen> {
                 // `EG(regular_list)` and its `stream_close()` runs at
                 // request shutdown (`zend_close_rsrc_list`, GH-19844).
                 crate::res::park_bailed(s);
-            } else {
-                s.close();
+                return (src, opened, None);
             }
-            (src, opened)
+            if src.is_some() && !bridge::has_pending() {
+                return (src, opened, Some(s));
+            }
+            s.close();
+            (src, opened, None)
         })
     });
+    drop(crate::userwrap::swap_last_object(last_object));
     let pending = bridge::take_pending();
     for d in diag::take() {
         if pending.is_some() && d.code == diag::StreamErrorCode::OpenFailed {
@@ -121,11 +126,20 @@ fn opener(vm: &mut Vm, name: &[u8], kind: &str) -> VmResult<IncludeOpen> {
         return Err(t);
     }
     Ok(match r {
-        Some((Some(source), opened)) => IncludeOpen::Opened {
-            source,
-            opened_path: ZStr::from(opened.unwrap_or_else(|| name.to_vec())),
-        },
-        Some((None, _)) | None => IncludeOpen::Failed,
+        Some((Some(source), opened, stream)) => {
+            if let Some(mut s) = stream {
+                // Closed once the file is compiled
+                // (`zend_destroy_file_handle()`).
+                php_vm::object::queue_close(Box::new(move |vm| {
+                    bridge::run(vm, || s.close()).map(|_| ())
+                }));
+            }
+            IncludeOpen::Opened {
+                source,
+                opened_path: ZStr::from(opened.unwrap_or_else(|| name.to_vec())),
+            }
+        }
+        Some((None, ..)) | None => IncludeOpen::Failed,
     })
 }
 

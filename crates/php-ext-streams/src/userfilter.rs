@@ -201,7 +201,7 @@ impl UserFilterObject for FilterObject {
         let (out_res, out_b) = new_brigade(std::mem::take(output));
         let r = bridge::with_vm(|vm| {
             bridge::flush_diags(vm);
-            if bridge::has_pending() {
+            if bridge::has_pending() || vm.is_unwinding() || vm.unclean_shutdown {
                 return UserCall::Threw;
             }
             // userfilter_assign_stream(): only an existing `stream`

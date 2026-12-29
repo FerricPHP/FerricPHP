@@ -7312,30 +7312,29 @@ unsafe fn cleanup_unfinished_calls(vm: &mut Vm, ex: *mut ExecuteData, op_num: u3
 
 /// The destructors queued while an exception unwinds (the frame's
 /// variables, its live temporaries), run then as `zend_objects_destroy_object`
-/// runs them with `EG(exception)` set: the exception put aside, then a
-/// destructor's throw replaces it, the old one its previous.
+/// runs them with `EG(exception)` set (`exit()`'s too): the exception put
+/// aside, then a destructor's throw replaces it, the old one its previous.
 fn destruct_unwinding(vm: &mut Vm) {
     // (Also a collection the releases asked for: `gc_possible_root_when_full`
     // collects at once in C, its destructors run then.)
     let gc = crate::gc::wants_run();
     if !(crate::object::has_pending_destructors() || gc)
-        || !matches!(vm.eg_exception, Some(Throw::Exception(_)))
+        || !matches!(vm.eg_exception, Some(Throw::Exception(_) | Throw::Exit))
     {
         return;
     }
     let old = vm.eg_exception.take();
+    let was = std::mem::replace(&mut vm.unwinding, true);
     let held = crate::gc::hold_due_run();
     let mut r = vm.run_pending_destructors();
     crate::gc::release_due_run(held);
     if r.is_ok() && gc {
         r = vm.gc_safe_point();
     }
+    vm.unwinding = was;
     vm.eg_exception = match (r, old) {
-        (Err(Throw::Exception(new)), Some(Throw::Exception(o))) => {
-            crate::exceptions::chain_previous(&new, &o);
-            Some(Throw::Exception(new))
-        }
-        (Err(t), _) => Some(t),
+        (Err(new), Some(old)) => Some(crate::exceptions::superseded(old, new)),
+        (Err(new), None) => Some(new),
         (Ok(()), old) => old,
     };
 }
@@ -9592,7 +9591,7 @@ unsafe fn mcall_released_due(
     mut r: VmResult<Value>,
 ) -> Body {
     if crate::object::has_pending_destructors() {
-        r = icall_run_pending_destructors(vm, r);
+        r = vm.run_due_after(r);
     }
     let mut v = r?;
     // SAFETY: the caller's; the op's result slot holds nothing.
@@ -9737,7 +9736,7 @@ unsafe fn zend_do_fcall_method_general(
                     release_this(call);
                     (*vm.vm_stack).free_call_frame(call);
                     if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
-                        v = icall_run_pending_destructors(vm, Ok(v))?;
+                        v = vm.run_due_after(Ok(v))?;
                     }
                     vm.check_interrupt()?;
                     if (*opline).result_type == IS_UNUSED {
@@ -9770,7 +9769,7 @@ unsafe fn zend_do_fcall_method_general(
                         release_this(call);
                         (*vm.vm_stack).free_call_frame(call);
                         if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
-                            v = icall_run_pending_destructors(vm, Ok(v))?;
+                            v = vm.run_due_after(Ok(v))?;
                         }
                         vm.check_interrupt()?;
                         if (*opline).result_type != IS_UNUSED {
@@ -9799,7 +9798,7 @@ unsafe fn zend_do_fcall_method_general(
                 release_this(call);
                 (*vm.vm_stack).free_call_frame(call);
                 let r = if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
-                    icall_run_pending_destructors(vm, r)
+                    vm.run_due_after(r)
                 } else {
                     r
                 };
@@ -16624,23 +16623,6 @@ fn poll_destructors_due(vm: &mut Vm) -> VmResult<()> {
         std::hint::cold_path();
         run_due_destructors(vm)?;
     }
-    // A released resource's deferred close (a stream's user filter), which
-    // php-src's release runs at once.
-    if crate::interrupt::take_release_pending() {
-        std::hint::cold_path();
-        for h in vm.release_handlers.clone() {
-            h(vm)?;
-        }
-        // A close that let an object's last handle go queued its
-        // destructor: run it here, where C's synchronous release would
-        // have. (A close that released another stream does not defer
-        // again: each close runs under `bridge::run`, so a nested drop
-        // closes at once; `close_deferred` loops to a fixed point too.)
-        if crate::object::has_pending_destructors() {
-            std::hint::cold_path();
-            run_due_destructors(vm)?;
-        }
-    }
     // The root buffer reached the threshold (`gc_possible_root_when_full`
     // collects there; the collector here runs once the release is done).
     if crate::gc::wants_run() {
@@ -23299,20 +23281,6 @@ unsafe fn zend_icall_array_ptr(
     }
 }
 
-#[cold]
-#[inline(never)]
-fn icall_run_pending_destructors(vm: &mut Vm, r: VmResult<Value>) -> VmResult<Value> {
-    match (r, vm.run_pending_destructors()) {
-        (r, Ok(())) => r,
-        (Ok(_), Err(e)) => Err(e),
-        (Err(crate::vm::Throw::Exception(old)), Err(crate::vm::Throw::Exception(new))) => {
-            crate::exceptions::chain_previous(&new, &old);
-            Err(crate::vm::Throw::Exception(new))
-        }
-        (Err(old), Err(_)) => Err(old),
-    }
-}
-
 /// `ZEND_DO_ICALL`: the pending call made `EG(current_execute_data)`, the
 /// internal function's `zend_handler` run directly on the frame's argument
 /// slots (`ZEND_CALL_ARG`), the frame made the caller's again, the block
@@ -23368,7 +23336,7 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
                 (*vm.vm_stack).free_call_frame(call);
                 if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
                     // (Always an error: the call's, or one chained to it.)
-                    return icall_run_pending_destructors(vm, Err(t)).and_then(|_| next(opline));
+                    return vm.run_due_after::<()>(Err(t)).and_then(|_| next(opline));
                 }
                 Err(t)
             }
@@ -23518,7 +23486,7 @@ unsafe fn icall_after_slow(vm: &mut Vm, ret: *mut Value, used: bool) -> VmResult
     // SAFETY: the caller's.
     unsafe {
         if crate::object::has_pending_destructors() {
-            if let Err(t) = icall_run_pending_destructors(vm, Ok(Value::UNDEF)) {
+            if let Err(t) = vm.run_due_after(Ok(Value::UNDEF)) {
                 ptr::drop_in_place(ret);
                 if used {
                     ptr::write(ret, Value::UNDEF);
@@ -25455,8 +25423,8 @@ unsafe fn release_cv_last(cv: *mut Value) {
 }
 
 /// The end of a frame's leave with the safe point's flag up: the
-/// destructors the frame's release queued and the deferred releases, run
-/// in the caller `prev`.
+/// destructors and closes the frame's release queued, run in the caller
+/// `prev`.
 ///
 /// # Safety
 /// `prev` is the running frame, its saved op the call's.
@@ -25469,16 +25437,6 @@ unsafe fn zend_leave_due(vm: &mut Vm, prev: *mut ExecuteData, unwinding: bool) -
         } else if let Err(t) = vm.run_pending_destructors() {
             vm.eg_exception = Some(t);
             return Flow::Tail(zend_rethrow_in_caller as Handler);
-        }
-    }
-    if crate::interrupt::take_release_pending() {
-        for h in vm.release_handlers.clone() {
-            if let Err(t) = h(vm) {
-                if !unwinding {
-                    vm.eg_exception = Some(t);
-                    return Flow::Tail(zend_rethrow_in_caller as Handler);
-                }
-            }
         }
     }
     // SAFETY: the caller's.
@@ -34298,7 +34256,13 @@ pub unsafe fn call_function_named(
         {
             vm.raise_pending_oom()?;
         }
-        r.map(|()| ret)
+        let r = r.map(|()| ret);
+        // A throw left the function: what its frame released goes now, with
+        // the throw in flight, before the native caller sees it.
+        if r.is_err() && crate::object::has_pending_destructors() {
+            return vm.run_due_after(r);
+        }
+        r
     }
 }
 

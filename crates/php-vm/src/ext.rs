@@ -1712,12 +1712,6 @@ impl Vm {
         self.interrupt_handlers.push(f);
     }
 
-    /// Registers a handler of deferred release work, run at the release
-    /// points on C's ops after [`crate::interrupt::request_release`].
-    pub fn register_release_handler(&mut self, f: crate::interrupt::InterruptFn) {
-        self.release_handlers.push(f);
-    }
-
     /// Registers a native tick handler (`php_add_tick_function`), run by
     /// `declare(ticks=N)` code with fiber switching blocked.
     pub fn register_tick_handler(&mut self, f: crate::interrupt::TickFn) {

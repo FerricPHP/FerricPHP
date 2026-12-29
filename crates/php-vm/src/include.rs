@@ -4289,11 +4289,16 @@ impl Vm {
         let saved = UNCACHEABLE_STREAM.with(|c| c.replace(uncacheable));
         let compiled = self.compile_source(src.clone(), &path, false, true);
         UNCACHEABLE_STREAM.with(|c| c.set(saved));
-        let unit = match compiled? {
-            CompileOutcome::Ok(u) => u,
-            CompileOutcome::ParseError(e) => return Err(Throw::Exception(e)),
-            CompileOutcome::Fatal => return Err(Throw::Fatal),
-        };
+        let mut unit = compiled.and_then(|c| match c {
+            CompileOutcome::Ok(u) => Ok(u),
+            CompileOutcome::ParseError(e) => Err(Throw::Exception(e)),
+            CompileOutcome::Fatal => Err(Throw::Fatal),
+        });
+        // The opener's stream closes here, with a parse error in flight.
+        if crate::object::has_pending_destructors() {
+            unit = self.run_due_after(unit);
+        }
+        let unit = unit?;
         // An include from code on C's ops (a stream wrapper's file:
         // `phar://`, a user wrapper, `php://filter`): the source kept for
         // compiling it to C's ops too (`Vm::zend_include_op_array`).

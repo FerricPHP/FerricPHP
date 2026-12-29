@@ -892,13 +892,9 @@ impl Vm {
     /// (`exit`) instead.
     fn release_with_pending(&mut self, e: Obj, values: Delegate) -> Result<Obj, Throw> {
         drop(values);
-        match self.run_pending_destructors() {
-            Ok(()) => Ok(e),
-            Err(Throw::Exception(n)) => {
-                crate::exceptions::chain_previous(&n, &e);
-                Ok(n)
-            }
-            Err(t) => Err(t),
+        match self.run_due_after::<()>(Err(Throw::Exception(e))) {
+            Err(Throw::Exception(e)) => Ok(e),
+            r => Err(r.err().unwrap_or(Throw::Fatal)),
         }
     }
 
@@ -1714,7 +1710,19 @@ impl Vm {
                     d.pending_exc = None;
                 }
             });
-            let r = if enter { self.gen_run(g) } else { Ok(()) };
+            let r = if enter {
+                // (A throw in flight is put aside while the block runs and
+                // the frame is left.)
+                let was = std::mem::take(&mut self.unwinding);
+                let mut r = self.gen_run(g);
+                if crate::object::has_pending_destructors() {
+                    r = self.run_due_after(r);
+                }
+                self.unwinding = was;
+                r
+            } else {
+                Ok(())
+            };
             close(g);
             self.free_closed_gen_frames();
             return r;

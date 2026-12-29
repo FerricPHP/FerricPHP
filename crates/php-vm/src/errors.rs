@@ -760,6 +760,9 @@ impl Vm {
                     if let Some(e) = &self.eg_exception_pending {
                         return Err(Throw::Exception(e.clone()));
                     }
+                    if self.unwinding {
+                        return Ok(());
+                    }
                     self.in_error_handler += 1;
                     let args = vec![
                         Value::Int(level),
@@ -854,6 +857,7 @@ impl Vm {
                 if is_fatal(level) {
                     self.exit_status = 255;
                     self.bailouts += 1;
+                    self.unclean_shutdown = true;
                     object::set_destructors_enabled(false);
                     return Err(Throw::Fatal);
                 }
@@ -888,6 +892,7 @@ impl Vm {
                 }
                 self.exit_status = 255;
                 self.bailouts += 1;
+                self.unclean_shutdown = true;
                 object::set_destructors_enabled(false);
             }
         }
