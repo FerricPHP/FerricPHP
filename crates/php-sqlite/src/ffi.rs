@@ -8576,8 +8576,8 @@ mod tests {
         assert!(!tshm.exists());
     }
 
-    /// The file is `SQLite`'s: two indexes of `t` and the key of `w`, a table
-    /// without rowid, name a collation the columns don't have.
+    /// The file is `SQLite`'s: two indexes of `t` name a collation the column
+    /// doesn't have, and the key of `w`, a table without rowid, has NOCASE.
     #[test]
     fn what_is_sorted_by_another_collation_is_not_written() {
         struct Ci;
@@ -8605,22 +8605,9 @@ mod tests {
             ("PRAGMA integrity_check", read_only),
             ("VACUUM", changes),
             ("ALTER TABLE u ADD COLUMN z", changes),
-            ("SELECT * FROM w", "table w can't be used: its PRIMARY KEY"),
-            (
-                "INSERT INTO w VALUES ('d', 1)",
-                "table w can't be used: its PRIMARY KEY",
-            ),
             (
                 "CREATE INDEX j ON t(a COLLATE ci)",
                 "not supported in indexes",
-            ),
-            (
-                "CREATE TABLE v(a, PRIMARY KEY (a COLLATE NOCASE)) WITHOUT ROWID",
-                "is not supported",
-            ),
-            (
-                "CREATE TABLE v(a, UNIQUE (a), UNIQUE (a COLLATE NOCASE))",
-                "two keys that differ only by collation is not supported",
             ),
         ] {
             let rc = db
@@ -8633,6 +8620,8 @@ mod tests {
             assert!(db.get_autocommit(), "{sql}");
         }
         assert_eq!(std::fs::read(&path).unwrap(), own);
+        // One of the engine's own collations is no reason.
+        assert_eq!(rows_of(&db, "SELECT count(*) FROM w"), "4");
         for sql in [
             "DROP INDEX i",
             "DROP INDEX k",

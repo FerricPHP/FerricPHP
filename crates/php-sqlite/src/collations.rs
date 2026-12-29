@@ -31,7 +31,7 @@ use turso_core::ast::{
     NamedColumnConstraint, QualifiedName, SelectTable, SortedColumn, Stmt, TableConstraint, Update,
 };
 use turso_core::function::ExternalCollation;
-use turso_core::schema::{ident::IdentRules, BTreeTable, CheckConstraint};
+use turso_core::schema::{ident::IdentRules, BTreeTable};
 use turso_core::{CollationSeq, CursorType, LimboError};
 
 type All = BTreeMap<String, Arc<ExternalCollation>>;
@@ -43,9 +43,6 @@ static ANY: AtomicBool = AtomicBool::new(false);
 
 /// Names of the schema and of statements the engine could take for a locale.
 static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-/// The same for a table that can't be read either.
-const UNUSABLE: &str = "\u{1}unkept \u{1}";
 
 /// Why there is a function [`UNKEPT`], for each.
 static REASONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -233,68 +230,6 @@ pub(crate) fn take(body: &mut CreateTableBody) -> tc::Result<Taken> {
     Ok(taken)
 }
 
-/// Fails for two keys that differ only by collation: the engine takes them for
-/// one. True for a table `WITHOUT ROWID` with a key that has another collation
-/// than its column, the one the engine sorts by.
-fn sorts_wrongly(body: &mut CreateTableBody) -> tc::Result<bool> {
-    let CreateTableBody::ColumnsAndConstraints {
-        columns,
-        constraints,
-        options,
-    } = body
-    else {
-        return Ok(false);
-    };
-    let own = |name: &str| {
-        let is = |c: &&ColumnDefinition| c.col_name.as_str().eq_ignore_ascii_case(name);
-        let constraints = columns
-            .iter()
-            .find(is)
-            .into_iter()
-            .flat_map(|c| &c.constraints);
-        let mut named = constraints.rev().filter_map(|c| match &c.constraint {
-            ColumnConstraint::Collate { collation_name } => Some(collation_name.as_str()),
-            _ => None,
-        });
-        named.next().unwrap_or("binary").to_ascii_lowercase()
-    };
-    let mut wrongly = false;
-    let mut all: Vec<Vec<(String, String)>> = Vec::new();
-    for column in columns.iter() {
-        let unique = |c: &NamedColumnConstraint| {
-            use ColumnConstraint::{PrimaryKey, Unique};
-            matches!(c.constraint, PrimaryKey { .. } | Unique(..))
-        };
-        if column.constraints.iter().any(unique) {
-            let name = column.col_name.as_str();
-            all.push(vec![(name.to_ascii_lowercase(), own(name))]);
-        }
-    }
-    for c in constraints {
-        let sorts = options.contains_without_rowid()
-            && matches!(c.constraint, TableConstraint::PrimaryKey { .. });
-        let mut key = Vec::new();
-        for (column, collation) in keys(&mut c.constraint).iter().filter_map(column_of) {
-            let of_column = own(column.as_str());
-            let collation =
-                collation.map_or_else(|| of_column.clone(), |n| n.as_str().to_ascii_lowercase());
-            wrongly |= sorts && collation != of_column;
-            key.push((column.as_str().to_ascii_lowercase(), collation));
-        }
-        all.push(key);
-    }
-    let columns = |key: &[(String, String)]| key.iter().map(|k| k.0.clone()).collect::<Vec<_>>();
-    let twice = all.iter().enumerate().any(|(i, a)| {
-        let mut later = all[i + 1..].iter();
-        !a.is_empty() && later.any(|b| a != b && columns(a) == columns(b))
-    });
-    if twice {
-        let what = "a table with two keys that differ only by collation is not supported";
-        return Err(LimboError::ParseError(what.to_string()));
-    }
-    Ok(wrongly)
-}
-
 /// The columns of a `UNIQUE` or `PRIMARY KEY`.
 fn keys(constraint: &mut TableConstraint) -> &mut [SortedColumn] {
     match constraint {
@@ -376,10 +311,6 @@ pub(crate) fn created(stmt: &mut Stmt, sql: &str, rules: &Rules) -> tc::Result<(
                         }
                     }
                 }
-            }
-            if sorts_wrongly(body)? {
-                let why = "another collation in the PRIMARY KEY of a WITHOUT ROWID table than its column has is not supported";
-                return Err(LimboError::ParseError(why.to_string()));
             }
             take(body).map(|_| ())
         }
@@ -490,28 +421,6 @@ pub(crate) fn refuses(stmt: &tc::Statement, rules: &Rules) -> Option<LimboError>
     lacking(stmt, rules)
         .map(|name| unknown(&name))
         .or_else(|| changes_unkept(stmt))
-        .or_else(|| opens_unusable(stmt))
-}
-
-/// Why `stmt` can't be run, if it opens a table that is [`UNUSABLE`].
-fn opens_unusable(stmt: &tc::Statement) -> Option<LimboError> {
-    if !any() {
-        return None;
-    }
-    let mut cursors = stmt.get_program().cursor_ref.iter();
-    cursors.find_map(|(_, cursor)| {
-        let CursorType::BTreeTable(table) = cursor else {
-            return None;
-        };
-        table
-            .check_constraints
-            .iter()
-            .find_map(|c| match &c.expr {
-                Expr::FunctionCall { name, .. } => name.as_str().strip_prefix(UNUSABLE),
-                _ => None,
-            })
-            .map(|why| LimboError::ParseError(why.to_string()))
-    })
 }
 
 /// Why `stmt` can't be run, if it changes an index that is [`UNKEPT`].
@@ -586,10 +495,6 @@ pub(crate) fn changes_text(statement: &str, name: &str, sql: &str) -> Option<Lim
     };
     let what = match stmt {
         Stmt::CreateIndex { columns, .. } if columns.iter().any(is) => "index",
-        Stmt::CreateTable { mut body, .. } => match sorts_wrongly(&mut body) {
-            Ok(false) => return None,
-            _ => "PRIMARY KEY of",
-        },
         _ => return None,
     };
     Some(LimboError::ParseError(format!(
@@ -619,9 +524,8 @@ pub(crate) fn table(
     else {
         return Ok(None);
     };
-    let wrongly = sorts_wrongly(&mut body)?;
     let taken = take(&mut body)?;
-    if !wrongly && taken.columns.is_empty() && taken.keys.is_empty() {
+    if taken.columns.is_empty() && taken.keys.is_empty() {
         return Ok(None);
     }
     let mut table = BTreeTable::from_create_table_ast(&tbl_name, &body, root_page, false, rules)?;
@@ -639,19 +543,6 @@ pub(crate) fn table(
         if let Some(column) = table.columns_mut().get_mut(i) {
             column.set_collation(Some(of(&name).collation));
         }
-    }
-    if wrongly {
-        // Its rows are in an order the engine doesn't find them by: whatever
-        // opens the table is refused by this.
-        let why = format!(
-            "{UNUSABLE}table {} can't be used: its PRIMARY KEY has another collation than the column",
-            tbl_name.name.as_str()
-        );
-        let mark = rewrite::function_call(&why, Vec::new());
-        table
-            .check_constraints
-            .push(CheckConstraint::new(None, &mark, None, None));
-        ANY.store(true, Ordering::Relaxed);
     }
     Ok(Some(table))
 }
