@@ -32,6 +32,7 @@ mod php_cli_tests {
     mod array_object_storage;
     mod array_pad_memory_limit;
     mod array_result_sharing;
+    mod array_source_unchanged;
     mod array_to_list_references;
     mod assign_from_reference;
     mod assign_op_failed_value;

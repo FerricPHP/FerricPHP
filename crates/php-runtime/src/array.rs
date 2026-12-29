@@ -4184,12 +4184,14 @@ impl HashTable {
 
     // -- whole-table operations ---------------------------------------------
 
-    /// `zend_hash_merge`: adds the elements of `other` under their keys;
-    /// where a key exists it is replaced only if `overwrite`.
+    /// `zend_hash_merge` with `zval_add_ref`: adds the elements of `other`
+    /// under their keys; where a key exists it is replaced only if
+    /// `overwrite`. A reference only `other` holds is added as its value.
     pub fn merge(&mut self, other: &HashTable, overwrite: bool) {
         for (k, v) in other {
             if overwrite || !self.contains_key(k) {
-                self.insert(k, v.clone());
+                // SAFETY: `v` is a live element of `other`.
+                self.insert(k, unsafe { dup_merge_val(v) });
             }
         }
     }
