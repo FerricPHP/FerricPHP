@@ -4,7 +4,7 @@
 //! asked for by the name they were declared with.
 
 use crate::class::{cflags, Class, NameMap};
-use crate::name_map::tag_of;
+use crate::name_map::{tag_of, NameQuery};
 use php_runtime::ZStr;
 use std::cell::Cell;
 use std::ops::Deref;
@@ -84,16 +84,16 @@ impl Deref for ClassTable {
 impl ClassTable {
     /// The place of a class named `name`.
     #[inline]
-    fn place(&self, name: &ZStr) -> Option<&Cell<*const Class>> {
+    fn place<Q: NameQuery + ?Sized>(&self, name: &Q) -> Option<&Cell<*const Class>> {
         // (Never out of range once the places are there.)
         #[allow(clippy::cast_possible_truncation)]
-        self.known.get(name.hash_value() as usize % PLACES)
+        self.known.get(name.name_hash() as usize % PLACES)
     }
 
     /// The remembered class declared as `name`, if any: `None` says
     /// nothing about the table.
     #[inline]
-    pub(crate) fn known(&self, name: &ZStr) -> Option<&Rc<Class>> {
+    pub(crate) fn known<Q: NameQuery + ?Sized>(&self, name: &Q) -> Option<&Rc<Class>> {
         let p = self.place(name)?;
         if p.get().is_null() {
             return None;
@@ -102,7 +102,7 @@ impl ClassTable {
         // ([`ClassTable::remember`]): the places are emptied before a class
         // leaves the table. An `Rc` is that pointer.
         let class = unsafe { &*std::ptr::from_ref(p).cast::<Rc<Class>>() };
-        (class.name == *name).then_some(class)
+        name.is_name(&class.name).then_some(class)
     }
 
     /// Whether `name` is remembered as a valid class name, and no class of

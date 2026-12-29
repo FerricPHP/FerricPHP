@@ -21971,9 +21971,13 @@ unsafe fn zend_icall_defined(
         if n == 1 {
             if let Some(s) = (*slots).as_str() {
                 let bytes = s.as_bytes();
-                if crate::call::find_double_colon(bytes).is_none() {
+                let found = if let Some(colon) = crate::call::class_constant_colon(bytes) {
+                    crate::builtins::core::class_constant_known(vm, bytes, colon)
+                } else {
                     let name = bytes.strip_prefix(b"\\").unwrap_or(bytes);
-                    let found = vm.find_global_constant(name).is_some();
+                    Some(vm.find_global_constant(name).is_some())
+                };
+                if let Some(found) = found {
                     return icall_done_free1(vm, Value::Bool(found), ret, slots);
                 }
             }

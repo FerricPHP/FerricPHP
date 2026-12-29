@@ -323,6 +323,9 @@ fn constant_class(vm: &mut Vm, name: &[u8], silent: bool) -> VmResult<Option<Rc<
             )),
         };
     }
+    if let Some(c) = vm.known_class(name) {
+        return Ok(Some(c));
+    }
     let cls = ZStr::from(name);
     if silent {
         vm.lookup_class(&cls)
@@ -345,17 +348,23 @@ fn const_accessible(vm: &Vm, c: &crate::class::ClassConst) -> bool {
 
 fn defined(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let name = s(a, 0);
-    if let Some(p) = crate::call::find_double_colon(name.as_bytes()) {
+    if let Some(p) = crate::call::class_constant_colon(name.as_bytes()) {
         let cn = &name.as_bytes()[p + 2..];
         // Missing, inaccessible and trait constants are all "not defined".
-        return Ok(Value::Bool(
-            match constant_class(vm, &name.as_bytes()[..p], true)? {
-                Some(c) => {
-                    !c.is_trait() && c.find_const(cn).is_some_and(|k| const_accessible(vm, k))
-                }
-                None => false,
-            },
-        ));
+        let Some(c) = constant_class(vm, &name.as_bytes()[..p], true)? else {
+            return Ok(Value::Bool(false));
+        };
+        let (found, known) = match c.find_const(cn) {
+            Some(k) if !c.is_trait() && const_accessible(vm, k) => {
+                (true, k.value.borrow().is_some())
+            }
+            _ => (false, true),
+        };
+        // The constant is there once its expression has a value.
+        if !known {
+            vm.class_constant(&c, &ZStr::from(cn))?;
+        }
+        return Ok(Value::Bool(found));
     }
     let n = name
         .as_bytes()
@@ -365,9 +374,25 @@ fn defined(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Bool(vm.find_global_constant(n).is_some()))
 }
 
+/// [`defined`] of `Class::CONST` where nothing can run and no scope is
+/// asked for: a class known by this spelling of its name, and a constant
+/// it does not have, or a public one with its value. `None` for the rest.
+pub(crate) fn class_constant_known(vm: &Vm, name: &[u8], colon: usize) -> Option<bool> {
+    let class = &name[..colon];
+    let c = vm.known_class(class.strip_prefix(b"\\").unwrap_or(class))?;
+    if c.is_trait() {
+        return Some(false);
+    }
+    match c.find_const(&name[colon + 2..]) {
+        None => Some(false),
+        Some(k) if k.flags & flags::VISIBILITY != flags::PUBLIC => None,
+        Some(k) => k.value.borrow().is_some().then_some(true),
+    }
+}
+
 fn constant_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let name = s(a, 0);
-    if let Some(p) = crate::call::find_double_colon(name.as_bytes()) {
+    if let Some(p) = crate::call::class_constant_colon(name.as_bytes()) {
         let cb = &name.as_bytes()[..p];
         let cn = ZStr::from(&name.as_bytes()[p + 2..]);
         let Some(c) = constant_class(vm, cb, false)? else {

@@ -5854,6 +5854,14 @@ pub(crate) fn find_double_colon(s: &[u8]) -> Option<usize> {
     s.windows(2).position(|w| w == b"::")
 }
 
+/// The `::` that parts class and constant in `name`, as
+/// `zend_get_constant_ex()` finds it: the last colon, if it follows
+/// another.
+pub(crate) fn class_constant_colon(name: &[u8]) -> Option<usize> {
+    let last = php_stdstr::search::rfind_byte(name, b':')?;
+    (last > 0 && name[last - 1] == b':').then(|| last - 1)
+}
+
 /// Whether a user function's parameter of type `ty` takes `v` as it is
 /// (`zend_check_type` without coercion): [`accepts_without_coercion`], or
 /// an object of a class the type names (the class, a parent or an
