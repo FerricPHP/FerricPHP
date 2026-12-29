@@ -910,6 +910,10 @@ unsafe fn type_info(p: *const u8) -> u32 {
     unsafe { p.add(crate::value::TYPE_OFFSET).cast::<u32>().read() }
 }
 
+/// Up to how many elements a copy looks at each one by itself: it is done
+/// before a test for several at once has paid.
+const SMALL: usize = 16;
+
 /// The type in the word [`type_info`] reads (`Z_TYPE`).
 #[inline(always)]
 #[allow(clippy::inline_always)] // the low byte of a word
@@ -976,16 +980,16 @@ unsafe fn dup_ref(to: *mut u8, rc: *mut u32, source: *const HashTable) {
 }
 
 /// `zend_array_dup_value` for the element at `s` of the table `source`,
-/// whose bits were copied to `to`: what it holds gets one more count; a
-/// reference with no other holder is copied as its value.
+/// whose bits were copied to what `to` gives: what it holds gets one more
+/// count; a reference with no other holder is copied as its value.
 ///
 /// # Safety
 ///
-/// `s` is an initialised element slot, and `to` holds a bitwise copy of it.
+/// `s` is an initialised element slot, and `to` gives a bitwise copy of it.
 #[inline(always)]
 #[allow(clippy::inline_always)] // the body of the loops over a table
 #[allow(clippy::cast_ptr_alignment)] // counted blocks and values are 8-aligned
-unsafe fn dup_count(s: *const u8, to: *mut u8, source: *const HashTable) {
+unsafe fn dup_count(s: *const u8, to: impl FnOnce() -> *mut u8, source: *const HashTable) {
     // SAFETY: the caller's. (Read from the source: the copy's bytes were
     // written in larger pieces, which a load of a smaller one waits for.)
     unsafe {
@@ -993,7 +997,7 @@ unsafe fn dup_count(s: *const u8, to: *mut u8, source: *const HashTable) {
         if info & COUNTED_INFO != 0 {
             let rc = s.cast::<*mut u32>().read();
             if unexpected(type_of(info) == ty::REFERENCE) {
-                dup_ref(to, rc, source);
+                dup_ref(to(), rc, source);
             } else {
                 *rc = (*rc).wrapping_add(1);
             }
@@ -1010,12 +1014,59 @@ unsafe fn dup_count(s: *const u8, to: *mut u8, source: *const HashTable) {
 #[allow(clippy::inline_always)] // as `dup_count`
 unsafe fn dup_value(p: *mut u8, source: *const HashTable) {
     // SAFETY: the caller's.
-    unsafe { dup_count(p, p, source) }
+    unsafe { dup_count(p, || p, source) }
+}
+
+/// [`dup_counts`] of a small table, one element after the other, each one
+/// copied first with `COPY`. (One pointer runs, the type is compared where it
+/// lies: the fewest instructions for an element.)
+///
+/// # Safety
+///
+/// As [`dup_counts`], with `n` at least 1; with `COPY`, `dst` has room for the
+/// elements and lies elsewhere.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the loops of `dup_into`
+#[allow(clippy::cast_ptr_alignment)] // counted blocks and values are 8-aligned
+unsafe fn dup_each<const STEP: usize, const KEYS: bool, const COPY: bool>(
+    src: *const u8,
+    dst: *mut u8,
+    n: usize,
+    source: *const HashTable,
+) {
+    debug_assert!(n != 0);
+    // SAFETY: the caller's; every element below `n` is visited once.
+    unsafe {
+        let end = src.add(n * STEP);
+        let mut s = src;
+        loop {
+            let to = || dst.add(s.offset_from_unsigned(src));
+            if COPY {
+                ptr::copy_nonoverlapping(s, to(), STEP);
+            }
+            // (Read from the source, as in `dup_count`.)
+            if *s.add(crate::value::TYPE_OFFSET + 1) != 0 {
+                let rc = s.cast::<*mut u32>().read();
+                if unexpected(*s.add(crate::value::TYPE_OFFSET) == ty::REFERENCE) {
+                    dup_ref(to(), rc, source);
+                } else {
+                    *rc = (*rc).wrapping_add(1);
+                }
+            }
+            if KEYS {
+                key_addref_of(*b_key(s.cast_mut().cast()));
+            }
+            s = s.add(STEP);
+            if s == end {
+                return;
+            }
+        }
+    }
 }
 
 /// Raises the counts of what the `n` elements from `src` on hold (`STEP`
 /// bytes each: a list's or a hash's), whose bits were copied to `dst`, and
-/// with `KEYS` those of their string keys.
+/// with `KEYS` those of their string keys. `n` is at least 1.
 ///
 /// # Safety
 ///
@@ -1031,6 +1082,9 @@ unsafe fn dup_counts<const STEP: usize, const KEYS: bool>(
 ) {
     // SAFETY: the caller's; every element below `n` is visited once.
     unsafe {
+        if n <= SMALL {
+            return dup_each::<STEP, KEYS, false>(src, dst, n, source);
+        }
         let key = |s: *const u8| {
             if KEYS {
                 key_addref_of(*b_key(s.cast_mut().cast()));
@@ -1040,10 +1094,10 @@ unsafe fn dup_counts<const STEP: usize, const KEYS: bool>(
         while i + GROUP <= n {
             let (s, to) = (src.add(i * STEP), dst.add(i * STEP));
             if any_counted::<STEP>(s) {
-                dup_count(s, to, source);
-                dup_count(s.add(STEP), to.add(STEP), source);
-                dup_count(s.add(2 * STEP), to.add(2 * STEP), source);
-                dup_count(s.add(3 * STEP), to.add(3 * STEP), source);
+                dup_count(s, || to, source);
+                dup_count(s.add(STEP), || to.add(STEP), source);
+                dup_count(s.add(2 * STEP), || to.add(2 * STEP), source);
+                dup_count(s.add(3 * STEP), || to.add(3 * STEP), source);
             }
             key(s);
             key(s.add(STEP));
@@ -1053,7 +1107,7 @@ unsafe fn dup_counts<const STEP: usize, const KEYS: bool>(
         }
         while i < n {
             let s = src.add(i * STEP);
-            dup_count(s, dst.add(i * STEP), source);
+            dup_count(s, || dst.add(i * STEP), source);
             key(s);
             i += 1;
         }
@@ -1061,19 +1115,24 @@ unsafe fn dup_counts<const STEP: usize, const KEYS: bool>(
 }
 
 /// `zend_array_dup_packed_elements`: the `n` elements of a list from `src` on
-/// copied to `dst` in one block, then their counts raised.
+/// copied to `dst` and their counts raised: a small list in one pass, a longer
+/// one as a block first.
 ///
 /// # Safety
 ///
-/// `src` holds `n` initialised slots of `source`; `dst` has room for them and
-/// lies elsewhere.
+/// `src` holds `n` initialised slots of `source`, at least 1; `dst` has room
+/// for them and lies elsewhere.
 #[inline(always)]
-#[allow(clippy::inline_always)] // a block copy and a loop
+#[allow(clippy::inline_always)] // two loops
 unsafe fn dup_packed_elements(src: *const u8, dst: *mut u8, n: usize, source: *const HashTable) {
-    // SAFETY: the caller's.
+    // SAFETY: the caller's; every slot below `n` is copied once.
     unsafe {
-        ptr::copy_nonoverlapping(src, dst, n * 16);
-        dup_counts::<16, false>(src, dst, n, source);
+        if n > SMALL {
+            ptr::copy_nonoverlapping(src, dst, n * 16);
+            dup_counts::<16, false>(src, dst, n, source);
+        } else {
+            dup_each::<16, false, true>(src, dst, n, source);
+        }
     }
 }
 
@@ -1111,10 +1170,10 @@ unsafe fn dup_merge_val(vp: *const Value) -> Value {
 #[inline(always)]
 #[allow(clippy::inline_always)] // two tests in the loops over a table
 unsafe fn key_addref_of(word: usize) {
-    if word != 0 {
-        // SAFETY: the caller's.
-        unsafe { key_addref(word as u64) }
-    }
+    // (No key becomes 1, which has a bit an uncounted one has: one test.)
+    let word = word + usize::from(word == 0);
+    // SAFETY: the caller's.
+    unsafe { key_addref(word as u64) }
 }
 
 /// Raises the counts of the keys of `n` buckets at `src`, whose values are
@@ -4034,7 +4093,7 @@ impl HashTable {
                     let s = src.add((n - 1 - i) * 16);
                     let d = dst.add(i * 16);
                     ptr::copy_nonoverlapping(s, d, 16);
-                    dup_count(s, d, self);
+                    dup_count(s, || d, self);
                 }
             }
             t.used = n as u32;
@@ -7924,7 +7983,7 @@ impl HashTable {
                         if type_of(info) != ty::UNDEF {
                             ptr::copy_nonoverlapping(p, dst, 16);
                             all_leaf &= info & COUNTED_INFO == 0;
-                            dup_count(p, dst, self);
+                            dup_count(p, || dst, self);
                             dst = dst.add(16);
                         }
                         p = p.add(16);
@@ -7943,7 +8002,7 @@ impl HashTable {
                     while b != end {
                         ptr::copy_nonoverlapping(b, dst, 16);
                         all_leaf &= type_info(b) & COUNTED_INFO == 0;
-                        dup_count(b, dst, self);
+                        dup_count(b, || dst, self);
                         b = b.add(32);
                         dst = dst.add(16);
                     }
@@ -7953,7 +8012,7 @@ impl HashTable {
                         if type_of(info) != ty::UNDEF {
                             ptr::copy_nonoverlapping(b, dst, 16);
                             all_leaf &= info & COUNTED_INFO == 0;
-                            dup_count(b, dst, self);
+                            dup_count(b, || dst, self);
                             dst = dst.add(16);
                         }
                         b = b.add(32);
@@ -9259,7 +9318,7 @@ impl HashTable {
                 while from != part_end {
                     if type_of(type_info(from.cast())) != ty::UNDEF {
                         ptr::copy_nonoverlapping(from, at, 1);
-                        dup_count(from.cast(), at.cast(), self);
+                        dup_count(from.cast(), || at.cast(), self);
                         key_addref_of(*b_key(from));
                         // On its chain at once: the heads are empty at first.
                         let head = t.head(Self::full_hash(from));
