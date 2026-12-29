@@ -138,7 +138,6 @@ impl Lsr {
 
 /// `XLikelySubtags`, loaded once.
 struct Likely {
-    lsrs: Vec<Lsr>,
     trie_und_state: TrieState,
     trie_und_zzzz_state: TrieState,
     default_lsr_index: i32,
@@ -195,15 +194,6 @@ impl Likely {
 
     /// `XLikelySubtagsData::load` and the `XLikelySubtags` constructor.
     fn load() -> Self {
-        let lsrs = LSRNUM
-            .iter()
-            .map(|&v| Lsr {
-                language: to_language(v),
-                script: to_script(v),
-                region: to_region(v),
-                flags: IMPLICIT_LSR,
-            })
-            .collect();
         let mut trie = BytesTrie::new(TRIE);
         trie.next(i32::from(b'*'));
         let trie_und_state = trie.state();
@@ -220,7 +210,6 @@ impl Likely {
             trie.reset();
         }
         Self {
-            lsrs,
             trie_und_state,
             trie_und_zzzz_state,
             default_lsr_index,
@@ -228,12 +217,16 @@ impl Likely {
         }
     }
 
-    fn lsr(&self, index: i32) -> Lsr {
+    /// `lsrs[index]`, decoded when it is asked for: all of them would be
+    /// 700 KB in every process.
+    fn lsr(index: i32) -> Lsr {
         usize::try_from(index)
             .ok()
-            .and_then(|i| self.lsrs.get(i))
-            .cloned()
-            .unwrap_or_else(|| Lsr::with_flags(b"", b"", b"", IMPLICIT_LSR))
+            .and_then(|i| LSRNUM.get(i))
+            .map_or_else(
+                || Lsr::with_flags(b"", b"", b"", IMPLICIT_LSR),
+                |&v| decode_lsr(v),
+            )
     }
 
     /// `XLikelySubtags::trieNext(iter, StringPiece s, i)`.
@@ -366,7 +359,7 @@ impl Likely {
                 }
             }
         }
-        let matched = self.lsr(value);
+        let matched = Self::lsr(value);
 
         if return_input_if_unmatch
             && !(match_language || match_script || (match_region && language.is_empty()))
@@ -540,7 +533,7 @@ impl Likely {
                 likely_info = index << 2;
                 index
             };
-            return if lsr.script == self.lsr(index).script {
+            return if lsr.script == Self::lsr(index).script {
                 likely_info | 1
             } else {
                 likely_info & !1
@@ -555,7 +548,7 @@ impl Likely {
                 likely_info = (index << 2) | 2;
                 index
             };
-            return if lsr.region == self.lsr(index).region {
+            return if lsr.region == Self::lsr(index).region {
                 likely_info | 1
             } else {
                 likely_info & !1
@@ -848,9 +841,14 @@ mod tests {
     #[test]
     fn data_decodes() {
         let l = Likely::get();
-        assert_eq!(l.lsrs[0], Lsr::new(b"", b"", b""));
-        assert_eq!(l.lsrs[1], Lsr::new(b"skip", b"script", b""));
-        assert_eq!(l.lsr(l.default_lsr_index), Lsr::new(b"en", b"Latn", b"US"));
+        assert_eq!(Likely::lsr(0), Lsr::new(b"", b"", b""));
+        assert_eq!(Likely::lsr(1), Lsr::new(b"skip", b"script", b""));
+        assert_eq!(
+            Likely::lsr(l.default_lsr_index),
+            Lsr::new(b"en", b"Latn", b"US")
+        );
+        assert_eq!(Likely::lsr(-1), Lsr::new(b"", b"", b""));
+        assert_eq!(Likely::lsr(i32::MAX), Lsr::new(b"", b"", b""));
         assert!(Likely::is_macroregion(b"419"));
         assert!(Likely::is_macroregion(b"002"));
         assert!(!Likely::is_macroregion(b"004"));
