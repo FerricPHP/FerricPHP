@@ -9,7 +9,7 @@
 //! kinds of statements [`adapt`] names.
 
 use crate::compat::{quoted, tokens, unquoted, Token};
-use crate::dialect::Rules;
+use crate::dialect::{self, Rules};
 use crate::{collations, compat, joins, texts};
 use turso_core as tc;
 use turso_core::ast::error::Error;
@@ -542,8 +542,9 @@ impl Visit for Unmark {
 // UPDATE and DELETE with ORDER BY and LIMIT.
 
 /// `UPDATE` and `DELETE` with `LIMIT` (`sqlite3LimitWhere()`): the rows are
-/// those whose rowid a query with the same table, condition, order and limit
-/// gives. `None` if the statement is none of these.
+/// those whose rowid, or `PRIMARY KEY` in a table `WITHOUT ROWID`, a query with
+/// the same table, condition, order and limit gives. `None` if the statement is
+/// none of these.
 fn limited(sql: &str, tokens: &[Token], rules: Option<&Rules>) -> Option<tc::Result<String>> {
     let bytes = sql.as_bytes();
     let tokens = match tokens.last()? {
@@ -627,9 +628,15 @@ fn limited(sql: &str, tokens: &[Token], rules: Option<&Rules>) -> Option<tc::Res
         (None, tokens.get(table)?)
     };
     let name = name.name(bytes);
-    let rowid = match rules {
-        Some(rules) => rules.rowid_name(schema.as_deref(), &name)?,
-        None => "rowid",
+    let key = match rules {
+        Some(rules) => row_key(rules, schema.as_deref(), &name)?,
+        None => vec!["rowid".to_string()],
+    };
+    let columns = key.join(", ");
+    let row = if key.len() > 1 {
+        format!("({columns})")
+    } else {
+        columns.clone()
     };
     let assignments = if update {
         text(after_table, condition.or(returning).unwrap_or(tail))?
@@ -637,13 +644,27 @@ fn limited(sql: &str, tokens: &[Token], rules: Option<&Rules>) -> Option<tc::Res
         ""
     };
     Some(Ok(format!(
-        "{} {} {assignments} WHERE {rowid} IN (SELECT {rowid} FROM {} {} {}) {returned}",
+        "{} {} {assignments} WHERE {row} IN (SELECT {columns} FROM {} {} {}) {returned}",
         text(0, table)?,
         text(table, index.unwrap_or(after_table))?,
         text(table, after_table)?,
         condition.map_or(Some(""), |c| text(c, returning.unwrap_or(tail)))?,
         text(tail, end)?,
     )))
+}
+
+/// What tells the rows of a table apart: a name of its rowid, or the columns of
+/// its `PRIMARY KEY`. `None` for a view, or if columns hide each name of the
+/// rowid.
+fn row_key(rules: &Rules, schema: Option<&str>, name: &str) -> Option<Vec<String>> {
+    if let Some(rowid) = rules.rowid_name(schema, name) {
+        return Some(vec![rowid.to_string()]);
+    }
+    let attached = schema.map(|s| rules.attached_as(s).unwrap_or_else(|| s.to_string()));
+    let object = dialect::find(&rules.connection()?, attached.as_deref(), name)?;
+    let table = object.table?.btree().filter(|t| !t.has_rowid)?;
+    let columns = table.primary_key_columns.iter();
+    Some(columns.map(|(column, _)| quoted(column)).collect())
 }
 
 // Changes to the tree.
