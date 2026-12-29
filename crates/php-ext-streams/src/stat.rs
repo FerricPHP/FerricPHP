@@ -14,8 +14,15 @@ use crate::files::arg_error;
 use crate::res::path_arg;
 
 fn stat_fn(vm: &mut Vm, a: &Args, ty: FsType) -> VmResult<Value> {
-    let path = a.zstr(0);
-    if path.as_bytes().contains(&0) {
+    // (Lent by the call, as a rule.)
+    let made;
+    let path = if let Some(path) = a.values.first().and_then(Value::as_str) {
+        path
+    } else {
+        made = a.zstr(0);
+        &made
+    };
+    if php_stdstr::search::find_byte(path.as_bytes(), 0).is_some() {
         return Err(a.value_error(vm, 1, "must not contain any null bytes"));
     }
     bridge::sync_settings(vm);

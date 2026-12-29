@@ -124,42 +124,32 @@ fn getuid() -> i64 {
 /// needs no error operation around it. `None` for anything else (a file that
 /// is not there included, where that warns): [`php_stat`] answers.
 pub fn plain_stat(filename: &[u8], ty: FsType) -> Option<StatResult> {
-    if filename.first() != Some(&b'/')
-        || wrapper::has_volatile()
-        || !state::with_settings(|s| s.open_basedir.is_empty())
-    {
+    if filename.first() != Some(&b'/') || wrapper::has_volatile() {
         return None;
     }
-    let access = match ty {
-        FsType::Exists => Some(sys::F_OK),
-        FsType::IsW => Some(sys::W_OK),
-        FsType::IsR => Some(sys::R_OK),
-        FsType::IsX => Some(sys::X_OK),
-        _ => None,
-    };
-    if let Some(m) = access {
-        return Some(StatResult::Bool(sys::access(filename, m).is_ok()));
-    }
-    if !matches!(
+    if matches!(
         ty,
         FsType::Size | FsType::Mtime | FsType::IsFile | FsType::IsDir
     ) {
+        return state::stat_unrestricted(filename, |sb| match (ty, sb) {
+            (FsType::Size, Some(sb)) => Some(StatResult::Int(sb.size)),
+            (FsType::Mtime, Some(sb)) => Some(StatResult::Int(sb.mtime)),
+            (FsType::IsFile, Some(sb)) => Some(StatResult::Bool(sb.is_file())),
+            (_, Some(sb)) => Some(StatResult::Bool(sb.is_dir())),
+            (_, None) => ty.is_exists_check().then_some(StatResult::Bool(false)),
+        });
+    }
+    if !state::with_settings(|s| s.open_basedir.is_empty()) {
         return None;
     }
-    let sb = if let Some(sb) = state::stat_cache_get(filename, false) {
-        sb
-    } else if let Ok(sb) = crate::stat::stat_path(filename) {
-        state::stat_cache_put(filename, false, sb);
-        sb
-    } else {
-        return ty.is_exists_check().then_some(StatResult::Bool(false));
+    let access = match ty {
+        FsType::Exists => sys::F_OK,
+        FsType::IsW => sys::W_OK,
+        FsType::IsR => sys::R_OK,
+        FsType::IsX => sys::X_OK,
+        _ => return None,
     };
-    Some(match ty {
-        FsType::Size => StatResult::Int(sb.size),
-        FsType::Mtime => StatResult::Int(sb.mtime),
-        FsType::IsFile => StatResult::Bool(sb.is_file()),
-        _ => StatResult::Bool(sb.is_dir()),
-    })
+    Some(StatResult::Bool(sys::access(filename, access).is_ok()))
 }
 
 /// `php_stat()`.
