@@ -73,7 +73,14 @@ fn in_place(vm: &Vm, op: u8, path: &ZStr) -> Option<Value> {
 }
 
 fn stat_fn(vm: &mut Vm, a: &Args, ty: FsType) -> VmResult<Value> {
-    let path = a.zstr(0);
+    // (Lent by the call, as a rule.)
+    let made;
+    let path = if let Some(path) = a.values.first().and_then(Value::as_str) {
+        path
+    } else {
+        made = a.zstr(0);
+        &made
+    };
     if php_streams::util::has_nul(path.as_bytes()) {
         return Err(a.value_error(vm, 1, "must not contain any null bytes"));
     }

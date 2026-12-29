@@ -271,6 +271,39 @@ pub fn stat_cache_put(path: &[u8], link: bool, sb: StatBuf) {
     });
 }
 
+/// What `f` makes of the `stat()` of the plain file `path`, or of its
+/// failure (`None`), from the cache or put there: in one step, for a
+/// function that needs one field. `None` under `open_basedir`.
+pub(crate) fn stat_unrestricted<R>(
+    path: &[u8],
+    f: impl FnOnce(Option<&StatBuf>) -> Option<R>,
+) -> Option<R> {
+    GLOBALS.with(|g| {
+        let g = &mut *g.borrow_mut();
+        if !g.settings.open_basedir.is_empty() {
+            return None;
+        }
+        match &mut g.stat_cache.stat {
+            Some((p, sb)) => {
+                if p != path {
+                    match crate::stat::stat_path(path) {
+                        Ok(new) => *sb = new,
+                        Err(_) => return f(None),
+                    }
+                    // (The last path's buffer, reused.)
+                    p.clear();
+                    p.extend_from_slice(path);
+                }
+                f(Some(sb))
+            }
+            none => match crate::stat::stat_path(path) {
+                Ok(sb) => f(Some(&none.insert((path.to_vec(), sb)).1)),
+                Err(_) => f(None),
+            },
+        }
+    })
+}
+
 /// Marks a CLI standard stream as opened; returns whether it was already
 /// opened before (`static int cli_in` & co. in `php_fopen_wrapper.c`).
 pub(crate) fn cli_std_opened(which: u8) -> bool {

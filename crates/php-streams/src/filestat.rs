@@ -124,8 +124,22 @@ fn getuid() -> i64 {
 /// needs no error operation around it. `None` for anything else (a file that
 /// is not there included, where that warns): [`php_stat`] answers.
 pub fn plain_stat(filename: &[u8], ty: FsType) -> Option<StatResult> {
-    if filename.first() != Some(&b'/') || wrapper::has_volatile() || !state::open_basedir_is_empty()
-    {
+    if filename.first() != Some(&b'/') || wrapper::has_volatile() {
+        return None;
+    }
+    if matches!(
+        ty,
+        FsType::Size | FsType::Mtime | FsType::IsFile | FsType::IsDir
+    ) {
+        return state::stat_unrestricted(filename, |sb| match (ty, sb) {
+            (FsType::Size, Some(sb)) => Some(StatResult::Int(sb.size)),
+            (FsType::Mtime, Some(sb)) => Some(StatResult::Int(sb.mtime)),
+            (FsType::IsFile, Some(sb)) => Some(StatResult::Bool(sb.is_file())),
+            (_, Some(sb)) => Some(StatResult::Bool(sb.is_dir())),
+            (_, None) => ty.is_exists_check().then_some(StatResult::Bool(false)),
+        });
+    }
+    if !state::open_basedir_is_empty() {
         return None;
     }
     let access = match ty {
@@ -162,10 +176,6 @@ pub fn plain_stat(filename: &[u8], ty: FsType) -> Option<StatResult> {
         sb
     };
     Some(match ty {
-        FsType::Size => StatResult::Int(sb.size),
-        FsType::Mtime => StatResult::Int(sb.mtime),
-        FsType::IsFile => StatResult::Bool(sb.is_file()),
-        FsType::IsDir => StatResult::Bool(sb.is_dir()),
         FsType::IsLink => StatResult::Bool(sb.is_link()),
         FsType::Perms => StatResult::Int(sb.mode),
         FsType::Inode => StatResult::Int(sb.ino),
