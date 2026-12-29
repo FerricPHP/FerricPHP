@@ -341,6 +341,22 @@ pub type RequestInputFn =
     fn(&mut Vm, RequestInput, &[u8], &mut php_runtime::ZArray) -> Option<VmResult<()>>;
 
 thread_local! {
+    /// [`ModuleBuilder::on_module_shutdown`].
+    static MODULE_SHUTDOWN_HOOKS: std::cell::RefCell<Vec<fn()>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `zend_shutdown()`, once this thread has served its last request: runs
+/// what the extensions registered to give up what outlives requests
+/// (`EG(persistent_list)`). A thread's end is too late for it, because
+/// thread-locals are destroyed in an order of their own.
+pub fn module_shutdown() {
+    for hook in MODULE_SHUTDOWN_HOOKS.take().into_iter().rev() {
+        hook();
+    }
+}
+
+thread_local! {
     static REQUEST_INPUT_HOOK: std::cell::Cell<Option<RequestInputFn>> =
         const { std::cell::Cell::new(None) };
 }
@@ -1169,6 +1185,17 @@ impl<'a> ModuleBuilder<'a> {
     /// (`post_deactivate_func`): no code of the request runs after it.
     pub fn on_post_deactivate(&mut self, f: fn(&mut Vm)) -> &mut Self {
         self.vm.post_deactivate_hooks.push(f);
+        self
+    }
+
+    /// Registers a callback for [`module_shutdown`].
+    pub fn on_module_shutdown(&mut self, f: fn()) -> &mut Self {
+        MODULE_SHUTDOWN_HOOKS.with_borrow_mut(|hooks| {
+            // (A thread that makes several VMs registers the modules again.)
+            if !hooks.iter().any(|&h| std::ptr::fn_addr_eq(h, f)) {
+                hooks.push(f);
+            }
+        });
         self
     }
 

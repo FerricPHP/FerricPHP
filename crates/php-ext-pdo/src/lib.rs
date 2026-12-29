@@ -52,6 +52,7 @@ impl Extension for Pdo {
         // A persistent connection's data goes into its database file at the
         // end of each request, as SQLite's rollback journal leaves it.
         m.on_request_shutdown(|_| php_sqlite::checkpoint_open_files());
+        m.on_module_shutdown(host::close_persistent);
         for &(name, v) in php_sqlite::constants::SQLITE3_GLOBAL_CONSTANTS {
             m.constant(name, Value::Int(v));
         }

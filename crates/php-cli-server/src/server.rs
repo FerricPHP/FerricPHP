@@ -221,6 +221,9 @@ impl Server {
                 }
             }
         }
+        if let Some(php) = self.php.take() {
+            php.end();
+        }
         0
     }
 
@@ -512,6 +515,7 @@ struct Job {
 struct PhpThread {
     jobs: mpsc::Sender<Job>,
     done: mpsc::Receiver<Outcome>,
+    thread: std::thread::JoinHandle<()>,
 }
 
 impl PhpThread {
@@ -522,7 +526,7 @@ impl PhpThread {
         let (dtx, drx) = mpsc::channel::<Outcome>();
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
         let config = config.clone();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("php-request".to_string())
             .stack_size(256 << 20)
             .spawn(move || {
@@ -568,13 +572,21 @@ impl PhpThread {
                         slot: slot.clone(),
                     };
                 }
+                php_vm::ext::module_shutdown();
             })
             .ok()?;
         ready_rx.recv().ok()?;
         Some(PhpThread {
             jobs: jtx,
             done: drx,
+            thread,
         })
+    }
+
+    /// Ends the thread, which waits for a request, and with it the modules.
+    fn end(self) {
+        drop(self.jobs);
+        let _ = self.thread.join();
     }
 }
 
