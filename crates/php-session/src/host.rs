@@ -151,6 +151,12 @@ pub trait SessionHost: RuntimeContext {
     /// `zend_end_try()` after a fatal error: the request goes on.
     fn bailout_caught(&mut self) {}
 
+    /// Runs the destructors of objects released since the last call, now
+    /// (`zval_ptr_dtor()`). `Err` is an exception one of them threw.
+    fn run_released_destructors(&mut self) -> RtResult<()> {
+        Ok(())
+    }
+
     /// `zend_get_callable_name()` (closures are named after their function,
     /// e.g. `{closure:/path/file.php:12}`). The default handles strings,
     /// `[object|class, method]` arrays and invokable objects.

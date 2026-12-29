@@ -332,3 +332,28 @@ Warning: PHP Request Shutdown: Failed to write session data using user defined s
 close, status 2
 
 exit status Some(255)
+== order
+first destroyed
+start
+open, status 2
+create_sid, status 2
+variable of before destroyed, status 2
+read, status 2
+replaced destroyed, status 2
+destroy, status 2
+close, status 2
+broken destroyed, status 1
+
+Warning: session_decode(): Failed to decode session object. Session has been destroyed in /main.php on line 80
+open, status 2
+create_sid, status 2
+read, status 2
+unset destroyed, status 2
+unset
+end
+shutdown function, status 2
+second destroyed
+write, status 2
+close, status 2
+
+exit status Some(0)

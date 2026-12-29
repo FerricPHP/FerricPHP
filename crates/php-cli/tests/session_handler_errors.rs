@@ -9,7 +9,7 @@ use std::fmt::Write;
 use std::path::Path;
 use std::process::Command;
 
-const CASES: [&str; 18] = [
+const CASES: [&str; 19] = [
     "end-write-type",
     "end-write-exit",
     "end-write-throw",
@@ -28,6 +28,7 @@ const CASES: [&str; 18] = [
     "regenerate-destroy-fatal",
     "function-destroy-throw",
     "function-destroy-fatal",
+    "order",
 ];
 
 #[test]
