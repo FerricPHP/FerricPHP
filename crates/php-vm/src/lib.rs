@@ -745,6 +745,8 @@ impl Vm {
         // runs) even when the script produced no output.
         crate::builtins::headers::send_headers(self);
         self.flush_stdout();
+        // `zend_deactivate()`, before anything else of the request goes.
+        object::free_native_states();
         self.end_usage = php_memlimit::real_usage();
         php_memlimit::request_end();
         // php_request_shutdown(): zend_unset_timeout(), so a long-running

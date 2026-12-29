@@ -1239,6 +1239,17 @@ impl StoreSlot {
         }
     }
 
+    /// Whether the slot's object has a cell for native state.
+    #[inline]
+    fn has_native_state(&self) -> bool {
+        const NATIVE: u32 = oflags::INLINE_NATIVE | oflags::TAIL_STATE | oflags::EXTRA;
+        self.upgrade().is_some_and(|o| {
+            // SAFETY: the store holds this VM's objects only.
+            let d = unsafe { data_unchecked(&o) };
+            d.flags.get() & NATIVE != 0
+        })
+    }
+
     /// The live object, as a further handle of it.
     #[inline]
     fn upgrade(&self) -> Option<Obj> {
@@ -1431,33 +1442,17 @@ pub(crate) fn free_object_storage() {
             slots.extend(s.iter_mut().map(Value::take_undef));
         }
         let dynamic = d.dynamic.try_borrow_mut().ok().and_then(|mut t| t.take());
-        let (mut internal, lazy) = match d.extra() {
-            Some(e) => (
-                e.internal.try_borrow_mut().ok().and_then(|mut t| t.take()),
-                e.lazy.try_borrow_mut().ok().and_then(|mut t| t.take()),
-            ),
-            None => (None, None),
-        };
-        if d.flags.get() & oflags::TAIL_STATE != 0 {
-            // The state in the block's own cell.
-            internal = d
-                .state_cell()
-                .and_then(|c| c.try_borrow_mut().ok().and_then(|mut t| t.take()));
-        }
-        if d.flags.get() & oflags::INLINE_NATIVE != 0 {
-            // SAFETY: `oflags::INLINE_NATIVE` guarantees `slots.first` holds `InlineNativeOps`.
-            unsafe {
-                let ops = &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>();
-                (ops.clear_shutdown)(d);
-            }
-        }
+        let lazy = d
+            .extra()
+            .and_then(|e| e.lazy.try_borrow_mut().ok().and_then(|mut t| t.take()));
+        free_native_state(d);
         for v in slots.drain(..) {
             old.push(v);
         }
         if let Some(t) = dynamic {
             old.push(Value::Array(t));
         }
-        drop((internal, lazy));
+        drop(lazy);
     }
     old.finish();
     for r in &refs {
@@ -1469,6 +1464,53 @@ pub(crate) fn free_object_storage() {
     drop(live);
     // The references the releases above buffered.
     drop(php_runtime::ref_roots::take());
+}
+
+/// Releases the native state of `d` (`free_obj`), unless it is in use.
+fn free_native_state(d: &ObjectData) {
+    if d.flags.get() & oflags::INLINE_NATIVE != 0 {
+        // SAFETY: `oflags::INLINE_NATIVE` guarantees `slots.first` holds `InlineNativeOps`.
+        unsafe {
+            let ops = &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>();
+            (ops.clear_shutdown)(d);
+        }
+    }
+    if let Some(c) = d.state_cell() {
+        let state = c.try_borrow_mut().ok().and_then(|mut t| t.take());
+        drop(state);
+    }
+}
+
+/// `zend_objects_store_free_object_storage()` as php-src's fast shutdown
+/// runs it, once the destructors have run (or a fatal error skipped them)
+/// and the resources are closed: every object left with a `free_obj` of its
+/// own releases its native state, newest first, whatever still holds it. An
+/// archive is written, a connection closed, a lock given back, also for an
+/// object in a cycle and for one in the frame of a suspended generator or
+/// fiber. The tables, the functions and the objects themselves are still
+/// there: what a state refers to is valid while it goes.
+///
+/// A closure gives up its bound variables only. A frame of a generator or a
+/// fiber may be one of its calls, and runs the op array it owns (php-src
+/// frees no memory here).
+pub(crate) fn free_native_states() {
+    let mut i = store_len();
+    loop {
+        // (The store is not borrowed while a state is released: what is
+        // freed gives its handle back.)
+        let next = STORE.with(|s| {
+            let s = s.borrow();
+            let older = &s.objects[..i.min(s.objects.len())];
+            i = older.iter().rposition(StoreSlot::has_native_state)?;
+            older[i].upgrade()
+        });
+        let Some(o) = next else {
+            break;
+        };
+        if !crate::closure::release_bound_variables(&o) {
+            free_native_state(data(&o));
+        }
+    }
 }
 
 /// How many handles ahead [`empty_objects`] asks for the objects it is

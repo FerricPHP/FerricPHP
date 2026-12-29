@@ -1225,7 +1225,9 @@ fn gc_traverse(d: &FiberData, v: &mut crate::gc::GcVisitor<'_>) {
             }
         }
     }
-    if let Some((top, bottom)) = d.zend_frames() {
+    // (Not once the request is over: a generator that ran in the fiber may
+    // have gone with its frame, `object::free_native_states`.)
+    if let Some((top, bottom)) = d.zend_frames().filter(|_| object::destructors_enabled()) {
         // Its frames on C's ops (`zend_unfinished_execution_gc_ex` of each,
         // a running generator's included).
         // SAFETY: the suspended fiber's frames, alive on its VM stack until

@@ -312,3 +312,74 @@ fn repeat_starts_without_the_previous_runs_stream_factories() {
     );
     assert_eq!(String::from_utf8_lossy(&out.stderr), "");
 }
+
+/// Runs `code` as the script `name` with `args`; what it printed, without
+/// empty lines.
+fn run_script(name: &str, code: &str, options: &[&str], args: &[&str]) -> String {
+    let script = temp(name);
+    std::fs::write(&script, code).unwrap();
+    let out = php(&[options, &[script.to_str().unwrap()], args].concat());
+    std::fs::remove_file(&script).unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+    lines.join("\n")
+}
+
+/// `zend_objects_store_free_object_storage()`: the connections are closed
+/// (the last one of an SQLite database removes its log), the transaction is
+/// rolled back and the archive is written, though the objects are in cycles
+/// and in the frame of a suspended generator, whose `finally` doesn't run
+/// after a fatal error. What is expected is what PHP 8.5 does.
+#[test]
+fn objects_in_cycles_are_released_at_the_end_of_the_request() {
+    const CODE: &str = r#"<?php
+class K { public $me; public $held; }
+function cycle($o) { $k = new K; $k->me = $k; $k->held = $o; }
+[, $dir, $end] = $argv;
+if (is_dir("$dir/a")) { // the next request
+    $open = array_filter(scandir('/proc/self/fd'), fn($n) => str_starts_with((string) @readlink("/proc/self/fd/$n"), $dir));
+    echo 'left open: ', count($open), "\n";
+    exit(0);
+}
+mkdir("$dir/a");
+$db = new SQLite3("$dir/a/function"); // the function holds its connection
+$db->exec('pragma journal_mode = wal; create table t(a); insert into t values(1)');
+$db->createFunction('f', function () use ($db) { return 1; });
+$pdo = new PDO("sqlite:$dir/a/transaction");
+$pdo->exec('pragma journal_mode = wal');
+$pdo->exec('create table t(a)');
+$pdo->beginTransaction();
+$pdo->exec('insert into t values(1)');
+cycle($pdo);
+$zip = new ZipArchive;
+$zip->open("$dir/a/zip", ZipArchive::CREATE);
+$zip->addFromString('x', 'hello');
+$gen = (function () use ($zip) { yield 1; yield $zip; })();
+$gen->current();
+unset($db, $pdo, $zip);
+echo "$end\n";
+if ($end == 'fatal') eval('class K {}');
+"#;
+    for end in ["end", "fatal"] {
+        for options in [&[][..], &["--repeat", "2"]] {
+            let dir = temp(&format!("objects-{end}-{}", options.len()));
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.to_str().unwrap();
+            let out = run_script("objects.php", CODE, options, &[path, end]);
+            assert!(out.contains(end), "{out}");
+            assert_eq!(out.contains("Cannot redeclare class K"), end == "fatal");
+            assert_eq!(out.ends_with("left open: 0"), !options.is_empty(), "{out}");
+            let mut left: Vec<String> = std::fs::read_dir(dir.join("a"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            left.sort();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(
+                left,
+                ["function", "transaction", "zip"],
+                "{end} {options:?}"
+            );
+        }
+    }
+}
