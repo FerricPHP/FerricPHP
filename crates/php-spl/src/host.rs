@@ -192,6 +192,14 @@ pub trait SplHost: ArrayContext {
         self.std_properties(obj).len()
     }
 
+    /// How many handles of `a` the running method's own frame holds, beside
+    /// the ones in the arguments the method is given (php-src has only the
+    /// frame's).
+    fn frame_handles(&self, a: &ZArray) -> usize {
+        let _ = a;
+        0
+    }
+
     /// `zend_std_has_property(obj, name, ZEND_PROPERTY_EXISTS)`: whether a
     /// property `name` exists and is accessible from the calling scope.
     /// The default checks for a public (unmangled) key.
