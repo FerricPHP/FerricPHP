@@ -2235,6 +2235,24 @@ pub trait PhpObject: Any {
     }
 }
 
+/// The header type a family of payload types shares
+/// ([`Obj::new_in_family`]), and where it says that its object is a possible
+/// root already (`GC_INFO`). [`PhpObject::possible_root`] isn't called for a
+/// handle in an array while it does, so that the usual release of a shared
+/// object costs a test.
+///
+/// # Safety
+///
+/// There is a `Cell<u32>` in the type, `ROOT_MARK_AT` bytes from its start.
+pub unsafe trait ObjFamily: 'static {
+    /// The offset of the word whose top bit ([`ROOT_MARK`]) is set while the
+    /// object is a possible root.
+    const ROOT_MARK_AT: usize;
+}
+
+/// The bit of the word at [`ObjFamily::ROOT_MARK_AT`].
+pub const ROOT_MARK: u32 = 1 << 31;
+
 /// The block an [`Obj`] points to: a 16-byte header, then the object.
 /// `zend_object` likewise starts with its refcount, and points at what
 /// every object of its kind shares (`handlers`).
@@ -2268,6 +2286,10 @@ struct ObjMeta {
     release: unsafe fn(&Obj),
     /// The payload's [`PhpObject::possible_root`].
     possible_root: unsafe fn(&Obj),
+    /// The offset in the block of the family's word with the [`ROOT_MARK`];
+    /// that of the weak count, which never gets as large, for a payload
+    /// without one.
+    mark_at: u32,
 }
 
 /// The [`ObjMeta`] of the blocks holding a `T` that
@@ -2279,13 +2301,28 @@ impl<T: PhpObject, F: 'static> MetaOf<T, F> {
     // the nightly `rust-toolchain.toml` pins (it needs `become`), so the
     // declared `rust-version` is not one it can be built with.
     #[allow(clippy::incompatible_msrv)]
-    const META: ObjMeta = ObjMeta {
-        vtable: vtable_of::<T>(),
-        type_id: TypeId::of::<F>(),
-        size: size_of::<ObjBox<T>>(),
-        align: align_of::<ObjBox<T>>(),
-        release: T::release,
-        possible_root: T::possible_root,
+    const META: ObjMeta = Self::meta(NO_MARK_AT);
+
+    #[allow(clippy::incompatible_msrv)] // as said
+    const fn meta(mark_at: u32) -> ObjMeta {
+        ObjMeta {
+            vtable: vtable_of::<T>(),
+            type_id: TypeId::of::<F>(),
+            size: size_of::<ObjBox<T>>(),
+            align: align_of::<ObjBox<T>>(),
+            release: T::release,
+            possible_root: T::possible_root,
+            mark_at,
+        }
+    }
+}
+
+impl<T: PhpObject, F: ObjFamily> MetaOf<T, F> {
+    #[allow(clippy::cast_possible_truncation)] // checked: far below 4 GB
+    const IN_FAMILY: ObjMeta = {
+        let at = F::ROOT_MARK_AT;
+        assert!(at.is_multiple_of(4) && at + 4 <= size_of::<F>() && at < 1 << 16);
+        Self::meta((PAYLOAD_OFFSET + at) as u32)
     };
 }
 
@@ -2309,7 +2346,12 @@ const EMPTY_META: ObjMeta = ObjMeta {
     align: align_of::<ObjHead>(),
     release: Obj::release_by_steps,
     possible_root: |_| {},
+    mark_at: NO_MARK_AT,
 };
+
+/// [`ObjMeta::mark_at`] of a payload without such a word.
+#[allow(clippy::cast_possible_truncation)] // 4
+const NO_MARK_AT: u32 = std::mem::offset_of!(ObjHead, weak) as u32;
 
 /// The offset of an object of type `T` inside its block: 16 for every type
 /// aligned to 16 bytes or less.
@@ -2378,7 +2420,7 @@ impl Obj {
     ///
     /// `T` is `repr(C)` and starts with an `F`.
     #[must_use]
-    pub unsafe fn new_in_family<T: PhpObject, F: 'static>(value: T) -> Obj {
+    pub unsafe fn new_in_family<T: PhpObject, F: ObjFamily>(value: T) -> Obj {
         // SAFETY: the caller's; the closure writes the whole value.
         unsafe { Obj::new_in_family_with::<T, F>(|p| p.as_ptr().write(value)) }
     }
@@ -2391,7 +2433,7 @@ impl Obj {
     /// `T` is `repr(C)` and starts with an `F`, and `init` initialises the
     /// whole value (it must not unwind before it has).
     #[must_use]
-    pub unsafe fn new_in_family_with<T: PhpObject, F: 'static>(
+    pub unsafe fn new_in_family_with<T: PhpObject, F: ObjFamily>(
         init: impl FnOnce(NonNull<T>),
     ) -> Obj {
         assert!(
@@ -2408,7 +2450,7 @@ impl Obj {
             }
             (&raw mut (*p).strong).write(Cell::new(1));
             (&raw mut (*p).weak).write(Cell::new(1));
-            (&raw mut (*p).meta).write(&MetaOf::<T, F>::META);
+            (&raw mut (*p).meta).write(&MetaOf::<T, F>::IN_FAMILY);
             let value = &raw mut (*p).value;
             init(NonNull::new_unchecked(value));
             Obj(NonNull::new_unchecked(p.cast()))
@@ -2707,6 +2749,28 @@ impl Clone for Obj {
 }
 
 impl Obj {
+    /// Whether the object says that it is a possible root already
+    /// ([`ObjFamily`]).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a test in the loops that destroy arrays
+    #[allow(clippy::cast_ptr_alignment)] // checked where the offset is made
+    pub(crate) fn is_noted_root(&self) -> bool {
+        let meta = self.head().meta;
+        // SAFETY: the block's `ObjMeta` is its payload type's: the word is a
+        // `Cell<u32>` in the header of the live payload (`ObjFamily`), or the
+        // block's weak count.
+        let word = unsafe {
+            (*self
+                .0
+                .as_ptr()
+                .cast::<u8>()
+                .add(meta.mark_at as usize)
+                .cast::<Cell<u32>>())
+            .get()
+        };
+        word & ROOT_MARK != 0
+    }
+
     /// [`PhpObject::possible_root`]: the object is a possible root of a cycle
     /// from now on.
     #[inline]

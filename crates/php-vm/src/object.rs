@@ -79,7 +79,7 @@ pub mod oflags {
     /// test of `gc_check_possible_root`, without borrowing the
     /// collector's state). [`GC_BUFFERED`] stays the sticky hint the free
     /// of the object reads.
-    pub const GC_ROOTED: u32 = 1 << 9;
+    pub const GC_ROOTED: u32 = php_runtime::ROOT_MARK;
     /// The object has lazy-object state (`ObjectData::lazy` is `Some`), or
     /// it is being set or cleared: what [`super::ObjectData::not_lazy`]
     /// tests, as a flag (set before the state is stored, cleared once it
@@ -169,6 +169,11 @@ pub struct ObjectData {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<ObjectData>() == 48);
+
+// SAFETY: `flags` is a `Cell<u32>` at that offset.
+unsafe impl php_runtime::ObjFamily for ObjectData {
+    const ROOT_MARK_AT: usize = std::mem::offset_of!(ObjectData, flags);
+}
 
 impl Drop for ObjectData {
     #[inline]

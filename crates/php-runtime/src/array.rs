@@ -853,47 +853,186 @@ const fn no_data() -> NonNull<u8> {
     }
 }
 
-/// `zend_array_dup_value` for the 16 bytes at `p`, copied from a table
-/// of `source`: a reference with no other holder is copied as its value
-/// (unless it holds `source` itself), anything else gets one more count.
+/// `type_flags` in the word a value's type is read with (`Z_TYPE_INFO`):
+/// not 0 if the value holds a counted block.
+const COUNTED_INFO: u32 = 0xff << 8;
+
+/// A value's `u1`: its type in the low byte, `type_flags` in the next.
 ///
 /// # Safety
+/// `p` is an initialised element slot.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one load
+#[allow(clippy::cast_ptr_alignment)] // a value is 8-aligned
+unsafe fn type_info(p: *const u8) -> u32 {
+    // SAFETY: inside the value.
+    unsafe { p.add(crate::value::TYPE_OFFSET).cast::<u32>().read() }
+}
+
+/// The type in the word [`type_info`] reads (`Z_TYPE`).
+#[inline(always)]
+#[allow(clippy::inline_always)] // the low byte of a word
+#[allow(clippy::cast_possible_truncation)] // meant: the byte
+const fn type_of(info: u32) -> u8 {
+    info as u8
+}
+
+/// How many elements the loops over a whole table look at in one go.
+const GROUP: usize = 4;
+
+/// Whether one of the [`GROUP`] elements from `p` on, `STEP` bytes each,
+/// holds a counted block: one test for all of them.
 ///
-/// `p` holds a bitwise copy of a live `Value` or `Option<Value>` of the
-/// table at `source`, whose count is not raised yet.
-#[cold]
-#[inline(never)]
-unsafe fn dup_value_ref(p: *mut u8, source: *const HashTable) -> bool {
-    // SAFETY: `p` holds a `Kind::Reference` copied from `source`.
+/// # Safety
+/// `p` is the first of as many initialised element slots.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the test in front of a loop's body
+unsafe fn any_counted<const STEP: usize>(p: *const u8) -> bool {
+    // SAFETY: the caller's.
     unsafe {
-        if let Kind::Reference(r) = (*p.cast::<Value>()).kind() {
-            if r.refcount() == 1 {
-                let inner = &*r.as_ptr();
-                if !matches!(inner.kind(), Kind::Array(a) if std::ptr::eq(a.table(), source)) {
-                    b_set_val(p.cast::<Bucket>(), inner.clone());
-                    return true;
-                }
-            }
-        }
-        false
+        let infos = type_info(p)
+            | type_info(p.add(STEP))
+            | type_info(p.add(2 * STEP))
+            | type_info(p.add(3 * STEP));
+        infos & COUNTED_INFO != 0
     }
 }
 
-#[inline(always)]
-unsafe fn dup_value(p: *mut u8, source: *const HashTable) {
-    // SAFETY: the caller's; a lone reference's copy is replaced without a
-    // drop (it took no count), by a copy of its value, which takes one.
+/// `zend_array_dup_value` of a reference whose bits were copied to `to`: one
+/// more handle of it, or, when no one but the copied array (`source`) holds
+/// it, its value, unless that is the copied array itself.
+///
+/// # Safety
+/// `rc` is the block of a live reference; `to` holds a bitwise copy of its
+/// value whose count is not raised yet.
+#[inline(never)]
+#[allow(clippy::cast_ptr_alignment)] // counted blocks and values are 8-aligned
+unsafe fn dup_ref(to: *mut u8, rc: *mut u32, source: *const HashTable) {
+    // SAFETY: the caller's. The value's first 12 bytes are the word and
+    // `u1`; `u2` stays (a bucket's chain link is there).
     unsafe {
-        // Single `u32` load of `type_info` (type byte at +0, type_flags at +1).
-        let ti = p.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
-        if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) == 0 {
+        let count = *rc;
+        if count != 1 {
+            *rc = count.wrapping_add(1);
             return;
         }
-        if unexpected((ti as u8) == ty::REFERENCE) && dup_value_ref(p, source) {
+        let held = (*(&raw const rc).cast::<crate::PhpRef>())
+            .as_ptr()
+            .cast::<u8>()
+            .cast_const();
+        let info = type_info(held);
+        if type_of(info) == ty::ARRAY && ptr::eq((*held.cast::<ZArray>()).table(), source) {
+            *rc = 2;
             return;
         }
-        let rc = p.cast::<*mut u32>().read();
-        *rc = (*rc).wrapping_add(1);
+        ptr::copy_nonoverlapping(held, to, 8);
+        to.add(crate::value::TYPE_OFFSET).cast::<u32>().write(info);
+        if info & COUNTED_INFO != 0 {
+            let counted = held.cast::<*mut u32>().read();
+            *counted = (*counted).wrapping_add(1);
+        }
+    }
+}
+
+/// `zend_array_dup_value` for the element at `s` of the table `source`,
+/// whose bits were copied to `to`: what it holds gets one more count; a
+/// reference with no other holder is copied as its value.
+///
+/// # Safety
+///
+/// `s` is an initialised element slot, and `to` holds a bitwise copy of it.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the body of the loops over a table
+#[allow(clippy::cast_ptr_alignment)] // counted blocks and values are 8-aligned
+unsafe fn dup_count(s: *const u8, to: *mut u8, source: *const HashTable) {
+    // SAFETY: the caller's. (Read from the source: the copy's bytes were
+    // written in larger pieces, which a load of a smaller one waits for.)
+    unsafe {
+        let info = type_info(s);
+        if info & COUNTED_INFO != 0 {
+            let rc = s.cast::<*mut u32>().read();
+            if unexpected(type_of(info) == ty::REFERENCE) {
+                dup_ref(to, rc, source);
+            } else {
+                *rc = (*rc).wrapping_add(1);
+            }
+        }
+    }
+}
+
+/// [`dup_count`] of a value already copied to `p` alone.
+///
+/// # Safety
+///
+/// `p` holds a bitwise copy of an element of `source`.
+#[inline(always)]
+#[allow(clippy::inline_always)] // as `dup_count`
+unsafe fn dup_value(p: *mut u8, source: *const HashTable) {
+    // SAFETY: the caller's.
+    unsafe { dup_count(p, p, source) }
+}
+
+/// Raises the counts of what the `n` elements from `src` on hold (`STEP`
+/// bytes each: a list's or a hash's), whose bits were copied to `dst`, and
+/// with `KEYS` those of their string keys.
+///
+/// # Safety
+///
+/// `src` holds `n` initialised elements of `source`, `dst` a bitwise copy.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the loops of `dup_into`
+#[allow(clippy::cast_ptr_alignment)] // a bucket is 8-aligned
+unsafe fn dup_counts<const STEP: usize, const KEYS: bool>(
+    src: *const u8,
+    dst: *mut u8,
+    n: usize,
+    source: *const HashTable,
+) {
+    // SAFETY: the caller's; every element below `n` is visited once.
+    unsafe {
+        let key = |s: *const u8| {
+            if KEYS {
+                key_addref_of(*b_key(s.cast_mut().cast()));
+            }
+        };
+        let mut i = 0;
+        while i + GROUP <= n {
+            let (s, to) = (src.add(i * STEP), dst.add(i * STEP));
+            if any_counted::<STEP>(s) {
+                dup_count(s, to, source);
+                dup_count(s.add(STEP), to.add(STEP), source);
+                dup_count(s.add(2 * STEP), to.add(2 * STEP), source);
+                dup_count(s.add(3 * STEP), to.add(3 * STEP), source);
+            }
+            key(s);
+            key(s.add(STEP));
+            key(s.add(2 * STEP));
+            key(s.add(3 * STEP));
+            i += GROUP;
+        }
+        while i < n {
+            let s = src.add(i * STEP);
+            dup_count(s, dst.add(i * STEP), source);
+            key(s);
+            i += 1;
+        }
+    }
+}
+
+/// `zend_array_dup_packed_elements`: the `n` elements of a list from `src` on
+/// copied to `dst` in one block, then their counts raised.
+///
+/// # Safety
+///
+/// `src` holds `n` initialised slots of `source`; `dst` has room for them and
+/// lies elsewhere.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a block copy and a loop
+unsafe fn dup_packed_elements(src: *const u8, dst: *mut u8, n: usize, source: *const HashTable) {
+    // SAFETY: the caller's.
+    unsafe {
+        ptr::copy_nonoverlapping(src, dst, n * 16);
+        dup_counts::<16, false>(src, dst, n, source);
     }
 }
 
@@ -923,65 +1062,17 @@ unsafe fn dup_merge_val(vp: *const Value) -> Value {
     }
 }
 
-/// Copies `n` packed elements (16 bytes each) from `src` to `dst` in one
-/// pass while raising refcounts (`zend_array_dup_packed_elements`).
+/// Raises the count of the string the key of a bucket holds, if there is one
+/// and it is counted.
+///
+/// # Safety
+/// `word` is the key of an initialised bucket.
 #[inline(always)]
-unsafe fn dup_packed_elements(src: *const u8, dst: *mut u8, n: usize, source: *const HashTable) {
-    // SAFETY: `src` holds `n` initialised 16-byte slots; `dst` is non-overlapping.
-    unsafe {
-        ptr::copy_nonoverlapping(src, dst, n * 16);
-        let end = src.add(n * 16);
-        let mut s = src;
-        while s != end {
-            if *s.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
-                if unexpected(*s.add(crate::value::TYPE_OFFSET) == ty::REFERENCE)
-                    && dup_value_ref(dst.add(s as usize - src as usize), source)
-                {
-                    // Unwrapped lone reference already copied its target.
-                } else {
-                    let rc = s.cast::<*mut u32>().read();
-                    *rc = (*rc).wrapping_add(1);
-                }
-            }
-            s = s.add(16);
-        }
-    }
-}
-
-/// Raises refcounts on `n` already-copied hash buckets in `dst`, reading
-/// type tags, refcount pointers, and key words from `src` to avoid
-/// store-to-load forwarding stalls right after `memcpy`.
-#[inline(always)]
-unsafe fn dup_hash_counts<const STR_KEYS: bool>(
-    src: *const u8,
-    dst: *mut u8,
-    n: usize,
-    source: *const HashTable,
-) {
-    // SAFETY: the caller copied `n` initialised 32-byte buckets from `src` to `dst`.
-    unsafe {
-        let end = src.add(n * 32);
-        let mut s = src;
-        while s != end {
-            if *s.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
-                if unexpected(*s.add(crate::value::TYPE_OFFSET) == ty::REFERENCE)
-                    && dup_value_ref(dst.add(s as usize - src as usize), source)
-                {
-                    // Unwrapped lone reference already copied its target into `dst`.
-                } else {
-                    let rc = s.cast::<*mut u32>().read();
-                    *rc = (*rc).wrapping_add(1);
-                }
-            }
-            if STR_KEYS {
-                let kw = s.add(24).cast::<u64>().read();
-                if (kw & 3) == 0 && kw != 0 {
-                    let rc = kw as usize as *mut u32;
-                    *rc = (*rc).wrapping_add(1);
-                }
-            }
-            s = s.add(32);
-        }
+#[allow(clippy::inline_always)] // two tests in the loops over a table
+unsafe fn key_addref_of(word: usize) {
+    if word != 0 {
+        // SAFETY: the caller's.
+        unsafe { key_addref(word as u64) }
     }
 }
 
@@ -3707,15 +3798,7 @@ impl HashTable {
                     let s = src.add((n - 1 - i) * 16);
                     let d = dst.add(i * 16);
                     ptr::copy_nonoverlapping(s, d, 16);
-                    let ti = s.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
-                    if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
-                        if unexpected((ti as u8) == ty::REFERENCE) && dup_value_ref(d, self) {
-                            // Unwrapped lone reference already copied its target.
-                        } else {
-                            let rc = s.cast::<*mut u32>().read();
-                            *rc = (*rc).wrapping_add(1);
-                        }
-                    }
+                    dup_count(s, d, self);
                 }
             }
             t.used = n as u32;
@@ -6640,22 +6723,11 @@ impl HashTable {
                     let mut p = self.data.as_ptr();
                     let end = p.add(self.used as usize * 16);
                     while p != end {
-                        let ti = p.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
-                        if (ti as u8) != ty::UNDEF {
+                        let info = type_info(p);
+                        if type_of(info) != ty::UNDEF {
                             ptr::copy_nonoverlapping(p, dst, 16);
-                            if !self_leaf
-                                && ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0
-                            {
-                                all_leaf = false;
-                                if unexpected((ti as u8) == ty::REFERENCE)
-                                    && dup_value_ref(dst, self)
-                                {
-                                    // Unwrapped lone reference already copied its target.
-                                } else {
-                                    let rc = p.cast::<*mut u32>().read();
-                                    *rc = (*rc).wrapping_add(1);
-                                }
-                            }
+                            all_leaf &= info & COUNTED_INFO == 0;
+                            dup_count(p, dst, self);
                             dst = dst.add(16);
                         }
                         p = p.add(16);
@@ -6673,37 +6745,18 @@ impl HashTable {
                 } else if no_holes {
                     while b != end {
                         ptr::copy_nonoverlapping(b, dst, 16);
-                        let ti = b.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
-                        if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
-                            all_leaf = false;
-                            if unexpected((ti as u8) == ty::REFERENCE) && dup_value_ref(dst, self) {
-                                // Unwrapped lone reference already copied its target.
-                            } else {
-                                let rc = b.cast::<*mut u32>().read();
-                                *rc = (*rc).wrapping_add(1);
-                            }
-                        }
+                        all_leaf &= type_info(b) & COUNTED_INFO == 0;
+                        dup_count(b, dst, self);
                         b = b.add(32);
                         dst = dst.add(16);
                     }
                 } else {
                     while b != end {
-                        let ti = b.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
-                        if (ti as u8) != ty::UNDEF {
+                        let info = type_info(b);
+                        if type_of(info) != ty::UNDEF {
                             ptr::copy_nonoverlapping(b, dst, 16);
-                            if !self_leaf
-                                && ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0
-                            {
-                                all_leaf = false;
-                                if unexpected((ti as u8) == ty::REFERENCE)
-                                    && dup_value_ref(dst, self)
-                                {
-                                    // Unwrapped lone reference already copied its target.
-                                } else {
-                                    let rc = b.cast::<*mut u32>().read();
-                                    *rc = (*rc).wrapping_add(1);
-                                }
-                            }
+                            all_leaf &= info & COUNTED_INFO == 0;
+                            dup_count(b, dst, self);
                             dst = dst.add(16);
                         }
                         b = b.add(32);
@@ -7772,7 +7825,7 @@ impl HashTable {
                         cap: self.cap,
                         used: self.used,
                         count: self.count,
-                        pos: self.pos,
+                        pos: self.pos_in_copy(),
                         flags,
                         next_free: self.next_free,
                     });
@@ -7795,7 +7848,7 @@ impl HashTable {
                         cap: next_check_cap(self.used, real_cap),
                         used: self.used,
                         count: self.count,
-                        pos: self.pos,
+                        pos: self.pos_in_copy(),
                         flags,
                         next_free: self.next_free,
                     });
@@ -7818,7 +7871,7 @@ impl HashTable {
                     cap: self.cap,
                     used: self.used,
                     count: self.count,
-                    pos: self.pos,
+                    pos: self.pos_in_copy(),
                     flags,
                     next_free: self.next_free,
                 });
@@ -7842,16 +7895,16 @@ impl HashTable {
                     cap: next_check_cap(self.used, real_cap),
                     used: self.used,
                     count: self.count,
-                    pos: self.pos,
+                    pos: self.pos_in_copy(),
                     flags,
                     next_free: self.next_free,
                 });
                 let n = self.used as usize;
                 ptr::copy_nonoverlapping(src.sub(heads), p, heads + n * 32);
                 if self.flags & STATIC_KEYS != 0 {
-                    dup_hash_counts::<false>(src, dst, n, source);
+                    dup_counts::<32, false>(src, dst, n, source);
                 } else {
-                    dup_hash_counts::<true>(src, dst, n, source);
+                    dup_counts::<32, true>(src, dst, n, source);
                 }
                 if unexpected(self.flags & INDEX_RESET != 0) {
                     // The heads copied are all empty: the copy's are linked.
@@ -7860,6 +7913,18 @@ impl HashTable {
             } else {
                 self.dup_into_holes(t, flags);
             }
+        }
+    }
+
+    /// Where the internal pointer stands in a copy (`zend_array_dup`): on
+    /// the same element, or on the first one when it was past the end.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a compare
+    fn pos_in_copy(&self) -> u32 {
+        if self.pos < self.used {
+            self.pos
+        } else {
+            0
         }
     }
 
@@ -7880,16 +7945,16 @@ impl HashTable {
                     cap: 1,
                     used: self.used,
                     count: self.count,
-                    pos: self.pos,
+                    pos: self.pos_in_copy(),
                     flags,
                     next_free: self.next_free,
                 });
                 let n = self.used as usize;
                 ptr::copy_nonoverlapping(src, dst, n * 32);
                 if self.flags & STATIC_KEYS != 0 {
-                    dup_hash_counts::<false>(src, dst, n, self);
+                    dup_counts::<32, false>(src, dst, n, self);
                 } else {
-                    dup_hash_counts::<true>(src, dst, n, self);
+                    dup_counts::<32, true>(src, dst, n, self);
                 }
                 if unexpected(self.flags & INDEX_RESET != 0) {
                     (*t).keyed_rechain();
@@ -7908,14 +7973,15 @@ impl HashTable {
                     cap: 1,
                     used: 0,
                     count: 0,
-                    pos: self.pos,
+                    pos: self.pos_in_copy(),
                     flags,
                     next_free: self.next_free,
                 });
                 let t = &mut *t;
                 let mut to = 0u32;
+                let pos = self.pos_in_copy();
                 for from in 0..self.used {
-                    if self.pos == from {
+                    if pos == from {
                         t.pos = to;
                     }
                     let b = self.bucket(from);
@@ -7930,9 +7996,6 @@ impl HashTable {
                         key_addref(kw as u64);
                     }
                     to += 1;
-                }
-                if self.pos >= self.used {
-                    t.pos = to;
                 }
                 t.used = to;
                 t.count = to;
@@ -7955,32 +8018,34 @@ impl HashTable {
                 cap: next_check_cap(self.count, real_cap),
                 used: 0,
                 count: 0,
-                pos: self.pos,
+                pos: self.pos_in_copy(),
                 flags,
                 next_free: self.next_free,
             });
             let t = &mut *t;
             let mut to = 0u32;
-            for from in 0..self.used {
-                if self.pos == from {
-                    t.pos = to;
+            let (mut from, mut at) = (self.bucket(0), t.bucket(0));
+            // The elements before the internal pointer, then the others: it
+            // stands where the second part begins.
+            for part_end in [self.bucket(self.pos_in_copy()), self.bucket(self.used)] {
+                t.pos = to;
+                while from != part_end {
+                    if type_of(type_info(from.cast())) != ty::UNDEF {
+                        ptr::copy_nonoverlapping(from, at, 1);
+                        dup_count(from.cast(), at.cast(), self);
+                        key_addref_of(*b_key(from));
+                        // On its chain at once: the heads are empty at first.
+                        let head = t.head(Self::full_hash(from));
+                        *b_next(at) = *head;
+                        *head = to;
+                        to += 1;
+                        at = at.add(1);
+                    }
+                    from = from.add(1);
                 }
-                let b = self.bucket(from);
-                if (*b).val.is_undef() {
-                    continue;
-                }
-                let d = t.bucket(to);
-                ptr::copy_nonoverlapping(b, d, 1);
-                dup_value(d.cast(), self);
-                if *b_key(d) != 0 {
-                    key_addref(*b_key(d) as u64);
-                }
-                to += 1;
             }
             t.used = to;
             t.count = to;
-            t.pos = t.pos.min(to);
-            t.rechain();
         }
     }
 }
@@ -9070,9 +9135,11 @@ impl Drop for ZArray {
 /// out of line, so the recursion is a call per nested array, as
 /// `rc_dtor_func` → `zend_array_destroy` is).
 pub trait ElementRelease {
-    /// Whether releasing a shared (`refcount > 1`) nested array should buffer
-    /// it as a possible cyclic GC root (`gc_check_possible_root`).
-    const BUFFER_ARRAY_ROOTS: bool = false;
+    /// Whether what others still hold becomes a possible root
+    /// (`gc_check_possible_root`). What can't become one, because it is one
+    /// already or no cycle goes through it, is then told apart in the
+    /// destroy loop, without a call of a hook.
+    const NOTES_ROOTS: bool = false;
     /// Optional hook called when visiting a counted array element (no-op in
     /// production implementations; used by tests to observe traversal order).
     #[inline(always)]
@@ -9111,7 +9178,7 @@ pub trait ElementRelease {
 pub struct EngineRelease;
 
 impl ElementRelease for EngineRelease {
-    const BUFFER_ARRAY_ROOTS: bool = true;
+    const NOTES_ROOTS: bool = true;
 
     #[inline(always)]
     #[allow(clippy::inline_always)] // the body of the destroy loop
@@ -9179,53 +9246,94 @@ impl ZArray {
 }
 
 /// `i_zval_ptr_dtor` of the element slot at `slot` (a `zval`; a hole is
-/// `IS_UNDEF`) of a table being destroyed, in place. `Z_REFCOUNTED` is the
-/// one test (the `type_flags` byte, offset 9); nothing else is done for the
-/// rest. A string or resource is `GC_DELREF`'d here (`rc_dtor_func` out of
-/// line at zero; neither is collectable); an array, object or reference
-/// goes to `H`, inline, with its handle word (offset 0).
-///
-/// Releases the value in `slot`, following C's `i_zval_ptr_dtor`
-/// (`Zend/zend_variables.h`): one refcounted bit test, one refcount
-/// decrement, and out-of-line slow paths for last-handle destruction or
-/// collectable root buffering so the destroy loops stay compact in L1i.
+/// `IS_UNDEF`) of a table being destroyed, in place: one test of the type
+/// flags, and for a counted value its `GC_DELREF`. The last handle goes to
+/// [`release_slot_last`]; one of an array, object or reference that others
+/// hold to the hook `H`, unless it can't become a possible root.
 ///
 /// # Safety
 ///
 /// `slot` is an initialised element slot, not used again.
 #[inline(always)]
+#[allow(clippy::inline_always)] // the body of the destroy loops
+#[allow(clippy::cast_ptr_alignment)] // counted blocks and values are 8-aligned
 unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
     // SAFETY: the caller's. Every refcounted handle's heap block starts with
     // its 32-bit refcount at offset 0.
     unsafe {
-        let flags = *slot.add(crate::value::TYPE_FLAGS_OFFSET);
-        if flags != 0 {
+        let info = type_info(slot);
+        if info & COUNTED_INFO != 0 {
             let rc = slot.cast::<*mut u32>().read();
             let n = (*rc).wrapping_sub(1);
             *rc = n;
+            let t = type_of(info);
             if n == 0 {
-                let t = *slot.add(crate::value::TYPE_OFFSET);
-                if t == ty::STRING {
-                    crate::string::free_block(rc.cast());
-                } else if t == ty::ARRAY {
-                    H::on_array_visit();
-                    free_array_with::<H>(NonNull::new_unchecked(rc.cast::<ArrBox>()));
-                } else {
-                    release_slot_last_other::<H>(slot, rc);
+                release_slot_last::<H>(slot, rc, info);
+            } else if t == ty::ARRAY {
+                H::on_array_visit();
+                if H::NOTES_ROOTS && unexpected(*rc.add(1) & !WATCHED == 0) {
+                    release_slot_shared_array(NonNull::new_unchecked(rc.cast()));
                 }
-            } else if flags & crate::value::IS_TYPE_COLLECTABLE != 0 {
-                if *slot.add(crate::value::TYPE_OFFSET) == ty::ARRAY {
-                    H::on_array_visit();
-                    if H::BUFFER_ARRAY_ROOTS {
-                        let arr = rc.cast::<ArrBox>();
-                        if (*arr).table.count != 0 && unexpected((*arr).gc.get() & !WATCHED == 0) {
-                            release_slot_shared_array(NonNull::new_unchecked(arr));
-                        }
-                    }
-                } else {
-                    release_slot_shared_other::<H>(slot);
-                }
+            } else if t > ty::ARRAY && !(H::NOTES_ROOTS && no_new_root(rc, t)) {
+                release_slot_shared_other::<H>(slot);
             }
+        }
+    }
+}
+
+// A string is told from what can become a possible root by one compare.
+const _: () = assert!(ty::STRING < ty::ARRAY && ty::ARRAY < ty::OBJECT);
+const _: () = assert!(ty::ARRAY < ty::REFERENCE && ty::ARRAY < ty::RESOURCE);
+
+/// Whether the shared object, reference or resource (`t`) with the block
+/// `rc` can't become a possible root by a handle that goes: it is one, or a
+/// resource, or a reference to what no cycle goes through
+/// (`Z_COLLECTABLE`).
+///
+/// # Safety
+///
+/// `rc` is the block of a live value of the type `t`.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a few instructions of the destroy loops
+#[allow(clippy::cast_ptr_alignment)] // a block's address, 8-aligned
+unsafe fn no_new_root(rc: *mut u32, t: u8) -> bool {
+    // SAFETY: a handle is its block's address; the caller's block is alive,
+    // and the handle made here is only looked through.
+    unsafe {
+        let handle = &raw const rc;
+        if t == ty::OBJECT {
+            (*handle.cast::<crate::Obj>()).is_noted_root()
+        } else if t == ty::REFERENCE {
+            let r = &*handle.cast::<crate::PhpRef>();
+            r.gc_mark() != 0
+                || type_info(r.as_ptr().cast()) & u32::from(crate::value::IS_TYPE_COLLECTABLE) << 8
+                    == 0
+        } else {
+            true
+        }
+    }
+}
+
+/// `rc_dtor_func` of an element whose last handle went: a string's or an
+/// array's block is freed, the rest goes to [`release_slot_last_other`].
+///
+/// # Safety
+///
+/// `slot` holds a counted value with the block `rc` and the type word
+/// `info`; its count has just become 0.
+#[inline(never)]
+#[allow(clippy::cast_ptr_alignment)] // a block's address, 8-aligned
+unsafe fn release_slot_last<H: ElementRelease>(slot: *mut u8, rc: *mut u32, info: u32) {
+    // SAFETY: the caller's.
+    unsafe {
+        let t = type_of(info);
+        if t == ty::STRING {
+            crate::string::free_block(rc.cast());
+        } else if t == ty::ARRAY {
+            H::on_array_visit();
+            free_array_with::<H>(NonNull::new_unchecked(rc.cast::<ArrBox>()));
+        } else {
+            release_slot_last_other::<H>(slot, rc);
         }
     }
 }
@@ -9235,7 +9343,10 @@ unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
 #[inline(never)]
 unsafe fn release_slot_shared_array(ptr: NonNull<ArrBox>) {
     let a = std::mem::ManuallyDrop::new(ZArray(ptr));
-    crate::ref_roots::array_released(&a);
+    // (An empty one holds nothing a cycle could go through.)
+    if !a.is_empty() {
+        crate::ref_roots::array_released(&a);
+    }
 }
 
 /// Out-of-line `gc_possible_root` for a shared object or reference element.
@@ -9273,23 +9384,86 @@ unsafe fn release_slot_last_other<H: ElementRelease>(slot: *mut u8, rc: *mut u32
     }
 }
 
-/// Asks for the block of the element three after the one at `at`, which
-/// [`free_array_with`] is about to release: it reads each block's count,
-/// and most blocks left the caches since they were written. Only a counted
-/// element asks: what follows a number is mostly numbers.
+/// The number of elements up to which their blocks are not asked for ahead
+/// of their release: they fit in the second-level cache, and the processor
+/// has as many loads from there under way by itself.
+const FAR: usize = 4096;
+
+/// Releases the elements from `at` to `end`, `STEP` bytes each (a list's
+/// or a hash's), and with `KEYS` their string keys: [`GROUP`] of them at a
+/// time, passed by with one test when none holds a counted block.
+///
+/// In a table of more than [`FAR`] elements, a group that holds some asks for
+/// the blocks of its later elements before it releases the first: a release
+/// reads the block's count, and most blocks left the caches since they were
+/// written.
 ///
 /// # Safety
-/// `at` is an element of a table whose elements end at `end`, `step` bytes
-/// each.
+/// The elements of a table being destroyed: initialised, not used again.
 #[inline(always)]
-#[allow(clippy::inline_always)] // a few instructions of the release loop
+#[allow(clippy::inline_always)] // the loops of `free_array_with`
 #[allow(clippy::cast_ptr_alignment)] // counted blocks and values are 8-aligned
-unsafe fn ask_ahead(at: *mut u8, end: *mut u8, step: usize) {
-    let next = at.wrapping_add(3 * step);
-    if next < end {
-        // SAFETY: an initialised element. (Its first word is an address or
-        // a number: asking for a line that isn't there does nothing.)
-        unsafe { crate::hint::prefetch(next.cast::<*const u8>().read()) };
+unsafe fn release_slots<H: ElementRelease, const STEP: usize, const KEYS: bool>(
+    mut at: *mut u8,
+    end: *mut u8,
+) {
+    // SAFETY: the caller's; each element is released once. (An element's
+    // first word is an address or a number: asking for a line that isn't
+    // there does nothing.)
+    unsafe {
+        let far = (end as usize) - (at as usize) > FAR * STEP;
+        while (end as usize) - (at as usize) >= GROUP * STEP {
+            let slot = |i: usize| at.add(i * STEP);
+            if any_counted::<STEP>(at) {
+                if far {
+                    crate::hint::prefetch(slot(1).cast::<*const u8>().read());
+                    crate::hint::prefetch(slot(2).cast::<*const u8>().read());
+                    crate::hint::prefetch(slot(3).cast::<*const u8>().read());
+                }
+                release_slot::<H>(at);
+                release_slot::<H>(slot(1));
+                release_slot::<H>(slot(2));
+                release_slot::<H>(slot(3));
+            }
+            if KEYS {
+                release_key(at);
+                release_key(slot(1));
+                release_key(slot(2));
+                release_key(slot(3));
+            }
+            at = at.add(GROUP * STEP);
+        }
+        while at != end {
+            release_slot::<H>(at);
+            if KEYS {
+                release_key(at);
+            }
+            at = at.add(STEP);
+        }
+    }
+}
+
+/// `zend_string_release` of the key of the bucket at `at`, if it has one
+/// that is counted.
+///
+/// # Safety
+/// An initialised bucket of a table being destroyed, its key not used again.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a few instructions of the destroy loop
+#[allow(clippy::cast_ptr_alignment)] // a bucket is 8-aligned
+#[allow(clippy::verbose_bit_mask)] // the two low bits: a string without a count
+unsafe fn release_key(at: *mut u8) {
+    // SAFETY: a counted string's block starts with its count.
+    unsafe {
+        let word = *b_key(at.cast());
+        if word & 3 == 0 && word != 0 {
+            let rc = word as *mut u32;
+            let n = (*rc).wrapping_sub(1);
+            *rc = n;
+            if unexpected(n == 0) {
+                crate::string::free_block(rc.cast());
+            }
+        }
     }
 }
 
@@ -9347,35 +9521,15 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
                 (data.sub(real_cap as usize * 4), hash_layout(real_cap), 32)
             };
             if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
-                let mut at = data;
                 let end = data.add(t.used as usize * step);
-                if t.flags & (PACKED | STATIC_KEYS) != 0 {
-                    // `arPacked` (zvals only), or
+                if t.flags & PACKED != 0 {
+                    // `arPacked` (zvals only).
+                    release_slots::<H, 16, false>(data, end);
+                } else if t.flags & STATIC_KEYS != 0 {
                     // `HT_HAS_STATIC_KEYS_ONLY`: no key is released.
-                    while at != end {
-                        if *at.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
-                            ask_ahead(at, end, step);
-                            release_slot::<H>(at);
-                        }
-                        at = at.add(step);
-                    }
+                    release_slots::<H, 32, false>(data, end);
                 } else {
-                    while at != end {
-                        if *at.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
-                            ask_ahead(at, end, step);
-                            release_slot::<H>(at);
-                        }
-                        let kw = *b_key(at.cast());
-                        if kw != 0 && (kw & 3) == 0 {
-                            let rc = kw as *mut u32;
-                            let c = (*rc).wrapping_sub(1);
-                            *rc = c;
-                            if unexpected(c == 0) {
-                                crate::string::free_block(rc.cast());
-                            }
-                        }
-                        at = at.add(32);
-                    }
+                    release_slots::<H, 32, true>(data, end);
                 }
             }
             alloc::dealloc(block, layout);
@@ -10044,6 +10198,58 @@ mod tests {
         unsafe fn possible_root(o: &crate::Obj) {
             ROOTS.with(|s| s.borrow_mut().push(o.handle()));
         }
+    }
+
+    /// An object that says itself that it is a possible root.
+    struct Marked {
+        _other: u64,
+        mark: Cell<u32>,
+    }
+
+    // SAFETY: `mark` is a `Cell<u32>` at that offset.
+    unsafe impl crate::ObjFamily for Marked {
+        const ROOT_MARK_AT: usize = std::mem::offset_of!(Marked, mark);
+    }
+
+    impl crate::PhpObject for Marked {
+        fn handle(&self) -> u32 {
+            8
+        }
+        fn class_name(&self) -> ZStr {
+            ZStr::from("Marked")
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        unsafe fn possible_root(o: &crate::Obj) {
+            ROOTS.with(|s| s.borrow_mut().push(o.handle()));
+        }
+    }
+
+    /// An object that is a possible root already isn't offered again, and
+    /// only the bits it names say so.
+    #[test]
+    fn a_marked_object_is_not_offered_again() {
+        let roots = || ROOTS.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        let marked = Marked {
+            _other: u64::MAX,
+            mark: Cell::new(!crate::ROOT_MARK),
+        };
+        // SAFETY: a type is its own header.
+        let o = unsafe { crate::Obj::new_in_family::<Marked, Marked>(marked) };
+        let held = || ZArray::from_values([Value::Object(o.clone())]);
+        drop(held());
+        assert_eq!(roots(), [8]);
+        o.downcast_ref::<Marked>()
+            .unwrap()
+            .mark
+            .set(crate::ROOT_MARK);
+        drop(held());
+        assert_eq!(roots(), [0_u32; 0]);
+        o.downcast_ref::<Marked>().unwrap().mark.set(0);
+        drop(held());
+        assert_eq!(roots(), [8]);
+        assert_eq!(o.refcount(), 1);
     }
 
     /// What an array or a reference held and others hold too is offered to
@@ -11494,6 +11700,138 @@ mod tests {
         assert_eq!(b.get_str("key").and_then(Value::as_int), Some(3));
         assert!(a.get_str("key").is_some_and(Value::is_reference));
         assert_eq!(s.refcount(), 3);
+    }
+
+    /// The loops look at four elements at a time: a counted one is seen at
+    /// every place in a group and after the last whole one, whatever it is,
+    /// by the copy and by the release, in a list and in a hash.
+    #[test]
+    #[allow(clippy::cast_possible_wrap)] // ten at most
+    fn dup_and_destroy_reach_every_element() {
+        let long = counted("a string that needs a block");
+        let list = ZArray::from_values([Value::Str(long.clone())]);
+        let shared = crate::PhpRef::new(Value::Int(5));
+        let object = crate::Obj::new(LastNoted(77));
+        let key = |i: usize| counted(&format!("a key that needs a block, {i}"));
+        let kinds: [(Value, &dyn Fn() -> u32); 4] = [
+            (Value::Str(long.clone()), &|| long.refcount()),
+            (Value::Array(list.clone()), &|| list.refcount()),
+            (Value::Reference(shared.clone()), &|| shared.refcount()),
+            (Value::Object(object.clone()), &|| object.refcount()),
+        ];
+        for n in 1..=10usize {
+            for at in 0..n {
+                for (value, count) in &kinds {
+                    for form in 0..3 {
+                        let keys: Vec<_> = (0..n).map(key).collect();
+                        let mut t = HashTable::new();
+                        for (i, k) in keys.iter().enumerate() {
+                            let v = if i == at {
+                                value.clone()
+                            } else {
+                                Value::Int(i as i64)
+                            };
+                            match form {
+                                0 => drop(t.push(v)),
+                                1 => drop(t.insert(-1 - i as i64, v)),
+                                _ => drop(t.insert(k.clone(), v)),
+                            }
+                        }
+                        let a = ZArray::from_table(t);
+                        assert_eq!(a.is_packed(), form == 0);
+                        let before = count();
+                        let b = separated(&a);
+                        assert_same_shape(&a, &b);
+                        assert_eq!(count(), before + 1, "copy: {at} of {n}, form {form}");
+                        let held = if form == 2 { 3 } else { 1 };
+                        assert!(keys.iter().all(|k| k.refcount() == held));
+                        drop(b);
+                        assert_eq!(count(), before, "release: {at} of {n}, form {form}");
+                        drop(a);
+                        assert_eq!(count(), before - 1);
+                        assert!(keys.iter().all(|k| k.refcount() == 1));
+                    }
+                }
+            }
+        }
+    }
+
+    /// A reference only the copied array holds becomes its value in the
+    /// copy, at every place; one that holds the copied array itself stays.
+    #[test]
+    #[allow(clippy::cast_possible_wrap)] // ten at most
+    fn dup_copies_lone_references_at_every_place() {
+        let s = counted("referenced");
+        for n in 1..=9usize {
+            for at in 0..n {
+                for text in [true, false] {
+                    let held = if text {
+                        Value::Str(s.clone())
+                    } else {
+                        Value::Int(-1)
+                    };
+                    let mut t = HashTable::new();
+                    for i in 0..n {
+                        let v = if i == at {
+                            Value::Reference(crate::PhpRef::new(held.clone()))
+                        } else {
+                            Value::Int(i as i64)
+                        };
+                        let _ = t.push(v);
+                    }
+                    drop(held);
+                    let a = ZArray::from_table(t);
+                    let before = s.refcount();
+                    let b = separated(&a);
+                    assert_eq!(s.refcount(), before + u32::from(text));
+                    for (i, v) in b.values().enumerate() {
+                        match (i == at, text) {
+                            (true, true) => assert_eq!(v.as_str(), Some(&s)),
+                            (true, false) => assert_eq!(v.as_int(), Some(-1)),
+                            _ => assert_eq!(v.as_int(), Some(i as i64)),
+                        }
+                    }
+                    assert!(a.get_int(at as i64).is_some_and(Value::is_reference));
+                    drop(b);
+                    drop(a);
+                    assert_eq!(s.refcount(), 1);
+                }
+            }
+        }
+    }
+
+    /// A hash with holes is copied without them: the keys are found, and
+    /// the internal pointer stands on the element it stood on, on the next
+    /// one when that is gone, and on the first when it was past the end.
+    #[test]
+    fn dup_packs_holes_out_under_the_internal_pointer() {
+        let name = |i: u32| counted(&format!("name {i} of an element"));
+        for holes in 0u32..64 {
+            for pos in 0..=6u32 {
+                let mut t = HashTable::new();
+                for i in 0..6 {
+                    t.insert(name(i), Value::Int(i64::from(i)));
+                }
+                for i in (0..6).filter(|i| holes >> i & 1 != 0) {
+                    let _ = t.remove(&ArrayKey::from(name(i)));
+                }
+                t.pos = pos;
+                let live: Vec<u32> = (0..6).filter(|i| holes >> i & 1 == 0).collect();
+                let a = ZArray::from_table(t);
+                let b = separated(&a);
+                assert_eq!(b.len(), live.len());
+                assert!(b.is_without_holes());
+                for i in 0..6 {
+                    let found = b.get(&ArrayKey::from(name(i))).and_then(Value::as_int);
+                    assert_eq!(found, live.contains(&i).then_some(i64::from(i)));
+                }
+                if !live.is_empty() && a.used != a.count {
+                    let from = if pos < a.used { pos } else { 0 };
+                    let before = live.iter().filter(|&&i| i < from).count();
+                    assert_eq!(b.pos as usize, before, "holes {holes:06b}, pointer {pos}");
+                }
+            }
+        }
     }
 
     #[test]

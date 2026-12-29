@@ -1,0 +1,33 @@
+list with holes: 1=>1, 2=>2, 5=>5, 6=>6, 7=>7, 8=>8, 9=>9, 10=>10, 12=>"new"
+  the original: 1=>1, 2=>2, 5=>5, 6=>6, 7=>7, 8=>8, 9=>9, 10=>10
+hash with holes: name 1 of an element=>"written", name 2 of an element=>"value 2 of an element", name 3 of an element=>3, name 6 of an element=>6, name 7 of an element=>"value 7 of an element", name 8 of an element=>"value 8 of an element", name 9 of an element=>9, 7=>"seven", -3=>"negative", 8=>"new"
+  the original: name 1 of an element=>"value 1 of an element", name 2 of an element=>"value 2 of an element", name 3 of an element=>3, name 6 of an element=>6, name 7 of an element=>"value 7 of an element", name 8 of an element=>"value 8 of an element", name 9 of an element=>9, 7=>"seven", -3=>"negative"
+written value 2 of an element 3 6 9 gone
+emptied: 6=>"new"
+[1,1] [2,2] ["name 1 of an element","name 1 of an element"] ["name 2 of an element","name 2 of an element"] [0,0] [1,1] ["a","a"] ["b","b"] 
+[2,2] [5,5] ["name 2 of an element","name 2 of an element"] ["name 3 of an element","name 3 of an element"] [1,1] [2,2] ["b","b"] [null,"a"] 
+[8,8] [9,9] ["name 8 of an element","name 8 of an element"] ["name 9 of an element","name 9 of an element"] [null,0] [null,0] [null,"a"] [null,"a"] 
+[10,10] [null,1] [7,7] [-3,-3] [null,0] [null,0] [null,"a"] [null,"a"] 
+[null,1] [null,1] [null,"name 1 of an element"] [null,"name 1 of an element"] [null,0] [null,0] [null,"a"] [null,"a"] 
+list: 0 1 2 3 4 more | {"0":"1!","1":"2!","2":"3!","3":"4!","4":"5!","more":"0!"} | ["1!","2!",3,4,5,6]
+hash: a b c d more | {"a":"1!","b":"2!","c":"3!","d":"4!","more":"0!"} | {"a":"1!","b":"2!","c":3,"d":4,"e":5}
+holes: k1 k5 k6 k7 k8 k9 more | {"k1":"1!","k5":"5!","k6":"6!","k7":"7!","k8":"8!","k9":"9!","more":"0!"} | {"k1":"1!","k5":"5!","k6":6,"k7":7,"k8":8,"k9":9,"k10":10}
+[1,2,"both",4,5,6] ["copy","copy","both",4,5,6] both
+1 1 4
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  &array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    *RECURSION*
+  }
+}
+1 text text text text text text text text {"inner":[1,2]}
+3 text text text text text text text text {"inner":[1,2]}
+4 text text text text text text text text {"inner":[1,2]}
+5 text text text text text text text text {"inner":[1,2]}
+8 text text text text text text text text {"inner":[1,2]}
+9 text text text text text text text text {"inner":[1,2]}
