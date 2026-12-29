@@ -76,3 +76,14 @@ fn callbacks_of_array_functions() {
 fn raw_values_of_hooked_properties() {
     check("raw_value.php", include_str!("builtin_edges/raw_value.out"));
 }
+
+/// The deprecated forms of a callable (`['B', 'parent::m']`): once as the
+/// function takes its arguments, also when the callback is never called, and
+/// not at all when it doesn't resolve.
+#[test]
+fn relative_callbacks() {
+    check(
+        "relative_callbacks.php",
+        include_str!("builtin_edges/relative_callbacks.out"),
+    );
+}

@@ -386,51 +386,7 @@ fn is_callable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             _ => false,
         }
     } else {
-        let is_relative_array = match v.kind() {
-            Kind::Array(x) if x.len() == 2 => {
-                let target = x.get(&ArrayKey::Int(0)).map(Value::deref);
-                let method = x.get(&ArrayKey::Int(1)).map(Value::deref);
-                match (
-                    target.as_ref().map(Value::kind),
-                    method.as_ref().map(Value::kind),
-                ) {
-                    (Some(Kind::Object(o)), Some(Kind::Str(m))) => {
-                        let cname = object::class_of(o).name.clone();
-                        Some((cname, m.clone()))
-                    }
-                    (Some(Kind::Str(cname)), Some(Kind::Str(m))) => {
-                        Some((cname.clone(), m.clone()))
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-
-        if let Some((target_name, method_name)) = is_relative_array {
-            let m_bytes = method_name.as_bytes();
-            let is_relative = if let Some(p) = m_bytes.windows(2).position(|w| w == b"::") {
-                let scope = &m_bytes[..p];
-                scope.eq_ignore_ascii_case(b"parent")
-                    || scope.eq_ignore_ascii_case(b"self")
-                    || scope.eq_ignore_ascii_case(b"static")
-            } else {
-                false
-            };
-
-            if is_relative {
-                vm.deprecated(&format!(
-                    "Callables of the form [\"{}\", \"{}\"] are deprecated",
-                    target_name.to_string_lossy(),
-                    method_name.to_string_lossy()
-                ))?;
-                vm.zend_is_callable(&v, true)?.is_ok()
-            } else {
-                vm.zend_is_callable(&v, false)?.is_ok()
-            }
-        } else {
-            vm.zend_is_callable(&v, false)?.is_ok()
-        }
+        vm.zend_is_callable(&v, false)?.is_ok()
     };
     if a.has(2) {
         let name = vm.callable_name(&v);

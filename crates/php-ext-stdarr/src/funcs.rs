@@ -387,7 +387,7 @@ macro_rules! usort_fn {
             let cb = a.at(1);
             check_callable(vm, a, 2, true, false, &cb)?;
             let arr = by_ref(a, 0);
-            let mut cb = callback(cb);
+            let mut cb = callback(vm, cb)?;
             let r = $f(vm, &arr, &mut cb);
             rt(vm, r)?;
             Ok(Value::Bool(true))
@@ -600,7 +600,7 @@ macro_rules! ucb_fn {
     ($name:ident, $f:path) => {
         pub fn $name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             let (arrays, mut cbs) = split_callbacks(vm, a, 1)?;
-            let mut cb = callback(cbs.remove(0));
+            let mut cb = callback(vm, cbs.remove(0))?;
             let r = $f(vm, &arrays, &mut cb);
             Ok(Value::Array(rt(vm, r)?))
         }
@@ -619,8 +619,9 @@ macro_rules! uucb_fn {
     ($name:ident, $f:path) => {
         pub fn $name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             let (arrays, mut cbs) = split_callbacks(vm, a, 2)?;
-            let mut key_cb = callback(cbs.remove(1));
-            let mut data_cb = callback(cbs.remove(0));
+            let key_cb = cbs.remove(1);
+            let mut data_cb = callback(vm, cbs.remove(0))?;
+            let mut key_cb = callback(vm, key_cb)?;
             let r = $f(vm, &arrays, &mut data_cb, &mut key_cb);
             Ok(Value::Array(rt(vm, r)?))
         }
@@ -656,7 +657,7 @@ fn walk(vm: &mut Vm, a: &Args, recursive: bool) -> VmResult<Value> {
         let v = arr.get();
         stack::check_depth(vm, |cap| stack::nesting_depth(&v, cap))?;
     }
-    let mut cb = callback(cb);
+    let mut cb = callback(vm, cb)?;
     let ud = a.get(2);
     let r = if recursive {
         sa::callback::array_walk_recursive(vm, &arr, &mut cb, ud.as_ref())
@@ -677,7 +678,7 @@ pub fn array_map(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let r = if cbv.is_null() {
             sa::callback::array_map::<Vm>(vm, None, std::slice::from_ref(single))
         } else {
-            let mut cb = callback(cbv);
+            let mut cb = callback(vm, cbv)?;
             sa::callback::array_map(vm, Some(&mut cb), std::slice::from_ref(single))
         };
         return Ok(Value::Array(rt(vm, r)?));
@@ -699,7 +700,7 @@ pub fn array_map(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let r = if cbv.is_null() {
         sa::callback::array_map::<Vm>(vm, None, &arrays)
     } else {
-        let mut cb = callback(cbv);
+        let mut cb = callback(vm, cbv)?;
         sa::callback::array_map(vm, Some(&mut cb), &arrays)
     };
     Ok(Value::Array(rt(vm, r)?))
@@ -712,7 +713,7 @@ pub fn array_filter(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let r = if cbv.is_null() {
         sa::callback::array_filter::<Vm>(vm, &h, None, mode)
     } else {
-        let mut cb = callback(cbv);
+        let mut cb = callback(vm, cbv)?;
         sa::callback::array_filter(vm, &h, Some(&mut cb), mode)
     };
     Ok(Value::Array(rt(vm, r)?))
@@ -721,7 +722,7 @@ pub fn array_filter(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 pub fn array_reduce(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let h = a.array_ref(0);
     let cb = a.at(1);
-    let mut cb = callback(cb);
+    let mut cb = callback(vm, cb)?;
     let init = a.get(2);
     let r = sa::callback::array_reduce(vm, &h, &mut cb, init.as_ref());
     rt(vm, r)
@@ -732,7 +733,7 @@ macro_rules! find_fn {
         pub fn $name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             let h = a.array_ref(0);
             let cb = a.at(1);
-            let mut cb = callback(cb);
+            let mut cb = callback(vm, cb)?;
             let r = $f(vm, &h, &mut cb);
             Ok($wrap(rt(vm, r)?))
         }

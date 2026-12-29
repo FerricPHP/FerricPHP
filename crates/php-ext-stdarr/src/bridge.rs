@@ -24,11 +24,24 @@ pub fn rt<T>(vm: &mut Vm, r: RtResult<T>) -> VmResult<T> {
 /// accepts `self`/`parent`/`static` and raises their deprecations), other
 /// callables like [`Vm::call_value`]. A value that does not resolve is
 /// passed to [`Vm::call_value`] on every call, which reports it.
-pub fn callback(cb: Value) -> VmCallback {
-    VmCallback {
+///
+/// Resolved at the first call, but at once where that may raise a
+/// deprecation: C resolves every callback as it takes the arguments, one
+/// that is never called (`array_map(['C', 'parent::m'], [])`) too.
+///
+/// # Errors
+/// What a handler threw for the deprecation.
+pub fn callback(vm: &mut Vm, cb: Value) -> VmResult<VmCallback> {
+    let now = relative_method(&cb);
+    let mut callback = VmCallback {
         cb,
         state: CallbackState::Unresolved,
+    };
+    if now {
+        let resolved = callback.resolve(vm);
+        rt(vm, resolved)?;
     }
+    Ok(callback)
 }
 
 /// The callback [`callback`] returns.
@@ -133,6 +146,38 @@ fn needs_resolution(cb: &Value) -> bool {
     match cb.kind() {
         Kind::Str(s) => s.as_bytes().windows(2).any(|w| w == b"::"),
         Kind::Array(_) => true,
+        _ => false,
+    }
+}
+
+/// Whether a callable names a method by `self`, `parent` or `static`, or by
+/// a class within the method's name (`['C', 'parent::m']`): the forms whose
+/// resolution raises deprecations.
+fn relative_method(cb: &Value) -> bool {
+    let relative = |class: &[u8]| {
+        [&b"self"[..], b"parent", b"static"]
+            .iter()
+            .any(|k| class.eq_ignore_ascii_case(k))
+    };
+    let colon = |s: &[u8]| s.windows(2).position(|w| w == b"::");
+    match cb.kind() {
+        Kind::Str(s) => {
+            // (Every function's name comes here: one pass for a colon.)
+            let name = s.as_bytes();
+            let end = name.iter().position(|&c| c == b':');
+            end.is_some_and(|p| name[p..].starts_with(b"::") && relative(&name[..p]))
+        }
+        Kind::Array(a) => {
+            let is = |i, test: &dyn Fn(&[u8]) -> bool| match a
+                .get(&ArrayKey::Int(i))
+                .map(Value::deref)
+                .map(Value::into_owned)
+            {
+                Some(Owned::Str(s)) => test(s.as_bytes()),
+                _ => false,
+            };
+            is(0, &relative) || is(1, &|m| colon(m).is_some())
+        }
         _ => false,
     }
 }
