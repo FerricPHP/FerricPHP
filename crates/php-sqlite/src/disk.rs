@@ -1,102 +1,116 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 // The file formats (database header, freelist, pointer map, write-ahead log)
-// follow SQLite's `fileformat2.html`, which its authors dedicated to the
-// public domain.
+// follow SQLite's `fileformat2.html`, and what is looked at before a file is
+// read its src/pager.c (`sqlite3PagerSharedLock()`), which their authors
+// dedicated to the public domain.
 //! The files under the engine. The engine keeps every database in WAL mode
 //! and reads and writes its files through [`DiskIo`], which leaves on disk
-//! what `SQLite` leaves there:
+//! what `SQLite` leaves there, and shares the file with other processes as
+//! `SQLite` does:
 //!
+//! * The engine's log is in memory ([`LogFile`]). The write that ends a
+//!   transaction there puts it into the database file, with a rollback journal
+//!   ([`crate::journal`]) and the file locked ([`crate::locks`]). The file
+//!   has every committed page then, so what the engine itself writes to it
+//!   from its log is left out.
 //! * The header says WAL mode only when a connection asked for that mode; the
 //!   engine is shown 2 in bytes 18 and 19 all the same, so opening a database
 //!   does not write to it, whether the engine can use it or not.
-//! * The log is made when the first thing is written to it.
-//! * A file is synced only when it changed since its last sync. An emptied
-//!   log is not synced: what a crash could bring back of it is in the
-//!   database file, which was synced before. `PRAGMA synchronous = OFF` leaves
-//!   the syncs out here ([`FileState::leave_syncs`]), not in the engine.
-//! * A database with `auto_vacuum` on becomes an ordinary one before it is
-//!   first written to ([`PointerMap`]): the engine does not keep the pointer
-//!   map, and `SQLite` takes a file with a wrong one for damaged.
-//! * The rollback journal of a process that died while it wrote to the file is
-//!   rolled back first ([`roll_back`]), as `SQLite` does: the engine does not
-//!   look for one, and the next `SQLite` would put the old pages it holds
-//!   over what the engine wrote.
-//! * A file that is emptied while it is open, or has another one copied over
-//!   it, is read again from the next statement on ([`FileState::replaced`]).
-//! * A file that is empty when it is opened gets its first page with the first
-//!   write, unless another process was faster ([`FileState::made`]).
+//! * A database with `auto_vacuum` on becomes an ordinary one with the first
+//!   transaction ([`PointerMap`]): the engine does not keep the pointer map,
+//!   and `SQLite` takes a file with a wrong one for damaged.
+//! * The transactions of a database in WAL mode go into its log on disk, which
+//!   other programs use at the same time ([`crate::wal`]). The engine reads
+//!   the database file as if that log were in it. What it reads stays the same
+//!   for as long as the connection reads.
+//! * Every connection has an engine of its own ([`FileState::number`]): two in
+//!   one process keep out of each other's way as two processes do, and as in
+//!   `SQLite`. Only databases in memory that attach the same file share one,
+//!   as the engine finds that by its file, and all connections where the
+//!   system has no locks of open files ([`crate::locks::of_open_files`]): in
+//!   WebAssembly, on other systems than Linux, and on Linux before 3.15.
+//!   There a file that gets pages of another size has a new engine, to which
+//!   its connections come one by one ([`FileState::renewed`]).
+//! * The rollback journal of a process that died while it wrote to the file
+//!   is rolled back before the file is read ([`FileState::look`]).
+//! * A file that somebody else wrote to, that was emptied, or that has another
+//!   one copied over it, is read again from the next statement on.
 
-use crate::ffi::{match_log_mode, shared_wal_lock_kind, sibling};
-use std::borrow::Cow;
-use std::cell::Cell;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{Read, Seek, SeekFrom, Write};
+use crate::ffi::sibling;
+use crate::files::{read_all, read_some, write_at};
+use crate::journal::{self, Keep, Pages, Safety};
+use crate::locks::{wait, FileLock, Hold, LockError};
+use crate::wal::{Mode, SharedLog};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File as Disk;
+use std::io;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 use turso_core as tc;
 use turso_core::io::clock::{MonotonicInstant, WallClockInstant};
-use turso_core::io::{
-    Buffer, Clock, Completion, File, FileSyncType, OpenFlags, SharedWalLockKind,
-    SharedWalMappedRegion, IO,
-};
+use turso_core::io::{Buffer, Clock, Completion, File, FileId, FileSyncType, OpenFlags, IO};
 use turso_core::LimboError;
 
 /// The first 16 bytes of every database file.
 pub(crate) const DB_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
 thread_local! {
-    /// The address of the [`FileState`] whose files aren't synced now, or 0.
-    static UNSYNCED: Cell<usize> = const { Cell::new(0) };
+    static BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it is there, this thread is shown an empty database for any file: the
+/// engine reads the file when it opens it, also when it is locked.
+pub(crate) struct Blind(());
+
+impl Blind {
+    pub fn new() -> Self {
+        BLIND.set(true);
+        Blind(())
+    }
+}
+
+impl Drop for Blind {
+    fn drop(&mut self) {
+        BLIND.set(false);
+    }
+}
+
+thread_local! {
+    static ATTACHED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// While it is there, the engine finds the database of the file with this
+/// number ([`FileState::number`]) under whatever name it opens.
+pub(crate) struct Attached(());
+
+impl Attached {
+    pub fn new(number: Option<u64>) -> Self {
+        ATTACHED.set(number);
+        Attached(())
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        ATTACHED.set(None);
+    }
+}
+
+/// How the engine tells the database of the file with this number from all
+/// others. No device has this number.
+fn engine_id(number: u64) -> FileId {
+    FileId {
+        dev: u64::MAX,
+        ino: number,
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Why a file cannot be used now.
-#[derive(Debug)]
-#[allow(dead_code)] // see `mod wal`
-pub(crate) enum Refusal {
-    Lock(crate::locks::LockError),
-    /// A journal has to be rolled back, and the file cannot be written.
-    ReadOnly,
-    /// No journal can be made in its directory.
-    Directory,
-    /// The file was removed, or has another name now.
-    Moved,
-    /// Another file is there now, which the engine cannot go on with.
-    Other,
-    /// The file is no database.
-    NotADatabase,
-    /// The file has fewer pages than its header says.
-    Damaged,
-    /// What a database in WAL mode has beside it cannot be opened.
-    CannotOpen,
-    Engine(Box<LimboError>),
-}
-
-impl crate::locks::Busy for Refusal {
-    fn busy(&self) -> bool {
-        matches!(self, Refusal::Lock(crate::locks::LockError::Busy))
-    }
-}
-
-impl From<crate::locks::LockError> for Refusal {
-    fn from(e: crate::locks::LockError) -> Self {
-        Refusal::Lock(e)
-    }
-}
-
-impl From<std::io::Error> for Refusal {
-    fn from(e: std::io::Error) -> Self {
-        if e.raw_os_error() == Some(libc::ELOOP) {
-            // A link, which is not followed ([`journal::beside`]).
-            return Refusal::CannotOpen;
-        }
-        Refusal::Lock(crate::locks::LockError::Io(e))
-    }
 }
 
 /// The big-endian number at `at` (0 past the end).
@@ -117,13 +131,10 @@ fn version_of(header: &[u8]) -> [u8; 16] {
 /// The pointer map of an `auto_vacuum` database: the pages that say, for each
 /// other page, what it is and which page points to it. The engine is shown
 /// the same database without the setting, with these pages on the freelist,
-/// and [`FileState::convert`] makes the file that before the first write.
+/// and the first transaction makes the file that ([`FileState::commit`]).
 struct PointerMap {
     /// What `PRAGMA auto_vacuum` answers: 1 (full) or 2 (incremental).
     mode: u8,
-    page: usize,
-    /// The number of pages of the database.
-    count: u32,
     /// The map's pages.
     pages: Vec<u32>,
     /// What differs from the file, by offset.
@@ -172,8 +183,6 @@ impl PointerMap {
         }
         Some(PointerMap {
             mode: if number(header, 64) == 0 { 1 } else { 2 },
-            page: page as usize,
-            count,
             pages,
             changes,
         })
@@ -197,1013 +206,332 @@ impl PointerMap {
     }
 }
 
-/// `walChecksumBytes()` over big-endian words.
-fn checksum(mut sum: [u32; 2], bytes: &[u8]) -> [u32; 2] {
-    for pair in bytes.as_chunks::<8>().0 {
-        sum[0] = sum[0].wrapping_add(number(pair, 0)).wrapping_add(sum[1]);
-        sum[1] = sum[1].wrapping_add(number(pair, 4)).wrapping_add(sum[0]);
-    }
-    sum
+/// The size of the log's header, and of a frame's.
+const LOG_HEADER: u64 = 32;
+const FRAME_HEADER: usize = 24;
+
+/// How much of a log is kept in memory.
+const LOG_IN_MEMORY: u64 = 4 << 20;
+
+/// How much of a log stays when nobody reads. Then the engine keeps the pages
+/// it has in memory too.
+const LOG_KEPT: u64 = 1 << 18;
+
+/// So many pages of [`Known::newer`] are kept without a look at the log.
+const FEW_PAGES: usize = 256;
+
+/// The bytes of the engine's log: in memory, and those of a long transaction
+/// in a file that has no name any more.
+enum Bytes {
+    Memory(Vec<u8>),
+    File(Disk, u64),
 }
 
-/// A write-ahead log with one transaction: `pages` of a database that has
-/// `count` pages after it.
-fn log_of(pages: &[(u32, Vec<u8>)], page: usize, count: u32, salt: [u8; 8]) -> Vec<u8> {
-    let page = u32::try_from(page).unwrap_or(0);
-    let mut log = Vec::new();
-    // The magic number of big-endian checksums, and the format's version.
-    for word in [0x377f_0683, 3_007_000, page, 0] {
-        log.extend(u32::to_be_bytes(word));
-    }
-    log.extend(salt);
-    let mut sum = checksum([0, 0], &log);
-    log.extend(sum.map(u32::to_be_bytes).concat());
-    for (i, (number, image)) in pages.iter().enumerate() {
-        let commit = if i + 1 == pages.len() { count } else { 0 };
-        let head = [number.to_be_bytes(), commit.to_be_bytes()].concat();
-        sum = checksum(checksum(sum, &head), image);
-        log.extend(head);
-        log.extend(salt);
-        log.extend(sum.map(u32::to_be_bytes).concat());
-        log.extend(image);
-    }
-    log
-}
-
-/// Waits for `c`, which the platform's files complete at once.
-fn finished(c: &Completion) -> tc::Result<()> {
-    match c.get_error() {
-        Some(e) => Err(e.into()),
-        None if c.finished() => Ok(()),
-        None => Err(LimboError::InternalError("the file did not answer".into())),
+impl Default for Bytes {
+    fn default() -> Self {
+        Bytes::Memory(Vec::new())
     }
 }
 
-/// Up to `len` bytes of `file` from `pos` on.
-fn read_at(file: &dyn File, pos: u64, len: usize) -> tc::Result<Vec<u8>> {
-    let buffer = Arc::new(Buffer::new(vec![0; len]));
-    let got = Arc::new(Mutex::new(0));
-    let seen = Arc::clone(&got);
-    let c = Completion::new_read(Arc::clone(&buffer), move |r| {
-        if let Ok((_, n)) = r {
-            *lock(&seen) = usize::try_from(n).unwrap_or(0);
-        }
-        None
-    });
-    finished(&file.pread(pos, c)?)?;
-    let got = (*lock(&got)).min(len);
-    Ok(buffer.as_slice()[..got].to_vec())
-}
-
-fn write_at(file: &dyn File, pos: u64, bytes: Vec<u8>) -> tc::Result<()> {
-    let c = Completion::new_write(|_| {});
-    finished(&file.pwrite(pos, Arc::new(Buffer::new(bytes)), c)?)
-}
-
-fn sync_now(file: &dyn File) -> tc::Result<()> {
-    finished(&file.sync(Completion::new_sync(|_| {}), FileSyncType::Fsync)?)
-}
-
-/// The byte of a database file (`SHARED_FIRST`) that every process of `SQLite`
-/// locks to read it, and alone to write to it.
-const SHARED: u64 = 0x4000_0002;
-
-/// A lock on [`SHARED`], until it is dropped.
-struct Held<'a>(&'a dyn File);
-
-impl Drop for Held<'_> {
-    fn drop(&mut self) {
-        let _ = self
-            .0
-            .shared_wal_unlock_byte(SHARED, shared_wal_lock_kind());
-    }
-}
-
-thread_local! {
-    /// Set while the engine takes over the first page of another process.
-    static TAKING_OVER: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Runs `begin`, by which the engine puts the first page it made up into the
-/// file, without that page: the file has one from another process.
-pub(crate) fn taking_over<T>(begin: impl FnOnce() -> T) -> T {
-    struct Before(bool);
-    impl Drop for Before {
-        fn drop(&mut self) {
-            TAKING_OVER.set(self.0);
+impl Bytes {
+    fn len(&self) -> u64 {
+        match self {
+            Bytes::Memory(bytes) => bytes.len() as u64,
+            Bytes::File(_, len) => *len,
         }
     }
-    let _before = Before(TAKING_OVER.replace(true));
-    begin()
+
+    /// Reads into `to` from `pos` on; how much there was.
+    fn read(&self, pos: u64, to: &mut [u8]) -> io::Result<usize> {
+        let left = usize::try_from(self.len().saturating_sub(pos)).unwrap_or(usize::MAX);
+        let n = left.min(to.len());
+        if n > 0 {
+            match self {
+                Bytes::Memory(bytes) => {
+                    let pos = usize::try_from(pos).unwrap_or(usize::MAX);
+                    to[..n].copy_from_slice(&bytes[pos..pos + n]);
+                }
+                Bytes::File(file, _) => read_all(file, pos, &mut to[..n])?,
+            }
+        }
+        Ok(n)
+    }
+
+    fn write(&mut self, pos: u64, from: &[u8]) -> io::Result<()> {
+        let end = pos + from.len() as u64;
+        if matches!(self, Bytes::Memory(_)) && end > LOG_IN_MEMORY {
+            self.go_on_in(&std::env::temp_dir())?;
+        }
+        match self {
+            Bytes::Memory(bytes) => {
+                let (pos, end) = (
+                    usize::try_from(pos).unwrap_or(usize::MAX),
+                    usize::try_from(end).unwrap_or(usize::MAX),
+                );
+                if bytes.len() < end {
+                    bytes.resize(end, 0);
+                }
+                bytes[pos..end].copy_from_slice(from);
+            }
+            Bytes::File(file, len) => {
+                write_at(file, pos, from)?;
+                *len = end.max(*len);
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves them into a file in `dir`. When that fails, they stay where they
+    /// are.
+    fn go_on_in(&mut self, dir: &Path) -> io::Result<()> {
+        let file = nameless_file(dir)?;
+        let mut part = vec![0; 1 << 16];
+        let mut at = 0;
+        loop {
+            let n = self.read(at, &mut part)?;
+            if n == 0 {
+                break;
+            }
+            write_at(&file, at, &part[..n])?;
+            at += n as u64;
+        }
+        *self = Bytes::File(file, at);
+        Ok(())
+    }
+
+    fn cut(&mut self, len: u64) -> io::Result<()> {
+        if len == 0 {
+            *self = Bytes::default();
+        }
+        match self {
+            Bytes::Memory(bytes) => bytes.truncate(usize::try_from(len).unwrap_or(usize::MAX)),
+            Bytes::File(file, size) => {
+                file.set_len(len)?;
+                *size = len;
+            }
+        }
+        Ok(())
+    }
 }
 
-/// What is known of an open database file.
+/// A file in `dir` for this process alone, gone when it is closed.
+fn nameless_file(dir: &Path) -> io::Result<Disk> {
+    let mut options = Disk::options();
+    options.read(true).write(true).mode(0o600);
+    #[cfg(target_os = "linux")]
+    if let Ok(file) = options.clone().custom_flags(libc::O_TMPFILE).open(dir) {
+        return Ok(file);
+    }
+    // Not every file system can do that.
+    let name = crate::ffi::temp_database_path();
+    let path = dir.join(name.file_name().unwrap_or(name.as_os_str()));
+    let file = options.create_new(true).open(&path)?;
+    std::fs::remove_file(path)?;
+    Ok(file)
+}
+
+/// The files the transaction of one connection writes. The first of them is not
+/// written before all of them can be (`vdbeCommit()`).
+pub(crate) type Together = Arc<Mutex<Vec<Arc<FileState>>>>;
+
+/// How the connection that writes wants it.
+#[derive(Debug, Clone)]
+pub(crate) struct Writer {
+    /// How long it waits for readers (`PRAGMA busy_timeout`).
+    pub limit: Duration,
+    pub safety: Safety,
+    /// After how many frames the log is moved into the file
+    /// (`PRAGMA wal_autocheckpoint`).
+    pub long: u32,
+    pub with: Together,
+    /// How many of [`FileState::changes`] are its own.
+    pub own: Arc<AtomicU64>,
+}
+
+/// Why a file cannot be used now.
+#[derive(Debug)]
+pub(crate) enum Refusal {
+    Lock(LockError),
+    /// A journal has to be rolled back, and the file cannot be written.
+    ReadOnly,
+    /// No journal can be made in its directory.
+    Directory,
+    /// The file was removed, or has another name now.
+    Moved,
+    /// Another file is there now, which the engine cannot go on with.
+    Other,
+    /// The file is no database.
+    NotADatabase,
+    /// The file has fewer pages than its header says.
+    Damaged,
+    /// What a database in WAL mode has beside it cannot be opened.
+    CannotOpen,
+    Engine(Box<LimboError>),
+}
+
+impl crate::locks::Busy for Refusal {
+    fn busy(&self) -> bool {
+        matches!(self, Refusal::Lock(LockError::Busy))
+    }
+}
+
+impl From<LockError> for Refusal {
+    fn from(e: LockError) -> Self {
+        Refusal::Lock(e)
+    }
+}
+
+impl From<io::Error> for Refusal {
+    fn from(e: io::Error) -> Self {
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            // A link, which is not followed ([`journal::beside`]).
+            return Refusal::CannotOpen;
+        }
+        Refusal::Lock(LockError::Io(e))
+    }
+}
+
+/// A page of [`Known::newer`]. A long transaction has more of them than there
+/// is memory, and the log on disk has them.
+enum Newer {
+    Frame(u32),
+    /// One of the first few, or another one than the log has.
+    Image(Vec<u8>),
+}
+
+/// What is known of the database file.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
-pub(crate) struct FileState {
-    /// Set while the file was always empty as far as the engine knows: it made
-    /// up a first page then, which its first write is to put into the file.
-    new: AtomicBool,
-    /// The file's name, and whether this process has it for itself.
-    name: Mutex<(PathBuf, bool)>,
+struct Known {
     /// Whether it is in WAL mode, for its header.
-    wal: AtomicBool,
-    /// Whether the database file was written to since its change counter
-    /// went up.
-    written: AtomicBool,
-    /// The change counter [`Self::raise_counter`] wrote: the engine's first
-    /// page keeps the old one.
-    counter: Mutex<Option<u32>>,
-    /// Whether there is something to tidy up when it is closed.
-    touched: AtomicBool,
-    /// Whether a connection has had it open that may write to it: those that
-    /// may not leave it as it is.
-    writable: AtomicBool,
-    /// Whether this process made or wrote the log, as a connection that only
-    /// reads does by `BEGIN IMMEDIATE`: it goes with the last one then.
-    logged: AtomicBool,
+    wal: bool,
+    map: Option<PointerMap>,
+    /// What `PRAGMA auto_vacuum` answered before the setting went with the
+    /// first transaction: this connection goes on as if it were there.
+    had_mode: u8,
+    /// The header the engine last read or wrote.
+    header: Option<[u8; 100]>,
+    /// What [`version_of`] said of the file when this process last read or
+    /// wrote its header, and its schema cookie.
+    version: [u8; 16],
+    cookie: u32,
+    /// The lowest schema cookie the engine is shown.
+    least: u32,
+    /// Whether the engine is shown an empty database for an emptied file.
+    blank: bool,
+    /// The first page of a new database, which has no file yet.
+    first: Option<Vec<u8>>,
+    /// The log of a database in WAL mode, while this process has it open.
+    shared: Option<SharedLog>,
+    /// The state of the log the parent of this process had read.
+    of_parent: Option<crate::wal::Header>,
+    /// The pages the engine has written "to the file" from its log and that are
+    /// newer than what is read of a database in WAL mode.
+    newer: BTreeMap<u32, Newer>,
+    /// The engine's log, and how much of it is in the file.
+    log: Bytes,
+    applied: u64,
+    /// Whether the log still has pages of a file that was changed since.
+    stale: bool,
+    /// Goes up when the engine has to read the file again.
+    generation: u64,
+    /// How often anybody changed the file.
+    changes: u64,
+    writer: Option<Writer>,
+    /// Why the last transaction did not get into the file.
+    failed: Option<Refusal>,
+    /// Whether the transaction that is open has made its journal.
+    journal: bool,
+    /// Whether a statement of it has begun to write.
+    begun: bool,
+}
+
+impl Known {
+    /// Counts a change of the one that writes.
+    fn changed(&mut self) {
+        self.changes += 1;
+        if let Some(writer) = &self.writer {
+            writer.own.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Fills `to` with what [`Self::newer`] has at `pos` of the file.
+    fn read_newer(&self, pos: u64, to: &mut [u8]) -> io::Result<Option<usize>> {
+        let log = self.shared.as_ref().filter(|_| !self.newer.is_empty());
+        let Some((log, page)) = log.and_then(|log| Some((log, log.ahead()?))) else {
+            return Ok(None);
+        };
+        let number = u32::try_from(pos / page as u64 + 1).map_err(io::Error::other)?;
+        let from = usize::try_from(pos % page as u64).map_err(io::Error::other)?;
+        let n = to.len().min(page - from);
+        match self.newer.get(&number) {
+            None => return Ok(None),
+            Some(Newer::Frame(frame)) => log.read_frame(*frame, from, &mut to[..n])?,
+            Some(Newer::Image(image)) => to[..n].copy_from_slice(&image[from..from + n]),
+        }
+        Ok(Some(n))
+    }
+}
+
+/// An open database file.
+pub(crate) struct FileState {
+    path: PathBuf,
+    /// The file and its lock.
+    lock: Arc<FileLock>,
+    writable: bool,
+    /// Whether a connection has read it that may write to it, too.
+    tidies: AtomicBool,
+    /// Whether the file is this connection's alone, without a name for others.
+    private: bool,
+    /// The number of this use of the file, unless the engine knows it by the
+    /// file: it has one database for all that have the same.
+    number: Option<u64>,
+    /// Whether the connections of this process share it, and the engine.
+    shared: bool,
+    /// Set when another one has taken its place ([`Self::renewed`]).
+    over: AtomicBool,
+    /// Held while the first of this process to read finds out what others did
+    /// to the file.
+    gate: Mutex<()>,
     /// Set while the file still has the pointer map the engine is not shown.
     mapped: AtomicBool,
-    map: Mutex<Option<PointerMap>>,
-    /// The header the engine last read or wrote.
-    header: Mutex<Option<[u8; 100]>>,
-    /// What [`version_of`] said of the file when this process last read or
-    /// wrote its header.
-    version: Mutex<[u8; 16]>,
-    /// Whether the engine is shown an empty database for an emptied file.
-    blank: AtomicBool,
-    /// The lowest schema cookie the engine is shown.
-    cookie: AtomicU32,
-    /// Whether freed B-tree cells and freelist pages are overwritten with zeros.
-    secure_delete: AtomicBool,
-    /// The page size `VACUUM` is to give the file, or 0: the engine cannot
-    /// change it while the file is open ([`Exchange`]).
-    next_page_size: AtomicU32,
-    /// The database in such pages, if it can't be made when the file is closed.
-    next_image: Mutex<Option<NextImage>>,
-    /// Live database file handles across connections to this file.
-    db: Mutex<Vec<Weak<dyn File>>>,
-    /// Own descriptors of the file ([`data_of`]) across live connections.
-    data: Mutex<Vec<Weak<std::fs::File>>>,
-    /// Live log file handles across connections, and whether something was left
-    /// in the log after a commit.
-    log: Mutex<Vec<Weak<LogFile>>>,
-    log_left: AtomicBool,
-    /// How often somebody else's change was found: a connection that has seen
-    /// fewer has pages from before it.
-    changes: AtomicU32,
+    known: Mutex<Known>,
+    /// Whether the file was read: until then the engine is shown an empty one.
+    read: AtomicBool,
+    /// Whether there is a log to be read with the file (`Known::shared`).
+    logged: AtomicBool,
+    /// How many connections of this process have used the database in WAL mode:
+    /// `SQLite` does not leave the mode while there are others.
+    in_wal: AtomicUsize,
+    /// Whether the connection has the file for writing by another state
+    /// ([`Self::cover`]).
+    covered: AtomicBool,
+    /// How many of them read the file as it is ([`Self::count_loose`]).
+    loose: AtomicUsize,
+    /// Whether the engine tried to read the file without the lock.
+    unlocked: AtomicBool,
+    /// Whether something went wrong when the file was written: when nobody of
+    /// this process reads any more, it is read again as if somebody else had
+    /// changed it, whatever it has.
+    doubt: AtomicBool,
+    /// The error after which the file may have another state than the one that
+    /// is read, all of a transaction or part of it, or 0. Nobody reads on in it
+    /// then, nor writes, until all have let go of the file (`PAGER_ERROR`).
+    lost: AtomicI32,
+    /// `PRAGMA synchronous` as it is now ([`Self::set_sync`]).
+    sync: AtomicU8,
+    /// How many bytes at the end of a page the database does not use, by the
+    /// first page as the engine was last shown it.
+    reserved: AtomicU8,
+    /// `PRAGMA secure_delete`: what is deleted is overwritten with zeros in the
+    /// pages that are written, and (1) the pages that become free are, too.
+    secure_delete: AtomicU8,
 }
 
 impl std::fmt::Debug for FileState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FileState").finish_non_exhaustive()
     }
-}
-
-impl FileState {
-    pub fn new(wal: bool) -> Arc<Self> {
-        let state = FileState::default();
-        state.wal.store(wal, Ordering::Relaxed);
-        state.secure_delete.store(true, Ordering::Relaxed);
-        Arc::new(state)
-    }
-
-    /// Leaves out the syncs of the files of `state` on this thread from now on,
-    /// and of no others. Returns what [`Self::restore_syncs`] is given then.
-    pub fn leave_syncs(state: Option<&FileState>) -> usize {
-        UNSYNCED.replace(state.map_or(0, |s| std::ptr::from_ref(s) as usize))
-    }
-
-    pub fn restore_syncs(before: usize) {
-        UNSYNCED.set(before);
-    }
-
-    pub fn syncs(&self) -> bool {
-        UNSYNCED.get() != std::ptr::from_ref(self) as usize
-    }
-
-    pub fn set_secure_delete(&self, on: bool) {
-        self.secure_delete.store(on, Ordering::Relaxed);
-    }
-
-    pub fn secure_delete(&self) -> bool {
-        self.secure_delete.load(Ordering::Relaxed)
-    }
-
-    pub fn set_next_page_size(&self, size: u32, image: Option<NextImage>) {
-        self.next_page_size.store(size, Ordering::Relaxed);
-        *lock(&self.next_image) = image;
-    }
-
-    /// The database in pages of that size, if it was made in time and the
-    /// `file` still has what it had then.
-    pub fn next_image(&self, file: &[u8]) -> Option<Vec<u8>> {
-        let image = lock(&self.next_image).take()?;
-        (image.of == hash_of(file)).then_some(image.new)
-    }
-
-    pub fn next_page_size(&self) -> u32 {
-        self.next_page_size.load(Ordering::Relaxed)
-    }
-
-    pub fn is_wal(&self) -> bool {
-        self.wal.load(Ordering::Relaxed)
-    }
-
-    /// Notes the mode a `journal_mode` pragma set.
-    pub fn set_wal(&self, wal: bool) {
-        self.wal.store(wal, Ordering::Relaxed);
-        self.touch();
-    }
-
-    /// Notes that the file is to be left as `SQLite` leaves it.
-    pub fn touch(&self) {
-        self.touched.store(true, Ordering::Relaxed);
-    }
-
-    pub fn touched(&self) -> bool {
-        self.touched.load(Ordering::Relaxed)
-            && !self.new.load(Ordering::Relaxed)
-            && (self.may_write() || self.logged.load(Ordering::Relaxed))
-    }
-
-    /// Notes that a connection opens it that may write to it.
-    pub fn set_writable(&self) {
-        self.writable.store(true, Ordering::Relaxed);
-    }
-
-    pub fn may_write(&self) -> bool {
-        self.writable.load(Ordering::Relaxed)
-    }
-
-    pub fn written(&self) -> bool {
-        self.written.load(Ordering::Relaxed)
-    }
-
-    pub fn is_blank(&self) -> bool {
-        self.blank.load(Ordering::Relaxed)
-    }
-
-    /// Reads the current on-disk change counter (header bytes 24..28), or 0 if
-    /// unreadable. Used by `PRAGMA data_version` to detect cross-process writes.
-    pub fn change_counter(&self) -> u32 {
-        let Some(db) = self.file() else {
-            return 0;
-        };
-        read_at(&*db, 24, 4)
-            .ok()
-            .filter(|b| b.len() == 4)
-            .map_or(0, |b| number(&b, 0))
-    }
-
-    /// Updates our cached version snapshot from the current file header (used
-    /// after our own checkpoint so we don't mistake our own write for another
-    /// process replacing the file).
-    pub fn refresh_version(&self) {
-        let Some(db) = self.file() else {
-            return;
-        };
-        if let Ok(now) = read_at(&*db, 0, 100) {
-            *lock(&self.version) = version_of(&now);
-        }
-    }
-
-    /// What `PRAGMA auto_vacuum` answers.
-    pub fn auto_vacuum(&self) -> u8 {
-        lock(&self.map).as_ref().map_or(0, |m| m.mode)
-    }
-
-    /// Raises the change counter of the file (header offset 24) if it was
-    /// written to. A process that has the file open keeps the pages it read
-    /// unless the counter went up or there is a log: so it goes up before
-    /// the log is emptied.
-    fn raise_counter(&self) -> tc::Result<()> {
-        let (true, Some(db)) = (self.written(), self.file()) else {
-            return Ok(());
-        };
-        let header = read_at(&*db, 0, 100)?;
-        if header.len() < 100 || !header.starts_with(DB_MAGIC) {
-            return Ok(());
-        }
-        if version_of(&header) != *lock(&self.version) {
-            self.found_change();
-        }
-        let counter = number(&header, 24).wrapping_add(1);
-        write_at(&*db, 24, counter.to_be_bytes().to_vec())?;
-        *lock(&self.counter) = Some(counter);
-        lock(&self.version)[..4].copy_from_slice(&counter.to_be_bytes());
-        self.written.store(false, Ordering::Relaxed);
-        Ok(())
-    }
-
-    fn push_weak<T: ?Sized>(list: &Mutex<Vec<Weak<T>>>, item: &Arc<T>) {
-        let mut guard = lock(list);
-        guard.retain(|w| w.strong_count() > 0);
-        guard.push(Arc::downgrade(item));
-    }
-
-    fn live_weak<T: ?Sized>(list: &Mutex<Vec<Weak<T>>>) -> Option<Arc<T>> {
-        let mut guard = lock(list);
-        while let Some(weak) = guard.last() {
-            if let Some(arc) = weak.upgrade() {
-                return Some(arc);
-            }
-            guard.pop();
-        }
-        None
-    }
-
-    fn file(&self) -> Option<Arc<dyn File>> {
-        Self::live_weak(&self.db)
-    }
-
-    /// Whether the file has another version than this process knows: somebody
-    /// else wrote to it. Not in WAL mode, where the log says that.
-    pub fn changed(&self) -> bool {
-        !self.wal.load(Ordering::Relaxed)
-            && self
-                .version_now()
-                .is_some_and(|now| now != *lock(&self.version))
-    }
-
-    /// [`version_of`] the file as it is. Each run of a statement asks for it, so
-    /// it goes past the engine's files where there is a descriptor for that.
-    fn version_now(&self) -> Option<[u8; 16]> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::FileExt;
-            let data = Self::live_weak(&self.data);
-            if let Some(data) = data {
-                let mut now = [0; 16];
-                let whole = data.read_at(&mut now, 24).ok()? == now.len();
-                return Some(if whole { now } else { [0; 16] });
-            }
-        }
-        let header = read_at(&*self.file()?, 0, 40).ok()?;
-        Some(version_of(&header))
-    }
-
-    pub fn log_is_left(&self) -> bool {
-        self.log_left.load(Ordering::Relaxed)
-    }
-
-    pub fn leave_log(&self, left: bool) {
-        self.log_left.store(left, Ordering::Relaxed);
-    }
-
-    /// Empties the file of the log, all of whose frames are in the database file,
-    /// and which the engine is about to begin anew: the caller has its write
-    /// lock. Answers whether it is empty. It isn't touched while `SQLite` has it
-    /// open, whose index of the log would point to nothing.
-    pub fn cut_log(&self) -> tc::Result<bool> {
-        let Some(log) = Self::live_weak(&self.log) else {
-            return Ok(false);
-        };
-        let path = log.path.strip_suffix("-wal").unwrap_or(&log.path);
-        if Path::new(&format!("{path}-shm")).exists() {
-            return Ok(false);
-        }
-        finished(&log.truncate(0, Completion::new_trunc(|_| {}))?)?;
-        Ok(true)
-    }
-
-    /// How often somebody else's change was found ([`Self::replaced`]).
-    pub fn changes(&self) -> u32 {
-        self.changes.load(Ordering::Relaxed)
-    }
-
-    fn found_change(&self) {
-        self.changes.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Whether something else than the engine wrote to the file since this
-    /// was last asked: it was emptied, or another one copied over it. As
-    /// `sqlite3PagerSharedLock()` finds out, by the header's bytes 24 to 39.
-    /// The engine has to forget the pages it knows then.
-    pub fn replaced(&self) -> tc::Result<bool> {
-        let (Some(known), Some(db)) = (*lock(&self.header), self.file()) else {
-            return Ok(false);
-        };
-        if self.wal.load(Ordering::Relaxed) {
-            return Ok(false);
-        }
-        let now = read_at(&*db, 0, 100)?;
-        if version_of(&now) == *lock(&self.version) {
-            return Ok(false);
-        }
-        let alike = now.len() == 100
-            && now.starts_with(DB_MAGIC)
-            && now[16..18] == known[16..18]
-            && now[20] == known[20];
-        if !alike && !now.is_empty() {
-            // The engine cannot change its page size.
-            return Err(LimboError::Corrupt("another file".into()));
-        }
-        let map = PointerMap::of(&now, db.size()?);
-        self.mapped.store(map.is_some(), Ordering::Relaxed);
-        *lock(&self.map) = map;
-        self.blank.store(now.is_empty(), Ordering::Relaxed);
-        // The engine keeps the schema with the highest cookie.
-        let cookie = number(&known, 40).wrapping_add(1);
-        self.cookie.store(cookie, Ordering::Relaxed);
-        *lock(&self.version) = version_of(&now);
-        self.found_change();
-        Ok(true)
-    }
-
-    /// Says whether the engine found the file empty.
-    pub fn set_new(&self, new: bool) {
-        self.new.store(new, Ordering::Relaxed);
-    }
-
-    /// Whether another process made a database in the `new` file.
-    pub fn overtaken(&self) -> bool {
-        self.new.load(Ordering::Relaxed)
-            && self
-                .file()
-                .is_some_and(|db| db.size().is_ok_and(|size| size > 0))
-    }
-
-    /// Locks a `new` file: `alone` to write to it, else to read it. The error is
-    /// [`LimboError::Busy`] when another process is in the way, or died and left
-    /// a journal: the next one to open the file rolls that back.
-    fn hold<'a>(&self, db: &'a dyn File, alone: bool) -> tc::Result<Option<Held<'a>>> {
-        let (path, ours) = lock(&self.name).clone();
-        if ours {
-            return Ok(None);
-        }
-        let held = match db.shared_wal_try_lock_byte(SHARED, alone, shared_wal_lock_kind()) {
-            Ok(true) => Some(Held(db)),
-            Ok(false) => return Err(LimboError::Busy),
-            // There are no such locks here.
-            Err(_) => None,
-        };
-        match hot_journal(&path) {
-            Some(_) => Err(LimboError::Busy),
-            None => Ok(held),
-        }
-    }
-
-    /// Whether another process made a database in the `new` file, which the
-    /// engine can take over: it goes on with the empty one it made up, with
-    /// pages of `size` bytes, and would write that over the other one.
-    pub fn made(&self, size: u32) -> tc::Result<bool> {
-        let Some(db) = self.file() else {
-            return Ok(false);
-        };
-        if db.size()? == 0 {
-            return Ok(false);
-        }
-        let _held = self.hold(&*db, false)?;
-        let header = read_at(&*db, 0, 512)?;
-        if header.is_empty() {
-            return Ok(false);
-        }
-        let Some(page) = page_size(&header) else {
-            return Err(LimboError::NotADB);
-        };
-        let mapped = PointerMap::of(&header, db.size()?).is_some();
-        if mapped || header[20] != 0 || u32::try_from(page) != Ok(size) {
-            // As in `replaced()`. Opened anew it can be used.
-            return Err(LimboError::Corrupt("another file".into()));
-        }
-        *lock(&self.version) = version_of(&header);
-        if header[18..20] == [2, 2] {
-            self.wal.store(true, Ordering::Relaxed);
-        }
-        Ok(true)
-    }
-
-    /// Fills `bytes`, the start of the first page, with that of an empty
-    /// database like the one there was.
-    fn empty_page(&self, bytes: &mut [u8]) {
-        let Some(mut header) = *lock(&self.header) else {
-            return;
-        };
-        // The free pages, the map's root, `user_version`, `incremental` and
-        // the application's id.
-        for zero in [32..40, 52..56, 60..72] {
-            header[zero].fill(0);
-        }
-        header[28..32].copy_from_slice(&1u32.to_be_bytes());
-        header[40..44].copy_from_slice(&self.cookie.load(Ordering::Relaxed).to_be_bytes());
-        // A leaf without cells, whose content starts at the end of the page
-        // (0: 65536).
-        let end = u16::from_be_bytes([header[16], header[17]]);
-        let end = if end == 1 { 0 } else { end };
-        let end = end.wrapping_sub(u16::from(header[20])).to_be_bytes();
-        let page = [&header[..], &[0x0d, 0, 0, 0, 0, end[0], end[1], 0]].concat();
-        bytes.fill(0);
-        for (to, from) in bytes.iter_mut().zip(page) {
-            *to = from;
-        }
-    }
-
-    /// Takes note of the database file the engine opened.
-    fn opened(&self, file: &Arc<dyn File>, path: &str, locked: bool) -> tc::Result<()> {
-        if hot_journal(Path::new(path)).is_some() {
-            // The process that writes it may be alive: then it has a lock.
-            if !cfg!(target_arch = "wasm32") {
-                file.lock_file(true)?;
-            }
-            let done = roll_back(&**file, Path::new(path));
-            if !locked && !cfg!(target_arch = "wasm32") {
-                file.unlock_file()?;
-            }
-            done?;
-        }
-        Self::push_weak(&self.db, file);
-        *lock(&self.name) = (PathBuf::from(path), locked);
-        if self.mapped.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        let header = read_at(&**file, 0, 100)?;
-        let known = std::mem::replace(&mut *lock(&self.version), version_of(&header));
-        if known != version_of(&header) {
-            self.found_change();
-        }
-        let map = PointerMap::of(&header, file.size()?);
-        if map.is_some() && has_log(Path::new(path)) {
-            // The log may hold another first page ([`needs_recovery`]).
-            return Err(LimboError::InternalError("log not recovered".into()));
-        }
-        self.mapped.store(map.is_some(), Ordering::Relaxed);
-        *lock(&self.map) = map;
-        Ok(())
-    }
-
-    /// Takes note of the database file the engine opened only to read it, unless
-    /// it has it open to write too.
-    fn opened_to_read(&self, file: &Arc<dyn File>) -> tc::Result<()> {
-        let had = self.file().is_some();
-        Self::push_weak(&self.db, file);
-        if !had {
-            let header = read_at(&**file, 0, 100)?;
-            *lock(&self.version) = version_of(&header);
-            self.note(&header);
-        }
-        Ok(())
-    }
-
-    /// Makes `bytes`, read from the database file at `pos`, what the engine
-    /// is shown.
-    fn shown(&self, pos: u64, bytes: &mut [u8]) {
-        if pos == 0 && bytes.len() >= 20 && bytes.starts_with(DB_MAGIC) && bytes[18..20] == [1, 1] {
-            bytes[18..20].copy_from_slice(&[2, 2]);
-        }
-        if let Some(map) = lock(&self.map).as_ref() {
-            map.apply(pos, bytes);
-        }
-        if pos == 0 && bytes.len() >= 44 && bytes.starts_with(DB_MAGIC) {
-            let disk_counter = number(bytes, 24);
-            let mut counter = lock(&self.counter);
-            if counter.is_some_and(|c| disk_counter > c) {
-                *counter = Some(disk_counter);
-            }
-            drop(counter);
-            let cookie = self.cookie.load(Ordering::Relaxed);
-            if number(bytes, 40) < cookie {
-                bytes[40..44].copy_from_slice(&cookie.to_be_bytes());
-            }
-            self.note(bytes);
-        }
-        if bytes.len() >= 512 && bytes.len().is_power_of_two() {
-            let hdr_off = if pos == 0 { 100 } else { 0 };
-            crate::rawtext::transcode_btree_page(bytes, hdr_off, self.reserved(), true);
-        }
-    }
-
-    /// The bytes at the end of a page that aren't the B-tree's.
-    fn reserved(&self) -> u8 {
-        lock(&self.header).map_or(0, |header| header[20])
-    }
-
-    fn note(&self, page: &[u8]) {
-        if let Some(header) = page.first_chunk() {
-            *lock(&self.header) = Some(*header);
-        }
-    }
-
-    /// `buffer` as it is written to the database file at `pos`.
-    fn stored(&self, pos: u64, buffer: Arc<Buffer>) -> Arc<Buffer> {
-        let bytes = buffer.as_slice();
-        let is_page1 = pos == 0 && bytes.len() >= 100 && bytes.starts_with(DB_MAGIC);
-        let has_pua = bytes.len() >= 512
-            && bytes.len().is_power_of_two()
-            && crate::rawtext::has_sentinel_bytes(bytes);
-        if !is_page1 && !has_pua {
-            return buffer;
-        }
-        if is_page1 {
-            self.note(bytes);
-        }
-        let mut out = bytes.to_vec();
-        if is_page1 {
-            if !self.wal.load(Ordering::Relaxed) && out[18..20] == [2, 2] {
-                out[18..20].copy_from_slice(&[1, 1]);
-            }
-            if let Some(counter) = *lock(&self.counter) {
-                if counter > number(&out, 24) {
-                    out[24..28].copy_from_slice(&counter.to_be_bytes());
-                }
-            }
-            *lock(&self.version) = version_of(&out);
-        }
-        if has_pua {
-            let hdr_off = if pos == 0 { 100 } else { 0 };
-            crate::rawtext::transcode_btree_page(&mut out, hdr_off, self.reserved(), false);
-        }
-        Arc::new(Buffer::new(out))
-    }
-
-    /// Makes the file the ordinary database the engine is shown, before the
-    /// engine writes to its empty `log`. It is one transaction in that log,
-    /// so whoever opens the file after a crash finds all of it or nothing.
-    fn convert(&self, log: &dyn File) -> tc::Result<()> {
-        if !self.mapped.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        let mut slot = lock(&self.map);
-        let Some(map) = slot.as_ref() else {
-            return Ok(());
-        };
-        let Some(db) = self.file() else {
-            return Err(LimboError::InternalError("no database file".into()));
-        };
-        let at = |n: u32| u64::from(n - 1) * map.page as u64;
-        let mut pages: Vec<(u32, Vec<u8>)> = Vec::with_capacity(map.pages.len() + 1);
-        for n in &map.pages {
-            let mut image = vec![0; map.page];
-            map.apply(at(*n), &mut image);
-            pages.push((*n, image));
-        }
-        let mut first = read_at(&*db, 0, map.page)?;
-        if first.len() < map.page {
-            return Err(LimboError::InternalError("short first page".into()));
-        }
-        map.apply(0, &mut first);
-        let counter = number(&first, 24).wrapping_add(1).to_be_bytes();
-        first[24..28].copy_from_slice(&counter);
-        first[28..32].copy_from_slice(&map.count.to_be_bytes());
-        first[92..96].copy_from_slice(&counter);
-        pages.push((1, first));
-        let salt = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() ^ (u64::from(d.subsec_nanos()) << 32));
-        write_at(
-            log,
-            0,
-            log_of(&pages, map.page, map.count, salt.to_be_bytes()),
-        )?;
-        sync_now(log)?;
-        *lock(&self.version) = pages.last().map_or([0; 16], |(_, p)| version_of(p));
-        for (n, image) in pages {
-            write_at(&*db, at(n), image)?;
-        }
-        sync_now(&*db)?;
-        finished(&log.truncate(0, Completion::new_trunc(|_| {}))?)?;
-        self.written.store(true, Ordering::Relaxed);
-        self.touch();
-        *slot = None;
-        self.mapped.store(false, Ordering::Relaxed);
-        Ok(())
-    }
-}
-
-/// The first 8 bytes of a rollback journal's headers (`aJournalMagic`).
-const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
-
-/// The journal beside the database at `path`, if it was not finished
-/// (`hasHotJournal()`: the process that ends a transaction deletes, empties
-/// or zeroes it).
-fn hot_journal(path: &Path) -> Option<Vec<u8>> {
-    let journal = std::fs::read(sibling(path, "-journal")).ok()?;
-    journal.first().is_some_and(|b| *b != 0).then_some(journal)
-}
-
-/// Whether the database at `path` can't be read before a journal is rolled
-/// back.
-pub(crate) fn has_hot_journal(path: &Path) -> bool {
-    hot_journal(path).is_some()
-}
-
-/// `pager_playback()` for the locked database `file` at `path`: the pages its
-/// hot journal holds go back, up to the first record that was not written
-/// whole, and the file gets the size it had.
-fn roll_back(file: &dyn File, path: &Path) -> tc::Result<()> {
-    let Some(journal) = hot_journal(path) else {
-        return Ok(());
-    };
-    if journal.ends_with(&JOURNAL_MAGIC) {
-        // It names the journal of a transaction over several databases.
-        return Err(LimboError::InternalError("super-journal".into()));
-    }
-    let done = || {
-        std::fs::remove_file(sibling(path, "-journal"))
-            .map_err(|e| LimboError::InternalError(e.to_string()))
-    };
-    if file.size()? == 0 {
-        // A database that was deleted and made anew: not its journal.
-        return done();
-    }
-    let mut at = 0;
-    let mut size = None;
-    'headers: while journal.get(at..at + 8) == Some(&JOURNAL_MAGIC[..]) {
-        let [count, nonce, pages, sector, page] =
-            [8, 12, 16, 20, 24].map(|o| number(&journal, at + o));
-        if size.is_none() {
-            if page < 512 || sector < 32 {
-                break;
-            }
-            let bytes = u64::from(pages) * u64::from(page);
-            finished(&file.truncate(bytes, Completion::new_trunc(|_| {}))?)?;
-            size = Some((page as usize, sector as usize, pages));
-        }
-        let Some((page, sector, pages)) = size else {
-            break;
-        };
-        let mut record = at + sector;
-        // -1: as many as there are (`SQLITE_IOCAP_SAFE_APPEND`).
-        let mut left = count;
-        while left > 0 && record + page + 8 <= journal.len() {
-            let n = number(&journal, record);
-            let image = &journal[record + 4..record + 4 + page];
-            if n == 0 || page_sum(image, nonce) != number(&journal, record + 4 + page) {
-                break 'headers;
-            }
-            if n <= pages {
-                let pos = u64::from(n - 1) * page as u64;
-                write_at(file, pos, image.to_vec())?;
-            }
-            record += page + 8;
-            left -= 1;
-        }
-        // The next header starts at a sector.
-        at = record.next_multiple_of(sector);
-    }
-    sync_now(file)?;
-    done()
-}
-
-/// The page size in the header of the database file `image`, if it is one.
-pub(crate) fn page_size(image: &[u8]) -> Option<usize> {
-    if image.len() < 512 || !image.starts_with(DB_MAGIC) {
-        return None;
-    }
-    Some(match u16::from_be_bytes([image[16], image[17]]) {
-        1 => 65536,
-        n => usize::from(n).max(512),
-    })
-}
-
-/// What the database file `image` has without the versions and the counters of
-/// its header, which may be set when nothing else changes.
-fn content(image: &[u8]) -> [&[u8]; 3] {
-    [20..24, 28..92, 100..image.len()].map(|part| image.get(part).unwrap_or_default())
-}
-
-fn hash_of(image: &[u8]) -> u64 {
-    let mut hash = DefaultHasher::new();
-    content(image).hash(&mut hash);
-    hash.finish()
-}
-
-/// Brings the pages of `image`, which the engine wrote past [`DiskIo`], to what
-/// a file has.
-fn to_file(image: &mut [u8], size: usize) {
-    let reserved = crate::rawtext::reserved_bytes(image).unwrap_or(0);
-    for (n, page) in image.chunks_exact_mut(size).enumerate() {
-        let hdr_off = if n == 0 { 100 } else { 0 };
-        crate::rawtext::transcode_btree_page(page, hdr_off, reserved, false);
-    }
-}
-
-/// [`to_file`] for the database at `path`, the one of a `VACUUM INTO`.
-pub(crate) fn file_to_file(path: &Path) -> std::io::Result<()> {
-    let mut file = std::fs::File::options().read(true).write(true).open(path)?;
-    let mut first = Vec::new();
-    Read::by_ref(&mut file).take(512).read_to_end(&mut first)?;
-    let Some(size) = page_size(&first) else {
-        return Ok(());
-    };
-    let reserved = first[20];
-    let mut page = vec![0; size];
-    for at in (0..file.metadata()?.len()).step_by(size) {
-        file.seek(SeekFrom::Start(at))?;
-        file.read_exact(&mut page)?;
-        let hdr_off = if at == 0 { 100 } else { 0 };
-        if crate::rawtext::transcode_btree_page(&mut page, hdr_off, reserved, false) {
-            file.seek(SeekFrom::Start(at))?;
-            file.write_all(&page)?;
-        }
-    }
-    Ok(())
-}
-
-/// A database in pages of another size, made by `VACUUM` for the last close.
-pub(crate) struct NextImage {
-    new: Vec<u8>,
-    /// The [`hash_of`] the file `VACUUM` left.
-    of: u64,
-}
-
-impl NextImage {
-    /// `new` is what is in `now`, the image `VACUUM` writes to the file.
-    pub fn new(new: Vec<u8>, mut now: Vec<u8>) -> Option<Self> {
-        let size = page_size(&now)?;
-        to_file(&mut now, size);
-        let of = hash_of(&now);
-        Some(NextImage { new, of })
-    }
-}
-
-/// A database file and the one that replaces it: the same database in pages of
-/// another size.
-pub(crate) struct Exchange {
-    old: Vec<u8>,
-    new: Vec<u8>,
-    sync: bool,
-}
-
-impl Exchange {
-    /// `old` is what the file has, `new` what `VACUUM INTO` made of it.
-    pub fn new(old: Vec<u8>, mut new: Vec<u8>, sync: bool) -> Option<Self> {
-        page_size(&old)?;
-        let size = page_size(&new)?;
-        to_file(&mut new, size);
-        // Whoever has pages of the old file reads them and the schema again.
-        for at in [24, 40] {
-            let next = number(&old, at).wrapping_add(1).to_be_bytes();
-            new[at..at + 4].copy_from_slice(&next);
-        }
-        new.copy_within(24..28, 92);
-        Some(Exchange { old, new, sync })
-    }
-
-    /// Writes the new file over the old one at `path`, unless somebody uses it
-    /// or wrote to it: then it stays as it is.
-    pub fn write(&self, path: &Path) -> tc::Result<bool> {
-        self.write_while(path, &mut || true)
-    }
-
-    /// [`Self::write`] in a process that ends before the write for which `alive`
-    /// is false.
-    pub fn write_while(&self, path: &Path, alive: &mut dyn FnMut() -> bool) -> tc::Result<bool> {
-        let io = tc::PlatformIO::new()?;
-        let file = io.open_file(&path.to_string_lossy(), OpenFlags::NoLock, false)?;
-        // `SQLite` sees this lock, and so does whoever opens the file.
-        if !cfg!(target_arch = "wasm32") {
-            file.lock_file(true)?;
-        }
-        let len = usize::try_from(file.size()?).unwrap_or(0);
-        if len != self.old.len() || hot_journal(path).is_some() {
-            return Ok(false);
-        }
-        let now = read_at(&*file, 0, len)?;
-        if content(&now) != content(&self.old) {
-            return Ok(false);
-        }
-        let name = sibling(path, "-journal");
-        let journal = self.journal(path, &name, &now, alive).inspect_err(|_| {
-            // Nothing was written to the database yet.
-            if alive() {
-                let _ = std::fs::remove_file(&name);
-            }
-        })?;
-        let written = self.replace(&*file, alive);
-        if let Err(e) = written {
-            if alive() {
-                roll_back(&*file, path)?;
-            }
-            return Err(e);
-        }
-        drop(journal);
-        step(alive)?;
-        std::fs::remove_file(&name).map_err(failed)?;
-        Ok(true)
-    }
-
-    /// Writes the rollback journal of the file `now` at `path`, as `SQLite` does:
-    /// how many pages there are is in its header only when they are synced.
-    fn journal(
-        &self,
-        path: &Path,
-        name: &Path,
-        now: &[u8],
-        alive: &mut dyn FnMut() -> bool,
-    ) -> tc::Result<std::fs::File> {
-        use std::io::{Seek, SeekFrom, Write};
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        const SECTOR: usize = 512;
-        let size = page_size(now).ok_or_else(|| LimboError::Corrupt("no page size".into()))?;
-        let mode = std::fs::metadata(path).map_err(failed)?.mode();
-        step(alive)?;
-        let _ = std::fs::remove_file(name);
-        let mut journal = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode & 0o777)
-            .open(name)
-            .map_err(failed)?;
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(1, |t| t.subsec_nanos());
-        let short = |n: usize| u32::try_from(n).unwrap_or(0).to_be_bytes();
-        let count = now.len() / size;
-        let mut out = JOURNAL_MAGIC.to_vec();
-        for field in [
-            [0; 4],
-            nonce.to_be_bytes(),
-            short(count),
-            short(SECTOR),
-            short(size),
-        ] {
-            out.extend_from_slice(&field);
-        }
-        out.resize(SECTOR, 0);
-        for (n, page) in now.chunks_exact(size).enumerate() {
-            out.extend_from_slice(&short(n + 1));
-            out.extend_from_slice(page);
-            out.extend_from_slice(&page_sum(page, nonce).to_be_bytes());
-            if out.len() > 1 << 20 {
-                step(alive)?;
-                journal.write_all(&out).map_err(failed)?;
-                out.clear();
-            }
-        }
-        step(alive)?;
-        journal.write_all(&out).map_err(failed)?;
-        let sync = |f: &std::fs::File| if self.sync { f.sync_all() } else { Ok(()) };
-        step(alive)?;
-        sync(&journal).map_err(failed)?;
-        // Its name too. As in `unixSync()`, not every system can.
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::File::open(dir).and_then(|d| sync(&d));
-        }
-        step(alive)?;
-        journal
-            .seek(SeekFrom::Start(8))
-            .and_then(|_| journal.write_all(&short(count)))
-            .and_then(|()| sync(&journal))
-            .map_err(failed)?;
-        Ok(journal)
-    }
-
-    /// Writes the new file, whose old pages the journal has.
-    fn replace(&self, file: &dyn File, alive: &mut dyn FnMut() -> bool) -> tc::Result<()> {
-        const PART: usize = 1 << 20;
-        for (n, part) in self.new.chunks(PART).enumerate() {
-            step(alive)?;
-            write_at(file, (n * PART) as u64, part.to_vec())?;
-        }
-        if self.new.len() < self.old.len() {
-            step(alive)?;
-            let end = Completion::new_trunc(|_| {});
-            finished(&file.truncate(self.new.len() as u64, end)?)?;
-        }
-        step(alive)?;
-        if self.sync {
-            sync_now(file)?;
-        }
-        Ok(())
-    }
-}
-
-fn failed(e: impl std::fmt::Display) -> LimboError {
-    LimboError::InternalError(e.to_string())
-}
-
-/// An error when the process is not `alive` any more ([`Exchange::write_while`]).
-fn step(alive: &mut dyn FnMut() -> bool) -> tc::Result<()> {
-    if alive() {
-        Ok(())
-    } else {
-        Err(LimboError::InternalError("the process has ended".into()))
-    }
-}
-
-/// `pager_cksum()`
-fn page_sum(page: &[u8], nonce: u32) -> u32 {
-    (1..page.len().div_ceil(200))
-        .map(|i| u32::from(page[page.len() - 200 * i]))
-        .fold(nonce, u32::wrapping_add)
-}
-
-/// Whether the database file at `path` has a log with something in it.
-fn has_log(path: &Path) -> bool {
-    std::fs::metadata(sibling(path, "-wal")).is_ok_and(|m| m.len() > 0)
-}
-
-/// Whether the log of the `auto_vacuum` database at `path` has to go into
-/// the file before [`DiskIo`] can open it. For a file this process has not
-/// open: closing a file gives up the process's locks on it.
-pub(crate) fn needs_recovery(path: &Path) -> bool {
-    use std::io::Read;
-    let mut header = [0; 100];
-    has_log(path)
-        && std::fs::File::open(path)
-            .and_then(|mut f| f.read_exact(&mut header))
-            .is_ok()
-        && PointerMap::of(&header, 0).is_some()
 }
 
 /// Reads a SQLite varint (up to 9 bytes) at `data[pos..]`, returning `(value, bytes_consumed)`.
@@ -1331,286 +659,1435 @@ fn zero_btree_page_free(page: &mut [u8], hdr_off: usize, usable_size: usize) -> 
     changed
 }
 
-/// Overwrites freed bytes on freelist pages and live B-tree pages of the
-/// checkpointed SQLite database file `path` with zeros (`PRAGMA secure_delete`).
-pub(crate) fn secure_zero_file(path: &Path, roots: &[u32]) {
-    use std::collections::{HashSet, VecDeque};
-    use std::os::unix::fs::FileExt;
-
-    let Ok(f) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-    else {
-        return;
-    };
-    let mut h = [0u8; 100];
-    if f.read_exact_at(&mut h, 0).is_err() || !h.starts_with(DB_MAGIC) {
-        return;
-    }
-    let page_size = match u16::from_be_bytes([h[16], h[17]]) {
-        1 => 65536usize,
-        n if n >= 512 => usize::from(n),
-        _ => return,
-    };
-    let reserved = usize::from(h[20]);
-    if reserved >= page_size {
-        return;
-    }
-    let usable_size = page_size - reserved;
-    let file_len = f.metadata().map_or(0, |m| m.len());
-    let max_pages = u32::try_from(file_len / page_size as u64).unwrap_or(0);
-    if max_pages == 0 {
-        return;
-    }
-    let offset_of = |p: u32| u64::from(p - 1) * page_size as u64;
-    let zeros = vec![0u8; page_size];
-
-    // 1. Walk freelist trunks & zero all freelist leaf pages and unused trunk slots.
-    let mut freelist_pages = HashSet::new();
-    let mut trunk = number(&h, 32);
-    let mut buf = vec![0u8; page_size];
-    while trunk >= 1 && trunk <= max_pages && freelist_pages.insert(trunk) {
-        if f.read_exact_at(&mut buf, offset_of(trunk)).is_err() {
-            break;
-        }
-        let next = number(&buf, 0);
-        let max_leaves = (page_size - 8) / 4;
-        let n_leaves = (number(&buf, 4) as usize).min(max_leaves);
-        for i in 0..n_leaves {
-            let leaf = number(&buf, 8 + i * 4);
-            if leaf >= 1 && leaf <= max_pages && freelist_pages.insert(leaf) {
-                let _ = f.write_all_at(&zeros, offset_of(leaf));
-            }
-        }
-        let tail_start = 8 + n_leaves * 4;
-        if buf[tail_start..].iter().any(|&b| b != 0) {
-            buf[tail_start..].fill(0);
-            let _ = f.write_all_at(&buf, offset_of(trunk));
-        }
-        trunk = next;
-    }
-
-    // 2. Walk reachable B-tree pages from page 1 and all table/index roots.
-    let mut visited = HashSet::new();
-    let mut queue = VecDeque::new();
-    queue.push_back(1u32);
-    for &r in roots {
-        if r >= 1 && r <= max_pages {
-            queue.push_back(r);
-        }
-    }
-    while let Some(p) = queue.pop_front() {
-        if p == 0 || p > max_pages || freelist_pages.contains(&p) || !visited.insert(p) {
-            continue;
-        }
-        if f.read_exact_at(&mut buf, offset_of(p)).is_err() {
-            continue;
-        }
-        let hdr_off = if p == 1 { 100 } else { 0 };
-        let page_type = buf[hdr_off];
-        if matches!(page_type, 0x02 | 0x05) && usable_size >= hdr_off + 12 {
-            let right_child = number(&buf, hdr_off + 8);
-            if right_child >= 1 && right_child <= max_pages {
-                queue.push_back(right_child);
-            }
-            let cell_count = u16::from_be_bytes([buf[hdr_off + 3], buf[hdr_off + 4]]) as usize;
-            let ptr_start = hdr_off + 12;
-            if ptr_start + cell_count * 2 <= usable_size {
-                for i in 0..cell_count {
-                    let cell_off =
-                        u16::from_be_bytes([buf[ptr_start + i * 2], buf[ptr_start + i * 2 + 1]])
-                            as usize;
-                    if cell_off + 4 <= usable_size {
-                        let child = number(&buf, cell_off);
-                        if child >= 1 && child <= max_pages {
-                            queue.push_back(child);
-                        }
-                    }
-                }
-            }
-        }
-        if zero_btree_page_free(&mut buf, hdr_off, usable_size) {
-            let _ = f.write_all_at(&buf, offset_of(p));
-        }
-    }
+/// A transaction of the engine's log, as it goes into the file.
+struct Transaction<'a> {
+    log: &'a Bytes,
+    page: usize,
+    /// Where the pages are in the log.
+    at: BTreeMap<u32, u64>,
+    /// The pages that are not there, or not as the file has them.
+    own: BTreeMap<u32, Vec<u8>>,
+    /// The first page as the file has it, if it was read with the file locked.
+    old: Option<Vec<u8>>,
+    /// How many bytes at the end of a page the database does not use.
+    reserved: u8,
+    /// Whether what is deleted is to be overwritten.
+    wiped: bool,
 }
 
-/// Deterministic path for the engine's shared-WAL coordination file (`.tshm`),
-/// kept in temp space and keyed by the database file's `(st_dev, st_ino)` so
-/// no `-tshm` sidecar is ever created alongside the database file while all
-/// processes opening the same inode share the same coordination file.
-pub(crate) fn tshm_path(db_path: &Path) -> Option<PathBuf> {
-    if cfg!(target_arch = "wasm32") {
-        // Single-process WASM (Emscripten MEMFS) has no shared `mmap` or cross-process WAL.
+/// Has the texts in `page`, which the engine wrote at `pos`, as they are in the
+/// file. At the end of each page `reserved` bytes are not the database's.
+fn text_stored(pos: u64, page: &mut [u8], reserved: u8) {
+    let start = if pos == 0 { 100 } else { 0 };
+    crate::rawtext::transcode_btree_page(page, start, reserved, false);
+}
+
+/// Makes the file at `path`, which the engine wrote by itself for a
+/// `VACUUM INTO`, what is stored: it is not in WAL mode, and has the bytes of
+/// each text.
+pub(crate) fn finish_copy(path: &Path) -> io::Result<()> {
+    let file = std::fs::File::options().read(true).write(true).open(path)?;
+    let mut page = vec![0; 100];
+    let n = read_some(&file, 0, &mut page)?;
+    let Some(size) = page_size(&page[..n]) else {
+        // The copy of a database without a page.
+        return Ok(());
+    };
+    let reserved = page[20];
+    page.resize(size, 0);
+    let mut pos = 0;
+    let mut changed = false;
+    while read_some(&file, pos, &mut page)? == size {
+        let before = page.clone();
+        if pos == 0 && page[18..20] == [2, 2] {
+            page[18..20].fill(1);
+        }
+        text_stored(pos, &mut page, reserved);
+        if page != before {
+            write_at(&file, pos, &page)?;
+            changed = true;
+        }
+        pos += size as u64;
+    }
+    if changed {
+        file.sync_data()?;
+    }
+    Ok(())
+}
+
+/// The size of the pages of the database that starts with `header`.
+pub(crate) fn page_size(header: &[u8]) -> Option<usize> {
+    if header.len() < 100 || !header.starts_with(DB_MAGIC) {
         return None;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(db_path).ok()?;
-        let tmp = Path::new("/tmp");
-        let base = if tmp.is_dir() {
-            tmp.to_path_buf()
-        } else {
-            std::env::temp_dir()
+    match u16::from_be_bytes([header[16], header[17]]) {
+        1 => Some(65536),
+        n if n >= 512 && n.is_power_of_two() => Some(usize::from(n)),
+        _ => None,
+    }
+}
+
+impl Transaction<'_> {
+    /// The page as the engine wrote it.
+    fn shown_image(&self, number: u32) -> io::Result<Vec<u8>> {
+        if let Some(image) = self.own.get(&number) {
+            return Ok(image.clone());
+        }
+        let at = self.at.get(&number).ok_or(io::ErrorKind::NotFound)?;
+        let mut image = vec![0; self.page];
+        match self.log.read(*at, &mut image)? {
+            n if n == self.page => Ok(image),
+            _ => Err(io::ErrorKind::UnexpectedEof.into()),
+        }
+    }
+}
+
+impl Pages for Transaction<'_> {
+    fn numbers(&self) -> Vec<u32> {
+        let mut all: Vec<u32> = self.at.keys().chain(self.own.keys()).copied().collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    fn image(&self, number: u32) -> io::Result<Vec<u8>> {
+        let mut image = self.shown_image(number)?;
+        let pos = u64::from(number - 1) * self.page as u64;
+        text_stored(pos, &mut image, self.reserved);
+        if self.wiped {
+            let start = if number == 1 { 100 } else { 0 };
+            let usable = self.page.saturating_sub(usize::from(self.reserved));
+            zero_btree_page_free(&mut image, start, usable);
+        }
+        Ok(image)
+    }
+
+    fn old(&self, number: u32) -> Option<&[u8]> {
+        self.old.as_deref().filter(|_| number == 1)
+    }
+}
+
+/// Makes `page`, the first one of a database of `count` pages, what `SQLite`
+/// writes: its change counter goes up from that of the file (`before`, see
+/// [`version_of`]), which is how others see that they have to read the file
+/// again, and the page count
+/// and the version of the library are valid for that counter
+/// (`pager_write_changecounter()`). The read and write versions (bytes 18 and
+/// 19) are 2 in WAL mode and else 1. The suggested cache size (48) is 0, which
+/// `SQLite` reads as its default of -2000, where the engine writes -2000. The
+/// format of the schema (44) and the encoding (56) are 0 until the first table
+/// is made (`sqlite3StartTable()`).
+fn seal(page: &mut [u8], before: &[u8], count: u32, wal: bool) {
+    if page.len() < 100 {
+        return;
+    }
+    let counter = number(before, 0).wrapping_add(1).to_be_bytes();
+    if matches!(page[18..20], [1 | 2, 1 | 2]) {
+        page[18..20].fill(if wal { 2 } else { 1 });
+    }
+    page[24..28].copy_from_slice(&counter);
+    page[28..32].copy_from_slice(&count.to_be_bytes());
+    if page[48..52] == (-2000i32).to_be_bytes() {
+        page[48..52].fill(0);
+    }
+    // A leaf without cells, and no change of the schema yet.
+    if number(page, 40) == 0 && page.get(100..105) == Some(&[0x0d, 0, 0, 0, 0]) {
+        page[44..48].fill(0);
+        page[56..60].fill(0);
+    }
+    page[92..96].copy_from_slice(&counter);
+    page[96..100].copy_from_slice(&crate::ffi::libversion_number().to_be_bytes());
+}
+
+/// A whole database as a transaction: the size of its pages, and all of them.
+struct Whole<'a>(usize, &'a [u8]);
+
+impl Pages for Whole<'_> {
+    fn numbers(&self) -> Vec<u32> {
+        (1..).take(self.1.len() / self.0).collect()
+    }
+
+    fn image(&self, number: u32) -> io::Result<Vec<u8>> {
+        let mut pages = self.1.chunks_exact(self.0);
+        let page = pages.nth((number - 1) as usize);
+        Ok(page.ok_or(io::ErrorKind::NotFound)?.to_vec())
+    }
+}
+
+impl FileState {
+    /// Opens the database file at `path`, to read only when it cannot be
+    /// written: without a name for others when it is `private`, for one
+    /// connection or to be `shared` by those of this process.
+    pub fn open(path: &str, private: bool, shared: bool) -> io::Result<Arc<Self>> {
+        // The program may go to another directory.
+        let name = std::fs::canonicalize(path)?;
+        let open = |writable: bool| {
+            let name = name.clone();
+            // No link any more.
+            move || crate::journal::beside().write(writable).open(&name)
         };
-        Some(base.join(format!("ferricphp-sqlite-{}-{}.tshm", meta.dev(), meta.ino())))
+        let (file, writable) = match open(true)() {
+            Ok(file) => (file, true),
+            Err(_) => (open(false)()?, false),
+        };
+        let lock = Arc::new(FileLock::new(file, Box::new(open(writable))));
+        let number = (!shared).then(Self::next_number);
+        let state = Self::new(lock, name, writable, private, number);
+        Ok(Arc::new(FileState { shared, ..state }))
     }
-    #[cfg(not(unix))]
-    {
-        Some(sibling(db_path, "-tshm"))
+
+    fn next_number() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        NEXT.fetch_add(1, Ordering::Relaxed)
     }
-}
 
-/// Whether whoever made the `.tshm` file may write to the database, too: `/tmp`
-/// is open to all, and what is in this file decides where the engine reads.
-#[cfg(unix)]
-fn is_trusted(tshm: &std::fs::Metadata, db: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let by_owner = tshm.uid() == 0 || tshm.uid() == db.uid();
-    // Only a member can give a file to a group.
-    let by_group = db.mode() & 0o020 != 0 && tshm.gid() == db.gid();
-    tshm.is_file() && (by_owner || by_group || db.mode() & 0o002 != 0)
-}
+    /// The same file, whose pages have got another size, for a new engine: the
+    /// one there is has pages of one size. Who shares this state is told to
+    /// open the file again ([`Refusal::Other`]) and then shares the new one.
+    /// The lock stays the same, as this process has one for all of them.
+    pub fn renewed(&self) -> Arc<Self> {
+        let (lock, path) = (Arc::clone(&self.lock), self.path.clone());
+        let number = Some(Self::next_number());
+        let new = Self::new(lock, path, self.writable, self.private, number);
+        self.told(&new);
+        self.over.store(true, Ordering::Relaxed);
+        Arc::new(FileState {
+            shared: self.shared,
+            ..new
+        })
+    }
 
-/// Makes the `.tshm` file with the database's owner and permissions, as `SQLite`
-/// makes its `-shm` (`unixOpenSharedMemory()`): whoever may write to the
-/// database may use it. Nobody sees it without them.
-#[cfg(unix)]
-fn make_tshm(tshm: &Path, db: &std::fs::Metadata) -> std::io::Result<()> {
-    use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
-    static MADE: AtomicU32 = AtomicU32::new(0);
-    let n = MADE.fetch_add(1, Ordering::Relaxed);
-    let new = tshm.with_extension(format!("{}-{n}", std::process::id()));
-    let mut options = std::fs::File::options();
-    let file = options
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&new)?;
-    // The first is for root alone.
-    let grouped = fchown(&file, Some(db.uid()), Some(db.gid()))
-        .or_else(|_| fchown(&file, None, Some(db.gid())));
-    let mode = (db.mode() & if grouped.is_ok() { 0o666 } else { 0o606 }) | 0o600;
-    let made = file
-        .set_permissions(std::fs::Permissions::from_mode(mode))
-        .and_then(|()| std::fs::hard_link(&new, tshm));
-    let _ = std::fs::remove_file(&new);
-    made
-}
+    fn new(
+        lock: Arc<FileLock>,
+        path: PathBuf,
+        writable: bool,
+        private: bool,
+        number: Option<u64>,
+    ) -> Self {
+        FileState {
+            lock,
+            path,
+            writable,
+            tidies: AtomicBool::new(false),
+            private,
+            number,
+            shared: false,
+            over: AtomicBool::new(false),
+            covered: AtomicBool::new(false),
+            gate: Mutex::default(),
+            mapped: AtomicBool::new(false),
+            known: Mutex::default(),
+            read: AtomicBool::new(private),
+            logged: AtomicBool::new(false),
+            in_wal: AtomicUsize::new(0),
+            loose: AtomicUsize::new(0),
+            unlocked: AtomicBool::new(false),
+            doubt: AtomicBool::new(false),
+            lost: AtomicI32::new(0),
+            sync: AtomicU8::new(2),
+            reserved: AtomicU8::new(0),
+            secure_delete: AtomicU8::new(1),
+        }
+    }
 
-/// Opens the `.tshm` file `tshm` of the database `db`, or makes it.
-pub(crate) fn open_tshm(io: &tc::PlatformIO, tshm: &str, db: &Path) -> tc::Result<Arc<dyn File>> {
-    #[cfg(unix)]
-    if let Ok(db) = std::fs::metadata(db) {
-        for _ in 0..2 {
-            match std::fs::symlink_metadata(tshm) {
-                Ok(there) => {
-                    if !is_trusted(&there, &db) {
-                        return Err(LimboError::CompletionError(tc::CompletionError::IOError(
-                            std::io::ErrorKind::PermissionDenied,
-                            "open",
-                        )));
-                    }
-                    // Linux doesn't open another user's file in `/tmp` with
-                    // `O_CREAT` (`fs.protected_regular`).
-                    let opened = io.open_file(tshm, OpenFlags::NoLock, false);
-                    if opened.is_ok() {
-                        return opened;
-                    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn number(&self) -> Option<u64> {
+        self.number
+    }
+
+    /// Notes whether the connection has the same file open once more and may
+    /// write to it there. Nobody else does then: this state can be read without
+    /// a lock of its own.
+    pub fn cover(&self, covered: bool) {
+        self.covered.store(covered, Ordering::Relaxed);
+    }
+
+    pub fn is_shared(&self) -> bool {
+        self.shared
+    }
+
+    /// Notes what `PRAGMA secure_delete` was set to.
+    pub fn set_secure_delete(&self, level: u8) {
+        self.secure_delete.store(level, Ordering::Relaxed);
+    }
+
+    /// What [`Self::set_secure_delete`] and [`Self::set_sync`] were told, and
+    /// how often the file changed, for `other`, which is the same file.
+    pub fn told(&self, other: &Self) {
+        let level = self.secure_delete.load(Ordering::Relaxed);
+        other.set_secure_delete(level);
+        other.set_sync(self.sync_level());
+        let changes = self.changes();
+        lock(&other.known).changes = changes;
+    }
+
+    /// Notes what `PRAGMA synchronous` was set to. It counts when the log is
+    /// moved into the file, not when the log was written.
+    pub fn set_sync(&self, level: u8) {
+        self.sync.store(level, Ordering::Relaxed);
+    }
+
+    pub fn sync_level(&self) -> u8 {
+        self.sync.load(Ordering::Relaxed)
+    }
+
+    fn syncs(&self) -> bool {
+        self.sync_level() > 0
+    }
+
+    /// Notes that nothing known of the file counts any more, because of `why`.
+    fn lose(&self, why: &io::Error) {
+        let code = why.raw_os_error().unwrap_or(libc::EIO);
+        self.lost.store(code, Ordering::Relaxed);
+    }
+
+    /// The error that keeps everybody from reading on or writing, if any.
+    fn lost(&self) -> io::Result<()> {
+        match self.lost.load(Ordering::Relaxed) {
+            0 => Ok(()),
+            code => Err(io::Error::from_raw_os_error(code)),
+        }
+    }
+
+    /// Whether the one with `hold` can go on with what it reads
+    /// (`getPageError()`).
+    pub fn goes_on(&self, hold: Hold) -> Result<(), Refusal> {
+        match self.lost() {
+            Err(why) if self.private || self.holds(hold).0 => Err(why.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the database is in WAL mode.
+    pub fn wal(&self) -> bool {
+        lock(&self.known).wal
+    }
+
+    /// What `PRAGMA auto_vacuum` answers.
+    pub fn auto_vacuum(&self) -> u8 {
+        let known = lock(&self.known);
+        known.map.as_ref().map_or(known.had_mode, |m| m.mode)
+    }
+
+    /// Why the last transaction did not get into the file, once.
+    pub fn failure(&self) -> Option<Refusal> {
+        lock(&self.known).failed.take()
+    }
+
+    /// Notes why a transaction cannot get into the file.
+    pub fn fail(&self, why: impl Into<Refusal>) {
+        lock(&self.known).failed = Some(why.into());
+    }
+
+    /// Whether the file has no page, but maybe the one the engine has made and
+    /// not committed.
+    pub fn is_blank(&self) -> bool {
+        let known = lock(&self.known);
+        known.header.is_none() || known.first.is_some()
+    }
+
+    /// Whether the engine was refused to read the file, as nobody has the
+    /// lock, since this was asked last.
+    pub fn was_unlocked(&self) -> bool {
+        self.unlocked.swap(false, Ordering::Relaxed)
+    }
+
+    /// Whether [`Self::failure`] has something to say.
+    pub fn has_failed(&self) -> bool {
+        lock(&self.known).failed.is_some()
+    }
+
+    /// How often the engine had to read the file again.
+    pub fn generation(&self) -> u64 {
+        lock(&self.known).generation
+    }
+
+    /// How often the file was changed, by whomever, since this process has it
+    /// open, and how often a log of it was opened.
+    pub fn changes(&self) -> u64 {
+        lock(&self.known).changes
+    }
+
+    /// How many of [`Self::changes`] somebody who begins to read now does not
+    /// count: all but that there is a log.
+    pub fn changes_before(&self) -> u64 {
+        let known = lock(&self.known);
+        known.changes - u64::from(known.shared.is_some())
+    }
+
+    /// Whether the engine's log has pages of the file as it was before somebody
+    /// else changed it.
+    pub fn log_is_stale(&self) -> bool {
+        lock(&self.known).stale
+    }
+
+    /// Whether there is more in the engine's log than is worth keeping.
+    pub fn log_is_long(&self) -> bool {
+        lock(&self.known).log.len() > LOG_KEPT
+    }
+
+    /// The gate a connection goes through to its first lock.
+    pub fn gate(&self) -> MutexGuard<'_, ()> {
+        lock(&self.gate)
+    }
+
+    /// Whether `hold` reads, and writes.
+    pub fn holds(&self, hold: Hold) -> (bool, bool) {
+        self.lock.holds(hold)
+    }
+
+    /// Lets `hold` read the file, for a connection that may `write` to it or
+    /// not. The engine has to read it again when that changes
+    /// [`Self::generation`].
+    pub fn share(&self, hold: &mut Hold, write: bool) -> Result<(), Refusal> {
+        if self.over.load(Ordering::Relaxed) {
+            return Err(Refusal::Other);
+        }
+        if write && self.writable {
+            self.tidies.store(true, Ordering::Relaxed);
+        }
+        if !self.lock.share(hold)? || self.private {
+            // Nobody can join who reads what is not there any more.
+            return self.lost().map_err(|_| {
+                let _ = self.release(hold, false);
+                LockError::Busy.into()
+            });
+        }
+        self.look(*hold, write).inspect_err(|_| {
+            let _ = self.release(hold, false);
+        })
+    }
+
+    /// Lets the reading `hold` write, as `writer` says.
+    pub fn reserve(self: &Arc<Self>, hold: &mut Hold, writer: Writer) -> Result<(), Refusal> {
+        if !self.writable {
+            return Err(Refusal::ReadOnly);
+        }
+        self.lost()?;
+        let logged = lock(&self.known).shared.is_some();
+        self.lock.reserve(hold, logged)?;
+        let begun = lock(&self.known)
+            .shared
+            .as_mut()
+            .map_or(Ok(()), |log| {
+                log.set_long(writer.long);
+                log.begin_write()
+            });
+        if let Err(e) = begun {
+            // It waits for nobody with a lock in its hand.
+            self.lock.release(hold, true)?;
+            return Err(e);
+        }
+        lock(&writer.with).push(Arc::clone(self));
+        lock(&self.known).writer = Some(writer);
+        Ok(())
+    }
+
+    /// Counts a connection that has used the database in WAL mode, or one less.
+    pub fn count_in_wal(&self, more: bool) {
+        if more {
+            self.in_wal.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.in_wal.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn in_wal(&self) -> usize {
+        self.in_wal.load(Ordering::Relaxed)
+    }
+
+    /// Counts a connection that has a statement running which outlived the
+    /// engine's transaction, or one less: the engine does not keep the state
+    /// of the database such a statement began with.
+    pub fn count_loose(&self, more: bool) {
+        if more {
+            self.loose.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.loose.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// How many connections of this process read.
+    pub fn readers(&self) -> usize {
+        self.lock.readers()
+    }
+
+    /// Keeps everybody else out of the file, for the one that writes. In WAL
+    /// mode it is enough that no connection of this process reads that the
+    /// engine keeps no state for ([`Self::count_loose`]).
+    pub fn exclude(&self) -> Result<(), LockError> {
+        if lock(&self.known).shared.is_none() {
+            return self.lock.exclude();
+        }
+        if self.loose.load(Ordering::Relaxed) > 0 && self.readers() > 1 {
+            return Err(LockError::Busy);
+        }
+        Ok(())
+    }
+
+    /// Keeps everybody else out in WAL mode too, to leave it.
+    pub fn exclude_all(&self) -> Result<(), LockError> {
+        self.lock.exclude()
+    }
+
+    /// Makes the journal of the transaction that is open, before the first
+    /// statement in it that writes (`pager_open_journal()`): whoever looks sees
+    /// it, and where none can be made the statement fails, not the `COMMIT`.
+    pub fn open_journal(&self) -> Result<(), Refusal> {
+        let mut known = lock(&self.known);
+        known.begun = known.writer.is_some();
+        let kept = |w: &Writer| w.safety.keep != Keep::Memory;
+        let kept = known.writer.as_ref().is_some_and(kept);
+        if !kept || known.journal || known.wal || self.private {
+            return Ok(());
+        }
+        self.unmoved()?;
+        self.lock
+            .with_file(|file| journal::begin(file, &self.path))
+            .map_err(|e| self.denied(e))?;
+        known.journal = true;
+        Ok(())
+    }
+
+    /// Whether the transaction that is open has come to a statement that writes.
+    pub fn has_begun(&self) -> bool {
+        lock(&self.known).begun
+    }
+
+    /// Whether the file still has its name (`databaseIsUnmoved()`): a
+    /// transaction in one that was removed would be lost. An empty one is not
+    /// looked at.
+    fn unmoved(&self) -> Result<(), Refusal> {
+        if self.has_its_name()? || self.lock.file()?.metadata()?.len() == 0 {
+            Ok(())
+        } else {
+            Err(Refusal::Moved)
+        }
+    }
+
+    fn has_its_name(&self) -> io::Result<bool> {
+        let ours = self.lock.id()?;
+        Ok(std::fs::metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) == ours))
+    }
+
+    /// Why a transaction could not be written: `unixOpen()` knows the
+    /// directory that cannot be written.
+    fn denied(&self, e: io::Error) -> Refusal {
+        let journal = sibling(&self.path, "-journal");
+        if e.kind() == io::ErrorKind::PermissionDenied && !journal.exists() {
+            Refusal::Directory
+        } else {
+            e.into()
+        }
+    }
+
+    /// Gives up what `hold` has, or (`keep`) what goes beyond reading.
+    pub fn release(&self, hold: &mut Hold, keep: bool) -> Result<(), LockError> {
+        if self.holds(*hold).1 {
+            let mut known = lock(&self.known);
+            let journal = std::mem::take(&mut known.journal);
+            known.begun = false;
+            let writer = known.writer.take();
+            let ended = known.shared.as_mut().map_or(Ok(()), SharedLog::end_write);
+            drop(known);
+            if let Some(writer) = writer {
+                lock(&writer.with).retain(|f| !std::ptr::eq(Arc::as_ptr(f), self));
+                if journal && writer.safety.keep == Keep::Delete {
+                    // The transaction was rolled back.
+                    let _ = std::fs::remove_file(sibling(&self.path, "-journal"));
                 }
-                Err(_) => {}
             }
-            // Another process may have made it since.
-            let _ = make_tshm(Path::new(tshm), &db);
+            ended?;
         }
-        if let Ok(there) = std::fs::symlink_metadata(tshm) {
-            if !is_trusted(&there, &db) {
-                return Err(LimboError::CompletionError(tc::CompletionError::IOError(
-                    std::io::ErrorKind::PermissionDenied,
-                    "open",
-                )));
+        // Another connection may begin to read at any time, but takes the log
+        // only when this is done.
+        let mut known = lock(&self.known);
+        let known = &mut *known;
+        self.lock.release(hold, keep)?;
+        let shared = known.shared.as_mut().filter(|_| !keep);
+        if let Some(log) = shared.filter(|_| !self.lock.used()) {
+            log.end_read()?;
+            known.newer.clear();
+            if self.writable && log.is_due() {
+                // When it cannot be done now, the next transaction tries it.
+                let done = |file: &Arc<Disk>| Ok(log.checkpoint(file, self.syncs()));
+                let _ = self.lock.with_file(done);
+            }
+        }
+        Ok(())
+    }
+
+    /// What a process does that comes to the file (`sqlite3PagerSharedLock()`,
+    /// with `hold` reading): it rolls back the journal of one that died, opens
+    /// the log of a database in WAL mode, and looks whether the database is
+    /// another than the one it knows, by the header's bytes 24 to 39 or by the
+    /// log.
+    fn look(&self, hold: Hold, write: bool) -> Result<(), Refusal> {
+        let mut known = lock(&self.known);
+        if known.shared.as_ref().is_some_and(|log| !log.ours()) {
+            // This is a child made by `fork()`.
+            known.of_parent = known.shared.as_ref().and_then(SharedLog::seen);
+            self.unshare(&mut known);
+        }
+        let open = known.shared.is_some();
+        drop(known);
+        if !open && journal::is_hot(&self.path)? && !self.lock.reserved()? {
+            if !self.writable || !write {
+                return Err(Refusal::ReadOnly);
+            }
+            self.lock
+                .alone(hold, |file| journal::roll_back(file, &self.path))??;
+        }
+        let doubt = self.doubt.load(Ordering::Relaxed) || self.lost().is_err();
+        // As long as the log is open nobody can take it away.
+        let there = if open {
+            Vec::new()
+        } else {
+            self.start_of_file()?
+        };
+        let left = !open && journal::has_log(&self.path);
+        if left && there.is_empty() && self.writable {
+            // The log of a database that was deleted (`pagerOpenWalIfPresent()`).
+            let log = sibling(&self.path, "-wal");
+            self.lock.alone(hold, |_| std::fs::remove_file(log))??;
+        }
+        let wal = there.get(18..20) == Some(&[2, 2]);
+        let logged = open || (!there.is_empty() && (wal || left));
+        let mut known = lock(&self.known);
+        let changed = match &mut known.shared {
+            _ if !logged => None,
+            Some(log) => Some(log.begin_read()?),
+            None => Some(self.open_log(&mut known)?),
+        };
+        known.newer.clear();
+        let same = changed == Some(false) && !doubt;
+        if let (true, true, Some(header)) = (same, open, known.header) {
+            // Nobody has written since: the first page is the one it was.
+            self.sound(&known, &header)?;
+            self.read.store(true, Ordering::Relaxed);
+            return Ok(());
+        }
+        let now = if logged {
+            self.header_of(&known)?
+        } else {
+            there
+        };
+        if !now.is_empty() {
+            self.sound(&known, &now)?;
+        }
+        self.read.store(true, Ordering::Relaxed);
+        if now.len() == 100 {
+            known.wal = logged;
+        }
+        let changed = changed.unwrap_or_else(|| version_of(&now) != known.version);
+        if changed || doubt || known.header.is_none() {
+            self.accept(&mut known, &now)?;
+        }
+        self.doubt.store(false, Ordering::Relaxed);
+        self.lost.store(0, Ordering::Relaxed);
+        if let Some(log) = &mut known.shared {
+            log.accept();
+        }
+        Ok(())
+    }
+
+    /// Opens the log of a database in WAL mode and begins to read it. True when
+    /// the database may be another than the one that is known.
+    fn open_log(&self, known: &mut Known) -> Result<bool, Refusal> {
+        let log = known.shared.insert(SharedLog::open(&self.path)?);
+        self.logged.store(true, Ordering::SeqCst);
+        if let Some(seen) = known.of_parent.take() {
+            log.known(seen);
+        } else {
+            // `PRAGMA data_version` counts that (`walIndexReadHdr()`).
+            known.changes += 1;
+        }
+        self.lock.stay(true)?;
+        log.begin_read()
+    }
+
+    /// Forgets the log.
+    fn unshare(&self, known: &mut Known) {
+        known.shared = None;
+        known.newer.clear();
+        self.logged.store(false, Ordering::SeqCst);
+    }
+
+    /// What `SQLite` asks of the header of a file that is not empty
+    /// (`lockBtree()`).
+    fn sound(&self, known: &Known, header: &[u8]) -> Result<(), Refusal> {
+        let page = match header.get(16..18) {
+            Some([0, 1]) => 65536,
+            Some([high, low]) => u64::from(u16::from_be_bytes([*high, *low])),
+            _ => 0,
+        };
+        let valid = header.len() == 100
+            && header.starts_with(DB_MAGIC)
+            && header[19] <= 2
+            && header[21..24] == [64, 32, 32]
+            && page.is_power_of_two()
+            && (512..=65536).contains(&page);
+        if !valid {
+            return Err(Refusal::NotADatabase);
+        }
+        let there = self.size_of(known)?.div_ceil(page);
+        let counted = header[24..28] == header[92..96];
+        if counted && u64::from(number(header, 28)) > there {
+            return Err(Refusal::Damaged);
+        }
+        if page - u64::from(header[20]) < 480 {
+            return Err(Refusal::NotADatabase);
+        }
+        Ok(())
+    }
+
+    /// Takes the header `now` for that of the file.
+    fn accept(&self, known: &mut Known, now: &[u8]) -> Result<(), Refusal> {
+        let before = known.header;
+        if let Some(before) = before.filter(|_| !now.is_empty()) {
+            let alike = now.len() == 100
+                && now.starts_with(DB_MAGIC)
+                && now[16..18] == before[16..18]
+                && now[20] == before[20];
+            if !alike {
+                // The engine cannot change its page size.
+                return Err(Refusal::Other);
+            }
+        }
+        if !now.is_empty() {
+            known.first = None;
+        }
+        let map = PointerMap::of(now, self.size_of(known)?);
+        self.mapped.store(map.is_some(), Ordering::Relaxed);
+        known.map = map;
+        known.version = version_of(now);
+        let cookie = number(now, 40);
+        if let Some(before) = before {
+            known.blank = now.is_empty();
+            // The engine keeps the schema with the highest cookie: another
+            // schema gets a higher one than it was shown.
+            let shown = number(&before, 40);
+            known.least = if cookie == known.cookie && !now.is_empty() {
+                shown
+            } else {
+                shown.wrapping_add(1)
+            };
+        }
+        known.cookie = cookie;
+        if before.is_some() || !now.is_empty() {
+            known.generation += 1;
+            known.changes += 1;
+            known.stale = known.log.len() > 0;
+        }
+        Ok(())
+    }
+
+    /// The size of the file's pages, if it has any.
+    pub fn page_size(&self) -> Option<u32> {
+        let header = self.header().ok().filter(|h| h.starts_with(DB_MAGIC))?;
+        match u16::from_be_bytes([*header.get(16)?, *header.get(17)?]) {
+            1 => Some(65536),
+            n => Some(u32::from(n)),
+        }
+    }
+
+    /// Forgets the first page the engine made: the file has one.
+    pub fn made_by_another(&self) {
+        let mut known = lock(&self.known);
+        known.first = None;
+        known.header = None;
+    }
+
+    /// The first 100 bytes of the file, or none.
+    fn start_of_file(&self) -> io::Result<Vec<u8>> {
+        let mut header = vec![0; 100];
+        let n = read_some(self.lock.file()?.as_ref(), 0, &mut header)?;
+        header.truncate(n);
+        Ok(header)
+    }
+
+    /// The first 100 bytes of the database that is read, or none.
+    fn header(&self) -> io::Result<Vec<u8>> {
+        self.header_of(&lock(&self.known))
+    }
+
+    fn header_of(&self, known: &Known) -> io::Result<Vec<u8>> {
+        let Some(log) = &known.shared else {
+            return self.start_of_file();
+        };
+        let mut header = vec![0; 100];
+        let n = log.read(self.lock.file()?.as_ref(), 0, &mut header)?;
+        header.truncate(n);
+        Ok(header)
+    }
+
+    /// The first `len` bytes of the database after the last transaction, or
+    /// what there is of them.
+    fn newest_first(&self, known: &Known, len: usize) -> io::Result<Vec<u8>> {
+        let mut first = vec![0; len];
+        let n = match &known.shared {
+            Some(log) => log.newest_first(self.lock.file()?.as_ref(), &mut first)?,
+            None => read_some(self.lock.file()?.as_ref(), 0, &mut first)?,
+        };
+        first.truncate(n);
+        Ok(first)
+    }
+
+    /// The size of the database file with all that is committed.
+    fn size_of(&self, known: &Known) -> io::Result<u64> {
+        match &known.shared {
+            Some(log) => log.size(self.lock.file()?.as_ref()),
+            None => Ok(self.lock.file()?.metadata()?.len()),
+        }
+    }
+
+    /// Moves the log of a database in WAL mode into the file, as `mode` says and
+    /// waiting for others at most for `limit`: whether somebody was in the way,
+    /// how many frames the log has, and how many of them are in the file; -1
+    /// where that is not known (`sqlite3PagerCheckpoint()`).
+    pub fn checkpoint(&self, mode: Mode, limit: Duration) -> Result<[i64; 3], Refusal> {
+        if lock(&self.known).shared.is_none() {
+            return Ok([0, -1, -1]);
+        }
+        if !self.writable {
+            return Err(Refusal::ReadOnly);
+        }
+        let once = |mode: Mode| -> Result<(), LockError> {
+            let mut known = lock(&self.known);
+            let Some(log) = &mut known.shared else {
+                return Ok(());
+            };
+            let done = self
+                .lock
+                .with_file(|file| Ok(log.checkpoint_as(file, mode, self.syncs())));
+            done.map_err(LockError::Io)?
+        };
+        let done = match mode {
+            Mode::Passive => once(mode),
+            _ => wait(limit, || once(mode)),
+        };
+        let busy = match done {
+            Ok(()) => false,
+            Err(LockError::Busy) if mode == Mode::Passive => return Ok([1, -1, -1]),
+            Err(LockError::Busy) => {
+                // As far as it goes.
+                let _ = once(Mode::Passive);
+                true
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let counts = lock(&self.known).shared.as_ref().map(SharedLog::counts);
+        let (frames, moved) = counts.transpose()?.unwrap_or_default();
+        Ok([busy.into(), frames.into(), moved.into()])
+    }
+
+    /// Moves what the log of a database in WAL mode has into the file and
+    /// deletes it, if nobody else has the database open. For the last
+    /// connection of this process that is closed. Not when all of them were to
+    /// read only: `SQLite` can't lock the file for itself then. Not when the
+    /// file has lost its name (`sqlite3PagerClose()`): the log that is there
+    /// now is another database's, and may have transactions nobody else has.
+    pub fn leave(&self) {
+        let _gate = self.gate();
+        let mut hold = Hold::default();
+        let ours = self.wal() && self.tidies.load(Ordering::Relaxed);
+        if ours && self.has_its_name().unwrap_or(false) && self.share(&mut hold, true).is_ok() {
+            if let Some(log) = &mut lock(&self.known).shared {
+                let _ = self.lock.alone(hold, |file| log.finish(file, self.syncs()));
+            }
+            let _ = self.release(&mut hold, false);
+        }
+        self.unshare(&mut lock(&self.known));
+        let _ = self.lock.stay(false);
+    }
+
+    /// Writes the mode a `journal_mode` pragma sets into the header of the
+    /// file, which is locked. False when it has none yet: it gets it with its
+    /// first transaction.
+    pub fn set_wal(&self, wal: bool, safety: Safety) -> Result<bool, Refusal> {
+        self.set_mode(wal, safety)
+            .inspect_err(|_| self.lose(&io::ErrorKind::Other.into()))
+    }
+
+    fn set_mode(&self, wal: bool, safety: Safety) -> Result<bool, Refusal> {
+        let mut known = lock(&self.known);
+        if let Some(log) = &mut known.shared {
+            let done = self
+                .lock
+                .with_file(|file| Ok(log.finish(file, safety.sync > 0)))?;
+            // When it is not done, whoever reads next opens it again.
+            self.unshare(&mut known);
+            if !done? {
+                return Err(Refusal::Lock(LockError::Busy));
+            }
+            self.lock.stay(false)?;
+        }
+        let before = self.start_of_file()?;
+        let there = before.len() == 100;
+        if there {
+            let page = match u16::from_be_bytes([before[16], before[17]]) {
+                1 => 65536,
+                n => usize::from(n),
+            };
+            // The file may be longer: `SQLite` cuts it off after a transaction
+            // is done, and may die before (`btreePagecount()`).
+            let count = match number(&before, 28) {
+                n if n > 0 && before[24..28] == before[92..96] => n,
+                _ => {
+                    let len = self.lock.file()?.metadata()?.len();
+                    u32::try_from(len / page as u64).map_err(io::Error::other)?
+                }
+            };
+            let mut first = vec![0; page];
+            read_all(self.lock.file()?.as_ref(), 0, &mut first)?;
+            seal(&mut first, &version_of(&before), count, wal);
+            let version = version_of(&first);
+            let own = BTreeMap::from([(1, first)]);
+            let pages = Transaction {
+                log: &Bytes::default(),
+                page,
+                at: BTreeMap::new(),
+                own,
+                old: None,
+                reserved: before[20],
+                wiped: false,
+            };
+            self.put(page, count, &pages, safety)?;
+            known.version = version;
+            known.changed();
+        }
+        known.wal = wal;
+        if wal && there {
+            self.take_log(&mut known);
+        }
+        Ok(there)
+    }
+
+    /// Writes a transaction with its journal.
+    fn put(&self, page: usize, count: u32, pages: &dyn Pages, safety: Safety) -> io::Result<()> {
+        let done = self.lock.with_file(|file| {
+            Ok(journal::commit(
+                file, &self.path, page, count, pages, safety,
+            ))
+        })?;
+        self.or_lost(done)
+    }
+
+    /// The error of a transaction that is not in the file; when the file is not
+    /// proven to be as it was before, nothing known of it counts any more.
+    fn or_lost(&self, done: Result<(), journal::Failed>) -> io::Result<()> {
+        done.map_err(|failed| {
+            if !failed.as_before {
+                self.lose(&failed.why);
+            }
+            failed.why
+        })
+    }
+
+    /// Opens the log of the database this connection has just written in WAL
+    /// mode, before anybody else can write to it.
+    fn take_log(&self, known: &mut Known) {
+        match (self.open_log(known), &mut known.shared) {
+            (Ok(_), Some(log)) => log.accept(),
+            // Others may write to it from now on.
+            _ => self.lose(&io::ErrorKind::Other.into()),
+        }
+    }
+
+    /// Fills `bytes`, the start of the first page, with that of an empty
+    /// database like the one there was.
+    fn empty_page(known: &Known, bytes: &mut [u8]) {
+        let Some(mut header) = known.header else {
+            return;
+        };
+        // The free pages, the map's root, `user_version`, `incremental` and
+        // the application's id.
+        for zero in [32..40, 52..56, 60..72] {
+            header[zero].fill(0);
+        }
+        header[28..32].copy_from_slice(&1u32.to_be_bytes());
+        header[40..44].copy_from_slice(&known.least.to_be_bytes());
+        // A leaf without cells, whose content starts at the end of the page
+        // (0: 65536).
+        let end = u16::from_be_bytes([header[16], header[17]]);
+        let end = if end == 1 { 0 } else { end };
+        let end = end.wrapping_sub(u16::from(header[20])).to_be_bytes();
+        let page = [&header[..], &[0x0d, 0, 0, 0, 0, end[0], end[1], 0]].concat();
+        bytes.fill(0);
+        for (to, from) in bytes.iter_mut().zip(page) {
+            *to = from;
+        }
+    }
+
+    /// Makes `bytes`, read from the database file at `pos`, what the engine
+    /// is shown.
+    fn shown(known: &mut Known, pos: u64, bytes: &mut [u8]) {
+        if pos == 0 && bytes.len() >= 20 && bytes.starts_with(DB_MAGIC) && bytes[18..20] == [1, 1] {
+            bytes[18..20].copy_from_slice(&[2, 2]);
+        }
+        if let Some(map) = &known.map {
+            map.apply(pos, bytes);
+        }
+        if pos == 0 && bytes.len() >= 44 && bytes.starts_with(DB_MAGIC) {
+            if number(bytes, 40) < known.least {
+                bytes[40..44].copy_from_slice(&known.least.to_be_bytes());
+            }
+            if let Some(header) = bytes.first_chunk() {
+                known.header = Some(*header);
             }
         }
     }
-    io.open_shared_wal_file(tshm)
+
+    /// Has the texts in `page`, read from the file at `pos`, in the form the
+    /// engine gets ([`crate::rawtext`]).
+    fn text_shown(&self, pos: u64, page: &mut [u8]) {
+        if let Some(reserved) = crate::rawtext::reserved_bytes(page).filter(|_| pos == 0) {
+            self.reserved.store(reserved, Ordering::Relaxed);
+        }
+        let reserved = self.reserved.load(Ordering::Relaxed);
+        let start = if pos == 0 { 100 } else { 0 };
+        crate::rawtext::transcode_btree_page(page, start, reserved, true);
+    }
+
+    fn read(&self, pos: u64, to: &mut [u8]) -> io::Result<usize> {
+        let mut n = 0;
+        if BLIND.get() {
+            let mut known = lock(&self.known);
+            if pos == 0 && known.header.is_some() {
+                Self::empty_page(&known, to);
+                // Who reads the file next forgets this page first.
+                known.generation += 1;
+                n = to.len();
+            }
+            return Ok(n);
+        }
+        if !self.read.load(Ordering::Relaxed) {
+            return Ok(0);
+        }
+        self.locked()?;
+        if !self.logged.load(Ordering::SeqCst) {
+            n = read_some(self.lock.file()?.as_ref(), pos, to)?;
+            if pos != 0 && !self.mapped.load(Ordering::Relaxed) {
+                self.text_shown(pos, &mut to[..n]);
+                return Ok(n);
+            }
+        }
+        let mut known = lock(&self.known);
+        if let Some(n) = known.read_newer(pos, to)? {
+            self.text_shown(pos, &mut to[..n]);
+            return Ok(n);
+        }
+        if let Some(log) = &known.shared {
+            n = log.read(self.lock.file()?.as_ref(), pos, to)?;
+        }
+        if n == 0 && pos == 0 {
+            if let Some(first) = &known.first {
+                n = first.len().min(to.len());
+                to[..n].copy_from_slice(&first[..n]);
+            } else if known.blank {
+                Self::empty_page(&known, to);
+                return Ok(to.len());
+            }
+        }
+        Self::shown(&mut known, pos, &mut to[..n]);
+        self.text_shown(pos, &mut to[..n]);
+        Ok(n)
+    }
+
+    /// Whether what the engine reads now, from the file or from its log, is what
+    /// the database has: without the lock somebody else may be writing to it, or
+    /// have done so.
+    fn locked(&self) -> io::Result<()> {
+        self.lost()?;
+        if self.private || self.lock.used() || self.covered.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.unlocked.store(true, Ordering::Relaxed);
+        Err(io::Error::other("the file is read without a lock"))
+    }
+
+    /// Notes what the engine writes to the file from its log, where that is not
+    /// what is read there.
+    fn written(&self, pos: u64, bytes: &[u8]) {
+        if !self.logged.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut known = lock(&self.known);
+        let Known { shared, newer, .. } = &mut *known;
+        let Some(log) = shared else {
+            return;
+        };
+        let Some(page) = log.ahead() else {
+            return;
+        };
+        let Ok(first) = u32::try_from(pos / page as u64 + 1) else {
+            return;
+        };
+        for (number, image) in (first..).zip(bytes.chunks_exact(page)) {
+            let frame = if newer.len() < FEW_PAGES {
+                None
+            } else {
+                log.frame_of(number, image)
+            };
+            let page = match frame {
+                Some(frame) => Newer::Frame(frame),
+                None => Newer::Image(image.to_vec()),
+            };
+            newer.insert(number, page);
+        }
+    }
+
+    /// Writes `bytes` to the log at `pos`. If they end a transaction, it goes
+    /// into the database file, and if it cannot, the write fails, which makes
+    /// the engine give the transaction up.
+    fn write_log(&self, pos: u64, bytes: &[u8]) -> tc::Result<()> {
+        let odd = |what: &str| LimboError::InternalError(format!("log: {what}"));
+        self.lost().map_err(failed)?;
+        let mut known = lock(&self.known);
+        let Some(frames) = pos.checked_sub(LOG_HEADER) else {
+            if pos != 0 || bytes.len() as u64 != LOG_HEADER {
+                return Err(odd("part of a header"));
+            }
+            known.log.cut(0).map_err(failed)?;
+            known.applied = LOG_HEADER;
+            known.stale = false;
+            return self.to_log(&mut known, 0, bytes);
+        };
+        let mut size = [0; 4];
+        known.log.read(8, &mut size).map_err(failed)?;
+        let page = u32::from_be_bytes(size) as usize;
+        let frame = page + FRAME_HEADER;
+        if page < 512
+            || !frames.is_multiple_of(frame as u64)
+            || bytes.is_empty()
+            || !bytes.len().is_multiple_of(frame)
+        {
+            return Err(odd("part of a frame"));
+        }
+        if (known.writer.is_none() && !self.private) || known.stale {
+            return Err(odd("written without a lock"));
+        }
+        let heads = bytes.chunks_exact(frame).map(|f| number(f, 4));
+        let ends: Vec<u32> = heads.filter(|count| *count > 0).collect();
+        let count = number(bytes, bytes.len() - frame + 4);
+        if ends.len() > usize::from(count > 0) {
+            return Err(odd("two transactions at once"));
+        }
+        if count == 0 {
+            return self.to_log(&mut known, pos, bytes);
+        }
+        if !self.private {
+            let writer = known.writer.clone();
+            // The readers in the way may be threads of this process.
+            drop(known);
+            let limit = writer.as_ref().map_or(Duration::ZERO, |w| w.limit);
+            let all = writer.map(|w| lock(&w.with).clone()).unwrap_or_default();
+            let alone = all
+                .iter()
+                .filter(|f| !std::ptr::eq(Arc::as_ptr(f), self))
+                .try_for_each(|f| wait(limit, || f.exclude()))
+                .and_then(|()| wait(limit, || self.exclude()));
+            known = lock(&self.known);
+            if let Err(e) = alone {
+                known.failed = Some(e.into());
+                return Err(LimboError::InternalError("database is locked".into()));
+            }
+        }
+        self.to_log(&mut known, pos, bytes)?;
+        let end = pos + bytes.len() as u64;
+        self.commit(&mut known, page, count, end).map_err(|e| {
+            self.doubt.store(true, Ordering::Relaxed);
+            let text = format!("{e:?}");
+            known.failed = Some(e);
+            LimboError::InternalError(text)
+        })
+    }
+
+    /// Writes `bytes` to the engine's log. A long transaction has it in a file,
+    /// among the temporary ones. `SQLite` needs no room there, but some beside
+    /// the database: where there is none, or none any more, it goes on there.
+    /// An error makes the engine roll the transaction back, as `SQLite` does.
+    fn to_log(&self, known: &mut Known, pos: u64, bytes: &[u8]) -> tc::Result<()> {
+        let Err(why) = known.log.write(pos, bytes) else {
+            return Ok(());
+        };
+        let beside = match self.path.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir,
+            _ => Path::new("."),
+        };
+        let device = |m: io::Result<std::fs::Metadata>| m.ok().map(|m| m.dev());
+        let tried = match &known.log {
+            Bytes::Memory(_) => None,
+            Bytes::File(file, _) => device(file.metadata()),
+        };
+        let other = tried.is_none() || tried != device(beside.metadata());
+        if other && known.log.go_on_in(beside).is_ok() && known.log.write(pos, bytes).is_ok() {
+            return Ok(());
+        }
+        let kind = why.kind();
+        known.failed = Some(why.into());
+        Err(failed(kind.into()))
+    }
+
+    /// Overwrites the pages a transaction made free with zeros, and what is
+    /// left in those that list them (`freePage2()`). The engine leaves them as
+    /// they were. `own` gets them, unless they were free before.
+    fn wipe_freed(
+        &self,
+        known: &Known,
+        page: usize,
+        count: u32,
+        at: &BTreeMap<u32, u64>,
+        own: &mut BTreeMap<u32, Vec<u8>>,
+    ) -> Result<(), Refusal> {
+        let Some(mut trunk) = own
+            .get(&1)
+            .filter(|_| at.contains_key(&1))
+            .map(|p| number(p, 32))
+        else {
+            return Ok(());
+        };
+        let listed = |trunk: &[u8]| -> Vec<u32> {
+            let most = page / 4 - 2;
+            let n = (number(trunk, 4) as usize).min(most);
+            (0..n).map(|i| number(trunk, 8 + 4 * i)).collect()
+        };
+        // The first ones of the old list are those the transaction may have
+        // changed.
+        let mut before = BTreeSet::new();
+        let mut old = vec![0; page];
+        let mut next = known.header.map_or(0, |h| number(&h, 32));
+        while next > 1 && at.contains_key(&next) && before.insert(next) {
+            if self.committed(known, next, &mut old)? < page {
+                break;
+            }
+            before.extend(listed(&old));
+            next = number(&old, 0);
+        }
+        let mut seen = BTreeSet::new();
+        while trunk > 1 && trunk <= count && seen.insert(trunk) {
+            let Some(at_log) = at.get(&trunk) else {
+                break;
+            };
+            let mut image = vec![0; page];
+            known.log.read(*at_log, &mut image)?;
+            let leaves = listed(&image);
+            image[8 + 4 * leaves.len()..].fill(0);
+            for leaf in leaves.into_iter().filter(|n| (2..=count).contains(n)) {
+                if at.contains_key(&leaf) || !before.contains(&leaf) {
+                    own.insert(leaf, vec![0; page]);
+                }
+            }
+            let next = number(&image, 0);
+            own.insert(trunk, image);
+            trunk = next;
+        }
+        Ok(())
+    }
+
+    /// Reads the page `number` after the last transaction into `to`, as it is
+    /// in the file or its log.
+    fn committed(&self, known: &Known, number: u32, to: &mut [u8]) -> io::Result<usize> {
+        let pos = u64::from(number - 1) * to.len() as u64;
+        match &known.shared {
+            Some(log) => log.read(self.lock.file()?.as_ref(), pos, to),
+            None => read_some(self.lock.file()?.as_ref(), pos, to),
+        }
+    }
+
+    /// Puts `new`, the same database as the engine wrote it, in the place of
+    /// the one in the file, for the one that writes, and in rollback mode has
+    /// the file alone. In pages of the same size it is a transaction like one of
+    /// another process: all read the file again. In pages of another size, which
+    /// a database in WAL mode does not get, nobody who has the file open can go
+    /// on with it ([`Refusal::Other`]).
+    pub fn replace(&self, mut new: Vec<u8>, safety: Safety) -> Result<(), Refusal> {
+        let before = self.header()?;
+        let wal = self.wal();
+        let (Some(from), Some(to)) = (page_size(&before), page_size(&new)) else {
+            return Err(Refusal::Other);
+        };
+        let count = u32::try_from(new.len() / to).map_err(io::Error::other)?;
+        let cookie = number(&before, 40).wrapping_add(1);
+        new[40..44].copy_from_slice(&cookie.to_be_bytes());
+        seal(&mut new, &version_of(&before), count, wal);
+        let reserved = new[20];
+        let wiped = self.secure_delete.load(Ordering::Relaxed) != 0;
+        for (n, page) in (0u64..).zip(new.chunks_exact_mut(to)) {
+            text_stored(n * to as u64, page, reserved);
+            if wiped {
+                let start = if n == 0 { 100 } else { 0 };
+                zero_btree_page_free(page, start, to - usize::from(reserved));
+            }
+        }
+        self.unmoved()?;
+        let mut known = lock(&self.known);
+        if let Some(log) = &mut known.shared {
+            log.append(to, count, &Whole(to, &new), safety.sync)?;
+            known.changed();
+        } else {
+            drop(known);
+            let write =
+                |file: &Arc<Disk>| Ok(journal::replace(file, &self.path, from, &new, safety));
+            let done = self.lock.with_file(write)?;
+            lock(&self.known).changed();
+            self.or_lost(done).map_err(|e| self.denied(e))?;
+        }
+        // The engine knows nothing of it.
+        self.doubt.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Puts what the log has up to `end` and the file does not into the file:
+    /// a transaction, after which the database has `count` pages of `page`
+    /// bytes.
+    fn commit(&self, known: &mut Known, page: usize, count: u32, end: u64) -> Result<(), Refusal> {
+        let mut at = BTreeMap::new();
+        let mut frame = known.applied.max(LOG_HEADER);
+        while frame < end {
+            let mut head = [0; 4];
+            known.log.read(frame, &mut head)?;
+            frame += FRAME_HEADER as u64;
+            at.insert(u32::from_be_bytes(head), frame);
+            frame += page as u64;
+        }
+        let mut own = BTreeMap::new();
+        // The log gets the first page only when it is another one. Else it is
+        // the one that was read or written last: nobody has written since.
+        let whole = known.shared.is_none()
+            || known.map.is_some()
+            || known.first.is_some()
+            || known.header.is_none()
+            || at.contains_key(&1)
+            || number(&known.version, 4) != count;
+        let mut new = None;
+        let mut old = None;
+        if whole {
+            let mut first = vec![0; page];
+            if let Some(at) = at.get(&1) {
+                known.log.read(*at, &mut first)?;
+            } else if let Some(new) = &known.first {
+                first.clone_from(new);
+            } else {
+                first = self.newest_first(known, page)?;
+                old = known.shared.is_none().then(|| first.clone());
+                if let Some(map) = &known.map {
+                    map.apply(0, &mut first);
+                }
+            }
+            if first.len() != page || !first.starts_with(DB_MAGIC) {
+                return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+            }
+            let mut shown: Option<[u8; 100]> = first.first_chunk().copied();
+            if let Some(shown) = &mut shown {
+                // The engine goes on with the cookie it was shown.
+                if number(&shown[..], 40) < known.least {
+                    shown[40..44].copy_from_slice(&known.least.to_be_bytes());
+                }
+            }
+            seal(&mut first, &known.version, count, known.wal);
+            new = Some((shown, version_of(&first), number(&first, 40)));
+            own.insert(1, first);
+        }
+        if let Some(map) = &known.map {
+            // The engine took the map's pages for free ones; it wrote some of
+            // them, or all.
+            for n in map.pages.iter().filter(|n| !at.contains_key(*n)) {
+                let mut image = vec![0; page];
+                map.apply(u64::from(n - 1) * page as u64, &mut image);
+                own.insert(*n, image);
+            }
+        }
+        if self.secure_delete.load(Ordering::Relaxed) == 1 {
+            self.wipe_freed(known, page, count, &at, &mut own)?;
+        }
+        let safety = known.writer.as_ref().map_or(
+            Safety {
+                keep: Keep::Memory,
+                sync: 0,
+            },
+            |w| w.safety,
+        );
+        // From here on the journal is that of `journal::commit()`.
+        let journal = std::mem::take(&mut known.journal);
+        if safety.keep != Keep::Memory && !known.wal && !journal {
+            self.unmoved()?;
+        }
+        let reserved = known.header.map_or(0, |h| h[20]);
+        let wiped = self.secure_delete.load(Ordering::Relaxed) != 0;
+        let pages = Transaction {
+            reserved,
+            wiped,
+            log: &known.log,
+            page,
+            at,
+            own,
+            old,
+        };
+        if let Some(log) = &mut known.shared {
+            log.append(page, count, &pages, safety.sync)?;
+        } else {
+            self.put(page, count, &pages, safety)
+                .map_err(|e| self.denied(e))?;
+        }
+        if let Some((shown, version, cookie)) = new {
+            known.header = shown;
+            known.version = version;
+            known.cookie = cookie;
+        }
+        known.changed();
+        known.applied = end;
+        known.first = None;
+        known.blank = false;
+        if let Some(map) = known.map.take() {
+            known.had_mode = map.mode;
+        }
+        self.mapped.store(false, Ordering::Relaxed);
+        if known.wal && known.shared.is_none() && !self.private {
+            // A new database.
+            self.take_log(known);
+        }
+        Ok(())
+    }
 }
 
-/// The platform's files, with the database at `path` and its log as the
+/// An error of the system that makes the engine roll the transaction back, as
+/// `SQLite` does (`sqlite3VdbeHalt()`): it may have come in the middle of a
+/// statement, and the engine goes on with half of it after one of its own.
+#[allow(clippy::needless_pass_by_value)] // for `map_err`
+fn failed(e: io::Error) -> LimboError {
+    match e.kind() {
+        // Nobody has locked the file: the statement runs again.
+        io::ErrorKind::Other => LimboError::InternalError(e.to_string()),
+        io::ErrorKind::StorageFull => LimboError::DatabaseFull,
+        kind => tc::CompletionError::IOError(kind, "read").into(),
+    }
+}
+
+/// `n` bytes, as a completion counts them.
+fn counted(n: usize) -> i32 {
+    i32::try_from(n).unwrap_or(i32::MAX)
+}
+
+/// The platform's files, with the database of `state` and its log as the
 /// module says.
 pub(crate) struct DiskIo {
     inner: Arc<tc::PlatformIO>,
     path: String,
-    tshm: Option<String>,
     state: Arc<FileState>,
 }
 
 impl DiskIo {
     pub fn new(path: &str, state: &Arc<FileState>) -> tc::Result<Self> {
-        let tshm = tshm_path(Path::new(path)).map(|p| p.to_string_lossy().into_owned());
         Ok(DiskIo {
             inner: Arc::new(tc::PlatformIO::new()?),
             path: path.to_string(),
-            tshm,
             state: Arc::clone(state),
         })
     }
-
-    fn map_tshm<'a>(&'a self, path: &'a str) -> Cow<'a, str> {
-        let Some(db) = path.strip_suffix("-tshm") else {
-            return Cow::Borrowed(path);
-        };
-        if db == self.path {
-            if let Some(mapped) = &self.tshm {
-                return Cow::Borrowed(mapped.as_str());
-            }
-        }
-        if let Some(mapped) = tshm_path(Path::new(db)) {
-            return Cow::Owned(mapped.to_string_lossy().into_owned());
-        }
-        Cow::Borrowed(path)
-    }
-}
-
-/// The name of the VFS an `ATTACH` to a database in memory asks for: a
-/// [`DiskIo`] without a main database.
-const OTHERS: &str = "ferric-files";
-
-/// The file name of an `ATTACH`, given in full, for a connection whose main
-/// database is in memory. The engine opens the file past [`DiskIo`] then, but
-/// for a URI that names a VFS. A name of no file, or with a VFS, stays.
-pub(crate) fn name_for_memory(full: &str) -> tc::Result<String> {
-    static KNOWN: Mutex<bool> = Mutex::new(false);
-    let uri = full.strip_prefix("file:");
-    let stays = match uri {
-        None => full.is_empty() || full == ":memory:",
-        Some(uri) => {
-            uri.is_empty()
-                || uri.starts_with(['?', '#', ':'])
-                || uri.contains("mode=memory")
-                || uri.contains("vfs=")
-        }
-    };
-    if stays {
-        return Ok(full.to_string());
-    }
-    let mut known = lock(&KNOWN);
-    if !*known {
-        let others = DiskIo::new("", &FileState::new(false))?;
-        tc::io::register_io(OTHERS, Arc::new(others))?;
-        *known = true;
-    }
-    if uri.is_some() {
-        let name = full.split('#').next().unwrap_or(full);
-        let and = if name.contains('?') { '&' } else { '?' };
-        return Ok(format!("{name}{and}vfs={OTHERS}"));
-    }
-    let path = full
-        .replace('%', "%25")
-        .replace('?', "%3f")
-        .replace('#', "%23");
-    Ok(format!("file:{path}?vfs={OTHERS}"))
 }
 
 impl Clock for DiskIo {
@@ -1625,88 +2102,28 @@ impl Clock for DiskIo {
 
 impl IO for DiskIo {
     fn open_file(&self, path: &str, flags: OpenFlags, direct: bool) -> tc::Result<Arc<dyn File>> {
-        if path.ends_with("-tshm") {
-            let mapped = self.map_tshm(path);
-            return self.inner.open_file(&mapped, flags, direct);
+        if ATTACHED.get().is_some() {
+            return Ok(Arc::new(NoFile));
         }
-        let ours = !flags.contains(OpenFlags::ReadOnly);
-        if ours && path.strip_suffix("-wal") == Some(self.path.as_str()) {
-            let log = LogFile {
-                io: Arc::clone(&self.inner),
-                path: path.to_string(),
-                flags,
-                state: Arc::clone(&self.state),
-                file: OnceLock::new(),
-                data: OnceLock::new(),
-                changed: AtomicBool::new(false),
-                fresh: AtomicBool::new(false),
-                frames: AtomicBool::new(false),
-                header: Mutex::default(),
-            };
-            if Path::new(path).exists() {
-                log.file()?;
-                log.frames.store(true, Ordering::Release);
-                // What another process left in it may not be synced.
-                log.changed.store(true, Ordering::Release);
-            }
-            let log = Arc::new(log);
-            FileState::push_weak(&self.state.log, &log);
-            return Ok(log);
+        if path == self.path {
+            return Ok(Arc::new(DbFile(Arc::clone(&self.state))));
         }
-        let inner = self.inner.open_file(path, flags, direct)?;
-        if path != self.path {
-            // The engine asks for databases like this, not for logs and what it
-            // sorts, which hold no pages in their places.
-            return Ok(if direct {
-                Arc::new(RawTextFile::new(inner))
-            } else {
-                inner
-            });
+        if path.strip_suffix("-wal") == Some(self.path.as_str()) {
+            return Ok(Arc::new(LogFile(Arc::clone(&self.state))));
         }
-        if !ours {
-            // It cannot be rolled back, and is not to be read without.
-            return match hot_journal(Path::new(path)) {
-                Some(_) => Err(LimboError::ReadOnly),
-                None => {
-                    let file: Arc<dyn File> = Arc::new(RawTextFile::new(inner));
-                    self.state.opened_to_read(&file)?;
-                    Ok(file)
-                }
-            };
-        }
-        self.state
-            .opened(&inner, path, !flags.contains(OpenFlags::NoLock))?;
-        let data = data_of(path).map(Arc::new);
-        if let Some(ref d) = data {
-            FileState::push_weak(&self.state.data, d);
-        }
-        Ok(Arc::new(DbFile {
-            inner,
-            data,
-            state: Arc::clone(&self.state),
-            changed: AtomicBool::new(false),
-        }))
-    }
-
-    fn open_shared_wal_file(&self, path: &str) -> tc::Result<Arc<dyn File>> {
-        let mapped = self.map_tshm(path);
-        let inner = match path.strip_suffix("-tshm") {
-            Some(db) => open_tshm(&self.inner, &mapped, Path::new(db))?,
-            None => self.inner.open_shared_wal_file(&mapped)?,
-        };
-        Ok(Arc::new(SharedFile {
-            inner,
-            state: Arc::clone(&self.state),
-        }))
+        self.inner.open_file(path, flags, direct)
     }
 
     fn remove_file(&self, path: &str) -> tc::Result<()> {
-        let mapped = self.map_tshm(path);
-        self.inner.remove_file(&mapped)
+        self.inner.remove_file(path)
     }
 
-    fn supports_shared_wal_coordination(&self) -> bool {
-        self.inner.supports_shared_wal_coordination()
+    fn file_id(&self, path: &str) -> tc::Result<FileId> {
+        let own = self.state.number.filter(|_| path == self.path);
+        match ATTACHED.get().or(own) {
+            Some(number) => Ok(engine_id(number)),
+            None => self.inner.file_id(path),
+        }
     }
 
     fn step(&self) -> tc::Result<()> {
@@ -1714,583 +2131,146 @@ impl IO for DiskIo {
     }
 }
 
-/// A descriptor of our own to sync the file at `path` by: `SQLite` calls
-/// `fdatasync()`, where the engine's files call `fsync()`, which waits for
-/// the file's times too. It has to be closed with the engine's one: closing
-/// any descriptor of a file gives up the process's locks on it.
-fn data_of(path: &str) -> Option<std::fs::File> {
-    if cfg!(target_os = "linux") {
-        std::fs::File::open(path).ok()
-    } else {
-        None
+/// What the engine opens for a file it attaches, before it finds that it has
+/// the database ([`Attached`]). It would lock the file itself. It does not use
+/// it; if it did, that has to fail.
+struct NoFile;
+
+impl NoFile {
+    fn error<T>() -> tc::Result<T> {
+        Err(failed(io::Error::other(
+            "the attached database is not open",
+        )))
     }
 }
 
-/// Syncs `file` (by `data`, if there is one) if it `changed` since it was
-/// last synced.
-fn sync_changed(
-    file: &dyn File,
-    data: Option<&std::fs::File>,
-    changed: &AtomicBool,
-    c: Completion,
-    kind: FileSyncType,
-) -> tc::Result<Completion> {
-    if !changed.swap(false, Ordering::AcqRel) {
-        c.complete(0);
-        return Ok(c);
-    }
-    let done = match data {
-        Some(data) => data
-            .sync_data()
-            .map_err(|e| LimboError::InternalError(format!("sync: {e}")))
-            .map(|()| {
-                c.complete(0);
-                c
-            }),
-        None => file.sync(c, kind),
-    };
-    done.inspect_err(|_| changed.store(true, Ordering::Release))
-}
-
-/// What the processes share of the log.
-struct SharedFile {
-    inner: Arc<dyn File>,
-    state: Arc<FileState>,
-}
-
-impl File for SharedFile {
-    fn lock_file(&self, exclusive: bool) -> tc::Result<()> {
-        self.inner.lock_file(exclusive)
+impl File for NoFile {
+    fn lock_file(&self, _: bool) -> tc::Result<()> {
+        Self::error()
     }
 
     fn unlock_file(&self) -> tc::Result<()> {
-        self.inner.unlock_file()
+        Self::error()
     }
 
-    fn pread(&self, pos: u64, c: Completion) -> tc::Result<Completion> {
-        self.inner.pread(pos, c)
+    fn pread(&self, _: u64, _: Completion) -> tc::Result<Completion> {
+        Self::error()
     }
 
-    fn pwrite(&self, pos: u64, buffer: Arc<Buffer>, c: Completion) -> tc::Result<Completion> {
-        self.inner.pwrite(pos, buffer, c)
+    fn pwrite(&self, _: u64, _: Arc<Buffer>, _: Completion) -> tc::Result<Completion> {
+        Self::error()
     }
 
-    fn sync(&self, c: Completion, kind: FileSyncType) -> tc::Result<Completion> {
-        if self.state.syncs() {
-            return self.inner.sync(c, kind);
-        }
-        c.complete(0);
-        Ok(c)
+    fn sync(&self, _: Completion, _: FileSyncType) -> tc::Result<Completion> {
+        Self::error()
     }
 
     fn size(&self) -> tc::Result<u64> {
-        self.inner.size()
+        Self::error()
     }
 
-    fn truncate(&self, len: u64, c: Completion) -> tc::Result<Completion> {
-        self.inner.truncate(len, c)
-    }
-
-    fn shared_wal_lock_byte(
-        &self,
-        offset: u64,
-        exclusive: bool,
-        kind: SharedWalLockKind,
-    ) -> tc::Result<()> {
-        self.inner.shared_wal_lock_byte(offset, exclusive, kind)
-    }
-
-    fn shared_wal_try_lock_byte(
-        &self,
-        offset: u64,
-        exclusive: bool,
-        kind: SharedWalLockKind,
-    ) -> tc::Result<bool> {
-        self.inner.shared_wal_try_lock_byte(offset, exclusive, kind)
-    }
-
-    fn shared_wal_probe_exclusive_byte(
-        &self,
-        offset: u64,
-        kind: SharedWalLockKind,
-    ) -> tc::Result<bool> {
-        self.inner.shared_wal_probe_exclusive_byte(offset, kind)
-    }
-
-    fn shared_wal_probe_exclusive_while_shared_byte(
-        &self,
-        offset: u64,
-        kind: SharedWalLockKind,
-    ) -> tc::Result<bool> {
-        self.inner
-            .shared_wal_probe_exclusive_while_shared_byte(offset, kind)
-    }
-
-    fn shared_wal_unlock_byte(&self, offset: u64, kind: SharedWalLockKind) -> tc::Result<()> {
-        self.inner.shared_wal_unlock_byte(offset, kind)
-    }
-
-    fn shared_wal_set_len(&self, len: u64) -> tc::Result<()> {
-        self.inner.shared_wal_set_len(len)
-    }
-
-    fn shared_wal_map(
-        &self,
-        offset: u64,
-        len: usize,
-    ) -> tc::Result<Box<dyn SharedWalMappedRegion>> {
-        self.inner.shared_wal_map(offset, len)
+    fn truncate(&self, _: u64, _: Completion) -> tc::Result<Completion> {
+        Self::error()
     }
 }
 
-/// A database that is not the main one, or can't be written to: the engine is
-/// shown its texts in the form of [`crate::rawtext`], and the file gets them as
-/// `SQLite` has them.
-struct RawTextFile {
-    inner: Arc<dyn File>,
-    /// [`crate::rawtext::reserved_bytes`] of the first page, which the engine
-    /// reads or writes before any other.
-    reserved: Arc<AtomicU8>,
-}
+/// The database file. The locks on it are the connections'.
+struct DbFile(Arc<FileState>);
 
-impl RawTextFile {
-    fn new(inner: Arc<dyn File>) -> Self {
-        RawTextFile {
-            inner,
-            reserved: Arc::default(),
-        }
-    }
-
-    /// `buffer` as it is written at `pos`.
-    fn stored(&self, pos: u64, buffer: Arc<Buffer>) -> Arc<Buffer> {
-        let bytes = buffer.as_slice();
-        let reserved = reserved_at(&self.reserved, pos, bytes);
-        if !crate::rawtext::has_sentinel_bytes(bytes) {
-            return buffer;
-        }
-        let mut out = bytes.to_vec();
-        let hdr_off = if pos == 0 { 100 } else { 0 };
-        crate::rawtext::transcode_btree_page(&mut out, hdr_off, reserved, false);
-        Arc::new(Buffer::new(out))
-    }
-}
-
-/// What is `known` of the bytes at the end of a page after the page `bytes` at
-/// `pos` was seen.
-fn reserved_at(known: &AtomicU8, pos: u64, bytes: &[u8]) -> u8 {
-    if let Some(reserved) = crate::rawtext::reserved_bytes(bytes).filter(|_| pos == 0) {
-        known.store(reserved, Ordering::Relaxed);
-    }
-    known.load(Ordering::Relaxed)
-}
-
-impl File for RawTextFile {
-    fn lock_file(&self, exclusive: bool) -> tc::Result<()> {
-        self.inner.lock_file(exclusive)
-    }
-
-    fn unlock_file(&self) -> tc::Result<()> {
-        self.inner.unlock_file()
-    }
-
-    fn pread(&self, pos: u64, c: Completion) -> tc::Result<Completion> {
-        let reader = c.clone();
-        let known = Arc::clone(&self.reserved);
-        let read = Completion::new_read(c.as_read().buf_arc(), move |result| {
-            match result {
-                Ok((buffer, n)) => {
-                    let len = usize::try_from(n).unwrap_or(0).min(buffer.len());
-                    let slice = &mut buffer.as_mut_slice()[..len];
-                    let reserved = reserved_at(&known, pos, slice);
-                    let hdr_off = if pos == 0 { 100 } else { 0 };
-                    crate::rawtext::transcode_btree_page(slice, hdr_off, reserved, true);
-                    reader.complete(n);
-                }
-                Err(e) => reader.error(e),
-            }
-            None
-        });
-        drop(self.inner.pread(pos, read)?);
-        Ok(c)
-    }
-
-    fn pwrite(&self, pos: u64, buffer: Arc<Buffer>, c: Completion) -> tc::Result<Completion> {
-        self.inner.pwrite(pos, self.stored(pos, buffer), c)
-    }
-
-    fn pwritev(&self, pos: u64, buffers: Vec<Arc<Buffer>>, c: Completion) -> tc::Result<Completion> {
-        let mut at = pos;
-        let stored = |buffer: Arc<Buffer>| {
-            let page = at;
-            at += buffer.len() as u64;
-            self.stored(page, buffer)
-        };
-        let buffers = buffers.into_iter().map(stored).collect();
-        self.inner.pwritev(pos, buffers, c)
-    }
-
-    fn sync(&self, c: Completion, kind: FileSyncType) -> tc::Result<Completion> {
-        self.inner.sync(c, kind)
-    }
-
-    fn size(&self) -> tc::Result<u64> {
-        self.inner.size()
-    }
-
-    fn truncate(&self, len: u64, c: Completion) -> tc::Result<Completion> {
-        self.inner.truncate(len, c)
-    }
-
-    fn has_hole(&self, pos: usize, len: usize) -> tc::Result<bool> {
-        self.inner.has_hole(pos, len)
-    }
-
-    fn punch_hole(&self, pos: usize, len: usize) -> tc::Result<()> {
-        self.inner.punch_hole(pos, len)
-    }
-
-    fn shared_wal_lock_byte(
-        &self,
-        offset: u64,
-        exclusive: bool,
-        kind: SharedWalLockKind,
-    ) -> tc::Result<()> {
-        self.inner.shared_wal_lock_byte(offset, exclusive, kind)
-    }
-
-    fn shared_wal_try_lock_byte(
-        &self,
-        offset: u64,
-        exclusive: bool,
-        kind: SharedWalLockKind,
-    ) -> tc::Result<bool> {
-        self.inner.shared_wal_try_lock_byte(offset, exclusive, kind)
-    }
-
-    fn shared_wal_unlock_byte(&self, offset: u64, kind: SharedWalLockKind) -> tc::Result<()> {
-        self.inner.shared_wal_unlock_byte(offset, kind)
-    }
-
-    fn shared_wal_set_len(&self, len: u64) -> tc::Result<()> {
-        self.inner.shared_wal_set_len(len)
-    }
-
-    fn shared_wal_map(
-        &self,
-        offset: u64,
-        len: usize,
-    ) -> tc::Result<Box<dyn SharedWalMappedRegion>> {
-        self.inner.shared_wal_map(offset, len)
-    }
-}
-
-/// The database file.
-struct DbFile {
-    inner: Arc<dyn File>,
-    data: Option<Arc<std::fs::File>>,
-    state: Arc<FileState>,
-    /// Whether it was written to since it was last synced.
-    changed: AtomicBool,
-}
-
-impl DbFile {
-    /// Notes a write. The engine writes to its log first, which converts the
-    /// file; to write pages of the database it was shown would damage it.
-    fn writes(&self) -> tc::Result<()> {
-        if self.state.mapped.load(Ordering::Relaxed) {
-            return Err(LimboError::InternalError("write past the log".into()));
-        }
-        self.state.written.store(true, Ordering::Relaxed);
-        self.state.blank.store(false, Ordering::Relaxed);
-        self.state.touch();
-        self.changed.store(true, Ordering::Release);
+impl File for DbFile {
+    fn lock_file(&self, _: bool) -> tc::Result<()> {
         Ok(())
     }
 
-    /// Writes the first page of a file that was empty when it was opened. When
-    /// another process has made a database in it since, nothing is written:
-    /// [`LimboError::BusySnapshot`] says that what the engine knows of the file
-    /// is out of date ([`FileState::made`]).
-    fn begin(&self, page: Arc<Buffer>, c: Completion) -> tc::Result<Completion> {
-        let _held = self.state.hold(&*self.inner, true)?;
-        if self.inner.size()? != 0 {
-            return Err(LimboError::BusySnapshot);
-        }
-        self.writes()?;
-        let done = self.inner.pwrite(0, self.state.stored(0, page), c)?;
-        self.state.set_new(false);
-        Ok(done)
-    }
-}
-
-impl File for DbFile {
-    fn lock_file(&self, exclusive: bool) -> tc::Result<()> {
-        self.inner.lock_file(exclusive)
-    }
-
     fn unlock_file(&self) -> tc::Result<()> {
-        self.inner.unlock_file()
+        Ok(())
     }
 
     fn pread(&self, pos: u64, c: Completion) -> tc::Result<Completion> {
-        let state = Arc::clone(&self.state);
-        let reader = c.clone();
-        let read = Completion::new_read(c.as_read().buf_arc(), move |result| {
-            match result {
-                Ok((buffer, n)) => {
-                    let len = usize::try_from(n).unwrap_or(0).min(buffer.len());
-                    if len == 0 && pos == 0 && state.blank.load(Ordering::Relaxed) {
-                        state.empty_page(buffer.as_mut_slice());
-                        reader.complete(i32::try_from(buffer.len()).unwrap_or(0));
-                        return None;
-                    }
-                    state.shown(pos, &mut buffer.as_mut_slice()[..len]);
-                    reader.complete(n);
-                }
-                Err(e) => reader.error(e),
-            }
-            None
-        });
-        drop(self.inner.pread(pos, read)?);
+        let buffer = c.as_read().buf_arc();
+        let n = self.0.read(pos, buffer.as_mut_slice()).map_err(failed)?;
+        c.complete(counted(n));
         Ok(c)
     }
 
+    /// The file has what is committed. The engine writes only the first page
+    /// of a new database here before its log.
     fn pwrite(&self, pos: u64, buffer: Arc<Buffer>, c: Completion) -> tc::Result<Completion> {
-        if pos == 0 && self.state.new.load(Ordering::Relaxed) {
-            if !TAKING_OVER.get() {
-                return self.begin(buffer, c);
-            }
-            self.state.set_new(false);
-            c.complete(i32::try_from(buffer.len()).unwrap_or(0));
-            return Ok(c);
+        let mut known = lock(&self.0.known);
+        if pos == 0 && known.header.is_none() {
+            known.first = Some(buffer.as_slice().to_vec());
+            known.header = buffer.as_slice().first_chunk().copied();
         }
-        self.writes()?;
-        self.inner.pwrite(pos, self.state.stored(pos, buffer), c)
+        drop(known);
+        self.0.written(pos, buffer.as_slice());
+        c.complete(counted(buffer.len()));
+        Ok(c)
     }
 
     fn pwritev(
         &self,
-        pos: u64,
-        mut buffers: Vec<Arc<Buffer>>,
+        mut pos: u64,
+        buffers: Vec<Arc<Buffer>>,
         c: Completion,
     ) -> tc::Result<Completion> {
-        self.writes()?;
-        // A page each, one beside the other.
-        let mut at = pos;
-        for buffer in &mut buffers {
-            let page = at;
-            at += buffer.len() as u64;
-            *buffer = self.state.stored(page, Arc::clone(buffer));
+        for buffer in &buffers {
+            self.0.written(pos, buffer.as_slice());
+            pos += buffer.len() as u64;
         }
-        self.inner.pwritev(pos, buffers, c)
+        c.complete(counted(buffers.iter().map(|b| b.len()).sum()));
+        Ok(c)
     }
 
-    /// The engine syncs the file when what is committed is in it: another
-    /// process is to read it again then, also when this one does not live to
-    /// close it.
-    fn sync(&self, c: Completion, kind: FileSyncType) -> tc::Result<Completion> {
-        self.state.raise_counter()?;
-        if !self.state.syncs() {
-            c.complete(0);
-            return Ok(c);
-        }
-        sync_changed(&*self.inner, self.data.as_deref(), &self.changed, c, kind)
-    }
-
-    fn size(&self) -> tc::Result<u64> {
-        self.inner.size()
-    }
-
-    /// No database has 0 pages but the one the engine makes up for an empty
-    /// file: that one is to be left alone, it may have got a real one since.
-    fn truncate(&self, len: u64, c: Completion) -> tc::Result<Completion> {
-        if len == 0 {
-            c.complete(0);
-            return Ok(c);
-        }
-        self.writes()?;
-        self.inner.truncate(len, c)
-    }
-
-    fn has_hole(&self, pos: usize, len: usize) -> tc::Result<bool> {
-        self.inner.has_hole(pos, len)
-    }
-
-    fn punch_hole(&self, pos: usize, len: usize) -> tc::Result<()> {
-        self.writes()?;
-        self.inner.punch_hole(pos, len)
-    }
-
-    fn shared_wal_lock_byte(
-        &self,
-        offset: u64,
-        exclusive: bool,
-        kind: SharedWalLockKind,
-    ) -> tc::Result<()> {
-        self.inner.shared_wal_lock_byte(offset, exclusive, kind)
-    }
-
-    fn shared_wal_try_lock_byte(
-        &self,
-        offset: u64,
-        exclusive: bool,
-        kind: SharedWalLockKind,
-    ) -> tc::Result<bool> {
-        self.inner.shared_wal_try_lock_byte(offset, exclusive, kind)
-    }
-
-    fn shared_wal_unlock_byte(&self, offset: u64, kind: SharedWalLockKind) -> tc::Result<()> {
-        self.inner.shared_wal_unlock_byte(offset, kind)
-    }
-
-    fn shared_wal_set_len(&self, len: u64) -> tc::Result<()> {
-        self.inner.shared_wal_set_len(len)
-    }
-
-    fn shared_wal_map(
-        &self,
-        offset: u64,
-        len: usize,
-    ) -> tc::Result<Box<dyn SharedWalMappedRegion>> {
-        self.inner.shared_wal_map(offset, len)
-    }
-}
-
-/// The size of the log's header.
-const LOG_HEADER: u64 = 32;
-
-/// The write-ahead log. Its file is opened when there is one, and else made
-/// by the first write; until then it is empty.
-struct LogFile {
-    io: Arc<tc::PlatformIO>,
-    path: String,
-    flags: OpenFlags,
-    state: Arc<FileState>,
-    file: OnceLock<Arc<dyn File>>,
-    data: OnceLock<Option<std::fs::File>>,
-    /// Whether it was written to since it was last synced.
-    changed: AtomicBool,
-    /// Whether it was made and its directory not synced since.
-    fresh: AtomicBool,
-    /// Whether it had more than its header since it was made.
-    frames: AtomicBool,
-    /// The header of an empty log, until there is a frame: the engine writes it
-    /// also when it has nothing to commit, and `SQLite` takes a log that isn't
-    /// empty for WAL mode.
-    header: Mutex<Option<Arc<Buffer>>>,
-}
-
-impl LogFile {
-    fn file(&self) -> tc::Result<&Arc<dyn File>> {
-        if let Some(file) = self.file.get() {
-            return Ok(file);
-        }
-        let fresh = !Path::new(&self.path).exists();
-        let file = self
-            .io
-            .open_file(&self.path, self.flags, false)
-            .map_err(|e| match e {
-                LimboError::CompletionError(tc::CompletionError::IOError(
-                    std::io::ErrorKind::PermissionDenied,
-                    _,
-                )) => LimboError::ReadOnly,
-                other => other,
-            })?;
-        self.fresh.store(fresh, Ordering::Release);
-        if fresh {
-            self.state.logged.store(true, Ordering::Relaxed);
-        } else {
-            self.frames.store(true, Ordering::Release);
-            self.changed.store(true, Ordering::Release);
-        }
-        self.state.touch();
-        if let Some(db) = self.path.strip_suffix("-wal") {
-            match_log_mode(Path::new(db));
-        }
-        Ok(self.file.get_or_init(|| file))
-    }
-
-    /// Returns the opened log file, lazily opening it if another process created
-    /// the `-wal` file since this process opened the database.
-    fn existing(&self) -> tc::Result<Option<&Arc<dyn File>>> {
-        if let Some(file) = self.file.get() {
-            return Ok(Some(file));
-        }
-        if Path::new(&self.path).exists() {
-            return Ok(Some(self.file()?));
-        }
-        Ok(None)
-    }
-
-    /// Syncs the directory of a new log, as `unixSync()` does
-    /// (`UNIXFILE_DIRSYNC`): a power failure could take the file's name away
-    /// with the transactions in it. As there, not every system can.
-    fn sync_name(&self) {
-        if !self.fresh.swap(false, Ordering::AcqRel) {
-            return;
-        }
-        let dir = match Path::new(&self.path).parent() {
-            Some(dir) if !dir.as_os_str().is_empty() => dir,
-            _ => Path::new("."),
-        };
-        let _ = std::fs::File::open(dir).and_then(|d| d.sync_data());
-    }
-
-    /// The file, for a write at `pos`.
-    fn written(&self, pos: u64) -> tc::Result<&Arc<dyn File>> {
-        self.state.logged.store(true, Ordering::Relaxed);
-        let file = self.file()?;
-        if pos == 0 {
-            // A direct write to offset 0 supersedes any previously buffered header.
-            *lock(&self.header) = None;
-            if self.state.mapped.load(Ordering::Relaxed) {
-                self.sync_name();
-                self.state.convert(&**file)?;
-                self.frames.store(true, Ordering::Release);
-            }
-        }
-        if pos >= LOG_HEADER {
-            self.frames.store(true, Ordering::Release);
-            // Behind the first frame there is one already, maybe a newer one.
-            let header = lock(&self.header).take().filter(|_| pos == LOG_HEADER);
-            if let Some(header) = header {
-                let c = Completion::new_write(|_| {});
-                finished(&file.pwrite(0, header, c)?)?;
-            }
-        }
-        self.changed.store(true, Ordering::Release);
-        Ok(file)
-    }
-}
-
-impl File for LogFile {
-    fn lock_file(&self, exclusive: bool) -> tc::Result<()> {
-        self.file()?.lock_file(exclusive)
-    }
-
-    fn unlock_file(&self) -> tc::Result<()> {
-        self.file.get().map_or(Ok(()), |f| f.unlock_file())
-    }
-
-    fn pread(&self, pos: u64, c: Completion) -> tc::Result<Completion> {
-        if let Some(file) = self.existing()? {
-            return file.pread(pos, c);
-        }
+    fn sync(&self, c: Completion, _: FileSyncType) -> tc::Result<Completion> {
         c.complete(0);
         Ok(c)
     }
 
-    fn pwrite(&self, pos: u64, buffer: Arc<Buffer>, c: Completion) -> tc::Result<Completion> {
-        if pos == 0
-            && buffer.len() as u64 == LOG_HEADER
-            && !self.state.mapped.load(Ordering::Relaxed)
-            && self.size()? == 0
-        {
-            *lock(&self.header) = Some(buffer);
-            c.complete(32);
-            return Ok(c);
+    fn size(&self) -> tc::Result<u64> {
+        let known = lock(&self.0.known);
+        let len = if self.0.read.load(Ordering::Relaxed) {
+            self.0.size_of(&known).map_err(failed)?
+        } else {
+            0
+        };
+        let first = known.first.as_ref().map_or(0, Vec::len);
+        Ok(len.max(first as u64))
+    }
+
+    fn truncate(&self, _: u64, c: Completion) -> tc::Result<Completion> {
+        c.complete(0);
+        Ok(c)
+    }
+}
+
+/// The engine's write-ahead log.
+struct LogFile(Arc<FileState>);
+
+impl File for LogFile {
+    fn lock_file(&self, _: bool) -> tc::Result<()> {
+        Ok(())
+    }
+
+    fn unlock_file(&self) -> tc::Result<()> {
+        Ok(())
+    }
+
+    fn pread(&self, pos: u64, c: Completion) -> tc::Result<Completion> {
+        // A connection that opens the database reads it again for its first
+        // statement.
+        if !BLIND.get() {
+            self.0.locked().map_err(failed)?;
         }
-        self.written(pos)?.pwrite(pos, buffer, c)
+        let buffer = c.as_read().buf_arc();
+        let read = lock(&self.0.known).log.read(pos, buffer.as_mut_slice());
+        c.complete(counted(read.map_err(failed)?));
+        Ok(c)
+    }
+
+    fn pwrite(&self, pos: u64, buffer: Arc<Buffer>, c: Completion) -> tc::Result<Completion> {
+        self.0.write_log(pos, buffer.as_slice())?;
+        c.complete(counted(buffer.len()));
+        Ok(c)
     }
 
     fn pwritev(
@@ -2299,49 +2279,29 @@ impl File for LogFile {
         buffers: Vec<Arc<Buffer>>,
         c: Completion,
     ) -> tc::Result<Completion> {
-        self.written(pos)?.pwritev(pos, buffers, c)
+        let bytes: Vec<&[u8]> = buffers.iter().map(|b| b.as_slice()).collect();
+        let bytes = bytes.concat();
+        self.0.write_log(pos, &bytes)?;
+        c.complete(counted(bytes.len()));
+        Ok(c)
     }
 
-    fn sync(&self, c: Completion, kind: FileSyncType) -> tc::Result<Completion> {
-        match self.existing()? {
-            // A new header is synced before the frames, so that a crash
-            // cannot leave them under the old one. A log that never had
-            // frames has nothing an old header could bring back: its header
-            // is synced with the first ones, which count only with it.
-            Some(_) if !(self.frames.load(Ordering::Acquire) && self.state.syncs()) => {
-                c.complete(0);
-                Ok(c)
-            }
-            Some(file) if file.size()? > 0 => {
-                self.sync_name();
-                let data = self.data.get_or_init(|| data_of(&self.path));
-                sync_changed(&**file, data.as_ref(), &self.changed, c, kind)
-            }
-            _ => {
-                c.complete(0);
-                Ok(c)
-            }
-        }
+    /// What is committed is in the database file, and synced there.
+    fn sync(&self, c: Completion, _: FileSyncType) -> tc::Result<Completion> {
+        c.complete(0);
+        Ok(c)
     }
 
     fn size(&self) -> tc::Result<u64> {
-        match self.existing()? {
-            Some(f) => f.size(),
-            None => Ok(0),
-        }
+        Ok(lock(&self.0.known).log.len())
     }
 
     fn truncate(&self, len: u64, c: Completion) -> tc::Result<Completion> {
-        if len == 0 {
-            *lock(&self.header) = None;
-        }
-        if let Some(file) = self.existing()? {
-            if len == 0 {
-                self.state.raise_counter()?;
-            }
-            self.changed.store(true, Ordering::Release);
-            return file.truncate(len, c);
-        }
+        let mut known = lock(&self.0.known);
+        known.log.cut(len).map_err(failed)?;
+        known.applied = known.applied.min(len.max(LOG_HEADER));
+        known.stale &= len > 0;
+        drop(known);
         c.complete(0);
         Ok(c)
     }
@@ -2350,12 +2310,14 @@ impl File for LogFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::faults;
 
     fn header(page: u16, counter: u32, count: u32, root: u32, free: [u32; 2]) -> Vec<u8> {
         let mut h = vec![0; 100];
         h[..16].copy_from_slice(DB_MAGIC);
         h[16..18].copy_from_slice(&page.to_be_bytes());
         h[18..20].copy_from_slice(&[1, 1]);
+        h[21..24].copy_from_slice(&[64, 32, 32]);
         for (at, n) in [
             (24, counter),
             (28, count),
@@ -2369,83 +2331,11 @@ mod tests {
         h
     }
 
-    /// Another database gets its texts as `SQLite` has them, on each of the
-    /// pages that are written at once; a log and what the engine sorts stay as
-    /// they are.
-    #[test]
-    fn texts_are_converted_in_databases_only() {
-        let page = |text: &[u8]| {
-            let len = text.len() as u8;
-            let cell = [&[len + 2, 1, 2, len * 2 + 13], text].concat();
-            let at = 512 - cell.len();
-            let mut page = vec![0; 512];
-            page[..5].copy_from_slice(&[0x0d, 0, 0, 0, 1]);
-            page[5..7].copy_from_slice(&(at as u16).to_be_bytes());
-            page[8..10].copy_from_slice(&(at as u16).to_be_bytes());
-            page[at..].copy_from_slice(&cell);
-            page
-        };
-        let (engine, file) = (page("Z\u{f00fc}ri".as_bytes()), page(b"Z\xfcri"));
-        let path = std::env::temp_dir().join(format!("php_sqlite_texts_{}", std::process::id()));
-        let io = DiskIo::new("main.db", &FileState::new(false)).expect("io");
-        for (direct, stored) in [(true, &file), (false, &engine)] {
-            let _ = std::fs::remove_file(&path);
-            let name = path.to_string_lossy();
-            let open = io.open_file(&name, OpenFlags::Create, direct);
-            let open = open.expect("open");
-            let pages = vec![Arc::new(Buffer::new(engine.clone())); 3];
-            let c = open.pwritev(512, pages, Completion::new_write(|_| {}));
-            finished(&c.expect("write")).expect("written");
-            let bytes = std::fs::read(&path).expect("read");
-            assert_eq!(bytes[512..], stored.repeat(3), "{direct}");
-            let shown = read_at(&*open, 1024, 512).expect("read");
-            assert_eq!(shown, engine, "{direct}");
-        }
-        let _ = std::fs::remove_file(&path);
-    }
-    /// Who may write to the database may use the file by which processes agree on
-    /// that, whatever the umask of the one that made it.
-    #[test]
-    fn the_shared_file_has_the_permissions_of_the_database() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let dir = std::env::temp_dir().join(format!("php_sqlite_tshm_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a directory");
-        let (db, tshm) = (dir.join("a.db"), dir.join("a.tshm"));
-        std::fs::write(&db, b"").expect("written");
-        for mode in [0o666, 0o660, 0o644, 0o600] {
-            let set = std::fs::Permissions::from_mode(mode);
-            std::fs::set_permissions(&db, set).expect("set");
-            let known = std::fs::metadata(&db).expect("there");
-            make_tshm(&tshm, &known).expect("made");
-            let made = std::fs::symlink_metadata(&tshm).expect("there");
-            assert_eq!(made.mode() & 0o777, mode);
-            assert!(is_trusted(&made, &known));
-            // It stays the one it is, and nothing else is left.
-            assert!(make_tshm(&tshm, &known).is_err());
-            assert_eq!(std::fs::read_dir(&dir).expect("read").count(), 2);
-            std::fs::remove_file(&tshm).expect("removed");
-        }
-        // An unreadable or read-only database must never leave an unreadable
-        // `.tshm` file behind that breaks later inode reuse.
-        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o200)).expect("set");
-        let known = std::fs::metadata(&db).expect("there");
-        make_tshm(&tshm, &known).expect("made");
-        let made = std::fs::symlink_metadata(&tshm).expect("there");
-        assert_eq!(made.mode() & 0o600, 0o600);
-        std::fs::remove_file(&tshm).expect("removed");
-        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).expect("restore");
-        // A name somebody else could have put there.
-        std::os::unix::fs::symlink(&db, &tshm).expect("linked");
-        let link = std::fs::symlink_metadata(&tshm).expect("there");
-        assert!(!is_trusted(&link, &std::fs::metadata(&db).expect("there")));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     #[test]
     fn a_pointer_map_becomes_free_pages() {
         // 512 bytes a page: 102 entries, so pages 2, 105 and 208.
         let map = PointerMap::of(&header(512, 7, 210, 3, [9, 4]), 0).expect("a map");
-        assert_eq!((map.mode, map.count), (1, 210));
+        assert_eq!(map.mode, 1);
         assert_eq!(map.pages, [2, 105, 208]);
         let mut first = header(512, 7, 210, 3, [9, 4]);
         map.apply(0, &mut first);
@@ -2465,54 +2355,440 @@ mod tests {
         let mut h = header(512, 7, 210, 3, [0, 0]);
         h[92] = 1;
         let map = PointerMap::of(&h, 512 * 50).expect("a map");
-        assert_eq!((map.count, map.pages), (50, vec![2]));
+        assert_eq!(map.pages, [2]);
         assert!(PointerMap::of(&header(512, 7, 210, 0, [0, 0]), 0).is_none());
     }
 
     #[test]
     fn an_emptied_file_is_an_empty_database() {
-        let state = FileState::new(false);
+        let mut known = Known::default();
         let mut page = header(4096, 7, 210, 3, [9, 4]);
         page[20] = 32;
         page[43] = 5;
-        state.shown(0, &mut page);
-        state.cookie.store(6, Ordering::Relaxed);
+        FileState::shown(&mut known, 0, &mut page);
+        known.least = 6;
         let mut empty = vec![0xff; 4096];
-        state.empty_page(&mut empty);
+        FileState::empty_page(&known, &mut empty);
         assert_eq!(empty[..18], page[..18]);
         assert_eq!([number(&empty, 28), number(&empty, 40)], [1, 6]);
         assert_eq!([number(&empty, 32), number(&empty, 36)], [0, 0]);
         assert_eq!(empty[100..108], [0x0d, 0, 0, 0, 0, 0x0f, 0xe0, 0]);
         assert!(empty[108..].iter().all(|b| *b == 0));
         let mut start = [0xff; 100];
-        state.empty_page(&mut start);
+        FileState::empty_page(&known, &mut start);
         assert_eq!(start[..], empty[..100]);
     }
 
+    /// The header of the file the engine left (C's a.db differs from it in
+    /// bytes 18, 19, 27, 48 to 51 and 92 to 99).
     #[test]
-    fn a_log_has_sqlites_checksums() {
-        // The header of a log SQLite wrote.
-        #[rustfmt::skip]
-        let header: [u8; 32] = [
-            0x37, 0x7f, 0x06, 0x82, 0x00, 0x2d, 0xe2, 0x18,
-            0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0xb7, 0x42, 0x2b, 0x6c, 0x39, 0x2a, 0x5e, 0xcc,
-            0x40, 0xf6, 0x45, 0xca, 0xc5, 0x2e, 0x47, 0xa8,
-        ];
-        // Its magic number says that the words summed are little-endian.
-        let words = header[..24].as_chunks::<4>().0;
-        let turned: Vec<u8> = words.iter().flat_map(|w| w.iter().rev().copied()).collect();
-        let sum = checksum([0, 0], &turned);
-        assert_eq!(sum, [number(&header, 24), number(&header, 28)]);
+    fn the_header_is_made_sqlite_s() {
+        let mut h = header(4096, 1, 2, 0, [0, 0]);
+        h[18..20].fill(2);
+        h[48..52].copy_from_slice(&(-2000i32).to_be_bytes());
+        h[92..100].copy_from_slice(&[0, 46, 126, 120, 0, 46, 126, 120]);
+        let before = header(4096, 8, 2, 0, [0, 0]);
+        let mut w = h.clone();
+        seal(&mut h, &version_of(&before), 3, false);
+        assert_eq!(h[18..20], [1, 1]);
+        assert_eq!([number(&h, 24), number(&h, 28)], [9, 3]);
+        assert_eq!([number(&h, 48), number(&h, 92)], [0, 9]);
+        assert_eq!(h[96..100], crate::ffi::libversion_number().to_be_bytes());
+        // A new file, and WAL mode.
+        seal(&mut w, &[], 1, true);
+        assert_eq!(w[18..20], [2, 2]);
+        assert_eq!([number(&w, 24), number(&w, 92)], [1, 1]);
+        // One without tables, as `sqlite3BtreeSetVersion()` leaves it.
+        let mut page = header(4096, 0, 1, 0, [0, 0]);
+        page.resize(4096, 0);
+        page[40..48].copy_from_slice(&[0, 0, 0, 0, 0, 0, 0, 4]);
+        page[56..60].copy_from_slice(&1u32.to_be_bytes());
+        page[100] = 0x0d;
+        let mut used = page.clone();
+        used[104] = 1;
+        for (page, left) in [(&mut page, [0, 0]), (&mut used, [4, 1])] {
+            seal(page, &[], 1, true);
+            assert_eq!([number(page, 44), number(page, 56)], left);
+        }
     }
 
     #[test]
-    fn the_last_frame_commits() {
-        let log = log_of(&[(2, vec![0; 512]), (1, vec![1; 512])], 512, 2, [1; 8]);
-        assert_eq!(log.len(), 32 + 2 * (24 + 512));
-        let sum = checksum([0, 0], &log[..24]);
-        assert_eq!(sum, [number(&log, 24), number(&log, 28)]);
-        assert_eq!([number(&log, 32), number(&log, 36)], [2, 0]);
-        assert_eq!([number(&log, 568), number(&log, 572)], [1, 2]);
+    fn a_long_log_goes_on_in_a_file() {
+        let mut log = Bytes::default();
+        let part = vec![7; 1 << 20];
+        for i in 0..6 {
+            log.write(i << 20, &part).expect("written");
+        }
+        log.write(5, &[1, 2, 3]).expect("written");
+        assert!(matches!(log, Bytes::File(..)));
+        assert_eq!(log.len(), 6 << 20);
+        let mut four = [0; 4];
+        assert_eq!(log.read(4, &mut four).expect("read"), 4);
+        assert_eq!(four, [7, 1, 2, 3]);
+        assert_eq!(log.read((6 << 20) - 1, &mut four).expect("read"), 1);
+        assert_eq!(log.read(9 << 20, &mut four).expect("read"), 0);
+        log.cut(6).expect("cut");
+        assert_eq!(log.len(), 6);
+        log.cut(0).expect("cut");
+        assert!(matches!(log, Bytes::Memory(_)));
+    }
+
+    /// No room among the temporary files, and then none beside the database.
+    #[test]
+    fn a_long_transaction_goes_on_beside_the_database_or_is_refused() {
+        let path = two_pages("long-log", false);
+        let state = opened(&path);
+        let mut hold = Hold::default();
+        state.share(&mut hold, true).expect("shared");
+        state.reserve(&mut hold, writer(0)).expect("reserved");
+        let mut log = vec![0; 32];
+        log[8..12].copy_from_slice(&512u32.to_be_bytes());
+        state.write_log(0, &log).expect("a header");
+        let part = frame(2, 0, &[3; 512]).repeat(2000);
+        let mut at = 32;
+        let mut add = |many| {
+            let (done, _) = faults::with_writes(0, many, || state.write_log(at, &part));
+            at += if done.is_ok() { part.len() as u64 } else { 0 };
+            done
+        };
+        for many in [0, 0, 0, 1] {
+            add(many).expect("written");
+        }
+        let start = 32 + 536 * 2000 * 3 + 24;
+        let mut page = [0; 512];
+        lock(&state.known).log.read(start, &mut page).expect("read");
+        assert_eq!(page, [3; 512]);
+        let refused = add(2).expect_err("no room");
+        assert!(matches!(refused, LimboError::CompletionError(_)));
+        assert!(matches!(
+            state.failure(),
+            Some(Refusal::Lock(LockError::Io(_)))
+        ));
+        state.release(&mut hold, false).expect("released");
+        assert_eq!(std::fs::read(&path).expect("read")[512], 2);
+    }
+
+    /// A frame of the engine's log.
+    fn frame(page: u32, count: u32, image: &[u8]) -> Vec<u8> {
+        let head = [page.to_be_bytes(), count.to_be_bytes()].concat();
+        [&head[..], &[0; 16], image].concat()
+    }
+
+    #[test]
+    fn a_transaction_goes_into_the_file_when_nobody_reads() {
+        let path = std::env::temp_dir().join(format!("ferric-disk-{}", std::process::id()));
+        let mut first = header(512, 7, 2, 0, [0, 0]);
+        first.resize(512, 0);
+        std::fs::write(&path, [&first[..], &[2; 512]].concat()).expect("a file");
+        let name = path.to_str().expect("a name");
+        let open = || FileState::open(name, false, false).expect("open");
+        let (ours, theirs) = (open(), open());
+        let [mut writer, mut reader] = [Hold::default(); 2];
+        let safety = Safety {
+            keep: Keep::Delete,
+            sync: 0,
+        };
+        let limit = Duration::ZERO;
+        ours.share(&mut writer, true).expect("shared");
+        theirs.share(&mut reader, true).expect("shared");
+        let begun = theirs.generation();
+        let mut log = vec![0; 32];
+        log[8..12].copy_from_slice(&512u32.to_be_bytes());
+        ours.write_log(0, &log).expect("a header");
+        // Nobody writes without the lock.
+        assert!(ours.write_log(32, &frame(2, 0, &[3; 512])).is_err());
+        let with = Together::default();
+        let own = Arc::default();
+        let wants = Writer {
+            limit,
+            safety,
+            long: crate::wal::LONG,
+            with,
+            own,
+        };
+        ours.reserve(&mut writer, wants).expect("reserved");
+        ours.write_log(32, &frame(2, 0, &[3; 512])).expect("a page");
+        let last = [frame(2, 0, &[4; 512]), frame(3, 3, &[5; 512])].concat();
+        if cfg!(target_os = "linux") {
+            assert!(ours.write_log(568, &last).is_err());
+            assert!(matches!(
+                ours.failure(),
+                Some(Refusal::Lock(LockError::Busy))
+            ));
+            assert_eq!(std::fs::read(&path).expect("read")[512], 2);
+        }
+        theirs.release(&mut reader, false).expect("released");
+        ours.write_log(568, &last).expect("committed");
+        ours.release(&mut writer, false).expect("released");
+        let bytes = std::fs::read(&path).expect("read");
+        assert_eq!((bytes.len(), bytes[512], bytes[1024]), (1536, 4, 5));
+        assert_eq!([number(&bytes, 24), number(&bytes, 28)], [8, 3]);
+        // The other one sees that it has to read the file again.
+        let mut page = [0; 512];
+        theirs.share(&mut reader, true).expect("shared");
+        theirs.read(0, &mut page).expect("read");
+        assert_eq!(theirs.generation(), begun + 1);
+        assert_eq!(page[18..20], [2, 2]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A database of two pages of 512 bytes, in WAL mode or not.
+    fn two_pages(name: &str, wal: bool) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("ferric-disk-{}-{name}", std::process::id()));
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(sibling(&path, suffix));
+        }
+        let mut first = header(512, 7, 2, 0, [0, 0]);
+        first[18..20].fill(if wal { 2 } else { 1 });
+        first.resize(512, 0);
+        std::fs::write(&path, [&first[..], &[2; 512]].concat()).expect("a file");
+        path
+    }
+
+    fn opened(path: &Path) -> Arc<FileState> {
+        FileState::open(path.to_str().expect("a name"), false, false).expect("open")
+    }
+
+    /// A signal breaks a read off, and the system gives a part of it.
+    #[test]
+    fn a_read_that_is_broken_off_goes_on() {
+        for wal in [false, true] {
+            let path = two_pages(if wal { "short-wal" } else { "short" }, wal);
+            let state = opened(&path);
+            let mut hold = Hold::default();
+            let mut page = [0; 512];
+            faults::with_short_reads(|| {
+                state.share(&mut hold, true).expect("shared");
+                assert_eq!(state.read(512, &mut page).expect("read"), 512);
+                assert_eq!(state.header().expect("read").len(), 100);
+            });
+            assert_eq!((page, state.wal()), ([2; 512], wal));
+            state.release(&mut hold, false).expect("released");
+            state.leave();
+        }
+    }
+
+    #[test]
+    fn who_has_a_file_without_a_name_leaves_the_log_of_the_new_one() {
+        let path = two_pages("replaced", true);
+        let old = opened(&path);
+        let mut hold = Hold::default();
+        old.share(&mut hold, true).expect("shared");
+        old.release(&mut hold, false).expect("released");
+        let new = two_pages("new", true);
+        for suffix in ["-wal", "-shm"] {
+            std::fs::remove_file(sibling(&path, suffix)).expect("removed");
+        }
+        std::fs::rename(new, &path).expect("renamed");
+        std::fs::write(sibling(&path, "-wal"), b"transactions").expect("written");
+        old.leave();
+        assert!(sibling(&path, "-wal").exists());
+    }
+
+    fn writer(sync: u8) -> Writer {
+        Writer {
+            limit: Duration::ZERO,
+            safety: Safety {
+                keep: Keep::Delete,
+                sync,
+            },
+            long: crate::wal::LONG,
+            with: Together::default(),
+            own: Arc::default(),
+        }
+    }
+
+    /// Writes a transaction as the engine does: two pages of three.
+    fn transact(state: &Arc<FileState>, hold: &mut Hold, sync: u8) -> tc::Result<()> {
+        let mut log = vec![0; 32];
+        log[8..12].copy_from_slice(&512u32.to_be_bytes());
+        state.write_log(0, &log)?;
+        state.reserve(hold, writer(sync)).expect("reserved");
+        let both = [frame(2, 0, &[4; 512]), frame(3, 3, &[5; 512])].concat();
+        state.write_log(32, &both)
+    }
+
+    /// The device fails while a transaction is written and while it is rolled
+    /// back. The connection reads on only where nothing has changed.
+    #[test]
+    fn who_reads_on_after_a_failure_finds_all_or_nothing() {
+        let mut lost = 0;
+        for first in 0.. {
+            let path = two_pages("broken", false);
+            let state = opened(&path);
+            let mut hold = Hold::default();
+            state.share(&mut hold, true).expect("shared");
+            let (done, hit) = faults::with_writes(first, 3, || transact(&state, &mut hold, 0));
+            assert_eq!(done.is_err(), hit);
+            state.release(&mut hold, true).expect("released");
+            let mut page = [0; 512];
+            if state.goes_on(hold).is_err() {
+                lost += 1;
+                // Nor can it write a journal in the place of the hot one, or
+                // somebody else of this process join it.
+                assert!(state.read(512, &mut page).is_err());
+                assert!(state.reserve(&mut hold, writer(0)).is_err());
+                let mut other = Hold::default();
+                let joined = state.share(&mut other, true);
+                assert!(matches!(joined, Err(Refusal::Lock(LockError::Busy))));
+                state.release(&mut hold, false).expect("released");
+                let before = state.generation();
+                state.share(&mut hold, true).expect("shared");
+                assert!(state.generation() > before);
+            }
+            state.read(512, &mut page).expect("read");
+            assert_eq!(page, [if hit { 2 } else { 4 }; 512], "{first}");
+            state.reserve(&mut hold, writer(0)).expect("reserved");
+            assert!(!journal::is_hot(&path).expect("asked"));
+            state.release(&mut hold, false).expect("released");
+            assert_eq!(std::fs::read(&path).expect("read")[512], page[0]);
+            if !hit {
+                break;
+            }
+        }
+        assert!(lost > 0);
+    }
+
+    /// `SQLite` died before it cut the file off.
+    #[test]
+    fn the_mode_of_a_file_that_is_too_long_is_set() {
+        let path = two_pages("long", false);
+        let mut bytes = std::fs::read(&path).expect("read");
+        bytes.extend([7; 1024]);
+        std::fs::write(&path, bytes).expect("written");
+        let state = opened(&path);
+        let mut hold = Hold::default();
+        state.share(&mut hold, true).expect("shared");
+        state.reserve(&mut hold, writer(0)).expect("reserved");
+        state.exclude_all().expect("alone");
+        assert!(state.set_wal(true, writer(0).safety).expect("set"));
+        let bytes = std::fs::read(&path).expect("read");
+        assert_eq!((number(&bytes, 28), bytes[18]), (2, 2));
+        state.release(&mut hold, false).expect("released");
+        state.leave();
+    }
+
+    /// The log was written without a sync, but the file is not to be without
+    /// one any more when the log goes into it.
+    #[test]
+    fn a_checkpoint_syncs_as_the_connection_wants_it_now() {
+        for (level, syncs) in [(0, 0), (1, 2)] {
+            let path = two_pages("syncs", true);
+            let state = opened(&path);
+            let mut hold = Hold::default();
+            state.share(&mut hold, true).expect("shared");
+            transact(&state, &mut hold, 0).expect("committed");
+            state.release(&mut hold, false).expect("released");
+            let before = faults::SYNCS.get();
+            state.set_sync(level);
+            state.leave();
+            assert_eq!(faults::SYNCS.get() - before, syncs, "{level}");
+            assert_eq!(std::fs::read(&path).expect("read").len(), 1536);
+        }
+    }
+
+    #[test]
+    fn the_pages_of_a_long_transaction_are_read_from_the_log() {
+        let path = two_pages("many", true);
+        let state = opened(&path);
+        let mut hold = Hold::default();
+        state.share(&mut hold, true).expect("shared");
+        let mut log = vec![0; 32];
+        log[8..12].copy_from_slice(&512u32.to_be_bytes());
+        state.write_log(0, &log).expect("a header");
+        state.reserve(&mut hold, writer(0)).expect("reserved");
+        let fill = |n: u32| [(n % 251) as u8; 512];
+        let frames = (2..=600).map(|n| frame(n, if n == 600 { n } else { 0 }, &fill(n)));
+        state
+            .write_log(32, &frames.collect::<Vec<_>>().concat())
+            .expect("committed");
+        // The engine moves its log "into the file", with one page the log on
+        // disk has not.
+        let images = (2..=600).map(|n| if n == 500 { [255; 512] } else { fill(n) });
+        state.written(512, &images.collect::<Vec<_>>().concat());
+        let kept = |n: &Newer| matches!(n, Newer::Image(_));
+        let kept = lock(&state.known)
+            .newer
+            .values()
+            .filter(|n| kept(n))
+            .count();
+        assert_eq!(kept, FEW_PAGES + 1);
+        for n in 2..=600 {
+            let mut page = [0; 512];
+            let pos = u64::from(n - 1) * 512;
+            assert_eq!(state.read(pos, &mut page).expect("read"), 512);
+            assert_eq!(page, if n == 500 { [255; 512] } else { fill(n) }, "{n}");
+        }
+        state.release(&mut hold, false).expect("released");
+        state.leave();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_transaction_goes_into_the_log_beside_readers() {
+        let path = std::env::temp_dir().join(format!("ferric-disk-wal-{}", std::process::id()));
+        let mut first = header(512, 7, 2, 0, [0, 0]);
+        first[18..20].fill(2);
+        first.resize(512, 0);
+        std::fs::write(&path, [&first[..], &[2; 512]].concat()).expect("a file");
+        let name = path.to_str().expect("a name");
+        let open = || FileState::open(name, false, false).expect("open");
+        let (ours, theirs) = (open(), open());
+        let [mut writer, mut reader] = [Hold::default(); 2];
+        let wants = || Writer {
+            limit: Duration::ZERO,
+            safety: Safety {
+                keep: Keep::Delete,
+                sync: 1,
+            },
+            long: crate::wal::LONG,
+            with: Together::default(),
+            own: Arc::default(),
+        };
+        let second = |state: &FileState| {
+            let mut page = [0; 512];
+            state.read(512, &mut page).expect("read");
+            page[0]
+        };
+        ours.share(&mut writer, true).expect("shared");
+        theirs.share(&mut reader, true).expect("shared");
+        let mut log = vec![0; 32];
+        log[8..12].copy_from_slice(&512u32.to_be_bytes());
+        ours.write_log(0, &log).expect("a header");
+        ours.reserve(&mut writer, wants()).expect("reserved");
+        let taken = theirs.reserve(&mut reader, wants());
+        assert!(matches!(taken, Err(Refusal::Lock(LockError::Busy))));
+        let both = [frame(2, 0, &[4; 512]), frame(3, 3, &[5; 512])].concat();
+        ours.write_log(32, &both).expect("committed");
+        // The engine moves its log "to the file" while somebody reads.
+        assert_eq!((second(&ours), second(&theirs)), (2, 2));
+        ours.written(512, &[4; 512]);
+        assert_eq!((second(&ours), second(&theirs)), (4, 2));
+        ours.release(&mut writer, false).expect("released");
+        assert_eq!(std::fs::read(&path).expect("read").len(), 1024);
+        // What it knows is old: it cannot write, whatever the lock says.
+        let begun = (ours.generation(), theirs.generation());
+        assert!(theirs.reserve(&mut reader, wants()).is_err());
+        theirs.release(&mut reader, false).expect("released");
+        theirs.share(&mut reader, true).expect("shared");
+        theirs.reserve(&mut reader, wants()).expect("reserved");
+        ours.share(&mut writer, true).expect("shared");
+        assert_eq!((second(&ours), second(&theirs)), (4, 4));
+        let now = (ours.generation(), theirs.generation());
+        assert_eq!(now, (begun.0, begun.1 + 1));
+        assert_eq!(
+            [24, 28].map(|at| number(&theirs.header().expect("read"), at)),
+            [8, 3]
+        );
+        theirs.release(&mut reader, false).expect("released");
+        ours.release(&mut writer, false).expect("released");
+        // The last one takes the log away.
+        ours.leave();
+        assert!(sibling(&path, "-wal").exists());
+        theirs.leave();
+        assert!(!sibling(&path, "-wal").exists() && !sibling(&path, "-shm").exists());
+        let bytes = std::fs::read(&path).expect("read");
+        assert_eq!((bytes.len(), bytes[512], bytes[1024]), (1536, 4, 5));
+        let _ = std::fs::remove_file(path);
     }
 }

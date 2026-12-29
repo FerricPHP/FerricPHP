@@ -116,13 +116,98 @@ pub(crate) fn commit(
     // The pages that are overwritten, and those that are cut off.
     let mut saved: Vec<u32> = numbers.iter().copied().filter(|n| *n <= old).collect();
     saved.extend((count + 1..=old).filter(|n| *n != lock_page(page)));
+    let write = || {
+        for n in &numbers {
+            write_at(file, offset(*n, page), &new.image(*n)?)?;
+        }
+        // No page beyond that was written.
+        let len = u64::from(count) * page as u64;
+        if database.len() != len {
+            set_len(file, len)?;
+        }
+        Ok(())
+    };
+    guarded(
+        (file, path, &database),
+        page,
+        (old, &saved),
+        new,
+        safety,
+        &write,
+    )
+}
+
+/// Puts the database `new` in the place of the one in `file` at `path`, which
+/// has pages of `page` bytes, for pages of another size: the journal has all of
+/// the old ones.
+pub(crate) fn replace(
+    file: &File,
+    path: &Path,
+    page: usize,
+    new: &[u8],
+    safety: Safety,
+) -> Result<(), Failed> {
+    const PART: usize = 1 << 16;
+    let untouched = |why| Failed {
+        why,
+        as_before: true,
+    };
+    let database = file.metadata().map_err(untouched)?;
+    let old = u32::try_from(database.len().div_ceil(page as u64))
+        .map_err(|_| untouched(io::ErrorKind::FileTooLarge.into()))?;
+    let saved: Vec<u32> = (1..=old).filter(|n| *n != lock_page(page)).collect();
+    let write = || {
+        for (n, part) in new.chunks(PART).enumerate() {
+            write_at(file, (n * PART) as u64, part)?;
+        }
+        if database.len() > new.len() as u64 {
+            set_len(file, new.len() as u64)?;
+        }
+        Ok(())
+    };
+    guarded(
+        (file, path, &database),
+        page,
+        (old, &saved),
+        &NoPages,
+        safety,
+        &write,
+    )
+}
+
+/// A transaction that writes no pages of the size the file has.
+struct NoPages;
+
+impl Pages for NoPages {
+    fn numbers(&self) -> Vec<u32> {
+        Vec::new()
+    }
+
+    fn image(&self, _: u32) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+}
+
+/// Has `write` change the database `file`, of which the pages `saved` are kept
+/// in the journal until that is done.
+fn guarded(
+    (file, path, database): (&File, &Path, &Metadata),
+    page: usize,
+    (old, saved): (u32, &[u32]),
+    new: &dyn Pages,
+    safety: Safety,
+    write: &dyn Fn() -> io::Result<()>,
+) -> Result<(), Failed> {
+    let untouched = |why| Failed {
+        why,
+        as_before: true,
+    };
     let mut kept = Vec::new();
     if safety.keep == Keep::Memory {
-        for n in &saved {
+        for n in saved {
             kept.push((*n, read_page(file, *n, page).map_err(untouched)?));
         }
-    } else if let Err(why) = write_journal(file, path, &database, page, (old, &saved), new, safety)
-    {
+    } else if let Err(why) = write_journal(file, path, database, page, (old, saved), new, safety) {
         let name = journal_of(path);
         if !name.is_symlink() {
             let _ = remove(&name);
@@ -130,15 +215,8 @@ pub(crate) fn commit(
         let as_before = matches!(is_hot(path), Ok(false));
         return Err(Failed { why, as_before });
     }
-    let write = || {
-        for n in numbers {
-            write_at(file, offset(n, page), &new.image(n)?)?;
-        }
-        // No page beyond that was written.
-        let len = u64::from(count) * page as u64;
-        if database.len() != len {
-            set_len(file, len)?;
-        }
+    let run = || {
+        write()?;
         if safety.sync > 0 {
             sync_file(file)?;
         }
@@ -158,7 +236,7 @@ pub(crate) fn commit(
         // again.
         Ok::<_, io::Error>(is_hot(path)? && roll_back(file, path).is_ok() && !is_hot(path)?)
     };
-    write().map_err(|why| Failed {
+    run().map_err(|why| Failed {
         why,
         as_before: undo().unwrap_or(false),
     })

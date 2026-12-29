@@ -56,7 +56,7 @@ pub trait Host: RuntimeContext {
     /// `expand_filepath()`: makes a path absolute against the (virtual)
     /// working directory; `None` on failure.
     fn expand_filepath(&mut self, path: &[u8]) -> Option<Vec<u8>> {
-        default_expand_filepath(path)
+        php_streams::paths::expand_filepath(path)
     }
 
     /// Whether an `open_basedir` restriction is configured
@@ -87,19 +87,6 @@ pub trait Host: RuntimeContext {
     fn sqlite3_defensive(&self) -> bool {
         true
     }
-}
-
-fn default_expand_filepath(path: &[u8]) -> Option<Vec<u8>> {
-    if path.first() == Some(&b'/') {
-        return Some(path.to_vec());
-    }
-    let cwd = php_support::vcwd::current_dir().ok()?;
-    let mut out = cwd.into_os_string().into_encoded_bytes();
-    if !out.ends_with(b"/") {
-        out.push(b'/');
-    }
-    out.extend_from_slice(path);
-    Some(out)
 }
 
 fn default_realpath(path: &[u8]) -> Option<Vec<u8>> {

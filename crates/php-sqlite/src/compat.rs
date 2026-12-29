@@ -447,14 +447,14 @@ pub(crate) trait Settings {
     /// What `PRAGMA auto_vacuum` answers.
     fn auto_vacuum(&self) -> u8;
     fn set_auto_vacuum(&self, _mode: u8) {}
-    /// The page size the last `VACUUM` gave the main database, if the engine
-    /// has not the same.
-    fn next_page_size(&self) -> Option<i64> {
-        None
+    /// The level `PRAGMA synchronous` set for the main database or the attached
+    /// one `schema`, if the engine has not the same.
+    fn synchronous(&self, schema: Option<&str>) -> Option<u8>;
+    fn set_synchronous(&self, schema: Option<&str>, level: u8);
+    /// Whether a transaction is open.
+    fn in_transaction(&self) -> bool {
+        false
     }
-    /// The level `PRAGMA synchronous` set, if the engine has not the same.
-    fn synchronous(&self) -> Option<u8>;
-    fn set_synchronous(&self, level: u8);
     fn set_writable_schema(&self, on: bool);
     /// Whether rows of `sqlite_schema` can be deleted.
     fn writable_schema(&self) -> bool;
@@ -491,15 +491,6 @@ pub(crate) trait Settings {
     fn checks_ignored(&self) -> bool {
         false
     }
-    /// `PRAGMA data_version` value for this connection.
-    fn data_version(&self) -> i64 {
-        1
-    }
-    /// Whether nothing is left for the engine to do for a `VACUUM` of the main
-    /// database: [`crate::ffi::Connection::prepare_vacuum`] does that of a file.
-    fn vacuums_itself(&self) -> bool {
-        false
-    }
     fn set_case_sensitive_like(&self, _on: bool) {}
     fn set_secure_delete(&self, _mode: i64) {}
     fn schema_version_override(&self) -> Option<i64> {
@@ -513,7 +504,7 @@ pub(crate) trait Settings {
 }
 
 /// A statement that does nothing.
-const NOTHING: &str = "PRAGMA auto_vacuum=NONE";
+pub(crate) const NOTHING: &str = "PRAGMA auto_vacuum=NONE";
 
 /// What to prepare in place of a statement.
 #[derive(Debug, PartialEq, Eq)]
@@ -628,13 +619,12 @@ pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize
     } else if body[0].is(sql, "create") {
         create(sql, body)
     } else if body[0].is(sql, "vacuum") {
-        // The engine refuses a database in memory, where it has no effect, and
-        // all but main; that of a file `Connection::prepare_vacuum` has done
-        // when the statement runs.
+        // The engine refuses a database in memory, where it has no effect,
+        // and all but main.
         match vacuumed(sql, body) {
-            Some(name) if name.eq_ignore_ascii_case("main") => (conn.idle_in_memory()
-                || conn.vacuums_itself())
-            .then(|| Instead::Sql(NOTHING.to_string())),
+            Some(name) if name.eq_ignore_ascii_case("main") => conn
+                .idle_in_memory()
+                .then(|| Instead::Sql(NOTHING.to_string())),
             Some(name) if name.eq_ignore_ascii_case("temp") || conn.is_attached(&name) => {
                 Some(Instead::Sql(NOTHING.to_string()))
             }
@@ -843,7 +833,7 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
                 }
                 None
             }
-            None => answer(&conn.next_page_size()?.to_string()),
+            None => None,
         },
         // No log is left behind that a limit could cut.
         "journal_size_limit" if main && !conn.wal() => {
@@ -852,9 +842,6 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
             }
             answer(&conn.kept("journal_size_limit").unwrap_or(-1).to_string())
         }
-        "wal_checkpoint" if main && !conn.wal() => Some(Instead::Sql(
-            "SELECT 0 AS busy, -1 AS log, -1 AS checkpointed".to_string(),
-        )),
         "recursive_triggers" => match value {
             Some(v) => {
                 conn.keep("recursive_triggers", i64::from(safety_level(v, 0) != 0));
@@ -910,6 +897,7 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
     }
 }
 
+#[allow(clippy::too_many_lines)] // one arm per pragma
 fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> {
     let (schema, rest) = match tokens {
         [schema, dot, rest @ ..] if dot.is(sql, ".") => (Some(schema.name(sql)), rest),
@@ -972,10 +960,8 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
     if let Some(made) = setting(conn, &name, value.as_deref(), main) {
         return Some(made);
     }
+    let attached = schema.as_deref().filter(|s| !main && conn.is_attached(s));
     let made = match (name.as_str(), value) {
-        ("data_version", None) if main => {
-            format!("SELECT {} AS data_version", conn.data_version())
-        }
         ("auto_vacuum", None) if main && conn.auto_vacuum() > 0 => {
             format!("SELECT {} AS auto_vacuum", conn.auto_vacuum())
         }
@@ -1007,15 +993,26 @@ fn pragma(conn: &dyn Settings, sql: &[u8], tokens: &[Token]) -> Option<Instead> 
             NOTHING.to_string()
         }
         ("incremental_vacuum", _) if main => NOTHING.to_string(),
-        ("synchronous", None) if main => {
-            format!("SELECT {} AS synchronous", conn.synchronous()?)
+        ("synchronous", None) if main || attached.is_some() => {
+            format!("SELECT {} AS synchronous", conn.synchronous(attached)?)
         }
-        ("synchronous", Some(value)) if main => {
+        ("synchronous", Some(value)) if main || attached.is_some() => {
+            if conn.in_transaction() {
+                let why = "Safety level may not be changed inside a transaction";
+                return Some(Instead::Error(why.to_string()));
+            }
             // `(getSafetyLevel(zRight,0,1)+1) & PAGER_SYNCHRONOUS_MASK`
             let level = safety_level(&value, 1).wrapping_add(1) & 7;
             let level = level.max(1) - 1;
-            conn.set_synchronous(level);
-            format!("PRAGMA synchronous={}", level.min(2))
+            conn.set_synchronous(attached, level);
+            let schema = attached.map_or(String::new(), |s| quoted(s) + ".");
+            format!("PRAGMA {schema}synchronous={}", level.min(2))
+        }
+        // Its mode is looked at when it runs. The engine refuses a word that is
+        // none, where `SQLite` does what it does without one.
+        ("wal_checkpoint", Some(_)) => {
+            let schema = schema.map_or(String::new(), |s| quoted(&s) + ".");
+            format!("PRAGMA {schema}wal_checkpoint")
         }
         ("table_list", None) => {
             let schema = schema.map_or(String::new(), |s| {
@@ -1219,10 +1216,10 @@ mod tests {
         fn auto_vacuum(&self) -> u8 {
             2
         }
-        fn synchronous(&self) -> Option<u8> {
+        fn synchronous(&self, _: Option<&str>) -> Option<u8> {
             self.synchronous.get()
         }
-        fn set_synchronous(&self, level: u8) {
+        fn set_synchronous(&self, _: Option<&str>, level: u8) {
             self.synchronous.set(Some(level));
         }
         fn set_writable_schema(&self, on: bool) {

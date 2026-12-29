@@ -63,8 +63,9 @@ const INDEX_HEADER: usize = 136;
 const IN_FIRST: u32 = 4062;
 
 /// After so many frames their pages are moved into the database file
-/// (`SQLITE_DEFAULT_WAL_AUTOCHECKPOINT`).
-const LONG: u32 = 1000;
+/// (`SQLITE_DEFAULT_WAL_AUTOCHECKPOINT`), unless `PRAGMA wal_autocheckpoint` says
+/// another number.
+pub(crate) const LONG: u32 = 1000;
 
 const NATIVE_BIG: bool = cfg!(target_endian = "big");
 
@@ -128,7 +129,7 @@ fn bad(what: &'static str) -> io::Error {
 
 /// The header of the index (`WalIndexHdr`), which is there twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Header([u8; 48]);
+pub(crate) struct Header([u8; 48]);
 
 impl Header {
     fn word(&self, at: usize) -> u32 {
@@ -320,6 +321,8 @@ pub(crate) struct SharedLog {
     writing: bool,
     /// Whether the log is long enough to move its pages into the database.
     due: bool,
+    /// After how many frames that is; never at 0.
+    long: u32,
 }
 
 /// See [`SharedLog::glance`].
@@ -381,7 +384,20 @@ impl SharedLog {
             tail: BTreeMap::new(),
             writing: false,
             due: false,
+            long: LONG,
         })
+    }
+
+    /// The state that was read, for [`Self::known`] in a child.
+    pub fn seen(&self) -> Option<Header> {
+        self.last.filter(|_| self.accepted)
+    }
+
+    /// Notes that the state `seen` is known already: the child of a process
+    /// opens the log again, but has what its parent read of it.
+    pub fn known(&mut self, seen: Header) {
+        self.last = Some(seen);
+        self.accepted = true;
     }
 
     /// Whether this process opened it, and not the one it was forked from,
@@ -942,7 +958,7 @@ impl SharedLog {
             return Err(io(e));
         }
         self.tail.extend(numbers.into_iter().zip(first + 1..));
-        self.due |= head.frames() >= LONG;
+        self.due |= self.long > 0 && head.frames() >= self.long;
         self.last = Some(head);
         Ok(())
     }
@@ -1049,6 +1065,12 @@ impl SharedLog {
         head.set(20, count);
         head.set_sum(sum);
         Ok(())
+    }
+
+    /// After how many frames a transaction leaves the log to be moved into the
+    /// database file; never at 0.
+    pub fn set_long(&mut self, frames: u32) {
+        self.long = frames;
     }
 
     /// Whether [`Self::checkpoint`] is to be called when nobody reads.
