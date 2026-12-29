@@ -1,0 +1,25 @@
+<?php
+#[Attribute] class Mark { function __construct(public $v = 1) {} }
+class P { private $own = 'p'; protected int $n = 1; public ?string $s = null; #[Mark(2)] public int $typed; public $free; public static $st = 1; public readonly int $ro; public $dtor;
+  public string $hooked { get => $this->hooked . '!'; set => strtoupper($value); } public int $virt { get => 7; } function __construct() {} function own() { return $this->own; } function __set($k, $v) { echo "__set $k\n"; } function __get($k) { echo "__get $k\n"; return 1; } function __isset($k) { echo "__isset $k\n"; return true; } }
+class C extends P { private $own = 'c'; public $extra = [1]; public int $typed; public string $hooked { get => 'C' . parent::$hooked::get(); } function cown() { return $this->own; } }
+class D extends P {} class Other { public $own; public $typed; }
+class Dtor { function __construct(public $n) {} function __destruct() { echo "~{$this->n}\n"; } }
+function show($l, $f) { echo $l, ': '; try { var_dump($f()); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } }
+$ghost = fn($c = 'C') => (new ReflectionClass($c))->newLazyGhost(function ($o) { echo "[init]"; }); $proxy = fn($c = 'C') => (new ReflectionClass($c))->newLazyProxy(function ($o) use ($c) { echo "[make]"; return new $c; });
+$props = [['P', 'own'], ['C', 'own'], ['P', 'n'], ['P', 's'], ['P', 'typed'], ['C', 'typed'], ['D', 'typed'], ['P', 'free'], ['P', 'st'], ['P', 'ro'], ['P', 'hooked'], ['C', 'hooked'], ['P', 'virt'], ['C', 'extra']];
+$objs = ['P' => fn() => new P, 'C' => fn() => new C, 'D' => fn() => new D, 'Other' => fn() => new Other, 'ghost' => $ghost, 'ghostD' => fn() => $ghost('D'), 'proxy' => $proxy, 'proxyD' => fn() => $proxy('D'),
+  'made' => function () use ($proxy) { $o = $proxy(); $o->extra; return $o; }, 'initGhost' => function () use ($ghost) { $o = $ghost(); $o->extra; return $o; }, 'std' => fn() => new stdClass, 'null' => fn() => null, 'str' => fn() => 'P'];
+foreach ($props as [$c, $n]) { $r = new ReflectionProperty($c, $n); foreach ($objs as $l => $mk) { $o = $mk();
+  show("$c::$n init $l", fn() => $r->isInitialized($o));
+  foreach (is_object($o) ? [5, 'x', '12'] : [] as $v) show("$c::$n set $l " . var_export($v, true), function () use ($r, $o, $v) { $r->setRawValueWithoutLazyInitialization($o, $v); return [$r->isInitialized($o), (new ReflectionClass($o))->isUninitializedLazyObject($o)]; });
+  if (is_object($o)) { show("$c::$n raw", fn() => $r->getRawValueWithoutLazyInitialization($o)); } } }
+$r = new ReflectionProperty('P', 'dtor'); $o = new P; $o->dtor = new Dtor('first'); $r->setRawValueWithoutLazyInitialization($o, 2); echo "after\n"; $o->dtor = new Dtor('second'); $r->setRawValueWithoutLazyInitialization($o, new Dtor('third')); echo "after\n"; $o->dtor = null; echo "end\n";
+$x = 1; $o->free = &$x; (new ReflectionProperty('P', 'free'))->setRawValueWithoutLazyInitialization($o, 9); var_dump($x, $o->free);
+unset($o->typed, $o->free); show('unset typed', fn() => (new ReflectionProperty('P', 'typed'))->isInitialized($o)); show('unset free', fn() => (new ReflectionProperty('P', 'free'))->isInitialized($o));
+$s = new stdClass; $s->dyn = 1; $s->nul = null; $rd = new ReflectionProperty($s, 'dyn'); show('dyn', fn() => $rd->isInitialized($s)); show('dyn gone', fn() => $rd->isInitialized(new stdClass)); show('dyn set', fn() => $rd->setRawValueWithoutLazyInitialization($s, 2)); show('dyn set other', fn() => $rd->setRawValueWithoutLazyInitialization(new stdClass, 2));
+show('nul', fn() => (new ReflectionProperty($s, 'nul'))->isInitialized($s)); show('none', fn() => (new ReflectionProperty('P', 'typed'))->isInitialized()); show('static none', fn() => (new ReflectionProperty('P', 'st'))->isInitialized());
+$e = new ReflectionProperty('Exception', 'message'); show('internal', fn() => $e->isInitialized(new Exception('m'))); show('internal set', fn() => $e->setRawValueWithoutLazyInitialization(new Exception('m'), 'q')); show('trace', fn() => (new ReflectionProperty('Exception', 'previous'))->isInitialized(new Exception));
+class E2 extends Exception { public $mine; } show('user of internal', function () use ($e) { $o = new E2('m'); $e->setRawValueWithoutLazyInitialization($o, 'q'); (new ReflectionProperty('E2', 'mine'))->setRawValueWithoutLazyInitialization($o, 3); return [$o->getMessage(), $o->mine]; });
+$i = new ReflectionProperty('DateInterval', 'y'); show('interval', fn() => $i->isInitialized(new DateInterval('P1Y'))); show('interval set', fn() => $i->setRawValueWithoutLazyInitialization(new DateInterval('P1Y'), 3));
+$g = $ghost('D'); foreach (['n', 's', 'typed', 'free', 'ro', 'hooked', 'dtor'] as $n) { (new ReflectionProperty('P', $n))->setRawValueWithoutLazyInitialization($g, $n === 'n' || $n === 'typed' || $n === 'ro' ? 3 : 'v'); echo $n, ' ', var_export((new ReflectionClass('D'))->isUninitializedLazyObject($g), true), "\n"; } (new ReflectionProperty('P', 'own'))->setRawValueWithoutLazyInitialization($g, 'z'); show('all set', fn() => (new ReflectionClass('D'))->isUninitializedLazyObject($g)); var_dump($g);

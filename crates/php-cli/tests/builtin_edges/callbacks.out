@@ -1,0 +1,218 @@
+udiff_assoc closure: {"y":"b","3":"c"}
+udiff closure: {"y":"b"}
+uintersect_assoc closure: {"x":"a"}
+diff_ukey closure: []
+udiff_uassoc closure: {"y":"b","3":"c"}
+uassoc_udiff closure: {"y":"b","3":"c"}
+usort closure: ["a","b","c"]
+udiff_assoc static closure: []
+udiff static closure: []
+uintersect_assoc static closure: {"x":"a","y":"b","3":"c"}
+diff_ukey static closure: []
+udiff_uassoc static closure: {"y":"b","3":"c"}
+uassoc_udiff static closure: []
+usort static closure: ["a","b","c"]
+udiff_assoc first class: {"y":"b","3":"c"}
+udiff first class: {"y":"b"}
+uintersect_assoc first class: {"x":"a"}
+diff_ukey first class: []
+udiff_uassoc first class: {"y":"b","3":"c"}
+uassoc_udiff first class: {"y":"b","3":"c"}
+usort first class: ["a","b","c"]
+udiff_assoc method closure: {"y":"b","3":"c"}
+udiff method closure: {"y":"b"}
+uintersect_assoc method closure: {"x":"a"}
+diff_ukey method closure: []
+udiff_uassoc method closure: {"y":"b","3":"c"}
+uassoc_udiff method closure: {"y":"b","3":"c"}
+usort method closure: ["a","b","c"]
+udiff_assoc bound: {"y":"b","3":"c"}
+udiff bound: {"y":"b"}
+uintersect_assoc bound: {"x":"a"}
+diff_ukey bound: []
+udiff_uassoc bound: {"y":"b","3":"c"}
+uassoc_udiff bound: {"y":"b","3":"c"}
+usort bound: ["c","b","a"]
+udiff_assoc name: {"y":"b","3":"c"}
+udiff name: {"y":"b"}
+uintersect_assoc name: {"x":"a"}
+diff_ukey name: []
+udiff_uassoc name: {"y":"b","3":"c"}
+uassoc_udiff name: {"y":"b","3":"c"}
+usort name: ["a","b","c"]
+udiff_assoc NAME: {"y":"b","3":"c"}
+udiff NAME: {"y":"b"}
+uintersect_assoc NAME: {"x":"a"}
+diff_ukey NAME: []
+udiff_uassoc NAME: {"y":"b","3":"c"}
+uassoc_udiff NAME: {"y":"b","3":"c"}
+usort NAME: ["a","b","c"]
+udiff_assoc static: {"y":"b","3":"c"}
+udiff static: {"y":"b"}
+uintersect_assoc static: {"x":"a"}
+diff_ukey static: []
+udiff_uassoc static: {"y":"b","3":"c"}
+uassoc_udiff static: {"y":"b","3":"c"}
+usort static: ["a","b","c"]
+udiff_assoc pair: {"y":"b","3":"c"}
+udiff pair: {"y":"b"}
+uintersect_assoc pair: {"x":"a"}
+diff_ukey pair: []
+udiff_uassoc pair: {"y":"b","3":"c"}
+uassoc_udiff pair: {"y":"b","3":"c"}
+usort pair: ["a","b","c"]
+udiff_assoc object pair: {"y":"b","3":"c"}
+udiff object pair: {"y":"b"}
+uintersect_assoc object pair: {"x":"a"}
+diff_ukey object pair: []
+udiff_uassoc object pair: {"y":"b","3":"c"}
+uassoc_udiff object pair: {"y":"b","3":"c"}
+usort object pair: ["c","b","a"]
+udiff_assoc invokable: {"y":"b","3":"c"}
+udiff invokable: {"y":"b"}
+uintersect_assoc invokable: {"x":"a"}
+diff_ukey invokable: []
+udiff_uassoc invokable: {"y":"b","3":"c"}
+uassoc_udiff invokable: {"y":"b","3":"c"}
+usort invokable: ["a","b","c"]
+udiff_assoc private: TypeError: array_udiff_assoc(): Argument #3 must be a valid callback, cannot access private method M::hid()
+udiff private: TypeError: array_udiff(): Argument #3 must be a valid callback, cannot access private method M::hid()
+uintersect_assoc private: TypeError: array_uintersect_assoc(): Argument #3 must be a valid callback, cannot access private method M::hid()
+diff_ukey private: TypeError: array_diff_ukey(): Argument #3 must be a valid callback, cannot access private method M::hid()
+udiff_uassoc private: TypeError: array_udiff_uassoc(): Argument #4 must be a valid callback, cannot access private method M::hid()
+uassoc_udiff private: TypeError: array_udiff_uassoc(): Argument #3 must be a valid callback, cannot access private method M::hid()
+usort private: TypeError: usort(): Argument #2 ($callback) must be a valid callback, cannot access private method M::hid()
+udiff_assoc none: TypeError: array_udiff_assoc(): Argument #3 must be a valid callback, function "nope" not found or invalid function name
+udiff none: TypeError: array_udiff(): Argument #3 must be a valid callback, function "nope" not found or invalid function name
+uintersect_assoc none: TypeError: array_uintersect_assoc(): Argument #3 must be a valid callback, function "nope" not found or invalid function name
+diff_ukey none: TypeError: array_diff_ukey(): Argument #3 must be a valid callback, function "nope" not found or invalid function name
+udiff_uassoc none: TypeError: array_udiff_uassoc(): Argument #4 must be a valid callback, function "nope" not found or invalid function name
+uassoc_udiff none: TypeError: array_udiff_uassoc(): Argument #3 must be a valid callback, function "nope" not found or invalid function name
+usort none: TypeError: usort(): Argument #2 ($callback) must be a valid callback, function "nope" not found or invalid function name
+udiff_assoc no class: TypeError: array_udiff_assoc(): Argument #3 must be a valid callback, class "Gone" not found
+udiff no class: TypeError: array_udiff(): Argument #3 must be a valid callback, class "Gone" not found
+uintersect_assoc no class: TypeError: array_uintersect_assoc(): Argument #3 must be a valid callback, class "Gone" not found
+diff_ukey no class: TypeError: array_diff_ukey(): Argument #3 must be a valid callback, class "Gone" not found
+udiff_uassoc no class: TypeError: array_udiff_uassoc(): Argument #4 must be a valid callback, class "Gone" not found
+uassoc_udiff no class: TypeError: array_udiff_uassoc(): Argument #3 must be a valid callback, class "Gone" not found
+usort no class: TypeError: usort(): Argument #2 ($callback) must be a valid callback, class "Gone" not found
+udiff_assoc no method: TypeError: array_udiff_assoc(): Argument #3 must be a valid callback, class M does not have a method "gone"
+udiff no method: TypeError: array_udiff(): Argument #3 must be a valid callback, class M does not have a method "gone"
+uintersect_assoc no method: TypeError: array_uintersect_assoc(): Argument #3 must be a valid callback, class M does not have a method "gone"
+diff_ukey no method: TypeError: array_diff_ukey(): Argument #3 must be a valid callback, class M does not have a method "gone"
+udiff_uassoc no method: TypeError: array_udiff_uassoc(): Argument #4 must be a valid callback, class M does not have a method "gone"
+uassoc_udiff no method: TypeError: array_udiff_uassoc(): Argument #3 must be a valid callback, class M does not have a method "gone"
+usort no method: TypeError: usort(): Argument #2 ($callback) must be a valid callback, class M does not have a method "gone"
+udiff_assoc int: TypeError: array_udiff_assoc(): Argument #3 must be a valid callback, no array or string given
+udiff int: TypeError: array_udiff(): Argument #3 must be a valid callback, no array or string given
+uintersect_assoc int: TypeError: array_uintersect_assoc(): Argument #3 must be a valid callback, no array or string given
+diff_ukey int: TypeError: array_diff_ukey(): Argument #3 must be a valid callback, no array or string given
+udiff_uassoc int: TypeError: array_udiff_uassoc(): Argument #4 must be a valid callback, no array or string given
+uassoc_udiff int: TypeError: array_udiff_uassoc(): Argument #3 must be a valid callback, no array or string given
+usort int: TypeError: usort(): Argument #2 ($callback) must be a valid callback, no array or string given
+udiff_assoc null: TypeError: array_udiff_assoc(): Argument #3 must be a valid callback, no array or string given
+udiff null: TypeError: array_udiff(): Argument #3 must be a valid callback, no array or string given
+uintersect_assoc null: TypeError: array_uintersect_assoc(): Argument #3 must be a valid callback, no array or string given
+diff_ukey null: TypeError: array_diff_ukey(): Argument #3 must be a valid callback, no array or string given
+udiff_uassoc null: TypeError: array_udiff_uassoc(): Argument #4 must be a valid callback, no array or string given
+uassoc_udiff null: TypeError: array_udiff_uassoc(): Argument #3 must be a valid callback, no array or string given
+usort null: TypeError: usort(): Argument #2 ($callback) must be a valid callback, no array or string given
+udiff_assoc object: TypeError: array_udiff_assoc(): Argument #3 must be a valid callback, no array or string given
+udiff object: TypeError: array_udiff(): Argument #3 must be a valid callback, no array or string given
+uintersect_assoc object: TypeError: array_uintersect_assoc(): Argument #3 must be a valid callback, no array or string given
+diff_ukey object: TypeError: array_diff_ukey(): Argument #3 must be a valid callback, no array or string given
+udiff_uassoc object: TypeError: array_udiff_uassoc(): Argument #4 must be a valid callback, no array or string given
+uassoc_udiff object: TypeError: array_udiff_uassoc(): Argument #3 must be a valid callback, no array or string given
+usort object: TypeError: usort(): Argument #2 ($callback) must be a valid callback, no array or string given
+udiff_assoc throws: LogicException: at a a
+udiff throws: LogicException: at a b
+uintersect_assoc throws: LogicException: at a a
+diff_ukey throws: LogicException: at x y
+udiff_uassoc throws: LogicException: at x y
+uassoc_udiff throws: LogicException: at c d
+usort throws: LogicException: at a b
+udiff_assoc by ref: [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] []
+udiff by ref: [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] []
+uintersect_assoc by ref: [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] {"x":"a","y":"b","3":"c"}
+diff_ukey by ref: [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] []
+udiff_uassoc by ref: [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] {"y":"b","3":"c"}
+uassoc_udiff by ref: [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] []
+usort by ref: [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #1 ($p) must be passed by reference, value given] [{closure:callbacks.php:7}(): Argument #2 ($q) must be passed by reference, value given] ["a","b","c"]
+udiff_assoc three: ArgumentCountError: Too few arguments to function {closure:callbacks.php:7}(), 2 passed and exactly 3 expected
+udiff three: ArgumentCountError: Too few arguments to function {closure:callbacks.php:7}(), 2 passed and exactly 3 expected
+uintersect_assoc three: ArgumentCountError: Too few arguments to function {closure:callbacks.php:7}(), 2 passed and exactly 3 expected
+diff_ukey three: ArgumentCountError: Too few arguments to function {closure:callbacks.php:7}(), 2 passed and exactly 3 expected
+udiff_uassoc three: ArgumentCountError: Too few arguments to function {closure:callbacks.php:7}(), 2 passed and exactly 3 expected
+uassoc_udiff three: ArgumentCountError: Too few arguments to function {closure:callbacks.php:7}(), 2 passed and exactly 3 expected
+usort three: ArgumentCountError: Too few arguments to function {closure:callbacks.php:7}(), 2 passed and exactly 3 expected
+udiff_assoc one: []
+udiff one: []
+uintersect_assoc one: {"x":"a","y":"b","3":"c"}
+diff_ukey one: []
+udiff_uassoc one: {"y":"b","3":"c"}
+uassoc_udiff one: []
+usort one: ["a","b","c"]
+udiff_assoc float: []
+udiff float: []
+uintersect_assoc float: {"x":"a","y":"b","3":"c"}
+diff_ukey float: []
+udiff_uassoc float: {"y":"b","3":"c"}
+uassoc_udiff float: []
+usort float: ["a","b","c"]
+udiff_assoc bool: {"y":"b"}
+udiff bool: [array_udiff(): Returning bool from comparison function is deprecated, return an integer less than, equal to, or greater than zero] {"y":"b"}
+uintersect_assoc bool: {"x":"a","3":"c"}
+diff_ukey bool: [array_diff_ukey(): Returning bool from comparison function is deprecated, return an integer less than, equal to, or greater than zero] []
+udiff_uassoc bool: [array_udiff_uassoc(): Returning bool from comparison function is deprecated, return an integer less than, equal to, or greater than zero] {"y":"b","3":"c"}
+uassoc_udiff bool: [array_udiff_uassoc(): Returning bool from comparison function is deprecated, return an integer less than, equal to, or greater than zero] {"y":"b","3":"c"}
+usort bool: [usort(): Returning bool from comparison function is deprecated, return an integer less than, equal to, or greater than zero] ["a","b","c"]
+udiff_assoc string: []
+udiff string: []
+uintersect_assoc string: {"x":"a","y":"b","3":"c"}
+diff_ukey string: []
+udiff_uassoc string: {"y":"b","3":"c"}
+uassoc_udiff string: []
+usort string: ["a","b","c"]
+walk_recursive closure: [true,{"x":"x:a","y":"y:b","3":"3:c","z":["0:q"]}]
+walk_recursive data closure: {"x":"x:a","y":"y:b","3":"3:c","z":["0:q"]}
+walk closure: {"x":"x:a","y":"y:b","3":"3:c"}
+walk_recursive by value: x=a y=b 3=c 0=q [true,{"x":"a","y":"b","3":"c","z":["q"]}]
+walk_recursive data by value: x=a y=b 3=c 0=q {"x":"a","y":"b","3":"c","z":["q"]}
+walk by value: x=a y=b 3=c {"x":"a","y":"b","3":"c"}
+walk_recursive name: [true,{"x":"x-a","y":"y-b","3":"3-c","z":["0-q"]}]
+walk_recursive data name: {"x":"x+a","y":"y+b","3":"3+c","z":["0+q"]}
+walk name: {"x":"x-a","y":"y-b","3":"3-c"}
+walk_recursive builtin: [true,{"x":"a","y":"b","3":"c","z":["q"]}]
+walk_recursive data builtin: ArgumentCountError: strcmp() expects exactly 2 arguments, 3 given
+walk builtin: {"x":"a","y":"b","3":"c"}
+walk_recursive int: TypeError: array_walk_recursive(): Argument #2 ($callback) must be a valid callback, no array or string given
+walk_recursive data int: TypeError: array_walk_recursive(): Argument #2 ($callback) must be a valid callback, no array or string given
+walk int: TypeError: array_walk(): Argument #2 ($callback) must be a valid callback, no array or string given
+walk_recursive object: [true,{"x":"a","y":"b","3":"c","z":["q"]}]
+walk_recursive data object: {"x":"a","y":"b","3":"c","z":["q"]}
+walk object: {"x":"a","y":"b","3":"c"}
+walk_recursive data: ArgumentCountError: Too few arguments to function {closure:callbacks.php:10}(), 2 passed and exactly 3 expected
+walk_recursive data data: {"x":"a+","y":"b+","3":"c+","z":["q+"]}
+walk data: ArgumentCountError: Too few arguments to function {closure:callbacks.php:10}(), 2 passed and exactly 3 expected
+walk_recursive throws: LogicException: stop
+walk_recursive data throws: LogicException: stop
+walk throws: LogicException: stop
+too few: ArgumentCountError: array_udiff_assoc() expects at least 2 arguments, 1 given
+not array: TypeError: array_udiff_assoc(): Argument #2 must be of type array, int given
+one array: {"x":"a","y":"b","3":"c"}
+empty: []
+nested by reference: {"k":[2]}
+[2]
+itself: Error: Recursion detected
+freed while called: []
+NULL
+args: [[],[1,"x",[2]],["new",2],["new",3,null,6],[1,2,3],[1],[[1,2]]]
+dynamic: Error: Cannot call func_get_args() dynamically
+callback: ArgumentCountError: func_get_args() expects exactly 0 arguments, 1 given
+cuf: []
+closure of it: Error: Cannot call func_get_args() dynamically
+too many: ArgumentCountError: func_get_args() expects exactly 0 arguments, 1 given
+method: ["zz",[1,2]]
+func_get_args() cannot be called from the global scope
+40
+~drop 1
