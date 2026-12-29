@@ -1,0 +1,133 @@
+SELECT sql FROM sqlite_schema WHERE sql LIKE 'CREATE VIRTUAL%' ORDER BY name
+  ["CREATE VIRTUAL TABLE five USING FTS5(a, b)"]
+  ["CREATE VIRTUAL TABLE four USING Fts4(a, tokenize=porter)"]
+  ["CREATE VIRTUAL TABLE i USING Rtree_I32(id, x0, x1)"]
+  ["CREATE VIRTUAL TABLE r USING RTREE(id, x0, x1)"]
+  ["CREATE VIRTUAL TABLE small USING rtree(id, x0, x1)"]
+  ["CREATE VIRTUAL TABLE three USING FTS3(a, b)"]
+  ["CREATE VIRTUAL TABLE words USING Fts5Vocab(five, row)"]
+SELECT * FROM three WHERE a MATCH 'first'
+  ["first note","x"]
+SELECT a FROM four WHERE a MATCH 'note'
+  ["first notes"]
+  ["other notes"]
+SELECT * FROM five WHERE a MATCH 'other'
+  ["other note","y"]
+SELECT count(*) FROM r
+  [2]
+SELECT count(*) FROM i
+  [2]
+ATTACH 'capitals.db' AS o
+SELECT * FROM o.three WHERE a MATCH 'first'
+  ["first note","x"]
+SELECT a FROM o.four WHERE a MATCH 'note'
+  ["first notes"]
+  ["other notes"]
+SELECT * FROM o.five WHERE a MATCH 'other'
+  ["other note","y"]
+SELECT count(*) FROM o.r
+  [2]
+SELECT count(*) FROM o.i
+  [2]
+DETACH o
+-- after VACUUM
+VACUUM
+VACUUM INTO 'copy.db'
+SELECT sql FROM sqlite_schema WHERE sql LIKE 'CREATE VIRTUAL%' ORDER BY name
+  ["CREATE VIRTUAL TABLE five USING FTS5(a, b)"]
+  ["CREATE VIRTUAL TABLE four USING Fts4(a, tokenize=porter)"]
+  ["CREATE VIRTUAL TABLE i USING Rtree_I32(id, x0, x1)"]
+  ["CREATE VIRTUAL TABLE r USING RTREE(id, x0, x1)"]
+  ["CREATE VIRTUAL TABLE small USING rtree(id, x0, x1)"]
+  ["CREATE VIRTUAL TABLE three USING FTS3(a, b)"]
+  ["CREATE VIRTUAL TABLE words USING Fts5Vocab(five, row)"]
+SELECT sql FROM sqlite_schema WHERE sql LIKE 'CREATE VIRTUAL%' ORDER BY name
+  ["CREATE VIRTUAL TABLE five USING FTS5(a, b)"]
+  ["CREATE VIRTUAL TABLE four USING Fts4(a, tokenize=porter)"]
+  ["CREATE VIRTUAL TABLE i USING Rtree_I32(id, x0, x1)"]
+  ["CREATE VIRTUAL TABLE r USING RTREE(id, x0, x1)"]
+  ["CREATE VIRTUAL TABLE small USING rtree(id, x0, x1)"]
+  ["CREATE VIRTUAL TABLE three USING FTS3(a, b)"]
+  ["CREATE VIRTUAL TABLE words USING Fts5Vocab(five, row)"]
+SELECT * FROM three WHERE a MATCH 'first'
+  ["first note","x"]
+SELECT a FROM four WHERE a MATCH 'note'
+  ["first notes"]
+  ["other notes"]
+SELECT * FROM five WHERE a MATCH 'other'
+  ["other note","y"]
+SELECT count(*) FROM r
+  [2]
+SELECT count(*) FROM i
+  [2]
+SELECT sql FROM sqlite_schema WHERE sql LIKE 'CREATE VIRTUAL%' ORDER BY name
+  ["CREATE VIRTUAL TABLE five USING FTS5(a, b)"]
+  ["CREATE VIRTUAL TABLE four USING Fts4(a, tokenize=porter)"]
+  ["CREATE VIRTUAL TABLE i USING Rtree_I32(id, x0, x1)"]
+  ["CREATE VIRTUAL TABLE r USING RTREE(id, x0, x1)"]
+  ["CREATE VIRTUAL TABLE small USING rtree(id, x0, x1)"]
+  ["CREATE VIRTUAL TABLE three USING FTS3(a, b)"]
+  ["CREATE VIRTUAL TABLE words USING Fts5Vocab(five, row)"]
+SELECT * FROM three WHERE a MATCH 'first'
+  ["first note","x"]
+SELECT a FROM four WHERE a MATCH 'note'
+  ["first notes"]
+  ["other notes"]
+SELECT * FROM five WHERE a MATCH 'other'
+  ["other note","y"]
+SELECT count(*) FROM r
+  [2]
+SELECT count(*) FROM i
+  [2]
+-- made here
+  asked: ["three","FTS3","main",null]
+CREATE VIRTUAL TABLE IF NOT EXISTS four USING Fts4(a, tokenize=porter)
+CREATE VIRTUAL TABLE IF NOT EXISTS five USING fts5(a)
+CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING RTREE(id, x0, x1)
+INSERT INTO three VALUES('first note'), ('other note')
+INSERT INTO four SELECT a FROM three
+INSERT INTO five SELECT a FROM three
+CREATE VIRTUAL TABLE IF NOT EXISTS four USING Fts4(a, tokenize=porter)
+CREATE VIRTUAL TABLE IF NOT EXISTS five USING fts5(a)
+CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING RTREE(id, x0, x1)
+INSERT INTO three VALUES('first note'), ('other note')
+INSERT INTO four SELECT a FROM three
+INSERT INTO five SELECT a FROM three
+INSERT INTO r VALUES(1, 0, 5), (2, 6, 9)
+CREATE VIRTUAL TABLE FIVE USING FTS5(a)
+  SQLSTATE[HY000]: General error: 1 table FIVE already exists
+CREATE VIRTUAL TABLE six USING NoSuch(a)
+  SQLSTATE[HY000]: General error: 1 no such module: NoSuch
+/* 6 */ CREATE VIRTUAL TABLE main . "six" USING [FTS5] /* a */ (
+ a ) /* b */ ;
+SELECT sql FROM sqlite_schema WHERE sql LIKE 'CREATE VIRTUAL%' ORDER BY name
+  ["CREATE VIRTUAL TABLE five USING fts5(a)"]
+  ["CREATE VIRTUAL TABLE four USING Fts4(a, tokenize=porter)"]
+  ["CREATE VIRTUAL TABLE r USING RTREE(id, x0, x1)"]
+  ["CREATE VIRTUAL TABLE \"six\" USING [FTS5] \/* a *\/ (\n a )"]
+  ["CREATE VIRTUAL TABLE three USING FTS3(a)"]
+SELECT rowid, a FROM three WHERE a MATCH 'other'
+  [2,"other note"]
+  [4,"other note"]
+SELECT count(*) FROM four WHERE a MATCH 'notes'
+  [6]
+UPDATE five SET a = 'new note' WHERE a MATCH 'first'
+SELECT a FROM five ORDER BY rowid
+  ["new note"]
+  ["other note"]
+  ["new note"]
+  ["other note"]
+  ["new note"]
+  ["other note"]
+SELECT id FROM r WHERE x0 > 5
+  [2]
+DROP TABLE five
+DROP TABLE r
+DROP TABLE six
+SELECT * FROM five
+  SQLSTATE[HY000]: General error: 1 no such table: five
+SELECT sql FROM sqlite_schema WHERE sql LIKE 'CREATE VIRTUAL%' ORDER BY name
+  ["CREATE VIRTUAL TABLE four USING Fts4(a, tokenize=porter)"]
+  ["CREATE VIRTUAL TABLE three USING FTS3(a)"]
+PRAGMA integrity_check
+  ["ok"]

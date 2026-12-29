@@ -5016,8 +5016,9 @@ impl Connection {
         // The engine refuses a trigger that writes to any virtual table.
         let unsafe_use = text.strip_prefix("unsafe use of virtual table \"");
         let table = unsafe_use.and_then(|rest| rest.strip_suffix('"'));
-        if let Some(name) = table.filter(|name| self.rules.has_index_of_sqlite(None, name)) {
-            text = crate::vtabs::only_read(name);
+        let table = table.filter(|name| self.rules.has_index_of_sqlite(None, name));
+        if let Some(meta) = table.and_then(|name| self.rules.vtab_meta(None, name)) {
+            text = crate::vtabs::only_read(&meta);
         }
         if let Some(own) = messages::of_sqlite(&text, &sql, self.engine().as_ref()) {
             text = own;

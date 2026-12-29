@@ -253,10 +253,14 @@ pub(crate) fn has_content_option(module: VTabEngine, args: &[String]) -> bool {
     matches!(module, VTabEngine::Fts4 | VTabEngine::Fts5) && args.iter().any(is_content)
 }
 
-/// Why a full-text table that `SQLite` made isn't changed: its index is in
-/// shadow tables that only `SQLite` keeps up to date. What is written to the
-/// table without them can't be found there, and damages the index.
-pub(crate) fn only_read(name: &str) -> String {
+/// Why a table that `SQLite` made isn't changed: its index is in shadow tables
+/// that only `SQLite` keeps up to date. What is written to the table without
+/// them can't be found there, and damages the index.
+pub(crate) fn only_read(meta: &VTabMeta) -> String {
+    let name = &meta.name;
+    if meta.engine.is_rtree() {
+        return format!("table {name}: it can't be changed, as SQLite made its R*Tree index and a write here would damage it");
+    }
     format!("table {name}: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to")
 }
 
@@ -265,10 +269,12 @@ fn changed(table: &QualifiedName, rules: &Rules) -> tc::Result<Option<VTabMeta>>
     let db = table.namespace.as_ref().map(|n| n.as_str());
     let name = table.name.as_str();
     let meta = rules.vtab_meta(db, name);
-    if meta.is_some() && rules.has_index_of_sqlite(db, name) {
-        return Err(tc::LimboError::ParseError(only_read(name)));
+    match &meta {
+        Some(meta) if rules.has_index_of_sqlite(db, name) => {
+            Err(tc::LimboError::ParseError(only_read(meta)))
+        }
+        _ => Ok(meta),
     }
-    Ok(meta)
 }
 
 /// Parses a `CREATE VIRTUAL TABLE [IF NOT EXISTS] [db.]name USING mod[(args)]`

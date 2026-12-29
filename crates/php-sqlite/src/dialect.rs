@@ -271,9 +271,9 @@ impl Rules {
         Some(meta)
     }
 
-    /// Whether the virtual table `name` has a full-text index of `SQLite`: ours
-    /// have only `<name>_content`. An ordinary table of that name with the same
-    /// columns can't be told from it.
+    /// Whether the virtual table `name` has an index of `SQLite`: ours have only
+    /// `<name>_content` or `<name>_rowid`. An ordinary table of that name with
+    /// the same columns can't be told from it.
     pub fn has_index_of_sqlite(&self, database: Option<&str>, name: &str) -> bool {
         const OF_FTS4: [&str; 6] = [
             "level",
@@ -296,7 +296,11 @@ impl Rules {
                         .get_btree_table(NamespaceId::ROOT, &format!("{name}_{shadow}"))
                         .is_some_and(|t| column_names(t.columns()) == columns)
                 };
-                is_virtual.then(|| has("segdir", &OF_FTS4) || has("data", &["id", "block"]))
+                is_virtual.then(|| {
+                    has("segdir", &OF_FTS4)
+                        || has("data", &["id", "block"])
+                        || has("node", &["nodeno", "data"])
+                })
             })
         });
         found == Some(true)

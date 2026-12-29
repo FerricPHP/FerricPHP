@@ -10,15 +10,15 @@
 
 use crate::compat::{quoted, tokens, unquoted, Token};
 use crate::dialect::Rules;
-use crate::{collations, joins};
+use crate::{collations, compat, joins, texts};
 use turso_core as tc;
 use turso_core::ast::error::Error;
 use turso_core::ast::{
-    As, Cmd, ColumnConstraint, CompoundOperator, CompoundSelect, CreateTableBody, Distinctness,
-    Expr, FrameBound, FromClause, FunctionTail, InsertBody, JoinConstraint, LikeOperator, Literal,
-    Name, OneSelect, Operator, QualifiedName, ResultColumn, SchemaExprCall, Select, SelectBody,
-    SelectDistinctness, SelectTable, Set, Stmt, TableConstraint, TriggerCmd, UnaryOperator, Upsert,
-    UpsertDo, Window, With,
+    As, Cmd, ColumnConstraint, CompoundOperator, CompoundSelect, CreateTableBody,
+    CreateVirtualTable, Distinctness, Expr, FrameBound, FromClause, FunctionTail, InsertBody,
+    JoinConstraint, LikeOperator, Literal, Name, OneSelect, Operator, QualifiedName, ResultColumn,
+    SchemaExprCall, Select, SelectBody, SelectDistinctness, SelectTable, Set, Stmt,
+    TableConstraint, TriggerCmd, UnaryOperator, Upsert, UpsertDo, Window, With,
 };
 use turso_core::{walk_expr, walk_expr_mut, LimboError, WalkControl};
 use turso_parser::parser::Parser;
@@ -67,8 +67,10 @@ pub(crate) fn parse_stored(sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
 /// [`parse_stored`] without the names a view's expressions have by their text.
 pub(crate) fn parse_unnamed(sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
     let (mut cmd, used) = read(sql, None)?;
-    if let Some(Stmt::CreateTable { body, .. }) = cmd.as_mut().map(statement) {
-        names_in_quotes(body);
+    match cmd.as_mut().map(statement) {
+        Some(Stmt::CreateTable { body, .. }) => names_in_quotes(body),
+        Some(Stmt::CreateVirtualTable(table)) => known_module(table),
+        _ => {}
     }
     Ok((cmd, used))
 }
@@ -686,6 +688,15 @@ fn compound_word(name: Option<&As>) -> bool {
         && ["union", "except", "intersect"].iter().any(|w| n.as_str().eq_ignore_ascii_case(w)))
 }
 
+/// Names the module of a virtual table as the engine does.
+fn known_module(table: &mut CreateVirtualTable) {
+    if let Some(name) = compat::module(table.module_name.as_str()) {
+        if name != table.module_name.as_str() {
+            table.module_name = Name::exact(name.to_string());
+        }
+    }
+}
+
 /// Refuses what the engine takes and `SQLite` doesn't, and changes what the
 /// engine reads otherwise.
 #[allow(clippy::too_many_lines)] // one arm per statement kind
@@ -697,6 +708,10 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
             if let Some(rules) = rules {
                 reorder_foreign_keys(tbl_name, body, rules);
             }
+        }
+        Stmt::CreateVirtualTable(table) => {
+            texts::note_virtual_table(sql);
+            known_module(table);
         }
         Stmt::DropTable { tbl_name, .. } => {
             if let Some(rules) = rules {

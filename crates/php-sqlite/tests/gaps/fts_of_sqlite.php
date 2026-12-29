@@ -87,13 +87,7 @@ $db->exec("CREATE TRIGGER added AFTER INSERT ON t BEGIN INSERT INTO five(rowid, 
     CREATE TRIGGER other INSTEAD OF UPDATE ON v BEGIN UPDATE five SET a = new.a WHERE rowid = old.k; END");
 ask($db, "INSERT INTO t VALUES(4, 'fourth note')");
 ask($db, 'DELETE FROM t WHERE k = 1');
-try {
-    $db->exec("UPDATE v SET a = 'new note' WHERE k = 1");
-    echo "INSTEAD OF: written\n";
-} catch (Exception) {
-    // (In the words of the engine.)
-    echo "INSTEAD OF: refused\n";
-}
+ask($db, "UPDATE v SET a = 'new note' WHERE k = 1");
 $db->exec('DROP TRIGGER added; DROP TRIGGER gone; DROP TRIGGER other; DROP VIEW v; DELETE FROM t WHERE k = 3');
 ask($db, 'SELECT k, a FROM t');
 sqlite_says($file, 'three', 'four', 'five', 'of_t');
@@ -153,3 +147,38 @@ ask($db, "SELECT a FROM five WHERE five MATCH 'other'");
 ask($db, 'DROP TABLE five');
 $db->close();
 sqlite_says($file, 'four');
+
+echo "-- module names in capitals, and R*Tree tables\n";
+copy($made = __DIR__ . '/module_in_capitals.db', $file = $argv[1] . '/capitals.db');
+$db = new SQLite3(':memory:');
+$db->enableExceptions(true);
+$db->exec("PRAGMA page_size = 512; ATTACH '$file' AS o");
+$own = new SQLite3($file);
+$own->enableExceptions(true);
+foreach (['three', 'four', 'five'] as $t) {
+    ask($own, "INSERT INTO $t(a) VALUES('new note')");
+    ask($own, "UPDATE $t SET a = 'new note' WHERE a MATCH 'first'");
+    ask($own, "DELETE FROM $t");
+    ask($own, "INSERT INTO $t($t) VALUES('optimize')");
+    ask($own, "CREATE VIRTUAL TABLE IF NOT EXISTS $t USING FTS5(a)");
+    ask($db, "DELETE FROM o.$t");
+}
+foreach (['r', 'i', 'small'] as $t) {
+    ask($own, "INSERT INTO $t VALUES(3, 1, 2)");
+    ask($own, "REPLACE INTO $t VALUES(1, 1, 2)");
+    ask($own, "UPDATE $t SET x0 = -1 WHERE id = 1");
+    ask($own, "DELETE FROM $t WHERE id = 1");
+    ask($own, "ALTER TABLE $t RENAME TO other");
+    ask($own, "CREATE VIRTUAL TABLE IF NOT EXISTS $t USING RTREE(id, x0, x1)");
+    ask($db, "DELETE FROM o.$t");
+}
+same($file);
+$own->exec('CREATE TABLE t(a); CREATE TRIGGER gone AFTER DELETE ON t BEGIN DELETE FROM r; END; INSERT INTO t VALUES(1)');
+ask($own, 'DELETE FROM t');
+$own->exec('DROP TRIGGER gone; VACUUM');
+sqlite_says($file, 'three', 'four', 'five');
+$own->exec('DROP TABLE r; DROP TABLE five');
+ask($own, "SELECT name FROM sqlite_schema WHERE name LIKE 'r%' OR name LIKE 'five%'");
+$own->close();
+$db->close();
+sqlite_says($file, 'three', 'four');

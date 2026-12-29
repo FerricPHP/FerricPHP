@@ -34,8 +34,8 @@ use turso_core::schema::ident::Ident;
 use turso_core::schema::view::extract_view_columns;
 use turso_core::schema::{BTreeTable, Schema, Table, Trigger, View};
 use turso_core::{
-    Catalog, CatalogCmd, CmdContext, CreateTrigger, DropTrigger, Insn, LimboError, NamespaceId,
-    ProgramBuilder, RenameColumn, RewrittenTrigger, SqliteCatalog,
+    Catalog, CatalogCmd, CmdContext, CreateTrigger, CreateVirtualTable, DropTrigger, Insn,
+    LimboError, NamespaceId, ProgramBuilder, RenameColumn, RewrittenTrigger, SqliteCatalog,
 };
 
 /// The function that keeps a row of `RETURNING`.
@@ -1935,7 +1935,10 @@ impl Visit for Qualify<'_> {
     }
 }
 
-/// The engine's catalog, with the rows of `INSTEAD OF` triggers.
+/// The engine's catalog, with the rows of `INSTEAD OF` triggers, and virtual
+/// tables with the text they were given. The engine has a form of its own, that
+/// it can't read after IF NOT EXISTS, and `VACUUM` gives it to every table, as it
+/// makes them again.
 #[derive(Debug)]
 pub(crate) struct PhpCatalog;
 
@@ -1992,6 +1995,12 @@ impl Catalog for PhpCatalog {
                     ..*rename
                 };
                 SqliteCatalog.emit(program, ctx, &CatalogCmd::RenameColumn(own))
+            }
+            CatalogCmd::CreateVirtualTable(CreateVirtualTable { name, sql }) => {
+                let given = texts::virtual_table(name);
+                let sql = given.as_deref().unwrap_or(sql);
+                let own = CreateVirtualTable { name, sql };
+                SqliteCatalog.emit(program, ctx, &CatalogCmd::CreateVirtualTable(own))
             }
             _ => SqliteCatalog.emit(program, ctx, cmd),
         }

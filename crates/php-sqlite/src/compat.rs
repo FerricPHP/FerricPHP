@@ -35,6 +35,13 @@ const MISSING: [&str; 3] = ["fts4aux", "fts5vocab", "geopoly"];
 /// B-tree tables.
 const SUPPORTED_VTABS: [&str; 5] = ["fts3", "fts4", "fts5", "rtree", "rtree_i32"];
 
+/// The name the engine knows a module by, for it finds only that one: `SQLite`
+/// takes it in any case.
+pub(crate) fn module(name: &str) -> Option<&'static str> {
+    let mut all = MISSING.into_iter().chain(SUPPORTED_VTABS);
+    all.find(|known| known.eq_ignore_ascii_case(name))
+}
+
 /// Adds the tables of this module to those of a database.
 pub(crate) fn extend(mut options: tc::OpenOptions) -> tc::OpenOptions {
     for name in ["sqlite_schema", "sqlite_master"] {

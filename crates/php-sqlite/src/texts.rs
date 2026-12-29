@@ -7,6 +7,7 @@
 
 use crate::compat::{quoted, tokens, Token};
 use crate::rewrite::{self, Visit};
+use std::cell::RefCell;
 use turso_core::ast::{
     As, Cmd, ColumnConstraint, CreateTableBody, ResultColumn, Stmt, TableConstraint,
 };
@@ -90,6 +91,30 @@ pub(crate) fn created_table(input: &str) -> Option<String> {
     let end = if last.is(bytes, ")") { last.end } else { end };
     let text = input.get(all.get(head.name)?.start..end)?;
     Some(format!("CREATE TABLE {text}"))
+}
+
+thread_local! {
+    /// The last `CREATE VIRTUAL TABLE` that was read: the engine translates it
+    /// right after that.
+    static VIRTUAL: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+pub(crate) fn note_virtual_table(sql: &str) {
+    VIRTUAL.with_borrow_mut(|last| sql.clone_into(last));
+}
+
+/// The text `SQLite` stores for the virtual table `name`: that of the statement,
+/// from the name on.
+pub(crate) fn virtual_table(name: &str) -> Option<String> {
+    VIRTUAL.with_borrow(|sql| {
+        let bytes = sql.as_bytes();
+        let all = tokens(bytes);
+        let using = all.iter().position(|t| t.is(bytes, "using"))?;
+        let own = all.get(using.checked_sub(1)?)?;
+        let last = all.iter().rfind(|t| !t.is(bytes, ";"))?;
+        let text = sql.get(own.start..last.end)?;
+        (own.name(bytes) == name).then(|| format!("CREATE VIRTUAL TABLE {text}"))
+    })
 }
 
 /// Takes out what differs between texts that say the same.
