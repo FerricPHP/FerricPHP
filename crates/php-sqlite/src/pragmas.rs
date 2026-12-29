@@ -666,9 +666,7 @@ fn rows(
                         .strip_prefix("sqlite_autoindex_")
                         .and_then(|a| a.strip_suffix("_1"));
                     let table = of.unwrap_or(&arg);
-                    s.get_btree_table(root, table).filter(|t| {
-                        !t.has_rowid || rules.as_ref().is_some_and(|r| r.is_without_rowid(table))
-                    })?;
+                    s.get_btree_table(root, table).filter(|t| !t.has_rowid)?;
                     table.to_string()
                 }
             } else {
@@ -692,17 +690,9 @@ fn rows(
     };
     let literal = |s: &str| format!("'{}'", s.replace('\'', "''"));
     let database = compat::quoted(&database);
-    let query_arg = if of_index
-        && arg.eq_ignore_ascii_case(&table)
-        && rules.as_ref().is_some_and(|r| r.is_without_rowid(&table))
-    {
-        format!("sqlite_autoindex_{table}_1")
-    } else {
-        arg.to_string()
-    };
     let mut rows = query(
         conn,
-        &format!("PRAGMA {database}.{}({})", pragma.name, literal(&query_arg)),
+        &format!("PRAGMA {database}.{}({})", pragma.name, literal(arg)),
     )?;
     match pragma.name {
         "index_info" | "index_xinfo" => {

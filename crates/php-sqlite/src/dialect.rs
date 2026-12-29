@@ -51,9 +51,6 @@ pub(crate) struct Rules {
     distinct_slot: Cell<i64>,
     /// Views whose explicit column list mismatched their SELECT; checked on use.
     bad_views: RefCell<HashMap<String, String>>,
-    /// Tables created with `WITHOUT ROWID` (stored as ordinary B-tree tables in Turso
-    /// so UPDATE/DELETE/UNIQUE/FK all work, while preserving SQLite WITHOUT ROWID rules).
-    without_rowid_tables: RefCell<std::collections::HashSet<String>>,
     /// What [`views`] has in the engine's schema now, and whether it has.
     pub installed: RefCell<views::Installed>,
     pub has_installed: Cell<bool>,
@@ -173,7 +170,6 @@ impl Rules {
 
     pub fn drop_table_meta(&self, table: &str) {
         let key = table.to_ascii_lowercase();
-        self.without_rowid_tables.borrow_mut().remove(&key);
         self.vtabs.borrow_mut().remove(&key);
     }
 
@@ -296,18 +292,6 @@ impl Rules {
             })
         });
         found == Some(true)
-    }
-
-    pub fn mark_without_rowid(&self, table: &str) {
-        self.without_rowid_tables
-            .borrow_mut()
-            .insert(table.to_ascii_lowercase());
-    }
-
-    pub fn is_without_rowid(&self, table: &str) -> bool {
-        self.without_rowid_tables
-            .borrow()
-            .contains(&table.to_ascii_lowercase())
     }
 
     /// Candidate primary-key and unique-index column lists of `table`.
