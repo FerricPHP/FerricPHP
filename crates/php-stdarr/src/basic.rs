@@ -811,7 +811,12 @@ pub fn array_fill(start: i64, num: i64, value: &Value) -> RtResult<ZArray> {
                 return Ok(ZArray::from_repeated(size, &copy_elem(value)));
             }
             let item = copy_elem(value);
-            let mut out = HashTable::with_capacity(size);
+            // A list with free places in front of `start`, or a hash.
+            let mut out = if (0..n).contains(&start) {
+                HashTable::with_capacity(size + usize::try_from(start).unwrap_or(0))
+            } else {
+                HashTable::with_capacity_mixed(size)
+            };
             out.insert(start, item.clone());
             for _ in 1..n {
                 out.push(item.clone()).map_err(|_| cannot_add_element())?;
