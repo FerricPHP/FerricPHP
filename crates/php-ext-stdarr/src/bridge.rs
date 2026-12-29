@@ -174,6 +174,10 @@ pub fn check_callable(
             return Ok(());
         }
     }
+    // So is every closure; the first call finds what it calls.
+    if vm.is_closure(value) {
+        return Ok(());
+    }
     // `zend_is_callable_ex` autoloads the class of a `"C::m"` / `["C", "m"]`
     // callable once; an exception thrown by an autoloader propagates.
     let reason = match callable_class(value) {
