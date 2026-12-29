@@ -1,0 +1,370 @@
+delete: a transaction that reads another name of the file
+  1 ATTACH 'a.db' AS p: 0
+  1 OPEN main: [1,1]
+  1 BEGIN: 0
+  0 ATTACH 'a.db' AS p: 0
+  1 COUNT main.t: 3
+  0 INSERT p.t(v) VALUES(7): SQLSTATE[HY000]: General error: 5 database is locked
+  0 INSERT p.t(v) VALUES(8): SQLSTATE[HY000]: General error: 5 database is locked
+  0 COUNT p.t: 3
+  0 COUNT main.t: 3
+  1 CLOSE: null
+  1 COMMIT: 0
+  0 COUNT p.t: 3
+  0 INSERT p.t(v) VALUES(9): 1
+  1 COUNT main.t: 4
+  the file: 1,2,3,9, ok
+delete: a write to main beside a query of its other name
+  0 INSERT x VALUES(1): 1
+  0 ATTACH 'a.db' AS p: 1
+  0 OPEN p: [1,1]
+  0 INSERT main.t(v) VALUES(7): SQLSTATE[HY000]: General error: 5 database is locked
+  0 CHANGES: 0
+  0 BEGIN: 0
+  the file: 1,2,3, ok
+delete: the same beside another connection too
+  0 INSERT x VALUES(1): 1
+  0 OPEN main: [1,1]
+  1 OPEN main: [1,1]
+  0 INSERT main.t(v) VALUES(7): SQLSTATE[HY000]: General error: 5 database is locked
+  0 CHANGES: 0
+  0 ATTACH 'b.db' AS p: 0
+  0 INSERT x VALUES(1): 1
+  0 INSERT main.t(v) VALUES(7): SQLSTATE[HY000]: General error: 5 database is locked
+  0 CHANGES: 0
+  0 CREATE TABLE main.n(a): SQLSTATE[HY000]: General error: 5 database is locked
+  0 BEGIN: 0
+  the file: 1,2,3, ok
+delete: changes() after a refused write
+  0 INSERT x VALUES(1): 1
+  1 BEGIN IMMEDIATE: 0
+  0 INSERT t(v) VALUES(7): SQLSTATE[HY000]: General error: 5 database is locked
+  0 CHANGES: 0
+  0 INSERT x VALUES(1): 1
+  1 COMMIT: 0
+  0 CHANGES: 1
+  the file: 1,2,3, ok
+delete: a write by another name beside a query of main
+  0 OPEN main: [1,1]
+  0 ATTACH 'a.db' AS p: 0
+  0 INSERT p.t(v) VALUES(7): SQLSTATE[HY000]: General error: 5 database is locked
+  1 COUNT t: 3
+  1 INSERT t(v) VALUES(3): SQLSTATE[HY000]: General error: 5 database is locked
+  the file: 1,2,3, ok
+delete: main beside a query of another file
+  0 ATTACH 'b.db' AS p: 0
+  0 COUNT main.t: 3
+  0 OPEN p: [1,1]
+  1 INSERT t(v) VALUES(5): 1
+  0 INSERT main.t(v) VALUES(6): 1
+  0 FETCH: [2,2]
+  0 COUNT main.t: 5
+  1 CREATE TABLE z(a): SQLSTATE[HY000]: General error: 5 database is locked
+  0 INSERT main.t(v) VALUES(6): 1
+  0 FETCH: [3,3]
+  0 COUNT main.z: SQLSTATE[HY000]: General error: 1 no such table: main.z
+  the file: 1,2,3,5,6,6, ok
+delete: main beside a query of its other name
+  0 ATTACH 'a.db' AS p: 0
+  0 INSERT main.t(v) VALUES(6): 1
+  0 OPEN p: [1,1]
+  1 INSERT t(v) VALUES(5): SQLSTATE[HY000]: General error: 5 database is locked
+  0 INSERT main.t(v) VALUES(6): SQLSTATE[HY000]: General error: 5 database is locked
+  0 FETCH: [2,2]
+  0 COUNT main.t: 4
+  0 COUNT p.t: 4
+  the file: 1,2,3,6, ok
+delete: a new schema beside a query
+  1 OPEN main: [1,1]
+  1 ATTACH 'a.db' AS p: 0
+  0 CREATE TABLE n(a): SQLSTATE[HY000]: General error: 5 database is locked
+  1 COUNT p.t: 3
+  1 FETCH: [2,2]
+  1 FETCH: [3,3]
+  the file: 1,2,3, ok
+delete: attached beside a query
+  1 OPEN main: [1,1]
+  1 ATTACH 'b.db' AS p: 0
+  1 INSERT p.t(v) VALUES(5): 1
+  1 FETCH: [2,2]
+  1 ATTACH 'a.db' AS q: 1
+  1 FETCH: [3,3]
+  1 FETCH: false
+  the file: 1,2,3, ok
+delete: attached once more beside a query
+  1 ATTACH 'a.db' AS p: 0
+  1 INSERT p.t(v) VALUES(5): 1
+  1 OPEN main: [1,1]
+  1 ATTACH 'a.db' AS q: 1
+  1 FETCH: [2,2]
+  1 COUNT q.t: 4
+  1 FETCH: [3,3]
+  the file: 1,2,3,5, ok
+delete: a commit after ATTACH and DETACH
+  1 ATTACH 'a.db' AS p: 0
+  1 BEGIN: 0
+  1 CREATE TABLE p.n(a): 0
+  1 ATTACH 'a.db' AS q: 0
+  1 DETACH q: 0
+  1 COMMIT: 0
+  the file: 1,2,3, ok
+delete: a commit after ATTACH
+  1 ATTACH 'a.db' AS p: 0
+  1 BEGIN: 0
+  1 CREATE TABLE p.n(a): 0
+  1 ATTACH 'a.db' AS q: 0
+  1 COMMIT: 0
+  the file: 1,2,3, ok
+delete: a commit after DETACH
+  1 ATTACH 'a.db' AS p: 0
+  1 ATTACH 'a.db' AS q: 0
+  1 BEGIN: 0
+  1 CREATE TABLE p.n(a): 0
+  1 DETACH q: 0
+  1 COMMIT: 0
+  the file: 1,2,3, ok
+delete: a schema change after a refused commit
+  1 ATTACH 'a.db' AS p: 0
+  1 BEGIN: 0
+  1 INSERT p.t(v) VALUES(5): 1
+  0 OPEN main: [1,1]
+  1 COMMIT: SQLSTATE[HY000]: General error: 5 database is locked
+  1 CREATE TABLE p.n(a): 1
+  0 CLOSE: null
+  1 COMMIT: 1
+  the file: 1,2,3,5, ok
+delete: main after a refused DETACH
+  1 ATTACH 'a.db' AS p: 0
+  1 OPEN p: [1,1]
+  1 BEGIN: 0
+  1 DETACH p: SQLSTATE[HY000]: General error: 1 database p is locked
+  0 INSERT t(v) VALUES(7): SQLSTATE[HY000]: General error: 5 database is locked
+  1 COUNT main.t: 3
+  1 COUNT p.t: 3
+  1 COMMIT: 0
+  the file: 1,2,3, ok
+delete: an attached file while main is locked
+  1 ATTACH 'b.db' AS p: 0
+  1 BEGIN: 0
+  1 INSERT p.t(v) VALUES(5): 1
+  0 BEGIN EXCLUSIVE: 0
+  1 INSERT p.t(v) VALUES(6): 1
+  1 CREATE TABLE p.n(a): 1
+  1 COUNT main.t: SQLSTATE[HY000]: General error: 5 database is locked
+  0 COMMIT: 0
+  1 COUNT main.t: 3
+  1 COMMIT: 1
+  1 COUNT p.t: 5
+  the file: 1,2,3, ok
+delete: BEGIN while main is locked
+  1 ATTACH 'b.db' AS p: 0
+  0 BEGIN EXCLUSIVE: 0
+  1 BEGIN: 0
+  1 INSERT p.t(v) VALUES(5): 1
+  1 DETACH p: SQLSTATE[HY000]: General error: 1 database p is locked
+  1 COMMIT: 1
+  1 DETACH p: 1
+  0 COMMIT: 0
+  the file: 1,2,3, ok
+delete: a query goes on after ATTACH
+  1 ATTACH 'a.db' AS p: 0
+  0 INSERT t(v) VALUES(7): 1
+  1 OPEN p: [1,1]
+  1 ATTACH 'a.db' AS q: 0
+  1 BEGIN: 0
+  1 FETCH: [2,2]
+  1 FETCH: [3,3]
+  the file: 1,2,3,7, ok
+delete: a query of another file goes on after ATTACH
+  1 ATTACH 'b.db' AS p: 0
+  0 INSERT t(v) VALUES(7): 1
+  1 OPEN p: [1,1]
+  1 ATTACH 'b.db' AS q: 0
+  1 FETCH: [2,2]
+  1 FETCH: [3,3]
+  the file: 1,2,3,7, ok
+wal: a transaction that reads another name of the file
+  1 ATTACH 'a.db' AS p: 0
+  1 OPEN main: [1,1]
+  1 BEGIN: 0
+  0 ATTACH 'a.db' AS p: 0
+  1 COUNT main.t: 3
+  0 INSERT p.t(v) VALUES(7): 1
+  0 INSERT p.t(v) VALUES(8): 1
+  0 COUNT p.t: 5
+  0 COUNT main.t: 5
+  1 CLOSE: null
+  1 COMMIT: 0
+  0 COUNT p.t: 5
+  0 INSERT p.t(v) VALUES(9): 1
+  1 COUNT main.t: 6
+  the file: 1,2,3,7,8,9, ok
+wal: a write to main beside a query of its other name
+  0 INSERT x VALUES(1): 1
+  0 ATTACH 'a.db' AS p: 1
+  0 OPEN p: [1,1]
+  0 INSERT main.t(v) VALUES(7): 1
+  0 CHANGES: 1
+  0 BEGIN: 1
+  the file: 1,2,3,7, ok
+wal: the same beside another connection too
+  0 INSERT x VALUES(1): 1
+  0 OPEN main: [1,1]
+  1 OPEN main: [1,1]
+  0 INSERT main.t(v) VALUES(7): 1
+  0 CHANGES: 1
+  0 ATTACH 'b.db' AS p: 1
+  0 INSERT x VALUES(1): 1
+  0 INSERT main.t(v) VALUES(7): 1
+  0 CHANGES: 1
+  0 CREATE TABLE main.n(a): 1
+  0 BEGIN: 1
+  the file: 1,2,3,7,7, ok
+wal: changes() after a refused write
+  0 INSERT x VALUES(1): 1
+  1 BEGIN IMMEDIATE: 0
+  0 INSERT t(v) VALUES(7): SQLSTATE[HY000]: General error: 5 database is locked
+  0 CHANGES: 0
+  0 INSERT x VALUES(1): 1
+  1 COMMIT: 0
+  0 CHANGES: 1
+  the file: 1,2,3, ok
+wal: a write by another name beside a query of main
+  0 OPEN main: [1,1]
+  0 ATTACH 'a.db' AS p: 0
+  0 INSERT p.t(v) VALUES(7): 1
+  1 COUNT t: 4
+  1 INSERT t(v) VALUES(3): 1
+  the file: 1,2,3,7,3, ok
+wal: main beside a query of another file
+  0 ATTACH 'b.db' AS p: 0
+  0 COUNT main.t: 3
+  0 OPEN p: [1,1]
+  1 INSERT t(v) VALUES(5): 1
+  0 INSERT main.t(v) VALUES(6): 1
+  0 FETCH: [2,2]
+  0 COUNT main.t: 5
+  1 CREATE TABLE z(a): 1
+  0 INSERT main.t(v) VALUES(6): SQLSTATE[HY000]: General error: 5 database is locked
+  0 FETCH: [3,3]
+  0 COUNT main.z: SQLSTATE[HY000]: General error: 1 no such table: main.z
+  the file: 1,2,3,5,6, ok
+wal: main beside a query of its other name
+  0 ATTACH 'a.db' AS p: 0
+  0 INSERT main.t(v) VALUES(6): 1
+  0 OPEN p: [1,1]
+  1 INSERT t(v) VALUES(5): 1
+  0 INSERT main.t(v) VALUES(6): 1
+  0 FETCH: [2,2]
+  0 COUNT main.t: 6
+  0 COUNT p.t: 4
+  the file: 1,2,3,6,5,6, ok
+wal: a new schema beside a query
+  1 OPEN main: [1,1]
+  1 ATTACH 'a.db' AS p: 0
+  0 CREATE TABLE n(a): 0
+  1 COUNT p.t: 3
+  1 FETCH: [2,2]
+  1 FETCH: [3,3]
+  the file: 1,2,3, ok
+wal: attached beside a query
+  1 OPEN main: [1,1]
+  1 ATTACH 'b.db' AS p: 0
+  1 INSERT p.t(v) VALUES(5): 1
+  1 FETCH: [2,2]
+  1 ATTACH 'a.db' AS q: 1
+  1 FETCH: [3,3]
+  1 FETCH: false
+  the file: 1,2,3, ok
+wal: attached once more beside a query
+  1 ATTACH 'a.db' AS p: 0
+  1 INSERT p.t(v) VALUES(5): 1
+  1 OPEN main: [1,1]
+  1 ATTACH 'a.db' AS q: 1
+  1 FETCH: [2,2]
+  1 COUNT q.t: 4
+  1 FETCH: [3,3]
+  the file: 1,2,3,5, ok
+wal: a commit after ATTACH and DETACH
+  1 ATTACH 'a.db' AS p: 0
+  1 BEGIN: 0
+  1 CREATE TABLE p.n(a): 0
+  1 ATTACH 'a.db' AS q: 0
+  1 DETACH q: 0
+  1 COMMIT: 0
+  the file: 1,2,3, ok
+wal: a commit after ATTACH
+  1 ATTACH 'a.db' AS p: 0
+  1 BEGIN: 0
+  1 CREATE TABLE p.n(a): 0
+  1 ATTACH 'a.db' AS q: 0
+  1 COMMIT: 0
+  the file: 1,2,3, ok
+wal: a commit after DETACH
+  1 ATTACH 'a.db' AS p: 0
+  1 ATTACH 'a.db' AS q: 0
+  1 BEGIN: 0
+  1 CREATE TABLE p.n(a): 0
+  1 DETACH q: 0
+  1 COMMIT: 0
+  the file: 1,2,3, ok
+wal: a schema change after a refused commit
+  1 ATTACH 'a.db' AS p: 0
+  1 BEGIN: 0
+  1 INSERT p.t(v) VALUES(5): 1
+  0 OPEN main: [1,1]
+  1 COMMIT: 1
+  1 CREATE TABLE p.n(a): 1
+  0 CLOSE: null
+  1 COMMIT: SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active
+  the file: 1,2,3,5, ok
+wal: main after a refused DETACH
+  1 ATTACH 'a.db' AS p: 0
+  1 OPEN p: [1,1]
+  1 BEGIN: 0
+  1 DETACH p: SQLSTATE[HY000]: General error: 1 database p is locked
+  0 INSERT t(v) VALUES(7): 1
+  1 COUNT main.t: 4
+  1 COUNT p.t: 3
+  1 COMMIT: 0
+  the file: 1,2,3,7, ok
+wal: an attached file while main is locked
+  1 ATTACH 'b.db' AS p: 0
+  1 BEGIN: 0
+  1 INSERT p.t(v) VALUES(5): 1
+  0 BEGIN EXCLUSIVE: 0
+  1 INSERT p.t(v) VALUES(6): 1
+  1 CREATE TABLE p.n(a): 1
+  1 COUNT main.t: 3
+  0 COMMIT: 0
+  1 COUNT main.t: 3
+  1 COMMIT: 1
+  1 COUNT p.t: 5
+  the file: 1,2,3, ok
+wal: BEGIN while main is locked
+  1 ATTACH 'b.db' AS p: 0
+  0 BEGIN EXCLUSIVE: 0
+  1 BEGIN: 0
+  1 INSERT p.t(v) VALUES(5): 1
+  1 DETACH p: SQLSTATE[HY000]: General error: 1 database p is locked
+  1 COMMIT: 1
+  1 DETACH p: 1
+  0 COMMIT: 0
+  the file: 1,2,3, ok
+wal: a query goes on after ATTACH
+  1 ATTACH 'a.db' AS p: 0
+  0 INSERT t(v) VALUES(7): 1
+  1 OPEN p: [1,1]
+  1 ATTACH 'a.db' AS q: 0
+  1 BEGIN: 0
+  1 FETCH: [2,2]
+  1 FETCH: [3,3]
+  the file: 1,2,3,7, ok
+wal: a query of another file goes on after ATTACH
+  1 ATTACH 'b.db' AS p: 0
+  0 INSERT t(v) VALUES(7): 1
+  1 OPEN p: [1,1]
+  1 ATTACH 'b.db' AS q: 0
+  1 FETCH: [2,2]
+  1 FETCH: [3,3]
+  the file: 1,2,3,7, ok

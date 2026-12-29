@@ -1070,13 +1070,10 @@ impl FileState {
         self.lost()?;
         let logged = lock(&self.known).shared.is_some();
         self.lock.reserve(hold, logged)?;
-        let begun = lock(&self.known)
-            .shared
-            .as_mut()
-            .map_or(Ok(()), |log| {
-                log.set_long(writer.long);
-                log.begin_write()
-            });
+        let begun = lock(&self.known).shared.as_mut().map_or(Ok(()), |log| {
+            log.set_long(writer.long);
+            log.begin_write()
+        });
         if let Err(e) = begun {
             // It waits for nobody with a lock in its hand.
             self.lock.release(hold, true)?;
