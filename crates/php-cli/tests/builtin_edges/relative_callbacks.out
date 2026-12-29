@@ -1,0 +1,280 @@
+== ["B","parent::s"]
+array_map 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_map 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_map 2 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_map 2 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_filter 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_filter 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_reduce 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_reduce 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_walk 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_walk 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_walk_recursive 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_walk_recursive 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+usort 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+usort 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+uasort 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+uasort 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+uksort 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+uksort 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_find 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_find 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_find_key 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_find_key 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_any 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_any 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_all 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_all 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_udiff 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_udiff 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_diff_ukey 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_diff_ukey 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+array_uintersect_uassoc 0: [Callables of the form ["B", "parent::s"] are deprecated][Callables of the form ["B", "parent::s"] are deprecated]ok
+array_uintersect_uassoc 2: [Callables of the form ["B", "parent::s"] are deprecated][Callables of the form ["B", "parent::s"] are deprecated]ok
+call_user_func 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+call_user_func 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+call_user_func_array 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+call_user_func_array 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+iterator_apply 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+iterator_apply 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+preg_replace_callback 0: [Callables of the form ["B", "parent::s"] are deprecated]ok
+preg_replace_callback 2: [Callables of the form ["B", "parent::s"] are deprecated]ok
+== ["B","A::s"]
+array_map 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_map 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_map 2 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_map 2 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_filter 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_filter 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_reduce 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_reduce 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_walk 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_walk 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_walk_recursive 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_walk_recursive 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+usort 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+usort 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+uasort 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+uasort 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+uksort 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+uksort 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_find 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_find 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_find_key 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_find_key 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_any 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_any 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_all 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_all 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_udiff 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_udiff 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_diff_ukey 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_diff_ukey 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+array_uintersect_uassoc 0: [Callables of the form ["B", "A::s"] are deprecated][Callables of the form ["B", "A::s"] are deprecated]ok
+array_uintersect_uassoc 2: [Callables of the form ["B", "A::s"] are deprecated][Callables of the form ["B", "A::s"] are deprecated]ok
+call_user_func 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+call_user_func 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+call_user_func_array 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+call_user_func_array 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+iterator_apply 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+iterator_apply 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+preg_replace_callback 0: [Callables of the form ["B", "A::s"] are deprecated]ok
+preg_replace_callback 2: [Callables of the form ["B", "A::s"] are deprecated]ok
+== [{},"parent::m"]
+array_map 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_map 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_map 2 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_map 2 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_filter 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_filter 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_reduce 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_reduce 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_walk 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_walk 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_walk_recursive 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_walk_recursive 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+usort 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+usort 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+uasort 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+uasort 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+uksort 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+uksort 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_find 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_find 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_find_key 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_find_key 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_any 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_any 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_all 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_all 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_udiff 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_udiff 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_diff_ukey 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_diff_ukey 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+array_uintersect_uassoc 0: [Callables of the form ["B", "parent::m"] are deprecated][Callables of the form ["B", "parent::m"] are deprecated]ok
+array_uintersect_uassoc 2: [Callables of the form ["B", "parent::m"] are deprecated][Callables of the form ["B", "parent::m"] are deprecated]ok
+call_user_func 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+call_user_func 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+call_user_func_array 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+call_user_func_array 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+iterator_apply 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+iterator_apply 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+preg_replace_callback 0: [Callables of the form ["B", "parent::m"] are deprecated]ok
+preg_replace_callback 2: [Callables of the form ["B", "parent::m"] are deprecated]ok
+== ["B","s"]
+array_map 0: ok
+array_map 2: ok
+array_map 2 0: ok
+array_map 2 2: ok
+array_filter 0: ok
+array_filter 2: ok
+array_reduce 0: ok
+array_reduce 2: ok
+array_walk 0: ok
+array_walk 2: ok
+array_walk_recursive 0: ok
+array_walk_recursive 2: ok
+usort 0: ok
+usort 2: ok
+uasort 0: ok
+uasort 2: ok
+uksort 0: ok
+uksort 2: ok
+array_find 0: ok
+array_find 2: ok
+array_find_key 0: ok
+array_find_key 2: ok
+array_any 0: ok
+array_any 2: ok
+array_all 0: ok
+array_all 2: ok
+array_udiff 0: ok
+array_udiff 2: ok
+array_diff_ukey 0: ok
+array_diff_ukey 2: ok
+array_uintersect_uassoc 0: ok
+array_uintersect_uassoc 2: ok
+call_user_func 0: ok
+call_user_func 2: ok
+call_user_func_array 0: ok
+call_user_func_array 2: ok
+iterator_apply 0: ok
+iterator_apply 2: ok
+preg_replace_callback 0: ok
+preg_replace_callback 2: ok
+== ["A","parent::s"]
+array_map 0: array_map(): Argument #1 ($callback) must be a valid callback or null, cannot access "parent" when current class scope has no parent
+array_map 2: array_map(): Argument #1 ($callback) must be a valid callback or null, cannot access "parent" when current class scope has no parent
+array_map 2 0: array_map(): Argument #1 ($callback) must be a valid callback or null, cannot access "parent" when current class scope has no parent
+array_map 2 2: array_map(): Argument #1 ($callback) must be a valid callback or null, cannot access "parent" when current class scope has no parent
+array_filter 0: array_filter(): Argument #2 ($callback) must be a valid callback or null, cannot access "parent" when current class scope has no parent
+array_filter 2: array_filter(): Argument #2 ($callback) must be a valid callback or null, cannot access "parent" when current class scope has no parent
+array_reduce 0: array_reduce(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+array_reduce 2: array_reduce(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+array_walk 0: array_walk(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+array_walk 2: array_walk(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+array_walk_recursive 0: array_walk_recursive(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+array_walk_recursive 2: array_walk_recursive(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+usort 0: usort(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+usort 2: usort(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+uasort 0: uasort(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+uasort 2: uasort(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+uksort 0: uksort(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+uksort 2: uksort(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+array_find 0: array_find(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+array_find 2: array_find(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+array_find_key 0: array_find_key(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+array_find_key 2: array_find_key(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+array_any 0: array_any(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+array_any 2: array_any(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+array_all 0: array_all(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+array_all 2: array_all(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+array_udiff 0: array_udiff(): Argument #3 must be a valid callback, cannot access "parent" when current class scope has no parent
+array_udiff 2: array_udiff(): Argument #3 must be a valid callback, cannot access "parent" when current class scope has no parent
+array_diff_ukey 0: array_diff_ukey(): Argument #3 must be a valid callback, cannot access "parent" when current class scope has no parent
+array_diff_ukey 2: array_diff_ukey(): Argument #3 must be a valid callback, cannot access "parent" when current class scope has no parent
+array_uintersect_uassoc 0: array_uintersect_uassoc(): Argument #3 must be a valid callback, cannot access "parent" when current class scope has no parent
+array_uintersect_uassoc 2: array_uintersect_uassoc(): Argument #3 must be a valid callback, cannot access "parent" when current class scope has no parent
+call_user_func 0: call_user_func(): Argument #1 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+call_user_func 2: call_user_func(): Argument #1 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+call_user_func_array 0: call_user_func_array(): Argument #1 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+call_user_func_array 2: call_user_func_array(): Argument #1 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+iterator_apply 0: iterator_apply(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+iterator_apply 2: iterator_apply(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+preg_replace_callback 0: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+preg_replace_callback 2: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, cannot access "parent" when current class scope has no parent
+== within the class
+"parent::s": [Use of "parent" in callables is deprecated]|[Use of "parent" in callables is deprecated]|[Use of "parent" in callables is deprecated]bool(true)
+"self::s": [Use of "self" in callables is deprecated]|[Use of "self" in callables is deprecated]|[Use of "self" in callables is deprecated]bool(true)
+["parent","s"]: [Use of "parent" in callables is deprecated]|[Use of "parent" in callables is deprecated]|[Use of "parent" in callables is deprecated]bool(true)
+["self","parent::s"]: [Use of "self" in callables is deprecated][Callables of the form ["C", "parent::s"] are deprecated]|[Use of "self" in callables is deprecated][Callables of the form ["C", "parent::s"] are deprecated]|[Use of "self" in callables is deprecated][Callables of the form ["C", "parent::s"] are deprecated]bool(true)
+["static","s"]: [Use of "static" in callables is deprecated]|[Use of "static" in callables is deprecated]|[Use of "static" in callables is deprecated]bool(true)
+== is_callable
+["A","parent::s"] bool(false)
+bool(true)
+bool(false)
+string(12) "A::parent::s"
+["B","parent::s"] [Callables of the form ["B", "parent::s"] are deprecated]bool(true)
+bool(true)
+[Callables of the form ["B", "parent::s"] are deprecated]bool(true)
+string(12) "B::parent::s"
+["B","PARENT::nope"] [Callables of the form ["B", "PARENT::nope"] are deprecated]bool(false)
+bool(true)
+[Callables of the form ["B", "PARENT::nope"] are deprecated]bool(false)
+string(15) "B::PARENT::nope"
+["B","self::s"] [Callables of the form ["B", "self::s"] are deprecated]bool(true)
+bool(true)
+[Callables of the form ["B", "self::s"] are deprecated]bool(true)
+string(10) "B::self::s"
+["B","static::s"] bool(false)
+bool(true)
+bool(false)
+string(12) "B::static::s"
+[{},"self::m"] [Callables of the form ["B", "self::m"] are deprecated]bool(true)
+bool(true)
+[Callables of the form ["B", "self::m"] are deprecated]bool(true)
+string(10) "B::self::m"
+[{},"static::m"] bool(false)
+bool(true)
+bool(false)
+string(12) "B::static::m"
+["B","A::s"] [Callables of the form ["B", "A::s"] are deprecated]bool(true)
+bool(true)
+[Callables of the form ["B", "A::s"] are deprecated]bool(true)
+string(7) "B::A::s"
+["A","B::s"] bool(false)
+bool(true)
+bool(false)
+string(7) "A::B::s"
+["B","None::s"] bool(false)
+bool(true)
+bool(false)
+string(10) "B::None::s"
+["None","parent::s"] bool(false)
+bool(true)
+bool(false)
+string(15) "None::parent::s"
+["B","::s"] bool(false)
+bool(true)
+bool(false)
+string(6) "B::::s"
+["B","parent::"] [Callables of the form ["B", "parent::"] are deprecated]bool(false)
+bool(true)
+[Callables of the form ["B", "parent::"] are deprecated]bool(false)
+string(11) "B::parent::"
+"parent::s" bool(false)
+bool(true)
+bool(false)
+string(9) "parent::s"
+"self::s" bool(false)
+bool(true)
+bool(false)
+string(7) "self::s"
+"static::s" bool(false)
+bool(true)
+bool(false)
+string(9) "static::s"
+== a handler that throws
+array_map: Callables of the form ["B", "parent::s"] are deprecated
+usort: Callables of the form ["B", "parent::s"] are deprecated
+is_callable: Callables of the form ["B", "parent::s"] are deprecated
