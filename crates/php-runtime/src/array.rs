@@ -1643,13 +1643,19 @@ impl HashTable {
     #[cold]
     #[inline(never)]
     fn packed_to_hash(&mut self) {
+        self.packed_to_hash_unless_full(self.count);
+    }
+
+    /// `zend_hash_packed_to_hash` into a block of the same size, or of twice
+    /// the size if `taken` places fill it; the holes are squeezed out.
+    fn packed_to_hash_unless_full(&mut self, taken: u32) {
         debug_assert!(self.is_packed());
         let (old, old_cap, used) = (self.slots(), self.cap, self.used);
         if old_cap == 0 {
             self.flags &= !(PACKED | KEYED);
             return;
         }
-        let cap = if used >= old_cap {
+        let cap = if taken >= old_cap {
             old_cap * 2
         } else {
             old_cap
@@ -1683,6 +1689,9 @@ impl HashTable {
             self.mask = mask;
         }
         self.flags &= !(PACKED | KEYED);
+        if self.count != used {
+            self.rehash();
+        }
     }
 
     /// `zend_hash_do_resize`: makes room for one more bucket, by squeezing
@@ -2477,7 +2486,9 @@ impl HashTable {
                     self.count += 1;
                     return None;
                 } else {
-                    self.packed_to_hash();
+                    // (`nTableSize += nTableSize` if the last place is
+                    // taken, whatever holes there are.)
+                    self.packed_to_hash_unless_full(self.used);
                     // `h >= used` (including negative keys), so `k` cannot
                     // exist in the packed table: append directly without probing.
                     self.append(k as u64, 0, value);
