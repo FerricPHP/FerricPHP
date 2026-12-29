@@ -10,7 +10,9 @@
 use crate::compare::{
     compare_data_by, compare_keys_by, fast_data_compare, fast_key_compare, SortKind, UserCompare,
 };
-use crate::util::{arg_type_error, arg_value_error, clone_val, not_array_error, ErrSlot};
+use crate::util::{
+    arg_type_error, arg_value_error, clone_val, copy_elem, not_array_error, ErrSlot,
+};
 use crate::{ArrayContext, Callback, SORT_ASC, SORT_DESC, SORT_FLAG_CASE};
 use crate::{SORT_LOCALE_STRING, SORT_NATURAL, SORT_NUMERIC, SORT_REGULAR, SORT_STRING};
 use php_runtime::sort::zend_sort;
@@ -541,11 +543,20 @@ pub fn array_multisort<C: ArrayContext + ?Sized>(ctx: &mut C, args: &[Value]) ->
         return Err(e);
     }
     for (i, &argi) in arrays.iter().enumerate() {
+        // `SEPARATE_ARRAY`: where the variable shares its array, the copy
+        // gets the value of a reference only that array holds. (`tables`
+        // has a handle for each argument, next to the variables'.)
+        let own = tables.iter().filter(|t| ZArray::ptr_eq(t, &tables[i]));
+        let element = if tables[i].refcount() as usize > own.count() + 1 {
+            copy_elem
+        } else {
+            clone_val
+        };
         let packed = tables[i].is_packed();
         let out = if packed {
             // A list: the values in their new order, built to size.
             let col = &columns[i];
-            ZArray::from_list_sized(size, order.iter().map(|&k| clone_val(col[k].1)))
+            ZArray::from_list_sized(size, order.iter().map(|&k| element(col[k].1)))
         } else {
             let mut out = HashTable::with_capacity(size);
             let mut n: i64 = 0;
@@ -553,10 +564,10 @@ pub fn array_multisort<C: ArrayContext + ?Sized>(ctx: &mut C, args: &[Value]) ->
                 let (key, val) = columns[i][k];
                 match key.kind() {
                     KeyRef::Str(s) => {
-                        out.insert(ArrayKey::Str(s.clone()), val.clone());
+                        out.insert(ArrayKey::Str(s.clone()), element(val));
                     }
                     KeyRef::Int(_) => {
-                        out.insert(ArrayKey::Int(n), val.clone());
+                        out.insert(ArrayKey::Int(n), element(val));
                         n += 1;
                     }
                 }
