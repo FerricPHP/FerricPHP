@@ -72,8 +72,13 @@ impl ParamTable {
         self.entries.retain(|(k, _)| k != key);
     }
 
-    pub fn keys(&self) -> Vec<ParamKey> {
-        self.entries.iter().map(|(k, _)| k.clone()).collect()
+    /// The parameter in place `i`, in the order of binding.
+    pub fn at(&self, i: usize) -> Option<&BoundParam> {
+        self.entries.get(i).map(|(_, p)| p)
+    }
+
+    pub fn at_mut(&mut self, i: usize) -> Option<&mut BoundParam> {
+        self.entries.get_mut(i).map(|(_, p)| p)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &(ParamKey, BoundParam)> {
@@ -383,19 +388,16 @@ impl Stmt {
         self.in_param_event.set(true);
         let mut ret = true;
         'tables: for table in [&self.bound_params, &self.bound_columns] {
-            let keys = match &*table.borrow() {
-                Some(t) => t.keys(),
-                None => continue,
-            };
-            for key in keys {
-                let Some(mut p) = table.borrow().as_ref().and_then(|t| t.get(&key).cloned()) else {
+            // `in_param_event` keeps scripts from binding while a hook runs, so
+            // each parameter stays in its place.
+            let count = table.borrow().as_ref().map_or(0, ParamTable::len);
+            for i in 0..count {
+                let Some(mut p) = table.borrow().as_ref().and_then(|t| t.at(i).cloned()) else {
                     continue;
                 };
                 let r = self.hook(cx, &mut p, event);
-                if let Some(t) = table.borrow_mut().as_mut() {
-                    if let Some(slot) = t.get_mut(&key) {
-                        *slot = p;
-                    }
+                if let Some(slot) = table.borrow_mut().as_mut().and_then(|t| t.at_mut(i)) {
+                    *slot = p;
                 }
                 match r {
                     None => break 'tables,
@@ -524,10 +526,17 @@ impl Stmt {
             return false;
         }
 
-        if let Some(Err(e)) = self.hook(cx, &mut param, ParamEvent::Normalize) {
-            self.apply(cx, e);
-            self.handle_err(cx);
-            return false;
+        // A driver that skips the allocation of parameters does nothing when
+        // they are bound.
+        let hooked = self
+            .dbh()
+            .is_none_or(|dbh| dbh.flags.get().skip_param_evt & ParamEvent::Alloc.bit() == 0);
+        if hooked {
+            if let Some(Err(e)) = self.hook(cx, &mut param, ParamEvent::Normalize) {
+                self.apply(cx, e);
+                self.handle_err(cx);
+                return false;
+            }
         }
 
         let table = if is_param {
@@ -544,6 +553,10 @@ impl Stmt {
             let t = t.get_or_insert_with(ParamTable::default);
             if param.paramno >= 0 {
                 t.remove(&ParamKey::Index(param.paramno));
+            }
+            if !hooked {
+                t.update(key, param);
+                return true;
             }
             t.update(key.clone(), param);
         }

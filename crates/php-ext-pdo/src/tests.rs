@@ -58,6 +58,51 @@ fn pdo_query_and_fetch_modes() {
     assert_eq!(out, "0:1,a;1:2,b;b;SELECT name FROM t WHERE id = ?");
 }
 
+// The hook of a parameter runs while the table of parameters can be written
+// to: the driver changes the parameter, and a script that a hook calls may try
+// to bind another one.
+#[test]
+fn execute_with_parameters_of_every_kind() {
+    let out = run(r#"
+        $db = new PDO('sqlite::memory:');
+        $db->exec('CREATE TABLE t(a, b, c)');
+        $s = $db->prepare('INSERT INTO t VALUES (?, ?, ?)');
+        $s->execute([1, 'x', null]);
+        $s->execute([2, 'y', 1.5]);
+        $n = $db->prepare('INSERT INTO t VALUES (:a, :b, :c)');
+        $n->execute([':a' => 3, 'b' => 'z', 'c' => true]);
+        $v = '4';
+        $n->bindParam(':a', $v, PDO::PARAM_INT);
+        $n->bindValue(':b', null, PDO::PARAM_NULL);
+        $n->execute();
+        echo gettype($v), ';';
+        $v = 5;
+        $n->execute();
+        foreach ($db->query('SELECT a, typeof(a), b, c FROM t', PDO::FETCH_NUM) as $r) {
+            echo implode(',', $r), ';';
+        }
+        class Binds {
+            public $statement;
+            function __toString(): string {
+                try { $this->statement->bindValue(2, 'other'); }
+                catch (Error $e) { echo $e->getMessage(), ';'; }
+                return 'text';
+            }
+        }
+        $o = new Binds;
+        $o->statement = $q = $db->prepare('SELECT ?, ?');
+        $q->bindValue(1, $o, PDO::PARAM_LOB);
+        $q->bindValue(2, 'own');
+        $q->execute();
+        echo implode(',', $q->fetch(PDO::FETCH_NUM));
+    "#);
+    assert_eq!(
+        out,
+        "integer;1,text,x,;2,text,y,1.5;3,text,z,1;4,integer,,1;5,integer,,1;\
+         Cannot modify a PDOStatement while parameter hooks are running;text,own"
+    );
+}
+
 #[test]
 fn pdo_exception_carries_error_info() {
     let out = run(r#"
