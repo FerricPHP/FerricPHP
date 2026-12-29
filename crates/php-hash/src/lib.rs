@@ -932,8 +932,12 @@ pub const MAX_DIGEST_SIZE: usize = 64;
 pub fn hash_plain(algo: &[u8], data: &[u8], out: &mut [u8; MAX_DIGEST_SIZE]) -> Option<usize> {
     let a = Algorithm::find(algo)?;
     let size = a.digest_size();
-    if size > MAX_DIGEST_SIZE || a.0.options != OptionKind::None {
+    if size > MAX_DIGEST_SIZE {
         return None;
+    }
+    if a.0.options == OptionKind::Xxh3 {
+        algo::xxhash::xxh3(data, &mut out[..size]);
+        return Some(size);
     }
     let mut st = a.state(&InitArgs::none());
     st.update(data);
