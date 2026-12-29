@@ -58,8 +58,10 @@ impl DbEncoding {
 /// (whose UTF-8 encoding always starts with `0xF3, 0xB0`).
 #[inline]
 pub(crate) fn has_sentinel_bytes(bytes: &[u8]) -> bool {
-    // Hardly any text has the first byte, and looking for one byte is cheap.
-    bytes.contains(&0xF3) && bytes.windows(2).any(|w| w == [0xF3, 0xB0])
+    // Each block is looked at to its end, which is many bytes in one step: every
+    // page of every commit comes here, and hardly any has the first byte.
+    let first = |block: &[u8]| block.iter().fold(false, |any, &b| any | (b == 0xF3));
+    bytes.chunks(256).any(first) && bytes.windows(2).any(|w| w == [0xF3, 0xB0])
 }
 
 #[inline]
@@ -539,6 +541,23 @@ pub(crate) fn transcode_btree_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_two_bytes_of_a_sentinel_are_found_wherever_they_are() {
+        for len in [0, 1, 2, 15, 255, 256, 257, 600] {
+            let plain = vec![b'a'; len];
+            assert!(!has_sentinel_bytes(&plain));
+            for at in 0..len {
+                let mut text = plain.clone();
+                text[at] = 0xF3;
+                assert!(!has_sentinel_bytes(&text), "{len} {at}");
+                if at + 1 < len {
+                    text[at + 1] = 0xB0;
+                    assert!(has_sentinel_bytes(&text), "{len} {at}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn roundtrip_raw_bytes_and_pua() {
