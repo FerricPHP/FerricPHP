@@ -1,0 +1,1900 @@
+P::own init P: bool(true)
+P::own set P 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set P 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set P '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::own init C: bool(true)
+P::own set C 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set C 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set C '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::own init D: bool(true)
+P::own set D 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set D 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set D '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::own init Other: ReflectionException: Given object is not an instance of the class this property was declared in
+P::own set Other 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::own set Other 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::own set Other '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::own init ghost: [init]bool(true)
+P::own set ghost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set ghost 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set ghost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::own init ghostD: [init]bool(true)
+P::own set ghostD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set ghostD 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set ghostD '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::own init proxy: [make]bool(true)
+P::own set proxy 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set proxy 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set proxy '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::own init proxyD: [make]bool(true)
+P::own set proxyD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set proxyD 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set proxyD '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[make]P::own init made: bool(true)
+P::own set made 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set made 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set made '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[init]P::own init initGhost: bool(true)
+P::own set initGhost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set initGhost 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own set initGhost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::own init std: ReflectionException: Given object is not an instance of the class this property was declared in
+P::own set std 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::own set std 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::own set std '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::own init null: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties
+P::own init str: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be of type ?object, string given
+C::own init P: ReflectionException: Given object is not an instance of the class this property was declared in
+C::own set P 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, P given
+C::own set P 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, P given
+C::own set P '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, P given
+C::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::own init C: bool(true)
+C::own set C 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own set C 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own set C '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::own init D: ReflectionException: Given object is not an instance of the class this property was declared in
+C::own set D 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::own set D 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::own set D '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::own init Other: ReflectionException: Given object is not an instance of the class this property was declared in
+C::own set Other 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, Other given
+C::own set Other 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, Other given
+C::own set Other '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, Other given
+C::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::own init ghost: [init]bool(true)
+C::own set ghost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own set ghost 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own set ghost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::own init ghostD: ReflectionException: Given object is not an instance of the class this property was declared in
+C::own set ghostD 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::own set ghostD 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::own set ghostD '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::own init proxy: [make]bool(true)
+C::own set proxy 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own set proxy 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own set proxy '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::own init proxyD: ReflectionException: Given object is not an instance of the class this property was declared in
+C::own set proxyD 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::own set proxyD 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::own set proxyD '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[make]C::own init made: bool(true)
+C::own set made 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own set made 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own set made '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[init]C::own init initGhost: bool(true)
+C::own set initGhost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own set initGhost 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own set initGhost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::own init std: ReflectionException: Given object is not an instance of the class this property was declared in
+C::own set std 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, stdClass given
+C::own set std 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, stdClass given
+C::own set std '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, stdClass given
+C::own raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::own init null: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties
+C::own init str: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be of type ?object, string given
+P::n init P: bool(true)
+P::n set P 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n set P 'x': TypeError: Cannot assign string to property P::$n of type int
+P::n set P '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::n init C: bool(true)
+P::n set C 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n set C 'x': TypeError: Cannot assign string to property P::$n of type int
+P::n set C '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::n init D: bool(true)
+P::n set D 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n set D 'x': TypeError: Cannot assign string to property P::$n of type int
+P::n set D '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::n init Other: ReflectionException: Given object is not an instance of the class this property was declared in
+P::n set Other 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::n set Other 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::n set Other '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::n raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::n init ghost: [init]bool(true)
+P::n set ghost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n set ghost 'x': TypeError: Cannot assign string to property P::$n of type int
+P::n set ghost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::n init ghostD: [init]bool(true)
+P::n set ghostD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n set ghostD 'x': TypeError: Cannot assign string to property P::$n of type int
+P::n set ghostD '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::n init proxy: [make]bool(true)
+P::n set proxy 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n set proxy 'x': TypeError: Cannot assign string to property P::$n of type int
+P::n set proxy '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::n init proxyD: [make]bool(true)
+P::n set proxyD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n set proxyD 'x': TypeError: Cannot assign string to property P::$n of type int
+P::n set proxyD '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[make]P::n init made: bool(true)
+P::n set made 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n set made 'x': TypeError: Cannot assign string to property P::$n of type int
+P::n set made '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[init]P::n init initGhost: bool(true)
+P::n set initGhost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n set initGhost 'x': TypeError: Cannot assign string to property P::$n of type int
+P::n set initGhost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::n raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::n init std: ReflectionException: Given object is not an instance of the class this property was declared in
+P::n set std 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::n set std 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::n set std '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::n raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::n init null: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties
+P::n init str: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be of type ?object, string given
+P::s init P: bool(true)
+P::s set P 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set P 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set P '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::s init C: bool(true)
+P::s set C 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set C 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set C '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::s init D: bool(true)
+P::s set D 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set D 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set D '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::s init Other: ReflectionException: Given object is not an instance of the class this property was declared in
+P::s set Other 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::s set Other 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::s set Other '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::s raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::s init ghost: [init]bool(true)
+P::s set ghost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set ghost 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set ghost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::s init ghostD: [init]bool(true)
+P::s set ghostD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set ghostD 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set ghostD '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::s init proxy: [make]bool(true)
+P::s set proxy 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set proxy 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set proxy '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::s init proxyD: [make]bool(true)
+P::s set proxyD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set proxyD 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set proxyD '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[make]P::s init made: bool(true)
+P::s set made 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set made 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set made '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[init]P::s init initGhost: bool(true)
+P::s set initGhost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set initGhost 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s set initGhost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::s raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::s init std: ReflectionException: Given object is not an instance of the class this property was declared in
+P::s set std 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::s set std 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::s set std '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::s raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::s init null: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties
+P::s init str: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be of type ?object, string given
+P::typed init P: bool(false)
+P::typed set P 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed set P 'x': TypeError: Cannot assign string to property P::$typed of type int
+P::typed set P '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::typed init C: bool(false)
+P::typed set C 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed set C 'x': TypeError: Cannot assign string to property C::$typed of type int
+P::typed set C '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::typed init D: bool(false)
+P::typed set D 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed set D 'x': TypeError: Cannot assign string to property P::$typed of type int
+P::typed set D '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::typed init Other: ReflectionException: Given object is not an instance of the class this property was declared in
+P::typed set Other 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::typed set Other 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::typed set Other '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::typed init ghost: [init]bool(false)
+P::typed set ghost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed set ghost 'x': TypeError: Cannot assign string to property C::$typed of type int
+P::typed set ghost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::typed init ghostD: [init]bool(false)
+P::typed set ghostD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed set ghostD 'x': TypeError: Cannot assign string to property P::$typed of type int
+P::typed set ghostD '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::typed init proxy: [make]bool(false)
+P::typed set proxy 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed set proxy 'x': TypeError: Cannot assign string to property C::$typed of type int
+P::typed set proxy '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::typed init proxyD: [make]bool(false)
+P::typed set proxyD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed set proxyD 'x': TypeError: Cannot assign string to property P::$typed of type int
+P::typed set proxyD '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[make]P::typed init made: bool(false)
+P::typed set made 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed set made 'x': TypeError: Cannot assign string to property C::$typed of type int
+P::typed set made '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[init]P::typed init initGhost: bool(false)
+P::typed set initGhost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed set initGhost 'x': TypeError: Cannot assign string to property C::$typed of type int
+P::typed set initGhost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::typed init std: ReflectionException: Given object is not an instance of the class this property was declared in
+P::typed set std 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::typed set std 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::typed set std '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::typed init null: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties
+P::typed init str: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be of type ?object, string given
+C::typed init P: ReflectionException: Given object is not an instance of the class this property was declared in
+C::typed set P 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, P given
+C::typed set P 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, P given
+C::typed set P '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, P given
+C::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::typed init C: bool(false)
+C::typed set C 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::typed set C 'x': TypeError: Cannot assign string to property C::$typed of type int
+C::typed set C '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::typed init D: ReflectionException: Given object is not an instance of the class this property was declared in
+C::typed set D 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::typed set D 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::typed set D '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::typed init Other: ReflectionException: Given object is not an instance of the class this property was declared in
+C::typed set Other 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, Other given
+C::typed set Other 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, Other given
+C::typed set Other '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, Other given
+C::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::typed init ghost: [init]bool(false)
+C::typed set ghost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::typed set ghost 'x': TypeError: Cannot assign string to property C::$typed of type int
+C::typed set ghost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::typed init ghostD: ReflectionException: Given object is not an instance of the class this property was declared in
+C::typed set ghostD 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::typed set ghostD 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::typed set ghostD '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::typed init proxy: [make]bool(false)
+C::typed set proxy 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::typed set proxy 'x': TypeError: Cannot assign string to property C::$typed of type int
+C::typed set proxy '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::typed init proxyD: ReflectionException: Given object is not an instance of the class this property was declared in
+C::typed set proxyD 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::typed set proxyD 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::typed set proxyD '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[make]C::typed init made: bool(false)
+C::typed set made 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::typed set made 'x': TypeError: Cannot assign string to property C::$typed of type int
+C::typed set made '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[init]C::typed init initGhost: bool(false)
+C::typed set initGhost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::typed set initGhost 'x': TypeError: Cannot assign string to property C::$typed of type int
+C::typed set initGhost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::typed init std: ReflectionException: Given object is not an instance of the class this property was declared in
+C::typed set std 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, stdClass given
+C::typed set std 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, stdClass given
+C::typed set std '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, stdClass given
+C::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::typed init null: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties
+C::typed init str: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be of type ?object, string given
+D::typed init P: bool(false)
+D::typed set P 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, P given
+D::typed set P 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, P given
+D::typed set P '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, P given
+D::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+D::typed init C: bool(false)
+D::typed set C 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed set C 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed set C '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+D::typed init D: bool(false)
+D::typed set D 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+D::typed set D 'x': TypeError: Cannot assign string to property P::$typed of type int
+D::typed set D '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+D::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+D::typed init Other: ReflectionException: Given object is not an instance of the class this property was declared in
+D::typed set Other 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, Other given
+D::typed set Other 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, Other given
+D::typed set Other '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, Other given
+D::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+D::typed init ghost: [init]bool(false)
+D::typed set ghost 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed set ghost 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed set ghost '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+D::typed init ghostD: [init]bool(false)
+D::typed set ghostD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+D::typed set ghostD 'x': TypeError: Cannot assign string to property P::$typed of type int
+D::typed set ghostD '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+D::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+D::typed init proxy: [make]bool(false)
+D::typed set proxy 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed set proxy 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed set proxy '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+D::typed init proxyD: [make]bool(false)
+D::typed set proxyD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+D::typed set proxyD 'x': TypeError: Cannot assign string to property P::$typed of type int
+D::typed set proxyD '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+D::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[make]D::typed init made: bool(false)
+D::typed set made 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed set made 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed set made '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[init]D::typed init initGhost: bool(false)
+D::typed set initGhost 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed set initGhost 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed set initGhost '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, C given
+D::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+D::typed init std: ReflectionException: Given object is not an instance of the class this property was declared in
+D::typed set std 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, stdClass given
+D::typed set std 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, stdClass given
+D::typed set std '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type D, stdClass given
+D::typed raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+D::typed init null: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties
+D::typed init str: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be of type ?object, string given
+P::free init P: bool(true)
+P::free set P 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set P 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set P '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::free init C: bool(true)
+P::free set C 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set C 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set C '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::free init D: bool(true)
+P::free set D 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set D 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set D '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::free init Other: ReflectionException: Given object is not an instance of the class this property was declared in
+P::free set Other 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::free set Other 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::free set Other '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::free raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::free init ghost: [init]bool(true)
+P::free set ghost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set ghost 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set ghost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::free init ghostD: [init]bool(true)
+P::free set ghostD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set ghostD 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set ghostD '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::free init proxy: [make]bool(true)
+P::free set proxy 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set proxy 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set proxy '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::free init proxyD: [make]bool(true)
+P::free set proxyD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set proxyD 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set proxyD '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[make]P::free init made: bool(true)
+P::free set made 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set made 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set made '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[init]P::free init initGhost: bool(true)
+P::free set initGhost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set initGhost 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free set initGhost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::free raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::free init std: ReflectionException: Given object is not an instance of the class this property was declared in
+P::free set std 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::free set std 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::free set std '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::free raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::free init null: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties
+P::free init str: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be of type ?object, string given
+P::st init P: bool(true)
+P::st set P 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set P 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set P '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::st init C: bool(true)
+P::st set C 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set C 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set C '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::st init D: bool(true)
+P::st set D 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set D 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set D '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::st init Other: bool(true)
+P::st set Other 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::st set Other 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::st set Other '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::st raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::st init ghost: bool(true)
+P::st set ghost 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set ghost 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set ghost '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::st init ghostD: bool(true)
+P::st set ghostD 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set ghostD 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set ghostD '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::st init proxy: bool(true)
+P::st set proxy 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set proxy 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set proxy '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::st init proxyD: bool(true)
+P::st set proxyD 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set proxyD 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set proxyD '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[make]P::st init made: bool(true)
+P::st set made 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set made 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set made '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[init]P::st init initGhost: bool(true)
+P::st set initGhost 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set initGhost 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st set initGhost '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on static property P::$st
+P::st raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::st init std: bool(true)
+P::st set std 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::st set std 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::st set std '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::st raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::st init null: bool(true)
+P::st init str: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be of type ?object, string given
+P::ro init P: bool(false)
+P::ro set P 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::ro set P 'x': Error: Cannot modify readonly property P::$ro
+P::ro set P '12': Error: Cannot modify readonly property P::$ro
+P::ro raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::ro init C: bool(false)
+P::ro set C 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::ro set C 'x': Error: Cannot modify readonly property P::$ro
+P::ro set C '12': Error: Cannot modify readonly property P::$ro
+P::ro raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::ro init D: bool(false)
+P::ro set D 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::ro set D 'x': Error: Cannot modify readonly property P::$ro
+P::ro set D '12': Error: Cannot modify readonly property P::$ro
+P::ro raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::ro init Other: ReflectionException: Given object is not an instance of the class this property was declared in
+P::ro set Other 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::ro set Other 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::ro set Other '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::ro raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::ro init ghost: [init]bool(false)
+P::ro set ghost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::ro set ghost 'x': Error: Cannot modify readonly property P::$ro
+P::ro set ghost '12': Error: Cannot modify readonly property P::$ro
+P::ro raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::ro init ghostD: [init]bool(false)
+P::ro set ghostD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::ro set ghostD 'x': Error: Cannot modify readonly property P::$ro
+P::ro set ghostD '12': Error: Cannot modify readonly property P::$ro
+P::ro raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::ro init proxy: [make]bool(false)
+P::ro set proxy 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::ro set proxy 'x': Error: Cannot modify readonly property P::$ro
+P::ro set proxy '12': Error: Cannot modify readonly property P::$ro
+P::ro raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::ro init proxyD: [make]bool(false)
+P::ro set proxyD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::ro set proxyD 'x': Error: Cannot modify readonly property P::$ro
+P::ro set proxyD '12': Error: Cannot modify readonly property P::$ro
+P::ro raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[make]P::ro init made: bool(false)
+P::ro set made 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::ro set made 'x': Error: Cannot modify readonly property P::$ro
+P::ro set made '12': Error: Cannot modify readonly property P::$ro
+P::ro raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[init]P::ro init initGhost: bool(false)
+P::ro set initGhost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::ro set initGhost 'x': Error: Cannot modify readonly property P::$ro
+P::ro set initGhost '12': Error: Cannot modify readonly property P::$ro
+P::ro raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::ro init std: ReflectionException: Given object is not an instance of the class this property was declared in
+P::ro set std 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::ro set std 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::ro set std '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::ro raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::ro init null: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties
+P::ro init str: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be of type ?object, string given
+P::hooked init P: bool(false)
+P::hooked set P 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set P 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set P '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::hooked init C: bool(false)
+P::hooked set C 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set C 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set C '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::hooked init D: bool(false)
+P::hooked set D 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set D 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set D '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::hooked init Other: ReflectionException: Given object is not an instance of the class this property was declared in
+P::hooked set Other 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::hooked set Other 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::hooked set Other '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::hooked init ghost: [init]bool(false)
+P::hooked set ghost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set ghost 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set ghost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::hooked init ghostD: [init]bool(false)
+P::hooked set ghostD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set ghostD 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set ghostD '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::hooked init proxy: [make]bool(false)
+P::hooked set proxy 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set proxy 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set proxy '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::hooked init proxyD: [make]bool(false)
+P::hooked set proxyD 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set proxyD 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set proxyD '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[make]P::hooked init made: bool(false)
+P::hooked set made 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set made 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set made '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[init]P::hooked init initGhost: bool(false)
+P::hooked set initGhost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set initGhost 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked set initGhost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+P::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::hooked init std: ReflectionException: Given object is not an instance of the class this property was declared in
+P::hooked set std 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::hooked set std 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::hooked set std '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::hooked init null: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties
+P::hooked init str: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be of type ?object, string given
+C::hooked init P: ReflectionException: Given object is not an instance of the class this property was declared in
+C::hooked set P 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, P given
+C::hooked set P 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, P given
+C::hooked set P '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, P given
+C::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::hooked init C: bool(false)
+C::hooked set C 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked set C 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked set C '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::hooked init D: ReflectionException: Given object is not an instance of the class this property was declared in
+C::hooked set D 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::hooked set D 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::hooked set D '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::hooked init Other: ReflectionException: Given object is not an instance of the class this property was declared in
+C::hooked set Other 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, Other given
+C::hooked set Other 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, Other given
+C::hooked set Other '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, Other given
+C::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::hooked init ghost: [init]bool(false)
+C::hooked set ghost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked set ghost 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked set ghost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::hooked init ghostD: ReflectionException: Given object is not an instance of the class this property was declared in
+C::hooked set ghostD 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::hooked set ghostD 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::hooked set ghostD '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::hooked init proxy: [make]bool(false)
+C::hooked set proxy 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked set proxy 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked set proxy '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::hooked init proxyD: ReflectionException: Given object is not an instance of the class this property was declared in
+C::hooked set proxyD 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::hooked set proxyD 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::hooked set proxyD '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[make]C::hooked init made: bool(false)
+C::hooked set made 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked set made 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked set made '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[init]C::hooked init initGhost: bool(false)
+C::hooked set initGhost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked set initGhost 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked set initGhost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::hooked init std: ReflectionException: Given object is not an instance of the class this property was declared in
+C::hooked set std 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, stdClass given
+C::hooked set std 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, stdClass given
+C::hooked set std '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, stdClass given
+C::hooked raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::hooked init null: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties
+C::hooked init str: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be of type ?object, string given
+P::virt init P: bool(true)
+P::virt set P 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set P 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set P '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::virt init C: bool(true)
+P::virt set C 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set C 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set C '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::virt init D: bool(true)
+P::virt set D 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set D 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set D '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::virt init Other: ReflectionException: Given object is not an instance of the class this property was declared in
+P::virt set Other 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::virt set Other 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::virt set Other '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, Other given
+P::virt raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::virt init ghost: bool(true)
+P::virt set ghost 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set ghost 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set ghost '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::virt init ghostD: bool(true)
+P::virt set ghostD 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set ghostD 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set ghostD '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::virt init proxy: bool(true)
+P::virt set proxy 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set proxy 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set proxy '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::virt init proxyD: bool(true)
+P::virt set proxyD 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set proxyD 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set proxyD '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[make]P::virt init made: bool(true)
+P::virt set made 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set made 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set made '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[init]P::virt init initGhost: bool(true)
+P::virt set initGhost 5: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set initGhost 'x': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt set initGhost '12': ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on virtual property P::$virt
+P::virt raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::virt init std: ReflectionException: Given object is not an instance of the class this property was declared in
+P::virt set std 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::virt set std 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::virt set std '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type P, stdClass given
+P::virt raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+P::virt init null: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties
+P::virt init str: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be of type ?object, string given
+C::extra init P: ReflectionException: Given object is not an instance of the class this property was declared in
+C::extra set P 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, P given
+C::extra set P 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, P given
+C::extra set P '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, P given
+C::extra raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::extra init C: bool(true)
+C::extra set C 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra set C 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra set C '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::extra init D: ReflectionException: Given object is not an instance of the class this property was declared in
+C::extra set D 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::extra set D 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::extra set D '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::extra raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::extra init Other: ReflectionException: Given object is not an instance of the class this property was declared in
+C::extra set Other 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, Other given
+C::extra set Other 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, Other given
+C::extra set Other '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, Other given
+C::extra raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::extra init ghost: [init]bool(true)
+C::extra set ghost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra set ghost 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra set ghost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::extra init ghostD: ReflectionException: Given object is not an instance of the class this property was declared in
+C::extra set ghostD 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::extra set ghostD 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::extra set ghostD '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::extra raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::extra init proxy: [make]bool(true)
+C::extra set proxy 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra set proxy 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra set proxy '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::extra init proxyD: ReflectionException: Given object is not an instance of the class this property was declared in
+C::extra set proxyD 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::extra set proxyD 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::extra set proxyD '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, D given
+C::extra raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[make]C::extra init made: bool(true)
+C::extra set made 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra set made 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra set made '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+[init]C::extra init initGhost: bool(true)
+C::extra set initGhost 5: array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra set initGhost 'x': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra set initGhost '12': array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+C::extra raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::extra init std: ReflectionException: Given object is not an instance of the class this property was declared in
+C::extra set std 5: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, stdClass given
+C::extra set std 'x': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, stdClass given
+C::extra set std '12': TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type C, stdClass given
+C::extra raw: Error: Call to undefined method ReflectionProperty::getRawValueWithoutLazyInitialization()
+C::extra init null: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties
+C::extra init str: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be of type ?object, string given
+~first
+after
+~second
+after
+~third
+end
+int(9)
+int(9)
+unset typed: bool(false)
+unset free: bool(false)
+dyn: bool(true)
+dyn gone: bool(false)
+dyn set: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on dynamic property stdClass::$dyn
+dyn set other: ReflectionException: Cannot use setRawValueWithoutLazyInitialization() on dynamic property stdClass::$dyn
+nul: bool(true)
+none: TypeError: ReflectionProperty::isInitialized(): Argument #1 ($object) must be provided for instance properties
+static none: bool(true)
+internal: bool(true)
+internal set: NULL
+trace: bool(true)
+user of internal: array(2) {
+  [0]=>
+  string(1) "q"
+  [1]=>
+  int(3)
+}
+
+Fatal error: Uncaught ReflectionException: Property DateInterval::$y does not exist in reflection_props.php:24
+Stack trace:
+#0 reflection_props.php(24): ReflectionProperty->__construct('DateInterval', 'y')
+#1 {main}
+  thrown in reflection_props.php on line 24

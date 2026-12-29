@@ -1,0 +1,13 @@
+<?php
+$d = sys_get_temp_dir() . '/ferric-stat-' . getmypid(); mkdir($d); mkdir("$d/dir"); file_put_contents("$d/f", 'abc'); symlink("$d/f", "$d/link"); symlink("$d/none", "$d/broken"); symlink("$d/dir", "$d/dlink"); touch("$d/f", 1000000000); chdir($d);
+function show($l, $f) { global $d; echo $l, ': '; try { $r = $f(); } catch (Throwable $e) { $r = get_class($e) . ': ' . $e->getMessage(); } echo str_replace($d, '<dir>', var_export($r, true)), "\n"; }
+set_error_handler(function ($n, $m) use ($d) { echo '[', str_replace($d, '<dir>', $m), '] '; return true; });
+foreach (["$d/f", "$d/dir", "$d/dir/", "$d/f/", "$d/link", "$d/broken", "$d/dlink", "$d/none", 'f', 'dir', './f', 'none', '', '.', "$d//f", "$d/dir/../f", "file://$d/f", "file://$d/none", 'php://memory', 'data:,abc', 'http:', "nope://x", "$d/f\0x", "\0", 'glob://' . $d . '/*'] as $p)
+  foreach (['is_file', 'is_dir', 'file_exists', 'is_link', 'filesize', 'filemtime', 'is_readable', 'is_executable', 'filetype'] as $fn) { clearstatcache(); show("$fn " . str_replace([$d, "\0"], ['<dir>', '\0'], $p), fn() => $fn === 'filemtime' && $p !== "$d/f" ? 'skipped' : ($fn === 'filesize' && is_dir($p) ? 'skipped' : $fn($p))); }
+show('int', fn() => is_file(5)); show('null', fn() => is_file(null)); show('array', fn() => is_file([])); show('none', fn() => is_file()); show('two', fn() => is_file('a', 'b')); show('text', fn() => is_file(new class { function __toString() { return 'f'; } })); $r = "$d/f"; $q = &$r; show('ref', fn() => is_file($q)); show('named', fn() => is_dir(filename: 'dir'));
+show('cached', function () use ($d) { $a = is_file("$d/f"); exec("rm $d/f"); $b = is_file("$d/f"); $z = filesize("$d/f"); $o = is_file("$d/dir"); $k = is_dir("$d/dir"); $c = is_file("$d/f"); clearstatcache(); return [$a, $b, $z, $o, $k, $c, is_file("$d/f")]; });
+show('unlink clears', function () use ($d) { file_put_contents("$d/g", '12345'); $a = [is_file("$d/g"), filesize("$d/g")]; unlink("$d/g"); return [$a, is_file("$d/g")]; });
+show('miss is not kept', function () use ($d) { $a = is_file("$d/h"); exec("touch $d/h"); return [$a, is_file("$d/h"), is_dir("$d/h")]; });
+class Wrap { public $context; function url_stat($p, $f) { echo "stat($p) "; return $p === 'w://yes' ? ['mode' => 0100644, 'size' => 7] : false; } } stream_wrapper_register('w', 'Wrap'); foreach (['w://yes', 'w://no'] as $p) { show("is_file $p", fn() => is_file($p)); show("filesize $p", fn() => filesize($p)); } show('plain with a wrapper', fn() => [is_file("$d/h"), is_file("$d/none"), filesize("$d/h")]);
+ini_set('open_basedir', "$d/dir"); show('restricted', fn() => [is_file("$d/h"), is_dir("$d/dir"), file_exists("$d/h"), filesize("$d/h")]);
+exec("rm -rf " . escapeshellarg($d));

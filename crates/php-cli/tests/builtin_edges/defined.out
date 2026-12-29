@@ -1,0 +1,138 @@
+App\Base::OPEN true
+\App\Base::OPEN true
+app\bAsE::OPEN true
+App\Base::open false
+App\Base::HALF false
+App\Base::OWN false
+App\Child::OPEN true
+App\Child::OWN false
+App\Child::LIMIT true
+App\HasLimit::LIMIT true
+App\Base::SUM true
+App\Base::NONE false
+App\Base::BAD Error: Undefined constant "NOT_THERE"
+  defined
+  {closure:defined.php:22}
+  App\show
+App\Base::BAD Error: Undefined constant "NOT_THERE"
+  defined
+  {closure:defined.php:22}
+  App\show
+App\Base::LOOP Error: Cannot declare self-referencing constant self::LOOP
+  [constant expression]
+  defined
+  {closure:defined.php:22}
+  App\show
+App\Tool::T false
+App\Uses::T true
+App\Suit::Hearts true
+App\Suit::Wild true
+App\Suit::hearts false
+App\Base::class false
+App\Later::X [load App\Later]true
+App\Later::Y false
+App\Breaks::X [load App\Breaks]LogicException: no
+  {closure:defined.php:17}
+  defined
+  {closure:defined.php:22}
+  App\show
+App\Never::X [load App\Never]false
+App\Never::X [load App\Never]false
+App\Base:::OPEN false
+App\Base::OPEN::OPEN false
+App\Nope:::OPEN false
+App\Nope::A::B false
+App\Base:: false
+::OPEN false
+:: false
+: false
+ false
+\ false
+App\Base:OPEN false
+App\Nope::A:B false
+App\Base::OPEN\000 false
+App\HERE true
+\App\HERE true
+app\HERE true
+App\here false
+PHP_VERSION true
+\PHP_VERSION true
+php_version false
+true true
+TRUE true
+E_ALL true
+M_PI true
+\\App\Base::OPEN true
+self::OPEN Error: Cannot access "self" when no class scope is active
+  defined
+  {closure:defined.php:22}
+  App\show
+parent::OPEN Error: Cannot access "parent" when no class scope is active
+  defined
+  {closure:defined.php:22}
+  App\show
+static::OPEN Error: Cannot access "static" when no class scope is active
+  defined
+  {closure:defined.php:22}
+  App\show
+App\DateTimeInterface::ATOM [load App\DateTimeInterface]false
+DateTime::ATOM true
+Closure::X false
+true
+true
+true
+true
+Error: Cannot access "parent" when current class scope has no parent
+  defined
+  App\Base::late
+  {closure:defined.php:24}
+  App\show
+true false true false
+Error: Cannot access "parent" when current class scope has no parent
+  defined
+  App\Base::late
+  {closure:defined.php:24}
+  App\show
+true
+true false true
+true
+true
+false
+TypeError: defined(): Argument #1 ($constant_name) must be of type string, array given
+  defined
+  {closure:defined.php:25}
+  App\show
+
+Deprecated: defined(): Passing null to parameter #1 ($constant_name) of type string is deprecated in defined.php on line 25
+false
+ArgumentCountError: defined() expects exactly 1 argument, 0 given
+  defined
+  {closure:defined.php:25}
+  App\show
+true
+constant App\Base::OPEN 1
+constant App\Base:::OPEN Error: Class "App\Base:" not found
+  constant
+  {closure:defined.php:27}
+  App\show
+constant App\Nope::A::B Error: Class "App\Nope::A" not found
+  constant
+  {closure:defined.php:27}
+  App\show
+constant App\Base::BAD Error: Undefined constant "NOT_THERE"
+  constant
+  {closure:defined.php:27}
+  App\show
+constant App\Base:OPEN Error: Undefined constant "App\Base:OPEN"
+  constant
+  {closure:defined.php:27}
+  App\show
+constant App\Base::NONE Error: Undefined constant App\Base::NONE
+  constant
+  {closure:defined.php:27}
+  App\show
+constant App\Suit::Hearts \App\Suit::Hearts
+plain
+bool(true)
+bool(false)
+bool(true)

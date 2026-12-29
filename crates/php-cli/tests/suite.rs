@@ -41,6 +41,7 @@ mod php_cli_tests {
     mod built_keys;
     mod builtin_argument_ways;
     mod builtin_constant_defaults;
+    mod builtin_edges;
     mod builtin_function_short_ways;
     mod builtin_method_short_ways;
     mod builtin_named_skips;

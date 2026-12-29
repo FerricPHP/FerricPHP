@@ -1,0 +1,270 @@
+is_file <dir>/f: true
+is_dir <dir>/f: false
+file_exists <dir>/f: true
+is_link <dir>/f: false
+filesize <dir>/f: 3
+filemtime <dir>/f: 1000000000
+is_readable <dir>/f: true
+is_executable <dir>/f: false
+filetype <dir>/f: 'file'
+is_file <dir>/dir: false
+is_dir <dir>/dir: true
+file_exists <dir>/dir: true
+is_link <dir>/dir: false
+filesize <dir>/dir: 'skipped'
+filemtime <dir>/dir: 'skipped'
+is_readable <dir>/dir: true
+is_executable <dir>/dir: true
+filetype <dir>/dir: 'dir'
+is_file <dir>/dir/: false
+is_dir <dir>/dir/: true
+file_exists <dir>/dir/: true
+is_link <dir>/dir/: false
+filesize <dir>/dir/: 'skipped'
+filemtime <dir>/dir/: 'skipped'
+is_readable <dir>/dir/: true
+is_executable <dir>/dir/: true
+filetype <dir>/dir/: 'dir'
+is_file <dir>/f/: false
+is_dir <dir>/f/: false
+file_exists <dir>/f/: false
+is_link <dir>/f/: false
+filesize <dir>/f/: [filesize(): stat failed for <dir>/f/] false
+filemtime <dir>/f/: 'skipped'
+is_readable <dir>/f/: false
+is_executable <dir>/f/: false
+filetype <dir>/f/: [filetype(): Lstat failed for <dir>/f/] false
+is_file <dir>/link: true
+is_dir <dir>/link: false
+file_exists <dir>/link: true
+is_link <dir>/link: true
+filesize <dir>/link: 3
+filemtime <dir>/link: 'skipped'
+is_readable <dir>/link: true
+is_executable <dir>/link: false
+filetype <dir>/link: 'link'
+is_file <dir>/broken: false
+is_dir <dir>/broken: false
+file_exists <dir>/broken: false
+is_link <dir>/broken: true
+filesize <dir>/broken: [filesize(): stat failed for <dir>/broken] false
+filemtime <dir>/broken: 'skipped'
+is_readable <dir>/broken: false
+is_executable <dir>/broken: false
+filetype <dir>/broken: 'link'
+is_file <dir>/dlink: false
+is_dir <dir>/dlink: true
+file_exists <dir>/dlink: true
+is_link <dir>/dlink: true
+filesize <dir>/dlink: 'skipped'
+filemtime <dir>/dlink: 'skipped'
+is_readable <dir>/dlink: true
+is_executable <dir>/dlink: true
+filetype <dir>/dlink: 'link'
+is_file <dir>/none: false
+is_dir <dir>/none: false
+file_exists <dir>/none: false
+is_link <dir>/none: false
+filesize <dir>/none: [filesize(): stat failed for <dir>/none] false
+filemtime <dir>/none: 'skipped'
+is_readable <dir>/none: false
+is_executable <dir>/none: false
+filetype <dir>/none: [filetype(): Lstat failed for <dir>/none] false
+is_file f: true
+is_dir f: false
+file_exists f: true
+is_link f: false
+filesize f: 3
+filemtime f: 'skipped'
+is_readable f: true
+is_executable f: false
+filetype f: 'file'
+is_file dir: false
+is_dir dir: true
+file_exists dir: true
+is_link dir: false
+filesize dir: 'skipped'
+filemtime dir: 'skipped'
+is_readable dir: true
+is_executable dir: true
+filetype dir: 'dir'
+is_file ./f: true
+is_dir ./f: false
+file_exists ./f: true
+is_link ./f: false
+filesize ./f: 3
+filemtime ./f: 'skipped'
+is_readable ./f: true
+is_executable ./f: false
+filetype ./f: 'file'
+is_file none: false
+is_dir none: false
+file_exists none: false
+is_link none: false
+filesize none: [filesize(): stat failed for none] false
+filemtime none: 'skipped'
+is_readable none: false
+is_executable none: false
+filetype none: [filetype(): Lstat failed for none] false
+is_file : false
+is_dir : false
+file_exists : false
+is_link : false
+filesize : false
+filemtime : 'skipped'
+is_readable : false
+is_executable : false
+filetype : false
+is_file .: false
+is_dir .: true
+file_exists .: true
+is_link .: false
+filesize .: 'skipped'
+filemtime .: 'skipped'
+is_readable .: true
+is_executable .: true
+filetype .: 'dir'
+is_file <dir>//f: true
+is_dir <dir>//f: false
+file_exists <dir>//f: true
+is_link <dir>//f: false
+filesize <dir>//f: 3
+filemtime <dir>//f: 'skipped'
+is_readable <dir>//f: true
+is_executable <dir>//f: false
+filetype <dir>//f: 'file'
+is_file <dir>/dir/../f: true
+is_dir <dir>/dir/../f: false
+file_exists <dir>/dir/../f: true
+is_link <dir>/dir/../f: false
+filesize <dir>/dir/../f: 3
+filemtime <dir>/dir/../f: 'skipped'
+is_readable <dir>/dir/../f: true
+is_executable <dir>/dir/../f: false
+filetype <dir>/dir/../f: 'file'
+is_file file://<dir>/f: true
+is_dir file://<dir>/f: false
+file_exists file://<dir>/f: true
+is_link file://<dir>/f: false
+filesize file://<dir>/f: 3
+filemtime file://<dir>/f: 'skipped'
+is_readable file://<dir>/f: true
+is_executable file://<dir>/f: false
+filetype file://<dir>/f: 'file'
+is_file file://<dir>/none: false
+is_dir file://<dir>/none: false
+file_exists file://<dir>/none: false
+is_link file://<dir>/none: false
+filesize file://<dir>/none: [filesize(): stat failed for file://<dir>/none] false
+filemtime file://<dir>/none: 'skipped'
+is_readable file://<dir>/none: false
+is_executable file://<dir>/none: false
+filetype file://<dir>/none: [filetype(): Lstat failed for file://<dir>/none] false
+is_file php://memory: false
+is_dir php://memory: false
+file_exists php://memory: false
+is_link php://memory: false
+filesize php://memory: [filesize(): stat failed for php://memory] false
+filemtime php://memory: 'skipped'
+is_readable php://memory: false
+is_executable php://memory: false
+filetype php://memory: [filetype(): Lstat failed for php://memory] false
+is_file data:,abc: false
+is_dir data:,abc: false
+file_exists data:,abc: false
+is_link data:,abc: false
+filesize data:,abc: [filesize(): stat failed for data:,abc] false
+filemtime data:,abc: 'skipped'
+is_readable data:,abc: false
+is_executable data:,abc: false
+filetype data:,abc: [filetype(): Lstat failed for data:,abc] false
+is_file http:: false
+is_dir http:: false
+file_exists http:: false
+is_link http:: false
+filesize http:: [filesize(): stat failed for http:] false
+filemtime http:: 'skipped'
+is_readable http:: false
+is_executable http:: false
+filetype http:: [filetype(): Lstat failed for http:] false
+is_file nope://x: [is_file(): Unable to find the wrapper "nope" - did you forget to enable it when you configured PHP?] false
+is_dir nope://x: [is_dir(): Unable to find the wrapper "nope" - did you forget to enable it when you configured PHP?] false
+file_exists nope://x: [file_exists(): Unable to find the wrapper "nope" - did you forget to enable it when you configured PHP?] false
+is_link nope://x: [is_link(): Unable to find the wrapper "nope" - did you forget to enable it when you configured PHP?] false
+filesize nope://x: [is_dir(): Unable to find the wrapper "nope" - did you forget to enable it when you configured PHP?] [filesize(): Unable to find the wrapper "nope" - did you forget to enable it when you configured PHP?] [filesize(): stat failed for nope://x] false
+filemtime nope://x: 'skipped'
+is_readable nope://x: [is_readable(): Unable to find the wrapper "nope" - did you forget to enable it when you configured PHP?] false
+is_executable nope://x: [is_executable(): Unable to find the wrapper "nope" - did you forget to enable it when you configured PHP?] false
+filetype nope://x: [filetype(): Unable to find the wrapper "nope" - did you forget to enable it when you configured PHP?] [filetype(): Lstat failed for nope://x] false
+is_file <dir>/f\0x: 'ValueError: is_file(): Argument #1 ($filename) must not contain any null bytes'
+is_dir <dir>/f\0x: 'ValueError: is_dir(): Argument #1 ($filename) must not contain any null bytes'
+file_exists <dir>/f\0x: 'ValueError: file_exists(): Argument #1 ($filename) must not contain any null bytes'
+is_link <dir>/f\0x: 'ValueError: is_link(): Argument #1 ($filename) must not contain any null bytes'
+filesize <dir>/f\0x: 'ValueError: is_dir(): Argument #1 ($filename) must not contain any null bytes'
+filemtime <dir>/f\0x: 'skipped'
+is_readable <dir>/f\0x: 'ValueError: is_readable(): Argument #1 ($filename) must not contain any null bytes'
+is_executable <dir>/f\0x: 'ValueError: is_executable(): Argument #1 ($filename) must not contain any null bytes'
+filetype <dir>/f\0x: 'ValueError: filetype(): Argument #1 ($filename) must not contain any null bytes'
+is_file \0: 'ValueError: is_file(): Argument #1 ($filename) must not contain any null bytes'
+is_dir \0: 'ValueError: is_dir(): Argument #1 ($filename) must not contain any null bytes'
+file_exists \0: 'ValueError: file_exists(): Argument #1 ($filename) must not contain any null bytes'
+is_link \0: 'ValueError: is_link(): Argument #1 ($filename) must not contain any null bytes'
+filesize \0: 'ValueError: is_dir(): Argument #1 ($filename) must not contain any null bytes'
+filemtime \0: 'skipped'
+is_readable \0: 'ValueError: is_readable(): Argument #1 ($filename) must not contain any null bytes'
+is_executable \0: 'ValueError: is_executable(): Argument #1 ($filename) must not contain any null bytes'
+filetype \0: 'ValueError: filetype(): Argument #1 ($filename) must not contain any null bytes'
+is_file glob://<dir>/*: false
+is_dir glob://<dir>/*: false
+file_exists glob://<dir>/*: false
+is_link glob://<dir>/*: false
+filesize glob://<dir>/*: [filesize(): stat failed for glob://<dir>/*] false
+filemtime glob://<dir>/*: 'skipped'
+is_readable glob://<dir>/*: false
+is_executable glob://<dir>/*: false
+filetype glob://<dir>/*: [filetype(): Lstat failed for glob://<dir>/*] false
+int: false
+null: [is_file(): Passing null to parameter #1 ($filename) of type string is deprecated] false
+array: 'TypeError: is_file(): Argument #1 ($filename) must be of type string, array given'
+none: 'ArgumentCountError: is_file() expects exactly 1 argument, 0 given'
+two: 'ArgumentCountError: is_file() expects exactly 1 argument, 2 given'
+text: true
+ref: true
+named: true
+cached: [filesize(): stat failed for <dir>/f] array (
+  0 => true,
+  1 => false,
+  2 => false,
+  3 => false,
+  4 => true,
+  5 => false,
+  6 => false,
+)
+unlink clears: array (
+  0 => 
+  array (
+    0 => true,
+    1 => 5,
+  ),
+  1 => false,
+)
+miss is not kept: array (
+  0 => false,
+  1 => true,
+  2 => false,
+)
+is_file w://yes: false
+filesize w://yes: [filesize(): stat failed for w://yes] false
+is_file w://no: false
+filesize w://no: [filesize(): stat failed for w://no] false
+plain with a wrapper: array (
+  0 => true,
+  1 => false,
+  2 => 0,
+)
+restricted: [file_exists(): open_basedir restriction in effect. File(<dir>/h) is not within the allowed path(s): (<dir>/dir)] [filesize(): open_basedir restriction in effect. File(<dir>/h) is not within the allowed path(s): (<dir>/dir)] array (
+  0 => true,
+  1 => true,
+  2 => false,
+  3 => false,
+)
