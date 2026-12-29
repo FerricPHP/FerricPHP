@@ -65,6 +65,7 @@ impl Gate {
                 if made != Some(true) && id().is_none() {
                     return Ok(None);
                 }
+                wait.once()?;
                 continue;
             }
             let opened = match make {
@@ -96,6 +97,7 @@ impl Gate {
             if id() == before {
                 return Ok(Some(gate));
             }
+            wait.once()?;
         }
     }
 
@@ -186,7 +188,7 @@ mod tests {
         let file = io
             .open_file(&tshm.to_string_lossy(), OpenFlags::NoLock, false)
             .expect("there");
-        let mut lock = || {
+        let lock = || {
             file.shared_wal_try_lock_byte(GATE, true, KIND)
                 .expect("asked")
         };

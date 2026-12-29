@@ -296,11 +296,13 @@ pub(crate) struct FileState {
     next_page_size: AtomicU32,
     /// The database in such pages, if it can't be made when the file is closed.
     next_image: Mutex<Option<NextImage>>,
-    db: Mutex<Option<Weak<dyn File>>>,
-    /// Its own descriptor of the file ([`data_of`]).
-    data: Mutex<Option<Weak<std::fs::File>>>,
-    /// The file of its log, and whether something was left in it after a commit.
-    log: Mutex<Option<Weak<LogFile>>>,
+    /// Live database file handles across connections to this file.
+    db: Mutex<Vec<Weak<dyn File>>>,
+    /// Own descriptors of the file ([`data_of`]) across live connections.
+    data: Mutex<Vec<Weak<std::fs::File>>>,
+    /// Live log file handles across connections, and whether something was left
+    /// in the log after a commit.
+    log: Mutex<Vec<Weak<LogFile>>>,
     log_left: AtomicBool,
     /// How often somebody else's change was found: a connection that has seen
     /// fewer has pages from before it.
@@ -449,8 +451,25 @@ impl FileState {
         Ok(())
     }
 
+    fn push_weak<T: ?Sized>(list: &Mutex<Vec<Weak<T>>>, item: &Arc<T>) {
+        let mut guard = lock(list);
+        guard.retain(|w| w.strong_count() > 0);
+        guard.push(Arc::downgrade(item));
+    }
+
+    fn live_weak<T: ?Sized>(list: &Mutex<Vec<Weak<T>>>) -> Option<Arc<T>> {
+        let mut guard = lock(list);
+        while let Some(weak) = guard.last() {
+            if let Some(arc) = weak.upgrade() {
+                return Some(arc);
+            }
+            guard.pop();
+        }
+        None
+    }
+
     fn file(&self) -> Option<Arc<dyn File>> {
-        lock(&self.db).as_ref().and_then(Weak::upgrade)
+        Self::live_weak(&self.db)
     }
 
     /// Whether the file has another version than this process knows: somebody
@@ -468,7 +487,7 @@ impl FileState {
         #[cfg(unix)]
         {
             use std::os::unix::fs::FileExt;
-            let data = lock(&self.data).as_ref().and_then(Weak::upgrade);
+            let data = Self::live_weak(&self.data);
             if let Some(data) = data {
                 let mut now = [0; 16];
                 let whole = data.read_at(&mut now, 24).ok()? == now.len();
@@ -492,7 +511,7 @@ impl FileState {
     /// lock. Answers whether it is empty. It isn't touched while `SQLite` has it
     /// open, whose index of the log would point to nothing.
     pub fn cut_log(&self) -> tc::Result<bool> {
-        let Some(log) = lock(&self.log).as_ref().and_then(Weak::upgrade) else {
+        let Some(log) = Self::live_weak(&self.log) else {
             return Ok(false);
         };
         let path = log.path.strip_suffix("-wal").unwrap_or(&log.path);
@@ -592,6 +611,9 @@ impl FileState {
         }
         let _held = self.hold(&*db, false)?;
         let header = read_at(&*db, 0, 512)?;
+        if header.is_empty() {
+            return Ok(false);
+        }
         let Some(page) = page_size(&header) else {
             return Err(LimboError::NotADB);
         };
@@ -645,7 +667,7 @@ impl FileState {
             }
             done?;
         }
-        *lock(&self.db) = Some(Arc::downgrade(file));
+        Self::push_weak(&self.db, file);
         *lock(&self.name) = (PathBuf::from(path), locked);
         if self.mapped.load(Ordering::Relaxed) {
             return Ok(());
@@ -668,8 +690,9 @@ impl FileState {
     /// Takes note of the database file the engine opened only to read it, unless
     /// it has it open to write too.
     fn opened_to_read(&self, file: &Arc<dyn File>) -> tc::Result<()> {
-        if self.file().is_none() {
-            *lock(&self.db) = Some(Arc::downgrade(file));
+        let had = self.file().is_some();
+        Self::push_weak(&self.db, file);
+        if !had {
             let header = read_at(&**file, 0, 100)?;
             *lock(&self.version) = version_of(&header);
             self.note(&header);
@@ -1425,7 +1448,7 @@ fn make_tshm(tshm: &Path, db: &std::fs::Metadata) -> std::io::Result<()> {
     // The first is for root alone.
     let grouped = fchown(&file, Some(db.uid()), Some(db.gid()))
         .or_else(|_| fchown(&file, None, Some(db.gid())));
-    let mode = db.mode() & if grouped.is_ok() { 0o666 } else { 0o606 };
+    let mode = (db.mode() & if grouped.is_ok() { 0o666 } else { 0o606 }) | 0o600;
     let made = file
         .set_permissions(std::fs::Permissions::from_mode(mode))
         .and_then(|()| std::fs::hard_link(&new, tshm));
@@ -1438,17 +1461,33 @@ pub(crate) fn open_tshm(io: &tc::PlatformIO, tshm: &str, db: &Path) -> tc::Resul
     #[cfg(unix)]
     if let Ok(db) = std::fs::metadata(db) {
         for _ in 0..2 {
-            let there = std::fs::symlink_metadata(tshm);
-            if there.is_ok_and(|there| is_trusted(&there, &db)) {
-                // Linux doesn't open another user's file in `/tmp` with
-                // `O_CREAT` (`fs.protected_regular`).
-                let opened = io.open_file(tshm, OpenFlags::NoLock, false);
-                if opened.is_ok() {
-                    return opened;
+            match std::fs::symlink_metadata(tshm) {
+                Ok(there) => {
+                    if !is_trusted(&there, &db) {
+                        return Err(LimboError::CompletionError(tc::CompletionError::IOError(
+                            std::io::ErrorKind::PermissionDenied,
+                            "open",
+                        )));
+                    }
+                    // Linux doesn't open another user's file in `/tmp` with
+                    // `O_CREAT` (`fs.protected_regular`).
+                    let opened = io.open_file(tshm, OpenFlags::NoLock, false);
+                    if opened.is_ok() {
+                        return opened;
+                    }
                 }
+                Err(_) => {}
             }
             // Another process may have made it since.
             let _ = make_tshm(Path::new(tshm), &db);
+        }
+        if let Ok(there) = std::fs::symlink_metadata(tshm) {
+            if !is_trusted(&there, &db) {
+                return Err(LimboError::CompletionError(tc::CompletionError::IOError(
+                    std::io::ErrorKind::PermissionDenied,
+                    "open",
+                )));
+            }
         }
     }
     io.open_shared_wal_file(tshm)
@@ -1567,7 +1606,7 @@ impl IO for DiskIo {
                 log.changed.store(true, Ordering::Release);
             }
             let log = Arc::new(log);
-            *lock(&self.state.log) = Some(Arc::downgrade(&log));
+            FileState::push_weak(&self.state.log, &log);
             return Ok(log);
         }
         let inner = self.inner.open_file(path, flags, direct)?;
@@ -1594,7 +1633,9 @@ impl IO for DiskIo {
         self.state
             .opened(&inner, path, !flags.contains(OpenFlags::NoLock))?;
         let data = data_of(path).map(Arc::new);
-        *lock(&self.state.data) = data.as_ref().map(Arc::downgrade);
+        if let Some(ref d) = data {
+            FileState::push_weak(&self.state.data, d);
+        }
         Ok(Arc::new(DbFile {
             inner,
             data,
@@ -2155,10 +2196,14 @@ impl LogFile {
     fn written(&self, pos: u64) -> tc::Result<&Arc<dyn File>> {
         self.state.logged.store(true, Ordering::Relaxed);
         let file = self.file()?;
-        if pos == 0 && self.state.mapped.load(Ordering::Relaxed) {
-            self.sync_name();
-            self.state.convert(&**file)?;
-            self.frames.store(true, Ordering::Release);
+        if pos == 0 {
+            // A direct write to offset 0 supersedes any previously buffered header.
+            *lock(&self.header) = None;
+            if self.state.mapped.load(Ordering::Relaxed) {
+                self.sync_name();
+                self.state.convert(&**file)?;
+                self.frames.store(true, Ordering::Release);
+            }
         }
         if pos >= LOG_HEADER {
             self.frames.store(true, Ordering::Release);
@@ -2243,6 +2288,9 @@ impl File for LogFile {
     }
 
     fn truncate(&self, len: u64, c: Completion) -> tc::Result<Completion> {
+        if len == 0 {
+            *lock(&self.header) = None;
+        }
         if let Some(file) = self.existing()? {
             if len == 0 {
                 self.state.raise_counter()?;
@@ -2333,6 +2381,15 @@ mod tests {
             assert_eq!(std::fs::read_dir(&dir).expect("read").count(), 2);
             std::fs::remove_file(&tshm).expect("removed");
         }
+        // An unreadable or read-only database must never leave an unreadable
+        // `.tshm` file behind that breaks later inode reuse.
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o200)).expect("set");
+        let known = std::fs::metadata(&db).expect("there");
+        make_tshm(&tshm, &known).expect("made");
+        let made = std::fs::symlink_metadata(&tshm).expect("there");
+        assert_eq!(made.mode() & 0o600, 0o600);
+        std::fs::remove_file(&tshm).expect("removed");
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).expect("restore");
         // A name somebody else could have put there.
         std::os::unix::fs::symlink(&db, &tshm).expect("linked");
         let link = std::fs::symlink_metadata(&tshm).expect("there");

@@ -585,6 +585,7 @@ fn writes(conn: &Arc<tc::Connection>, db: usize) -> bool {
 /// Runs a statement of our own in the transaction there is. It isn't one of the
 /// engine's internal ones: the connection wouldn't know that it wrote.
 fn run(conn: &Arc<tc::Connection>, sql: &str) -> Result<()> {
+    let _preparing = crate::dialect::preparing(conn);
     let mut stmt = conn.prepare(sql)?;
     let alone = &stmt.get_program().needs_stmt_subtransactions;
     alone.store(false, Ordering::Relaxed);
@@ -642,9 +643,13 @@ impl Written {
             .filter_map(|c| Some((c.is_rowid_alias(), c.name.as_deref()?)))
             .collect();
         let sql = if known.has_rowid {
-            let mut names = columns.iter().filter_map(|c| c.name.as_deref());
             let mut free = ["rowid", "_rowid_", "oid"].into_iter();
-            let rowid = free.find(|r| !names.any(|name| name.eq_ignore_ascii_case(r)))?;
+            let rowid = free.find(|r| {
+                !columns
+                    .iter()
+                    .filter_map(|c| c.name.as_deref())
+                    .any(|name| name.eq_ignore_ascii_case(r))
+            })?;
             let some = own.iter().any(|(is_rowid, _)| !is_rowid);
             let same = own.iter().filter(|(is_rowid, _)| *is_rowid != some);
             let same = same.map(|(_, name)| format!("{0} = {0}", quoted(name)));
@@ -737,6 +742,7 @@ fn write_again(conn: &Arc<tc::Connection>, db: usize, table: &str) -> Result<boo
 }
 
 /// The savepoint of a statement that writes beside open queries.
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Beside {
     /// Whether it is a transaction for the statement alone, which `COMMIT` and
     /// `ROLLBACK` end.
@@ -745,6 +751,8 @@ pub(crate) struct Beside {
     partly: bool,
     /// Whether the schema was changed before it.
     changed: bool,
+    /// Previous `readings.held` value to restore when this savepoint ends.
+    was_held: bool,
 }
 
 const SAVEPOINT: &str = "SAVEPOINT beside_queries";
@@ -768,6 +776,7 @@ fn is_changed(conn: &Arc<tc::Connection>, program: &tc::Program) -> bool {
 
 /// `stmt` compiled again, with the values it has.
 fn compiled(conn: &Arc<tc::Connection>, stmt: &tc::Statement) -> Result<tc::Statement> {
+    let _preparing = crate::dialect::preparing(conn);
     let mut fresh = conn.prepare(stmt.get_sql())?;
     for i in 1..=stmt.parameters_count().min(fresh.parameters_count()) {
         if let Some(i) = std::num::NonZero::new(i) {
@@ -827,6 +836,7 @@ impl Beside {
         } else if !partly && !rolls_back(conn, stmt) || run(SAVEPOINT).is_err() {
             return Ok(None);
         }
+        let was_held = readings.held.get();
         if whole || rolls_back(conn, stmt) {
             readings.hold(conn, true);
             readings.held.set(true);
@@ -837,6 +847,7 @@ impl Beside {
             whole,
             partly,
             changed,
+            was_held,
         }))
     }
 
@@ -853,7 +864,7 @@ impl Beside {
         let alone = &program.needs_stmt_subtransactions;
         alone.store(self.partly, Ordering::Relaxed);
         let fails_there = program.resolve_type == ResolveType::Fail;
-        readings.held.set(false);
+        readings.held.set(self.was_held);
         let keeps = match &done {
             Ok(_) => true,
             Err(LimboError::Raise(how, _)) => *how == ResolveType::Fail,

@@ -133,6 +133,7 @@ pub(crate) fn caught<R>(f: impl FnOnce() -> R) -> Result<R, LimboError> {
         }
     }
     watch();
+    let _ = PLACE.try_with(|p| p.set(Place::Elsewhere));
     let _ = DEPTH.try_with(|d| d.set(d.get() + 1));
     let leave = Leave;
     // The engine expects to be unwound: it catches panics itself where it

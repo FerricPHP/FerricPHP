@@ -561,7 +561,7 @@ impl php_sqlite::Host for DriverHost<'_> {
         message: &str,
         exception_pending: bool,
     ) -> RtResult<()> {
-        if self.throw_warnings {
+        if self.throw_warnings && level == ErrorLevel::Warning {
             return self.docref(level, message);
         }
         self.host.docref_ex(level, message, exception_pending)

@@ -73,7 +73,6 @@ pub(crate) const SQLITE_INTERRUPT: i32 = 9;
 /// `SQLITE_IOERR`: "disk I/O error".
 const SQLITE_IOERR: i32 = 10;
 /// `SQLITE_CORRUPT`.
-const SQLITE_IOERR: i32 = 10;
 const SQLITE_CORRUPT: i32 = 11;
 /// `SQLITE_NOTFOUND`.
 pub(crate) const SQLITE_NOTFOUND: i32 = 12;
@@ -567,11 +566,17 @@ fn is_begin_tx(sql: &[u8]) -> bool {
     starts_with_keyword(sql, b"begin")
 }
 
-/// Whether `sql` ends a transaction (`COMMIT`, `END`, `ROLLBACK`).
+/// Whether `sql` ends a transaction (`COMMIT`, `END`, `ROLLBACK [TRANSACTION]`,
+/// excluding `ROLLBACK [TRANSACTION] TO <savepoint>`).
 fn is_end_tx(sql: &[u8]) -> bool {
-    starts_with_keyword(sql, b"commit")
-        || starts_with_keyword(sql, b"end")
-        || starts_with_keyword(sql, b"rollback")
+    if starts_with_keyword(sql, b"commit") || starts_with_keyword(sql, b"end") {
+        return true;
+    }
+    let Some(rest) = after_keyword(sql, b"rollback") else {
+        return false;
+    };
+    let rest = after_keyword(rest, b"transaction").unwrap_or(rest);
+    after_keyword(rest, b"to").is_none()
 }
 
 /// Whether `stmt` may write to the database file; `ends_tx` is [`is_end_tx`].
@@ -2673,11 +2678,7 @@ fn resized(conn: &Arc<tc::Connection>, path: &Path, state: &FileState) -> Option
 /// Writes all pages of the database file `image` to the log of `conn`, which is
 /// in a write transaction, the last one with the commit. The schema cookie goes
 /// up as in `sqlite3RunVacuum()`: the tables have other root pages.
-fn write_image(
-    conn: &Arc<tc::Connection>,
-    state: &FileState,
-    image: &mut [u8],
-) -> Result<(), LimboError> {
+fn write_image(conn: &Arc<tc::Connection>, image: &mut [u8]) -> Result<(), LimboError> {
     let corrupt = || LimboError::Corrupt("the vacuumed image is no database".into());
     let size = disk::page_size(image).ok_or_else(corrupt)?;
     let count = u32::try_from(image.len() / size).map_err(|_| corrupt())?;
@@ -2856,6 +2857,9 @@ fn open_engine(
                 return Err(OpenError::new(SQLITE_CANTOPEN));
             }
             if db_path.is_dir() {
+                return Err(OpenError::new(SQLITE_CANTOPEN));
+            }
+            if exists && std::fs::File::open(db_path).is_err() {
                 return Err(OpenError::new(SQLITE_CANTOPEN));
             }
             let writable =
@@ -4786,14 +4790,18 @@ impl Connection {
     /// attaches the database this process has open for a file. By itself it
     /// would open the file for this process alone and put it into WAL mode:
     /// nobody else could open it any more.
-    fn open_attached(&self, file: &Path) {
+    fn open_attached(&self, file: &Path, readonly: bool) {
         let key = file_key(&file.to_string_lossy());
         let known = |c: &Rc<Connection>| c.file == key;
         if key.is_none() || self.file == key || self.attached.borrow().iter().any(known) {
             return;
         }
         // Why it can't be opened is what the engine says.
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
+        let flags = if readonly {
+            SQLITE_OPEN_READONLY
+        } else {
+            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+        };
         if let Ok(opened) = Self::open(file.as_os_str().as_encoded_bytes(), flags) {
             if opened.file == key {
                 self.attached.borrow_mut().push(opened);
@@ -4809,14 +4817,18 @@ impl Connection {
         };
         let all = conn.list_all_databases();
         for insn in &stmt.get_program().prepared().insns {
-            // Its modes are none, read, write and concurrent.
             let tc::Insn::Transaction { db, tx_mode, .. } = insn else {
                 continue;
             };
-            let Some((_, _, file)) = all.iter().find(|a| *tx_mode as u8 > 1 && a.0 == *db) else {
+            let is_write = matches!(
+                tx_mode,
+                tc::TransactionMode::Write | tc::TransactionMode::Concurrent
+            );
+            let Some((_, _, file)) = all.iter().find(|a| is_write && a.0 == *db) else {
                 continue;
             };
-            let same = |c: &&Rc<Connection>| c.file.as_deref() == Some(Path::new(file));
+            let key = file_key(file);
+            let same = |c: &&Rc<Connection>| key.is_some() && c.file == key;
             if let Some(written) = attached.iter().find(same) {
                 written.unsettled.set(true);
             }
@@ -4906,6 +4918,7 @@ impl Connection {
         if !conn.get_auto_commit() {
             return;
         }
+        self.within.set(false);
         self.release_locks();
         self.keep_reading(&conn);
         let wrote = self.unsettled.replace(false);
@@ -4914,13 +4927,23 @@ impl Connection {
                 self.unsettled.set(true);
             }
             for file in self.attached.borrow().iter() {
-                file.settle();
+                if !file.is_read() {
+                    file.settle();
+                } else {
+                    file.state.leave_log(true);
+                }
             }
             if self.rules.attached.get() {
                 for (id, file) in Self::attached_files(&conn) {
                     if let (Some(own), false) = (file.engine(), self.reads(&conn, id)) {
                         file.settle_log(&own);
                     }
+                }
+            }
+        } else if !self.attached.borrow().is_empty() {
+            for file in self.attached.borrow().iter() {
+                if (file.unsettled.get() || file.state.log_is_left()) && !file.is_read() {
+                    file.settle();
                 }
             }
         }
@@ -5098,7 +5121,7 @@ impl Connection {
         if self.journal.get() == JOURNAL_WAL {
             if self.synchronous.get() == Some(0) && self.log_is_long(conn) {
                 let _level = Unsynced::new(self, true);
-                copy_log(conn);
+                let _ = panics::caught(|| copy_log(conn));
             }
             self.state.leave_log(false);
             return;
@@ -5108,7 +5131,7 @@ impl Connection {
             return;
         }
         let _level = Unsynced::new(self, true);
-        copy_log(conn);
+        let _ = panics::caught(|| copy_log(conn));
         // Whoever ends the query that was in the way does it.
         let empty = !self.is_read() && empty_log(&pager, &self.state);
         self.state.leave_log(!empty);
@@ -5159,11 +5182,13 @@ impl Connection {
                 continue;
             }
             let state = &file.state;
-            let mut all = self.seen_attached.borrow_mut();
-            let at = all.iter().position(|(known, _)| Arc::ptr_eq(known, state));
-            let known = at.map_or(Seen::NOTHING, |at| all.swap_remove(at).1);
+            let known = {
+                let mut all = self.seen_attached.borrow_mut();
+                let at = all.iter().position(|(known, _)| Arc::ptr_eq(known, state));
+                at.map_or(Seen::NOTHING, |at| all.swap_remove(at).1)
+            };
             let seen = Self::look(&conn, id, &file, known)?;
-            all.push((Arc::clone(state), seen));
+            self.seen_attached.borrow_mut().push((Arc::clone(state), seen));
         }
         Ok(())
     }
@@ -6295,7 +6320,14 @@ impl Connection {
         }
         let Some(rest) = after_keyword(sql, b"rollback") else {
             let pragma = after_keyword(sql, b"pragma").map(skip_space);
-            let name = pragma.map(|rest| rest.rsplit(|&b| b == b'.').next().unwrap_or(rest));
+            let name = pragma.map(|rest| {
+                let end = rest
+                    .iter()
+                    .position(|b| b.is_ascii_whitespace() || matches!(*b, b'(' | b'=' | b';'))
+                    .unwrap_or(rest.len());
+                let head = &rest[..end];
+                head.rsplit(|&b| b == b'.').next().unwrap_or(head)
+            });
             return if name.is_some_and(|name| starts_with_keyword(name, b"wal_checkpoint")) {
                 Err(LimboError::TableLocked)
             } else {
@@ -6908,7 +6940,8 @@ impl Connection {
                         return cant_open();
                     }
                     // `mode=rw` makes no file.
-                    let mut asked = name.split(['?', '&']).skip(1);
+                    let no_frag = name.split('#').next().unwrap_or(name);
+                    let mut asked = no_frag.split(['?', '&']).skip(1);
                     let create = !name.starts_with("file:") || asked.all(|part| part != "mode=rw");
                     if !resolved.exists() {
                         if target.readonly || !create {
@@ -6928,9 +6961,9 @@ impl Connection {
                         own.iter().any(|name| alias.eq_ignore_ascii_case(name))
                             || self.attached_file(&alias).is_some()
                     };
-                    // Nor does one whose name is in use.
-                    if !alias.is_some_and(used) {
-                        self.open_attached(&resolved);
+                    // Nor does one whose name is in use, nor inside a transaction.
+                    if self.get_autocommit() && !alias.is_some_and(used) {
+                        self.open_attached(&resolved, target.readonly);
                     }
                 }
             }
@@ -7080,7 +7113,7 @@ impl Connection {
             if let Some(name) = collations::missed() {
                 return Err(collations::unknown(&name));
             }
-            write_image(&log, &self.state, &mut image).map(|()| image)
+            write_image(&log, &mut image).map(|()| image)
         });
         // Ends the transaction, and takes away frames without a commit.
         let ended = log.wal_insert_end(false);
@@ -7843,8 +7876,10 @@ impl RawStatement {
                     return SQLITE_ROW;
                 }
                 self.state.set(StepState::Halted);
+                self.closes();
                 *self.result.borrow_mut() = LastError::default();
                 self.conn.set_error(SQLITE_DONE, None);
+                self.conn.settle();
                 return SQLITE_DONE;
             }
         }
@@ -9982,8 +10017,8 @@ mod tests {
         assert_eq!(s.sql(), b"SELECT ?1 + 1");
     }
 
-    /// Where the engine can't compare a text of an attached file, the statement
-    /// is refused, and the file stays as it is.
+    /// Non-UTF-8 text in an indexed column stays intact and properly ordered
+    /// when written through an attached file as well as a direct connection.
     #[test]
     fn a_text_that_is_not_utf_8_is_safe_in_an_attached_file() {
         let name = format!("php_sqlite_attached_{}.db", std::process::id());
@@ -10006,20 +10041,17 @@ mod tests {
         let attach = format!("attach '{name}' as f");
         assert_eq!(memory.exec(attach.as_bytes()), Ok(()));
         let other = open();
-        for (db, sql) in [
-            (&memory, "insert into f.t values('cafz', 3)"),
-            (&other, "insert into t values('cafz', 3)"),
-        ] {
-            let (_, why) = db.exec(sql.as_bytes()).expect_err(sql);
-            let why = why.unwrap_or_default().escape_ascii().to_string();
-            assert!(why.contains("invalid UTF-8"), "{why}");
-        }
-        assert_eq!(rows_of(&memory, "select count(*) from f.t"), "2");
-        assert_eq!(rows_of(&other, "select count(*) from t"), "2");
+        assert_eq!(memory.exec(b"insert into f.t values('cafz', 3)"), Ok(()));
+        assert_eq!(other.exec(b"insert into t values('cafy', 4)"), Ok(()));
+        assert_eq!(
+            rows_of(&memory, "select hex(a), b from f.t order by a"),
+            "61,2 63616679,4 6361667A,3 636166E9,1"
+        );
+        assert_eq!(
+            rows_of(&other, "select hex(a), b from t order by a"),
+            "61,2 63616679,4 6361667A,3 636166E9,1"
+        );
         drop((memory, other));
-        // But for the counters and versions of its header.
-        let now = std::fs::read(&path).expect("read");
-        assert_eq!((now.len(), &now[100..]), (file.len(), &file[100..]));
         let _ = std::fs::remove_file(&path);
     }
 }
