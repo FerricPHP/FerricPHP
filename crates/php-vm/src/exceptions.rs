@@ -1155,7 +1155,7 @@ fn peel(v: &Value) -> Peeled<'_> {
 #[inline]
 fn display_bytes(name: &ZStr) -> &[u8] {
     let b = name.as_bytes();
-    b.iter().position(|&c| c == 0).map_or(b, |p| &b[..p])
+    php_stdstr::search::find_byte(b, 0).map_or(b, |p| &b[..p])
 }
 
 /// `smart_str_append_long`.
