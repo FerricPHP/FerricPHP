@@ -574,15 +574,9 @@ impl SharedLog {
             } else if self.word(page)? != 0 {
                 self.forget(page, slots, place)?;
             }
-            let mut slot = number.wrapping_mul(383) as usize % SLOTS;
-            let mut tried = 0;
-            while self.index.half(slots + 2 * slot)? != 0 {
-                slot = (slot + 1) % SLOTS;
-                tried += 1;
-                if tried > place {
-                    return Err(bad("an index with too many entries"));
-                }
-            }
+            let slot = number.wrapping_mul(383) as usize % SLOTS;
+            let free = self.index.free(slots, SLOTS, slot, place as usize + 1)?;
+            let slot = free.ok_or_else(|| bad("an index with too many entries"))?;
             let entry = u16::try_from(place + 1).map_err(io::Error::other)?;
             self.set_word(page, *number)?;
             // Who finds the slot finds the page.
