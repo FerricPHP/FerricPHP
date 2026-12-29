@@ -971,10 +971,7 @@ impl php_runtime::array::ElementRelease for EngineRelease {
 
     #[inline(always)]
     fn release_reference(r: php_runtime::PhpRef) {
-        if r.refcount() == 1 {
-            released_ref(&r);
-        }
-        drop(r);
+        release_last_ref(r);
     }
 }
 
@@ -1033,6 +1030,23 @@ pub(crate) use traverse::{
     free_block_state, is_traversed, root_block_state, root_closure_state, root_frame,
     root_native_state, root_statics,
 };
+
+/// Releases the last handle of a reference (`rc_dtor_func` of a
+/// `zend_reference`: `i_zval_ptr_dtor` of its value, then the block). An
+/// array nobody else holds goes in the one walk of [`release_array`].
+#[inline(never)]
+pub(crate) fn release_last_ref(r: php_runtime::PhpRef) {
+    debug_assert_eq!(r.refcount(), 1);
+    match r.into_own_array() {
+        Ok(a) => release_array(a),
+        // (A shared array stays inside until the reference is freed: it
+        // takes the reference's place in the root buffer.)
+        Err(r) => {
+            released_ref(&r);
+            drop(r);
+        }
+    }
+}
 
 /// [`possible_root`] of the last handle of a reference: its value.
 #[inline(never)]
