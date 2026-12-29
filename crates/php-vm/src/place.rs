@@ -1465,7 +1465,7 @@ pub(crate) fn operation_runs_code(op: BinaryOp, a: &Value, b: &Value) -> bool {
         }
         _ => LONG,
     };
-    !(a.ty_in(numbers) && b.ty_in(numbers))
+    !(a.ty_in(numbers) && b.ty_in(numbers) || op == BinaryOp::Add && a.is_array() && b.is_array())
 }
 
 /// Whether `op` on `cur` is the `.=` php-src's typed paths make on the
@@ -1527,6 +1527,35 @@ pub(crate) fn apply_final(v: &mut php_runtime::Slot, wop: &mut WOp) -> Step {
     }
 }
 
+/// `$a += $b` of two arrays where `$a` is a variable, an element or a
+/// property without a type (`add_function_array` with `result == op1`): the
+/// array in `slot`, or in the reference without a type it holds, is added to
+/// instead of copied. `None`, with nothing done, for anything else.
+///
+/// `rhs` is a handle the caller took before it borrowed `slot`, not `$b`
+/// itself: that may be a reference to the array in `slot` or to one `slot`
+/// lies in. The handle makes such an array a shared one, which nothing here
+/// writes to.
+#[inline(never)]
+pub(crate) fn union_in_place(slot: &mut php_runtime::Slot, rhs: &ZArray) -> Option<Value> {
+    fn add(to: &mut ZArray, rhs: &ZArray) -> Value {
+        ops::array_union_assign(to, rhs);
+        Value::Array(to.clone())
+    }
+    let r = match slot.kind_mut() {
+        KindMut::Array(mut a) => return Some(add(&mut a, rhs)),
+        KindMut::Reference(r) if r.meta().is_none() => r.clone(),
+        _ => return None,
+    };
+    let mut inner = r.try_borrow_mut()?;
+    let sum = match inner.kind_mut() {
+        KindMut::Array(mut a) => Some(add(&mut a, rhs)),
+        _ => None,
+    };
+    drop(inner);
+    sum
+}
+
 /// `.=` on a slot holding a string, in place. php-src's `ZEND_ASSIGN_DIM_OP`
 /// and `ZEND_ASSIGN_STATIC_PROP_OP` operate on the fetched slot
 /// (`zend_binary_op(var_ptr, var_ptr, value)`: `concat_function` with
@@ -1544,9 +1573,17 @@ pub(crate) fn apply_final(v: &mut php_runtime::Slot, wop: &mut WOp) -> Step {
 /// operation that has already happened. The operation becomes
 /// [`WOp::FetchRw`], whose finished step is the result, so the callers'
 /// write-back of a compound assignment is skipped.
+///
+/// An array `+=` an array is added to in place likewise
+/// ([`union_in_place`]).
 fn concat_in_place(slot: &mut php_runtime::Slot, segs: &[RSeg], wop: &mut WOp) -> Option<Step> {
     let WOp::AssignOp(BinaryOp::Concat, rhs) = wop else {
         std::hint::cold_path();
+        if let WOp::AssignOp(BinaryOp::Add, rhs) = wop {
+            let result = union_in_place(slot, rhs.as_array()?)?;
+            *wop = WOp::FetchRw;
+            return Some(Step::Done(result));
+        }
         return None;
     };
     if segs.iter().any(|seg| matches!(seg, RSeg::Append)) {
@@ -2351,6 +2388,13 @@ impl Vm {
                     }
                 }
             }
+            if *op == BinaryOp::Add && !crate::typed_refs::static_prop_is_typed(cell) {
+                if let (Some(rhs), Ok(mut b)) = (rhs.as_array(), cell.try_borrow_mut()) {
+                    if let Some(r) = union_in_place(php_runtime::Slot::from_mut(&mut b), rhs) {
+                        return Ok(r);
+                    }
+                }
+            }
             // `zend_binary_assign_op_typed_prop` / `zend_binary_op`: the
             // current value with the operand, then assigned.
             let cur = cell.borrow().deref();
@@ -2620,6 +2664,20 @@ impl Vm {
         r
     }
 
+    /// `$o->name += $rhs` of two arrays, the property a public one without a
+    /// type or a dynamic one: added to in place ([`union_in_place`]).
+    #[inline(never)]
+    fn plain_prop_union(o: &Obj, name: &ZStr, rhs: &ZArray) -> Option<Value> {
+        let data = object::data(o);
+        if let Some(idx) = Self::plain_property_slot(data, name, true, None) {
+            let mut slots = data.slots.borrow_mut();
+            return union_in_place(php_runtime::Slot::from_mut(slots.get_mut(idx)?), rhs);
+        }
+        Self::dynamic_prop_slot(data, name, php_runtime::value::ty::ARRAY, |slot| {
+            union_in_place(slot, rhs)
+        })
+    }
+
     /// The typed reference the declared public property `name` of `o` holds.
     fn prop_typed_ref(o: &Obj, name: &ZStr) -> Option<PhpRef> {
         let pi = object::class_of(o).prop_map.get(name)?;
@@ -2669,6 +2727,13 @@ impl Vm {
                             let obj = self.lazy_object_rw(obj, name)?;
                             if op == BinaryOp::Concat {
                                 if let Some(r) = Self::plain_prop_concat(&obj, name, &rhs) {
+                                    return Ok(r);
+                                }
+                            } else if op == BinaryOp::Add {
+                                let sum = rhs
+                                    .as_array()
+                                    .and_then(|rhs| Self::plain_prop_union(&obj, name, rhs));
+                                if let Some(r) = sum {
                                     return Ok(r);
                                 }
                             }

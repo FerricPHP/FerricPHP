@@ -4965,6 +4965,14 @@ impl HashTable {
         (self.pos >= self.used || (self.count != self.used && !self.is_packed())) && self.count != 0
     }
 
+    /// Whether `slot` is an element of this table: its address is compared,
+    /// nothing is read through it.
+    #[must_use]
+    pub fn holds_slot(&self, slot: *const Value) -> bool {
+        let step = if self.is_packed() { 16 } else { 32 };
+        slot.addr().wrapping_sub(self.data.as_ptr().addr()) < self.used as usize * step
+    }
+
     /// `zend_hash_sort`: reorders the elements with php-src's sort
     /// (`zend_sort`), `cmp` comparing two elements as `(key, value, key,
     /// value)` and only its sign mattering. Elements that compare equal keep
@@ -9866,17 +9874,6 @@ impl ZArray {
         }
     }
 
-    /// `SEPARATE_ARRAY` before a write that then has nothing to write, such
-    /// as an `unset()` of a key that isn't there. The copy would hold what
-    /// the shared array does, so it is made only where a program can tell the
-    /// two apart ([`HashTable::copy_differs`]).
-    #[inline]
-    pub fn separate_unwritten(&mut self) {
-        if unexpected(self.table().copy_differs()) && self.refcount() > 1 {
-            self.separate();
-        }
-    }
-
     /// Looks whether the values of a finished constant array are all
     /// uncounted and marks it (`UNCOUNTED_VALS`) when they are: one built
     /// through slots lent for writing, or whose strings were interned since,
@@ -14081,6 +14078,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_table_knows_its_slots() {
+        let list = ZArray::from_values([Value::Int(1), Value::Int(2)]);
+        let mut hash = HashTable::new();
+        hash.insert(ArrayKey::from("a"), Value::Int(1));
+        hash.insert(ArrayKey::from("b"), Value::Int(2));
+        for (t, other) in [(list.table(), &hash), (&hash, list.table())] {
+            assert_eq!(t.values().count(), 2);
+            for v in t.values() {
+                assert!(t.holds_slot(v) && !other.holds_slot(v));
+            }
+        }
+        let alone = Value::Int(1);
+        assert!(
+            !list.table().holds_slot(&raw const alone)
+                && !HashTable::new().holds_slot(&raw const alone)
+        );
     }
 
     /// A hash with holes is copied without them: the keys are found, and

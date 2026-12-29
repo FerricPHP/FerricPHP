@@ -175,6 +175,15 @@ pub fn array_union(a: &ZArray, b: &ZArray) -> ZArray {
     out
 }
 
+/// `$a += $b` of two arrays (`add_function_array` with `result == op1`):
+/// `$a` itself is added to, separated first if it is shared. `$a += $a`
+/// changes nothing.
+pub fn array_union_assign(a: &mut ZArray, b: &ZArray) {
+    if !ZArray::ptr_eq(a, b) {
+        a.make_mut().merge(b, false);
+    }
+}
+
 /// `+` (`add_function`).
 pub fn add(a: &Value, b: &Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<Value> {
     arith(BinaryOp::Add, a, b, ctx)

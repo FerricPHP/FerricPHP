@@ -397,12 +397,12 @@ fn replace_wrapper(func: &str, args: &[Value], recursive: bool) -> RtResult<ZArr
 /// `first` with each of `rest` replaced into it in turn. The same result as
 /// [`array_replace`] of the values, without collecting them first.
 #[must_use]
-pub fn array_replace_tables(first: &HashTable, rest: &[&HashTable]) -> ZArray {
-    let mut dest = first.clone();
+pub fn array_replace_tables(mut first: ZArray, rest: &[&HashTable]) -> ZArray {
+    let dest = first.make_mut();
     for a in rest {
         dest.replace_with(a);
     }
-    ZArray::from_table(dest)
+    first
 }
 
 /// `array_replace(array $array, array ...$replacements): array`.

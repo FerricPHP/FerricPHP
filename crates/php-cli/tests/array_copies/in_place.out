@@ -1,0 +1,111 @@
+plus=: 5
+plus= known: NULL
+plus= reference: 5
+plus= element: 5
+plus= element element: 5
+plus= property: 5
+plus= typed property: 0
+plus= dynamic property: 5
+plus= property element: 5
+plus= static: 5
+plus= static element: 5
+plus= global: 5
+plus= shared: 0 NULL
+plus= itself: NULL
+append element: 2
+append property: 2
+append typed property: 2
+append deep: 2
+append static: 2
+append reference: 2
+append in foreach: 2
+append in foreach by key: 0
+element op=: 2
+coalesce: 7
+walk: 2
+walk reading: 2
+walk property: 2
+walk element: 2
+walk recursive: 2
+walk recursive outer: 2
+push: 2
+push many: 2
+push reference: 2
+push nothing: 2
+pop: 0
+splice: 0
+splice nothing: 0
+sort one: 0
+asort one: 0
+ksort one: 0
+usort one: 0
+uasort one: 'k'
+uksort one: 'k'
+natsort one: 0
+multisort one: 'k'
+shuffle one: 0
+ksort sorted: 0
+ksort sorted hash: 'a'
+sort: 0
+usort: 0
+settype: 3
+cast: 3
+returned: 2
+captured: 2
+by reference: 2
+variadic by reference: 2
+call_user_func_array: 2
+list: 2
+swap: 1 2
+property handed on: 2
+array_filter: 0
+array_values: 2
+array_map null: 2
+array_merge one: 0
+array_merge in place: 0
+array_replace in place: 5
+array_replace nothing: 2
+array_pad nothing: 2
+array_unique: 0
+array_unique one: 1
+array_diff: 2
+array_diff one: 2
+array_intersect_key: 0
+array_change_key_case: 0
+array_reverse: 0
+iterator_to_array: 0
+iterator_to_array itself: 2
+ArrayObject: 2
+ArrayObject exchanged: 0
+get_object_vars: 0
+clone: 2
+compact, extract: 2
+generator: 2
+match: 2
+spread argument: 0
+func_get_args: 0
+preg_replace: a b 1
+str_replace: a b 1
+constant: 0
+plus of itself: NULL 0
+plus= itself, shared: NULL NULL
+plus= itself in it: 'x' 0
+plus= element by reference: 5
+plus= property by reference: 5
+plus= private: 5
+plus= private typed: 0
+plus= magic: 0
+plus= result: 5 5 0 1 5
+plus= type error: 2
+plus= reference only there: 1 and 2
+plus= itself by another name: 2
+plus= property by another name: 2
+plus= what holds it: {"x":{"0":1,"x":[1],"y":2},"y":2}
+plus= what holds a reference to it: 0 1 i 3
+push nothing, shared: NULL 0
+push spread nothing, shared: NULL 0
+asort one, shared: NULL 'k'
+natsort one, shared: NULL 'k'
+array_replace, shared: 2 0
+array_replace three in place: 5
+holes: k18 k17 k15 k7 k13 k13 k1 k7 k17

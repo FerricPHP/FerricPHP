@@ -1788,9 +1788,12 @@ unsafe fn assign_op_in_place(
                 return Ok((*var_ptr).clone());
             }
         }
-        if opcode == op::ADD && (*var_ptr).ty() == ty::ARRAY && b.ty() == ty::ARRAY {
-            add_assign_arrays(&mut *var_ptr, b);
-            return Ok((*var_ptr).clone());
+        if opcode == op::ADD && (*var_ptr).ty() == ty::ARRAY {
+            let bd = b.deref();
+            if bd.ty() == ty::ARRAY {
+                add_assign_arrays(&mut *var_ptr, &bd);
+                return Ok((*var_ptr).clone());
+            }
         }
         // The `*_function` with `result == op1`: the variable keeps its
         // value while the operands are converted (a `__toString()` or an
@@ -3913,6 +3916,15 @@ unsafe fn zend_assign_dim_op_handler<const T1: u8, const T2: u8, const T3: u8>(
             } else {
                 ((*vp).deref(), None)
             };
+            // `$a['x']['y'] += $a`: the op before left `c`, a slot in the
+            // very table that is added. The walk borrows `c`, so it reads
+            // the elements to add from a copy.
+            let rhs = match rhs.as_array() {
+                Some(a) if T1 == IS_VAR && a.table().holds_slot(c) => {
+                    Value::Array(php_runtime::ZArray::from_table(a.table().clone()))
+                }
+                _ => rhs,
+            };
             let (seg, pending) = write_dim::<T2>(ex, opline, c);
             let bop = binary_op_of((*opline).extended_value as u8);
             vm.zend_walk_slot(
@@ -4067,6 +4079,26 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
                             if let Some(n) = n {
                                 zval_long(cur, n);
                                 return Ok(Value::Int(n));
+                            }
+                        } else if matches!((*cur).ty(), ty::ARRAY | ty::REFERENCE) {
+                            // `$this->list += [...]`: added to in place. A
+                            // property with a type gets a new array in C
+                            // (`zend_binary_assign_op_typed_prop`): the
+                            // general path, where the two differ. (So is
+                            // everything else a reference can hold.)
+                            #[allow(clippy::cast_possible_truncation)] // a type mask
+                            let typed = *pair.add(2) as u32 != u32::MAX;
+                            if opc == op::ADD
+                                && !(typed
+                                    && (*cur).as_array().is_some_and(|a| a.table().copy_differs()))
+                            {
+                                let sum = rhs.as_array().and_then(|rhs| {
+                                    let slot = php_runtime::Slot::from_mut(&mut *cur);
+                                    crate::place::union_in_place(slot, rhs)
+                                });
+                                if let Some(sum) = sum {
+                                    return Ok(sum);
+                                }
                             }
                         } else if let Some(r) =
                             assign_op_same_type(vm, ex, opline, cur, &raw const rhs)

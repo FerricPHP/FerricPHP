@@ -386,7 +386,7 @@ fn array_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         *slot = &**t;
     }
     Some(Value::Array(sa::merge::array_replace_tables(
-        first,
+        first.clone(),
         &tables[..rest.len()],
     )))
 }
