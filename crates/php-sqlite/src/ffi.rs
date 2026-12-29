@@ -6890,7 +6890,11 @@ impl Connection {
             return Err(SQLITE_ERROR);
         }
         let column = text_of(until_nul(column));
-        if self.rules.is_without_rowid(&table) {
+        let without_rowid = conn.with_schema(tc::MAIN_DB_ID, |schema| {
+            let table = schema.get_btree_table(tc::NamespaceId::ROOT, &table);
+            table.is_some_and(|table| !table.has_rowid)
+        });
+        if without_rowid {
             self.set_error(
                 SQLITE_ERROR,
                 Some(format!("cannot open table without rowid: {table}").into_bytes()),
