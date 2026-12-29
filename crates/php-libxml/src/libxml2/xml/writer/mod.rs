@@ -91,7 +91,6 @@ use core::ffi::c_void;
 use core::ptr;
 use std::os::raw::{c_char, c_int};
 
-
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::xml::io;
 
@@ -147,9 +146,7 @@ pub struct XmlTextWriter {
 
 impl Drop for XmlTextWriter {
     fn drop(&mut self) {
-        if !self.output.is_null() {
-            io::output_buffer_flush(self.output);
-        }
+        self.close();
     }
 }
 
@@ -194,6 +191,11 @@ impl XmlTextWriter {
         0
     }
 
+    /// `xmlFreeTextWriter()`: what is left is written, the output closed.
+    pub(crate) fn close(&mut self) {
+        io::output_buffer_close(std::mem::replace(&mut self.output, ptr::null_mut()));
+    }
+
     pub(crate) fn flush(&mut self) -> c_int {
         if self.output.is_null() {
             return -1;
@@ -221,8 +223,7 @@ impl XmlTextWriter {
             let Ok(c_enc) = std::ffi::CString::new(enc) else {
                 return -1;
             };
-            let handler =
-                crate::libxml2::xml::encoding::xmlFindCharEncodingHandler(c_enc.as_ptr());
+            let handler = crate::libxml2::xml::encoding::xmlFindCharEncodingHandler(c_enc.as_ptr());
             if handler.is_null() {
                 return -1;
             }
@@ -262,7 +263,11 @@ impl XmlTextWriter {
             slice.len() as c_int,
             slice.as_ptr() as *const c_char,
         );
-        if self.encoder_active { 0 } else { rc }
+        if self.encoder_active {
+            0
+        } else {
+            rc
+        }
     }
 
     /// Write bytes allowing empty slices (matches `output_buffer_write_string` returning 0 on `""`).
@@ -281,7 +286,11 @@ impl XmlTextWriter {
             return -1;
         }
         let rc = io::output_buffer_write_char(self.output, b as c_char);
-        if self.encoder_active { 0 } else { rc }
+        if self.encoder_active {
+            0
+        } else {
+            rc
+        }
     }
 
     fn write_indent_levels(&mut self, levels: c_int) -> c_int {
@@ -330,7 +339,11 @@ impl XmlTextWriter {
         sum
     }
 
-    fn queue_attr_ns_decl(&mut self, prefix: Option<&[u8]>, ns_uri: Option<&[u8]>) -> Result<(), ()> {
+    fn queue_attr_ns_decl(
+        &mut self,
+        prefix: Option<&[u8]>,
+        ns_uri: Option<&[u8]>,
+    ) -> Result<(), ()> {
         let Some(u) = ns_uri else {
             return Ok(());
         };
@@ -822,7 +835,12 @@ impl XmlTextWriter {
         sum + ret3
     }
 
-    pub(crate) fn start_dtd(&mut self, name: &[u8], pubid: Option<&[u8]>, sysid: Option<&[u8]>) -> c_int {
+    pub(crate) fn start_dtd(
+        &mut self,
+        name: &[u8],
+        pubid: Option<&[u8]>,
+        sysid: Option<&[u8]>,
+    ) -> c_int {
         if name.is_empty() || self.depth > 0 {
             return -1;
         }
@@ -1139,7 +1157,6 @@ fn encode_special_chars(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1213,13 +1230,17 @@ mod tests {
     fn test_write_with_namespaces() {
         let mut t = TestWriter::new();
         t.writer.start_document(None, None, None);
-        t.writer.start_element_ns(Some(b"ns"), b"root", Some(b"http://example.com/ns"));
+        t.writer
+            .start_element_ns(Some(b"ns"), b"root", Some(b"http://example.com/ns"));
         t.writer.write_attribute_ns(None, b"attr", None, b"value");
         t.writer.end_element();
         t.writer.end_document();
         let result = t.flush_and_get();
         assert!(result.contains("ns:root"), "Got: {result}");
-        assert!(result.contains("xmlns:ns=\"http://example.com/ns\""), "Got: {result}");
+        assert!(
+            result.contains("xmlns:ns=\"http://example.com/ns\""),
+            "Got: {result}"
+        );
     }
 
     #[test]
@@ -1240,7 +1261,10 @@ mod tests {
         assert!(result.contains("<!--a comment-->"), "Got: {result}");
         assert!(result.contains("<?target data?>"), "Got: {result}");
         assert!(result.contains("<![CDATA["), "Got: {result}");
-        assert!(result.contains("<greeting>Hello</greeting>"), "Got: {result}");
+        assert!(
+            result.contains("<greeting>Hello</greeting>"),
+            "Got: {result}"
+        );
     }
 
     #[test]
@@ -1267,16 +1291,26 @@ mod tests {
         t.writer.start_dtd(b"root", None, None);
         t.writer.write_dtd_element(b"child", b"(#PCDATA)");
         t.writer.write_dtd_attlist(b"child", b"id CDATA #IMPLIED");
-        t.writer.write_dtd_entity(false, b"copy", None, None, None, Some(b"Copyright Me"));
+        t.writer
+            .write_dtd_entity(false, b"copy", None, None, None, Some(b"Copyright Me"));
         t.writer.end_dtd();
         t.writer.start_element(b"root");
         t.writer.end_element();
         t.writer.end_document();
         let result = t.flush_and_get();
         assert!(result.contains("<!DOCTYPE root"), "Got: {result}");
-        assert!(result.contains("<!ELEMENT child (#PCDATA)>"), "Got: {result}");
-        assert!(result.contains("<!ATTLIST child id CDATA #IMPLIED>"), "Got: {result}");
-        assert!(result.contains("<!ENTITY copy \"Copyright Me\">"), "Got: {result}");
+        assert!(
+            result.contains("<!ELEMENT child (#PCDATA)>"),
+            "Got: {result}"
+        );
+        assert!(
+            result.contains("<!ATTLIST child id CDATA #IMPLIED>"),
+            "Got: {result}"
+        );
+        assert!(
+            result.contains("<!ENTITY copy \"Copyright Me\">"),
+            "Got: {result}"
+        );
     }
 
     #[test]
@@ -1368,7 +1402,10 @@ mod tests {
         t.writer.write_element(b"greeting", Some(b"Hello"));
         t.writer.end_document();
         let result = t.flush_and_get();
-        assert!(result.contains("<greeting>Hello</greeting>"), "Got: {result}");
+        assert!(
+            result.contains("<greeting>Hello</greeting>"),
+            "Got: {result}"
+        );
     }
 
     #[test]
@@ -1388,11 +1425,15 @@ mod tests {
         let mut t = TestWriter::new();
         t.writer.start_document(None, None, None);
         t.writer.start_element(b"raw");
-        t.writer.write_raw_bytes(b"<unencoded>&special;</unencoded>");
+        t.writer
+            .write_raw_bytes(b"<unencoded>&special;</unencoded>");
         t.writer.end_element();
         t.writer.end_document();
         let result = t.flush_and_get();
-        assert!(result.contains("<unencoded>&special;</unencoded>"), "Got: {result}");
+        assert!(
+            result.contains("<unencoded>&special;</unencoded>"),
+            "Got: {result}"
+        );
     }
 
     #[test]
@@ -1408,7 +1449,8 @@ mod tests {
         t.writer.write_string(b"comment text");
         t.writer.end_comment();
         t.writer.start_pi(b"xml-stylesheet");
-        t.writer.write_string(b"type=\"text/xsl\" href=\"style.xsl\"");
+        t.writer
+            .write_string(b"type=\"text/xsl\" href=\"style.xsl\"");
         t.writer.end_pi();
         t.writer.end_document();
         let result = t.flush_and_get();

@@ -20,7 +20,8 @@ fn until_nul(bytes: &[u8]) -> &[u8] {
     }
 }
 
-/// An owned `XmlTextWriter`. Dropping it flushes the underlying output buffer.
+/// An owned `XmlTextWriter`. Dropping it flushes and closes its output
+/// (`xmlFreeTextWriter()`).
 #[derive(Debug)]
 pub struct TextWriter {
     inner: RefCell<XmlTextWriter>,
@@ -223,7 +224,7 @@ impl TextWriter {
 
 impl Drop for TextWriter {
     fn drop(&mut self) {
-        self.inner.borrow_mut().flush();
+        self.inner.borrow_mut().close();
         guard::resume();
     }
 }
