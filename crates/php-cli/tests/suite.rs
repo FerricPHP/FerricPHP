@@ -180,6 +180,7 @@ mod php_cli_tests {
     mod quick_includes;
     mod quick_iterators;
     mod reference_append_memory;
+    mod reference_element_assign;
     mod reflection_handles;
     mod reflection_objects;
     mod reflection_state;

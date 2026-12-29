@@ -102,8 +102,8 @@ enum DeferredHit {
     /// was stored in the final slot, which then receives a handle to the
     /// source's array (`$t = &$a; $a[] = $t;`).
     Slot,
-    /// As `Slot`, but the final slot is this reference: the source's value
-    /// is assigned through it once the walk has released its borrows.
+    /// The final slot is this reference: the source's value is assigned
+    /// through it once the walk is over ([`Step::RefAssign`]).
     Ref(PhpRef),
 }
 
@@ -165,9 +165,11 @@ pub(crate) enum Step {
     Obj(Obj, usize),
     /// A container error.
     Err(WalkErr),
-    /// An assignment through a typed reference, performed once the walk
-    /// has released its borrows (`zend_assign_to_typed_ref`).
-    TypedRefAssign(PhpRef, Value),
+    /// An assignment through a reference, performed once the walk has let
+    /// go of its containers: the reference may hold one of them
+    /// (`$a['k'] = null` where `$a['k']` is `&$a`), and a typed one
+    /// (`zend_assign_to_typed_ref`) may run code.
+    RefAssign(PhpRef, Value),
     /// A walk in [`Mode::Live`] stopped at a diagnostic for the VM to
     /// raise ([`Vm::run_live`]). Boxed: rare, and `Step` stays small.
     Pause(Box<Pause>),
@@ -1288,15 +1290,13 @@ fn unwind_live(
         Some(mut w) => with_mode(mode, || walk(&segs[..=seg], &mut w, &mut diags)),
         None => with_mode(mode, || walk(segs, wop, &mut diags)),
     };
-    drop(s);
-    flush_deferred_ref_assigns();
-}
-
-thread_local! {
-    /// Assignments through references that were borrowed by the walk that
-    /// made them (see [`apply_final`]).
-    static DEFERRED_REF_ASSIGNS: std::cell::RefCell<Vec<(PhpRef, Value)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+    // (A typed reference would need the VM.)
+    if let Step::RefAssign(r, v) = s {
+        if !crate::typed_refs::has_type_sources(&r) {
+            r.set(v);
+        }
+        crate::gc::release_duplicate(Value::Reference(r));
+    }
 }
 
 thread_local! {
@@ -1459,30 +1459,6 @@ pub(crate) fn operation_runs_code(op: BinaryOp, a: &Value, b: &Value) -> bool {
     !(a.ty_in(numbers) && b.ty_in(numbers))
 }
 
-/// Performs deferred reference assignments; called once a write walk has
-/// dropped its borrows. Called unconditionally after every write, but
-/// plain dynamic writes never defer: testing the vec for emptiness first
-/// keeps the TLS access, the take and the iterator off the hot path. The
-/// take still happens outside the borrow, so a destructor run by the
-/// writes below can defer again.
-pub(crate) fn flush_deferred_ref_assigns() {
-    let pending = DEFERRED_REF_ASSIGNS.with(|d| {
-        let mut b = d.borrow_mut();
-        if b.is_empty() {
-            return None;
-        }
-        let p = std::mem::take(&mut *b);
-        drop(b);
-        Some(p)
-    });
-    let Some(pending) = pending else {
-        return;
-    };
-    for (r, v) in pending {
-        r.set(v);
-    }
-}
-
 /// Whether `op` on `cur` is the `.=` php-src's typed paths make on the
 /// string in place (`zend_binary_assign_op_typed_prop()` /
 /// `_typed_ref()`: `concat_function(zptr, zptr, value)`), which a failure
@@ -1500,29 +1476,13 @@ pub(crate) fn apply_final(v: &mut php_runtime::Slot, wop: &mut WOp) -> Step {
     match wop {
         WOp::Assign(held) => {
             let val = std::mem::take(held);
-            match v.kind() {
-                Kind::Reference(r) if crate::typed_refs::has_type_sources(r) => {
-                    return Step::TypedRefAssign(r.clone(), val);
-                }
-                Kind::Reference(r) => {
-                    // The reference may be the container being walked
-                    // (`$a['k'] = null` where `$a['k']` is `&$a`): its value
-                    // is replaced once the walk has released it.
-                    if r.try_borrow_mut().is_none() {
-                        DEFERRED_REF_ASSIGNS
-                            .with(|d| d.borrow_mut().push((r.clone(), val.clone())));
-                        return Step::Done(val);
-                    }
-                    *held = r.replace(val.clone());
-                }
-                _ => {
-                    // `zval_ptr_dtor` of the value replaced (an element, a
-                    // static property): a possible root when it stays
-                    // referenced, as when a variable holding it is
-                    // overwritten.
-                    *held = v.replace(val.clone());
-                }
+            if let Some(r) = v.as_php_ref() {
+                return Step::RefAssign(r.clone(), val);
             }
+            // `zval_ptr_dtor` of the value replaced (an element, a static
+            // property): a possible root when it stays referenced, as when
+            // a variable holding it is overwritten.
+            *held = v.replace(val.clone());
             crate::gc::possible_root(held);
             Step::Done(val)
         }
@@ -1541,20 +1501,17 @@ pub(crate) fn apply_final(v: &mut php_runtime::Slot, wop: &mut WOp) -> Step {
             Step::Done(Value::Null)
         }
         WOp::AssignDeref(d) => {
-            if !d.own {
-                // Read now, after the container was fetched for writing.
-                let mut assign = WOp::Assign(d.src.get());
-                let step = apply_final(v, &mut assign);
-                if let WOp::Assign(old) = assign {
-                    d.old = old;
-                }
-                return step;
-            }
             if let Some(r) = v.as_php_ref() {
-                d.hit = DeferredHit::Ref(r.clone())
-            } else {
+                d.hit = DeferredHit::Ref(r.clone());
+            } else if d.own {
                 d.old = v.take();
                 d.hit = DeferredHit::Slot;
+            } else {
+                // Read now, after the container was fetched for writing.
+                let val = d.src.get();
+                d.old = v.replace(val.clone());
+                crate::gc::possible_root(&d.old);
+                return Step::Done(val);
             }
             Step::Done(Value::Null)
         }
@@ -1629,25 +1586,6 @@ fn store_self_reference(seg: &RSeg, src: &PhpRef) -> Option<Value> {
     };
     drop(b);
     stored
-}
-
-/// Completes a [`WOp::AssignDeref`] walk to the element `seg` once it has
-/// released the container; `done` is what it returned.
-fn finish_deferred(done: Value, d: &mut DeferredRead, seg: &RSeg) -> Step {
-    match std::mem::replace(&mut d.hit, DeferredHit::None) {
-        DeferredHit::None => Step::Done(done),
-        DeferredHit::Ref(r) => {
-            let v = d.src.get();
-            if crate::typed_refs::has_type_sources(&r) {
-                Step::TypedRefAssign(r, v)
-            } else {
-                r.set(v.clone());
-                crate::gc::release_duplicate(Value::Reference(r));
-                Step::Done(v)
-            }
-        }
-        DeferredHit::Slot => Step::Done(store_self_reference(seg, &d.src).unwrap_or(Value::Null)),
-    }
 }
 
 /// How a read-modify-write of a missing dynamic property goes on when the
@@ -2298,9 +2236,6 @@ impl Vm {
                 v
             }
         });
-        // An assignment through a reference the walk held (`$a[1] = null`
-        // where `$a[1]` is `&$a`), made once it let go.
-        flush_deferred_ref_assigns();
         r
     }
 
@@ -2577,18 +2512,23 @@ impl Vm {
             &mut diags,
             false,
         );
-        let step = match (step, &mut wop) {
-            (Step::Done(v), WOp::AssignDeref(d)) => finish_deferred(v, d, seg),
+        let mut step = match (step, &wop) {
+            (Step::Done(_), WOp::AssignDeref(d)) if matches!(d.hit, DeferredHit::Slot) => {
+                Step::Done(store_self_reference(seg, &d.src).unwrap_or(Value::Null))
+            }
             (s, _) => s,
         };
         let flushed = self.flush_diags(diags);
+        if let WOp::AssignDeref(d) = &mut wop {
+            if flushed.is_ok() && matches!(d.hit, DeferredHit::Ref(_)) {
+                if let DeferredHit::Ref(r) = std::mem::replace(&mut d.hit, DeferredHit::None) {
+                    step = Step::RefAssign(r, d.src.get());
+                }
+            }
+        }
         let wop = wop.resolve_deferred();
-        let r = match flushed {
-            Ok(()) => self.finish_step(step, segs, wop),
-            Err(e) => Err(e),
-        };
-        flush_deferred_ref_assigns();
-        r
+        flushed?;
+        self.finish_step(step, segs, wop)
     }
 
     /// Continues a write walk at segment `i` inside a temporary (a
@@ -2613,7 +2553,11 @@ impl Vm {
         match step {
             Step::Done(v) => Ok(v),
             Step::Err(e) => Err(self.walk_err(e)),
-            Step::TypedRefAssign(r, v) => self.assign_ref(&r, v),
+            Step::RefAssign(r, v) => {
+                let v = self.assign_ref(&r, v);
+                crate::gc::release_duplicate(Value::Reference(r));
+                v
+            }
             Step::Obj(o, i) => self.obj_walk(o, segs, i, wop),
             // Only live walks pause, and `Vm::run_live` handles that.
             Step::Pause(p) => match *p {
