@@ -64,8 +64,9 @@ fn a_chain_shows_all_its_generators() {
 
 /// A destructor that runs as the frame at the end of a chain is closed and
 /// resumes the leaf: the frames must not become a circle (C's do: its
-/// backtrace there fills the memory).
+/// backtrace there fills the memory). Five frames: `m`, `l`, `next()`, the
+/// destructor, and `l` again, for which the generator that ended had run.
 #[test]
 fn a_leaf_resumed_while_its_chain_ends_has_a_finite_trace() {
-    check("circle.php", "v 1\n1\nR 4\nm1 2\n2\nv m2\nv l\n");
+    check("circle.php", "v 1\n1\nR 5\nm1 2\n2\nv m2\nv l\n");
 }

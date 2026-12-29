@@ -214,6 +214,63 @@ impl ExecuteData {
     }
 }
 
+/// The function of a frame that has none (C's `func` is `NULL` there): only
+/// a `type`, that of no function, aligned as the records are.
+#[repr(align(16))]
+struct NoFunction(#[allow(dead_code)] u8); // (Read through `ExecuteData::func`.)
+static NO_FUNCTION: NoFunction = NoFunction(0);
+
+/// `zend_generator.execute_fake`: the frame that stands in the chain of
+/// frames for the generators that delegate, from the one that was resumed to
+/// the one that runs for it (none of them runs itself). It lies on the
+/// native stack of the function that resumed it, not in the generator: a
+/// destructor may suspend a fiber when the one that ran has ended, and the
+/// generator is resumed elsewhere while the fiber's frames lead here.
+pub(crate) struct Placeholder(std::mem::MaybeUninit<ExecuteData>);
+
+impl Placeholder {
+    pub(crate) const fn new() -> Self {
+        Self(std::mem::MaybeUninit::uninit())
+    }
+
+    /// The frame for `generator`, resumed from `prev`. (A frame of no
+    /// function has no other field that is read.)
+    #[inline]
+    pub(crate) fn stand_for(
+        &mut self,
+        generator: &php_runtime::Obj,
+        prev: *mut ExecuteData,
+    ) -> *mut ExecuteData {
+        let ex = self.0.as_mut_ptr();
+        // SAFETY: the fields of a frame of its own. The handle's word is the
+        // object's address (as a generator frame has it, not counted).
+        unsafe {
+            (&raw mut (*ex).func).write((&raw const NO_FUNCTION).cast());
+            (&raw mut (*ex).this).write(RawZval {
+                word: crate::zend_execute::obj_word(generator),
+                type_info: 0,
+                num_args: 0,
+            });
+            (&raw mut (*ex).prev_execute_data).write(prev);
+        }
+        ex
+    }
+
+    /// The generator the frame `ex` stands for, if it is such a frame.
+    ///
+    /// # Safety
+    /// `ex` is a live frame.
+    #[inline]
+    pub(crate) unsafe fn generator<'a>(ex: *mut ExecuteData) -> Option<&'a php_runtime::Obj> {
+        // SAFETY: the caller's; the word is a handle's, of a generator that
+        // what resumed it holds.
+        unsafe {
+            std::ptr::eq((*ex).func, (&raw const NO_FUNCTION).cast())
+                .then(|| &*(&raw const (*ex).this.word).cast::<php_runtime::Obj>())
+        }
+    }
+}
+
 /// `struct _zend_vm_stack`: one page's header.
 #[repr(C)]
 #[derive(Debug)]
