@@ -1609,7 +1609,7 @@ fn in_order(
 
 /// Why `stmt` can't be run.
 fn refuses(stmt: &tc::Statement, rules: &dialect::Rules) -> Option<LimboError> {
-    collations::refuses(stmt, rules).or_else(|| crate::norowid::refuses(stmt, rules))
+    collations::refuses(stmt, rules)
 }
 
 /// `stmt`, prepared from `sql`; without the indexes if one of them is all that
