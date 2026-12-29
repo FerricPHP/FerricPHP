@@ -433,8 +433,12 @@ pub fn decode_nested(
         } else {
             let namelen = usize::from(data[p] & !PS_BIN_UNDEF);
             if p + namelen >= data.len() {
-                ok = false;
-                break;
+                // (Without `php_session_normalize_vars()`; the caller drops
+                // what is stored.)
+                return Some(Ok(Decoded::Merge {
+                    entries: Vec::new(),
+                    ok: false,
+                }));
             }
             (ZStr::from(&data[p + 1..=p + namelen]), p + 1 + namelen)
         };

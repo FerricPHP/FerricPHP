@@ -357,3 +357,49 @@ write, status 2
 close, status 2
 
 exit status Some(0)
+== numeric-php-a|i:1;
+open, status 2
+create_sid, status 2
+read, status 2
+
+Warning: session_decode(): Skipping numeric key 7 in /main.php on line 94
+bool(true)
+end
+shutdown function, status 2
+handler destroyed
+
+Warning: PHP Request Shutdown: Skipping numeric key 7 in Unknown on line 0
+write, status 2
+close, status 2
+
+exit status Some(0)
+== numeric-php_binary-
+open, status 2
+create_sid, status 2
+read, status 2
+
+Warning: session_decode(): Skipping numeric key 7 in /main.php on line 94
+bool(true)
+end
+shutdown function, status 2
+handler destroyed
+
+Warning: PHP Request Shutdown: Skipping numeric key 7 in Unknown on line 0
+write, status 2
+close, status 2
+
+exit status Some(0)
+== numeric-php_binary-a
+open, status 2
+create_sid, status 2
+read, status 2
+destroy, status 2
+close, status 2
+
+Warning: session_decode(): Failed to decode session object. Session has been destroyed in /main.php on line 94
+bool(false)
+end
+shutdown function, status 1
+handler destroyed
+
+exit status Some(0)

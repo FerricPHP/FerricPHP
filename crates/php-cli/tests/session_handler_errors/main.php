@@ -87,5 +87,11 @@ switch ($case) {
         start([$method => $how]);
         register_shutdown_function('session_regenerate_id', true);
         break;
+    case 'numeric': // a key the serializers can't write
+        ini_set('session.serialize_handler', $method);
+        start([]);
+        $_SESSION[7] = 1;
+        var_dump(session_decode($how));
+        break;
 }
 echo "end\n";
