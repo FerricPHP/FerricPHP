@@ -115,6 +115,7 @@ mod php_cli_tests {
     mod frames_left;
     mod fuzz_findings;
     mod gc_array_owners;
+    mod gc_array_in_reference;
     mod gc_handle_order;
     mod gc_run_memory;
     mod generator_walks;
