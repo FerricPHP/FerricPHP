@@ -1739,8 +1739,6 @@ pub(crate) struct Connection {
     open: Cell<u32>,
     /// Whether a transaction was open when the last statement began.
     within: Cell<bool>,
-    /// Whether a statement of the open transaction has used the main database.
-    main_used: Cell<bool>,
     /// Whether a malformed page was met in the open transaction, which can't
     /// write any more nor be committed then (`SQLITE_CorruptRdOnly`).
     met_corrupt: Cell<bool>,
@@ -1827,6 +1825,10 @@ struct Opened {
     /// Whether it counts among those that read without a transaction of the
     /// engine ([`FileState::count_loose`]).
     loose: Cell<bool>,
+    /// Whether a statement has used the file since it was locked. The engine
+    /// also begins to read `main` for statements on other databases, and this
+    /// crate looks at all files before a statement: neither keeps the lock.
+    used: Cell<bool>,
     /// The journal mode of an attached database (see [`Connection::journal`]).
     journal: Cell<u8>,
     /// For an attached database, an engine connection of which it is the main
@@ -1885,6 +1887,7 @@ impl Opened {
             seen: Cell::new(None),
             fresh: Cell::new(false),
             loose: Cell::new(false),
+            used: Cell::new(false),
             readonly: self.readonly,
             journal: self.journal.clone(),
             helper: None,
@@ -1908,12 +1911,14 @@ impl Opened {
     fn settle(&self, conn: &Arc<tc::Connection>, runs: bool) {
         let mut hold = self.hold.get();
         if self.id.is_some() && !self.state.holds(hold).0 {
+            self.used.set(false);
             return;
         }
         let (reads, writes) = self.in_use(conn);
         if writes {
             return;
         }
+        let runs = runs && self.used.get();
         self.note_loose(runs && !reads);
         let reads = reads || runs;
         // The last one that reads does that: the engine would wait for others.
@@ -1922,6 +1927,7 @@ impl Opened {
         }
         let _ = self.state.release(&mut hold, reads);
         self.hold.set(hold);
+        self.used.set(reads && self.used.get());
     }
 
     /// Notes whether the connection uses the database in WAL mode.
@@ -2290,6 +2296,15 @@ fn checkpoint_truncate(conn: &Arc<tc::Connection>) {
 /// Closes an engine connection to a file. The last one would bring its log into
 /// the file, and read the file for that without a lock; the file has what is in
 /// the log.
+/// A connection for a moment.
+struct Helper(Arc<tc::Connection>);
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        close_engine(&self.0);
+    }
+}
+
 fn close_engine(conn: &Arc<tc::Connection>) {
     conn.wal_auto_actions_disable();
     let _ = panics::caught(|| conn.close());
@@ -2631,7 +2646,8 @@ fn open_database(
     let made = {
         let _blind = (!read).then(Blind::new);
         open_engine(target, state.as_ref()).and_then(|db| {
-            let conn = panics::call(|| db.connect(tc::ConnectOpts::new(tc::SessionRole::Superuser)));
+            let conn =
+                panics::call(|| db.connect(tc::ConnectOpts::new(tc::SessionRole::Superuser)));
             Ok((conn.map_err(OpenError::of)?, db))
         })
     };
@@ -2912,12 +2928,13 @@ fn is_data_version(sql: &[u8]) -> bool {
     pragma_name(sql).is_some_and(|(_, name)| name.eq_ignore_ascii_case("data_version"))
 }
 
-/// Whether `sql` is `PRAGMA wal_checkpoint`, for which the engine only looks
-/// at its own log.
+/// Whether `sql` is a `VACUUM`, also one `INTO` a file.
 fn is_vacuum(sql: &[u8]) -> bool {
     starts_with_keyword(skip_space(sql), b"vacuum")
 }
 
+/// Whether `sql` is `PRAGMA wal_checkpoint`, for which the engine only looks
+/// at its own log.
 fn is_checkpoint(sql: &[u8]) -> bool {
     pragma_name(sql).is_some_and(|(_, name)| name.eq_ignore_ascii_case("wal_checkpoint"))
 }
@@ -3079,6 +3096,7 @@ impl Connection {
             seen: Cell::new(seen),
             fresh: Cell::new(true),
             loose: Cell::new(false),
+            used: Cell::new(false),
             readonly: target.readonly,
             journal: Cell::new(JOURNAL_DELETE),
             helper: None,
@@ -3120,7 +3138,6 @@ impl Connection {
             busy_ms: Cell::new(0),
             open: Cell::new(0),
             within: Cell::new(false),
-            main_used: Cell::new(false),
             met_corrupt: Cell::new(false),
             readonly_attached: RefCell::default(),
             is_readonly: Cell::new(target.readonly),
@@ -3324,9 +3341,13 @@ impl Connection {
             }
         }
         let row = match step_blocking(stmt) {
-            Err(why) if anew && !self.strict.get() => self.step_locked(stmt, why)?,
-            row => row?,
+            Err(why) if anew && !self.strict.get() => self.step_locked(stmt, why),
+            row => row,
         };
+        if row.is_err() && self.files.borrow().iter().any(|f| f.state.has_failed()) {
+            self.changed_nothing(stmt);
+        }
+        let row = row?;
         if row {
             return Ok(true);
         }
@@ -3349,10 +3370,39 @@ impl Connection {
             }
         }
         if files.iter().any(|f| f.state.has_failed()) {
+            self.changed_nothing(stmt);
             Err(LimboError::Busy)
         } else {
             Ok(false)
         }
+    }
+
+    /// `changes()` is 0 after a statement that did not get the file
+    /// (`sqlite3VdbeHalt()`).
+    fn changed_nothing(&self, stmt: &tc::Statement) {
+        if let Some(conn) = self.engine() {
+            if stmt.get_program().prepared().change_cnt_on {
+                conn.set_changes(0);
+            }
+        }
+    }
+
+    /// Takes the files the open transaction wrote to for this connection alone,
+    /// as `vdbeCommit()` does before anything is written: a statement that has
+    /// a transaction for itself can still be undone then.
+    fn exclude_others(&self) -> Result<(), LimboError> {
+        let limit = self
+            .engine()
+            .map_or(std::time::Duration::ZERO, |c| c.get_busy_timeout());
+        for file in self.files.borrow().iter() {
+            if file.id.is_some() && file.writes() && !file.state.wal() {
+                if let Err(e) = wait(limit, || file.state.exclude()) {
+                    file.state.fail(e);
+                    return Err(LimboError::Busy);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Runs `stmt` again with the files locked for it, if it failed because it
@@ -3361,13 +3411,14 @@ impl Connection {
     fn step_locked(&self, stmt: &mut tc::Statement, why: LimboError) -> Result<bool, LimboError> {
         let files = self.files.borrow();
         // Each is asked, so that none tells of it later.
-        let unlocked = files.iter().filter(|f| f.state.was_unlocked()).count();
-        if unlocked == 0 || stmt.reset().is_err() {
+        let unlocked: Vec<bool> = files.iter().map(|f| f.state.was_unlocked()).collect();
+        if !unlocked.contains(&true) || stmt.reset().is_err() {
             return Err(why);
         }
-        for file in files.iter() {
+        for (file, unlocked) in files.iter().zip(unlocked) {
+            let used = file.used.get() || unlocked;
             match self.take(file, Need::Read) {
-                Ok(()) => {}
+                Ok(()) => file.used.set(used),
                 Err((SQLITE_BUSY, _)) => return Err(LimboError::Busy),
                 Err(_) => return Err(why),
             }
@@ -3392,10 +3443,9 @@ impl Connection {
         let Some(main) = files.first().filter(|f| f.db == tc::MAIN_DB_ID) else {
             return;
         };
-        let runs = self.engine().is_some_and(|c| c.has_active_root_statement());
         let same = |f: &&Opened| f.id == main.id && f.writes();
         let written = main.id.is_some() && files.iter().skip(1).any(|f| same(&f));
-        if !written || main.writes() || main.state.wal() || runs || self.open.get() > 0 {
+        if !written || main.writes() || main.state.wal() || main.used.get() {
             return;
         }
         let mut hold = main.hold.get();
@@ -3410,14 +3460,11 @@ impl Connection {
     /// ([`Self::take`]).
     fn lay_main_aside(&self, conn: &Arc<tc::Connection>) {
         use tc::connection::TransactionState as Tx;
-        if self.main_used.get()
-            || conn.get_tx_state() != Tx::Read
-            || conn.has_active_root_statement()
-            || self.open.get() > 0
-        {
+        if conn.get_tx_state() != Tx::Read {
             return;
         }
-        if let Some(file) = self.main_file().filter(|f| f.id.is_some()) {
+        let main = self.main_file();
+        if let Some(file) = main.filter(|f| f.id.is_some() && !f.used.get()) {
             let mut hold = file.hold.get();
             conn.get_pager().end_read_tx();
             if file.state.holds(hold).0 {
@@ -3482,7 +3529,9 @@ impl Connection {
             None => true,
         };
         // In a file, it is the file that is in use.
-        let main = schema.as_ref().is_none_or(|s| s.eq_ignore_ascii_case("main"));
+        let main = schema
+            .as_ref()
+            .is_none_or(|s| s.eq_ignore_ascii_case("main"));
         if main && self.kind == DbKind::Memory && self.rules.readings.any() {
             return Err((SQLITE_LOCKED, errstr(SQLITE_LOCKED)));
         }
@@ -3521,6 +3570,8 @@ impl Connection {
         let tell = waiting
             && !(begins || is_setting(first) || starts_with_keyword(first, b"explain"))
             && reads_files(stmt, first);
+        let names = |word: &[u8]| starts_with_keyword(first, word);
+        let alone = leaves_main_alone(stmt) || names(b"attach") || names(b"detach");
         let taken = files.iter().try_for_each(|file| {
             let mut need = Need::of(stmt, sql, file.db, &file.name);
             // The engine reads `main` for a savepoint.
@@ -3533,11 +3584,17 @@ impl Connection {
             if writes && (if begins { query_only } else { file.readonly }) {
                 return Err(refused(Refusal::ReadOnly));
             }
-            let used = self.main_used.get();
-            self.take(file, need)?;
-            if need == Need::Read && file.db == tc::MAIN_DB_ID && leaves_main_alone(stmt) {
-                self.main_used.set(used);
+            let used = file.used.get();
+            let taken = self.take(file, need);
+            if need == Need::Read && file.db == tc::MAIN_DB_ID && alone {
+                // Somebody else may have it for himself. Should the engine read
+                // it all the same, it is told so ([`Self::step_locked`]).
+                file.used.set(used);
+                if matches!(taken, Err((SQLITE_BUSY, _))) {
+                    return self.engine().map_or(Ok(()), |c| self.read_on(&c));
+                }
             }
+            taken?;
             if need == Need::Nothing && file.db == tc::MAIN_DB_ID && reads_header(stmt) {
                 self.show_page_size(file);
             }
@@ -3553,7 +3610,7 @@ impl Connection {
         let taken = taken.and_then(|()| if tell { self.give_savepoints() } else { Ok(()) });
         if taken.is_err() {
             self.settle();
-        } else if files.len() > 1 && leaves_main_alone(stmt) {
+        } else if files.len() > 1 && alone {
             self.cover_main(&files);
         }
         taken
@@ -3706,6 +3763,10 @@ impl Connection {
         let busy = |e: LockError| refused(Refusal::Lock(e));
         let mut hold = file.hold.get();
         let (reads, writes) = state.holds(hold);
+        if need == Need::Alone && writes {
+            // `sqlite3BtreeBeginTrans()` has nothing to do. The statement fails.
+            return Ok(());
+        }
         if need == Need::Commit {
             // A COMMIT that does not get the file leaves the transaction open.
             // The engine would give it up.
@@ -3736,9 +3797,11 @@ impl Connection {
             let writer = Writer {
                 limit,
                 safety: self.safety(file),
-                long: self.kept.borrow().get("wal_autocheckpoint").map_or(LONG, |n| {
-                    u32::try_from(*n).unwrap_or(0)
-                }),
+                long: self
+                    .kept
+                    .borrow()
+                    .get("wal_autocheckpoint")
+                    .map_or(LONG, |n| u32::try_from(*n).unwrap_or(0)),
                 with: Arc::clone(&self.writes),
                 own: Arc::clone(&file.own),
             };
@@ -3764,17 +3827,24 @@ impl Connection {
         if taken.is_ok() {
             file.note_wal(state.wal());
         }
+        if taken.is_ok() && need != Need::Look {
+            file.used.set(true);
+        }
         if taken.is_ok() && file.db == tc::MAIN_DB_ID && need != Need::Look {
-            self.main_used.set(true);
-            let pager = conn.get_pager();
-            if conn.get_tx_state() == tc::connection::TransactionState::Read
-                && !pager.holds_read_lock()
-            {
-                // It was laid aside.
-                return pager.begin_read_tx().map_err(|e| self.told(e, ""));
-            }
+            return self.read_on(&conn);
         }
         taken
+    }
+
+    /// Has the engine's transaction read `main` again if it was laid aside
+    /// ([`Self::lay_main_aside`]).
+    fn read_on(&self, conn: &Arc<tc::Connection>) -> Result<(), (i32, Vec<u8>)> {
+        let pager = conn.get_pager();
+        let reads = conn.get_tx_state() == tc::connection::TransactionState::Read;
+        if reads && !pager.holds_read_lock() {
+            return pager.begin_read_tx().map_err(|e| self.told(e, ""));
+        }
+        Ok(())
     }
 
     /// Takes a share of the lock, and has the engine read the file again when
@@ -4710,9 +4780,17 @@ impl Connection {
         };
         // A statement of an older schema ends the transaction before it is
         // compiled again. One that is known to be old is compiled first.
+        let files = self.files.borrow();
+        let version = |db: usize| {
+            let file = files.iter().find(|f| f.db == db && db != tc::MAIN_DB_ID);
+            let helper = file.map(|f| f.helper.as_ref()).unwrap_or(Some(&conn));
+            helper.filter(|_| db == tc::MAIN_DB_ID || file.is_some())
+        };
         let old = databases(stmt).any(|(db, cookie)| {
-            db == 0 && conn.read_schema_version().is_ok_and(|now| now != cookie)
+            let now = version(db).map(|conn| conn.read_schema_version());
+            now.is_some_and(|now| now.is_ok_and(|now| now != cookie))
         });
+        drop(files);
         if old {
             conn.bump_prepare_context_generation();
         }
@@ -4738,7 +4816,7 @@ impl Connection {
         // Who reads other databases only has no lock on this file.
         let files = self.files.borrow();
         let main = files.iter().find(|f| f.db == tc::MAIN_DB_ID);
-        let locked = |f: &Opened| f.id.is_none() || f.state.holds(f.hold.get()).0;
+        let locked = |f: &Opened| f.id.is_none() || (f.used.get() && f.state.holds(f.hold.get()).0);
         if !self.is_reading(0) || !main.is_none_or(locked) {
             return;
         }
@@ -4771,11 +4849,9 @@ impl Connection {
             if conn.get_auto_commit() {
                 self.savepoints.borrow_mut().clear();
                 self.within.set(false);
-                self.main_used.set(false);
                 self.keep_reading(&conn);
-            } else {
-                self.lay_main_aside(&conn);
             }
+            self.lay_main_aside(&conn);
             let runs = conn.has_active_root_statement() || self.open.get() > 0;
             for file in self.files.borrow().iter() {
                 file.state.cover(false);
@@ -4805,10 +4881,19 @@ impl Connection {
         // The one whose main database the file is. It leaves the schema it
         // reads where that of an attached database is looked up.
         let conn = file.helper.as_ref().unwrap_or(conn);
+        let connect = || {
+            let role = tc::ConnectOpts::new(tc::SessionRole::Superuser);
+            conn.db.connect(role).map_err(failed)
+        };
+        // One that reads another database now does neither empty the log nor
+        // read the schema.
+        let busy = conn.has_active_root_statement();
+        let other = (busy || !conn.get_auto_commit()).then(connect);
+        let other = other.transpose()?.map(Helper);
         if state.log_is_stale() {
             // Nobody of this process reads: the log only has pages of the file
             // there was.
-            checkpoint_truncate(conn);
+            checkpoint_truncate(other.as_ref().map_or(conn, |other| &other.0));
             if state.log_is_stale() {
                 return Err(Refusal::Lock(LockError::Busy));
             }
@@ -4829,17 +4914,12 @@ impl Connection {
         }
         pager.clear_page_cache(false);
         pager.set_schema_cookie(None);
-        if conn.get_auto_commit() {
+        let Some(other) = other else {
             return conn.maybe_reparse_schema().map_err(failed);
-        }
-        // The engine does not read the schema again after a BEGIN, but takes
-        // it over from another connection.
-        let other = conn
-            .db
-            .connect(tc::ConnectOpts::new(tc::SessionRole::Superuser))
-            .map_err(failed)?;
-        let read = other.maybe_reparse_schema().map_err(failed);
-        close_engine(&other);
+        };
+        // After a BEGIN too, the engine takes it over from another connection.
+        let read = other.0.maybe_reparse_schema().map_err(failed);
+        drop(other);
         conn.maybe_update_schema();
         read
     }
@@ -4917,18 +4997,25 @@ impl Connection {
         opens: Option<&Opening>,
     ) -> Result<bool, (i32, Vec<u8>)> {
         let first = skip_space(sql);
-        if let Some(opens) = opens {
+        let done = if let Some(opens) = opens {
             match opens.with {
                 Opens::Attached => self.attach(stmt, opens),
                 Opens::VacuumInto => self.vacuum_into(stmt),
             }
         } else if starts_with_keyword(first, b"vacuum") {
             self.prepare_vacuum(sql).map_err(with_text)
+        } else if starts_with_keyword(first, b"detach") {
+            self.detach(first).map(|()| false)
         } else if is_checkpoint(first) {
             self.wal_checkpoint(first).map(|_| true)
         } else {
             Ok(false)
+        };
+        if done.is_err() {
+            // The files may have been read for it by now.
+            self.settle();
         }
+        done
     }
 
     /// What the statement prepared last opens a file with, if it does.
@@ -5096,6 +5183,10 @@ impl Connection {
             let why = format!("unable to open database: {file}");
             (SQLITE_CANTOPEN, why.into_bytes())
         };
+        // The schemas that no statement has read yet are read first.
+        if let Some(why) = self.look(true) {
+            return Err(why);
+        }
         prepare_file(&mut target).map_err(|_| cannot())?;
         let id = file_id(&target.path).ok_or_else(cannot)?;
         // The engine attaches a file to a database in memory by its name.
@@ -5119,6 +5210,7 @@ impl Connection {
             seen: Cell::new(seen),
             fresh: Cell::new(false),
             loose: Cell::new(false),
+            used: Cell::new(false),
             readonly: target.readonly,
             journal: Cell::new(JOURNAL_DELETE),
             helper: Some(helper),
@@ -5129,6 +5221,7 @@ impl Connection {
         match attached {
             Ok(db) => {
                 opened.db = db;
+                opened.used.set(false);
                 self.files.borrow_mut().push(opened);
                 self.settle();
                 Ok(true)
@@ -5169,6 +5262,26 @@ impl Connection {
         let engines = self.rules.attached_as(name);
         let id = conn.get_database_id_by_name(engines.as_deref().unwrap_or(name));
         id.map_err(|e| self.told(e, &sql))
+    }
+
+    /// Whether the `DETACH` that `sql` is can be done: not while a transaction or
+    /// a query uses the database (`detachFunc()`).
+    fn detach(&self, sql: &[u8]) -> Result<(), (i32, Vec<u8>)> {
+        use turso_core::ast::{Cmd, Stmt};
+        let read = turso_parser::parser::Parser::new(sql).next();
+        let Some(Ok(Cmd::Stmt(Stmt::Detach { name }))) = read else {
+            return Ok(());
+        };
+        let name = name_argument(&name).unwrap_or_default();
+        let files = self.files.borrow();
+        let mut attached = files.iter().filter(|f| f.db != tc::MAIN_DB_ID);
+        match attached.find(|f| f.name.eq_ignore_ascii_case(&name)) {
+            Some(file) if file.used.get() => {
+                let why = format!("database {name} is locked");
+                Err((SQLITE_ERROR, why.into_bytes()))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Closes the files of the databases a `DETACH` took away.
@@ -5289,8 +5402,13 @@ impl Connection {
     /// [`error_state`] on this connection: a lock conflict on a shared
     /// in-memory database is `SQLITE_LOCKED`, as in `SQLite`'s shared cache.
     fn error_state(&self, err: LimboError) -> (i32, Option<Vec<u8>>) {
-        if let Some(why) = self.files.borrow().iter().find_map(|f| f.state.failure()) {
-            let (code, message) = refused(why);
+        // Each is asked, so that none tells of it to the next statement.
+        let mut failures: Vec<_> = {
+            let files = self.files.borrow();
+            files.iter().filter_map(|f| f.state.failure()).collect()
+        };
+        if !failures.is_empty() {
+            let (code, message) = refused(failures.swap_remove(0));
             return (code, Some(message));
         }
         let (code, mut message) = error_state(err);
@@ -5607,7 +5725,10 @@ impl Connection {
             } else {
                 Need::Look
             };
-            match self.take(file, need) {
+            let used = file.used.get();
+            let taken = self.take(file, need);
+            file.used.set(used);
+            match taken {
                 Ok(()) if need == Need::Read => {
                     file.fresh.set(false);
                     let before = file.state.changes_before();
@@ -5992,8 +6113,7 @@ impl Connection {
     /// any statement (empty, whitespace, comments) succeeds with a NULL
     /// statement, exactly like the C API.
     pub fn prepare(self: &Rc<Self>, sql: &[u8]) -> Result<RawStatement, i32> {
-        self.caught(|| self.prepare_one(sql))
-            .and_then(|stmt| stmt)
+        self.caught(|| self.prepare_one(sql)).and_then(|stmt| stmt)
     }
 
     fn prepare_one(self: &Rc<Self>, sql: &[u8]) -> Result<RawStatement, i32> {
@@ -6120,6 +6240,9 @@ impl Connection {
                 let ready = self.ready(stmt, text);
                 if stmt.get_program().prepared().change_cnt_on {
                     self.changed.set(ready.is_err().then_some(0));
+                    if ready.is_err() {
+                        self.changed_nothing(stmt);
+                    }
                 }
                 ready.map(|()| None)
             }
@@ -6399,6 +6522,7 @@ impl Connection {
             Ok(())
         };
         let lock = |db| self.locks_to_write(db);
+        let commits = || self.exclude_others();
         let beside = match crate::reading::Beside::begin(readings, &conn, stmt, run, lock) {
             Ok(beside) => beside?,
             Err(e) => return Some(Err(e)),
@@ -6415,7 +6539,7 @@ impl Connection {
                 Err(e) => break Err(e),
             }
         };
-        Some(beside.end(readings, &conn, stmt, done, run, lock))
+        Some(beside.end(readings, &conn, stmt, done, run, lock, commits))
     }
 
     /// The objects of a database that have a text, with their rowids; or the
@@ -7010,6 +7134,7 @@ impl Connection {
             return Err(gone());
         };
         opened.db = db;
+        opened.used.set(false);
         self.files.borrow_mut().push(opened);
         self.settle();
         Ok(())
@@ -8051,6 +8176,7 @@ impl RawStatement {
                 query_mode,
                 tc::QueryMode::Explain | tc::QueryMode::ExplainQueryPlan { .. }
             );
+        let begins = self.state.get() == StepState::Ready;
         let beside = self.conn.is_reading(0);
         let joined = self.joins(stmt).map(Joined::to);
         let outer = self.conn.rules.running.replace(true);
@@ -8231,6 +8357,9 @@ impl RawStatement {
         let rc = match res {
             Ok(true) => {
                 self.opens();
+                if let Some(conn) = self.conn.engine().filter(|_| begins) {
+                    self.conn.lay_main_aside(&conn);
+                }
                 self.state.set(StepState::Row);
                 self.conn.set_error(SQLITE_ROW, None);
                 SQLITE_ROW
@@ -8969,6 +9098,7 @@ mod tests {
                 if let Some(cursor) = cursor {
                     let row = cursor.step();
                     assert!(row == SQLITE_ROW || here.is_err(), "{case} {row}");
+                    assert!(db.get_autocommit(), "{case}");
                     cursor.finalize();
                 }
                 let now = state(&db).expect(&case);

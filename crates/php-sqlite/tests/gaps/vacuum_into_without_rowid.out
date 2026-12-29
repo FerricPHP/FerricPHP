@@ -1,0 +1,166 @@
+VACUUM INTO 'one.db'
+PRAGMA integrity_check
+  ["ok"]
+SELECT * FROM plain ORDER BY a
+  [1, "one"]
+SELECT * FROM names ORDER BY name
+  ["5", 5, "5"]
+  ["b", 2, 5]
+SELECT * FROM notes ORDER BY id
+  ["5", "5", 5]
+  [5, "five", 6]
+SELECT * FROM pairs ORDER BY b, a
+  ["5", 4, null]
+  ["5", 5, "5"]
+  ["a", 5, 5]
+SELECT * FROM codes ORDER BY id
+  [1, "x", 1]
+  [2, "7", "7"]
+SELECT type, name FROM sqlite_schema WHERE type <> 'index' ORDER BY name
+  ["table", "codes"]
+  ["table", "log"]
+  ["trigger", "logged"]
+  ["table", "names"]
+  ["trigger", "noted"]
+  ["table", "notes"]
+  ["table", "pairs"]
+  ["table", "plain"]
+INSERT INTO notes VALUES('5', '6', 7)
+INSERT INTO pairs VALUES('7', 8, '9')
+INSERT INTO log VALUES('3')
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: notes.id
+SELECT * FROM notes ORDER BY id
+  ["5", "5", 5]
+  [5, "five", 6]
+  ["5", "6", 7]
+  ["5", null, 20]
+SELECT * FROM pairs ORDER BY b, a
+  ["5", 4, null]
+  ["5", 5, "5"]
+  ["a", 5, 5]
+  ["7", 8, "9"]
+SELECT * FROM log
+  ["5"]
+PRAGMA integrity_check
+  ["ok"]
+-- prepared, twice
+two.db written
+three.db written
+  SQLSTATE[HY000]: General error: 1 output file already exists
+PRAGMA integrity_check
+  ["ok"]
+SELECT * FROM plain ORDER BY a
+  [1, "one"]
+SELECT * FROM names ORDER BY name
+  ["5", 5, "5"]
+  ["b", 2, 5]
+SELECT * FROM notes ORDER BY id
+  ["5", "5", 5]
+  [5, "five", 6]
+SELECT * FROM pairs ORDER BY b, a
+  ["5", 4, null]
+  ["5", 5, "5"]
+  ["a", 5, 5]
+SELECT * FROM codes ORDER BY id
+  [1, "x", 1]
+  [2, "7", "7"]
+SELECT type, name FROM sqlite_schema WHERE type <> 'index' ORDER BY name
+  ["table", "codes"]
+  ["table", "log"]
+  ["trigger", "logged"]
+  ["table", "names"]
+  ["trigger", "noted"]
+  ["table", "notes"]
+  ["table", "pairs"]
+  ["table", "plain"]
+-- with an attached database
+ATTACH 'other.db' AS other
+VACUUM other INTO 'four.db'
+VACUUM INTO 'five.db'
+BEGIN
+VACUUM INTO 'six.db'
+  SQLSTATE[HY000]: General error: 1 cannot VACUUM from within a transaction
+COMMIT
+DETACH other
+no six.db
+PRAGMA integrity_check
+  ["ok"]
+SELECT * FROM plain ORDER BY a
+  [1, "one"]
+SELECT * FROM names ORDER BY name
+  ["5", 5, "5"]
+  ["b", 2, 5]
+SELECT * FROM notes ORDER BY id
+  ["5", "5", 5]
+  [5, "five", 6]
+SELECT * FROM pairs ORDER BY b, a
+  ["5", 4, null]
+  ["5", 5, "5"]
+  ["a", 5, 5]
+SELECT * FROM codes ORDER BY id
+  [1, "x", 1]
+  [2, "7", "7"]
+SELECT type, name FROM sqlite_schema WHERE type <> 'index' ORDER BY name
+  ["table", "codes"]
+  ["table", "names"]
+  ["table", "notes"]
+  ["table", "pairs"]
+  ["table", "plain"]
+-- the file itself
+PRAGMA integrity_check
+  ["ok"]
+SELECT * FROM plain ORDER BY a
+  [1, "one"]
+SELECT * FROM names ORDER BY name
+  ["5", 5, "5"]
+  ["b", 2, 5]
+SELECT * FROM notes ORDER BY id
+  ["5", "5", 5]
+  [5, "five", 6]
+SELECT * FROM pairs ORDER BY b, a
+  ["5", 4, null]
+  ["5", 5, "5"]
+  ["a", 5, 5]
+SELECT * FROM codes ORDER BY id
+  [1, "x", 1]
+  [2, "7", "7"]
+SELECT type, name FROM sqlite_schema WHERE type <> 'index' ORDER BY name
+  ["table", "codes"]
+  ["table", "log"]
+  ["trigger", "logged"]
+  ["table", "names"]
+  ["trigger", "noted"]
+  ["table", "notes"]
+  ["table", "pairs"]
+  ["table", "plain"]
+VACUUM
+INSERT INTO log VALUES('3')
+INSERT INTO notes VALUES('5', '6', 7)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: notes.id
+PRAGMA integrity_check
+  ["ok"]
+SELECT * FROM plain ORDER BY a
+  [1, "one"]
+SELECT * FROM names ORDER BY name
+  ["5", 5, "5"]
+  ["b", 2, 5]
+SELECT * FROM notes ORDER BY id
+  ["5", "5", 5]
+  [5, "five", 6]
+  ["3", null, 20]
+SELECT * FROM pairs ORDER BY b, a
+  ["5", 4, null]
+  ["5", 5, "5"]
+  ["a", 5, 5]
+SELECT * FROM codes ORDER BY id
+  [1, "x", 1]
+  [2, "7", "7"]
+SELECT type, name FROM sqlite_schema WHERE type <> 'index' ORDER BY name
+  ["table", "codes"]
+  ["table", "log"]
+  ["trigger", "logged"]
+  ["table", "names"]
+  ["trigger", "noted"]
+  ["table", "notes"]
+  ["table", "pairs"]
+  ["table", "plain"]

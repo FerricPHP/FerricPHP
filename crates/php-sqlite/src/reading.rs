@@ -556,7 +556,8 @@ impl Readings {
                     .find(|(t, _)| *t == table)
                     .map(|(_, done)| *done);
                 let done = done.unwrap_or_else(|| {
-                    let done = lock(table.0) && write_again(conn, table.0, &table.1).unwrap_or(false);
+                    let done =
+                        lock(table.0) && write_again(conn, table.0, &table.1).unwrap_or(false);
                     known.push((table, done));
                     done
                 });
@@ -754,6 +755,8 @@ pub(crate) struct Beside {
     changed: bool,
     /// Previous `readings.held` value to restore when this savepoint ends.
     was_held: bool,
+    /// Whether the end of the savepoint is that of the transaction.
+    commits: bool,
 }
 
 const SAVEPOINT: &str = "SAVEPOINT beside_queries";
@@ -824,7 +827,8 @@ impl Beside {
         let partly = alone.load(Ordering::Relaxed);
         let changed = !conn.get_auto_commit() && changed_schema(conn);
         let mut whole = false;
-        if conn.get_auto_commit() {
+        let commits = conn.get_auto_commit();
+        if commits {
             // The engine refuses it beside a statement that still writes.
             if run(SAVEPOINT).is_err() {
                 return Ok(None);
@@ -850,10 +854,13 @@ impl Beside {
             partly,
             changed,
             was_held,
+            commits,
         }))
     }
 
-    /// Ends it, `done` being how `stmt` ended.
+    /// Ends it, `done` being how `stmt` ended. `commits` is asked before a
+    /// transaction is committed, while it can still be undone.
+    #[allow(clippy::too_many_arguments)]
     pub fn end<T>(
         self,
         readings: &Readings,
@@ -862,6 +869,7 @@ impl Beside {
         done: Result<T>,
         run: impl Fn(&str) -> Result<()>,
         lock: impl Fn(usize) -> bool,
+        commits: impl FnOnce() -> Result<()>,
     ) -> Result<T> {
         let program = stmt.get_program();
         let alone = &program.needs_stmt_subtransactions;
@@ -891,16 +899,39 @@ impl Beside {
         } else {
             (RELEASE, "ROLLBACK TO beside_queries")
         };
-        // A deferred key may refuse the end of the transaction.
-        let ended = if keeps { run(release) } else { Ok(()) };
-        if !keeps || ended.is_err() {
-            readings.hold(conn, !self.whole, lock);
-            run(undo)?;
-            if !self.whole {
-                run(release)?;
+        if keeps && self.commits {
+            if let Err(e) = commits() {
+                // The savepoint can't be released either: that commits.
+                readings.hold(conn, false, lock);
+                // (It may tell of the same failure once more.)
+                let undone = run("ROLLBACK");
+                conn.set_changes(0);
+                if !conn.get_auto_commit() {
+                    undone?;
+                }
+                return Err(e);
             }
         }
-        conn.set_changes(changes);
+        // A deferred key may refuse the end of the transaction.
+        let ended = if keeps { run(release) } else { Ok(()) };
+        if conn.get_auto_commit() && ended.is_err() {
+            // What failed was the commit, and the engine has undone it all. The
+            // places are noted in a transaction that never gets into the file.
+            // (`run` would tell of the failure again, and leave it open.)
+            self::run(conn, "BEGIN")?;
+            readings.hold(conn, true, lock);
+            self::run(conn, "ROLLBACK")?;
+        } else if !keeps || ended.is_err() {
+            readings.hold(conn, !self.whole, lock);
+            let undone = run(undo);
+            let undone = undone.and_then(|()| if self.whole { Ok(()) } else { run(release) });
+            if undone.is_err() && self.commits && !conn.get_auto_commit() {
+                // Nobody would end it.
+                run("ROLLBACK")?;
+            }
+            undone?;
+        }
+        conn.set_changes(if ended.is_err() { 0 } else { changes });
         done.and_then(|done| ended.map(|()| done))
     }
 }
