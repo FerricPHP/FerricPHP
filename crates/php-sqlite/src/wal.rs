@@ -87,13 +87,23 @@ pub(crate) enum Mode {
 /// `walChecksumBytes()`: over the words of `bytes` in the byte order the log
 /// was written in.
 fn log_sum(mut sum: [u32; 2], bytes: &[u8], big: bool) -> [u32; 2] {
-    for words in bytes.as_chunks::<8>().0 {
+    let mut add = |words: &[u8; 8]| {
         let word = |at| match number(words, at) {
             n if big => n,
             n => n.swap_bytes(),
         };
         sum[0] = sum[0].wrapping_add(word(0)).wrapping_add(sum[1]);
         sum[1] = sum[1].wrapping_add(word(4)).wrapping_add(sum[0]);
+    };
+    // Eight at a time, without a look at the end between them: a page has many.
+    let (blocks, rest) = bytes.as_chunks::<64>();
+    for block in blocks {
+        for words in block.as_chunks().0 {
+            add(words);
+        }
+    }
+    for words in rest.as_chunks().0 {
+        add(words);
     }
     sum
 }
@@ -197,11 +207,10 @@ impl Header {
         let sum = self.own_sum();
         self.set(40, sum[0]);
         self.set(44, sum[1]);
+        let words: [u32; 12] = std::array::from_fn(|n| self.word(4 * n));
         for copy in [48, 0] {
             fence(Ordering::SeqCst);
-            for at in (0..48).step_by(4) {
-                index.set_word(copy + at, self.word(at))?;
-            }
+            index.write(copy, &words)?;
         }
         fence(Ordering::SeqCst);
         Ok(())
@@ -210,8 +219,8 @@ impl Header {
     /// Reads the copy at the byte `from` of the `index`.
     fn copy(index: &Index, from: usize) -> io::Result<Self> {
         let mut head = Header([0; 48]);
-        for at in (0..48).step_by(4) {
-            head.set(at, index.word(from + at)?);
+        for (at, word) in (0..).step_by(4).zip(index.read::<12>(from)?) {
+            head.set(at, word);
         }
         Ok(head)
     }
@@ -454,10 +463,10 @@ impl SharedLog {
             marks: [0; 4],
         };
         if head.is_some() {
-            glance.moved = self.word(BACKFILL)?;
-            for (mark, slot) in glance.marks.iter_mut().zip(READ + 1..) {
-                *mark = self.word(Self::mark_of(slot))?;
-            }
+            // One after the other: `nBackfill`, and `aReadMark` with the mark of
+            // those who read the database file alone.
+            let [moved, _, marks @ ..] = self.index.read::<6>(BACKFILL)?;
+            (glance.moved, glance.marks) = (moved, marks);
         }
         Ok(glance)
     }

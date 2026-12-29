@@ -143,6 +143,43 @@ impl Index {
         }
     }
 
+    /// The `N` words from the byte `at` on, in this order.
+    pub fn read<const N: usize>(&self, at: usize) -> io::Result<[u32; N]> {
+        let mut to = [0; N];
+        if self.maps {
+            let words = self.words().get(at / 4..at / 4 + N);
+            for (to, word) in to
+                .iter_mut()
+                .zip(words.ok_or(io::ErrorKind::UnexpectedEof)?)
+            {
+                *to = word.load(Ordering::Relaxed);
+            }
+        } else {
+            for (to, at) in to.iter_mut().zip((at..).step_by(4)) {
+                *to = self.word(at)?;
+            }
+        }
+        Ok(to)
+    }
+
+    /// Writes the words `new` from the byte `at` on, in this order.
+    pub fn write<const N: usize>(&self, at: usize, new: &[u32; N]) -> io::Result<()> {
+        if !self.maps {
+            let mut words = (at..).step_by(4).zip(new);
+            return words.try_for_each(|(at, new)| self.set_word(at, *new));
+        }
+        if !self.writable {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let words = self.words().get(at / 4..at / 4 + N);
+        for (word, new) in words.ok_or(io::ErrorKind::UnexpectedEof)?.iter().zip(new) {
+            #[cfg(test)]
+            crate::files::faults::storing()?;
+            word.store(*new, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
     pub fn set_word(&self, at: usize, new: u32) -> io::Result<()> {
         self.set_words(at..at + 4, new)
     }
@@ -184,17 +221,35 @@ impl Index {
         from: usize,
         most: usize,
     ) -> io::Result<Option<usize>> {
-        // Many are looked at when the log has the same page many times.
         let words = self.words();
-        for slot in (from..count).chain(0..from).take(most) {
+        let (mut slot, mut left) = (from, most.min(count));
+        while left > 0 {
             let at = start + 2 * slot;
-            let half = match words.get(at / 4) {
-                Some(word) => half_of(word.load(Ordering::Relaxed), at),
-                None => self.half(at)?,
-            };
-            if half == 0 {
+            // Many are looked at when the log has the same page many times: two
+            // at once, as long as both are something else.
+            if at.is_multiple_of(4) {
+                let pairs = left.min(count - slot) / 2;
+                let words = words.get(at / 4..at / 4 + pairs).unwrap_or_default();
+                let taken = |word: &AtomicU32| {
+                    let word = word.load(Ordering::Relaxed);
+                    word & 0xffff != 0 && word >> 16 != 0
+                };
+                let passed = 2 * words.iter().take_while(|word| taken(word)).count();
+                if passed > 0 {
+                    slot = if slot + passed == count {
+                        0
+                    } else {
+                        slot + passed
+                    };
+                    left -= passed;
+                    continue;
+                }
+            }
+            if self.half(at)? == 0 {
                 return Ok(Some(slot));
             }
+            slot = if slot + 1 == count { 0 } else { slot + 1 };
+            left -= 1;
         }
         Ok(None)
     }
@@ -276,8 +331,48 @@ mod tests {
             );
             assert!(index.free(2 * BLOCK, 8, 0, 8).is_err());
         }
+        for (index, other, start) in [(&mapped, &plain, 40), (&plain, &mapped, 80)] {
+            let mut next = u32::MAX;
+            let new = std::array::from_fn(|_| {
+                next -= 1;
+                next
+            });
+            index.write::<12>(start, &new).expect("written");
+            assert_eq!(other.read::<12>(start).expect("read"), new);
+            assert_eq!(index.read::<12>(start).expect("read"), new);
+            assert_eq!(other.word(start + 48).expect("read"), 0);
+            assert!(index.read::<2>(last).is_err() && index.write(last, &[1, 2]).is_err());
+        }
         assert!(plain.word(last + 4).is_err() && plain.clear(last..last + 8).is_err());
         drop((mapped, plain));
+        std::fs::remove_file(&path).expect("removed");
+    }
+
+    #[test]
+    fn a_free_slot_is_found_as_one_by_one() {
+        const COUNT: usize = 16;
+        let path = std::env::temp_dir().join(format!("php-sqlite-free-{}", locks::process()));
+        let mut options = File::options();
+        let file = options.read(true).write(true).create(true).open(&path);
+        let mut index = Index::new(file.expect("open"), true);
+        assert!(index.reach(1, true).expect("grows"));
+        for full in (0..1_u32 << COUNT).step_by(7) {
+            for slot in 0..COUNT {
+                // Also a number whose lower or upper byte is 0.
+                let entry = [1, 256, 4096, u16::MAX][slot % 4] * u16::from(full >> slot & 1 == 1);
+                index
+                    .set_half(BLOCK / 2 + 2 * slot, entry)
+                    .expect("written");
+            }
+            for from in 0..COUNT {
+                let most = (full as usize + from) % (COUNT + 3);
+                let mut slots = (from..COUNT).chain(0..from).take(most);
+                let one = slots.find(|slot| full >> slot & 1 == 0);
+                let free = index.free(BLOCK / 2, COUNT, from, most).expect("read");
+                assert_eq!(free, one, "{full:b} {from} {most}");
+            }
+        }
+        drop(index);
         std::fs::remove_file(&path).expect("removed");
     }
 }
