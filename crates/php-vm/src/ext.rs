@@ -1384,6 +1384,9 @@ pub struct ClassHooks {
     /// after the class's `__destruct` if it has one. Classes without it
     /// (and without `__destruct`) pay nothing when their objects die.
     pub destruct: Option<fn(&mut Vm, &Obj) -> VmResult<()>>,
+    /// `destruct` runs before the class's `__destruct` instead of after it
+    /// (`xmlwriter_object_dtor`).
+    pub destruct_first: bool,
     /// `interface_gets_implemented` (set on an interface): called with
     /// each class that implements it, when the class is linked.
     pub interface_gets_implemented: Option<fn(&mut Vm, &Rc<Class>) -> VmResult<()>>,
