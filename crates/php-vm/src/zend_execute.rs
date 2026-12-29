@@ -17,7 +17,7 @@ use crate::call::ff;
 use crate::errors::level::WARNING as E_WARNING;
 use crate::held::{beside_object, beside_op1, Operand};
 use crate::vm::{Throw, Vm, VmResult};
-use crate::vm_stack::ExecuteData;
+use crate::vm_stack::{ExecuteData, Placeholder};
 use crate::zend_op::{
     ex_var, ex_var_to_num, op, op_jmp_addr, rt_constant, ZendOp, IS_CONST, IS_CV,
     IS_SMART_BRANCH_JMPNZ, IS_SMART_BRANCH_JMPZ, IS_TMP_VAR, IS_UNUSED, IS_VAR,
@@ -31985,45 +31985,46 @@ pub(crate) unsafe fn is_const_expr_frame(ex: *mut ExecuteData) -> bool {
 /// `ex` is a live frame whose chain is live.
 pub(crate) unsafe fn caller_frame(ex: *mut ExecuteData) -> *mut ExecuteData {
     // SAFETY: the caller's.
-    unsafe { shown_frame((*ex).prev_execute_data, ex) }
+    unsafe { shown_frame((*ex).prev_execute_data) }
 }
 
-/// The frame a walk that comes from `callee` (null at its start) sees at
-/// `ex` ([`crate::generator::delegating_frames`]).
+/// The frame a walk sees at `ex`: `ex`, or for a frame that stands for
+/// generators the innermost of theirs, else (they no longer delegate) the
+/// one they were resumed from.
 ///
 /// # Safety
-/// `ex` is null or a live frame, `callee` as well.
-pub(crate) unsafe fn shown_frame(
-    ex: *mut ExecuteData,
-    callee: *mut ExecuteData,
-) -> *mut ExecuteData {
+/// `ex` is null or a live frame whose chain is live.
+pub(crate) unsafe fn shown_frame(mut ex: *mut ExecuteData) -> *mut ExecuteData {
     // SAFETY: the caller's.
     unsafe {
-        if ex.is_null() || (*ex).call_info() & crate::vm_stack::call_info::GENERATOR == 0 {
-            return ex;
+        while !ex.is_null() {
+            let Some(g) = Placeholder::generator(ex) else {
+                break;
+            };
+            ex = crate::generator::delegating_frames(g, (*ex).prev_execute_data);
         }
-        crate::generator::delegating_frames(ex, callee)
+        ex
     }
 }
 
 /// The frame whose line the entry of `call` in a trace has: its caller
-/// `prev`, unless that stands for generators that delegate to one whose
-/// frame is left ([`crate::generator::resumed_from`]).
+/// `prev`, unless that is shown in place of a [`Placeholder`], which is no
+/// user code. (Called from there is only a destructor, of what the frame of
+/// the generator that ran held, that frame being left already.)
 ///
 /// # Safety
 /// `call` is a live frame, `prev` its [`prev_frame`].
 unsafe fn call_site(call: *mut ExecuteData, prev: *mut ExecuteData) -> *mut ExecuteData {
-    use crate::vm_stack::call_info::GENERATOR;
     // SAFETY: the caller's.
     unsafe {
         let from = (*call).prev_execute_data;
         if from.is_null()
-            || (*from).call_info() & GENERATOR == 0
-            || (*call).call_info() & GENERATOR != 0
+            || Placeholder::generator(from).is_none()
+            || (*call).call_info() & crate::vm_stack::call_info::GENERATOR != 0
         {
             return prev;
         }
-        crate::generator::resumed_from(from).unwrap_or(prev)
+        (*from).prev_execute_data
     }
 }
 
@@ -32136,7 +32137,7 @@ pub fn fetch_debug_backtrace_from(
     // (A generator's frame is left before what it held is released: a
     // destructor sees the generators delegating to it.)
     // SAFETY: the chain of live frames.
-    let mut call = unsafe { shown_frame(start, ptr::null_mut()) };
+    let mut call = unsafe { shown_frame(start) };
     let mut last_call: *mut ExecuteData = ptr::null_mut();
     // "Add the current execution point to the frame so we don't lose it":
     // with `EG(filename_override)` set (a constant expression is being
@@ -34498,7 +34499,7 @@ impl Vm {
         let mut out = Vec::new();
         // SAFETY: the chain of live frames; each `func` one of the records.
         unsafe {
-            let mut ex = shown_frame(self.current_execute_data, ptr::null_mut());
+            let mut ex = shown_frame(self.current_execute_data);
             while !ex.is_null() {
                 match *(*ex).func {
                     ZEND_USER_FUNCTION => {
@@ -36069,9 +36070,9 @@ unsafe fn zend_generator_unwound(vm: &mut Vm, ex: *mut ExecuteData) {
 
 /// Runs a generator frame on C's ops from its saved op until it yields,
 /// returns or throws (`zend_generator_resume`'s `zend_execute_ex`), called
-/// from `caller` (the resumer, `EG(current_execute_data)`, or the frame of a
-/// generator that delegates to it, linked to that one); with `exc`, the
-/// exception is thrown at the suspension point first
+/// from `caller` (the resumer, `EG(current_execute_data)`, or the frame that
+/// stands for the generators that delegate to it, called from that one);
+/// with `exc`, the exception is thrown at the suspension point first
 /// (`zend_generator_throw_exception`), the array or iterator it delegated
 /// to (`values`) released then, with its frame current (a destructor's
 /// exception chained to it).
@@ -36879,7 +36880,7 @@ pub(crate) fn zend_frames_this(vm: &Vm) -> Vec<php_runtime::Obj> {
     let mut out = Vec::new();
     // SAFETY: the live frame chain.
     unsafe {
-        let mut ex = shown_frame(vm.current_execute_data, ptr::null_mut());
+        let mut ex = shown_frame(vm.current_execute_data);
         while !ex.is_null() {
             if let Some(t) = frame_this(ex) {
                 out.push(t.clone());

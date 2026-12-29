@@ -1,0 +1,54 @@
+it ends
+  got   closing a
+a
+  outer is left
+  closed a
+bool(true)
+bool(false)
+int(20)
+it yields again, and what the main program holds stays
+  got   closing b
+b
+  heldheldheld more 0
+  closed b
+  the fiber sees more 1
+bool(true)
+  more 2
+  outer is left
+both use foreach
+  got   fiber 1
+  closing c
+  main 1
+c
+  main more 0
+  main more 1
+  outer is left
+  closed c
+bool(true)
+it throws
+  got   closing d
+  closed d
+  outer is left
+  thrown
+bool(true)
+bool(false)
+a chain of three: the callers of the one in the middle
+  got   closing e
+  trace:137
+  {closure:{closure:main.php:134}:135}:28
+  outer:-
+  next:144
+  {closure:main.php:134}:146
+  middle
+  outer is left
+the destructor resumes it
+  got   again
+  middle
+  last
+  outer is left
+the fiber is never resumed
+  got   closing f
+f
+  more 0
+end
+  outer is left
