@@ -5,7 +5,7 @@
 //! through [`SessionHost::call_handler`].
 
 use crate::host::SessionHost;
-use crate::state::{create_default_id, throw, warn};
+use crate::state::{create_default_id, throw, warn, SessionStatus};
 use php_runtime::Owned;
 use php_runtime::{ErrorLevel, RuntimeError, Value, ZStr};
 
@@ -65,6 +65,9 @@ impl UserHandlers {
 /// `ps_call_handler()`: `None` is an `UNDEF` return value (recursion,
 /// pending exception or failed call).
 pub(crate) fn call(h: &mut dyn SessionHost, slot: Slot, args: &[Value]) -> Option<Value> {
+    if h.session().bailed_out() {
+        return None;
+    }
     if h.session().in_save_handler {
         h.session().in_save_handler = false;
         warn(
@@ -89,6 +92,7 @@ pub(crate) fn call(h: &mut dyn SessionHost, slot: Slot, args: &[Value]) -> Optio
         Err(e) => {
             // A fatal error (bailout) longjmps past the reset, so the next
             // handler call reports the recursion, as PHP does at shutdown.
+            let e = h.raised(e);
             if !matches!(e, RuntimeError::Fatal(_)) {
                 h.session().in_save_handler = false;
             }
@@ -132,6 +136,11 @@ fn s(b: &[u8]) -> Value {
 /// `PS_OPEN_FUNC(user)`.
 pub(crate) fn open(h: &mut dyn SessionHost, save_path: &[u8], name: &[u8]) -> bool {
     let r = call(h, Slot::Open, &[s(save_path), s(name)]);
+    if h.session().bailed_out() {
+        // `zend_catch`
+        h.session().status = SessionStatus::None;
+        return false;
+    }
     h.session().mod_user_implemented = true;
     verify_bool(h, r.as_ref())
 }

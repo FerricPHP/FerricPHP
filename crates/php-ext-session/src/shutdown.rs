@@ -4,7 +4,7 @@
 //! function registered by `session_set_save_handler($handler)`.
 
 use php_runtime::Kind;
-use php_runtime::{Obj, RuntimeError, Value, ZStr};
+use php_runtime::{RuntimeError, Value};
 use php_session::SessionHost;
 use php_vm::{Throw, Vm};
 
@@ -52,15 +52,19 @@ pub(crate) fn request_shutdown(vm: &mut Vm) {
     // output and session warnings are written unbuffered.
     php_support::output::end_all(vm);
     set_phase(Phase::Shutdown);
-    let err = with_host(vm, |h| {
-        let r = php_session::request_shutdown(h);
-        php_session::ini::deactivate(h);
-        // The next request's body is parsed before its `RINIT`, with
-        // `PG(modules_activated)` off (a VM that serves several requests:
-        // mod_php).
-        h.session().set_modules_activated(false);
-        let late = h.state().take_exception();
-        r.err().or(late)
+    // (The handlers run in a `zend_try` each: a fatal error in one ends only
+    // it.)
+    let err = vm.closing_resources(|vm| {
+        with_host(vm, |h| {
+            let r = php_session::request_shutdown(h);
+            php_session::ini::deactivate(h);
+            // The next request's body is parsed before its `RINIT`, with
+            // `PG(modules_activated)` off (a VM that serves several requests:
+            // mod_php).
+            h.session().set_modules_activated(false);
+            let late = h.state().take_exception();
+            r.err().or(late)
+        })
     });
     crate::headers::reset();
     crate::rewrite::request_shutdown(vm);
@@ -93,32 +97,6 @@ pub(crate) fn worker_request(vm: &mut Vm, phase: php_vm::ext::WorkerPhase) {
 fn report(vm: &mut Vm, e: RuntimeError) {
     let t = crate::host::to_throw(vm, e);
     if let Throw::Exception(o) = t {
-        report_uncaught(vm, &o);
+        vm.report_uncaught(&o);
     }
-}
-
-/// Prints "Fatal error: Uncaught …" for `e` (`zend_exception_error`).
-pub(crate) fn report_uncaught(vm: &mut Vm, e: &Obj) {
-    let text = match vm
-        .call_method_by_name(e, "__toString", Vec::new())
-        .map(Value::try_into_str)
-    {
-        Ok(Ok(s)) => s.to_string_lossy(),
-        _ => String::new(),
-    };
-    let file = match vm
-        .call_method_by_name(e, "getFile", Vec::new())
-        .map(Value::try_into_str)
-    {
-        Ok(Ok(s)) if !s.is_empty() => s,
-        _ => ZStr::from("Unknown"),
-    };
-    let line = match vm
-        .call_method_by_name(e, "getLine", Vec::new())
-        .map(|v| v.as_int())
-    {
-        Ok(Some(n)) => u32::try_from(n).unwrap_or(0),
-        _ => 0,
-    };
-    let _ = vm.error_at(1, &format!("Uncaught {text}\n  thrown"), &file, line);
 }

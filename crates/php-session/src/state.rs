@@ -77,6 +77,8 @@ pub struct SessionState {
     pub(crate) modules: Vec<Rc<dyn SaveModule>>,
     pub(crate) modules_activated: bool,
     pub(crate) in_rfc1867_update: bool,
+    /// A `zend_catch` block runs: `EG(current_execute_data)` is cleared.
+    pub(crate) after_bailout: bool,
 }
 
 impl Default for SessionState {
@@ -115,6 +117,7 @@ impl SessionState {
             modules: vec![files],
             modules_activated: true,
             in_rfc1867_update: false,
+            after_bailout: false,
         }
     }
 
@@ -219,9 +222,10 @@ impl SessionState {
         self.modules_activated = on;
     }
 
-    /// Records a thrown exception (the first one wins, like `EG(exception)`).
+    /// Records a thrown exception (the first one wins, like `EG(exception)`;
+    /// a fatal error ends the call whatever is pending).
     pub fn set_exception(&mut self, e: RuntimeError) {
-        if self.exception.is_none() {
+        if self.exception.is_none() || matches!(e, RuntimeError::Fatal(_)) {
             self.exception = Some(e);
         }
     }
@@ -230,6 +234,13 @@ impl SessionState {
     #[must_use]
     pub fn has_exception(&self) -> bool {
         self.exception.is_some()
+    }
+
+    /// Whether a fatal error ended the call: `zend_bailout()` left the
+    /// module's code for the closest `zend_try` ([`guarded`]), so nothing
+    /// that follows runs or changes the state.
+    pub(crate) fn bailed_out(&self) -> bool {
+        matches!(self.exception, Some(RuntimeError::Fatal(_)))
     }
 
     /// Takes the pending exception.
@@ -245,14 +256,37 @@ impl SessionState {
 /// `php_error_docref(NULL, level, msg)`; an exception thrown by the error
 /// handler becomes pending.
 pub(crate) fn warn(h: &mut dyn SessionHost, level: ErrorLevel, msg: &str) {
-    if let Err(e) = h.emit_diagnostic(level, msg) {
-        h.session().set_exception(e);
+    if h.session().bailed_out() {
+        return;
+    }
+    let r = if h.session().after_bailout {
+        h.emit_diagnostic_after_bailout(level, msg)
+    } else {
+        h.emit_diagnostic(level, msg)
+    };
+    if let Err(e) = r {
+        throw(h, e);
     }
 }
 
 /// Throws (records) an exception unless one is pending.
 pub(crate) fn throw(h: &mut dyn SessionHost, e: RuntimeError) {
+    if h.session().bailed_out() {
+        return;
+    }
+    let e = h.raised(e);
     h.session().set_exception(e);
+}
+
+/// The end of a `zend_try`: whether a fatal error ended the block, which
+/// is over then.
+fn catch_bailout(h: &mut dyn SessionHost) -> bool {
+    let bailed_out = h.session().bailed_out();
+    if bailed_out {
+        h.session().exception = None;
+        h.bailout_caught();
+    }
+    bailed_out
 }
 
 /// Returns `v`, or the pending exception.
@@ -467,6 +501,17 @@ fn normalize_session_vars(h: &mut dyn SessionHost, stored: &[(ZStr, PhpRef)]) {
     }
 }
 
+/// `php_session_cancel_decode()`.
+fn cancel_decode(h: &mut dyn SessionHost) {
+    destroy(h);
+    track_init(h);
+    warn(
+        h,
+        ErrorLevel::Warning,
+        "Failed to decode session object. Session has been destroyed",
+    );
+}
+
 /// `php_session_decode()`; on failure the session is destroyed.
 pub(crate) fn decode(h: &mut dyn SessionHost, data: &[u8]) -> bool {
     let ser = h
@@ -537,19 +582,23 @@ pub(crate) fn decode(h: &mut dyn SessionHost, data: &[u8]) -> bool {
             throw(h, e);
         }
     }
-    if !ok {
-        // php_session_cancel_decode()
-        destroy(h);
-        track_init(h);
-        let msg = "Failed to decode session object. Session has been destroyed";
-        if bailout {
-            // `_zend_bailout()` cleared `EG(current_execute_data)`.
-            if let Err(e) = h.emit_diagnostic_after_bailout(ErrorLevel::Warning, msg) {
-                h.session().set_exception(e);
-            }
-        } else {
-            warn(h, ErrorLevel::Warning, msg);
+    // `zend_catch`
+    let mut caught = catch_bailout(h);
+    if caught || !ok {
+        h.session().after_bailout = caught;
+        cancel_decode(h);
+        // Without a fatal error so far this is inside the `zend_try` too.
+        if !caught && catch_bailout(h) {
+            caught = true;
+            h.session().after_bailout = true;
+            cancel_decode(h);
         }
+        h.session().after_bailout = false;
+    }
+    if caught {
+        h.session()
+            .set_exception(RuntimeError::Fatal(String::new()));
+        return false;
     }
     ok
 }
@@ -607,6 +656,7 @@ pub(crate) fn rshutdown_globals(h: &mut dyn SessionHost) {
     h.session().http_session_vars = None;
     if module_open(h) {
         close_current(h);
+        catch_bailout(h);
     }
     let s = h.session();
     s.id = None;
@@ -630,6 +680,9 @@ pub(crate) fn destroy(h: &mut dyn SessionHost) -> bool {
     let m = h.session().module.clone();
     if let (Some(id), Some(m)) = (id, m) {
         if !mod_destroy(h, &m, id.as_bytes()) {
+            if h.session().bailed_out() {
+                return false;
+            }
             ok = false;
             if !h.session().has_exception() {
                 warn(h, ErrorLevel::Warning, "Session object destruction failed");
@@ -737,6 +790,9 @@ pub(crate) fn initialize(h: &mut dyn SessionHost) -> bool {
     match id {
         Some(id) if id.as_bytes().first().is_some_and(|&c| c != 0) => {
             if h.session().config.use_strict_mode && !mod_validate_sid(h, &m, id.as_bytes()) {
+                if h.session().bailed_out() {
+                    return false;
+                }
                 if !initialize_new_id(h, &m) {
                     return false;
                 }
@@ -773,6 +829,9 @@ pub(crate) fn initialize(h: &mut dyn SessionHost) -> bool {
         return false;
     };
     gc(h, false);
+    if h.session().bailed_out() {
+        return false;
+    }
     let lazy = h.session().config.lazy_write;
     h.session().session_vars = if lazy && !is_new_id {
         Some(val.clone())
@@ -780,6 +839,9 @@ pub(crate) fn initialize(h: &mut dyn SessionHost) -> bool {
         None
     };
     decode(h, &val);
+    if h.session().bailed_out() {
+        return false;
+    }
     let loc = h.executing_location();
     h.session().started_at = loc;
     true
@@ -1123,6 +1185,9 @@ pub(crate) fn start(h: &mut dyn SessionHost) -> bool {
         h.session().id = None;
     }
     if !initialize(h) || cache_limiter(h) == -2 {
+        if h.session().bailed_out() {
+            return false;
+        }
         let s = h.session();
         s.status = SessionStatus::None;
         s.id = None;
@@ -1135,7 +1200,9 @@ pub(crate) fn start(h: &mut dyn SessionHost) -> bool {
 pub(crate) fn flush(h: &mut dyn SessionHost, write: bool) -> bool {
     if h.session().status == SessionStatus::Active {
         save_current_state(h, write);
-        h.session().status = SessionStatus::None;
+        if !h.session().bailed_out() {
+            h.session().status = SessionStatus::None;
+        }
         return true;
     }
     false
@@ -1143,11 +1210,16 @@ pub(crate) fn flush(h: &mut dyn SessionHost, write: bool) -> bool {
 
 /// `php_session_abort()`.
 pub(crate) fn abort(h: &mut dyn SessionHost) -> bool {
+    if h.session().bailed_out() {
+        return false;
+    }
     if h.session().status == SessionStatus::Active {
         if module_open(h) {
             close_current(h);
         }
-        h.session().status = SessionStatus::None;
+        if !h.session().bailed_out() {
+            h.session().status = SessionStatus::None;
+        }
         return true;
     }
     false
@@ -1159,7 +1231,7 @@ pub(crate) fn reset(h: &mut dyn SessionHost) -> bool {
         return false;
     }
     abort(h);
-    initialize(h)
+    !h.session().bailed_out() && initialize(h)
 }
 
 /// `RINIT`: resets the request globals, resolves the module and the
@@ -1205,6 +1277,7 @@ pub(crate) fn rinit_session(h: &mut dyn SessionHost, auto_start: bool) {
 pub fn request_shutdown(h: &mut dyn SessionHost) -> RtResult<()> {
     if h.session().status == SessionStatus::Active {
         flush(h, true);
+        catch_bailout(h);
     }
     rshutdown_globals(h);
     h.session().user = UserHandlers::default();
@@ -1217,6 +1290,7 @@ pub fn request_shutdown(h: &mut dyn SessionHost) -> RtResult<()> {
 pub fn worker_request_end(h: &mut dyn SessionHost) {
     if h.session().status == SessionStatus::Active {
         flush(h, true);
+        catch_bailout(h);
     }
     rshutdown_globals(h);
     h.bind_session_global(None);

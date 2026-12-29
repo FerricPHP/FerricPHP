@@ -585,6 +585,9 @@ pub fn session_regenerate_id(h: &mut dyn SessionHost, delete_old_session: bool) 
     let id = h.session().id.clone().unwrap_or_default();
     if delete_old_session {
         if !mod_destroy(h, &m, id.as_bytes()) {
+            if h.session().bailed_out() {
+                return finish(h, false);
+            }
             mod_close(h, &m);
             h.session().status = SessionStatus::None;
             if !h.session().has_exception() {
@@ -599,11 +602,17 @@ pub fn session_regenerate_id(h: &mut dyn SessionHost, delete_old_session: bool) 
         }
     } else {
         let Some(data) = state::encode(h) else {
+            if h.session().bailed_out() {
+                return finish(h, false);
+            }
             mod_close(h, &m);
             h.session().status = SessionStatus::None;
             return finish(h, false);
         };
         if !state::write_with(h, &m, id.as_bytes(), &data) {
+            if h.session().bailed_out() {
+                return finish(h, false);
+            }
             mod_close(h, &m);
             h.session().status = SessionStatus::None;
             let (name, path) = name_and_path(h);
@@ -616,6 +625,9 @@ pub fn session_regenerate_id(h: &mut dyn SessionHost, delete_old_session: bool) 
         }
     }
     mod_close(h, &m);
+    if h.session().bailed_out() {
+        return finish(h, false);
+    }
     if h.session().status != SessionStatus::Active {
         warn(
             h,
@@ -638,6 +650,9 @@ pub fn session_regenerate_id(h: &mut dyn SessionHost, delete_old_session: bool) 
         return finish(h, false);
     }
     let Some(new_id) = mod_create_sid(h, &m) else {
+        if h.session().bailed_out() {
+            return finish(h, false);
+        }
         h.session().status = SessionStatus::None;
         if !h.session().has_exception() {
             let (name, path) = name_and_path(h);
@@ -668,6 +683,9 @@ pub fn session_regenerate_id(h: &mut dyn SessionHost, delete_old_session: bool) 
                 if let Some(id) = mod_create_sid(h, &m) {
                     h.session().id = Some(ZStr::from(id));
                 } else {
+                    if h.session().bailed_out() {
+                        return finish(h, false);
+                    }
                     mod_close(h, &m);
                     h.session().status = SessionStatus::None;
                     if !h.session().has_exception() {
@@ -686,6 +704,9 @@ pub fn session_regenerate_id(h: &mut dyn SessionHost, delete_old_session: bool) 
     }
     let cur = h.session().id.clone().unwrap_or_default();
     if state::read_with(h, &m, cur.as_bytes()).is_none() {
+        if h.session().bailed_out() {
+            return finish(h, false);
+        }
         mod_close(h, &m);
         h.session().status = SessionStatus::None;
         if !h.session().has_exception() {
@@ -938,6 +959,9 @@ pub fn session_start(h: &mut dyn SessionHost, options: Option<&ZArray>) -> RtRes
         }
     }
     state::start(h);
+    if h.session().bailed_out() {
+        return finish(h, false);
+    }
     if h.session().status != SessionStatus::Active {
         clear_session_array(h);
         return finish(h, false);

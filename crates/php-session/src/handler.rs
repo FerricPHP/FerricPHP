@@ -140,6 +140,9 @@ fn with_data<T>(
 
 /// `m->s_open(&PS(mod_data), save_path, session_name)`.
 pub fn mod_open(h: &mut dyn SessionHost, m: &ModRef, save_path: &[u8], name: &[u8]) -> bool {
+    if h.session().bailed_out() {
+        return false;
+    }
     match m {
         ModRef::User => user::open(h, save_path, name),
         ModRef::Native(module) => match module.open(h, save_path, name) {
@@ -157,6 +160,9 @@ pub fn mod_open(h: &mut dyn SessionHost, m: &ModRef, save_path: &[u8], name: &[u
 
 /// `m->s_close(&PS(mod_data))`.
 pub fn mod_close(h: &mut dyn SessionHost, m: &ModRef) -> bool {
+    if h.session().bailed_out() {
+        return false;
+    }
     match m {
         ModRef::User => user::close(h),
         ModRef::Native(_) => match h.session().mod_data.take() {
