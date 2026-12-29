@@ -38,3 +38,9 @@ fn the_internal_pointer_stands_where_php_leaves_it() {
 fn an_array_held_alone_is_written_in_place() {
     as_php("in_place.php", "in_place.out");
 }
+
+/// The holes of a list are gone once it is a hash.
+#[test]
+fn a_list_with_holes_loses_them_when_it_becomes_a_hash() {
+    as_php("squeezed.php", "squeezed.out");
+}
