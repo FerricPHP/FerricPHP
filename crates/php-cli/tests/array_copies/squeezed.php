@@ -65,3 +65,16 @@ for ($i = 0; $i < 12; $i++) {
     echo array_rand($a), ' ';
 }
 echo "\n";
+
+// array_fill() makes a hash unless the first key is below the number of elements.
+foreach ([[0, 3], [1, 3], [2, 3], [3, 3], [2, 1], [-1, 3], [8, 9], [9, 9], [20, 21], [20, 9]] as [$from, $n]) {
+    $a = array_fill($from, $n, 1);
+    end($a);
+    next($a);
+    unset($a[$from]);
+    $a['k'] = 1;
+    $a['l'] = 1;
+    $b = array_merge(array_fill($from, $n, 1), [1, 2, 3]);
+    next($b);
+    echo "fill $from $n: ", json_encode(key($a)), ' ', key($b) === key(array_values($b)) ? 'list' : 'hash', "\n";
+}
