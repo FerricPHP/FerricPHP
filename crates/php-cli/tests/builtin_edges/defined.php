@@ -26,3 +26,7 @@ $n = 'App\Base::OPEN'; $r = &$n; show(fn() => \defined($r)); show(fn() => \defin
 show(fn() => \defined(new class { function __toString() { return 'App\Base::OPEN'; } }));
 foreach (['App\Base::OPEN', 'App\Base:::OPEN', 'App\Nope::A::B', 'App\Base::BAD', 'App\Base:OPEN', 'App\Base::NONE', 'App\Suit::Hearts'] as $n) { echo "constant $n "; show(fn() => \constant($n)); }
 if (\defined('App\Base::OPEN')) echo "plain\n"; $o = \defined('App\Base::SUM'); var_dump($o, \defined('App\Base::HALF'), \defined('App\Child::LIMIT'));
+echo "== constant() names the class as it was written\n";
+foreach (['app\base::NONE', '\app\base::NONE', 'app\base::HALF', 'App\Base::OWN', 'app\child::OWN', 'App\Base::class', 'app\base::CLASS', 'app\tool::T', 'App\Tool::NONE', 'app\suit::Spades', 'app\haslimit::LIMIT', "App\\Base::N\0E", "HERE\0x", 'App\None', '\App\None', 'app\base::LOOP'] as $n) { echo str_replace("\0", '~', $n), ' '; ob_start(); show(fn() => \constant($n)); echo str_replace("\0", '~', ob_get_clean()); }
+class Asks extends Base { const LAST = 1; static function all() { foreach (['self::NONE', 'SELF::OPEN', 'self::OWN', 'parent::OWN', 'Parent::NONE', 'static::NONE', 'STATIC::HALF', 'static::LAST', 'parent::class', '\self::HALF'] as $n) { echo $n, ' '; show(fn() => \constant($n)); } } }
+Asks::all();
