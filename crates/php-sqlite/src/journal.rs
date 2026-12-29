@@ -12,7 +12,6 @@
 use crate::disk::number;
 use crate::ffi::sibling;
 use crate::files::{read_some, remove, set_len, sync_directory, sync_file, write_at};
-use std::borrow::Cow;
 use std::fs::{File, Metadata};
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -49,7 +48,9 @@ pub(crate) struct Safety {
 /// The pages of a transaction, by number.
 pub(crate) trait Pages {
     fn numbers(&self) -> Vec<u32>;
-    fn image(&self, number: u32) -> io::Result<Vec<u8>>;
+    /// Adds the page to the end of `to`. When that fails, part of it may be
+    /// there.
+    fn add_image(&self, number: u32, to: &mut Vec<u8>) -> io::Result<()>;
 
     /// The page as the database file has it, where that is known: it was read
     /// since the file was locked.
@@ -77,8 +78,15 @@ fn offset(number: u32, page: usize) -> u64 {
 /// As much of the page `number` as the file has, and zeros.
 fn read_page(file: &File, number: u32, page: usize) -> io::Result<Vec<u8>> {
     let mut image = vec![0; page];
-    read_some(file, offset(number, page), &mut image)?;
+    read_page_to(file, number, &mut image)?;
     Ok(image)
+}
+
+/// [`read_page`] into `image`, whatever that has.
+fn read_page_to(file: &File, number: u32, image: &mut [u8]) -> io::Result<()> {
+    let n = read_some(file, offset(number, image.len()), image)?;
+    image[n..].fill(0);
+    Ok(())
 }
 
 fn journal_of(path: &Path) -> PathBuf {
@@ -117,8 +125,11 @@ pub(crate) fn commit(
     let mut saved: Vec<u32> = numbers.iter().copied().filter(|n| *n <= old).collect();
     saved.extend((count + 1..=old).filter(|n| *n != lock_page(page)));
     let write = || {
+        let mut image = Vec::with_capacity(page);
         for n in &numbers {
-            write_at(file, offset(*n, page), &new.image(*n)?)?;
+            image.clear();
+            new.add_image(*n, &mut image)?;
+            write_at(file, offset(*n, page), &image)?;
         }
         // No page beyond that was written.
         let len = u64::from(count) * page as u64;
@@ -183,7 +194,7 @@ impl Pages for NoPages {
         Vec::new()
     }
 
-    fn image(&self, _: u32) -> io::Result<Vec<u8>> {
+    fn add_image(&self, _: u32, _: &mut Vec<u8>) -> io::Result<()> {
         Err(io::ErrorKind::NotFound.into())
     }
 }
@@ -312,16 +323,21 @@ fn write_journal(
         header.extend(word.to_be_bytes());
     }
     header.resize(SECTOR, 0);
-    let mut out = io::BufWriter::with_capacity(1 << 16, &journal);
+    let all = SECTOR + saved.len() * (page + 8);
+    let mut out = io::BufWriter::with_capacity(all.min(1 << 16), &journal);
     out.write_all(&header)?;
+    let mut read = Vec::new();
     for n in saved {
-        let image = match new.old(*n).filter(|image| image.len() == page) {
-            Some(image) => Cow::Borrowed(image),
-            None => Cow::Owned(read_page(file, *n, page)?),
+        let image = if let Some(image) = new.old(*n).filter(|image| image.len() == page) {
+            image
+        } else {
+            read.resize(page, 0);
+            read_page_to(file, *n, &mut read)?;
+            &read
         };
         out.write_all(&n.to_be_bytes())?;
-        out.write_all(&image)?;
-        out.write_all(&sum_of(nonce, &image).to_be_bytes())?;
+        out.write_all(image)?;
+        out.write_all(&sum_of(nonce, image).to_be_bytes())?;
     }
     out.flush()?;
     drop(out);
@@ -505,10 +521,13 @@ mod tests {
             self.0.iter().map(|(n, _)| *n).collect()
         }
 
-        fn image(&self, number: u32) -> io::Result<Vec<u8>> {
+        fn add_image(&self, number: u32, to: &mut Vec<u8>) -> io::Result<()> {
             let page = self.0.iter().find(|(n, _)| *n == number);
             match page {
-                Some((_, b)) if *b > 0 => Ok(vec![*b; 512]),
+                Some((_, b)) if *b > 0 => {
+                    to.extend([*b; 512]);
+                    Ok(())
+                }
                 _ => Err(io::ErrorKind::InvalidData.into()),
             }
         }

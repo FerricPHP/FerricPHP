@@ -261,6 +261,22 @@ impl Bytes {
         Ok(n)
     }
 
+    /// Adds the `len` bytes from `pos` on, all of which are there, to `to`.
+    fn add_to(&self, pos: u64, len: usize, to: &mut Vec<u8>) -> io::Result<()> {
+        let bytes = match self {
+            Bytes::Memory(bytes) => bytes,
+            Bytes::File(file, _) => {
+                let start = to.len();
+                to.resize(start + len, 0);
+                return read_all(file, pos, &mut to[start..]);
+            }
+        };
+        let pos = usize::try_from(pos).unwrap_or(usize::MAX);
+        let there = bytes.get(pos..).and_then(|bytes| bytes.get(..len));
+        to.extend_from_slice(there.ok_or(io::ErrorKind::UnexpectedEof)?);
+        Ok(())
+    }
+
     fn write(&mut self, pos: u64, from: &[u8]) -> io::Result<()> {
         let end = pos + from.len() as u64;
         if matches!(self, Bytes::Memory(_)) && end > LOG_IN_MEMORY {
@@ -268,14 +284,15 @@ impl Bytes {
         }
         match self {
             Bytes::Memory(bytes) => {
-                let (pos, end) = (
-                    usize::try_from(pos).unwrap_or(usize::MAX),
-                    usize::try_from(end).unwrap_or(usize::MAX),
-                );
-                if bytes.len() < end {
-                    bytes.resize(end, 0);
+                let pos = usize::try_from(pos).unwrap_or(usize::MAX);
+                if bytes.len() < pos {
+                    bytes.resize(pos, 0);
                 }
-                bytes[pos..end].copy_from_slice(from);
+                // Nearly always all of it is new.
+                let there = from.len().min(bytes.len() - pos);
+                let (over, new) = from.split_at(there);
+                bytes[pos..pos + there].copy_from_slice(over);
+                bytes.extend_from_slice(new);
             }
             Bytes::File(file, len) => {
                 write_at(file, pos, from)?;
@@ -305,7 +322,11 @@ impl Bytes {
 
     fn cut(&mut self, len: u64) -> io::Result<()> {
         if len == 0 {
-            *self = Bytes::default();
+            match self {
+                // It gets as long again.
+                Bytes::Memory(bytes) if bytes.capacity() as u64 <= 3 * LOG_KEPT => bytes.clear(),
+                _ => *self = Bytes::default(),
+            }
         }
         match self {
             Bytes::Memory(bytes) => bytes.truncate(usize::try_from(len).unwrap_or(usize::MAX)),
@@ -723,17 +744,14 @@ pub(crate) fn page_size(header: &[u8]) -> Option<usize> {
 }
 
 impl Transaction<'_> {
-    /// The page as the engine wrote it.
-    fn shown_image(&self, number: u32) -> io::Result<Vec<u8>> {
+    /// Adds the page as the engine wrote it to `to`.
+    fn add_shown_image(&self, number: u32, to: &mut Vec<u8>) -> io::Result<()> {
         if let Some(image) = self.own.get(&number) {
-            return Ok(image.clone());
+            to.extend_from_slice(image);
+            return Ok(());
         }
         let at = self.at.get(&number).ok_or(io::ErrorKind::NotFound)?;
-        let mut image = vec![0; self.page];
-        match self.log.read(*at, &mut image)? {
-            n if n == self.page => Ok(image),
-            _ => Err(io::ErrorKind::UnexpectedEof.into()),
-        }
+        self.log.add_to(*at, self.page, to)
     }
 }
 
@@ -745,14 +763,15 @@ impl Pages for Transaction<'_> {
         all
     }
 
-    fn image(&self, number: u32) -> io::Result<Vec<u8>> {
-        let mut image = self.shown_image(number)?;
+    fn add_image(&self, number: u32, to: &mut Vec<u8>) -> io::Result<()> {
+        let start = to.len();
+        self.add_shown_image(number, to)?;
         if self.wiped {
-            let start = if number == 1 { 100 } else { 0 };
+            let header = if number == 1 { 100 } else { 0 };
             let usable = self.page.saturating_sub(usize::from(self.reserved));
-            zero_btree_page_free(&mut image, start, usable);
+            zero_btree_page_free(&mut to[start..], header, usable);
         }
-        Ok(image)
+        Ok(())
     }
 
     fn old(&self, number: u32) -> Option<&[u8]> {
@@ -800,10 +819,11 @@ impl Pages for Whole<'_> {
         (1..).take(self.1.len() / self.0).collect()
     }
 
-    fn image(&self, number: u32) -> io::Result<Vec<u8>> {
+    fn add_image(&self, number: u32, to: &mut Vec<u8>) -> io::Result<()> {
         let mut pages = self.1.chunks_exact(self.0);
         let page = pages.nth((number - 1) as usize);
-        Ok(page.ok_or(io::ErrorKind::NotFound)?.to_vec())
+        to.extend_from_slice(page.ok_or(io::ErrorKind::NotFound)?);
+        Ok(())
     }
 }
 
@@ -1940,9 +1960,9 @@ impl FileState {
         let mut new = None;
         let mut old = None;
         if whole {
-            let mut first = vec![0; page];
+            let mut first = Vec::with_capacity(page);
             if let Some(at) = at.get(&1) {
-                known.log.read(*at, &mut first)?;
+                known.log.add_to(*at, page, &mut first)?;
             } else if let Some(new) = &known.first {
                 first.clone_from(new);
             } else {
@@ -2253,6 +2273,9 @@ impl File for LogFile {
         buffers: Vec<Arc<Buffer>>,
         c: Completion,
     ) -> tc::Result<Completion> {
+        if let [buffer] = &buffers[..] {
+            return self.pwrite(pos, Arc::clone(buffer), c);
+        }
         let bytes: Vec<&[u8]> = buffers.iter().map(|b| b.as_slice()).collect();
         let bytes = bytes.concat();
         self.0.write_log(pos, &bytes)?;

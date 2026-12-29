@@ -1041,19 +1041,22 @@ impl SharedLog {
         const AT_ONCE: usize = 1 << 20;
         let mut at = Self::frame_at(head.frames() + 1, page);
         let (big, mut sum) = (head.big(), head.sum());
-        let mut out = Vec::new();
+        let frame = FRAME_HEADER + page;
+        let mut out = Vec::with_capacity(frame * numbers.len().min(AT_ONCE.div_ceil(frame)));
         for n in numbers {
-            let image = pages.image(*n)?;
-            if image.len() != page {
+            let ends = if *n == end { count } else { 0 };
+            let start = out.len();
+            out.extend_from_slice([*n, ends].map(u32::to_be_bytes).as_flattened());
+            out.extend_from_slice(head.salt());
+            // Its checksum is that of the page too.
+            out.extend_from_slice(&[0; 8]);
+            pages.add_image(*n, &mut out)?;
+            if out.len() - start != frame {
                 return Err(bad("part of a page"));
             }
-            let ends = if *n == end { count } else { 0 };
-            let start = [n.to_be_bytes(), ends.to_be_bytes()].concat();
-            sum = log_sum(log_sum(sum, &start, big), &image, big);
-            out.extend(start);
-            out.extend(head.salt());
-            out.extend(sum.map(u32::to_be_bytes).concat());
-            out.extend(image);
+            let (header, image) = out[start..].split_at_mut(FRAME_HEADER);
+            sum = log_sum(log_sum(sum, &header[..8], big), image, big);
+            header[16..].copy_from_slice(sum.map(u32::to_be_bytes).as_flattened());
             if out.len() >= AT_ONCE {
                 write_at(&self.log, at, &out)?;
                 at += out.len() as u64;
@@ -1267,10 +1270,13 @@ mod tests {
             self.0.iter().map(|(n, _)| *n).collect()
         }
 
-        fn image(&self, number: u32) -> io::Result<Vec<u8>> {
+        fn add_image(&self, number: u32, to: &mut Vec<u8>) -> io::Result<()> {
             let page = self.0.iter().find(|(n, _)| *n == number);
             match page {
-                Some((_, b)) if *b > 0 => Ok(vec![*b; 512]),
+                Some((_, b)) if *b > 0 => {
+                    to.extend([*b; 512]);
+                    Ok(())
+                }
                 _ => Err(io::ErrorKind::InvalidData.into()),
             }
         }
