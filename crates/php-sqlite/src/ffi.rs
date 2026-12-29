@@ -8687,7 +8687,10 @@ mod tests {
             assert_eq!(run(sql), works, "{sql}");
             assert_eq!(schema(), before, "{sql}");
             assert!(!db.rules.has_installed.get(), "{sql}");
+            assert!(db.rules.made_trigger.borrow().is_none(), "{sql}");
         }
+        assert!(!run("SELECT __ferric_returned(1)"));
+        assert!(db.rules.returned.borrow().is_empty());
         let insert = db
             .prepare(b"INSERT INTO v VALUES(?, 'again')")
             .expect("prepare");

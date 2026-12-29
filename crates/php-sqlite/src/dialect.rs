@@ -815,7 +815,8 @@ impl Dialect for PhpDialect {
         if name.eq_ignore_ascii_case("__ferric_fts_bm25") && arg_count >= 3 {
             return Ok(Some(Func::Dialect("__ferric_fts_bm25".to_string())));
         }
-        if name == views::KEEP {
+        if name.eq_ignore_ascii_case(views::KEEP) && current().is_some_and(|r| r.has_installed.get())
+        {
             return Ok(Some(Func::Dialect(views::KEEP.to_string())));
         }
         let of_ours = match arg_count {

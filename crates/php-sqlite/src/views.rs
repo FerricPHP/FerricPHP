@@ -143,6 +143,7 @@ impl Drop for Scope<'_> {
 
 /// Takes out of the engine's schema what [`rewrite`] put there.
 pub(crate) fn uninstall(conn: &tc::Connection, rules: &Rules) {
+    *rules.made_trigger.borrow_mut() = None;
     if !rules.has_installed.replace(false) {
         return;
     }
