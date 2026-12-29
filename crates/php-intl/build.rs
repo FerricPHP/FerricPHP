@@ -1,28 +1,36 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+//! Lays the resource trees out as the program reads them (`writer.rs`):
+//! `<name>.strings` and `<name>.nodes` for each.
 
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 
-use flate2::write::DeflateEncoder;
-use flate2::Compression;
+#[path = "src/locdisp/layout.rs"]
+mod layout;
+#[path = "src/locdisp/writer.rs"]
+mod writer;
 
 fn main() {
     let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR");
-    for (src, dst) in [
-        ("src/locdisp/lang.txt", "lang.deflate"),
-        ("src/locdisp/region.txt", "region.deflate"),
-        ("src/locdisp/curr.txt", "curr.deflate"),
-        ("src/locdisp/num.txt", "num.deflate"),
-        ("src/icu4x/rbnf_data.txt", "rbnf_data.deflate"),
+    for (src, name) in [
+        ("src/locdisp/lang.txt", "lang"),
+        ("src/locdisp/region.txt", "region"),
+        ("src/locdisp/curr.txt", "curr"),
+        ("src/locdisp/num.txt", "num"),
+        ("src/icu4x/rbnf_data.txt", "rbnf"),
     ] {
         println!("cargo:rerun-if-changed={src}");
-        let raw = fs::read(src).unwrap_or_else(|e| panic!("read {src}: {e}"));
-        let mut enc = DeflateEncoder::new(Vec::with_capacity(raw.len() / 4), Compression::best());
-        enc.write_all(&raw).expect("deflate write");
-        let compressed = enc.finish().expect("deflate finish");
-        fs::write(Path::new(&out_dir).join(dst), compressed)
-            .unwrap_or_else(|e| panic!("write {dst}: {e}"));
+        let text = fs::read_to_string(src).unwrap_or_else(|e| panic!("read {src}: {e}"));
+        let bundles = if name == "rbnf" {
+            writer::parse_rules(&text)
+        } else {
+            writer::parse_tree(&text)
+        };
+        let (strings, nodes) = writer::write(bundles);
+        for (ext, data) in [("strings", strings.as_bytes()), ("nodes", &nodes)] {
+            let dst = Path::new(&out_dir).join(name).with_extension(ext);
+            fs::write(&dst, data).unwrap_or_else(|e| panic!("write {}: {e}", dst.display()));
+        }
     }
 }

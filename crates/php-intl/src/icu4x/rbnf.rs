@@ -17,17 +17,13 @@
 //! ships (`rbnf_data.txt`).  Lenient parsing compares exactly: ICU's
 //! collator-based matching is not ported.
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
-
 use super::decimal::{rounding_mode, shortest};
 use super::numdata::{sym, LocaleData};
 use super::numfmt::NumberFormat;
 use super::plurals::PluralRules;
 use crate::error::UErrorCode;
-
-/// The deflate-compressed rules of every ICU locale (inflated once on demand).
-const DATA_DEFLATE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/rbnf_data.deflate"));
+use crate::locdisp::resbund::{Node, Tree};
+use crate::locdisp::tree;
 
 /// `kNegativeNumberRule` and the other special base values.
 const NEGATIVE: i64 = -1;
@@ -63,53 +59,18 @@ pub enum RbnfKind {
     Rules(String),
 }
 
-/// One locale's bundle in `rbnf_data.txt`.
-#[derive(Default)]
-struct Bundle {
-    parent: Option<&'static str>,
-    alias: Option<&'static str>,
-    rules: HashMap<&'static str, String>,
-}
-
-fn bundles() -> &'static HashMap<&'static str, Bundle> {
-    static B: OnceLock<HashMap<&'static str, Bundle>> = OnceLock::new();
-    B.get_or_init(|| {
-        let mut map: HashMap<&'static str, Bundle> = HashMap::new();
-        let mut current: Option<(&'static str, &'static str)> = None;
-        let data = crate::locdisp::inflate_static(DATA_DEFLATE);
-        for line in data.lines() {
-            if let Some(s) = line.strip_prefix('|') {
-                if let Some((loc, ty)) = current {
-                    let b = map.entry(loc).or_default();
-                    b.rules.entry(ty).or_default().push_str(s);
-                }
-            } else if let Some(rest) = line.strip_prefix('@') {
-                if let Some((loc, ty)) = rest.split_once(' ') {
-                    map.entry(loc).or_default();
-                    current = Some((loc, ty));
-                }
-            } else if let Some(rest) = line.strip_prefix('^') {
-                if let Some((loc, parent)) = rest.split_once(' ') {
-                    let b = map.entry(loc).or_default();
-                    if parent != "-" {
-                        b.parent = Some(parent);
-                    }
-                }
-            } else if let Some(rest) = line.strip_prefix('=') {
-                if let Some((loc, target)) = rest.split_once(' ') {
-                    map.entry(loc).or_default().alias = Some(target);
-                }
-            }
-        }
-        map
-    })
+/// The rules of every ICU locale (`rbnf_data.txt`): of each a table of the
+/// types it has.
+pub(crate) fn rules() -> &'static Tree {
+    static T: Tree = tree!("rbnf");
+    &T
 }
 
 /// `ures_open(U_ICUDATA_RBNF, locale)` then
 /// `ures_getByKeyWithFallback("RBNFRules/<tag>")`: the bundle the rules
 /// come from and the rules.
 fn find_rules(locale: &str, tag: &str) -> Option<(String, &'static str)> {
-    let map = bundles();
+    let tree = rules();
     let base = crate::uloc::base_name(locale.as_bytes())
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
@@ -121,7 +82,7 @@ fn find_rules(locale: &str, tag: &str) -> Option<(String, &'static str)> {
             if cur.is_empty() || cur == "root" {
                 return None;
             }
-            if map.contains_key(cur.as_str()) {
+            if tree.bundle(&cur).is_some() {
                 return Some(cur);
             }
             cur = super::locale_fallback::parent_locale_id(&cur, name, true)?;
@@ -138,7 +99,7 @@ fn find_rules(locale: &str, tag: &str) -> Option<(String, &'static str)> {
         if hops > 32 {
             return None;
         }
-        let Some(b) = map.get(cur.as_str()) else {
+        let Some(b) = tree.bundle(&cur) else {
             if cur == "root" {
                 return None;
             }
@@ -146,20 +107,20 @@ fn find_rules(locale: &str, tag: &str) -> Option<(String, &'static str)> {
                 .unwrap_or_else(|| "root".to_owned());
             continue;
         };
-        if let Some(target) = b.alias {
+        if let Some(target) = b.alias() {
             target.clone_into(&mut cur);
             continue;
         }
         if valid.is_none() {
             valid = Some(cur.clone());
         }
-        if let Some(r) = b.rules.get(tag) {
-            return Some((valid.unwrap_or(cur), r.as_str()));
+        if let Some(Node::Str(r)) = b.root().item_by_key(tag) {
+            return Some((valid.unwrap_or(cur), r));
         }
         if cur == "root" {
             return None;
         }
-        cur = match b.parent {
+        cur = match b.parent() {
             Some(p) => p.to_owned(),
             None => match cur.rfind('_') {
                 Some(i) => cur[..i].to_owned(),

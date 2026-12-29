@@ -3021,7 +3021,6 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "fixed_decimal",
- "flate2",
  "icu_calendar",
  "icu_casemap",
  "icu_collator",

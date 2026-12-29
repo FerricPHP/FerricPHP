@@ -210,8 +210,8 @@ pub fn currency_symbol(id: &str, iso: &str, narrow: bool) -> String {
         }
     }
     match rb.lookup_node(&format!("Currencies/{iso}")) {
-        Some(Node::Array(items)) => match items.first() {
-            Some(Node::Str(s)) => (*s).to_owned(),
+        Some(Node::Array(items)) => match items.get(0) {
+            Some(Node::Str(s)) => s.to_owned(),
             _ => iso,
         },
         _ => iso,
@@ -229,8 +229,8 @@ fn currency_format(id: &str, iso: &str) -> Option<(&'static str, &'static str, &
     let Some(Node::Array(f)) = items.get(2) else {
         return None;
     };
-    match f.as_slice() {
-        [Node::Str(p), Node::Str(d), Node::Str(g), ..] => Some((p, d, g)),
+    match (f.get(0), f.get(1), f.get(2)) {
+        (Some(Node::Str(p)), Some(Node::Str(d)), Some(Node::Str(g))) => Some((p, d, g)),
         _ => None,
     }
 }
@@ -311,7 +311,7 @@ fn numbering_system(rb: &Opened, id: &str) -> Result<NumberingSystem, UErrorCode
         return Err(UErrorCode::UNSUPPORTED_ERROR);
     };
     let field = |k: &str| match entry.item_by_key(k) {
-        Some(Node::Str(s)) => *s,
+        Some(Node::Str(s)) => s,
         _ => "",
     };
     Ok(NumberingSystem {
@@ -353,7 +353,7 @@ impl LocaleData {
         let valid = rb
             .as_ref()
             .ok()
-            .and_then(|r| r.chain.first().copied())
+            .and_then(|r| r.chain.first().map(|b| b.name()))
             .unwrap_or("root")
             .to_owned();
         let mut symbols: Vec<String> = DEFAULT_SYMBOLS.iter().map(|&s| s.to_owned()).collect();

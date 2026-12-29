@@ -43,11 +43,6 @@ unicode-bidi = "0.3.18"
 # Locale-aware titlecasing of the relative date formatter's sentences
 # (src/sys/ureldatefmt.rs).
 icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
-# Inflates the build-time compressed display-name and RBNF tables on first use.
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-
-[build-dependencies]
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [lints]
 workspace = true
