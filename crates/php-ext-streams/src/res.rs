@@ -21,6 +21,7 @@ use php_runtime::{Resource, Value};
 use php_streams::context::{ContextRef, StreamContext};
 use php_streams::stream::Stream;
 use php_vm::ext::{Args, VmResult};
+use php_vm::vm::Throw;
 use php_vm::Vm;
 
 use crate::bridge;
@@ -571,7 +572,18 @@ pub fn filter_stream_value(id: u64) -> Value {
 /// Closes the streams whose last reference went while the request ended
 /// ([`StreamCell`]'s `Drop`).
 pub fn close_released(vm: &mut Vm) {
-    let _ = vm.run_released_destructors();
+    if let Err(Throw::Exception(e)) = vm.run_released_destructors() {
+        vm.report_uncaught(&e);
+    }
+}
+
+/// Closes `s` as `zend_close_rsrc_list()` does: nothing executes that could
+/// catch an exception a callback throws, so it is reported at once and ends
+/// this close only.
+fn close_at_end(vm: &mut Vm, mut s: Stream) {
+    if let Err(Throw::Exception(e)) = bridge::run(vm, || s.close()) {
+        vm.report_uncaught(&e);
+    }
 }
 
 /// Keeps a stream without a resource of its own (opened by `include`) that
@@ -598,10 +610,10 @@ fn close_bailed(vm: &mut Vm) {
                 .map(|(i, _)| i)?;
             Some(b.swap_remove(i))
         });
-        let Some(mut s) = next else {
+        let Some(s) = next else {
             break;
         };
-        let _ = bridge::run(vm, || s.close());
+        close_at_end(vm, s);
     }
 }
 
@@ -618,17 +630,13 @@ pub fn shutdown(vm: &mut Vm) {
             // their write filters are flushed when the resource list is
             // destroyed.
             let filtered = c.get().is_some_and(|s| !s.write_filters.is_empty());
-            if filtered {
-                if let Some(mut s) = c.take() {
-                    if let Err(php_vm::vm::Throw::Exception(e)) = bridge::run(vm, || s.close()) {
-                        report_uncaught(vm, &e);
-                    }
-                }
+            if let Some(s) = filtered.then(|| c.take()).flatten() {
+                close_at_end(vm, s);
             }
             continue;
         }
-        if let Some(mut s) = c.take() {
-            let _ = bridge::run(vm, || s.close());
+        if let Some(s) = c.take() {
+            close_at_end(vm, s);
             crate::process::reap(c.id());
         }
         c.release_context();
@@ -654,20 +662,6 @@ pub fn fclosing<R>(cell: &StreamCell, f: impl FnOnce() -> R) -> R {
     let r = f();
     cell.fclosing.set(was);
     r
-}
-
-/// An exception escaping a filter callback while the resource list is
-/// destroyed: "Fatal error: Uncaught ..." (`zend_exception_error`).
-fn report_uncaught(vm: &mut Vm, e: &php_runtime::Obj) {
-    let text = match vm
-        .call_method_by_name(e, "__toString", Vec::new())
-        .as_ref()
-        .map(Value::kind)
-    {
-        Ok(Kind::Str(s)) => s.to_string_lossy(),
-        _ => return,
-    };
-    let _ = vm.raise(1, &format!("Uncaught {text}\n  thrown"));
 }
 
 /// `get_resources()`: the resources of `EG(regular_list)`, by number,

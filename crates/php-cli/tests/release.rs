@@ -586,3 +586,56 @@ exit replaced: never a end-1 caught a
 end"
     );
 }
+
+/// An exception from `stream_close()` when the request ends is reported and
+/// gives status 255; the streams opened before are still closed
+/// (`zend_close_rsrc_list()`).
+#[test]
+fn an_exception_of_stream_close_at_the_end_is_reported() {
+    const CODE: &str = r#"<?php
+class U {
+    public $context; private $name;
+    function stream_open($path) { $this->name = substr($path, 5); return true; }
+    function stream_write($s) { return strlen($s); }
+    function stream_flush() { echo "flush $this->name\n"; return true; }
+    function stream_close() { echo "close $this->name\n"; if ($this->name[0] === 'b') { throw new Exception($this->name); } }
+}
+stream_wrapper_register('us', 'U');
+$a = fopen('us://1', 'w'); fwrite($a, 'x');
+$b = fopen('us://bad2', 'w'); fwrite($b, 'x');
+$c = fopen('us://3', 'w'); fwrite($c, 'x');
+$d = fopen('us://bad4', 'w');
+$e = fopen('us://5', 'w');
+echo "end\n";
+"#;
+    let out = php_script("end.php", CODE, &[]);
+    assert_eq!(out.status.code(), Some(255));
+    let text =
+        String::from_utf8_lossy(&out.stdout).replace(temp("end.php").to_str().unwrap(), "SCRIPT");
+    assert_eq!(
+        text,
+        "\
+end
+close 5
+close bad4
+
+Fatal error: Uncaught Exception: bad4 in SCRIPT:7
+Stack trace:
+#0 [internal function]: U->stream_close()
+#1 {main}
+  thrown in SCRIPT on line 7
+flush 3
+close 3
+flush bad2
+close bad2
+
+Fatal error: Uncaught Exception: bad2 in SCRIPT:7
+Stack trace:
+#0 [internal function]: U->stream_close()
+#1 {main}
+  thrown in SCRIPT on line 7
+flush 1
+close 1
+"
+    );
+}
