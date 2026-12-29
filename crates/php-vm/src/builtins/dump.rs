@@ -505,9 +505,10 @@ fn in_word_holders(vm: &Vm) -> HashMap<(usize, usize), usize> {
     let mut seen = HashSet::new();
     let starts =
         std::iter::once(vm.current_execute_data).chain(vm.zend_bridges.iter().map(|b| b.1));
-    for mut ex in starts {
+    for ex in starts {
         // SAFETY: the chains of live frames on C's ops.
         unsafe {
+            let mut ex = crate::zend_execute::shown_frame(ex);
             while !ex.is_null() && seen.insert(ex as usize) {
                 if crate::zend_execute::is_user_code((*ex).func) {
                     let oa: &crate::zend_execute::OpArray = &*(*ex).func.cast();

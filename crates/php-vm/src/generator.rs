@@ -98,9 +98,9 @@ pub struct GenData {
     forced_close: bool,
     /// Exception to throw at the suspension point on the next resume.
     pending_exc: Option<Obj>,
-    /// The generator it delegates to is running for it
+    /// Delegated generators currently being resumed on behalf of this one
     /// ([`Vm::gen_enter`]).
-    resuming: bool,
+    resuming: Vec<ObjWeak>,
     /// The function it runs (`generator->func`): the request's, or the copy
     /// of [`Self::closure`].
     func: *const crate::zend_execute::OpArray,
@@ -357,15 +357,33 @@ fn keep_root(g: &Obj, root: &Obj) {
 /// the other held has suspended a fiber.)
 fn on_running_path(g: &Obj) -> bool {
     let mut todo = vec![g.clone()];
-    while let Some(g) = todo.pop() {
-        if with(&g, |d| {
-            d.state == GenState::Running || d.resuming && d.parent.is_some()
+    while let Some(cur) = todo.pop() {
+        let (is_running, has_resuming) = with(&cur, |d| {
+            (
+                d.state == GenState::Running,
+                !d.resuming.is_empty() && d.parent.is_some(),
+            )
         })
-        .unwrap_or(false)
-        {
+        .unwrap_or((false, false));
+        if is_running {
             return true;
         }
-        todo.extend(children_of(&g));
+        if has_resuming {
+            let targets: Vec<Obj> = with(&cur, |d| {
+                d.resuming.iter().filter_map(ObjWeak::upgrade).collect()
+            })
+            .unwrap_or_default();
+            if !targets.is_empty() {
+                let mut p = parent_of(&cur);
+                while let Some(anc) = p {
+                    if targets.iter().any(|t| Obj::ptr_eq(t, &anc)) {
+                        return true;
+                    }
+                    p = parent_of(&anc);
+                }
+            }
+        }
+        todo.extend(children_of(&cur));
     }
     false
 }
@@ -434,7 +452,7 @@ pub(crate) fn close_on_release(g: &Obj) -> bool {
     let simple = with(g, |d| {
         d.state != GenState::Running
             && d.zf.is_none()
-            && !d.resuming
+            && d.resuming.is_empty()
             && d.parent.is_none()
             && d.children.is_empty()
     })
@@ -611,7 +629,7 @@ impl Vm {
             at_first_yield: false,
             forced_close: false,
             pending_exc: None,
-            resuming: false,
+            resuming: Vec::new(),
             func: std::ptr::from_ref(oa),
             closure: None,
             zf: Some(zf),
@@ -866,7 +884,7 @@ impl Vm {
                 0,
             )
         });
-        self.gen_leave(g, caller);
+        self.gen_leave(g, new_root, caller);
         r
     }
 
@@ -1150,7 +1168,7 @@ impl Vm {
             let r = self.holding(&[gen, delegator], |vm| {
                 vm.with_zend_gen_current(gen, caller, |vm| vm.gen_next_delegated(gen))
             });
-            self.gen_leave(orig, caller);
+            self.gen_leave(orig, gen, caller);
             with(gen, |d| {
                 if d.state == GenState::Running {
                     d.state = GenState::Suspended;
@@ -1170,7 +1188,7 @@ impl Vm {
         }
         let caller = self.gen_enter(orig, gen, &mut fake);
         let r = self.holding(&[gen, delegator], |vm| vm.gen_run(gen, caller));
-        self.gen_leave(orig, caller);
+        self.gen_leave(orig, gen, caller);
         Ok(Some(r))
     }
 
@@ -1185,14 +1203,25 @@ impl Vm {
         if Obj::ptr_eq(orig, gen) {
             return resumer;
         }
-        with(orig, |d| d.resuming = true);
+        let target = gen.downgrade();
+        with(orig, |d| d.resuming.push(target));
         fake.stand_for(orig, resumer)
     }
 
     /// Ends the run [`Vm::gen_enter`] gave `caller` for.
-    fn gen_leave(&mut self, orig: &Obj, caller: *mut ExecuteData) {
+    fn gen_leave(&mut self, orig: &Obj, gen: &Obj, caller: *mut ExecuteData) {
         if caller != self.current_execute_data {
-            with(orig, |d| d.resuming = false);
+            with(orig, |d| {
+                if let Some(pos) = d
+                    .resuming
+                    .iter()
+                    .rposition(|w| w.upgrade().is_some_and(|o| Obj::ptr_eq(&o, gen)))
+                {
+                    d.resuming.swap_remove(pos);
+                } else {
+                    d.resuming.retain(|w| w.upgrade().is_some());
+                }
+            });
         }
     }
 
@@ -1348,9 +1377,17 @@ impl Vm {
             // ([`Vm::gen_enter`].)
             let mut fake = Placeholder::new();
             let caller = fake.stand_for(g, self.current_execute_data);
-            (*l).resuming = true;
+            (*l).resuming.push(root.downgrade());
             let r = self.holding(&[&root], |vm| vm.gen_continue(d, caller));
-            (*l).resuming = false;
+            if let Some(pos) = (*l)
+                .resuming
+                .iter()
+                .rposition(|w| w.upgrade().is_some_and(|o| Obj::ptr_eq(&o, &root)))
+            {
+                (*l).resuming.swap_remove(pos);
+            } else {
+                (*l).resuming.retain(|w| w.upgrade().is_some());
+            }
             if (*d).state == GenState::Yielded && r.is_ok() && (*l).parent.is_some() {
                 return Ok(Stepped::Item(d));
             }

@@ -338,6 +338,19 @@ impl Vm {
         thrown.map_or(Ok(()), Err)
     }
 
+    /// A destructor threw after the frames of execution were already left:
+    /// report it via the uncaught-exception handler and disable destructors if
+    /// it exits or bails out.
+    #[cold]
+    #[inline(never)]
+    fn destructor_threw_without_frame(&mut self, new: php_runtime::Obj) -> VmResult<()> {
+        if let Err(t) = self.uncaught_exception(new) {
+            object::set_destructors_enabled(false);
+            return Err(t);
+        }
+        Ok(())
+    }
+
     /// [`Vm::run_pending_destructors`] of what a call that gave `r`
     /// released: with its throw in flight, if there is one. (After a fatal
     /// error nothing runs: `zend_bailout()`.)

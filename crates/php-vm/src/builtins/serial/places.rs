@@ -11,7 +11,7 @@
 
 use super::{Dtor, UnserData};
 use crate::object;
-use php_runtime::{ArrayKey, HashTable, KindMut, ObjWeak, PhpRef, Slot, Value};
+use php_runtime::{ArrayKey, HashTable, Kind, KindMut, ObjWeak, PhpRef, Slot, Value, ZArray};
 
 #[derive(Clone, PartialEq)]
 pub(super) enum Spot {
@@ -82,6 +82,64 @@ fn reach(
     }
 }
 
+/// Reads the counted [`ZArray`] stored at `at` using only shared borrows,
+/// releasing every ancestor borrow before returning so the caller never holds
+/// two aliasing `&mut HashTable` references on the stack at once.
+fn find_counted_array(
+    holders: &[Holder],
+    roots: &[Value],
+    dtors: &[Dtor],
+    at: &Spot,
+) -> Option<ZArray> {
+    fn from_value(v: &Value) -> Option<ZArray> {
+        match v.kind() {
+            Kind::Array(a) if !a.is_uncounted() => Some(a.clone()),
+            Kind::Reference(r) => r.try_borrow().and_then(|inner| from_value(&inner)),
+            _ => None,
+        }
+    }
+
+    match at {
+        Spot::Root(i) => roots.get(*i).and_then(from_value),
+        Spot::Kept(i) => match dtors.get(*i) {
+            Some(Dtor::Keep(v) | Dtor::Unserialize(_, v)) => from_value(v),
+            _ => None,
+        },
+        Spot::Element(n, key) => {
+            let Holder::Array(parent_at) = holders.get(*n)? else {
+                return None;
+            };
+            let parent = find_counted_array(holders, roots, dtors, parent_at)?;
+            parent.get(key).and_then(from_value)
+        }
+        Spot::Declared(n, slot) => {
+            let Holder::Object(o) = holders.get(*n)? else {
+                return None;
+            };
+            let o = o.upgrade()?;
+            let res = object::data(&o)
+                .slots
+                .borrow()
+                .get(*slot)
+                .and_then(from_value);
+            res
+        }
+        Spot::Dynamic(n, key) => {
+            let Holder::Object(o) = holders.get(*n)? else {
+                return None;
+            };
+            let o = o.upgrade()?;
+            let res = object::data(&o)
+                .dynamic
+                .borrow()
+                .as_ref()
+                .and_then(|t| t.get(key))
+                .and_then(from_value);
+            res
+        }
+    }
+}
+
 /// Calls `f` with the table of array number `n`.
 fn reach_table(
     holders: &[Holder],
@@ -90,28 +148,33 @@ fn reach_table(
     n: usize,
     f: &mut dyn FnMut(&mut HashTable),
 ) {
-    if let Some(Holder::Array(at)) = holders.get(n) {
-        reach(holders, roots, dtors, at, &mut |v| in_table(v, f));
-    }
-}
-
-fn in_table(v: &mut Slot, f: &mut dyn FnMut(&mut HashTable)) {
-    if let Some(r) = v.as_php_ref() {
-        let mut inner = r.replace(Value::Null);
-        in_table(Slot::from_mut(&mut inner), f);
-        r.set(inner);
+    let Some(Holder::Array(at)) = holders.get(n) else {
         return;
-    }
-    if let KindMut::Array(mut a) = v.kind_mut() {
+    };
+    if let Some(mut a) = find_counted_array(holders, roots, dtors, at) {
         // The table itself, whoever else holds the array by now, as through
         // php-src's pointers: the object a `Serializable::unserialize()`
         // filled shares its elements with an `R:` read later.
-        // SAFETY: `f` reads or writes one element and runs no user code;
-        // nothing on the way here borrows from a table.
+        // SAFETY: `find_counted_array` released all ancestor borrows before
+        // returning; `f` reads or writes one leaf slot/element and never
+        // recurses into `reach_table` or runs user code.
         if let Some(t) = unsafe { a.table_mut_shared() } {
             f(t);
             return;
         }
+    }
+    // Uncounted (empty/immutable) array: materialize a unique mutable table in place.
+    reach(holders, roots, dtors, at, &mut |v| in_table_cow(v, f));
+}
+
+fn in_table_cow(v: &mut Slot, f: &mut dyn FnMut(&mut HashTable)) {
+    if let Some(r) = v.as_php_ref() {
+        let mut inner = r.replace(Value::Null);
+        in_table_cow(Slot::from_mut(&mut inner), f);
+        r.set(inner);
+        return;
+    }
+    if let KindMut::Array(mut a) = v.kind_mut() {
         f(a.make_mut());
     }
 }
