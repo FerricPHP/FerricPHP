@@ -264,9 +264,42 @@ impl Rules {
                 .get_btree_table(NamespaceId::ROOT, &backing_name)
                 .map(|t| column_names(t.columns()))
         });
-        let meta = vtabs::VTabMeta::from_spec(&tbl, &module, &args, existing_cols)?;
+        let mut meta = vtabs::VTabMeta::from_spec(&tbl, &module, &args, existing_cols)?;
+        meta.foreign_content = vtabs::has_content_option(engine, &args)
+            && self.has_index_of_sqlite(Some(&db_name), &tbl);
         self.vtabs.borrow_mut().insert(key, meta.clone());
         Some(meta)
+    }
+
+    /// Whether the virtual table `name` has a full-text index of `SQLite`: ours
+    /// have only `<name>_content`. An ordinary table of that name with the same
+    /// columns can't be told from it.
+    pub fn has_index_of_sqlite(&self, database: Option<&str>, name: &str) -> bool {
+        const OF_FTS4: [&str; 6] = [
+            "level",
+            "idx",
+            "start_block",
+            "leaves_end_block",
+            "end_block",
+            "root",
+        ];
+        let Some(conn) = self.conn.upgrade() else {
+            return false;
+        };
+        let database = database.map(|d| self.attached_as(d).unwrap_or_else(|| d.to_string()));
+        let found = find_all(&conn, database.as_deref(), |id, _| {
+            conn.with_schema(id, |schema| {
+                let table = schema.get_table(NamespaceId::ROOT, name);
+                let is_virtual = matches!(table.as_deref(), Some(Table::Virtual(_)));
+                let has = |shadow: &str, columns: &[&str]| {
+                    schema
+                        .get_btree_table(NamespaceId::ROOT, &format!("{name}_{shadow}"))
+                        .is_some_and(|t| column_names(t.columns()) == columns)
+                };
+                is_virtual.then(|| has("segdir", &OF_FTS4) || has("data", &["id", "block"]))
+            })
+        });
+        found == Some(true)
     }
 
     pub fn mark_without_rowid(&self, table: &str) {

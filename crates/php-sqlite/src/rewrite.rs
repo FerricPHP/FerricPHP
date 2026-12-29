@@ -803,7 +803,7 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
         rules.attached.set(true);
         return Ok(());
     }
-    crate::vtabs::rewrite_vtab_stmt(stmt, rules);
+    crate::vtabs::rewrite_vtab_stmt(stmt, rules)?;
     rewrite_raw_text_exprs(stmt);
     let words = Words::of(sql.as_bytes());
     if words.collate || matches!(stmt, Stmt::AlterTable(_)) {

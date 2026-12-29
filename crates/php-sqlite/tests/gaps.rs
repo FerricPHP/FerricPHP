@@ -96,6 +96,7 @@ gaps! {
     without_rowid_unique,
     without_rowid_foreign_keys,
     full_text_search_3_4,
+    fts_of_sqlite,
     rtree,
     dbstat,
     #[ignore = "an index with a COLLATE of its own that names one of the application can't be made"]

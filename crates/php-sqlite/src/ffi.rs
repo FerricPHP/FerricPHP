@@ -3627,13 +3627,27 @@ impl Connection {
                 .map_err(|e| self.error_in(e, sql))?;
         }
         let mut res: Result<(), LimboError> = (|| {
+            let mut stmt = conn.prepare_internal(&del_sql)?;
+            if let Some(i) = NonZero::new(1) {
+                stmt.bind_at(i, tc::Value::build_text(meta.name.clone()))?;
+            }
+            // In a transaction that hasn't written yet, no nested statement
+            // begins to write: what it changes couldn't be undone. One that is
+            // prepared like this is nested as long as it lives.
+            conn.end_nested();
+            let removed = loop {
+                match step_blocking(&mut stmt) {
+                    Ok(true) => {}
+                    done => break done,
+                }
+            };
+            conn.start_nested();
+            removed?;
+            // Otherwise it stays in the log, where others don't see it.
+            self.ran(&stmt);
+            drop(stmt);
             conn.start_nested();
             let step_res = (|| {
-                let mut stmt = conn.prepare_internal(&del_sql)?;
-                if let Some(i) = NonZero::new(1) {
-                    stmt.bind_at(i, tc::Value::build_text(meta.name.clone()))?;
-                }
-                while step_blocking(&mut stmt)? {}
                 for shadow in meta.shadow_table_names() {
                     let drop_sql =
                         format!("DROP TABLE IF EXISTS {prefix}{}", compat::quoted(&shadow));
@@ -3738,7 +3752,10 @@ impl Connection {
         };
         if starts_with_keyword(sql, b"create") {
             let text = String::from_utf8_lossy(sql);
-            if let Some((db, name, module, args)) = crate::vtabs::parse_create_vtab_sql(&text) {
+            // `IF NOT EXISTS` leaves a table there that may be one of `SQLite`'s.
+            let made = crate::vtabs::parse_create_vtab_sql(&text)
+                .filter(|(db, name, ..)| !self.rules.has_index_of_sqlite(db.as_deref(), name));
+            if let Some((db, name, module, args)) = made {
                 if let Some(meta) = crate::vtabs::VTabMeta::from_spec(&name, &module, &args, None) {
                     let saved_changes = conn.changes();
                     let create_sql = meta.create_backing_sql(db.as_deref());
@@ -4996,6 +5013,12 @@ impl Connection {
             code = SQLITE_ERROR;
         }
         let sql = String::from_utf8_lossy(sql);
+        // The engine refuses a trigger that writes to any virtual table.
+        let unsafe_use = text.strip_prefix("unsafe use of virtual table \"");
+        let table = unsafe_use.and_then(|rest| rest.strip_suffix('"'));
+        if let Some(name) = table.filter(|name| self.rules.has_index_of_sqlite(None, name)) {
+            text = crate::vtabs::only_read(name);
+        }
         if let Some(own) = messages::of_sqlite(&text, &sql, self.engine().as_ref()) {
             text = own;
         }

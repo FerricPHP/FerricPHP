@@ -84,6 +84,9 @@ pub(crate) struct VTabMeta {
     pub rowid_col: String,
     /// Backing column names corresponding 1-to-1 with `columns`.
     pub backing_cols: Vec<String>,
+    /// Whether `<name>_content` is a table of the application: `SQLite` makes
+    /// none for a table with a `content` of its own.
+    pub foreign_content: bool,
 }
 
 impl VTabMeta {
@@ -145,6 +148,7 @@ impl VTabMeta {
                 backing_table,
                 rowid_col,
                 backing_cols,
+                foreign_content: false,
             });
         }
         let backing_table = format!("{table_name}_content");
@@ -178,6 +182,7 @@ impl VTabMeta {
             backing_table,
             rowid_col,
             backing_cols,
+            foreign_content: false,
         })
     }
 
@@ -212,7 +217,7 @@ impl VTabMeta {
     /// C-SQLite shadow tables, so `DROP TABLE` cleans up both).
     pub fn shadow_table_names(&self) -> Vec<String> {
         let base = &self.name;
-        match self.engine {
+        let mut names = match self.engine {
             VTabEngine::Fts3 | VTabEngine::Fts4 => vec![
                 format!("{base}_content"),
                 format!("{base}_segments"),
@@ -232,8 +237,38 @@ impl VTabMeta {
                 format!("{base}_node"),
                 format!("{base}_parent"),
             ],
+        };
+        if self.foreign_content {
+            names.retain(|name| *name != self.backing_table);
         }
+        names
     }
+}
+
+/// Whether the arguments of a module name another table for the texts, or none.
+pub(crate) fn has_content_option(module: VTabEngine, args: &[String]) -> bool {
+    let is_content = |arg: &String| {
+        split_option(arg.trim()).is_some_and(|(key, _)| key.eq_ignore_ascii_case("content"))
+    };
+    matches!(module, VTabEngine::Fts4 | VTabEngine::Fts5) && args.iter().any(is_content)
+}
+
+/// Why a full-text table that `SQLite` made isn't changed: its index is in
+/// shadow tables that only `SQLite` keeps up to date. What is written to the
+/// table without them can't be found there, and damages the index.
+pub(crate) fn only_read(name: &str) -> String {
+    format!("table {name}: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to")
+}
+
+/// The virtual table a statement changes, if it is one of these.
+fn changed(table: &QualifiedName, rules: &Rules) -> tc::Result<Option<VTabMeta>> {
+    let db = table.namespace.as_ref().map(|n| n.as_str());
+    let name = table.name.as_str();
+    let meta = rules.vtab_meta(db, name);
+    if meta.is_some() && rules.has_index_of_sqlite(db, name) {
+        return Err(tc::LimboError::ParseError(only_read(name)));
+    }
+    Ok(meta)
 }
 
 /// Parses a `CREATE VIRTUAL TABLE [IF NOT EXISTS] [db.]name USING mod[(args)]`
@@ -1109,7 +1144,7 @@ pub(crate) fn eval_fts_bm25(args: &[Value]) -> Value {
 
 /// Rewrites statements targeting FTS3/FTS4/FTS5 or R*Tree virtual tables to
 /// operate on their backing shadow B-tree tables and dialect FTS functions.
-pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) {
+pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
     match stmt {
         Stmt::Insert {
             tbl_name,
@@ -1121,9 +1156,8 @@ pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) {
             if let InsertBody::Select(sel, _) = body {
                 rewrite_select(sel, rules);
             }
-            let db = tbl_name.namespace.as_ref().map(|n| n.as_str());
-            let Some(meta) = rules.vtab_meta(db, tbl_name.name.as_str()) else {
-                return;
+            let Some(meta) = changed(tbl_name, rules)? else {
+                return Ok(());
             };
             tbl_name.name = Name::exact(meta.backing_table.clone());
             if columns.is_empty() {
@@ -1186,8 +1220,7 @@ pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) {
                     rewrite_select(&mut cte.select, rules);
                 }
             }
-            let db = u.tbl_name.namespace.as_ref().map(|n| n.as_str());
-            if let Some(meta) = rules.vtab_meta(db, u.tbl_name.name.as_str()) {
+            if let Some(meta) = changed(&u.tbl_name, rules)? {
                 let alias = u
                     .tbl_name
                     .alias
@@ -1218,8 +1251,7 @@ pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) {
                     rewrite_select(&mut cte.select, rules);
                 }
             }
-            let db = tbl_name.namespace.as_ref().map(|n| n.as_str());
-            if let Some(meta) = rules.vtab_meta(db, tbl_name.name.as_str()) {
+            if let Some(meta) = changed(tbl_name, rules)? {
                 let alias = tbl_name
                     .alias
                     .as_ref()
@@ -1232,6 +1264,9 @@ pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) {
                 }
             }
         }
+        Stmt::AlterTable(alter) => {
+            changed(&alter.name, rules)?;
+        }
         Stmt::Select(sel) => rewrite_select(sel, rules),
         Stmt::CreateTable { body, .. } => {
             if let tc::ast::CreateTableBody::AsSelect(sel) = body {
@@ -1241,6 +1276,7 @@ pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) {
         Stmt::CreateView { select, .. } => rewrite_select(select, rules),
         _ => {}
     }
+    Ok(())
 }
 
 fn remap_col_name(col: &mut Name, meta: &VTabMeta) {
