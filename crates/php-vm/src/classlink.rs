@@ -10,6 +10,7 @@ use crate::class::{
 };
 use crate::class_table::KEPT_NUMBERS;
 use crate::func::{flags, Func, Method, UserFunction};
+use crate::name_map::NameQuery;
 use crate::object;
 use crate::opcode::ClassSpec;
 use crate::vm::{Frame, FrameKind, Throw, Vm, VmResult};
@@ -219,7 +220,7 @@ impl Vm {
     ///
     /// [`ClassTable::known`]: crate::class_table::ClassTable::known
     #[inline]
-    pub(crate) fn known_class(&self, name: &ZStr) -> Option<Rc<Class>> {
+    pub(crate) fn known_class<Q: NameQuery + ?Sized>(&self, name: &Q) -> Option<Rc<Class>> {
         let c = self.classes.known(name)?;
         note_lookup(c.lc_name.as_bytes(), Some(c));
         Some(c.clone())
