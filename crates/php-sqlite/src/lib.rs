@@ -49,7 +49,6 @@ mod ffi;
 mod gate;
 pub mod host;
 mod joins;
-mod norowid;
 mod messages;
 mod panics;
 pub mod pdo;

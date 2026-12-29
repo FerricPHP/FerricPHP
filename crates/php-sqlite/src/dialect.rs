@@ -13,7 +13,7 @@
 use crate::collations;
 use crate::compat::quoted;
 use crate::ffi::{call_function, step_blocking, CollationFunction, Overloads};
-use crate::{norowid, pragmas, rawtext, rewrite, texts, views, vtabs};
+use crate::{pragmas, rawtext, rewrite, texts, views, vtabs};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -750,11 +750,6 @@ impl Dialect for PhpDialect {
             }
         }
         let mut read = rewrite::parse(sql, rules.as_deref())?;
-        if let Some(rules) = rules.as_ref().filter(|r| r.running.get()) {
-            if let Some(e) = norowid::refuses_again(sql, read.0.as_ref(), rules) {
-                return Err(e);
-            }
-        }
         if let (Some(cmd), Some(rules)) = (&mut read.0, &rules) {
             let text = sql.get(..read.1).unwrap_or(sql);
             views::rewrite(rewrite::statement(cmd), text, rules)?;
@@ -778,12 +773,10 @@ impl Dialect for PhpDialect {
 
     fn parse_table_sql(&self, sql: &str, root_page: i64) -> tc::Result<BTreeTable> {
         reject_postgres_table_sql(sql)?;
-        let mut table = match collations::table(sql, root_page, self.ident_rules())? {
-            Some(table) => table,
-            None => BTreeTable::from_stored_sql(self, sql, root_page, false)?,
-        };
-        norowid::adapt(&mut table);
-        Ok(table)
+        match collations::table(sql, root_page, self.ident_rules())? {
+            Some(table) => Ok(table),
+            None => BTreeTable::from_stored_sql(self, sql, root_page, false),
+        }
     }
 
     fn parse_table_sql_ast(&self, sql: &str) -> tc::Result<Stmt> {
