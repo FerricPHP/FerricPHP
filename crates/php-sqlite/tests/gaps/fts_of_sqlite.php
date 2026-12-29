@@ -163,6 +163,7 @@ foreach (['three', 'four', 'five'] as $t) {
     ask($own, "CREATE VIRTUAL TABLE IF NOT EXISTS $t USING FTS5(a)");
     ask($db, "DELETE FROM o.$t");
 }
+same($file);
 foreach (['r', 'i', 'small'] as $t) {
     ask($own, "INSERT INTO $t VALUES(3, 1, 2)");
     ask($own, "REPLACE INTO $t VALUES(1, 1, 2)");
@@ -172,7 +173,6 @@ foreach (['r', 'i', 'small'] as $t) {
     ask($own, "CREATE VIRTUAL TABLE IF NOT EXISTS $t USING RTREE(id, x0, x1)");
     ask($db, "DELETE FROM o.$t");
 }
-same($file);
 $own->exec('CREATE TABLE t(a); CREATE TRIGGER gone AFTER DELETE ON t BEGIN DELETE FROM r; END; INSERT INTO t VALUES(1)');
 ask($own, 'DELETE FROM t');
 $own->exec('DROP TRIGGER gone; VACUUM');

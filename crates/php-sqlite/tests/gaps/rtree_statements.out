@@ -1,0 +1,216 @@
+create virtual table r using rtree(id, x0, x1, y0, y1, +name, +n INTEGER)
+create table p(k integer primary key, a, b)
+insert into p values(1, 0, 4), (2, 3, 9), (3, 20, 21)
+insert into r values(1, 0, 5, 0, 5, 'one', 11), (2, 6, 9, 6, 9, 'two', 22)
+select id, x0, x1, y0, y1, name from r order by id
+  [1, 0.0, 5.0, 0.0, 5.0, "one"]
+  [2, 6.0, 9.0, 6.0, 9.0, "two"]
+select changes(), last_insert_rowid()
+  [2, 2]
+insert into r(x0, x1, y0, y1, name) values(0.1, 0.1, -0.1, -0.1, 'inexact')
+insert into r(id, x1, x0) values(10, 8, 7)
+insert into r(name, id, x0, x1) select 'p' || k, k + 100, a, b from p where k > 1
+insert into r default values
+select id, x0, x1, y0, y1, name from r order by id
+  [1, 0.0, 5.0, 0.0, 5.0, "one"]
+  [2, 6.0, 9.0, 6.0, 9.0, "two"]
+  [3, 0.09999998658895493, 0.10000000149011612, -0.10000000149011612, -0.09999998658895493, "inexact"]
+  [10, 7.0, 8.0, 0.0, 0.0, null]
+  [102, 3.0, 9.0, 0.0, 0.0, "p2"]
+  [103, 20.0, 21.0, 0.0, 0.0, "p3"]
+  [104, 0.0, 0.0, 0.0, 0.0, null]
+select changes(), last_insert_rowid()
+  [1, 104]
+insert into r(rowid, id, x0, x1) values(500, 40, 1, 2)
+insert into r values('41', '1.5', 'abc', x'31', null, 5, 6)
+  SQLSTATE[23000]: Integrity constraint violation: 19 rtree constraint failed: r.(x0<=x1)
+select id, x0, x1, y0, y1, name from r order by id
+  [1, 0.0, 5.0, 0.0, 5.0, "one"]
+  [2, 6.0, 9.0, 6.0, 9.0, "two"]
+  [3, 0.09999998658895493, 0.10000000149011612, -0.10000000149011612, -0.09999998658895493, "inexact"]
+  [10, 7.0, 8.0, 0.0, 0.0, null]
+  [40, 1.0, 2.0, 0.0, 0.0, null]
+  [102, 3.0, 9.0, 0.0, 0.0, "p2"]
+  [103, 20.0, 21.0, 0.0, 0.0, "p3"]
+  [104, 0.0, 0.0, 0.0, 0.0, null]
+select changes(), last_insert_rowid()
+  [0, 40]
+select id from r where x0 < 3 and x1 > 3
+  [1]
+select id from r where x0 >= 6 and y1 <= 9.0
+  [2]
+  [10]
+  [103]
+select id from r where id = 2
+  [2]
+select id from r where id in (1, 2, 3, 77) and x0 >= 0
+  [1]
+  [2]
+  [3]
+select id from r where x0 between 6 and 8
+  [2]
+  [10]
+select id from r where x0 = 6
+  [2]
+select id from r where x0 > 'text'
+select count(*) from r where x0 < 'text'
+  [8]
+select id from r where x0 < null
+select id from r where x0 > '5'
+  [2]
+  [10]
+  [103]
+select id from r where rowid = 10
+  [10]
+select rowid, * from r where id = 1
+  [1, 1, 0.0, 5.0, 0.0, 5.0, "one", 11]
+select id from r where name = 'two'
+  [2]
+select id from r where n > 11
+  [2]
+select id, x0 from r order by x0 desc, id limit 3
+  [103, 20.0]
+  [10, 7.0]
+  [2, 6.0]
+select count(*), max(x1), min(y0) from r
+  [8, 21.0, -0.10000000149011612]
+select p.k, r.id from p, r where r.x0 >= p.a and r.x1 <= p.b order by 1, 2
+  [1, 3]
+  [1, 40]
+  [1, 104]
+  [2, 2]
+  [2, 10]
+  [2, 102]
+  [3, 103]
+select p.k, r.id from p left join r on r.id = p.k order by 1
+  [1, 1]
+  [2, 2]
+  [3, 3]
+select a.id, b.id from r a join r b on a.x0 < b.x1 and b.x0 < a.x1 and a.id < b.id order by 1, 2
+  [1, 3]
+  [1, 40]
+  [1, 102]
+  [2, 10]
+  [2, 102]
+  [10, 102]
+select id from r where id in (select k from p) order by id
+  [1]
+  [2]
+  [3]
+select k from p where exists (select 1 from r where r.id = p.k)
+  [1]
+  [2]
+  [3]
+with near as (select id, x0 from r where x0 < 7) select count(*), max(x0) from near
+  [6, 6.0]
+select id from r where x0 > 15 union select k from p order by 1
+  [1]
+  [2]
+  [3]
+  [103]
+update r set name = 'ONE' where id = 1
+update r set x0 = x0 + 1, x1 = x1 + 1 where x0 < 7
+select id, x0, x1, y0, y1, name from r order by id
+  [1, 1.0, 6.0, 0.0, 5.0, "ONE"]
+  [2, 7.0, 10.0, 6.0, 9.0, "two"]
+  [3, 1.0999999046325684, 1.100000023841858, -0.10000000149011612, -0.09999998658895493, "inexact"]
+  [10, 7.0, 8.0, 0.0, 0.0, null]
+  [40, 2.0, 3.0, 0.0, 0.0, null]
+  [102, 4.0, 10.0, 0.0, 0.0, "p2"]
+  [103, 20.0, 21.0, 0.0, 0.0, "p3"]
+  [104, 1.0, 1.0, 0.0, 0.0, null]
+select changes(), last_insert_rowid()
+  [6, 1]
+update r set id = id + 1000 where id > 100
+update r set (y0, y1) = (1, 2) where id = 1
+update r set (y0, y1) = (select a, b from p where k = 3) where id = 2
+update r as t set x1 = t.x1 + p.b from p where p.k = t.id
+update r set y1 = (select max(b) from p) where id in (select k from p)
+with w(i) as (values(10)) update r set y1 = 50 where id in (select i from w)
+select id, x0, x1, y0, y1, name from r order by id
+  [1, 1.0, 10.0, 1.0, 21.0, "ONE"]
+  [2, 7.0, 19.0, 20.0, 21.0, "two"]
+  [3, 1.0999999046325684, 22.100000381469727, -0.10000000149011612, 21.0, "inexact"]
+  [10, 7.0, 8.0, 0.0, 50.0, null]
+  [40, 2.0, 3.0, 0.0, 0.0, null]
+  [1102, 4.0, 10.0, 0.0, 0.0, "p2"]
+  [1103, 20.0, 21.0, 0.0, 0.0, "p3"]
+  [1104, 1.0, 1.0, 0.0, 0.0, null]
+select changes(), last_insert_rowid()
+  [1, 1]
+delete from r where x0 > 20
+delete from r where id = 40
+delete from r where name is null and id in (select id from r where x1 = 0)
+select id, x0, x1, y0, y1, name from r order by id
+  [1, 1.0, 10.0, 1.0, 21.0, "ONE"]
+  [2, 7.0, 19.0, 20.0, 21.0, "two"]
+  [3, 1.0999999046325684, 22.100000381469727, -0.10000000149011612, 21.0, "inexact"]
+  [10, 7.0, 8.0, 0.0, 50.0, null]
+  [1102, 4.0, 10.0, 0.0, 0.0, "p2"]
+  [1103, 20.0, 21.0, 0.0, 0.0, "p3"]
+  [1104, 1.0, 1.0, 0.0, 0.0, null]
+select changes(), last_insert_rowid()
+  [0, 1]
+delete from r
+select id, x0, x1, y0, y1, name from r order by id
+select changes(), last_insert_rowid()
+  [7, 1]
+[true,1,"1"]
+[true,1,"2"]
+[true,1,"3"]
+[[1,"row 1"],[2,"row 2"],[3,"row 3"]]
+[[2,"row 2"]]
+[[3,"row 3"]]
+[]
+[true,1]
+1
+0
+select * from r
+  [3, 3.0, 4.25, -3.0, 3.0, "row 3", "3"]
+  [2, 2.0, 3.25, -2.0, 2.5, "new", "2"]
+insert into r values(null, 1, 2, 3, 4, 'a', 'b') returning id, rowid, x0, name || '!', *
+  [null, -1, 1.0, "a!", null, 1.0, 2.0, 3.0, 4.0, "a", "b"]
+select typeof(id), typeof(x0), typeof(name), typeof(n) from r
+  ["integer", "real", "text", "text"]
+  ["integer", "real", "text", "text"]
+  ["integer", "real", "text", "text"]
+pragma table_info(r)
+  [0, "id", "INT", 0, null, 0]
+  [1, "x0", "REAL", 0, null, 0]
+  [2, "x1", "REAL", 0, null, 0]
+  [3, "y0", "REAL", 0, null, 0]
+  [4, "y1", "REAL", 0, null, 0]
+  [5, "name", "", 0, null, 0]
+  [6, "n", "", 0, null, 0]
+pragma table_xinfo(r)
+  [0, "id", "INT", 0, null, 0, 0]
+  [1, "x0", "REAL", 0, null, 0, 0]
+  [2, "x1", "REAL", 0, null, 0, 0]
+  [3, "y0", "REAL", 0, null, 0, 0]
+  [4, "y1", "REAL", 0, null, 0, 0]
+  [5, "name", "", 0, null, 0, 0]
+  [6, "n", "", 0, null, 0, 0]
+create virtual table i using rtree_i32(id, x0, x1)
+insert into i values(1, 1, 2), (2, -2147483648, 2147483647), (3, 1.9, 2.9), (4, 2147483648, 2147483649)
+select * from i
+  [1, 1, 2]
+  [2, -2147483648, 2147483647]
+  [3, 1, 2]
+  [4, -2147483648, -2147483647]
+select id, typeof(x0) from i where x0 >= 1
+  [1, "integer"]
+  [3, "integer"]
+select id from i where x0 > 0.5 and x1 < 2.5
+  [1]
+  [3]
+create view v as select id, x1 - x0 as w from r
+select * from v
+  [3, 1.25]
+  [2, 1.25]
+  [4, 1.0]
+create table c as select * from i
+select * from c
+  [1, 1, 2]
+  [2, -2147483648, 2147483647]
+  [3, 1, 2]
+  [4, -2147483648, -2147483647]

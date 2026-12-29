@@ -1,0 +1,36 @@
+alter table r rename to s
+select * from s
+  [1, 1.0, 2.0, "a"]
+select * from r
+  SQLSTATE[HY000]: General error: 1 no such table: r
+insert into s values(2, 2, 3, 'b')
+select name, tbl_name, sql from sqlite_schema
+  ["s", "s", "CREATE VIRTUAL TABLE \"s\" using rtree(id, x0, x1, +a)"]
+  ["s_rowid", "s_rowid", "CREATE TABLE \"s_rowid\"(rowid INTEGER PRIMARY KEY,nodeno,a0)"]
+  ["s_node", "s_node", "CREATE TABLE \"s_node\"(nodeno INTEGER PRIMARY KEY,data)"]
+  ["s_parent", "s_parent", "CREATE TABLE \"s_parent\"(nodeno INTEGER PRIMARY KEY,parentnode)"]
+select rtreecheck('s')
+  ["ok"]
+create table t(a)
+alter table s rename to t
+  SQLSTATE[HY000]: General error: 1 there is already another table or index with this name: t
+alter table s rename to [a b]
+select * from [a b]
+  [1, 1.0, 2.0, "a"]
+  [2, 2.0, 3.0, "b"]
+select name, sql from sqlite_schema
+  ["a b", "CREATE VIRTUAL TABLE \"a b\" using rtree(id, x0, x1, +a)"]
+  ["a b_rowid", "CREATE TABLE \"a b_rowid\"(rowid INTEGER PRIMARY KEY,nodeno,a0)"]
+  ["a b_node", "CREATE TABLE \"a b_node\"(nodeno INTEGER PRIMARY KEY,data)"]
+  ["a b_parent", "CREATE TABLE \"a b_parent\"(nodeno INTEGER PRIMARY KEY,parentnode)"]
+  ["t", "CREATE TABLE t(a)"]
+alter table t rename to u
+alter table [a b] add column c
+  SQLSTATE[HY000]: General error: 1 virtual tables may not be altered
+alter table [a b] rename column a to c
+  SQLSTATE[HY000]: General error: 1 cannot rename columns of virtual table "a b"
+alter table [a b] drop column a
+  SQLSTATE[HY000]: General error: 1 cannot drop column from virtual table "a b"
+select * from [a b]
+  [1, 1.0, 2.0, "a"]
+  [2, 2.0, 3.0, "b"]

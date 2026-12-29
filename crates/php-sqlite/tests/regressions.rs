@@ -129,6 +129,44 @@ echo json_encode($d->query('SELECT id, x0, x1 FROM ibox')->fetchAll(PDO::FETCH_N
     );
 }
 
+/// A table without `t_node`, as builds before it was in `SQLite`'s format
+/// made it: the rows are still in `t_rowid`.
+#[test]
+fn rtree_of_an_older_build_says_so() {
+    let out = run_php(
+        r#"<?php
+$f = $argv[1] . '/old.db';
+$d = new PDO("sqlite:$f");
+$d->exec('CREATE VIRTUAL TABLE r USING rtree(id, x0, x1)');
+$d->exec('DROP TABLE r_node');
+$d->exec('DROP TABLE r_parent');
+$d->exec('DROP TABLE r_rowid');
+$d->exec('CREATE TABLE r_rowid("id" INTEGER PRIMARY KEY, "x0" REAL, "x1" REAL)');
+$d->exec('INSERT INTO r_rowid VALUES(1, 2, 3)');
+$d = null;
+$before = md5_file($f);
+$d = new PDO("sqlite:$f");
+foreach (['SELECT * FROM r', 'INSERT INTO r VALUES(4, 5, 6)', 'DELETE FROM r', 'SELECT * FROM r_rowid'] as $q) {
+    try {
+        echo json_encode($d->query($q)->fetchAll(PDO::FETCH_NUM)), "\n";
+    } catch (PDOException $e) {
+        echo $e->getMessage(), "\n";
+    }
+}
+var_dump(md5_file($f) === $before);
+$d->exec('DROP TABLE r');
+echo json_encode($d->query('SELECT name FROM sqlite_schema')->fetchAll(PDO::FETCH_NUM)), "\n";
+"#,
+        "rtree_older_build",
+    );
+    let error = "SQLSTATE[HY000]: General error: 1 rtree table r was made by an older build: \
+                 read it from r_rowid, then drop and create it again\n";
+    assert_eq!(
+        out,
+        format!("{error}{error}{error}[[1,2,3]]\nbool(true)\n[]\n")
+    );
+}
+
 #[test]
 fn rawtext_disk_roundtrip_strict_and_collation() {
     let out = run_php(

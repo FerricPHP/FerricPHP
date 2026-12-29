@@ -57,6 +57,8 @@ mod pragmas;
 mod rawtext;
 mod reading;
 mod rewrite;
+mod rtree;
+mod rtree_sql;
 mod sorter;
 pub mod sqlite3;
 mod texts;

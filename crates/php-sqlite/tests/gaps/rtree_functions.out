@@ -1,0 +1,61 @@
+create virtual table r using rtree(id, x0, x1, y0, y1)
+insert into r values(1, 1.5, 2.25, -3, 1000000), (2, 0.1, 1e10, 123456, 1234567)
+select rtreenode(2, data) from r_node
+  ["{1 1.5 2.25 -3 1e+06} {2 0.1 1e+10 123456 1.23457e+06}"]
+select rtreenode(1, data) from r_node
+  ["{1 1.5 2.25} {-4593671618685557760 0 2.8026e-45}"]
+select rtreenode(9, data) from r_node
+  [null]
+select rtreenode(2, 'text')
+  [null]
+select rtreenode(2, x'00')
+  [null]
+select rtreedepth(data) from r_node
+  [0]
+select rtreedepth('text')
+  SQLSTATE[HY000]: General error: 1 Invalid argument to rtreedepth()
+select rtreedepth(x'0003')
+  [3]
+select rtreecheck('r')
+  ["ok"]
+select rtreecheck('main', 'r')
+  ["ok"]
+select rtreecheck('none')
+  SQLSTATE[HY000]: General error: 1 SQL logic error
+select rtreecheck('sqlite_schema')
+  SQLSTATE[HY000]: General error: 1 SQL logic error
+select rtreecheck()
+  SQLSTATE[HY000]: General error: 1 wrong number of arguments to function rtreecheck()
+select rtreecheck('a', 'b', 'c')
+  SQLSTATE[HY000]: General error: 1 wrong number of arguments to function rtreecheck()
+pragma integrity_check
+  ["ok"]
+pragma quick_check
+  ["ok"]
+pragma integrity_check(r)
+  ["ok"]
+select rtreecheck('r')
+  ["ok"]
+delete from r_rowid where rowid = 20
+update r_rowid set nodeno = 99 where rowid = 21
+delete from r_parent where nodeno = 3
+select rtreecheck('r')
+  ["Mapping (3 -> 1) missing from %_parent table\nMapping (20 -> 3) missing from %_rowid table\nFound (21 -> 99) in %_rowid table, expected (21 -> 3)\nWrong number of entries in %_rowid table - expected 193, actual 192\nWrong number of entries in %_parent table - expected 10, actual 9"]
+pragma integrity_check
+  ["In RTree main.r:\nMapping (3 -> 1) missing from %_parent table\nMapping (20 -> 3) missing from %_rowid table\nFound (21 -> 99) in %_rowid table, expected (21 -> 3)\nWrong number of entries in %_rowid table - expected 193, actual 192\nWrong number of entries in %_parent table - expected 10, actual 9"]
+pragma integrity_check(2)
+  ["In RTree main.r:\nMapping (3 -> 1) missing from %_parent table\nMapping (20 -> 3) missing from %_rowid table\nFound (21 -> 99) in %_rowid table, expected (21 -> 3)\nWrong number of entries in %_rowid table - expected 193, actual 192\nWrong number of entries in %_parent table - expected 10, actual 9"]
+pragma quick_check
+  ["In RTree main.r:\nMapping (3 -> 1) missing from %_parent table\nMapping (20 -> 3) missing from %_rowid table\nFound (21 -> 99) in %_rowid table, expected (21 -> 3)\nWrong number of entries in %_rowid table - expected 193, actual 192\nWrong number of entries in %_parent table - expected 10, actual 9"]
+delete from r_node where nodeno = 3
+select rtreecheck('r')
+  ["Mapping (3 -> 1) missing from %_parent table\nNode 3 missing from database\nWrong number of entries in %_rowid table - expected 153, actual 192\nWrong number of entries in %_parent table - expected 10, actual 9"]
+select count(*) from r
+  SQLSTATE[HY000]: General error: 11 database disk image is malformed
+update r_node set data = x'0001' where nodeno = 1
+select rtreecheck('r')
+  ["Node 1 is too small (2 bytes)\nWrong number of entries in %_rowid table - expected 0, actual 192\nWrong number of entries in %_parent table - expected 0, actual 9"]
+select count(*) from r
+  SQLSTATE[HY000]: General error: 11 database disk image is malformed
+insert into r values(1000, 1, 1, 1, 1)
+  SQLSTATE[HY000]: General error: 11 database disk image is malformed

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use turso_core as tc;
 use turso_core::ast::{
     As, Expr, FromClause, FunctionTail, InsertBody, JoinedSelectTable, LikeOperator, Literal, Name,
-    OneSelect, QualifiedName, ResultColumn, Select, SelectTable, Stmt, Type, UnaryOperator,
+    OneSelect, QualifiedName, ResultColumn, Select, SelectTable, Stmt, UnaryOperator,
 };
 use turso_core::Value;
 
@@ -19,7 +19,6 @@ pub(crate) enum VTabEngine {
     Fts3,
     Fts4,
     Fts5,
-    RTree { i32_coords: bool },
 }
 
 impl VTabEngine {
@@ -28,18 +27,12 @@ impl VTabEngine {
             "fts3" => Some(Self::Fts3),
             "fts4" => Some(Self::Fts4),
             "fts5" => Some(Self::Fts5),
-            "rtree" => Some(Self::RTree { i32_coords: false }),
-            "rtree_i32" => Some(Self::RTree { i32_coords: true }),
             _ => None,
         }
     }
 
     pub fn is_fts(self) -> bool {
         matches!(self, Self::Fts3 | Self::Fts4 | Self::Fts5)
-    }
-
-    pub fn is_rtree(self) -> bool {
-        matches!(self, Self::RTree { .. })
     }
 }
 
@@ -136,21 +129,6 @@ impl VTabMeta {
         if engine.is_fts() && columns.is_empty() {
             columns.push("content".to_string());
         }
-        if engine.is_rtree() {
-            let backing_table = format!("{table_name}_rowid");
-            let rowid_col = columns.first().cloned().unwrap_or_else(|| "id".to_string());
-            let backing_cols = existing_backing_cols.unwrap_or_else(|| columns.clone());
-            return Some(Self {
-                name: table_name.to_string(),
-                engine,
-                tokenizer,
-                columns,
-                backing_table,
-                rowid_col,
-                backing_cols,
-                foreign_content: false,
-            });
-        }
         let backing_table = format!("{table_name}_content");
         let default_rowid = match engine {
             VTabEngine::Fts5 => "id".to_string(),
@@ -198,18 +176,6 @@ impl VTabMeta {
                 }
                 format!("CREATE TABLE IF NOT EXISTS {prefix}{tbl}({})", cols.join(", "))
             }
-            VTabEngine::RTree { i32_coords } => {
-                let coord_ty = if i32_coords { "INTEGER" } else { "REAL" };
-                let mut cols = Vec::with_capacity(self.backing_cols.len());
-                for (i, bc) in self.backing_cols.iter().enumerate() {
-                    if i == 0 {
-                        cols.push(format!("{} INTEGER PRIMARY KEY", quoted(bc)));
-                    } else {
-                        cols.push(format!("{} {coord_ty}", quoted(bc)));
-                    }
-                }
-                format!("CREATE TABLE IF NOT EXISTS {prefix}{tbl}({})", cols.join(", "))
-            }
         }
     }
 
@@ -232,11 +198,6 @@ impl VTabMeta {
                 format!("{base}_docsize"),
                 format!("{base}_config"),
             ],
-            VTabEngine::RTree { .. } => vec![
-                format!("{base}_rowid"),
-                format!("{base}_node"),
-                format!("{base}_parent"),
-            ],
         };
         if self.foreign_content {
             names.retain(|name| *name != self.backing_table);
@@ -258,9 +219,6 @@ pub(crate) fn has_content_option(module: VTabEngine, args: &[String]) -> bool {
 /// them can't be found there, and damages the index.
 pub(crate) fn only_read(meta: &VTabMeta) -> String {
     let name = &meta.name;
-    if meta.engine.is_rtree() {
-        return format!("table {name}: it can't be changed, as SQLite made its R*Tree index and a write here would damage it");
-    }
     format!("table {name}: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to")
 }
 
@@ -392,17 +350,6 @@ fn first_ident(arg: &str) -> Option<String> {
     } else {
         Some(name)
     }
-}
-
-/// Validates R*Tree arguments when creating the virtual table schema.
-pub(crate) fn validate_rtree_columns(cols: &[String]) -> Result<(), String> {
-    if cols.len() < 3 || cols.len() > 11 || cols.len() % 2 == 0 {
-        return Err(format!(
-            "Wrong number of columns for an rtree table: {}",
-            cols.len()
-        ));
-    }
-    Ok(())
 }
 
 // ============================================================================
@@ -1145,10 +1092,10 @@ pub(crate) fn eval_fts_bm25(args: &[Value]) -> Value {
 }
 
 // ============================================================================
-// AST Rewriting for FTS3 / FTS4 / FTS5 / R*Tree Queries & DML
+// AST Rewriting for FTS3 / FTS4 / FTS5 Queries & DML
 // ============================================================================
 
-/// Rewrites statements targeting FTS3/FTS4/FTS5 or R*Tree virtual tables to
+/// Rewrites statements targeting FTS3/FTS4/FTS5 virtual tables to
 /// operate on their backing shadow B-tree tables and dialect FTS functions.
 pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
     match stmt {
@@ -1189,32 +1136,6 @@ pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()
                     {
                         if let Some(bc) = meta.backing_cols.get(idx) {
                             *col = Name::exact(bc.clone());
-                        }
-                    }
-                }
-            }
-            // For floating-point R*Tree, cast coordinate literals/expressions to REAL
-            // so integer values like `9` become `9.0`.
-            if matches!(meta.engine, VTabEngine::RTree { i32_coords: false }) {
-                if let InsertBody::Select(sel, _) = body {
-                    if let OneSelect::Values(rows) = &mut sel.body.select {
-                        for row in rows.iter_mut() {
-                            for (i, expr) in row.iter_mut().enumerate() {
-                                let is_id = columns
-                                    .get(i)
-                                    .is_some_and(|c| c.as_str().eq_ignore_ascii_case(&meta.rowid_col));
-                                if !is_id {
-                                    let orig = std::mem::replace(expr, Box::new(Expr::Literal(Literal::Null)));
-                                    *expr = Box::new(Expr::Cast {
-                                        expr: orig,
-                                        type_name: Some(Type {
-                                            name: "REAL".to_string(),
-                                            size: None,
-                                            array_dimensions: 0,
-                                        }),
-                                    });
-                                }
-                            }
                         }
                     }
                 }
@@ -1537,12 +1458,6 @@ fn rewrite_select_table(tbl: &mut SelectTable, rules: &Rules, has_star: bool) {
         Some(As::As(n) | As::Elided(n)) => n.clone(),
         _ => Name::exact(meta.name.clone()),
     };
-    if meta.engine.is_rtree() {
-        // Backing table already has the exact R*Tree column names!
-        qname.name = Name::exact(meta.backing_table.clone());
-        *alias = Some(As::As(alias_name));
-        return;
-    }
     // For FTS3/4/5: wrap `<backing_table>` in a subquery aliasing `c0 AS a, ...`.
     let mut cols: Vec<ResultColumn> = Vec::new();
     for (vis, back) in meta.columns.iter().zip(meta.backing_cols.iter()) {

@@ -1,0 +1,111 @@
+with recursive n(i) as (values(1) union all select i + 1 from n where i < 300) insert into r select i, i % 37, i % 37 + 2, i % 11, i % 11 + 1, 'row ' || i from n
+start: 9 2873bca4b2588ab625b5e666050c3d7f 300 aa01e62f038ec96d284b0f5673f73c85 ok
+with recursive n(i) as (values(301) union all select i + 1 from n where i < 700) insert into r select i, i % 37, i % 37 + 2, i % 11, i % 11 + 1, 'row ' || i from n union all select 5, 0, 0, 0, 0, 0
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: r.id
+the last row of an INSERT fails: 9 2873bca4b2588ab625b5e666050c3d7f 300 aa01e62f038ec96d284b0f5673f73c85 ok
+with recursive n(i) as (values(301) union all select i + 1 from n where i < 700) insert into r select i, i % 37, i % 37 + 2, i % 11, i % 11 + 1, 'row ' || i from n union all select 1000, 9, 0, 0, 0, 0
+  SQLSTATE[23000]: Integrity constraint violation: 19 rtree constraint failed: r.(x0<=x1)
+the last row of an INSERT breaks x0 <= x1: 9 2873bca4b2588ab625b5e666050c3d7f 300 aa01e62f038ec96d284b0f5673f73c85 ok
+update r set id = case id when 300 then 5001 else id + 5000 end
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: r.id
+the last row of an UPDATE fails: 9 2873bca4b2588ab625b5e666050c3d7f 300 aa01e62f038ec96d284b0f5673f73c85 ok
+begin
+with recursive n(i) as (values(301) union all select i + 1 from n where i < 400) insert into r select i, i % 37, i % 37 + 2, i % 11, i % 11 + 1, 'row ' || i from n
+in a transaction: 13 d7a3ce29781921d340561640fd27862b 400 dc99a6317f08221ed9cd1d94d502f273 ok
+with recursive n(i) as (values(401) union all select i + 1 from n where i < 700) insert into r select i, i % 37, i % 37 + 2, i % 11, i % 11 + 1, 'row ' || i from n union all select 5, 0, 0, 0, 0, 0
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: r.id
+an INSERT in it fails: 13 d7a3ce29781921d340561640fd27862b 400 dc99a6317f08221ed9cd1d94d502f273 ok
+savepoint a
+delete from r where id % 2
+with recursive n(i) as (values(401) union all select i + 1 from n where i < 600) insert into r select i, i % 37, i % 37 + 2, i % 11, i % 11 + 1, 'row ' || i from n
+after a savepoint: 12 1f06dddb1757c52db4161cdd8f8f41a0 400 f2ec9531b414e7979597598dc96e4637 ok
+savepoint b
+delete from r
+empty: 1 90aef39c46785fba87d37ef58a3567eb 0 40cd750bba9870f18aada2478b24840a ok
+rollback to b
+rollback to b: 12 1f06dddb1757c52db4161cdd8f8f41a0 400 f2ec9531b414e7979597598dc96e4637 ok
+rollback to a
+release a
+rollback to a: 13 d7a3ce29781921d340561640fd27862b 400 dc99a6317f08221ed9cd1d94d502f273 ok
+rollback
+rollback: 9 2873bca4b2588ab625b5e666050c3d7f 300 aa01e62f038ec96d284b0f5673f73c85 ok
+create table t(a)
+create trigger t1 after insert on t begin insert into r values(new.a, 1, 2, 3, 4, new.a); insert into r values(new.a + 1, 1, 2, 3, 4, new.a); end
+insert into t values(2000)
+trigger: 9 b9ffe143ab5220e297e2830ebc78e024 302 a935b8db9aa856f647c2c32d7df2a611 ok
+insert into t values(3000), (4000), (299)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: r.id
+insert into t values(4)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: r.id
+select * from t
+  [2000]
+a trigger fails: 9 b9ffe143ab5220e297e2830ebc78e024 302 a935b8db9aa856f647c2c32d7df2a611 ok
+create trigger t2 after delete on t begin delete from r where id > 100; select raise(abort, 'no'); end
+delete from t
+  SQLSTATE[23000]: Integrity constraint violation: 19 no
+drop trigger t2
+raise: 9 b9ffe143ab5220e297e2830ebc78e024 302 a935b8db9aa856f647c2c32d7df2a611 ok
+another connection: 9 b9ffe143ab5220e297e2830ebc78e024 302 a935b8db9aa856f647c2c32d7df2a611 ok
+begin
+delete from r where id > 50
+the one that writes: 3 fef1235fff048794bcb8be1bcf9e5cc5 50 8c09ca502875a1abbe3ec3f37066ed95 ok
+the other one: 9 b9ffe143ab5220e297e2830ebc78e024 302 a935b8db9aa856f647c2c32d7df2a611 ok
+insert into r values(1, 1, 1, 1, 1, 1)
+  SQLSTATE[HY000]: General error: 5 database is locked
+commit
+after its commit: 3 fef1235fff048794bcb8be1bcf9e5cc5 50 8c09ca502875a1abbe3ec3f37066ed95 ok
+with recursive n(i) as (values(5000) union all select i + 1 from n where i < 5200) insert into r select i, i % 37, i % 37 + 2, i % 11, i % 11 + 1, 'row ' || i from n
+the first one again: 9 6846bcf2f7ea35129b919ff54c358bc1 251 5f10c2dbef8201b5a2cb0c02e62de4ee ok
+begin
+drop table r
+select name from sqlite_schema
+  ["t"]
+  ["t1"]
+rollback
+after the rollback: 9 6846bcf2f7ea35129b919ff54c358bc1 251 5f10c2dbef8201b5a2cb0c02e62de4ee ok
+savepoint a
+drop table r
+rollback to a
+release a
+the same with a savepoint: 9 6846bcf2f7ea35129b919ff54c358bc1 251 5f10c2dbef8201b5a2cb0c02e62de4ee ok
+begin
+alter table r rename to r2
+select name from sqlite_schema
+  ["r2"]
+  ["r2_rowid"]
+  ["r2_node"]
+  ["r2_parent"]
+  ["t"]
+  ["t1"]
+rollback
+after the rollback: 9 6846bcf2f7ea35129b919ff54c358bc1 251 5f10c2dbef8201b5a2cb0c02e62de4ee ok
+savepoint a
+alter table r rename to r2
+rollback to a
+release a
+the same with a savepoint: 9 6846bcf2f7ea35129b919ff54c358bc1 251 5f10c2dbef8201b5a2cb0c02e62de4ee ok
+drop table r
+select name from sqlite_schema
+  ["t"]
+  ["t1"]
+select * from r
+  SQLSTATE[HY000]: General error: 1 no such table: r
+create virtual table r using rtree(id, x0, x1)
+insert into r values(1, 2, 3)
+select * from r
+  [1, 2.0, 3.0]
+begin
+create virtual table s using rtree(id, x0, x1)
+insert into s values(1, 2, 3)
+select * from s
+  [1, 2.0, 3.0]
+rollback
+select * from s
+  SQLSTATE[HY000]: General error: 1 no such table: s
+select name from sqlite_schema
+  ["t"]
+  ["t1"]
+  ["r"]
+  ["r_rowid"]
+  ["r_node"]
+  ["r_parent"]

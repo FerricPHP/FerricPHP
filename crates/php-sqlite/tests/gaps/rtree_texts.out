@@ -1,0 +1,894 @@
+
+-- a table is renamed
+alter table t rename to tt
+insert into tt(a, b) values(5, 5)
+insert into tt(a, b) values(6, 6)
+insert into u values(6, 6)
+update u set a = a
+select name, tbl_name, sql from main.sqlite_schema where type in ('trigger', 'view')
+  ["t1", "tt", "CREATE TRIGGER t1 after insert on \"tt\" begin insert into log values('t1'); insert into w values(new.a, 1, 2, 'c'); delete from w where id = new.a - 1; update w set x1 = 9, c = c || rowid where id = new.a; end"]
+  ["t2", "tt", "CREATE TRIGGER t2 after insert on \"tt\" begin insert into log values('t2 ' || new.a); end"]
+  ["t3", "tt", "CREATE TRIGGER t3 before insert on \"tt\" when new.a > 0 begin insert or replace into w(id, x0, x1) select new.a + 100, count(*), 50 from \"tt\"; insert into log select 't3 ' || count(*) from w; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of a on u begin update or ignore w set (x0, x1) = (select min(a), max(a) from \"tt\") where id = new.a; end"]
+  ["v", "v", "CREATE VIEW v as select w.id, x0 from w join \"tt\" on \"tt\".a = w.id"]
+select id, x0, x1, c from main.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0.0, 50.0, null]
+  [106, 1.0, 50.0, null]
+  [6, 5.0, 6.0, "c6"]
+select n from main.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+select * from main.v
+  [6, 5.0]
+insert into "tt" values(60, 60)
+insert into "u" values(60, 60)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 60"]
+  ["t1"]
+select count(*) from v
+  [2]
+
+-- then its column, in the same connection
+alter table t rename to "t t"
+alter table "t t" rename column a to "a a"
+insert into "t t" values(5, 5)
+insert into "t t" values(6, 6)
+alter table "t t" rename column "a a" to a
+insert into "t t" values(7, 7)
+select name, tbl_name, sql from main.sqlite_schema where type in ('trigger', 'view')
+  ["t1", "t t", "CREATE TRIGGER t1 after insert on \"t t\" begin insert into log values('t1'); insert into w values(new.\"a\", 1, 2, 'c'); delete from w where id = new.\"a\" - 1; update w set x1 = 9, c = c || rowid where id = new.\"a\"; end"]
+  ["t2", "t t", "CREATE TRIGGER t2 after insert on \"t t\" begin insert into log values('t2 ' || new.\"a\"); end"]
+  ["t3", "t t", "CREATE TRIGGER t3 before insert on \"t t\" when new.\"a\" > 0 begin insert or replace into w(id, x0, x1) select new.\"a\" + 100, count(*), 50 from \"t t\"; insert into log select 't3 ' || count(*) from w; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of a on u begin update or ignore w set (x0, x1) = (select min(\"a\"), max(\"a\") from \"t t\") where id = new.a; end"]
+  ["v", "v", "CREATE VIEW v as select w.id, x0 from w join \"t t\" on \"t t\".\"a\" = w.id"]
+select id, x0, x1, c from main.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0.0, 50.0, null]
+  [106, 1.0, 50.0, null]
+  [107, 2.0, 50.0, null]
+  [7, 1.0, 9.0, "c7"]
+select n from main.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 7"]
+  ["t1"]
+select * from main.v
+  [7, 1.0]
+insert into "t t" values(60, 60)
+insert into "u" values(60, 60)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 7"]
+  ["t1"]
+  ["t3 5"]
+  ["t2 60"]
+  ["t1"]
+select count(*) from v
+  [2]
+
+-- a column
+alter table t rename column a to aa
+insert into t values(5, 5)
+alter table u rename column a to aa
+insert into u values(5, 5)
+update u set aa = 5
+select name, tbl_name, sql from main.sqlite_schema where type in ('trigger', 'view')
+  ["t1", "t", "CREATE TRIGGER t1 after insert on t begin insert into log values('t1'); insert into w values(new.aa, 1, 2, 'c'); delete from w where id = new.aa - 1; update w set x1 = 9, c = c || rowid where id = new.aa; end"]
+  ["t2", "t", "CREATE TRIGGER t2 after insert on t begin insert into log values('t2 ' || new.aa); end"]
+  ["t3", "t", "CREATE TRIGGER t3 before insert on t when new.aa > 0 begin insert or replace into w(id, x0, x1) select new.aa + 100, count(*), 50 from t; insert into log select 't3 ' || count(*) from w; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of aa on u begin update or ignore w set (x0, x1) = (select min(aa), max(aa) from t) where id = new.aa; end"]
+  ["v", "v", "CREATE VIEW v as select w.id, x0 from w join t on t.aa = w.id"]
+select id, x0, x1, c from main.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0.0, 50.0, null]
+  [5, 5.0, 5.0, "c5"]
+select n from main.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+select * from main.v
+  [5, 5.0]
+insert into "t" values(60, 60)
+insert into "u" values(60, 60)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 60"]
+  ["t1"]
+select count(*) from v
+  [2]
+
+-- a table that no trigger is on
+alter table log rename to logs
+alter table logs rename to log
+alter table log rename column n to m
+alter table log rename column m to n
+insert into t(a, b) values(5, 5)
+insert into t(a, b) values(6, 6)
+insert into u values(6, 6)
+update u set a = a
+select name, tbl_name, sql from main.sqlite_schema where type in ('trigger', 'view')
+  ["t1", "t", "CREATE TRIGGER t1 after insert on t begin insert into \"log\" values('t1'); insert into w values(new.a, 1, 2, 'c'); delete from w where id = new.a - 1; update w set x1 = 9, c = c || rowid where id = new.a; end"]
+  ["t2", "t", "CREATE TRIGGER t2 after insert on t begin insert into \"log\" values('t2 ' || new.a); end"]
+  ["t3", "t", "CREATE TRIGGER t3 before insert on t when new.a > 0 begin insert or replace into w(id, x0, x1) select new.a + 100, count(*), 50 from t; insert into \"log\" select 't3 ' || count(*) from w; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of a on u begin update or ignore w set (x0, x1) = (select min(a), max(a) from t) where id = new.a; end"]
+  ["v", "v", "CREATE VIEW v as select w.id, x0 from w join t on t.a = w.id"]
+select id, x0, x1, c from main.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0.0, 50.0, null]
+  [106, 1.0, 50.0, null]
+  [6, 5.0, 6.0, "c6"]
+select n from main.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+select * from main.v
+  [6, 5.0]
+insert into "t" values(60, 60)
+insert into "u" values(60, 60)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 60"]
+  ["t1"]
+select count(*) from v
+  [2]
+
+-- columns are added and dropped
+alter table t add column c
+alter table u add column c default 5
+alter table t drop column c
+alter table t drop column b
+alter table log add column z
+alter table log drop column z
+alter table t add column b
+insert into t(a, b) values(5, 5)
+insert into t(a, b) values(6, 6)
+insert into u values(6, 6)
+  SQLSTATE[HY000]: General error: 1 table u has 3 columns but 2 values were supplied
+update u set a = a
+select name, tbl_name, sql from main.sqlite_schema where type in ('trigger', 'view')
+  ["t1", "t", "CREATE TRIGGER t1 after insert on t begin insert into log values('t1'); insert into w values(new.a, 1, 2, 'c'); delete from w where id = new.a - 1; update w set x1 = 9, c = c || rowid where id = new.a; end"]
+  ["t2", "t", "CREATE TRIGGER t2 after insert on t begin insert into log values('t2 ' || new.a); end"]
+  ["t3", "t", "CREATE TRIGGER t3 before insert on t when new.a > 0 begin insert or replace into w(id, x0, x1) select new.a + 100, count(*), 50 from t; insert into log select 't3 ' || count(*) from w; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of a on u begin update or ignore w set (x0, x1) = (select min(a), max(a) from t) where id = new.a; end"]
+  ["v", "v", "CREATE VIEW v as select w.id, x0 from w join t on t.a = w.id"]
+select id, x0, x1, c from main.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0.0, 50.0, null]
+  [106, 1.0, 50.0, null]
+  [6, 1.0, 9.0, "c6"]
+select n from main.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+select * from main.v
+  [6, 1.0]
+insert into "t" values(60, 60)
+insert into "u" values(60, 60, 60)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 60"]
+  ["t1"]
+select count(*) from v
+  [2]
+
+-- all in one transaction
+begin
+alter table t rename to tt
+alter table tt rename column a to aa
+insert into tt values(5, 5)
+alter table tt rename to t
+alter table t rename column aa to a
+alter table t drop column b
+alter table t add column b
+insert into t(a, b) values(5, 5)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: w.id
+insert into t(a, b) values(6, 6)
+insert into u values(6, 6)
+update u set a = a
+commit
+select name, tbl_name, sql from main.sqlite_schema where type in ('trigger', 'view')
+  ["t1", "t", "CREATE TRIGGER t1 after insert on \"t\" begin insert into log values('t1'); insert into w values(new.a, 1, 2, 'c'); delete from w where id = new.a - 1; update w set x1 = 9, c = c || rowid where id = new.a; end"]
+  ["t2", "t", "CREATE TRIGGER t2 after insert on \"t\" begin insert into log values('t2 ' || new.a); end"]
+  ["t3", "t", "CREATE TRIGGER t3 before insert on \"t\" when new.a > 0 begin insert or replace into w(id, x0, x1) select new.a + 100, count(*), 50 from \"t\"; insert into log select 't3 ' || count(*) from w; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of a on u begin update or ignore w set (x0, x1) = (select min(a), max(a) from \"t\") where id = new.a; end"]
+  ["v", "v", "CREATE VIEW v as select w.id, x0 from w join \"t\" on \"t\".a = w.id"]
+select id, x0, x1, c from main.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0.0, 50.0, null]
+  [106, 1.0, 50.0, null]
+  [6, 5.0, 6.0, "c6"]
+select n from main.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+select * from main.v
+  [6, 5.0]
+insert into "t" values(60, 60)
+insert into "u" values(60, 60)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 60"]
+  ["t1"]
+select count(*) from v
+  [2]
+
+-- and undone
+begin
+alter table t rename to tt
+insert into tt values(1, 1)
+savepoint s
+alter table tt rename column a to aa
+rollback to s
+insert into tt values(2, 2)
+rollback
+alter table t rename column a to aa
+alter table t rename column aa to a
+insert into t(a, b) values(5, 5)
+insert into t(a, b) values(6, 6)
+insert into u values(6, 6)
+update u set a = a
+select name, tbl_name, sql from main.sqlite_schema where type in ('trigger', 'view')
+  ["t1", "t", "CREATE TRIGGER t1 after insert on t begin insert into log values('t1'); insert into w values(new.a, 1, 2, 'c'); delete from w where id = new.a - 1; update w set x1 = 9, c = c || rowid where id = new.a; end"]
+  ["t2", "t", "CREATE TRIGGER t2 after insert on t begin insert into log values('t2 ' || new.a); end"]
+  ["t3", "t", "CREATE TRIGGER t3 before insert on t when new.a > 0 begin insert or replace into w(id, x0, x1) select new.a + 100, count(*), 50 from t; insert into log select 't3 ' || count(*) from w; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of a on u begin update or ignore w set (x0, x1) = (select min(a), max(a) from t) where id = new.a; end"]
+  ["v", "v", "CREATE VIEW v as select w.id, x0 from w join t on t.a = w.id"]
+select id, x0, x1, c from main.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0.0, 50.0, null]
+  [106, 1.0, 50.0, null]
+  [6, 5.0, 6.0, "c6"]
+select n from main.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+select * from main.v
+  [6, 5.0]
+insert into "t" values(60, 60)
+insert into "u" values(60, 60)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 60"]
+  ["t1"]
+select count(*) from v
+  [2]
+
+-- an ALTER TABLE that is refused
+alter table t rename to u
+  SQLSTATE[HY000]: General error: 1 there is already another table or index with this name: u
+alter table t rename column a to b
+  SQLSTATE[HY000]: General error: 1 error in table t after rename: duplicate column name: b
+alter table t rename column z to y
+  SQLSTATE[HY000]: General error: 1 no such column: "z"
+alter table u drop column a
+  SQLSTATE[HY000]: General error: 1 error in trigger u1 after drop column: no such column: new.a
+insert into t(a, b) values(5, 5)
+insert into t(a, b) values(6, 6)
+insert into u values(6, 6)
+update u set a = a
+select name, tbl_name, sql from main.sqlite_schema where type in ('trigger', 'view')
+  ["t1", "t", "CREATE TRIGGER t1 after insert on t begin insert into log values('t1'); insert into w values(new.a, 1, 2, 'c'); delete from w where id = new.a - 1; update w set x1 = 9, c = c || rowid where id = new.a; end"]
+  ["t2", "t", "CREATE TRIGGER t2 after insert on t begin insert into log values('t2 ' || new.a); end"]
+  ["t3", "t", "CREATE TRIGGER t3 before insert on t when new.a > 0 begin insert or replace into w(id, x0, x1) select new.a + 100, count(*), 50 from t; insert into log select 't3 ' || count(*) from w; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of a on u begin update or ignore w set (x0, x1) = (select min(a), max(a) from t) where id = new.a; end"]
+  ["v", "v", "CREATE VIEW v as select w.id, x0 from w join t on t.a = w.id"]
+select id, x0, x1, c from main.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0.0, 50.0, null]
+  [106, 1.0, 50.0, null]
+  [6, 5.0, 6.0, "c6"]
+select n from main.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+select * from main.v
+  [6, 5.0]
+insert into "t" values(60, 60)
+insert into "u" values(60, 60)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 60"]
+  ["t1"]
+select count(*) from v
+  [2]
+
+-- the R*Tree table is renamed
+insert into t(a, b) values(5, 5)
+insert into t(a, b) values(6, 6)
+insert into u values(6, 6)
+update u set a = a
+alter table w rename to w2
+insert into t values(7, 7)
+update u set a = 7
+begin
+alter table w2 rename to w3
+insert into t values(8, 8)
+rollback
+alter table w2 rename to w
+insert into t values(9, 9)
+alter table t rename to tt
+insert into tt values(10, 10)
+select name, tbl_name, sql from main.sqlite_schema where type in ('trigger', 'view')
+  ["t1", "tt", "CREATE TRIGGER t1 after insert on \"tt\" begin insert into log values('t1'); insert into \"w\" values(new.a, 1, 2, 'c'); delete from \"w\" where id = new.a - 1; update \"w\" set x1 = 9, c = c || rowid where id = new.a; end"]
+  ["t2", "tt", "CREATE TRIGGER t2 after insert on \"tt\" begin insert into log values('t2 ' || new.a); end"]
+  ["t3", "tt", "CREATE TRIGGER t3 before insert on \"tt\" when new.a > 0 begin insert or replace into \"w\"(id, x0, x1) select new.a + 100, count(*), 50 from \"tt\"; insert into log select 't3 ' || count(*) from \"w\"; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of a on u begin update or ignore \"w\" set (x0, x1) = (select min(a), max(a) from \"tt\") where id = new.a; end"]
+  ["v", "v", "CREATE VIEW v as select \"w\".id, x0 from \"w\" join \"tt\" on \"tt\".a = \"w\".id"]
+select id, x0, x1, c from main.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0.0, 50.0, null]
+  [106, 1.0, 50.0, null]
+  [107, 2.0, 50.0, null]
+  [7, 5.0, 7.0, "c7"]
+  [109, 3.0, 50.0, null]
+  [110, 4.0, 50.0, null]
+  [10, 1.0, 9.0, "c10"]
+select n from main.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 7"]
+  ["t1"]
+  ["t3 5"]
+  ["t2 9"]
+  ["t1"]
+  ["t3 7"]
+  ["t2 10"]
+  ["t1"]
+select * from main.v
+  [7, 5.0]
+  [10, 1.0]
+insert into "tt" values(60, 60)
+insert into "u" values(60, 60)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 7"]
+  ["t1"]
+  ["t3 5"]
+  ["t2 9"]
+  ["t1"]
+  ["t3 7"]
+  ["t2 10"]
+  ["t1"]
+  ["t3 8"]
+  ["t2 60"]
+  ["t1"]
+select count(*) from v
+  [3]
+
+-- the triggers are made anew
+drop trigger t1
+create trigger t1 after insert on t begin insert into w(id) values(-new.a); end
+create trigger if not exists t2 after insert on t begin insert into w(id) values(0); end
+insert into t(a, b) values(5, 5)
+insert into t(a, b) values(6, 6)
+insert into u values(6, 6)
+update u set a = a
+alter table t rename to tt
+alter table tt rename to t
+select name, tbl_name, sql from main.sqlite_schema where type in ('trigger', 'view')
+  ["t2", "t", "CREATE TRIGGER t2 after insert on \"t\" begin insert into log values('t2 ' || new.a); end"]
+  ["t3", "t", "CREATE TRIGGER t3 before insert on \"t\" when new.a > 0 begin insert or replace into w(id, x0, x1) select new.a + 100, count(*), 50 from \"t\"; insert into log select 't3 ' || count(*) from w; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of a on u begin update or ignore w set (x0, x1) = (select min(a), max(a) from \"t\") where id = new.a; end"]
+  ["v", "v", "CREATE VIEW v as select w.id, x0 from w join \"t\" on \"t\".a = w.id"]
+  ["t1", "t", "CREATE TRIGGER t1 after insert on \"t\" begin insert into w(id) values(-new.a); end"]
+select id, x0, x1, c from main.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0.0, 50.0, null]
+  [-5, 0.0, 0.0, null]
+  [106, 1.0, 50.0, null]
+  [-6, 0.0, 0.0, null]
+select n from main.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t3 3"]
+  ["t2 6"]
+select * from main.v
+insert into "t" values(60, 60)
+insert into "u" values(60, 60)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t3 5"]
+  ["t2 60"]
+select count(*) from v
+  [0]
+
+-- the R*Tree table is made anew
+drop table w
+insert into t values(1, 1)
+  SQLSTATE[HY000]: General error: 1 no such table: main.w
+create virtual table w using rtree_i32(id, x0, x1, +c)
+insert into t(a, b) values(5, 5)
+insert into t(a, b) values(6, 6)
+insert into u values(6, 6)
+update u set a = a
+alter table t rename to tt
+alter table tt rename column a to aa
+alter table tt rename column aa to a
+alter table tt rename to t
+select name, tbl_name, sql from main.sqlite_schema where type in ('trigger', 'view')
+  ["t1", "t", "CREATE TRIGGER t1 after insert on \"t\" begin insert into log values('t1'); insert into w values(new.a, 1, 2, 'c'); delete from w where id = new.a - 1; update w set x1 = 9, c = c || rowid where id = new.a; end"]
+  ["t2", "t", "CREATE TRIGGER t2 after insert on \"t\" begin insert into log values('t2 ' || new.a); end"]
+  ["t3", "t", "CREATE TRIGGER t3 before insert on \"t\" when new.a > 0 begin insert or replace into w(id, x0, x1) select new.a + 100, count(*), 50 from \"t\"; insert into log select 't3 ' || count(*) from w; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of a on u begin update or ignore w set (x0, x1) = (select min(a), max(a) from \"t\") where id = new.a; end"]
+  ["v", "v", "CREATE VIEW v as select w.id, x0 from w join \"t\" on \"t\".a = w.id"]
+select id, x0, x1, c from main.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0, 50, null]
+  [106, 1, 50, null]
+  [6, 5, 6, "c6"]
+select n from main.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+select * from main.v
+  [6, 5]
+insert into "t" values(60, 60)
+insert into "u" values(60, 60)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 60"]
+  ["t1"]
+select count(*) from v
+  [2]
+
+-- VACUUM
+vacuum
+insert into t(a, b) values(5, 5)
+insert into t(a, b) values(6, 6)
+insert into u values(6, 6)
+update u set a = a
+alter table t rename to tt
+vacuum
+alter table tt rename column a to aa
+vacuum
+alter table tt rename column aa to a
+alter table tt rename to t
+select name, tbl_name, instr(sql, '__ferric') + instr(sql, '_rowid') from main.sqlite_schema where type in ('trigger', 'view')
+  ["t1", "t", 0]
+  ["t2", "t", 0]
+  ["t3", "t", 0]
+  ["u1", "u", 0]
+  ["v", "v", 0]
+select id, x0, x1, c from main.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0.0, 50.0, null]
+  [106, 1.0, 50.0, null]
+  [6, 5.0, 6.0, "c6"]
+select n from main.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+select * from main.v
+  [6, 5.0]
+insert into "t" values(60, 60)
+insert into "u" values(60, 60)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 60"]
+  ["t1"]
+select count(*) from v
+  [2]
+
+-- a file SQLite made
+alter table t rename column a to aa
+alter table t rename to tt
+insert into tt values(5, 5)
+alter table w rename to w2
+insert into tt values(6, 6)
+alter table tt drop column b
+alter table w2 rename to w
+insert into tt values(7)
+update u set a = 8
+vacuum
+alter table tt rename column aa to a
+alter table tt rename to t
+insert into t values(8)
+select name, tbl_name, instr(sql, '__ferric') + instr(sql, '_rowid') from main.sqlite_schema where type in ('trigger', 'view')
+  ["t1", "t", 0]
+  ["t2", "t", 0]
+  ["t3", "t", 0]
+  ["u1", "u", 0]
+  ["v", "v", 0]
+select id, x0, x1, c from main.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0.0, 50.0, null]
+  [106, 1.0, 50.0, null]
+  [107, 2.0, 50.0, null]
+  [108, 3.0, 50.0, null]
+  [8, 1.0, 9.0, "c8"]
+select n from main.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 7"]
+  ["t1"]
+  ["t3 5"]
+  ["t2 8"]
+  ["t1"]
+select * from main.v
+  [8, 1.0]
+insert into "t" values(60)
+insert into "u" values(60, 60)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 7"]
+  ["t1"]
+  ["t3 5"]
+  ["t2 8"]
+  ["t1"]
+  ["t3 6"]
+  ["t2 60"]
+  ["t1"]
+select count(*) from v
+  [2]
+
+-- columns with the names of those of the R*Tree table
+create table s(id, x0)
+create trigger s1 after insert on s begin update w set X0 = ...
+insert into t values(5, 5)
+insert into s values(5, 1)
+alter table s rename column x0 to x1
+insert into s values(6, 1)
+alter table s rename column id to rowid
+insert into s values(5, 1)
+alter table s rename to w3
+insert into w3 values(6, 1)
+select sql from sqlite_schema where name = 's1'
+  ["CREATE TRIGGER s1 after insert on \"w3\" begin update w set X0 = x0 + new.x1, c = \"x0\" where rowid = new.rowid and \"x1\" > 1; delete from w where Id = new.rowid - 1 and x0 > new.x1 - 100; insert into log select id from w where x0 > new.x1; end"]
+select name, tbl_name, sql from main.sqlite_schema where type in ('trigger', 'view')
+  ["t1", "t", "CREATE TRIGGER t1 after insert on t begin insert into log values('t1'); insert into w values(new.a, 1, 2, 'c'); delete from w where id = new.a - 1; update w set x1 = 9, c = c || rowid where id = new.a; end"]
+  ["t2", "t", "CREATE TRIGGER t2 after insert on t begin insert into log values('t2 ' || new.a); end"]
+  ["t3", "t", "CREATE TRIGGER t3 before insert on t when new.a > 0 begin insert or replace into w(id, x0, x1) select new.a + 100, count(*), 50 from t; insert into log select 't3 ' || count(*) from w; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of a on u begin update or ignore w set (x0, x1) = (select min(a), max(a) from t) where id = new.a; end"]
+  ["v", "v", "CREATE VIEW v as select w.id, x0 from w join t on t.a = w.id"]
+  ["s1", "w3", "CREATE TRIGGER s1 after insert on \"w3\" begin update w set X0 = x0 + new.x1, c = \"x0\" where rowid = new.rowid and \"x1\" > 1; delete from w where Id = new.rowid - 1 and x0 > new.x1 - 100; insert into log select id from w where x0 > new.x1; end"]
+select id, x0, x1, c from main.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0.0, 50.0, null]
+select n from main.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  [5]
+select * from main.v
+insert into "t" values(60, 60)
+insert into "u" values(60, 60)
+insert into "w3" values(60, 60)
+  SQLSTATE[23000]: Integrity constraint violation: 19 rtree constraint failed: w.(x0<=x1)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  [5]
+  ["t3 2"]
+  ["t2 60"]
+  ["t1"]
+select count(*) from v
+  [1]
+
+-- an attached file
+alter table other.t rename to tt
+insert into tt values(5, 5)
+alter table other.tt rename column a to aa
+insert into tt values(6, 6)
+alter table other.w rename to w2
+insert into tt values(7, 7)
+alter table other.w2 rename to w
+alter table other.tt drop column b
+insert into tt values(8)
+create trigger other.t4 after insert on tt begin delete from w where id = new.aa + 100; end
+insert into tt values(9)
+select name, tbl_name, sql from other.sqlite_schema where type in ('trigger', 'view')
+  ["t1", "tt", "CREATE TRIGGER t1 after insert on \"tt\" begin insert into log values('t1'); insert into \"w\" values(new.aa, 1, 2, 'c'); delete from \"w\" where id = new.aa - 1; update \"w\" set x1 = 9, c = c || rowid where id = new.aa; end"]
+  ["t2", "tt", "CREATE TRIGGER t2 after insert on \"tt\" begin insert into log values('t2 ' || new.aa); end"]
+  ["t3", "tt", "CREATE TRIGGER t3 before insert on \"tt\" when new.aa > 0 begin insert or replace into \"w\"(id, x0, x1) select new.aa + 100, count(*), 50 from \"tt\"; insert into log select 't3 ' || count(*) from \"w\"; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of a on u begin update or ignore \"w\" set (x0, x1) = (select min(aa), max(aa) from \"tt\") where id = new.a; end"]
+  ["v", "v", "CREATE VIEW v as select \"w\".id, x0 from \"w\" join \"tt\" on \"tt\".aa = \"w\".id"]
+  ["t4", "tt", "CREATE TRIGGER t4 after insert on tt begin delete from w where id = new.aa + 100; end"]
+select id, x0, x1, c from other.sqlite_schema, w where name = 'w' or name = 'w2'
+  [105, 0.0, 50.0, null]
+  [106, 1.0, 50.0, null]
+  [107, 2.0, 50.0, null]
+  [108, 3.0, 50.0, null]
+  [9, 1.0, 9.0, "c9"]
+select n from other.log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 7"]
+  ["t1"]
+  ["t3 5"]
+  ["t2 8"]
+  ["t1"]
+  ["t3 6"]
+  ["t2 9"]
+  ["t1"]
+select * from other.v
+  [9, 1.0]
+insert into "tt" values(60)
+insert into "u" values(60, 60)
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 7"]
+  ["t1"]
+  ["t3 5"]
+  ["t2 8"]
+  ["t1"]
+  ["t3 6"]
+  ["t2 9"]
+  ["t1"]
+  ["t3 6"]
+  ["t2 60"]
+  ["t1"]
+select count(*) from v
+  [2]
+
+-- TEMP triggers
+insert into t values(1, 1)
+alter table t rename to tt
+select name, tbl_name, sql like '%w2%', sql like '%new.aa%', instr(sql, '__ferric') from sqlite_temp_schema where type = 'trigger'
+  ["p1", "tt", 0, 0, 0]
+  ["p2", "tt", 0, 0, 0]
+insert into tt values(2, 2)
+alter table tt rename column a to aa
+select name, tbl_name, sql like '%w2%', sql like '%new.aa%', instr(sql, '__ferric') from sqlite_temp_schema where type = 'trigger'
+  ["p1", "tt", 0, 1, 0]
+  ["p2", "tt", 0, 1, 0]
+insert into tt values(3, 3)
+alter table u rename to u2
+alter table u2 rename column a to b
+alter table u2 add column c
+alter table tt drop column b
+insert into tt values(4)
+alter table w rename to w2
+select name, tbl_name, sql like '%w2%', sql like '%new.aa%', instr(sql, '__ferric') from sqlite_temp_schema where type = 'trigger'
+  ["p1", "tt", 1, 1, 0]
+  ["p2", "tt", 1, 1, 0]
+insert into tt values(5)
+select * from w2
+  [5, 1.0, 3.0]
+create virtual table temp.w2 using rtree(id, x0, x1)
+insert into tt values(6)
+select * from temp.w2
+  [6, 1.0, 3.0]
+select id from main.w2
+  [5]
+alter table main.w2 rename to w
+select name, tbl_name, sql like '%w2%', sql like '%new.aa%', instr(sql, '__ferric') from sqlite_temp_schema where type = 'trigger'
+  ["p1", "tt", 0, 1, 0]
+  ["p2", "tt", 0, 1, 0]
+insert into tt values(7)
+select * from temp.w2
+  [6, 1.0, 3.0]
+drop table temp.w2
+select name from sqlite_schema where instr(sql, '__ferric')
+
+-- copies, and several connections
+select * from sqlite_schema
+insert into t values(5, 5)
+alter table t rename to tt
+insert into tt values(6, 6)
+alter table tt rename column a to aa
+insert into tt values(7, 7)
+alter table tt rename column aa to a
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+select name, tbl_name, sql from sqlite_schema where type in ('trigger', 'view')
+  ["t1", "tt", "CREATE TRIGGER t1 after insert on \"tt\" begin insert into log values('t1'); insert into w values(new.a, 1, 2, 'c'); delete from w where id = new.a - 1; update w set x1 = 9, c = c || rowid where id = new.a; end"]
+  ["t2", "tt", "CREATE TRIGGER t2 after insert on \"tt\" begin insert into log values('t2 ' || new.a); end"]
+  ["t3", "tt", "CREATE TRIGGER t3 before insert on \"tt\" when new.a > 0 begin insert or replace into w(id, x0, x1) select new.a + 100, count(*), 50 from \"tt\"; insert into log select 't3 ' || count(*) from w; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of a on u begin update or ignore w set (x0, x1) = (select min(a), max(a) from \"tt\") where id = new.a; end"]
+  ["v", "v", "CREATE VIEW v as select w.id, x0 from w join \"tt\" on \"tt\".a = w.id"]
+insert into tt values(20, 20)
+select id from w
+  [105]
+  [106]
+  [107]
+  [108]
+  [8]
+  [120]
+  [20]
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 7"]
+  ["t1"]
+  ["t3 5"]
+  ["t2 8"]
+  ["t1"]
+  ["t3 6"]
+  ["t2 20"]
+  ["t1"]
+alter table tt rename to t9
+insert into t9 values(21, 21)
+select rtreecheck('w')
+  ["ok"]
+select name, tbl_name, instr(sql, '__ferric') + instr(sql, '_rowid') from sqlite_schema where type in ('trigger', 'view')
+  ["t1", "tt", 0]
+  ["t2", "tt", 0]
+  ["t3", "tt", 0]
+  ["u1", "u", 0]
+  ["v", "v", 0]
+insert into tt values(20, 20)
+select id from w
+  [105]
+  [106]
+  [107]
+  [7]
+  [120]
+  [20]
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 7"]
+  ["t1"]
+  ["t3 5"]
+  ["t2 20"]
+  ["t1"]
+alter table tt rename to t9
+insert into t9 values(21, 21)
+select rtreecheck('w')
+  ["ok"]
+select name, tbl_name, sql from sqlite_schema where type in ('trigger', 'view')
+  ["t1", "t", "CREATE TRIGGER t1 after insert on \"t\" begin insert into log values('t1'); insert into w values(new.aa, 1, 2, 'c'); delete from w where id = new.aa - 1; update w set x1 = 9, c = c || rowid where id = new.aa; end"]
+  ["t2", "t", "CREATE TRIGGER t2 after insert on \"t\" begin insert into log values('t2 ' || new.aa); end"]
+  ["t3", "t", "CREATE TRIGGER t3 before insert on \"t\" when new.aa > 0 begin insert or replace into w(id, x0, x1) select new.aa + 100, count(*), 50 from \"t\"; insert into log select 't3 ' || count(*) from w; end"]
+  ["u1", "u", "CREATE TRIGGER u1 after update of a on u begin update or ignore w set (x0, x1) = (select min(aa), max(aa) from \"t\") where id = new.a; end"]
+  ["v", "v", "CREATE VIEW v as select w.id, x0 from w join \"t\" on \"t\".aa = w.id"]
+insert into t values(20, 20)
+select id from w
+  [105]
+  [106]
+  [107]
+  [108]
+  [109]
+  [9]
+  [120]
+  [20]
+select n from log order by rowid
+  ["t3 1"]
+  ["t2 5"]
+  ["t1"]
+  ["t3 3"]
+  ["t2 6"]
+  ["t1"]
+  ["t3 4"]
+  ["t2 7"]
+  ["t1"]
+  ["t3 5"]
+  ["t2 8"]
+  ["t1"]
+  ["t3 6"]
+  ["t2 9"]
+  ["t1"]
+  ["t3 7"]
+  ["t2 20"]
+  ["t1"]
+alter table t rename to t9
+insert into t9 values(21, 21)
+select rtreecheck('w')
+  ["ok"]

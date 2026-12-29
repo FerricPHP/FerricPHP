@@ -35,6 +35,8 @@ use crate::gate::{self, Gate};
 use crate::host::Cx;
 use crate::panics;
 use crate::reading::Reading;
+use crate::rtree::Running;
+use crate::rtree_sql::Step;
 use crate::{
     collations, dialect, explain, joins, messages, pragmas, rewrite, sorter, texts, views,
 };
@@ -410,6 +412,11 @@ fn error_state(err: LimboError) -> (i32, Option<Vec<u8>>) {
         LimboError::InternalError(m) if m.starts_with(panics::FAULT) => {
             return (SQLITE_INTERNAL, Some(m.clone().into_bytes()));
         }
+        // (Those of `rtree`: the engine's text starts with words of its own.)
+        LimboError::Corrupt(m) if m.starts_with("database disk") || m.starts_with("undersize") => {
+            return (SQLITE_CORRUPT, Some(m.clone().into_bytes()));
+        }
+        LimboError::SqlError(m) if m == crate::rtree::LOCKED => return (SQLITE_LOCKED, None),
         _ => {}
     }
     if let Some(code) = io_error_code(&err) {
@@ -551,6 +558,34 @@ fn after_keyword<'a>(sql: &'a [u8], kw: &[u8]) -> Option<&'a [u8]> {
 /// and comments.
 fn starts_with_keyword(sql: &[u8], kw: &[u8]) -> bool {
     after_keyword(sql, kw).is_some()
+}
+
+/// The word after OR in an INSERT or UPDATE.
+fn conflict_of(sql: &[u8]) -> Option<&[u8]> {
+    if starts_with_keyword(sql, b"replace") {
+        return Some(b"replace");
+    }
+    let rest = after_keyword(sql, b"insert").or_else(|| after_keyword(sql, b"update"))?;
+    let rest = skip_space(after_keyword(rest, b"or")?);
+    let end = rest.iter().position(|b| !b.is_ascii_alphabetic());
+    Some(&rest[..end.unwrap_or(rest.len())])
+}
+
+/// The first statement of `sql` if it is of a kind [`Conn::exec_vtab_ddl`]
+/// runs for some tables, and where it ends.
+fn vtab_ddl(sql: &[u8]) -> Option<(tc::ast::Stmt, usize)> {
+    use turso_core::ast::{Cmd, Stmt};
+    let kinds: [&[u8]; 3] = [b"drop", b"create", b"alter"];
+    if !kinds.iter().any(|kind| starts_with_keyword(sql, kind)) {
+        return None;
+    }
+    let mut parser = turso_parser::parser::Parser::new(sql);
+    match parser.next_cmd() {
+        Ok(Some(Cmd::Stmt(
+            stmt @ (Stmt::DropTable { .. } | Stmt::CreateVirtualTable(_) | Stmt::AlterTable(_)),
+        ))) => Some((stmt, parser.offset())),
+        _ => None,
+    }
 }
 
 /// Whether `sql` starts with `BEGIN EXCLUSIVE`.
@@ -1940,7 +1975,9 @@ impl compat::Settings for Connection {
     }
 
     fn checks_ignored(&self) -> bool {
-        self.engine().is_some_and(|c| c.check_constraints_ignored())
+        self.engine().is_some_and(|c| {
+            c.check_constraints_ignored() || !crate::rtree::all(&c, None).is_empty()
+        })
     }
 
     fn data_version(&self) -> i64 {
@@ -3563,20 +3600,12 @@ impl Connection {
         Some(self.rules.returned.borrow_mut().split_off(before))
     }
 
-    /// Prepares a `DROP TABLE` of a virtual table that [`Self::exec_vtab_drop`]
-    /// runs, as a statement that does nothing.
-    fn prepare_vtab_drop(&self, sql: &[u8]) -> Option<Result<(Option<tc::Statement>, usize), i32>> {
-        use turso_core::ast::{Cmd, Stmt};
-        if !starts_with_keyword(sql, b"drop") {
-            return None;
-        }
-        let mut parser = turso_parser::parser::Parser::new(sql);
-        let Ok(Some(Cmd::Stmt(Stmt::DropTable { tbl_name, .. }))) = parser.next_cmd() else {
-            return None;
-        };
-        let used = tail_of(sql, parser.offset());
-        let db = tbl_name.namespace.as_ref().map(|n| n.as_str());
-        self.rules.vtab_meta(db, tbl_name.name.as_str())?;
+    /// Prepares a statement that [`Self::exec_vtab_ddl`] runs, as one that does
+    /// nothing.
+    fn prepare_vtab_ddl(&self, sql: &[u8]) -> Option<Result<(Option<tc::Statement>, usize), i32>> {
+        let (stmt, parser) = vtab_ddl(sql)?;
+        let used = tail_of(sql, parser);
+        let _ = self.vtab_steps(&stmt, sql)?;
         self.set_error(SQLITE_OK, None);
         Some(
             self.prepare_internal("PRAGMA auto_vacuum=NONE")
@@ -3584,95 +3613,120 @@ impl Connection {
         )
     }
 
-    /// Drops a supported virtual table (`fts3`, `fts4`, `fts5`, `rtree`,
-    /// `rtree_i32`) and all its shadow tables cleanly — including on reopened
-    /// connections where Turso's `op_vdestroy` lacks the in-memory `syms.vtabs`
-    /// entry. Returns `Ok(true)` if handled.
-    fn exec_vtab_drop(&self, sql: &[u8]) -> Result<bool, Failure> {
-        if !starts_with_keyword(sql, b"drop") {
-            return Ok(false);
-        }
-        use turso_core::ast::{Cmd, Stmt};
-        let Some(Ok(Cmd::Stmt(Stmt::DropTable { tbl_name, .. }))) =
-            turso_parser::parser::Parser::new(sql).next()
-        else {
-            return Ok(false);
+    /// The statements that create, rename or drop a virtual table of ours
+    /// with its shadow tables. The engine's own way knows only a table that
+    /// was made on this connection.
+    fn vtab_steps(&self, stmt: &tc::ast::Stmt, sql: &[u8]) -> Option<tc::Result<Vec<Step>>> {
+        use turso_core::ast::Stmt;
+        let own = |d: &tc::ast::Name| {
+            let given = d.as_str().to_string();
+            self.rules.attached_as(d.as_str()).unwrap_or(given)
         };
-        let db = tbl_name.namespace.as_ref().map(|n| n.as_str());
-        let Some(meta) = self.rules.vtab_meta(db, tbl_name.name.as_str()) else {
+        let Stmt::DropTable { tbl_name, .. } = stmt else {
+            return crate::rtree_sql::steps(&self.engine()?, stmt, sql, own);
+        };
+        let db = tbl_name.namespace.as_ref().map(own);
+        let name = tbl_name.name.as_str();
+        let (db, name, shadows) = match self.rules.vtab_meta(db.as_deref(), name) {
+            Some(meta) => (db, meta.name.clone(), meta.shadow_table_names()),
+            None => {
+                let (db, table) = crate::rtree::named(&self.engine()?, db.as_deref(), name)?;
+                let shadow = |of| format!("{}_{of}", table.name);
+                (
+                    Some(db),
+                    table.name.clone(),
+                    ["rowid", "node", "parent"].map(shadow).into(),
+                )
+            }
+        };
+        let (schema, prefix) = compat::schema_of(db.as_deref());
+        let row = format!("DELETE FROM {schema} WHERE type = 'table' AND lower(name) = lower(?)");
+        let mut steps = vec![(row, vec![tc::Value::build_text(name.clone())])];
+        let drop = |s: &String| format!("DROP TABLE IF EXISTS {prefix}{}", compat::quoted(s));
+        steps.extend(shadows.iter().map(|s| (drop(s), Vec::new())));
+        steps.push(crate::rtree_sql::refresh(&prefix, &[name], &[]));
+        Some(Ok(steps))
+    }
+
+    /// Runs [`Self::vtab_steps`], `beside` open queries or not. Returns
+    /// `Ok(true)` if there are any.
+    fn exec_vtab_ddl(&self, sql: &[u8], beside: bool) -> Result<bool, Failure> {
+        use turso_core::ast::Stmt;
+        let Some((stmt, _)) = vtab_ddl(sql) else {
             return Ok(false);
         };
         let Some(conn) = self.engine() else {
             return Err((SQLITE_MISUSE, None));
         };
-        if conn.get_query_only() || (db.is_none() && self.is_readonly.get()) {
+        // The names are looked up here, before the engine sees a statement.
+        if conn.get_auto_commit() {
+            let _ = conn.maybe_reparse_schema();
+            conn.maybe_update_schema();
+        }
+        let Some(steps) = self.vtab_steps(&stmt, sql) else {
+            return Ok(false);
+        };
+        let steps = steps.map_err(|e| self.error_in(e, sql))?;
+        let Some(((refresh, _), steps)) = steps.split_last() else {
+            return Ok(true);
+        };
+        if beside && matches!(stmt, Stmt::DropTable { .. }) {
+            return Err((SQLITE_LOCKED, None));
+        }
+        let main = |s: &Step| s.0.contains("main.sqlite_schema") || s.0.contains("\"main\".");
+        if conn.get_query_only() || (self.is_readonly.get() && steps.iter().any(main)) {
             return Err((SQLITE_READONLY, None));
         }
         let saved_changes = conn.changes();
-        let resolved_db = db.map(|d| self.rules.attached_as(d).unwrap_or_else(|| d.to_string()));
-        let schema_tbl = match resolved_db.as_deref() {
-            Some(d) if d.eq_ignore_ascii_case("temp") => "sqlite_temp_schema".to_string(),
-            Some(d) => format!("{}.sqlite_schema", compat::quoted(d)),
-            None => "main.sqlite_schema".to_string(),
+        // If one fails, those before it are undone.
+        let (begin, end, undo) = if conn.get_auto_commit() {
+            ("BEGIN IMMEDIATE", "COMMIT", &["ROLLBACK"][..])
+        } else {
+            let undo = &["ROLLBACK TO \"\u{1}\"", "RELEASE \"\u{1}\""][..];
+            ("SAVEPOINT \"\u{1}\"", "RELEASE \"\u{1}\"", undo)
         };
-        let prefix = resolved_db
-            .as_deref()
-            .map_or(String::new(), |d| format!("{}.", compat::quoted(d)));
-        let del_sql = format!(
-            "DELETE FROM {schema_tbl} WHERE type = 'table' AND lower(name) = lower(?)"
-        );
-        let alone = conn.get_auto_commit();
-        if alone {
-            self.transaction("BEGIN IMMEDIATE")
-                .map_err(|e| self.error_in(e, sql))?;
-        }
-        let mut res: Result<(), LimboError> = (|| {
-            let mut stmt = conn.prepare_internal(&del_sql)?;
-            if let Some(i) = NonZero::new(1) {
-                stmt.bind_at(i, tc::Value::build_text(meta.name.clone()))?;
+        self.transaction(begin).map_err(|e| self.error_in(e, sql))?;
+        let mut writes = false;
+        let done = steps.iter().try_for_each(|(step, values)| {
+            let mut stmt = conn.prepare_internal(step)?;
+            for (at, value) in (1..).map_while(NonZero::new).zip(values) {
+                stmt.bind_at(at, value.clone())?;
             }
             // In a transaction that hasn't written yet, no nested statement
             // begins to write: what it changes couldn't be undone. One that is
             // prepared like this is nested as long as it lives.
-            conn.end_nested();
-            let removed = loop {
+            let begins = !std::mem::replace(&mut writes, true);
+            if begins {
+                conn.end_nested();
+            }
+            let ran = loop {
                 match step_blocking(&mut stmt) {
                     Ok(true) => {}
                     done => break done,
                 }
             };
-            conn.start_nested();
-            removed?;
-            // Otherwise it stays in the log, where others don't see it.
-            self.ran(&stmt);
-            drop(stmt);
-            conn.start_nested();
-            let step_res = (|| {
-                for shadow in meta.shadow_table_names() {
-                    let drop_sql =
-                        format!("DROP TABLE IF EXISTS {prefix}{}", compat::quoted(&shadow));
-                    let mut ds = conn.prepare_internal(&drop_sql)?;
-                    while step_blocking(&mut ds)? {}
-                }
-                Ok(())
-            })();
-            conn.end_nested();
-            step_res
-        })();
-        if alone {
-            if res.is_ok() {
-                res = self.transaction("COMMIT");
-            } else {
-                let _ = self.transaction("ROLLBACK");
+            if begins {
+                conn.start_nested();
             }
-        }
-        if let Err(e) = res {
+            ran?;
+            self.ran(&stmt);
+            Ok(())
+        });
+        // (That one isn't nested: the engine asks our catalog only then.)
+        let done = done.and_then(|()| self.transaction(refresh));
+        if let Err(e) = done.and_then(|()| self.transaction(end)) {
+            for sql in undo {
+                let _ = self.transaction(sql);
+            }
             conn.set_changes(saved_changes);
             return Err(self.error_in(e, sql));
         }
-        let _ = conn.force_reparse_schema_without_publish();
-        self.rules.drop_table_meta(&meta.name);
-        conn.set_changes(saved_changes);
+        // (In SQLite the last statement of that wrote the root node.)
+        let made = matches!(stmt, Stmt::CreateVirtualTable(_));
+        conn.set_changes(if made { 1 } else { saved_changes });
+        if let Stmt::DropTable { tbl_name, .. } = &stmt {
+            self.rules.drop_table_meta(tbl_name.name.as_str());
+        }
         Ok(true)
     }
 
@@ -3743,9 +3797,9 @@ impl Connection {
         conn.set_changes(saved_changes);
     }
 
-    /// Creates or drops backing shadow tables for `fts3`, `fts4`, `fts5`,
-    /// `rtree`, and `rtree_i32` virtual tables right after `CREATE VIRTUAL
-    /// TABLE` or `DROP TABLE` succeeds.
+    /// Creates or drops backing shadow tables for `fts3`, `fts4` and `fts5`
+    /// virtual tables right after `CREATE VIRTUAL TABLE` or `DROP TABLE`
+    /// succeeds.
     fn sync_vtab_shadow(&self, sql: &[u8]) {
         let Some(conn) = self.engine() else {
             return;
@@ -4941,6 +4995,13 @@ impl Connection {
         }
     }
 
+    /// Corrects `changes()` after an UPDATE of an R*Tree table.
+    fn count_moved(&self, running: Option<&Running>) {
+        if let (Some(moved), Some(conn)) = (running.and_then(Running::changes), self.engine()) {
+            conn.set_changes(moved);
+        }
+    }
+
     /// Prepares `sql` on the engine connection, past the authorizer (the
     /// statement standing for a `journal_mode` pragma).
     fn prepare_internal(&self, sql: &str) -> Result<tc::Statement, i32> {
@@ -5094,6 +5155,7 @@ impl Connection {
             clear_shared_exclusive(name, std::ptr::from_ref(self) as usize);
         }
         if let Some(conn) = self.conn.borrow_mut().take() {
+            crate::rtree::closed(&conn);
             let alive = engine_tls_alive();
             if alive && self.unsettled.get() {
                 self.settle_attached(&conn);
@@ -5300,7 +5362,8 @@ impl Connection {
             let joined = self.joins(&stmt, 0).map(Joined::to);
             let outer = self.rules.running.replace(true);
             let returned = self.rules.returned_count.get();
-            let mut done = match self.exec_vtab_drop(text) {
+            let running = crate::rtree::any().then(|| Running::new(conflict_of(text)));
+            let mut done = match self.exec_vtab_ddl(text, beside) {
                 Ok(true) => Ok(false),
                 Err(e) => Err(e),
                 Ok(false) => match self.exec_incremental_vacuum(text) {
@@ -5333,6 +5396,7 @@ impl Connection {
             }
             self.ran(&stmt);
             if done.is_ok() {
+                self.count_moved(running.as_ref());
                 self.note_attach_or_detach(text);
                 done = self.convert_made(&stmt, text).map(|()| false);
             } else if !had_excl && self.holds_exclusive.get() && self.get_autocommit() {
@@ -5505,7 +5569,7 @@ impl Connection {
         // A statement that is not to run as it is has no other effect either.
         self.as_written
             .set(matches!(asked, Asked::Run | Asked::Unread));
-        if let Some(handled) = self.prepare_vtab_drop(sql) {
+        if let Some(handled) = self.prepare_vtab_ddl(sql) {
             return handled;
         }
         self.rules.copying.set(false);
@@ -5822,7 +5886,7 @@ impl Connection {
     fn begin_within(&self, before: &[texts::Object]) -> Option<(usize, usize)> {
         let plain =
             !collations::any() || before.iter().all(|[.., sql]| collations::count(sql) == 0);
-        if plain && !views::any(&self.engine()?, &self.rules) {
+        if plain && !views::any(&self.engine()?, &self.rules) && !crate::rtree::any() {
             return None;
         }
         self.transaction("SAVEPOINT one_statement").ok()?;
@@ -5874,7 +5938,11 @@ impl Connection {
         done: Result<bool, Failure>,
     ) -> Result<bool, Failure> {
         let (read, done) = match done.map(|row| (row, self.write_texts(change, &begun.before))) {
-            Ok((row, Ok(read))) => (read, self.keeps_triggers(change, begun).map(|()| row)),
+            Ok((row, Ok(read))) => {
+                let kept = self.keeps_triggers(change, begun);
+                let kept = kept.and_then(|()| self.read_triggers(change));
+                (read, kept.map(|()| row))
+            }
             Ok((_, Err(e))) => (false, Err(self.error_in(e, b"ALTER"))),
             Err(e) => (false, Err(e)),
         };
@@ -5921,6 +5989,28 @@ impl Connection {
             }
             _ => Ok(()),
         }
+    }
+
+    /// After ALTER TABLE .. RENAME the engine has new texts of the triggers it
+    /// knows, made from the statements that run in place of those on R*Tree
+    /// tables. The next ALTER TABLE would write them, so it reads those of the
+    /// file, in the same transaction.
+    fn read_triggers(&self, change: &SchemaChange) -> Result<(), Failure> {
+        let SchemaChange::Texts(change) = change else {
+            return Ok(());
+        };
+        let Some(conn) = self.engine().filter(|_| crate::rtree::any()) else {
+            return Ok(());
+        };
+        if !change.edits() || !crate::rtree_sql::has_other_texts(&conn) {
+            return Ok(());
+        }
+        let database = change.database.as_deref().unwrap_or("main");
+        let prefix = compat::schema_of(Some(database)).1;
+        let changes = conn.changes();
+        let done = self.transaction(&crate::rtree_sql::refresh(&prefix, &[], &[]).0);
+        conn.set_changes(changes);
+        done.map_err(|e| self.error_in(e, b"ALTER"))
     }
 
     /// Fails for a change of a schema with collations of an application inside
@@ -6122,6 +6212,12 @@ impl Connection {
         let Some(now) = self.schema_texts(database, !change.edits()) else {
             return Ok(false);
         };
+        // A last look: it undoes the statement rather than damage the file.
+        let is_ours = |[.., sql]: &texts::Object| crate::rtree_sql::is_ours(sql);
+        if now.iter().any(|(_, object)| is_ours(object)) && !before.iter().any(is_ours) {
+            let message = "ALTER TABLE is not supported beside this trigger on an R*Tree table";
+            return Err(LimboError::ParseError(message.to_string()));
+        }
         let mut lost = false;
         let mut other_names = false;
         let update = format!(
@@ -7179,8 +7275,9 @@ fn backup_copy(
     for [kind, name, _, _] in schema_objects(dest, dst_schema).map_err(on_dest)? {
         if kind == b"table" || kind == b"view" {
             let mut sql = b"DROP ".to_vec();
+            // (A virtual table takes those it keeps its rows in with it.)
             sql.extend_from_slice(if kind == b"table" {
-                b"TABLE "
+                b"TABLE IF EXISTS "
             } else {
                 b"VIEW "
             });
@@ -7188,11 +7285,23 @@ fn backup_copy(
             exec(&sql)?;
         }
     }
+    let mut made = Vec::new();
     for [kind, name, _, sql] in &source {
         if kind.as_slice() != b"table" {
             continue;
         }
-        exec(&qualify_create_ddl(sql, dst_schema))?;
+        if made.contains(name) {
+            exec(&[b"DELETE FROM ".to_vec(), dst_qual(name)].concat())?;
+        } else {
+            exec(&qualify_create_ddl(sql, dst_schema))?;
+        }
+        // It makes the tables that have its rows.
+        let second = compat::tokens(sql).get(1).copied();
+        if second.is_some_and(|t| t.is(sql, "virtual")) {
+            let now = schema_objects(dest, dst_schema).map_err(on_dest)?;
+            made.extend(now.into_iter().map(|[_, name, ..]| name));
+            continue;
+        }
         let mut select = b"SELECT * FROM ".to_vec();
         select.extend(src_qual(name));
         let rows = src.prepare(&select).map_err(on_src)?;
@@ -7569,6 +7678,8 @@ impl RawStatement {
                 }
             }
         }
+        let first = self.state.get() == StepState::Ready && crate::rtree::any();
+        let running = first.then(|| Running::new(conflict_of(self.text())));
         let mut full = None;
         if let (Some(dir), StepState::Ready) = (&self.opens_in, self.state.get()) {
             match self.conn.with_full_name(stmt, Some(dir)) {
@@ -7580,7 +7691,8 @@ impl RawStatement {
             }
         }
         if self.state.get() == StepState::Ready {
-            match self.conn.exec_vtab_drop(self.text()) {
+            let beside = self.conn.is_reading(0);
+            match self.conn.exec_vtab_ddl(self.text(), beside) {
                 Ok(true) => {
                     drop(guard);
                     self.state.set(StepState::Halted);
@@ -7837,6 +7949,7 @@ impl RawStatement {
         self.stepping.set(self.stepping.get() - 1);
         self.conn.ran(stmt);
         if res.is_ok() {
+            self.conn.count_moved(running.as_ref());
             self.conn.note_attach_or_detach(self.text());
         } else if !had_excl && self.conn.holds_exclusive.get() && self.conn.get_autocommit() {
             self.conn.release_locks();

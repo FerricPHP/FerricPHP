@@ -1,0 +1,90 @@
+create virtual table r using rtree(id, x0, x1, +a)
+create table t(a integer primary key, b)
+insert into t values(1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+with recursive n(i) as (values(1) union all select i + 1 from n where i < 200) insert into r select i, i % 37, i % 37 + 2, 'row ' || i from n
+with recursive n(i) as (values(201) union all select i + 1 from n where i < 400) insert into r select i, i % 37, i % 37 + 2, 'row ' || i from n
+select count(*), sum(id), sum(x0), rtreecheck('r') from r
+  [400, 80200, 7125.0, "ok"]
+with recursive n(i) as (values(401) union all select i + 1 from n where i < 500) insert into r select i, i % 37, i % 37 + 2, 'row ' || i from n union all select 7, 0, 0, 'again'
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: r.id
+select count(*), sum(id), sum(x0), rtreecheck('r') from r
+  [400, 80200, 7125.0, "ok"]
+delete from r where id > 390
+update r set x0 = x0 - 1 where id % 2
+update r set id = 1 where id = 9
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: r.id
+select count(*), sum(id), sum(x0), rtreecheck('r') from r
+  [390, 76245, 6675.0, "ok"]
+begin
+delete from r where id > 100
+with recursive n(i) as (values(500) union all select i + 1 from n where i < 520) insert into r select i, i % 37, i % 37 + 2, 'row ' || i from n union all select 7, 0, 0, 'again'
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: r.id
+savepoint a
+with recursive n(i) as (values(600) union all select i + 1 from n where i < 700) insert into r select i, i % 37, i % 37 + 2, 'row ' || i from n
+select count(*), sum(id), sum(x0), rtreecheck('r') from r
+  [201, 70700, 3532.0, "ok"]
+rollback to a
+select count(*), sum(id), sum(x0), rtreecheck('r') from r
+  [100, 5050, 1633.0, "ok"]
+rollback
+select count(*), sum(id), sum(x0), rtreecheck('r') from r
+  [390, 76245, 6675.0, "ok"]
+the open query: 2 [[3,"c"],[4,"d"]]
+insert into t values(5, 'e'), (6, 'f')
+insert into t values(7, 'g'), (1, 'again')
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.a
+select count(*) from t
+  [6]
+select count(*), sum(id), sum(x0), rtreecheck('r') from r
+  [390, 76245, 6675.0, "ok"]
+the open query of the R*Tree: 4 [[3,"row 3"],[5,"row 5"]]
+insert into r values(1000 + 1, 1, 1, 'for 1')
+insert into r values(1000 + 2, 2, 2, 'for 2')
+insert into r values(1000 + 3, 3, 3, 'for 3')
+insert into r values(1000 + 4, 4, 4, 'for 4')
+insert into r values(1000 + 5, 5, 5, 'for 5')
+insert into r values(1000 + 6, 6, 6, 'for 6')
+select count(*), sum(id), sum(x0), rtreecheck('r') from r
+  [396, 82266, 6696.0, "ok"]
+[true,5] 6
+SQLSTATE[HY000]: General error: 6 database table is locked 6
+SQLSTATE[HY000]: General error: 6 database table is locked 6
+SQLSTATE[HY000]: General error: 6 database table is locked 6
+select count(*), sum(id), sum(x0), rtreecheck('r') from r
+  [396, 82266, 6696.0, "ok"]
+drop table r
+  SQLSTATE[HY000]: General error: 6 database table is locked
+create virtual table r2 using rtree(id, x0, x1)
+alter table r rename to r3
+insert into r3 values(9999, 1, 2, 3)
+select name from sqlite_schema
+  ["r3"]
+  ["r3_rowid"]
+  ["r3_node"]
+  ["r3_parent"]
+  ["t"]
+  ["r2"]
+  ["r2_rowid"]
+  ["r2_node"]
+  ["r2_parent"]
+a query beside DROP, CREATE and RENAME: 5 [[5],[6]]
+select id, x0, a from r3 where id > 1005
+  [9999, 1.0, 3]
+  [1006, 6.0, "for 6"]
+drop table r3
+drop table r2
+select name from sqlite_schema
+  ["t"]
+attach ':memory:' as o
+create virtual table o.r using rtree(id, x0, x1)
+begin
+insert into o.r values(1, 1, 2)
+insert into t values(9, 9)
+insert into o.r values(2, 1, 2), (1, 5, 6)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: r.id
+select * from o.r
+  [1, 1.0, 2.0]
+rollback
+select * from o.r
+select count(*) from t
+  [6]

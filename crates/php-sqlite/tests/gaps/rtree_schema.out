@@ -1,0 +1,230 @@
+-- one that fails half way leaves nothing
+create table s_node(a)
+create virtual table s using rtree(id, x0, x1)
+  SQLSTATE[HY000]: General error: 1 table "s_node" already exists
+select group_concat(name) from (select name from sqlite_schema order by name)
+  ["s_node"]
+begin
+create table z(a)
+create virtual table s using rtree(id, x0, x1)
+  SQLSTATE[HY000]: General error: 1 table "s_node" already exists
+select group_concat(name) from (select name from sqlite_schema order by name)
+  ["s_node,z"]
+insert into z values(1)
+commit
+select group_concat(name) from (select name from sqlite_schema order by name)
+  ["s_node,z"]
+select * from z
+  [1]
+create virtual table w using rtree(id, x0, x1)
+create table k_parent(a)
+alter table w rename to k
+  SQLSTATE[HY000]: General error: 1 SQL logic error
+begin
+insert into w values(5, 1, 2)
+alter table w rename to k
+  SQLSTATE[HY000]: General error: 1 SQL logic error
+insert into w values(6, 1, 2)
+commit
+select id from w
+  [5]
+  [6]
+select group_concat(name) from (select name from sqlite_schema order by name)
+  ["k_parent,s_node,w,w_node,w_parent,w_rowid,z"]
+select rtreecheck('w')
+  ["ok"]
+-- all in one transaction
+begin
+create virtual table m using rtree(id, x0, x1)
+select changes()
+  [1]
+insert into m values(1, 2, 3)
+alter table m rename to n
+insert into n values(2, 2, 3)
+savepoint a
+drop table n
+select * from n
+  SQLSTATE[HY000]: General error: 1 no such table: n
+create virtual table n using rtree_i32(id, x0, x1)
+insert into n values(3, 4.5, 5.5)
+select * from n
+  [3, 4, 5]
+rollback to a
+select * from n
+  [1, 2.0, 3.0]
+  [2, 2.0, 3.0]
+insert into n values(4, 4.5, 5.5)
+commit
+select * from n
+  [1, 2.0, 3.0]
+  [2, 2.0, 3.0]
+  [4, 4.5, 5.5]
+select rtreecheck('n')
+  ["ok"]
+begin
+drop table n
+rollback
+select id from n
+  [1]
+  [2]
+  [4]
+-- beside triggers
+create table t(a)
+create table u(a, b)
+create trigger t1 after insert on t begin insert into w values(new.a, 1, 2); delete from w where id = new.a - 1; update w set x1 = 9 where id = new.a; end
+insert into t values(7)
+alter table u rename to u2
+alter table u2 add column c
+alter table u2 rename column b to bb
+alter table t rename column a to aa
+insert into t values(8)
+alter table t rename to tt
+insert into tt values(20)
+select * from w
+  [5, 1.0, 2.0]
+  [8, 1.0, 9.0]
+  [20, 1.0, 9.0]
+select sql from sqlite_schema where name = 't1'
+  ["CREATE TRIGGER t1 after insert on \"tt\" begin insert into w values(new.aa, 1, 2); delete from w where id = new.aa - 1; update w set x1 = 9 where id = new.aa; end"]
+begin
+alter table tt rename to t
+alter table t rename column aa to a
+insert into t values(21)
+commit
+select * from w
+  [5, 1.0, 2.0]
+  [8, 1.0, 9.0]
+  [21, 1.0, 9.0]
+drop table w
+insert into t values(9)
+  SQLSTATE[HY000]: General error: 1 no such table: main.w
+create virtual table w using rtree(id, x0, x1, +a)
+insert into t values(10)
+  SQLSTATE[HY000]: General error: 1 table w has 4 columns but 3 values were supplied
+select * from w
+drop table w
+create virtual table w using rtree(id, x0, x1)
+insert into t values(11)
+insert into t values(12)
+select * from w
+  [12, 1.0, 9.0]
+drop table w
+create table w(id, x0, x1)
+insert into t values(13)
+select * from w
+  [13, 1, 9]
+insert into t values(14)
+select * from w
+  [14, 1, 9]
+drop table w
+create virtual table w using rtree(id, x0, x1)
+drop trigger t1
+create trigger t2 before insert on t begin insert into w values(new.a, 5, 6); end
+create temp trigger t3 after insert on t begin update w set x0 = 0 where id = new.a; end
+insert into t values(15)
+select * from w
+  [15, 0.0, 6.0]
+drop trigger t2
+insert into t values(16)
+drop trigger t3
+create view v as select id, x0 from w
+create trigger t4 instead of insert on v begin insert into w values(new.id, new.x0, new.x0 + 1); end
+insert into v values(30, 1)
+insert into v select id + 1, x0 + 1 from v where id = 30
+select * from w
+  [15, 0.0, 6.0]
+  [30, 1.0, 2.0]
+  [31, 2.0, 3.0]
+-- the conflict clause of the statement goes before the trigger's
+create table c(a integer primary key, b)
+create trigger t5 after insert on c begin insert into w values(new.a, new.b, new.b); end
+delete from w
+insert into w values(1, 1, 1)
+insert into c values(1, 2)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: w.id
+insert or replace into c values(1, 3)
+select * from w
+  [1, 3.0, 3.0]
+insert or ignore into c values(4, 4)
+delete from c
+insert or ignore into c values(1, 5), (2, 5)
+select * from w
+  [1, 3.0, 3.0]
+  [4, 4.0, 4.0]
+  [2, 5.0, 5.0]
+delete from c
+replace into c values(1, 6)
+select * from w
+  [4, 4.0, 4.0]
+  [2, 5.0, 5.0]
+  [1, 6.0, 6.0]
+drop trigger t5
+create trigger t6 after insert on c begin insert or ignore into w values(new.a, new.b, new.b); end
+delete from c
+insert into c values(1, 7)
+select * from w
+  [4, 4.0, 4.0]
+  [2, 5.0, 5.0]
+  [1, 6.0, 6.0]
+insert or abort into c values(2, 7)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: w.id
+insert or replace into c values(2, 8)
+select * from w
+  [4, 4.0, 4.0]
+  [1, 6.0, 6.0]
+  [2, 8.0, 8.0]
+select * from w
+  [4, 4.0, 4.0]
+  [1, 6.0, 6.0]
+  [2, 9.0, 9.0]
+  [3, 9.0, 9.0]
+-- names
+create table q(x)
+insert into q values(40), (41)
+create virtual table o using RTREE(q, c0, c1)
+insert into o select x, x, x from q
+update o set c1 = (select max(x) from q), c0 = (select min(x) from q)
+update o set (c0, c1) = (select 1, q.x from q where q.x = o.q)
+delete from o where q in (select min(x) from q)
+select * from o
+  [41, 1.0, 41.0]
+with q as (select 50 as n) insert into o select n, n, n from q
+insert into o select q + 1, c0, c1 from o
+select * from o
+  [41, 1.0, 41.0]
+  [50, 50.0, 50.0]
+  [42, 1.0, 41.0]
+  [51, 50.0, 50.0]
+select rtreecheck('o')
+  ["ok"]
+-- in an attached database and in temp
+begin
+create virtual table other.r using rtree(id, x0, x1)
+insert into r values(1, 1, 2)
+create virtual table temp.p using rtree(id, x0, x1)
+insert into p values(2, 1, 2)
+commit
+select * from r
+  [1, 1.0, 2.0]
+select * from p
+  [2, 1.0, 2.0]
+create table r(id, x0, x1)
+create table other.t(a)
+create trigger other.t7 after insert on t begin insert into r values(new.a, 1, 2); end
+insert into other.t values(5)
+select * from r
+select * from other.r
+  [1, 1.0, 2.0]
+  [5, 1.0, 2.0]
+begin
+alter table other.r rename to r9
+insert into r9 values(6, 1, 2)
+drop table temp.p
+rollback
+select * from other.r
+  [1, 1.0, 2.0]
+  [5, 1.0, 2.0]
+select * from p
+  [2, 1.0, 2.0]
+pragma integrity_check
+  ["ok"]

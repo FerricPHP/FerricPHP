@@ -196,46 +196,29 @@ INSERT INTO five(five) VALUES('optimize')
 CREATE VIRTUAL TABLE IF NOT EXISTS five USING FTS5(a)
 DELETE FROM o.five
   Unable to prepare statement: table five: it can't be changed, as SQLite made its full-text index and a write here would damage it; a new table filled with INSERT INTO ... SELECT can be written to
+the file is as it was
 INSERT INTO r VALUES(3, 1, 2)
-  Unable to prepare statement: table r: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 REPLACE INTO r VALUES(1, 1, 2)
-  Unable to prepare statement: table r: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 UPDATE r SET x0 = -1 WHERE id = 1
-  Unable to prepare statement: table r: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 DELETE FROM r WHERE id = 1
-  Unable to prepare statement: table r: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 ALTER TABLE r RENAME TO other
-  Unable to prepare statement: table r: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 CREATE VIRTUAL TABLE IF NOT EXISTS r USING RTREE(id, x0, x1)
 DELETE FROM o.r
-  Unable to prepare statement: table r: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 INSERT INTO i VALUES(3, 1, 2)
-  Unable to prepare statement: table i: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 REPLACE INTO i VALUES(1, 1, 2)
-  Unable to prepare statement: table i: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 UPDATE i SET x0 = -1 WHERE id = 1
-  Unable to prepare statement: table i: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 DELETE FROM i WHERE id = 1
-  Unable to prepare statement: table i: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 ALTER TABLE i RENAME TO other
-  Unable to prepare statement: table i: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
+  Unable to execute statement: there is already another table or index with this name: other
 CREATE VIRTUAL TABLE IF NOT EXISTS i USING RTREE(id, x0, x1)
 DELETE FROM o.i
-  Unable to prepare statement: table i: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 INSERT INTO small VALUES(3, 1, 2)
-  Unable to prepare statement: table small: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 REPLACE INTO small VALUES(1, 1, 2)
-  Unable to prepare statement: table small: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 UPDATE small SET x0 = -1 WHERE id = 1
-  Unable to prepare statement: table small: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 DELETE FROM small WHERE id = 1
-  Unable to prepare statement: table small: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 ALTER TABLE small RENAME TO other
-  Unable to prepare statement: table small: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
+  Unable to execute statement: there is already another table or index with this name: other
 CREATE VIRTUAL TABLE IF NOT EXISTS small USING RTREE(id, x0, x1)
 DELETE FROM o.small
-  Unable to prepare statement: table small: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
-the file is as it was
 DELETE FROM t
-  Unable to prepare statement: table r: it can't be changed, as SQLite made its R*Tree index and a write here would damage it
 SELECT name FROM sqlite_schema WHERE name LIKE 'r%' OR name LIKE 'five%'
