@@ -1,0 +1,52 @@
+delete from notes where id = 7
+delete from notes where note is null
+delete from notes where id = 100
+select * from notes
+  ["one", 1, 1.0]
+delete from cells where sheet = 'a' and line = 0 and col = 0
+delete from cells where sheet = 'B' and line > 10
+delete from cells where length(value) > 190
+delete from cells where rowid = 1
+  SQLSTATE[HY000]: General error: 1 no such column: rowid
+select count(*), sum(length(value)), min(line), max(col) from cells
+  [172, 16628, 0, 7]
+delete from cells where (sheet, col) in (select sheet, max(col) from cells group by sheet) returning sheet, line, col, length(value)
+  ["A", 27, 7, 121]
+  ["A", 24, 7, 10]
+  ["A", 21, 7, 110]
+  ["A", 15, 7, 99]
+  ["A", 9, 7, 88]
+  ["A", 6, 7, 188]
+  ["A", 3, 7, 77]
+  ["A", 0, 7, 177]
+  ["B", 10, 7, 125]
+  ["B", 7, 7, 14]
+  ["B", 4, 7, 114]
+  ["B", 1, 7, 4]
+  ["C", 26, 7, 84]
+  ["C", 23, 7, 184]
+  ["C", 20, 7, 73]
+  ["C", 17, 7, 173]
+  ["C", 14, 7, 62]
+  ["C", 11, 7, 162]
+  ["C", 8, 7, 51]
+  ["C", 5, 7, 151]
+  ["C", 2, 7, 40]
+select count(*) from cells
+  [151]
+create table gone(sku, cents)
+create trigger t after delete on prices begin insert into gone values(old.sku, old.cents); end
+delete from prices where sku like 'a%'
+select * from gone
+  ["a-1", 250]
+  ["a-2", 120]
+select * from prices
+  ["salt", "b-1", 80]
+delete from sums
+select count(*) from sums
+  [0]
+insert into sums(code, a) values('x', 1)
+select * from sums
+  [1, 2, "x", 0.5]
+pragma integrity_check
+  ["ok"]
