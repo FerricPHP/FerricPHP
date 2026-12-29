@@ -737,6 +737,7 @@ mod php_sqlite_tests {
     pub(crate) mod common;
     mod applications;
     mod compat;
+    mod fork;
     mod journal_mode;
     mod multiprocess;
     mod open_basedir;

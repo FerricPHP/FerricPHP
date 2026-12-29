@@ -1,0 +1,20 @@
+<?php // A long log goes into the database file, and then begins anew, but not while somebody reads what was there before.
+require __DIR__ . '/ask.php';
+$f = "$argv[1]/a.db"; $open = fn() => new PDO("sqlite:$f", null, null, [PDO::ATTR_TIMEOUT => 0]);
+$d = $open();
+$many = fn(int $n) => "with recursive c(n) as (select 1 union all select n + 1 from c where n < $n) insert into t select n, zeroblob(3000) from c";
+$moved = function () use ($f) { clearstatcache(); echo 'the file is ', filesize($f) > 3000000 ? 'long' : 'short', ', the log ', filesize("$f-wal") > 3000000 ? "long\n" : "short\n"; };
+ask($d, 'pragma journal_mode = wal', 'create table t(a, b)', 'insert into t values(0, 0)');
+$r = $open(); ask($r, 'begin', 'select count(*) from t');
+ask($d, $many(1500));
+$moved();
+process($f, 'select count(*), sum(length(b)) from t', 'insert into t values(1501, 1)');
+ask($r, 'select count(*) from t', 'commit', 'select count(*) from t');
+process($f, 'insert into t values(1502, 1)');
+$moved();
+ask($d, 'delete from t where a > 10', 'select count(*) from t');
+process($f, 'select count(*), sum(length(b)) from t', 'pragma integrity_check', $many(50));
+ask($r, 'select count(*), sum(length(b)) from t', 'pragma integrity_check');
+$r = $d = null;
+var_dump(file_exists("$f-wal"));
+process($f, 'select count(*), sum(length(b)) from t', 'pragma integrity_check');

@@ -1,0 +1,75 @@
+pragma journal_mode = wal
+  ["wal"]
+create table t(a)
+insert into t values(1)
+a.db there
+a.db-wal there
+a.db-shm there
+a.db-journal not there
+  other process:
+    insert into t values(2)
+    select count(*) from t
+      [2]
+a.db there
+a.db-wal there
+a.db-shm there
+a.db-journal not there
+select count(*) from t
+  [2]
+begin
+select count(*) from t
+  [2]
+  other process:
+    insert into t values(3)
+    create table u(a)
+    pragma journal_mode = delete
+      SQLSTATE[HY000]: General error: 5 database is locked
+What it reads is old: it can't write.
+select count(*) from t
+  [2]
+insert into t values(4)
+  SQLSTATE[HY000]: General error: 5 database is locked
+rollback
+insert into t values(4)
+select count(*) from t
+  [4]
+select count(*) from u
+  [0]
+begin immediate
+insert into u values(5)
+  other process:
+    select count(*) from u
+      [0]
+    insert into u values(6)
+      SQLSTATE[HY000]: General error: 5 database is locked
+rollback
+  other process:
+    insert into u values(7)
+    pragma integrity_check
+      ["ok"]
+select a from u
+  [7]
+pragma integrity_check
+  ["ok"]
+pragma journal_mode = delete
+  ["delete"]
+a.db there
+a.db-wal not there
+a.db-shm not there
+a.db-journal not there
+pragma journal_mode = wal
+  ["wal"]
+insert into u values(8)
+a.db there
+a.db-wal not there
+a.db-shm not there
+a.db-journal not there
+  other process:
+    pragma journal_mode
+      ["wal"]
+    select count(*) from u
+      [2]
+a.db there
+a.db-wal not there
+a.db-shm not there
+a.db-journal not there

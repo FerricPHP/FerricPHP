@@ -1,0 +1,38 @@
+== rename
+pragma journal_mode = wal
+  ["wal"]
+create table t(v)
+insert into t values(1)
+create table t(v)
+insert into t values(100)
+pragma journal_mode = wal
+  ["wal"]
+insert into t values(101)
+insert into t values(102)
+written
+app.db app.db-shm app.db-wal
+select v from t
+  [100]
+  [101]
+  [102]
+pragma integrity_check
+  ["ok"]
+== unlink
+pragma journal_mode = wal
+  ["wal"]
+create table t(v)
+insert into t values(1)
+create table t(v)
+insert into t values(100)
+pragma journal_mode = wal
+  ["wal"]
+insert into t values(101)
+insert into t values(102)
+written
+app.db app.db-shm app.db-wal
+select v from t
+  [100]
+  [101]
+  [102]
+pragma integrity_check
+  ["ok"]

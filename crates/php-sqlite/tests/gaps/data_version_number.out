@@ -1,0 +1,17 @@
+pragma data_version
+  [1]
+pragma journal_mode = wal
+  ["wal"]
+create table t(a)
+pragma data_version
+  [2]
+pragma data_version
+  [2]
+insert into t values(1)
+pragma data_version
+  [2]
+pragma data_version
+  [3]
+attach 'b.db' as x
+pragma x.data_version
+  [2]

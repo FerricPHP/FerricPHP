@@ -1,0 +1,157 @@
+pragma journal_mode = delete
+  ["delete"]
+create table t(a)
+pragma busy_timeout = 0
+  [0]
+-- other: begin immediate; insert into t values(1)
+select 2 as a union select 1
+  [1]
+  [2]
+select 2 as a union all select 1 order by a
+  [1]
+  [2]
+select 1 except select 2
+  [1]
+select 1 order by 1
+  [1]
+-- other: commit
+select 2 as a union select 1
+  [1]
+  [2]
+select 2 as a union all select 1 order by a
+  [1]
+  [2]
+select 1 except select 2
+  [1]
+select 1 order by 1
+  [1]
+select count(*) from t
+  [1]
+select a from t union select 9 order by 1 desc
+  [9]
+  [1]
+begin
+select 2 as a union select 1
+  [1]
+  [2]
+select max(a) from t
+  [1]
+commit
+-- other: begin exclusive; insert into t values(2)
+select 2 as a union select 1
+  [1]
+  [2]
+select 2 as a union all select 1 order by a
+  [1]
+  [2]
+select 1 except select 2
+  [1]
+select 1 order by 1
+  [1]
+-- other: commit
+select 2 as a union select 1
+  [1]
+  [2]
+select 2 as a union all select 1 order by a
+  [1]
+  [2]
+select 1 except select 2
+  [1]
+select 1 order by 1
+  [1]
+select count(*) from t
+  [2]
+select a from t union select 9 order by 1 desc
+  [9]
+  [2]
+  [1]
+begin
+select 2 as a union select 1
+  [1]
+  [2]
+select max(a) from t
+  [2]
+commit
+pragma journal_mode = wal
+  ["wal"]
+create table t(a)
+pragma busy_timeout = 0
+  [0]
+-- other: begin immediate; insert into t values(1)
+select 2 as a union select 1
+  [1]
+  [2]
+select 2 as a union all select 1 order by a
+  [1]
+  [2]
+select 1 except select 2
+  [1]
+select 1 order by 1
+  [1]
+-- other: commit
+select 2 as a union select 1
+  [1]
+  [2]
+select 2 as a union all select 1 order by a
+  [1]
+  [2]
+select 1 except select 2
+  [1]
+select 1 order by 1
+  [1]
+select count(*) from t
+  [1]
+select a from t union select 9 order by 1 desc
+  [9]
+  [1]
+begin
+select 2 as a union select 1
+  [1]
+  [2]
+select max(a) from t
+  [1]
+commit
+-- other: begin exclusive; insert into t values(2)
+select 2 as a union select 1
+  [1]
+  [2]
+select 2 as a union all select 1 order by a
+  [1]
+  [2]
+select 1 except select 2
+  [1]
+select 1 order by 1
+  [1]
+-- other: commit
+select 2 as a union select 1
+  [1]
+  [2]
+select 2 as a union all select 1 order by a
+  [1]
+  [2]
+select 1 except select 2
+  [1]
+select 1 order by 1
+  [1]
+select count(*) from t
+  [2]
+select a from t union select 9 order by 1 desc
+  [9]
+  [2]
+  [1]
+begin
+select 2 as a union select 1
+  [1]
+  [2]
+select max(a) from t
+  [2]
+commit
+select distinct b from o.u order by b
+  [1]
+  [2]
+select b from o.u union select 3
+  [1]
+  [2]
+  [3]
+select group_concat(distinct b) from o.u
+  ["2,1"]

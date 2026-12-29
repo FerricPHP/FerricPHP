@@ -1,0 +1,62 @@
+create table t(a)
+attach 'wal.db' as again
+insert into again.t values(1)
+create table again.u(a)
+select count(*) from main.t
+  [1]
+select * from main.u
+begin
+insert into main.t values(2)
+insert into again.t values(3)
+  SQLSTATE[HY000]: General error: 5 database is locked
+rollback
+detach again
+create temp table x(a)
+attach 'wal.2.db' as b
+create table b.t(a)
+begin
+insert into x values(1)
+insert into b.t values(1)
+  other process:
+    insert into t values(4)
+select count(*) from main.t
+  [2]
+insert into main.t values(5)
+rollback
+select count(*) from x
+  [0]
+select count(*) from b.t
+  [0]
+select count(*) from main.t
+  [2]
+create table t(a)
+attach 'delete.db' as again
+insert into again.t values(1)
+create table again.u(a)
+select count(*) from main.t
+  [1]
+select * from main.u
+begin
+insert into main.t values(2)
+insert into again.t values(3)
+  SQLSTATE[HY000]: General error: 5 database is locked
+rollback
+detach again
+create temp table x(a)
+attach 'delete.2.db' as b
+create table b.t(a)
+begin
+insert into x values(1)
+insert into b.t values(1)
+  other process:
+    insert into t values(4)
+select count(*) from main.t
+  [2]
+insert into main.t values(5)
+rollback
+select count(*) from x
+  [0]
+select count(*) from b.t
+  [0]
+select count(*) from main.t
+  [2]

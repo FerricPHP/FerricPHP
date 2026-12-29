@@ -1,0 +1,22 @@
+<?php // In WAL mode transactions go into the log on disk: programs that keep the database open commit beside each other.
+require __DIR__ . '/ask.php';
+$f = "$argv[1]/a.db"; $d = new PDO("sqlite:$f", null, null, [PDO::ATTR_TIMEOUT => 0]);
+$files = function () use ($f) { clearstatcache(); foreach (['', '-wal', '-shm', '-journal'] as $end) echo "a.db$end ", file_exists($f . $end) ? 'there' : 'not there', "\n"; };
+ask($d, 'pragma journal_mode = wal', 'create table t(a)', 'insert into t values(1)');
+$files();
+process($f, 'insert into t values(2)', 'select count(*) from t');
+$files();
+ask($d, 'select count(*) from t', 'begin', 'select count(*) from t');
+process($f, 'insert into t values(3)', 'create table u(a)', 'pragma journal_mode = delete');
+echo "What it reads is old: it can't write.\n";
+ask($d, 'select count(*) from t', 'insert into t values(4)', 'rollback', 'insert into t values(4)', 'select count(*) from t', 'select count(*) from u', 'begin immediate', 'insert into u values(5)');
+process($f, 'select count(*) from u', 'insert into u values(6)');
+ask($d, 'rollback');
+process($f, 'insert into u values(7)', 'pragma integrity_check');
+ask($d, 'select a from u', 'pragma integrity_check', 'pragma journal_mode = delete');
+$files();
+ask($d, 'pragma journal_mode = wal', 'insert into u values(8)');
+$d = null;
+$files();
+process($f, 'pragma journal_mode', 'select count(*) from u');
+$files();

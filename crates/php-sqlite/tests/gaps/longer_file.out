@@ -1,0 +1,65 @@
+pragma page_count
+  [4]
+pragma journal_mode = wal
+  ["wal"]
+pragma page_count
+  [4]
+pragma integrity_check
+  ["ok"]
+insert into t values(1)
+pragma page_count
+  [4]
+select length(v) from t
+  [3000]
+  [1]
+pragma integrity_check
+  ["ok"]
+pragma page_count
+  [4]
+pragma journal_mode = delete
+  ["delete"]
+pragma page_count
+  [4]
+pragma integrity_check
+  ["ok"]
+insert into t values(1)
+pragma page_count
+  [4]
+select length(v) from t
+  [3000]
+  [1]
+pragma integrity_check
+  ["ok"]
+pragma page_count
+  [4]
+insert into t values(zeroblob(9000))
+pragma page_count
+  [14]
+pragma integrity_check
+  ["ok"]
+insert into t values(1)
+pragma page_count
+  [14]
+select length(v) from t
+  [3000]
+  [9000]
+  [1]
+pragma integrity_check
+  ["ok"]
+14336
+pragma page_count
+  [4]
+vacuum
+pragma page_count
+  [4]
+pragma integrity_check
+  ["ok"]
+insert into t values(1)
+pragma page_count
+  [4]
+select length(v) from t
+  [3000]
+  [1]
+pragma integrity_check
+  ["ok"]
+4096

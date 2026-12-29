@@ -1,0 +1,32 @@
+delete, VACUUM by another connection, INSERT: done, '5'a5 5b6 '7'c7, ok
+delete, VACUUM by another connection, DELETE: done, 5b6, ok
+delete, VACUUM by another connection, UPDATE: done, '5'a5 '6'b6, ok
+delete, VACUUM by another connection, REPLACE: done, '5'a5 '8'b6, ok
+delete, VACUUM by the same one, INSERT: done, '5'a5 5b6 '7'c7, ok
+delete, VACUUM by the same one, DELETE: done, 5b6, ok
+delete, VACUUM by the same one, UPDATE: done, '5'a5 '6'b6, ok
+delete, VACUUM by the same one, REPLACE: done, '5'a5 '8'b6, ok
+delete, another table by another connection, INSERT: done, '7'c7, ok
+delete, another table by another connection, DELETE: done, , ok
+delete, another table by another connection, UPDATE: done, , ok
+delete, another table by another connection, REPLACE: done, '8'b6, ok
+delete, another table by the same one, INSERT: done, '7'c7, ok
+delete, another table by the same one, DELETE: done, , ok
+delete, another table by the same one, UPDATE: done, , ok
+delete, another table by the same one, REPLACE: done, '8'b6, ok
+wal, VACUUM by another connection, INSERT: done, '5'a5 5b6 '7'c7, ok
+wal, VACUUM by another connection, DELETE: done, 5b6, ok
+wal, VACUUM by another connection, UPDATE: done, '5'a5 '6'b6, ok
+wal, VACUUM by another connection, REPLACE: done, '5'a5 '8'b6, ok
+wal, VACUUM by the same one, INSERT: done, '5'a5 5b6 '7'c7, ok
+wal, VACUUM by the same one, DELETE: done, 5b6, ok
+wal, VACUUM by the same one, UPDATE: done, '5'a5 '6'b6, ok
+wal, VACUUM by the same one, REPLACE: done, '5'a5 '8'b6, ok
+wal, another table by another connection, INSERT: done, '7'c7, ok
+wal, another table by another connection, DELETE: done, , ok
+wal, another table by another connection, UPDATE: done, , ok
+wal, another table by another connection, REPLACE: done, '8'b6, ok
+wal, another table by the same one, INSERT: done, '7'c7, ok
+wal, another table by the same one, DELETE: done, , ok
+wal, another table by the same one, UPDATE: done, , ok
+wal, another table by the same one, REPLACE: done, '8'b6, ok

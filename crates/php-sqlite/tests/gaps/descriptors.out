@@ -1,0 +1,10 @@
+delete
+after a write: delete.db
+after reading: delete.db
+closed: 
+wal
+after a write: wal.db wal.db-shm wal.db-wal
+after reading: wal.db wal.db-shm wal.db-wal
+closed: 
+connections to one file: 20
+closed: 

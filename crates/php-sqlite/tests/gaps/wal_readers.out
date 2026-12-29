@@ -1,0 +1,49 @@
+pragma journal_mode = wal
+  ["wal"]
+create table t(a, b)
+with recursive c(n) as (select 1 union all select n + 1 from c where n < 3000) insert into t select n, zeroblob(100) from c
+update t set a = a + 10000
+delete from t where rowid > 1000
+insert into t values(1, 'x')
+create table u(a)
+select count(*), sum(a) from t
+  [1001, 10500501]
+int(3000)
+int(4501500)
+select count(*), sum(a) from t
+  [1001, 10500501]
+select * from u
+begin
+select count(*) from t
+  [1001]
+insert into t values(2, 2)
+insert into u values(1)
+begin exclusive
+insert into u values(2)
+select count(*) from t
+  [1001]
+select * from u
+insert into u values(3)
+  SQLSTATE[HY000]: General error: 5 database is locked
+commit
+select count(*) from t
+  [1001]
+commit
+select count(*) from t
+  [1002]
+select * from u
+  [1]
+  [2]
+pragma integrity_check
+  ["ok"]
+vacuum
+pragma integrity_check
+  ["ok"]
+pragma journal_mode = delete
+  SQLSTATE[HY000]: General error: 5 database is locked
+pragma journal_mode = wal
+  ["wal"]
+pragma journal_mode = wal
+  ["wal"]
+select count(*) from t
+  [1002]

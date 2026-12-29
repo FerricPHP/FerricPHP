@@ -1,0 +1,24 @@
+pragma foreign_keys = 1
+pragma foreign_keys
+  [1]
+begin
+select 1
+  [1]
+select * from t
+  SQLSTATE[HY000]: General error: 26 file is not a database
+rollback
+savepoint a
+release a
+select 1 + 1
+  [2]
+select * from sqlite_master
+  SQLSTATE[HY000]: General error: 26 file is not a database
+pragma user_version
+  SQLSTATE[HY000]: General error: 26 file is not a database
+pragma table_info(t)
+  SQLSTATE[HY000]: General error: 26 file is not a database
+create table t(a)
+  SQLSTATE[HY000]: General error: 26 file is not a database
+insert into t values(1)
+  SQLSTATE[HY000]: General error: 26 file is not a database
+same

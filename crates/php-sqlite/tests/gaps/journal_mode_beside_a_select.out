@@ -1,0 +1,20 @@
+wal: Unable to execute statement: cannot change into wal mode from within a transaction
+now 'delete', next row 2
+wal: 'wal'
+4 'ok'
+persist: Unable to execute statement: cannot change out of wal mode from within a transaction
+now 'wal', next row 2
+persist: 'persist'
+5 'ok'
+truncate: 'truncate'
+now 'truncate', next row 2
+truncate: 'truncate'
+6 'ok'
+wal: Unable to execute statement: cannot change into wal mode from within a transaction
+now 'truncate', next row 2
+wal: 'wal'
+7 'ok'
+delete: Unable to execute statement: cannot change out of wal mode from within a transaction
+now 'wal', next row 2
+delete: 'delete'
+8 'ok'

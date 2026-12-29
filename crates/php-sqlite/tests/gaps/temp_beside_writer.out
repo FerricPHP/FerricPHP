@@ -1,0 +1,61 @@
+read only
+create temp table u(a)
+insert into u values(2)
+select * from u, t
+  [2, 1]
+create index temp.i on u(a)
+begin
+insert into u values(3)
+select * from u
+  [2]
+  [3]
+commit
+create temp view w as select a + 1 from t
+select * from w
+  [2]
+alter table u add column b default 7
+select * from u
+  [2, 7]
+  [3, 7]
+drop view w
+drop table u
+insert into t values(1)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+create table v(a)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+drop table t
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+beside a writer
+select * from t
+  [1]
+create temp table u(a)
+insert into u values(2)
+select * from u, t
+  [2, 1]
+create index temp.i on u(a)
+begin
+insert into u values(3)
+select * from u
+  [2]
+  [3]
+commit
+create temp view w as select a + 1 from t
+select * from w
+  [2]
+alter table u add column b default 7
+select * from u
+  [2, 7]
+  [3, 7]
+drop view w
+drop table u
+begin immediate
+insert into t values(5)
+commit
+create temp table u(a)
+begin
+insert into u select a from t
+insert into t values(6)
+rollback
+select count(*) from u, t
+  [0]
+a.db

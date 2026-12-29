@@ -1,0 +1,46 @@
+create table t(a)
+insert into t values('one 0')
+attach 'c0.db' as c
+attach 'file:d0.db?mode=rwc' as d
+create table c.u(a)
+create table d.v(a)
+vacuum into 'e0.db'
+attach 'missing/x.db' as x
+  SQLSTATE[HY000]: General error: 14 unable to open database: missing/x.db
+create table t(a)
+insert into t values('one 1')
+attach 'c1.db' as c
+attach 'file:d1.db?mode=rwc' as d
+create table c.u(a)
+create table d.v(a)
+vacuum into 'e1.db'
+attach 'missing/x.db' as x
+  SQLSTATE[HY000]: General error: 14 unable to open database: missing/x.db
+bool(true)
+create table t(a)
+insert into t values('two 0')
+attach 'c0.db' as c
+attach 'file:d0.db?mode=rwc' as d
+create table c.u(a)
+create table d.v(a)
+vacuum into 'e0.db'
+attach 'missing/x.db' as x
+  SQLSTATE[HY000]: General error: 14 unable to open database: missing/x.db
+create table t(a)
+insert into t values('two 1')
+attach 'c1.db' as c
+attach 'file:d1.db?mode=rwc' as d
+create table c.u(a)
+create table d.v(a)
+vacuum into 'e1.db'
+attach 'missing/x.db' as x
+  SQLSTATE[HY000]: General error: 14 unable to open database: missing/x.db
+bool(true)
+attach 'a.db' as a
+select * from a.t
+  ["one 0"]
+attach '../two/b.db' as b
+select * from b.t
+  ["two 1"]
+one: a.db b.db c0.db c1.db d0.db d1.db e0.db e1.db f.db g.db
+two: a.db b.db c0.db c1.db d0.db d1.db e0.db e1.db f.db g.db

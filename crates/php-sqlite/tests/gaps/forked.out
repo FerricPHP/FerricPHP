@@ -1,0 +1,16 @@
+delete, inherited, ends: 65 {"after":5,"child0":20,"child1":20,"parent":20} ok
+  delete-inherited-ends.db
+delete, inherited, killed: 65 {"after":5,"child0":20,"child1":20,"parent":20} ok
+  delete-inherited-killed.db
+delete, new, ends: 65 {"after":5,"child0":20,"child1":20,"parent":20} ok
+  delete-new-ends.db
+delete, new, killed: 65 {"after":5,"child0":20,"child1":20,"parent":20} ok
+  delete-new-killed.db
+wal, inherited, ends: 65 {"after":5,"child0":20,"child1":20,"parent":20} ok
+  wal-inherited-ends.db
+wal, inherited, killed: 65 {"after":5,"child0":20,"child1":20,"parent":20} ok
+  wal-inherited-killed.db
+wal, new, ends: 65 {"after":5,"child0":20,"child1":20,"parent":20} ok
+  wal-new-ends.db
+wal, new, killed: 65 {"after":5,"child0":20,"child1":20,"parent":20} ok
+  wal-new-killed.db

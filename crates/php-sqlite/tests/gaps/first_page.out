@@ -1,0 +1,89 @@
+begin immediate
+commit
+  file: 4096 0101
+  closed: 4096 0101
+begin exclusive
+end
+  file: 4096 0101
+  closed: 4096 0101
+begin immediate
+rollback
+  file: 0 
+  closed: 0 
+begin
+commit
+  file: 0 
+  closed: 0 
+begin
+select count(*) from sqlite_master
+  [0]
+commit
+  file: 0 
+  closed: 0 
+begin immediate
+pragma user_version = 7
+commit
+pragma user_version
+  [7]
+  file: 4096 0101
+  closed: 4096 0101
+savepoint a
+release a
+  file: 0 
+  closed: 0 
+pragma journal_mode = wal
+  ["wal"]
+begin immediate
+commit
+pragma journal_mode = delete
+  ["delete"]
+  file: 4096 0101
+  closed: 4096 0101
+pragma query_only = 1
+pragma journal_mode = wal
+  ["wal"]
+pragma journal_mode
+  ["wal"]
+pragma query_only
+  [1]
+create table t(a)
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+pragma journal_mode = delete
+  ["delete"]
+pragma journal_mode
+  ["delete"]
+  file: 4096 0101
+  closed: 4096 0101
+pragma query_only = 1
+begin immediate
+  SQLSTATE[HY000]: General error: 8 attempt to write a readonly database
+commit
+  SQLSTATE[HY000]: General error: 1 cannot commit - no transaction is active
+  file: 0 
+  closed: 0 
+attach 'o.db' as o
+begin immediate
+commit
+  file: 4096 0101
+  closed: 4096 0101
+attached: 4096 0101
+pragma journal_mode = delete
+  ["delete"]
+create table t(a)
+insert into t values(1)
+vacuum into 'delete-copy.db'
+  copy: 8192 0101 delete-copy.db
+pragma journal_mode
+  ["delete"]
+select * from t
+  [1]
+pragma journal_mode = wal
+  ["wal"]
+create table t(a)
+insert into t values(1)
+vacuum into 'wal-copy.db'
+  copy: 8192 0101 wal-copy.db
+pragma journal_mode
+  ["delete"]
+select * from t
+  [1]

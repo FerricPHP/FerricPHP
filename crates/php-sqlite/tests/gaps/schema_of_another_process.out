@@ -1,0 +1,150 @@
+delete
+create table t(a, b)
+insert into t values(1, 2)
+create view v as select a from t
+select * from t
+  [1, 2]
+[]
+  other process:
+    alter table t add column c default 5
+    create table n(x unique)
+    drop view v
+    create view v as select c, a from t
+select * from t
+  [1, 2, 5]
+select * from v
+  [5, 1]
+insert into n values(1)
+insert into n values(1)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: n.x
+select * from nowhere
+  SQLSTATE[HY000]: General error: 1 no such table: nowhere
+[]
+  other process:
+    drop table n
+    create table n(y, z)
+    create trigger tr after insert on t begin insert into n values(new.a, 0); end
+select * from n
+  ["6", 0]
+select x from n
+  SQLSTATE[HY000]: General error: 1 no such column: x
+update n set z = 7
+select y, z from n
+  ["6", 7]
+  other process:
+    drop trigger tr
+    drop table n
+    create index i on t(a)
+    insert into t values(8, 'x', 9)
+select * from n
+  SQLSTATE[HY000]: General error: 1 no such table: n
+delete from n
+  SQLSTATE[HY000]: General error: 1 no such table: n
+select a from t indexed by i where a > 5
+  [8]
+  ["6"]
+create table n(q)
+with w as (select a from t) select max(a) from w
+  ["6"]
+values(1)
+  [1]
+  other process:
+    create table if not exists m(a)
+    insert into m values(3)
+create table if not exists m(a, b)
+select * from m
+  [3]
+drop table if exists m
+select * from m
+  SQLSTATE[HY000]: General error: 1 no such table: m
+begin
+select count(*) from t
+  [3]
+commit
+  other process:
+    alter table t rename to r
+select * from t
+  SQLSTATE[HY000]: General error: 1 no such table: t
+select count(*) from r
+  [3]
+pragma table_info(r)
+  [0, "a", "", 0, null, 0]
+  [1, "b", "", 0, null, 0]
+  [2, "c", "", 0, "5", 0]
+pragma integrity_check
+  ["ok"]
+wal
+create table t(a, b)
+insert into t values(1, 2)
+create view v as select a from t
+select * from t
+  [1, 2]
+[]
+  other process:
+    alter table t add column c default 5
+    create table n(x unique)
+    drop view v
+    create view v as select c, a from t
+select * from t
+  [1, 2, 5]
+select * from v
+  [5, 1]
+insert into n values(1)
+insert into n values(1)
+  SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: n.x
+select * from nowhere
+  SQLSTATE[HY000]: General error: 1 no such table: nowhere
+[]
+  other process:
+    drop table n
+    create table n(y, z)
+    create trigger tr after insert on t begin insert into n values(new.a, 0); end
+select * from n
+  ["6", 0]
+select x from n
+  SQLSTATE[HY000]: General error: 1 no such column: x
+update n set z = 7
+select y, z from n
+  ["6", 7]
+  other process:
+    drop trigger tr
+    drop table n
+    create index i on t(a)
+    insert into t values(8, 'x', 9)
+select * from n
+  SQLSTATE[HY000]: General error: 1 no such table: n
+delete from n
+  SQLSTATE[HY000]: General error: 1 no such table: n
+select a from t indexed by i where a > 5
+  [8]
+  ["6"]
+create table n(q)
+with w as (select a from t) select max(a) from w
+  ["6"]
+values(1)
+  [1]
+  other process:
+    create table if not exists m(a)
+    insert into m values(3)
+create table if not exists m(a, b)
+select * from m
+  [3]
+drop table if exists m
+select * from m
+  SQLSTATE[HY000]: General error: 1 no such table: m
+begin
+select count(*) from t
+  [3]
+commit
+  other process:
+    alter table t rename to r
+select * from t
+  SQLSTATE[HY000]: General error: 1 no such table: t
+select count(*) from r
+  [3]
+pragma table_info(r)
+  [0, "a", "", 0, null, 0]
+  [1, "b", "", 0, null, 0]
+  [2, "c", "", 0, "5", 0]
+pragma integrity_check
+  ["ok"]

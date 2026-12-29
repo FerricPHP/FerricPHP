@@ -1,0 +1,20 @@
+pragma journal_mode = delete
+  ["delete"]
+create table t(v)
+begin immediate
+insert into t values(1)
+insert into t values(2)
+select v from t
+  [2]
+pragma integrity_check
+  ["ok"]
+pragma journal_mode = wal
+  ["wal"]
+create table t(v)
+begin immediate
+insert into t values(1)
+insert into t values(2)
+select v from t
+  [2]
+pragma integrity_check
+  ["ok"]

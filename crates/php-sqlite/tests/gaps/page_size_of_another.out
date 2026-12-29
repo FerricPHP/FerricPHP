@@ -1,0 +1,115 @@
+  [["oneone", "given"], ["TwoTwo", "given"]]
+select joined(b), (select c from other.u limit 1) from t
+  ["oneTwo", "u1"]
+select last_insert_rowid(), changes()
+  [2, 2]
+== prepared
+  [["preparedprepared", "given"], ["oneone", "given"], ["TwoTwo", "given"]]
+select joined(b), (select c from other.u limit 1) from t
+  ["oneTwoprepared", "u1"]
+select last_insert_rowid(), changes()
+  [2, 2]
+pragma page_size
+  [8192]
+pragma other.page_size
+  [8192]
+== in a transaction
+  [["preparedprepared", "given"], ["oneone", "given"], ["in a transactionin a transaction", "given"], ["TwoTwo", "given"]]
+select joined(b), (select c from other.u limit 1) from t
+  ["oneTwopreparedin a transaction", "u1"]
+select last_insert_rowid(), changes()
+  [2, 2]
+pragma page_size
+  [2048]
+pragma other.page_size
+  [2048]
+== exec
+  [["preparedprepared", "given"], ["oneone", "given"], ["in a transactionin a transaction", "given"], ["execexec", "given"], ["by dby d", "given"], ["TwoTwo", "given"]]
+select joined(b), (select c from other.u limit 1) from t
+  ["oneTwopreparedin a transactionexecby d", "u1"]
+select last_insert_rowid(), changes()
+  [301, 1]
+pragma page_size
+  [8192]
+pragma other.page_size
+  [8192]
+== new statement
+select count(*) from t
+  [7]
+  [["preparedprepared", "given"], ["oneone", "given"], ["new statementnew statement", "given"], ["in a transactionin a transaction", "given"], ["execexec", "given"], ["by dby d", "given"], ["TwoTwo", "given"]]
+select joined(b), (select c from other.u limit 1) from t
+  ["oneTwopreparedin a transactionexecby dnew statement", "u1"]
+select last_insert_rowid(), changes()
+  [301, 1]
+pragma page_size
+  [2048]
+pragma other.page_size
+  [2048]
+== attached
+  [["preparedprepared", "given"], ["oneone", "given"], ["new statementnew statement", "given"], ["in a transactionin a transaction", "given"], ["execexec", "given"], ["by dby d", "given"], ["attachedattached", "given"], ["TwoTwo", "given"]]
+select joined(b), (select c from other.u limit 1) from t
+  ["oneTwopreparedin a transactionexecby dnew statementattached", "u1"]
+select last_insert_rowid(), changes()
+  [301, 1]
+pragma page_size
+  [8192]
+pragma other.page_size
+  [8192]
+== by this one
+pragma page_size = 512
+vacuum
+  SQLSTATE[HY000]: General error: 1 cannot VACUUM - SQL statements in progress
+vacuum
+pragma page_size
+  [512]
+pragma freelist_count
+  [0]
+pragma foreign_keys
+  [1]
+pragma cache_size
+  [77]
+pragma query_only
+  [0]
+pragma busy_timeout
+  [7000]
+select seq, name, replace(file, rtrim(file, replace(file, '/', '')), '') from pragma_database_list
+  [0, "main", "a.db"]
+pragma query_only = 0
+vacuum
+pragma page_size
+  [512]
+insert into t values(50, 'fifty')
+pragma foreign_keys
+  [1]
+pragma cache_size
+  [77]
+pragma query_only
+  [0]
+pragma busy_timeout
+  [7000]
+select seq, name, replace(file, rtrim(file, replace(file, '/', '')), '') from pragma_database_list
+  [0, "main", "a.db"]
+select joined(twice(b)) from t
+  ["oneoneTwoTwofiftyfiftypreparedpreparedin a transactionin a transactionexecexecby dby dnew statementnew statementattachedattached"]
+select last_insert_rowid(), changes()
+  [50, 1]
+select count(*) from t
+  [9]
+pragma page_size
+  [512]
+pragma integrity_check
+  ["ok"]
+== with a temporary table
+create temp table x(a)
+insert into x values(7)
+vacuum
+select a from x
+  [7]
+drop table x
+select count(*) from t
+  [9]
+== data_version
+pragma page_size = 1024
+vacuum
+another
+another

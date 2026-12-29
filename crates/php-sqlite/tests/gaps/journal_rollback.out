@@ -1,0 +1,75 @@
+begin immediate
+  delete.db
+commit
+  delete.db
+begin
+  delete.db
+select * from t
+  [1]
+  delete.db
+insert into t values(2)
+  delete.db  delete.db-journal
+savepoint s
+  delete.db  delete.db-journal
+delete from t
+  delete.db  delete.db-journal
+rollback to s
+  delete.db  delete.db-journal
+rollback
+  delete.db
+begin
+  delete.db
+insert into t values(3)
+  delete.db  delete.db-journal
+commit
+  delete.db
+begin immediate
+  truncate.db
+commit
+  truncate.db
+begin
+  truncate.db
+select * from t
+  [1]
+  truncate.db
+insert into t values(2)
+  truncate.db  truncate.db-journal
+savepoint s
+  truncate.db  truncate.db-journal
+delete from t
+  truncate.db  truncate.db-journal
+rollback to s
+  truncate.db  truncate.db-journal
+rollback
+  truncate.db  truncate.db-journal
+begin
+  truncate.db  truncate.db-journal
+insert into t values(3)
+  truncate.db  truncate.db-journal
+commit
+  truncate.db  truncate.db-journal
+begin immediate
+  persist.db
+commit
+  persist.db
+begin
+  persist.db
+select * from t
+  [1]
+  persist.db
+insert into t values(2)
+  persist.db  persist.db-journal
+savepoint s
+  persist.db  persist.db-journal
+delete from t
+  persist.db  persist.db-journal
+rollback to s
+  persist.db  persist.db-journal
+rollback
+  persist.db  persist.db-journal
+begin
+  persist.db  persist.db-journal
+insert into t values(3)
+  persist.db  persist.db-journal
+commit
+  persist.db  persist.db-journal
