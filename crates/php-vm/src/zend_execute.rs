@@ -12421,16 +12421,14 @@ unsafe fn zend_assign_obj_to<const T1: u8, const T2: u8, const T3: u8>(
         }
         // A direct write to an object the op holds (`$o->dyn = v`): with
         // one property segment, an assignment and no error handler set,
-        // the generic walk reduces to this — the handle clone, the write,
-        // the deferred-reference flush. The slot is re-read here rather
+        // the generic walk reduces to this: the handle clone and the
+        // write. The slot is re-read here rather
         // than the `target` above: the name's conversion (`__toString`)
         // could have run since, replacing the op's variable.
         if vm.error_handlers.is_empty() && T2 != IS_CONST {
             if let php_runtime::Kind::Object(o) = (*c).kind() {
                 let o = o.clone();
-                let walked = vm.write_property_walk_assign(&o, &name, value, used);
-                crate::place::flush_deferred_ref_assigns();
-                let r = walked?;
+                let r = vm.write_property_walk_assign(&o, &name, value, used)?;
                 if let Some(r) = r {
                     ptr::write(ex_var(ex, (*opline).result), r);
                 }

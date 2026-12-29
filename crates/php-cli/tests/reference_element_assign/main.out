@@ -1,0 +1,40 @@
+float key, string: [Implicit conversion from float 1.5 to int loses precision] {"0":0,"1":"v","":"v"}
+float key, object: [Implicit conversion from float 1.5 to int loses precision] ~float key {"0":0,"1":"v","":"v"}
+float key, array itself: [Implicit conversion from float 1.5 to int loses precision] 'v'
+null key, string: [Using null as an array offset is deprecated, use an empty string instead] {"0":0,"1":"v","":"v"}
+null key, object: [Using null as an array offset is deprecated, use an empty string instead] ~null key {"0":0,"1":"v","":"v"}
+null key, array itself: [Using null as an array offset is deprecated, use an empty string instead] {"0":0,"1":[0,1,""],"":"v"}
+undefined value, string: [Undefined variable $undefined] {"0":0,"1":null,"":null}
+undefined value, object: [Undefined variable $undefined] ~undefined value {"0":0,"1":null,"":null}
+undefined value, array itself: [Undefined variable $undefined] NULL
+result used, string: [Implicit conversion from float 1.5 to int loses precision] 'v' {"0":0,"1":"v","":"v"}
+result used, object: [Implicit conversion from float 1.5 to int loses precision] ~result used 'v' {"0":0,"1":"v","":"v"}
+result used, array itself: [Implicit conversion from float 1.5 to int loses precision] 'v' 'v'
+value by reference, string: [Implicit conversion from float 1.5 to int loses precision] {"0":0,"1":"v","":"v"}
+value by reference, object: [Implicit conversion from float 1.5 to int loses precision] ~value by reference {"0":0,"1":"v","":"v"}
+value by reference, array itself: [Implicit conversion from float 1.5 to int loses precision] 'v'
+the array itself, string: [Implicit conversion from float 1.5 to int loses precision] {"0":0,"1":[0,1,""],"":[0,1,""]}
+the array itself, object: [Implicit conversion from float 1.5 to int loses precision] ~the array itself {"0":0,"1":[0,1,""],"":[0,1,""]}
+the array itself, array itself: [Implicit conversion from float 1.5 to int loses precision] {"0":0,"1":[0,1,""],"":"e"}
+float key, string, thrown: [Implicit conversion from float 1.5 to int loses precision] thrown {"0":0,"1":"e","":"e"}
+float key, object, thrown: [Implicit conversion from float 1.5 to int loses precision] thrown {"0":0,"1":{"n":"float key"},"":{"n":"float key"}}
+~float key float key, array itself, thrown: [Implicit conversion from float 1.5 to int loses precision] thrown {"0":0,"1":[0,1,""],"":"e"}
+null key, string, thrown: [Using null as an array offset is deprecated, use an empty string instead] thrown {"0":0,"1":"e","":"e"}
+null key, object, thrown: [Using null as an array offset is deprecated, use an empty string instead] thrown {"0":0,"1":{"n":"null key"},"":{"n":"null key"}}
+~null key null key, array itself, thrown: [Using null as an array offset is deprecated, use an empty string instead] thrown {"0":0,"1":[0,1,""],"":"e"}
+undefined value, string, thrown: [Undefined variable $undefined] thrown {"0":0,"1":null,"":null}
+undefined value, object, thrown: [Undefined variable $undefined] ~undefined value thrown {"0":0,"1":null,"":null}
+undefined value, array itself, thrown: [Undefined variable $undefined] thrown NULL
+result used, string, thrown: [Implicit conversion from float 1.5 to int loses precision] thrown {"0":0,"1":"e","":"e"}
+result used, object, thrown: [Implicit conversion from float 1.5 to int loses precision] thrown {"0":0,"1":{"n":"result used"},"":{"n":"result used"}}
+~result used result used, array itself, thrown: [Implicit conversion from float 1.5 to int loses precision] thrown {"0":0,"1":[0,1,""],"":"e"}
+value by reference, string, thrown: [Implicit conversion from float 1.5 to int loses precision] thrown {"0":0,"1":"e","":"e"}
+value by reference, object, thrown: [Implicit conversion from float 1.5 to int loses precision] thrown {"0":0,"1":{"n":"value by reference"},"":{"n":"value by reference"}}
+~value by reference value by reference, array itself, thrown: [Implicit conversion from float 1.5 to int loses precision] thrown {"0":0,"1":[0,1,""],"":"e"}
+the array itself, string, thrown: [Implicit conversion from float 1.5 to int loses precision] thrown {"0":0,"1":"e","":"e"}
+the array itself, object, thrown: [Implicit conversion from float 1.5 to int loses precision] thrown {"0":0,"1":{"n":"the array itself"},"":{"n":"the array itself"}}
+~the array itself the array itself, array itself, thrown: [Implicit conversion from float 1.5 to int loses precision] thrown {"0":0,"1":[0,1,""],"":"e"}
+~old new ~new end
+~in the array string(1) "v"
+Cannot assign string to reference held by property T::$i of type int
+int(12)
