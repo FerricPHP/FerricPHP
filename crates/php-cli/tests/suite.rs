@@ -270,6 +270,7 @@ mod php_cli_tests {
     mod uconverter_callbacks;
     mod uncloneable_subclasses;
     mod undefined_written;
+    mod uninitialized;
     mod uninit_props;
     mod unserialize_references;
     mod unset_variable_variable;

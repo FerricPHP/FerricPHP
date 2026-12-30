@@ -3096,7 +3096,7 @@ impl Vm {
             *sp.cell.borrow_mut() = v;
         } else {
             self.written.note_static(sp, self.request_id);
-            *sp.cell.borrow_mut() = Value::Null;
+            *sp.cell.borrow_mut() = sp.without_default();
         }
         sp.initialized.set(true);
         Ok(())
@@ -3108,7 +3108,7 @@ impl Vm {
     /// done, for any other.
     pub(crate) fn init_literal_static(&mut self, sp: &StaticProp) -> bool {
         let v = match &sp.default {
-            None => Value::Null,
+            None => sp.without_default(),
             Some(ConstExpr::Value(lit)) => lit.clone(),
             Some(ConstExpr::Code(_) | ConstExpr::Native(_)) => return false,
         };

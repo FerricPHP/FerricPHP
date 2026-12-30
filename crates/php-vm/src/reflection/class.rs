@@ -90,13 +90,6 @@ pub(crate) fn class_arg(vm: &mut Vm, v: &Value, what: &str) -> VmResult<Rc<Class
     }
 }
 
-/// Whether a typed static property holds no value yet (`IS_UNDEF`); the VM
-/// keeps `null` in the slot of a typed static property without default.
-pub(crate) fn static_uninit(c: &Rc<Class>, name: &[u8], cell: &Value) -> bool {
-    c.find_static(name)
-        .is_some_and(|sp| sp.ty.is_some() && sp.default.is_none() && cell.is_null())
-}
-
 /// `zend_update_class_constants`: evaluates default property values.
 pub(crate) fn update_class_constants(vm: &mut Vm, c: &Rc<Class>) -> VmResult<()> {
     vm.class_defaults(c)?;
@@ -929,7 +922,7 @@ fn rc_get_static_property_value(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if visible {
         let cell = with_scope(vm, Some(c.clone()), |vm| vm.static_prop_cell(&c, &n))?;
         let v = cell.borrow().deref();
-        if static_uninit(&c, n.as_bytes(), &v) {
+        if v.is_undef() {
             if a.has(1) {
                 return Ok(a.at(1));
             }
@@ -998,7 +991,7 @@ fn rc_get_static_properties(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
         let cell = with_scope(vm, Some(c.clone()), |vm| vm.static_prop_cell(&c, &p.name))?;
         let v = cell.borrow().deref();
-        if static_uninit(&c, p.name.as_bytes(), &v) {
+        if v.is_undef() {
             continue;
         }
         t.insert(ArrayKey::Str(p.name.clone()), v);

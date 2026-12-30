@@ -4478,7 +4478,7 @@ unsafe fn zend_assign_static_prop_ref_handler(
                 return Ok(Value::Null);
             };
             if is_var && (*opline).extended_value & 1 != 0 && !(*value_ptr).is_reference() {
-                let (cell, _) = vm.static_prop_cell_flags(&cls, &name)?;
+                let (cell, _) = vm.static_prop_cell_flags(&cls, &name, false)?;
                 vm.error(
                     crate::errors::level::NOTICE,
                     "Only variables should be assigned by reference",
@@ -4759,7 +4759,7 @@ unsafe fn zend_incdec_static_prop_handler(
             return next(opline);
         };
         if cell.is_null() && (*opline).op1_type == IS_CONST && !cls.is_trait() {
-            let (cell, _) = vm.static_prop_cell_flags(&cls, &name)?;
+            let (cell, _) = vm.static_prop_cell_flags(&cls, &name, true)?;
             static_prop_keep(vm, ex, opline, cache, &cls, &cell);
         }
         let (old, new) = vm.zend_static_prop_incdec(&cls, &name, inc)?;
@@ -4859,6 +4859,8 @@ unsafe fn zend_fetch_obj_w_handler<const T1: u8, const T2: u8, const RW: bool>(
         // `ZEND_FETCH_REF`: the property made a reference by the fetch
         // (`zend_handle_fetch_obj_flags`: a typed one's gets its type).
         let make_ref = !RW && (*opline).extended_value & 3 == 1;
+        // `ZEND_FETCH_DIM_WRITE`: the property is written to as an array.
+        let dim_write = (*opline).extended_value & 2 != 0;
         let r = if make_ref && T1 == IS_UNUSED {
             match frame_this(ex).cloned() {
                 Some(o) => vm.zend_walk_obj(
@@ -4880,7 +4882,7 @@ unsafe fn zend_fetch_obj_w_handler<const T1: u8, const T2: u8, const RW: bool>(
             )
         } else if T1 == IS_UNUSED {
             match frame_this(ex).cloned() {
-                Some(o) => vm.fetch_w_obj(o, name, RW),
+                Some(o) => vm.fetch_w_obj(o, name, RW, dim_write),
                 None => Err(vm.throw_error("Error", "Using $this when not in object context")),
             }
         } else {
@@ -4903,7 +4905,7 @@ unsafe fn zend_fetch_obj_w_handler<const T1: u8, const T2: u8, const RW: bool>(
                 // Held: what the fetch warns about may free it, and there is
                 // no property to write to then.
                 let o = o.clone();
-                let r = vm.fetch_w_obj(o.clone(), name, RW);
+                let r = vm.fetch_w_obj(o.clone(), name, RW, dim_write);
                 if o.refcount() == 1 && matches!(&r, Ok(v) if v.as_indirect().is_some()) {
                     Ok(Value::Null)
                 } else {
@@ -8539,23 +8541,18 @@ unsafe fn zend_fetch_static_prop_slow<const IS: bool>(
             let Some(cls) = static_prop_class(vm, ex, opline, IS)? else {
                 return Ok(Value::Null);
             };
-            let mode = if IS {
-                crate::opcode::FetchMode::Is
-            } else {
-                crate::opcode::FetchMode::Read
-            };
             let cell = if IS {
                 match vm.static_prop_cell_is(&cls, &name)? {
                     Some(c) => c,
                     None => return Ok(Value::Null),
                 }
             } else {
-                vm.static_prop_cell(&cls, &name)?
+                vm.static_prop_cell_read(&cls, &name)?
             };
-            vm.typed_static_read_check(&cell, mode)?;
             static_prop_keep(vm, ex, opline, cache, &cls, &cell);
             let v = cell.borrow().deref();
-            Ok(v)
+            // (Uninitialized: `isset()`'s and `??`'s alone get here.)
+            Ok(if v.is_undef() { Value::Null } else { v })
         })();
         match r {
             Ok(v) => {
@@ -8617,8 +8614,7 @@ unsafe fn zend_fetch_static_prop_w_handler<const FUNC_ARG: bool>(
                     |_| Ok(crate::place::WOp::MakeRef),
                 );
             }
-            let cell = vm.static_prop_cell(&cls, &name)?;
-            vm.typed_static_read_check(&cell, crate::opcode::FetchMode::Read)?;
+            let cell = vm.static_prop_cell_read(&cls, &name)?;
             static_prop_keep(vm, ex, opline, cache, &cls, &cell);
             let v = cell.borrow().deref();
             Ok(v)
@@ -8691,13 +8687,11 @@ unsafe fn zend_fetch_static_prop_addr_handler<const TYPE: u8>(
             let Some(cls) = static_prop_class(vm, ex, opline, false)? else {
                 return Ok(Value::Null);
             };
-            let (cell, fl) = vm.static_prop_cell_flags(&cls, &name)?;
-            if !by_ref || TYPE == SP_RW {
-                vm.typed_static_read_check(&cell, crate::opcode::FetchMode::Read)?;
-                if !by_ref {
-                    static_prop_keep(vm, ex, opline, cache, &cls, &cell);
-                    return Ok(cell.borrow().deref());
-                }
+            let reads = !by_ref || TYPE == SP_RW;
+            let (cell, fl) = vm.static_prop_cell_flags(&cls, &name, reads)?;
+            if !by_ref {
+                static_prop_keep(vm, ex, opline, cache, &cls, &cell);
+                return Ok(cell.borrow().deref());
             }
             if TYPE == SP_UNSET && crate::typed_refs::static_cell_uninit(&cell) {
                 return Ok(Value::Null);
@@ -8806,7 +8800,7 @@ unsafe fn zend_isset_isempty_static_prop_slow<const SB: u8>(
             Some((*cell).borrow().deref())
         };
         let r = if (*opline).extended_value & 1 != 0 {
-            match v {
+            match v.filter(|v| !v.is_undef()) {
                 None => true,
                 Some(v) => !v.to_bool(vm).map_err(|e| vm.rt_throw(e))?,
             }
@@ -8960,7 +8954,7 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
                 let name = static_prop_name(vm, ex, opline)?;
                 if let Some(cls) = static_prop_class(vm, ex, opline, false)? {
                     if !cls.is_trait() {
-                        let (cell, _) = vm.static_prop_cell_flags(&cls, &name)?;
+                        let (cell, _) = vm.static_prop_cell_flags(&cls, &name, OP)?;
                         static_prop_keep(vm, ex, opline, cache, &cls, &cell);
                     }
                 }
@@ -9058,7 +9052,7 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
                 } else {
                     crate::place::StaticWrite::Assign
                 };
-                vm.zend_static_prop_place(&cls, &name, sw)?
+                vm.zend_static_prop_place(&cls, &name, sw, OP)?
             } else {
                 Some(held(cell))
             };
@@ -40749,8 +40743,8 @@ unsafe fn static_prop_class_fast<const CLS: u8>(
 /// What a static property site keeps beside the class and the storage slot:
 /// the address of the class's `StaticProp`, and in the bits below it that a
 /// write stores the value as it is ([`SP_PLAIN`]) or checks its type and
-/// nothing else ([`SP_TYPED`]; neither with a set visibility), and that more
-/// is to be asked of the class or the value first ([`SP_ASK`]).
+/// nothing else ([`SP_TYPED`]; neither with a set visibility), and that the
+/// class may have constants to evaluate first ([`SP_ASK`]).
 const SP_KIND: usize = 3;
 /// See [`SP_KIND`].
 const SP_PLAIN: usize = 1;
@@ -40786,27 +40780,12 @@ unsafe fn static_prop_kept(
         }
         let cell = *cache.add(1) as *const std::cell::RefCell<Value>;
         if (*(*cell).as_ptr()).is_undef()
-            || (*cache.add(2) & SP_ASK != 0 && !static_prop_ready(class, *cache.add(2)))
+            || (*cache.add(2) & SP_ASK != 0
+                && (*(class as *const crate::class::Class)).awaits_update())
         {
             return ptr::null();
         }
         cell
-    }
-}
-
-/// Whether nothing is left to do or to report before the static property of
-/// `word` ([`SP_ASK`]) is accessed through class `class`: the class's
-/// constants are evaluated, and the property is initialized.
-///
-/// # Safety
-/// The class is in use in this request.
-#[inline(never)]
-unsafe fn static_prop_ready(class: usize, word: usize) -> bool {
-    // SAFETY: the caller's; the class has the property.
-    unsafe {
-        let sp = &*((word & !7) as *const crate::class::StaticProp);
-        !(*(class as *const crate::class::Class)).awaits_update()
-            && (sp.default.is_some() || sp.ty.is_none() || !(*sp.cell.as_ptr()).is_null())
     }
 }
 
@@ -40898,7 +40877,7 @@ unsafe fn static_prop_keep(
                 SP_PLAIN
             };
         }
-        if cls.flags & cflags::HAS_CODE_DEFAULTS != 0 || (sp.ty.is_some() && sp.default.is_none()) {
+        if cls.flags & cflags::HAS_CODE_DEFAULTS != 0 {
             word |= SP_ASK;
         }
         *cache.add(1) = std::rc::Rc::as_ptr(cell) as usize;

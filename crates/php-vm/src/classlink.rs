@@ -905,7 +905,7 @@ impl Vm {
     ) -> VmResult<Option<Rc<RefCell<Value>>>> {
         if let Some(sp) = cls.find_static(&name) {
             if sp.flags & flags::VISIBILITY == flags::PUBLIC {
-                return self.static_prop_slot(cls, name, sp).map(Some);
+                return self.static_prop_slot(cls, name, sp, false).map(Some);
             }
         }
         self.static_prop_cell_is_slow(cls, name)
@@ -937,17 +937,29 @@ impl Vm {
                 return Ok(None);
             }
         }
-        self.static_prop_slot(cls, name, &sp).map(Some)
+        self.static_prop_slot(cls, name, &sp, false).map(Some)
     }
 
-    /// The storage slot of `A::$name`.
+    /// The storage slot of `A::$name`, uninitialized or not (Reflection).
     #[inline]
     pub(crate) fn static_prop_cell(
         &mut self,
         cls: &Rc<Class>,
         name: &ZStr,
     ) -> VmResult<Rc<RefCell<Value>>> {
-        self.static_prop_cell_flags(cls, name).map(|(cell, _)| cell)
+        self.static_prop_cell_flags(cls, name, false)
+            .map(|(cell, _)| cell)
+    }
+
+    /// The storage slot of `A::$name` to be read (`BP_VAR_R`).
+    #[inline]
+    pub(crate) fn static_prop_cell_read(
+        &mut self,
+        cls: &Rc<Class>,
+        name: &ZStr,
+    ) -> VmResult<Rc<RefCell<Value>>> {
+        self.static_prop_cell_flags(cls, name, true)
+            .map(|(cell, _)| cell)
     }
 
     /// The class that declares a static property of `cls` named `class`
@@ -962,11 +974,13 @@ impl Vm {
     }
 
     /// [`Vm::static_prop_cell`] with the property's flags (for the set
-    /// visibility check of a write).
+    /// visibility check of a write). `reads` (`BP_VAR_R`, `BP_VAR_RW`): an
+    /// uninitialized typed property is an error.
     pub(crate) fn static_prop_cell_flags(
         &mut self,
         cls: &Rc<Class>,
         name: &ZStr,
+        reads: bool,
     ) -> VmResult<(Rc<RefCell<Value>>, u32)> {
         // One lookup on the hot path, borrowing from `cls` (owned by the
         // caller, not the VM); misses (instance-property visibility errors,
@@ -1003,17 +1017,20 @@ impl Vm {
             }
         }
         let fl = sp.flags;
-        self.static_prop_slot(cls, name, sp).map(|cell| (cell, fl))
+        self.static_prop_slot(cls, name, sp, reads)
+            .map(|cell| (cell, fl))
     }
 
     /// The tail of a static property fetch once `sp` is known accessible:
-    /// the trait deprecation, lazy default evaluation and the slot.
+    /// lazy default evaluation, the error of an uninitialized one that is
+    /// read (`reads`), the trait deprecation and the slot.
     #[inline]
     fn static_prop_slot(
         &mut self,
         cls: &Rc<Class>,
         name: &ZStr,
         sp: &StaticProp,
+        reads: bool,
     ) -> VmResult<Rc<RefCell<Value>>> {
         // `zend_update_class_constants`: the first access evaluates all the
         // class has, whichever property it is for.
@@ -1022,6 +1039,9 @@ impl Vm {
         }
         if !sp.initialized.get() {
             self.init_static_prop(cls, sp)?;
+        }
+        if reads && crate::typed_refs::static_cell_uninit(&sp.cell) {
+            return Err(self.uninit_static_error(&sp.class, name));
         }
         if cls.is_trait() {
             self.error(

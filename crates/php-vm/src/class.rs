@@ -468,7 +468,8 @@ pub struct StaticProp {
     pub class: ZStr,
     /// The storage slot (shared with subclasses that do not redeclare
     /// the property); may hold a `Value::Reference`. `Value::UNDEF` until
-    /// the property's first access in the request gives it its default.
+    /// the property's first access in the request gives it its default,
+    /// and after it for a typed one that is uninitialized.
     pub cell: Rc<RefCell<Value>>,
     /// Default expression (evaluated on first use).
     pub default: Option<ConstExpr>,
@@ -476,6 +477,20 @@ pub struct StaticProp {
     pub initialized: Rc<StaticState>,
     /// Doc comment.
     pub doc_comment: Option<ZStr>,
+}
+
+impl StaticProp {
+    /// What the slot holds until something is assigned when there is no
+    /// default (`zend_declare_typed_property`): nothing (`IS_UNDEF`) for a
+    /// typed property, which is uninitialized then, `null` for another.
+    #[must_use]
+    pub fn without_default(&self) -> Value {
+        if self.ty.is_some() {
+            Value::UNDEF
+        } else {
+            Value::Null
+        }
+    }
 }
 
 /// What is known of a static property's storage slot, shared with it.

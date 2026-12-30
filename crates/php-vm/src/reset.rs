@@ -190,7 +190,7 @@ fn reset_static_props(c: &Class) {
         if let Some(ConstExpr::Value(init)) = &p.default {
             *p.cell.borrow_mut() = init.clone();
         } else {
-            *p.cell.borrow_mut() = Value::Null;
+            *p.cell.borrow_mut() = p.without_default();
         }
         if !p.initialized.get() {
             p.initialized.set(true);
