@@ -45,6 +45,22 @@ thread_local! {
 /// Installs the check-out hook (at module startup).
 pub fn install() {
     php_spl::object::set_file_access_hook(Some(on_access));
+    php_spl::object::set_parked_dir_hook(Some(with_parked));
+}
+
+/// The parked directory hook: `f` on the stream in its resource.
+fn with_parked(resource: &Value, f: &mut dyn FnMut(&mut Stream)) -> bool {
+    let Kind::Resource(r) = resource.kind() else {
+        return false;
+    };
+    let Some(cell) = res::cell_of(r) else {
+        return false;
+    };
+    let Some(mut stream) = cell.get().filter(|s| !s.is_userspace()) else {
+        return false;
+    };
+    f(&mut stream);
+    true
 }
 
 /// Request startup: streams are parked in resources again (the previous
@@ -77,24 +93,35 @@ pub fn shutdown(_vm: &mut Vm) {
 /// `SplFileInfo` family, after any `__destruct`): the directory or file
 /// stream is closed when the object is released or destructed at
 /// shutdown, so code that still reaches the object afterwards sees
-/// "Object not initialized".
+/// "Object not initialized", and a script that got hold of the stream's
+/// resource (`get_resources()`) a closed one.
 pub fn destroy(vm: &mut Vm, st: &SplObject) -> VmResult<()> {
     // Inside an entry the access hook checks a parked stream out of its
     // resource, which is left empty (closed) when the stream is taken.
     let entry = enter();
     let taken = st.file(|f| {
-        let streams = [f.dirp.take(), f.stream.take()];
-        let resources = [f.dir_res.take(), f.stream_res.take()];
-        (streams, resources)
+        [
+            (f.dirp.take(), f.dir_res.take()),
+            (f.stream.take(), f.stream_res.take()),
+        ]
     });
     drop(entry);
-    let Ok((streams, resources)) = taken else {
+    let Ok(taken) = taken else {
         return Ok(());
     };
-    drop(resources);
-    for mut stream in streams.into_iter().flatten() {
+    for (stream, mut resource) in taken {
+        let Some(mut stream) = stream else {
+            continue;
+        };
+        // (`_php_stream_free`: what is buffered is written, the resource
+        // closed and given back, then the stream closed.)
+        let mut give_back = || {
+            if let Some(Kind::Resource(r)) = resource.take().as_ref().map(Value::kind) {
+                r.close();
+            }
+        };
         // User wrappers run PHP code from `stream_close()`.
-        bridge::run(vm, || stream.close())?;
+        bridge::run(vm, || stream.close_ex_then(false, &mut give_back))?;
     }
     Ok(())
 }

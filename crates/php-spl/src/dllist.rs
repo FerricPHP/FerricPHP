@@ -67,11 +67,9 @@ struct LinkedNodes {
 
 impl Drop for LinkedNodes {
     fn drop(&mut self) {
-        // Unlink iteratively to avoid deep recursive drops.
-        let mut cur = self.head.take();
-        while let Some(n) = cur {
-            cur = n.borrow_mut().next.take();
-        }
+        // As the object's free handler empties the list, from its end on
+        // (and one by one: no deep recursion).
+        while self.pop().is_some() {}
     }
 }
 

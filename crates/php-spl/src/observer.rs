@@ -9,7 +9,7 @@
 use crate::args::Args;
 use crate::exceptions::{invalid_argument, out_of_bounds, runtime, type_error, unexpected_value};
 use crate::handlers::{std_has_dimension, std_read_dimension};
-use crate::host::{ObjectIterator, QuickStep, SplHost};
+use crate::host::{Held, ObjectIterator, QuickStep, SplHost};
 use crate::object::{state_of, SplObject};
 use crate::serial;
 use crate::util::{private_prop, this_obj, to_long, DimKind};
@@ -118,18 +118,23 @@ fn entry_object(v: &Value) -> Option<Obj> {
 /// work on (the object's own position), without the calls.
 #[derive(Debug)]
 pub struct StorageIter {
+    obj: Obj,
     st: Rc<SplObject>,
 }
 
 impl StorageIter {
     /// Creates the iterator.
     #[must_use]
-    pub fn new(st: Rc<SplObject>) -> Self {
-        StorageIter { st }
+    pub fn new(obj: Obj, st: Rc<SplObject>) -> Self {
+        StorageIter { obj, st }
     }
 }
 
 impl ObjectIterator for StorageIter {
+    /// `zend_user_it_get_gc`.
+    fn gc_report(&self, report: &mut dyn FnMut(Held<'_>)) {
+        report(Held::Object(&self.obj));
+    }
     fn rewind(&mut self, _host: &mut dyn SplHost) -> RtResult<()> {
         self.st.storage(ObjectStorage::reset)
     }
@@ -975,15 +980,33 @@ fn get_all(host: &mut dyn SplHost, st: &SplObject, current: bool) -> RtResult<Va
         return Err(runtime(format!("Called {name}() on an invalid iterator")));
     }
     let mut out = HashTable::with_capacity(entries.len());
+    // (What a sub iterator threw is the previous exception of the one its
+    // missing answer leads to.)
+    let after = |host: &mut dyn SplHost, thrown: Option<RuntimeError>, text: String| match thrown {
+        Some(earlier) => Err(host.throw_after(earlier, runtime(text))),
+        None => Err(runtime(text)),
+    };
     for (it, inf) in entries {
-        let r = host.call_method(&it, "valid", &[])?;
-        let valid = matches!(r.deref().into_owned(), Owned::Bool(true));
+        let (valid, thrown) = match host.call_method(&it, "valid", &[]) {
+            Ok(r) => (matches!(r.deref().into_owned(), Owned::Bool(true)), None),
+            Err(e) => (false, Some(e)),
+        };
         let retval = if valid {
-            host.call_method(&it, name, &[])?
+            match host.call_method(&it, name, &[]) {
+                Ok(v) => v,
+                Err(e) => {
+                    return after(
+                        host,
+                        Some(e),
+                        "Failed to call sub iterator method".to_string(),
+                    )
+                }
+            }
         } else if flags & MIT_NEED_ALL != 0 {
-            return Err(runtime(format!(
-                "Called {name}() with non valid sub iterator"
-            )));
+            let text = format!("Called {name}() with non valid sub iterator");
+            return after(host, thrown, text);
+        } else if let Some(e) = thrown {
+            return Err(e);
         } else {
             Value::Null
         };

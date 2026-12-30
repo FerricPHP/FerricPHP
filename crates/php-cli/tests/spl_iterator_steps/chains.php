@@ -1,0 +1,36 @@
+<?php // chains.php FROM TO: random chains of SPL iterators, driven in random ways; same numbers in C and here
+class Loud { public $n; function __construct($n) { $this->n = $n; } function __destruct() { echo "~{$this->n} "; } function __toString(): string { return "L{$this->n}"; } }
+class UserIt implements Iterator { private $i = 0; function __construct(private array $a, private $loud) {} function log($m) { if ($this->loud) echo ".$m"; } function rewind(): void { $this->log('r'); $this->i = 0; } function valid(): bool { $this->log('v'); return $this->i < count($this->a); } function current(): mixed { $this->log('c'); return array_values($this->a)[$this->i]; } function key(): mixed { $this->log('k'); return array_keys($this->a)[$this->i]; } function next(): void { $this->log('n'); $this->i++; } }
+class Agg implements IteratorAggregate { function __construct(private $i) {} function getIterator(): Traversable { echo '.g'; return $this->i; } }
+class Odd extends FilterIterator { private $n = 0; function accept(): bool { return $this->n++ % 3 != 1; } }
+class Next2 extends IteratorIterator { function next(): void { echo '.N'; parent::next(); } }
+class Cur2 extends LimitIterator { function current(): mixed { $v = parent::current(); return is_int($v) ? $v + 100 : $v; } }
+class Rii extends RecursiveIteratorIterator { function beginChildren(): void { echo '.b'; } function endChildren(): void { echo '.e'; } }
+class Rii2 extends RecursiveIteratorIterator { function callHasChildren(): bool { echo '.h'; return parent::callHasChildren(); } function nextElement(): void { echo '.x'; } }
+class Boom extends Exception { function __construct($m) { parent::__construct($m); } }
+function r($n) { return mt_rand(0, $n - 1); }
+function s($v) { if (is_object($v)) return get_class($v) . ($v instanceof Loud ? $v->n : ''); if (is_array($v)) { $o = []; foreach ($v as $k => $x) $o[] = "$k:" . s($x); return '[' . implode(',', $o) . ']'; } return var_export($v, true); }
+function data($deep = 2) { $a = []; $n = r(6); for ($i = 0; $i < $n; $i++) { $v = match (r(9)) { 0, 1, 2 => r(50), 3 => 'str' . r(9), 4 => $deep ? data($deep - 1) : null, 5 => new Loud(r(1000)), 6 => null, 7 => 1.5, 8 => new ArrayObject([1, 2]) }; match (r(4)) { 0, 1 => $a[] = $v, 2 => $a['k' . r(5)] = $v, 3 => $a[r(20)] = $v }; } if ($a && !r(6)) { foreach ($a as &$ref) break; } return $a; }
+function gen($a, $l) { try { foreach ($a as $k => $v) { if ($l) echo '.y'; yield $k => $v; } return 7; } finally { if ($l) echo '.f'; } }
+function gen2($a) { yield from gen($a, 1); yield 'z' => 26; }
+function src() { $a = data(); switch (r(12)) { case 0: case 1: case 2: return new ArrayIterator($a); case 3: return new UserIt($a, r(2)); case 4: return gen($a, r(2)); case 5: return gen2($a); case 6: return (new ArrayObject($a))->getIterator(); case 7: return new EmptyIterator; case 8: $l = new SplDoublyLinkedList; foreach ($a as $x) $l->push($x); return $l; case 9: $s = new SplObjectStorage; foreach ($a as $x) if (is_object($x)) $s[$x] = 1; return $s; case 10: return SplFixedArray::fromArray(array_values($a))->getIterator(); case 11: return new Agg(new ArrayIterator($a)); } }
+function rsrc() { return match (r(4)) { 0, 1 => new RecursiveArrayIterator(data(3), r(2) ? 0 : RecursiveArrayIterator::CHILD_ARRAYS_ONLY), 2 => new RecursiveCallbackFilterIterator(new RecursiveArrayIterator(data(3), 4), fn($c, $k, $i) => is_array($c) || $k !== 'k1'), 3 => new ParentIterator(new RecursiveArrayIterator(data(3), 4)) }; }
+function wrap($i) { switch (r(17)) {
+ case 0: return new IteratorIterator($i); case 1: case 2: return new LimitIterator($i instanceof Iterator ? $i : new IteratorIterator($i), r(3) ? 0 : r(3), r(4) ? -1 : r(5));
+ case 3: return new CachingIterator($i instanceof Iterator ? $i : new IteratorIterator($i), [CachingIterator::FULL_CACHE, 0, CachingIterator::CALL_TOSTRING, CachingIterator::TOSTRING_USE_KEY, CachingIterator::FULL_CACHE | CachingIterator::TOSTRING_USE_CURRENT][r(5)]);
+ case 4: return new Odd($i instanceof Iterator ? $i : new IteratorIterator($i)); case 5: case 6: $n = 0; $l = r(2); return new CallbackFilterIterator($i instanceof Iterator ? $i : new IteratorIterator($i), function ($c, $k, $it) use (&$n, $l) { if ($l) echo '.a'; if (++$n > 40) throw new Boom('cb'); return $n % 4 != 2; });
+ case 7: $a = new AppendIterator; $a->append($i instanceof Iterator ? $i : new IteratorIterator($i)); if (r(2)) $a->append(new ArrayIterator(data(0))); if (r(2)) $a->append(new ArrayIterator([])); $a->append(new ArrayIterator([7, 8])); return $a;
+ case 8: return new NoRewindIterator($i instanceof Iterator ? $i : new IteratorIterator($i)); case 9: return new LimitIterator(new InfiniteIterator($i instanceof Iterator ? $i : new IteratorIterator($i)), 0, 9);
+ case 10: return new Next2($i); case 11: return new Cur2($i instanceof Iterator ? $i : new IteratorIterator($i), 0, 4); case 12: return gen($i, r(2)); case 13: return new Agg($i);
+ case 14: return new RegexIterator($i instanceof Iterator ? $i : new IteratorIterator($i), '/[1-5]/', RegexIterator::MATCH, RegexIterator::USE_KEY); case 15: $m = new MultipleIterator(r(4)); $m->attachIterator($i instanceof Iterator ? $i : new IteratorIterator($i)); $m->attachIterator(new ArrayIterator([1, 2])); return $m; case 16: return $i; } }
+function drive($i) { global $keep; $lim = 30; switch (r(9)) {
+ case 0: case 1: foreach ($i as $k => $v) { echo ' ', s($k), '=>', s($v); if (!--$lim) break; } break; case 2: foreach ($i as $v) { echo ' ', s($v); if (!--$lim) break; } break;
+ case 3: $b = r(4); foreach ($i as $k => $v) { echo ' ', s($k), '=>', s($v); if (!$b--) break; } echo ' again'; foreach ($i as $k => $v) { echo ' ', s($k); if (!--$lim) break; } break;
+ case 4: echo ' ', s(iterator_to_array($i, false)); break; case 5: echo ' ', iterator_count($i); break; case 6: echo ' ', s([...(function ($i) { foreach ($i as $v) yield $v; })($i)]); break;
+ case 7: if (!$i instanceof Iterator) return; $n = 12; while ($n--) switch (r(6)) { case 0: $i->next(); echo ' n'; break; case 1: echo ' v', s($i->valid()); break; case 2: echo ' c', s($i->current()); break; case 3: echo ' k', s($i->key()); break; case 4: if (!r(3)) { $i->rewind(); echo ' r'; } break; case 5: $keep = $i->current(); if ($i instanceof CachingIterator) echo ' h', s($i->hasNext()); if ($i instanceof OuterIterator) echo ' i', s($i->getInnerIterator()?->key()); } break;
+ case 8: if (!$i instanceof Iterator) return; $n = 3; for ($i->rewind(); $i->valid(); $i->next()) { echo ' ', s($i->key()), '=', s($i->current()); if ($n-- == 1 && $i instanceof OuterIterator && $i->getInnerIterator()) { $i->getInnerIterator()->next(); echo ' in'; } if (!--$lim) break; } break; } }
+$keep = null; ini_set('zend.exception_ignore_args', '1');
+for ($seed = (int) $argv[1]; $seed < (int) $argv[2]; $seed++) { mt_srand($seed); echo "\n#$seed "; $keep = null;
+ try { if (r(4) == 0) { $c = ['RecursiveIteratorIterator', 'Rii', 'Rii2'][r(3)]; $i = new $c(rsrc(), r(3), r(2) ? 0 : 16); if (!r(3)) $i->setMaxDepth(r(3)); } else $i = src(); $d = r(5); while ($d--) $i = wrap($i); echo get_debug_type($i); drive($i); if (!r(3)) drive($i); }
+ catch (Throwable $e) { echo ' !', get_class($e), ' ', $e->getMessage(), ' ', str_replace("\n", '|', $e->getTraceAsString()); unset($e); } unset($i); }
+echo "\n";

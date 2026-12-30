@@ -1390,6 +1390,11 @@ pub trait NativeIterator {
     ) -> QuickFetch {
         QuickFetch::No
     }
+    /// `get_gc`: the object the iterator holds a handle of. `None` as C's
+    /// `NULL`: a cycle through the iterator is not collected.
+    fn gc_object(&self) -> Option<&Obj> {
+        None
+    }
     /// The `dtor` handler, run when the `InternalIterator` wrapping the
     /// iterator is destroyed.
     fn dtor(&mut self, _vm: &mut Vm) -> VmResult<()> {
@@ -2139,15 +2144,44 @@ impl Vm {
         self.call_method_name(o, name, args)
     }
 
+    /// The native method `name` of `o` called without arguments from native
+    /// code (`zend_call_known_instance_method_with_0_params`), its work done
+    /// by `run`, which the caller knows to be what the handler does: `run`
+    /// has the method's frame as `EG(current_execute_data)`, and what is due
+    /// after a call is done after it. `None`, and `run` has not run, when
+    /// the method is not such a one or an observer is to see the call.
+    pub fn in_method_frame(
+        &mut self,
+        o: &Obj,
+        name: &str,
+        run: impl FnOnce(&mut Vm) -> VmResult<Value>,
+    ) -> Option<VmResult<Value>> {
+        let cls = crate::object::class_of(o);
+        let m = cls.named_method(name)?;
+        if self.observer.enabled || self.current_execute_data.is_null() || m.is_static() {
+            return None;
+        }
+        let Func::Builtin(b) = &m.func else {
+            return None;
+        };
+        if b.flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD) != 0 {
+            return None;
+        }
+        Some(crate::zend_execute::in_native_method(self, o, m, b, run))
+    }
+
     /// What method `m` of `o` answers without a call of it: it is native,
-    /// only reads the object's state ([`QuickMethodFn`]), gets no argument,
-    /// and nobody observes calls.
+    /// only needs the object's state ([`QuickMethodFn`], [`QuickCallFn`]),
+    /// gets no argument, and nobody observes calls.
     #[inline]
     fn quick_answer(&self, o: &Obj, m: &crate::func::Method, args: &[Value]) -> Option<Value> {
         if !args.is_empty() || self.observer.enabled {
             return None;
         }
-        m.quick()?(o)
+        if let Some(read) = m.quick() {
+            return read(o);
+        }
+        m.quick_call()?(o, args)
     }
 
     /// `zend_call_method(NULL, ce, ...)`: calls method `name` of `class`

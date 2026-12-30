@@ -930,6 +930,10 @@ impl UserDirOps {
 }
 
 impl StreamOps for UserDirOps {
+    fn is_userspace(&self) -> bool {
+        true
+    }
+
     fn label(&self) -> &'static str {
         "user-space-dir"
     }

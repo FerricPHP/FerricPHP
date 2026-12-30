@@ -9340,6 +9340,11 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
             let w1 = *cache.add(1);
             if *cache == ce && w1 & 3 == 2 {
                 drop(pending);
+                let hooks = crate::object::class_of(&o).hooks.as_ref();
+                if hooks.is_some_and(|h| h.get_method.is_some()) {
+                    // (The next request's first call asks it again.)
+                    void_kept(running_op_array(ex));
+                }
                 settle_builtin_method(ex, (w1 & !3) as *const InternalFunction);
                 push_method_rec_frame(vm, ex, o, (w1 & !3) as *const InternalFunction, argc);
                 return next(opline);
@@ -9593,8 +9598,8 @@ fn static_builtin_rec(
 /// Remembers in the site's cache (`cache[0..2]`) the builtin method
 /// `pending` calls on `o` by `name`, when its resolution cannot differ at
 /// the next call on an object of the same class: a public, non-static
-/// method found in the class's table, no `get_method` hook to run, no
-/// magic name.
+/// method found in the class's table, no magic name. (A `get_method` hook
+/// has run then, and as in C the next call at the site doesn't ask it.)
 ///
 /// # Safety
 /// `cache` points at the site's two run-time cache words.
@@ -9619,7 +9624,6 @@ unsafe fn cache_builtin_method(
             .this
             .as_ref()
             .is_some_and(|t| php_runtime::Obj::ptr_eq(t, o))
-        || cls.hooks.as_ref().is_some_and(|h| h.get_method.is_some())
     {
         return;
     }
@@ -9736,7 +9740,7 @@ pub(crate) fn add_quick_call_resolver(f: crate::ext::QuickCallResolverFn) {
 }
 
 /// The [`crate::ext::QuickCallFn`] of method `method` of `class`.
-fn quick_call_fn(class: &[u8], method: &[u8]) -> Option<crate::ext::QuickCallFn> {
+pub(crate) fn quick_call_fn(class: &[u8], method: &[u8]) -> Option<crate::ext::QuickCallFn> {
     QUICK_CALL_RESOLVERS.with(|r| r.borrow().iter().find_map(|g| g(class, method)))
 }
 
@@ -38553,7 +38557,7 @@ fn in_internal_frame(
 /// now.
 #[cold]
 #[inline(never)]
-fn hides_builtins(vm: &Vm) -> bool {
+pub(crate) fn hides_builtins(vm: &Vm) -> bool {
     if vm.current_execute_data.is_null() {
         return false;
     }
@@ -38572,11 +38576,15 @@ fn is_named_builtin(f: &crate::vm::Frame) -> bool {
         && !crate::fiber::links_fiber(f)
 }
 
-/// Makes a call to user code with the internal functions [`hides_builtins`]
+/// Makes a call to user code (or resumes a generator) with the internal
+/// functions [`hides_builtins`]
 /// found in the chain of `EG(current_execute_data)`, as each is in C.
 #[cold]
 #[inline(never)]
-fn in_builtin_frames(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> VmResult<Value>) -> VmResult<Value> {
+pub(crate) fn in_builtin_frames(
+    vm: &mut Vm,
+    run: impl FnOnce(&mut Vm) -> VmResult<Value>,
+) -> VmResult<Value> {
     fn link(
         vm: &mut Vm,
         at: usize,
@@ -38614,6 +38622,64 @@ fn in_builtin_frames(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> VmResult<Value>) 
         vm.zend_old_base = base;
         r
     })
+}
+
+/// [`Vm::in_method_frame`]: `run` in a frame of the internal method `m`
+/// (of the builtin `b`) of `o`, called without arguments, as
+/// `zend_call_function` makes and leaves it.
+pub(crate) fn in_native_method(
+    vm: &mut Vm,
+    o: &php_runtime::Obj,
+    m: &std::rc::Rc<crate::func::Method>,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    run: impl FnOnce(&mut Vm) -> VmResult<Value>,
+) -> VmResult<Value> {
+    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    if php_runtime::hint::unexpected(vm.frames.len() > vm.zend_old_base) && hides_builtins(vm) {
+        return in_builtin_frames(vm, |vm| in_native_method(vm, o, m, b, run));
+    }
+    vm.check_interrupt()?;
+    let rec = method_rec(vm, m, b);
+    crate::callstats::note_native(b.name.as_bytes());
+    // SAFETY: a frame of the method's record, which stays, without
+    // arguments; it holds its own handle of the object and is popped
+    // before this returns.
+    unsafe {
+        let stack = crate::vm_stack::current();
+        let frame = (*stack).push_call_frame(
+            CALL_FRAME_SLOT,
+            call_info::TOP | call_info::FUNCTION | call_info::RELEASE_THIS,
+            rec.cast(),
+            0,
+            0,
+        );
+        set_frame_this(frame, o.clone());
+        let caller = vm.current_execute_data;
+        (*frame).prev_execute_data = caller;
+        vm.current_execute_data = frame;
+        let saved_stack = std::mem::replace(&mut vm.vm_stack, stack);
+        let saved = std::mem::replace(&mut vm.zend_direct_icall_ex, frame);
+        // (The frames before this one are in the chain by now.)
+        let base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
+        let mut r = run(vm);
+        vm.zend_old_base = base;
+        vm.zend_direct_icall_ex = saved;
+        // (What the method released is destructed in it.)
+        if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
+            r = vm.run_due_after(r);
+        }
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due() | r.is_err()) {
+            r = mcall_returned_due(vm, frame, r);
+        }
+        vm.vm_stack = saved_stack;
+        vm.current_execute_data = caller;
+        release_this(frame);
+        (*stack).free_call_frame(frame);
+        if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
+            r = vm.run_due_after(r);
+        }
+        r
+    }
 }
 
 /// Runs `run` in a frame of the internal function `rec` with the arguments

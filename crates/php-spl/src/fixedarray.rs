@@ -29,6 +29,15 @@ pub struct FixedArray {
     pub cached_resize: Option<usize>,
 }
 
+impl Drop for FixedArray {
+    /// `spl_fixed_array_dtor`: from the last element on.
+    fn drop(&mut self) {
+        while let Some(last) = self.elements.pop() {
+            drop(last);
+        }
+    }
+}
+
 /// `sizeof(zval)`, for PHP's allocation-overflow message.
 const ZVAL_SIZE: usize = 16;
 

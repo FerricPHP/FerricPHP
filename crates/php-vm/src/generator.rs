@@ -719,7 +719,12 @@ impl Vm {
             }
             Owned::Object(o) if object::class_of(&o).is_traversable() => {
                 let it = self.get_iterator(&o)?;
-                self.call_method_name(&it, "rewind", Vec::new())?;
+                if object::has_internal::<GenData>(&it) {
+                    // (Its iterator function: no frame of `rewind()`.)
+                    self.holding(&[&it], |vm| vm.gen_rewind(&it))?;
+                } else {
+                    self.call_method_name(&it, "rewind", Vec::new())?;
+                }
                 with(g, |d| d.values = Some(Delegate::Iter(it, 0)));
             }
             _ => {
@@ -1006,8 +1011,27 @@ impl Vm {
         Ok(())
     }
 
+    /// Whether a generator resumed now is so by an internal function whose
+    /// frame is not in the chain of `EG(current_execute_data)`, the
+    /// generator's `prev_execute_data` (`LimitIterator::next()` called by
+    /// a `foreach`).
+    #[inline]
+    fn resumed_by_builtin(&self) -> bool {
+        php_runtime::hint::unexpected(self.frames.len() > self.zend_old_base)
+            && crate::zend_execute::hides_builtins(self)
+    }
+
+    /// Runs `run` with those frames in the chain.
+    #[cold]
+    fn in_builtins_frames(&mut self, run: impl FnOnce(&mut Vm) -> VmResult<()>) -> VmResult<()> {
+        crate::zend_execute::in_builtin_frames(self, |vm| run(vm).map(|()| Value::Null)).map(drop)
+    }
+
     /// `zend_generator_resume`.
     fn gen_resume(&mut self, orig: &Obj) -> VmResult<()> {
+        if self.resumed_by_builtin() {
+            return self.in_builtins_frames(|vm| vm.gen_resume(orig));
+        }
         if with(orig, resumes_plainly).unwrap_or(false) {
             self.gen_resume_plain(orig)
         } else {
@@ -1369,8 +1393,9 @@ impl Vm {
     /// to one run of that one's frame then.
     #[inline]
     pub(crate) fn gen_step(&mut self, g: &Obj) -> VmResult<Stepped> {
-        if self.observer.enabled {
-            // (`gen_run` tells the observer of the run's end.)
+        if self.observer.enabled || self.resumed_by_builtin() {
+            // (`gen_run` tells the observer of the run's end; `gen_resume`
+            // shows the builtin's frame.)
             return Ok(Stepped::No);
         }
         // SAFETY: a generator, which the caller holds during the run.
@@ -1689,7 +1714,11 @@ impl Vm {
                 // (A throw in flight is put aside while the block runs and
                 // the frame is left.)
                 let was = std::mem::take(&mut self.unwinding);
-                let mut r = self.gen_run(g, self.current_execute_data);
+                let mut r = if self.resumed_by_builtin() {
+                    self.in_builtins_frames(|vm| vm.gen_run(g, vm.current_execute_data))
+                } else {
+                    self.gen_run(g, self.current_execute_data)
+                };
                 if crate::object::has_pending_destructors() {
                     r = self.run_due_after(r);
                 }
@@ -1949,6 +1978,9 @@ pub(crate) fn register(vm: &mut Vm) {
 struct GenIter(Obj);
 
 impl crate::ext::NativeIterator for GenIter {
+    fn gc_object(&self) -> Option<&Obj> {
+        Some(&self.0)
+    }
     fn rewind(&mut self, vm: &mut Vm) -> VmResult<()> {
         vm.gen_rewind(&self.0)
     }

@@ -1,0 +1,161 @@
+ii(array holds) none: d collected
+ii(array holds) rewind: d collected
+ii(array holds) step: d collected
+ii(array holds) foreach: d collected
+alive ii(array holds) held: d collected
+ii(ii(array holds)) none: d collected
+ii(ii(array holds)) rewind: d collected
+ii(ii(array holds)) step: d collected
+ii(ii(array holds)) foreach: d collected
+alive ii(ii(array holds)) held: d collected
+ii(prop) none: d collected
+ii(prop) rewind: d collected
+ii(prop) step: d collected
+ii(prop) foreach: d collected
+alive ii(prop) held: d collected
+limit(cb) none: d collected
+limit(cb) rewind: d collected
+limit(cb) step: d collected
+limit(cb) foreach: d collected
+alive limit(cb) held: d collected
+caching(cb) none: d collected
+caching(cb) rewind: d collected
+caching(cb) step: d collected
+caching(cb) foreach: d collected
+alive caching(cb) held: d collected
+append(cb) none: d collected
+append(cb) rewind: d collected
+append(cb) step: d collected
+append(cb) foreach: d collected
+alive append(cb) held: d collected
+rii(array holds) none: d collected
+rii(array holds) rewind: d collected
+rii(array holds) step: d collected
+rii(array holds) foreach: d collected
+alive rii(array holds) held: d collected
+rii(prop) none: d collected
+rii(prop) rewind: d collected
+rii(prop) step: d collected
+rii(prop) foreach: d collected
+alive rii(prop) held: d collected
+rii(rcb) none: d collected
+rii(rcb) rewind: d collected
+rii(rcb) step: d collected
+rii(rcb) foreach: d collected
+alive rii(rcb) held: d collected
+multi(cb) none: d collected
+multi(cb) rewind: d collected
+multi(cb) step: d collected
+multi(cb) foreach: d collected
+alive multi(cb) held: d collected
+ao(holds) none: d collected
+Error ao(holds) rewind: d collected
+Error ao(holds) step: d collected
+ao(holds) foreach: d collected
+alive ao(holds) held: d collected
+ao iterator none: d collected
+ao iterator rewind: d collected
+ao iterator step: d collected
+ao iterator foreach: d collected
+alive ao iterator held: d collected
+gen(ii(cb)) none: d collected
+gen(ii(cb)) rewind: d collected
+gen(ii(cb)) step: d collected
+gen(ii(cb)) foreach: d collected
+alive gen(ii(cb)) held: d collected
+ii(gen) none: d collected
+ii(gen) rewind: d collected
+ii(gen) step: d collected
+ii(gen) foreach: d collected
+alive ii(gen) held: d collected
+ii(gen value) none: d collected
+ii(gen value) rewind: d collected
+ii(gen value) step: d collected
+ii(gen value) foreach: d collected
+alive ii(gen value) held: d collected
+ii(user) none: d collected
+ii(user) rewind: d collected
+ii(user) step: d collected
+ii(user) foreach: d collected
+alive ii(user) held: d collected
+ii(agg) none: d collected
+ii(agg) rewind: d collected
+ii(agg) step: d collected
+ii(agg) foreach: d collected
+alive ii(agg) held: d collected
+ii(queue) none: NOT
+ii(queue) rewind: NOT
+ii(queue) step: NOT
+ii(queue) foreach: NOT
+alive ii(queue) held: NOT
+ii(fixed) none: NOT
+ii(fixed) rewind: NOT
+ii(fixed) step: NOT
+ii(fixed) foreach: NOT
+alive ii(fixed) held: NOT
+ii(heap) none: NOT
+ii(heap) rewind: NOT
+ii(heap) step: NOT
+ii(heap) foreach: NOT
+alive ii(heap) held: NOT
+ii(storage) none: d collected
+ii(storage) rewind: d collected
+ii(storage) step: d collected
+ii(storage) foreach: d collected
+alive ii(storage) held: d collected
+ii(rdi) none: NOT
+ii(rdi) rewind: NOT
+ii(rdi) step: NOT
+ii(rdi) foreach: NOT
+alive ii(rdi) held: NOT
+rii(rdi) none: NOT
+rii(rdi) rewind: NOT
+rii(rdi) step: NOT
+rii(rdi) foreach: NOT
+alive rii(rdi) held: NOT
+tree none: d collected
+tree rewind: d collected
+tree step: d collected
+tree foreach: d collected
+alive tree held: d collected
+rii(agg) none: d collected
+rii(agg) rewind: d collected
+rii(agg) step: d collected
+rii(agg) foreach: d collected
+alive rii(agg) held: d collected
+inner iterator none: d collected
+inner iterator rewind: d collected
+inner iterator step: d collected
+inner iterator foreach: d collected
+alive inner iterator held: d collected
+nested deep none: d collected
+nested deep rewind: d collected
+nested deep step: d collected
+nested deep foreach: d collected
+alive nested deep held: d collected
+norewind none: d collected
+norewind rewind: d collected
+norewind step: d collected
+norewind foreach: d collected
+alive norewind held: d collected
+infinite none: d collected
+infinite rewind: d collected
+infinite step: d collected
+infinite foreach: d collected
+alive infinite held: d collected
+regex none: d collected
+regex rewind: d collected
+regex step: d collected
+regex foreach: d collected
+alive regex held: d collected
+parent none: d collected
+parent rewind: d collected
+parent step: d collected
+parent foreach: d collected
+alive parent held: d collected
+storage of it none: d collected
+storage of it rewind: d collected
+storage of it step: d collected
+storage of it foreach: d collected
+alive storage of it held: d collected
+end

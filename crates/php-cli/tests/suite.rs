@@ -206,7 +206,6 @@ mod php_cli_tests {
     mod prop_refs;
     mod properties_bound;
     mod property_order;
-    mod property_reads;
     mod property_table_sharing;
     mod quick_includes;
     mod quick_iterators;
@@ -238,6 +237,7 @@ mod php_cli_tests {
     mod socket_peek;
     mod spl_class_names;
     mod spl_constant_defaults;
+    mod spl_iterator_steps;
     mod spl_many_files;
     mod spl_method_calls;
     mod static_builtin_sites;

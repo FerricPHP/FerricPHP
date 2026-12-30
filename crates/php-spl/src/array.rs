@@ -13,7 +13,7 @@
 
 use crate::args::{value_name, Args, IntoValid};
 use crate::exceptions::{error, invalid_argument, out_of_bounds, type_error, unexpected_value};
-use crate::host::{ObjectIterator, QuickStep, SplHost};
+use crate::host::{Held, ObjectIterator, QuickStep, SplHost};
 use crate::object::{state_of, SplObject};
 use crate::serial;
 use crate::util::{private_prop, this_obj, to_long, DimKind};
@@ -1159,6 +1159,13 @@ pub struct ArrayIter {
 }
 
 impl ObjectIterator for ArrayIter {
+    /// `spl_array_it_get_gc`.
+    fn gc_report(&self, report: &mut dyn FnMut(Held<'_>)) {
+        report(Held::Object(&self.obj));
+        if let Some((other, _)) = &self.other {
+            report(Held::Object(other));
+        }
+    }
     fn rewind(&mut self, host: &mut dyn SplHost) -> RtResult<()> {
         rewind(host, &self.obj, &self.st)
     }

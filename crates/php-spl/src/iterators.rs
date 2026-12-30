@@ -12,7 +12,7 @@ use crate::args::Args;
 use crate::exceptions::{
     bad_method_call, error, invalid_argument, logic, out_of_bounds, unexpected_value,
 };
-use crate::host::{ObjectIterator, SplHost};
+use crate::host::{is_last_handle, ObjectIterator, QuickStep, SplHost};
 use crate::object::{state_of, SplObject};
 use crate::util::{this_obj, to_long};
 use php_runtime::{
@@ -172,6 +172,38 @@ pub struct DualIt {
     pub kind: DualKind,
     /// Position.
     pub pos: i64,
+    /// What a step on the state alone left to the method that is called
+    /// next, `next()`.
+    left: Left,
+}
+
+impl Left {
+    /// Whether the inner iterator is not where the method finds it when no
+    /// step was tried.
+    fn is_under_way(self) -> bool {
+        matches!(self, Left::AfterMove { .. } | Left::Move)
+    }
+}
+
+/// How far a step on the state alone got that the method has to finish
+/// ([`quick_step`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    /// Nothing was done.
+    All,
+    /// The element was dropped, which the method does first as well. Until
+    /// then the iterator is one that has an element ([`DualIt::has_element`]):
+    /// an `AppendIterator` around it asks before it calls `next()`.
+    Freed,
+    /// The inner iterator has moved (and reached its end), and `pos` with
+    /// it: what follows the move is left.
+    AfterMove {
+        /// Whether there was an element before.
+        had: bool,
+    },
+    /// A `CachingIterator` has fetched its element: the move of the inner
+    /// iterator is left.
+    Move,
 }
 
 impl fmt::Debug for DualIt {
@@ -198,7 +230,13 @@ impl DualIt {
             data: None,
             key: None,
             pos: 0,
+            left: Left::All,
         }
+    }
+
+    /// Whether `spl_dual_it` has an element (`current.data`).
+    fn has_element(&self) -> bool {
+        self.data.is_some() || matches!(self.left, Left::Freed | Left::AfterMove { had: true })
     }
 }
 
@@ -226,6 +264,9 @@ pub enum DualRead {
     Valid,
     /// `getInnerIterator()`.
     Inner,
+    /// `LimitIterator::valid()` or `CachingIterator::valid()`, of an
+    /// iterator that is one.
+    ValidOwn,
 }
 
 /// `IteratorIterator::current()`, `key()`, `valid()` and
@@ -243,8 +284,15 @@ pub fn dual_read(st: &SplObject, what: DualRead) -> Option<Value> {
         Some(match what {
             DualRead::Current => d.data.clone().map_or(Value::Null, |v| v.deref()),
             DualRead::Key => d.key.clone().map_or(Value::Null, |v| v.deref()),
-            DualRead::Valid => Value::Bool(d.data.is_some()),
+            DualRead::Valid => Value::Bool(d.has_element()),
             DualRead::Inner => d.inner.clone().map_or(Value::Null, Value::Object),
+            DualRead::ValidOwn => Value::Bool(match d.kind {
+                DualKind::Limit { offset, count } => {
+                    (count == -1 || d.pos - offset < count) && d.has_element()
+                }
+                DualKind::Caching { flags, .. } => flags & CIT_VALID != 0,
+                _ => return None,
+            }),
         })
     })
     .ok()
@@ -266,6 +314,9 @@ fn dual_free(st: &SplObject) -> RtResult<()> {
         }
     }
     let garbage = st.dual(|d| {
+        if d.left == Left::Freed {
+            d.left = Left::All;
+        }
         let g = (d.data.take(), d.key.take());
         if let DualKind::Caching { zstr, children, .. } = &mut d.kind {
             *zstr = None;
@@ -281,7 +332,10 @@ fn dual_free(st: &SplObject) -> RtResult<()> {
 /// `spl_dual_it_rewind`.
 fn dual_rewind(host: &mut dyn SplHost, st: &SplObject) -> RtResult<()> {
     dual_free(st)?;
-    st.dual(|d| d.pos = 0)?;
+    st.dual(|d| {
+        d.pos = 0;
+        d.left = Left::All;
+    })?;
     if let Some(it) = inner_it(st)? {
         it_call(&it, host, |i, h| i.rewind(h))?;
     }
@@ -290,6 +344,11 @@ fn dual_rewind(host: &mut dyn SplHost, st: &SplObject) -> RtResult<()> {
 
 /// `spl_dual_it_valid`.
 fn dual_valid(host: &mut dyn SplHost, st: &SplObject) -> RtResult<bool> {
+    match st.dual(|d| inner_step(d, 0, false).0)? {
+        QuickStep::Item => return Ok(true),
+        QuickStep::End => return Ok(false),
+        QuickStep::No => {}
+    }
     match inner_it(st)? {
         Some(it) => it_call(&it, host, |i, h| i.valid(h)),
         None => Ok(false),
@@ -298,6 +357,11 @@ fn dual_valid(host: &mut dyn SplHost, st: &SplObject) -> RtResult<bool> {
 
 /// `spl_dual_it_fetch`: whether an element was fetched.
 fn dual_fetch(host: &mut dyn SplHost, st: &SplObject, check_more: bool) -> RtResult<bool> {
+    match st.dual(|d| take_step(d, 0, Step::Stay))? {
+        QuickStep::Item => return Ok(true),
+        QuickStep::End if check_more => return Ok(false),
+        _ => {}
+    }
     dual_free(st)?;
     if check_more && !dual_valid(host, st)? {
         return Ok(false);
@@ -317,13 +381,466 @@ fn dual_next(host: &mut dyn SplHost, st: &SplObject, do_free: bool) -> RtResult<
     if do_free {
         dual_free(st)?;
     }
-    let Some(it) = inner_it(st)? else {
-        return Err(error(
-            "The inner constructor wasn't initialized with an iterator instance",
-        ));
-    };
-    it_call(&it, host, |i, h| i.next(h))?;
+    let left = st.dual(|d| std::mem::replace(&mut d.left, Left::All))?;
+    if matches!(left, Left::AfterMove { .. }) {
+        return Ok(());
+    }
+    if st.dual(|d| inner_step(d, 0, true).0)? == QuickStep::No {
+        let Some(it) = inner_it(st)? else {
+            return Err(error(
+                "The inner constructor wasn't initialized with an iterator instance",
+            ));
+        };
+        it_call(&it, host, |i, h| i.next(h))?;
+    }
     st.dual(|d| d.pos += 1)
+}
+
+/// [`dual_next`] and [`dual_fetch`] of the element it moved to: whether
+/// there was one. `refused`: the element left behind is one a filter did
+/// not accept, which does not count (`pos`) and is only dropped once the
+/// inner iterator has moved.
+fn dual_advance(host: &mut dyn SplHost, st: &SplObject, refused: bool) -> RtResult<bool> {
+    let step = st.dual(|d| take_step(d, 0, if refused { Step::Past } else { Step::Next }))?;
+    match step {
+        QuickStep::Item => return Ok(true),
+        QuickStep::End => return Ok(false),
+        QuickStep::No => {}
+    }
+    let whole = st.dual(|d| {
+        let it = d.inner_it.as_ref().filter(|_| !d.left.is_under_way())?;
+        let one = it.try_borrow().is_ok_and(|b| b.supports_fetch());
+        one.then(|| it.clone())
+    })?;
+    let Some(it) = whole else {
+        if !refused {
+            dual_next(host, st, true)?;
+        } else if let Some(it) = inner_it(st)? {
+            it_call(&it, host, |i, h| i.next(h))?;
+        }
+        return dual_fetch(host, st, true);
+    };
+    if !refused {
+        dual_free(st)?;
+    }
+    let step = it_call(&it, host, |i, h| i.fetch(h, true, true));
+    let garbage = st.dual(|d| {
+        d.pos += i64::from(!refused);
+        let Ok(Some((data, key))) = &step else {
+            return (None, None);
+        };
+        let data = data.as_ref().map(Value::deref);
+        let key = Some(key.clone().unwrap_or(Value::Int(d.pos)));
+        (
+            std::mem::replace(&mut d.data, data),
+            std::mem::replace(&mut d.key, key),
+        )
+    })?;
+    drop(garbage);
+    step.map(|s| s.is_some())
+}
+
+// ---------------------------------------------------------------------------
+// Steps on the state alone
+// ---------------------------------------------------------------------------
+
+/// How many wrapping iterators one step on the states alone goes through;
+/// a deeper one is called (and meets the stack's limit there).
+const QUICK_DEPTH: u32 = 64;
+
+/// The step of the inner iterator of `d`, moving it first when `advance`,
+/// and its element: when that needs no host.
+#[inline]
+fn inner_step(d: &DualIt, depth: u32, advance: bool) -> (QuickStep, Value, Value) {
+    let (mut data, mut key) = (Value::Null, Value::Null);
+    let step = match &d.inner_it {
+        Some(it) if !d.left.is_under_way() && depth < QUICK_DEPTH => match it.try_borrow_mut() {
+            Ok(mut it) => it.quick_fetch_at(depth + 1, advance, &mut data, Some(&mut key)),
+            Err(_) => QuickStep::No,
+        },
+        _ => QuickStep::No,
+    };
+    (step, data, key)
+}
+
+/// Whether `spl_dual_it_free` drops nothing whose end PHP code can see.
+#[inline]
+fn frees_quietly(d: &DualIt) -> bool {
+    let held = |v: &Option<Value>| v.as_ref().is_some_and(is_last_handle);
+    !held(&d.data)
+        && !held(&d.key)
+        && !matches!(
+            d.kind,
+            DualKind::Caching {
+                children: Some(_),
+                ..
+            }
+        )
+}
+
+/// `spl_dual_it_free` on the state alone: `false`, and nothing is dropped,
+/// unless it [`frees_quietly`]. Whoever goes on to a step that is taken sets
+/// `left` again.
+#[inline]
+fn quick_free(d: &mut DualIt) -> bool {
+    let quiet = frees_quietly(d);
+    if quiet {
+        if d.data.is_some() && d.left == Left::All {
+            d.left = Left::Freed;
+        }
+        if let DualKind::Caching { zstr, .. } = &mut d.kind {
+            *zstr = None;
+        }
+        d.data = None;
+        d.key = None;
+    }
+    quiet
+}
+
+/// Which element [`take_step`] fetches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The one the inner iterator is at.
+    Stay,
+    /// The next one (`spl_dual_it_next`).
+    Next,
+    /// The one after an element a filter refused, which is not counted and
+    /// is kept until the inner iterator has moved.
+    Past,
+}
+
+/// `spl_dual_it_next` (but for [`Step::Stay`]) and `spl_dual_it_fetch` when
+/// they need no host. After [`QuickStep::No`] nothing has moved.
+fn take_step(d: &mut DualIt, depth: u32, to: Step) -> QuickStep {
+    let quiet = match to {
+        Step::Past => frees_quietly(d),
+        _ => quick_free(d),
+    };
+    if !quiet || d.left.is_under_way() {
+        return QuickStep::No;
+    }
+    let (step, data, key) = inner_step(d, depth, to != Step::Stay);
+    if step == QuickStep::No {
+        return step;
+    }
+    d.left = Left::All;
+    d.pos += i64::from(to == Step::Next);
+    if to == Step::Past {
+        d.data = None;
+        d.key = None;
+    }
+    if step == QuickStep::Item {
+        d.data = Some(if data.is_reference() {
+            data.deref()
+        } else {
+            data
+        });
+        d.key = Some(key);
+    }
+    step
+}
+
+/// A method of the wrapping iterators that moves them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DualMove {
+    /// `IteratorIterator::next()`.
+    Next,
+    /// `IteratorIterator::rewind()`.
+    Rewind,
+    /// `LimitIterator::next()`.
+    LimitNext,
+    /// `LimitIterator::rewind()`.
+    LimitRewind,
+    /// `CachingIterator::next()`.
+    CachingNext,
+    /// `CachingIterator::rewind()`.
+    CachingRewind,
+    /// `InfiniteIterator::next()`.
+    InfiniteNext,
+    /// `NoRewindIterator::next()`.
+    NoRewindNext,
+    /// `AppendIterator::next()`.
+    AppendNext,
+}
+
+/// The method `what` called on the iterator of state `st`, when it is the
+/// one of its own kind of iterator (`parent::next()` of a class further up
+/// is another one) and needs no host; `false`: the method has to be called.
+pub(crate) fn quick_move(st: &SplObject, what: DualMove) -> bool {
+    st.dual(|d| {
+        use DualKind as K;
+        use DualMove as M;
+        match (&d.kind, what) {
+            (K::IteratorIterator, M::Next)
+            | (K::Limit { .. }, M::LimitNext)
+            | (K::Caching { .. }, M::CachingNext)
+            | (K::Infinite, M::InfiniteNext)
+            | (K::NoRewind, M::NoRewindNext)
+            | (K::Append { .. }, M::AppendNext) => move_on(d, 0),
+            (K::IteratorIterator | K::Infinite, M::Rewind)
+            | (K::Limit { .. }, M::LimitRewind)
+            | (K::Caching { .. }, M::CachingRewind) => move_back(d, 0),
+            _ => false,
+        }
+    })
+    .unwrap_or(false)
+}
+
+/// The `foreach` step of the iterator of state `st`, all of whose methods
+/// are SPL's own: `next()` when `advance`, then `valid()`, `current()` and
+/// `key()`, when they need no host. [`QuickStep::No`] leaves the iterator
+/// where the methods can go on ([`Left`]).
+pub(crate) fn quick_step(
+    st: &SplObject,
+    depth: u32,
+    advance: bool,
+    value: &mut Value,
+    key: Option<&mut Value>,
+) -> QuickStep {
+    st.dual(|d| {
+        if let DualKind::NoRewind = d.kind {
+            // (It keeps no element: every method asks the inner iterator.)
+            let (step, data, k) = inner_step(d, depth, advance);
+            if step == QuickStep::Item {
+                *value = data.deref();
+                if let Some(key) = key {
+                    *key = k;
+                }
+            }
+            return step;
+        }
+        if advance {
+            if d.left.is_under_way() || !move_on(d, depth) {
+                return QuickStep::No;
+            }
+        } else if d.left != Left::All || !refetch(d, depth) {
+            return QuickStep::No;
+        }
+        let valid = match d.kind {
+            DualKind::Unknown => return QuickStep::No,
+            DualKind::Limit { offset, count } => count == -1 || d.pos - offset < count,
+            DualKind::Caching { flags, .. } => flags & CIT_VALID != 0,
+            _ => true,
+        };
+        let Some(data) = d.data.as_ref().filter(|_| valid) else {
+            return QuickStep::End;
+        };
+        *value = data.clone();
+        if let Some(key) = key {
+            *key = d.key.clone().unwrap_or_default();
+        }
+        QuickStep::Item
+    })
+    .unwrap_or(QuickStep::No)
+}
+
+/// What `current()` of an `AppendIterator` does first: it takes the element
+/// of the inner iterator again. (`true` for the other kinds.) `false`, and
+/// nothing has changed, when that needs a host or there is none any more.
+fn refetch(d: &mut DualIt, depth: u32) -> bool {
+    if !matches!(d.kind, DualKind::Append { .. }) || d.data.is_none() {
+        return true;
+    }
+    if !frees_quietly(d) {
+        return false;
+    }
+    let (step, data, key) = inner_step(d, depth, false);
+    if step == QuickStep::Item {
+        d.data = Some(data.deref());
+        d.key = Some(key);
+    }
+    step == QuickStep::Item
+}
+
+/// `rewind()` of the iterator of state `st` likewise ([`quick_step`]).
+/// After `false` the method is to be called (rewinding again is no harm).
+pub(crate) fn quick_rewind(st: &SplObject, depth: u32) -> bool {
+    st.dual(|d| move_back(d, depth)).unwrap_or(false)
+}
+
+/// `next()` of the iterator `this` of state `st`, all of whose methods are
+/// SPL's own, in the frame its host made for the call.
+pub(crate) fn own_next(host: &mut dyn SplHost, this: &Obj, st: &SplObject) -> RtResult<()> {
+    let class = st.dual(|d| match d.kind {
+        DualKind::Default | DualKind::Regex { .. } | DualKind::CallbackFilter { .. } => {
+            "FilterIterator"
+        }
+        DualKind::NoRewind => "NoRewindIterator",
+        DualKind::Infinite => "InfiniteIterator",
+        DualKind::Limit { .. } => "LimitIterator",
+        DualKind::Caching { .. } => "CachingIterator",
+        DualKind::Append { .. } => "AppendIterator",
+        DualKind::Unknown => "",
+        DualKind::IteratorIterator => "IteratorIterator",
+    })?;
+    match class {
+        "" => Err(not_initialized()),
+        "FilterIterator" => filter_next(host, this, st),
+        "IteratorIterator" => dual_advance(host, st, false).map(drop),
+        class => call_named(host, class, "next", "next", Some(this), &[]).map(drop),
+    }
+}
+
+/// `CallbackFilterIterator::accept()`.
+fn callback_accept(host: &mut dyn SplHost, st: &SplObject) -> RtResult<Value> {
+    let call = st.dual(|d| {
+        let DualKind::CallbackFilter { callback } = &d.kind else {
+            return None;
+        };
+        let inner = d.inner.clone().map_or(Value::Null, Value::Object);
+        Some((callback.clone(), [d.data.clone()?, d.key.clone()?, inner]))
+    })?;
+    match call {
+        Some((callback, args)) => Ok(host.call_callable(&callback, &args)?.deref()),
+        None => Ok(Value::Bool(false)),
+    }
+}
+
+/// `next()` of the kind of iterator `d` is, when it needs no host.
+fn move_on(d: &mut DualIt, depth: u32) -> bool {
+    let had = d.has_element();
+    match d.kind {
+        DualKind::IteratorIterator => take_step(d, depth, Step::Next) != QuickStep::No,
+        DualKind::NoRewind => inner_step(d, depth, true).0 != QuickStep::No,
+        DualKind::Limit { offset, count } => {
+            if count == -1 || d.pos + 1 - offset < count {
+                return take_step(d, depth, Step::Next) != QuickStep::No;
+            }
+            // Past the last one: the inner iterator moves, and nothing is
+            // fetched.
+            let moved = quick_free(d) && inner_step(d, depth, true).0 != QuickStep::No;
+            if moved {
+                d.left = Left::All;
+                d.pos += 1;
+            }
+            moved
+        }
+        DualKind::Infinite => match take_step(d, depth, Step::Next) {
+            QuickStep::Item => true,
+            QuickStep::No => false,
+            QuickStep::End => {
+                let rewound = back_to_start(d, depth);
+                if !rewound {
+                    d.left = Left::AfterMove { had };
+                }
+                rewound
+            }
+        },
+        DualKind::Caching { .. } => cache_step(d, depth),
+        DualKind::Append { .. } => {
+            // At the end of the inner iterator the next one is taken, which
+            // makes an iterator for it: the method's work.
+            if inner_step(d, depth, false).0 != QuickStep::Item {
+                return false;
+            }
+            match take_step(d, depth, Step::Next) {
+                QuickStep::Item => true,
+                QuickStep::No => false,
+                QuickStep::End => {
+                    d.left = Left::AfterMove { had };
+                    false
+                }
+            }
+        }
+        DualKind::Unknown
+        | DualKind::Default
+        | DualKind::Regex { .. }
+        | DualKind::CallbackFilter { .. } => false,
+    }
+}
+
+/// `rewind()` of the kind of iterator `d` is, when it needs no host.
+fn move_back(d: &mut DualIt, depth: u32) -> bool {
+    match &mut d.kind {
+        DualKind::NoRewind => true,
+        DualKind::IteratorIterator | DualKind::Infinite => back_to_start(d, depth),
+        // (`seek()` to the first element: it is there already.)
+        DualKind::Limit { offset: 0, count } if *count != 0 => back_to_start(d, depth),
+        DualKind::Caching { cache, .. } if cache.is_empty() => {
+            quick_free(d) && inner_back(d, depth) && cache_step(d, depth)
+        }
+        _ => false,
+    }
+}
+
+/// The inner iterator of `d` rewound, and `pos` with it.
+fn inner_back(d: &mut DualIt, depth: u32) -> bool {
+    let back = depth < QUICK_DEPTH
+        && d.inner_it.as_ref().is_some_and(|it| {
+            it.try_borrow_mut()
+                .is_ok_and(|mut it| it.quick_rewind_at(depth + 1))
+        });
+    if back {
+        d.pos = 0;
+        d.left = Left::All;
+    }
+    back
+}
+
+/// `spl_dual_it_rewind` and `spl_dual_it_fetch`.
+fn back_to_start(d: &mut DualIt, depth: u32) -> bool {
+    quick_free(d) && inner_back(d, depth) && take_step(d, depth, Step::Stay) != QuickStep::No
+}
+
+/// `spl_caching_it_next` when it needs no host: the element's string is
+/// one already (or an integer's), and its key one of an array.
+fn cache_step(d: &mut DualIt, depth: u32) -> bool {
+    let step = take_step(d, depth, Step::Stay);
+    let DualKind::Caching {
+        flags,
+        zstr,
+        cache,
+        recursive: false,
+        ..
+    } = &mut d.kind
+    else {
+        return false;
+    };
+    match step {
+        QuickStep::No => return false,
+        QuickStep::End => {
+            *flags &= !CIT_VALID;
+            return true;
+        }
+        QuickStep::Item => {}
+    }
+    let (Some(data), Some(key)) = (&d.data, &d.key) else {
+        return false;
+    };
+    if *flags & CIT_TOSTRING_USE_INNER != 0 {
+        return false;
+    }
+    let string = if *flags & CIT_CALL_TOSTRING != 0 {
+        match data.kind() {
+            Kind::Str(s) => Some(s.clone()),
+            Kind::Int(n) => Some(ZStr::from(n.to_string())),
+            _ => return false,
+        }
+    } else {
+        None
+    };
+    if *flags & CIT_FULL_CACHE != 0 {
+        let at = match key.kind() {
+            Kind::Int(n) => ArrayKey::Int(*n),
+            Kind::Str(s) => ArrayKey::from_zstr(s),
+            _ => return false,
+        };
+        // (Replacing an element may free it.)
+        if cache.contains_key(&at) {
+            return false;
+        }
+        cache.make_mut().insert(at, data.clone());
+    }
+    *flags |= CIT_VALID;
+    if string.is_some() {
+        *zstr = string;
+    }
+    if inner_step(d, depth, true).0 == QuickStep::No {
+        d.left = Left::Move;
+        return false;
+    }
+    d.pos += 1;
+    true
 }
 
 /// `CachingIterator::*` flag check (`spl_cit_check_flags`).
@@ -525,30 +1042,39 @@ fn dual_construct(
 // ---------------------------------------------------------------------------
 
 /// `spl_filter_it_fetch`.
-fn filter_fetch(host: &mut dyn SplHost, this: &Obj, st: &SplObject) -> RtResult<()> {
-    while dual_fetch(host, st, true)? {
+/// (`more`: whether the first element was fetched already.)
+fn filter_fetch(
+    host: &mut dyn SplHost,
+    this: &Obj,
+    st: &SplObject,
+    mut more: bool,
+) -> RtResult<()> {
+    let callback = st.dual(|d| matches!(d.kind, DualKind::CallbackFilter { .. }))?;
+    while more {
         let accepted = match regex_accept_direct(host, this, st)? {
             Some(b) => b,
+            None if callback && !host.has_user_method(this, "accept") => host
+                .in_method(this, "accept", &mut |host| callback_accept(host, st))?
+                .to_bool(host)?,
             None => host.call_method(this, "accept", &[])?.to_bool(host)?,
         };
         if accepted {
             return Ok(());
         }
-        if let Some(it) = inner_it(st)? {
-            it_call(&it, host, |i, h| i.next(h))?;
-        }
+        more = dual_advance(host, st, true)?;
     }
     dual_free(st)
 }
 
 fn filter_rewind(host: &mut dyn SplHost, this: &Obj, st: &SplObject) -> RtResult<()> {
     dual_rewind(host, st)?;
-    filter_fetch(host, this, st)
+    let more = dual_fetch(host, st, true)?;
+    filter_fetch(host, this, st, more)
 }
 
 fn filter_next(host: &mut dyn SplHost, this: &Obj, st: &SplObject) -> RtResult<()> {
-    dual_next(host, st, true)?;
-    filter_fetch(host, this, st)
+    let more = dual_advance(host, st, false)?;
+    filter_fetch(host, this, st, more)
 }
 
 // ---------------------------------------------------------------------------
@@ -625,6 +1151,9 @@ fn set_caching_flags(st: &SplObject, f: impl FnOnce(i64) -> i64) -> RtResult<()>
 
 /// `spl_caching_it_next`.
 fn caching_next(host: &mut dyn SplHost, st: &SplObject) -> RtResult<()> {
+    if st.dual(|d| d.left == Left::Move)? {
+        return dual_next(host, st, false);
+    }
     if !dual_fetch(host, st, true)? {
         return set_caching_flags(st, |f| f & !CIT_VALID);
     }
@@ -790,7 +1319,7 @@ fn append_fetch(host: &mut dyn SplHost, st: &SplObject) -> RtResult<()> {
 }
 
 fn append_next(host: &mut dyn SplHost, st: &SplObject) -> RtResult<()> {
-    if dual_valid(host, st)? {
+    if st.dual(|d| matches!(d.left, Left::AfterMove { .. }))? || dual_valid(host, st)? {
         dual_next(host, st, true)?;
     }
     append_fetch(host, st)
@@ -1118,7 +1647,7 @@ pub(crate) fn call_named(
                 Ok(Value::Null)
             }
             ("IteratorIterator" | "AppendIterator", "valid") => {
-                st.dual(|d| Value::Bool(d.data.is_some()))
+                st.dual(|d| Value::Bool(d.has_element()))
             }
             ("IteratorIterator", "key") => {
                 st.dual(|d| d.key.clone().map_or(Value::Null, |v| v.deref()))
@@ -1127,8 +1656,7 @@ pub(crate) fn call_named(
                 st.dual(|d| d.data.clone().map_or(Value::Null, |v| v.deref()))
             }
             ("IteratorIterator", "next") => {
-                dual_next(host, &st, true)?;
-                dual_fetch(host, &st, true)?;
+                dual_advance(host, &st, false)?;
                 Ok(Value::Null)
             }
             ("FilterIterator", "rewind") => {
@@ -1139,25 +1667,7 @@ pub(crate) fn call_named(
                 filter_next(host, this, &st)?;
                 Ok(Value::Null)
             }
-            ("CallbackFilterIterator", "accept") => {
-                let (data, key, inner, kind) = st.dual(|d| {
-                    (
-                        d.data.clone(),
-                        d.key.clone(),
-                        d.inner.clone(),
-                        d.kind.clone(),
-                    )
-                })?;
-                let (Some(data), Some(key)) = (data, key) else {
-                    return Ok(Value::Bool(false));
-                };
-                let DualKind::CallbackFilter { callback } = kind else {
-                    return Ok(Value::Bool(false));
-                };
-                let inner = inner.map_or(Value::Null, Value::Object);
-                let r = host.call_callable(&callback, &[data, key, inner])?;
-                Ok(r.deref())
-            }
+            ("CallbackFilterIterator", "accept") => callback_accept(host, &st),
             (
                 "RecursiveFilterIterator"
                 | "RecursiveCallbackFilterIterator"
@@ -1187,23 +1697,37 @@ pub(crate) fn call_named(
                 Ok(Value::Object(o))
             }
             ("LimitIterator", "rewind") => {
-                dual_rewind(host, &st)?;
-                let (offset, _) = limit_params(&st)?;
+                let rewound = dual_rewind(host, &st);
+                let (offset, count) = limit_params(&st)?;
+                if let Err(earlier) = rewound {
+                    // (The seek that follows calls nothing more, but finds
+                    // that there is no first element.)
+                    if count != 0 {
+                        return Err(earlier);
+                    }
+                    let later = limit_seek(host, &st, offset).err();
+                    return Err(match later {
+                        Some(later) => host.throw_after(earlier, later),
+                        None => earlier,
+                    });
+                }
                 limit_seek(host, &st, offset)?;
                 Ok(Value::Null)
             }
             ("LimitIterator", "valid") => {
                 let (offset, count) = limit_params(&st)?;
-                st.dual(|d| {
-                    Value::Bool((count == -1 || d.pos - offset < count) && d.data.is_some())
-                })
+                st.dual(|d| Value::Bool((count == -1 || d.pos - offset < count) && d.has_element()))
             }
             ("LimitIterator", "next") => {
-                dual_next(host, &st, true)?;
                 let (offset, count) = limit_params(&st)?;
-                let pos = st.dual(|d| d.pos)?;
-                if count == -1 || pos - offset < count {
-                    dual_fetch(host, &st, true)?;
+                let more = |pos: i64| count == -1 || pos - offset < count;
+                if more(st.dual(|d| d.pos)? + 1) {
+                    dual_advance(host, &st, false)?;
+                } else {
+                    dual_next(host, &st, true)?;
+                    if more(st.dual(|d| d.pos)?) {
+                        dual_fetch(host, &st, true)?;
+                    }
                 }
                 Ok(Value::Null)
             }
@@ -1368,10 +1892,7 @@ pub(crate) fn call_named(
                 Ok(Value::Null)
             }
             ("InfiniteIterator", "next") => {
-                dual_next(host, &st, true)?;
-                if dual_valid(host, &st)? {
-                    dual_fetch(host, &st, false)?;
-                } else {
+                if !dual_advance(host, &st, false)? {
                     dual_rewind(host, &st)?;
                     if dual_valid(host, &st)? {
                         dual_fetch(host, &st, false)?;
@@ -1537,6 +2058,26 @@ pub struct SubIter {
     pub obj: Obj,
     /// The state machine state.
     pub state: RsState,
+    /// The state of `obj` when its `hasChildren()` is the one of
+    /// `RecursiveArrayIterator`, which a step may answer without the call.
+    array: Option<Rc<SplObject>>,
+}
+
+impl SubIter {
+    /// The level of the iterator object `obj`, at its beginning.
+    fn new(host: &mut dyn SplHost, obj: Obj, it: ItRef) -> Self {
+        let array = (host.instance_of(&obj, "RecursiveArrayIterator")
+            && !host.has_user_method(&obj, "hasChildren")
+            && !host.observer_enabled())
+        .then(|| host.spl_state(&obj))
+        .flatten();
+        SubIter {
+            it,
+            obj,
+            state: RsState::Start,
+            array,
+        }
+    }
 }
 
 /// The state of `RecursiveIteratorIterator` (`spl_recursive_it_object`).
@@ -1590,7 +2131,8 @@ impl RecursiveIt {
             iterators: None,
             mode: 0,
             flags: 0,
-            max_depth: -1,
+            // (Any depth, -1, once it is constructed.)
+            max_depth: 0,
             in_iteration: false,
             prefix: if tree {
                 [
@@ -1821,11 +2363,7 @@ fn rit_move_forward(host: &mut dyn SplHost, this: &Obj, st: &SplObject) -> RtRes
                     set_state(st, level, RsState::Next)?;
                 }
                 let it = new_it(host, &child_obj)?;
-                let new_sub = SubIter {
-                    obj: child_obj,
-                    it: it.clone(),
-                    state: RsState::Start,
-                };
+                let new_sub = SubIter::new(host, child_obj, it.clone());
                 st.recursive(|r| {
                     if let Some(v) = r.iterators.as_mut() {
                         v.push(new_sub);
@@ -1917,12 +2455,9 @@ fn rit_construct(
     }
     let _ = this;
     let it = new_it(host, &iterator)?;
+    let top = SubIter::new(host, iterator, it);
     st.recursive(|r| {
-        r.iterators = Some(vec![SubIter {
-            obj: iterator,
-            it,
-            state: RsState::Start,
-        }]);
+        r.iterators = Some(vec![top]);
         r.mode = mode;
         r.flags = flags;
         r.max_depth = -1;
@@ -2125,13 +2660,19 @@ fn recursive_call(
 pub struct RecursiveItIter {
     obj: Obj,
     st: Rc<SplObject>,
+    /// Whether no method a step calls (`callHasChildren()`,
+    /// `nextElement()`, ...) is a user class's.
+    plain: bool,
 }
 
 impl RecursiveItIter {
     /// Creates it over the object and its SPL state.
     #[must_use]
-    pub fn new(obj: Obj, st: Rc<SplObject>) -> Self {
-        RecursiveItIter { obj, st }
+    pub fn new(host: &mut dyn SplHost, obj: Obj, st: Rc<SplObject>) -> Self {
+        let plain = !["callHasChildren", "nextElement", "endIteration"]
+            .iter()
+            .any(|m| host.has_user_method(&obj, m));
+        RecursiveItIter { obj, st, plain }
     }
 }
 
@@ -2154,7 +2695,115 @@ impl Drop for RecursiveItIter {
     }
 }
 
+/// A step of `spl_recursive_it_move_forward_ex` (when `advance`), `valid`
+/// and the element, when the current level of `r` goes on to another
+/// element of its own without a call. After [`QuickStep::No`] the level's
+/// state is the one the general step goes on from.
+fn rit_step(
+    r: &mut RecursiveIt,
+    depth: u32,
+    advance: bool,
+    value: &mut Value,
+    mut key: Option<&mut Value>,
+) -> QuickStep {
+    let (mode, max_depth) = (r.mode, r.max_depth);
+    let Some(levels) = r.iterators.as_mut() else {
+        return QuickStep::No;
+    };
+    let level = to_long(levels.len()) - 1;
+    let Some(cur) = levels.last_mut() else {
+        return QuickStep::No;
+    };
+    let mut fetch = |it: &ItRef, advance: bool, value: &mut Value| match it.try_borrow_mut() {
+        Ok(mut it) => it.quick_fetch_at(depth + 1, advance, value, key.as_deref_mut()),
+        Err(_) => QuickStep::No,
+    };
+    let step = if !advance {
+        fetch(&cur.it, false, value)
+    } else if cur.state == RsState::SelfState && mode != RIT_SELF_FIRST {
+        // The parent, after its children.
+        let step = fetch(&cur.it, false, value);
+        if step != QuickStep::No {
+            cur.state = RsState::Next;
+        }
+        step
+    } else {
+        let Some(array) = cur.array.as_ref().filter(|_| cur.state == RsState::Next) else {
+            return QuickStep::No;
+        };
+        loop {
+            let step = fetch(&cur.it, true, value);
+            if step != QuickStep::Item {
+                if step == QuickStep::End {
+                    cur.state = RsState::Start;
+                }
+                break step;
+            }
+            let children = match value.kind() {
+                Kind::Array(_) => true,
+                Kind::Object(_) => {
+                    let Ok(flags) = array.array(|a| a.flags) else {
+                        cur.state = RsState::Test;
+                        return QuickStep::No;
+                    };
+                    flags & crate::array::CHILD_ARRAYS_ONLY == 0
+                }
+                Kind::Reference(_) => {
+                    cur.state = RsState::Test;
+                    return QuickStep::No;
+                }
+                _ => false,
+            };
+            if !children {
+                break step;
+            }
+            if max_depth == -1 || max_depth > level {
+                if mode != RIT_SELF_FIRST {
+                    cur.state = RsState::Test;
+                    return QuickStep::No;
+                }
+                cur.state = RsState::Child;
+                break step;
+            }
+            if mode != RIT_LEAVES_ONLY {
+                break step;
+            }
+        }
+    };
+    match step {
+        // (A level that ends is left, and what it held released.)
+        QuickStep::End if level > 0 => QuickStep::No,
+        QuickStep::End => {
+            r.in_iteration = false;
+            step
+        }
+        _ => step,
+    }
+}
+
 impl ObjectIterator for RecursiveItIter {
+    fn quick_fetch(
+        &mut self,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickStep {
+        self.quick_fetch_at(0, advance, value, key)
+    }
+    fn quick_fetch_at(
+        &mut self,
+        depth: u32,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickStep {
+        if !self.plain || depth >= QUICK_DEPTH {
+            return QuickStep::No;
+        }
+        self.st
+            .recursive(|r| rit_step(r, depth, advance, value, key))
+            .unwrap_or(QuickStep::No)
+    }
     fn rewind(&mut self, host: &mut dyn SplHost) -> RtResult<()> {
         let st = state_of(host, &self.obj)?;
         rit_rewind(host, &self.obj, &st)

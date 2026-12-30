@@ -5,7 +5,7 @@
 
 use crate::args::{value_name, Args};
 use crate::exceptions::{error, exception};
-use crate::host::{MethodIterator, ObjectIterator, SplHost};
+use crate::host::{Held, MethodIterator, ObjectIterator, QuickStep, SplHost};
 use crate::object::SplObject;
 use php_runtime::convert::dval_to_lval_safe;
 use php_runtime::Owned;
@@ -107,6 +107,9 @@ struct HandledIterator {
 }
 
 impl ObjectIterator for HandledIterator {
+    fn gc_report(&self, report: &mut dyn FnMut(Held<'_>)) {
+        self.inner.gc_report(report);
+    }
     fn rewind(&mut self, host: &mut dyn SplHost) -> RtResult<()> {
         self.inner.rewind(host)
     }
@@ -122,8 +125,39 @@ impl ObjectIterator for HandledIterator {
     fn next(&mut self, host: &mut dyn SplHost) -> RtResult<()> {
         self.inner.next(host)
     }
-    fn method_object(&self) -> Option<&Obj> {
-        self.inner.method_object()
+    fn supports_fetch(&self) -> bool {
+        self.inner.supports_fetch()
+    }
+    fn fetch(
+        &mut self,
+        host: &mut dyn SplHost,
+        advance: bool,
+        want_key: bool,
+    ) -> RtResult<Option<(Option<Value>, Option<Value>)>> {
+        self.inner.fetch(host, advance, want_key)
+    }
+    fn quick_rewind(&mut self) -> bool {
+        self.inner.quick_rewind()
+    }
+    fn quick_fetch(
+        &mut self,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickStep {
+        self.inner.quick_fetch(advance, value, key)
+    }
+    fn quick_rewind_at(&mut self, depth: u32) -> bool {
+        self.inner.quick_rewind_at(depth)
+    }
+    fn quick_fetch_at(
+        &mut self,
+        depth: u32,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickStep {
+        self.inner.quick_fetch_at(depth, advance, value, key)
     }
     fn method_iter(&self) -> Option<MethodIterator> {
         self.inner.method_iter()
@@ -186,14 +220,71 @@ pub fn apply(
     f: &mut dyn FnMut(&mut dyn SplHost, &mut dyn ObjectIterator) -> RtResult<bool>,
 ) -> RtResult<()> {
     let mut it = get_iterator(host, obj, false)?;
-    it.rewind(host)?;
-    while it.valid(host)? {
+    let mut advance = false;
+    rewind(host, it.as_mut())?;
+    while reach(host, it.as_mut(), advance)? {
         if !f(host, it.as_mut())? {
             break;
         }
-        it.next(host)?;
+        advance = true;
     }
     Ok(())
+}
+
+/// `rewind`, on the iterator's state alone when it can be.
+fn rewind(host: &mut dyn SplHost, it: &mut dyn ObjectIterator) -> RtResult<()> {
+    if it.quick_rewind() {
+        return Ok(());
+    }
+    it.rewind(host)
+}
+
+/// `move_forward` (when `advance`) and `valid` likewise; the element is
+/// not asked for.
+fn reach(host: &mut dyn SplHost, it: &mut dyn ObjectIterator, advance: bool) -> RtResult<bool> {
+    let mut value = Value::Null;
+    match it.quick_fetch(advance, &mut value, None) {
+        QuickStep::Item => return Ok(true),
+        QuickStep::End => return Ok(false),
+        QuickStep::No => {}
+    }
+    if advance {
+        it.next(host)?;
+    }
+    it.valid(host)
+}
+
+/// [`ObjectIterator::fetch`] likewise.
+fn step(
+    host: &mut dyn SplHost,
+    it: &mut dyn ObjectIterator,
+    advance: bool,
+    want_key: bool,
+) -> RtResult<Option<(Option<Value>, Option<Value>)>> {
+    let (mut value, mut key) = (Value::Null, Value::Null);
+    let mut quick = |it: &mut dyn ObjectIterator, advance| match it.quick_fetch(
+        advance,
+        &mut value,
+        want_key.then_some(&mut key),
+    ) {
+        QuickStep::Item => Some(Some((
+            Some(std::mem::take(&mut value)),
+            want_key.then(|| std::mem::take(&mut key)),
+        ))),
+        QuickStep::End => Some(None),
+        QuickStep::No => None,
+    };
+    if let Some(done) = quick(it, advance) {
+        return Ok(done);
+    }
+    if !advance || it.supports_fetch() {
+        return it.fetch(host, advance, want_key);
+    }
+    it.next(host)?;
+    match quick(it, false) {
+        Some(done) => Ok(done),
+        None => it.fetch(host, false, want_key),
+    }
 }
 
 fn iterable_arg(a: &Args<'_>, i: usize, ty: &str, host: &mut dyn SplHost) -> RtResult<Value> {
@@ -273,22 +364,19 @@ pub fn iterator_to_array(host: &mut dyn SplHost, args: &[Value]) -> RtResult<Val
         return Ok(v);
     }
     let mut out = HashTable::new();
-    apply(host, &obj, &mut |host, it| {
-        let Some(data) = it.current(host)? else {
-            return Ok(false);
-        };
-        if use_keys {
-            match it.key(host)? {
-                Some(k) => set_zval_key(host, &mut out, &k, data)?,
-                None => {
-                    let _ = out.push(data);
-                }
+    let mut it = get_iterator(host, &obj, false)?;
+    rewind(host, it.as_mut())?;
+    let mut advance = false;
+    while let Some((Some(data), key)) = step(host, it.as_mut(), advance, use_keys)? {
+        match key {
+            Some(k) => set_zval_key(host, &mut out, &k, data)?,
+            None => {
+                let _ = out.push(data);
             }
-        } else {
-            let _ = out.push(data);
         }
-        Ok(true)
-    })?;
+        advance = true;
+    }
+    drop(it);
     Ok(Value::Array(ZArray::from_table(out)))
 }
 
