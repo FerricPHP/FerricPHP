@@ -50,7 +50,6 @@ mod huge_pages;
 mod limit;
 mod threads;
 
-pub use huge_pages::disable_huge_pages;
 #[cfg(not(target_arch = "wasm32"))]
 pub use mimalloc::MiMalloc;
 #[cfg(debug_assertions)]

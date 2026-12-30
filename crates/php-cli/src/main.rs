@@ -129,9 +129,6 @@ fn is_multicall_mode(base: &[u8], prefix: &[u8]) -> bool {
 }
 
 fn main() {
-    // Keep mimalloc transparent huge pages off before the heap grows so forked
-    // workers do not copy whole 2 MiB pages on write.
-    php_memlimit::disable_huge_pages();
     // Multicall dispatch on `argv[0]` basename (or `PHP_MULTICALL_MODE` from
     // `php-shims`, needed when Valgrind rewrites `argv[0]` on `execve`) so
     // `php-cgi`, `php-fpm`, and `php-server` share one compiled engine binary

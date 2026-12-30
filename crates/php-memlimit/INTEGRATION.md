@@ -117,17 +117,13 @@ fn hard_limit(e: php_memlimit::HardLimitExceeded) -> ! {
 php_memlimit::set_hard_limit_handler(hard_limit);
 ```
 
-First thing in `main()`, disable transparent huge pages on mimalloc's arenas:
-
-```rust
-php_memlimit::disable_huge_pages();
-```
-
-mimalloc marks its arenas `MADV_HUGEPAGE` by default. In a process that
-forks workers (php-fpm, php-cgi with `PHP_FCGI_CHILDREN`) a worker that
-writes a few bytes of a shared 2 MiB page then gets a private copy of all
-of it: with 10 php-fpm workers 4.8 MB private per worker after a request
-instead of 2.9 MB. The CLI benchmarks run the same with and without.
+Transparent huge pages need no call: mimalloc marks its arenas
+`MADV_HUGEPAGE` by default, and `huge_pages.rs` turns that off in a
+constructor before the first arena is mapped. The first touch of a marked
+arena otherwise makes the kernel compact memory, and a forked worker
+(php-fpm, php-cgi with `PHP_FCGI_CHILDREN`) that writes a few bytes of a
+shared 2 MiB page gets a private copy of all of it: with 10 php-fpm workers
+4.8 MB private per worker after a request instead of 2.9 MB.
 
 Only the binary may install the allocator. Library test binaries do not see
 it: there `usage()` stays at `PHP_BASELINE` and only `try_reserve` enforces
