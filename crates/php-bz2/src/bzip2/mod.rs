@@ -2,7 +2,7 @@
 //   Copyright (C) 1996-2019 Julian Seward <jseward@acm.org>
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: bzip2-1.0.6
-//! libbzip2 1.0.8, the parts ext/bz2 and phar use, in safe Rust: the
+//! libbzip2 1.0.8, the parts ext/bz2 and phar use, in Rust: the
 //! `bz_stream` interface (`BZ2_bzCompressInit`, `BZ2_bzCompress`,
 //! `BZ2_bzCompressEnd`, `BZ2_bzDecompressInit`, `BZ2_bzDecompress`,
 //! `BZ2_bzDecompressEnd`) over the block sort, Huffman coder and decoder.
@@ -10,7 +10,8 @@
 //! oracle tests compare every call with the C library).
 //!
 //! * [`compress`] — the run-length front end and compress.c.
-//! * [`blocksort`] — blocksort.c.
+//! * [`blocksort`] — blocksort.c. Its `main_gt_u` reads the block without
+//!   bounds checks, the port's only `unsafe` code.
 //! * [`huffman`] — huffman.c.
 //! * [`decompress`] — decompress.c and the output stage.
 //! * [`tables`] — crctable.c and randtable.c.

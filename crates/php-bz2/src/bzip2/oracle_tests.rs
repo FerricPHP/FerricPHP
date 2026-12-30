@@ -189,6 +189,28 @@ fn compress_matches_libbz2_one_shot() {
     }
 }
 
+/// Every block size, on a full block and the start of another, and on about
+/// the shortest block that goes to the main sort (10,000 bytes).
+#[test]
+fn compress_matches_libbz2_at_every_block_size() {
+    let mut r = Rng(0x2545_f491_4f6c_dd1d);
+    let text = words(&mut r, 950_000);
+    let random: Vec<u8> = (0..950_000).map(|_| r.next() as u8).collect();
+    // Long repeats, unlike each other: deep comparisons within the budget.
+    let mut repeats = Vec::new();
+    while repeats.len() < 950_000 {
+        let at = r.below(text.len() - 2000);
+        let len = 20 + r.below(1500);
+        repeats.extend_from_slice(&text[at..at + len]);
+    }
+    for block in 1..=9 {
+        for data in [&text, &random, &repeats] {
+            compress_both(&data[..100_000 * block as usize + 5_000], block, 0);
+            compress_both(&data[..10_000 + block as usize], block, 0);
+        }
+    }
+}
+
 #[test]
 fn compress_matches_libbz2_streaming() {
     let mut r = Rng(7);

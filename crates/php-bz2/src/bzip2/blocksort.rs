@@ -369,82 +369,174 @@ fn fallback_sort(fmap: &mut [u32], arr2: &mut [u8], bhtab: &mut [u32], nblock: i
 
 // ---- The main O(N^2 log(N)) sort, faster for non-repetitive blocks ----
 
-/// `mainGtU()`: whether the rotation at `i1` sorts after the one at `i2`.
-///
-/// C compares a byte (then, past the first 12, its quadrant entry) at a
-/// time. Here, after the first byte, 8 bytes are compared as one
-/// big-endian word, which orders them as the byte loop does, and 8
-/// quadrant entries as one array; only a group that differs is walked in
-/// C's order.
-#[inline]
-fn main_gt_u(
-    mut i1: u32,
-    mut i2: u32,
-    block: &[u8],
-    quadrant: &Quadrant,
-    nblock: u32,
-    budget: &mut i32,
-) -> bool {
-    fn bytes<const N: usize>(block: &[u8], i: u32) -> [u8; N] {
-        let i = i as usize;
-        block[i..i + N].try_into().expect("N bytes")
-    }
-    /// `quadrant[i..i + 8]`, as their bytes (compared as one array).
-    fn quads(quadrant: &Quadrant, i: u32) -> [u8; 16] {
-        let i = 2 * i as usize;
-        quadrant[i..i + 16].try_into().expect("8 entries")
-    }
-    fn entry(q: &[u8; 16], t: usize) -> u16 {
-        u16::from_ne_bytes([q[2 * t], q[2 * t + 1]])
+/// The deepest comparison `main_qsort3` asks for: `d` goes up from
+/// `N_RADIX` by one at a time, until it is over the threshold.
+const MAX_DEPTH: usize = MAIN_QSORT_DEPTH_THRESH as usize + 1;
+
+/// What `main_gt_u` compares: the block's rotations, each byte with its
+/// quadrant entry. `new` checks the lengths, for `main_gt_u` to read both
+/// without bounds checks.
+#[derive(Clone, Copy)]
+struct Rotations<'a> {
+    /// At least `nblock + N_OVERSHOOT` bytes.
+    block: &'a [u8],
+    /// At least `nblock + N_OVERSHOOT` entries.
+    quadrant: &'a Quadrant,
+    /// More than `N_OVERSHOOT`.
+    nblock: usize,
+}
+
+impl<'a> Rotations<'a> {
+    fn new(block: &'a [u8], quadrant: &'a Quadrant, nblock: usize) -> Self {
+        assert!(nblock > N_OVERSHOOT);
+        assert!(block.len() >= nblock + N_OVERSHOOT);
+        assert!(quadrant.len() >= 2 * (nblock + N_OVERSHOOT));
+        Rotations {
+            block,
+            quadrant,
+            nblock,
+        }
     }
 
-    // The first 12 bytes: the first alone (most calls end there), then
-    // 1..9 and 8..12 (byte 8 again, harmlessly) as words.
-    let (c1, c2) = (block[i1 as usize], block[i2 as usize]);
+    /// `block[i..i + N]`.
+    ///
+    /// # Safety
+    /// `i + N <= nblock + N_OVERSHOOT`.
+    #[inline]
+    unsafe fn bytes<const N: usize>(self, i: usize) -> [u8; N] {
+        debug_assert!(i + N <= self.nblock + N_OVERSHOOT);
+        // SAFETY: the bytes are in the block (contract, and `new`), and a
+        // byte array has no alignment.
+        unsafe { *self.block.as_ptr().add(i).cast::<[u8; N]>() }
+    }
+
+    /// `quadrant[i]`.
+    ///
+    /// # Safety
+    /// `i < nblock + N_OVERSHOOT`.
+    #[inline]
+    unsafe fn quad(self, i: usize) -> u16 {
+        debug_assert!(i < self.nblock + N_OVERSHOOT);
+        // SAFETY: as in `bytes`.
+        u16::from_ne_bytes(unsafe { *self.quadrant.as_ptr().add(2 * i).cast::<[u8; 2]>() })
+    }
+
+    /// The first of 8 entries at which `quadrant[i..]` and `quadrant[j..]`
+    /// differ, or 8.
+    ///
+    /// # Safety
+    /// `i + 8` and `j + 8` are at most `nblock + N_OVERSHOOT`.
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    #[allow(clippy::cast_ptr_alignment)] // unaligned loads
+    unsafe fn quads_differ_at(self, i: usize, j: usize) -> usize {
+        use std::arch::x86_64::{_mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8};
+        debug_assert!(i.max(j) + 8 <= self.nblock + N_OVERSHOOT);
+        // SAFETY: SSE2 is part of x86_64; the 16 bytes from entry `i` and
+        // from entry `j` are in the quadrant array (contract, and `new`).
+        let equal = unsafe {
+            let q = self.quadrant.as_ptr();
+            _mm_movemask_epi8(_mm_cmpeq_epi8(
+                _mm_loadu_si128(q.add(2 * i).cast()),
+                _mm_loadu_si128(q.add(2 * j).cast()),
+            ))
+        };
+        // (The mask has 16 bits: all set, it has 16 trailing ones.)
+        equal.trailing_ones() as usize / 2
+    }
+
+    /// As above, on other targets.
+    ///
+    /// # Safety
+    /// `i + 8` and `j + 8` are at most `nblock + N_OVERSHOOT`.
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline]
+    unsafe fn quads_differ_at(self, i: usize, j: usize) -> usize {
+        debug_assert!(i.max(j) + 8 <= self.nblock + N_OVERSHOOT);
+        // SAFETY: the 16 bytes from entry `i` and from entry `j` are in the
+        // quadrant array (contract, and `new`).
+        let (a, b) = unsafe {
+            let q = self.quadrant.as_ptr();
+            (
+                *q.add(2 * i).cast::<[u8; 16]>(),
+                *q.add(2 * j).cast::<[u8; 16]>(),
+            )
+        };
+        (u128::from_le_bytes(a) ^ u128::from_le_bytes(b)).trailing_zeros() as usize / 16
+    }
+}
+
+/// `mainGtU()`: whether the rotation from `i1` sorts after the one from
+/// `i2`. C compares 12 bytes, then bytes and quadrant entries in turn, 8 of
+/// each per round, taking one off the budget for each round that finds no
+/// difference. Here each of those steps compares words: the result, and what
+/// is left of the budget, are the same.
+#[inline]
+fn main_gt_u(i1: u32, i2: u32, r: Rotations<'_>, budget: &mut i32) -> bool {
+    let (mut i1, mut i2) = (i1 as usize, i2 as usize);
+    // A rotation starts in the block, and is compared from `MAX_DEPTH` on at
+    // most. The furthest read is then the first round's, up to
+    // `nblock + MAX_DEPTH - 1 + 20 == nblock + N_OVERSHOOT`; the later
+    // rounds start in the block again.
+    assert!(i1.max(i2) < r.nblock + MAX_DEPTH);
+
+    // The first byte alone (most calls end there), then 1..9 and 8..12
+    // (byte 8 again, harmlessly) as words.
+    // SAFETY: up to byte 12 from a start allowed by the assertion.
+    let ([c1], [c2]) = unsafe { (r.bytes::<1>(i1), r.bytes::<1>(i2)) };
     if c1 != c2 {
         return c1 > c2;
     }
-    let (a, b) = (
-        u64::from_be_bytes(bytes(block, i1 + 1)),
-        u64::from_be_bytes(bytes(block, i2 + 1)),
-    );
+    // SAFETY: as above.
+    let (a, b) = unsafe { (r.bytes(i1 + 1), r.bytes(i2 + 1)) };
+    let (a, b) = (u64::from_be_bytes(a), u64::from_be_bytes(b));
     if a != b {
         return a > b;
     }
-    let (a, b) = (
-        u32::from_be_bytes(bytes(block, i1 + 8)),
-        u32::from_be_bytes(bytes(block, i2 + 8)),
-    );
+    // SAFETY: as above.
+    let (a, b) = unsafe { (r.bytes(i1 + 8), r.bytes(i2 + 8)) };
+    let (a, b) = (u32::from_be_bytes(a), u32::from_be_bytes(b));
     if a != b {
         return a > b;
     }
     i1 += 12;
     i2 += 12;
 
-    let mut k = nblock as i32 + 8;
+    let mut k = r.nblock as i32 + 8;
 
     loop {
-        let (b1, b2) = (bytes::<8>(block, i1), bytes::<8>(block, i2));
-        let (q1, q2) = (quads(quadrant, i1), quads(quadrant, i2));
-        if b1 != b2 || q1 != q2 {
-            for t in 0..8 {
-                if b1[t] != b2[t] {
-                    return b1[t] > b2[t];
+        // SAFETY: byte and entry 8 from here end by `nblock + N_OVERSHOOT`,
+        // in the first round as the assertion says, and in the others because
+        // `i1` and `i2` were brought below `nblock`: they were at most
+        // `nblock + N_OVERSHOOT`, and `nblock` is more than `N_OVERSHOOT`.
+        let (b1, b2, quad_at) = unsafe {
+            (
+                u64::from_le_bytes(r.bytes(i1)),
+                u64::from_le_bytes(r.bytes(i2)),
+                r.quads_differ_at(i1, i2),
+            )
+        };
+        // The first byte that differs, or 8.
+        let byte_at = (b1 ^ b2).trailing_zeros() as usize / 8;
+        if byte_at.min(quad_at) < 8 {
+            // SAFETY: the entry or byte is one of the 8 above.
+            return unsafe {
+                if byte_at <= quad_at {
+                    let ([c1], [c2]) = (r.bytes::<1>(i1 + byte_at), r.bytes::<1>(i2 + byte_at));
+                    c1 > c2
+                } else {
+                    r.quad(i1 + quad_at) > r.quad(i2 + quad_at)
                 }
-                let (q1, q2) = (entry(&q1, t), entry(&q2, t));
-                if q1 != q2 {
-                    return q1 > q2;
-                }
-            }
+            };
         }
         i1 += 8;
         i2 += 8;
 
-        if i1 >= nblock {
-            i1 -= nblock;
+        if i1 >= r.nblock {
+            i1 -= r.nblock;
         }
-        if i2 >= nblock {
-            i2 -= nblock;
+        if i2 >= r.nblock {
+            i2 -= r.nblock;
         }
 
         k -= 8;
@@ -464,13 +556,10 @@ static INCS: [i32; 14] = [
 ];
 
 /// One insertion of `mainSimpleSort()`, which C writes out three times.
-#[allow(clippy::too_many_arguments)]
 #[inline]
 fn simple_insert(
     ptr: &mut [u32],
-    block: &[u8],
-    quadrant: &Quadrant,
-    nblock: u32,
+    r: Rotations<'_>,
     i: i32,
     h: i32,
     lo: i32,
@@ -482,9 +571,7 @@ fn simple_insert(
     while main_gt_u(
         ptr[(j - h) as usize].wrapping_add(d as u32),
         v.wrapping_add(d as u32),
-        block,
-        quadrant,
-        nblock,
+        r,
         budget,
     ) {
         ptr[j as usize] = ptr[(j - h) as usize];
@@ -498,17 +585,7 @@ fn simple_insert(
 
 /// `mainSimpleSort()`: Shell sort of `ptr[lo..=hi]` comparing from depth
 /// `d`.
-#[allow(clippy::too_many_arguments)]
-fn main_simple_sort(
-    ptr: &mut [u32],
-    block: &[u8],
-    quadrant: &Quadrant,
-    nblock: i32,
-    lo: i32,
-    hi: i32,
-    d: i32,
-    budget: &mut i32,
-) {
+fn main_simple_sort(ptr: &mut [u32], r: Rotations<'_>, lo: i32, hi: i32, d: i32, budget: &mut i32) {
     let big_n = hi - lo + 1;
     if big_n < 2 {
         return;
@@ -520,7 +597,6 @@ fn main_simple_sort(
     }
     hp -= 1;
 
-    let nb = nblock as u32;
     while hp >= 0 {
         let h = INCS[hp as usize];
 
@@ -530,7 +606,7 @@ fn main_simple_sort(
         // the insertion is then inlined, which three copies defeat.)
         let mut copy = 0;
         while i <= hi {
-            simple_insert(ptr, block, quadrant, nb, i, h, lo, d, budget);
+            simple_insert(ptr, r, i, h, lo, d, budget);
             i += 1;
             copy += 1;
             if copy == 3 {
@@ -564,12 +640,10 @@ const MAIN_QSORT_STACK_SIZE: usize = 100;
 
 /// `mainQSort3()`: the 3-way string quicksort of Sedgewick and Bentley's
 /// "Fast Algorithms for Sorting and Searching Strings".
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 fn main_qsort3(
     ptr: &mut [u32],
-    block: &[u8],
-    quadrant: &Quadrant,
-    nblock: i32,
+    r: Rotations<'_>,
     lo_st: i32,
     hi_st: i32,
     d_st: i32,
@@ -586,7 +660,7 @@ fn main_qsort3(
         sp -= 1;
         let (lo, hi, d) = stack[sp];
         if hi - lo < MAIN_QSORT_SMALL_THRESH || d > MAIN_QSORT_DEPTH_THRESH {
-            main_simple_sort(ptr, block, quadrant, nblock, lo, hi, d, budget);
+            main_simple_sort(ptr, r, lo, hi, d, budget);
             if *budget < 0 {
                 return;
             }
@@ -594,7 +668,7 @@ fn main_qsort3(
         }
 
         // `block[ptr[i] + d]`.
-        let blk = &block[d as usize..];
+        let blk = &r.block[d as usize..];
         let at = |ptr: &[u32], i: usize| blk[ptr[i] as usize];
         let (lo_u, hi_u) = (lo as usize, hi as usize);
         let med = mmed3(
@@ -783,7 +857,8 @@ fn main_sort(
                     let lo = (ftab[sb] & CLEARMASK) as i32;
                     let hi = (ftab[sb + 1] & CLEARMASK) as i32 - 1;
                     if hi > lo {
-                        main_qsort3(ptr, block, quadrant, nblock, lo, hi, N_RADIX, budget);
+                        let r = Rotations::new(block, quadrant, nb);
+                        main_qsort3(ptr, r, lo, hi, N_RADIX, budget);
                         if *budget < 0 {
                             return;
                         }
@@ -921,4 +996,118 @@ pub(super) fn block_sort(s: &mut EState) {
     }
 
     assert_h(s.orig_ptr != -1, 1003);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `mainGtU()` as C has it, a byte and an entry at a time.
+    fn main_gt_u_ref(
+        mut i1: usize,
+        mut i2: usize,
+        block: &[u8],
+        quadrant: &[u16],
+        nblock: usize,
+        budget: &mut i32,
+    ) -> bool {
+        for _ in 0..12 {
+            if block[i1] != block[i2] {
+                return block[i1] > block[i2];
+            }
+            i1 += 1;
+            i2 += 1;
+        }
+        let mut k = nblock as i32 + 8;
+        loop {
+            for _ in 0..8 {
+                if block[i1] != block[i2] {
+                    return block[i1] > block[i2];
+                }
+                if quadrant[i1] != quadrant[i2] {
+                    return quadrant[i1] > quadrant[i2];
+                }
+                i1 += 1;
+                i2 += 1;
+            }
+            if i1 >= nblock {
+                i1 -= nblock;
+            }
+            if i2 >= nblock {
+                i2 -= nblock;
+            }
+            k -= 8;
+            *budget -= 1;
+            if k < 0 {
+                return false;
+            }
+        }
+    }
+
+    /// Every pair of starts, at every depth, over `block` and `quadrant`,
+    /// which get their overshoot here.
+    fn compare_all(what: &str, mut block: Vec<u8>, mut quadrant: Vec<u16>) {
+        let nblock = block.len();
+        block.extend_from_within(..N_OVERSHOOT);
+        quadrant.extend_from_within(..N_OVERSHOOT);
+        let raw: Vec<u8> = quadrant.iter().flat_map(|q| q.to_ne_bytes()).collect();
+        let r = Rotations::new(&block, &raw, nblock);
+        let end = nblock + MAX_DEPTH;
+        for i1 in 0..end {
+            for i2 in 0..end {
+                let (mut left, mut left_ref) = (1000, 1000);
+                let got = main_gt_u(i1 as u32, i2 as u32, r, &mut left);
+                let expected = main_gt_u_ref(i1, i2, &block, &quadrant, nblock, &mut left_ref);
+                assert_eq!(
+                    (got, left),
+                    (expected, left_ref),
+                    "{what}: {i1}, {i2} of {nblock}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn main_gt_u_compares_as_c_does() {
+        let mut x = 0x9e37_79b9_u32;
+        let mut noise = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x >> 8
+        };
+        // The shortest block, and lengths with every remainder by 8.
+        for n in (N_OVERSHOOT + 1..N_OVERSHOOT + 10).chain([100, 131]) {
+            compare_all("one byte", vec![b'z'; n], vec![0; n]);
+            compare_all(
+                "one byte, some quadrants",
+                vec![b'z'; n],
+                (0..n)
+                    .map(|_| u16::from(noise() % 20 == 0) * (noise() as u16))
+                    .collect(),
+            );
+            compare_all(
+                "a period of 3",
+                b"abc".iter().copied().cycle().take(n).collect(),
+                vec![7; n],
+            );
+            compare_all(
+                "one odd byte",
+                (0..n).map(|i| u8::from(i == n - 3) * 0xff).collect(),
+                (0..n).map(|i| u16::from(i == n / 2) * 0x0100).collect(),
+            );
+            compare_all(
+                "few bytes, few quadrants",
+                (0..n).map(|_| u8::from(noise() % 9 == 0) + 0x7f).collect(),
+                (0..n)
+                    .map(|_| (noise() % 12 / 11 * 0x00ff) as u16)
+                    .collect(),
+            );
+            compare_all(
+                "random",
+                (0..n).map(|_| noise() as u8).collect(),
+                (0..n).map(|_| noise() as u16).collect(),
+            );
+        }
+    }
 }

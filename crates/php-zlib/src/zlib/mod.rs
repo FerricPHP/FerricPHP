@@ -3,7 +3,7 @@
 //   zutil.c: Copyright (C) 1995-2017 Jean-loup Gailly
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Zlib
-//! zlib 1.3 in safe Rust: the part of it PHP reaches (`deflateInit2()`,
+//! zlib 1.3 in Rust: the part of it PHP reaches (`deflateInit2()`,
 //! `deflate()`, `deflateParams()`, `deflateSetDictionary()`,
 //! `deflateReset()`, `deflateEnd()`, their inflate counterparts and the
 //! check values). Its compressed output, return codes and messages are
@@ -11,7 +11,10 @@
 //!
 //! [`ZStream`] keeps the interface the crate used over the C library: the
 //! input and output buffers are passed on every call, and a [`Step`] says
-//! what the call did.
+//! what the call did. `unsafe` is only where the output buffer need not be
+//! initialized ([`Io::output`]) and in `longest_match()`'s chain walk.
+
+use std::mem::MaybeUninit;
 
 mod checksum;
 mod deflate;
@@ -22,6 +25,8 @@ mod oracle_tests;
 mod trees;
 
 pub use checksum::{adler32, crc32};
+pub(crate) use deflate::State as DeflateState;
+pub(crate) use inflate::State as InflateState;
 
 pub(crate) const Z_NO_FLUSH: i32 = 0;
 pub(crate) const Z_PARTIAL_FLUSH: i32 = 1;
@@ -60,12 +65,45 @@ pub(crate) fn err_msg(err: i32) -> &'static str {
     }
 }
 
+/// `dst.copy_from_slice(src)`, for a `dst` that need not be initialized.
+#[inline]
+fn write_slice(dst: &mut [MaybeUninit<u8>], src: &[u8]) {
+    assert_eq!(dst.len(), src.len());
+    // SAFETY: both are `src.len()` bytes long, and a `&mut` and a `&` do not
+    // overlap.
+    unsafe {
+        std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().cast(), src.len());
+    }
+}
+
+/// `src` as bytes.
+///
+/// # Safety
+/// Every byte of `src` is initialized.
+#[inline]
+unsafe fn assume_init(src: &[MaybeUninit<u8>]) -> &[u8] {
+    // SAFETY: `MaybeUninit<u8>` has the layout of `u8`, and the bytes are
+    // initialized (contract).
+    unsafe { &*(std::ptr::from_ref(src) as *const [u8]) }
+}
+
+/// `buf` as an output buffer.
+///
+/// # Safety
+/// Only initialized bytes are written to it.
+unsafe fn as_output(buf: &mut [u8]) -> &mut [MaybeUninit<u8>] {
+    // SAFETY: `MaybeUninit<u8>` has the layout of `u8`; no byte becomes
+    // uninitialized (contract).
+    unsafe { &mut *(std::ptr::from_mut(buf) as *mut [MaybeUninit<u8>]) }
+}
+
 /// The `next_in`/`avail_in`/`next_out`/`avail_out` fields of a
-/// `z_stream` for one call: positions into the caller's buffers.
+/// `z_stream` for one call: positions into the caller's buffers. The output
+/// need not be initialized; the bytes up to `next_out` are.
 pub(crate) struct Io<'a> {
     pub input: &'a [u8],
     pub next_in: usize,
-    pub output: &'a mut [u8],
+    pub output: &'a mut [MaybeUninit<u8>],
     pub next_out: usize,
 }
 
@@ -163,20 +201,8 @@ impl ZStream {
                 produced: 0,
             };
         };
-        let input = &input[..clamp(input.len())];
-        let olen = clamp(output.len());
-        let mut io = Io {
-            input,
-            next_in: 0,
-            output: &mut output[..olen],
-            next_out: 0,
-        };
-        let status = s.deflate(&mut io, flush);
-        Step {
-            status,
-            consumed: io.next_in,
-            produced: io.next_out,
-        }
+        // SAFETY: `deflate()` writes bytes only.
+        s.step(input, unsafe { as_output(output) }, flush)
     }
 
     /// One `inflate()` call.
@@ -189,20 +215,8 @@ impl ZStream {
                 produced: 0,
             };
         };
-        let input = &input[..clamp(input.len())];
-        let olen = clamp(output.len());
-        let mut io = Io {
-            input,
-            next_in: 0,
-            output: &mut output[..olen],
-            next_out: 0,
-        };
-        let status = s.inflate(&mut io, flush);
-        Step {
-            status,
-            consumed: io.next_in,
-            produced: io.next_out,
-        }
+        // SAFETY: `inflate()` writes bytes only.
+        s.step(input, unsafe { as_output(output) }, flush)
     }
 
     /// `deflateReset()` / `inflateReset()`.
@@ -220,7 +234,7 @@ impl ZStream {
         let Inner::Deflate(s) = &mut self.inner else {
             return Z_STREAM_ERROR;
         };
-        let mut no_out: [u8; 0] = [];
+        let mut no_out: [MaybeUninit<u8>; 0] = [];
         let mut io = Io {
             input: &[],
             next_in: 0,

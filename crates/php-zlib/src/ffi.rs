@@ -1,7 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! The only module with `unsafe` code: the two libc calls gzFile streams
-//! need. Compression itself is the safe Rust port in [`crate::zlib`].
+//! The two libc calls gzFile streams need. Compression itself is the Rust
+//! port in [`crate::zlib`].
 
 use std::ffi::CStr;
 

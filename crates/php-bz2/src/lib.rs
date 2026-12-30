@@ -2,9 +2,10 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! PHP's `ext/bz2` for phprust.
 //!
-//! bzip2 1.0.8 itself is ported to safe Rust in [`bzip2`] (compressed
-//! output is byte for byte libbz2's; [`BzStream`] is its `bz_stream`); the
-//! only `unsafe` left is `dup()` in the private `ffi` module.
+//! bzip2 1.0.8 itself is ported to Rust in [`bzip2`] (compressed output is
+//! byte for byte libbz2's; [`BzStream`] is its `bz_stream`). `unsafe` is
+//! only in the block sort's comparison there, and around `dup()` in the
+//! private `ffi` module.
 //!
 //! * [`codec`] — `bzcompress()` / `bzdecompress()` (string or `int` error
 //!   code results, see [`codec::Output`]).

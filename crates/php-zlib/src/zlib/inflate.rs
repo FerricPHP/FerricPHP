@@ -23,13 +23,14 @@
 // The casts follow C's mix of `unsigned`, `int` and `size_t`; every value
 // is bounded by zlib's limits (64 KiB windows, 32-bit stream counters).
 
+use std::mem::MaybeUninit;
 use std::sync::OnceLock;
 
 use super::checksum::{adler32, crc32};
 use super::inftrees::{inflate_table, Code, CodeType, ENOUGH};
 use super::{
-    Io, Z_BLOCK, Z_BUF_ERROR, Z_DATA_ERROR, Z_DEFLATED, Z_FINISH, Z_NEED_DICT, Z_OK, Z_STREAM_END,
-    Z_STREAM_ERROR, Z_TREES,
+    assume_init, clamp, write_slice, Io, Step, Z_BLOCK, Z_BUF_ERROR, Z_DATA_ERROR, Z_DEFLATED,
+    Z_FINISH, Z_NEED_DICT, Z_OK, Z_STREAM_END, Z_STREAM_ERROR, Z_TREES,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -130,7 +131,7 @@ static ORDER: [usize; 19] = [
 /// that `memory_get_usage()` is C's (the window comes with the first
 /// output, as C's does).
 #[derive(Debug)]
-pub(super) struct State {
+pub(crate) struct State {
     mode: Mode,
     last: bool,
     wrap: i32,
@@ -221,6 +222,36 @@ impl State {
         }
     }
 
+    /// The window, which otherwise comes with the first output.
+    pub(crate) fn reserve_window(&mut self) {
+        if self.window.is_empty() {
+            self.window = vec![0; 1 << self.wbits];
+        }
+    }
+
+    /// One `inflate()` call into `output`, which need not be initialized:
+    /// the first `produced` bytes are on return.
+    pub(crate) fn step(
+        &mut self,
+        input: &[u8],
+        output: &mut [MaybeUninit<u8>],
+        flush: i32,
+    ) -> Step {
+        let olen = clamp(output.len());
+        let mut io = Io {
+            input: &input[..clamp(input.len())],
+            next_in: 0,
+            output: &mut output[..olen],
+            next_out: 0,
+        };
+        let status = self.inflate(&mut io, flush);
+        Step {
+            status,
+            consumed: io.next_in,
+            produced: io.next_out,
+        }
+    }
+
     /// `inflateResetKeep()`.
     fn reset_keep(&mut self) {
         self.total_in = 0;
@@ -258,7 +289,7 @@ impl State {
 
     /// `inflateReset2()`.
     #[allow(clippy::cast_sign_loss)]
-    fn reset2(&mut self, window_bits: i32) -> i32 {
+    pub(crate) fn reset2(&mut self, window_bits: i32) -> i32 {
         let mut window_bits = window_bits;
         let wrap;
         if window_bits < 0 {
@@ -295,9 +326,7 @@ impl State {
     /// `updatewindow()`: `end` is the output written so far, of which the
     /// last `copy` bytes are new.
     fn update_window(&mut self, end: &[u8], copy: u32) {
-        if self.window.is_empty() {
-            self.window = vec![0; 1 << self.wbits];
-        }
+        self.reserve_window();
         if self.wsize == 0 {
             self.wsize = 1 << self.wbits;
             self.wnext = 0;
@@ -676,7 +705,7 @@ impl State {
                                 break 'leave;
                             }
                             let c = copy as usize;
-                            io.output[put..put + c].copy_from_slice(&input[next..next + c]);
+                            write_slice(&mut io.output[put..put + c], &input[next..next + c]);
                             have -= copy;
                             next += c;
                             left -= copy;
@@ -964,7 +993,7 @@ impl State {
                             left -= copy;
                             self.length -= copy;
                             let c = copy as usize;
-                            output[put..put + c].copy_from_slice(&self.window[from..from + c]);
+                            write_slice(&mut output[put..put + c], &self.window[from..from + c]);
                             put += c;
                         } else {
                             let from = put - self.offset as usize;
@@ -984,7 +1013,7 @@ impl State {
                         if left == 0 {
                             break 'leave;
                         }
-                        io.output[put] = self.length as u8;
+                        io.output[put].write(self.length as u8);
                         put += 1;
                         left -= 1;
                         self.mode = Mode::Len;
@@ -997,8 +1026,9 @@ impl State {
                             self.total += u64::from(out);
                             if (self.wrap & 4) != 0 && out != 0 {
                                 let o = out as usize;
-                                self.check =
-                                    self.update_check(self.check, &io.output[put - o..put]);
+                                // SAFETY: this call wrote the `o` bytes.
+                                let written = unsafe { assume_init(&io.output[put - o..put]) };
+                                self.check = self.update_check(self.check, written);
                                 self.adler = self.check;
                             }
                             out = left;
@@ -1046,7 +1076,9 @@ impl State {
                 && self.mode < Mode::Bad
                 && (self.mode < Mode::Check || flush != Z_FINISH))
         {
-            let end = &io.output[..put];
+            // SAFETY: this call wrote every byte up to `put`: `io` starts at
+            // `next_out` 0.
+            let end = unsafe { assume_init(&io.output[..put]) };
             self.update_window(end, out - avail_out);
         }
         let inn = inn - have;
@@ -1056,7 +1088,9 @@ impl State {
         self.total += u64::from(out);
         if (self.wrap & 4) != 0 && out != 0 {
             let o = out as usize;
-            self.check = self.update_check(self.check, &io.output[put - o..put]);
+            // SAFETY: this call wrote the `o` bytes.
+            let written = unsafe { assume_init(&io.output[put - o..put]) };
+            self.check = self.update_check(self.check, written);
             self.adler = self.check;
         }
         if ((inn == 0 && out == 0) || flush == Z_FINISH) && ret == Z_OK {
@@ -1077,7 +1111,7 @@ impl State {
         input: &[u8],
         next: &mut usize,
         have: &mut u32,
-        output: &mut [u8],
+        output: &mut [MaybeUninit<u8>],
         put: &mut usize,
         left: &mut u32,
         hold_io: &mut u64,
@@ -1134,7 +1168,7 @@ impl State {
                 bits -= op;
                 let op = u32::from(here.op);
                 if op == 0 {
-                    output[out] = here.val as u8;
+                    output[out].write(here.val as u8);
                     out += 1;
                 } else if op & 16 != 0 {
                     // A match consumes at most 5 (len extra) + 15 (dist code)
@@ -1176,8 +1210,10 @@ impl State {
                                     from = wsize - op;
                                     if op < len {
                                         len -= op;
-                                        output[out..out + op]
-                                            .copy_from_slice(&window[from..from + op]);
+                                        write_slice(
+                                            &mut output[out..out + op],
+                                            &window[from..from + op],
+                                        );
                                         out += op;
                                         from = out - dist;
                                         copy_overlap_cold(output, &mut out, from, len);
@@ -1188,15 +1224,19 @@ impl State {
                                     op -= wnext;
                                     if op < len {
                                         len -= op;
-                                        output[out..out + op]
-                                            .copy_from_slice(&window[from..from + op]);
+                                        write_slice(
+                                            &mut output[out..out + op],
+                                            &window[from..from + op],
+                                        );
                                         out += op;
                                         from = 0;
                                         if wnext < len {
                                             let op = wnext;
                                             len -= op;
-                                            output[out..out + op]
-                                                .copy_from_slice(&window[from..from + op]);
+                                            write_slice(
+                                                &mut output[out..out + op],
+                                                &window[from..from + op],
+                                            );
                                             out += op;
                                             from = out - dist;
                                             copy_overlap_cold(output, &mut out, from, len);
@@ -1207,8 +1247,10 @@ impl State {
                                     from = wnext - op;
                                     if op < len {
                                         len -= op;
-                                        output[out..out + op]
-                                            .copy_from_slice(&window[from..from + op]);
+                                        write_slice(
+                                            &mut output[out..out + op],
+                                            &window[from..from + op],
+                                        );
                                         out += op;
                                         from = out - dist;
                                         copy_overlap_cold(output, &mut out, from, len);
@@ -1217,8 +1259,10 @@ impl State {
                                 }
                                 if len != 0 {
                                     // The rest comes from the window.
-                                    output[out..out + len]
-                                        .copy_from_slice(&window[from..from + len]);
+                                    write_slice(
+                                        &mut output[out..out + len],
+                                        &window[from..from + len],
+                                    );
                                     out += len;
                                 }
                             } else {
@@ -1292,7 +1336,7 @@ fn refill64(input: &[u8], inp: &mut usize, hold: &mut u64, bits: &mut u32) {
 /// non-overlapping match path.
 #[cold]
 #[inline(never)]
-fn copy_overlap_slow(output: &mut [u8], dst: usize, distance: usize, len: usize) {
+fn copy_overlap_slow(output: &mut [MaybeUninit<u8>], dst: usize, distance: usize, len: usize) {
     if distance == 1 {
         let b = output[dst - 1];
         output[dst..dst + len].fill(b);
@@ -1319,7 +1363,7 @@ fn copy_overlap_slow(output: &mut [u8], dst: usize, distance: usize, len: usize)
 /// Non-inlined wrapper for cold window-wrap call sites in `inflate_fast`.
 #[cold]
 #[inline(never)]
-fn copy_overlap_cold(output: &mut [u8], out: &mut usize, from: usize, len: usize) {
+fn copy_overlap_cold(output: &mut [MaybeUninit<u8>], out: &mut usize, from: usize, len: usize) {
     copy_overlap(output, out, from, len);
 }
 
@@ -1327,7 +1371,7 @@ fn copy_overlap_cold(output: &mut [u8], out: &mut usize, from: usize, len: usize
 /// non-overlapping matches inline and delegating overlapping matches to
 /// [`copy_overlap_slow`].
 #[inline]
-fn copy_overlap(output: &mut [u8], out: &mut usize, from: usize, len: usize) {
+fn copy_overlap(output: &mut [MaybeUninit<u8>], out: &mut usize, from: usize, len: usize) {
     let dst = *out;
     let distance = dst - from;
     if distance >= len {
@@ -1359,7 +1403,9 @@ fn copy_overlap(output: &mut [u8], out: &mut usize, from: usize, len: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::copy_overlap;
+    use std::mem::MaybeUninit;
+
+    use super::{assume_init, copy_overlap, write_slice};
 
     fn copy_overlap_ref(output: &mut [u8], out: &mut usize, from: usize, len: usize) {
         for i in 0..len {
@@ -1377,16 +1423,19 @@ mod tests {
             for len in [0usize, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 64, 258] {
                 let start = 32;
                 let total = start + len + 4;
-                let mut got = vec![0xaa; total];
+                let mut got = vec![MaybeUninit::new(0xaa_u8); total];
                 let mut expected = vec![0xaa; total];
-                got[..start].copy_from_slice(&seed[..start]);
+                write_slice(&mut got[..start], &seed[..start]);
                 expected[..start].copy_from_slice(&seed[..start]);
                 let mut out_got = start;
                 let mut out_exp = start;
                 copy_overlap(&mut got, &mut out_got, start - dist, len);
                 copy_overlap_ref(&mut expected, &mut out_exp, start - dist, len);
                 assert_eq!(out_got, out_exp, "dist={dist} len={len}");
-                assert_eq!(got, expected, "dist={dist} len={len}");
+                // SAFETY: every element of `got` was initialized with `0xaa`
+                // and only overwritten with initialized bytes.
+                let got_bytes = unsafe { assume_init(&got) };
+                assert_eq!(got_bytes, expected, "dist={dist} len={len}");
             }
         }
     }
