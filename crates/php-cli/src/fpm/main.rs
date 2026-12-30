@@ -1170,7 +1170,7 @@ fn worker(cfg: &Config, m: &master::Master, pi: usize, slot: usize, id: &Ident) 
         os::set_dumpable();
     }
     // `fpm_signals_init_child()`.
-    os::init_child_signals();
+    os::init_child_signals(m.pools[pi].listening.fd);
     // `fpm_env_init_child()`: env[] (a `$NAME` value is the master's
     // variable), after clear_env.
     let wanted: Vec<(String, String)> = pool
