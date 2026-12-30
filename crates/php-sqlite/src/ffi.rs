@@ -1753,9 +1753,6 @@ pub(crate) struct Connection {
     writes: Together,
     /// The savepoints the engine was not told of yet.
     savepoints: RefCell<Savepoints>,
-    /// The names of the R*Tree tables a statement of this connection was about
-    /// (`sqlite3VtabCallConnect()`).
-    rtrees: RefCell<HashSet<String>>,
     /// The level a `synchronous` pragma set: the engine has no `EXTRA`.
     synchronous: Cell<Option<u8>>,
     /// Configured `PRAGMA auto_vacuum` mode (`0` = none, `1` = full, `2` = incremental).
@@ -2910,12 +2907,8 @@ fn is_rtree(stmt: &tc::Statement, cursor: usize) -> bool {
 /// The names of the R*Tree tables `stmt` is about.
 fn rtrees_of(stmt: &tc::Statement) -> impl Iterator<Item = String> + '_ {
     let cursors = &stmt.get_program().prepared().cursor_ref;
-    let name = |t: &tc::vtab::VirtualTable| {
-        let is = t.columns.iter().any(crate::rtree::is_mark);
-        is.then(|| t.name.to_ascii_lowercase())
-    };
-    cursors.iter().filter_map(move |(_, kind)| match kind {
-        tc::CursorType::VirtualTable(t) => name(t),
+    cursors.iter().filter_map(|(_, kind)| match kind {
+        tc::CursorType::VirtualTable(t) => crate::rtree::name_of(t),
         _ => None,
     })
 }
@@ -3207,7 +3200,6 @@ impl Connection {
             engines: Cell::new(0),
             writes: Together::default(),
             savepoints: RefCell::default(),
-            rtrees: RefCell::default(),
             auto_vacuum_mode: Cell::new(None),
             synchronous: Cell::new(None),
             writable_schema: Cell::new(false),
@@ -3998,6 +3990,13 @@ impl Connection {
     fn prepare_vtab_ddl(&self, sql: &[u8]) -> Option<Result<(Option<tc::Statement>, usize), i32>> {
         let (stmt, parser) = vtab_ddl(sql)?;
         let used = tail_of(sql, parser);
+        if let tc::ast::Stmt::DropTable { tbl_name, .. } = &stmt {
+            let name = tbl_name.name.as_str();
+            if self.rules.has_vtab_meta(name) {
+                let mut connected = self.rules.connected.borrow_mut();
+                connected.insert(name.to_ascii_lowercase());
+            }
+        }
         let _ = self.vtab_ddl_in(&stmt)?;
         self.set_error(SQLITE_OK, None);
         Some(
@@ -4110,12 +4109,11 @@ impl Connection {
                 Stmt::AlterTable(alter) => Some(&alter.name.name),
                 _ => None,
             };
-            let known = |name: &tc::ast::Name| {
-                let name = name.as_str();
-                let known = self.rtrees.borrow().contains(&name.to_ascii_lowercase());
-                known || crate::rtree::named(&conn, Some(&db), name).is_none()
+            let connect = |name: &tc::ast::Name| {
+                let name = name.as_str().to_ascii_lowercase();
+                self.rules.connected.borrow_mut().insert(name)
             };
-            if name.is_none_or(known) {
+            if !name.is_some_and(connect) {
                 self.wait_to_write(&db)?;
             }
             // The engine has to know the savepoints of the caller before ours.
@@ -4147,14 +4145,14 @@ impl Connection {
         if let Stmt::DropTable { tbl_name, .. } = &stmt {
             self.rules.drop_table_meta(tbl_name.name.as_str());
         }
-        let mut known = self.rtrees.borrow_mut();
+        let mut connected = self.rules.connected.borrow_mut();
         match &stmt {
             Stmt::CreateVirtualTable(made) => {
-                known.insert(made.tbl_name.name.as_str().to_ascii_lowercase());
+                connected.insert(made.tbl_name.name.as_str().to_ascii_lowercase());
             }
             Stmt::DropTable { tbl_name: gone, .. }
             | Stmt::AlterTable(AlterTable { name: gone, .. }) => {
-                known.remove(&gone.name.as_str().to_ascii_lowercase());
+                connected.remove(&gone.name.as_str().to_ascii_lowercase());
             }
             _ => {}
         }
@@ -6099,7 +6097,8 @@ impl Connection {
     fn prepare_engine(&self, sql: &[u8]) -> Result<(Option<tc::Statement>, usize), i32> {
         let made = self.following(|| self.prepare_known(sql))?;
         if let Some(stmt) = made.0.as_ref().filter(|_| crate::rtree::any()) {
-            self.rtrees.borrow_mut().extend(rtrees_of(stmt));
+            let mut connected = self.rules.connected.borrow_mut();
+            connected.extend(rtrees_of(stmt));
         }
         Ok(made)
     }

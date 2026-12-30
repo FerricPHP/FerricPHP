@@ -428,7 +428,13 @@ pub(crate) fn statement(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()> {
             .and_then(|c| named(&c, database.as_deref(), name));
         match found {
             Some((_, target)) if target.is_old => Err(rtree::is_old(&target.name)),
-            found => Ok(found),
+            found => {
+                if let Some((_, target)) = &found {
+                    let name = target.name.to_ascii_lowercase();
+                    rules.connected.borrow_mut().insert(name);
+                }
+                Ok(found)
+            }
         }
     };
     match stmt {

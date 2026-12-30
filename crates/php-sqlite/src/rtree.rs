@@ -310,6 +310,13 @@ fn target(table: &Table) -> Option<Target> {
     })
 }
 
+/// The name of `table` in lower case, if it is an R*Tree.
+pub(crate) fn name_of(table: &Arc<tc::vtab::VirtualTable>) -> Option<String> {
+    let is = table.columns.iter().any(is_mark);
+    let name = || Table::Virtual(Arc::clone(table)).legacy_name();
+    is.then(|| name().to_ascii_lowercase())
+}
+
 fn place(conn: &Connection, id: usize, database: &str, table: &Table) -> Option<Place> {
     let mut target = target(table)?;
     let main = conn.with_schema(tc::MAIN_DB_ID, |s| s.schema_version);

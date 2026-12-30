@@ -3,178 +3,310 @@ delete, main is locked, alone
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked, waited
   DROP TABLE main.r: 5 database is locked, waited
+  DROP TABLE main.f: 5 database is locked, waited
 delete, main is locked, savepoint
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked, waited
   DROP TABLE main.r: 5 database is locked, waited
+  DROP TABLE main.f: 5 database is locked
 delete, main is locked, transaction
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked, waited
   DROP TABLE main.r: 5 database is locked, waited
+  DROP TABLE main.f: 5 database is locked
 delete, main is locked, read before
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked
   DROP TABLE main.r: 5 database is locked
+  DROP TABLE main.f: 5 database is locked
 delete, o is locked, alone
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked, waited
   DROP TABLE o.r: 5 database is locked, waited
+  DROP TABLE o.f: 5 database is locked, waited
 delete, o is locked, savepoint
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked, waited
   DROP TABLE o.r: 5 database is locked, waited
+  DROP TABLE o.f: 5 database is locked
 delete, o is locked, transaction
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked, waited
   DROP TABLE o.r: 5 database is locked, waited
+  DROP TABLE o.f: 5 database is locked
 delete, o is locked, read before
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked
   DROP TABLE o.r: 5 database is locked
+  DROP TABLE o.f: 5 database is locked
 delete, main is locked, after ''
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked
   DROP TABLE main.r: 5 database is locked
+  DROP TABLE main.f: 5 database is locked
 delete, main is locked, after 'SELECT * FROM t'
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked
   DROP TABLE main.r: 5 database is locked
+  DROP TABLE main.f: 5 database is locked
 delete, main is locked, after 'SELECT * FROM r'
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked, waited
   DROP TABLE main.r: 5 database is locked, waited
+  DROP TABLE main.f: 5 database is locked
 delete, main is locked, after 'INSERT INTO r VALUES(NULL, 2, 3)'
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked, waited
   DROP TABLE main.r: 5 database is locked, waited
+  DROP TABLE main.f: 5 database is locked
 delete, main is locked, after 'DELETE FROM r'
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked, waited
   DROP TABLE main.r: 5 database is locked, waited
+  DROP TABLE main.f: 5 database is locked
+delete, main is locked, after 'SELECT * FROM main.f'
+  CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
+  CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
+  ALTER TABLE main.r RENAME TO s: 5 database is locked
+  DROP TABLE main.r: 5 database is locked
+  DROP TABLE main.f: 5 database is locked, waited
+delete, main is locked, after 'INSERT INTO main.f VALUES(1)'
+  CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
+  CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
+  ALTER TABLE main.r RENAME TO s: 5 database is locked
+  DROP TABLE main.r: 5 database is locked
+  DROP TABLE main.f: 5 database is locked, waited
+delete, main is locked, after 'PRAGMA main.table_info(r)'
+  CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
+  CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
+  ALTER TABLE main.r RENAME TO s: 5 database is locked, waited
+  DROP TABLE main.r: 5 database is locked, waited
+  DROP TABLE main.f: 5 database is locked
+delete, main is locked, after 'DROP TABLE r'
+  CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked
+  CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
+  ALTER TABLE main.r RENAME TO s: 5 database is locked
+  DROP TABLE main.r: 5 database is locked
+  DROP TABLE main.f: 5 database is locked
 delete, o is locked, after ''
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked
   DROP TABLE o.r: 5 database is locked
+  DROP TABLE o.f: 5 database is locked
 delete, o is locked, after 'SELECT * FROM t'
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked
   DROP TABLE o.r: 5 database is locked
+  DROP TABLE o.f: 5 database is locked
 delete, o is locked, after 'SELECT * FROM o.r'
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked, waited
   DROP TABLE o.r: 5 database is locked, waited
+  DROP TABLE o.f: 5 database is locked
 delete, o is locked, after 'INSERT INTO o.r VALUES(NULL, 2, 3)'
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked, waited
   DROP TABLE o.r: 5 database is locked, waited
+  DROP TABLE o.f: 5 database is locked
 delete, o is locked, after 'DELETE FROM o.r'
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked, waited
   DROP TABLE o.r: 5 database is locked, waited
+  DROP TABLE o.f: 5 database is locked
+delete, o is locked, after 'SELECT * FROM o.f'
+  CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
+  CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
+  ALTER TABLE o.r RENAME TO s: 5 database is locked
+  DROP TABLE o.r: 5 database is locked
+  DROP TABLE o.f: 5 database is locked, waited
+delete, o is locked, after 'INSERT INTO o.f VALUES(1)'
+  CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
+  CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
+  ALTER TABLE o.r RENAME TO s: 5 database is locked
+  DROP TABLE o.r: 5 database is locked
+  DROP TABLE o.f: 5 database is locked, waited
+delete, o is locked, after 'PRAGMA o.table_info(r)'
+  CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
+  CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
+  ALTER TABLE o.r RENAME TO s: 5 database is locked, waited
+  DROP TABLE o.r: 5 database is locked, waited
+  DROP TABLE o.f: 5 database is locked
+delete, o is locked, after 'DROP TABLE o.r'
+  CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked
+  CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
+  ALTER TABLE o.r RENAME TO s: 5 database is locked
+  DROP TABLE o.r: 5 database is locked
+  DROP TABLE o.f: 5 database is locked
 wal, main is locked, alone
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked, waited
   DROP TABLE main.r: 5 database is locked, waited
+  DROP TABLE main.f: 5 database is locked, waited
 wal, main is locked, savepoint
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked, waited
   DROP TABLE main.r: 5 database is locked, waited
+  DROP TABLE main.f: 5 database is locked
 wal, main is locked, transaction
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked, waited
   DROP TABLE main.r: 5 database is locked, waited
+  DROP TABLE main.f: 5 database is locked
 wal, main is locked, read before
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked
   DROP TABLE main.r: 5 database is locked
+  DROP TABLE main.f: 5 database is locked
 wal, o is locked, alone
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked, waited
   DROP TABLE o.r: 5 database is locked, waited
+  DROP TABLE o.f: 5 database is locked, waited
 wal, o is locked, savepoint
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked, waited
   DROP TABLE o.r: 5 database is locked, waited
+  DROP TABLE o.f: 5 database is locked
 wal, o is locked, transaction
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked, waited
   DROP TABLE o.r: 5 database is locked, waited
+  DROP TABLE o.f: 5 database is locked
 wal, o is locked, read before
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked
   DROP TABLE o.r: 5 database is locked
+  DROP TABLE o.f: 5 database is locked
 wal, main is locked, after ''
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked
   DROP TABLE main.r: 5 database is locked
+  DROP TABLE main.f: 5 database is locked
 wal, main is locked, after 'SELECT * FROM t'
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked
   DROP TABLE main.r: 5 database is locked
+  DROP TABLE main.f: 5 database is locked
 wal, main is locked, after 'SELECT * FROM r'
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked, waited
   DROP TABLE main.r: 5 database is locked, waited
+  DROP TABLE main.f: 5 database is locked
 wal, main is locked, after 'INSERT INTO r VALUES(NULL, 2, 3)'
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked, waited
   DROP TABLE main.r: 5 database is locked, waited
+  DROP TABLE main.f: 5 database is locked
 wal, main is locked, after 'DELETE FROM r'
   CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
   ALTER TABLE main.r RENAME TO s: 5 database is locked, waited
   DROP TABLE main.r: 5 database is locked, waited
+  DROP TABLE main.f: 5 database is locked
+wal, main is locked, after 'SELECT * FROM main.f'
+  CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
+  CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
+  ALTER TABLE main.r RENAME TO s: 5 database is locked
+  DROP TABLE main.r: 5 database is locked
+  DROP TABLE main.f: 5 database is locked, waited
+wal, main is locked, after 'INSERT INTO main.f VALUES(1)'
+  CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
+  CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
+  ALTER TABLE main.r RENAME TO s: 5 database is locked
+  DROP TABLE main.r: 5 database is locked
+  DROP TABLE main.f: 5 database is locked, waited
+wal, main is locked, after 'PRAGMA main.table_info(r)'
+  CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked, waited
+  CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
+  ALTER TABLE main.r RENAME TO s: 5 database is locked, waited
+  DROP TABLE main.r: 5 database is locked, waited
+  DROP TABLE main.f: 5 database is locked
+wal, main is locked, after 'DROP TABLE r'
+  CREATE VIRTUAL TABLE main.n USING rtree(id, x0, x1): 5 database is locked
+  CREATE VIRTUAL TABLE IF NOT EXISTS main.r USING rtree(id, x0, x1): ok
+  ALTER TABLE main.r RENAME TO s: 5 database is locked
+  DROP TABLE main.r: 5 database is locked
+  DROP TABLE main.f: 5 database is locked
 wal, o is locked, after ''
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked
   DROP TABLE o.r: 5 database is locked
+  DROP TABLE o.f: 5 database is locked
 wal, o is locked, after 'SELECT * FROM t'
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked
   DROP TABLE o.r: 5 database is locked
+  DROP TABLE o.f: 5 database is locked
 wal, o is locked, after 'SELECT * FROM o.r'
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked, waited
   DROP TABLE o.r: 5 database is locked, waited
+  DROP TABLE o.f: 5 database is locked
 wal, o is locked, after 'INSERT INTO o.r VALUES(NULL, 2, 3)'
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked, waited
   DROP TABLE o.r: 5 database is locked, waited
+  DROP TABLE o.f: 5 database is locked
 wal, o is locked, after 'DELETE FROM o.r'
   CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
   CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
   ALTER TABLE o.r RENAME TO s: 5 database is locked, waited
   DROP TABLE o.r: 5 database is locked, waited
+  DROP TABLE o.f: 5 database is locked
+wal, o is locked, after 'SELECT * FROM o.f'
+  CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
+  CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
+  ALTER TABLE o.r RENAME TO s: 5 database is locked
+  DROP TABLE o.r: 5 database is locked
+  DROP TABLE o.f: 5 database is locked, waited
+wal, o is locked, after 'INSERT INTO o.f VALUES(1)'
+  CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
+  CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
+  ALTER TABLE o.r RENAME TO s: 5 database is locked
+  DROP TABLE o.r: 5 database is locked
+  DROP TABLE o.f: 5 database is locked, waited
+wal, o is locked, after 'PRAGMA o.table_info(r)'
+  CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked, waited
+  CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
+  ALTER TABLE o.r RENAME TO s: 5 database is locked, waited
+  DROP TABLE o.r: 5 database is locked, waited
+  DROP TABLE o.f: 5 database is locked
+wal, o is locked, after 'DROP TABLE o.r'
+  CREATE VIRTUAL TABLE o.n USING rtree(id, x0, x1): 5 database is locked
+  CREATE VIRTUAL TABLE IF NOT EXISTS o.r USING rtree(id, x0, x1): ok
+  ALTER TABLE o.r RENAME TO s: 5 database is locked
+  DROP TABLE o.r: 5 database is locked
+  DROP TABLE o.f: 5 database is locked

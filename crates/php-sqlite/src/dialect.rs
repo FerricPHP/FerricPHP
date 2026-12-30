@@ -15,7 +15,7 @@ use crate::compat::quoted;
 use crate::ffi::{call_function, step_blocking, CollationFunction, Overloads};
 use crate::{pragmas, rawtext, rewrite, texts, views, vtabs};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use turso_core as tc;
@@ -70,6 +70,9 @@ pub(crate) struct Rules {
     pub returned_count: Cell<usize>,
     /// Cached metadata for FTS3/FTS4/FTS5 and R*Tree virtual tables (by lowercase name).
     vtabs: RefCell<HashMap<String, vtabs::VTabMeta>>,
+    /// The virtual tables a statement was about before (by lowercase name),
+    /// which `SQLite` has connected (`sqlite3VtabCallConnect()`).
+    pub connected: RefCell<HashSet<String>>,
     /// Virtual tables dropped by the current `DROP TABLE` whose shadow tables
     /// must be dropped once Turso drops the virtual table entry.
     pending_vtab_drops: RefCell<Vec<(Option<String>, vtabs::VTabMeta)>>,
@@ -198,6 +201,11 @@ impl Rules {
 
     pub fn take_pending_vtab_drops(&self) -> Vec<(Option<String>, vtabs::VTabMeta)> {
         std::mem::take(&mut *self.pending_vtab_drops.borrow_mut())
+    }
+
+    /// Whether [`Self::vtab_meta`] was asked for `name` before.
+    pub fn has_vtab_meta(&self, name: &str) -> bool {
+        self.vtabs.borrow().contains_key(&name.to_ascii_lowercase())
     }
 
     /// Looks up FTS3/FTS4/FTS5 virtual table metadata, lazily
