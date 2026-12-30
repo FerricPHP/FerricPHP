@@ -1,0 +1,16 @@
+[]: 1
+emptied: 2
+popped: 2
+in an array: 3
+in a property: 3
+by reference: 2
+assigned over: 2
+an argument: 2
+returned: 2
+foreach: 2
+a copy written to: 2
+results: 1
+slices: 1
+splice: 1
+$GLOBALS: 11
+2 3 4 5 

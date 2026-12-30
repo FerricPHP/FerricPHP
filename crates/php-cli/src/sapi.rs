@@ -183,7 +183,7 @@ fn create_env(vm: &mut Vm, name: &[u8]) {
     let env = if variables_order_has(vm, b'E') {
         php_stdmisc::system::getenv_all()
     } else {
-        ZArray::new()
+        ZArray::init()
     };
     set_global_bytes(vm, name, Value::Array(env));
 }
@@ -191,7 +191,7 @@ fn create_env(vm: &mut Vm, name: &[u8]) {
 /// `php_auto_globals_create_request`: the merge of the GET/POST/COOKIE
 /// track vars, which the CLI never fills.
 fn create_request(vm: &mut Vm, name: &[u8]) {
-    set_global_bytes(vm, name, Value::Array(ZArray::new()));
+    set_global_bytes(vm, name, Value::Array(ZArray::init()));
 }
 
 /// `php_auto_globals_create_server` with `sapi_cli_register_variables`:
@@ -246,7 +246,7 @@ pub fn register_variables(vm: &mut Vm, req: &Request<'_>) {
     // set, so `$_SERVER` is JIT only without `register_argc_argv`.
     let server_jit = jit && !vm.ini_bool("register_argc_argv");
     for name in [b"_GET".as_slice(), b"_POST", b"_COOKIE"] {
-        set_global_bytes(vm, name, Value::Array(ZArray::new()));
+        set_global_bytes(vm, name, Value::Array(ZArray::init()));
     }
     // `sapi_cli_register_variables`: only the script names go through
     // the input filter; the imported environment does not.
@@ -271,7 +271,7 @@ pub fn register_variables(vm: &mut Vm, req: &Request<'_>) {
         create_env(vm, b"_ENV");
         create_request(vm, b"_REQUEST");
     }
-    set_global_bytes(vm, b"_FILES", Value::Array(ZArray::new()));
+    set_global_bytes(vm, b"_FILES", Value::Array(ZArray::init()));
     if server_jit {
         set_global_bytes(vm, b"_SERVER", server_array(vm, req, &argv, &argc));
     }

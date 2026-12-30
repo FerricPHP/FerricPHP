@@ -711,6 +711,27 @@ fn a_waiting_worker_is_told_to_quit() {
     }
 }
 
+/// The superglobals a request has nothing for are arrays of their own
+/// (`array_init()`), not the one immutable empty array: a script sees it in
+/// their refcount and in the possible roots of the collector.
+#[test]
+fn empty_superglobals_are_arrays_of_their_own() {
+    let fpm = Fpm::start("superglobals", &[]);
+    let script = fpm.write(
+        "main.php",
+        "<?php $_REQUEST; foreach (['_GET', '_POST', '_COOKIE', '_FILES', '_REQUEST'] as $n) {
+            ob_start(); debug_zval_dump($GLOBALS[$n]); $s = ob_get_clean();
+            echo $n, str_contains($s, 'interned') ? ' shared ' : ' own ', count($GLOBALS[$n]), ', '; }",
+    );
+    let empty = "_GET own 0, _POST own 0, _COOKIE own 0, _FILES own 0, _REQUEST own 0, ";
+    for _ in 0..2 {
+        assert_eq!(fpm.get(&script, &[]), empty);
+    }
+    let get = [("QUERY_STRING", "a=1")];
+    let filled = "_GET own 1, _POST own 0, _COOKIE own 0, _FILES own 0, _REQUEST own 1, ";
+    assert_eq!(fpm.get(&script, &get), filled);
+}
+
 const LATE_INI: [&str; 3] = [
     "opcache.revalidate_freq=0",
     "opcache.file_update_protection=0",

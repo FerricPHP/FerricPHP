@@ -1163,9 +1163,7 @@ pub(crate) unsafe fn possible_root_vm_obj(o: &Obj) {
 /// hold it, else destroyed (`zend_array_destroy`).
 #[inline]
 pub(crate) fn release_array(a: php_runtime::ZArray) {
-    if a.refcount() > 1 && a.gc_root_mark() == 0 && !a.is_empty() {
-        php_runtime::ref_roots::array_released(&a);
-    }
+    possible_root_array(&a);
     drop(a);
 }
 

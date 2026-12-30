@@ -69,3 +69,17 @@ fn callbacks() {
 fn sorts_of_array_objects() {
     same_as_c("sorts.php", include_str!("gc_roots/sorts.out"));
 }
+
+/// An array that lost its elements is one like any other; only `[]` itself
+/// is not.
+#[test]
+fn arrays_without_elements() {
+    same_as_c("empties.php", include_str!("gc_roots/empties.out"));
+}
+
+/// What a static variable or a reference holds is freed in the turn of the
+/// garbage object that has it, not after all objects.
+#[test]
+fn garbage_behind_references() {
+    same_as_c("frees.php", include_str!("gc_roots/frees.out"));
+}

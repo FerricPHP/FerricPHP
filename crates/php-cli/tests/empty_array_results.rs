@@ -63,6 +63,11 @@ $cases = [
  'timezone_identifiers_list(XX)' => fn() => timezone_identifiers_list(DateTimeZone::PER_COUNTRY, 'XX'),
  'array_column($e, 0)' => fn() => array_column($e, 0),
  'array_map(null, $e, $e)' => fn() => array_map(null, $e, $e),
+ '$_GET' => fn() => $_GET,
+ '$_POST' => fn() => $_POST,
+ '$_COOKIE' => fn() => $_COOKIE,
+ '$_FILES' => fn() => $_FILES,
+ '$_REQUEST' => fn() => $_REQUEST,
 ];
 foreach ($cases as $k => $f) { echo $k, ': ', kind($f()), "\n"; }
 "#;
@@ -108,6 +113,11 @@ array_column([[1]], 5): packed
 timezone_identifiers_list(XX): packed
 array_column($e, 0): shared
 array_map(null, $e, $e): shared
+$_GET: new
+$_POST: new
+$_COOKIE: new
+$_FILES: new
+$_REQUEST: new
 "#;
 
 #[test]

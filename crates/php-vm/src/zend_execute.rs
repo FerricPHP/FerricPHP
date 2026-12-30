@@ -26700,7 +26700,7 @@ unsafe fn release_cv_counted(cv: *mut Value) {
                 ty::ARRAY => {
                     let a = &*cv.cast::<php_runtime::ZArray>();
                     *count = c - 1;
-                    if a.gc_root_mark() == 0 && !a.is_empty() {
+                    if a.gc_root_mark() == 0 {
                         php_runtime::ref_roots::array_released(a);
                     }
                     return;

@@ -10240,12 +10240,12 @@ impl ZArray {
     /// The offset of `GC_INFO` in an array's block, which the JIT tests.
     pub const GC_ROOT_OFFSET: usize = std::mem::offset_of!(ArrBox, gc);
 
-    /// Whether a refcounted (non-empty) `ZArray` whose `ArrBox` pointer is
-    /// `block` needs no GC root buffering when decremented while shared
-    /// (already buffered, or empty: the shared `zend_empty_array` is
-    /// immutable in php-src). An `UNCOUNTED_VALS` table is buffered like
-    /// any other: it is our flag, and php-src's literal arrays are
-    /// refcounted and collectable unless opcache made them immutable.
+    /// Whether a refcounted `ZArray` whose `ArrBox` pointer is `block` needs
+    /// no GC root buffering when decremented while shared: it is buffered
+    /// already. One without elements is buffered like any other, as only
+    /// `zend_empty_array` is immutable in php-src, and so is an
+    /// `UNCOUNTED_VALS` table: it is our flag, and php-src's literal arrays
+    /// are refcounted and collectable unless opcache made them immutable.
     ///
     /// # Safety
     /// `block` points to a live heap `ArrBox` (never the static empty handle).
@@ -10253,7 +10253,7 @@ impl ZArray {
     pub unsafe fn block_skip_gc_root(block: *const u32) -> bool {
         // SAFETY: `count` is at offset 0 of `ArrBox`.
         let b = unsafe { &*block.cast::<ArrBox>() };
-        (b.gc.get() & !WATCHED != 0) || b.table.count == 0
+        b.gc.get() & !WATCHED != 0
     }
 
     /// `GC_INFO`: the array's root-buffer slot + 1, 0 while it is not
@@ -11511,11 +11511,7 @@ unsafe fn release_slot_last<H: ElementRelease>(slot: *mut u8, rc: *mut u32, info
 #[cold]
 #[inline(never)]
 unsafe fn release_slot_shared_array(ptr: NonNull<ArrBox>) {
-    let a = std::mem::ManuallyDrop::new(ZArray(ptr));
-    // (An empty one holds nothing a cycle could go through.)
-    if !a.is_empty() {
-        crate::ref_roots::array_released(&a);
-    }
+    crate::ref_roots::array_released(&std::mem::ManuallyDrop::new(ZArray(ptr)));
 }
 
 /// Out-of-line `gc_possible_root` for a shared object or reference element.

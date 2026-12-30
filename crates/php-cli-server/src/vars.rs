@@ -245,7 +245,7 @@ fn create_lazy(vm: &mut Vm, name: &[u8]) -> Option<ZArray> {
         Some((l.auth.clone(), l.now, l.first.take()))
     })?;
     if !wanted[i] {
-        return Some(ZArray::new());
+        return Some(ZArray::init());
     }
     let settings = input_settings(vm);
     let mut array = match first {
@@ -366,7 +366,7 @@ fn global_array(vm: &Vm, name: &[u8]) -> ZArray {
 fn build_request(vm: &Vm, order: &[u8], get: &ZArray, post: &ZArray, cookie: &ZArray) -> ZArray {
     let ro = ini_bytes(vm, "request_order");
     let ro = if ro.is_empty() { order.to_vec() } else { ro };
-    let mut request = ZArray::new();
+    let mut request = ZArray::init();
     let mut done = [false; 3];
     let t = request.make_mut();
     for c in ro {
@@ -831,7 +831,7 @@ fn handle_multipart(
 
 /// `$_GET` (`treat_data(PARSE_GET)`), empty unless `enabled`.
 fn parse_get(vm: &mut Vm, req: &Request, settings: &InputSettings, enabled: bool) -> ZArray {
-    let mut get = ZArray::new();
+    let mut get = ZArray::init();
     if enabled {
         if let Some(q) = &req.query_string {
             let hooked = php_vm::ext::request_input_hook()
@@ -847,7 +847,7 @@ fn parse_get(vm: &mut Vm, req: &Request, settings: &InputSettings, enabled: bool
 
 /// `$_COOKIE` (`treat_data(PARSE_COOKIE)`), empty unless `enabled`.
 fn parse_cookie(vm: &mut Vm, req: &Request, settings: &InputSettings, enabled: bool) -> ZArray {
-    let mut cookie = ZArray::new();
+    let mut cookie = ZArray::init();
     if enabled {
         if let Some(c) = req.header(b"cookie") {
             let c = c_str(c).to_vec();
@@ -939,8 +939,8 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &A
     query::set_oom_pending_hook(php_memlimit::is_pending);
 
     // $_POST / $_FILES are read at SAPI activation (before $_GET).
-    let mut post = ZArray::new();
-    let mut files = ZArray::new();
+    let mut post = ZArray::init();
+    let mut files = ZArray::init();
     // `$_GET`/`$_COOKIE` parsed early for the upload observer.
     let mut early: Option<(ZArray, ZArray)> = None;
     let content_type = req.header(b"content-type").map(<[u8]>::to_vec);
@@ -1030,7 +1030,7 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &A
             server
         }
         None if has(b'S') => ZArray::with_capacity(SERVER_CAPACITY),
-        _ => ZArray::new(),
+        _ => ZArray::init(),
     };
     // `sapi_cli_server_register_variable()`: the request's variables go
     // through the input filter, the server's known ones do not; php-cgi
@@ -1083,7 +1083,7 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &A
         }
         ZArray::new()
     } else if !has(b'E') {
-        ZArray::new()
+        ZArray::init()
     } else if from_server {
         server.clone()
     } else {

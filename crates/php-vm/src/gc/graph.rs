@@ -790,6 +790,36 @@ impl Graph {
         }
     }
 
+    /// Which nodes the collector has to empty itself: the garbage arrays and
+    /// references on a cycle without an object, and those only such a cycle
+    /// leads to. Each other one goes with its last holder, once the objects
+    /// are emptied.
+    pub fn without_objects(&self) -> Vec<bool> {
+        let shared = |i: usize| self.nodes[i].mark & LIVE == 0 && !self.nodes[i].node.is_obj();
+        let next = |i: usize| {
+            let nodes = self.edges_of(i).iter().filter(|&&t| t & LEAF == 0);
+            nodes.map(|&t| t as usize).filter(|&t| shared(t))
+        };
+        let mut holders = vec![0_u32; self.nodes.len()];
+        for i in (0..self.nodes.len()).filter(|&i| shared(i)) {
+            next(i).for_each(|t| holders[t] += 1);
+        }
+        let mut left: Vec<bool> = (0..self.nodes.len()).map(shared).collect();
+        let mut work: Vec<usize> = (0..left.len())
+            .filter(|&i| left[i] && holders[i] == 0)
+            .collect();
+        while let Some(i) = work.pop() {
+            left[i] = false;
+            for t in next(i) {
+                holders[t] -= 1;
+                if holders[t] == 0 {
+                    work.push(t);
+                }
+            }
+        }
+        left
+    }
+
     /// Releases the edges and the object index once the analysis and the
     /// nested-data removal are done ([`Graph::children`] is empty
     /// afterwards), so that what the free phase needs takes no more than

@@ -446,6 +446,11 @@ fn scan(providers: &[RootProvider], extra: Vec<Value>) -> (bool, Option<Found>) 
     } else {
         (Destructors::default(), white.len as usize)
     };
+    let alone = if tally.refs == 0 {
+        Vec::new()
+    } else {
+        g.without_objects()
+    };
     // What is left to do needs the nodes alone, and less room than this.
     g.drop_edges();
     let mut order = Uncounted::with_capacity(white.len as usize - roots + added.len());
@@ -469,13 +474,14 @@ fn scan(providers: &[RootProvider], extra: Vec<Value>) -> (bool, Option<Found>) 
     // Handles of the references and of those arrays, before the handles the
     // pass held are released and before a destructor runs (nothing here can
     // reach a zero count: every garbage node is still held by its cycle).
-    let mut to_free = Uncounted::with_capacity(tally.refs + self_garbage.len());
-    if tally.refs != 0 || !self_garbage.is_empty() {
+    let room = alone.iter().filter(|&&a| a).count() + self_garbage.len();
+    let mut to_free = Uncounted::with_capacity(room);
+    if room != 0 {
         let keep = |i, h: &Handle| match h {
-            Handle::Ref(_) => !first.removed(i),
+            Handle::Ref(_) => alone[i] && !first.removed(i),
             // An array is freed by its last holder, as it is outside the
-            // collector; only one that contains itself needs the collector
-            // to empty it.
+            // collector, and so is a reference; only what contains itself
+            // without an object between needs the collector to empty it.
             Handle::Arr(_) => self_garbage.contains(&i),
             Handle::Obj(_) => false,
         };
