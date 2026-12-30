@@ -17,6 +17,7 @@ use std::ffi::c_long;
 
 #[cfg(target_os = "linux")]
 extern "C" {
+    fn mi_process_init();
     fn mi_option_set(option: c_int, value: c_long);
 }
 
@@ -26,17 +27,22 @@ extern "C" {
 #[cfg(target_os = "linux")]
 const MI_OPTION_ALLOW_THP: c_int = 43;
 
-/// Turns the option off; run by the C runtime before `main`.
+/// Turns the option off; run by the C runtime before `main`, where the
+/// first arena would already be mapped and touched.
+///
+/// mimalloc starts first (which maps no arena): it calls
+/// `prctl(PR_SET_THP_DISABLE)` when it finds the option off at its start,
+/// and the programs PHP starts with `exec` would inherit that.
 #[cfg(target_os = "linux")]
 extern "C" fn disallow_huge_pages() {
-    // SAFETY: mimalloc's option setter takes any option and value.
-    unsafe { mi_option_set(MI_OPTION_ALLOW_THP, 0) };
+    // SAFETY: mimalloc starts once, whoever calls it first; its option
+    // setter takes any option and value.
+    unsafe {
+        mi_process_init();
+        mi_option_set(MI_OPTION_ALLOW_THP, 0);
+    }
 }
 
-/// Priority 102: mimalloc's own constructor has 101 and maps no arena, the
-/// first allocation does. Before 101 mimalloc would find the option off and
-/// call `prctl(PR_SET_THP_DISABLE)`, which reaches the programs PHP starts
-/// with `exec`; in `main` the first arena is already mapped and touched.
 #[cfg(target_os = "linux")]
 #[used]
 #[link_section = ".init_array.00102"]
