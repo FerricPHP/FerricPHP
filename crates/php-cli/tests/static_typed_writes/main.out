@@ -1,0 +1,410 @@
+-- 0
+d = D
+TypeError: Cannot assign D to property A::$i of type int
+TypeError: Cannot assign D to property A::$f of type float
+s = "Done"
+noDefault = "Done"
+TypeError: Cannot assign D to property A::$nullable of type ?int
+u = "Done"
+TypeError: Cannot assign D to property A::$it of type Traversable|array
+o = D
+TypeError: Cannot assign D to property A::$self of type ?A
+x = D
+TypeError: Cannot assign D to property A::$b of type bool
+const = "Done"
+d = D
+TypeError: Cannot assign D to property A::$i of type int
+TypeError: Cannot assign D to property A::$f of type float
+s = "Done"
+noDefault = "Done"
+TypeError: Cannot assign D to property A::$nullable of type ?int
+u = "Done"
+TypeError: Cannot assign D to property A::$it of type Traversable|array
+o = D
+TypeError: Cannot assign D to property A::$self of type ?A
+x = D
+TypeError: Cannot assign D to property A::$b of type bool
+const = "Done"
+-- 1
+d = null
+TypeError: Cannot assign null to property A::$i of type int
+TypeError: Cannot assign null to property A::$f of type float
+s = null
+TypeError: Cannot assign null to property A::$noDefault of type string
+nullable = null
+u = null
+TypeError: Cannot assign null to property A::$it of type Traversable|array
+TypeError: Cannot assign null to property A::$o of type object
+self = null
+TypeError: Cannot assign null to property A::$x of type D|array|false
+TypeError: Cannot assign null to property A::$b of type bool
+TypeError: Cannot assign null to property A::$const of type string
+d = null
+TypeError: Cannot assign null to property A::$i of type int
+TypeError: Cannot assign null to property A::$f of type float
+s = null
+TypeError: Cannot assign null to property A::$noDefault of type string
+nullable = null
+u = null
+TypeError: Cannot assign null to property A::$it of type Traversable|array
+TypeError: Cannot assign null to property A::$o of type object
+self = null
+TypeError: Cannot assign null to property A::$x of type D|array|false
+TypeError: Cannot assign null to property A::$b of type bool
+TypeError: Cannot assign null to property A::$const of type string
+-- 2
+TypeError: Cannot assign int to property A::$d of type ?D
+i = 5
+f = 5
+s = "5"
+noDefault = "5"
+nullable = 5
+u = 5
+TypeError: Cannot assign int to property A::$it of type Traversable|array
+TypeError: Cannot assign int to property A::$o of type object
+TypeError: Cannot assign int to property A::$self of type ?A
+TypeError: Cannot assign int to property A::$x of type D|array|false
+b = true
+const = "5"
+TypeError: Cannot assign int to property A::$d of type ?D
+i = 5
+f = 5
+s = "5"
+noDefault = "5"
+nullable = 5
+u = 5
+TypeError: Cannot assign int to property A::$it of type Traversable|array
+TypeError: Cannot assign int to property A::$o of type object
+TypeError: Cannot assign int to property A::$self of type ?A
+TypeError: Cannot assign int to property A::$x of type D|array|false
+b = true
+const = "5"
+-- 3
+TypeError: Cannot assign string to property A::$d of type ?D
+i = 7
+f = 7
+s = "7"
+noDefault = "7"
+nullable = 7
+u = "7"
+TypeError: Cannot assign string to property A::$it of type Traversable|array
+TypeError: Cannot assign string to property A::$o of type object
+TypeError: Cannot assign string to property A::$self of type ?A
+TypeError: Cannot assign string to property A::$x of type D|array|false
+b = true
+const = "7"
+TypeError: Cannot assign string to property A::$d of type ?D
+i = 7
+f = 7
+s = "7"
+noDefault = "7"
+nullable = 7
+u = "7"
+TypeError: Cannot assign string to property A::$it of type Traversable|array
+TypeError: Cannot assign string to property A::$o of type object
+TypeError: Cannot assign string to property A::$self of type ?A
+TypeError: Cannot assign string to property A::$x of type D|array|false
+b = true
+const = "7"
+-- 4
+TypeError: Cannot assign string to property A::$d of type ?D
+TypeError: Cannot assign string to property A::$i of type int
+TypeError: Cannot assign string to property A::$f of type float
+s = "text"
+noDefault = "text"
+TypeError: Cannot assign string to property A::$nullable of type ?int
+u = "text"
+TypeError: Cannot assign string to property A::$it of type Traversable|array
+TypeError: Cannot assign string to property A::$o of type object
+TypeError: Cannot assign string to property A::$self of type ?A
+TypeError: Cannot assign string to property A::$x of type D|array|false
+b = true
+const = "text"
+TypeError: Cannot assign string to property A::$d of type ?D
+TypeError: Cannot assign string to property A::$i of type int
+TypeError: Cannot assign string to property A::$f of type float
+s = "text"
+noDefault = "text"
+TypeError: Cannot assign string to property A::$nullable of type ?int
+u = "text"
+TypeError: Cannot assign string to property A::$it of type Traversable|array
+TypeError: Cannot assign string to property A::$o of type object
+TypeError: Cannot assign string to property A::$self of type ?A
+TypeError: Cannot assign string to property A::$x of type D|array|false
+b = true
+const = "text"
+-- 5
+TypeError: Cannot assign float to property A::$d of type ?D
+i = 2
+f = 2
+s = "2"
+noDefault = "2"
+nullable = 2
+u = 2
+TypeError: Cannot assign float to property A::$it of type Traversable|array
+TypeError: Cannot assign float to property A::$o of type object
+TypeError: Cannot assign float to property A::$self of type ?A
+TypeError: Cannot assign float to property A::$x of type D|array|false
+b = true
+const = "2"
+TypeError: Cannot assign float to property A::$d of type ?D
+i = 2
+f = 2
+s = "2"
+noDefault = "2"
+nullable = 2
+u = 2
+TypeError: Cannot assign float to property A::$it of type Traversable|array
+TypeError: Cannot assign float to property A::$o of type object
+TypeError: Cannot assign float to property A::$self of type ?A
+TypeError: Cannot assign float to property A::$x of type D|array|false
+b = true
+const = "2"
+-- 6
+TypeError: Cannot assign float to property A::$d of type ?D
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in main.php on line 42
+i = 2
+f = 2.5
+s = "2.5"
+noDefault = "2.5"
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in main.php on line 46
+nullable = 2
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in main.php on line 47
+u = 2
+TypeError: Cannot assign float to property A::$it of type Traversable|array
+TypeError: Cannot assign float to property A::$o of type object
+TypeError: Cannot assign float to property A::$self of type ?A
+TypeError: Cannot assign float to property A::$x of type D|array|false
+b = true
+const = "2.5"
+TypeError: Cannot assign float to property A::$d of type ?D
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in main.php on line 42
+i = 2
+f = 2.5
+s = "2.5"
+noDefault = "2.5"
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in main.php on line 46
+nullable = 2
+
+Deprecated: Implicit conversion from float 2.5 to int loses precision in main.php on line 47
+u = 2
+TypeError: Cannot assign float to property A::$it of type Traversable|array
+TypeError: Cannot assign float to property A::$o of type object
+TypeError: Cannot assign float to property A::$self of type ?A
+TypeError: Cannot assign float to property A::$x of type D|array|false
+b = true
+const = "2.5"
+-- 7
+TypeError: Cannot assign true to property A::$d of type ?D
+i = 1
+f = 1
+s = "1"
+noDefault = "1"
+nullable = 1
+u = 1
+TypeError: Cannot assign true to property A::$it of type Traversable|array
+TypeError: Cannot assign true to property A::$o of type object
+TypeError: Cannot assign true to property A::$self of type ?A
+TypeError: Cannot assign true to property A::$x of type D|array|false
+b = true
+const = "1"
+TypeError: Cannot assign true to property A::$d of type ?D
+i = 1
+f = 1
+s = "1"
+noDefault = "1"
+nullable = 1
+u = 1
+TypeError: Cannot assign true to property A::$it of type Traversable|array
+TypeError: Cannot assign true to property A::$o of type object
+TypeError: Cannot assign true to property A::$self of type ?A
+TypeError: Cannot assign true to property A::$x of type D|array|false
+b = true
+const = "1"
+-- 8
+TypeError: Cannot assign false to property A::$d of type ?D
+i = 0
+f = 0
+s = ""
+noDefault = ""
+nullable = 0
+u = 0
+TypeError: Cannot assign false to property A::$it of type Traversable|array
+TypeError: Cannot assign false to property A::$o of type object
+TypeError: Cannot assign false to property A::$self of type ?A
+x = false
+b = false
+const = ""
+TypeError: Cannot assign false to property A::$d of type ?D
+i = 0
+f = 0
+s = ""
+noDefault = ""
+nullable = 0
+u = 0
+TypeError: Cannot assign false to property A::$it of type Traversable|array
+TypeError: Cannot assign false to property A::$o of type object
+TypeError: Cannot assign false to property A::$self of type ?A
+x = false
+b = false
+const = ""
+-- 9
+TypeError: Cannot assign array to property A::$d of type ?D
+TypeError: Cannot assign array to property A::$i of type int
+TypeError: Cannot assign array to property A::$f of type float
+TypeError: Cannot assign array to property A::$s of type ?string
+TypeError: Cannot assign array to property A::$noDefault of type string
+TypeError: Cannot assign array to property A::$nullable of type ?int
+TypeError: Cannot assign array to property A::$u of type string|int|null
+it = [1]
+TypeError: Cannot assign array to property A::$o of type object
+TypeError: Cannot assign array to property A::$self of type ?A
+x = [1]
+TypeError: Cannot assign array to property A::$b of type bool
+TypeError: Cannot assign array to property A::$const of type string
+TypeError: Cannot assign array to property A::$d of type ?D
+TypeError: Cannot assign array to property A::$i of type int
+TypeError: Cannot assign array to property A::$f of type float
+TypeError: Cannot assign array to property A::$s of type ?string
+TypeError: Cannot assign array to property A::$noDefault of type string
+TypeError: Cannot assign array to property A::$nullable of type ?int
+TypeError: Cannot assign array to property A::$u of type string|int|null
+it = [1]
+TypeError: Cannot assign array to property A::$o of type object
+TypeError: Cannot assign array to property A::$self of type ?A
+x = [1]
+TypeError: Cannot assign array to property A::$b of type bool
+TypeError: Cannot assign array to property A::$const of type string
+-- 10
+TypeError: Cannot assign ArrayObject to property A::$d of type ?D
+TypeError: Cannot assign ArrayObject to property A::$i of type int
+TypeError: Cannot assign ArrayObject to property A::$f of type float
+TypeError: Cannot assign ArrayObject to property A::$s of type ?string
+TypeError: Cannot assign ArrayObject to property A::$noDefault of type string
+TypeError: Cannot assign ArrayObject to property A::$nullable of type ?int
+TypeError: Cannot assign ArrayObject to property A::$u of type string|int|null
+it = ArrayObject
+o = ArrayObject
+TypeError: Cannot assign ArrayObject to property A::$self of type ?A
+TypeError: Cannot assign ArrayObject to property A::$x of type D|array|false
+TypeError: Cannot assign ArrayObject to property A::$b of type bool
+TypeError: Cannot assign ArrayObject to property A::$const of type string
+TypeError: Cannot assign ArrayObject to property A::$d of type ?D
+TypeError: Cannot assign ArrayObject to property A::$i of type int
+TypeError: Cannot assign ArrayObject to property A::$f of type float
+TypeError: Cannot assign ArrayObject to property A::$s of type ?string
+TypeError: Cannot assign ArrayObject to property A::$noDefault of type string
+TypeError: Cannot assign ArrayObject to property A::$nullable of type ?int
+TypeError: Cannot assign ArrayObject to property A::$u of type string|int|null
+it = ArrayObject
+o = ArrayObject
+TypeError: Cannot assign ArrayObject to property A::$self of type ?A
+TypeError: Cannot assign ArrayObject to property A::$x of type D|array|false
+TypeError: Cannot assign ArrayObject to property A::$b of type bool
+TypeError: Cannot assign ArrayObject to property A::$const of type string
+-- 11
+TypeError: Cannot assign B to property A::$d of type ?D
+TypeError: Cannot assign B to property A::$i of type int
+TypeError: Cannot assign B to property A::$f of type float
+TypeError: Cannot assign B to property A::$s of type ?string
+TypeError: Cannot assign B to property A::$noDefault of type string
+TypeError: Cannot assign B to property A::$nullable of type ?int
+TypeError: Cannot assign B to property A::$u of type string|int|null
+TypeError: Cannot assign B to property A::$it of type Traversable|array
+o = B
+self = B
+TypeError: Cannot assign B to property A::$x of type D|array|false
+TypeError: Cannot assign B to property A::$b of type bool
+TypeError: Cannot assign B to property A::$const of type string
+TypeError: Cannot assign B to property A::$d of type ?D
+TypeError: Cannot assign B to property A::$i of type int
+TypeError: Cannot assign B to property A::$f of type float
+TypeError: Cannot assign B to property A::$s of type ?string
+TypeError: Cannot assign B to property A::$noDefault of type string
+TypeError: Cannot assign B to property A::$nullable of type ?int
+TypeError: Cannot assign B to property A::$u of type string|int|null
+TypeError: Cannot assign B to property A::$it of type Traversable|array
+o = B
+self = B
+TypeError: Cannot assign B to property A::$x of type D|array|false
+TypeError: Cannot assign B to property A::$b of type bool
+TypeError: Cannot assign B to property A::$const of type string
+-- 12
+d = D
+TypeError: Cannot assign D to property A::$i of type int
+TypeError: Cannot assign D to property A::$f of type float
+s = "Dtwo"
+noDefault = "Dtwo"
+TypeError: Cannot assign D to property A::$nullable of type ?int
+u = "Dtwo"
+TypeError: Cannot assign D to property A::$it of type Traversable|array
+o = D
+TypeError: Cannot assign D to property A::$self of type ?A
+x = D
+TypeError: Cannot assign D to property A::$b of type bool
+const = "Dtwo"
+d = D
+TypeError: Cannot assign D to property A::$i of type int
+TypeError: Cannot assign D to property A::$f of type float
+s = "Dtwo"
+noDefault = "Dtwo"
+TypeError: Cannot assign D to property A::$nullable of type ?int
+u = "Dtwo"
+TypeError: Cannot assign D to property A::$it of type Traversable|array
+o = D
+TypeError: Cannot assign D to property A::$self of type ?A
+x = D
+TypeError: Cannot assign D to property A::$b of type bool
+const = "Dtwo"
+~one -- inheritance
+i = 10
+s = "shared"
+i = 20
+int(20)
+int(10)
+string(6) "shared"
+string(6) "shared"
+-- uninitialized
+Typed static property U::$a must not be accessed before initialization
+Typed static property U::$b must not be accessed before initialization
+bool(false)
+bool(false)
+NULL
+NULL
+string(1) "y"
+-- references
+int(2)
+Cannot assign string to property R::$n of type ?int
+int(12)
+Cannot assign string to reference held by property R::$n of type ?int
+Cannot assign string to reference held by property R::$n of type ?int
+string(16) "from a reference"
+string(7) "changed"
+-- destructors
+~a [null] NULL
+string(1) "b"
+~b ~c from a destructor d
+~e plain / written by the destructor
+~f ~g string(1) "g"
+NULL
+-- in a loop, as an expression
+int(10)
+string(24) "[4,[3,[2,[1,[0,null]]]]]"
+array(1) {
+  [0]=>
+  int(4)
+}
+int(1)
+int(2)
+int(9)
+int(9)
+
+Warning: Undefined variable $undefined in main.php on line 192
+~d Cannot assign null to property L::$sum of type int
+end
+~two 
