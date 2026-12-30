@@ -2133,13 +2133,20 @@ fn stdin_stat() -> Option<(i64, u64)> {
 
 /// The key path of `filename`.
 fn script_key_path(filename: &ZStr) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStringExt;
     let bytes = filename.as_bytes();
     let path = std::path::Path::new(std::ffi::OsStr::from_bytes(bytes));
     if is_normalized_absolute(bytes) {
         return path.to_path_buf();
     }
     let resolved = php_support::vcwd::resolve(path);
-    std::fs::canonicalize(&resolved).unwrap_or(resolved)
+    // `php_resolve_path()`, through the realpath cache; a file that is not
+    // there keeps the name it has.
+    let bytes = resolved.as_os_str().as_bytes();
+    match php_streams::vcwd::tsrm_realpath(bytes) {
+        Some(real) if !bytes.is_empty() => std::ffi::OsString::from_vec(real).into(),
+        _ => resolved,
+    }
 }
 
 /// Whether `path` is absolute and normalized: no empty, `.` or `..`

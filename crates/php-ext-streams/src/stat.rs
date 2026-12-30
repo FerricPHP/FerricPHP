@@ -15,7 +15,7 @@ use crate::res::path_arg;
 
 fn stat_fn(vm: &mut Vm, a: &Args, ty: FsType) -> VmResult<Value> {
     let path = a.zstr(0);
-    if path.as_bytes().contains(&0) {
+    if php_streams::util::has_nul(path.as_bytes()) {
         return Err(a.value_error(vm, 1, "must not contain any null bytes"));
     }
     bridge::sync_settings(vm);

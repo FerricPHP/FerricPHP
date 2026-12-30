@@ -13,6 +13,15 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+/// Current Unix epoch time in seconds (`time(NULL)`).
+#[inline]
+pub fn unix_time() -> i64 {
+    // SAFETY: `time(NULL)` has no memory-safety preconditions.
+    #[allow(clippy::unnecessary_cast, clippy::cast_lossless)]
+    let t = unsafe { libc::time(std::ptr::null_mut()) } as i64;
+    t
+}
+
 /// The `MDTM` time conversion of the `ftp://` wrapper's `url_stat`
 /// (`ext/standard/ftp_fopen_wrapper.c`): the broken-down UTC time
 /// `[year, month (1-12), day, hour, minute, second]` corrected by the

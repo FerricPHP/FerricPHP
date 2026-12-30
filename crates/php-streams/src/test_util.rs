@@ -41,3 +41,18 @@ impl Drop for TempDir {
         let _ = std::fs::remove_dir_all(&self.path);
     }
 }
+
+/// Runs `f` on a thread with an allocator of its own, so that the other tests'
+/// allocations and limits do not show in its counts.
+pub fn on_own_heap(f: impl FnOnce() + Send) {
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let _attached = php_memlimit::attach_thread().expect("a free memlimit slot");
+            php_memlimit::request_start(None).expect("no limit");
+            f();
+            php_memlimit::request_end();
+        })
+        .join()
+        .expect("the test thread");
+    });
+}

@@ -50,14 +50,9 @@ pub fn has_nul(s: &[u8]) -> bool {
 }
 
 /// `php_memnstr` / `strstr` for byte strings.
+#[inline]
 pub fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    if needle.len() > hay.len() {
-        return None;
-    }
-    hay.windows(needle.len()).position(|w| w == needle)
+    php_stdstr::search::memnstr(hay, needle)
 }
 
 /// Lossy display of bytes.

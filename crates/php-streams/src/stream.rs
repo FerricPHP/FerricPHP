@@ -456,6 +456,93 @@ thread_local! {
     /// Reusable 64 KiB output buffer for single-filter direct writes.
     static WRITE_FILTER_SCRATCH: std::cell::Cell<Vec<u8>> =
         const { std::cell::Cell::new(Vec::new()) };
+    /// Read buffers of closed streams for the next streams
+    /// ([`take_pooled_readbuf`]).
+    static READBUF_POOL: std::cell::RefCell<ReadBufPool> =
+        const { std::cell::RefCell::new(ReadBufPool::new()) };
+}
+
+/// How many read buffers a thread keeps for its next streams.
+const READBUF_POOL_CAP: usize = 8;
+
+/// The idle read buffers of a thread, each [`CHUNK_SIZE`] bytes: a stream's
+/// first read takes one without zeroing it.
+///
+/// An idle buffer is left out of `memory_get_usage()`, as C freed it with its
+/// stream; a buffer in a stream is an ordinary counted block. So the figures,
+/// and where `memory_limit` stops a script, are those without a pool.
+struct ReadBufPool {
+    slots: [Option<Box<[u8]>>; READBUF_POOL_CAP],
+    len: usize,
+}
+
+impl ReadBufPool {
+    const fn new() -> Self {
+        Self {
+            slots: [const { None }; READBUF_POOL_CAP],
+            len: 0,
+        }
+    }
+
+    fn pop(&mut self) -> Option<Box<[u8]>> {
+        self.len = self.len.checked_sub(1)?;
+        self.slots[self.len].take()
+    }
+
+    /// Keeps `buf`, or gives it back when the pool is full.
+    fn push(&mut self, buf: Box<[u8]>) -> Result<(), Box<[u8]>> {
+        let Some(slot) = self.slots.get_mut(self.len) else {
+            return Err(buf);
+        };
+        *slot = Some(buf);
+        self.len += 1;
+        Ok(())
+    }
+}
+
+/// A pooled read buffer, counted from here on. The caller checked
+/// `memory_limit` for its [`CHUNK_SIZE`] bytes.
+///
+/// It still holds what the stream before read: only
+/// `readbuf[readpos..writepos]`, which the stream wrote itself, is ever read.
+fn take_pooled_readbuf() -> Option<Box<[u8]>> {
+    // An observer hears of every block of the heap: no pool then.
+    if php_memlimit::is_observing_heap() {
+        return None;
+    }
+    let buf = READBUF_POOL
+        .try_with(|p| p.try_borrow_mut().ok()?.pop())
+        .ok()
+        .flatten()?;
+    // Counts it: a counted block of its size that goes uncounted.
+    let counted = std::hint::black_box(Vec::<u8>::with_capacity(CHUNK_SIZE));
+    php_memlimit::persistent(|| drop(counted));
+    Some(buf)
+}
+
+/// Frees a stream's read buffer: into the pool, uncounted, if it is one the
+/// pool takes.
+fn release_readbuf(readbuf: &mut Box<[u8]>) {
+    let buf = std::mem::take(readbuf);
+    // (Uncounting it takes a block of its size for a moment, which must not
+    // be what hits `memory_limit`.)
+    if buf.len() != CHUNK_SIZE
+        || php_memlimit::is_observing_heap()
+        || php_memlimit::is_pending()
+        || !php_memlimit::would_fit(CHUNK_SIZE)
+    {
+        return;
+    }
+    let kept = READBUF_POOL.try_with(|p| match p.try_borrow_mut() {
+        Ok(mut pool) => pool.push(buf).is_ok(),
+        Err(_) => false,
+    });
+    if kept == Ok(true) {
+        // Uncounts it: an uncounted block of its size that is freed counted.
+        let uncounted =
+            php_memlimit::persistent(|| std::hint::black_box(Vec::<u8>::with_capacity(CHUNK_SIZE)));
+        drop(uncounted);
+    }
 }
 
 /// Reusable scratch buffer capacity for single-filter direct writes (64 KiB so
@@ -518,6 +605,9 @@ fn compact_parts(readbuf: &mut [u8], readpos: &mut usize, writepos: &mut usize) 
 /// Grows `readbuf` by at least `by` bytes, trying doubling first when
 /// `memory_limit` allows it and falling back to exact `old_len + by` so tight
 /// `memory_limit` cases behave identically to exact growth.
+///
+/// The usual first chunk comes from the thread's idle buffers if there is one
+/// ([`take_pooled_readbuf`]).
 fn grow_readbuf_parts(readbuf: &mut Box<[u8]>, by: usize) -> bool {
     let old_len = readbuf.len();
     let Some(exact) = old_len.checked_add(by) else {
@@ -532,6 +622,12 @@ fn grow_readbuf_parts(readbuf: &mut Box<[u8]>, by: usize) -> bool {
         } else {
             return false;
         };
+    if old_len == 0 && new_len == CHUNK_SIZE {
+        if let Some(buf) = take_pooled_readbuf() {
+            *readbuf = buf;
+            return true;
+        }
+    }
     let mut v = std::mem::take(readbuf).into_vec();
     v.reserve_exact(new_len - old_len);
     v.resize(new_len, 0);
@@ -1697,16 +1793,9 @@ impl StreamData {
         }
     }
 
-    /// `php_stream_get_line()`: `fgets()`. `maxlen` is the C buffer size
-    /// (`fgets($fp, $length)` passes `$length`, so at most `maxlen - 1`
-    /// bytes are returned); `None` reads a whole line.
-    pub fn get_line(&mut self, maxlen: Option<usize>) -> Option<Vec<u8>> {
-        let mut out: Vec<u8> = Vec::new();
-        let mut maxlen = match maxlen {
-            Some(0) => return None,
-            Some(m) => Some(m),
-            None => None,
-        };
+    /// The loop of `_php_stream_get_line()`, appending to `out`: `false` when a
+    /// filter failed for good.
+    fn get_line_loop(&mut self, mut maxlen: Option<usize>, out: &mut dyn ByteBuf) -> bool {
         loop {
             let avail = self.writepos - self.readpos;
             if avail > 0 {
@@ -1722,20 +1811,24 @@ impl StreamData {
                         cpysz = m - 1;
                         done = true;
                     }
-                } else if php_memlimit::is_pending() || !crate::util::reserve_more(&mut out, cpysz)
-                {
+                } else if php_memlimit::is_pending() {
                     // Grow mode: a line without EOL can be as long as the
                     // stream. Stop once memory_limit is reached
                     // (`ZEND_HAS_OOM()`); the VM raises the fatal after
                     // the call.
                     break;
                 }
-                out.extend_from_slice(&self.readbuf[self.readpos..self.readpos + cpysz]);
-                self.position += to_i64(cpysz);
-                self.readpos += cpysz;
-                self.reset_if_empty();
-                if let Some(m) = maxlen.as_mut() {
-                    *m -= cpysz;
+                if cpysz > 0 {
+                    if !out.reserve(cpysz) {
+                        break;
+                    }
+                    out.push(&self.readbuf[self.readpos..self.readpos + cpysz]);
+                    self.position += to_i64(cpysz);
+                    self.readpos += cpysz;
+                    self.reset_if_empty();
+                    if let Some(m) = maxlen.as_mut() {
+                        *m -= cpysz;
+                    }
                 }
                 if done {
                     break;
@@ -1748,18 +1841,76 @@ impl StreamData {
                     Some(m) => (m - 1).min(self.chunk_size),
                 };
                 if self.fill_read_buffer(toread).is_err() && self.state.fatal_error {
-                    return None;
+                    return false;
                 }
                 if self.writepos == self.readpos {
                     break;
                 }
             }
         }
-        if out.is_empty() {
-            None
-        } else {
-            Some(out)
+        true
+    }
+
+    /// [`get_line`](Self::get_line) without a `Vec` of the line: `single` gets
+    /// a line that lies whole in the read buffer (most do) where it is, and
+    /// `finish` one that spans reads, collected in `make_buf()`.
+    ///
+    /// The stream's state (position, EOF, the end of line detected) moves
+    /// exactly as in [`get_line`](Self::get_line).
+    pub fn get_line_with<B: ByteBuf, R>(
+        &mut self,
+        maxlen: Option<usize>,
+        single: impl FnOnce(&[u8]) -> R,
+        make_buf: impl FnOnce() -> B,
+        finish: impl FnOnce(B) -> R,
+    ) -> Option<R> {
+        if maxlen == Some(0) {
+            return None;
         }
+        if self.writepos == self.readpos {
+            if self.state.eof {
+                return None;
+            }
+            let toread = maxlen.map_or(self.chunk_size, |m| (m - 1).min(self.chunk_size));
+            if self.fill_read_buffer(toread).is_err() && self.state.fatal_error {
+                return None;
+            }
+            if self.writepos == self.readpos {
+                return None;
+            }
+        }
+        let eol = self.locate_eol();
+        let mut done = eol.is_some();
+        let mut cpysz = eol.map_or(self.writepos - self.readpos, |eol| eol + 1);
+        if let Some(m) = maxlen {
+            if cpysz >= m - 1 {
+                cpysz = m - 1;
+                done = true;
+            }
+            if cpysz == 0 {
+                return None;
+            }
+        } else if php_memlimit::is_pending() || php_memlimit::try_reserve(cpysz).is_err() {
+            return None;
+        }
+        if done || self.state.eof {
+            let start = self.readpos;
+            self.position += to_i64(cpysz);
+            self.readpos += cpysz;
+            let line = single(&self.readbuf[start..start + cpysz]);
+            self.reset_if_empty();
+            return Some(line);
+        }
+        let mut out = make_buf();
+        let whole = self.get_line_loop(maxlen, &mut out);
+        (whole && !out.is_empty()).then(|| finish(out))
+    }
+
+    /// `php_stream_get_line()`: `fgets()`. `maxlen` is the C buffer size
+    /// (`fgets($fp, $length)` passes `$length`, so at most `maxlen - 1`
+    /// bytes are returned); `None` reads a whole line.
+    pub fn get_line(&mut self, maxlen: Option<usize>) -> Option<Vec<u8>> {
+        self.get_line_with(maxlen, <[u8]>::to_vec, Vec::new, |line| line)
     }
 
     fn search_delim(&self, maxlen: usize, skiplen: usize, delim: &[u8]) -> Option<usize> {
@@ -1771,10 +1922,11 @@ impl StreamData {
         crate::util::find_bytes(hay, delim).map(|p| p + skiplen)
     }
 
-    /// `php_stream_get_record()`: `stream_get_line()`.
-    pub fn get_record(&mut self, maxlen: usize, delim: &[u8]) -> Option<Vec<u8>> {
+    /// `php_stream_get_record()`, `stream_get_line()`: appends the record to
+    /// `out`; `false` when there is none (an empty record is one).
+    pub fn get_record_into(&mut self, maxlen: usize, delim: &[u8], out: &mut dyn ByteBuf) -> bool {
         if maxlen == 0 {
-            return None;
+            return false;
         }
         let has_delim = !delim.is_empty();
         let mut found = if has_delim {
@@ -1787,7 +1939,7 @@ impl StreamData {
             let to_read_now = (maxlen - buffered_len).min(self.chunk_size);
             if self.fill_read_buffer(buffered_len + to_read_now).is_err() && self.state.fatal_error
             {
-                return None;
+                return false;
             }
             let just_read = (self.writepos - self.readpos) - buffered_len;
             if just_read == 0 {
@@ -1808,19 +1960,31 @@ impl StreamData {
         } else if !has_delim && buffered >= maxlen {
             maxlen
         } else if (buffered < maxlen && !self.state.eof) || (buffered == 0 && self.state.eof) {
-            return None;
+            return false;
         } else {
             buffered.min(maxlen)
         };
-        let mut out = vec![0u8; tent];
-        let n = self.read(&mut out).unwrap_or(0);
-        out.truncate(n);
+        if tent > 0 {
+            if !out.reserve(tent) {
+                return false;
+            }
+            out.push(&self.readbuf[self.readpos..self.readpos + tent]);
+            self.readpos += tent;
+            self.position += to_i64(tent);
+            self.state.has_buffered_data = false;
+        }
         if found.is_some() {
             self.readpos += delim.len();
             self.position += to_i64(delim.len());
-            self.reset_if_empty();
         }
-        Some(out)
+        self.reset_if_empty();
+        true
+    }
+
+    /// [`get_record_into`](Self::get_record_into) a `Vec`.
+    pub fn get_record(&mut self, maxlen: usize, delim: &[u8]) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        self.get_record_into(maxlen, delim, &mut out).then_some(out)
     }
 
     fn write_buffer(&mut self, buf: &[u8]) -> Result<usize, OpFailed> {
@@ -2876,7 +3040,7 @@ impl StreamData {
                 f.filter.close();
             }
         }
-        self.readbuf = Box::default();
+        release_readbuf(&mut self.readbuf);
         self.readpos = 0;
         self.writepos = 0;
         if let Some(closer) = self.closer.take() {
@@ -2892,6 +3056,7 @@ impl Drop for StreamData {
         if !self.closed {
             self.close();
         }
+        release_readbuf(&mut self.readbuf);
         if self.ops_outside_heap {
             let ops = std::mem::replace(&mut self.ops, Box::new(FreedOps));
             crate::sys::persistent_if(true, || drop(ops));

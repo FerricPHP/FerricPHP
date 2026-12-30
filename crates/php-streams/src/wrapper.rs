@@ -308,6 +308,9 @@ struct Registry {
 
 thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
+    /// Whether `REGISTRY`'s `volatile` is there ([`has_volatile`], which every
+    /// `stat()` asks).
+    static HAS_VOLATILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn with_registry<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
@@ -348,6 +351,7 @@ pub fn register_volatile(protocol: &[u8], wrapper: Rc<dyn Wrapper>) -> bool {
     }
     with_registry(|r| {
         let table = r.volatile.get_or_insert_with(|| r.global.clone());
+        HAS_VOLATILE.with(|v| v.set(true));
         table.add(protocol, wrapper)
     })
 }
@@ -356,6 +360,7 @@ pub fn register_volatile(protocol: &[u8], wrapper: Rc<dyn Wrapper>) -> bool {
 pub fn unregister_volatile(protocol: &[u8]) -> bool {
     with_registry(|r| {
         let table = r.volatile.get_or_insert_with(|| r.global.clone());
+        HAS_VOLATILE.with(|v| v.set(true));
         table.remove(protocol)
     })
 }
@@ -371,8 +376,9 @@ pub fn find_global(protocol: &[u8]) -> Option<Rc<dyn Wrapper>> {
 }
 
 /// Whether the per-request table differs from the global one.
+#[inline]
 pub fn has_volatile() -> bool {
-    with_registry(|r| r.volatile.is_some())
+    HAS_VOLATILE.with(std::cell::Cell::get)
 }
 
 /// `stream_get_wrappers()`.
@@ -387,6 +393,7 @@ pub fn reset_volatile() {
         r.volatile = None;
         r.filters_volatile = None;
     });
+    HAS_VOLATILE.with(|v| v.set(false));
 }
 
 /// Runs `f` with the active filter registry.

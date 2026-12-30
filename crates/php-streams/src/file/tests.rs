@@ -92,18 +92,66 @@ fn get_contents_and_lines() {
     );
 }
 
+/// PHP 8.5's `file()` by content and flags, and the number of lines it can
+/// make room for beforehand.
 #[test]
-fn split_lines_reserving_matches_split_lines() {
-    let inputs: [&[u8]; 6] = [b"", b"a", b"a\nb", b"a\r\n\nb\n", b"\n\n", b"x\ny\n\n"];
-    for buf in inputs {
-        for (inc, skip) in [(true, false), (false, false), (false, true)] {
-            assert_eq!(
-                split_lines_reserving(buf, b'\n', inc, skip),
-                Some(split_lines(buf, b'\n', inc, skip)),
-                "{buf:?} {inc} {skip}"
+fn file_lines_by_flags() {
+    let d = TempDir::new();
+    let f = p(&d, "lines");
+    let all = [
+        0,
+        FILE_IGNORE_NEW_LINES,
+        FILE_SKIP_EMPTY_LINES,
+        FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES,
+    ];
+    let cases: [(&[u8], usize, [&[&[u8]]; 4]); 5] = [
+        (b"", 0, [&[], &[], &[], &[]]),
+        (b"\n", 1, [&[b"\n"], &[b""], &[b"\n"], &[]]),
+        (b"a", 1, [&[b"a"], &[b"a"], &[b"a"], &[b"a"]]),
+        (
+            b"a\nb\n",
+            2,
+            [
+                &[b"a\n", b"b\n"],
+                &[b"a", b"b"],
+                &[b"a\n", b"b\n"],
+                &[b"a", b"b"],
+            ],
+        ),
+        (
+            b"a\r\n\r\nb",
+            3,
+            [
+                &[b"a\r\n", b"\r\n", b"b"],
+                &[b"a", b"", b"b"],
+                &[b"a\r\n", b"\r\n", b"b"],
+                &[b"a", b"b"],
+            ],
+        ),
+    ];
+    for (content, count, by_flags) in cases {
+        std::fs::write(crate::util::os_path(&f), content).unwrap();
+        for (flags, expected) in all.into_iter().zip(by_flags) {
+            let mut hint = None;
+            let lines = file_with(
+                &f,
+                flags,
+                None,
+                |n| {
+                    hint = Some(n);
+                    Vec::new()
+                },
+                |lines, line| lines.push(line.to_vec()),
             );
+            assert_eq!(lines.unwrap().unwrap(), expected, "{content:?} {flags}");
+            let known = flags & FILE_SKIP_EMPTY_LINES == 0;
+            assert_eq!(hint, Some(if known { count } else { 0 }));
         }
     }
+    assert!(file_with(&p(&d, "none"), 0, None, |_| (), |(), _| ())
+        .unwrap()
+        .is_none());
+    let _ = msgs();
     assert_eq!(zend_string_size(0), 32);
     assert_eq!(zend_string_size(7), 32);
     assert_eq!(zend_string_size(8), 40);
@@ -317,8 +365,9 @@ fn flock_on_files() {
 fn fgetcsv_hook() {
     let mut m =
         crate::memory::memory_open(crate::mode::TempMode::ReadOnly, b"a,\"b\nc\"\nd\n".to_vec());
-    let r = fgetcsv(&mut m, None, |first, more| {
-        let mut rec = first;
+    let no_quote = |line: &[u8]| (!line.contains(&b'"')).then(|| line.to_vec());
+    let r = fgetcsv(&mut m, None, no_quote, |first, more| {
+        let mut rec = first.to_vec();
         if rec.iter().filter(|&&c| c == b'"').count() % 2 == 1 {
             // (a naive byte count is fine in a test)
             rec.extend(more().unwrap());
@@ -328,7 +377,12 @@ fn fgetcsv_hook() {
     .unwrap()
     .unwrap();
     assert_eq!(r, b"a,\"b\nc\"\n");
-    assert!(fgetcsv(&mut m, Some(-1), |l, _| l).is_err());
+    // A line the first parser takes never reaches the second.
+    let r = fgetcsv(&mut m, None, no_quote, |_, _| panic!("a plain line"));
+    assert_eq!(r, Ok(Some(b"d\n".to_vec())));
+    let r = fgetcsv(&mut m, None, no_quote, |line, _| line.to_vec());
+    assert_eq!(r, Ok(None));
+    assert!(fgetcsv(&mut m, Some(-1), no_quote, |line, _| line.to_vec()).is_err());
 }
 
 #[test]

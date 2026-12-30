@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use crate::paths::{is_absolute, MAXPATHLEN};
 use crate::state;
 use crate::sys;
-use crate::util::{os_path, path_bytes};
+use crate::util::{has_nul, os_path, path_bytes};
 
 /// `sizeof(realpath_cache_bucket)` on 64-bit POSIX.
 const BUCKET_SIZE: i64 = 48;
@@ -49,8 +49,9 @@ pub struct Bucket {
     pub key: u64,
     /// The cached (absolute) path.
     pub path: Vec<u8>,
-    /// What it resolved to.
-    pub realpath: Vec<u8>,
+    /// What it resolved to, `None` when that is `path` itself (C stores the
+    /// one string for both).
+    pub realpath: Option<Vec<u8>>,
     /// Whether it is a directory.
     pub is_dir: bool,
     /// Expiry time (Unix seconds).
@@ -58,13 +59,15 @@ pub struct Bucket {
 }
 
 impl Bucket {
+    /// What it resolved to.
+    pub fn resolved(&self) -> &[u8] {
+        self.realpath.as_deref().unwrap_or(&self.path)
+    }
+
     /// The bytes PHP accounts for this bucket in `realpath_cache_size()`.
     fn size(&self) -> i64 {
-        let mut size = BUCKET_SIZE + len_i64(self.path.len()) + 1;
-        if self.realpath != self.path {
-            size += len_i64(self.realpath.len()) + 1;
-        }
-        size
+        let realpath = self.realpath.as_ref().map_or(0, |rp| rp.len() + 1);
+        BUCKET_SIZE + len_i64(self.path.len() + 1 + realpath)
     }
 }
 
@@ -91,6 +94,17 @@ thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
 }
 
+/// The clock of one resolution (`t` of `virtual_file_ex()`): the time now, or -1
+/// where cached paths do not expire. (C reads it for every resolution, so a
+/// long-running script sees its entries expire.)
+fn cache_clock(ttl: i64) -> i64 {
+    if ttl == 0 {
+        -1
+    } else {
+        sys::unix_time()
+    }
+}
+
 /// `realpath_cache_key()`: FNV-1 over the path bytes.
 pub fn cache_key(path: &[u8]) -> u64 {
     let mut h: u64 = 2_166_136_261;
@@ -99,6 +113,19 @@ pub fn cache_key(path: &[u8]) -> u64 {
         h ^= u64::from(c);
     }
     h
+}
+
+/// [`cache_key`] of an absolute `path` that `tsrm_realpath_r()` would look up as
+/// it is: no empty, `.` or `..` component, no slash at its end, not too long.
+/// `None` for any other path (and one with a NUL byte, which no file has).
+fn direct_cache_key(path: &[u8]) -> Option<u64> {
+    if !is_absolute(path) || path.len() >= MAXPATHLEN - 1 {
+        return None;
+    }
+    let plain = path[1..]
+        .split(|&c| c == b'/')
+        .all(|component| !matches!(component, b"" | b"." | b".."));
+    (plain && !has_nul(path)).then(|| cache_key(path))
 }
 
 fn chain_of(key: u64) -> usize {
@@ -138,6 +165,34 @@ pub fn cache_entries() -> Vec<Bucket> {
     CACHE.with(|c| c.borrow().chains.iter().flatten().cloned().collect())
 }
 
+/// `realpath_cache_find()` for a whole path, `key` its [`cache_key`]: what it
+/// resolved to, passed to `f` where it lies, or `f` back when it is not cached.
+/// Expired entries of the chain go on the way, as in [`cache_find_into`].
+fn cache_probe_with<R, F: FnOnce(&[u8]) -> R>(key: u64, path: &[u8], f: F) -> Result<R, F> {
+    let (ttl, limit) = state::realpath_cache_config();
+    if limit == 0 {
+        return Err(f);
+    }
+    let t = cache_clock(ttl);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        let n = chain_of(key);
+        let mut i = 0;
+        while let Some(b) = c.chains[n].get(i) {
+            if ttl != 0 && b.expires < t {
+                let size = b.size();
+                c.chains[n].remove(i);
+                c.size -= size;
+            } else if b.key == key && b.path == path {
+                return Ok(f(b.resolved()));
+            } else {
+                i += 1;
+            }
+        }
+        Err(f)
+    })
+}
+
 /// `realpath_cache_find()`: drops expired entries of the chain on the way.
 #[allow(clippy::many_single_char_names)] // tsrm_realpath's names
 /// The entry for `buf[..len]`, its real path copied over the start of
@@ -166,9 +221,12 @@ fn cache_find_into(
                 if need_dir && !b.is_dir {
                     return Some((false, 0));
                 }
-                let r = b.realpath.len();
-                buf.get_mut(..r)?.copy_from_slice(&b.realpath);
-                return Some((b.is_dir, r));
+                if let Some(rp) = &b.realpath {
+                    let r = rp.len();
+                    buf.get_mut(..r)?.copy_from_slice(rp);
+                    return Some((b.is_dir, r));
+                }
+                return Some((b.is_dir, len));
             } else {
                 i += 1;
             }
@@ -182,7 +240,7 @@ fn cache_add(path: &[u8], realpath: &[u8], is_dir: bool, t: i64, ttl: i64, limit
     let bucket = Bucket {
         key: cache_key(path),
         path: path.to_vec(),
-        realpath: realpath.to_vec(),
+        realpath: (realpath != path).then(|| realpath.to_vec()),
         is_dir,
         expires: t.saturating_add(ttl),
     };
@@ -195,12 +253,6 @@ fn cache_add(path: &[u8], realpath: &[u8], is_dir: bool, t: i64, ttl: i64, limit
             c.size += size;
         }
     });
-}
-
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// What `php_sys_lstat()` tells `tsrm_realpath_r`.
@@ -308,7 +360,7 @@ impl Walk {
             if start != 0 && save && self.limit != 0 {
                 // Cache lookup for an absolute path.
                 if self.t == 0 {
-                    self.t = now();
+                    self.t = cache_clock(self.ttl);
                 }
                 if let Some((b_is_dir, n)) =
                     cache_find_into(&mut self.path, len, is_dir, self.t, self.ttl)
@@ -414,10 +466,13 @@ impl Walk {
     }
 }
 
-/// `virtual_file_ex()` without a verify callback: resolves `path` against
-/// `cwd` (empty when unknown). `None` for an empty, too long or (in
-/// [`Resolve::RealPath`] mode) missing path.
-pub fn virtual_file_ex(cwd: &[u8], path: &[u8], mode: Resolve) -> Option<Vec<u8>> {
+/// [`virtual_file_ex`], the result passed to `f` where it lies.
+fn virtual_file_ex_with<R>(
+    cwd: &[u8],
+    path: &[u8],
+    mode: Resolve,
+    f: impl FnOnce(&[u8]) -> R,
+) -> Option<R> {
     if path.is_empty() || path.len() >= MAXPATHLEN - 1 {
         return None;
     }
@@ -438,6 +493,7 @@ pub fn virtual_file_ex(cwd: &[u8], path: &[u8], mode: Resolve) -> Option<Vec<u8>
         buf[..len].copy_from_slice(path);
     } else {
         if len + cwd.len() + 1 >= MAXPATHLEN - 1 {
+            PATH_SCRATCH.set(buf);
             return None;
         }
         buf[..cwd.len()].copy_from_slice(cwd);
@@ -456,8 +512,7 @@ pub fn virtual_file_ex(cwd: &[u8], path: &[u8], mode: Resolve) -> Option<Vec<u8>
     let tail = (len + 8).min(buf.len());
     buf[len..tail].fill(0);
     let add_slash = mode != Resolve::RealPath && len > 0 && buf[len - 1] == b'/';
-    let (ttl, limit) =
-        state::with_settings(|s| (s.realpath_cache_ttl, s.realpath_cache_size_limit));
+    let (ttl, limit) = state::realpath_cache_config();
     let mut walk = Walk {
         path: buf,
         links: 0,
@@ -477,14 +532,22 @@ pub fn virtual_file_ex(cwd: &[u8], path: &[u8], mode: Resolve) -> Option<Vec<u8>
     }
     if add_slash && n > 0 && out[n - 1] != b'/' {
         if n >= MAXPATHLEN - 1 {
+            PATH_SCRATCH.set(out);
             return None;
         }
         out[n] = b'/';
         n += 1;
     }
-    let resolved = out.get(..n).map(<[u8]>::to_vec);
+    let res = out.get(..n).map(f);
     PATH_SCRATCH.set(out);
-    resolved
+    res
+}
+
+/// `virtual_file_ex()` without a verify callback: resolves `path` against
+/// `cwd` (empty when unknown). `None` for an empty, too long or (in
+/// [`Resolve::RealPath`] mode) missing path.
+pub fn virtual_file_ex(cwd: &[u8], path: &[u8], mode: Resolve) -> Option<Vec<u8>> {
+    virtual_file_ex_with(cwd, path, mode, <[u8]>::to_vec)
 }
 
 thread_local! {
@@ -494,21 +557,47 @@ thread_local! {
     static PATH_SCRATCH: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
+/// An absolute `path` resolved as `mode` says ([`Resolve::Expand`] excepted,
+/// which has nothing to do with the cache), passed to `f` where it lies: in the
+/// realpath cache when the whole path is there, which is what the walk would
+/// look up first.
+fn resolve_absolute_with<R>(path: &[u8], mode: Resolve, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+    let f = match direct_cache_key(path) {
+        Some(key) => match cache_probe_with(key, path, f) {
+            Ok(r) => return Some(r),
+            Err(f) => f,
+        },
+        None => f,
+    };
+    virtual_file_ex_with(b"", path, mode, f)
+}
+
+/// [`tsrm_realpath`], the resolved path passed to `f` where it lies. `f` must
+/// not resolve another path: the realpath cache may be borrowed.
+pub fn tsrm_realpath_with<R>(path: &[u8], f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+    if is_absolute(path) {
+        return resolve_absolute_with(path, Resolve::RealPath, f);
+    }
+    if path.is_empty() {
+        // realpath("") returns the current directory.
+        return resolve_absolute_with(&sys::getcwd()?, Resolve::RealPath, f);
+    }
+    let cwd = sys::getcwd().unwrap_or_default();
+    virtual_file_ex_with(&cwd, path, Resolve::RealPath, f)
+}
+
+/// `expand_filepath()` of an absolute `path`, passed to `f` where it lies; `f`
+/// is under the same rule as [`tsrm_realpath_with`]'s.
+pub(crate) fn file_path_with<R>(path: &[u8], f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+    debug_assert!(is_absolute(path));
+    resolve_absolute_with(path, Resolve::FilePath, f)
+}
+
 /// `tsrm_realpath()`: the canonical path of an existing file; `""` means
 /// the current directory. Relative paths resolve as relative when the
 /// current directory is unknown (e.g. removed).
 pub fn tsrm_realpath(path: &[u8]) -> Option<Vec<u8>> {
-    if path.is_empty() {
-        // realpath("") returns the current directory.
-        let cwd = sys::getcwd()?;
-        return virtual_file_ex(b"", &cwd, Resolve::RealPath);
-    }
-    let base = if is_absolute(path) {
-        Vec::new()
-    } else {
-        sys::getcwd().unwrap_or_default()
-    };
-    virtual_file_ex(&base, path, Resolve::RealPath)
+    tsrm_realpath_with(path, <[u8]>::to_vec)
 }
 
 #[cfg(test)]

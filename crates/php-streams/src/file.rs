@@ -30,6 +30,7 @@ use crate::stream::{
 use crate::sys;
 use crate::util::{find_byte, find_bytes, os_path, starts_with_ci};
 use crate::wrapper::{self, REPORT_ERRORS, USE_PATH};
+use php_stdstr::search::count_byte;
 
 /// `FILE_USE_INCLUDE_PATH`.
 pub const FILE_USE_INCLUDE_PATH: i64 = 1;
@@ -231,12 +232,36 @@ pub fn file_put_contents(
     Some(numbytes)
 }
 
-/// `file()`: splits the file into lines.
+/// `file()`, its lines in a `Vec`.
 pub fn file(
     filename: &[u8],
     flags: i64,
     context: Option<&ContextRef>,
 ) -> Result<Option<Vec<Vec<u8>>>, ArgError> {
+    file_with(
+        filename,
+        flags,
+        context,
+        Vec::with_capacity,
+        |lines, line| {
+            lines.push(line.to_vec());
+        },
+    )
+}
+
+/// `file()`: reads the file and passes each line where it lies to `push`, with
+/// the list `start` made for the number of lines (0 where that is not known).
+///
+/// `None` when the file does not open, and when `memory_limit` stops the split:
+/// a line costs PHP a `zend_string` and a packed array's slot, and once those no
+/// longer fit, the violation stays recorded for the VM to raise.
+pub fn file_with<L>(
+    filename: &[u8],
+    flags: i64,
+    context: Option<&ContextRef>,
+    start: impl FnOnce(usize) -> L,
+    mut push: impl FnMut(&mut L, &[u8]),
+) -> Result<Option<L>, ArgError> {
     if flags
         & !(FILE_USE_INCLUDE_PATH
             | FILE_IGNORE_NEW_LINES
@@ -251,18 +276,30 @@ pub fn file(
     let Some(mut stream) = open_rb(filename, flags & FILE_USE_INCLUDE_PATH != 0, context) else {
         return Ok(None);
     };
-    let mut out = Some(Vec::new());
-    if let Some(buf) = stream.copy_to_mem(None) {
-        let mac = crate::state::with_settings(|s| s.auto_detect_line_endings) && detect_mac(&buf);
-        out = split_lines_reserving(
-            &buf,
-            if mac { b'\r' } else { b'\n' },
-            include_new_line,
-            skip_blank,
-        );
-    }
+    let buf = stream.copy_to_mem(None).unwrap_or_default();
+    let mac = crate::state::with_settings(|s| s.auto_detect_line_endings) && detect_mac(&buf);
+    let eol = if mac { b'\r' } else { b'\n' };
+    let count = if skip_blank {
+        0
+    } else {
+        count_byte(&buf, eol) + usize::from(buf.last().is_some_and(|&b| b != eol))
+    };
+    let mut lines = start(
+        if php_memlimit::would_fit(count.saturating_mul(ZVAL_SIZE)) {
+            count
+        } else {
+            0
+        },
+    );
+    let complete = for_each_line(&buf, eol, include_new_line, skip_blank, |line| {
+        if php_memlimit::try_reserve(zend_string_size(line.len()) + ZVAL_SIZE).is_err() {
+            return false;
+        }
+        push(&mut lines, line);
+        true
+    });
     stream.close();
-    Ok(out)
+    Ok(complete.then_some(lines))
 }
 
 fn detect_mac(buf: &[u8]) -> bool {
@@ -279,28 +316,6 @@ pub fn split_lines(buf: &[u8], eol: u8, include_new_line: bool, skip_blank: bool
         true
     });
     out
-}
-
-/// [`split_lines`] under `memory_limit`: every line costs PHP a
-/// `zend_string` plus a packed-array slot, so once those no longer fit the
-/// split stops with `None` (the violation stays recorded and the VM raises
-/// "Allowed memory size of N bytes exhausted") instead of growing towards
-/// the hard ceiling.
-pub fn split_lines_reserving(
-    buf: &[u8],
-    eol: u8,
-    include_new_line: bool,
-    skip_blank: bool,
-) -> Option<Vec<Vec<u8>>> {
-    let mut out = Vec::new();
-    let complete = for_each_line(buf, eol, include_new_line, skip_blank, |line| {
-        if php_memlimit::try_reserve(zend_string_size(line.len()) + ZVAL_SIZE).is_err() {
-            return false;
-        }
-        out.push(line.to_vec());
-        true
-    });
-    complete.then_some(out)
 }
 
 /// `sizeof(zval)`: one packed hash table slot.
@@ -519,13 +534,32 @@ pub fn fclose(stream: &mut Stream) -> bool {
     stream.close() == 0
 }
 
-/// `fgets($stream, $length)`.
+/// `fgets($stream, $length)`, the line in a `Vec`.
 pub fn fgets(stream: &mut Stream, length: Option<i64>) -> Result<Option<Vec<u8>>, ArgError> {
-    match length {
-        None => Ok(stream.get_line(None)),
-        Some(l) if l <= 0 => Err(ArgError::new(2, "($length) must be greater than 0")),
-        Some(l) => Ok(stream.get_line(Some(usize::try_from(l).unwrap_or(usize::MAX)))),
-    }
+    fgets_with(stream, length, <[u8]>::to_vec, Vec::new, |line| line)
+}
+
+/// `fgets($stream, $length)`: the line as [`Stream::get_line_with`] gives it.
+pub fn fgets_with<B: sys::ByteBuf, R>(
+    stream: &mut Stream,
+    length: Option<i64>,
+    single: impl FnOnce(&[u8]) -> R,
+    make_buf: impl FnOnce() -> B,
+    finish: impl FnOnce(B) -> R,
+) -> Result<Option<R>, ArgError> {
+    let maxlen = match length {
+        None => None,
+        Some(l) if l <= 0 => return Err(ArgError::new(2, "($length) must be greater than 0")),
+        Some(l) => {
+            let len = usize::try_from(l).unwrap_or(usize::MAX);
+            // `zend_string_alloc(len)` before reading, as in [`fread_into`].
+            if php_memlimit::try_reserve(zend_string_size(len)).is_err() {
+                return Ok(None);
+            }
+            Some(len)
+        }
+    };
+    Ok(stream.get_line_with(maxlen, single, make_buf, finish))
 }
 
 /// `fread($stream, $length)`.
@@ -701,6 +735,22 @@ pub fn stream_get_line(
     length: i64,
     ending: &[u8],
 ) -> Result<Option<Vec<u8>>, ArgError> {
+    let mut out = Vec::new();
+    if stream_get_line_into(stream, length, ending, &mut out)? {
+        Ok(Some(out))
+    } else {
+        Ok(None)
+    }
+}
+
+/// [`stream_get_line`] reading directly into `out`; `Ok(false)` where PHP
+/// returns `false`.
+pub fn stream_get_line_into(
+    stream: &mut Stream,
+    length: i64,
+    ending: &[u8],
+    out: &mut dyn sys::ByteBuf,
+) -> Result<bool, ArgError> {
     if length < 0 {
         return Err(ArgError::new(
             2,
@@ -708,7 +758,7 @@ pub fn stream_get_line(
         ));
     }
     let len = if length == 0 { SOCK_CHUNK_SIZE } else { length };
-    Ok(stream.get_record(usize::try_from(len).unwrap_or(usize::MAX), ending))
+    Ok(stream.get_record_into(usize::try_from(len).unwrap_or(usize::MAX), ending, out))
 }
 
 /// `stream_copy_to_stream($from, $to, $length, $offset)`.
@@ -789,16 +839,18 @@ pub fn url_is_local(url: &[u8]) -> bool {
     wrapper::locate(url, 0).is_some_and(|l| !l.wrapper.is_url())
 }
 
-/// `fgetcsv()` glue: reads the first line (with `fgets`-style `length`)
-/// and hands it to `parse` together with a continuation reader for quoted
-/// fields spanning lines. The CSV parser itself lives in `php-stdstr`.
+/// `fgetcsv()` glue: reads the first line (with `fgets`-style `length`) and
+/// hands it to `parse` together with a continuation reader for quoted fields
+/// spanning lines, unless `plain` can parse it where it lies in the read
+/// buffer. The CSV parser itself lives in `php-stdstr`.
 pub fn fgetcsv<R>(
     stream: &mut Stream,
     length: Option<i64>,
-    parse: impl FnOnce(Vec<u8>, &mut dyn FnMut() -> Option<Vec<u8>>) -> R,
+    plain: impl FnOnce(&[u8]) -> Option<R>,
+    parse: impl FnOnce(&[u8], &mut dyn FnMut() -> Option<Vec<u8>>) -> R,
 ) -> Result<Option<R>, ArgError> {
-    let line = match length {
-        None | Some(0) => stream.get_line(None),
+    let maxlen = match length {
+        None | Some(0) => None,
         Some(l) if l < 0 || l == i64::MAX => {
             return Err(ArgError::new(
                 2,
@@ -812,14 +864,19 @@ pub fn fgetcsv<R>(
             if php_memlimit::try_reserve(size).is_err() {
                 return Ok(None);
             }
-            stream.get_line(Some(size))
+            Some(size)
         }
     };
-    let Some(line) = line else {
-        return Ok(None);
-    };
-    let mut more = || stream.get_line(None);
-    Ok(Some(parse(line, &mut more)))
+    let line = stream.get_line_with(
+        maxlen,
+        |line| plain(line).ok_or_else(|| line.to_vec()),
+        Vec::new,
+        Err,
+    );
+    Ok(line.map(|line| match line {
+        Ok(record) => record,
+        Err(line) => parse(&line, &mut || stream.get_line(None)),
+    }))
 }
 
 /// `fputcsv()` glue: writes an already formatted record.

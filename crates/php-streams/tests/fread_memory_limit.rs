@@ -22,9 +22,25 @@ fn lengths_beyond_memory_limit_record_fatal() {
     // A length that fits is read normally.
     assert_eq!(file::fread(&mut s, 10).ok(), Some(Some(b"abc".to_vec())));
 
+    // fgets(): zend_string_alloc(len) before reading the line.
+    let mut s = memory_open(TempMode::ReadOnly, b"abc\ndef\n".to_vec());
+    assert_eq!(file::fgets(&mut s, Some(100 << 20)).ok(), Some(None));
+    let over = php_memlimit::take().expect("violation recorded");
+    assert!(over.tried > 100 << 20);
+    php_memlimit::clear();
+    assert_eq!(
+        file::fgets(&mut s, Some(1 << 20)).ok(),
+        Some(Some(b"abc\n".to_vec()))
+    );
+
     // fgetcsv(): emalloc(len + 1) before reading the line.
     let mut s = memory_open(TempMode::ReadOnly, b"a,b\n".to_vec());
-    let r = file::fgetcsv(&mut s, Some(i64::MAX - 1), |line, _| line);
+    let r = file::fgetcsv(
+        &mut s,
+        Some(i64::MAX - 1),
+        |_| None,
+        |line, _| line.to_vec(),
+    );
     assert_eq!(r.ok(), Some(None));
     let over = php_memlimit::take().expect("violation recorded");
     // php-src reports a huge block rounded up to its page alignment.

@@ -70,5 +70,10 @@ pub mod value;
 pub mod vcwd;
 pub mod wrapper;
 
+// The unit tests measure what PHP's allocator is charged, as the binaries
+// count it.
+#[cfg(test)]
+php_memlimit::install_global_allocator!();
+
 #[cfg(test)]
 mod test_util;

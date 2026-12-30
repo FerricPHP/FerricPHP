@@ -1396,33 +1396,39 @@ fn str_getcsv(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // `has()`, not the value: an omitted argument holds its stub default,
     // but zpp leaves C's `zend_string *` NULL then, which is what tells
     // csv_options() to deprecate an omitted `$escape`.
-    let sep = a.has(1).then(|| a.str(1));
-    let enc = a.has(2).then(|| a.str(2));
-    let esc = a.has(3).then(|| a.str(3));
+    let sep = a.has(1).then(|| a.zstr(1));
+    let enc = a.has(2).then(|| a.zstr(2));
+    let esc = a.has(3).then(|| a.zstr(3));
     let mut n = Notices::new();
     let opts = csv::csv_options(
         "str_getcsv",
         2,
-        sep.as_ref().map(ZStr::as_bytes),
-        enc.as_ref().map(ZStr::as_bytes),
-        esc.as_ref().map(ZStr::as_bytes),
+        sep.as_deref().map(ZStr::as_bytes),
+        enc.as_deref().map(ZStr::as_bytes),
+        esc.as_deref().map(ZStr::as_bytes),
         &mut n,
     );
     emit(vm, n)?;
     let opts = check(vm, opts)?;
-    let input = a.str(0);
-    #[allow(clippy::naive_bytecount)]
-    let fields = input.iter().filter(|&&c| c == opts.delimiter).count() + 1;
+    let input = a.zstr(0);
+    let input = input.as_bytes();
+    let fields = search::count_byte(input, opts.delimiter) + 1;
     mem::check(
         vm,
         fields
             .saturating_mul(mem::elem(0))
             .saturating_add(input.len()),
     )?;
-    Ok(match csv::str_getcsv(input.as_bytes(), &opts) {
-        Some(fields) => str_list(fields),
-        None => Value::Array(ZArray::from_values([Value::Null])),
-    })
+    // (Delimiters inside enclosures separate nothing.)
+    let quoted = search::find_byte(input, opts.enclosure).is_some();
+    let mut table = HashTable::with_capacity(if quoted { 0 } else { fields });
+    let filled = csv::str_getcsv_with(input, &opts, |field| {
+        let _ = table.push(Value::Str(ZStr::new(field)));
+    });
+    if !filled {
+        let _ = table.push(Value::Null);
+    }
+    Ok(Value::Array(ZArray::from_table(table)))
 }
 
 /// `RINIT`: forget the previous request's `strtok()` string.

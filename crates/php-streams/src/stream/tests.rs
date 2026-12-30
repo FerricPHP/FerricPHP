@@ -6,7 +6,7 @@ use super::*;
 use crate::memory::{memory_create, temp_create};
 use crate::mode::TempMode;
 use crate::open;
-use crate::test_util::TempDir;
+use crate::test_util::{on_own_heap, TempDir};
 
 fn s(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -700,4 +700,241 @@ fn read_into_buf_and_stdio_direct_read_parity() {
     assert!(!fe.eof());
     assert_eq!(fe.read_into_buf(1, &mut got), Ok(0));
     assert!(fe.eof());
+}
+
+/// How [`StreamData::get_line_with`] delivered a line.
+#[derive(Debug, PartialEq)]
+enum Line {
+    /// From the read buffer.
+    Whole(Vec<u8>),
+    /// Collected from more than one read.
+    Collected(Vec<u8>),
+}
+
+fn line_with(s: &mut Stream, maxlen: Option<usize>) -> Option<Line> {
+    s.get_line_with(
+        maxlen,
+        |line| Line::Whole(line.to_vec()),
+        Vec::new,
+        Line::Collected,
+    )
+}
+
+fn whole(line: &[u8]) -> Option<Line> {
+    Some(Line::Whole(line.to_vec()))
+}
+
+fn collected(line: &[u8]) -> Option<Line> {
+    Some(Line::Collected(line.to_vec()))
+}
+
+/// The lines and `ftell()`s of PHP 8.5's `fgets()` with and without a
+/// length, and with `stream_set_chunk_size($f, 3)`.
+#[test]
+fn lines_come_from_the_read_buffer_or_are_collected() {
+    let d = TempDir::new();
+    let f = d.file("f");
+    std::fs::write(crate::util::os_path(&f), b"ab\ncdefghi\n\nxyz").unwrap();
+    let open = |chunk: usize| {
+        let mut s = open::fopen(&f, "r", false, None).unwrap();
+        s.chunk_size = chunk;
+        s
+    };
+    let mut s = open(CHUNK_SIZE);
+    assert_eq!(line_with(&mut s, None), whole(b"ab\n"));
+    assert_eq!(s.tell(), 3);
+    assert_eq!(line_with(&mut s, None), whole(b"cdefghi\n"));
+    assert_eq!(line_with(&mut s, None), whole(b"\n"));
+    assert!(!s.eof());
+    // The end is not known before a read finds it.
+    assert_eq!(line_with(&mut s, None), collected(b"xyz"));
+    assert_eq!((s.tell(), s.eof()), (15, true));
+    assert_eq!(line_with(&mut s, None), None);
+
+    let mut s = open(3);
+    assert_eq!(line_with(&mut s, None), whole(b"ab\n"));
+    assert_eq!(line_with(&mut s, None), collected(b"cdefghi\n"));
+    assert_eq!(s.tell(), 11);
+    assert_eq!(line_with(&mut s, None), whole(b"\n"));
+    assert_eq!(line_with(&mut s, None), collected(b"xyz"));
+    assert_eq!((s.tell(), s.eof()), (15, true));
+
+    let mut s = open(3);
+    let mut lines = Vec::new();
+    while let Some(line) = s.get_line(Some(4)) {
+        lines.push((line, s.tell()));
+    }
+    let expected: [(&[u8], i64); 6] = [
+        (b"ab\n", 3),
+        (b"cde", 6),
+        (b"fgh", 9),
+        (b"i\n", 11),
+        (b"\n", 12),
+        (b"xyz", 15),
+    ];
+    assert!(lines
+        .iter()
+        .map(|(line, pos)| (line.as_slice(), *pos))
+        .eq(expected));
+
+    // `fgets($f, 1)` reads nothing.
+    let mut s = open(CHUNK_SIZE);
+    assert_eq!(line_with(&mut s, Some(1)), None);
+    assert_eq!(line_with(&mut s, Some(0)), None);
+    assert_eq!(s.tell(), 0);
+    assert_eq!(line_with(&mut s, Some(100)), whole(b"ab\n"));
+}
+
+/// PHP 8.5's `fgets()` under `auto_detect_line_endings`: the line end is
+/// detected once, from what is buffered then.
+#[test]
+fn lines_with_a_detected_end() {
+    let d = TempDir::new();
+    let f = d.file("f");
+    let lines = |content: &[u8], chunk: usize| {
+        std::fs::write(crate::util::os_path(&f), content).unwrap();
+        let mut s = open::fopen(&f, "r", false, None).unwrap();
+        s.chunk_size = chunk;
+        s.state.flags |= flags::DETECT_EOL;
+        std::iter::from_fn(|| s.get_line(None)).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(b"a\rbc\rd", CHUNK_SIZE), [&b"a\r"[..], b"bc\r", b"d"]);
+    assert_eq!(lines(b"a\rbc\rd", 2), [&b"a\r"[..], b"bc\r", b"d"]);
+    assert_eq!(
+        lines(b"a\r\nbc\rd\n", CHUNK_SIZE),
+        [&b"a\r\n"[..], b"bc\rd\n"]
+    );
+    assert_eq!(lines(b"a\r\nbc\rd\n", 2), [&b"a\r"[..], b"\nbc\r", b"d\n"]);
+}
+
+/// PHP 8.5's `stream_get_line()`: an empty record is a record.
+#[test]
+fn records_are_appended_to_the_buffer() {
+    let d = TempDir::new();
+    let f = d.file("f");
+    std::fs::write(crate::util::os_path(&f), b"ab||cd||||e|f").unwrap();
+    for chunk in [CHUNK_SIZE, 3] {
+        let mut s = open::fopen(&f, "r", false, None).unwrap();
+        s.chunk_size = chunk;
+        let mut out = b">".to_vec();
+        for (expected, pos) in [(">ab", 4), (">abcd", 8), (">abcd", 10), (">abcde|f", 13)] {
+            assert!(s.get_record_into(8192, b"||", &mut out));
+            assert_eq!(out, expected.as_bytes());
+            assert_eq!(s.tell(), pos);
+        }
+        assert!(!s.get_record_into(8192, b"||", &mut out));
+        assert_eq!(out, b">abcde|f");
+    }
+}
+
+/// The idle read buffers of the thread.
+fn readbuf_pool_len() -> usize {
+    READBUF_POOL.with(|p| p.borrow().len)
+}
+
+/// The pool changes no figure: a stream's read buffer is charged when its
+/// first read takes it and given back when it closes, new or used before.
+#[test]
+fn pooled_read_buffers_count_as_new_ones() {
+    on_own_heap(|| {
+        let d = TempDir::new();
+        let (long, short) = (d.file("long"), d.file("short"));
+        std::fs::write(crate::util::os_path(&long), vec![b'x'; 9000]).unwrap();
+        std::fs::write(crate::util::os_path(&short), b"ab").unwrap();
+        let usage = php_memlimit::usage;
+        // What opening a file allocates once (its realpath cache entry).
+        for f in [&long, &short] {
+            drop(open::fopen(f, "r", false, None).unwrap());
+        }
+        assert_eq!(readbuf_pool_len(), 0);
+
+        let before = usage();
+        let mut first = open::fopen(&long, "r", false, None).unwrap();
+        let mut second = open::fopen(&short, "r", false, None).unwrap();
+        let opened = usage();
+        assert_eq!(first.getc(), Some(b'x'));
+        assert_eq!(usage() - opened, CHUNK_SIZE);
+        assert_eq!(second.getc(), Some(b'a'));
+        assert_eq!(usage() - opened, 2 * CHUNK_SIZE);
+        let used = first.readbuf.as_ptr();
+        drop(first);
+        assert_eq!(readbuf_pool_len(), 1);
+        drop(second);
+        assert_eq!(readbuf_pool_len(), 2);
+        assert_eq!(usage(), before);
+
+        // The next streams take them, and see only what they read.
+        let mut third = open::fopen(&short, "r", false, None).unwrap();
+        let mut fourth = open::fopen(&short, "r", false, None).unwrap();
+        let opened = usage();
+        assert_eq!(third.get_line(None).as_deref(), Some(&b"ab"[..]));
+        assert_eq!(third.get_line(None), None);
+        assert!(third.eof());
+        assert_eq!(fourth.read_vec(100).as_deref(), Some(&b"ab"[..]));
+        assert_eq!(usage() - opened, 2 * CHUNK_SIZE);
+        assert_eq!(fourth.readbuf.as_ptr(), used);
+        assert_eq!(readbuf_pool_len(), 0);
+
+        // A buffer that grew is not one of the pool's.
+        third.rewind();
+        third.chunk_size = 3 * CHUNK_SIZE;
+        assert_eq!(third.getc(), Some(b'a'));
+        assert!(third.readbuf.len() > CHUNK_SIZE);
+        drop(third);
+        assert_eq!(readbuf_pool_len(), 0);
+        drop(fourth);
+        assert_eq!(readbuf_pool_len(), 1);
+        assert_eq!(usage(), before);
+    });
+}
+
+/// More streams than the pool keeps buffers for.
+#[test]
+fn the_pool_keeps_a_few_read_buffers() {
+    on_own_heap(|| {
+        let mut streams: Vec<Stream> = (0..READBUF_POOL_CAP + 3)
+            .map(|_| crate::memory::memory_open(TempMode::ReadOnly, b"a\nb".to_vec()))
+            .collect();
+        for s in &mut streams {
+            assert_eq!(s.get_line(None).as_deref(), Some(&b"a\n"[..]));
+        }
+        streams.clear();
+        assert_eq!(readbuf_pool_len(), READBUF_POOL_CAP);
+    });
+}
+
+/// `memory_limit` stops a stream's first read where it does without a pool.
+#[test]
+fn pooled_read_buffers_are_under_memory_limit() {
+    on_own_heap(|| {
+        let d = TempDir::new();
+        let f = d.file("f");
+        std::fs::write(crate::util::os_path(&f), b"ab\n").unwrap();
+        let mut s = open::fopen(&f, "r", false, None).unwrap();
+        assert_eq!(s.get_line(None).as_deref(), Some(&b"ab\n"[..]));
+        let mut full = open::fopen(&f, "r", false, None).unwrap();
+        s.close();
+        assert_eq!(readbuf_pool_len(), 1);
+
+        php_memlimit::set_limit(Some(8 << 20)).expect("limit");
+        let mut hold = Vec::with_capacity(1 << 12);
+        while php_memlimit::would_fit(CHUNK_SIZE) {
+            hold.push(vec![0u8; CHUNK_SIZE]);
+        }
+        assert!(!php_memlimit::is_pending());
+        assert_eq!(full.get_line(None), None);
+        assert!(php_memlimit::take().is_some(), "violation recorded");
+        drop(hold);
+        assert_eq!(full.get_line(None).as_deref(), Some(&b"ab\n"[..]));
+
+        // A close with no room to spare records none.
+        let mut hold = Vec::with_capacity(1 << 12);
+        while php_memlimit::would_fit(CHUNK_SIZE) {
+            hold.push(vec![0u8; CHUNK_SIZE]);
+        }
+        full.close();
+        assert!(!php_memlimit::is_pending());
+        drop(hold);
+        php_memlimit::set_limit(None).expect("unlimited");
+    });
 }

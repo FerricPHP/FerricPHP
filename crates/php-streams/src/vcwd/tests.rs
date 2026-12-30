@@ -66,7 +66,7 @@ fn cache_keeps_resolved_symlinks_until_cleared() {
         .iter()
         .find(|b| b.path == d.file("l2"))
         .expect("l2 cached");
-    assert_eq!(l2.realpath, d.file("dir"));
+    assert_eq!(l2.realpath, Some(d.file("dir")));
     assert!(l2.is_dir);
     assert_eq!(l2.key, cache_key(&d.file("l2")));
     let parent = entries
@@ -74,7 +74,8 @@ fn cache_keeps_resolved_symlinks_until_cleared() {
         .find(|b| b.path == d.path())
         .expect("parent cached");
     assert!(parent.is_dir);
-    assert_eq!(parent.realpath, parent.path);
+    assert_eq!(parent.realpath, None);
+    assert_eq!(parent.resolved(), d.path());
     assert!(cache_size() > 0);
 
     std::fs::remove_file(os_path(&d.file("l1"))).unwrap();
@@ -96,14 +97,137 @@ fn bucket_sizes_match_php() {
     let same = Bucket {
         key: 0,
         path: b"/tmp".to_vec(),
-        realpath: b"/tmp".to_vec(),
+        realpath: None,
         is_dir: true,
         expires: 0,
     };
     assert_eq!(same.size(), 48 + 5);
     let other = Bucket {
-        realpath: b"/private/tmp".to_vec(),
+        realpath: Some(b"/private/tmp".to_vec()),
         ..same
     };
     assert_eq!(other.size(), 48 + 5 + 13);
+}
+
+/// Resolves through the cache as `realpath()` does.
+fn cached(path: &[u8]) -> Option<Vec<u8>> {
+    tsrm_realpath_with(path, <[u8]>::to_vec)
+}
+
+/// Sets `realpath_cache_ttl` and `realpath_cache_size` for the thread.
+fn configure(ttl: i64, limit: i64) {
+    state::update_settings(|s| {
+        s.realpath_cache_ttl = ttl;
+        s.realpath_cache_size_limit = limit;
+    });
+    cache_clean();
+}
+
+#[test]
+fn only_plain_absolute_paths_are_looked_up_whole() {
+    for path in ["/a", "/a/b", "/.a/..b/c.", "/a/...", "/a b"] {
+        let path = path.as_bytes();
+        assert_eq!(direct_cache_key(path), Some(cache_key(path)));
+    }
+    for path in [
+        "", "/", "a", "a/b", "/a/", "//a", "/a//b", "/.", "/a/.", "/a/./b", "/a/..", "/../a",
+        "/a\0b",
+    ] {
+        assert_eq!(direct_cache_key(path.as_bytes()), None, "{path:?}");
+    }
+    let long = [b"/".as_slice(), &[b'a'; MAXPATHLEN]].concat();
+    assert_eq!(direct_cache_key(&long[..MAXPATHLEN - 1]), None);
+    assert!(direct_cache_key(&long[..MAXPATHLEN - 2]).is_some());
+}
+
+/// A cached path answers from the cache however it is written, until it is
+/// deleted from it (PHP 8.5's `realpath()` of a link removed by another
+/// process).
+#[test]
+fn whole_path_hits_are_the_walks() {
+    configure(120, 4096 * 1024);
+    let d = TempDir::new();
+    let (a, l) = (d.file("a"), d.file("l"));
+    std::fs::write(os_path(&a), b"x").unwrap();
+    std::os::unix::fs::symlink(os_path(&a), os_path(&l)).unwrap();
+    let probe = |f: &dyn Fn(&[u8])| cache_probe_with(cache_key(&l), &l, f).is_ok();
+    assert!(!probe(&|_| panic!("not cached yet")));
+    assert_eq!(cached(&l), Some(a.clone()));
+    assert!(probe(&|r| assert_eq!(r, a)));
+    let size = cache_size();
+    let entries = cache_entries();
+    assert_eq!(size, entries.iter().map(Bucket::size).sum::<i64>());
+
+    std::fs::remove_file(os_path(&l)).unwrap();
+    assert_eq!(cached(&l), Some(a.clone()));
+    assert_eq!(file_path_with(&l, <[u8]>::to_vec), Some(a.clone()));
+    assert_eq!(cached(&[&d.path()[..], b"//l"].concat()), Some(a.clone()));
+    // A file is no directory.
+    assert_eq!(cached(&d.file("l/")), None);
+    // Hits add nothing.
+    assert_eq!(cache_size(), size);
+    assert_eq!(cache_entries(), entries);
+
+    cache_del(&l);
+    assert_eq!(cached(&l), None);
+    assert_eq!(file_path_with(&l, <[u8]>::to_vec), Some(l.clone()));
+    let link = Bucket {
+        key: cache_key(&l),
+        path: l.clone(),
+        realpath: Some(a.clone()),
+        is_dir: false,
+        expires: 0,
+    };
+    assert_eq!(cache_size(), size - link.size());
+    cache_clean();
+}
+
+/// Entries expire by the time of each resolution, in the request that made
+/// them; without a TTL they never do, and without a size none is made.
+#[test]
+fn whole_path_hits_expire() {
+    let d = TempDir::new();
+    let (a, l) = (d.file("a"), d.file("l"));
+    std::fs::write(os_path(&a), b"x").unwrap();
+    let cache_removed_link = || {
+        std::os::unix::fs::symlink(os_path(&a), os_path(&l)).unwrap();
+        assert_eq!(cached(&l), Some(a.clone()));
+        std::fs::remove_file(os_path(&l)).unwrap();
+    };
+    let age = |seconds: i64| {
+        CACHE.with(|c| {
+            for b in c.borrow_mut().chains.iter_mut().flatten() {
+                b.expires -= seconds;
+            }
+        });
+    };
+    configure(120, 4096 * 1024);
+    cache_removed_link();
+    age(60);
+    assert_eq!(cached(&l), Some(a.clone()));
+    let size = cache_size();
+    age(61);
+    assert_eq!(cached(&l), None);
+    assert!(cache_size() < size, "the expired entry is gone");
+
+    configure(0, 4096 * 1024);
+    cache_removed_link();
+    age(1000);
+    assert_eq!(cached(&l), Some(a.clone()));
+
+    configure(120, 0);
+    cache_removed_link();
+    assert_eq!(cached(&l), None);
+    assert_eq!(cache_size(), 0);
+    configure(120, 4096 * 1024);
+}
+
+#[test]
+fn realpath_of_nothing_and_of_the_root() {
+    cache_clean();
+    assert_eq!(cached(b"/"), Some(b"/".to_vec()));
+    assert_eq!(cached(b"/."), Some(b"/".to_vec()));
+    let cwd = sys::getcwd().unwrap();
+    assert_eq!(cached(b""), cached(&cwd));
+    assert_eq!(cached(b"."), cached(&cwd));
 }

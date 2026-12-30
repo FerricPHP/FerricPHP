@@ -977,6 +977,68 @@ pub fn with_stream<R>(
     r
 }
 
+/// Argument `n` if it is an open stream whose operation runs no PHP code
+/// ([`runs_no_php`]), is `usable` and is the [outermost](bridge::outermost):
+/// the resource, from which the operation borrows its stream.
+fn plain_stream_arg(a: &Args, n: usize, usable: impl FnOnce(&Stream) -> bool) -> Option<&Resource> {
+    let Some(Kind::Resource(r)) = a.values.get(n).map(Value::kind) else {
+        return None;
+    };
+    let plain = r.with_rc_static(STREAM, |cell: &StreamCell| {
+        cell.get().is_some_and(|s| runs_no_php(&s) && usable(&s))
+    });
+    (plain == Some(true) && bridge::outermost()).then_some(r)
+}
+
+/// [`with_stream`] on the stream of `r`, which [`plain_stream_arg`] gave. The
+/// borrows end with `f`: the stream is free when its diagnostics reach an error
+/// handler, which may close it.
+fn with_plain_stream<R>(
+    vm: &mut Vm,
+    r: &Resource,
+    f: impl FnOnce(&mut Stream) -> R,
+) -> VmResult<Option<R>> {
+    crate::errors::set_operation_context(None);
+    bridge::run_self_contained(vm, || {
+        r.with_rc_static(STREAM, |cell: &StreamCell| {
+            cell.get().map(|mut s| f(&mut s))
+        })
+        .flatten()
+    })
+}
+
+/// [`with_stream`] on argument `n` ([`stream_arg`]), as every `fread()`,
+/// `fgets()` and `feof()` of a file runs: a plain stream is borrowed from its
+/// resource, no reference taken (`PHP_Z_PARAM_STREAM` takes none either).
+pub fn with_stream_arg<R>(
+    vm: &mut Vm,
+    a: &Args,
+    n: usize,
+    f: impl FnOnce(&mut Stream) -> R,
+) -> VmResult<Option<R>> {
+    if let Some(r) = plain_stream_arg(a, n, |_| true) {
+        return with_plain_stream(vm, r, f);
+    }
+    let cell = stream_arg(vm, a, n)?;
+    with_stream(vm, &cell, f)
+}
+
+/// [`with_stream_arg`] for an `f` that writes: buffered output goes first
+/// ([`sync_stdio`](crate::files::sync_stdio)).
+pub fn with_written_stream_arg<R>(
+    vm: &mut Vm,
+    a: &Args,
+    n: usize,
+    f: impl FnOnce(&mut Stream) -> R,
+) -> VmResult<Option<R>> {
+    if let Some(r) = plain_stream_arg(a, n, |s| !s.ops_write_std_output()) {
+        return with_plain_stream(vm, r, f);
+    }
+    let cell = stream_arg(vm, a, n)?;
+    crate::files::sync_stdio(vm, &cell);
+    with_stream(vm, &cell, f)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1071,6 +1133,43 @@ mod tests {
         assert!(cell.is_closed());
         assert!(cell.get().is_none());
         assert!(cell.take().is_none());
+    }
+
+    /// A stream is borrowed from its own open resource only, and a busy one
+    /// (used from its own callback) not at all.
+    #[test]
+    fn streams_are_borrowed_from_their_resource() {
+        let s = php_streams::memory::temp_create(
+            php_streams::mode::TempMode::Default,
+            php_streams::memory::MAX_MEM,
+            None,
+        );
+        let id = s.id();
+        let v = new_stream(s, None);
+        let Kind::Resource(r) = &v.kind() else {
+            panic!()
+        };
+        let borrowed =
+            |r: &Resource| r.with_rc_static(STREAM, |cell: &StreamCell| cell.get().map(|s| s.id()));
+        let count = r.refcount();
+        assert_eq!(borrowed(r), Some(Some(id)));
+        assert_eq!(r.refcount(), count);
+        assert!(r
+            .with_rc_static(PERSISTENT_STREAM, |_: &StreamCell| ())
+            .is_none());
+        assert!(r.with_rc_static(STREAM, |_: &StreamContext| ()).is_none());
+        // The enclosed memory stream's resource stands for this one.
+        let inner = ENCLOSED
+            .with(|m| m.borrow().get(&id).cloned())
+            .expect("enclosed");
+        assert_eq!(borrowed(&inner), None);
+        let cell = cell_of(r).expect("cell");
+        let busy = cell.get();
+        assert_eq!(borrowed(r), Some(None));
+        drop(busy);
+        drop(cell);
+        r.close();
+        assert_eq!(borrowed(r), None);
     }
 
     /// A context is its resource's payload and knows the resource's

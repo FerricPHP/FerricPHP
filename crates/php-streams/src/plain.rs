@@ -518,20 +518,22 @@ pub fn fopen(
             None => return Err(OpenError::errno(sys::last_errno())),
         }
     };
+    let trailing_slash = filename.len() > 1 && filename.ends_with(b"/");
     // virtual_file_ex() keeps the meaning of a trailing slash: "file/"
     // names a directory, so a regular file does not match (ENOENT).
-    if filename.len() > 1
-        && filename.ends_with(b"/")
-        && std::fs::metadata(os_path(&realpath)).is_ok_and(|m| !m.is_dir())
-    {
+    if trailing_slash && std::fs::metadata(os_path(&realpath)).is_ok_and(|m| !m.is_dir()) {
         return Err(OpenError::errno(libc::ENOENT));
     }
-    let mut target = realpath.clone();
-    if filename.len() > 1 && filename.ends_with(b"/") && !target.ends_with(b"/") {
+    let file = if trailing_slash && !realpath.ends_with(b"/") {
         // Let the OS reject "x/" for anything but a directory.
+        let mut target = Vec::with_capacity(realpath.len() + 1);
+        target.extend_from_slice(&realpath);
         target.push(b'/');
+        open_with_flags(&target, fl)
+    } else {
+        open_with_flags(&realpath, fl)
     }
-    let file = open_with_flags(&target, fl).map_err(|e| OpenError::errno(sys::errno_of(&e)))?;
+    .map_err(|e| OpenError::errno(sys::errno_of(&e)))?;
     state::clear_stat_cache();
     let append = fl.append;
     let mut s = if options & STREAM_OPEN_FOR_INCLUDE != 0 {
@@ -609,14 +611,13 @@ pub fn read_whole(
         || path.ends_with(b"/")
         || maxlen == Some(0)
         || crate::wrapper::has_volatile()
-        || !state::with_settings(|s| s.open_basedir.is_empty())
+        || !state::open_basedir_is_empty()
     {
         return WholeFile::No;
     }
-    let Some(target) = paths::expand_filepath(path) else {
-        return WholeFile::No;
-    };
-    let Ok(file) = OpenOptions::new().read(true).open(os_path(&target)) else {
+    let Some(Ok(file)) = crate::vcwd::file_path_with(path, |target| {
+        OpenOptions::new().read(true).open(os_path(target))
+    }) else {
         return WholeFile::No;
     };
     state::clear_stat_cache();

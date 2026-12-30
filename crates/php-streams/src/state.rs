@@ -120,6 +120,35 @@ thread_local! {
     /// Bumped by every write of the settings; never reset (see
     /// [`settings_writes`]).
     static SETTINGS_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Copies of the settings that every path resolution and `stat()` reads,
+    // made by every write of the settings ([`sync_fast_cells`]).
+    static OPEN_BASEDIR_EMPTY: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static REALPATH_CACHE_LIMIT: std::cell::Cell<i64> = const { std::cell::Cell::new(4096 * 1024) };
+    static REALPATH_CACHE_TTL: std::cell::Cell<i64> = const { std::cell::Cell::new(120) };
+}
+
+/// Copies what [`open_basedir_is_empty`] and [`realpath_cache_config`] answer.
+fn sync_fast_cells(s: &Settings) {
+    OPEN_BASEDIR_EMPTY.with(|c| c.set(s.open_basedir.is_empty()));
+    REALPATH_CACHE_LIMIT.with(|c| c.set(s.realpath_cache_size_limit));
+    REALPATH_CACHE_TTL.with(|c| c.set(s.realpath_cache_ttl));
+}
+
+/// Whether `open_basedir` is not set.
+#[inline]
+#[must_use]
+pub fn open_basedir_is_empty() -> bool {
+    OPEN_BASEDIR_EMPTY.with(std::cell::Cell::get)
+}
+
+/// `realpath_cache_ttl` and `realpath_cache_size`.
+#[inline]
+#[must_use]
+pub fn realpath_cache_config() -> (i64, i64) {
+    (
+        REALPATH_CACHE_TTL.with(std::cell::Cell::get),
+        REALPATH_CACHE_LIMIT.with(std::cell::Cell::get),
+    )
 }
 
 /// How many times the settings were written ([`set_settings`],
@@ -148,13 +177,18 @@ pub fn with_settings<R>(f: impl FnOnce(&Settings) -> R) -> R {
 /// Replaces the settings.
 pub fn set_settings(settings: Settings) {
     note_settings_write();
+    sync_fast_cells(&settings);
     GLOBALS.with(|g| g.borrow_mut().settings = settings);
 }
 
 /// Modifies the settings in place.
 pub fn update_settings(f: impl FnOnce(&mut Settings)) {
     note_settings_write();
-    GLOBALS.with(|g| f(&mut g.borrow_mut().settings));
+    GLOBALS.with(|g| {
+        let mut g = g.borrow_mut();
+        f(&mut g.settings);
+        sync_fast_cells(&g.settings);
+    });
 }
 
 /// Installs VM hooks.

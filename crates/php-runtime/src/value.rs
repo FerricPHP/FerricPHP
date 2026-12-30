@@ -3451,6 +3451,26 @@ impl Resource {
         rc.downcast::<T>().ok()
     }
 
+    /// Runs `f` on the shared data ([`with_handle_rc`](Self::with_handle_rc))
+    /// of an open resource of type `kind`, if it is a `T`: [`rc`](Self::rc)
+    /// without taking a reference. `f` must not close the resource.
+    #[inline]
+    pub fn with_rc_static<T: 'static, R>(
+        &self,
+        kind: &'static str,
+        f: impl FnOnce(&T) -> R,
+    ) -> Option<R> {
+        let b = self.inner();
+        if b.tag() != TAG_RC || self.type_name() != Some(kind) {
+            return None;
+        }
+        let _guard = b.borrow();
+        // SAFETY: the tag says the `Rc` field is live, and the read borrow
+        // held until `f` returns keeps it in place.
+        let data = unsafe { &(*b.data.get()).rc };
+        (**data).downcast_ref::<T>().map(f)
+    }
+
     /// The data referred to ([`with_handle_weak`](Self::with_handle_weak)),
     /// if it is a `T` that is still alive.
     #[must_use]

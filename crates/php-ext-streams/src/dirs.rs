@@ -320,7 +320,7 @@ fn realpath_cache_get(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
         let key = i64::try_from(b.key).map_or(Value::Float(b.key as f64), Value::Int);
         e.insert(ArrayKey::Str(ZStr::from("key")), key);
         e.insert(ArrayKey::Str(ZStr::from("is_dir")), Value::Bool(b.is_dir));
-        e.insert(ArrayKey::Str(ZStr::from("realpath")), bytes(b.realpath));
+        e.insert(ArrayKey::Str(ZStr::from("realpath")), bytes(b.resolved()));
         e.insert(ArrayKey::Str(ZStr::from("expires")), Value::Int(b.expires));
         arr.make_mut()
             .insert_str_raw(ZStr::from(b.path), Value::Array(entry));

@@ -8,7 +8,8 @@ use std::mem::MaybeUninit;
 use std::rc::Rc;
 
 use php_runtime::string::{ZStr, ZStrBuilder};
-use php_runtime::{Value, ZArray};
+use php_runtime::{HashTable, Value, ZArray};
+use php_stdstr::csv;
 use php_streams::context::ContextRef;
 use php_streams::file::{self as lib, ArgError, PutData};
 use php_streams::stream::Stream;
@@ -20,7 +21,8 @@ use php_vm::Vm;
 
 use crate::bridge::{self, bytes};
 use crate::res::{
-    self, context_arg, fname, path_arg, str_arg, stream_arg, with_stream, StreamCell,
+    self, context_arg, fname, path_arg, str_arg, stream_arg, with_stream, with_stream_arg,
+    with_written_stream_arg, StreamCell,
 };
 
 /// Turns a library `ArgError` into the PHP `ValueError`.
@@ -233,10 +235,9 @@ fn fclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn fread(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let cell = stream_arg(vm, a, 0)?;
     let len = a.int(1);
     let mut buf = StrBuf::default();
-    match with_stream(vm, &cell, |s| lib::fread_into(s, len, &mut buf))? {
+    match with_stream_arg(vm, a, 0, |s| lib::fread_into(s, len, &mut buf))? {
         Some(Ok(true)) => Ok(Value::Str(buf.0.finish_trimmed())),
         Some(Err(e)) => Err(arg_error(vm, a, &e)),
         _ => Ok(Value::Bool(false)),
@@ -244,64 +245,66 @@ fn fread(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn fwrite(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let cell = stream_arg(vm, a, 0)?;
     // Z_PARAM_STRING: the handler writes from the argument's own bytes.
-    let data = a.str(1);
+    let data = a.zstr(1);
     let len = opt_int(a, 2);
-    sync_stdio(vm, &cell);
-    let r = with_stream(vm, &cell, |s| lib::fwrite(s, data.as_bytes(), len))?.flatten();
-    Ok(r.map_or(Value::Bool(false), int_value))
+    let r = with_written_stream_arg(vm, a, 0, |s| lib::fwrite(s, data.as_bytes(), len))?;
+    Ok(r.flatten().map_or(Value::Bool(false), int_value))
 }
 
 fn fgets(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let cell = stream_arg(vm, a, 0)?;
     let len = opt_int(a, 1);
-    match with_stream(vm, &cell, |s| lib::fgets(s, len))? {
-        Some(Ok(v)) => Ok(str_or_false(v)),
+    let line = with_stream_arg(vm, a, 0, |s| {
+        lib::fgets_with(
+            s,
+            len,
+            |line| Value::Str(ZStr::new(line)),
+            StrBuf::default,
+            |line: StrBuf| Value::Str(line.0.finish_trimmed()),
+        )
+    })?;
+    match line {
+        Some(Ok(Some(line))) => Ok(line),
         Some(Err(e)) => Err(arg_error(vm, a, &e)),
-        None => Ok(Value::Bool(false)),
+        _ => Ok(Value::Bool(false)),
     }
 }
 
 fn fgetc(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let cell = stream_arg(vm, a, 0)?;
-    let c = with_stream(vm, &cell, |s| s.getc())?.flatten();
+    let c = with_stream_arg(vm, a, 0, |s| s.getc())?.flatten();
     Ok(c.map_or(Value::Bool(false), |c| bytes([c])))
 }
 
 fn feof(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let cell = stream_arg(vm, a, 0)?;
-    let r = with_stream(vm, &cell, |s| s.eof())?;
+    if let Some(eof) = with_stream_arg(vm, a, 0, |s| s.eof())? {
+        return Ok(Value::Bool(eof));
+    }
     // A stream whose user filter is running reports its EOF flag.
-    Ok(Value::Bool(r.unwrap_or_else(|| {
-        php_streams::filter::user::filtering_eof(cell.id()).unwrap_or(true)
-    })))
+    let cell = stream_arg(vm, a, 0)?;
+    Ok(Value::Bool(
+        php_streams::filter::user::filtering_eof(cell.id()).unwrap_or(true),
+    ))
 }
 
 fn fflush(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let cell = stream_arg(vm, a, 0)?;
-    sync_stdio(vm, &cell);
-    let r = with_stream(vm, &cell, |s| s.flush())?;
+    let r = with_written_stream_arg(vm, a, 0, |s| s.flush())?;
     Ok(Value::Bool(r == Some(0)))
 }
 
 fn ftell(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let cell = stream_arg(vm, a, 0)?;
-    let r = with_stream(vm, &cell, |s| lib::ftell(s))?.flatten();
+    let r = with_stream_arg(vm, a, 0, |s| lib::ftell(s))?.flatten();
     Ok(r.map_or(Value::Bool(false), int_value))
 }
 
 fn fseek(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let cell = stream_arg(vm, a, 0)?;
     let off = a.int(1);
     let whence = a.int(2);
-    let r = with_stream(vm, &cell, |s| lib::fseek(s, off, whence))?;
+    let r = with_stream_arg(vm, a, 0, |s| lib::fseek(s, off, whence))?;
     Ok(Value::Int(r.unwrap_or(-1)))
 }
 
 fn rewind(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let cell = stream_arg(vm, a, 0)?;
-    let r = with_stream(vm, &cell, |s| s.rewind())?;
+    let r = with_stream_arg(vm, a, 0, |s| s.rewind())?;
     Ok(Value::Bool(r.is_some_and(|r| r != -1)))
 }
 
@@ -557,21 +560,23 @@ fn file_put_contents(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let path = path_arg(vm, a, 0)?;
+    let path = res::path_zstr(vm, a, 0)?;
     let flags = a.int(1);
     let ctx = context_arg(vm, a, 2, flags & lib::FILE_NO_DEFAULT_CONTEXT != 0)?;
     if path.is_empty() && flags & !0x17 == 0 {
         return Err(vm.throw("ValueError", open::EMPTY_PATH_ERROR));
     }
-    let r = bridge::run(vm, || lib::file(&path, flags, ctx.as_ref()))?;
+    let r = bridge::run(vm, || {
+        lib::file_with(
+            path.as_bytes(),
+            flags,
+            ctx.as_ref(),
+            HashTable::with_capacity,
+            push_string,
+        )
+    })?;
     match r {
-        Ok(Some(lines)) => {
-            let mut arr = ZArray::with_capacity(lines.len());
-            for l in lines {
-                let _ = arr.make_mut().push(bytes(l));
-            }
-            Ok(Value::Array(arr))
-        }
+        Ok(Some(lines)) => Ok(Value::Array(ZArray::from_table(lines))),
         Ok(None) => {
             if let Some(e) = php_wrapper::take_exception() {
                 return Err(php_url_exception(vm, a, &e));
@@ -580,6 +585,11 @@ fn file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
         Err(e) => Err(arg_error(vm, a, &e)),
     }
+}
+
+/// `add_next_index_stringl()`.
+fn push_string(list: &mut HashTable, s: &[u8]) {
+    let _ = list.push(Value::Str(ZStr::new(s)));
 }
 
 fn tempnam(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -768,8 +778,14 @@ fn rmdir(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn realpath(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let p = path_arg(vm, a, 0)?;
-    let r = bridge::run(vm, || lib::realpath(&p))?;
+    let p = res::path_zstr(vm, a, 0)?;
+    bridge::sync_settings(vm);
+    if php_streams::state::open_basedir_is_empty() {
+        // Nothing but the resolution itself: no warning, no PHP code to run.
+        let r = php_streams::vcwd::tsrm_realpath_with(p.as_bytes(), |r| Value::Str(ZStr::new(r)));
+        return Ok(r.unwrap_or(Value::Bool(false)));
+    }
+    let r = bridge::run(vm, || lib::realpath(p.as_bytes()))?;
     Ok(str_or_false(r))
 }
 
@@ -898,23 +914,23 @@ fn notices(vm: &mut Vm, ns: Vec<php_stdstr::error::Notice>) -> VmResult<()> {
     Ok(())
 }
 
-fn csv_opts(vm: &mut Vm, a: &Args, first: usize) -> VmResult<php_stdstr::csv::CsvOptions> {
+fn csv_opts(vm: &mut Vm, a: &Args, first: usize) -> VmResult<csv::CsvOptions> {
     let name: &'static str = if fname(a) == "fputcsv" {
         "fputcsv"
     } else {
         "fgetcsv"
     };
-    let sep = a.get(first).map(|_| str_arg(a, first));
-    let enc = a.get(first + 1).map(|_| str_arg(a, first + 1));
-    let esc = a.get(first + 2).map(|_| str_arg(a, first + 2));
+    let sep = a.get(first).map(|_| a.zstr(first));
+    let enc = a.get(first + 1).map(|_| a.zstr(first + 1));
+    let esc = a.get(first + 2).map(|_| a.zstr(first + 2));
     let mut ns = Vec::new();
     let arg_no = u32::try_from(first + 1).unwrap_or(0);
-    let r = php_stdstr::csv::csv_options(
+    let r = csv::csv_options(
         name,
         arg_no,
-        sep.as_deref(),
-        enc.as_deref(),
-        esc.as_deref(),
+        sep.as_deref().map(ZStr::as_bytes),
+        enc.as_deref().map(ZStr::as_bytes),
+        esc.as_deref().map(ZStr::as_bytes),
         &mut ns,
     );
     notices(vm, ns)?;
@@ -924,45 +940,53 @@ fn csv_opts(vm: &mut Vm, a: &Args, first: usize) -> VmResult<php_stdstr::csv::Cs
 fn fgetcsv(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
     let length = opt_int(a, 1);
-    if let Err(e) = php_stdstr::csv::fgetcsv_length(length) {
+    if let Err(e) = csv::fgetcsv_length(length) {
         return Err(std_error(vm, a, &e));
     }
     let opts = csv_opts(vm, a, 2)?;
     let r = with_stream(vm, &cell, |s| {
-        lib::fgetcsv(s, length, |line, more| {
-            php_stdstr::csv::fgetcsv_parse(line, &opts, more)
-        })
+        lib::fgetcsv(
+            s,
+            length,
+            |line| {
+                let mut fields = HashTable::new();
+                let filled = csv::plain_record_with(line, &opts, |f| push_string(&mut fields, f))?;
+                Some(csv_record(fields, filled))
+            },
+            |line, more| {
+                let mut fields = HashTable::new();
+                let filled =
+                    csv::fgetcsv_parse_with(line, &opts, more, |f| push_string(&mut fields, f));
+                csv_record(fields, filled)
+            },
+        )
     })?;
     match r {
-        Some(Ok(Some(fields))) => {
-            let mut arr = ZArray::new();
-            match fields {
-                Some(f) => {
-                    for x in f {
-                        let _ = arr.make_mut().push(bytes(x));
-                    }
-                }
-                None => {
-                    let _ = arr.make_mut().push(Value::Null);
-                }
-            }
-            Ok(Value::Array(arr))
-        }
+        Some(Ok(Some(record))) => Ok(record),
         Some(Err(e)) => Err(arg_error(vm, a, &e)),
         _ => Ok(Value::Bool(false)),
     }
+}
+
+/// The array of a CSV record: `[null]` for a blank line (not `filled`,
+/// `php_bc_fgetcsv_empty_line()`).
+fn csv_record(mut fields: HashTable, filled: bool) -> Value {
+    if !filled {
+        let _ = fields.push(Value::Null);
+    }
+    Value::Array(ZArray::from_table(fields))
 }
 
 fn fputcsv(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
     let fields = a.array(1);
     let opts = csv_opts(vm, a, 2)?;
-    let eol = a.get(5).map(|_| str_arg(a, 5));
+    let eol = a.get(5).map(|_| a.zstr(5));
     let mut strs = Vec::with_capacity(fields.len());
     for (_, v) in &fields {
-        strs.push(vm.value_to_string(v)?.as_bytes().to_vec());
+        strs.push(vm.value_to_string(v)?);
     }
-    let line = php_stdstr::csv::fputcsv_line(&strs, &opts, eol.as_deref());
+    let line = csv::fputcsv_line(&strs, &opts, eol.as_deref().map(ZStr::as_bytes));
     sync_stdio(vm, &cell);
     let r = with_stream(vm, &cell, |s| lib::fputcsv_write(s, &line))?.flatten();
     Ok(r.map_or(Value::Bool(false), int_value))
@@ -1350,4 +1374,106 @@ mod tests {
         assert_eq!(p.as_int(), 3);
         assert_eq!(&*p.as_str(), b"x");
     }
+
+    #[derive(Clone, Default)]
+    struct Sink(Rc<std::cell::RefCell<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The functions that borrow a plain stream from its resource and build
+    /// their strings from its read buffer: lines, records, positions, the
+    /// errors of closed and wrong arguments, and an error handler that closes
+    /// the stream it was called for. Expected output from PHP 8.5.
+    #[test]
+    fn plain_streams_in_place() {
+        let sink = Sink::default();
+        let streams = crate::Streams;
+        let exts: [&dyn php_vm::ext::Extension; 1] = [&streams];
+        let options = php_vm::VmOptions { ini: vec![] };
+        let mut vm = Vm::with_extensions(&options, Box::new(sink.clone()), &exts);
+        vm.run_script(PLAIN_STREAMS.as_bytes(), "test.php");
+        drop(vm);
+        let out = sink.0.borrow();
+        assert_eq!(String::from_utf8_lossy(&out), PLAIN_STREAMS_OUTPUT);
+    }
+
+    const PLAIN_STREAMS: &str = r#"<?php
+function show(...$values) {
+    foreach ($values as $v) {
+        if (is_array($v)) { echo ' ['; show(...$v); echo ' ]'; }
+        else echo ' ', $v === null ? 'null' : (is_bool($v) ? ($v ? 'true' : 'false') : "<$v>");
+    }
+}
+function line(...$values) { show(...$values); echo "\n"; }
+$path = tempnam(sys_get_temp_dir(), 'pl');
+file_put_contents($path, "a,b,\n\"c d\",\"e\nf\"\n\n x ,\xc3\xa9,z\nlast");
+$f = fopen($path, 'r');
+while (($r = fgetcsv($f, null, ',', '"', '')) !== false) line($r, ftell($f));
+line(feof($f), fgets($f), rewind($f), fgetcsv($f, 3, ',', '"', ''), ftell($f));
+try { fgets($f, 0); } catch (ValueError $e) { line($e->getMessage()); }
+fseek($f, 5);
+line(stream_get_line($f, 0, '"'), stream_get_line($f, 0, '"'), ftell($f), fread($f, 3), fgetc($f));
+set_error_handler(function ($no, $str) use (&$f) { line($str); fclose($f); });
+line(fwrite($f, "abc"));
+restore_error_handler();
+foreach (['fgets', 'feof', 'ftell', 'rewind', 'fflush', 'fgetc'] as $fn) {
+    try { $fn($f); } catch (TypeError $e) { line($e->getMessage()); }
+}
+try { fgets($path); } catch (TypeError $e) { line($e->getMessage()); }
+$t = fopen('php://temp', 'w+');
+line(fputcsv($t, ['a b', 1.5, null, true, 'q"q', "\xc3\xa9"], ',', '"', '', "|\n"), rewind($t), fgets($t), feof($t));
+$m = fopen('php://memory', 'r');
+line(fflush($m), fread($m, 10), feof($m));
+line(file($path));
+line(file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES));
+line(@file("$path.none"), realpath("$path.none"), realpath("$path/"));
+line(realpath(dirname($path) . '/./' . basename($path)) === realpath($path));
+try { realpath("a\0b"); } catch (ValueError $e) { line($e->getMessage()); }
+unlink($path);
+line(realpath($path));
+"#;
+
+    const PLAIN_STREAMS_OUTPUT: &str = r#" [ <a> <b> <> ] <5>
+ [ <c d> <e
+f> ] <17>
+ [ null ] <18>
+ [ < x > <é> <z> ] <27>
+ [ <last> ] <31>
+ true false true [ <a> <b> ] <3>
+ <fgets(): Argument #2 ($length) must be greater than 0>
+ <> <c d> <10> <,"e> <
+>
+ <fwrite(): Write of 3 bytes failed with errno=9 Bad file descriptor>
+ false
+ <fgets(): Argument #1 ($stream) must be an open stream resource>
+ <feof(): Argument #1 ($stream) must be an open stream resource>
+ <ftell(): Argument #1 ($stream) must be an open stream resource>
+ <rewind(): Argument #1 ($stream) must be an open stream resource>
+ <fflush(): Argument #1 ($stream) must be an open stream resource>
+ <fgetc(): Argument #1 ($stream) must be an open stream resource>
+ <fgets(): Argument #1 ($stream) must be of type resource, string given>
+ <24> true <"a b",1.5,,1,"q""q",é|
+> true
+ true <> true
+ [ <a,b,
+> <"c d","e
+> <f"
+> <
+> < x ,é,z
+> <last> ]
+ [ <a,b,> <"c d","e> <f"> < x ,é,z> <last> ]
+ false false false
+ true
+ <realpath(): Argument #1 ($path) must not contain any null bytes>
+ false
+"#;
 }

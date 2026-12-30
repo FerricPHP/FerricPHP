@@ -17,7 +17,7 @@ use php_vm::Vm;
 
 use crate::bridge::{self, bytes};
 use crate::files::arg_error;
-use crate::res::{self, path_arg, str_arg, stream_arg, with_stream};
+use crate::res::{self, path_arg, str_arg, stream_arg, with_stream, with_stream_arg};
 
 fn opt_int(a: &Args, n: usize) -> Option<i64> {
     a.opt(n).map(|_| a.int(n))
@@ -38,11 +38,13 @@ fn stream_get_contents(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn stream_get_line(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let cell = stream_arg(vm, a, 0)?;
     let len = a.int(1);
-    let ending = str_arg(a, 2);
-    match with_stream(vm, &cell, |s| lib::stream_get_line(s, len, &ending))? {
-        Some(Ok(Some(v))) => Ok(bytes(v)),
+    let ending = a.zstr(2);
+    let mut buf = crate::files::StrBuf::default();
+    match with_stream_arg(vm, a, 0, |s| {
+        lib::stream_get_line_into(s, len, ending.as_bytes(), &mut buf)
+    })? {
+        Some(Ok(true)) => Ok(Value::Str(buf.0.finish_trimmed())),
         Some(Err(e)) => Err(arg_error(vm, a, &e)),
         _ => Ok(Value::Bool(false)),
     }

@@ -124,9 +124,7 @@ fn getuid() -> i64 {
 /// needs no error operation around it. `None` for anything else (a file that
 /// is not there included, where that warns): [`php_stat`] answers.
 pub fn plain_stat(filename: &[u8], ty: FsType) -> Option<StatResult> {
-    if filename.first() != Some(&b'/')
-        || wrapper::has_volatile()
-        || !state::with_settings(|s| s.open_basedir.is_empty())
+    if filename.first() != Some(&b'/') || wrapper::has_volatile() || !state::open_basedir_is_empty()
     {
         return None;
     }
