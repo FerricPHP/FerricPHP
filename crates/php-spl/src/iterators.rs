@@ -391,9 +391,23 @@ fn dual_next(host: &mut dyn SplHost, st: &SplObject, do_free: bool) -> RtResult<
                 "The inner constructor wasn't initialized with an iterator instance",
             ));
         };
-        it_call(&it, host, |i, h| i.next(h))?;
+        if do_free {
+            next_then_fetch(host, &it)?;
+        } else {
+            it_call(&it, host, |i, h| i.next(h))?;
+        }
     }
     st.dual(|d| d.pos += 1)
+}
+
+/// The inner iterator's `next()` where `spl_dual_it_fetch` follows whether
+/// it threw or not (all callers of `spl_dual_it_next` but a
+/// `CachingIterator`, which fetches first).
+fn next_then_fetch(host: &mut dyn SplHost, it: &ItRef) -> RtResult<()> {
+    match it_call(it, host, |i, h| i.next(h)) {
+        Err(e) => Err(it_call(it, host, |i, h| Ok(i.after_throw(h, e)))?),
+        moved => moved,
+    }
 }
 
 /// [`dual_next`] and [`dual_fetch`] of the element it moved to: whether
@@ -416,7 +430,7 @@ fn dual_advance(host: &mut dyn SplHost, st: &SplObject, refused: bool) -> RtResu
         if !refused {
             dual_next(host, st, true)?;
         } else if let Some(it) = inner_it(st)? {
-            it_call(&it, host, |i, h| i.next(h))?;
+            next_then_fetch(host, &it)?;
         }
         return dual_fetch(host, st, true);
     };

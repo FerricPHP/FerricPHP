@@ -1,0 +1,26 @@
+H, foreach: 0 1 Exception: compare | 5 true
+H, IteratorIterator: 0 1 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare | 5 true
+H, LimitIterator: 1 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare | 5 true
+H, CachingIterator: 0 Exception: compare | 5 true
+H, NoRewindIterator: 0 1 Exception: compare | 5 true
+H, CallbackFilterIterator: 0 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare | 5 true
+H, two: 0 1 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare | 5 true
+H, AppendIterator: 0 1 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare | 5 true
+H, MultipleIterator: 0 1 Exception: compare | 5 true
+H, generator: 0 1 Exception: compare | 5 true
+H, InfiniteIterator: 0 1 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare | 5 true
+H, ArrayIterator beside: 1 0 1 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare | 5 true
+H, next(): true 1 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- RuntimeException: Heap is corrupted, heap properties are no longer ensured. RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- RuntimeException: Heap is corrupted, heap properties are no longer ensured. RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- RuntimeException: Heap is corrupted, heap properties are no longer ensured. RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- RuntimeException: Heap is corrupted, heap properties are no longer ensured. RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- RuntimeException: Heap is corrupted, heap properties are no longer ensured. RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- RuntimeException: Heap is corrupted, heap properties are no longer ensured. RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- RuntimeException: Heap is corrupted, heap properties are no longer ensured.
+Q, foreach: 4 1 Exception: compare | 5 true
+Q, IteratorIterator: 4 1 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare | 5 true
+Q, LimitIterator: 1 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare | 5 true
+Q, CachingIterator: 4 Exception: compare | 5 true
+Q, NoRewindIterator: 4 1 Exception: compare | 5 true
+Q, CallbackFilterIterator: 4 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare | 5 true
+Q, two: 4 1 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare | 5 true
+Q, AppendIterator: 4 1 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare | 5 true
+Q, MultipleIterator: 4 1 Exception: compare | 5 true
+Q, generator: 4 1 Exception: compare | 5 true
+Q, InfiniteIterator: 4 1 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare | 5 true
+Q, ArrayIterator beside: 1 4 1 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare | 5 true
+Q, next(): true 1 RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- Exception: compare RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- RuntimeException: Heap is corrupted, heap properties are no longer ensured. RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- RuntimeException: Heap is corrupted, heap properties are no longer ensured. RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- RuntimeException: Heap is corrupted, heap properties are no longer ensured. RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- RuntimeException: Heap is corrupted, heap properties are no longer ensured. RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- RuntimeException: Heap is corrupted, heap properties are no longer ensured. RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- RuntimeException: Heap is corrupted, heap properties are no longer ensured. RuntimeException: Heap is corrupted, heap properties are no longer ensured. <- RuntimeException: Heap is corrupted, heap properties are no longer ensured.

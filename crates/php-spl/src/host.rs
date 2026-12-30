@@ -360,6 +360,13 @@ pub trait ObjectIterator {
     /// `move_forward`.
     fn next(&mut self, host: &mut dyn SplHost) -> RtResult<()>;
 
+    /// What is thrown when `next()` threw `e` under an iterator that
+    /// fetches the element all the same (`spl_dual_it_next`,
+    /// `spl_dual_it_fetch`): a heap, corrupted now, throws once more.
+    fn after_throw(&mut self, _host: &mut dyn SplHost, e: RuntimeError) -> RuntimeError {
+        e
+    }
+
     /// Whether [`ObjectIterator::fetch`] does a whole `foreach` step in
     /// one pass without running user code between its parts (so a caller
     /// need not check for a pending exception after each part).

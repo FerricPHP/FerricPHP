@@ -96,3 +96,25 @@ fn heap_tops() {
         include_str!("spl_iterator_steps/heaptop.out"),
     );
 }
+
+/// `compare()` of a heap throws in `next()`: an iterator over it says that
+/// the heap is corrupted.
+#[test]
+fn heaps_whose_compare_throws() {
+    same_as_c(
+        "heapthrow.php",
+        &[],
+        include_str!("spl_iterator_steps/heapthrow.out"),
+    );
+}
+
+/// Random programs over heaps, priority queues, storages and lists, with
+/// classes that override one method: `containers.php FROM TO` for more.
+#[test]
+fn containers() {
+    same_as_c(
+        "containers.php",
+        &["0", "150"],
+        include_str!("spl_iterator_steps/containers.out"),
+    );
+}

@@ -854,6 +854,15 @@ impl ObjectIterator for HeapIter {
         self.value = None;
         stepped
     }
+    fn after_throw(&mut self, host: &mut dyn SplHost, e: RuntimeError) -> RuntimeError {
+        if self.st.heap(|h| h.count == 0).unwrap_or(true) {
+            return e;
+        }
+        match validate(&self.st, false) {
+            Ok(()) => e,
+            Err(later) => host.throw_after(e, later),
+        }
+    }
 }
 
 /// Clones heap state (`spl_ptr_heap_clone`).

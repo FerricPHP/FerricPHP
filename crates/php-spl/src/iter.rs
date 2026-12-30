@@ -9,7 +9,9 @@ use crate::host::{Held, MethodIterator, ObjectIterator, QuickStep, SplHost};
 use crate::object::SplObject;
 use php_runtime::convert::dval_to_lval_safe;
 use php_runtime::Owned;
-use php_runtime::{ArrayKey, ErrorLevel, HashTable, KeyRef, Obj, RtResult, Value, ZArray, ZStr};
+use php_runtime::{
+    ArrayKey, ErrorLevel, HashTable, KeyRef, Obj, RtResult, RuntimeError, Value, ZArray, ZStr,
+};
 use std::any::Any;
 
 /// `ce->get_iterator(ce, obj, by_ref)` for any object: the VM's foreign
@@ -124,6 +126,9 @@ impl ObjectIterator for HandledIterator {
     }
     fn next(&mut self, host: &mut dyn SplHost) -> RtResult<()> {
         self.inner.next(host)
+    }
+    fn after_throw(&mut self, host: &mut dyn SplHost, e: RuntimeError) -> RuntimeError {
+        self.inner.after_throw(host, e)
     }
     fn supports_fetch(&self) -> bool {
         self.inner.supports_fetch()
