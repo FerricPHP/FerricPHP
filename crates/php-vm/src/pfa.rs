@@ -363,7 +363,7 @@ fn type_source(t: &TypeDecl) -> String {
     };
     let group = |g: &[ZStr]| g.iter().map(&class).collect::<Vec<_>>().join("&");
     let mut parts: Vec<String> = Vec::new();
-    if t.pure_intersection {
+    if t.is_pure_intersection() {
         if let Some(g) = t.intersections.first() {
             return group(g);
         }

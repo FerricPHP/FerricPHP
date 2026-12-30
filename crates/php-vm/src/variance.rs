@@ -43,7 +43,7 @@ impl Ty {
     fn of(t: &TypeDecl) -> Self {
         let mut mask = t.mask;
         let mut members = Vec::new();
-        if t.pure_intersection {
+        if t.is_pure_intersection() {
             if let Some(g) = t.intersections.first() {
                 members.extend(g.iter().cloned().map(Member::Class));
             }
@@ -225,7 +225,6 @@ impl<'a> Checker<'a> {
         let builtin = |t: &TypeDecl| {
             t.classes.is_empty()
                 && t.intersections.is_empty()
-                && !t.pure_intersection
                 && t.mask & mask::ITERABLE == 0
         };
         if !builtin(fe) || !builtin(proto) {
@@ -254,7 +253,7 @@ impl<'a> Checker<'a> {
     /// common case of a method repeating its prototype's signature, without
     /// building the two `Ty`s.
     fn named_in_proto(fe: &TypeDecl, proto: &TypeDecl) -> bool {
-        let plain = |t: &TypeDecl| t.intersections.is_empty() && !t.pure_intersection;
+        let plain = |t: &TypeDecl| t.intersections.is_empty();
         plain(fe)
             && plain(proto)
             && fe.mask & !proto.mask == 0

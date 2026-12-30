@@ -76,9 +76,6 @@ pub(crate) fn type_of(_vm: &mut Vm, ty: &str) -> Option<TypeDecl> {
             t.members
                 .push(TypeMember::Intersection(t.intersections.len()));
             t.intersections.push(names);
-            if !in_union {
-                t.pure_intersection = true;
-            }
         } else if let Some(m) = builtin_type_mask(group) {
             if m == mask::ITERABLE {
                 t.members.push(TypeMember::Iterable);
@@ -311,9 +308,9 @@ mod type_of_tests {
             dnf.members,
             [TypeMember::Class(0), TypeMember::Intersection(0)]
         );
-        assert!(!dnf.pure_intersection);
+        assert!(!dnf.is_pure_intersection());
         let inter = type_of(&mut vm, "Traversable&Countable").unwrap();
-        assert!(inter.pure_intersection);
+        assert!(inter.is_pure_intersection());
         assert_eq!(inter.members, [TypeMember::Intersection(0)]);
         let nullable = type_of(&mut vm, "?int").unwrap();
         assert_eq!(nullable.mask, mask::LONG | mask::NULL);

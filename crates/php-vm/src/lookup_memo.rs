@@ -183,6 +183,7 @@ impl crate::Vm {
         self.prop_memo.clear();
         self.function_memo.clear();
         self.classes.forget_asked();
+        crate::taken::forget();
         LOWER.with(|table| {
             for (known, _) in table.get().into_iter().flat_map(|t| t.iter()) {
                 known.set(0);
@@ -193,7 +194,7 @@ impl crate::Vm {
 
 /// Gives up an entry's hold on its class. (Of a class that is gone this
 /// frees memory another request allocated: not this one's usage.)
-fn release(class: usize) {
+pub(crate) fn release(class: usize) {
     if class != 0 {
         // SAFETY: an entry's class word is what `Weak::into_raw` gave, and
         // the entry that held it holds it no more.
@@ -207,7 +208,7 @@ fn release(class: usize) {
 /// # Safety
 /// `T` has a size, and zeros are a value of it.
 #[allow(clippy::cast_ptr_alignment)] // allocated with the table's layout
-unsafe fn zeroed_table<T>() -> Box<T> {
+pub(crate) unsafe fn zeroed_table<T>() -> Box<T> {
     let layout = std::alloc::Layout::new::<T>();
     php_memlimit::persistent(|| {
         // SAFETY: the caller's; the box frees the block with the same

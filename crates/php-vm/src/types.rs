@@ -102,58 +102,32 @@ pub struct ClassRefs {
 pub struct TypeDecl {
     /// Builtin type bits.
     pub mask: u32,
+    /// What the thread knows the classes of the last objects accepted for
+    /// this type by ([`crate::taken`]): those the full check took through a
+    /// `class_alias()` name (`TypeDecl::learn_alias_class`; the by-name
+    /// tests of the plain call paths cannot see an alias, so every call
+    /// passing such an object took the generic path), and those these
+    /// by-name tests took themselves (`TypeDecl::learn_class`: a call that
+    /// passes or returns objects of one class tests one address, where the
+    /// walk over the class's parents and interfaces by name cost 110 to 190
+    /// instructions each time). A copy has it too, equality ignores it.
+    pub(crate) taken: crate::taken::Number,
     /// Class names of a union (resolved; `self`/`parent` kept as written,
     /// lower-case).
     pub classes: Vec<ZStr>,
     /// Intersection groups (`A&B`, or DNF members `(A&B)|C`).
     pub intersections: Few<Vec<ZStr>>,
-    /// Whether the type is a pure intersection type (`A&B`).
-    pub pure_intersection: bool,
     /// Class-like members in source order; empty for legacy builtin declarations.
     pub members: Few<TypeMember>,
     /// [`Self::class_refs`], computed by the first runtime check of the
     /// finished declaration; cloned along, ignored by equality. Boxed: it
-    /// is built for few declarations, and inline it made a `TypeDecl`
-    /// 144 bytes, past what a move copies inline (each move of a
-    /// declaration or a parameter holding one was a `memcpy` call).
+    /// is built for few declarations.
     pub lc_cache: OnceCell<Box<ClassRefs>>,
-    /// The class of the last object accepted for this type: by the full
-    /// check through a `class_alias()` name (`TypeDecl::learn_alias_class`;
-    /// the by-name tests of the plain call paths cannot see an alias, so
-    /// every call passing such an object took the generic path), or by
-    /// those by-name tests themselves (`TypeDecl::learn_class`: a call
-    /// that passes or returns objects of one class tests one address,
-    /// where the walk over the class's parents and interfaces by name
-    /// cost 110 to 190 instructions each time). Held weakly, which pins
-    /// the address compared. Cloned along, ignored by equality.
-    pub alias_ok: std::cell::RefCell<Taken>,
 }
 
-/// The classes a [`TypeDecl`] took last.
-#[derive(Clone, Debug, Default)]
-pub struct Taken {
-    /// Newest first (two: a property or parameter taking objects of two
-    /// classes in turn hits too).
-    classes: [Option<std::rc::Weak<crate::class::Class>>; 2],
-    /// The request ([`this_request`]) in which one of them came in by an
-    /// alias, which another request may not have; 0 for none: a class has
-    /// its own name and its ancestors' in all of them.
-    alias_in: usize,
-}
-
-impl Taken {
-    /// Whether the classes are right in the running request.
-    #[inline]
-    fn holds(&self) -> bool {
-        self.alias_in == 0 || self.alias_in == this_request()
-    }
-}
-
-/// The running request's number, never 0.
-#[inline]
-fn this_request() -> usize {
-    crate::zend_execute::request_epoch().wrapping_add(1).max(1)
-}
+// (A worker holds tens of thousands, most of them in a parameter's `ParamInfo`.)
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<TypeDecl>() == 56);
 
 impl fmt::Debug for TypeDecl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -161,7 +135,6 @@ impl fmt::Debug for TypeDecl {
             .field("mask", &self.mask)
             .field("classes", &self.classes)
             .field("intersections", &self.intersections)
-            .field("pure_intersection", &self.pure_intersection)
             .field("members", &self.members)
             .finish_non_exhaustive()
     }
@@ -172,7 +145,6 @@ impl PartialEq for TypeDecl {
         self.mask == other.mask
             && self.classes == other.classes
             && self.intersections == other.intersections
-            && self.pure_intersection == other.pure_intersection
             && self.members == other.members
     }
 }
@@ -180,14 +152,12 @@ impl PartialEq for TypeDecl {
 impl Eq for TypeDecl {}
 
 impl TypeDecl {
-    /// Records that objects of `cls` satisfy this type through an alias.
+    /// Records that objects of `cls` satisfy this type through an alias,
+    /// which another request may not have.
     #[cold]
     #[inline(never)]
     pub(crate) fn learn_alias_class(&self, cls: &std::rc::Rc<crate::class::Class>) {
-        self.learn_class(cls);
-        if let Ok(mut taken) = self.alias_ok.try_borrow_mut() {
-            taken.alias_in = this_request();
-        }
+        self.taken.learn(cls, true);
     }
 
     /// Records that objects of `cls` satisfy this type by one of the names
@@ -196,33 +166,21 @@ impl TypeDecl {
     /// caller leaves out a type with `static`, which depends on the call).
     #[inline(never)]
     pub(crate) fn learn_class(&self, cls: &std::rc::Rc<crate::class::Class>) {
-        if let Ok(mut taken) = self.alias_ok.try_borrow_mut() {
-            if !taken.holds() {
-                *taken = Taken::default();
-            }
-            let [a, b] = &mut taken.classes;
-            *b = a.replace(std::rc::Rc::downgrade(cls));
-        }
+        self.taken.learn(cls, false);
     }
 
     /// Whether `cls` is the class [`TypeDecl::learn_alias_class`] or
     /// [`TypeDecl::learn_class`] recorded.
     #[inline]
     pub(crate) fn alias_class_is(&self, cls: &std::rc::Rc<crate::class::Class>) -> bool {
-        let p = std::rc::Rc::as_ptr(cls);
-        self.alias_ok.try_borrow().is_ok_and(|taken| {
-            let is = |w: &Option<std::rc::Weak<_>>| {
-                w.as_ref().is_some_and(|w| std::ptr::eq(w.as_ptr(), p))
-            };
-            taken.classes.iter().any(is) && taken.holds()
-        })
+        self.taken.has(cls)
     }
 
     /// Whether the classes recorded are taken by a name of their own or an
     /// ancestor's, in every request then, and not by an alias.
     #[inline]
     pub(crate) fn took_without_alias(&self) -> bool {
-        self.alias_ok.try_borrow().is_ok_and(|t| t.alias_in == 0)
+        self.taken.without_alias()
     }
 
     /// Whether `v` is an object of a class this type took before
@@ -294,6 +252,12 @@ impl TypeDecl {
     /// Whether this is exactly `mixed`.
     pub fn is_mixed(&self) -> bool {
         self.mask & mask::ANY == mask::ANY
+    }
+
+    /// Whether the type is a pure intersection type (`A&B`): nothing but one
+    /// group.
+    pub fn is_pure_intersection(&self) -> bool {
+        self.mask == 0 && self.classes.is_empty() && self.intersections.len() == 1
     }
 
     /// Whether any class names are involved.
@@ -372,7 +336,7 @@ impl TypeDecl {
             crate::object::display_name(n).to_string_lossy()
         };
         let mut parts: Vec<String> = Vec::new();
-        if self.pure_intersection {
+        if self.is_pure_intersection() {
             if let Some(g) = self.intersections.first() {
                 parts.push(g.iter().map(&resolve).collect::<Vec<_>>().join("&"));
             }

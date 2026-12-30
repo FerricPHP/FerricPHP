@@ -1028,7 +1028,6 @@ impl DeclMeta {
                             .err("never can only be used as a standalone type", p.span.line);
                     }
                     t.mask |= mask::NULL;
-                    t.pure_intersection = false;
                     forced = true;
                     self.warnings.push((
                         8192,
