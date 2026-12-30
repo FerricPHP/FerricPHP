@@ -83,6 +83,18 @@ $b(22, 'token_get_all', function ($n) { $c = file_get_contents(__FILE__); while 
 $b(22, 'eval', function ($n) { while ($n--) { eval('$x = 1 + 2; $y = "a$x"; return strlen($y);'); } });
 $b(23, 'gzdeflate', function ($n) use ($html) { while ($n--) { gzdeflate($html); } }, 'gzdeflate');
 $b(23, 'gzinflate', function ($n) use ($html) { $z = gzdeflate($html); while ($n--) { gzinflate($z); } }, 'gzdeflate');
+// (The test database of CLAUDE.md, "Test services"; left out without it.)
+$db = null;
+if (class_exists('mysqli')) {
+    mysqli_report(MYSQLI_REPORT_OFF);
+    $db = @new mysqli('127.0.0.1', 'phptest', 'phptest', 'test');
+}
+if ($db && !$db->connect_errno) {
+    $sql = 'SELECT seq AS id, CONCAT("name ", seq) AS name, seq * 1.5 AS price, "some longer text column" AS body FROM seq_1_to_200';
+    $b(24, 'mysqli fetch_assoc', function ($n) use ($db, $sql) { while ($n--) { $r = $db->query($sql); while ($r->fetch_assoc()); } });
+    $b(24, 'mysqli fetch_object', function ($n) use ($db, $sql) { while ($n--) { $r = $db->query($sql); while ($r->fetch_object()); } });
+    $b(24, 'mysqli fetch_all', function ($n) use ($db, $sql) { while ($n--) { $db->query($sql)->fetch_all(MYSQLI_ASSOC); } });
+}
 $b(25, 'is_file file_exists', function ($n) { while ($n--) { is_file(__FILE__); file_exists(__DIR__); clearstatcache(); } });
 $b(25, 'realpath', function ($n) { while ($n--) { realpath(__DIR__ . '/../bench/zero_copy.php'); } });
 $b(25, 'file_get_contents', function ($n) { while ($n--) { file_get_contents(__FILE__); } });

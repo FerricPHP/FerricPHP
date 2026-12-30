@@ -194,26 +194,26 @@ Measured on `master` `e4f9ff63f` with `cargo build --profile release-fast -p php
 
 | # | Candidate & Crates | Current Measured vs C | Target vs C | Primary Mechanism | Status |
 |---:|---|---:|---:|---|---|
-| **8** | `in_array()` & `array_search()` (`php-vm`, `php-runtime`) | WP **3.28–3.58M/req**; `array_search` **1.13×** | **0.10×–0.35×** | O(1) lazy side-index for `IMMUTABLE_TAG` arrays + SSE2 packed scan | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **9** | `json_encode()` (`php-json`, `php-ext-json`, `php-vm`) | **2.70×** (46 calls/req) | **0.40×–0.50×** | `zend_icall_json_encode`, SSE2 escape, `THROW_ON_ERROR`/plain objs, drop double UTF-8 pass | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **10** | `htmlspecialchars` / `htmlentities` / decode (`php-stdstr`, `php-vm`) | **2.23×** (4,120 MW calls) | **0.25×–0.40×** | SSE2 16B scan, `F_VALID_UTF8` skip, `zend_icall`, `rc == 1` in-place decode | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **11** | `sprintf`/`printf`/`fprintf` + `number_format` + `ROPE_END` (`php-support`, `php-vm`, `php-ext-streams`) | **3.04×** (125 calls/req) | **0.45×–0.50×** | `FormatSink`→`ZStrBuilder`, lazy args (`%N$`/`%f`/`>256B`), `memchr('%')`, `ROPE` in-place | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **12** | `serialize()` (`php-vm`) | **2.75×** (11 calls/req) | **0.45×–0.55×** | Direct `ZStrBuilder` + acyclic packed-list & plain-object serializer (skip `props_for`/`AddrMap`) | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **13** | `php-mbstring` + `direct::mbstring` (`php-mbstring`, `php-vm`) | `mb_check_encoding` **2.79×** (155/req); `mb_strtolower` **4.00×** | **0.35×–0.45×** | Lock-free `INTERNAL_IS_UTF8`, `DirectMutFn` `rc == 1` ASCII in-place, zero-alloc `stripos`/`trim`/`substr_count` | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **14** | `ob_start` / `echo` / `ob_get_clean` (`php-support`, `php-vm`) | Core of `page_render` & WP (**1.20×–1.62×**) | **≤ 0.30×** (OB) | `Handler.buffer: ZStrBuilder` (O(1) zero-copy `ob_get_clean`), `Cow` name, stack-int `echo` | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **15** | Slow string builtins: `strcspn`/`strspn`, `str_replace`, `strtr`, `wordwrap`, `parse_url`, `strip_tags`, `pack` (`php-stdstr`, `php-ext-stdstr`, `php-vm`) | `strcspn` **5.29×**, `str_replace` **3.57×** (2,125/req), `wordwrap` **1.23×**, `parse_url` **1.21×** | **0.35×–0.55×** | Shrinking `rc == 1` `str_replace`, zero-`Vec` `strtr`/`pack`, in-place `wordwrap`/`strip_tags`, SSE2 `str*spn`/`parse_url` | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **16** | Slow array builtins: `array_filter`, `array_unique`, `array_replace*`, `array_change_key_case`, `array_count_values`, `array_merge`, string `sort` (`php-stdarr`, `php-runtime`, `php-vm`) | `filter` **4.38×**, `unique` **3.10×**, `replace_recursive` **1.64×–2.53×**, `count_values` **1.20×**, `merge` **1.19×** | **0.40×–0.60×** | `rc == 1` in-place `merge`/`replace`/`filter`/`case`, single-probe `count_values`, int-set `unique`, string `sort` | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **17** | `php-date` formatting, ISO parsing, & `DateTime` `QuickCall`s (`php-date`, `php-ext-date`, `php-vm`) | `createFromFormat` **1.59×–2.00×**, `format` **1.31×**, `date_diff`/`tz_get` **1.18×** | **0.35×–0.45×** | Stack `[u8; 64]` `format_date_into` + `zone_at()`, ASCII ISO fast parser, `DateTime` `QuickCall`s | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **18** | `php-hash`: `hash()`, `hash_hmac()`, `hash_pbkdf2()`, `sha1()` (`php-hash`, `php-vm`) | `md5` **1.50×**, `hash` **1.26×** (60/req), `hmac` **1.23×** | **0.25×–0.45×** | Stack monomorphic hash/HMAC (0 `Box`), pre-hashed PBKDF2 pads, x86 SHA-1 NI, SSSE3 hex | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **19** | `php-intl`: `Normalizer`, `grapheme_*`, `Collator`, `BreakIterator` (`php-intl`, `php-ext-intl`) | `normalizer_normalize` **6.00×** (1,018 MW), `Collator` **2.28×**, `BreakIter` **1.66×** | **0.25×–0.40×** (`Norm`) | Direct UTF-8 SWAR+BMP `Normalizer` (`rc == 1` steal, 0 UTF-16), zero-alloc `grapheme_*`, UTF-8 `Collator`, `DirectMcallFn` | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **20** | `php-stdmisc` parsers: `parse_str()` & `get_browser()` (`php-stdmisc`, `php-ext-stdmisc`, `php-vm`) | `parse_str` **13.00×** (39/req), `get_browser` **2.5×–4.0×** | **0.25×–0.55×** | Direct `parse_str` (`memchr` + `ZStr::build`); pre-lowercased first-byte-indexed `browscap` | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **21** | `php-spl` containers & methods (`php-spl`, `php-ext-spl`) | `SplFileInfo::__toString` **32×** (768 vs 24 ns); per-node `Rc<RefCell>` | **≤ 0.35×** (stack/queue) | Contiguous `VecDeque` fast mode for `SplDoublyLinkedList`/`SplStack`/`SplQueue` + missing `QuickRead`/`QuickCall`s | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **22** | `php-lexer` + `php-ext-tokenizer` + `run_top_level` (`php-lexer`, `php-ext-tokenizer`, `php-vm`) | `eval` **7.42×** (+5.01 ms/req), uncached **1.35×** | **≤ 0.50×** (`token_get_all`) | Zero-alloc numeric/string literals, `memchr` scans, 1-copy `Rc<[u8]>`, single-pass `TOKEN_PARSE` & direct `PhpToken` slots | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **23** | One-shot `php-zlib` (`gz*`) & `php-bz2` compressor (`php-zlib`, `php-ext-zlib`, `php-bz2`) | `gzdeflate` **4.00×**, `gzinflate` **1.20×**, `bzcompress` **1.11×–1.22×** | **0.45×–0.50×** (`gz*`) | Direct-to-`ZStr` output, drop input copy, pooled `DeflateState`, AVX2/SSE2 `longest_match` & `main_gt_u` | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **24** | DB row fetching (`php-mysqlnd`, `php-ext-mysqli`, `php-pdo`, `php-sqlite`) | `mysqli_fetch_object` **4.38×** (77/req), `fetch_array` **2.64×**, `query` **1.36×** | **0.45×–0.55×** | Pre-hashed row `HashTable` templates, zero-`Vec` cell decode, O(1) `stdClass.dynamic` attach | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **25** | Streams lifecycle & filesystem `stat`/`realpath` (`php-streams`, `php-ext-streams`, `php-runtime`, `php-ext-opcache`, `php-vm`) | `realpath` **3.43×** (54/req), `file_get_contents` **2.65×**, stream loop **2.58×**, `is_file` **2.12×**, `file_exists` **1.78×** | **0.45×–0.85×** | 8 KiB `readbuf` pool, direct `StreamCell` borrow, zero-copy `fgets`/`file`/`*csv`, frameless `realpath`/`stat` + request-epoch cache | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **26** | VM array runtime core & opcache `pass1` (`php-runtime`, `php-vm`) | **~32M instr/req** WP (`free_array` 10.5M, `FeFetchR` 8.4M, `separate` 6.0M, `FetchDim` 5.0M) | **-3M–6M/req**; **~0.50×** nested dim | `ALL_UNCOUNTED_VALS` O(1) free, `separate_unwritten`, hole-free `FeFetchR`, `FETCH_CLASS_CONSTANT` fold & `FETCH_DIM_R2` fusion | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
-| **27** | XML / XSL / DOM / SimpleXML / XMLReader / SAX (`php-libxml`, `php-dom`, `php-simplexml`, `php-xmlreader`, `php-ext-xml`) | `xsl` **11.01×**, `xmlreader` **3.21×**, `xml_parse` **2.55×**, `dom_build` **2.37×**, `simplexml` **2.35×**, DOM methods **2.8×–8.3×** | **0.50×–1.15×** (**8×–12×** on XSL) | Precompiled XSLT (`inst->psvi`), lazy `XmlTextReader`, raw-ptr `SimpleXML`, DOM `fast_method` + `ZStrBuilder` save, borrowed SAX | `[~]` Dev/PHPT/oracle verified (pending final release timing) |
+| **8** | `in_array()` & `array_search()` (`php-vm`, `php-runtime`) | WP **3.28–3.58M/req**; `array_search` **1.13×** | **0.10×–0.35×** | O(1) lazy side-index for `IMMUTABLE_TAG` arrays + SSE2 packed scan | `[~]` Verified and timed: **0.24–0.60×** C; target met by 1 of 3 operations (§8) |
+| **9** | `json_encode()` (`php-json`, `php-ext-json`, `php-vm`) | **2.70×** (46 calls/req) | **0.40×–0.50×** | `zend_icall_json_encode`, SSE2 escape, `THROW_ON_ERROR`/plain objs, drop double UTF-8 pass | `[~]` Verified and timed: **0.09–0.92×** C; target met by 1 of 2 operations (§8) |
+| **10** | `htmlspecialchars` / `htmlentities` / decode (`php-stdstr`, `php-vm`) | **2.23×** (4,120 MW calls) | **0.25×–0.40×** | SSE2 16B scan, `F_VALID_UTF8` skip, `zend_icall`, `rc == 1` in-place decode | `[~]` Verified and timed: **0.01–0.77×** C; target met by 2 of 3 operations (§8) |
+| **11** | `sprintf`/`printf`/`fprintf` + `number_format` + `ROPE_END` (`php-support`, `php-vm`, `php-ext-streams`) | **3.04×** (125 calls/req) | **0.45×–0.50×** | `FormatSink`→`ZStrBuilder`, lazy args (`%N$`/`%f`/`>256B`), `memchr('%')`, `ROPE` in-place | `[~]` Verified and timed: **0.44–1.46×** C; target met by 1 of 4 operations (§8) |
+| **12** | `serialize()` (`php-vm`) | **2.75×** (11 calls/req) | **0.45×–0.55×** | Direct `ZStrBuilder` + acyclic packed-list & plain-object serializer (skip `props_for`/`AddrMap`) | `[~]` Verified and timed: **0.75–0.79×** C; target met by 0 of 2 operations (§8) |
+| **13** | `php-mbstring` + `direct::mbstring` (`php-mbstring`, `php-vm`) | `mb_check_encoding` **2.79×** (155/req); `mb_strtolower` **4.00×** | **0.35×–0.45×** | Lock-free `INTERNAL_IS_UTF8`, `DirectMutFn` `rc == 1` ASCII in-place, zero-alloc `stripos`/`trim`/`substr_count` | `[~]` Verified and timed: **0.03–3.71×** C; target met by 2 of 5 operations (§8) |
+| **14** | `ob_start` / `echo` / `ob_get_clean` (`php-support`, `php-vm`) | Core of `page_render` & WP (**1.20×–1.62×**) | **≤ 0.30×** (OB) | `Handler.buffer: ZStrBuilder` (O(1) zero-copy `ob_get_clean`), `Cow` name, stack-int `echo` | `[~]` Verified and timed: **1.12×** C; target met by 0 of 1 operations (§8) |
+| **15** | Slow string builtins: `strcspn`/`strspn`, `str_replace`, `strtr`, `wordwrap`, `parse_url`, `strip_tags`, `pack` (`php-stdstr`, `php-ext-stdstr`, `php-vm`) | `strcspn` **5.29×**, `str_replace` **3.57×** (2,125/req), `wordwrap` **1.23×**, `parse_url` **1.21×** | **0.35×–0.55×** | Shrinking `rc == 1` `str_replace`, zero-`Vec` `strtr`/`pack`, in-place `wordwrap`/`strip_tags`, SSE2 `str*spn`/`parse_url` | `[~]` Verified and timed: **0.21–1.09×** C; target met by 2 of 7 operations (§8) |
+| **16** | Slow array builtins: `array_filter`, `array_unique`, `array_replace*`, `array_change_key_case`, `array_count_values`, `array_merge`, string `sort` (`php-stdarr`, `php-runtime`, `php-vm`) | `filter` **4.38×**, `unique` **3.10×**, `replace_recursive` **1.64×–2.53×**, `count_values` **1.20×**, `merge` **1.19×** | **0.40×–0.60×** | `rc == 1` in-place `merge`/`replace`/`filter`/`case`, single-probe `count_values`, int-set `unique`, string `sort` | `[~]` Verified and timed: **0.34–1.63×** C; target met by 1 of 5 operations (§8) |
+| **17** | `php-date` formatting, ISO parsing, & `DateTime` `QuickCall`s (`php-date`, `php-ext-date`, `php-vm`) | `createFromFormat` **1.59×–2.00×**, `format` **1.31×**, `date_diff`/`tz_get` **1.18×** | **0.35×–0.45×** | Stack `[u8; 64]` `format_date_into` + `zone_at()`, ASCII ISO fast parser, `DateTime` `QuickCall`s | `[~]` Verified and timed: **0.34–0.52×** C; target met by 3 of 4 operations (§8) |
+| **18** | `php-hash`: `hash()`, `hash_hmac()`, `hash_pbkdf2()`, `sha1()` (`php-hash`, `php-vm`) | `md5` **1.50×**, `hash` **1.26×** (60/req), `hmac` **1.23×** | **0.25×–0.45×** | Stack monomorphic hash/HMAC (0 `Box`), pre-hashed PBKDF2 pads, x86 SHA-1 NI, SSSE3 hex | `[~]` Verified and timed: **0.74–1.07×** C; target met by 0 of 4 operations (§8) |
+| **19** | `php-intl`: `Normalizer`, `grapheme_*`, `Collator`, `BreakIterator` (`php-intl`, `php-ext-intl`) | `normalizer_normalize` **6.00×** (1,018 MW), `Collator` **2.28×**, `BreakIter` **1.66×** | **0.25×–0.40×** (`Norm`) | Direct UTF-8 SWAR+BMP `Normalizer` (`rc == 1` steal, 0 UTF-16), zero-alloc `grapheme_*`, UTF-8 `Collator`, `DirectMcallFn` | `[~]` Verified and timed: **0.23–0.70×** C; target met by 1 of 2 operations (§8) |
+| **20** | `php-stdmisc` parsers: `parse_str()` & `get_browser()` (`php-stdmisc`, `php-ext-stdmisc`, `php-vm`) | `parse_str` **13.00×** (39/req), `get_browser` **2.5×–4.0×** | **0.25×–0.55×** | Direct `parse_str` (`memchr` + `ZStr::build`); pre-lowercased first-byte-indexed `browscap` | `[x]` Verified and timed: **0.50×** C; target met by 1 of 1 operations (§8) |
+| **21** | `php-spl` containers & methods (`php-spl`, `php-ext-spl`) | `SplFileInfo::__toString` **32×** (768 vs 24 ns); per-node `Rc<RefCell>` | **≤ 0.35×** (stack/queue) | Contiguous `VecDeque` fast mode for `SplDoublyLinkedList`/`SplStack`/`SplQueue` + missing `QuickRead`/`QuickCall`s | `[~]` Verified and timed: **1.36–1.82×** C; target met by 0 of 3 operations (§8) |
+| **22** | `php-lexer` + `php-ext-tokenizer` + `run_top_level` (`php-lexer`, `php-ext-tokenizer`, `php-vm`) | `eval` **7.42×** (+5.01 ms/req), uncached **1.35×** | **≤ 0.50×** (`token_get_all`) | Zero-alloc numeric/string literals, `memchr` scans, 1-copy `Rc<[u8]>`, single-pass `TOKEN_PARSE` & direct `PhpToken` slots | `[~]` Verified and timed: **0.88–5.02×** C; target met by 0 of 2 operations (§8) |
+| **23** | One-shot `php-zlib` (`gz*`) & `php-bz2` compressor (`php-zlib`, `php-ext-zlib`, `php-bz2`) | `gzdeflate` **4.00×**, `gzinflate` **1.20×**, `bzcompress` **1.11×–1.22×** | **0.45×–0.50×** (`gz*`) | Direct-to-`ZStr` output, drop input copy, pooled `DeflateState`, AVX2/SSE2 `longest_match` & `main_gt_u` | `[~]` Verified and timed: **0.96–1.29×** C; target met by 0 of 2 operations (§8) |
+| **24** | DB row fetching (`php-mysqlnd`, `php-ext-mysqli`, `php-pdo`, `php-sqlite`) | `mysqli_fetch_object` **4.38×** (77/req), `fetch_array` **2.64×**, `query` **1.36×** | **0.45×–0.55×** | Pre-hashed row `HashTable` templates, zero-`Vec` cell decode, O(1) `stdClass.dynamic` attach | `[~]` Verified and timed: **0.94–1.01×** C; target met by 0 of 3 operations (§8) |
+| **25** | Streams lifecycle & filesystem `stat`/`realpath` (`php-streams`, `php-ext-streams`, `php-runtime`, `php-ext-opcache`, `php-vm`) | `realpath` **3.43×** (54/req), `file_get_contents` **2.65×**, stream loop **2.58×**, `is_file` **2.12×**, `file_exists` **1.78×** | **0.45×–0.85×** | 8 KiB `readbuf` pool, direct `StreamCell` borrow, zero-copy `fgets`/`file`/`*csv`, frameless `realpath`/`stat` + request-epoch cache | `[~]` Verified and timed: **0.81–1.64×** C; target met by 1 of 4 operations (§8) |
+| **26** | VM array runtime core & opcache `pass1` (`php-runtime`, `php-vm`) | **~32M instr/req** WP (`free_array` 10.5M, `FeFetchR` 8.4M, `separate` 6.0M, `FetchDim` 5.0M) | **-3M–6M/req**; **~0.50×** nested dim | `ALL_UNCOUNTED_VALS` O(1) free, `separate_unwritten`, hole-free `FeFetchR`, `FETCH_CLASS_CONSTANT` fold & `FETCH_DIM_R2` fusion | `[~]` Verified and timed: **0.41–0.85×** C; target met by 1 of 4 operations (§8) |
+| **27** | XML / XSL / DOM / SimpleXML / XMLReader / SAX (`php-libxml`, `php-dom`, `php-simplexml`, `php-xmlreader`, `php-ext-xml`) | `xsl` **11.01×**, `xmlreader` **3.21×**, `xml_parse` **2.55×**, `dom_build` **2.37×**, `simplexml` **2.35×**, DOM methods **2.8×–8.3×** | **0.50×–1.15×** (**8×–12×** on XSL) | Precompiled XSLT (`inst->psvi`), lazy `XmlTextReader`, raw-ptr `SimpleXML`, DOM `fast_method` + `ZStrBuilder` save, borrowed SAX | `[~]` Verified and timed: **0.48–2.69×** C; target met by 3 of 9 operations (§8) |
 
 ### Detailed Notes for Candidates #8–#27
 
@@ -243,3 +243,98 @@ Measured on `master` `e4f9ff63f` with `cargo build --profile release-fast -p php
 - **`php-session`**: Single-buffer direct `session_encode` + `direct.rs`-backed zero-`PhpRef` `session_decode` (`crates/php-session/src/{serializer.rs:151-475,state.rs:454-620}`, **0.45×–0.55× C**).
 - **Remaining Candidate 1B (`php-vm` generic dispatch)**: Merge `zend_icall_direct_ex`/`zend_icall_run`, inline `f.quick_call` out of `zend_do_fcall_method_general`, combine `call_dirty` bit (`crates/php-vm/src/{call.rs:1796-1955,zend_execute.rs:9608-10060}`, **-35%–55%** generic call overhead).
 - **Server framing & opcache cold/hydration**: Zero-copy `Msg::Head`/`Bytes` POST bodies (`php-server`/`php-cli-server`/FastCGI), direct `OpBlock::new_uninit` + SHM string cache (`bytecode_cache`), borrowed `ct_constants()`/`zend_internal_lookup()` views (**-208 KiB** cold startup, **2×–5×** framing/hydration).
+
+---
+
+## 8. Measured Results of Candidates #8–#27 (31 Dec 2026)
+
+Measured on `8f39cc7a7`, one `cargo build --release`, against `/usr/bin/php8.5`, on core 8 with other work on the machine (load about 6), opcache off. `python3 perf/bench/zero_copy.py` runs the operations; the last two columns are two separate runs of it, the times are the first run's.
+
+- **70 operations, geometric mean 0.72×**: 47 faster than C, 18 at 0.50× or less.
+- **20 of 70 operations meet their candidate's target** (the upper end of the target column in §7). A candidate is `[x]` only if all of its operations do.
+- **More than 1.10× C, so the next places to work on:** eval 5.02× (#22), mb_check_encoding 3.71× (#13), DOM build 2.69× (#27), DOM walk 2.65× (#27), XMLReader 2.60× (#27), DOM load 2.21× (#27), SimpleXML read 1.94× (#27), SplStack push pop 1.82× (#21), xml_parse 1.81× (#27), SplQueue 1.73× (#21), fopen fgets loop 1.64× (#25), array_merge 1.63× (#16), sprintf %05.2f 1.46× (#11), SplFileInfo string 1.36× (#21), mb_strtolower utf8 1.31× (#13), gzinflate 1.29× (#23), ob_start echo get_clean 1.12× (#14).
+
+| # | Operation | C (ns) | Ours (ns) | Ours / C, run 1 | run 2 |
+|---:|---|---:|---:|---:|---:|
+| 8 | in_array string | 600 | 145 | 0.24× | 0.25× |
+| 8 | in_array int loose | 161 | 97 | 0.60× | 0.60× |
+| 8 | array_search string | 610 | 224 | 0.37× | 0.38× |
+| 9 | json_encode rows | 16,521 | 15,347 | 0.93× | 0.91× |
+| 9 | json_encode text | 2,416 | 213 | 0.09× | 0.09× |
+| 10 | htmlspecialchars markup | 7,053 | 2,426 | 0.34× | 0.33× |
+| 10 | htmlspecialchars plain | 9,179 | 141 | 0.02× | 0.01× |
+| 10 | html_entity_decode | 4,625 | 3,573 | 0.77× | 0.77× |
+| 11 | sprintf %s %d | 70 | 61 | 0.87× | 0.86× |
+| 11 | sprintf %05.2f | 402 | 601 | 1.49× | 1.42× |
+| 11 | number_format | 279 | 126 | 0.45× | 0.43× |
+| 11 | interpolation | 60 | 51 | 0.84× | 0.82× |
+| 12 | serialize rows | 14,247 | 11,328 | 0.80× | 0.78× |
+| 12 | unserialize rows | 19,975 | 14,826 | 0.74× | 0.76× |
+| 13 | mb_check_encoding | 271 | 1,005 | 3.71× | 3.70× |
+| 13 | mb_strtolower ascii | 6,031 | 179 | 0.03× | 0.03× |
+| 13 | mb_strtolower utf8 | 4,374 | 5,745 | 1.31× | 1.30× |
+| 13 | mb_substr | 370 | 215 | 0.58× | 0.59× |
+| 13 | mb_strlen | 987 | 47 | 0.05× | 0.05× |
+| 14 | ob_start echo get_clean | 218 | 252 | 1.16× | 1.08× |
+| 15 | str_replace | 421 | 467 | 1.11× | 1.07× |
+| 15 | str_replace array | 1,096 | 1,125 | 1.03× | 1.02× |
+| 15 | strtr pairs | 3,328 | 3,507 | 1.05× | 1.08× |
+| 15 | strcspn | 655 | 134 | 0.21× | 0.20× |
+| 15 | wordwrap | 3,199 | 2,577 | 0.81× | 0.86× |
+| 15 | parse_url | 278 | 246 | 0.88× | 0.92× |
+| 15 | strip_tags | 1,869 | 764 | 0.41× | 0.41× |
+| 16 | array_filter | 1,678 | 1,144 | 0.68× | 0.67× |
+| 16 | array_unique strings | 3,219 | 2,914 | 0.91× | 0.89× |
+| 16 | array_merge | 1,362 | 2,221 | 1.63× | 1.63× |
+| 16 | array_count_values | 2,797 | 1,749 | 0.63× | 0.62× |
+| 16 | sort strings | 24,677 | 8,608 | 0.35× | 0.34× |
+| 17 | date | 409 | 137 | 0.33× | 0.34× |
+| 17 | DateTime format | 348 | 118 | 0.34× | 0.36× |
+| 17 | new DateTime iso | 715 | 375 | 0.52× | 0.52× |
+| 17 | createFromFormat | 771 | 313 | 0.41× | 0.43× |
+| 18 | hash sha256 | 6,084 | 6,011 | 0.99× | 0.92× |
+| 18 | hash_hmac sha1 short | 713 | 521 | 0.73× | 0.75× |
+| 18 | md5 short | 129 | 137 | 1.07× | 1.07× |
+| 18 | sha1 | 3,402 | 2,920 | 0.86× | 0.88× |
+| 19 | normalizer_normalize | 4,087 | 949 | 0.23× | 0.24× |
+| 19 | grapheme_strlen | 22,492 | 15,660 | 0.70× | 0.70× |
+| 20 | parse_str | 923 | 449 | 0.49× | 0.51× |
+| 21 | SplStack push pop | 89 | 167 | 1.88× | 1.77× |
+| 21 | SplQueue | 49 | 83 | 1.70× | 1.77× |
+| 21 | SplFileInfo string | 31 | 42 | 1.35× | 1.38× |
+| 22 | token_get_all | 244,830 | 209,396 | 0.86× | 0.90× |
+| 22 | eval | 1,914 | 9,658 | 5.05× | 4.99× |
+| 23 | gzdeflate | 8,815 | 8,641 | 0.98× | 0.95× |
+| 23 | gzinflate | 2,805 | 3,648 | 1.30× | 1.27× |
+| 24 | mysqli fetch_assoc | 164,435 | 160,472 | 0.98× | 1.04× |
+| 24 | mysqli fetch_object | 174,748 | 187,203 | 1.07× | 0.92× |
+| 24 | mysqli fetch_all | 152,140 | 151,096 | 0.99× | 0.88× |
+| 25 | is_file file_exists | 1,149 | 1,226 | 1.07× | 1.05× |
+| 25 | realpath | 163 | 152 | 0.93× | 0.91× |
+| 25 | file_get_contents | 3,375 | 2,762 | 0.82× | 0.81× |
+| 25 | fopen fgets loop | 11,013 | 18,380 | 1.67× | 1.61× |
+| 26 | foreach rows | 1,029 | 900 | 0.87× | 0.84× |
+| 26 | nested dim | 33 | 25 | 0.75× | 0.72× |
+| 26 | nested dim offset | 22 | 17 | 0.80× | 0.81× |
+| 26 | copy and write | 232 | 96 | 0.41× | 0.41× |
+| 27 | DOM load | 81,484 | 179,396 | 2.20× | 2.23× |
+| 27 | DOM save | 31,554 | 15,264 | 0.48× | 0.48× |
+| 27 | DOM build | 13,044 | 34,434 | 2.64× | 2.73× |
+| 27 | DOM walk | 11,255 | 29,979 | 2.66× | 2.64× |
+| 27 | DOMXPath query | 30,164 | 22,892 | 0.76× | 0.70× |
+| 27 | SimpleXML read | 26,261 | 51,033 | 1.94× | 1.94× |
+| 27 | XMLReader | 108,089 | 290,035 | 2.68× | 2.52× |
+| 27 | xml_parse | 109,302 | 197,392 | 1.81× | 1.81× |
+| 27 | XSLT | 103,193 | 70,661 | 0.68× | 0.68× |
+
+### Whole programs (`CORES=8 perf/bench/timing.py --no-build --apps`)
+
+| Workload | C | Ours | Ours / C |
+|---|---:|---:|---:|
+| `bench.php` | 0.344 s | 0.309 s | 0.90× |
+| `micro_bench.php` | 1.752 s | 1.480 s | 0.84× |
+| All benchmark inputs (criterion ≤ 1.10×: met) | 14.164 s | 12.189 s | **0.86×** |
+| WordPress + MediaWiki, first visit, JIT on in C | 2,542.5 ms | 2,487.4 ms | **0.98×** |
+| WordPress + MediaWiki, second visit, JIT on in C | 1,395.0 ms | 1,473.1 ms | **1.06×** |
+
+The app criterion (average ≤ 1.10×) is met at 1.017×, with every page answered as C answers it. Two pages carry much of that: C needs 240 ms for the first WordPress page and ours 76 ms, and MediaWiki's `load-startup` comes from our response cache on the second visit (0.5 ms against 128.6 ms). Without those two pages the totals are 1.04× on the first visit and 1.18× on the second.

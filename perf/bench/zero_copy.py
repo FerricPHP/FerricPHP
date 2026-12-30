@@ -14,7 +14,10 @@ import os
 import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EXTENSIONS = ("dom", "xml", "simplexml", "xmlreader", "xsl", "mbstring", "intl", "tokenizer")
+EXTENSIONS = (
+    "dom", "xml", "simplexml", "xmlreader", "xsl", "mbstring", "intl", "tokenizer",
+    "mysqlnd", "mysqli",
+)
 
 
 def run(php, ref, args):
