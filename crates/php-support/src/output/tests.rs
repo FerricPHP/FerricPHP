@@ -20,6 +20,8 @@ struct TestHost {
     fatal: bool,
     sapi_flushes: usize,
     headers_ok: Option<bool>,
+    /// The headers' callback ends in a fatal error.
+    headers_bail: bool,
     conflicts: Vec<(&'static str, &'static str)>,
     released: Vec<(usize, Vec<u8>)>,
 }
@@ -49,6 +51,7 @@ impl OutputHost for TestHost {
     }
 
     fn send_headers(&mut self) -> bool {
+        self.fatal |= std::mem::take(&mut self.headers_bail);
         self.headers_ok.unwrap_or(true)
     }
 
@@ -1127,6 +1130,34 @@ fn headers_failure_disables_output() {
     h.echo("lost");
     assert!(h.out.is_empty());
     assert_eq!(h.stack.status() & status::DISABLED, status::DISABLED);
+}
+
+/// A fatal error in the headers' callback leaves `php_output_op()`: what
+/// was to be written is lost, with every buffer at the request's end, and
+/// output works again for what runs after the bailout.
+#[test]
+fn a_bailout_of_the_headers_drops_the_output_that_sent_them() {
+    let mut h = TestHost {
+        headers_bail: true,
+        ..TestHost::default()
+    };
+    h.echo("lost");
+    assert_eq!(h.out, b"");
+    assert_eq!(h.stack.status() & (status::DISABLED | status::SENT), 0);
+    h.fatal = false;
+    h.echo("late");
+    assert_eq!(h.out, b"late");
+
+    let mut h = TestHost {
+        headers_bail: true,
+        ..TestHost::default()
+    };
+    h.ob_start();
+    h.echo("one");
+    h.ob_start();
+    h.echo("two");
+    end_all(&mut h);
+    assert_eq!(h.out, b"");
 }
 
 #[test]

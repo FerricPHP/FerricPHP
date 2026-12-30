@@ -192,3 +192,78 @@ fn a_wrapper_object_goes_with_an_operation_that_throws() {
          opendir: new1 opendir gone1 caught late caught it after\n"
     );
 }
+
+/// A header callback ending in `end`, a shutdown function that says whether
+/// the headers are out, then `script`; without what PHP reports.
+fn callback_ends(end: &str, script: &str) -> String {
+    run(&format!(
+        "<?php ini_set('display_errors', '0'); \
+         function note($what) {{ file_put_contents('php://stderr', \"[$what]\"); }} \
+         register_shutdown_function(function () {{ note(headers_sent() ? 'sent' : 'not sent'); echo 'late'; }}); \
+         header_register_callback(function () {{ note('headers'); {end}; }}); {script}"
+    ))
+}
+
+/// A fatal error in the header callback ends what sent the headers: its
+/// output is lost, no header is out, and what runs later can still write.
+#[test]
+fn a_fatal_error_of_the_header_callback_drops_the_output_that_sent_them() {
+    let fatal = "trigger_error('fatal', E_USER_ERROR)";
+    for script in [
+        "echo 'body'; note('goes on');",
+        "print 'body'; note('goes on');",
+        "ob_start(); echo 'body'; ob_end_flush(); note('goes on');",
+        "var_dump(1); note('goes on');",
+        "?>body<?php note('goes on');",
+    ] {
+        assert_eq!(
+            callback_ends(fatal, script),
+            "[headers][not sent]late",
+            "{script}"
+        );
+    }
+    // A memory limit unwinds the code instead: what sent the headers is
+    // written, then the script ends.
+    assert_eq!(
+        callback_ends(
+            "ini_set('memory_limit', '8M'); $a = []; while (true) $a[] = str_repeat('x', 100000)",
+            "echo 'body'; note('goes on');"
+        ),
+        "[headers]body[sent]late"
+    );
+    // The callback's own output did send them.
+    assert_eq!(
+        callback_ends(&format!("echo 'own '; {fatal}"), "echo 'body';"),
+        "[headers]own [sent]late"
+    );
+    // Buffers that are flushed when the request ends, all of them.
+    assert_eq!(
+        callback_ends(fatal, "ob_start(); echo 'one'; ob_start(); echo 'two';"),
+        "[not sent][headers]"
+    );
+}
+
+/// An exception is thrown where the output was made, which is out by then;
+/// where no code runs any more it is a fatal error.
+#[test]
+fn an_exception_of_the_header_callback_is_thrown_where_the_output_was_made() {
+    let throws = "throw new Exception('it')";
+    assert_eq!(
+        callback_ends(
+            throws,
+            "try { echo 'body'; note('goes on'); } catch (Exception $e) { note('caught'); }"
+        ),
+        "[headers]body[caught][sent]late"
+    );
+    assert_eq!(
+        callback_ends(throws, "ob_start(); echo 'one'; ob_start(); echo 'two';"),
+        "[not sent][headers]"
+    );
+    assert_eq!(
+        callback_ends(
+            throws,
+            "set_exception_handler(function () { note('handler'); }); ob_start(); echo 'one';"
+        ),
+        "[not sent][headers][handler]onelate"
+    );
+}

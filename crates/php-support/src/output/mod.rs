@@ -449,7 +449,8 @@ pub trait OutputHost {
     }
 
     /// `php_header()`: sends headers before the first output; returning
-    /// `false` disables output.
+    /// `false` disables output. A bailout of the headers' callback
+    /// ([`OutputHost::has_pending_fatal`]) drops that output only.
     fn send_headers(&mut self) -> bool {
         true
     }
@@ -1070,7 +1071,7 @@ fn output_op<H: OutputHost + ?Sized>(host: &mut H, op: i32, data: &[u8]) {
 #[inline]
 fn sapi_out<H: OutputHost + ?Sized>(host: &mut H, out: &[u8]) {
     output_header(host);
-    if host.output().flags & status::DISABLED == 0 {
+    if host.output().flags & status::DISABLED == 0 && !host.has_pending_fatal() {
         host.sapi_write(out);
         if host.output().flags & status::IMPLICITFLUSH != 0 {
             host.sapi_flush();
@@ -1302,7 +1303,11 @@ pub fn end_all<H: OutputHost + ?Sized>(host: &mut H) {
     if host.output().running.is_some() && host.has_pending_fatal() {
         return;
     }
-    while host.output().active.is_some() && stack_pop(host, POP_FORCE) {}
+    while host.output().active.is_some() && stack_pop(host, POP_FORCE) {
+        if host.has_pending_fatal() {
+            break;
+        }
+    }
 }
 
 /// `php_output_discard()`: discards and removes the active buffer.

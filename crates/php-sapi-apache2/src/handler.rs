@@ -63,24 +63,26 @@ pub fn child_init() {
 }
 
 /// Executes the registered header callback (`header_register_callback`) before
-/// implicit header sends if not already sent.
-pub fn execute_header_callback(vm: &mut php_vm::Vm) {
+/// implicit header sends if not already sent. Returns whether the headers
+/// are to be sent now: a bailout of it leaves them to the next output or to
+/// the end of the request, with the status of the fatal error.
+pub fn execute_header_callback(vm: &mut php_vm::Vm) -> bool {
+    let mut ran = true;
     if let Some(ctx) = crate::request::current() {
         if !ctx.headers_sent() {
             let cb = ctx.header_callback.borrow_mut().take();
             if let Some(cb) = cb {
-                if let Err(t) = vm.call_value(&cb, Vec::new()) {
-                    if vm.pending_throw.is_none() {
-                        vm.pending_throw = Some(t);
-                    }
-                }
+                ran = vm.run_header_callback(&cb);
                 drop(cb);
                 if ctx.headers_sent() {
                     ctx.resend_headers();
+                } else if !ran {
+                    crate::request::apply_fatal_status(vm);
                 }
             }
         }
     }
+    ran
 }
 
 /// A factory creating the request's backend on the request thread.
