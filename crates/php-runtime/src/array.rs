@@ -9596,7 +9596,7 @@ fn literal_size(size: usize) -> (u32, u32) {
 #[repr(C)]
 pub(crate) struct ArrBox {
     count: Cell<u32>,
-    /// `GC_INFO`: the root-buffer slot + 1 while buffered, else 0; the
+    /// `GC_INFO`: the root-buffer slot while buffered, else 0; the
     /// top bit says a [`WeakZArray`] watches the array ([`ZArray::watch`]).
     gc: Cell<u32>,
     table: HashTable,
@@ -10375,7 +10375,7 @@ impl ZArray {
         b.gc.get() & !WATCHED != 0
     }
 
-    /// `GC_INFO`: the array's root-buffer slot + 1, 0 while it is not
+    /// `GC_INFO`: the array's root-buffer slot, 0 while it is not
     /// buffered, [`GC_IMMUTABLE`](Self::GC_IMMUTABLE) for uncounted arrays.
     #[inline(always)]
     #[must_use]
@@ -11796,7 +11796,7 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
             }
             let mark = gc & !WATCHED;
             if mark != 0 {
-                crate::ref_roots::array_freed(b, mark);
+                crate::ref_roots::leave(mark);
             }
             (*b).gc.set(0);
         }
@@ -12045,7 +12045,7 @@ impl DeepRelease {
                 }
                 let mark = gc & !WATCHED;
                 if mark != 0 {
-                    crate::ref_roots::array_freed(b, mark);
+                    crate::ref_roots::leave(mark);
                 }
                 (*b).gc.set(0);
             }
