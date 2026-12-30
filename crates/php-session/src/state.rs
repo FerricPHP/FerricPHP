@@ -707,6 +707,9 @@ fn close_current(h: &mut dyn SessionHost) {
 }
 
 /// `php_rshutdown_session_globals()`.
+///
+/// The release of `$_SESSION` is in no `zend_try`: a fatal error it raises (a
+/// user stream's `stream_close()`) ends the caller too, and stays pending.
 pub(crate) fn rshutdown_globals(h: &mut dyn SessionHost) {
     if h.session().http_session_vars.take().is_some() {
         destruct_released(h);

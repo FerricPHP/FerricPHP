@@ -223,6 +223,7 @@ mod php_cli_tests {
     mod session_handler_errors;
     mod session_regenerate_throw;
     mod session_shutdown_errors;
+    mod session_shutdown_bailout;
     mod short_circuit_conditions;
     mod short_merges;
     mod single_file_app;
