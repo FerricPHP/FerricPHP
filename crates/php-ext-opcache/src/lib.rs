@@ -26,6 +26,7 @@ use php_vm::bytecode_cache::body::{Bodies, Place};
 use php_vm::compiler::CompiledUnit;
 use php_vm::ext::{Args, Extension, InfoItem, ModuleBuilder, Throw, VmResult};
 use php_vm::include::{CompileOutcome, QuickInclude};
+use php_vm::zend_opcode::Blocks;
 use php_vm::Vm;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -461,9 +462,8 @@ impl Extension for Opcache {
         if SHM.get().is_none() {
             match Shm::startup(&cfg, now_secs()) {
                 Ok(shm) => {
-                    let _ = SHM.set(shm);
+                    set_segment(shm, get_long("opcache.protect_memory", 0) != 0);
                     ACCEL_STARTUP_OK.store(true, Ordering::Release);
-                    share_preload();
                 }
                 Err(e) => {
                     accel_log(
@@ -806,6 +806,31 @@ fn init_shm_interned_strings(shm: &Shm) {
     }
     shm.save_interned_strings_state();
     php_runtime::string::set_shm_intern_hook(Some(shm_intern_hook));
+    // (A thread's strings go when it ends; the main one ends with the process.)
+    #[cfg(target_os = "linux")]
+    // SAFETY: both only ask.
+    if unsafe { libc::gettid() == libc::getpid() } {
+        let _ = STARTUP_STRINGS.set(php_runtime::string::permanent_string_addresses());
+    }
+}
+
+/// Where the permanent strings of the main thread are that were there when the
+/// segment was made: every process that has the segment was forked after that,
+/// or is this one.
+static STARTUP_STRINGS: OnceLock<Vec<usize>> = OnceLock::new();
+
+/// Makes `shm` the segment of this process and of those it forks.
+fn set_segment(shm: Shm, protect: bool) {
+    if protect {
+        shm.protect();
+    }
+    let _ = SHM.set(shm);
+    share_preload();
+    php_vm::bytecode_cache::body::set_forked_hook(|pid| {
+        if let Some(shm) = SHM.get().filter(|_| counted()) {
+            shm.forked(pid);
+        }
+    });
 }
 
 /// Lets what one process or thread preloads be read by others from the
@@ -861,8 +886,7 @@ fn init_startup_shm(vm: &Vm) {
     match Shm::startup(&cfg, now_secs()) {
         Ok(shm) => {
             init_shm_interned_strings(&shm);
-            let _ = SHM.set(shm);
-            share_preload();
+            set_segment(shm, vm.ini_bool("opcache.protect_memory"));
             ACCEL_STARTUP_OK.store(true, Ordering::Release);
         }
         Err(e) => {
@@ -3007,6 +3031,18 @@ fn place_of(image: &[u8]) -> Option<Place> {
         image: std::ptr::NonNull::from(image),
         generation: SHM.get()?.last_restart_time(),
         is_current: segment_is_of,
+        blocks: Some(Blocks {
+            find: |key| SHM.get()?.find_block(key),
+            share: |generation, key, len, write| {
+                SHM.get()?.share_block(generation, key, len, write)
+            },
+            same: |at| {
+                SHM.get().is_some_and(|shm| shm.contains(at))
+                    || STARTUP_STRINGS
+                        .get()
+                        .is_some_and(|s| s.binary_search(&at).is_ok())
+            },
+        }),
     })
 }
 

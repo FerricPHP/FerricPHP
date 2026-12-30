@@ -177,7 +177,7 @@ impl OpArray {
 pub const CODE_SCOPE_OPEN: usize = usize::MAX;
 
 /// `zend_add_trait_method`'s copy of trait method `base` for the class
-/// `scope_lc` names, whose function `owner` is: the same ops (copied), the
+/// `scope_lc` names, whose function `owner` is: the same ops, the
 /// class its scope, its name the copy's (an alias's), its static variables
 /// `owner`'s, its run-time cache its own.
 pub(crate) fn trait_method_op_array(
@@ -189,7 +189,7 @@ pub(crate) fn trait_method_op_array(
     let function_name = unsafe { (*owner).name.clone() };
     Box::new(OpArray {
         ty: base.ty,
-        block: base.block.duplicate(),
+        block: base.block.for_trait_copy(),
         vars: base.vars.clone(),
         last_var: base.last_var,
         t: base.t,
@@ -206,7 +206,6 @@ pub(crate) fn trait_method_op_array(
         scope_lc: Some(scope_lc.to_vec()),
         arg_info: base.arg_info.clone(),
         has_type_hints: base.has_type_hints,
-        // (The ops are copied with their handlers.)
         return_type: base.return_type.clone(),
         scope_ptr: std::cell::Cell::new(0),
         closure_data: ptr::null(),

@@ -263,7 +263,7 @@ fn pcntl_fork(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if matches!(forked, Ok(0)) {
         images.adopt();
     } else {
-        images.discard();
+        images.discard(forked.as_ref().ok().copied());
     }
     match forked {
         Ok(0) => {

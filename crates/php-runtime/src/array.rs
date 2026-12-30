@@ -1721,6 +1721,18 @@ impl HashTable {
         }
     }
 
+    /// This table's block, if it has one and is not keyed, and its size.
+    fn block(&self) -> (*const u8, usize) {
+        debug_assert!(self.cap != 0 && self.flags & KEYED == 0);
+        let (before, layout) = if self.is_packed() {
+            (8, packed_layout(self.cap))
+        } else {
+            let cap = self.mask.wrapping_neg();
+            (cap as usize * 4, hash_layout(cap))
+        };
+        (self.data.as_ptr().wrapping_sub(before), layout.size())
+    }
+
     /// Frees this table's block, whatever it is, without dropping elements.
     unsafe fn free_block(&mut self) {
         if self.cap == 0 {
@@ -9962,6 +9974,101 @@ impl ZArray {
         Some(ZArray(tagged))
     }
 
+    /// The bytes [`share_into`](Self::share_into) writes for this array.
+    /// `None` when other processes could not read it there: it is not a
+    /// [persistent one](Self::to_immutable_persistent), or a string of it is
+    /// at an address where `same` does not promise them the same string.
+    #[must_use]
+    pub fn shared_size(&self, same: &dyn Fn(usize) -> bool) -> Option<usize> {
+        if self.is_empty_handle() {
+            return Some(0);
+        }
+        let t = self.table();
+        // (The chains of a keyed table are this process's own.)
+        if !self.is_immutable() || t.cap == 0 || t.flags & KEYED != 0 {
+            return None;
+        }
+        let mut size = size_of::<ArrBox>() + t.block().1.next_multiple_of(8);
+        for (k, v) in t.iter() {
+            if let KeyRef::Str(s) = k.kind() {
+                if !s.is_same_at(same) {
+                    return None;
+                }
+            }
+            size += match v.kind() {
+                Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) => 0,
+                Kind::Str(s) if s.is_same_at(same) => 0,
+                Kind::Array(a) => a.shared_size(same)?,
+                _ => return None,
+            };
+        }
+        Some(size)
+    }
+
+    /// Writes this array with those in it to `*to`, 8-byte aligned, and moves
+    /// `*to` behind it: an immutable array like this one.
+    ///
+    /// # Safety
+    /// [`shared_size`](Self::shared_size) bytes can be written at `*to`; the
+    /// result is not used once they are written again.
+    #[must_use]
+    pub unsafe fn share_into(&self, to: &mut *mut u8) -> ZArray {
+        if self.is_empty_handle() {
+            return ZArray::new();
+        }
+        let t = self.table();
+        let (block, size) = t.block();
+        // SAFETY: the contract: there is room for the array's head, its
+        // table's block and the same of each array in it. The copies hold
+        // nothing that is counted.
+        unsafe {
+            let head = to.cast::<ArrBox>();
+            let copy = to.add(size_of::<ArrBox>());
+            *to = copy.add(size.next_multiple_of(8));
+            ptr::copy_nonoverlapping(ptr::from_ref(t), &raw mut (*head).table, 1);
+            (&raw mut (*head).count).write(Cell::new(2));
+            (&raw mut (*head).gc).write(Cell::new(0));
+            ptr::copy_nonoverlapping(block, copy, size);
+            let data = copy.add(t.data.as_ptr().offset_from_unsigned(block));
+            (&raw mut (*head).table.data).write(NonNull::new_unchecked(data));
+            let stride = if t.is_packed() {
+                size_of::<Value>()
+            } else {
+                size_of::<Bucket>()
+            };
+            for i in 0..t.used as usize {
+                let v = data.add(i * stride).cast::<Value>();
+                if let Kind::Array(a) = (*v).kind() {
+                    let shared = a.share_into(to);
+                    (*v).set_shared_array(shared);
+                }
+            }
+            ZArray(NonNull::new_unchecked(head).map_addr(|a| a | IMMUTABLE_TAG))
+        }
+    }
+
+    /// Frees an array [`to_immutable_persistent`](Self::to_immutable_persistent)
+    /// made, with those in it, which nothing counts.
+    ///
+    /// # Safety
+    /// This is the only handle to it, each array in it is in no other, and
+    /// nothing has searched it ([`clear_in_array_side_index`]).
+    pub unsafe fn free_immutable(self) {
+        if !self.is_immutable() {
+            return;
+        }
+        for (_, v) in self.table().iter() {
+            if let Kind::Array(a) = v.kind() {
+                // SAFETY: the contract; the handle in the table is not used
+                // again, and dropping it does nothing.
+                unsafe { ptr::read(a).free_immutable() };
+            }
+        }
+        let head = self.0.as_ptr().map_addr(|a| a & !IMMUTABLE_TAG);
+        // SAFETY: the box it was made in, given up by the only handle.
+        drop(unsafe { Box::from_raw(head) });
+    }
+
     fn persist_value(v: &Value, depth: u32) -> Option<Value> {
         match v.kind() {
             Kind::Undef => Some(Value::UNDEF),
@@ -10820,11 +10927,13 @@ fn run_in_array_persistent(f: impl FnOnce()) {
 /// side-index cache and bumps the global epoch so all other threads invalidate
 /// stale cached slots on their next lookup.
 ///
-/// Every `ZArray::is_immutable()` array is currently allocated permanently via
-/// `Box::leak` in [`ZArray::to_immutable_persistent`], so `ArrBox` blocks are
-/// never freed mid-process. However, opcache SHM restarts (`opcache_reset`)
-/// may invalidate `F_INTERNED | F_STATIC` SHM string blocks or cached script
-/// images, so opcache reset paths should call this function.
+/// The index knows an immutable array by its address. Those
+/// [`ZArray::to_immutable_persistent`] makes stay for good, but for one
+/// nobody has searched yet ([`ZArray::free_immutable`]). The constant arrays
+/// of scripts in opcache's segment ([`ZArray::share_into`]) go with a restart
+/// (`opcache_reset`), and another one can lie at the same address after it, of
+/// the same length and with the same first and last element: so a thread calls
+/// this before it runs code again after a restart.
 pub fn clear_in_array_side_index() {
     SIDE_INDEX_EPOCH.fetch_add(1, Atomic::AcqRel);
     let cache_ptr = SIDE_INDEX_PTR.with(Cell::get);

@@ -1298,6 +1298,18 @@ impl Value {
         self.extra
     }
 
+    /// Puts `a` in the place of the array this value holds; neither is
+    /// counted. All else of the value stays.
+    ///
+    /// # Panics
+    /// When one of them is counted, or this value is no array (debug builds).
+    pub fn set_shared_array(&mut self, a: ZArray) {
+        debug_assert!(a.is_uncounted() && self.as_array().is_some_and(ZArray::is_uncounted));
+        // SAFETY: an array value's first word is its handle, and dropping an
+        // uncounted one does nothing.
+        unsafe { (&raw mut self.value).cast::<ZArray>().write(a) };
+    }
+
     /// `Z_EXTRA_P = e`.
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[cfg_attr(debug_assertions, inline)]

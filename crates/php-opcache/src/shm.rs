@@ -426,12 +426,37 @@ struct Globals {
     /// preload image (`ZCSG(preload_script)` survives a restart), or
     /// `payload_start` without one.
     payload_keep: AtomicU64,
+    /// The table of the shared blocks ([`Shm::share_block`]): where it is and
+    /// its places, 0 or [`BLOCK_SLOTS`]; how many are taken.
+    blocks: u64,
+    block_slots: u32,
+    num_blocks: AtomicU32,
+    /// The processes [`Shm::forked`] was told of, or 0.
+    children: [AtomicI32; 64],
     /// Counts the changes of what a key leads to ([`Shm::changes`]).
     changes: AtomicU64,
     /// Address and length of the preload image in the payload region, or
     /// address 0 while there is none. The address is set last.
     preload: AtomicUsize,
     preload_len: AtomicUsize,
+}
+
+/// Whether there is a process `pid` (0: none).
+fn process_is_there(pid: i32) -> bool {
+    // SAFETY: signal 0 is none; it only asks.
+    pid != 0 && (unsafe { libc::kill(pid, 0) } == 0 || last_errno() == libc::EPERM)
+}
+
+/// The places of the table of shared blocks: more than the functions a
+/// large application runs.
+const BLOCK_SLOTS: u32 = 1 << 16;
+
+/// A place of the table of shared blocks: what the block is for (0: free;
+/// set last) and its address.
+#[repr(C)]
+struct BlockSlot {
+    key: AtomicU64,
+    block: AtomicU64,
 }
 
 /// opcache's shared segment.
@@ -458,6 +483,9 @@ pub struct Shm {
     /// `accel_zts_next_warning`: when the next "Restart delayed" warning
     /// is due.
     next_warning: AtomicI64,
+    /// Whether the payload region is kept from being written
+    /// ([`Shm::protect`]).
+    protected: AtomicBool,
 }
 
 // SAFETY: the segment is shared memory meant to be used by every thread
@@ -650,6 +678,7 @@ impl Shm {
             readers: AtomicI32::new(0),
             readers_lock: Mutex::new(()),
             next_warning: AtomicI64::new(0),
+            protected: AtomicBool::new(false),
         };
         shm.init(config, now)?;
         Ok(shm)
@@ -701,6 +730,14 @@ impl Shm {
         if top > self.size {
             return Err(StartupError::Hash);
         }
+        let region = self.map_size - self.size;
+        let blocks = aligned(self.size);
+        let table_bytes = BLOCK_SLOTS as usize * std::mem::size_of::<BlockSlot>();
+        let (block_slots, payload_start) = if region >= 16 * table_bytes {
+            (BLOCK_SLOTS, blocks + table_bytes)
+        } else {
+            (0, self.size)
+        };
         // SAFETY: the segment is at least `top` bytes, freshly mapped
         // (zeroed) and not yet shared: nothing else reads it.
         unsafe {
@@ -738,10 +775,14 @@ impl Shm {
                 table: table as u64,
                 entries: entries as u64,
                 next_id: AtomicU64::new(1),
-                payload_top: AtomicU64::new(self.size as u64),
-                payload_start: self.size as u64,
+                payload_top: AtomicU64::new(payload_start as u64),
+                payload_start: payload_start as u64,
                 payload_end: self.map_size as u64,
-                payload_keep: AtomicU64::new(self.size as u64),
+                payload_keep: AtomicU64::new(payload_start as u64),
+                blocks: blocks as u64,
+                block_slots,
+                num_blocks: AtomicU32::new(0),
+                children: [const { AtomicI32::new(0) }; 64],
                 changes: AtomicU64::new(0),
                 preload: AtomicUsize::new(0),
                 preload_len: AtomicUsize::new(0),
@@ -1624,7 +1665,7 @@ impl Shm {
     /// [`Shm::set_payload`] of `parts`, one after the other.
     pub fn set_payload_parts(&self, script: &SharedScript, parts: &[&[u8]]) -> bool {
         let len = parts.iter().map(|p| p.len()).sum::<usize>();
-        let _lock = self.lock();
+        let lock = self.lock();
         if script.payload.load(Ordering::Acquire) != 0 {
             return true;
         }
@@ -1642,16 +1683,177 @@ impl Shm {
         // SAFETY: `top..end` is inside the payload region of the mapping,
         // handed out once under the lock.
         let dst = unsafe { self.base.add(top) };
-        let mut at = 0;
-        for p in parts {
-            // SAFETY: `dst` has room for `len` bytes, all parts' (see above).
-            unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), dst.add(at), p.len()) };
-            at += p.len();
-        }
+        self.write_payload(&lock, || {
+            let mut at = 0;
+            for p in parts {
+                // SAFETY: `dst` has room for `len` bytes, all parts' (see above).
+                unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), dst.add(at), p.len()) };
+                at += p.len();
+            }
+        });
         g.payload_top.store(end as u64, Ordering::Relaxed);
         script.payload_len.store(len, Ordering::Relaxed);
         script.payload.store(dst as usize, Ordering::Release);
         true
+    }
+
+    /// `opcache.protect_memory` (`zend_accel_shared_protect`): what the
+    /// scripts' images and the shared blocks lie on can only be read from now
+    /// on, but by who adds to it, under the lock.
+    pub fn protect(&self) {
+        let _lock = self.lock();
+        self.protected.store(true, Ordering::Relaxed);
+        self.set_payload_access(libc::PROT_READ);
+    }
+
+    /// Runs `f`, which writes to the payload region.
+    fn write_payload<R>(&self, _lock: &Locked<'_>, f: impl FnOnce() -> R) -> R {
+        let protected = self.protected.load(Ordering::Relaxed);
+        if protected {
+            self.set_payload_access(libc::PROT_READ | libc::PROT_WRITE);
+        }
+        let r = f();
+        if protected {
+            self.set_payload_access(libc::PROT_READ);
+        }
+        r
+    }
+
+    fn set_payload_access(&self, access: i32) {
+        const PAGE: usize = 4096;
+        let start = (self.g().payload_start as usize).next_multiple_of(PAGE);
+        if start < self.map_size {
+            // SAFETY: whole pages of the segment's own mapping, which hold
+            // nothing but payloads; they are written under the lock only
+            // (`write_payload`).
+            unsafe { libc::mprotect(self.base.add(start).cast(), self.map_size - start, access) };
+        }
+    }
+
+    /// The block some process made for `key` ([`share_block`](Self::share_block)).
+    pub fn find_block(&self, key: usize) -> Option<std::ptr::NonNull<u8>> {
+        for slot in self.block_places(key) {
+            // (Read once: a free place can become another key's meanwhile.)
+            match slot.key.load(Ordering::Acquire) {
+                0 => return None,
+                k if k == key as u64 => {
+                    let at = slot.block.load(Ordering::Relaxed) as usize;
+                    return std::ptr::NonNull::new(std::ptr::with_exposed_provenance_mut(at));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Memory for `len` bytes that all processes read from then on
+    /// (`zend_shared_alloc`), 16-byte aligned, written by `write` before
+    /// anyone finds it by `key`, an address in the segment; it lasts until
+    /// the next restart. The first block of a key stays: that is the one
+    /// returned. `None` when there is no room (a quarter of the region is
+    /// left to the scripts' images, without which each process compiles), or
+    /// when `key` is of before the last restart, whose time is no longer
+    /// `generation`.
+    pub fn share_block(
+        &self,
+        generation: i64,
+        key: usize,
+        len: usize,
+        write: &mut dyn FnMut(std::ptr::NonNull<u8>),
+    ) -> Option<std::ptr::NonNull<u8>> {
+        let lock = self.lock();
+        if self.last_restart_time() != generation {
+            return None;
+        }
+        if let Some(there) = self.find_block(key) {
+            return Some(there);
+        }
+        let slot = self
+            .block_places(key)
+            .find(|s| s.key.load(Ordering::Relaxed) == 0)?;
+        let g = self.g();
+        let top = (g.payload_top.load(Ordering::Relaxed) as usize).next_multiple_of(16);
+        let end = top.checked_add(aligned(len))?;
+        let spare = (g.payload_end - g.payload_start) as usize / 4;
+        if end.checked_add(spare)? > g.payload_end as usize {
+            return None;
+        }
+        // SAFETY: `top..end` is inside the payload region of the mapping,
+        // handed out once under the lock.
+        let block = std::ptr::NonNull::new(unsafe { self.base.add(top) })?;
+        self.write_payload(&lock, || write(block));
+        g.payload_top.store(end as u64, Ordering::Relaxed);
+        g.num_blocks.fetch_add(1, Ordering::Relaxed);
+        slot.block
+            .store(block.as_ptr().expose_provenance() as u64, Ordering::Relaxed);
+        slot.key.store(key as u64, Ordering::Release);
+        Some(block)
+    }
+
+    /// Debug builds: nothing may read what a restart gives up, so it is no
+    /// longer what it was.
+    #[cfg(debug_assertions)]
+    fn overwrite_payloads(&self, lock: &Locked<'_>) {
+        let g = self.g();
+        let from = g.payload_keep.load(Ordering::Relaxed) as usize;
+        let to = g.payload_top.load(Ordering::Relaxed) as usize;
+        self.write_payload(lock, || {
+            // SAFETY: a part of the payload region that no reader has, as the
+            // restart waited for them.
+            unsafe { self.base.add(from).write_bytes(0xa5, to - from) };
+        });
+    }
+
+    /// The process `pid` was forked in the middle of a request, by a reader of
+    /// the segment, which it is not itself: no restart waits for it. What it
+    /// runs lies in the payload region, so that [stays](Self::read_by_children).
+    pub fn forked(&self, pid: i32) {
+        let _lock = self.lock();
+        let children = &self.g().children;
+        let free = |c: &&AtomicI32| !process_is_there(c.load(Ordering::Relaxed));
+        // (No place: it takes its chance, as with php-src.)
+        if let Some(place) = children.iter().find(free) {
+            place.store(pid, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether a restart leaves the payloads where they are, and new ones
+    /// follow them: a process of [`forked`](Self::forked) is still there, and
+    /// they take up no more than half of the region.
+    fn read_by_children(&self) -> bool {
+        let g = self.g();
+        let used = g.payload_top.load(Ordering::Relaxed) - g.payload_start;
+        let mut children = g.children.iter().map(|c| c.load(Ordering::Relaxed));
+        used <= (g.payload_end - g.payload_start) / 2 && children.any(process_is_there)
+    }
+
+    /// The blocks shared since the last restart.
+    pub fn num_blocks(&self) -> u32 {
+        self.g().num_blocks.load(Ordering::Relaxed)
+    }
+
+    /// Whether `addr` lies in the segment.
+    pub fn contains(&self, addr: usize) -> bool {
+        addr.wrapping_sub(self.base.addr()) < self.map_size
+    }
+
+    fn block_slots(&self) -> &[BlockSlot] {
+        let g = self.g();
+        // SAFETY: `init` left `block_slots` zeroed places at `blocks`, only
+        // changed through atomics.
+        unsafe {
+            std::slice::from_raw_parts(
+                self.base.add(g.blocks as usize).cast::<BlockSlot>(),
+                g.block_slots as usize,
+            )
+        }
+    }
+
+    /// The places `key` may have, in the order they are tried.
+    fn block_places(&self, key: usize) -> impl Iterator<Item = &BlockSlot> {
+        let slots = self.block_slots();
+        let first = (key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 48;
+        (0..slots.len().min(64)).map(move |i| &slots[(first as usize + i) % slots.len()])
     }
 
     /// Stores the preload image (`ZCSG(preload_script)`): the serialized
@@ -1665,7 +1867,7 @@ impl Shm {
     /// entries are cleared, so it is dead), once, as the preload runs
     /// before the first request.
     pub fn set_preload(&self, bytes: &[u8]) -> bool {
-        let _lock = self.lock();
+        let lock = self.lock();
         let g = self.g();
         if g.preload.load(Ordering::Acquire) != 0 {
             return true;
@@ -1680,8 +1882,10 @@ impl Shm {
         // SAFETY: `top..end` is inside the payload region of the mapping,
         // handed out once under the lock.
         let dst = unsafe { self.base.add(top) };
-        // SAFETY: `dst` has room for `bytes.len()` bytes (see above).
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+        self.write_payload(&lock, || {
+            // SAFETY: `dst` has room for `bytes.len()` bytes (see above).
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+        });
         g.payload_top.store(end as u64, Ordering::Relaxed);
         g.payload_keep.store(end as u64, Ordering::Relaxed);
         g.preload_len.store(bytes.len(), Ordering::Relaxed);
@@ -2143,7 +2347,7 @@ impl Shm {
         if !g.restart_pending.load(Ordering::Acquire) {
             return Ok(None);
         }
-        let _lock = self.lock();
+        let lock = self.lock();
         // Checked again: another process may have cleaned the cache.
         if !g.restart_pending.load(Ordering::Acquire) {
             return Ok(None);
@@ -2170,8 +2374,17 @@ impl Shm {
         self.restore_interned_strings_state();
         g.charged.store(g.charged_at_startup, Ordering::Relaxed);
         g.top.store(g.top_at_startup, Ordering::Relaxed);
-        g.payload_top
-            .store(g.payload_keep.load(Ordering::Relaxed), Ordering::Relaxed);
+        if !self.read_by_children() {
+            #[cfg(debug_assertions)]
+            self.overwrite_payloads(&lock);
+            g.payload_top
+                .store(g.payload_keep.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        if g.num_blocks.swap(0, Ordering::Relaxed) != 0 {
+            for slot in self.block_slots() {
+                slot.key.store(0, Ordering::Relaxed);
+            }
+        }
         g.accelerator_enabled.store(
             g.cache_status_before_restart.load(Ordering::Relaxed),
             Ordering::Release,
@@ -2295,6 +2508,106 @@ mod tests {
 
     fn quiet() -> impl FnMut(LogEvent<'_>) {
         |_| {}
+    }
+
+    #[test]
+    fn what_a_forked_child_runs_stays_while_it_lives() {
+        let config = Config {
+            memory_consumption: 32 * 1024 * 1024,
+            interned_strings_buffer: 4,
+            max_accelerated_files: 200,
+            lockfile_path: "/tmp".to_owned(),
+        };
+        let Ok(shm) = Shm::startup(&config, 1000) else {
+            panic!("no segment")
+        };
+        let mut now = 1000;
+        let mut restart = || {
+            now += 1;
+            shm.schedule_restart(RestartReason::User, now, 0, &mut |_| {});
+            assert!(shm.restart_if_pending(now, now, 0, &mut |_| {}).is_ok());
+        };
+        let share = |len: usize| {
+            let block = shm.share_block(shm.last_restart_time(), 4096, len, &mut |p| {
+                // SAFETY: the block's own bytes.
+                unsafe { p.write_bytes(7, len) };
+            });
+            block.expect("room for a block")
+        };
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("a process");
+        let first = share(100);
+        shm.forked(i32::try_from(child.id()).expect("a pid"));
+        restart();
+        let second = share(100);
+        assert!(second > first);
+        // SAFETY: still the block of before.
+        assert_eq!(unsafe { first.add(99).read() }, 7);
+        // Not at the price of the region.
+        let region = shm.map_size - shm.size;
+        share_more(&shm, region / 2);
+        restart();
+        assert_eq!(share(100), first);
+        restart();
+        assert!(share(100) > first);
+        child.kill().and_then(|()| child.wait()).expect("its end");
+        restart();
+        assert_eq!(share(100), first);
+    }
+
+    /// A block of `len` bytes nothing is written to.
+    fn share_more(shm: &Shm, len: usize) {
+        let block = shm.share_block(shm.last_restart_time(), 8192, len, &mut |_| {});
+        assert!(block.is_some());
+    }
+
+    #[test]
+    fn a_shared_block_is_made_once_and_lasts_until_a_restart() {
+        let config = Config {
+            memory_consumption: 32 * 1024 * 1024,
+            interned_strings_buffer: 4,
+            max_accelerated_files: 200,
+            lockfile_path: "/tmp".to_owned(),
+        };
+        let Ok(shm) = Shm::startup(&config, 1000) else {
+            panic!("no segment")
+        };
+        let key = shm.base.addr() + 4096;
+        assert!(shm.find_block(key).is_none());
+        shm.protect();
+        let block = shm.share_block(0, key, 100, &mut |p| {
+            // SAFETY: 100 bytes from `p` on are this block's.
+            unsafe { p.write_bytes(7, 100) };
+        });
+        let block = block.expect("room for a block");
+        assert_eq!(block.addr().get() % 16, 0);
+        assert!(shm.contains(block.addr().get()));
+        assert_eq!(shm.find_block(key), Some(block));
+        // The first one stays.
+        let again = shm.share_block(0, key, 100, &mut |_| panic!("made twice"));
+        assert_eq!(again, Some(block));
+        // SAFETY: written above.
+        assert_eq!(unsafe { block.add(99).read() }, 7);
+        // A quarter of the region is for the images.
+        let region = shm.map_size - shm.size;
+        assert!(shm
+            .share_block(0, key + 1, region / 4 * 3, &mut |_| panic!("no room"))
+            .is_none());
+        assert_eq!(shm.num_blocks(), 1);
+        shm.schedule_restart(RestartReason::User, 1000, 0, &mut |_| {});
+        assert!(matches!(
+            shm.restart_if_pending(1001, 1001, 0, &mut |_| {}),
+            Ok(Some(RestartReason::User))
+        ));
+        assert!(shm.find_block(key).is_none());
+        assert_eq!(shm.num_blocks(), 0);
+        // One who still reads what the restart gave up shares nothing.
+        assert!(shm
+            .share_block(0, key, 100, &mut |_| panic!("of before"))
+            .is_none());
+        assert_eq!(shm.num_blocks(), 0);
     }
 
     /// The empty cache's figures for these settings: what

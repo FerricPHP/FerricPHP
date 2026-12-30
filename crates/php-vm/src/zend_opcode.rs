@@ -82,6 +82,19 @@ const fn aligned16(size: usize) -> usize {
     (size + 15) & !15
 }
 
+/// Memory that all processes which read a script cache's segment see, for what
+/// they make of its images ([`crate::bytecode_cache::body::Place`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Blocks {
+    /// What some process put there for a key, an address in the segment.
+    pub find: fn(usize) -> Option<NonNull<u8>>,
+    /// Gives a key of a generation of the segment so many bytes, 16-byte
+    /// aligned, once they are written, or those it has already.
+    pub share: fn(i64, usize, usize, &mut dyn FnMut(NonNull<u8>)) -> Option<NonNull<u8>>,
+    /// Whether the uncounted string at an address is there in all processes.
+    pub same: fn(usize) -> bool,
+}
+
 /// An op array's ops followed by its literals in one allocation
 /// (`op_array->opcodes`, `op_array->literals` after `pass_two`).
 #[derive(Debug)]
@@ -89,9 +102,16 @@ const fn aligned16(size: usize) -> usize {
 #[repr(C)]
 pub struct OpBlock {
     base: NonNull<u8>,
-    last: usize,
-    last_literal: usize,
+    last: u32,
+    last_literal: u32,
+    /// It lies in memory all processes read ([`share`](Self::share)).
+    shared: bool,
 }
+
+/// What lies before the ops of a shared block: the numbers of ops and
+/// literals, and which handlers the ops have
+/// ([`crate::observer::handler_forms`]).
+type SharedHead = [u32; 4];
 
 impl OpBlock {
     /// Byte offset of the pointer to the ops.
@@ -107,7 +127,9 @@ impl OpBlock {
     #[must_use]
     pub fn ops(&self) -> &[ZendOp] {
         // SAFETY: the block starts with `last` initialised ops.
-        unsafe { std::slice::from_raw_parts(self.base.as_ptr().cast::<ZendOp>(), self.last) }
+        unsafe {
+            std::slice::from_raw_parts(self.base.as_ptr().cast::<ZendOp>(), self.last as usize)
+        }
     }
 
     /// The literals (`op_array->literals`).
@@ -119,9 +141,9 @@ impl OpBlock {
             std::slice::from_raw_parts(
                 self.base
                     .as_ptr()
-                    .add(aligned16(size_of::<ZendOp>() * self.last))
+                    .add(aligned16(size_of::<ZendOp>() * self.last as usize))
                     .cast::<Value>(),
-                self.last_literal,
+                self.last_literal as usize,
             )
         }
     }
@@ -188,10 +210,109 @@ impl OpBlock {
             std::mem::ManuallyDrop::drop(&mut literals);
             OpBlock {
                 base,
-                last,
-                last_literal,
+                last: u32::try_from(last).expect("an op array's size"),
+                last_literal: u32::try_from(last_literal).expect("an op array's size"),
+                shared: false,
             }
         }
+    }
+
+    /// The block [`share`](Self::share) put at `at`; `None` when its ops
+    /// have other handlers than they would get here.
+    ///
+    /// # Safety
+    /// It is there, and stays as it is for as long as the result is used.
+    pub(crate) unsafe fn shared(at: NonNull<u8>) -> Option<OpBlock> {
+        // SAFETY: the head `share` wrote, and the ops after it.
+        unsafe {
+            let [last, last_literal, forms, _] = at.cast::<SharedHead>().read();
+            (forms == crate::observer::handler_forms()).then(|| OpBlock {
+                base: at.add(size_of::<SharedHead>()),
+                last,
+                last_literal,
+                shared: true,
+            })
+        }
+    }
+
+    /// Whether the block lies in memory all processes read.
+    #[must_use]
+    pub fn is_shared(&self) -> bool {
+        self.shared
+    }
+
+    /// This block where every process that reads the op array with the key
+    /// `key` of the segment's `generation` finds it (`zend_persist_op_array`
+    /// puts it there): nobody writes to its ops from here on. `None` when it
+    /// has a literal that is this process's own, or there is no room.
+    pub(crate) fn share(&self, generation: i64, key: usize, memory: Blocks) -> Option<OpBlock> {
+        let same: &dyn Fn(usize) -> bool = &memory.same;
+        let own = Self::layout(self.last as usize, self.last_literal as usize).size();
+        let mut size = size_of::<SharedHead>() + own;
+        for v in self.literals() {
+            size += match v.kind() {
+                Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) => 0,
+                Kind::Str(s) if s.is_same_at(same) => 0,
+                Kind::Array(a) => a.shared_size(same)?,
+                _ => return None,
+            };
+        }
+        let head: SharedHead = [
+            self.last,
+            self.last_literal,
+            crate::observer::handler_forms(),
+            0,
+        ];
+        let there = (memory.share)(generation, key, size, &mut |to| {
+            // SAFETY: `size` bytes, 16-byte aligned, no one else's yet: the
+            // head, the ops and literals, then the literals' arrays.
+            unsafe {
+                to.cast::<SharedHead>().write(head);
+                let base = to.add(size_of::<SharedHead>()).as_ptr();
+                ptr::copy_nonoverlapping(self.base.as_ptr(), base, own);
+                let mut arrays = base.add(own);
+                let literals = self.literals().as_ptr().addr() - self.base.addr().get();
+                #[allow(clippy::cast_ptr_alignment)] // 16-byte aligned after the ops
+                let literals = base.add(literals).cast::<Value>();
+                for i in 0..self.last_literal as usize {
+                    let v = literals.add(i);
+                    if let Kind::Array(a) = (*v).kind() {
+                        let shared = a.share_into(&mut arrays);
+                        (*v).set_shared_array(shared);
+                    }
+                }
+                debug_assert_eq!(arrays.addr(), to.addr().get() + size);
+            }
+        })?;
+        // SAFETY: just written, or by another process before.
+        unsafe { OpBlock::shared(there) }
+    }
+
+    /// Frees the block with the arrays of its literals, which nothing counts.
+    ///
+    /// # Safety
+    /// Nothing has the address of the block or of one of those arrays, which
+    /// [`from_parts`](Self::from_parts) made persistent for it.
+    pub(crate) unsafe fn free(self) {
+        php_memlimit::persistent(|| {
+            for v in self.literals() {
+                if let Kind::Array(a) = v.kind() {
+                    // SAFETY: the contract; the handle here is not used again,
+                    // and dropping it with the block does nothing.
+                    unsafe { ptr::read(a).free_immutable() };
+                }
+            }
+        });
+    }
+
+    /// The block for a copy of a trait's method (`zend_add_trait_method`):
+    /// a shared one itself, else [a copy](Self::duplicate).
+    #[must_use]
+    pub fn for_trait_copy(&self) -> OpBlock {
+        if self.shared {
+            return OpBlock { ..*self };
+        }
+        self.duplicate()
     }
 
     /// A copy of the block: the same ops (their handlers too), each
@@ -204,16 +325,19 @@ impl OpBlock {
 
 impl Drop for OpBlock {
     fn drop(&mut self) {
+        if self.shared {
+            return;
+        }
         // SAFETY: the literals are this block's own values, released once;
         // the block was allocated with this layout.
         unsafe {
             let lits = self.literals().as_ptr().cast_mut();
-            for i in 0..self.last_literal {
+            for i in 0..self.last_literal as usize {
                 ptr::drop_in_place(lits.add(i));
             }
             alloc::dealloc(
                 self.base.as_ptr(),
-                Self::layout(self.last, self.last_literal),
+                Self::layout(self.last as usize, self.last_literal as usize),
             );
         }
     }

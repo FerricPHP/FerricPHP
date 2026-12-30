@@ -1173,3 +1173,131 @@ fn a_fatal_error_of_the_header_callback_answers_500() {
         assert_eq!(got, body, "{q}");
     }
 }
+
+/// The ops and constant arrays of a script's functions lie once in the
+/// segment: what a worker needs of its own to run them is little,
+/// and nothing writes to them (`opcache.protect_memory`).
+#[test]
+fn functions_lie_once_in_the_segment() {
+    let ini = [&LATE_INI[..], &["opcache.protect_memory=1"]].concat();
+    let fpm = Fpm::start("opblocks", &ini);
+    let list: Vec<String> = (0..30_000).map(|i| (i * 7).to_string()).collect();
+    let lines: Vec<String> = (0..4_000).map(|i| format!("$x += {i};")).collect();
+    let main = fpm.write(
+        "main.php",
+        &format!(
+            "<?php function own() {{
+                $s = file_get_contents('/proc/self/smaps_rollup');
+                return (int) trim(substr($s, strpos($s, 'Private_Dirty:') + 14, 20));
+            }}
+            function numbers() {{ return [{}]; }}
+            function sum($x) {{ {} return $x; }}
+            class A {{ function f() {{ return ['a' => ['b' => [1, 2, 'text of it'], 3 => []]]; }} }}
+            own(); $before = own(); $a = numbers(); $n = sum(1); $more = own() - $before;
+            $last = $a[29999]; $o = (new A)->f(); $o['a']['b'][] = 4;
+            echo json_encode([$last, $n, $o, (new A)->f(), empty($_SERVER['QUERY_STRING']) ? 0 : $more]);",
+            list.join(","),
+            lines.join("\n")
+        ),
+    );
+    let reset = fpm.write("reset.php", "<?php echo json_encode(opcache_reset());");
+    let want = r#"[209993,7998001,{"a":{"b":[1,2,"text of it",4],"3":[]}},{"a":{"b":[1,2,"text of it"],"3":[]}},"#;
+    for restarted in [false, true] {
+        // (The first one compiles them, the second one puts them there.)
+        for _ in 0..2 {
+            assert_eq!(fpm.get(&main, &[]), format!("{want}0]"));
+            fpm.next_worker();
+        }
+        let got = fpm.get(&main, &[("QUERY_STRING", "own")]);
+        let more = got.strip_prefix(want).and_then(|n| n.strip_suffix(']'));
+        let more: i64 = more.and_then(|n| n.parse().ok()).expect(&got);
+        assert!(more < 350, "{more} KB of its own, restarted: {restarted}");
+        assert_eq!(fpm.get(&reset, &[]), "true");
+    }
+}
+
+/// After a restart another script's constant array lies where one was that
+/// `in_array()` was asked about, of the same length and with the same ends:
+/// what was found out about the first one is not said of it.
+#[test]
+fn arrays_at_the_address_of_another_after_a_restart() {
+    let fpm = Fpm::start("sidx", &LATE_INI);
+    let script = |n: i32| {
+        let numbers: Vec<String> = (0..20).map(|i| (100 + i * n).to_string()).collect();
+        let words: Vec<String> = (0..20).map(|i| format!("'w{:03}'", i * n)).collect();
+        let ends = |v: &[String], a: &str, b: &str| format!("{a}, {}, {b}", v.join(", "));
+        format!(
+            "<?php function numbers() {{ return [{}]; }}
+            function words() {{ return ['k' => [{}]]['k']; }}
+            if (empty($_SERVER['QUERY_STRING'])) exit('made');
+            $r = [];
+            for ($i = 0; $i < 4; $i++) {{
+                $r[$i] = [array_search(107, numbers(), true), array_search(109, numbers()),
+                    in_array(107, numbers(), true), in_array('w007', words(), true),
+                    array_search('w009', words())];
+            }}
+            echo json_encode(array_unique($r, SORT_REGULAR));",
+            ends(&numbers, "10", "99"),
+            ends(&words, "'a'", "'z'"),
+        )
+    };
+    let reset = fpm.write("reset.php", "<?php echo json_encode(opcache_reset());");
+    let scripts = [
+        (script(7), r#"[[2,false,true,true,false]]"#),
+        (script(9), r#"[[false,2,false,false,2]]"#),
+        (script(1), r#"[[8,10,true,true,10]]"#),
+    ];
+    for (i, (text, want)) in scripts.iter().cycle().take(9).enumerate() {
+        let main = fpm.write("main.php", text);
+        // (What a request compiles and does not call is read from the segment
+        // by those after it.)
+        assert_eq!(fpm.get(&main, &[]), "made");
+        for _ in 0..3 {
+            let got = fpm.get(&main, &[("QUERY_STRING", "ask")]);
+            assert_eq!(got, *want, "script {i}");
+        }
+        assert_eq!(fpm.get(&reset, &[]), "true");
+    }
+}
+
+/// Preloaded functions are there after a restart as before it, also those of a
+/// script the preloading had put into the segment.
+#[test]
+fn preloaded_functions_outlive_what_a_restart_gives_up() {
+    let src = std::env::temp_dir().join(format!("fpmw-prelib-src-{}", std::process::id()));
+    std::fs::create_dir_all(&src).unwrap();
+    let src = std::fs::canonicalize(src).unwrap();
+    // (Not declared when it is compiled, but when it is run.)
+    let lib = "<?php if (!function_exists('late')) {
+        function late($x) { $a = [10, 11, 12, 13, 14, 15, 16, 17, 18, 'k' => ['nested', [1.5, 'text of it']]];
+            return [array_search($x, $a, true), $a['k'][1][1], count($a)]; }
+        class Late { const L = ['one' => [1, 2, 3], 'two' => 'a constant']; function f() { return self::L + ['three' => [4]]; } } }";
+    std::fs::write(src.join("lib.php"), lib).unwrap();
+    std::fs::write(
+        src.join("preload.php"),
+        "<?php opcache_compile_file(__DIR__ . '/lib.php'); require_once __DIR__ . '/lib.php';",
+    )
+    .unwrap();
+    let preload = format!("opcache.preload={}", src.join("preload.php").display());
+    let ini = [&LATE_INI[..], &[&preload]].concat();
+    let fpm = Fpm::with_workers(2, "prelib", &ini);
+    let reset = fpm.write("reset.php", "<?php echo json_encode(opcache_reset());");
+    for round in 0..4 {
+        let main = fpm.write(
+            "main.php",
+            &format!(
+                "<?php function own() {{ return [{round}, 9, 8, 7, 6, 5, 4, 3, ['{round}' => 'other text']]; }}
+                echo json_encode([late(13), late(15), (new Late)->f(), in_array({round}, own(), true)]);"
+            ),
+        );
+        for _ in 0..8 {
+            assert_eq!(
+                fpm.get(&main, &[]),
+                r#"[[3,"text of it",10],[5,"text of it",10],{"one":[1,2,3],"two":"a constant","three":[4]},true]"#,
+                "round {round}"
+            );
+        }
+        assert_eq!(fpm.get(&reset, &[]), "true");
+    }
+    let _ = std::fs::remove_dir_all(src);
+}
