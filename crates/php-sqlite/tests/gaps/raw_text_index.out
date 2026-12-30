@@ -1,0 +1,17 @@
+delete, by_a: 720 in order d151a77908ea5ce199ef6058d8e452a1
+delete, by_b: 720 in order 02c6166125c890b4bbc56d9dbb0f8aeb
+wal, by_a: 720 in order d151a77908ea5ce199ef6058d8e452a1
+wal, by_b: 720 in order 02c6166125c890b4bbc56d9dbb0f8aeb
+420 of 720
+5a6f6531313880 fffe39395a6fc3ab
+5a6f65 5a6fc3ab 5a6feb 61e9 61e9e8 7a 80 c38472676572 c472676572 efbfbf f09f9880 fffe UNIQUE constraint failed: t.a
+vacuum, by_a: 720 in order d151a77908ea5ce199ef6058d8e452a1
+vacuum, by_b: 720 in order 02c6166125c890b4bbc56d9dbb0f8aeb
+into, by_a: 720 in order d151a77908ea5ce199ef6058d8e452a1
+into, by_b: 720 in order 02c6166125c890b4bbc56d9dbb0f8aeb
+attached, by_a: 300 in order 517e1253e9c348510b77b3173ae2dc37
+attached, by_b: 300 in order ae5aecf4d89ebe529a4a0833cff84b1c
+of memory, by_a: 300 in order 517e1253e9c348510b77b3173ae2dc37
+of memory, by_b: 300 in order ae5aecf4d89ebe529a4a0833cff84b1c
+memory into, by_a: 20 in order afefc959d200f8d6cd05b0f343f8144b
+memory into, by_b: 20 in order b92fee0ab70c48d6cb1ebc0f3d2e59d6

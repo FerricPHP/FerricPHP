@@ -1,0 +1,62 @@
+-- CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, b TEXT UNIQUE); CREATE INDEX i ON t(a, b)
+SELECT id FROM t ORDER BY b LIMIT 5 => 1, 80, 159, 238, 317
+SELECT id FROM t ORDER BY +b DESC LIMIT 5 => 322, 243, 164, 85, 6
+SELECT hex(min(+b)), hex(max(b)) FROM t => 3030303020636166E920E9E9E9E9 3033393920636166E920E9E9E9E9
+SELECT typeof(a), typeof(b), length(b), count(*) FROM t GROUP BY 1, 2, 3 => text text 14 400
+SELECT id FROM t WHERE b = CAST(X'3031353920636166e920e9e9e9e9' AS TEXT) => 162
+SELECT a.id, b.id FROM t a JOIN t b ON a.a = b.a WHERE a.id = 5 ORDER BY 2 LIMIT 4 => 5 2, 5 3, 5 4, 5 5
+SELECT count(DISTINCT a) FROM t => 9
+SELECT count(*) FROM t WHERE b LIKE '01%' => 100
+SELECT id FROM t ORDER BY b LIMIT 5 => 1, 80, 159, 238, 317
+the file is as it was
+SELECT id FROM t ORDER BY b LIMIT 5 => 1, 80, 159, 238, 317
+SELECT id FROM t ORDER BY +b DESC LIMIT 5 => 322, 243, 164, 85, 6
+SELECT hex(min(+b)), hex(max(b)) FROM t => 3030303020636166E920E9E9E9E9 3033393920636166E920E9E9E9E9
+SELECT typeof(a), typeof(b), length(b), count(*) FROM t GROUP BY 1, 2, 3 => text text 14 400
+SELECT id FROM t WHERE b = CAST(X'3031353920636166e920e9e9e9e9' AS TEXT) => 162
+SELECT a.id, b.id FROM t a JOIN t b ON a.a = b.a WHERE a.id = 5 ORDER BY 2 LIMIT 4 => 5 2, 5 3, 5 4, 5 5
+SELECT count(DISTINCT a) FROM t => 9
+SELECT count(*) FROM t WHERE b LIKE '01%' => 100
+SELECT id FROM t ORDER BY b LIMIT 5 => 1, 80, 159, 238, 317
+the file is as it was
+SELECT count(*), sum(b LIKE '%x') FROM t => 320 80
+SELECT count(*), sum(b LIKE '%x') FROM t => 400 0
+the file is as it was
+bool(true)
+bool(true)
+int(1)
+SELECT count(*), sum(id) FROM t => 333 66733
+SELECT id, hex(b) FROM t WHERE b >= 'new' ORDER BY b => 7 6E657720FC
+SELECT count(*) FROM log => 1
+PRAGMA integrity_check => ok
+-- CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, b TEXT); CREATE INDEX i ON t(b) WHERE id > 9
+SELECT id FROM t ORDER BY b LIMIT 5 => 1, 80, 159, 238, 317
+SELECT id FROM t ORDER BY +b DESC LIMIT 5 => 322, 243, 164, 85, 6
+SELECT hex(min(+b)), hex(max(b)) FROM t => 3030303020636166E920E9E9E9E9 3033393920636166E920E9E9E9E9
+SELECT typeof(a), typeof(b), length(b), count(*) FROM t GROUP BY 1, 2, 3 => text text 14 400
+SELECT id FROM t WHERE b = CAST(X'3031353920636166e920e9e9e9e9' AS TEXT) => 162
+SELECT a.id, b.id FROM t a JOIN t b ON a.a = b.a WHERE a.id = 5 ORDER BY 2 LIMIT 4 => 5 2, 5 3, 5 4, 5 5
+SELECT count(DISTINCT a) FROM t => 9
+SELECT count(*) FROM t WHERE b LIKE '01%' => 100
+SELECT id FROM t ORDER BY b LIMIT 5 => 1, 80, 159, 238, 317
+the file is as it was
+SELECT id FROM t ORDER BY b LIMIT 5 => 1, 80, 159, 238, 317
+SELECT id FROM t ORDER BY +b DESC LIMIT 5 => 322, 243, 164, 85, 6
+SELECT hex(min(+b)), hex(max(b)) FROM t => 3030303020636166E920E9E9E9E9 3033393920636166E920E9E9E9E9
+SELECT typeof(a), typeof(b), length(b), count(*) FROM t GROUP BY 1, 2, 3 => text text 14 400
+SELECT id FROM t WHERE b = CAST(X'3031353920636166e920e9e9e9e9' AS TEXT) => 162
+SELECT a.id, b.id FROM t a JOIN t b ON a.a = b.a WHERE a.id = 5 ORDER BY 2 LIMIT 4 => 5 2, 5 3, 5 4, 5 5
+SELECT count(DISTINCT a) FROM t => 9
+SELECT count(*) FROM t WHERE b LIKE '01%' => 100
+SELECT id FROM t ORDER BY b LIMIT 5 => 1, 80, 159, 238, 317
+the file is as it was
+SELECT count(*), sum(b LIKE '%x') FROM t => 320 80
+SELECT count(*), sum(b LIKE '%x') FROM t => 400 0
+the file is as it was
+bool(true)
+bool(true)
+int(1)
+SELECT count(*), sum(id) FROM t => 333 66733
+SELECT id, hex(b) FROM t WHERE b >= 'new' ORDER BY b => 7 6E657720FC
+SELECT count(*) FROM log => 1
+PRAGMA integrity_check => ok

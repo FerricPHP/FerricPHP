@@ -49,6 +49,22 @@ gaps! {
     bytes_are_text,
     text_written_by_sqlite,
     raw_text_neighbours,
+    // Before the engine wrote the bytes of a text itself (master 9d009edaf) these
+    // failed, all but raw_text_long. Written by us, in pages of 4,096 bytes: from
+    // 250 bytes that are no characters on in an index, and from 1,015 on in a table,
+    // the file had four bytes for each one, in both journal modes, after UPDATE,
+    // DELETE and VACUUM. Written by SQLite: pages it had filled, and texts in
+    // overflow pages, were "Corrupt database: TEXT value contains invalid UTF-8", or
+    // their rows missing from an index. By us alone: the order of such texts beside
+    // characters of three and four bytes, and substr(), instr(), replace(), trim(),
+    // length(), unicode(), ||, LIKE and GLOB of them.
+    raw_text_borders,
+    raw_text_functions,
+    raw_text_own_functions,
+    raw_text_long,
+    raw_text_full_pages,
+    raw_text_index,
+    raw_text_writes,
     recursive_triggers,
     instead_of,
     instead_of_authorizer,

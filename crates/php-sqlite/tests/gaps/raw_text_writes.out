@@ -1,0 +1,694 @@
+plain, update =: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, update = cast: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, update = other side: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, update = row: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, update ==, other column: 0; ok
+plain, update <>: 19; ok; without t 1, t 2, t 3, t 4, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 19 rows 8ba4d1c20361474df1f087616054b73e
+plain, update IS: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, update IS NOT: 19; ok; without t 1, t 2, t 3, t 4, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 19 rows 8ba4d1c20361474df1f087616054b73e
+plain, update IN: 2; ok; without t 5, t 7
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+plain, update NOT IN: 18; ok; without t 1, t 2, t 3, t 4, t 6, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 18 rows 25a69840e876abb26cd11d720db1b777
+plain, update BETWEEN: 3; ok; without t 5, t 6, t 7
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+plain, update <: 5; ok; without t 1, t 2, t 3, t 4, t 5
+    t 1,001 Z\fcrich \e9\e1,000 Z\fcrich \e9\e0,1
+    t 2,002 Z\fcrich \e9\e2,002 Z\fcrich \e9\e2,1
+    t 3,003 Z\fcrich \e9\e3,002 Z\fcrich \e9\e2,1
+    t 4,004 Z\fcrich \e9\e4,004 Z\fcrich \e9\e4,1
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, update >= ascii: 3; ok; without t 18, t 19, t 20
+    t 18,018 Z\fcrich \e9\e3,018 Z\fcrich \e9\e3,1
+    t 19,019 Z\fcrich \e9\e4,018 Z\fcrich \e9\e3,1
+    t 20,020 Z\fcrich \e9\e0,020 Z\fcrich \e9\e0,1
+plain, update < ascii: 2; ok; without t 1, t 2
+    t 1,001 Z\fcrich \e9\e1,000 Z\fcrich \e9\e0,1
+    t 2,002 Z\fcrich \e9\e2,002 Z\fcrich \e9\e2,1
+plain, update LIKE: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, update LIKE raw: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows 42e66b2b82c393606705bf0577eeb5c2
+plain, update LIKE characters: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, update GLOB raw: 9; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9; 9 rows cc453e652c5e44b7702ad941b7936874
+plain, update GLOB: 2; ok; without t 5, t 6
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+plain, update CASE: 20; ok; without t 5, t 6
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,7
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,8
+plain, update expression: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, update typeof, length: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows ce2fc831fa04ce5f434e4718c5a5ff2b
+plain, update substr, instr: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows 94d5b33e36b94ecbb2183a613eaa67bf
+plain, update subquery: 4; ok; without t 5, t 6, t 7, t 8
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+    t 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,1
+plain, update = subquery: 1; ok; without t 6
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+plain, update EXISTS: 4; ok; without t 5, t 6, t 7, t 8
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+    t 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,1
+plain, update other columns: 10; ok; without t 2, t 4, t 6, t 8, t 10, t 12, t 14, t 16, t 18, t 20; 10 rows e6c67ac5811cf40870908d86e873fb61
+plain, update set subquery: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows 6e6b65bc6ac44e4219c948f09e22f07e
+plain, update FROM: 4; ok; without t 5, t 6, t 7, t 8
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,50
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,60
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,70
+    t 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,80
+plain, update copy: 2; ok; without t 5, t 6
+    t 5,004 Z\fcrich \e9\e4!,005 Z\fcrich \e9\e0,0
+    t 6,006 Z\fcrich \e9\e1!,006 Z\fcrich \e9\e1,0
+plain, update count: 4; ok; without u 1, u 2, u 3, u 4
+    u 1,005 Z\fcrich \e9\e0,1
+    u 2,006 Z\fcrich \e9\e1,1
+    u 3,007 Z\fcrich \e9\e2,1
+    u 4,008 Z\fcrich \e9\e3,1
+plain, update max: 4; ok; without u 1, u 2, u 3, u 4
+    u 1,020 Z\fcrich \e9\e0,20
+    u 2,020 Z\fcrich \e9\e0,20
+    u 3,020 Z\fcrich \e9\e0,20
+    u 4,020 Z\fcrich \e9\e0,20
+plain, delete =: 1; ok; without t 5
+plain, delete IN: 2; ok; without t 5, t 6
+plain, delete BETWEEN: 3; ok; without t 5, t 6, t 7
+plain, delete LIKE: 1; ok; without t 5
+plain, delete subquery: 4; ok; without t 5, t 6, t 7, t 8
+plain, delete NOT EXISTS: 16; ok; without t 1, t 2, t 3, t 4, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20
+plain, delete double: 9; ok; without t 3, t 5, t 7, t 9, t 11, t 13, t 15, t 17, t 19
+plain, delete min: 1; ok; without t 7
+plain, insert select: 3; ok
+    w 1,005 Z\fcrich \e9\e0,NULL
+    w 2,006 Z\fcrich \e9\e1,NULL
+    w 3,007 Z\fcrich \e9\e2,NULL
+plain, insert distinct: 11; ok; 11 rows 85e7a1a73b6bd6f6051e0b5df1f6e4d6
+plain, insert join: 4; ok
+    w 1,005 Z\fcrich \e9\e0,50
+    w 2,006 Z\fcrich \e9\e1,60
+    w 3,007 Z\fcrich \e9\e2,70
+    w 4,008 Z\fcrich \e9\e3,80
+plain, insert group: 11; ok; 11 rows ab1b1f7bf25e35a4f43216cd8f96bbc9
+plain, insert except: 16; ok; 16 rows 5312d42040b5bbc053346ab7ee8afd01
+plain, create as: 0; ok
+    z 001 Z\fcrich \e9\e1,text
+    z 002 Z\fcrich \e9\e2,text
+    z 003 Z\fcrich \e9\e3,text
+    z 004 Z\fcrich \e9\e4,text
+    z 005 Z\fcrich \e9\e0,text
+    z 006 Z\fcrich \e9\e1,text
+plain, upsert: 1; ok; without k 5
+    k 5,005 Z\fcrich \e9\e0,005 Z\fcrich \e9\e0,100
+plain, upsert where: 1; ok; without k 5
+    k 5,005 Z\fcrich \e9\e0+,005 Z\fcrich \e9\e0,100
+plain, upsert select: 4; ok; without k 5, k 6, k 7, k 8
+    k 5,005 Z\fcrich \e9\e0,005 Z\fcrich \e9\e0,9
+    k 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,9
+    k 7,007 Z\fcrich \e9\e2,007 Z\fcrich \e9\e2,9
+    k 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,9
+plain, insert or ignore: 0; ok
+plain, insert unique: SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a; ok
+plain, replace: 2; ok; without k 5, k 6
+    k 21,005 Z\fcrich \e9\e0,NULL,1
+    k 22,006 Z\fcrich \e9\e1,NULL,2
+plain, replace select: 3; ok; without k 1, k 2, k 3
+    k 21,001 Z\fcrich \e9\e1,NULL,5
+    k 22,002 Z\fcrich \e9\e2,NULL,5
+    k 23,003 Z\fcrich \e9\e3,NULL,5
+plain, update or replace: 1; ok; without k 5, k 6
+    k 6,005 Z\fcrich \e9\e0,006 Z\fcrich \e9\e1,0
+plain, trigger insert: 1; ok; without t 5, u 1
+    e 1,005 Z\fcrich \e9\e0
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,50
+plain, trigger delete: 1; ok; without g 5, t 5
+    w 1,005 Z\fcrich \e9\e0,NULL
+plain, trigger update: 2; ok; without g 5, g 6, t 5
+    g 5,005 Z\fcrich \e9\e0,3
+    g 6,006 Z\fcrich \e9\e1,3
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,60
+plain, foreign parent: 1; ok; without f 5, p 5
+plain, foreign parent id: 1; ok; without f 6, p 6
+plain, foreign parent update: 1; ok; without f 5, p 5
+    f 5,NULL
+    p 5,new
+plain, foreign child: 1; ok; without f 5
+    f 5,007 Z\fcrich \e9\e2
+plain, foreign child bad: SQLSTATE[23000]: Integrity constraint violation: 19 FOREIGN KEY constraint failed; ok
+plain, foreign child insert: 1; ok
+    f 21,008 Z\fcrich \e9\e3
+plain, returning: 2; ok; without t 19, t 20
+    t 19,019 Z\fcrich \e9\e4,018 Z\fcrich \e9\e3,1
+    t 20,020 Z\fcrich \e9\e0,020 Z\fcrich \e9\e0,1
+plain, update = blob: 0; ok
+plain, update arithmetic: 2; ok; without t 6, t 7
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,7
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,8
+plain, update nocase: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, update or fail: SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a; ok; without k 18
+    k 18,same,018 Z\fcrich \e9\e3,5
+plain, update or ignore: 3; ok; without k 18, k 19, k 20
+    k 18,018 Z\fcrich \e9\e3x,018 Z\fcrich \e9\e3,5
+    k 19,019 Z\fcrich \e9\e4x,019 Z\fcrich \e9\e4,5
+    k 20,020 Z\fcrich \e9\e0x,020 Z\fcrich \e9\e0,5
+plain, create index: 0; ok
+plain, create index twice: SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.d; ok
+plain, query LIKE: 0; ok
+plain, query LIKE: 0; ok
+plain, query join: 0; ok
+plain, query join: 0 5/303035205AFC7269636820E9E0 6/303036205AFC7269636820E9E1 7/303037205AFC7269636820E9E2 8/303038205AFC7269636820E9E3; ok
+plain, query group: 0; ok
+plain, query group: 0 303030205AFC7269636820E9E0/1/13 303032205AFC7269636820E9E2/2/13 303034205AFC7269636820E9E4/2/13 303036205AFC7269636820E9E1/2/13; ok
+plain, query union: 0; ok
+plain, query union: 0 303035205AFC7269636820E9E0 303036205AFC7269636820E9E1 text; ok
+plain, delete returning: 9; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9
+index, update =: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, update = cast: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, update = other side: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, update = row: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, update ==, other column: 0; ok
+index, update <>: 19; ok; without t 1, t 2, t 3, t 4, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 19 rows 8ba4d1c20361474df1f087616054b73e
+index, update IS: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, update IS NOT: 19; ok; without t 1, t 2, t 3, t 4, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 19 rows 8ba4d1c20361474df1f087616054b73e
+index, update IN: 2; ok; without t 5, t 7
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+index, update NOT IN: 18; ok; without t 1, t 2, t 3, t 4, t 6, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 18 rows 25a69840e876abb26cd11d720db1b777
+index, update BETWEEN: 3; ok; without t 5, t 6, t 7
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+index, update <: 5; ok; without t 1, t 2, t 3, t 4, t 5
+    t 1,001 Z\fcrich \e9\e1,000 Z\fcrich \e9\e0,1
+    t 2,002 Z\fcrich \e9\e2,002 Z\fcrich \e9\e2,1
+    t 3,003 Z\fcrich \e9\e3,002 Z\fcrich \e9\e2,1
+    t 4,004 Z\fcrich \e9\e4,004 Z\fcrich \e9\e4,1
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, update >= ascii: 3; ok; without t 18, t 19, t 20
+    t 18,018 Z\fcrich \e9\e3,018 Z\fcrich \e9\e3,1
+    t 19,019 Z\fcrich \e9\e4,018 Z\fcrich \e9\e3,1
+    t 20,020 Z\fcrich \e9\e0,020 Z\fcrich \e9\e0,1
+index, update < ascii: 2; ok; without t 1, t 2
+    t 1,001 Z\fcrich \e9\e1,000 Z\fcrich \e9\e0,1
+    t 2,002 Z\fcrich \e9\e2,002 Z\fcrich \e9\e2,1
+index, update LIKE: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, update LIKE raw: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows 42e66b2b82c393606705bf0577eeb5c2
+index, update LIKE characters: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, update GLOB raw: 9; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9; 9 rows cc453e652c5e44b7702ad941b7936874
+index, update GLOB: 2; ok; without t 5, t 6
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+index, update CASE: 20; ok; without t 5, t 6
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,7
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,8
+index, update expression: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, update typeof, length: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows ce2fc831fa04ce5f434e4718c5a5ff2b
+index, update substr, instr: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows 94d5b33e36b94ecbb2183a613eaa67bf
+index, update subquery: 4; ok; without t 5, t 6, t 7, t 8
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+    t 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,1
+index, update = subquery: 1; ok; without t 6
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+index, update EXISTS: 4; ok; without t 5, t 6, t 7, t 8
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+    t 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,1
+index, update other columns: 10; ok; without t 2, t 4, t 6, t 8, t 10, t 12, t 14, t 16, t 18, t 20; 10 rows e6c67ac5811cf40870908d86e873fb61
+index, update set subquery: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows 6e6b65bc6ac44e4219c948f09e22f07e
+index, update FROM: 4; ok; without t 5, t 6, t 7, t 8
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,50
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,60
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,70
+    t 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,80
+index, update copy: 2; ok; without t 5, t 6
+    t 5,004 Z\fcrich \e9\e4!,005 Z\fcrich \e9\e0,0
+    t 6,006 Z\fcrich \e9\e1!,006 Z\fcrich \e9\e1,0
+index, update count: 4; ok; without u 1, u 2, u 3, u 4
+    u 1,005 Z\fcrich \e9\e0,1
+    u 2,006 Z\fcrich \e9\e1,1
+    u 3,007 Z\fcrich \e9\e2,1
+    u 4,008 Z\fcrich \e9\e3,1
+index, update max: 4; ok; without u 1, u 2, u 3, u 4
+    u 1,020 Z\fcrich \e9\e0,20
+    u 2,020 Z\fcrich \e9\e0,20
+    u 3,020 Z\fcrich \e9\e0,20
+    u 4,020 Z\fcrich \e9\e0,20
+index, delete =: 1; ok; without t 5
+index, delete IN: 2; ok; without t 5, t 6
+index, delete BETWEEN: 3; ok; without t 5, t 6, t 7
+index, delete LIKE: 1; ok; without t 5
+index, delete subquery: 4; ok; without t 5, t 6, t 7, t 8
+index, delete NOT EXISTS: 16; ok; without t 1, t 2, t 3, t 4, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20
+index, delete double: 9; ok; without t 3, t 5, t 7, t 9, t 11, t 13, t 15, t 17, t 19
+index, delete min: 1; ok; without t 7
+index, insert select: 3; ok
+    w 1,005 Z\fcrich \e9\e0,NULL
+    w 2,006 Z\fcrich \e9\e1,NULL
+    w 3,007 Z\fcrich \e9\e2,NULL
+index, insert distinct: 11; ok; 11 rows 85e7a1a73b6bd6f6051e0b5df1f6e4d6
+index, insert join: 4; ok
+    w 1,005 Z\fcrich \e9\e0,50
+    w 2,006 Z\fcrich \e9\e1,60
+    w 3,007 Z\fcrich \e9\e2,70
+    w 4,008 Z\fcrich \e9\e3,80
+index, insert group: 11; ok; 11 rows ab1b1f7bf25e35a4f43216cd8f96bbc9
+index, insert except: 16; ok; 16 rows 5312d42040b5bbc053346ab7ee8afd01
+index, create as: 0; ok
+    z 001 Z\fcrich \e9\e1,text
+    z 002 Z\fcrich \e9\e2,text
+    z 003 Z\fcrich \e9\e3,text
+    z 004 Z\fcrich \e9\e4,text
+    z 005 Z\fcrich \e9\e0,text
+    z 006 Z\fcrich \e9\e1,text
+index, upsert: 1; ok; without k 5
+    k 5,005 Z\fcrich \e9\e0,005 Z\fcrich \e9\e0,100
+index, upsert where: 1; ok; without k 5
+    k 5,005 Z\fcrich \e9\e0+,005 Z\fcrich \e9\e0,100
+index, upsert select: 4; ok; without k 5, k 6, k 7, k 8
+    k 5,005 Z\fcrich \e9\e0,005 Z\fcrich \e9\e0,9
+    k 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,9
+    k 7,007 Z\fcrich \e9\e2,007 Z\fcrich \e9\e2,9
+    k 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,9
+index, insert or ignore: 0; ok
+index, insert unique: SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a; ok
+index, replace: 2; ok; without k 5, k 6
+    k 21,005 Z\fcrich \e9\e0,NULL,1
+    k 22,006 Z\fcrich \e9\e1,NULL,2
+index, replace select: 3; ok; without k 1, k 2, k 3
+    k 21,001 Z\fcrich \e9\e1,NULL,5
+    k 22,002 Z\fcrich \e9\e2,NULL,5
+    k 23,003 Z\fcrich \e9\e3,NULL,5
+index, update or replace: 1; ok; without k 5, k 6
+    k 6,005 Z\fcrich \e9\e0,006 Z\fcrich \e9\e1,0
+index, trigger insert: 1; ok; without t 5, u 1
+    e 1,005 Z\fcrich \e9\e0
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,50
+index, trigger delete: 1; ok; without g 5, t 5
+    w 1,005 Z\fcrich \e9\e0,NULL
+index, trigger update: 2; ok; without g 5, g 6, t 5
+    g 5,005 Z\fcrich \e9\e0,3
+    g 6,006 Z\fcrich \e9\e1,3
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,60
+index, foreign parent: 1; ok; without f 5, p 5
+index, foreign parent id: 1; ok; without f 6, p 6
+index, foreign parent update: 1; ok; without f 5, p 5
+    f 5,NULL
+    p 5,new
+index, foreign child: 1; ok; without f 5
+    f 5,007 Z\fcrich \e9\e2
+index, foreign child bad: SQLSTATE[23000]: Integrity constraint violation: 19 FOREIGN KEY constraint failed; ok
+index, foreign child insert: 1; ok
+    f 21,008 Z\fcrich \e9\e3
+index, returning: 2; ok; without t 19, t 20
+    t 19,019 Z\fcrich \e9\e4,018 Z\fcrich \e9\e3,1
+    t 20,020 Z\fcrich \e9\e0,020 Z\fcrich \e9\e0,1
+index, update = blob: 0; ok
+index, update arithmetic: 2; ok; without t 6, t 7
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,7
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,8
+index, update nocase: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, update or fail: SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a; ok; without k 18
+    k 18,same,018 Z\fcrich \e9\e3,5
+index, update or ignore: 3; ok; without k 18, k 19, k 20
+    k 18,018 Z\fcrich \e9\e3x,018 Z\fcrich \e9\e3,5
+    k 19,019 Z\fcrich \e9\e4x,019 Z\fcrich \e9\e4,5
+    k 20,020 Z\fcrich \e9\e0x,020 Z\fcrich \e9\e0,5
+index, create index: 0; ok
+index, create index twice: SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.d; ok
+index, query LIKE: 0; ok
+index, query LIKE: 0; ok
+index, query join: 0; ok
+index, query join: 0 5/303035205AFC7269636820E9E0 6/303036205AFC7269636820E9E1 7/303037205AFC7269636820E9E2 8/303038205AFC7269636820E9E3; ok
+index, query group: 0; ok
+index, query group: 0 303030205AFC7269636820E9E0/1/13 303032205AFC7269636820E9E2/2/13 303034205AFC7269636820E9E4/2/13 303036205AFC7269636820E9E1/2/13; ok
+index, query union: 0; ok
+index, query union: 0 303035205AFC7269636820E9E0 303036205AFC7269636820E9E1 text; ok
+index, delete returning: 9; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9
+plain, changed, update =: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, changed, update = cast: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, changed, update = other side: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, changed, update = row: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, changed, update ==, other column: 0; ok
+plain, changed, update <>: 19; ok; without t 1, t 2, t 3, t 4, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 19 rows 8ba4d1c20361474df1f087616054b73e
+plain, changed, update IS: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, changed, update IS NOT: 19; ok; without t 1, t 2, t 3, t 4, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 19 rows 8ba4d1c20361474df1f087616054b73e
+plain, changed, update IN: 2; ok; without t 5, t 7
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+plain, changed, update NOT IN: 18; ok; without t 1, t 2, t 3, t 4, t 6, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 18 rows 25a69840e876abb26cd11d720db1b777
+plain, changed, update BETWEEN: 3; ok; without t 5, t 6, t 7
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+plain, changed, update <: 5; ok; without t 1, t 2, t 3, t 4, t 5
+    t 1,001 Z\fcrich \e9\e1,000 Z\fcrich \e9\e0,1
+    t 2,002 Z\fcrich \e9\e2,002 Z\fcrich \e9\e2,1
+    t 3,003 Z\fcrich \e9\e3,002 Z\fcrich \e9\e2,1
+    t 4,004 Z\fcrich \e9\e4,004 Z\fcrich \e9\e4,1
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, changed, update >= ascii: 3; ok; without t 18, t 19, t 20
+    t 18,018 Z\fcrich \e9\e3,018 Z\fcrich \e9\e3,1
+    t 19,019 Z\fcrich \e9\e4,018 Z\fcrich \e9\e3,1
+    t 20,020 Z\fcrich \e9\e0,020 Z\fcrich \e9\e0,1
+plain, changed, update < ascii: 2; ok; without t 1, t 2
+    t 1,001 Z\fcrich \e9\e1,000 Z\fcrich \e9\e0,1
+    t 2,002 Z\fcrich \e9\e2,002 Z\fcrich \e9\e2,1
+plain, changed, update LIKE: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, changed, update LIKE raw: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows 42e66b2b82c393606705bf0577eeb5c2
+plain, changed, update LIKE characters: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, changed, update GLOB raw: 9; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9; 9 rows cc453e652c5e44b7702ad941b7936874
+plain, changed, update GLOB: 2; ok; without t 5, t 6
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+plain, changed, update CASE: 20; ok; without t 5, t 6
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,7
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,8
+plain, changed, update expression: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, changed, update typeof, length: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows ce2fc831fa04ce5f434e4718c5a5ff2b
+plain, changed, update substr, instr: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows 94d5b33e36b94ecbb2183a613eaa67bf
+plain, changed, update subquery: 4; ok; without t 5, t 6, t 7, t 8
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+    t 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,1
+plain, changed, update = subquery: 1; ok; without t 6
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+plain, changed, update EXISTS: 4; ok; without t 5, t 6, t 7, t 8
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+    t 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,1
+plain, changed, update other columns: 10; ok; without t 2, t 4, t 6, t 8, t 10, t 12, t 14, t 16, t 18, t 20; 10 rows e6c67ac5811cf40870908d86e873fb61
+plain, changed, update set subquery: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows 6e6b65bc6ac44e4219c948f09e22f07e
+plain, changed, update FROM: 4; ok; without t 5, t 6, t 7, t 8
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,50
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,60
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,70
+    t 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,80
+plain, changed, update copy: 2; ok; without t 5, t 6
+    t 5,004 Z\fcrich \e9\e4!,005 Z\fcrich \e9\e0,60
+    t 6,006 Z\fcrich \e9\e1!,006 Z\fcrich \e9\e1,0
+plain, changed, update count: 4; ok; without u 1, u 2, u 3, u 4
+    u 1,005 Z\fcrich \e9\e0,1
+    u 2,006 Z\fcrich \e9\e1,1
+    u 3,007 Z\fcrich \e9\e2,1
+    u 4,008 Z\fcrich \e9\e3,1
+plain, changed, update max: 4; ok; without u 1, u 2, u 3, u 4
+    u 1,020 Z\fcrich \e9\e0,20
+    u 2,020 Z\fcrich \e9\e0,20
+    u 3,020 Z\fcrich \e9\e0,20
+    u 4,020 Z\fcrich \e9\e0,20
+plain, changed, delete =: 1; ok; without t 5
+plain, changed, delete IN: 2; ok; without t 5, t 6
+plain, changed, delete BETWEEN: 3; ok; without t 5, t 6, t 7
+plain, changed, delete LIKE: 1; ok; without t 5
+plain, changed, delete subquery: 4; ok; without t 5, t 6, t 7, t 8
+plain, changed, delete NOT EXISTS: 16; ok; without t 1, t 2, t 3, t 4, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20
+plain, changed, delete double: 9; ok; without t 3, t 5, t 7, t 9, t 11, t 13, t 15, t 17, t 19
+plain, changed, delete min: 1; ok; without t 7
+plain, changed, insert select: 3; ok
+    w 1,005 Z\fcrich \e9\e0,NULL
+    w 2,006 Z\fcrich \e9\e1,NULL
+    w 3,007 Z\fcrich \e9\e2,NULL
+plain, changed, insert distinct: 11; ok; 11 rows 85e7a1a73b6bd6f6051e0b5df1f6e4d6
+plain, changed, insert join: 4; ok
+    w 1,005 Z\fcrich \e9\e0,50
+    w 2,006 Z\fcrich \e9\e1,60
+    w 3,007 Z\fcrich \e9\e2,70
+    w 4,008 Z\fcrich \e9\e3,80
+plain, changed, insert group: 11; ok; 11 rows ab1b1f7bf25e35a4f43216cd8f96bbc9
+plain, changed, insert except: 16; ok; 16 rows 5312d42040b5bbc053346ab7ee8afd01
+plain, changed, create as: 0; ok
+    z 001 Z\fcrich \e9\e1,text
+    z 002 Z\fcrich \e9\e2,text
+    z 003 Z\fcrich \e9\e3,text
+    z 004 Z\fcrich \e9\e4,text
+    z 005 Z\fcrich \e9\e0,text
+    z 006 Z\fcrich \e9\e1,text
+plain, changed, upsert: 1; ok; without k 5
+    k 5,005 Z\fcrich \e9\e0,005 Z\fcrich \e9\e0,100
+plain, changed, upsert where: 1; ok; without k 5
+    k 5,005 Z\fcrich \e9\e0+,005 Z\fcrich \e9\e0,100
+plain, changed, upsert select: 4; ok; without k 5, k 6, k 7, k 8
+    k 5,005 Z\fcrich \e9\e0,005 Z\fcrich \e9\e0,9
+    k 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,9
+    k 7,007 Z\fcrich \e9\e2,007 Z\fcrich \e9\e2,9
+    k 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,9
+plain, changed, insert or ignore: 0; ok
+plain, changed, insert unique: SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a; ok
+plain, changed, replace: 2; ok; without k 5, k 6
+    k 21,005 Z\fcrich \e9\e0,NULL,1
+    k 22,006 Z\fcrich \e9\e1,NULL,2
+plain, changed, replace select: 3; ok; without k 1, k 2, k 3
+    k 21,001 Z\fcrich \e9\e1,NULL,5
+    k 22,002 Z\fcrich \e9\e2,NULL,5
+    k 23,003 Z\fcrich \e9\e3,NULL,5
+plain, changed, update or replace: 1; ok; without k 5, k 6
+    k 6,005 Z\fcrich \e9\e0,006 Z\fcrich \e9\e1,0
+plain, changed, trigger insert: 1; ok; without t 5, u 1
+    e 1,005 Z\fcrich \e9\e0
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,50
+plain, changed, trigger delete: 1; ok; without g 5, t 5
+    w 1,005 Z\fcrich \e9\e0,NULL
+plain, changed, trigger update: 2; ok; without g 5, g 6
+    g 5,005 Z\fcrich \e9\e0,3
+    g 6,006 Z\fcrich \e9\e1,3
+plain, changed, foreign parent: 1; ok; without f 5, p 5
+plain, changed, foreign parent id: 1; ok; without f 6, p 6
+plain, changed, foreign parent update: 1; ok; without f 5, p 5
+    f 5,NULL
+    p 5,new
+plain, changed, foreign child: 1; ok; without f 5
+    f 5,007 Z\fcrich \e9\e2
+plain, changed, foreign child bad: SQLSTATE[23000]: Integrity constraint violation: 19 FOREIGN KEY constraint failed; ok
+plain, changed, foreign child insert: 1; ok
+    f 21,008 Z\fcrich \e9\e3
+plain, changed, returning: 2; ok; without t 19, t 20
+    t 19,019 Z\fcrich \e9\e4,018 Z\fcrich \e9\e3,1
+    t 20,020 Z\fcrich \e9\e0,020 Z\fcrich \e9\e0,1
+plain, changed, update = blob: 0; ok
+plain, changed, update arithmetic: 2; ok; without t 6, t 7
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,7
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,8
+plain, changed, update nocase: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+plain, changed, update or fail: SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a; ok; without k 18
+    k 18,same,018 Z\fcrich \e9\e3,5
+plain, changed, update or ignore: 3; ok; without k 18, k 19, k 20
+    k 18,018 Z\fcrich \e9\e3x,018 Z\fcrich \e9\e3,5
+    k 19,019 Z\fcrich \e9\e4x,019 Z\fcrich \e9\e4,5
+    k 20,020 Z\fcrich \e9\e0x,020 Z\fcrich \e9\e0,5
+plain, changed, create index: 0; ok
+plain, changed, create index twice: SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.d; ok
+plain, changed, query LIKE: 0; ok
+plain, changed, query LIKE: 0; ok
+plain, changed, query join: 0; ok
+plain, changed, query join: 0 5/303035205AFC7269636820E9E0 6/303036205AFC7269636820E9E1 7/303037205AFC7269636820E9E2 8/303038205AFC7269636820E9E3; ok
+plain, changed, query group: 0; ok
+plain, changed, query group: 0 303030205AFC7269636820E9E0/1/13 303032205AFC7269636820E9E2/2/13 303034205AFC7269636820E9E4/2/13 303036205AFC7269636820E9E1/2/13; ok
+plain, changed, query union: 0; ok
+plain, changed, query union: 0 303035205AFC7269636820E9E0 303036205AFC7269636820E9E1 text; ok
+plain, changed, delete returning: 9; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9
+index, changed, update =: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, changed, update = cast: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, changed, update = other side: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, changed, update = row: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, changed, update ==, other column: 0; ok
+index, changed, update <>: 19; ok; without t 1, t 2, t 3, t 4, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 19 rows 8ba4d1c20361474df1f087616054b73e
+index, changed, update IS: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, changed, update IS NOT: 19; ok; without t 1, t 2, t 3, t 4, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 19 rows 8ba4d1c20361474df1f087616054b73e
+index, changed, update IN: 2; ok; without t 5, t 7
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+index, changed, update NOT IN: 18; ok; without t 1, t 2, t 3, t 4, t 6, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 18 rows 25a69840e876abb26cd11d720db1b777
+index, changed, update BETWEEN: 3; ok; without t 5, t 6, t 7
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+index, changed, update <: 5; ok; without t 1, t 2, t 3, t 4, t 5
+    t 1,001 Z\fcrich \e9\e1,000 Z\fcrich \e9\e0,1
+    t 2,002 Z\fcrich \e9\e2,002 Z\fcrich \e9\e2,1
+    t 3,003 Z\fcrich \e9\e3,002 Z\fcrich \e9\e2,1
+    t 4,004 Z\fcrich \e9\e4,004 Z\fcrich \e9\e4,1
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, changed, update >= ascii: 3; ok; without t 18, t 19, t 20
+    t 18,018 Z\fcrich \e9\e3,018 Z\fcrich \e9\e3,1
+    t 19,019 Z\fcrich \e9\e4,018 Z\fcrich \e9\e3,1
+    t 20,020 Z\fcrich \e9\e0,020 Z\fcrich \e9\e0,1
+index, changed, update < ascii: 2; ok; without t 1, t 2
+    t 1,001 Z\fcrich \e9\e1,000 Z\fcrich \e9\e0,1
+    t 2,002 Z\fcrich \e9\e2,002 Z\fcrich \e9\e2,1
+index, changed, update LIKE: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, changed, update LIKE raw: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows 42e66b2b82c393606705bf0577eeb5c2
+index, changed, update LIKE characters: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, changed, update GLOB raw: 9; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9; 9 rows cc453e652c5e44b7702ad941b7936874
+index, changed, update GLOB: 2; ok; without t 5, t 6
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+index, changed, update CASE: 20; ok; without t 5, t 6
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,7
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,8
+index, changed, update expression: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, changed, update typeof, length: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows ce2fc831fa04ce5f434e4718c5a5ff2b
+index, changed, update substr, instr: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows 94d5b33e36b94ecbb2183a613eaa67bf
+index, changed, update subquery: 4; ok; without t 5, t 6, t 7, t 8
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+    t 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,1
+index, changed, update = subquery: 1; ok; without t 6
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+index, changed, update EXISTS: 4; ok; without t 5, t 6, t 7, t 8
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,1
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,1
+    t 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,1
+index, changed, update other columns: 10; ok; without t 2, t 4, t 6, t 8, t 10, t 12, t 14, t 16, t 18, t 20; 10 rows e6c67ac5811cf40870908d86e873fb61
+index, changed, update set subquery: 20; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20; 20 rows 6e6b65bc6ac44e4219c948f09e22f07e
+index, changed, update FROM: 4; ok; without t 5, t 6, t 7, t 8
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,50
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,60
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,70
+    t 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,80
+index, changed, update copy: 2; ok; without t 5, t 6
+    t 5,004 Z\fcrich \e9\e4!,005 Z\fcrich \e9\e0,60
+    t 6,006 Z\fcrich \e9\e1!,006 Z\fcrich \e9\e1,0
+index, changed, update count: 4; ok; without u 1, u 2, u 3, u 4
+    u 1,005 Z\fcrich \e9\e0,1
+    u 2,006 Z\fcrich \e9\e1,1
+    u 3,007 Z\fcrich \e9\e2,1
+    u 4,008 Z\fcrich \e9\e3,1
+index, changed, update max: 4; ok; without u 1, u 2, u 3, u 4
+    u 1,020 Z\fcrich \e9\e0,20
+    u 2,020 Z\fcrich \e9\e0,20
+    u 3,020 Z\fcrich \e9\e0,20
+    u 4,020 Z\fcrich \e9\e0,20
+index, changed, delete =: 1; ok; without t 5
+index, changed, delete IN: 2; ok; without t 5, t 6
+index, changed, delete BETWEEN: 3; ok; without t 5, t 6, t 7
+index, changed, delete LIKE: 1; ok; without t 5
+index, changed, delete subquery: 4; ok; without t 5, t 6, t 7, t 8
+index, changed, delete NOT EXISTS: 16; ok; without t 1, t 2, t 3, t 4, t 9, t 10, t 11, t 12, t 13, t 14, t 15, t 16, t 17, t 18, t 19, t 20
+index, changed, delete double: 9; ok; without t 3, t 5, t 7, t 9, t 11, t 13, t 15, t 17, t 19
+index, changed, delete min: 1; ok; without t 7
+index, changed, insert select: 3; ok
+    w 1,005 Z\fcrich \e9\e0,NULL
+    w 2,006 Z\fcrich \e9\e1,NULL
+    w 3,007 Z\fcrich \e9\e2,NULL
+index, changed, insert distinct: 11; ok; 11 rows 85e7a1a73b6bd6f6051e0b5df1f6e4d6
+index, changed, insert join: 4; ok
+    w 1,005 Z\fcrich \e9\e0,50
+    w 2,006 Z\fcrich \e9\e1,60
+    w 3,007 Z\fcrich \e9\e2,70
+    w 4,008 Z\fcrich \e9\e3,80
+index, changed, insert group: 11; ok; 11 rows ab1b1f7bf25e35a4f43216cd8f96bbc9
+index, changed, insert except: 16; ok; 16 rows 5312d42040b5bbc053346ab7ee8afd01
+index, changed, create as: 0; ok
+    z 001 Z\fcrich \e9\e1,text
+    z 002 Z\fcrich \e9\e2,text
+    z 003 Z\fcrich \e9\e3,text
+    z 004 Z\fcrich \e9\e4,text
+    z 005 Z\fcrich \e9\e0,text
+    z 006 Z\fcrich \e9\e1,text
+index, changed, upsert: 1; ok; without k 5
+    k 5,005 Z\fcrich \e9\e0,005 Z\fcrich \e9\e0,100
+index, changed, upsert where: 1; ok; without k 5
+    k 5,005 Z\fcrich \e9\e0+,005 Z\fcrich \e9\e0,100
+index, changed, upsert select: 4; ok; without k 5, k 6, k 7, k 8
+    k 5,005 Z\fcrich \e9\e0,005 Z\fcrich \e9\e0,9
+    k 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,9
+    k 7,007 Z\fcrich \e9\e2,007 Z\fcrich \e9\e2,9
+    k 8,008 Z\fcrich \e9\e3,008 Z\fcrich \e9\e3,9
+index, changed, insert or ignore: 0; ok
+index, changed, insert unique: SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a; ok
+index, changed, replace: 2; ok; without k 5, k 6
+    k 21,005 Z\fcrich \e9\e0,NULL,1
+    k 22,006 Z\fcrich \e9\e1,NULL,2
+index, changed, replace select: 3; ok; without k 1, k 2, k 3
+    k 21,001 Z\fcrich \e9\e1,NULL,5
+    k 22,002 Z\fcrich \e9\e2,NULL,5
+    k 23,003 Z\fcrich \e9\e3,NULL,5
+index, changed, update or replace: 1; ok; without k 5, k 6
+    k 6,005 Z\fcrich \e9\e0,006 Z\fcrich \e9\e1,0
+index, changed, trigger insert: 1; ok; without t 5, u 1
+    e 1,005 Z\fcrich \e9\e0
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,50
+index, changed, trigger delete: 1; ok; without g 5, t 5
+    w 1,005 Z\fcrich \e9\e0,NULL
+index, changed, trigger update: 2; ok; without g 5, g 6
+    g 5,005 Z\fcrich \e9\e0,3
+    g 6,006 Z\fcrich \e9\e1,3
+index, changed, foreign parent: 1; ok; without f 5, p 5
+index, changed, foreign parent id: 1; ok; without f 6, p 6
+index, changed, foreign parent update: 1; ok; without f 5, p 5
+    f 5,NULL
+    p 5,new
+index, changed, foreign child: 1; ok; without f 5
+    f 5,007 Z\fcrich \e9\e2
+index, changed, foreign child bad: SQLSTATE[23000]: Integrity constraint violation: 19 FOREIGN KEY constraint failed; ok
+index, changed, foreign child insert: 1; ok
+    f 21,008 Z\fcrich \e9\e3
+index, changed, returning: 2; ok; without t 19, t 20
+    t 19,019 Z\fcrich \e9\e4,018 Z\fcrich \e9\e3,1
+    t 20,020 Z\fcrich \e9\e0,020 Z\fcrich \e9\e0,1
+index, changed, update = blob: 0; ok
+index, changed, update arithmetic: 2; ok; without t 6, t 7
+    t 6,006 Z\fcrich \e9\e1,006 Z\fcrich \e9\e1,7
+    t 7,007 Z\fcrich \e9\e2,006 Z\fcrich \e9\e1,8
+index, changed, update nocase: 1; ok; without t 5
+    t 5,005 Z\fcrich \e9\e0,004 Z\fcrich \e9\e4,1
+index, changed, update or fail: SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: k.a; ok; without k 18
+    k 18,same,018 Z\fcrich \e9\e3,5
+index, changed, update or ignore: 3; ok; without k 18, k 19, k 20
+    k 18,018 Z\fcrich \e9\e3x,018 Z\fcrich \e9\e3,5
+    k 19,019 Z\fcrich \e9\e4x,019 Z\fcrich \e9\e4,5
+    k 20,020 Z\fcrich \e9\e0x,020 Z\fcrich \e9\e0,5
+index, changed, create index: 0; ok
+index, changed, create index twice: SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: t.d; ok
+index, changed, query LIKE: 0; ok
+index, changed, query LIKE: 0; ok
+index, changed, query join: 0; ok
+index, changed, query join: 0 5/303035205AFC7269636820E9E0 6/303036205AFC7269636820E9E1 7/303037205AFC7269636820E9E2 8/303038205AFC7269636820E9E3; ok
+index, changed, query group: 0; ok
+index, changed, query group: 0 303030205AFC7269636820E9E0/1/13 303032205AFC7269636820E9E2/2/13 303034205AFC7269636820E9E4/2/13 303036205AFC7269636820E9E1/2/13; ok
+index, changed, query union: 0; ok
+index, changed, query union: 0 303035205AFC7269636820E9E0 303036205AFC7269636820E9E1 text; ok
+index, changed, delete returning: 9; ok; without t 1, t 2, t 3, t 4, t 5, t 6, t 7, t 8, t 9
