@@ -1431,6 +1431,14 @@ impl Vm {
     ) -> Option<(Rc<PropInfo>, &'a ObjectData, usize)> {
         use crate::func::flags;
         let cls = object::class_of(o).clone();
+        // (A class with property handlers of its own, as DOM's, has the value
+        // elsewhere: its slot holds nothing.)
+        if cls.hooks.as_ref().is_some_and(|h| {
+            (h.read_property.is_some() || h.write_property.is_some())
+                && !h.standard_props.is_some_and(|f| f(o))
+        }) {
+            return None;
+        }
         let pi = plain_typed_prop(&cls, name).cloned()?;
         let d = object_rc(o)?;
         let idx = pi.slot as usize;
