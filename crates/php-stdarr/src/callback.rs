@@ -271,7 +271,9 @@ pub fn array_map<C: RuntimeContext + ?Sized>(
         if input.is_packed() {
             // `zend_hash_real_init_packed`: a list keeps its keys, so a
             // result without holes so far takes the next key by appending.
-            out = HashTable::with_capacity_packed(input.len());
+            // (As large as the list, its holes counted: a key that is within it
+            // makes no hash.)
+            out = HashTable::with_capacity_packed(input.used() as usize);
             let hole_free = input.is_without_holes();
             for pos in 0..input.used() {
                 let Some((v, _)) = input.entry_at(pos) else {
@@ -293,7 +295,8 @@ pub fn array_map<C: RuntimeContext + ?Sized>(
                 }
             }
         } else {
-            out = HashTable::with_capacity(input.len());
+            // `zend_hash_real_init_mixed`: a hash whatever its keys are.
+            out = HashTable::with_capacity_mixed(input.len());
             for (k, v) in input {
                 let r = cb.call_slice(ctx, &mut [v.clone()])?;
                 add_new(&mut out, k, r);

@@ -51,3 +51,9 @@ fn a_list_with_holes_loses_them_when_it_becomes_a_hash() {
 fn an_elements_reference_is_handed_on_where_php_does() {
     as_php("references.php", "references.out");
 }
+
+/// `array_map()` of a list with holes is a list of the same size.
+#[test]
+fn a_mapped_list_with_holes_keeps_its_size() {
+    as_php("map.php", "map.out");
+}

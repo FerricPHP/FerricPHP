@@ -23515,7 +23515,9 @@ unsafe fn zend_icall_array_map(
                     }
                     let res: VmResult<Value> = (|| {
                         let out = if input.is_packed() {
-                            let mut out = php_runtime::HashTable::with_capacity_packed(input.len());
+                            // (Its holes counted, as `php_stdarr`'s does.)
+                            let room = input.used() as usize;
+                            let mut out = php_runtime::HashTable::with_capacity_packed(room);
                             let hole_free = input.is_without_holes();
                             for pos in 0..input.used() {
                                 let Some((v, _)) = input.entry_at(pos) else {
