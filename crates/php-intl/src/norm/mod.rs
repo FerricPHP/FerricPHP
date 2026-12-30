@@ -285,6 +285,157 @@ fn is_plain(plain: &[u64; 1024], u: u16) -> bool {
     plain[usize::from(u >> 6)] >> (u & 63) & 1 != 0
 }
 
+/// Returns the byte offset of the first non-ASCII byte (`>= 0x80`) in `s`,
+/// or `s.len()` when every byte is ASCII.
+#[inline]
+fn first_non_ascii(s: &[u8]) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if s.len() >= 16 {
+            return first_non_ascii_sse2(s);
+        }
+    }
+    first_non_ascii_swar(s)
+}
+
+/// SSE2 16-byte scanner for [`first_non_ascii`] (`s.len() >= 16`).
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[allow(unsafe_code)]
+fn first_non_ascii_sse2(s: &[u8]) -> usize {
+    use std::arch::x86_64::{_mm_loadu_si128, _mm_movemask_epi8};
+    let len = s.len();
+    debug_assert!(len >= 16);
+    let ptr = s.as_ptr();
+    let last = len - 16;
+    let mut pos = 0usize;
+    // SAFETY: SSE2 is guaranteed by the baseline x86_64 ABI, and every
+    // `_mm_loadu_si128` reads 16 in-bounds bytes (`pos < len - 16`, and
+    // `last = len - 16` with `len >= 16`).
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe {
+        while pos < last {
+            let v = _mm_loadu_si128(ptr.add(pos).cast());
+            let mask = _mm_movemask_epi8(v).cast_unsigned();
+            if mask != 0 {
+                return pos + mask.trailing_zeros() as usize;
+            }
+            pos += 16;
+        }
+        let v = _mm_loadu_si128(ptr.add(last).cast());
+        let mask = _mm_movemask_epi8(v).cast_unsigned() >> (pos - last);
+        if mask != 0 {
+            return pos + mask.trailing_zeros() as usize;
+        }
+    }
+    len
+}
+
+/// Portable 8-byte SWAR scanner for [`first_non_ascii`].
+#[inline]
+fn first_non_ascii_swar(s: &[u8]) -> usize {
+    const HI: u64 = 0x8080_8080_8080_8080;
+    let mut pos = 0usize;
+    while let Some(chunk) = s.get(pos..).and_then(<[u8]>::first_chunk::<8>) {
+        let w = u64::from_le_bytes(*chunk) & HI;
+        if w != 0 {
+            return pos + (w.trailing_zeros() / 8) as usize;
+        }
+        pos += 8;
+    }
+    while pos < s.len() {
+        if s[pos] >= 0x80 {
+            return pos;
+        }
+        pos += 1;
+    }
+    s.len()
+}
+
+/// Direct UTF-8 fast check: whether `bytes` is valid UTF-8 and already
+/// normalized in `form`, without allocating or converting to UTF-16.
+///
+/// Returns:
+/// - `Some(true)` if `bytes` is valid UTF-8 and every code point is plain in
+///   `form` (guaranteed already normalized);
+/// - `Some(false)` if `bytes` is valid UTF-8 but needs full normalization or
+///   checking (including any non-empty input under `Form::NfkcCf` or
+///   `Form::Uts46`);
+/// - `None` if `bytes` is not valid UTF-8.
+///
+/// # Observability invariants
+/// - `Form::NfkcCf` (`FORM_KC_CF`) and `Form::Uts46` map ASCII `A..=Z` to
+///   `a..=z`, so they never take the pure-ASCII shortcut (`plain(form)` is
+///   `None`).
+/// - For `NFC`, `NFD`, `NFKC`, and `NFKD`, every ASCII byte `0x00..=0x7F` has
+///   its bit set in `plain(form)`, so bulk ASCII runs skip via SSE2/SWAR
+///   without initializing the 8 KiB BMP bitmap.
+/// - Non-ASCII UTF-8 sequences are validated strictly per RFC 3629 (rejecting
+///   overlongs, UTF-16 surrogates, truncated sequences, stray continuations,
+///   and code points above `U+10FFFF`) so `None` agrees identically with
+///   `std::str::from_utf8` and ICU's `U_INVALID_CHAR_FOUND`.
+#[must_use]
+pub fn is_all_plain_utf8(bytes: &[u8], form: Form) -> Option<bool> {
+    if bytes.is_empty() {
+        return Some(true);
+    }
+    // CRITICAL GUARD: `Form::NfkcCf` (`FORM_KC_CF`) and `Form::Uts46` fold
+    // ASCII `A..=Z` — never take the pure-ASCII shortcut.
+    if matches!(form, Form::NfkcCf | Form::Uts46) {
+        return std::str::from_utf8(bytes).ok().map(|_| false);
+    }
+    let mut i = first_non_ascii(bytes);
+    if i == bytes.len() {
+        return Some(true);
+    }
+    let p = plain(form)?;
+    let len = bytes.len();
+    while i < len {
+        let b0 = bytes[i];
+        if b0 < 0x80 {
+            i += 1;
+            if i < len && bytes[i] < 0x80 {
+                i += first_non_ascii(&bytes[i..]);
+            }
+            continue;
+        }
+        if (0xC2..=0xDF).contains(&b0) {
+            let b1 = *bytes.get(i + 1)?;
+            if b1 & 0xC0 != 0x80 {
+                return None;
+            }
+            let cp = (u16::from(b0 & 0x1F) << 6) | u16::from(b1 & 0x3F);
+            i += 2;
+            if !is_plain(p, cp) {
+                return std::str::from_utf8(&bytes[i..]).ok().map(|_| false);
+            }
+        } else if (0xE0..=0xEF).contains(&b0) {
+            let b1 = *bytes.get(i + 1)?;
+            let b2 = *bytes.get(i + 2)?;
+            let b1_ok = match b0 {
+                0xE0 => (0xA0..=0xBF).contains(&b1),
+                0xED => (0x80..=0x9F).contains(&b1),
+                _ => b1 & 0xC0 == 0x80,
+            };
+            if !b1_ok || b2 & 0xC0 != 0x80 {
+                return None;
+            }
+            let cp =
+                (u16::from(b0 & 0x0F) << 12) | (u16::from(b1 & 0x3F) << 6) | u16::from(b2 & 0x3F);
+            i += 3;
+            if !is_plain(p, cp) {
+                return std::str::from_utf8(&bytes[i..]).ok().map(|_| false);
+            }
+        } else if (0xF0..=0xF4).contains(&b0) {
+            // Supplementary code points (> U+FFFF) are outside the BMP plain bitmap.
+            return std::str::from_utf8(&bytes[i..]).ok().map(|_| false);
+        } else {
+            return None;
+        }
+    }
+    Some(true)
+}
+
 /// Whether all of `s` is as `form` has it, by a look at each character;
 /// `false` may be wrong.
 #[must_use]
@@ -504,6 +655,176 @@ mod tests {
                     normalize_all(form, text, &mut Vec::new(), &mut all);
                     assert_eq!(normalize(form, text), all, "{form:?} {text:x?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn first_non_ascii_sse2_matches_swar_all_lengths() {
+        for len in 0..=128 {
+            let plain = vec![b'a'; len];
+            assert_eq!(first_non_ascii(&plain), len);
+            assert_eq!(first_non_ascii_swar(&plain), len);
+            for pos in [
+                0,
+                1,
+                7,
+                8,
+                9,
+                15,
+                16,
+                17,
+                31,
+                32,
+                len / 2,
+                len.saturating_sub(1),
+            ] {
+                if pos >= len {
+                    continue;
+                }
+                let mut buf = vec![b'a'; len];
+                buf[pos] = 0x80;
+                assert_eq!(first_non_ascii(&buf), pos, "len={len} pos={pos}");
+                assert_eq!(first_non_ascii_swar(&buf), pos, "swar len={len} pos={pos}");
+            }
+        }
+    }
+
+    #[test]
+    fn is_all_plain_utf8_matches_full_normalizer_all_forms() {
+        let forms = [
+            Form::Nfc,
+            Form::Nfd,
+            Form::Nfkc,
+            Form::Nfkd,
+            Form::NfkcCf,
+            Form::Uts46,
+        ];
+
+        // 0..=128 ASCII lengths with uppercase guard for `Form::NfkcCf`.
+        for len in 0..=128 {
+            let lower = vec![b'z'; len];
+            let mut upper = vec![b'a'; len];
+            if len > 0 {
+                upper[len / 2] = b'Z';
+            }
+            for form in forms {
+                let expect_plain = len == 0 || !matches!(form, Form::NfkcCf | Form::Uts46);
+                assert_eq!(
+                    is_all_plain_utf8(&lower, form),
+                    Some(expect_plain),
+                    "lower len={len} form={form:?}"
+                );
+                assert_eq!(
+                    is_all_plain_utf8(&upper, form),
+                    Some(expect_plain),
+                    "upper len={len} form={form:?}"
+                );
+            }
+        }
+
+        // Rich valid UTF-8 samples covering ASCII, Latin, Cyrillic, Greek,
+        // Hangul syllables/jamo, combining marks, compatibility ligatures, and
+        // supplementary emoji.
+        let samples = [
+            "",
+            "Hello, World! 0123456789",
+            "café résumé naïve",
+            "e\u{0301}",
+            "a\u{0323}\u{0301}",
+            "Привет, мир! Москва — столица России",
+            "И\u{0306}",
+            "Αλφαβητικός κατάλογος",
+            "한글 테스트",
+            "\u{1100}\u{1161}",
+            "\u{AC00}\u{11A8}",
+            "ﬁ ﬀ ²",
+            "hello 😀 world",
+            "prefix \u{1E9B} suffix",
+            "a\u{D7FF}\u{E000}b",
+        ];
+        for s in samples {
+            let u16s: Vec<u16> = s.encode_utf16().collect();
+            for form in forms {
+                let res = is_all_plain_utf8(s.as_bytes(), form);
+                assert!(res.is_some(), "valid UTF-8 returned None: {s:?} {form:?}");
+                if res == Some(true) {
+                    assert!(
+                        is_normalized(form, &u16s),
+                        "false positive is_normalized: {s:?} {form:?}"
+                    );
+                    assert_eq!(
+                        normalize(form, &u16s),
+                        u16s,
+                        "false positive normalize: {s:?} {form:?}"
+                    );
+                }
+                // Matches UTF-16 `is_all_plain` on every non-empty string.
+                if !s.is_empty() {
+                    assert_eq!(
+                        res,
+                        Some(is_all_plain(form, &u16s)),
+                        "utf8 vs utf16 is_all_plain mismatch: {s:?} {form:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn is_all_plain_utf8_rejects_invalid_utf8() {
+        let forms = [
+            Form::Nfc,
+            Form::Nfd,
+            Form::Nfkc,
+            Form::Nfkd,
+            Form::NfkcCf,
+            Form::Uts46,
+        ];
+        // Invalid UTF-8 sequences at varied offsets (0..=128) and after both
+        // plain and non-plain valid UTF-8 prefixes must always return `None`.
+        let bad_seqs: &[&[u8]] = &[
+            &[0x80],
+            &[0xBF],
+            &[0xC0, 0xAF],
+            &[0xC1, 0xBF],
+            &[0xC2],
+            &[0xC2, 0x7F],
+            &[0xC2, 0xC0],
+            &[0xE0, 0x80, 0x80],
+            &[0xE0, 0x9F, 0xBF],
+            &[0xED, 0xA0, 0x80],
+            &[0xED, 0xBF, 0xBF],
+            &[0xE2, 0x82],
+            &[0xE2, 0x82, 0x20],
+            &[0xF0, 0x80, 0x80, 0x80],
+            &[0xF4, 0x90, 0x80, 0x80],
+            &[0xF5, 0x80, 0x80, 0x80],
+            &[0xFF],
+        ];
+        for prefix_len in [0usize, 1, 7, 8, 15, 16, 17, 31, 32, 64, 128] {
+            for bad in bad_seqs {
+                let mut buf = vec![b'a'; prefix_len];
+                buf.extend_from_slice(bad);
+                for form in forms {
+                    assert_eq!(
+                        is_all_plain_utf8(&buf, form),
+                        None,
+                        "prefix={prefix_len} bad={bad:x?} form={form:?}"
+                    );
+                }
+            }
+        }
+        // Invalid byte trailing a non-plain combining mark or emoji.
+        for prefix in ["e\u{0301}".as_bytes(), "Москва".as_bytes(), "😀".as_bytes()] {
+            let mut buf = prefix.to_vec();
+            buf.push(0xFF);
+            for form in forms {
+                assert_eq!(
+                    is_all_plain_utf8(&buf, form),
+                    None,
+                    "trailing bad after {prefix:x?} form={form:?}"
+                );
             }
         }
     }

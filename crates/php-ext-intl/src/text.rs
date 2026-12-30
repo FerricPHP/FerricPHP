@@ -2,9 +2,9 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `grapheme_*()`, `idn_to_*()` and `Normalizer`.
 
+use php_intl::normalizer::FastNorm;
 use php_intl::{grapheme, idn, normalizer};
-use php_runtime::Owned;
-use php_runtime::{Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned, Value, ZArray, ZStr};
 use php_vm::ext::{Args, NativeFn, VmResult};
 use php_vm::Vm;
 
@@ -34,7 +34,8 @@ fn pos_value(p: Option<i64>) -> Value {
 
 fn strlen(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    let r = grapheme::strlen(a.str(0).as_bytes());
+    let z = a.zstr(0);
+    let r = grapheme::strlen(z.as_bytes());
     finish(vm, a, r, Value::Int, Value::Null)
 }
 
@@ -43,7 +44,8 @@ type PosFn = fn(&[u8], &[u8], i64, &str) -> php_intl::Result<Option<i64>>;
 fn pos_common(vm: &mut Vm, a: &Args, f: PosFn) -> VmResult<Value> {
     core::reset_global();
     let loc = path(vm, a, 3)?;
-    let r = f(a.str(0).as_bytes(), a.str(1).as_bytes(), a.int(2), &loc);
+    let (h, n) = (a.zstr(0), a.zstr(1));
+    let r = f(h.as_bytes(), n.as_bytes(), a.int(2), &loc);
     finish(vm, a, r, pos_value, Value::Bool(false))
 }
 
@@ -66,27 +68,17 @@ fn strripos(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn substr(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
     let _loc = path(vm, a, 3)?;
-    let len = a.opt(2).map(|v| {
-        if let Owned::Int(i) = v.into_owned() {
-            i
-        } else {
-            0
-        }
-    });
-    let r = grapheme::substr(a.str(0).as_bytes(), a.int(1), len);
+    let len = a.opt_int(2);
+    let z = a.zstr(0);
+    let r = grapheme::substr(z.as_bytes(), a.int(1), len);
     finish(vm, a, r, bytes, Value::Bool(false))
 }
 
 fn strstr_common(vm: &mut Vm, a: &Args, ci: bool) -> VmResult<Value> {
     core::reset_global();
     let loc = path(vm, a, 3)?;
-    let r = grapheme::strstr(
-        a.str(0).as_bytes(),
-        a.str(1).as_bytes(),
-        a.bool(2),
-        ci,
-        &loc,
-    );
+    let (h, n) = (a.zstr(0), a.zstr(1));
+    let r = grapheme::strstr(h.as_bytes(), n.as_bytes(), a.bool(2), ci, &loc);
     finish(
         vm,
         a,
@@ -106,7 +98,7 @@ fn stristr(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn str_split(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    let s = a.str(0);
+    let s = a.zstr(0);
     let r = grapheme::str_split_ends(s.as_bytes(), a.int(1));
     // One string (header + data) and one array slot per part.
     if let Ok(ends) = &r {
@@ -133,14 +125,15 @@ fn str_split(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn levenshtein(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // No `intl_error_reset()`: master's grapheme_levenshtein leaves an earlier error.
     let loc = path(vm, a, 5)?;
+    let (s1, s2) = (a.zstr(0), a.zstr(1));
     // UTF-16 copies of both strings and two `zend_long` rows.
-    let (l1, l2) = (a.str(0).len(), a.str(1).len());
+    let (l1, l2) = (s1.len(), s2.len());
     if !core::reserve(2 * (l1 + l2) + 16 * (l2 + 1)) {
         return Ok(Value::Bool(false));
     }
     let r = grapheme::levenshtein(
-        a.str(0).as_bytes(),
-        a.str(1).as_bytes(),
+        s1.as_bytes(),
+        s2.as_bytes(),
         a.int(2),
         a.int(3),
         a.int(4),
@@ -151,15 +144,16 @@ fn levenshtein(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn strrev(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // No `intl_error_reset()`: master's grapheme_strrev leaves an earlier error.
-    let r = grapheme::strrev(a.str(0).as_bytes());
+    let z = a.zstr(0);
+    let r = grapheme::strrev(z.as_bytes());
     finish(vm, a, r, bytes, Value::Bool(false))
 }
 
 fn str_pad(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    let input = a.str(0);
+    let input = a.zstr(0);
     let pad_to_length = a.int(1);
-    let pad = a.str(2);
+    let pad = a.zstr(2);
     // `STR_PAD_RIGHT` is a standard constant the stub parser does not resolve.
     let pad_type = if a.has(3) {
         a.int(3)
@@ -167,7 +161,7 @@ fn str_pad(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         grapheme::pad_type::RIGHT
     };
     match grapheme::str_pad_plan(input.as_bytes(), pad_to_length, pad.as_bytes(), pad_type) {
-        Ok(grapheme::StrPadPlan::Unchanged) => Ok(Value::Str(input)),
+        Ok(grapheme::StrPadPlan::Unchanged) => Ok(Value::Str(input.into_owned())),
         Ok(plan @ grapheme::StrPadPlan::Pad { total_bytes, .. }) => {
             if !core::reserve(total_bytes) {
                 return Ok(Value::Bool(false));
@@ -184,7 +178,8 @@ fn str_pad(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    let (r, next) = grapheme::extract(a.str(0).as_bytes(), a.int(1), a.int(2), a.int(3));
+    let z = a.zstr(0);
+    let (r, next) = grapheme::extract(z.as_bytes(), a.int(1), a.int(2), a.int(3));
     if a.has(4) {
         if let Some(n) = next {
             a.set_ref(4, Value::Int(n));
@@ -245,25 +240,88 @@ fn idn_to_utf8(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     idn_common(vm, a, false)
 }
 
+/// `Normalizer::normalize($string, $form)` / `normalizer_normalize()`.
+///
+/// # Observability invariants
+/// - **Refcount (`debug_zval_dump()`):** C PHP returns `RETURN_STRINGL` (a
+///   fresh string with `refcount = 1`), never `zend_string_copy`. On
+///   [`FastNorm::AlreadyPlain`], we steal `a.values[0]` ONLY when `a.values`
+///   is owned (`!a.values.is_borrowed()`) and the string is uniquely held
+///   (`ZStr::is_unique_counted()`), so `refcount` remains `1` and the
+///   temporary dies at call end (invisible even to `debug_zval_dump()`). All
+///   other inputs return a fresh `ZStr::new(bytes)`.
+/// - **`FORM_KC_CF`:** Never takes the ASCII shortcut (`A..=Z` folds to `a..=z`).
+/// - **`memory_limit`:** Skipped on short plain inputs; enforced via
+///   `core::reserve(bytes.len())` for large plain copies (`> 64 KiB`) and
+///   `core::reserve(bytes.len().saturating_mul(4))` before the UTF-16 slow path.
+/// - **Error state & diagnostics:** Resets global error via `ERROR_DIRTY`
+///   `Cell<bool>`; preserves exact `ValueError` on invalid form and
+///   `U_INVALID_CHAR_FOUND` / `"Error converting input string to UTF-16"` on
+///   invalid UTF-8.
 fn normalize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    // UTF-16 input and output buffers.
-    if !core::reserve(4 * a.str(0).len()) {
-        return Ok(Value::Bool(false));
+    let form = a.int(1);
+    let check = {
+        let z = a.zstr(0);
+        normalizer::check_plain_utf8(z.as_bytes(), form, false)
+    };
+    match check {
+        Ok(FastNorm::AlreadyPlain) => {
+            if !a.values.is_borrowed() {
+                if let Some(slot) = a.values.get_mut(0) {
+                    let can_steal = matches!(slot.kind(), Kind::Str(z) if z.is_unique_counted());
+                    if can_steal {
+                        if let Owned::Str(z) = std::mem::replace(slot, Value::Null).into_owned() {
+                            z.mark_valid_utf8();
+                            return Ok(Value::Str(z));
+                        }
+                    }
+                }
+            }
+            let z = a.zstr(0);
+            z.mark_valid_utf8();
+            let b = z.as_bytes();
+            if b.len() > 65_536 && !core::reserve(b.len()) {
+                return Ok(Value::Bool(false));
+            }
+            let out = ZStr::new(b);
+            out.mark_valid_utf8();
+            Ok(Value::Str(out))
+        }
+        Ok(FastNorm::NeedsNormalize(f)) => {
+            let z = a.zstr(0);
+            // UTF-16 input and output buffers.
+            if !core::reserve(z.len().saturating_mul(4)) {
+                return Ok(Value::Bool(false));
+            }
+            let r = normalizer::normalize_form_to_zstr(z.as_bytes(), f);
+            finish(vm, a, r, Value::Str, Value::Bool(false))
+        }
+        Err(e) => core::fail_with(vm, a, None, e, 0, Value::Bool(false)),
     }
-    let r = normalizer::normalize(a.str(0).as_bytes(), a.int(1));
-    finish(vm, a, r, s, Value::Bool(false))
 }
 
 fn is_normalized(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    let r = normalizer::is_normalized(a.str(0).as_bytes(), a.int(1));
-    finish(vm, a, r, Value::Bool, Value::Bool(false))
+    let z = a.zstr(0);
+    let form = a.int(1);
+    match normalizer::check_plain_utf8(z.as_bytes(), form, true) {
+        Ok(FastNorm::AlreadyPlain) => {
+            z.mark_valid_utf8();
+            Ok(Value::Bool(true))
+        }
+        Ok(FastNorm::NeedsNormalize(f)) => {
+            let r = normalizer::is_normalized_form(z.as_bytes(), f);
+            finish(vm, a, r, Value::Bool, Value::Bool(false))
+        }
+        Err(e) => core::fail_with(vm, a, None, e, 0, Value::Bool(false)),
+    }
 }
 
 fn raw_decomposition(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    let r = normalizer::raw_decomposition(a.str(0).as_bytes(), a.int(1));
+    let z = a.zstr(0);
+    let r = normalizer::raw_decomposition(z.as_bytes(), a.int(1));
     finish(vm, a, r, |v| v.map_or(Value::Null, s), Value::Null)
 }
 

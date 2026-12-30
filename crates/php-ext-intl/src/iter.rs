@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 use php_runtime::{Obj, Value, ZStr};
-use php_vm::ext::{Args, NativeFn, NativeIterator, VmResult};
+use php_vm::ext::{Args, NativeFn, NativeIterator, QuickMethodFn, VmResult};
 use php_vm::Vm;
 
 use crate::core;
@@ -230,6 +230,25 @@ pub(crate) fn get_iterator(
         return Err(vm.throw("Exception", "The IntlIterator is not properly constructed"));
     }
     Ok(Box::new(Foreach(o.clone())))
+}
+
+/// Pure 0-arg [`QuickMethodFn`] readers for `IntlIterator` and subclasses.
+pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<QuickMethodFn> {
+    fn q_current(o: &Obj) -> Option<Value> {
+        core::with_clean_ref::<IterState, _>(o, |s| s.src.current())
+    }
+    fn q_key(o: &Obj) -> Option<Value> {
+        core::with_clean_ref::<IterState, _>(o, |s| s.src.key(s.index))
+    }
+    fn q_valid(o: &Obj) -> Option<Value> {
+        core::with_clean_ref::<IterState, _>(o, |s| Value::Bool(s.src.valid()))
+    }
+    match (class, method) {
+        (b"IntlIterator", b"current") => Some(q_current),
+        (b"IntlIterator", b"key") => Some(q_key),
+        (b"IntlIterator", b"valid") => Some(q_valid),
+        _ => None,
+    }
 }
 
 /// Handlers by stub key.

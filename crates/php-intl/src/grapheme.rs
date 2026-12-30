@@ -25,11 +25,131 @@ fn global(c: UErrorCode, m: &'static str) -> Error {
     Error::global(c, m)
 }
 
+/// Returns the byte offset of the first byte in `s` that is non-ASCII
+/// (`>= 0x80`) or `\r` (`0x0D`), or `s.len()` if none is found.
+#[inline]
+fn find_non_ascii_or_cr(s: &[u8]) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if s.len() >= 16 {
+            return find_non_ascii_or_cr_sse2(s);
+        }
+    }
+    find_non_ascii_or_cr_swar(s)
+}
+
+/// SSE2 16-byte scanner for [`find_non_ascii_or_cr`] (`s.len() >= 16`).
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[allow(unsafe_code)]
+fn find_non_ascii_or_cr_sse2(s: &[u8]) -> usize {
+    use std::arch::x86_64::{
+        _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8,
+    };
+    let len = s.len();
+    debug_assert!(len >= 16);
+    let ptr = s.as_ptr();
+    let last = len - 16;
+    let mut pos = 0usize;
+    // SAFETY: SSE2 is guaranteed by the baseline x86_64 ABI, and every
+    // `_mm_loadu_si128` reads 16 in-bounds bytes (`pos < len - 16`, and
+    // `last = len - 16` with `len >= 16`).
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe {
+        let v_cr = _mm_set1_epi8(b'\r'.cast_signed());
+        while pos < last {
+            let v = _mm_loadu_si128(ptr.add(pos).cast());
+            let m = _mm_or_si128(v, _mm_cmpeq_epi8(v, v_cr));
+            let mask = _mm_movemask_epi8(m).cast_unsigned();
+            if mask != 0 {
+                return pos + mask.trailing_zeros() as usize;
+            }
+            pos += 16;
+        }
+        let v = _mm_loadu_si128(ptr.add(last).cast());
+        let m = _mm_or_si128(v, _mm_cmpeq_epi8(v, v_cr));
+        let mask = _mm_movemask_epi8(m).cast_unsigned() >> (pos - last);
+        if mask != 0 {
+            return pos + mask.trailing_zeros() as usize;
+        }
+    }
+    len
+}
+
+/// Portable 8-byte SWAR scanner for [`find_non_ascii_or_cr`].
+#[inline]
+fn find_non_ascii_or_cr_swar(s: &[u8]) -> usize {
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const LOW7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    const CR_PAT: u64 = 0x0d0d_0d0d_0d0d_0d0d;
+    let mut pos = 0usize;
+    while let Some(chunk) = s.get(pos..).and_then(<[u8]>::first_chunk::<8>) {
+        let w = u64::from_le_bytes(*chunk);
+        let x = w ^ CR_PAT;
+        let m = (w | !(((x & LOW7) + LOW7) | x)) & HI;
+        if m != 0 {
+            return pos + (m.trailing_zeros() / 8) as usize;
+        }
+        pos += 8;
+    }
+    while pos < s.len() {
+        if s[pos] >= 0x80 || s[pos] == b'\r' {
+            return pos;
+        }
+        pos += 1;
+    }
+    s.len()
+}
+
 /// `grapheme_ascii_check()`: the length when the string is ASCII without
-/// `\r\n` sequences, else `None`.
+/// `\r\n` sequences, else `None`, in a single SSE2/SWAR pass.
+#[inline]
 fn ascii_check(s: &[u8]) -> Option<usize> {
-    let has_crlf = || s.contains(&b'\r') && s.windows(2).any(|w| w == b"\r\n");
-    (s.is_ascii() && !has_crlf()).then_some(s.len())
+    let mut pos = 0;
+    while pos < s.len() {
+        pos += find_non_ascii_or_cr(&s[pos..]);
+        if pos == s.len() {
+            return Some(s.len());
+        }
+        if s[pos] >= 0x80 || s.get(pos + 1) == Some(&b'\n') {
+            return None;
+        }
+        pos += 1;
+    }
+    Some(s.len())
+}
+
+/// Exact grapheme cluster length when `s` is pure ASCII (counting each `\r\n`
+/// pair as 1 grapheme cluster and every other ASCII byte as 1), or `None` if
+/// `s` contains any non-ASCII byte.
+///
+/// # Observability invariants
+/// - Matches UAX #29 across all 16,384 ASCII byte pairs: only `CR LF` (`\r\n`)
+///   does not break between two ASCII bytes; lone `\r`, lone `\n`, and `\n\r`
+///   each break into separate clusters.
+/// - Any byte `>= 0x80` returns `None`, falling back to `ustr::to_u16` so
+///   invalid UTF-8 produces the exact `U_INVALID_CHAR_FOUND` intl error.
+#[inline]
+fn ascii_grapheme_len(s: &[u8]) -> Option<usize> {
+    let mut pos = 0;
+    let mut crlf = 0usize;
+    while pos < s.len() {
+        pos += find_non_ascii_or_cr(&s[pos..]);
+        if pos == s.len() {
+            return Some(s.len() - crlf);
+        }
+        if s[pos] >= 0x80 {
+            return None;
+        }
+        // `s[pos] == b'\r'`.
+        if s.get(pos + 1) == Some(&b'\n') {
+            crlf += 1;
+            pos += 2;
+        } else {
+            pos += 1;
+        }
+    }
+    Some(s.len() - crlf)
 }
 
 /// `grapheme_count_graphemes()` over a prefix of `u`.
@@ -212,24 +332,299 @@ fn strpos_utf16(
     Ok(Some((ret, uchar_pos)))
 }
 
-fn memmem(h: &[u8], n: &[u8], from: usize) -> Option<usize> {
+/// `(mask_bit, pat)` so `(byte | mask_bit) == pat` matches `byte == b` when
+/// `!ci`, or `byte.eq_ignore_ascii_case(&b)` when `ci`.
+#[inline]
+const fn byte_match_params(b: u8, ci: bool) -> (u8, u8) {
+    if ci && b.is_ascii_alphabetic() {
+        (0x20, b | 0x20)
+    } else {
+        (0, b)
+    }
+}
+
+/// First offset in `hay` where `(byte | mask_bit) == pat` (SSE2 / SWAR).
+#[inline]
+fn find_byte_masked(hay: &[u8], mask_bit: u8, pat: u8) -> Option<usize> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if hay.len() >= 16 {
+            return find_byte_masked_sse2(hay, mask_bit, pat);
+        }
+    }
+    find_byte_masked_swar(hay, mask_bit, pat)
+}
+
+/// SSE2 16-byte scanner for [`find_byte_masked`] (`hay.len() >= 16`).
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[allow(unsafe_code)]
+fn find_byte_masked_sse2(hay: &[u8], mask_bit: u8, pat: u8) -> Option<usize> {
+    use std::arch::x86_64::{
+        _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8,
+    };
+    let len = hay.len();
+    debug_assert!(len >= 16);
+    let ptr = hay.as_ptr();
+    let last = len - 16;
+    let mut pos = 0usize;
+    // SAFETY: SSE2 is guaranteed by the baseline x86_64 ABI, and every
+    // `_mm_loadu_si128` reads 16 in-bounds bytes (`pos < len - 16`, and
+    // `last = len - 16` with `len >= 16`).
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe {
+        let v_mask = _mm_set1_epi8(mask_bit.cast_signed());
+        let v_pat = _mm_set1_epi8(pat.cast_signed());
+        while pos < last {
+            let v = _mm_loadu_si128(ptr.add(pos).cast());
+            let v = if mask_bit != 0 {
+                _mm_or_si128(v, v_mask)
+            } else {
+                v
+            };
+            let m = _mm_movemask_epi8(_mm_cmpeq_epi8(v, v_pat)).cast_unsigned();
+            if m != 0 {
+                return Some(pos + m.trailing_zeros() as usize);
+            }
+            pos += 16;
+        }
+        let v = _mm_loadu_si128(ptr.add(last).cast());
+        let v = if mask_bit != 0 {
+            _mm_or_si128(v, v_mask)
+        } else {
+            v
+        };
+        let m = _mm_movemask_epi8(_mm_cmpeq_epi8(v, v_pat)).cast_unsigned() >> (pos - last);
+        if m != 0 {
+            return Some(pos + m.trailing_zeros() as usize);
+        }
+    }
+    None
+}
+
+/// Portable 8-byte SWAR scanner for [`find_byte_masked`].
+#[inline]
+fn find_byte_masked_swar(hay: &[u8], mask_bit: u8, pat: u8) -> Option<usize> {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const LOW7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    let mask_w = LO * u64::from(mask_bit);
+    let pat_w = LO * u64::from(pat);
+    let mut pos = 0usize;
+    while let Some(chunk) = hay.get(pos..).and_then(<[u8]>::first_chunk::<8>) {
+        let x = (u64::from_le_bytes(*chunk) | mask_w) ^ pat_w;
+        let m = !(((x & LOW7) + LOW7) | x) & HI;
+        if m != 0 {
+            return Some(pos + (m.trailing_zeros() / 8) as usize);
+        }
+        pos += 8;
+    }
+    while pos < hay.len() {
+        if (hay[pos] | mask_bit) == pat {
+            return Some(pos);
+        }
+        pos += 1;
+    }
+    None
+}
+
+/// Last offset in `hay` where `(byte | mask_bit) == pat` (SSE2 / SWAR).
+#[inline]
+fn rfind_byte_masked(hay: &[u8], mask_bit: u8, pat: u8) -> Option<usize> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if hay.len() >= 16 {
+            return rfind_byte_masked_sse2(hay, mask_bit, pat);
+        }
+    }
+    rfind_byte_masked_swar(hay, mask_bit, pat)
+}
+
+/// SSE2 16-byte reverse scanner for [`rfind_byte_masked`] (`hay.len() >= 16`).
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[allow(unsafe_code)]
+fn rfind_byte_masked_sse2(hay: &[u8], mask_bit: u8, pat: u8) -> Option<usize> {
+    use std::arch::x86_64::{
+        _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8,
+    };
+    let ptr = hay.as_ptr();
+    let mut end = hay.len();
+    // SAFETY: SSE2 is guaranteed by the baseline x86_64 ABI, and `start = end - 16`
+    // guarantees `start + 16 == end <= hay.len()`.
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe {
+        let v_mask = _mm_set1_epi8(mask_bit.cast_signed());
+        let v_pat = _mm_set1_epi8(pat.cast_signed());
+        while end >= 16 {
+            let start = end - 16;
+            let v = _mm_loadu_si128(ptr.add(start).cast());
+            let v = if mask_bit != 0 {
+                _mm_or_si128(v, v_mask)
+            } else {
+                v
+            };
+            let m = _mm_movemask_epi8(_mm_cmpeq_epi8(v, v_pat)).cast_unsigned();
+            if m != 0 {
+                return Some(start + (31 - m.leading_zeros() as usize));
+            }
+            end = start;
+        }
+    }
+    rfind_byte_masked_swar(&hay[..end], mask_bit, pat)
+}
+
+/// Portable 8-byte SWAR reverse scanner for [`rfind_byte_masked`].
+#[inline]
+fn rfind_byte_masked_swar(hay: &[u8], mask_bit: u8, pat: u8) -> Option<usize> {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const LOW7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    let mask_w = LO * u64::from(mask_bit);
+    let pat_w = LO * u64::from(pat);
+    let mut end = hay.len();
+    while end >= 8 {
+        let start = end - 8;
+        if let Some(chunk) = hay[start..end].first_chunk::<8>() {
+            let x = (u64::from_le_bytes(*chunk) | mask_w) ^ pat_w;
+            let m = !(((x & LOW7) + LOW7) | x) & HI;
+            if m != 0 {
+                return Some(start + 7 - (m.leading_zeros() / 8) as usize);
+            }
+        }
+        end = start;
+    }
+    while end > 0 {
+        end -= 1;
+        if (hay[end] | mask_bit) == pat {
+            return Some(end);
+        }
+    }
+    None
+}
+
+/// SSE2 two-byte forward search (`hay.len() >= n.len() + 15`, `n.len() >= 2`).
+/// Returns `Ok(pos)` on match, or `Err(next_pos)` where the scalar/SWAR tail begins.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[allow(unsafe_code)]
+fn memmem_sse2(
+    hay: &[u8],
+    n: &[u8],
+    fm: u8,
+    fp: u8,
+    lm: u8,
+    lp: u8,
+    ci: bool,
+) -> std::result::Result<usize, usize> {
+    use std::arch::x86_64::{
+        _mm_and_si128, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_or_si128,
+        _mm_set1_epi8,
+    };
+    let nlen = n.len();
+    let last_off = nlen - 1;
+    let end = hay.len() - nlen;
+    let ptr = hay.as_ptr();
+    let mut pos = 0usize;
+    // SAFETY: SSE2 is guaranteed by the baseline x86_64 ABI. Inside the
+    // loop `pos + 16 <= end + 1 == hay.len() - (nlen - 1)`, so both
+    // `ptr.add(pos)..+16` and `ptr.add(pos + last_off)..+16` are within `hay`.
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe {
+        let v_fm = _mm_set1_epi8(fm.cast_signed());
+        let v_fp = _mm_set1_epi8(fp.cast_signed());
+        let v_lm = _mm_set1_epi8(lm.cast_signed());
+        let v_lp = _mm_set1_epi8(lp.cast_signed());
+        while pos + 16 <= end + 1 {
+            let mut a = _mm_loadu_si128(ptr.add(pos).cast());
+            let mut b = _mm_loadu_si128(ptr.add(pos + last_off).cast());
+            if fm != 0 {
+                a = _mm_or_si128(a, v_fm);
+            }
+            if lm != 0 {
+                b = _mm_or_si128(b, v_lm);
+            }
+            let eq = _mm_and_si128(_mm_cmpeq_epi8(a, v_fp), _mm_cmpeq_epi8(b, v_lp));
+            let mut hits = _mm_movemask_epi8(eq).cast_unsigned();
+            while hits != 0 {
+                let i = pos + hits.trailing_zeros() as usize;
+                hits &= hits - 1;
+                let mid_ok = nlen == 2
+                    || if ci {
+                        hay[i + 1..i + last_off].eq_ignore_ascii_case(&n[1..last_off])
+                    } else {
+                        hay[i + 1..i + last_off] == n[1..last_off]
+                    };
+                if mid_ok {
+                    return Ok(i);
+                }
+            }
+            pos += 16;
+        }
+    }
+    Err(pos)
+}
+
+/// Zero-allocation forward substring search (`ci == false` exact, `ci == true`
+/// ASCII case-insensitive) using two-byte SSE2 filtering + SWAR `memchr`.
+fn memmem_impl(h: &[u8], n: &[u8], from: usize, ci: bool) -> Option<usize> {
     if from > h.len() {
         return None;
     }
-    if n.is_empty() {
+    let nlen = n.len();
+    if nlen == 0 {
         return Some(from);
     }
-    h[from..]
-        .windows(n.len())
-        .position(|w| w == n)
-        .map(|p| p + from)
+    let hay = &h[from..];
+    if nlen > hay.len() {
+        return None;
+    }
+    let (fm, fp) = byte_match_params(n[0], ci);
+    if nlen == 1 {
+        return find_byte_masked(hay, fm, fp).map(|p| from + p);
+    }
+    let (lm, lp) = byte_match_params(n[nlen - 1], ci);
+    let end = hay.len() - nlen;
+    let mut pos = 0usize;
+    #[cfg(target_arch = "x86_64")]
+    if end >= 15 {
+        match memmem_sse2(hay, n, fm, fp, lm, lp, ci) {
+            Ok(i) => return Some(from + i),
+            Err(next_pos) => pos = next_pos,
+        }
+    }
+    let last_off = nlen - 1;
+    while pos <= end {
+        let off = find_byte_masked(&hay[pos..=end], fm, fp)?;
+        pos += off;
+        if (hay[pos + last_off] | lm) == lp
+            && (nlen == 2
+                || if ci {
+                    hay[pos + 1..pos + last_off].eq_ignore_ascii_case(&n[1..last_off])
+                } else {
+                    hay[pos + 1..pos + last_off] == n[1..last_off]
+                })
+        {
+            return Some(from + pos);
+        }
+        pos += 1;
+    }
+    None
+}
+
+fn memmem(h: &[u8], n: &[u8], from: usize) -> Option<usize> {
+    memmem_impl(h, n, from, false)
+}
+
+fn memmem_ci(h: &[u8], n: &[u8], from: usize) -> Option<usize> {
+    memmem_impl(h, n, from, true)
 }
 
 /// `grapheme_strlen($string)` (`Ok(None)` never; conversion failures are
 /// intl errors returning `null`).
 pub fn strlen(s: &[u8]) -> Result<i64> {
-    if ascii_check(s).is_some() {
-        return Ok(i64::try_from(s.len()).unwrap_or(i64::MAX));
+    if let Some(n) = ascii_grapheme_len(s) {
+        return Ok(i64::try_from(n).unwrap_or(i64::MAX));
     }
     let u = ustr::to_u16(s).map_err(|c| global(c, "Error converting input string to UTF-16"))?;
     Ok(i64::try_from(Graphemes::new_utf16(&u).count()).unwrap_or(i64::MAX))
@@ -266,9 +661,7 @@ pub fn stripos(h: &[u8], n: &[u8], offset: i64, locale: &str) -> Result<Option<i
         } else {
             i32::try_from(h.len()).unwrap_or(0) + off
         };
-        let hl = h.to_ascii_lowercase();
-        let nl = n.to_ascii_lowercase();
-        if let Some(f) = memmem(&hl, &nl, usize::try_from(noff).unwrap_or(0)) {
+        if let Some(f) = memmem_ci(h, n, usize::try_from(noff).unwrap_or(0)) {
             return Ok(Some(i64::try_from(f).unwrap_or(0)));
         }
         if ascii_check(n).is_some() {
@@ -278,8 +671,79 @@ pub fn stripos(h: &[u8], n: &[u8], offset: i64, locale: &str) -> Result<Option<i
     Ok(strpos_utf16(h, n, off, true, false, locale)?.map(|(p, _)| i64::from(p)))
 }
 
-/// `grapheme_strrpos_ascii()`.
-fn strrpos_ascii(h: &[u8], n: &[u8], offset: i32) -> Option<i64> {
+/// SSE2 two-byte reverse search over start offsets `p_u..=e_u` (`n.len() >= 2`).
+/// Returns `Ok(Some(i))` on match, `Ok(None)` when exhausted cleanly, or
+/// `Err(next_cur)` when a tail `p_u..=next_cur` remains.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[allow(unsafe_code, clippy::too_many_arguments)]
+fn rmemmem_sse2(
+    h: &[u8],
+    n: &[u8],
+    p_u: usize,
+    e_u: usize,
+    fm: u8,
+    fp: u8,
+    lm: u8,
+    lp: u8,
+    ci: bool,
+) -> std::result::Result<Option<usize>, usize> {
+    use std::arch::x86_64::{
+        _mm_and_si128, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_or_si128,
+        _mm_set1_epi8,
+    };
+    let nlen = n.len();
+    let last_off = nlen - 1;
+    let ptr = h.as_ptr();
+    let mut cur = e_u;
+    // SAFETY: SSE2 is guaranteed by the baseline x86_64 ABI. Inside the
+    // loop `start = cur - 15 >= p_u` and `cur <= e_u <= h.len() - nlen`,
+    // so both `ptr.add(start)..+16` and `ptr.add(start + last_off)..+16`
+    // stay within `h`.
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe {
+        let v_fm = _mm_set1_epi8(fm.cast_signed());
+        let v_fp = _mm_set1_epi8(fp.cast_signed());
+        let v_lm = _mm_set1_epi8(lm.cast_signed());
+        let v_lp = _mm_set1_epi8(lp.cast_signed());
+        while cur >= p_u + 15 {
+            let start = cur - 15;
+            let mut a = _mm_loadu_si128(ptr.add(start).cast());
+            let mut b = _mm_loadu_si128(ptr.add(start + last_off).cast());
+            if fm != 0 {
+                a = _mm_or_si128(a, v_fm);
+            }
+            if lm != 0 {
+                b = _mm_or_si128(b, v_lm);
+            }
+            let eq = _mm_and_si128(_mm_cmpeq_epi8(a, v_fp), _mm_cmpeq_epi8(b, v_lp));
+            let mut hits = _mm_movemask_epi8(eq).cast_unsigned();
+            while hits != 0 {
+                let bit = 31 - hits.leading_zeros() as usize;
+                hits ^= 1u32 << bit;
+                let i = start + bit;
+                let mid_ok = nlen == 2
+                    || if ci {
+                        h[i + 1..i + last_off].eq_ignore_ascii_case(&n[1..last_off])
+                    } else {
+                        h[i + 1..i + last_off] == n[1..last_off]
+                    };
+                if mid_ok {
+                    return Ok(Some(i));
+                }
+            }
+            if start == p_u {
+                return Ok(None);
+            }
+            cur = start - 1;
+        }
+    }
+    Err(cur)
+}
+
+/// `grapheme_strrpos_ascii()` (exact when `!ci`, zero-alloc ASCII
+/// case-insensitive when `ci`).
+fn strrpos_ascii_impl(h: &[u8], n: &[u8], offset: i32, ci: bool) -> Option<i64> {
     let hl = i64::try_from(h.len()).unwrap_or(i64::MAX);
     let nl = i64::try_from(n.len()).unwrap_or(i64::MAX);
     let (p, e) = if offset >= 0 {
@@ -289,22 +753,55 @@ fn strrpos_ascii(h: &[u8], n: &[u8], offset: i32) -> Option<i64> {
     } else {
         (0, hl + i64::from(offset))
     };
-    let mut e = e;
-    while e >= p {
-        let eu = usize::try_from(e).ok()?;
-        if h.get(eu..eu + n.len()) == Some(n) {
-            return Some(e - p + if offset > 0 { i64::from(offset) } else { 0 });
-        }
-        e -= 1;
+    if e < p {
+        return None;
     }
-    None
+    let nlen = n.len();
+    if nlen == 0 {
+        return Some(e);
+    }
+    let p_u = usize::try_from(p).ok()?;
+    let e_u = usize::try_from(e).ok()?;
+    let (fm, fp) = byte_match_params(n[0], ci);
+    if nlen == 1 {
+        return rfind_byte_masked(&h[p_u..=e_u], fm, fp)
+            .map(|rel| i64::try_from(p_u + rel).unwrap_or(0));
+    }
+    let (lm, lp) = byte_match_params(n[nlen - 1], ci);
+    let last_off = nlen - 1;
+    let mut cur = e_u;
+    #[cfg(target_arch = "x86_64")]
+    if cur >= p_u + 15 {
+        match rmemmem_sse2(h, n, p_u, e_u, fm, fp, lm, lp, ci) {
+            Ok(found) => return found.map(|i| i64::try_from(i).unwrap_or(0)),
+            Err(next_cur) => cur = next_cur,
+        }
+    }
+    loop {
+        let rel = rfind_byte_masked(&h[p_u..=cur], fm, fp)?;
+        let i = p_u + rel;
+        if (h[i + last_off] | lm) == lp
+            && (nlen == 2
+                || if ci {
+                    h[i + 1..i + last_off].eq_ignore_ascii_case(&n[1..last_off])
+                } else {
+                    h[i + 1..i + last_off] == n[1..last_off]
+                })
+        {
+            return Some(i64::try_from(i).unwrap_or(0));
+        }
+        if i == p_u {
+            return None;
+        }
+        cur = i - 1;
+    }
 }
 
 /// `grapheme_strrpos()`.
 pub fn strrpos(h: &[u8], n: &[u8], offset: i64, locale: &str) -> Result<Option<i64>> {
     let off = check_offset(offset, h.len())?;
     if locale.is_empty() && ascii_check(h).is_some() {
-        if let Some(p) = strrpos_ascii(h, n, off) {
+        if let Some(p) = strrpos_ascii_impl(h, n, off, false) {
             return Ok(Some(p));
         }
         if ascii_check(n).is_some() {
@@ -318,7 +815,7 @@ pub fn strrpos(h: &[u8], n: &[u8], offset: i64, locale: &str) -> Result<Option<i
 pub fn strripos(h: &[u8], n: &[u8], offset: i64, locale: &str) -> Result<Option<i64>> {
     let off = check_offset(offset, h.len())?;
     if locale.is_empty() && ascii_check(h).is_some() {
-        if let Some(p) = strrpos_ascii(&h.to_ascii_lowercase(), &n.to_ascii_lowercase(), off) {
+        if let Some(p) = strrpos_ascii_impl(h, n, off, true) {
             return Ok(Some(p));
         }
         if ascii_check(n).is_some() {
@@ -1083,5 +1580,179 @@ mod tests {
             str_pad_plan(b"a", i64::MAX, b"b", pad_type::RIGHT),
             Ok(StrPadPlan::Pad { total_bytes, .. }) if total_bytes == usize::try_from(i64::MAX).unwrap()
         ));
+    }
+
+    #[test]
+    fn strlen_ascii_crlf_and_boundaries() {
+        // Pure ASCII lengths 0..=128 (crossing 8B SWAR and 16B SSE2 boundaries).
+        for len in 0..=128 {
+            let s = vec![b'x'; len];
+            assert_eq!(strlen(&s).unwrap(), i64::try_from(len).unwrap());
+            assert_eq!(ascii_check(&s), Some(len));
+        }
+
+        // `\r\n` counts as 1 grapheme cluster while lone `\r`, lone `\n`, and `\n\r` break.
+        let cases: &[(&[u8], i64, bool)] = &[
+            (b"\r\n", 1, false),
+            (b"\r", 1, true),
+            (b"\n", 1, true),
+            (b"\n\r", 2, true),
+            (b"\r\r\n", 2, false),
+            (b"\r\n\r\n", 2, false),
+            (b"a\r\nb", 3, false),
+            (b"0123456789abcdef\r\nxyz", 20, false),
+            (b"0123456789abcde\r\nxyz", 19, false),
+            (b"0123456789abcdef0123456789abcde\r\n", 32, false),
+            (b"0123456789abcdef\rxyz\r", 21, true),
+        ];
+        for &(s, expect, ascii_ok) in cases {
+            assert_eq!(strlen(s).unwrap(), expect, "s={s:?}");
+            assert_eq!(
+                ascii_check(s),
+                ascii_ok.then_some(s.len()),
+                "ascii_check s={s:?}"
+            );
+            let u = ustr::to_u16(s).unwrap();
+            assert_eq!(
+                i64::try_from(Graphemes::new_utf16(&u).count()).unwrap(),
+                expect,
+                "u16 parity s={s:?}"
+            );
+        }
+
+        // Invalid UTF-8 following `\r\n` must still report `U_INVALID_CHAR_FOUND`.
+        let err = strlen(b"hello\r\nworld\xff").unwrap_err();
+        assert_eq!(err.intl_code(), UErrorCode::INVALID_CHAR_FOUND);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn zero_alloc_search_matches_naive_reference() {
+        let naive_fwd = |h: &[u8], n: &[u8], from: usize, ci: bool| -> Option<usize> {
+            if from > h.len() {
+                return None;
+            }
+            if n.is_empty() {
+                return Some(from);
+            }
+            let hl = if ci {
+                h.to_ascii_lowercase()
+            } else {
+                h.to_vec()
+            };
+            let nl = if ci {
+                n.to_ascii_lowercase()
+            } else {
+                n.to_vec()
+            };
+            hl[from..]
+                .windows(nl.len())
+                .position(|w| w == nl.as_slice())
+                .map(|p| p + from)
+        };
+        let naive_rev = |h: &[u8], n: &[u8], off: i32, ci: bool| -> Option<i64> {
+            let hl = i64::try_from(h.len()).unwrap();
+            let nl = i64::try_from(n.len()).unwrap();
+            let (p, mut e) = if off >= 0 {
+                (i64::from(off), hl - nl)
+            } else if nl > -i64::from(off) {
+                (0, hl - nl)
+            } else {
+                (0, hl + i64::from(off))
+            };
+            let hb = if ci {
+                h.to_ascii_lowercase()
+            } else {
+                h.to_vec()
+            };
+            let nb = if ci {
+                n.to_ascii_lowercase()
+            } else {
+                n.to_vec()
+            };
+            while e >= p {
+                let eu = usize::try_from(e).ok()?;
+                if hb.get(eu..eu + nb.len()) == Some(nb.as_slice()) {
+                    return Some(e);
+                }
+                e -= 1;
+            }
+            None
+        };
+
+        let haystacks: &[&[u8]] = &[
+            b"",
+            b"a",
+            b"AbCdEfGhIjKlMnOpQrStUvWxYz",
+            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab",
+            b"The Quick Brown Fox Jumps Over The Lazy Dog 0123456789!@#",
+            b"xxAbCxxaBcxxABCxxabcxx",
+        ];
+        let needles: &[&[u8]] = &[
+            b"",
+            b"a",
+            b"A",
+            b"b",
+            b"z",
+            b"0",
+            b"!",
+            b"ab",
+            b"Ab",
+            b"abc",
+            b"ABC",
+            b"Quick Brown Fox",
+            b"quick brown fox",
+            b"aaaaaaab",
+            b"missing",
+            b"missing_longer_than_short_haystack",
+        ];
+        for &h in haystacks {
+            let hlen = i32::try_from(h.len()).unwrap();
+            for &n in needles {
+                for off in [0, 1, 7, 15, 16, hlen / 2, hlen, -1, -5, -hlen] {
+                    if off < -hlen || off > hlen {
+                        continue;
+                    }
+                    let noff = usize::try_from(if off >= 0 { off } else { hlen + off }).unwrap();
+                    assert_eq!(
+                        memmem(h, n, noff),
+                        naive_fwd(h, n, noff, false),
+                        "memmem h={h:?} n={n:?} off={off}"
+                    );
+                    assert_eq!(
+                        memmem_ci(h, n, noff),
+                        naive_fwd(h, n, noff, true),
+                        "memmem_ci h={h:?} n={n:?} off={off}"
+                    );
+                    assert_eq!(
+                        strrpos_ascii_impl(h, n, off, false),
+                        naive_rev(h, n, off, false),
+                        "strrpos h={h:?} n={n:?} off={off}"
+                    );
+                    assert_eq!(
+                        strrpos_ascii_impl(h, n, off, true),
+                        naive_rev(h, n, off, true),
+                        "strripos h={h:?} n={n:?} off={off}"
+                    );
+                    assert_eq!(
+                        stripos(h, n, i64::from(off), "").unwrap(),
+                        naive_fwd(h, n, noff, true).map(|p| i64::try_from(p).unwrap())
+                    );
+                    assert_eq!(
+                        strripos(h, n, i64::from(off), "").unwrap(),
+                        naive_rev(h, n, off, true)
+                    );
+                }
+            }
+        }
+        // Non-ASCII needle against ASCII haystack still cleanly returns None.
+        assert_eq!(
+            stripos(b"hello world", "é".as_bytes(), 0, "").unwrap(),
+            None
+        );
+        assert_eq!(
+            strripos(b"hello world", "é".as_bytes(), 0, "").unwrap(),
+            None
+        );
     }
 }

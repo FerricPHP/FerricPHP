@@ -5,8 +5,10 @@
 
 use php_intl::breakiterator::{Class, IntlBreakIterator, Kind, PartsCursor};
 
-use php_runtime::{Obj, PropertyPurpose, Value, ZArray, ZStr};
-use php_vm::ext::{Args, NativeFn, NativeIterator, VmResult};
+use php_runtime::{Kind as ValKind, Obj, PropertyPurpose, Value, ZArray, ZStr};
+use php_vm::ext::{
+    Args, NativeFn, NativeIterator, QuickCallFn, QuickFetch, QuickMethodFn, VmResult,
+};
 use php_vm::Vm;
 
 use crate::core::{self, s};
@@ -122,7 +124,7 @@ fn previous(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn next(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let n = a.opt(0).map(|v| v.as_int().unwrap_or(0));
+    let n = a.opt_int(0);
     run(vm, a, |b| b.next(n), Value::Int)
 }
 
@@ -308,6 +310,28 @@ impl NativeIterator for Driver {
         self.index += 1;
         self.src.move_forward(vm, &mut self.index)
     }
+
+    fn quick_fetch(
+        &mut self,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickFetch {
+        if advance {
+            self.index += 1;
+            let n =
+                core::with::<IntlBreakIterator, _>(&self.src.bi, |b| b.next(None).unwrap_or(-1));
+            self.src.current = n.filter(|&p| p != -1);
+        }
+        let Some(cur) = self.src.current else {
+            return QuickFetch::End;
+        };
+        *value = Value::Int(cur);
+        if let Some(k) = key {
+            *k = Value::Int(self.index);
+        }
+        QuickFetch::Item
+    }
 }
 
 /// The `get_iterator` hook.
@@ -415,6 +439,144 @@ pub(crate) fn compare(_vm: &mut Vm, x: &Value, y: &Value) -> VmResult<Option<i32
         Some(Some(true)) => Ok(Some(0)),
         Some(Some(false)) => Ok(Some(1)),
         _ => Ok(None),
+    }
+}
+
+/// Pure 0-arg [`QuickMethodFn`] readers for `IntlBreakIterator` and subclasses.
+///
+/// # Observability invariants
+/// - Only answers when both the global intl error flag (`ERROR_DIRTY`) and the
+///   object's error slot are already clean, and the object is constructed. Any
+///   dirty error state, unconstructed object, or unexpected argument falls back
+///   to the framed handler with zero side effects.
+pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<QuickMethodFn> {
+    fn current(o: &Obj) -> Option<Value> {
+        core::with_clean_ref::<IntlBreakIterator, _>(o, |b| Value::Int(b.current()))
+    }
+    fn last_code_point(o: &Obj) -> Option<Value> {
+        core::with_clean_ref::<IntlBreakIterator, _>(o, |b| Value::Int(b.last_code_point()))
+    }
+    match (class, method) {
+        (b"IntlBreakIterator", b"current") => Some(current),
+        (b"IntlBreakIterator", b"getErrorCode") => Some(core::quick_error_code),
+        (b"IntlCodePointBreakIterator", b"getLastCodePoint") => Some(last_code_point),
+        _ => None,
+    }
+}
+
+fn q_next(o: &Obj, args: &[Value]) -> Option<Value> {
+    let offset = match args {
+        [] => None,
+        [v] => match v.kind() {
+            ValKind::Null => None,
+            ValKind::Int(n) if i32::try_from(*n).is_ok() => Some(*n),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    core::with_reset_if_constructed::<IntlBreakIterator, _>(o, |b| {
+        b.next(offset).ok().map(Value::Int)
+    })
+    .flatten()
+}
+
+fn q_first(o: &Obj, args: &[Value]) -> Option<Value> {
+    if !args.is_empty() {
+        return None;
+    }
+    core::with_reset_if_constructed::<IntlBreakIterator, _>(o, |b| Value::Int(b.first()))
+}
+
+fn q_last(o: &Obj, args: &[Value]) -> Option<Value> {
+    if !args.is_empty() {
+        return None;
+    }
+    core::with_reset_if_constructed::<IntlBreakIterator, _>(o, |b| Value::Int(b.last()))
+}
+
+fn q_previous(o: &Obj, args: &[Value]) -> Option<Value> {
+    if !args.is_empty() {
+        return None;
+    }
+    core::with_reset_if_constructed::<IntlBreakIterator, _>(o, |b| Value::Int(b.previous()))
+}
+
+fn q_following(o: &Obj, args: &[Value]) -> Option<Value> {
+    let [v] = args else {
+        return None;
+    };
+    let ValKind::Int(n) = v.kind() else {
+        return None;
+    };
+    if i32::try_from(*n).is_err() {
+        return None;
+    }
+    core::with_reset_if_constructed::<IntlBreakIterator, _>(o, |b| {
+        b.following(*n).ok().map(Value::Int)
+    })
+    .flatten()
+}
+
+fn q_preceding(o: &Obj, args: &[Value]) -> Option<Value> {
+    let [v] = args else {
+        return None;
+    };
+    let ValKind::Int(n) = v.kind() else {
+        return None;
+    };
+    if i32::try_from(*n).is_err() {
+        return None;
+    }
+    core::with_reset_if_constructed::<IntlBreakIterator, _>(o, |b| {
+        b.preceding(*n).ok().map(Value::Int)
+    })
+    .flatten()
+}
+
+fn q_is_boundary(o: &Obj, args: &[Value]) -> Option<Value> {
+    let [v] = args else {
+        return None;
+    };
+    let ValKind::Int(n) = v.kind() else {
+        return None;
+    };
+    if i32::try_from(*n).is_err() {
+        return None;
+    }
+    core::with_reset_if_constructed::<IntlBreakIterator, _>(o, |b| {
+        b.is_boundary(*n).ok().map(Value::Bool)
+    })
+    .flatten()
+}
+
+fn q_rule_status(o: &Obj, args: &[Value]) -> Option<Value> {
+    if !args.is_empty() {
+        return None;
+    }
+    core::with_reset_if_constructed::<IntlBreakIterator, _>(o, |b| Value::Int(b.rule_status()))
+}
+
+/// [`QuickCallFn`] fast paths for hot `IntlBreakIterator` navigation methods,
+/// bypassing framed `Args` dispatch and `Obj` cloning.
+///
+/// # Observability invariants
+/// - Validates argument count, types, and `i32` bounds BEFORE touching any
+///   state, and checks that the object holds a constructed `IntlBreakIterator`
+///   payload BEFORE resetting error slots (`core::with_reset_if_constructed`).
+/// - Wrong arity, coercions, out-of-range offsets, named args, observers, and
+///   unconstructed objects all return `None` with zero side effects so the
+///   framed handler raises the exact PHP exception/diagnostic.
+pub(crate) fn quick_call(class: &[u8], method: &[u8]) -> Option<QuickCallFn> {
+    match (class, method) {
+        (b"IntlBreakIterator", b"next") => Some(q_next),
+        (b"IntlBreakIterator", b"first") => Some(q_first),
+        (b"IntlBreakIterator", b"last") => Some(q_last),
+        (b"IntlBreakIterator", b"previous") => Some(q_previous),
+        (b"IntlBreakIterator", b"following") => Some(q_following),
+        (b"IntlBreakIterator", b"preceding") => Some(q_preceding),
+        (b"IntlBreakIterator", b"isBoundary") => Some(q_is_boundary),
+        (b"IntlRuleBasedBreakIterator", b"getRuleStatus") => Some(q_rule_status),
+        _ => None,
     }
 }
 

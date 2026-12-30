@@ -52,18 +52,127 @@ pub enum SortValue<'a> {
 }
 
 /// A converted sort operand.
-#[derive(Debug, Clone, PartialEq)]
-enum Op {
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Op<'a> {
     Null,
     Bool(bool),
     Int(i64),
     Float(f64),
-    /// UTF-16 string (and its UTF-8 original).
-    Str(Vec<u16>, Vec<u8>),
+    /// Validated UTF-8 string borrowed directly from `SortValue`.
+    Str(&'a str),
     Other,
     /// An object whose `__toString()` result is not valid UTF-8: comparing
     /// it fails (lazily, as php-src converts objects in the comparator).
     BadObject(UErrorCode),
+}
+
+/// Strict UTF-8 validation matching `ustr::to_u16()`'s length and encoding errors.
+#[inline]
+fn validate_utf8(s: &[u8]) -> std::result::Result<&str, UErrorCode> {
+    if s.len() > i32::MAX as usize {
+        return Err(UErrorCode::BUFFER_OVERFLOW_ERROR);
+    }
+    std::str::from_utf8(s).map_err(|_| UErrorCode::INVALID_CHAR_FOUND)
+}
+
+/// `collator_is_numeric()` (no errors allowed) directly on valid UTF-8.
+fn collator_is_numeric_utf8(s: &str) -> Option<common::Numeric> {
+    if s.is_empty() {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let at = |i: usize| -> u8 { bytes.get(i).copied().unwrap_or(0) };
+    let skip_ws = |mut i: usize| -> usize {
+        while let Some(ch) = s[i..].chars().next() {
+            if !is_space(u32::from(ch)) {
+                break;
+            }
+            i += ch.len_utf8();
+        }
+        i
+    };
+    // collator_u_strtol(base 10)
+    let mut i = skip_ws(0);
+    let mut neg = false;
+    if at(i) == b'-' {
+        neg = true;
+        i += 1;
+    } else if at(i) == b'+' {
+        i += 1;
+    }
+    let mut acc: i128 = 0;
+    let mut any = 0i32;
+    let limit: i128 = if neg {
+        i128::from(i64::MAX) + 1
+    } else {
+        i128::from(i64::MAX)
+    };
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        if any < 0 || acc * 10 + i128::from(bytes[i] - b'0') > limit {
+            any = -1;
+        } else {
+            any = 1;
+            acc = acc * 10 + i128::from(bytes[i] - b'0');
+        }
+        i += 1;
+    }
+    let erange = any < 0;
+    if !erange {
+        let end_long = if any != 0 { i } else { 0 };
+        let e = skip_ws(end_long);
+        if e == bytes.len() {
+            #[allow(clippy::cast_possible_truncation)]
+            let v = if neg { (-acc) as i64 } else { acc as i64 };
+            return Some(common::Numeric::Long(v));
+        }
+        if e == 0 && at(0) != 0 && at(0) != b'.' && at(0) != b'-' {
+            return None;
+        }
+    }
+    // collator_u_strtod
+    let mut u = skip_ws(0);
+    let nstart = u;
+    if at(u) == b'-' || at(u) == b'+' {
+        u += 1;
+    }
+    let mut anyd = false;
+    while at(u).is_ascii_digit() {
+        anyd = true;
+        u += 1;
+    }
+    if at(u) == b'.' {
+        u += 1;
+        while at(u).is_ascii_digit() {
+            anyd = true;
+            u += 1;
+        }
+    }
+    if (at(u) == b'e' || at(u) == b'E') && anyd {
+        let e = u;
+        u += 1;
+        if at(u) == b'-' || at(u) == b'+' {
+            u += 1;
+        }
+        let mut any_exp = false;
+        while at(u).is_ascii_digit() {
+            any_exp = true;
+            u += 1;
+        }
+        if !any_exp {
+            u = e;
+        }
+    }
+    if !anyd {
+        return None;
+    }
+    let v = common::php_strtod(&bytes[nstart..u]);
+    if skip_ws(u) == bytes.len() {
+        if !v.is_finite() {
+            return None;
+        }
+        return Some(common::Numeric::Double(v));
+    }
+    None
 }
 
 /// `collator_is_numeric()` (no errors allowed) on a UTF-16 string.
@@ -190,13 +299,19 @@ impl Collator {
         Ok(Self { coll })
     }
 
+    /// `compare($string1, $string2)` on pre-validated UTF-8 strings (`len <= i32::MAX`).
+    #[inline]
+    pub fn compare_str(&self, a: &str, b: &str) -> i64 {
+        i64::from(self.coll.strcoll_utf8(a, b))
+    }
+
     /// `compare($string1, $string2)`.
     pub fn compare(&self, a: &[u8], b: &[u8]) -> Result<i64> {
-        let ua = ustr::to_u16(a)
+        let sa = validate_utf8(a)
             .map_err(|c| Error::intl(c, "Error converting first argument to UTF-16"))?;
-        let ub = ustr::to_u16(b)
+        let sb = validate_utf8(b)
             .map_err(|c| Error::intl(c, "Error converting second argument to UTF-16"))?;
-        Ok(i64::from(self.coll.strcoll(&ua, &ub)))
+        Ok(i64::from(self.coll.strcoll_utf8(sa, sb)))
     }
 
     /// `getAttribute($attribute)`.
@@ -240,51 +355,53 @@ impl Collator {
 
     /// `getSortKey($string)` (`Ok(None)` → `false` without error).
     pub fn sort_key(&self, s: &[u8]) -> Result<Option<Vec<u8>>> {
-        let u = ustr::to_u16(s)
+        let s = validate_utf8(s)
             .map_err(|c| Error::intl(c, "Error converting first argument to UTF-16"))?;
-        Ok(self.coll.sort_key(&u))
+        Ok(self.coll.sort_key_utf8(s))
     }
 
     /// Converts an element up front (`collator_convert_hash_from_utf8_to_utf16`
     /// for strings; objects are converted as the comparator would).
-    fn convert(v: &SortValue<'_>, flags: i64) -> Result<Op> {
+    fn convert<'a>(v: &SortValue<'a>, flags: i64) -> Result<Op<'a>> {
         Ok(match v {
             SortValue::Null => Op::Null,
             SortValue::Bool(b) => Op::Bool(*b),
             SortValue::Int(i) => Op::Int(*i),
             SortValue::Float(f) => Op::Float(*f),
             SortValue::Str(s) => Op::Str(
-                ustr::to_u16(s)
+                validate_utf8(s)
                     .map_err(|c| Error::intl(c, "Error converting hash from UTF-8 to UTF-16"))?,
-                s.to_vec(),
             ),
             // numeric_compare_function(): zval_get_double(object) is 1.0
             SortValue::Object { .. } if flags == sort_flags::NUMERIC => Op::Float(1.0),
-            SortValue::Object { as_string: Some(s) } => match ustr::to_u16(s) {
-                Ok(u) => Op::Str(u, s.to_vec()),
+            SortValue::Object { as_string: Some(s) } => match validate_utf8(s) {
+                Ok(st) => Op::Str(st),
                 Err(c) => Op::BadObject(c),
             },
             SortValue::Object { as_string: None } | SortValue::Array => Op::Other,
         })
     }
 
-    fn icu_cmp(&self, a: &Op, b: &Op) -> Ordering {
-        // Strings are compared in place; only scalars are converted.
-        fn s(o: &Op) -> Cow<'_, [u16]> {
+    fn icu_cmp(&self, a: &Op<'_>, b: &Op<'_>) -> Ordering {
+        // Strings are compared in place; only scalars are formatted.
+        fn s<'a>(o: &Op<'a>) -> Cow<'a, str> {
             match o {
-                Op::Str(u, _) => Cow::Borrowed(u.as_slice()),
-                Op::Null | Op::Bool(false) | Op::Other | Op::BadObject(_) => Cow::Borrowed(&[]),
-                Op::Bool(true) => Cow::Owned(vec![u16::from(b'1')]),
-                Op::Int(i) => Cow::Owned(ustr::str_u16(&i.to_string())),
-                Op::Float(f) => Cow::Owned(ustr::str_u16(&common::php_float_to_string(*f))),
+                Op::Str(st) => Cow::Borrowed(st),
+                Op::Null | Op::Bool(false) | Op::Other | Op::BadObject(_) => Cow::Borrowed(""),
+                Op::Bool(true) => Cow::Borrowed("1"),
+                Op::Int(i) => Cow::Owned(i.to_string()),
+                Op::Float(f) => Cow::Owned(common::php_float_to_string(*f)),
             }
         }
-        self.coll.strcoll(&s(a), &s(b)).cmp(&0)
+        if let (Op::Str(sa), Op::Str(sb)) = (a, b) {
+            return self.coll.strcoll_utf8(sa, sb).cmp(&0);
+        }
+        self.coll.strcoll_utf8(&s(a), &s(b)).cmp(&0)
     }
 
     /// `o` as a number; `n` is `collator_is_numeric()` of a string,
     /// worked out once per element.
-    fn numeric_of(o: &Op, n: Option<common::Numeric>) -> f64 {
+    fn numeric_of(o: &Op<'_>, n: Option<common::Numeric>) -> f64 {
         #[allow(clippy::cast_precision_loss)]
         match o {
             Op::Null | Op::Bool(false) | Op::Other | Op::BadObject(_) => 0.0,
@@ -301,26 +418,26 @@ impl Collator {
 
     /// `collator_regular_compare_function()`; `na` and `nb` are
     /// `collator_is_numeric()` of the strings among `a` and `b`.
-    fn regular_cmp(
+    fn regular_cmp<'a>(
         &self,
-        a: &Op,
-        b: &Op,
+        a: &Op<'a>,
+        b: &Op<'a>,
         na: Option<common::Numeric>,
         nb: Option<common::Numeric>,
     ) -> Ordering {
-        if let (Op::Str(..), Op::Str(..)) = (a, b) {
+        if let (Op::Str(sa), Op::Str(sb)) = (a, b) {
             if na.is_none() || nb.is_none() {
-                return self.icu_cmp(a, b);
+                return self.coll.strcoll_utf8(sa, sb).cmp(&0);
             }
         }
-        let norm = |o: &Op, n: Option<common::Numeric>| -> Op {
+        let norm = |o: Op<'a>, n: Option<common::Numeric>| -> Op<'a> {
             match (o, n) {
                 (Op::Str(..), Some(common::Numeric::Long(l))) => Op::Int(l),
                 (Op::Str(..), Some(common::Numeric::Double(d))) => Op::Float(d),
-                (other, _) => other.clone(),
+                (other, _) => other,
             }
         };
-        php_compare(&norm(a, na), &norm(b, nb))
+        php_compare(&norm(*a, na), &norm(*b, nb))
     }
 
     /// `sort()`/`asort()`: the sorted order of `values` as a permutation
@@ -332,23 +449,26 @@ impl Collator {
     /// UTF-16"` (`SORT_STRING`) or `"Error converting object string from
     /// UTF-8 to UTF-16"` (`SORT_REGULAR`); the array stays unchanged.
     pub fn sort_order(&self, values: &[SortValue<'_>], flags: i64) -> Result<Vec<usize>> {
-        let ops: Vec<Op> = values
+        let ops: Vec<Op<'_>> = values
             .iter()
             .map(|v| Self::convert(v, flags))
             .collect::<Result<_>>()?;
         // `collator_is_numeric()` of each string, which the comparators
-        // would otherwise work out on every comparison.
-        let nums: Vec<Option<common::Numeric>> = ops
-            .iter()
-            .map(|o| match o {
-                Op::Str(u, _) if flags != sort_flags::STRING => collator_is_numeric(u),
-                _ => None,
-            })
-            .collect();
+        // would otherwise work out on every comparison (skipped on SORT_STRING).
+        let nums: Vec<Option<common::Numeric>> = if flags == sort_flags::STRING {
+            Vec::new()
+        } else {
+            ops.iter()
+                .map(|o| match o {
+                    Op::Str(st) => collator_is_numeric_utf8(st),
+                    _ => None,
+                })
+                .collect()
+        };
         let mut idx: Vec<usize> = (0..ops.len()).collect();
         let ord = |o: Ordering| o as i32;
         let mut failure: Option<UErrorCode> = None;
-        let mut guard = |a: &Op, b: &Op| -> bool {
+        let mut guard = |a: &Op<'_>, b: &Op<'_>| -> bool {
             if failure.is_some() {
                 return false;
             }
@@ -399,13 +519,13 @@ impl Collator {
     pub fn sort_with_sort_keys_order(&self, values: &[SortValue<'_>]) -> Result<Vec<usize>> {
         let mut keys = Vec::with_capacity(values.len());
         for v in values {
-            let u = match v {
+            let st = match v {
                 SortValue::Str(s) => {
-                    ustr::to_u16(s).map_err(|c| Error::intl(c, "Sort with sort keys failed"))?
+                    validate_utf8(s).map_err(|c| Error::intl(c, "Sort with sort keys failed"))?
                 }
-                _ => Vec::new(),
+                _ => "",
             };
-            let mut k = self.coll.sort_key(&u).unwrap_or_default();
+            let mut k = self.coll.sort_key_utf8(st).unwrap_or_default();
             // keys are compared with strcmp(): stop at the first NUL
             if let Some(p) = k.iter().position(|&b| b == 0) {
                 k.truncate(p);
@@ -427,13 +547,13 @@ fn i32_of(v: i64) -> i32 {
 
 /// PHP 8's `zend_compare()` for the scalar operands the collator produces.
 #[allow(clippy::many_single_char_names, clippy::match_same_arms)]
-fn php_compare(a: &Op, b: &Op) -> Ordering {
-    let truthy = |o: &Op| match o {
+fn php_compare(a: &Op<'_>, b: &Op<'_>) -> Ordering {
+    let truthy = |o: &Op<'_>| match o {
         Op::Null | Op::Bool(false) => false,
         Op::Bool(true) | Op::Other | Op::BadObject(_) => true,
         Op::Int(i) => *i != 0,
         Op::Float(f) => *f != 0.0,
-        Op::Str(_, raw) => !(raw.is_empty() || raw.as_slice() == b"0"),
+        Op::Str(raw) => !(raw.is_empty() || *raw == "0"),
     };
     let f = |x: f64, y: f64| x.partial_cmp(&y).unwrap_or(Ordering::Equal);
     match (a, b) {
@@ -444,14 +564,14 @@ fn php_compare(a: &Op, b: &Op) -> Ordering {
         (Op::Float(x), Op::Int(y)) => f(*x, *y as f64),
         (Op::Float(x), Op::Float(y)) => f(*x, *y),
         (Op::Null, Op::Null) => Ordering::Equal,
-        (Op::Null, Op::Str(_, s)) => {
+        (Op::Null, Op::Str(s)) => {
             if s.is_empty() {
                 Ordering::Equal
             } else {
                 Ordering::Less
             }
         }
-        (Op::Str(_, s), Op::Null) => {
+        (Op::Str(s), Op::Null) => {
             if s.is_empty() {
                 Ordering::Equal
             } else {
@@ -486,19 +606,21 @@ fn php_compare(a: &Op, b: &Op) -> Ordering {
                 Ordering::Less
             }
         }
-        (Op::Int(_) | Op::Float(_), Op::Str(_, s)) => {
+        (Op::Int(_) | Op::Float(_), Op::Str(s)) => {
             let n = num_str(a);
-            php_num_vs_string(&n, s)
+            php_num_vs_string(&n, s.as_bytes())
         }
-        (Op::Str(_, s), Op::Int(_) | Op::Float(_)) => php_num_vs_string(&num_str(b), s).reverse(),
-        (Op::Str(_, x), Op::Str(_, y)) => x.cmp(y),
+        (Op::Str(s), Op::Int(_) | Op::Float(_)) => {
+            php_num_vs_string(&num_str(b), s.as_bytes()).reverse()
+        }
+        (Op::Str(x), Op::Str(y)) => x.as_bytes().cmp(y.as_bytes()),
         (Op::Other | Op::BadObject(_), Op::Other | Op::BadObject(_)) => Ordering::Equal,
         (Op::Other | Op::BadObject(_), _) => Ordering::Greater,
         (_, Op::Other | Op::BadObject(_)) => Ordering::Less,
     }
 }
 
-fn num_str(o: &Op) -> (Option<f64>, Vec<u8>) {
+fn num_str(o: &Op<'_>) -> (Option<f64>, Vec<u8>) {
     #[allow(clippy::cast_precision_loss)]
     match o {
         Op::Int(i) => (Some(*i as f64), i.to_string().into_bytes()),
@@ -614,6 +736,106 @@ mod tests {
         ];
         for (vals, flags, want) in cases {
             assert_eq!(c.sort_order(&vals, flags).unwrap(), want, "{vals:?}");
+        }
+    }
+
+    #[test]
+    fn cyrillic_greek_combining_and_numeric_utf8_parity() {
+        let (mut ru, _) = Collator::new("ru_RU").unwrap();
+        let cyr = [
+            SortValue::Str("Яблоко".as_bytes()),
+            SortValue::Str("Арбуз".as_bytes()),
+            SortValue::Str("Ёлка".as_bytes()),
+            SortValue::Str("Елка".as_bytes()),
+            SortValue::Str("Минск".as_bytes()),
+            SortValue::Str("Москва".as_bytes()),
+        ];
+        let ord_reg = ru.sort_order(&cyr, sort_flags::REGULAR).unwrap();
+        let ord_str = ru.sort_order(&cyr, sort_flags::STRING).unwrap();
+        let ord_keys = ru.sort_with_sort_keys_order(&cyr).unwrap();
+        assert_eq!(ord_reg, ord_str);
+        assert_eq!(ord_reg, ord_keys);
+        assert_eq!(ord_reg[0], 1); // Арбуз first
+        assert_eq!(*ord_reg.last().unwrap(), 0); // Яблоко last
+
+        // Combining marks and IDENTICAL strength parity.
+        assert_eq!(
+            ru.compare("й".as_bytes(), "и\u{0306}".as_bytes()).unwrap(),
+            0
+        );
+        ru.set_strength(15); // UCOL_IDENTICAL
+        assert_eq!(
+            ru.compare("й".as_bytes(), "и\u{0306}".as_bytes()).unwrap(),
+            0
+        );
+        assert_ne!(
+            ru.compare(
+                "a\u{0300}\u{0316}".as_bytes(),
+                "a\u{0316}\u{0300}".as_bytes()
+            )
+            .unwrap(),
+            0
+        );
+
+        // Greek collation.
+        let (el, _) = Collator::new("el").unwrap();
+        assert_eq!(
+            el.compare("Αθήνα".as_bytes(), "Βόλος".as_bytes()).unwrap(),
+            -1
+        );
+        assert_eq!(el.compare_str("άλφα", "άλφα"), 0);
+
+        // Invalid UTF-8 error preservation (first vs second argument).
+        let e1 = ru.compare(b"\xff", b"ok").unwrap_err();
+        assert_eq!(e1.intl_code(), UErrorCode::INVALID_CHAR_FOUND);
+        assert_eq!(
+            e1.intl_message(),
+            Some("Error converting first argument to UTF-16")
+        );
+        let e2 = ru.compare(b"ok", b"\xff").unwrap_err();
+        assert_eq!(e2.intl_code(), UErrorCode::INVALID_CHAR_FOUND);
+        assert_eq!(
+            e2.intl_message(),
+            Some("Error converting second argument to UTF-16")
+        );
+
+        // `collator_is_numeric_utf8` matches `collator_is_numeric(&[u16])` on all cases.
+        for s in [
+            "",
+            " ",
+            " \t\n",
+            "0",
+            "-0",
+            "+42",
+            "12",
+            " 1.5 ",
+            " .5",
+            " +.5",
+            ".5",
+            "-.5",
+            "+.5",
+            "-",
+            " -",
+            "1e3",
+            "1e+3",
+            "1e-3",
+            "1e",
+            " 1e3x",
+            "0x1A",
+            "INF",
+            "9223372036854775807",
+            "-9223372036854775808",
+            "9223372036854775808",
+            "1e400",
+            "\u{00A0}12",
+            "Москва",
+            "abc",
+        ] {
+            assert_eq!(
+                collator_is_numeric_utf8(s),
+                collator_is_numeric(&ustr::str_u16(s)),
+                "numeric parity mismatch for {s:?}"
+            );
         }
     }
 }

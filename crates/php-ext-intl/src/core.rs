@@ -96,6 +96,10 @@ impl std::fmt::Debug for IntlObj {
 thread_local! {
     /// `INTL_G(g_error)`.
     static GLOBAL: RefCell<ErrorState> = RefCell::new(ErrorState::default());
+    /// Fast dirty flag for `GLOBAL`: `false` when `GLOBAL` is known clean
+    /// (`U_ZERO_ERROR`, no custom message), letting hot `reset_global()` and
+    /// `QuickMethodFn` calls skip borrowing `GLOBAL`'s `RefCell`.
+    static ERROR_DIRTY: Cell<bool> = const { Cell::new(false) };
     /// Set while a constructor runs: php-src forces
     /// `intl.use_exceptions = 1` and `intl.error_level = 0` there.
     static FORCE_THROW: Cell<u32> = const { Cell::new(0) };
@@ -223,15 +227,81 @@ pub(crate) fn with<T: 'static, R>(o: &Obj, f: impl FnOnce(&mut T) -> R) -> Optio
 /// `intl_error_reset(obj)`, then `f` on the payload of `o` when it is
 /// constructed with type `T`: `with` after `reset_both`, in one look-up of
 /// the object's intl state.
+#[inline]
 pub(crate) fn reset_and_with<T: 'static, R>(o: &Obj, f: impl FnOnce(&mut T) -> R) -> Option<R> {
     object::internal::<IntlObj, _>(o, |s| {
-        s.err.reset();
+        if !s.err.is_clean() {
+            s.err.reset();
+        }
         s.data
             .as_any_mut()
             .and_then(|d| d.downcast_mut::<T>())
             .map(f)
     })
     .flatten()
+}
+
+/// Pure read of payload `T` on `o` when both global and object intl error
+/// slots are already clean (no error reset needed). Returns `None` without
+/// side effects when either slot is dirty or `o` is unconstructed (required by
+/// [`php_vm::ext::QuickMethodFn`]).
+#[inline]
+pub(crate) fn with_clean_ref<T: 'static, R>(o: &Obj, f: impl FnOnce(&T) -> R) -> Option<R> {
+    if is_global_error_dirty() {
+        return None;
+    }
+    object::internal_ref::<IntlObj, _>(o, |s| {
+        if !s.err.is_clean() {
+            return None;
+        }
+        s.data.as_any()?.downcast_ref::<T>().map(f)
+    })
+    .flatten()
+}
+
+/// Resets both global and object error slots and runs `f` on payload `T` of
+/// `o` ONLY when `o` is constructed with `T`. Returns `None` without side
+/// effects when `o` is unconstructed (required by [`php_vm::ext::QuickCallFn`]).
+#[inline]
+pub(crate) fn with_reset_if_constructed<T: 'static, R>(
+    o: &Obj,
+    f: impl FnOnce(&mut T) -> R,
+) -> Option<R> {
+    object::internal::<IntlObj, _>(o, |s| {
+        let payload = s.data.as_any_mut()?.downcast_mut::<T>()?;
+        reset_global();
+        if !s.err.is_clean() {
+            s.err.reset();
+        }
+        Some(f(payload))
+    })
+    .flatten()
+}
+
+/// Fallible variant of [`with_reset_if_constructed`]: runs `f` on payload `T`
+/// first, and resets both global and object error slots ONLY when `f` returns
+/// `Some(r)` (zero side effects on `None` decline).
+#[inline]
+pub(crate) fn with_try_reset_if_constructed<T: 'static, R>(
+    o: &Obj,
+    f: impl FnOnce(&mut T) -> Option<R>,
+) -> Option<R> {
+    object::internal::<IntlObj, _>(o, |s| {
+        let payload = s.data.as_any_mut()?.downcast_mut::<T>()?;
+        let r = f(payload)?;
+        reset_global();
+        if !s.err.is_clean() {
+            s.err.reset();
+        }
+        Some(r)
+    })
+    .flatten()
+}
+
+/// [`php_vm::ext::QuickMethodFn`] for `getErrorCode()` on any intl object.
+pub(crate) fn quick_error_code(o: &Obj) -> Option<Value> {
+    let code = object::internal_ref::<IntlObj, _>(o, |s| s.err.code.0)?;
+    Some(Value::Int(i64::from(code)))
 }
 
 /// Whether `o` holds a payload of type `T`.
@@ -270,14 +340,30 @@ pub(crate) fn with_obj_error<R>(o: &Obj, f: impl FnOnce(&mut ErrorState) -> R) -
     object::internal::<IntlObj, _>(o, |s| f(&mut s.err))
 }
 
+/// Whether `GLOBAL` may hold a non-zero error code or custom message.
+#[inline]
+pub(crate) fn is_global_error_dirty() -> bool {
+    ERROR_DIRTY.with(Cell::get)
+}
+
 /// The global error slot.
+#[inline]
 pub(crate) fn global_error() -> ErrorState {
+    if !ERROR_DIRTY.with(Cell::get) {
+        return ErrorState::default();
+    }
     GLOBAL.with(|g| g.borrow().clone())
 }
 
 /// Mutates the global error slot.
 pub(crate) fn with_global<R>(f: impl FnOnce(&mut ErrorState) -> R) -> R {
-    GLOBAL.with(|g| f(&mut g.borrow_mut()))
+    GLOBAL.with(|g| {
+        ERROR_DIRTY.with(|d| d.set(true));
+        let mut guard = g.borrow_mut();
+        let r = f(&mut guard);
+        ERROR_DIRTY.with(|d| d.set(!guard.is_clean()));
+        r
+    })
 }
 
 /// The `get_gc` handlers of the intl classes: reports the PHP handles a
@@ -291,15 +377,30 @@ pub(crate) fn gc_traverse(s: &IntlObj, v: &mut php_vm::gc::GcVisitor<'_>) {
     crate::iter::gc_payload(d, v);
 }
 
-/// `intl_error_reset(NULL)`.
+/// `intl_error_reset(NULL)`: skips the `RefCell` borrow when clean.
+#[inline]
 pub(crate) fn reset_global() {
-    with_global(ErrorState::reset);
+    if ERROR_DIRTY.with(Cell::get) {
+        reset_global_slow();
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn reset_global_slow() {
+    GLOBAL.with(|g| g.borrow_mut().reset());
+    ERROR_DIRTY.with(|d| d.set(false));
 }
 
 /// `intl_error_reset(NULL)` + `intl_error_reset(obj)`.
+#[inline]
 pub(crate) fn reset_both(o: &Obj) {
     reset_global();
-    with_obj_error(o, ErrorState::reset);
+    with_obj_error(o, |e| {
+        if !e.is_clean() {
+            e.reset();
+        }
+    });
 }
 
 /// `get_active_function_or_method_name()`: the running builtin, else the
@@ -690,9 +791,17 @@ mod tests {
 
     #[test]
     fn global_slot() {
+        reset_global();
+        assert!(!is_global_error_dirty());
         with_global(|g| g.code = UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+        assert!(is_global_error_dirty());
         assert_eq!(global_error().code, UErrorCode::ILLEGAL_ARGUMENT_ERROR);
         reset_global();
+        assert!(!is_global_error_dirty());
         assert_eq!(global_error().code, UErrorCode::ZERO);
+        with_global(|g| g.set_static(UErrorCode::ZERO, "msg"));
+        assert!(is_global_error_dirty());
+        reset_global();
+        assert!(!is_global_error_dirty());
     }
 }

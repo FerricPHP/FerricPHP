@@ -7,7 +7,7 @@ use php_intl::{Error, UErrorCode};
 #[allow(unused_imports)]
 use php_runtime::{KeyOwned, KeyRef, Kind, KindMut};
 use php_runtime::{Obj, Value, ZArray, ZStr};
-use php_vm::ext::{Args, NativeFn, VmResult};
+use php_vm::ext::{Args, NativeFn, QuickCallFn, QuickMethodFn, VmResult};
 use php_vm::Vm;
 
 use crate::core::{self, s};
@@ -84,7 +84,7 @@ fn run<T>(
 
 fn compare(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let off = usize::from(a.this.is_none());
-    let (x, y) = (a.str(off), a.str(off + 1));
+    let (x, y) = (a.zstr(off), a.zstr(off + 1));
     run(vm, a, |c| c.compare(x.as_bytes(), y.as_bytes()), Value::Int)
 }
 
@@ -136,7 +136,7 @@ fn get_rules(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn get_sort_key(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let off = usize::from(a.this.is_none());
-    let x = a.str(off);
+    let x = a.zstr(off);
     run(
         vm,
         a,
@@ -212,20 +212,46 @@ fn sort_impl(vm: &mut Vm, a: &Args, renumber: bool, with_keys: bool) -> VmResult
         _ => ZArray::new(),
     };
     let flags = if with_keys { 0 } else { a.int(off + 1) };
-    let entries: Vec<(php_runtime::ArrayKey, Value)> =
+    let mut entries: Vec<(php_runtime::ArrayKey, Value)> =
         arr.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let mut ops = Vec::with_capacity(entries.len());
-    for (_, v) in &entries {
-        ops.push(owned(vm, v, flags)?);
-    }
-    let views: Vec<SortValue<'_>> = ops.iter().map(view).collect();
-    let r = core::with::<Collator, _>(&o, |c| {
-        if with_keys {
-            c.sort_with_sort_keys_order(&views)
-        } else {
-            c.sort_order(&views, flags)
+    let plain_scalars = !entries
+        .iter()
+        .any(|(_, v)| matches!(v.kind(), Kind::Object(_) | Kind::Reference(_)));
+    let r = if plain_scalars {
+        let views: Vec<SortValue<'_>> = entries
+            .iter()
+            .map(|(_, v)| match v.kind() {
+                Kind::Undef | Kind::Null => SortValue::Null,
+                Kind::Bool(b) => SortValue::Bool(*b),
+                Kind::Int(i) => SortValue::Int(*i),
+                Kind::Float(f) => SortValue::Float(*f),
+                Kind::Str(z) => SortValue::Str(z.as_bytes()),
+                Kind::Array(_) | Kind::Resource(_) | Kind::Object(_) | Kind::Reference(_) => {
+                    SortValue::Array
+                }
+            })
+            .collect();
+        core::with::<Collator, _>(&o, |c| {
+            if with_keys {
+                c.sort_with_sort_keys_order(&views)
+            } else {
+                c.sort_order(&views, flags)
+            }
+        })
+    } else {
+        let mut ops = Vec::with_capacity(entries.len());
+        for (_, v) in &entries {
+            ops.push(owned(vm, v, flags)?);
         }
-    });
+        let views: Vec<SortValue<'_>> = ops.iter().map(view).collect();
+        core::with::<Collator, _>(&o, |c| {
+            if with_keys {
+                c.sort_with_sort_keys_order(&views)
+            } else {
+                c.sort_order(&views, flags)
+            }
+        })
+    };
     let order = match r {
         Some(Ok(order)) => order,
         Some(Err(e)) => {
@@ -238,11 +264,12 @@ fn sort_impl(vm: &mut Vm, a: &Args, renumber: bool, with_keys: bool) -> VmResult
     };
     let mut out = ZArray::with_capacity(order.len());
     for i in order {
-        let (k, v) = &entries[i];
+        let v = std::mem::replace(&mut entries[i].1, Value::Null);
         if renumber {
-            let _ = out.make_mut().push(v.clone());
+            let _ = out.make_mut().push(v);
         } else {
-            out.make_mut().insert(k.clone(), v.clone());
+            let k = std::mem::replace(&mut entries[i].0, php_runtime::ArrayKey::Int(0));
+            out.make_mut().insert(k, v);
         }
     }
     a.set_ref(off, Value::Array(out));
@@ -264,6 +291,78 @@ fn asort(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn sort_with_sort_keys(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     sort_impl(vm, a, true, true)
+}
+
+/// Pure 0-arg [`QuickMethodFn`] readers for `Collator`.
+///
+/// # Observability invariants
+/// - `getStrength` only answers when both global and object intl error slots
+///   are clean and the `Collator` is constructed; otherwise declines cleanly.
+pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<QuickMethodFn> {
+    fn q_strength(o: &Obj) -> Option<Value> {
+        core::with_clean_ref::<Collator, _>(o, |c| Value::Int(c.strength()))
+    }
+    match (class, method) {
+        (b"Collator", b"getStrength") => Some(q_strength),
+        (b"Collator", b"getErrorCode") => Some(core::quick_error_code),
+        _ => None,
+    }
+}
+
+/// [`QuickCallFn`] fast paths for `Collator::{compare, getAttribute, setStrength}`.
+///
+/// # Observability invariants
+/// - Validates argument count, types, UTF-8 validity, `i32::MAX` length limit,
+///   and attribute validity BEFORE resetting any error slot or mutating state,
+///   so any error, warning, exception, coercion, or unconstructed object falls
+///   back cleanly to the framed handler.
+pub(crate) fn quick_call(class: &[u8], method: &[u8]) -> Option<QuickCallFn> {
+    fn q_compare(o: &Obj, args: &[Value]) -> Option<Value> {
+        let [v1, v2] = args else {
+            return None;
+        };
+        let (Kind::Str(s1), Kind::Str(s2)) = (v1.kind(), v2.kind()) else {
+            return None;
+        };
+        let (b1, b2) = (s1.as_bytes(), s2.as_bytes());
+        if b1.len() > i32::MAX as usize || b2.len() > i32::MAX as usize {
+            return None;
+        }
+        let a = std::str::from_utf8(b1).ok()?;
+        let b = std::str::from_utf8(b2).ok()?;
+        s1.mark_valid_utf8();
+        s2.mark_valid_utf8();
+        core::with_reset_if_constructed::<Collator, _>(o, |c| Value::Int(c.compare_str(a, b)))
+    }
+    fn q_get_attribute(o: &Obj, args: &[Value]) -> Option<Value> {
+        let [v] = args else {
+            return None;
+        };
+        let Kind::Int(attr) = v.kind() else {
+            return None;
+        };
+        core::with_try_reset_if_constructed::<Collator, _>(o, |c| {
+            c.get_attribute(*attr).ok().map(Value::Int)
+        })
+    }
+    fn q_set_strength(o: &Obj, args: &[Value]) -> Option<Value> {
+        let [v] = args else {
+            return None;
+        };
+        let Kind::Int(st) = v.kind() else {
+            return None;
+        };
+        core::with_reset_if_constructed::<Collator, _>(o, |c| {
+            c.set_strength(*st);
+            Value::Bool(true)
+        })
+    }
+    match (class, method) {
+        (b"Collator", b"compare") => Some(q_compare),
+        (b"Collator", b"getAttribute") => Some(q_get_attribute),
+        (b"Collator", b"setStrength") => Some(q_set_strength),
+        _ => None,
+    }
 }
 
 /// Handlers by stub key.

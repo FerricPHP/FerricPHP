@@ -4,6 +4,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! `Normalizer` / `normalizer_*` (php-src `ext/intl/normalizer`).
 
+use php_runtime::string::ZStrBuilder;
+use php_runtime::ZStr;
+
 use crate::error::{Error, Result, UErrorCode};
 use crate::norm::{self, Form};
 use crate::ustr;
@@ -33,33 +36,107 @@ fn to_form(f: i64) -> Option<Form> {
     })
 }
 
-/// Whether `s` is ASCII, which only `FORM_KC_CF` changes.
-fn is_plain_ascii(form: Form, s: &[u8]) -> bool {
-    form != Form::NfkcCf && s.is_ascii()
+/// Result of the direct UTF-8 fast check ([`check_plain_utf8`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FastNorm {
+    /// Input is valid UTF-8 (`len <= i32::MAX`) and already normalized in the
+    /// requested form.
+    AlreadyPlain,
+    /// Input requires the full UTF-16 normalization or check path.
+    NeedsNormalize(Form),
+}
+
+/// Validates `f` and runs [`norm::is_all_plain_utf8`] directly on UTF-8 bytes
+/// with zero allocations.
+///
+/// `is_check` selects the exact ICU conversion error message:
+/// - `false` (`normalize`): `"Error converting input string to UTF-16"`
+/// - `true` (`isNormalized`): `"Error converting string to UTF-16."`
+pub fn check_plain_utf8(s: &[u8], f: i64, is_check: bool) -> Result<FastNorm> {
+    let form =
+        to_form(f).ok_or_else(|| Error::arg_value(2, "must be a valid normalization form"))?;
+    if s.len() > i32::MAX as usize {
+        return Ok(FastNorm::NeedsNormalize(form));
+    }
+    match norm::is_all_plain_utf8(s, form) {
+        Some(true) => Ok(FastNorm::AlreadyPlain),
+        Some(false) => Ok(FastNorm::NeedsNormalize(form)),
+        None => Err(Error::global(
+            UErrorCode::INVALID_CHAR_FOUND,
+            if is_check {
+                "Error converting string to UTF-16."
+            } else {
+                "Error converting input string to UTF-16"
+            },
+        )),
+    }
+}
+
+/// Full normalization of `s` in `form`, encoding the normalized UTF-16 output
+/// directly into a [`ZStr`] without an intermediate `String` allocation.
+pub fn normalize_form_to_zstr(s: &[u8], form: Form) -> Result<ZStr> {
+    let u =
+        ustr::to_u16(s).map_err(|c| Error::global(c, "Error converting input string to UTF-16"))?;
+    let out = norm::normalize(form, &u);
+    let mut stack = [0u8; 64];
+    let mut stack_len = 0usize;
+    let mut builder: Option<ZStrBuilder> = None;
+    let mut enc = [0u8; 4];
+    for c in char::decode_utf16(out.iter().copied()) {
+        let ch = c.map_err(|_| {
+            Error::global(
+                UErrorCode::INVALID_CHAR_FOUND,
+                "error converting normalized text UTF-8",
+            )
+        })?;
+        let bytes = ch.encode_utf8(&mut enc).as_bytes();
+        if let Some(buf) = builder.as_mut() {
+            buf.push_bytes(bytes);
+        } else if stack_len + bytes.len() <= stack.len() {
+            stack[stack_len..stack_len + bytes.len()].copy_from_slice(bytes);
+            stack_len += bytes.len();
+        } else {
+            let mut buf = ZStrBuilder::with_capacity(
+                (out.len() + out.len() / 4).max(stack_len + bytes.len()),
+            );
+            buf.push_bytes(&stack[..stack_len]);
+            buf.push_bytes(bytes);
+            builder = Some(buf);
+        }
+    }
+    let z = builder.map_or_else(|| ZStr::new(&stack[..stack_len]), ZStrBuilder::finish);
+    z.mark_valid_utf8();
+    Ok(z)
+}
+
+/// Full `isNormalized` check of `s` in `form` after [`check_plain_utf8`]
+/// returned [`FastNorm::NeedsNormalize`].
+pub fn is_normalized_form(s: &[u8], form: Form) -> Result<bool> {
+    let u = ustr::to_u16(s).map_err(|c| Error::global(c, "Error converting string to UTF-16."))?;
+    Ok(norm::is_normalized(form, &u))
 }
 
 /// `Normalizer::normalize($string, $form)`.
 pub fn normalize(s: &[u8], f: i64) -> Result<String> {
-    let form =
-        to_form(f).ok_or_else(|| Error::arg_value(2, "must be a valid normalization form"))?;
-    if is_plain_ascii(form, s) {
-        return Ok(String::from_utf8_lossy(s).into_owned());
+    match check_plain_utf8(s, f, false)? {
+        FastNorm::AlreadyPlain => Ok(String::from_utf8(s.to_vec())
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())),
+        FastNorm::NeedsNormalize(form) => {
+            let u = ustr::to_u16(s)
+                .map_err(|c| Error::global(c, "Error converting input string to UTF-16"))?;
+            let out = norm::normalize(form, &u);
+            ustr::from_u16(&out)
+                .map_err(|c| Error::global(c, "error converting normalized text UTF-8"))
+        }
     }
-    let u =
-        ustr::to_u16(s).map_err(|c| Error::global(c, "Error converting input string to UTF-16"))?;
-    let out = norm::normalize(form, &u);
-    ustr::from_u16(&out).map_err(|c| Error::global(c, "error converting normalized text UTF-8"))
 }
 
 /// `Normalizer::isNormalized($string, $form)`.
 pub fn is_normalized(s: &[u8], f: i64) -> Result<bool> {
-    let form =
-        to_form(f).ok_or_else(|| Error::arg_value(2, "must be a valid normalization form"))?;
-    if is_plain_ascii(form, s) {
-        return Ok(true);
+    match check_plain_utf8(s, f, true)? {
+        FastNorm::AlreadyPlain => Ok(true),
+        FastNorm::NeedsNormalize(form) => is_normalized_form(s, form),
     }
-    let u = ustr::to_u16(s).map_err(|c| Error::global(c, "Error converting string to UTF-16."))?;
-    Ok(norm::is_normalized(form, &u))
 }
 
 /// `Normalizer::getRawDecomposition($string, $form)` (`Ok(None)` →
@@ -114,5 +191,68 @@ mod tests {
         assert_eq!(raw_decomposition(b"a", form::C).unwrap(), None);
         assert!(raw_decomposition(b"ab", form::C).is_err());
         assert!(normalize(b"x", 99).is_err());
+    }
+
+    #[test]
+    fn fast_plain_and_zstr_parity() {
+        // Cyrillic plain text takes `AlreadyPlain` for NFC/NFD/NFKC/NFKD, never for KC_CF.
+        let cyr = "Привет, Москва! 2026".as_bytes();
+        for f in [form::C, form::D, form::KC, form::KD] {
+            assert_eq!(
+                check_plain_utf8(cyr, f, false).unwrap(),
+                FastNorm::AlreadyPlain
+            );
+            assert_eq!(
+                check_plain_utf8(cyr, f, true).unwrap(),
+                FastNorm::AlreadyPlain
+            );
+        }
+        assert!(matches!(
+            check_plain_utf8(cyr, form::KC_CF, false).unwrap(),
+            FastNorm::NeedsNormalize(Form::NfkcCf)
+        ));
+
+        // `FORM_KC_CF` folds ASCII A..=Z across both <= 64B stack and > 64B ZStrBuilder paths.
+        for len in [1usize, 7, 8, 16, 63, 64, 65, 128] {
+            let upper = "A".repeat(len);
+            let expected = "a".repeat(len);
+            assert!(matches!(
+                check_plain_utf8(upper.as_bytes(), form::KC_CF, false).unwrap(),
+                FastNorm::NeedsNormalize(Form::NfkcCf)
+            ));
+            let z = normalize_form_to_zstr(upper.as_bytes(), Form::NfkcCf).unwrap();
+            assert_eq!(z.as_bytes(), expected.as_bytes());
+            assert!(z.is_valid_utf8());
+        }
+
+        // Decomposed combining mark -> ZStr matches `normalize()`.
+        let decomp = "café ".repeat(20);
+        let nfd = normalize_form_to_zstr(decomp.as_bytes(), Form::Nfd).unwrap();
+        assert_eq!(
+            nfd.as_bytes(),
+            normalize(decomp.as_bytes(), form::D).unwrap().as_bytes()
+        );
+        assert!(nfd.is_valid_utf8());
+        assert!(!is_normalized_form(nfd.as_bytes(), Form::Nfc).unwrap());
+        let nfc = normalize_form_to_zstr(nfd.as_bytes(), Form::Nfc).unwrap();
+        assert_eq!(nfc.as_bytes(), decomp.as_bytes());
+
+        // Exact ICU error code and message split between `normalize` and `isNormalized`.
+        let err_norm = check_plain_utf8(b"abc\xff", form::C, false).unwrap_err();
+        assert_eq!(err_norm.intl_code(), UErrorCode::INVALID_CHAR_FOUND);
+        assert_eq!(
+            err_norm.intl_message(),
+            Some("Error converting input string to UTF-16")
+        );
+        let err_check = check_plain_utf8(b"abc\xff", form::C, true).unwrap_err();
+        assert_eq!(err_check.intl_code(), UErrorCode::INVALID_CHAR_FOUND);
+        assert_eq!(
+            err_check.intl_message(),
+            Some("Error converting string to UTF-16.")
+        );
+        assert!(matches!(
+            check_plain_utf8(b"abc", 99, false),
+            Err(Error::ArgumentValue { arg: 2, .. })
+        ));
     }
 }

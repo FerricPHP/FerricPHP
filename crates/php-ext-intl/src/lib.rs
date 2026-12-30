@@ -43,7 +43,7 @@ mod translit;
 mod vmbridge;
 
 use php_support::ini::{Access, IniDirective, ModifyHandler};
-use php_vm::ext::{Extension, InfoItem, ModuleBuilder, VmResult};
+use php_vm::ext::{Extension, InfoItem, ModuleBuilder, QuickCallFn, QuickMethodFn, VmResult};
 use php_vm::Vm;
 
 /// The `intl` extension.
@@ -246,6 +246,18 @@ fn class_opts(name: &str) -> registry::ClassOpts {
     o
 }
 
+/// Combined [`php_vm::ext::QuickMethodResolverFn`] for `ext/intl`.
+fn quick_method(class: &[u8], method: &[u8]) -> Option<QuickMethodFn> {
+    breakiter::quick_method(class, method)
+        .or_else(|| collator::quick_method(class, method))
+        .or_else(|| iter::quick_method(class, method))
+}
+
+/// Combined [`php_vm::ext::QuickCallResolverFn`] for `ext/intl`.
+fn quick_call(class: &[u8], method: &[u8]) -> Option<QuickCallFn> {
+    breakiter::quick_call(class, method).or_else(|| collator::quick_call(class, method))
+}
+
 impl Extension for Intl {
     fn name(&self) -> &'static str {
         "intl"
@@ -277,6 +289,8 @@ impl Extension for Intl {
         sync_default_locale(m.vm());
         let handlers = all_handlers();
         registry::register(m, &handlers, &mut class_opts);
+        m.quick_methods(quick_method);
+        m.quick_calls(quick_call);
         core::cache_classes(m.vm());
         php_vm::ext::set_intl_in_place_hook(timezone::direct_call);
         m.ini_on_modify("intl.default_locale", on_update_default_locale);
@@ -413,5 +427,44 @@ mod tests {
         assert!(class_opts("IntlCalendar").hooks.clone.is_some());
         assert!(class_opts("ResourceBundle").hooks.read_dimension.is_some());
         assert!(class_opts("IntlIterator").hooks.get_iterator.is_some());
+    }
+
+    #[test]
+    fn quick_resolvers_cover_hot_methods() {
+        for (cls, m) in [
+            ("IntlBreakIterator", "current"),
+            ("IntlBreakIterator", "getErrorCode"),
+            ("IntlCodePointBreakIterator", "getLastCodePoint"),
+            ("Collator", "getStrength"),
+            ("Collator", "getErrorCode"),
+            ("IntlIterator", "current"),
+            ("IntlIterator", "key"),
+            ("IntlIterator", "valid"),
+        ] {
+            assert!(
+                quick_method(cls.as_bytes(), m.as_bytes()).is_some(),
+                "missing quick_method for {cls}::{m}"
+            );
+        }
+        for (cls, m) in [
+            ("IntlBreakIterator", "next"),
+            ("IntlBreakIterator", "first"),
+            ("IntlBreakIterator", "last"),
+            ("IntlBreakIterator", "previous"),
+            ("IntlBreakIterator", "following"),
+            ("IntlBreakIterator", "preceding"),
+            ("IntlBreakIterator", "isBoundary"),
+            ("IntlRuleBasedBreakIterator", "getRuleStatus"),
+            ("Collator", "compare"),
+            ("Collator", "getAttribute"),
+            ("Collator", "setStrength"),
+        ] {
+            assert!(
+                quick_call(cls.as_bytes(), m.as_bytes()).is_some(),
+                "missing quick_call for {cls}::{m}"
+            );
+        }
+        assert!(quick_method(b"IntlBreakIterator", b"next").is_none());
+        assert!(quick_call(b"IntlBreakIterator", b"setText").is_none());
     }
 }

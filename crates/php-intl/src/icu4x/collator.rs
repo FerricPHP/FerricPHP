@@ -654,6 +654,145 @@ fn decomposed(s: &[u16]) -> Vec<i32> {
     out
 }
 
+/// Result of attempting ICU4C's [`c_cut`] directly on UTF-8 slices.
+enum CutUtf8 {
+    /// Strings are byte-for-byte identical.
+    Equal,
+    /// Compare suffixes starting at UTF-8 byte offset `p` (where `eq == p`).
+    Cut(usize),
+    /// Supplementary char or prefix condition at/before the cut: fall back to
+    /// exact UTF-16 [`c_cut`].
+    Fallback,
+}
+
+/// Mirrors [`c_cut`] directly on valid UTF-8 `a` and `b` without UTF-16
+/// conversion.
+fn c_cut_utf8(set: UnsafeBackward, numeric: bool, a: &str, b: &str) -> CutUtf8 {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let mut byte_eq = ab.iter().zip(bb).take_while(|(x, y)| x == y).count();
+    if byte_eq == ab.len() && byte_eq == bb.len() {
+        return CutUtf8::Equal;
+    }
+    while byte_eq > 0 && !a.is_char_boundary(byte_eq) {
+        byte_eq -= 1;
+    }
+    let next_a = a[byte_eq..].chars().next();
+    let next_b = b[byte_eq..].chars().next();
+    // Two distinct supplementary code points may share a UTF-16 lead surrogate,
+    // shifting ICU4C's UTF-16 `eq` by 1 code unit; fall back to UTF-16.
+    if next_a.is_some_and(|c| u32::from(c) > 0xFFFF)
+        || next_b.is_some_and(|c| u32::from(c) > 0xFFFF)
+    {
+        return CutUtf8::Fallback;
+    }
+    if byte_eq == 0 {
+        return CutUtf8::Cut(0);
+    }
+    let next_a_u16 = next_a.and_then(|c| u16::try_from(u32::from(c)).ok());
+    let next_b_u16 = next_b.and_then(|c| u16::try_from(u32::from(c)).ok());
+    let mut p = byte_eq;
+    if next_a_u16.is_some_and(|u| set.contains(u, numeric))
+        || next_b_u16.is_some_and(|u| set.contains(u, numeric))
+    {
+        for (idx, ch) in a[..byte_eq].char_indices().rev() {
+            let Ok(u) = u16::try_from(u32::from(ch)) else {
+                return CutUtf8::Fallback;
+            };
+            p = idx;
+            if p == 0 || !set.contains(u, numeric) {
+                break;
+            }
+        }
+    }
+    if p == 0 {
+        return CutUtf8::Cut(0);
+    }
+    if a[p..]
+        .chars()
+        .next()
+        .is_some_and(|c| in_ranges(set.prefixed, u32::from(c)))
+        || b[p..]
+            .chars()
+            .next()
+            .is_some_and(|c| in_ranges(set.prefixed, u32::from(c)))
+    {
+        return CutUtf8::Fallback;
+    }
+    CutUtf8::Cut(p)
+}
+
+/// Encodes `s` into stack scratch `buf`, returning `Some(&buf[..n])` if `s`
+/// fits within `buf.len()` UTF-16 code units.
+#[inline]
+fn encode_utf16_stack<'a>(s: &str, buf: &'a mut [u16; 128]) -> Option<&'a [u16]> {
+    if s.len() > buf.len() {
+        return None;
+    }
+    let mut n = 0usize;
+    for u in s.encode_utf16() {
+        buf[n] = u;
+        n += 1;
+    }
+    Some(&buf[..n])
+}
+
+/// Whether UTF-16 code unit `u` lies in a BMP block verified to have `lccc == 0`
+/// against `norm::data::CCC` and `NFC_RAW` (never matches any combining mark,
+/// UTF-16 surrogate `0xD800..=0xDFFF`, or Tibetan composite vowel
+/// `U+0F73`/`U+0F75`/`U+0F81`).
+#[inline]
+const fn is_zero_lccc_u16(u: u16) -> bool {
+    matches!(
+        u,
+        0x0000..=0x02FF
+            | 0x0370..=0x0482
+            | 0x0488..=0x0590
+            | 0x1E00..=0x20CF
+            | 0x309B..=0xA66E
+            | 0xAC00..=0xD7A3
+    )
+}
+
+/// Whether every character in valid UTF-8 `s` lies in a verified zero-LCCC
+/// BMP block (so `raw_order` is guaranteed to leave `s` untouched).
+#[inline]
+fn is_all_zero_lccc_utf8(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b0 = bytes[i];
+        if b0 < 0x80 {
+            i += 1;
+        } else if (0xC2..=0xDF).contains(&b0) {
+            let b1 = bytes[i + 1];
+            let ok = match b0 {
+                0xC2..=0xCB | 0xCE..=0xD1 | 0xD3..=0xD5 => true,
+                0xCD => b1 >= 0xB0,
+                0xD2 => !(0x83..=0x87).contains(&b1),
+                0xD6 => b1 <= 0x90,
+                _ => false,
+            };
+            if !ok {
+                return false;
+            }
+            i += 2;
+        } else if (0xE0..=0xEF).contains(&b0) {
+            let b1 = bytes[i + 1];
+            let b2 = bytes[i + 2];
+            let cp =
+                (u16::from(b0 & 0x0F) << 12) | (u16::from(b1 & 0x3F) << 6) | u16::from(b2 & 0x3F);
+            if !is_zero_lccc_u16(cp) {
+                return false;
+            }
+            i += 3;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 /// `s` as ICU4C collates it with normalization off, in its raw order, for
 /// ICU4X, which brings its input to NFD: U+034F COMBINING GRAPHEME JOINER
 /// (a starter, completely ignorable) goes between each two code points
@@ -663,24 +802,34 @@ fn decomposed(s: &[u16]) -> Vec<i32> {
 /// a Tibetan composite vowel (U+0F73, U+0F75, U+0F81) after a non-starter.
 #[inline]
 fn raw_order(text: &[u16]) -> Cow<'_, [u16]> {
-    // Nothing below U+0300 has an lccc.
-    if text.iter().fold(0, |m, &u| m.max(u)) < 0x300 {
+    // Skip `raw_order_marks` when every code unit lies in a verified
+    // zero-LCCC BMP block (ASCII, Latin, Greek, Cyrillic, Armenian, CJK, Hangul).
+    if text.iter().all(|&u| is_zero_lccc_u16(u)) {
         Cow::Borrowed(text)
     } else {
         raw_order_marks(text)
     }
 }
 
-/// [`raw_order`] of text with a code unit from U+0300.
+/// [`raw_order`] of text with a code unit outside the verified zero-LCCC blocks.
 #[inline(never)]
 fn raw_order_marks(text: &[u16]) -> Cow<'_, [u16]> {
     let mut out: Option<Vec<u16>> = None;
     let mut prev = 0u32;
     let mut at = 0;
     while at < text.len() {
+        let u0 = text[at];
+        if is_zero_lccc_u16(u0) {
+            if let Some(o) = out.as_mut() {
+                o.push(u0);
+            }
+            prev = u32::from(u0);
+            at += 1;
+            continue;
+        }
         let (cp, len) = match char::decode_utf16(text[at..].iter().copied()).next() {
             Some(Ok(c)) => (u32::from(c), c.len_utf16()),
-            _ => (u32::from(text[at]), 1),
+            _ => (u32::from(u0), 1),
         };
         // Only U+0F73, U+0F75 and U+0F81 have an lccc other than their ccc.
         let lccc = match cp {
@@ -948,6 +1097,89 @@ impl Collator {
         })
     }
 
+    /// Cold UTF-16 fallback for [`Self::strcoll_utf8`], using stack `[u16; 128]`
+    /// scratch buffers before falling back to heap `Vec<u16>`.
+    #[cold]
+    #[inline(never)]
+    fn strcoll_utf8_via_utf16(&self, a: &str, b: &str) -> i32 {
+        let mut ba = [0u16; 128];
+        let mut bb = [0u16; 128];
+        match (
+            encode_utf16_stack(a, &mut ba),
+            encode_utf16_stack(b, &mut bb),
+        ) {
+            (Some(ua), Some(ub)) => self.strcoll(ua, ub),
+            (Some(ua), None) => {
+                let ub = crate::ustr::str_u16(b);
+                self.strcoll(ua, &ub)
+            }
+            (None, Some(ub)) => {
+                let ua = crate::ustr::str_u16(a);
+                self.strcoll(&ua, ub)
+            }
+            (None, None) => {
+                let ua = crate::ustr::str_u16(a);
+                let ub = crate::ustr::str_u16(b);
+                self.strcoll(&ua, &ub)
+            }
+        }
+    }
+
+    /// `ucol_strcoll()` directly on validated UTF-8 strings (`-1`/`0`/`1`),
+    /// avoiding `Vec<u16>` heap allocations and skipping `raw_order_marks` when
+    /// all code points lie in verified zero-LCCC blocks.
+    ///
+    /// # Observability invariants
+    /// - Produces identical results to `self.strcoll(&ustr::str_u16(a), &ustr::str_u16(b))`
+    ///   for every valid UTF-8 `(a, b)`, locale, and `UCOL_*` setting:
+    ///   - Exact ICU4C `c_cut` prefix-cut (falls back to UTF-16 on supplementary
+    ///     code points or prefix-conditioned characters at the cut).
+    ///   - Exact `CollationFastLatin` fast path via stack `[u16; 128]` buffers,
+    ///     preserving `UCOL_IDENTICAL` tie-breaking.
+    ///   - Exact `raw_order` CGJ insertion and `UCOL_IDENTICAL` non-FCD
+    ///     `decomposed()` tie-breaking when any code point falls outside the
+    ///     verified zero-LCCC blocks.
+    pub fn strcoll_utf8(&self, a: &str, b: &str) -> i32 {
+        if a.as_bytes() == b.as_bytes() {
+            return 0;
+        }
+        let p = match c_cut_utf8(self.unsafe_backward, self.set.numeric == Some(true), a, b) {
+            CutUtf8::Equal => return 0,
+            CutUtf8::Cut(p) => p,
+            CutUtf8::Fallback => return self.strcoll_utf8_via_utf16(a, b),
+        };
+        let (sa, sb) = (&a[p..], &b[p..]);
+        if let Some(fast) = &self.fast {
+            let is_latin_start = |s: &str| {
+                s.as_bytes()
+                    .first()
+                    .is_none_or(|&b| b < 0x80 || (0xC2..=0xC5).contains(&b))
+            };
+            if is_latin_start(sa) && is_latin_start(sb) {
+                let mut ba = [0u16; 128];
+                let mut bb = [0u16; 128];
+                if let (Some(ua), Some(ub)) = (
+                    encode_utf16_stack(sa, &mut ba),
+                    encode_utf16_stack(sb, &mut bb),
+                ) {
+                    if let Some(r) = fast.compare(ua, ub) {
+                        if r != 0 || self.strength() != IDENTICAL {
+                            return r;
+                        }
+                    }
+                }
+            }
+        }
+        if self.raw_order() && !(is_all_zero_lccc_utf8(sa) && is_all_zero_lccc_utf8(sb)) {
+            return self.strcoll_utf8_via_utf16(a, b);
+        }
+        match self.coll.as_borrowed().compare(sa, sb) {
+            Ordering::Less => -1,
+            Ordering::Equal => 0,
+            Ordering::Greater => 1,
+        }
+    }
+
     /// `ucol_strcoll()` → -1/0/1.
     pub fn strcoll(&self, a: &[u16], b: &[u16]) -> i32 {
         // ICU4C's start, which differs from ICU4X's exact one where its
@@ -1090,6 +1322,16 @@ impl Collator {
             VALID_LOCALE => Ok(self.resolved.valid.clone()),
             _ => Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR),
         }
+    }
+
+    /// `ucol_getSortKey()` directly on validated UTF-8 `s` without trailing NUL.
+    pub fn sort_key_utf8(&self, s: &str) -> Option<Vec<u8>> {
+        if !self.raw_order() || is_all_zero_lccc_utf8(s) {
+            let mut k = Vec::new();
+            let Ok(()) = self.coll.as_borrowed().write_sort_key_to(s, &mut k);
+            return Some(k);
+        }
+        self.sort_key(&crate::ustr::str_u16(s))
     }
 
     /// `ucol_getSortKey()` without the trailing NUL.
@@ -1504,6 +1746,147 @@ mod tests {
         assert_eq!(hex(ru.sort_key(&u("абг")).unwrap()), "27060c1001070107");
         let (lt, _) = Collator::open("lt_LT").unwrap();
         assert_eq!(lt.strcoll(&u("y"), &u("k")), -1);
+    }
+
+    #[test]
+    fn zero_lccc_blocks_are_exact() {
+        // Exhaustively verify every BMP code unit accepted by `is_zero_lccc_u16`
+        // has zero CCC, zero LCCC, and is not a surrogate.
+        for u in 0..=0xFFFFu16 {
+            if is_zero_lccc_u16(u) {
+                assert!(!crate::ustr::is_surrogate(u), "surrogate U+{u:04X}");
+                assert_eq!(
+                    crate::norm::combining_class(u32::from(u)),
+                    0,
+                    "non-zero ccc U+{u:04X}"
+                );
+                assert_eq!(
+                    lead_trail_ccc(u32::from(u), true),
+                    0,
+                    "non-zero lccc U+{u:04X}"
+                );
+            }
+        }
+        // Verify Cyrillic base (0x0400..=0x0482, 0x0488..=0x04FF) and Greek base
+        // (0x0370..=0x03FF) are covered, while combining marks are never skipped.
+        for u in (0x0370..=0x0482u16).chain(0x0488..=0x04FFu16) {
+            assert!(is_zero_lccc_u16(u), "missed base U+{u:04X}");
+            let mut buf = [0u8; 4];
+            let s = char::from_u32(u32::from(u)).unwrap().encode_utf8(&mut buf);
+            assert!(is_all_zero_lccc_utf8(s), "missed utf8 base U+{u:04X}");
+        }
+        for u in (0x0300..=0x036Fu16)
+            .chain(0x0483..=0x0487u16)
+            .chain([0x0F73u16, 0x0F75, 0x0F81])
+        {
+            assert!(!is_zero_lccc_u16(u), "skipped combining/tibetan U+{u:04X}");
+            let mut buf = [0u8; 4];
+            let s = char::from_u32(u32::from(u)).unwrap().encode_utf8(&mut buf);
+            assert!(!is_all_zero_lccc_utf8(s), "skipped utf8 mark U+{u:04X}");
+        }
+        // Exhaustively verify `is_all_zero_lccc_utf8` has zero false positives
+        // across all Unicode scalar values.
+        let mut buf = [0u8; 4];
+        for cp in 0..=0x10_FFFFu32 {
+            let Some(ch) = char::from_u32(cp) else {
+                continue;
+            };
+            let s = ch.encode_utf8(&mut buf);
+            if is_all_zero_lccc_utf8(s) {
+                assert_eq!(crate::norm::combining_class(cp), 0, "utf8 ccc U+{cp:04X}");
+                assert_eq!(lead_trail_ccc(cp, true), 0, "utf8 lccc U+{cp:04X}");
+            }
+        }
+    }
+
+    #[test]
+    fn strcoll_utf8_and_sort_key_utf8_match_utf16_parity() {
+        let u = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let long_cyr_a = "Москва Санкт-Петербург ".repeat(8);
+        let long_cyr_b = "Москва Самара ".repeat(8);
+        let samples: Vec<&str> = vec![
+            "",
+            "a",
+            "A",
+            "abc",
+            "abd",
+            "côte",
+            "coté",
+            "cote",
+            "Москва",
+            "Минск",
+            "Ёлка",
+            "Елка",
+            "й",
+            "и\u{0306}",
+            "а\u{0483}\u{0484}",
+            "Αθήνα",
+            "αθήνα",
+            "Άλφα",
+            "άλφα",
+            "σ",
+            "ς",
+            "e\u{0301}",
+            "é",
+            "a\u{0300}\u{0316}",
+            "a\u{0316}\u{0300}",
+            "ä\u{10EFD}\u{0316}",
+            "ä\u{1DF9}",
+            "a\u{0301}\u{0F73}",
+            "a\u{0F73}",
+            "l·a",
+            "l·b",
+            "L·a",
+            "カー",
+            "キー",
+            "a2",
+            "a10",
+            "9１２",
+            "9n",
+            "한글",
+            "日本語",
+            "😀a",
+            "😁a",
+            "a😀",
+            "a😁",
+            long_cyr_a.as_str(),
+            long_cyr_b.as_str(),
+        ];
+        let configs = [
+            ("root", false, TERTIARY),
+            ("root", false, IDENTICAL),
+            ("root", true, IDENTICAL),
+            ("ru_RU", false, TERTIARY),
+            ("ru_RU", false, IDENTICAL),
+            ("el", false, TERTIARY),
+            ("fr_CA", false, TERTIARY),
+            ("da", false, TERTIARY),
+            ("ja", false, TERTIARY),
+            ("en-u-kn-true", false, TERTIARY),
+            ("en-u-ka-shifted", false, SECONDARY),
+        ];
+        for (loc, norm, strength) in configs {
+            let (mut c, _) = Collator::open(loc).unwrap();
+            c.set_attribute(NORMALIZATION, if norm { ON } else { OFF })
+                .unwrap();
+            c.set_strength(strength);
+            for &a in &samples {
+                let ua = u(a);
+                assert_eq!(
+                    c.sort_key_utf8(a),
+                    c.sort_key(&ua),
+                    "sort_key_utf8 mismatch {loc} norm={norm} st={strength} a={a:?}"
+                );
+                for &b in &samples {
+                    let ub = u(b);
+                    assert_eq!(
+                        c.strcoll_utf8(a, b),
+                        c.strcoll(&ua, &ub),
+                        "strcoll_utf8 mismatch {loc} norm={norm} st={strength} a={a:?} b={b:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// `(locale, normalization, identical strength, a, b, compare(a, b),

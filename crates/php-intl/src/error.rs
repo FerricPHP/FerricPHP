@@ -417,10 +417,19 @@ pub struct ErrorState {
 }
 
 impl ErrorState {
+    /// Whether this slot is already clean (`U_ZERO_ERROR`, no custom message).
+    #[inline]
+    pub fn is_clean(&self) -> bool {
+        self.code == UErrorCode::ZERO && self.message.is_none()
+    }
+
     /// `intl_error_reset()`.
+    #[inline]
     pub fn reset(&mut self) {
         self.code = UErrorCode::ZERO;
-        self.message = None;
+        if self.message.is_some() {
+            self.message = None;
+        }
     }
 
     /// `intl_error_set_code()`.
