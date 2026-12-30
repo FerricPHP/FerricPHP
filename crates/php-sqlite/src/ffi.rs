@@ -2937,10 +2937,28 @@ fn writes_only_elsewhere(stmt: &tc::Statement) -> bool {
                 tc::MAIN_DB_ID => return false,
                 _ => elsewhere = true,
             },
+            tc::Insn::Program { program, .. } if writes_to_main(program) => return false,
             _ => {}
         }
     }
     elsewhere
+}
+
+/// Whether the program of a trigger, or of one that it fires, writes to `main`:
+/// a trigger of `temp` may, for a table of another database.
+fn writes_to_main(program: &impl std::fmt::Debug) -> bool {
+    // The type of this one has no name outside the engine. All that writes to a
+    // table opens it first, but for a DELETE without a condition.
+    let program = format!("{program:?}");
+    let main = format!("db: {}", tc::MAIN_DB_ID);
+    let of_main = |insn: &str| {
+        let fields = insn.split(" }").next().unwrap_or_default();
+        fields.split(", ").any(|field| field == main)
+    };
+    let writes = ["OpenWrite { ", "ClearBtree { "];
+    writes
+        .iter()
+        .any(|insn| program.split(insn).skip(1).any(of_main))
 }
 
 /// The schema (empty: none) and the name of the pragma `sql`, as far as they

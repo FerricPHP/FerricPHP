@@ -213,6 +213,7 @@ gaps! {
     auto_vacuum_of_a_file,
     attach_files,
     attached_twice,
+    temp_triggers_write_to_main,
     synchronous_of_databases,
     files_after_chdir,
     vacuum_into,
