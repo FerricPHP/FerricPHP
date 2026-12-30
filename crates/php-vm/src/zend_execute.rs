@@ -4094,25 +4094,26 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
                         } else if matches!((*cur).ty(), ty::ARRAY | ty::REFERENCE) {
                             // `$this->list += [...]`: added to in place. A
                             // property with a type gets a new array in C
-                            // (`zend_binary_assign_op_typed_prop`): the
-                            // general path, where the two differ, also when
-                            // it is added to itself, as two empty ones are.
-                            // (So is everything else a reference can hold.)
+                            // (`zend_binary_assign_op_typed_prop`), made here
+                            // too where the two differ, also when it is added
+                            // to itself, as two empty ones are. An array fits
+                            // the type of a property that holds one.
                             #[allow(clippy::cast_possible_truncation)] // a type mask
                             let typed = *pair.add(2) as u32 != u32::MAX;
-                            let renewed = |a: &php_runtime::ZArray| {
-                                a.table().copy_differs()
-                                    || rhs
-                                        .as_array()
-                                        .is_some_and(|b| php_runtime::ZArray::ptr_eq(a, b))
-                            };
-                            if opc == op::ADD && !(typed && (*cur).as_array().is_some_and(renewed))
-                            {
-                                let sum = rhs.as_array().and_then(|rhs| {
-                                    let slot = php_runtime::Slot::from_mut(&mut *cur);
-                                    crate::place::union_in_place(slot, rhs)
+                            if let (op::ADD, Some(rhs)) = (opc, rhs.as_array()) {
+                                let renewed = (*cur).as_array().filter(|a| {
+                                    typed
+                                        && (a.table().copy_differs()
+                                            || php_runtime::ZArray::ptr_eq(a, rhs))
                                 });
-                                if let Some(sum) = sum {
+                                if let Some(a) = renewed {
+                                    let sum = Value::Array(ops::array_union(a, rhs));
+                                    let slot = php_runtime::Slot::from_mut(&mut *cur);
+                                    zval_ptr_dtor(slot.replace(sum.clone()));
+                                    return Ok(sum);
+                                }
+                                let slot = php_runtime::Slot::from_mut(&mut *cur);
+                                if let Some(sum) = crate::place::union_in_place(slot, rhs) {
                                     return Ok(sum);
                                 }
                             }
