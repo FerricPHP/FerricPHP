@@ -948,6 +948,7 @@ impl Vm {
             info: persistent.info.clone(),
         };
         PRELOADED.with(|p| *p.borrow_mut() = Some(preloaded));
+        self.record_preload_base(persistent);
         Ok(())
     }
 }

@@ -91,7 +91,7 @@ pub(crate) trait Sink {
         value: Self::Value,
     ) -> Result<(), ActionError>;
     /// The object's value once complete.
-    fn object_finish(&mut self, object: Self::Object) -> Self::Value;
+    fn object_finish(&mut self, object: Self::Object) -> Result<Self::Value, ActionError>;
     /// Reserves the `bytes` a string value of `len` bytes takes
     /// (`zend_string_falloc(len, 0, /* fallible */ true)` in php-src's
     /// scanner) against the host's `memory_limit`, before the value is
@@ -211,6 +211,33 @@ impl<'a, S: Sink> Parser<'a, S> {
 
     /// Runs `php_json_yyparse` and returns the parsed value.
     pub(crate) fn parse(mut self) -> Result<S::Value, ParseError> {
+        self.parse_value_loop(true)
+    }
+
+    /// Parses a single JSON value starting at `cursor` in `input`, preserving
+    /// the caller's nesting `depth` and bison `stack_size`. Does not consume
+    /// `Token::Eoi`; returns the parsed value and the cursor right after it.
+    pub(crate) fn parse_subvalue(
+        input: &'a [u8],
+        cursor: usize,
+        options: i64,
+        depth: i64,
+        max_depth: i64,
+        stack_size: usize,
+        sink: S,
+    ) -> Result<(S::Value, usize), ParseError> {
+        let mut parser = Parser {
+            scanner: Scanner::new_at(input, cursor, options, false),
+            sink,
+            depth,
+            max_depth,
+            stack_size,
+        };
+        let val = parser.parse_value_loop(false)?;
+        Ok((val, parser.scanner.cursor()))
+    }
+
+    fn parse_value_loop(&mut self, expect_eoi: bool) -> Result<S::Value, ParseError> {
         let mut stack: Vec<Frame<S>> = Vec::new();
         let mut tok = self.scan();
         loop {
@@ -229,7 +256,13 @@ impl<'a, S: Sink> Parser<'a, S> {
             // closing containers as long as their end follows.
             loop {
                 let attached = match stack.last_mut() {
-                    None => return self.finish(value),
+                    None => {
+                        return if expect_eoi {
+                            self.finish(value)
+                        } else {
+                            Ok(value)
+                        };
+                    }
                     Some(Frame::Array(arr)) => self.array_element(arr, value)?,
                     Some(Frame::Object(obj, key)) => self.object_member(obj, key, value)?,
                 };
@@ -241,7 +274,10 @@ impl<'a, S: Sink> Parser<'a, S> {
                     Attached::Closed => {
                         value = match stack.pop() {
                             Some(Frame::Array(Some(a))) => self.sink.array_finish(a),
-                            Some(Frame::Object(Some(o), _)) => self.sink.object_finish(o),
+                            Some(Frame::Object(Some(o), _)) => self
+                                .sink
+                                .object_finish(o)
+                                .map_err(|e| self.action_error(e))?,
                             _ => unreachable!("closed an empty frame"),
                         };
                     }
@@ -468,7 +504,9 @@ impl Sink for ValidateSink {
     fn object_update(&mut self, (): &mut (), _: ZStr, (): ()) -> Result<(), ActionError> {
         Ok(())
     }
-    fn object_finish(&mut self, (): ()) {}
+    fn object_finish(&mut self, (): ()) -> Result<(), ActionError> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

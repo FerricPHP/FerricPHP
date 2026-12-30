@@ -27,8 +27,11 @@ fn stream_get_contents(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
     let maxlen = opt_int(a, 1);
     let offset = a.int(2);
-    match with_stream(vm, &cell, |s| lib::stream_get_contents(s, maxlen, offset))? {
-        Some(Ok(Some(v))) => Ok(bytes(v)),
+    let mut buf = crate::files::StrBuf::default();
+    match with_stream(vm, &cell, |s| {
+        lib::stream_get_contents_into(s, maxlen, offset, &mut buf)
+    })? {
+        Some(Ok(true)) => Ok(Value::Str(buf.0.finish_trimmed())),
         Some(Err(e)) => Err(arg_error(vm, a, &e)),
         _ => Ok(Value::Bool(false)),
     }

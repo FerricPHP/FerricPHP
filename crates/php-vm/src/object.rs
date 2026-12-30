@@ -1508,6 +1508,9 @@ fn free_native_state(d: &ObjectData) {
 /// frees no memory here).
 pub(crate) fn free_native_states() {
     let mut i = store_len();
+    if i == 0 {
+        return;
+    }
     loop {
         // (The store is not borrowed while a state is released: what is
         // freed gives its handle back.)
@@ -1543,8 +1546,11 @@ const OBJECTS_AHEAD: usize = 8;
 /// generator's or a fiber's frames may run the op array a closure's state
 /// owns, and go before it as they always did.
 pub(crate) fn empty_objects() {
-    let mut old = php_runtime::array::DeepRelease::new();
     let mut i = store_len();
+    if i == 0 {
+        return;
+    }
+    let mut old = php_runtime::array::DeepRelease::new();
     while i != 0 {
         i -= 1;
         // (The store is not borrowed while a value is released: what is
@@ -1599,7 +1605,16 @@ pub(crate) fn assert_none_left() {
 
 /// Resets the thread-local object store and handle counters for a new request.
 pub fn reset_store() {
-    STORE.with(|s| *s.borrow_mut() = ObjectStore::default());
+    STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.objects.clear();
+        if s.objects.capacity() > STORE_INITIAL * 4 {
+            s.objects = Vec::with_capacity(STORE_INITIAL);
+        }
+        s.free_head = 0;
+        s.no_reuse = false;
+        s.followers.clear();
+    });
     PENDING.with(|p| p.borrow_mut().clear());
     HAS_PENDING.with(|p| p.set(false));
     PENDING_SEQ.with(|p| p.set(0));
@@ -2786,11 +2801,11 @@ pub fn destructors_enabled() -> bool {
 /// object store), as further handles of them.
 pub fn live_objects() -> Vec<Obj> {
     STORE.with(|s| {
-        s.borrow()
-            .objects
-            .iter()
-            .filter_map(StoreSlot::upgrade)
-            .collect()
+        let s = s.borrow();
+        if s.objects.is_empty() {
+            return Vec::new();
+        }
+        s.objects.iter().filter_map(StoreSlot::upgrade).collect()
     })
 }
 

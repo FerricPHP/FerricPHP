@@ -94,6 +94,22 @@ impl StreamOps for MemoryOps {
         Ok(n)
     }
 
+    fn read_into(
+        &mut self,
+        st: &mut StreamState,
+        out: &mut dyn crate::sys::ByteBuf,
+        n: usize,
+    ) -> Result<usize, OpFailed> {
+        if self.fpos >= self.data.len() {
+            st.eof = true;
+            return Ok(0);
+        }
+        let take = n.min(self.data.len() - self.fpos);
+        out.push(&self.data.as_bytes()[self.fpos..self.fpos + take]);
+        self.fpos += take;
+        Ok(take)
+    }
+
     fn write(&mut self, _st: &mut StreamState, buf: &[u8]) -> Result<usize, OpFailed> {
         if self.mode == TempMode::ReadOnly {
             return Err(OpFailed);

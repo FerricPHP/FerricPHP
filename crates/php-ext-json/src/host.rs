@@ -8,11 +8,13 @@ use php_runtime::serialize::SerializedObject;
 use php_runtime::string::ZStrBuilder;
 use php_runtime::Kind;
 use php_runtime::{
-    BinaryOp, CastTarget, ErrorLevel, Obj, ObjectDump, PropertyPurpose, RtResult, RuntimeContext,
-    RuntimeError, Value, ZArray, ZStr,
+    BinaryOp, CastTarget, ErrorLevel, HashTable, Obj, ObjectDump, PropertyPurpose, RtResult,
+    RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
+use php_vm::class::Class;
 use php_vm::object::class_of;
 use php_vm::{Throw, Vm};
+use std::rc::Rc;
 
 /// Converts a VM throw into a runtime error. Bailouts (`exit`, fatal
 /// errors) are parked in [`Vm::pending_throw`] and come back out of
@@ -55,11 +57,27 @@ pub(crate) fn rt_throw(vm: &mut Vm, e: RuntimeError) -> Throw {
 /// The VM seen through [`RuntimeContext`] + [`JsonHost`].
 pub(crate) struct VmJsonHost<'a> {
     vm: &'a mut Vm,
+    stdclass: Option<Rc<Class>>,
 }
 
 impl<'a> VmJsonHost<'a> {
     pub(crate) fn new(vm: &'a mut Vm) -> Self {
-        VmJsonHost { vm }
+        VmJsonHost { vm, stdclass: None }
+    }
+
+    #[inline]
+    fn stdclass(&mut self) -> RtResult<Rc<Class>> {
+        if let Some(cls) = &self.stdclass {
+            return Ok(Rc::clone(cls));
+        }
+        let cls = self
+            .vm
+            .classes
+            .get(b"stdclass")
+            .cloned()
+            .ok_or_else(|| RuntimeError::Error("Class \"stdClass\" not found".to_string()))?;
+        self.stdclass = Some(Rc::clone(&cls));
+        Ok(cls)
     }
 }
 
@@ -235,6 +253,23 @@ impl JsonHost for VmJsonHost<'_> {
             };
             (table, guard)
         }))
+    }
+
+    fn new_std_class(&mut self) -> RtResult<Value> {
+        let cls = self.stdclass()?;
+        Ok(Value::Object(
+            php_vm::object::new_object_from_defaults_fast(cls, &[], true),
+        ))
+    }
+
+    fn finish_std_class(&mut self, obj: &Value, table: HashTable) -> RtResult<()> {
+        if table.is_empty() {
+            return Ok(());
+        }
+        if let Kind::Object(o) = obj.kind() {
+            *php_vm::object::data(o).dynamic.borrow_mut() = Some(ZArray::from_table(table));
+        }
+        Ok(())
     }
 
     fn std_class_write(&mut self, obj: &Value, name: ZStr, value: Value) -> RtResult<()> {

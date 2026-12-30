@@ -18,25 +18,25 @@ use php_vm::Vm;
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::new());
-    /// Whether the `pcre.*` INI values must be re-read (set by the
-    /// on-modify handlers and at request boundaries).
-    static CONFIG_STALE: Cell<bool> = const { Cell::new(true) };
-    /// The last interned pattern [`compile`] found in the cache under the C locale,
-    /// by its string handle, and what it found: the next use of the same
-    /// handle (a literal pattern in a loop, the common case) compares one
-    /// word instead of hashing and comparing the pattern's bytes. The memo
-    /// holds the handle, so an equal handle has the same bytes. Emptied
-    /// with the settings it was found under ([`invalidate_config`]).
-    static LAST: RefCell<Option<(ZStr, Regex, MatchConfig)>> = const { RefCell::new(None) };
 }
 
 /// The places of [`State::handles`]. A page of an application searches with
 /// 100 to 200 patterns.
 const HANDLES: usize = 256;
 
-/// The request's [`Pcre`] and the patterns found in it by their handles.
+/// Maximum pooled capacity for `flat` offset buffers (in `usize` elements).
+const MAX_FLAT_CAP: usize = 1 << 14;
+/// Maximum pooled capacity for `replace_head` and `split_spans` buffers.
+const MAX_BUF_CAP: usize = 1 << 16;
+
+/// The request's [`Pcre`], its compiled-pattern handle cache, INI staleness
+/// flag, and reusable scratch buffers — consolidated into a single TLS cell
+/// so hot-path `preg_*` calls pay only one TLS access.
 pub(crate) struct State {
     pcre: Pcre,
+    /// Whether the `pcre.*` INI values must be re-read (set by the
+    /// on-modify handlers and at request boundaries).
+    config_stale: bool,
     /// The literal patterns of the request ([`ZStr::is_permanent`]: their
     /// word stands for them) and what they compiled to, each at the place
     /// its word gives, the last one to come there. A search with one reads
@@ -45,6 +45,16 @@ pub(crate) struct State {
     /// never the last holder. Emptied between requests, as a restart of
     /// opcache gives the places of its strings to others there.
     handles: [Option<(ZStr, Regex)>; HANDLES],
+    /// The last interned pattern [`compile`] found in the cache under the C
+    /// locale, by its string handle, and what it found.
+    last: Option<(ZStr, Regex, MatchConfig)>,
+    /// Reusable offset buffer for `preg_match_all()`.
+    flat: Vec<usize>,
+    /// Reusable head buffer for `preg_replace()` (in a `Cell` so
+    /// `replace_split_with` can borrow `&Cell<Vec<u8>>` alongside `&Regex`).
+    replace_head: Cell<Vec<u8>>,
+    /// Reusable span buffer for `preg_split()`.
+    split_spans: Vec<(usize, usize)>,
 }
 
 impl Deref for State {
@@ -63,12 +73,50 @@ impl DerefMut for State {
     }
 }
 
+/// Looks up `pattern` in `handles` or `pcre` via disjoint field borrows.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a compare on the way of every search
+fn lookup_regex<'a>(
+    pcre: &'a Pcre,
+    handles: &'a mut [Option<(ZStr, Regex)>; HANDLES],
+    pattern: &ZStr,
+) -> Option<&'a Regex> {
+    let slot = State::place(pattern);
+    if !matches!(&handles[slot], Some((p, _)) if ZStr::ptr_eq(p, pattern)) {
+        if !pattern.is_permanent() {
+            return pcre.cached_ref(pattern.as_bytes(), pattern.hash_value());
+        }
+        learn_into(pcre, &mut handles[slot], pattern)?;
+    }
+    handles[slot].as_ref().map(|(_, re)| re)
+}
+
+/// Puts a permanent `pattern` that is in the cache at its handle slot.
+#[cold]
+#[inline(never)]
+fn learn_into(pcre: &Pcre, slot: &mut Option<(ZStr, Regex)>, pattern: &ZStr) -> Option<()> {
+    let re = pcre.cached(pattern.as_bytes(), pattern.hash_value())?;
+    *slot = Some((pattern.clone(), re));
+    Some(())
+}
+
 impl State {
     fn new() -> State {
         State {
             pcre: Pcre::new(),
+            config_stale: true,
             handles: [const { None }; HANDLES],
+            last: None,
+            flat: Vec::new(),
+            replace_head: Cell::new(Vec::new()),
+            split_spans: Vec::new(),
         }
+    }
+
+    /// Whether the `pcre.*` INI values must be re-read before running.
+    #[inline]
+    pub(crate) fn is_config_stale(&self) -> bool {
+        self.config_stale
     }
 
     /// The place of `pattern` in [`Self::handles`].
@@ -96,36 +144,105 @@ impl State {
     #[inline(always)]
     #[allow(clippy::inline_always)] // a compare on the way of every search
     pub(crate) fn regex_of(&mut self, pattern: &ZStr) -> Option<&Regex> {
-        if !self.knows(pattern) {
-            if !pattern.is_permanent() {
-                return self
-                    .pcre
-                    .cached_ref(pattern.as_bytes(), pattern.hash_value());
-            }
-            self.learn(pattern)?;
-        }
-        self.handles[Self::place(pattern)]
-            .as_ref()
-            .map(|(_, re)| re)
+        lookup_regex(&self.pcre, &mut self.handles, pattern)
     }
 
-    /// Puts a permanent `pattern` that is in the cache at its place.
-    #[cold]
-    #[inline(never)]
-    fn learn(&mut self, pattern: &ZStr) -> Option<()> {
-        let re = self.pcre.cached(pattern.as_bytes(), pattern.hash_value())?;
-        self.handles[Self::place(pattern)] = Some((pattern.clone(), re));
-        Some(())
+    /// Disjoint borrow of `(&Regex, &mut Vec<usize>, MatchConfig)` for
+    /// `preg_match_all()` in place.
+    #[inline]
+    pub(crate) fn regex_and_flat(
+        &mut self,
+        pattern: &ZStr,
+    ) -> Option<(&Regex, &mut Vec<usize>, MatchConfig)> {
+        let cfg = self.pcre.config();
+        let re = lookup_regex(&self.pcre, &mut self.handles, pattern)?;
+        self.flat.clear();
+        Some((re, &mut self.flat, cfg))
+    }
+
+    /// Trims `flat` if a runaway result grew it past [`MAX_FLAT_CAP`].
+    #[inline]
+    pub(crate) fn trim_flat(&mut self) {
+        if self.flat.capacity() > MAX_FLAT_CAP {
+            self.flat = Vec::new();
+        }
+    }
+
+    /// Disjoint borrow of `(&Regex, &Cell<Vec<u8>>, MatchConfig)` for
+    /// `preg_replace()` in place.
+    #[inline]
+    pub(crate) fn regex_and_replace_head(
+        &mut self,
+        pattern: &ZStr,
+    ) -> Option<(&Regex, &Cell<Vec<u8>>, MatchConfig)> {
+        let cfg = self.pcre.config();
+        let re = lookup_regex(&self.pcre, &mut self.handles, pattern)?;
+        Some((re, &self.replace_head, cfg))
+    }
+
+    /// Disjoint borrow of `(&Regex, &mut Vec<(usize, usize)>, MatchConfig)`
+    /// for `preg_split()` in place.
+    #[inline]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn regex_and_split_spans(
+        &mut self,
+        pattern: &ZStr,
+    ) -> Option<(&Regex, &mut Vec<(usize, usize)>, MatchConfig)> {
+        let cfg = self.pcre.config();
+        let re = lookup_regex(&self.pcre, &mut self.handles, pattern)?;
+        self.split_spans.clear();
+        Some((re, &mut self.split_spans, cfg))
+    }
+
+    /// Trims `split_spans` if a runaway result grew it past [`MAX_BUF_CAP`].
+    #[inline]
+    pub(crate) fn trim_split_spans(&mut self) {
+        if self.split_spans.capacity() > MAX_BUF_CAP {
+            self.split_spans = Vec::new();
+        }
     }
 }
 
-/// [`LAST`]'s regex and config for `pattern`, when it is the handle remembered.
-#[inline]
-fn last_hit(pattern: &ZStr) -> Option<(Regex, MatchConfig)> {
-    LAST.with(|l| match &*l.borrow() {
-        Some((p, re, cfg)) if ZStr::ptr_eq(p, pattern) => Some((re.clone(), *cfg)),
-        _ => None,
-    })
+/// Takes the pooled `replace_head` buffer for a framed `preg_replace()` call.
+pub(crate) fn take_replace_head() -> Vec<u8> {
+    STATE
+        .try_with(|s| {
+            s.try_borrow_mut()
+                .map_or_else(|_| Vec::new(), |p| p.replace_head.take())
+        })
+        .unwrap_or_default()
+}
+
+/// Returns a `replace_head` buffer to the pool unless it grew past [`MAX_BUF_CAP`].
+pub(crate) fn put_replace_head(buf: Vec<u8>) {
+    if buf.capacity() <= MAX_BUF_CAP {
+        let _ = STATE.try_with(|s| {
+            if let Ok(p) = s.try_borrow_mut() {
+                p.replace_head.set(buf);
+            }
+        });
+    }
+}
+
+/// Takes the pooled `split_spans` buffer for a framed `preg_split()` call.
+pub(crate) fn take_split_spans() -> Vec<(usize, usize)> {
+    STATE
+        .try_with(|s| {
+            s.try_borrow_mut()
+                .map_or_else(|_| Vec::new(), |mut p| std::mem::take(&mut p.split_spans))
+        })
+        .unwrap_or_default()
+}
+
+/// Returns a `split_spans` buffer to the pool unless it grew past [`MAX_BUF_CAP`].
+pub(crate) fn put_split_spans(buf: Vec<(usize, usize)>) {
+    if buf.capacity() <= MAX_BUF_CAP {
+        let _ = STATE.try_with(|s| {
+            if let Ok(mut p) = s.try_borrow_mut() {
+                p.split_spans = buf;
+            }
+        });
+    }
 }
 
 /// Whether `s` is known to be valid UTF-8: the string's
@@ -153,19 +270,17 @@ pub(crate) fn config_for(subject: &ZStr) -> MatchConfig {
 /// Marks the cached `pcre.*` settings stale (INI on-modify, request
 /// start and end) and forgets the handles of patterns.
 pub(crate) fn invalidate_config() {
-    CONFIG_STALE.with(|c| c.set(true));
-    LAST.with(|l| l.borrow_mut().take());
-    STATE.with(|s| s.borrow_mut().forget_handles());
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.config_stale = true;
+        s.last = None;
+        s.forget_handles();
+    });
 }
 
 /// Runs `f` with the request's [`Pcre`] state.
 pub(crate) fn with<R>(f: impl FnOnce(&mut Pcre) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut().pcre))
-}
-
-/// Whether the `pcre.*` INI values must be re-read before the next call.
-pub(crate) fn config_stale() -> bool {
-    CONFIG_STALE.with(Cell::get)
 }
 
 /// The request's [`Pcre`] cell; `None` once the thread-local is gone.
@@ -208,15 +323,29 @@ pub(crate) fn last_error() -> PregError {
 /// `RSHUTDOWN`: resets the request's state; the compiled patterns stay
 /// for the next request, as php-src's `PCRE_G(pcre_cache)` does.
 pub(crate) fn reset() {
-    with(Pcre::end_request);
-    invalidate_config();
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.pcre.end_request();
+        s.config_stale = true;
+        s.last = None;
+        s.forget_handles();
+    });
 }
 
 /// Re-reads the `pcre.*` INI settings when they changed and returns the
 /// match configuration to use.
 pub(crate) fn sync_config(vm: &Vm) -> MatchConfig {
-    if !CONFIG_STALE.with(|c| c.replace(false)) {
-        return with(|p| p.config());
+    let cached = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.config_stale {
+            s.config_stale = false;
+            None
+        } else {
+            Some(s.pcre.config())
+        }
+    });
+    if let Some(cfg) = cached {
+        return cfg;
     }
     let backtrack = vm.ini_long("pcre.backtrack_limit");
     let recursion = vm.ini_long("pcre.recursion_limit");
@@ -251,51 +380,72 @@ pub(crate) fn ctype_is_c() -> bool {
 /// first use or a changed setting is left to the framed call, which
 /// compiles and warns as before.
 pub(crate) fn leaf_cached(pattern: &ZStr) -> bool {
-    if CONFIG_STALE.with(Cell::get) {
-        return false;
-    }
-    // The handle of a literal seen before, or one probe by the hash the
-    // pattern string carries (`compile`'s hit), which take no copy of the
-    // compiled pattern.
+    // One borrow of `STATE`: checks `config_stale`, the handle cache, and the
+    // hash cache without copying the compiled pattern.
     STATE
         .try_with(|s| {
             s.try_borrow().is_ok_and(|p| {
-                p.knows(pattern) || p.is_cached(pattern.as_bytes(), pattern.hash_value())
+                !p.config_stale
+                    && (p.knows(pattern) || p.is_cached(pattern.as_bytes(), pattern.hash_value()))
             })
         })
         .unwrap_or(false)
 }
 
-/// `pcre_get_compiled_regex_cache()`: compiles `pattern` (or fetches it
-/// from the cache), emitting PHP's warnings. `Ok(None)` means the pattern
-/// is invalid; the warning was emitted and `preg_last_error()` set.
-///
-/// A hit (the common case) is one lookup by the pattern's hash
-/// (`zend_hash_find(&PCRE_G(pcre_cache), regex)`), with nothing allocated.
-/// The cache keys by the string hash ([`php_pcre::pattern_hash`]), so the
-/// pattern's cached `ZStr::hash_value` is used: an interned literal pattern
-/// is never hashed here, a built one once.
-pub(crate) fn compile(vm: &mut Vm, pattern: &ZStr) -> VmResult<Option<Regex>> {
-    if CONFIG_STALE.with(Cell::get) {
-        sync_config(vm);
-    }
-    if ctype_is_c() {
-        if let Some((re, _)) = last_hit(pattern) {
-            return Ok(Some(re));
+/// Result of a single-borrow lookup in [`STATE`] for [`compile`] /
+/// [`compile_and_config`].
+enum CacheProbe {
+    Hit(Regex, MatchConfig),
+    Miss,
+    Stale,
+}
+
+/// Looks up `pattern` in `STATE` under the C locale in a single TLS borrow.
+#[inline]
+fn probe_c_cache(pattern: &ZStr) -> CacheProbe {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.config_stale {
+            return CacheProbe::Stale;
+        }
+        if let Some((p, re, cfg)) = &s.last {
+            if ZStr::ptr_eq(p, pattern) {
+                return CacheProbe::Hit(re.clone(), *cfg);
+            }
         }
         let bytes = pattern.as_bytes();
         let hash = pattern.hash_value();
-        if let Some((re, cfg)) = with(|p| p.cached(bytes, hash).map(|re| (re, p.config()))) {
-            // (An interned pattern only, a literal its code holds anyway:
-            // a built one kept alive here would show in
-            // `memory_get_usage()`.)
-            if pattern.is_interned() {
-                LAST.with(|l| *l.borrow_mut() = Some((pattern.clone(), re.clone(), cfg)));
-            }
-            return Ok(Some(re));
+        let Some(re) = s.pcre.cached(bytes, hash) else {
+            return CacheProbe::Miss;
+        };
+        let cfg = s.pcre.config();
+        // (An interned pattern only, a literal its code holds anyway:
+        // a built one kept alive here would show in `memory_get_usage()`.)
+        if pattern.is_interned() {
+            s.last = Some((pattern.clone(), re.clone(), cfg));
         }
-        return compile_slow(vm, bytes, None);
+        CacheProbe::Hit(re, cfg)
+    })
+}
+
+/// `pcre_get_compiled_regex_cache()`: compiles `pattern` (or fetches it
+/// from the cache), emitting PHP's warnings. `Ok(None)` means the pattern
+/// is invalid; the warning was emitted and `preg_last_error()` set.
+pub(crate) fn compile(vm: &mut Vm, pattern: &ZStr) -> VmResult<Option<Regex>> {
+    if ctype_is_c() {
+        match probe_c_cache(pattern) {
+            CacheProbe::Hit(re, _) => return Ok(Some(re)),
+            CacheProbe::Miss => return compile_slow(vm, pattern.as_bytes(), None),
+            CacheProbe::Stale => {
+                sync_config(vm);
+                if let CacheProbe::Hit(re, _) = probe_c_cache(pattern) {
+                    return Ok(Some(re));
+                }
+                return compile_slow(vm, pattern.as_bytes(), None);
+            }
+        }
     }
+    sync_config(vm);
     compile_slow(vm, pattern.as_bytes(), ctype_locale().as_deref())
 }
 
@@ -306,29 +456,29 @@ pub(crate) fn compile_and_config(
     pattern: &ZStr,
     subject: &ZStr,
 ) -> VmResult<Option<(Regex, MatchConfig)>> {
-    if CONFIG_STALE.with(Cell::get) {
-        sync_config(vm);
-    }
+    let utf_known = known_valid_utf8(subject);
     if ctype_is_c() {
-        if let Some((re, cfg)) = last_hit(pattern) {
-            return Ok(Some((
-                re,
-                cfg.with_known_valid_utf8(known_valid_utf8(subject)),
-            )));
-        }
-        let bytes = pattern.as_bytes();
-        let hash = pattern.hash_value();
-        if let Some((re, cfg)) = with(|p| p.cached(bytes, hash).map(|re| (re, p.config()))) {
-            if pattern.is_interned() {
-                LAST.with(|l| *l.borrow_mut() = Some((pattern.clone(), re.clone(), cfg)));
+        match probe_c_cache(pattern) {
+            CacheProbe::Hit(re, cfg) => {
+                return Ok(Some((re, cfg.with_known_valid_utf8(utf_known))));
             }
-            return Ok(Some((
-                re,
-                cfg.with_known_valid_utf8(known_valid_utf8(subject)),
-            )));
+            CacheProbe::Miss => {
+                return Ok(
+                    compile_slow(vm, pattern.as_bytes(), None)?.map(|re| (re, config_for(subject)))
+                );
+            }
+            CacheProbe::Stale => {
+                sync_config(vm);
+                if let CacheProbe::Hit(re, cfg) = probe_c_cache(pattern) {
+                    return Ok(Some((re, cfg.with_known_valid_utf8(utf_known))));
+                }
+                return Ok(
+                    compile_slow(vm, pattern.as_bytes(), None)?.map(|re| (re, config_for(subject)))
+                );
+            }
         }
-        return Ok(compile_slow(vm, bytes, None)?.map(|re| (re, config_for(subject))));
     }
+    sync_config(vm);
     Ok(
         compile_slow(vm, pattern.as_bytes(), ctype_locale().as_deref())?
             .map(|re| (re, config_for(subject))),
@@ -405,7 +555,7 @@ mod tests {
     #[test]
     fn patterns_are_found_by_their_handles() {
         reset();
-        CONFIG_STALE.with(|c| c.set(false));
+        STATE.with(|s| s.borrow_mut().config_stale = false);
         let (first, counted) = (
             ZStr::intern_permanent(b"/handle (a+)/"),
             ZStr::from("/handle (b+)/"),
@@ -466,7 +616,7 @@ mod tests {
     fn match_in_place_declines_or_stores() {
         use php_runtime::{Value, ZArray};
         reset();
-        CONFIG_STALE.with(|c| c.set(false));
+        STATE.with(|s| s.borrow_mut().config_stale = false);
         let pattern = ZStr::from("/a(b+)c/");
         let subject = ZStr::from("xxabbbcyy");
         let mut slot = Value::UNDEF;
@@ -505,7 +655,7 @@ mod tests {
     fn in_place_named_replace_split() {
         use php_runtime::Value;
         reset();
-        CONFIG_STALE.with(|c| c.set(false));
+        STATE.with(|s| s.borrow_mut().config_stale = false);
         let pattern = ZStr::from("/(?<x>a)(b)/");
         let subject = ZStr::from("zab");
         with(|p| p.compile(b"/(?<x>a)(b)/")).unwrap();

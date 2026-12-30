@@ -19,8 +19,11 @@
 
 use crate::error::ErrorCode;
 use crate::flags::{BIGINT_AS_STRING, INVALID_UTF8_IGNORE, INVALID_UTF8_SUBSTITUTE};
+use crate::memory::zend_string_size;
+use crate::parser::RESERVE_MIN;
 use php_runtime::string::ZStrBuilder;
 use php_runtime::ZStr;
+use std::mem::MaybeUninit;
 
 /// A token produced by the scanner.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,8 +66,632 @@ pub(crate) enum Token {
 
 /// `MAX_LENGTH_OF_LONG - 1` on 64-bit platforms.
 const INT_MAX_LENGTH: usize = 19;
-/// The digits of `-i64::MIN`.
-const LONG_MIN_DIGITS: &[u8] = b"9223372036854775808";
+/// `2^53 - 1`: largest integer exactly representable in IEEE 754 `f64`.
+const MAX_EXACT_MANT: u64 = (1u64 << 53) - 1;
+/// Exact powers of 10 representable in IEEE 754 `f64` (`10^0` through `10^22`).
+const EXACT_POW10: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+/// Lookup table mapping ASCII hex digits to `0..=15`, and all other bytes to `0xFF`.
+#[allow(clippy::cast_possible_truncation)]
+const HEX_LUT: [u8; 256] = {
+    let mut t = [0xFFu8; 256];
+    let mut i = 0usize;
+    while i < 10 {
+        t[b'0' as usize + i] = i as u8;
+        i += 1;
+    }
+    let mut j = 0usize;
+    while j < 6 {
+        t[b'a' as usize + j] = (10 + j) as u8;
+        t[b'A' as usize + j] = (10 + j) as u8;
+        j += 1;
+    }
+    t
+};
+/// Capacity of the stack buffer for single-pass unescaping of short strings.
+const STACK_STR_CAP: usize = 1024;
+
+/// Builds a `ZStr` from bytes known to be pure ASCII, returning the interned
+/// empty string when empty (`ZSTR_EMPTY_ALLOC()`).
+#[inline]
+pub(crate) fn zstr_from_ascii(bytes: &[u8]) -> ZStr {
+    if bytes.is_empty() {
+        ZStr::empty()
+    } else {
+        ZStr::from_ascii(bytes)
+    }
+}
+
+/// Builds a `ZStr` from bytes known to be valid UTF-8, returning the interned
+/// empty string when empty (`ZSTR_EMPTY_ALLOC()`).
+#[inline]
+pub(crate) fn zstr_from_valid_utf8(bytes: &[u8]) -> ZStr {
+    if bytes.is_empty() {
+        ZStr::empty()
+    } else {
+        ZStr::fill_exact(bytes.len(), true, |w| w.push(bytes))
+    }
+}
+
+/// Fast-skips JSON ASCII whitespace (` `, `\t`, `\r`, `\n`).
+#[inline]
+pub(crate) fn skip_ws(s: &[u8], mut p: usize) -> usize {
+    const WS_MASK: u64 = (1u64 << b' ') | (1u64 << b'\t') | (1u64 << b'\r') | (1u64 << b'\n');
+    let len = s.len();
+    if p < len && s[p] > b' ' {
+        return p;
+    }
+    while p < len {
+        let b = s[p];
+        if b <= b' ' && (WS_MASK & (1u64 << b)) != 0 {
+            p += 1;
+        } else {
+            break;
+        }
+    }
+    p
+}
+
+/// Compares 4 bytes at `s[p..p + 4]` against `expected` using a single `u32` load.
+#[inline]
+pub(crate) fn match_u32(s: &[u8], p: usize, expected: [u8; 4]) -> bool {
+    if p + 4 > s.len() {
+        return false;
+    }
+    // SAFETY: `p + 4 <= s.len()`, unaligned 4-byte read from input slice.
+    let w = unsafe { s.as_ptr().add(p).cast::<[u8; 4]>().read_unaligned() };
+    u32::from_ne_bytes(w) == u32::from_ne_bytes(expected)
+}
+
+/// Advances `pos` past contiguous safe plain ASCII string bytes
+/// (`0x20..=0x7F`, excluding `"` and `\`).
+#[inline]
+pub(crate) fn scan_plain_ascii(input: &[u8], mut pos: usize) -> usize {
+    let len = input.len();
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::{
+            __m128i, _mm_cmpeq_epi8, _mm_cmpgt_epi8, _mm_loadu_si128, _mm_movemask_epi8,
+            _mm_or_si128, _mm_set1_epi8,
+        };
+        // SAFETY: SSE2 is part of the baseline x86_64 ABI; every `_mm_loadu_si128`
+        // is guarded by `pos + 16 <= len`.
+        unsafe {
+            let v_20 = _mm_set1_epi8(0x20);
+            let v_quote = _mm_set1_epi8(0x22);
+            let v_bs = _mm_set1_epi8(0x5C);
+            while pos + 16 <= len {
+                #[allow(clippy::cast_ptr_alignment)] // `_mm_loadu_si128` is explicitly unaligned
+                let chunk = _mm_loadu_si128(input.as_ptr().add(pos).cast::<__m128i>());
+                // Signed `0x20 > chunk` matches both `< 0x20` (`0..31`) and
+                // `>= 0x80` (`-128..-1`).
+                let ctrl_or_hi = _mm_cmpgt_epi8(v_20, chunk);
+                let eq_q = _mm_cmpeq_epi8(chunk, v_quote);
+                let eq_bs = _mm_cmpeq_epi8(chunk, v_bs);
+                let mask = _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(ctrl_or_hi, eq_q), eq_bs));
+                if mask != 0 {
+                    return pos + (mask.trailing_zeros() as usize);
+                }
+                pos += 16;
+            }
+        }
+    }
+    // Portable 8-byte SWAR (also handles the 8..15-byte tail after SSE2).
+    while pos + 8 <= len {
+        // SAFETY: `pos + 8 <= len`, unaligned load from input slice.
+        let word = u64::from_ne_bytes(unsafe {
+            input.as_ptr().add(pos).cast::<[u8; 8]>().read_unaligned()
+        });
+        let hi = word & 0x8080_8080_8080_8080;
+        // When `hi == 0`, subtracting 0x20 per byte sets bit 7 on the lowest
+        // byte < 0x20 (with zero borrow from bytes >= 0x20).
+        let ctrl = word.wrapping_sub(0x2020_2020_2020_2020) & 0x8080_8080_8080_8080;
+        let quote_xor = word ^ 0x2222_2222_2222_2222;
+        let has_q =
+            quote_xor.wrapping_sub(0x0101_0101_0101_0101) & !quote_xor & 0x8080_8080_8080_8080;
+        let bs = word ^ 0x5C5C_5C5C_5C5C_5C5C;
+        let has_bs = bs.wrapping_sub(0x0101_0101_0101_0101) & !bs & 0x8080_8080_8080_8080;
+        let mask = hi | ctrl | has_q | has_bs;
+        if mask != 0 {
+            #[cfg(target_endian = "little")]
+            {
+                return pos + (mask.trailing_zeros() >> 3) as usize;
+            }
+            #[cfg(not(target_endian = "little"))]
+            {
+                break;
+            }
+        }
+        pos += 8;
+    }
+    while pos < len {
+        let byte = input[pos];
+        if (0x20..0x80).contains(&byte) && byte != b'"' && byte != b'\\' {
+            pos += 1;
+        } else {
+            break;
+        }
+    }
+    pos
+}
+
+/// 1-based line number of byte offset `pos` in `input`, computed lazily on error.
+#[cold]
+#[allow(clippy::naive_bytecount)] // cold error-only path
+pub(crate) fn line_at(input: &[u8], pos: usize) -> u64 {
+    let end = pos.min(input.len());
+    1 + input[..end].iter().filter(|&&b| b == b'\n').count() as u64
+}
+
+/// 1-based UTF-8 column of byte offset `pos` in `input`
+/// (`php_json_compute_error_column`), computed lazily on error.
+#[cold]
+pub(crate) fn column_at(input: &[u8], pos: usize) -> u64 {
+    let prefix = &input[..pos.min(input.len())];
+    let start = prefix
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    let n = prefix[start..]
+        .iter()
+        .filter(|&&b| b & 0xC0 != 0x80)
+        .count();
+    1 + n as u64
+}
+
+/// Result of scanning a JSON number token.
+pub(crate) enum ScannedNumber {
+    Int(i64),
+    Double(f64),
+    /// A big integer (`JSON_BIGINT_AS_STRING`) spanning `start..end`.
+    BigInt(usize, usize),
+}
+
+/// A scanned object key: borrowed from the input slice when unescaped and
+/// shorter than `RESERVE_MIN`, otherwise an owned `ZStr`.
+pub(crate) enum ScannedKey<'a> {
+    /// Pure ASCII unescaped bytes (`< RESERVE_MIN`).
+    Ascii(&'a [u8]),
+    /// Valid UTF-8 unescaped bytes containing non-ASCII (`< RESERVE_MIN`).
+    Utf8(&'a [u8]),
+    /// Materialized `ZStr` (escaped, invalid-UTF-8-modified, or `>= RESERVE_MIN`).
+    Owned(ZStr),
+}
+
+/// Error from [`scan_string_fast`] / [`scan_key_fast`].
+pub(crate) enum FastStrErr {
+    Error(#[allow(dead_code)] ErrorCode),
+    Oom,
+}
+
+enum ScannedStr {
+    Utf8Slice(usize, usize, usize),
+    Owned(ZStr, usize),
+}
+
+struct StackBuf {
+    buf: [MaybeUninit<u8>; STACK_STR_CAP],
+    len: usize,
+}
+
+impl StackBuf {
+    #[inline]
+    fn new() -> Self {
+        StackBuf {
+            buf: [const { MaybeUninit::uninit() }; STACK_STR_CAP],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn push_bytes(&mut self, b: &[u8]) -> bool {
+        let n = b.len();
+        if n > STACK_STR_CAP - self.len {
+            return false;
+        }
+        // SAFETY: `self.len + n <= STACK_STR_CAP`, and `b` is a valid
+        // non-overlapping slice of `n` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                b.as_ptr(),
+                self.buf.as_mut_ptr().add(self.len).cast::<u8>(),
+                n,
+            );
+        }
+        self.len += n;
+        true
+    }
+
+    #[inline]
+    fn push_byte(&mut self, b: u8) -> bool {
+        if self.len >= STACK_STR_CAP {
+            return false;
+        }
+        self.buf[self.len].write(b);
+        self.len += 1;
+        true
+    }
+
+    #[inline]
+    fn push_code_point(&mut self, cp: u32) -> bool {
+        let mut tmp = [0u8; 4];
+        let n = encode_utf8(cp, &mut tmp);
+        self.push_bytes(&tmp[..n])
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        // SAFETY: `self.buf[..self.len]` was initialized by `push_bytes`/`push_byte`.
+        unsafe { std::slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), self.len) }
+    }
+}
+
+#[inline]
+fn finish_int(
+    s: &[u8],
+    start: usize,
+    end: usize,
+    negative: bool,
+    int_len: usize,
+    mant: u64,
+    options: i64,
+) -> ScannedNumber {
+    const I64_MAX_U64: u64 = i64::MAX.unsigned_abs();
+    const I64_MIN_ABS: u64 = I64_MAX_U64 + 1;
+    if int_len <= INT_MAX_LENGTH {
+        if !negative && mant <= I64_MAX_U64 {
+            #[allow(clippy::cast_possible_wrap)]
+            return ScannedNumber::Int(mant as i64);
+        }
+        if negative && mant <= I64_MIN_ABS {
+            #[allow(clippy::cast_possible_wrap)]
+            return ScannedNumber::Int(0i64.wrapping_sub(mant as i64));
+        }
+    }
+    if options & BIGINT_AS_STRING != 0 {
+        ScannedNumber::BigInt(start, end)
+    } else {
+        ScannedNumber::Double(parse_double(&s[start..end]))
+    }
+}
+
+/// Scans a JSON number starting at `start` (`s[start]` is `b'-'` or `b'0'..=b'9'`)
+/// in a single pass with Clinger's fast path for exact `f64` floats.
+/// Returns `None` if no number matches (a lone `-`).
+#[inline]
+pub(crate) fn scan_number_raw(
+    s: &[u8],
+    start: usize,
+    options: i64,
+) -> Option<(ScannedNumber, usize)> {
+    let len = s.len();
+    let mut p = start;
+    let negative = s[p] == b'-';
+    if negative {
+        p += 1;
+        if p >= len {
+            return None;
+        }
+    }
+    let int_start = p;
+    let mut mant: u64 = 0;
+    let c0 = s[p];
+    if c0 == b'0' {
+        p += 1;
+    } else if (b'1'..=b'9').contains(&c0) {
+        mant = u64::from(c0 - b'0');
+        p += 1;
+        while p < len {
+            let d = s[p].wrapping_sub(b'0');
+            if d > 9 {
+                break;
+            }
+            if p - int_start < INT_MAX_LENGTH {
+                mant = mant * 10 + u64::from(d);
+            }
+            p += 1;
+        }
+    } else {
+        return None;
+    }
+    let int_len = p - int_start;
+    if p >= len || (s[p] != b'.' && s[p] != b'e' && s[p] != b'E') {
+        return Some((finish_int(s, start, p, negative, int_len, mant, options), p));
+    }
+    Some(scan_number_float_or_int(
+        s, start, p, negative, int_len, mant, options,
+    ))
+}
+
+fn scan_number_float_or_int(
+    input: &[u8],
+    start: usize,
+    mut pos: usize,
+    negative: bool,
+    int_len: usize,
+    mut mant: u64,
+    options: i64,
+) -> (ScannedNumber, usize) {
+    let len = input.len();
+    let mut is_float = false;
+    let mut frac_digits: i32 = 0;
+    let mut exact_mant = int_len <= INT_MAX_LENGTH && mant <= MAX_EXACT_MANT;
+    if pos + 1 < len && input[pos] == b'.' && input[pos + 1].is_ascii_digit() {
+        is_float = true;
+        pos += 1;
+        while pos < len {
+            let digit = input[pos].wrapping_sub(b'0');
+            if digit > 9 {
+                break;
+            }
+            if exact_mant {
+                let next = mant * 10 + u64::from(digit);
+                if next <= MAX_EXACT_MANT && frac_digits < 1000 {
+                    mant = next;
+                    frac_digits += 1;
+                } else {
+                    exact_mant = false;
+                }
+            }
+            pos += 1;
+        }
+    }
+    let mut exp: i32 = 0;
+    if pos < len && (input[pos] == b'e' || input[pos] == b'E') {
+        let mut exp_pos = pos + 1;
+        let mut exp_neg = false;
+        if exp_pos < len {
+            if input[exp_pos] == b'-' {
+                exp_neg = true;
+                exp_pos += 1;
+            } else if input[exp_pos] == b'+' {
+                exp_pos += 1;
+            }
+        }
+        if exp_pos < len && input[exp_pos].is_ascii_digit() {
+            is_float = true;
+            let mut exp_val: i32 = 0;
+            while exp_pos < len {
+                let digit = input[exp_pos].wrapping_sub(b'0');
+                if digit > 9 {
+                    break;
+                }
+                if exp_val < 10_000 {
+                    exp_val = exp_val * 10 + i32::from(digit);
+                }
+                exp_pos += 1;
+            }
+            exp = if exp_neg { -exp_val } else { exp_val };
+            pos = exp_pos;
+        }
+    }
+    if !is_float {
+        return (
+            finish_int(input, start, pos, negative, int_len, mant, options),
+            pos,
+        );
+    }
+    if exact_mant {
+        if mant == 0 {
+            return (
+                ScannedNumber::Double(if negative { -0.0 } else { 0.0 }),
+                pos,
+            );
+        }
+        let exp10 = exp - frac_digits;
+        if (-22..=22).contains(&exp10) {
+            #[allow(clippy::cast_precision_loss)]
+            let mant_f64 = mant as f64;
+            let pow = EXACT_POW10[exp10.unsigned_abs() as usize];
+            let abs_val = if exp10 >= 0 {
+                mant_f64 * pow
+            } else {
+                mant_f64 / pow
+            };
+            return (
+                ScannedNumber::Double(if negative { -abs_val } else { abs_val }),
+                pos,
+            );
+        }
+    }
+    (ScannedNumber::Double(parse_double(&input[start..pos])), pos)
+}
+
+/// Fast string value scanner for `decode_fast` (`quote_pos` is the opening `"`).
+#[inline]
+pub(crate) fn scan_string_fast(
+    input: &[u8],
+    quote_pos: usize,
+    options: i64,
+    mut reserve: impl FnMut(usize) -> bool,
+) -> Result<(ZStr, usize), FastStrErr> {
+    let start = quote_pos + 1;
+    let pos = scan_plain_ascii(input, start);
+    if pos < input.len() && input[pos] == b'"' {
+        let str_len = pos - start;
+        if str_len >= RESERVE_MIN && !reserve(zend_string_size(str_len)) {
+            return Err(FastStrErr::Oom);
+        }
+        return Ok((zstr_from_ascii(&input[start..pos]), pos + 1));
+    }
+    match scan_string_slow_fast(input, start, pos, options, reserve)? {
+        ScannedStr::Utf8Slice(lo, hi, next) => Ok((zstr_from_valid_utf8(&input[lo..hi]), next)),
+        ScannedStr::Owned(val, next) => Ok((val, next)),
+    }
+}
+
+/// Fast object key scanner for `decode_fast` (`quote_pos` is the opening `"`).
+/// Keeps unescaped keys shorter than `RESERVE_MIN` borrowed from `input`.
+#[inline]
+pub(crate) fn scan_key_fast(
+    input: &[u8],
+    quote_pos: usize,
+    options: i64,
+    mut reserve: impl FnMut(usize) -> bool,
+) -> Result<(ScannedKey<'_>, usize), FastStrErr> {
+    let start = quote_pos + 1;
+    let pos = scan_plain_ascii(input, start);
+    if pos < input.len() && input[pos] == b'"' {
+        let key_len = pos - start;
+        if key_len < RESERVE_MIN {
+            return Ok((ScannedKey::Ascii(&input[start..pos]), pos + 1));
+        }
+        if !reserve(zend_string_size(key_len)) {
+            return Err(FastStrErr::Oom);
+        }
+        return Ok((
+            ScannedKey::Owned(zstr_from_ascii(&input[start..pos])),
+            pos + 1,
+        ));
+    }
+    match scan_string_slow_fast(input, start, pos, options, reserve)? {
+        ScannedStr::Utf8Slice(lo, hi, next) => {
+            if hi - lo < RESERVE_MIN {
+                Ok((ScannedKey::Utf8(&input[lo..hi]), next))
+            } else {
+                Ok((
+                    ScannedKey::Owned(zstr_from_valid_utf8(&input[lo..hi])),
+                    next,
+                ))
+            }
+        }
+        ScannedStr::Owned(val, next) => Ok((ScannedKey::Owned(val), next)),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn scan_string_slow_fast(
+    input: &[u8],
+    start: usize,
+    initial_pos: usize,
+    options: i64,
+    mut reserve: impl FnMut(usize) -> bool,
+) -> Result<ScannedStr, FastStrErr> {
+    let len = input.len();
+    let ignore_or_subst = options & (INVALID_UTF8_IGNORE | INVALID_UTF8_SUBSTITUTE) != 0;
+    let substitute = options & INVALID_UTF8_SUBSTITUTE != 0;
+    let mut pos = initial_pos;
+    let mut run = start;
+    let mut copy = false;
+    let mut stack_buf = StackBuf::new();
+    // Single-pass stack-buffered scan for short escaped strings (`<= 1024`
+    // output bytes) and any-length valid non-ASCII unescaped UTF-8 strings.
+    // Escaped/substituted strings longer than 1024 output bytes bail out
+    // immediately to the 2-pass `ZStrBuilder` path below.
+    'stack: loop {
+        if pos >= len {
+            return Err(FastStrErr::Error(ErrorCode::Syntax));
+        }
+        match input[pos] {
+            b'"' => {
+                let next_cursor = pos + 1;
+                if !copy {
+                    let str_len = pos - start;
+                    if str_len >= RESERVE_MIN && !reserve(zend_string_size(str_len)) {
+                        return Err(FastStrErr::Oom);
+                    }
+                    return Ok(ScannedStr::Utf8Slice(start, pos, next_cursor));
+                }
+                if !stack_buf.push_bytes(&input[run..pos]) {
+                    break 'stack;
+                }
+                return Ok(ScannedStr::Owned(
+                    zstr_from_valid_utf8(stack_buf.as_slice()),
+                    next_cursor,
+                ));
+            }
+            0x00..=0x1F => return Err(FastStrErr::Error(ErrorCode::CtrlChar)),
+            b'\\' => {
+                if !stack_buf.push_bytes(&input[run..pos]) {
+                    break 'stack;
+                }
+                copy = true;
+                match decode_escape(input, pos) {
+                    Ok(Escaped::Byte(byte, next)) => {
+                        if !stack_buf.push_byte(byte) {
+                            break 'stack;
+                        }
+                        pos = next;
+                        run = next;
+                    }
+                    Ok(Escaped::CodePoint(cp, next)) => {
+                        if !stack_buf.push_code_point(cp) {
+                            break 'stack;
+                        }
+                        pos = next;
+                        run = next;
+                    }
+                    Err((code, _)) => return Err(FastStrErr::Error(code)),
+                }
+                pos = scan_plain_ascii(input, pos);
+            }
+            _ => {
+                loop {
+                    if let Some(seq_len) = utf8_sequence_len(&input[pos..]) {
+                        pos += seq_len;
+                    } else if ignore_or_subst {
+                        if !stack_buf.push_bytes(&input[run..pos]) {
+                            break 'stack;
+                        }
+                        if substitute && !stack_buf.push_bytes("\u{FFFD}".as_bytes()) {
+                            break 'stack;
+                        }
+                        copy = true;
+                        pos += 1;
+                        run = pos;
+                    } else {
+                        return Err(FastStrErr::Error(ErrorCode::Utf8));
+                    }
+                    if pos >= len || input[pos] < 0x80 {
+                        break;
+                    }
+                }
+                pos = scan_plain_ascii(input, pos);
+            }
+        }
+    }
+    // 2-pass fallback for escaped/substituted strings exceeding 1024 output bytes.
+    scan_string_two_pass(input, start, initial_pos, options, reserve)
+}
+
+#[cold]
+#[inline(never)]
+fn scan_string_two_pass(
+    s: &[u8],
+    start: usize,
+    initial_p: usize,
+    options: i64,
+    mut reserve: impl FnMut(usize) -> bool,
+) -> Result<ScannedStr, FastStrErr> {
+    let mut sc = Scanner::new_at(s, start, options, false);
+    let mut out_len = 0usize;
+    let did_copy = sc
+        .string_body_from(start, initial_p, &mut out_len)
+        .map_err(FastStrErr::Error)?;
+    let next_cursor = sc.cursor;
+    if out_len >= RESERVE_MIN && !reserve(zend_string_size(out_len)) {
+        return Err(FastStrErr::Oom);
+    }
+    if out_len == 0 {
+        return Ok(ScannedStr::Owned(ZStr::empty(), next_cursor));
+    }
+    if !did_copy {
+        return Ok(ScannedStr::Owned(
+            zstr_from_valid_utf8(&s[start..next_cursor - 1]),
+            next_cursor,
+        ));
+    }
+    let mut out = ZStrBuilder::with_capacity(out_len);
+    sc.cursor = start;
+    let second = sc.string_body_from(start, start, &mut out);
+    debug_assert!(second.is_ok() && sc.cursor == next_cursor && out.len() == out_len);
+    let z = out.finish();
+    z.mark_valid_utf8();
+    Ok(ScannedStr::Owned(z, next_cursor))
+}
 
 /// The scanner state.
 #[derive(Debug)]
@@ -120,21 +747,6 @@ impl StrOut for usize {
     }
 }
 
-impl StrOut for Vec<u8> {
-    #[inline]
-    fn bytes(&mut self, b: &[u8]) {
-        self.extend_from_slice(b);
-    }
-    #[inline]
-    fn byte(&mut self, b: u8) {
-        self.push(b);
-    }
-    #[inline]
-    fn code_point(&mut self, cp: u32) {
-        push_utf8(self, cp);
-    }
-}
-
 impl StrOut for ZStrBuilder {
     #[inline]
     fn bytes(&mut self, b: &[u8]) {
@@ -153,66 +765,99 @@ impl StrOut for ZStrBuilder {
 }
 
 #[inline]
-fn is_hex(c: u8) -> bool {
-    c.is_ascii_hexdigit()
+fn parse_hex4(s: &[u8], at: usize) -> Option<u32> {
+    if at + 6 > s.len() || s[at] != b'\\' || s[at + 1] != b'u' {
+        return None;
+    }
+    let h0 = HEX_LUT[usize::from(s[at + 2])];
+    let h1 = HEX_LUT[usize::from(s[at + 3])];
+    let h2 = HEX_LUT[usize::from(s[at + 4])];
+    let h3 = HEX_LUT[usize::from(s[at + 5])];
+    if (h0 | h1 | h2 | h3) & 0xF0 != 0 {
+        return None;
+    }
+    Some((u32::from(h0) << 12) | (u32::from(h1) << 8) | (u32::from(h2) << 4) | u32::from(h3))
+}
+
+enum Escaped {
+    Byte(u8, usize),
+    CodePoint(u32, usize),
 }
 
 #[inline]
-fn hex_val(c: u8) -> u32 {
-    match c {
-        b'0'..=b'9' => u32::from(c - b'0'),
-        b'a'..=b'f' => u32::from(c - b'a' + 10),
-        b'A'..=b'F' => u32::from(c - b'A' + 10),
-        _ => 0,
+fn decode_escape(s: &[u8], p: usize) -> Result<Escaped, (ErrorCode, usize)> {
+    let simple = match s.get(p + 1) {
+        Some(b'"') => Some(b'"'),
+        Some(b'\\') => Some(b'\\'),
+        Some(b'/') => Some(b'/'),
+        Some(b'b') => Some(0x08),
+        Some(b'f') => Some(0x0C),
+        Some(b'n') => Some(b'\n'),
+        Some(b'r') => Some(b'\r'),
+        Some(b't') => Some(b'\t'),
+        _ => None,
+    };
+    if let Some(b) = simple {
+        return Ok(Escaped::Byte(b, p + 2));
     }
+    let Some(cp) = parse_hex4(s, p) else {
+        // ESCPREF alone.
+        return Err((ErrorCode::Syntax, p + 1));
+    };
+    if (0xD800..0xDC00).contains(&cp) {
+        if let Some(lo) = parse_hex4(s, p + 6).filter(|lo| (0xDC00..0xE000).contains(lo)) {
+            let full = ((cp & 0x3FF) << 10) + (lo & 0x3FF) + 0x10000;
+            return Ok(Escaped::CodePoint(full, p + 12));
+        }
+        return Err((ErrorCode::Utf16, p + 6));
+    }
+    if (0xDC00..0xE000).contains(&cp) {
+        return Err((ErrorCode::Utf16, p + 6));
+    }
+    Ok(Escaped::CodePoint(cp, p + 6))
 }
 
 #[inline]
 fn is_utf8_tail(c: u8) -> bool {
-    (0x80..=0xBF).contains(&c)
+    (c & 0xC0) == 0x80
 }
 
 /// Length of the valid UTF-8 sequence starting at `s[0]` according to the
 /// scanner's `UTF8` definition (`UTF8_1` … `UTF8_4`), or `None` if the bytes
 /// do not form one.
+#[inline]
 fn utf8_sequence_len(s: &[u8]) -> Option<usize> {
     let c = *s.first()?;
-    let t = |i: usize, lo: u8, hi: u8| s.get(i).is_some_and(|b| (lo..=hi).contains(b));
-    let tail = |i: usize| s.get(i).copied().is_some_and(is_utf8_tail);
+    if c < 0x80 {
+        return Some(1);
+    }
     match c {
-        0x00..=0x7F => Some(1),
-        0xC2..=0xDF => tail(1).then_some(2),
-        0xE0 => (t(1, 0xA0, 0xBF) && tail(2)).then_some(3),
-        0xE1..=0xEC | 0xEE..=0xEF => (tail(1) && tail(2)).then_some(3),
-        0xED => (t(1, 0x80, 0x9F) && tail(2)).then_some(3),
-        0xF0 => (t(1, 0x90, 0xBF) && tail(2) && tail(3)).then_some(4),
-        0xF1..=0xF3 => (tail(1) && tail(2) && tail(3)).then_some(4),
-        0xF4 => (t(1, 0x80, 0x8F) && tail(2) && tail(3)).then_some(4),
+        0xC2..=0xDF => (s.len() >= 2 && is_utf8_tail(s[1])).then_some(2),
+        0xE0 => (s.len() >= 3 && (0xA0..=0xBF).contains(&s[1]) && is_utf8_tail(s[2])).then_some(3),
+        0xE1..=0xEC | 0xEE..=0xEF => {
+            (s.len() >= 3 && is_utf8_tail(s[1]) && is_utf8_tail(s[2])).then_some(3)
+        }
+        0xED => (s.len() >= 3 && (0x80..=0x9F).contains(&s[1]) && is_utf8_tail(s[2])).then_some(3),
+        0xF0 => (s.len() >= 4
+            && (0x90..=0xBF).contains(&s[1])
+            && is_utf8_tail(s[2])
+            && is_utf8_tail(s[3]))
+        .then_some(4),
+        0xF1..=0xF3 => {
+            (s.len() >= 4 && is_utf8_tail(s[1]) && is_utf8_tail(s[2]) && is_utf8_tail(s[3]))
+                .then_some(4)
+        }
+        0xF4 => (s.len() >= 4
+            && (0x80..=0x8F).contains(&s[1])
+            && is_utf8_tail(s[2])
+            && is_utf8_tail(s[3]))
+        .then_some(4),
         _ => None,
     }
 }
 
-/// Appends the UTF-8 encoding of a code point (no validation).
-#[allow(clippy::cast_possible_truncation)]
-fn push_utf8(out: &mut Vec<u8>, cp: u32) {
-    if cp < 0x80 {
-        out.push(cp as u8);
-    } else if cp < 0x800 {
-        out.push((0xC0 | (cp >> 6)) as u8);
-        out.push((0x80 | (cp & 0x3F)) as u8);
-    } else if cp < 0x10000 {
-        out.push((0xE0 | (cp >> 12)) as u8);
-        out.push((0x80 | ((cp >> 6) & 0x3F)) as u8);
-        out.push((0x80 | (cp & 0x3F)) as u8);
-    } else {
-        out.push((0xF0 | (cp >> 18)) as u8);
-        out.push((0x80 | ((cp >> 12) & 0x3F)) as u8);
-        out.push((0x80 | ((cp >> 6) & 0x3F)) as u8);
-        out.push((0x80 | (cp & 0x3F)) as u8);
-    }
-}
-
 #[inline]
+#[allow(clippy::cast_possible_truncation)]
 fn encode_utf8(cp: u32, buf: &mut [u8; 4]) -> usize {
     if cp < 0x80 {
         buf[0] = cp as u8;
@@ -238,23 +883,32 @@ fn encode_utf8(cp: u32, buf: &mut [u8; 4]) -> usize {
 impl<'a> Scanner<'a> {
     /// `php_json_scanner_init`.
     pub(crate) fn new(input: &'a [u8], options: i64, validate: bool) -> Self {
+        Self::new_at(input, 0, options, validate)
+    }
+
+    /// Initializes a scanner at byte offset `cursor` within `input`, so error
+    /// locations (`line`/`column`) remain relative to the whole document.
+    pub(crate) fn new_at(input: &'a [u8], cursor: usize, options: i64, validate: bool) -> Self {
         Scanner {
             input,
-            cursor: 0,
-            token: 0,
+            cursor,
+            token: cursor,
             options,
             validate,
             pending: PendingStr::default(),
         }
     }
 
+    /// Current cursor byte offset in `input`.
+    #[inline]
+    pub(crate) fn cursor(&self) -> usize {
+        self.cursor
+    }
+
     /// The current line (1-based), computed lazily on error.
     #[cold]
     pub(crate) fn line(&self) -> u64 {
-        1 + self.input[..self.token]
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count() as u64
+        line_at(self.input, self.token)
     }
 
     /// `php_json_compute_error_column`: the 1-based column of the last token,
@@ -262,33 +916,14 @@ impl<'a> Scanner<'a> {
     /// lazily on error.
     #[cold]
     pub(crate) fn column(&self) -> u64 {
-        let prefix = &self.input[..self.token];
-        let start = prefix
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .map_or(0, |i| i + 1);
-        let n = prefix[start..]
-            .iter()
-            .filter(|&&b| b & 0xC0 != 0x80)
-            .count();
-        1 + n as u64
+        column_at(self.input, self.token)
     }
 
     /// `php_json_scan`: returns the next token.
     pub(crate) fn scan(&mut self) -> Token {
-        const WS_MASK: u64 = (1u64 << b' ') | (1u64 << b'\t') | (1u64 << b'\r') | (1u64 << b'\n');
         let s = self.input;
         let len = s.len();
-        let mut p = self.cursor;
-        // Fast-skip ASCII whitespace (` `, `\t`, `\r`, `\n`) without line tracking.
-        while p < len {
-            let b = s[p];
-            if b <= b' ' && (WS_MASK & (1u64 << b)) != 0 {
-                p += 1;
-            } else {
-                break;
-            }
-        }
+        let p = skip_ws(s, self.cursor);
         self.cursor = p;
         self.token = p;
         if p >= len {
@@ -303,16 +938,16 @@ impl<'a> Scanner<'a> {
             b']' => self.single(Token::RBracket),
             b':' => self.single(Token::Colon),
             b',' => self.single(Token::Comma),
-            b'n' if self.input[self.cursor..].starts_with(b"null") => {
-                self.cursor += 4;
+            b'n' if match_u32(s, p, *b"null") => {
+                self.cursor = p + 4;
                 Token::Null
             }
-            b't' if self.input[self.cursor..].starts_with(b"true") => {
-                self.cursor += 4;
+            b't' if match_u32(s, p, *b"true") => {
+                self.cursor = p + 4;
                 Token::True
             }
-            b'f' if self.input[self.cursor..].starts_with(b"false") => {
-                self.cursor += 5;
+            b'f' if match_u32(s, p + 1, *b"alse") => {
+                self.cursor = p + 5;
                 Token::False
             }
             b'-' | b'0'..=b'9' => {
@@ -354,79 +989,23 @@ impl<'a> Scanner<'a> {
     /// Scans `INT`, `FLOAT` or `EXP` at the cursor. Returns `None` (cursor
     /// untouched) if no number matches (a lone `-`).
     fn number(&mut self) -> Option<Token> {
-        let start = self.cursor;
-        let s = self.input;
-        let mut p = start;
-        let negative = s[p] == b'-';
-        if negative {
-            p += 1;
-        }
-        match s.get(p) {
-            Some(b'0') => p += 1,
-            Some(b'1'..=b'9') => {
-                while s.get(p).is_some_and(u8::is_ascii_digit) {
-                    p += 1;
+        let (num, next) = scan_number_raw(self.input, self.cursor, self.options)?;
+        self.cursor = next;
+        Some(match num {
+            ScannedNumber::Int(i) => Token::Int(i),
+            ScannedNumber::Double(d) => Token::Double(d),
+            ScannedNumber::BigInt(start, end) => {
+                if self.validate {
+                    return Some(Token::Str(ZStr::empty()));
                 }
+                self.pending = PendingStr {
+                    start,
+                    end,
+                    copy: false,
+                };
+                Token::StrLen(end - start)
             }
-            _ => return None,
-        }
-        let mut is_float = false;
-        if s.get(p) == Some(&b'.') && s.get(p + 1).is_some_and(u8::is_ascii_digit) {
-            p += 2;
-            while s.get(p).is_some_and(u8::is_ascii_digit) {
-                p += 1;
-            }
-            is_float = true;
-        }
-        if matches!(s.get(p), Some(b'e' | b'E')) {
-            let mut q = p + 1;
-            if matches!(s.get(q), Some(b'+' | b'-')) {
-                q += 1;
-            }
-            if s.get(q).is_some_and(u8::is_ascii_digit) {
-                while s.get(q).is_some_and(u8::is_ascii_digit) {
-                    q += 1;
-                }
-                p = q;
-                is_float = true;
-            }
-        }
-        self.cursor = p;
-        let text = &s[start..p];
-        if is_float {
-            return Some(Token::Double(parse_double(text)));
-        }
-        let digits = &text[usize::from(negative)..];
-        let bigint = match digits.len().cmp(&INT_MAX_LENGTH) {
-            std::cmp::Ordering::Less => false,
-            std::cmp::Ordering::Equal => {
-                let cmp = digits.cmp(LONG_MIN_DIGITS);
-                !(cmp.is_lt() || (cmp.is_eq() && negative))
-            }
-            std::cmp::Ordering::Greater => true,
-        };
-        if !bigint {
-            let mut v: i64 = 0;
-            for &d in digits {
-                v = v * 10 - i64::from(d - b'0');
-            }
-            // Accumulated negatively so that i64::MIN does not overflow.
-            return Some(Token::Int(if negative { v } else { -v }));
-        }
-        if self.options & BIGINT_AS_STRING != 0 {
-            if self.validate {
-                return Some(Token::Str(ZStr::empty()));
-            }
-            // `ZVAL_STRINGL`: a copy of the digits, reserved like a string.
-            self.pending = PendingStr {
-                start,
-                end: p,
-                copy: false,
-            };
-            Some(Token::StrLen(text.len()))
-        } else {
-            Some(Token::Double(parse_double(text)))
-        }
+        })
     }
 
     /// Scans a string body (the cursor is after the opening quote): the
@@ -440,56 +1019,23 @@ impl<'a> Scanner<'a> {
     /// [`Token::Str`].
     fn string(&mut self) -> Token {
         let s = self.input;
-        let len = s.len();
         let start = self.cursor;
-        let mut p = start;
-        // Fast path: pure ASCII unescaped string (`0x20..=0x7F`, no `"` or `\`).
-        while p + 8 <= len {
-            // SAFETY: `p + 8 <= len`, unaligned load from input slice.
-            // (`first_chunk::<8>()` of the rest instead checks twice a word:
-            // `json_decode()` took 3 to 4% more instructions.)
-            let w =
-                u64::from_ne_bytes(unsafe { s.as_ptr().add(p).cast::<[u8; 8]>().read_unaligned() });
-            let hi = w & 0x8080_8080_8080_8080;
-            let ctrl = w.wrapping_sub(0x2020_2020_2020_2020) & 0x8080_8080_8080_8080;
-            let q = w ^ 0x2222_2222_2222_2222;
-            let has_q = q.wrapping_sub(0x0101_0101_0101_0101) & !q & 0x8080_8080_8080_8080;
-            let bs = w ^ 0x5C5C_5C5C_5C5C_5C5C;
-            let has_bs = bs.wrapping_sub(0x0101_0101_0101_0101) & !bs & 0x8080_8080_8080_8080;
-            let mask = hi | ctrl | has_q | has_bs;
-            if mask != 0 {
-                #[cfg(target_endian = "little")]
-                {
-                    p += (mask.trailing_zeros() >> 3) as usize;
-                }
-                break;
+        let p = scan_plain_ascii(s, start);
+        if p < s.len() && s[p] == b'"' {
+            self.cursor = p + 1;
+            if self.validate {
+                return Token::Str(ZStr::empty());
             }
-            p += 8;
-        }
-        while p < len {
-            let c = s[p];
-            if c == b'"' {
-                self.cursor = p + 1;
-                if self.validate {
-                    return Token::Str(ZStr::empty());
-                }
-                let n = p - start;
-                if n < crate::parser::RESERVE_MIN {
-                    let z = ZStr::from(&s[start..p]);
-                    z.mark_valid_utf8();
-                    return Token::Str(z);
-                }
-                self.pending = PendingStr {
-                    start,
-                    end: p,
-                    copy: false,
-                };
-                return Token::StrLen(n);
+            let n = p - start;
+            if n < RESERVE_MIN {
+                return Token::Str(zstr_from_ascii(&s[start..p]));
             }
-            if c < 0x20 || c >= 0x80 || c == b'\\' {
-                break;
-            }
-            p += 1;
+            self.pending = PendingStr {
+                start,
+                end: p,
+                copy: false,
+            };
+            return Token::StrLen(n);
         }
         self.string_slow(start, p)
     }
@@ -522,11 +1068,12 @@ impl<'a> Scanner<'a> {
     /// `Vec` copied into a string afterwards would hold the value twice
     /// at its peak, which `memory_limit` counts.
     pub(crate) fn string_value(&mut self, len: usize) -> ZStr {
+        if len == 0 {
+            return ZStr::empty();
+        }
         let PendingStr { start, end, copy } = self.pending;
         if !copy {
-            let z = ZStr::from(&self.input[start..end]);
-            z.mark_valid_utf8();
-            return z;
+            return zstr_from_valid_utf8(&self.input[start..end]);
         }
         let mut out = ZStrBuilder::with_capacity(len);
         let resume = self.cursor;
@@ -555,35 +1102,7 @@ impl<'a> Scanner<'a> {
         let substitute = self.options & INVALID_UTF8_SUBSTITUTE != 0;
         let mut copy = false;
         loop {
-            // Fast-skip 8 safe ASCII bytes (`0x20..=0x7F`, excluding `"` and `\`)
-            // per iteration using SWAR.
-            while p + 8 <= len {
-                // SAFETY: `p + 8 <= len`, unaligned load from input slice.
-                let w = u64::from_ne_bytes(unsafe {
-                    s.as_ptr().add(p).cast::<[u8; 8]>().read_unaligned()
-                });
-                let hi = w & 0x8080_8080_8080_8080;
-                // When `hi == 0`, subtracting 0x20 per byte sets bit 7 on the
-                // lowest byte < 0x20 (with zero borrow from bytes >= 0x20).
-                let ctrl = w.wrapping_sub(0x2020_2020_2020_2020) & 0x8080_8080_8080_8080;
-                let q = w ^ 0x2222_2222_2222_2222;
-                let has_q = q.wrapping_sub(0x0101_0101_0101_0101) & !q & 0x8080_8080_8080_8080;
-                let bs = w ^ 0x5C5C_5C5C_5C5C_5C5C;
-                let has_bs = bs.wrapping_sub(0x0101_0101_0101_0101) & !bs & 0x8080_8080_8080_8080;
-                if (hi | ctrl | has_q | has_bs) != 0 {
-                    break;
-                }
-                p += 8;
-            }
-            // Fast-skip remaining safe ASCII bytes in a local register.
-            while p < len {
-                let c = s[p];
-                if c >= 0x20 && c < 0x80 && c != b'"' && c != b'\\' {
-                    p += 1;
-                } else {
-                    break;
-                }
-            }
+            p = scan_plain_ascii(s, p);
             if p >= len {
                 // EOI inside a string: unterminated.
                 self.cursor = p;
@@ -614,19 +1133,26 @@ impl<'a> Scanner<'a> {
                     }
                 }
                 _ => {
-                    if let Some(n) = utf8_sequence_len(&s[p..]) {
-                        p += n;
-                    } else if ignore_or_subst {
-                        out.bytes(&s[run..p]);
-                        if substitute {
-                            out.bytes("\u{FFFD}".as_bytes());
+                    // Tight loop over contiguous multi-byte UTF-8 sequences without
+                    // bouncing back to ASCII SSE2/SWAR on every character.
+                    loop {
+                        if let Some(n) = utf8_sequence_len(&s[p..]) {
+                            p += n;
+                        } else if ignore_or_subst {
+                            out.bytes(&s[run..p]);
+                            if substitute {
+                                out.bytes("\u{FFFD}".as_bytes());
+                            }
+                            copy = true;
+                            p += 1;
+                            run = p;
+                        } else {
+                            self.cursor = p + 1;
+                            return Err(ErrorCode::Utf8);
                         }
-                        copy = true;
-                        p += 1;
-                        run = p;
-                    } else {
-                        self.cursor = p + 1;
-                        return Err(ErrorCode::Utf8);
+                        if p >= len || s[p] < 0x80 {
+                            break;
+                        }
                     }
                 }
             }
@@ -636,47 +1162,16 @@ impl<'a> Scanner<'a> {
     /// Handles an escape sequence starting with the backslash at `p`.
     /// Returns the position after it, or the error and the cursor position.
     fn escape<O: StrOut>(&self, p: usize, out: &mut O) -> Result<usize, (ErrorCode, usize)> {
-        let s = self.input;
-        let simple = match s.get(p + 1) {
-            Some(b'"') => Some(b'"'),
-            Some(b'\\') => Some(b'\\'),
-            Some(b'/') => Some(b'/'),
-            Some(b'b') => Some(0x08),
-            Some(b'f') => Some(0x0C),
-            Some(b'n') => Some(b'\n'),
-            Some(b'r') => Some(b'\r'),
-            Some(b't') => Some(b'\t'),
-            _ => None,
-        };
-        if let Some(b) = simple {
-            out.byte(b);
-            return Ok(p + 2);
-        }
-        let ucs2 = |at: usize| -> Option<u32> {
-            if s.get(at) == Some(&b'\\') && s.get(at + 1) == Some(&b'u') {
-                let h = s.get(at + 2..at + 6)?;
-                if h.iter().all(|&c| is_hex(c)) {
-                    return Some(h.iter().fold(0, |acc, &c| (acc << 4) | hex_val(c)));
-                }
+        match decode_escape(self.input, p)? {
+            Escaped::Byte(b, next) => {
+                out.byte(b);
+                Ok(next)
             }
-            None
-        };
-        let Some(cp) = ucs2(p) else {
-            // ESCPREF alone.
-            return Err((ErrorCode::Syntax, p + 1));
-        };
-        if (0xD800..0xDC00).contains(&cp) {
-            if let Some(lo) = ucs2(p + 6).filter(|lo| (0xDC00..0xE000).contains(lo)) {
-                out.code_point(((cp & 0x3FF) << 10) + (lo & 0x3FF) + 0x10000);
-                return Ok(p + 12);
+            Escaped::CodePoint(cp, next) => {
+                out.code_point(cp);
+                Ok(next)
             }
-            return Err((ErrorCode::Utf16, p + 6));
         }
-        if (0xDC00..0xE000).contains(&cp) {
-            return Err((ErrorCode::Utf16, p + 6));
-        }
-        out.code_point(cp);
-        Ok(p + 6)
     }
 }
 

@@ -41,6 +41,19 @@ pub struct ExtState {
     pub(crate) auto_globals: crate::auto_globals::AutoGlobals,
 }
 
+impl ExtState {
+    /// Resets per-request state in place without memcpying a 2.7 KiB
+    /// `Option<RandomGlobals>` when `random` is already `None`.
+    pub fn reset(&mut self) {
+        self.halt_offsets.clear();
+        if self.random.is_some() {
+            self.random = None;
+        }
+        self.assert_callback = None;
+        self.auto_globals = crate::auto_globals::AutoGlobals::default();
+    }
+}
+
 /// Registers a builtin function from a stub signature.
 pub(crate) fn reg(vm: &mut Vm, sig: &'static str, f: BuiltinFn) -> ZStr {
     let (lc, is_new) = insert_builtin(vm, sig, None, f);

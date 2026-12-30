@@ -687,10 +687,8 @@ impl Vm {
     /// constants are added or removed.
     pub(crate) fn ct_constants(&mut self) -> CtConstants {
         let key = (
-            self.constants
-                .len()
-                .saturating_sub(self.user_constants.len()),
-            self.deprecated_constants.len(),
+            self.constants.version(),
+            self.deprecated_constants.version(),
         );
         if let Some((k, c)) = &self.ct_constants {
             if *k == key {
@@ -700,7 +698,7 @@ impl Vm {
         // Cloning the table copies its layout without rehashing the 2 700
         // internal constants one by one; the few non-scalar, user-defined
         // and deprecated names are then removed.
-        let mut table = self.constants.clone();
+        let mut table = self.constants.inner().clone();
         table.retain(|_, v| v.ty_in(CT_CONSTANT_TYPES));
         for name in &self.user_constants {
             table.remove(name);
@@ -708,11 +706,10 @@ impl Vm {
         for name in self.deprecated_constants.keys() {
             table.remove(name);
         }
-        // A request nearly always lists what the last one did
-        // (`Vm::request_reset` only marks the table as to be listed
-        // again): then the table stays the one it was, and with it the
-        // fingerprint taken of it, a sort and a hash of all its names that
-        // every request storing or loading a cached script asks for.
+        // A request nearly always lists what the last one did: then the table
+        // stays the one it was, and with it the fingerprint taken of it, a
+        // sort and a hash of all its names that every request storing or
+        // loading a cached script asks for.
         let c = match self.ct_constants.take() {
             Some((_, last)) if last.holds(&table) => last,
             _ => CtConstants::new(table),

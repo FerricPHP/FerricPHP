@@ -673,7 +673,14 @@ pub(crate) fn ref_freed(p: *const RefBox, mark: u32, inner: Option<(*const ArrBo
 /// Forgets every buffered array, also those set aside, clearing their
 /// marks (the request's end: `gc_reset`). Takes no handle.
 pub fn clear_arrays() {
-    let blocks = with_buffers(|b| b.arrays.clear()).unwrap_or_default();
+    let blocks = with_buffers(|b| {
+        if b.arrays.used == 0 {
+            Vec::new()
+        } else {
+            b.arrays.clear()
+        }
+    })
+    .unwrap_or_default();
     for p in blocks {
         // SAFETY: an occupied slot's block is alive: it leaves the buffer
         // before it is freed.
@@ -800,6 +807,9 @@ pub fn check_possible_root(r: &PhpRef) {
 pub fn take() -> Vec<Value> {
     forget_freed_slots();
     let (refs, arrays) = with_buffers(|b| {
+        if b.refs.live == 0 && b.arrays.live == 0 {
+            return (Vec::new(), Vec::new());
+        }
         let mut taken = std::mem::take(&mut b.taken);
         taken.clear();
         let refs = b.refs.take(&mut b.pos, &mut taken);
@@ -808,6 +818,9 @@ pub fn take() -> Vec<Value> {
         (refs, arrays)
     })
     .unwrap_or_default();
+    if refs.is_empty() && arrays.is_empty() {
+        return Vec::new();
+    }
     let mut out = Vec::with_capacity(refs.len() + arrays.len());
     for p in refs {
         // SAFETY: a block taken from its slot was alive: it leaves the
@@ -940,6 +953,22 @@ pub fn renumber_positions(map: &dyn Fn(u32) -> u32, next: u32) {
         }
         b.pos.reset(next);
     });
+}
+
+/// Resets the shared position allocator to 0 in place when no reference or
+/// array root is currently buffered (the common case at request reset),
+/// returning `true` if the fast path applied.
+#[must_use]
+pub fn reset_positions_if_empty() -> bool {
+    with_buffers(|b| {
+        if b.refs.used == 0 && b.arrays.used == 0 {
+            b.pos.reset(0);
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(true)
 }
 
 /// Number of buffered references and arrays (not set aside).

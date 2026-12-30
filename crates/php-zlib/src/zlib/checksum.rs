@@ -17,7 +17,42 @@ pub fn adler32(adler: u32, buf: &[u8]) -> u32 {
     let mut a = adler & 0xffff;
     let mut b = adler >> 16;
     for chunk in buf.chunks(NMAX) {
-        for &c in chunk {
+        let (blocks, rest) = chunk.as_chunks::<16>();
+        for block in blocks {
+            a += u32::from(block[0]);
+            b += a;
+            a += u32::from(block[1]);
+            b += a;
+            a += u32::from(block[2]);
+            b += a;
+            a += u32::from(block[3]);
+            b += a;
+            a += u32::from(block[4]);
+            b += a;
+            a += u32::from(block[5]);
+            b += a;
+            a += u32::from(block[6]);
+            b += a;
+            a += u32::from(block[7]);
+            b += a;
+            a += u32::from(block[8]);
+            b += a;
+            a += u32::from(block[9]);
+            b += a;
+            a += u32::from(block[10]);
+            b += a;
+            a += u32::from(block[11]);
+            b += a;
+            a += u32::from(block[12]);
+            b += a;
+            a += u32::from(block[13]);
+            b += a;
+            a += u32::from(block[14]);
+            b += a;
+            a += u32::from(block[15]);
+            b += a;
+        }
+        for &c in rest {
             a += u32::from(c);
             b += a;
         }
@@ -105,5 +140,33 @@ mod tests {
             adler32(adler32(1, &data[..5555]), &data[5555..]),
             adler32(1, &data)
         );
+    }
+
+    fn adler32_naive(adler: u32, buf: &[u8]) -> u32 {
+        let mut a = adler & 0xffff;
+        let mut b = adler >> 16;
+        for &c in buf {
+            a = (a + u32::from(c)) % BASE;
+            b = (b + a) % BASE;
+        }
+        (b << 16) | a
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation)]
+    fn adler32_unrolled_matches_naive() {
+        let data: Vec<u8> = (0..12_000u32)
+            .map(|i| (i.wrapping_mul(131).wrapping_add(17)) as u8)
+            .collect();
+        for len in (0..=64)
+            .chain(5548..=5568)
+            .chain([11_103, 11_104, 11_105, 12_000])
+        {
+            assert_eq!(
+                adler32(1, &data[..len]),
+                adler32_naive(1, &data[..len]),
+                "len={len}"
+            );
+        }
     }
 }

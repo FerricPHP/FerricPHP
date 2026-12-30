@@ -51,6 +51,7 @@ mod php_cli_tests {
     mod callback_names;
     mod calling_protocol;
     mod calls_in_progress;
+    mod candidates_3_to_7_fast_paths;
     mod casts_and_static_calls;
     mod catch_alias;
     mod catch_class_alias;
@@ -119,8 +120,8 @@ mod php_cli_tests {
     mod frameless_strtr;
     mod frames_left;
     mod fuzz_findings;
-    mod gc_array_owners;
     mod gc_array_in_reference;
+    mod gc_array_owners;
     mod gc_handle_order;
     mod gc_last_handles;
     mod gc_run_memory;
@@ -184,15 +185,15 @@ mod php_cli_tests {
     mod pfa_const_args_opt;
     mod preg_in_place;
     mod preload_as_another_user;
-    mod property_reads;
-    mod property_unset;
-    mod property_writes;
     mod preload_declared_classes;
     mod preload_user;
     mod prop_redeclare_order;
     mod prop_refs;
     mod properties_bound;
+    mod property_reads;
     mod property_table_sharing;
+    mod property_unset;
+    mod property_writes;
     mod quick_includes;
     mod quick_iterators;
     mod reference_append_memory;

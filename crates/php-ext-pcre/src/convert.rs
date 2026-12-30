@@ -2,8 +2,6 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Conversion of `php-pcre`'s [`MatchArray`] results into PHP arrays.
 
-use std::sync::Arc;
-
 use php_pcre::{
     Key, MatchArray, MatchRef, MatchSpans, Value as PValue, PREG_OFFSET_CAPTURE,
     PREG_UNMATCHED_AS_NULL,
@@ -92,6 +90,8 @@ pub(crate) fn to_value(v: PValue, utf: bool) -> Value {
 
 /// `zend_string_init_fast()`: empty and one-byte strings are the interned
 /// `ZSTR_EMPTY` / `ZSTR_CHAR` instances.
+#[inline(always)]
+#[allow(clippy::inline_always)]
 fn str_fast(s: &[u8]) -> ZStr {
     match s {
         [] => ZStr::empty(),
@@ -102,7 +102,8 @@ fn str_fast(s: &[u8]) -> ZStr {
 
 /// [`str_fast`], flagged valid UTF-8 when `utf` (see [`to_zarray`];
 /// interned strings keep their own flag).
-#[inline]
+#[inline(always)]
+#[allow(clippy::inline_always)]
 fn str_utf(s: &[u8], utf: bool) -> ZStr {
     let z = str_fast(s);
     if utf {
@@ -122,8 +123,8 @@ fn offset_pair(first: Value, offset: i64) -> Value {
 }
 
 /// Stores the value of group `i` in a `$matches` with named groups, which
-/// is a hash from its first element: under the group's name, if it has
-/// one, then under its number (`add_named()` or
+/// is a hash from its first element: under the group's pre-built `ZStr` name,
+/// if it has one, then under its number (`add_named()` or
 /// `zend_hash_next_index_insert()` in `populate_subpat_array()`). A name
 /// is never an integer in digits (it starts with a letter or `_`) and the
 /// numbers come in order, each once. An unmatched group does not replace
@@ -131,7 +132,7 @@ fn offset_pair(first: Value, offset: i64) -> Value {
 #[inline]
 fn add_group(
     out: &mut HashTable,
-    name: Option<&Arc<[u8]>>,
+    name: Option<&[u8]>,
     i: usize,
     val: Value,
     matched: bool,
@@ -149,6 +150,22 @@ fn add_group(
         }
     }
     let _ = out.lean_add_int(php_offset(i), val);
+}
+
+/// [`unnamed_subpats_table`] specialised for `flags == 0 && !re.has_mark()`:
+/// a packed list of `m.count()` strings with no flag or mark branches.
+#[inline]
+pub(crate) fn unnamed_subpats_table_plain(m: MatchRef<'_>, utf: bool) -> HashTable {
+    let groups = m.count();
+    let mut out = HashTable::with_capacity_packed(groups);
+    for i in 0..groups {
+        let val = Value::Str(match m.group(i) {
+            Some(bytes) => str_utf(bytes, utf),
+            None => ZStr::empty(),
+        });
+        let _ = out.push(val);
+    }
+    out
 }
 
 /// `populate_subpat_array()` for a pattern without named groups, built
@@ -236,7 +253,7 @@ pub(crate) fn unnamed_subpats_table(
 /// [`php_pcre::Regex::group_names`]; `utf`: see [`to_zarray`].
 pub(crate) fn named_subpats_table(
     m: MatchRef<'_>,
-    names: &[Option<Arc<[u8]>>],
+    names: &[Option<std::sync::Arc<[u8]>>],
     utf: bool,
 ) -> HashTable {
     let count = m.count();
@@ -249,7 +266,7 @@ pub(crate) fn named_subpats_table(
             Some(bytes) => str_utf(bytes, utf),
             None => ZStr::empty(),
         });
-        let name = names.get(i).and_then(Option::as_ref);
+        let name = names.get(i).and_then(Option::as_deref);
         add_group(&mut out, name, i, val, group.is_some(), utf);
     }
     if let Some(mark) = mark {
@@ -269,7 +286,7 @@ pub(crate) fn named_subpats_table(
 /// matched one too, as unmatched.
 pub(crate) fn named_subpats_table_with(
     m: MatchRef<'_>,
-    names: &[Option<Arc<[u8]>>],
+    names: &[Option<std::sync::Arc<[u8]>>],
     num_subpats: usize,
     flags: i64,
     utf: bool,
@@ -306,7 +323,7 @@ pub(crate) fn named_subpats_table_with(
                 unset
             }
         };
-        let name = names.get(i).and_then(Option::as_ref);
+        let name = names.get(i).and_then(Option::as_deref);
         add_group(&mut out, name, i, val, matched, utf);
     }
     if let Some(mark) = mark {
@@ -318,28 +335,45 @@ pub(crate) fn named_subpats_table_with(
     out
 }
 
-/// The `$matches` of `preg_match_all()` (pattern order, no flags) for a
-/// pattern with named groups whose matches carry no `(*MARK)`: the sets of
-/// [`match_all_plain_table`], each also under its group's name just before
-/// its numeric key (the same array, as php-src adds a reference to it).
+/// The `$matches` of `preg_match_all()` (pattern order, with optional
+/// `PREG_OFFSET_CAPTURE` / `PREG_UNMATCHED_AS_NULL`) for a pattern with named
+/// groups whose matches carry no `(*MARK)`: the sets of
+/// [`match_all_plain_table`], each also under its group's name just before its
+/// numeric key.
 pub(crate) fn match_all_named_table(
     spans: &MatchSpans<'_>,
     subject: &[u8],
-    names: &[Option<Arc<[u8]>>],
+    names: &[Option<std::sync::Arc<[u8]>>],
     num_subpats: usize,
+    flags: i64,
     utf: bool,
 ) -> HashTable {
+    let offset_capture = flags & PREG_OFFSET_CAPTURE != 0;
+    let unmatched_as_null = flags & PREG_UNMATCHED_AS_NULL != 0;
     let n = spans.match_count();
     let mut sets: Vec<HashTable> = (0..num_subpats)
         .map(|_| HashTable::with_capacity_packed(n))
         .collect();
     for m in spans.matches() {
         for (i, set) in sets.iter_mut().enumerate() {
-            let val = match m.span(i) {
-                Some((start, end)) => {
-                    Value::Str(str_utf(subject.get(start..end).unwrap_or_default(), utf))
+            let val = if let Some((start, end)) = m.span(i) {
+                let s = Value::Str(str_utf(subject.get(start..end).unwrap_or_default(), utf));
+                if offset_capture {
+                    offset_pair(s, php_offset(start))
+                } else {
+                    s
                 }
-                None => Value::Str(ZStr::empty()),
+            } else {
+                let unset = if unmatched_as_null {
+                    Value::Null
+                } else {
+                    Value::Str(ZStr::empty())
+                };
+                if offset_capture {
+                    offset_pair(unset, -1)
+                } else {
+                    unset
+                }
             };
             let _ = set.push(val);
         }
@@ -429,6 +463,100 @@ pub(crate) fn match_all_set_table(
                     Some((start, end)) => str_utf(subject.get(start..end).unwrap_or_default(), utf),
                     None => ZStr::empty(),
                 })
+            }),
+        );
+        let _ = out.push(Value::Array(set));
+    }
+    out
+}
+
+/// [`match_all_flat_table`] with `PREG_OFFSET_CAPTURE` and/or
+/// `PREG_UNMATCHED_AS_NULL`.
+pub(crate) fn match_all_flat_table_with(
+    flat: &[usize],
+    n: usize,
+    subject: &[u8],
+    num_subpats: usize,
+    flags: i64,
+    utf: bool,
+) -> HashTable {
+    let offset_capture = flags & PREG_OFFSET_CAPTURE != 0;
+    let unmatched_as_null = flags & PREG_UNMATCHED_AS_NULL != 0;
+    let mut out = HashTable::with_capacity_packed(num_subpats);
+    for i in 0..num_subpats {
+        let list = ZArray::from_list_sized(
+            n,
+            flat.chunks_exact(2 * num_subpats).map(|m| {
+                if let Some((start, end)) = php_pcre::flat_span(m, i) {
+                    let s = Value::Str(str_utf(subject.get(start..end).unwrap_or_default(), utf));
+                    if offset_capture {
+                        offset_pair(s, php_offset(start))
+                    } else {
+                        s
+                    }
+                } else {
+                    let unset = if unmatched_as_null {
+                        Value::Null
+                    } else {
+                        Value::Str(ZStr::empty())
+                    };
+                    if offset_capture {
+                        offset_pair(unset, -1)
+                    } else {
+                        unset
+                    }
+                }
+            }),
+        );
+        let _ = out.push(Value::Array(list));
+    }
+    out
+}
+
+/// [`match_all_set_table`] with `PREG_OFFSET_CAPTURE` and/or
+/// `PREG_UNMATCHED_AS_NULL`.
+pub(crate) fn match_all_set_table_with(
+    flat: &[usize],
+    n: usize,
+    subject: &[u8],
+    num_subpats: usize,
+    flags: i64,
+    utf: bool,
+) -> HashTable {
+    let offset_capture = flags & PREG_OFFSET_CAPTURE != 0;
+    let unmatched_as_null = flags & PREG_UNMATCHED_AS_NULL != 0;
+    let mut out = HashTable::with_capacity_packed(n);
+    for m in flat.chunks_exact(2 * num_subpats) {
+        let groups = if unmatched_as_null {
+            num_subpats
+        } else {
+            (1..num_subpats)
+                .rev()
+                .find(|&i| php_pcre::flat_span(m, i).is_some())
+                .map_or(1, |i| i + 1)
+        };
+        let set = ZArray::from_list_sized(
+            groups,
+            (0..groups).map(|i| {
+                if let Some((start, end)) = php_pcre::flat_span(m, i) {
+                    let s = Value::Str(str_utf(subject.get(start..end).unwrap_or_default(), utf));
+                    if offset_capture {
+                        offset_pair(s, php_offset(start))
+                    } else {
+                        s
+                    }
+                } else {
+                    let unset = if unmatched_as_null {
+                        Value::Null
+                    } else {
+                        Value::Str(ZStr::empty())
+                    };
+                    if offset_capture {
+                        offset_pair(unset, -1)
+                    } else {
+                        unset
+                    }
+                }
             }),
         );
         let _ = out.push(Value::Array(set));

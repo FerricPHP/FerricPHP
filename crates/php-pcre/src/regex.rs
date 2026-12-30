@@ -9,6 +9,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::engine::{self, Code};
 use crate::error::CompileError;
+use crate::fast::{self, FastMatcher};
 use crate::tables::Tables;
 
 /// Options PHP derives from a pattern string, before calling PCRE2.
@@ -134,6 +135,13 @@ struct Inner {
     compile_options: u32,
     capture_count: u32,
     name_count: u32,
+    /// Whether the compiled bytecode contains `OP_MARK` or any named
+    /// backtracking verb (`OP_PRUNE_ARG`, `OP_SKIP_ARG`, `OP_THEN_ARG`,
+    /// `OP_COMMIT_ARG`).
+    has_mark: bool,
+    /// Optional bytecode fast-path matcher or pre-filter classified once at
+    /// compile time.
+    fast: Option<FastMatcher>,
     /// Group number → name (length `capture_count + 1`).
     group_names: Vec<Option<Arc<[u8]>>>,
     /// The name table in PCRE2 order, `(number, name)`.
@@ -193,6 +201,7 @@ impl Regex {
         let capture_count = code.capture_count().map_err(CompileError::PatternInfo)?;
         let name_count = code.name_count().map_err(CompileError::PatternInfo)?;
         let raw_table = code.name_table().map_err(CompileError::PatternInfo)?;
+        let (has_mark, fast) = fast::analyze(code.real_code(), tables.is_some());
         let mut group_names = vec![None; capture_count as usize + 1];
         let mut name_table = Vec::with_capacity(raw_table.len());
         for (number, name) in raw_table {
@@ -209,6 +218,8 @@ impl Regex {
                 compile_options: parsed.compile_options,
                 capture_count,
                 name_count,
+                has_mark,
+                fast,
                 group_names,
                 name_table,
             }),
@@ -230,6 +241,20 @@ impl Regex {
     /// produces its name key immediately *before* its numeric key.
     pub fn group_names(&self) -> &[Option<Arc<[u8]>>] {
         &self.inner.group_names
+    }
+
+    /// Whether the compiled bytecode contains `(*MARK)` or any named
+    /// backtracking verb (`(*PRUNE:...)`, `(*SKIP:...)`, `(*THEN:...)`,
+    /// `(*COMMIT:...)`).
+    #[inline]
+    pub fn has_mark(&self) -> bool {
+        self.inner.has_mark
+    }
+
+    /// The compiled bytecode fast-path matcher or pre-filter, if any.
+    #[inline]
+    pub(crate) fn fast(&self) -> Option<&FastMatcher> {
+        self.inner.fast.as_ref()
     }
 
     /// The raw PCRE2 name table, `(group number, name)` in PCRE2's order.

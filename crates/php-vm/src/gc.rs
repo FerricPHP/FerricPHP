@@ -204,6 +204,7 @@ fn set_rooted(d: &ObjectData, on: bool) {
 
 /// Whether `o` is in the current root buffer ([`oflags::GC_ROOTED`]):
 /// buffering it again would change nothing.
+#[cfg(test)]
 #[inline]
 pub(crate) fn is_rooted(o: &Obj) -> bool {
     o.downcast_ref::<ObjectData>()
@@ -262,6 +263,36 @@ impl RootBuffer {
         let mut b = RootBuffer::default();
         b.current = true;
         b
+    }
+
+    /// Empties the buffer in place for a new request, keeping its persistent
+    /// backing allocations unless they grew unusually large.
+    fn reset_in_place(&mut self) {
+        const MAX_KEEP: usize = 8192;
+        if self.num_roots != 0 {
+            self.set_current(false);
+        }
+        self.slots.clear();
+        self.unused.clear();
+        self.by_handle.clear();
+        self.num_roots = 0;
+        self.current = true;
+        if self.slots.capacity() > MAX_KEEP
+            || self.unused.capacity() > MAX_KEEP
+            || self.by_handle.capacity() > MAX_KEEP
+        {
+            php_memlimit::persistent(|| {
+                if self.slots.capacity() > MAX_KEEP {
+                    self.slots = Vec::new();
+                }
+                if self.unused.capacity() > MAX_KEEP {
+                    self.unused = Vec::new();
+                }
+                if self.by_handle.capacity() > MAX_KEEP {
+                    self.by_handle = Vec::new();
+                }
+            });
+        }
     }
 
     /// Makes this buffer the current one (`on`) or sets it aside: the
@@ -1055,18 +1086,6 @@ pub fn possible_root(v: &Value) {
         Kind::Object(o) => root_obj(o),
         Kind::Array(a) => possible_root_array(a),
         _ => {}
-    }
-}
-
-/// Whether [`returned_cv_root`] would buffer `v`: an array or object not
-/// buffered yet (an immutable array never is).
-#[inline(always)]
-#[allow(clippy::inline_always)] // a type test in `ZEND_RETURN`'s fast path
-pub(crate) fn return_needs_root(v: &Value) -> bool {
-    match v.kind() {
-        Kind::Array(a) => a.gc_root_mark() == 0,
-        Kind::Object(o) => !is_rooted(o),
-        _ => false,
     }
 }
 
@@ -1880,21 +1899,29 @@ pub(crate) fn request_startup(enable: bool) {
     // No array stays marked as buffered into the next request.
     php_runtime::ref_roots::clear_arrays();
     with_state(|s| {
-        let providers = std::mem::take(&mut s.providers);
-        // The objects that outlive the request are in no buffer.
-        s.roots.set_current(false);
+        mirror_protected(true);
+        s.enabled = false;
+        s.protected = true;
+        s.active = false;
+        s.full = false;
+        s.runs = 0;
+        s.collected = 0;
         // The buffer and the base threshold outlive the request; the run
         // cost depends on the live graph of the request.
-        let (base, buf_size) = (s.base_threshold, s.buf_size);
-        mirror_protected(true);
-        *s = GcState {
-            providers,
-            threshold: base,
-            base_threshold: base,
-            buf_size,
-            ..GcState::default()
-        };
-        renumber_positions(s);
+        s.threshold = s.base_threshold;
+        s.visited = 0;
+        s.roots.reset_in_place();
+        s.ref_pending = 0;
+        s.self_arrays.clear();
+        s.self_arrays_prune_at = 16;
+        s.due = false;
+        s.frozen = None;
+        s.collector_time = Duration::ZERO;
+        s.dtor_time = Duration::ZERO;
+        s.free_time = Duration::ZERO;
+        if !php_runtime::ref_roots::reset_positions_if_empty() {
+            renumber_positions(s);
+        }
     });
     WANT_RUN.with(|w| w.set(false));
     set_enabled(enable);

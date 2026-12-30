@@ -906,7 +906,8 @@ impl Vm {
     /// shutdown incomplete, so the process ends with status 1 rather than
     /// serve another request on that state (GHSA-g3vh-838c-65v7).
     pub(crate) fn run_shutdown_hooks(&mut self) {
-        for h in self.shutdown_hooks.clone().into_iter().rev() {
+        for i in (0..self.shutdown_hooks.len()).rev() {
+            let h = self.shutdown_hooks[i];
             let before = self.bailouts;
             h(self);
             if self.bailouts != before {

@@ -365,15 +365,38 @@ impl PhpRef {
         unsafe { (*p).gc.set(mark) }
     }
 
-    /// Whether what the reference holds can close a cycle (an array or an
-    /// object: `Z_COLLECTABLE`). Reads the tag only.
-    /// Whether the referenced value is a collectable container (array or object).
+    /// Whether what the reference holds can close a cycle (`Z_COLLECTABLE_P`:
+    /// a counted array or an object, excluding the immutable empty array).
+    /// Reads the flags byte only.
     #[inline(always)]
     pub fn holds_collectable(&self) -> bool {
-        // SAFETY: the tag byte of a live value is read and nothing else;
+        // SAFETY: the flags byte of a live value is read and nothing else;
         // whoever borrows the value cannot change its type meanwhile, as
         // nothing runs between this load and its use.
-        (unsafe { &*self.as_ptr() }).ty_in(crate::tymask::ARRAY | crate::tymask::OBJECT)
+        (unsafe { &*self.as_ptr() }).is_collectable()
+    }
+
+    /// Whether the reference block at `p` holds a collectable value
+    /// (`Z_COLLECTABLE_P(&ref->val)`): one byte load in the same cache line as
+    /// `count` and `gc`.
+    ///
+    /// # Safety
+    ///
+    /// `p` points to a live `RefBox` (its `count` word at offset 0).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // one byte load in `LeaveFast`
+    #[must_use]
+    pub unsafe fn block_holds_collectable(p: *const u32) -> bool {
+        const _: () = assert!(CELL_OFFSET == 8);
+        const _: () = assert!(crate::value::TYPE_FLAGS_OFFSET == 9);
+        // SAFETY: the caller's; `value` sits at `CELL_OFFSET` and its `flags`
+        // byte at `CELL_OFFSET + TYPE_FLAGS_OFFSET`.
+        unsafe {
+            *p.cast::<u8>()
+                .add(CELL_OFFSET + crate::value::TYPE_FLAGS_OFFSET)
+                & crate::value::IS_TYPE_COLLECTABLE
+                != 0
+        }
     }
 }
 
@@ -608,5 +631,32 @@ mod tests {
         let held = r.borrow();
         r.set(Value::Int(2));
         drop(held);
+    }
+
+    #[test]
+    fn holds_collectable_matches_z_collectable_p() {
+        let scalar = PhpRef::new(Value::Int(42));
+        assert!(!scalar.holds_collectable());
+        // SAFETY: `scalar` is live.
+        assert!(!unsafe { PhpRef::block_holds_collectable(scalar.block().cast()) });
+
+        let s = PhpRef::new(Value::Str(ZStr::from("a heap string longer than inline")));
+        assert!(!s.holds_collectable());
+        // SAFETY: `s` is live.
+        assert!(!unsafe { PhpRef::block_holds_collectable(s.block().cast()) });
+
+        // Immutable empty array is NOT collectable (`Z_COLLECTABLE_P` is false).
+        let empty_arr = PhpRef::new(Value::Array(crate::ZArray::new()));
+        assert!(!empty_arr.holds_collectable());
+        // SAFETY: `empty_arr` is live.
+        assert!(!unsafe { PhpRef::block_holds_collectable(empty_arr.block().cast()) });
+
+        // Counted non-empty array IS collectable.
+        let mut tbl = crate::HashTable::new();
+        let _ = tbl.push(Value::Int(1));
+        let non_empty = PhpRef::new(Value::Array(crate::ZArray::from_table(tbl)));
+        assert!(non_empty.holds_collectable());
+        // SAFETY: `non_empty` is live.
+        assert!(unsafe { PhpRef::block_holds_collectable(non_empty.block().cast()) });
     }
 }

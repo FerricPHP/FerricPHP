@@ -288,6 +288,7 @@ mod tests {
         assert!(!bad(&|o| o[0].op1 += 32), "constant past the literals");
         assert!(!bad(&|o| o[0].op1 += 8), "constant inside a literal");
         assert!(!bad(&|o| o[0].op2 = ex_num_to_var(1)), "compiled variable");
+        assert!(!bad(&|o| o[2].op2 = 2), "return op2 past last_var");
         assert!(!bad(&|o| o[0].result = ex_num_to_var(2)), "temporary");
         assert!(!bad(&|o| o[1].op1 = 64), "jump past the ops");
         assert!(!bad(&|o| o[1].op1 = 16), "jump inside an op");

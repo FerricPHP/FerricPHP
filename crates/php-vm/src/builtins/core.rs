@@ -2372,7 +2372,7 @@ fn get_defined_constants(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         );
         return Ok(Value::Array(ZArray::from_table(t)));
     }
-    for (k, v) in &vm.constants {
+    for (k, v) in vm.constants.iter() {
         t.insert(ArrayKey::Str(k.clone()), v.clone());
     }
     Ok(Value::Array(ZArray::from_table(t)))

@@ -9,6 +9,7 @@ description = "PHP's ext/pcre (preg_*) semantics on top of the PCRE2 engine"
 
 [dependencies]
 libc = "0.2"
+memchr = "2"
 # The PCRE2 engine: pcre2-oxide 0.1.5, a port of PCRE2 10.50 to safe Rust
 # (BSD-3-Clause WITH PCRE2-exception, Unicode-3.0 tables), vendored with
 # its parser brought back to the syntax and error offsets of PCRE2 10.44,

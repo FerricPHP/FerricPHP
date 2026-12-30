@@ -764,7 +764,9 @@ impl Vm {
         php_runtime::ZStr::permanentize(&key);
         let (file, _) = self.current_location();
         self.const_files.insert(key.clone(), file);
-        self.constants.insert_new(key, v);
+        // User constants never enter `ct_constants`; avoid bumping the internal
+        // constants version so `ct_constants` stays valid across requests.
+        self.constants.inner_mut_unversioned().insert_new(key, v);
         Ok(true)
     }
 

@@ -81,9 +81,23 @@ fn keep_call_copy(func: *const UserFunction, class: *const Class, closure: Obj) 
 /// and the closure would then give back a handle of that request's.
 /// `Closure::call`'s kept closures go as well.
 pub(crate) fn drop_cached_closures() {
-    let kept = CALL_COPIES.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    let kept = CALL_COPIES.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.is_empty() {
+            Vec::new()
+        } else {
+            std::mem::take(&mut *t)
+        }
+    });
     drop(kept);
-    let cached = CACHED_CLOSURES.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    let cached = CACHED_CLOSURES.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.is_empty() {
+            Vec::new()
+        } else {
+            std::mem::take(&mut *c)
+        }
+    });
     for f in cached.iter().filter_map(Weak::upgrade) {
         let st = f.statics.take();
         drop(st);

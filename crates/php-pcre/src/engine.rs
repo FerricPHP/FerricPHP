@@ -112,6 +112,13 @@ impl Code {
         self.info_u32(raw::PCRE2_INFO_NAMECOUNT)
     }
 
+    /// The compiled bytecode and header (`pcre2_real_code`), for compile-time
+    /// inspection (fast-path classification and `(*MARK)` detection).
+    #[inline]
+    pub(crate) fn real_code(&self) -> raw::internal::RealCode<'_, u8> {
+        self.0.real_code()
+    }
+
     /// The name table as `(group number, name)` pairs, in PCRE2's
     /// (alphabetical) table order.
     pub(crate) fn name_table(&self) -> Result<Vec<(u16, Vec<u8>)>, i32> {

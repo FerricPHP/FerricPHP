@@ -439,6 +439,7 @@ pub fn attach_arg_info(
             }
         }
     }
+    compute_return_live_rc_cv_end(ops, oa.last_var, oa.num_args, params, &oa.try_catch);
 }
 
 /// `zend_get_called_scope` from `ex`: the innermost user frame's object's
@@ -600,16 +601,21 @@ unsafe fn set_frame_this(ex: *mut ExecuteData, o: php_runtime::Obj) {
 ///
 /// # Safety
 /// `ex` is a frame of a closure's call (`ZEND_CALL_CLOSURE`).
-#[cold]
 unsafe fn release_closure(ex: *mut ExecuteData) {
     // SAFETY: the caller's; the call holds the reference.
     unsafe {
         let w = (*(*ex).func.cast::<OpArray>()).closure_obj;
-        let o = u64_to_obj(w);
-        if o.refcount() >= 2 {
-            crate::gc::possible_root_held_obj(&o);
+        let count = w as *mut u32;
+        let c = *count;
+        if php_runtime::hint::expected(c > 1) {
+            *count = c - 1;
+            let o = &*ptr::addr_of!(w).cast::<php_runtime::Obj>();
+            if !is_rooted(o) {
+                crate::gc::root_shared_obj(o);
+            }
+            return;
         }
-        drop(o);
+        release_last_this(u64_to_obj(w));
     }
 }
 
@@ -9409,7 +9415,14 @@ fn quick_call_fn(class: &[u8], method: &[u8]) -> Option<crate::ext::QuickCallFn>
 
 /// Drops the builtin method call records (request end).
 pub(crate) fn clear_method_recs() {
-    let old = METHOD_RECS.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    let old = METHOD_RECS.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.is_empty() {
+            None
+        } else {
+            Some(std::mem::take(&mut *m))
+        }
+    });
     drop(old);
 }
 
@@ -20277,6 +20290,9 @@ pub(crate) unsafe fn zend_icall_resolve(
     let h: crate::func::ZendIcallFn = match b.name.as_bytes() {
         b"preg_match" => zend_icall_preg_match,
         b"preg_match_all" => zend_icall_preg_match_all,
+        b"preg_replace" => zend_icall_preg_replace,
+        b"preg_split" => zend_icall_preg_split,
+        b"preg_grep" => zend_icall_preg_grep,
         b"preg_replace_callback" => zend_icall_preg_replace_callback,
         b"array_keys" => zend_icall_array_keys,
         b"array_values" => zend_icall_array_values,
@@ -22107,28 +22123,157 @@ unsafe fn zend_icall_preg_match_all(
 ) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
-        if n == 3 || n == 4 {
+        if n == 2 {
+            let v0 = &*slots;
+            let v1 = &*slots.add(1);
+            if let (Some(pat), Some(subj)) = (v0.as_str(), v1.as_str()) {
+                if let Some(res) = crate::ext::preg_match_all2_in_place(pat, subj) {
+                    Vm::free_icall_slots(slots, 2);
+                    return icall_done(vm, res, ret);
+                }
+            }
+        } else if (3..=5).contains(&n) {
             let v0 = &*slots;
             let v1 = &*slots.add(1);
             let v2 = &*slots.add(2);
-            let flags = if n == 3 {
-                Some(0)
-            } else {
+            let flags = if n >= 4 {
                 match (*slots.add(3)).kind() {
                     php_runtime::Kind::Int(f) => Some(*f),
                     _ => None,
                 }
+            } else {
+                Some(0)
             };
-            if let (Some(pat), Some(subj), php_runtime::Kind::Reference(r), Some(flags)) =
-                (v0.as_str(), v1.as_str(), v2.kind(), flags)
+            let offset = if n == 5 {
+                match (*slots.add(4)).kind() {
+                    php_runtime::Kind::Int(o) => Some(*o),
+                    _ => None,
+                }
+            } else {
+                Some(0)
+            };
+            if let (
+                Some(pat),
+                Some(subj),
+                php_runtime::Kind::Reference(r),
+                Some(flags),
+                Some(offset),
+            ) = (v0.as_str(), v1.as_str(), v2.kind(), flags, offset)
             {
                 if r.is_untyped() {
                     if let Some(res) = r.with_mut(|slot| {
-                        crate::ext::preg_match_in_place(pat, subj, true, flags, 0, slot)
+                        crate::ext::preg_match_in_place(pat, subj, true, flags, offset, slot)
                     }) {
                         Vm::free_icall_slots(slots, n);
                         return icall_done(vm, res, ret);
                     }
+                }
+            }
+        }
+        icall_direct(vm, b, slots, n, ret)
+    }
+}
+
+unsafe fn zend_icall_preg_split(
+    vm: &mut Vm,
+    b: &InternalFunction,
+    slots: *mut Value,
+    n: usize,
+    ret: *mut Value,
+) -> IcallRet {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if (2..=4).contains(&n) {
+            let v0 = &*slots;
+            let v1 = &*slots.add(1);
+            let limit = if n >= 3 {
+                (*slots.add(2)).as_int()
+            } else {
+                Some(-1)
+            };
+            let flags = if n == 4 {
+                (*slots.add(3)).as_int()
+            } else {
+                Some(0)
+            };
+            if let (Some(pat), Some(subj), Some(limit), Some(flags)) =
+                (v0.as_str(), v1.as_str(), limit, flags)
+            {
+                if let Some(res) = crate::ext::preg_split_in_place(pat, subj, limit, flags) {
+                    Vm::free_icall_slots(slots, n);
+                    return icall_done(vm, res, ret);
+                }
+            }
+        }
+        icall_direct(vm, b, slots, n, ret)
+    }
+}
+
+unsafe fn zend_icall_preg_replace(
+    vm: &mut Vm,
+    b: &InternalFunction,
+    slots: *mut Value,
+    n: usize,
+    ret: *mut Value,
+) -> IcallRet {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if (3..=5).contains(&n) {
+            let v0 = &*slots;
+            let v1 = &*slots.add(1);
+            let v2 = &*slots.add(2);
+            let limit = if n >= 4 {
+                (*slots.add(3)).as_int()
+            } else {
+                Some(-1)
+            };
+            if let (Some(pat), Some(rep), Some(subj), Some(limit)) =
+                (v0.as_str(), v1.as_str(), v2.as_str(), limit)
+            {
+                if n <= 4 {
+                    if let Some(res) = crate::ext::preg_replace_in_place(pat, rep, subj, limit) {
+                        Vm::free_icall_slots(slots, n);
+                        return icall_done(vm, res, ret);
+                    }
+                } else if let php_runtime::Kind::Reference(r) = (*slots.add(4)).kind() {
+                    if r.is_untyped() {
+                        if let Some(res) = r.with_mut(|count_slot| {
+                            crate::ext::preg_replace_count_in_place(
+                                pat, rep, subj, limit, count_slot,
+                            )
+                        }) {
+                            Vm::free_icall_slots(slots, n);
+                            return icall_done(vm, res, ret);
+                        }
+                    }
+                }
+            }
+        }
+        icall_direct(vm, b, slots, n, ret)
+    }
+}
+
+unsafe fn zend_icall_preg_grep(
+    vm: &mut Vm,
+    b: &InternalFunction,
+    slots: *mut Value,
+    n: usize,
+    ret: *mut Value,
+) -> IcallRet {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if n == 2 || n == 3 {
+            let v0 = &*slots;
+            let v1 = &*slots.add(1);
+            let flags = if n == 3 {
+                (*slots.add(2)).as_int()
+            } else {
+                Some(0)
+            };
+            if let (Some(pat), Some(arr), Some(flags)) = (v0.as_str(), v1.as_array(), flags) {
+                if let Some(res) = crate::ext::preg_grep_in_place(pat, arr, flags) {
+                    Vm::free_icall_slots(slots, n);
+                    return icall_done(vm, res, ret);
                 }
             }
         }
@@ -25645,7 +25790,12 @@ unsafe fn verify_recv_arg_type(
 /// extra arguments, and one test after it for all that is not in every
 /// frame. The rarer kinds of frame are [`LeaveFull`]'s.
 #[inline(always)]
-unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData) -> Flow {
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_ptr_alignment,
+    clippy::cast_possible_truncation
+)]
+unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Flow {
     use crate::vm_stack::call_info;
     const FULL: u32 = call_info::CODE
         | call_info::TOP
@@ -25667,7 +25817,30 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData) -> Flow {
             return Flow::TailLeave(tc_cold::<LeaveFull> as Handler);
         }
         let mut cv = ExecuteData::var_num(ex, 0);
-        let mut left = (*(*ex).func.cast::<OpArray>()).last_var;
+        // Per-return conservative upper bound of CVs that may be refcounted
+        // (`compute_return_live_rc_cv_end`), avoiding the `OpArray` pointer
+        // chase and skipping trailing scalar/undef CVs.
+        let mut left = (*opline).op2;
+        #[cfg(debug_assertions)]
+        {
+            let full_last_var = (*(*ex).func.cast::<OpArray>()).last_var;
+            debug_assert!(
+                left <= full_last_var,
+                "return op2 ({left}) exceeds last_var ({full_last_var})"
+            );
+            for idx in left..full_last_var {
+                let slot = ExecuteData::var_num(ex, idx as usize);
+                let ti = *slot
+                    .cast::<u8>()
+                    .add(php_runtime::value::TYPE_OFFSET)
+                    .cast::<u32>();
+                debug_assert!(
+                    ti & REFCOUNTED == 0,
+                    "LeaveFast skipped refcounted CV #{idx} (ty={}, left={left}, last_var={full_last_var})",
+                    ti as u8,
+                );
+            }
+        }
         loop {
             // (Tested at the end again: the count's decrement is the test.)
             if left != 0 {
@@ -25748,24 +25921,31 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData) -> Flow {
     }
 }
 
-/// Whether the shared collectable value in `cv`, of type info `ti`, is a
-/// buffered root (`GC_INFO`), so that its release is its count taken down;
-/// `false` too where [`release_cv_counted`] has more to look at.
+/// Whether the shared collectable value in `cv`, of type info `ti`, needs no
+/// GC root buffering (an already-buffered root, or a reference holding a
+/// non-collectable value such as a scalar or string), so that its release is
+/// simply its count taken down; `false` where [`release_cv_counted`] must run.
 ///
 /// # Safety
-/// `cv` holds an array, an object or a reference.
+/// `cv` holds a counted array, an object, or a reference.
 #[inline(always)]
+#[allow(clippy::cast_possible_truncation)]
 unsafe fn is_buffered_root(cv: *mut Value, ti: u32) -> bool {
     // SAFETY: the caller's.
     unsafe {
-        // (Two branches: as one value LLVM makes them conditional moves, with
-        // a constant that every leave would load.)
+        // (Early-return branches: as one boolean expression LLVM emits shifts
+        // and masks instead of single-byte `testb`.)
         if ti as u8 == ty::OBJECT {
             if !is_rooted(&*cv.cast::<php_runtime::Obj>()) {
                 return false;
             }
-        } else if !php_runtime::ref_roots::block_is_buffered(*cv.cast::<*const u32>()) {
-            return false;
+        } else {
+            let p = *cv.cast::<*const u32>();
+            if !php_runtime::ref_roots::block_is_buffered(p)
+                && (ti as u8 != ty::REFERENCE || php_runtime::PhpRef::block_holds_collectable(p))
+            {
+                return false;
+            }
         }
         true
     }
@@ -26192,7 +26372,10 @@ impl<const T1: u8, const RV: bool> OpBody for PreInc<T1, RV> {
 struct Return<const T1: u8, const OBS: bool>;
 impl<const T1: u8, const OBS: bool> OpBody for Return<T1, OBS> {
     #[inline(always)]
+    #[allow(clippy::cast_ptr_alignment, clippy::cast_possible_truncation)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        const REFCOUNTED: u32 = (php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8;
+        const COLLECTABLE: u32 = (php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8;
         // Zero-call leaf fast path for normal `!OBS` returns: write the return
         // value and tail-call the single shared `tc::<LeaveFast>` (eliminating
         // prologue register spills and 7 duplicate copies of `zend_leave_helper`
@@ -26204,15 +26387,24 @@ impl<const T1: u8, const OBS: bool> OpBody for Return<T1, OBS> {
                 if !ret.is_null() {
                     if T1 == IS_CV {
                         let rv = ex_var(ex, (*opline).op1);
-                        // (An array or object to buffer as a possible
-                        // root: the full handler's.)
-                        if !(*rv).is_undef()
-                            && !(*rv).is_reference()
+                        let ti = *rv
+                            .cast::<u8>()
+                            .add(php_runtime::value::TYPE_OFFSET)
+                            .cast::<u32>();
+                        if ti & REFCOUNTED == 0 {
+                            if php_runtime::hint::expected(ti as u8 != ty::UNDEF) {
+                                // Non-refcounted scalar, interned string, or
+                                // empty array: copy without overwriting `rv`
+                                // (safe for `CODE`/`HAS_SYMBOL_TABLE` too).
+                                zval_copy_value(ret, rv);
+                                return Ok(Flow::Tail(tc::<LeaveFast> as Handler));
+                            }
+                        } else if ti as u8 != ty::REFERENCE
                             && (*ex).call_info()
                                 & (crate::vm_stack::call_info::CODE
                                     | crate::vm_stack::call_info::HAS_SYMBOL_TABLE)
                                 == 0
-                            && !crate::gc::return_needs_root(&*rv)
+                            && (ti & COLLECTABLE == 0 || is_buffered_root(rv, ti))
                         {
                             zval_move(ret, rv);
                             return Ok(Flow::Tail(tc::<LeaveFast> as Handler));
@@ -26220,7 +26412,9 @@ impl<const T1: u8, const OBS: bool> OpBody for Return<T1, OBS> {
                     } else if T1 == IS_TMP_VAR {
                         let rv = ex_var(ex, (*opline).op1);
                         if !(*rv).is_reference() {
-                            zval_move(ret, rv);
+                            // Temporaries are never read on leave; skip the
+                            // dead `IS_UNDEF` write.
+                            zval_copy_value(ret, rv);
                             return Ok(Flow::Tail(tc::<LeaveFast> as Handler));
                         }
                     } else if T1 == IS_CONST {
@@ -26239,8 +26433,17 @@ impl<const T1: u8, const OBS: bool> OpBody for Return<T1, OBS> {
                     }
                 } else if T1 == IS_TMP_VAR {
                     let rv = ex_var(ex, (*opline).op1);
-                    if !(*rv).is_refcounted() {
-                        rv.cast::<u8>().add(8).cast::<u32>().write(0);
+                    let ti = *rv
+                        .cast::<u8>()
+                        .add(php_runtime::value::TYPE_OFFSET)
+                        .cast::<u32>();
+                    if ti & REFCOUNTED == 0 {
+                        return Ok(Flow::Tail(tc::<LeaveFast> as Handler));
+                    }
+                    let count = *rv.cast::<*mut u32>();
+                    let c = *count;
+                    if c > 1 && (ti & COLLECTABLE == 0 || is_buffered_root(rv, ti)) {
+                        *count = c - 1;
                         return Ok(Flow::Tail(tc::<LeaveFast> as Handler));
                     }
                 }
@@ -26261,9 +26464,9 @@ impl<const T1: u8, const OBS: bool> OpBody for ReturnFull<T1, OBS> {
 struct LeaveFast;
 impl OpBody for LeaveFast {
     #[inline(always)]
-    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, _opline: *const ZendOp) -> Body {
-        // SAFETY: the returning frame.
-        Ok(unsafe { zend_leave_helper(vm, ex) })
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the returning frame and its returning op.
+        Ok(unsafe { zend_leave_helper(vm, ex, opline) })
     }
 }
 /// Whether a CV slot `slot` with `type_info` `ti` can be overwritten on a
@@ -34536,6 +34739,717 @@ fn inline_candidate_for(
     })
 }
 
+/// Strict scalar types that are never refcounted (`int`, `float`, `bool`,
+/// `null`, `true`, `false`).
+const STRICT_SCALAR_TYPE_MASK: u32 = crate::types::mask::NULL
+    | crate::types::mask::FALSE
+    | crate::types::mask::TRUE
+    | crate::types::mask::LONG
+    | crate::types::mask::DOUBLE;
+
+/// Whether `ty` accepts only non-refcounted scalar values (`null|bool|int|float`).
+fn is_strictly_scalar_type(ty: &crate::types::TypeDecl) -> bool {
+    ty.mask != 0
+        && (ty.mask & !STRICT_SCALAR_TYPE_MASK) == 0
+        && ty.classes.is_empty()
+        && ty.intersections.is_empty()
+        && !ty.pure_intersection
+        && ty.members.is_empty()
+}
+
+/// 256-bit set used by [`compute_return_live_rc_cv_end`].
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct CvSet([u64; 4]);
+
+impl CvSet {
+    #[inline]
+    fn get(self, idx: usize) -> bool {
+        (self.0[idx >> 6] & (1u64 << (idx & 63))) != 0
+    }
+
+    #[inline]
+    fn set(&mut self, idx: usize) {
+        self.0[idx >> 6] |= 1u64 << (idx & 63);
+    }
+
+    #[inline]
+    fn clear(&mut self, idx: usize) {
+        self.0[idx >> 6] &= !(1u64 << (idx & 63));
+    }
+
+    #[inline]
+    fn union_with(&mut self, other: Self) -> bool {
+        let mut changed = false;
+        for (a, b) in self.0.iter_mut().zip(other.0) {
+            let next = *a | b;
+            if next != *a {
+                *a = next;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    #[inline]
+    fn set_range(&mut self, end: usize) {
+        for i in 0..end {
+            self.set(i);
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn live_end(self, last_var: u32) -> u32 {
+        for word in (0..4).rev() {
+            let w = self.0[word];
+            if w != 0 {
+                let hi = (word as u32) * 64 + (64 - w.leading_zeros());
+                return hi.min(last_var);
+            }
+        }
+        0
+    }
+}
+
+/// Conservative forward CFG analysis setting `opline.op2` on each
+/// `op::RETURN`, `op::RETURN_BY_REF`, and `op::GENERATOR_CREATE` op to the
+/// exclusive upper bound `live_rc_cv_end <= last_var` of compiled variables
+/// that may hold a refcounted value (`IS_TYPE_REFCOUNTED != 0`) at that exit.
+///
+/// Any bit left `0` guarantees the CV strictly holds one of
+/// `{UNDEF, NULL, FALSE, TRUE, LONG, DOUBLE}` (never refcounted, never a
+/// reference, never a string/array/object/resource).
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::too_many_lines,
+    clippy::match_same_arms,
+    clippy::needless_range_loop,
+    clippy::explicit_iter_loop
+)]
+fn compute_return_live_rc_cv_end(
+    ops: &mut [ZendOp],
+    last_var: u32,
+    num_args: u32,
+    params: &[crate::opcode::ParamInfo],
+    try_catch: &[crate::zend_compile::TryCatch],
+) {
+    let n = ops.len();
+    if last_var == 0 || n == 0 {
+        return;
+    }
+    let set_all_conservative = |ops: &mut [ZendOp]| {
+        for o in ops.iter_mut() {
+            if matches!(
+                o.opcode,
+                op::RETURN | op::RETURN_BY_REF | op::GENERATOR_CREATE
+            ) {
+                o.op2 = last_var;
+            }
+        }
+    };
+    if last_var > 256
+        || try_catch.iter().any(|tc| tc.finally_op != 0)
+        || ops
+            .iter()
+            .any(|o| matches!(o.opcode, op::FAST_CALL | op::FAST_RET))
+    {
+        set_all_conservative(ops);
+        return;
+    }
+    let has_return = ops.iter().any(|o| {
+        matches!(
+            o.opcode,
+            op::RETURN | op::RETURN_BY_REF | op::GENERATOR_CREATE
+        )
+    });
+    if !has_return {
+        return;
+    }
+
+    let slot_bytes = size_of::<Value>() as u32;
+    let cv_base = crate::zend_op::ex_num_to_var(0);
+    let tmp_base = crate::zend_op::ex_num_to_var(last_var);
+    let cv_idx = |var: u32| -> Option<usize> {
+        let off = var.checked_sub(cv_base)?;
+        if off % slot_bytes != 0 {
+            return None;
+        }
+        let i = off / slot_bytes;
+        (i < last_var).then_some(i as usize)
+    };
+    let tmp_idx = |var: u32| -> Option<usize> {
+        let off = var.checked_sub(tmp_base)?;
+        if off % slot_bytes != 0 {
+            return None;
+        }
+        let i = (off / slot_bytes) as usize;
+        (i < 256).then_some(i)
+    };
+    let op_bytes = size_of::<ZendOp>() as isize;
+    let rel_target = |at: usize, off: u32| -> Option<usize> {
+        let delta = (off as i32) as isize;
+        if delta % op_bytes != 0 {
+            return None;
+        }
+        let t = (at as isize).checked_add(delta / op_bytes)?;
+        usize::try_from(t).ok().filter(|&x| x < n)
+    };
+
+    // Identify basic block leaders and check if op 0 is a jump target.
+    let mut is_leader = vec![false; n];
+    is_leader[0] = true;
+    let mut op0_targeted = false;
+    let mut mark_target = |t: usize| {
+        is_leader[t] = true;
+        if t == 0 {
+            op0_targeted = true;
+        }
+    };
+    for tc in try_catch {
+        if tc.catch_op != 0 && (tc.catch_op as usize) < n {
+            mark_target(tc.catch_op as usize);
+        }
+    }
+    for (i, o) in ops.iter().enumerate() {
+        let mut ends_block = false;
+        match o.opcode {
+            op::JMP => {
+                if let Some(t) = rel_target(i, o.op1) {
+                    mark_target(t);
+                }
+                ends_block = true;
+            }
+            op::JMPZ
+            | op::JMPNZ
+            | op::JMPZ_EX
+            | op::JMPNZ_EX
+            | op::JMP_SET
+            | op::COALESCE
+            | op::FE_RESET_R
+            | op::FE_RESET_RW
+            | op::JMP_NULL
+            | op::BIND_INIT_STATIC_OR_JMP
+            | op::JMP_FRAMELESS
+            | op::ASSERT_CHECK => {
+                if let Some(t) = rel_target(i, o.op2) {
+                    mark_target(t);
+                }
+                ends_block = true;
+            }
+            op::CATCH => {
+                if o.extended_value & 1 == 0 {
+                    if let Some(t) = rel_target(i, o.op2) {
+                        mark_target(t);
+                    }
+                }
+                ends_block = true;
+            }
+            op::FE_FETCH_R | op::FE_FETCH_RW => {
+                if let Some(t) = rel_target(i, o.extended_value) {
+                    mark_target(t);
+                }
+                ends_block = true;
+            }
+            op::SWITCH_LONG | op::SWITCH_STRING | op::MATCH => {
+                if let Some(t) = rel_target(i, o.extended_value) {
+                    mark_target(t);
+                }
+                if o.op2_type == IS_CONST {
+                    // SAFETY: `o` is a post-`pass_two` op in `ops`, with its
+                    // literals table immediately after `ops`.
+                    let lit = unsafe { &*rt_constant(&raw const ops[i], o.op2) };
+                    if let Some(table) = lit.as_array() {
+                        for (_, v) in table.iter() {
+                            if let Some(off) = v.as_int().and_then(|x| i32::try_from(x).ok()) {
+                                if let Some(t) = rel_target(i, off as u32) {
+                                    mark_target(t);
+                                }
+                            }
+                        }
+                    }
+                }
+                ends_block = true;
+            }
+            op::RETURN | op::RETURN_BY_REF | op::GENERATOR_RETURN | op::THROW => {
+                ends_block = true;
+            }
+            _ => {}
+        }
+        if ends_block && i + 1 < n {
+            mark_target(i + 1);
+        }
+    }
+
+    let mut op_to_block = vec![0usize; n];
+    let mut blocks: Vec<(usize, usize)> = Vec::with_capacity(16);
+    let mut cur_start = 0usize;
+    for i in 0..n {
+        if i > 0 && is_leader[i] {
+            blocks.push((cur_start, i));
+            cur_start = i;
+        }
+        op_to_block[i] = blocks.len();
+    }
+    blocks.push((cur_start, n));
+    let nb = blocks.len();
+
+    // Transfer function for one op: updates `maybe_rc` (CVs that may be
+    // non-strict-scalar) and `tmp_scalar` (intra-block TMP_VARs proven to be
+    // strict scalar `{UNDEF, NULL, FALSE, TRUE, LONG, DOUBLE}`).
+    let step_op = |i: usize,
+                   o: &ZendOp,
+                   in_prologue_block: bool,
+                   maybe_rc: &mut CvSet,
+                   tmp_scalar: &mut CvSet| {
+        const OP_MASK: u8 = IS_CONST | IS_TMP_VAR | IS_VAR | IS_CV;
+        let is_operand_scalar = |ty: u8, val: u32, maybe_rc: CvSet, tmp_scalar: CvSet| -> bool {
+            match ty {
+                IS_CONST => {
+                    // SAFETY: `o` is a post-`pass_two` op in `ops`.
+                    let lit = unsafe { &*rt_constant(o, val) };
+                    lit.ty() <= ty::DOUBLE
+                }
+                IS_CV => cv_idx(val).is_some_and(|k| !maybe_rc.get(k)),
+                IS_TMP_VAR => tmp_idx(val).is_some_and(|k| tmp_scalar.get(k)),
+                _ => false,
+            }
+        };
+
+        let op1_scalar = is_operand_scalar(o.op1_type, o.op1, *maybe_rc, *tmp_scalar);
+        let op2_scalar = is_operand_scalar(o.op2_type, o.op2, *maybe_rc, *tmp_scalar);
+        let res_ty = o.result_type & OP_MASK;
+
+        // 1. Check whether `op1` (when `IS_CV`) could be mutated into a
+        //    non-strict-scalar or reference. Whitelist read-only and known
+        //    scalar-preserving mutators; everything else marks `op1`.
+        if o.op1_type == IS_CV {
+            if let Some(k) = cv_idx(o.op1) {
+                match o.opcode {
+                    // Strictly read-only on `op1`.
+                    op::NOP
+                    | op::JMPZ
+                    | op::JMPNZ
+                    | op::JMPZ_EX
+                    | op::JMPNZ_EX
+                    | op::JMP_SET
+                    | op::COALESCE
+                    | op::JMP_NULL
+                    | op::ASSERT_CHECK
+                    | op::ECHO
+                    | op::THROW
+                    | op::FREE
+                    | op::RETURN
+                    | op::GENERATOR_RETURN
+                    | op::ADD
+                    | op::SUB
+                    | op::MUL
+                    | op::DIV
+                    | op::MOD
+                    | op::POW
+                    | op::SL
+                    | op::SR
+                    | op::BW_OR
+                    | op::BW_AND
+                    | op::BW_XOR
+                    | op::BW_NOT
+                    | op::CONCAT
+                    | op::FAST_CONCAT
+                    | op::BOOL
+                    | op::BOOL_NOT
+                    | op::BOOL_XOR
+                    | op::CAST
+                    | op::IS_EQUAL
+                    | op::IS_NOT_EQUAL
+                    | op::IS_IDENTICAL
+                    | op::IS_NOT_IDENTICAL
+                    | op::IS_SMALLER
+                    | op::IS_SMALLER_OR_EQUAL
+                    | op::SPACESHIP
+                    | op::CASE
+                    | op::CASE_STRICT
+                    | op::SWITCH_LONG
+                    | op::SWITCH_STRING
+                    | op::MATCH
+                    | op::STRLEN
+                    | op::COUNT
+                    | op::TYPE_CHECK
+                    | op::ISSET_ISEMPTY_CV
+                    | op::IN_ARRAY
+                    | op::INSTANCEOF
+                    | op::CHECK_VAR
+                    | op::SEND_VAL
+                    | op::SEND_VAL_EX
+                    | op::SEND_VAR
+                    | op::SEND_VAR_NO_REF
+                    | op::SEND_VAR_NO_REF_EX
+                    | op::FRAMELESS_ICALL_0
+                    | op::FRAMELESS_ICALL_1
+                    | op::FRAMELESS_ICALL_2
+                    | op::FRAMELESS_ICALL_3
+                    | op::FETCH_DIM_R
+                    | op::FETCH_DIM_IS
+                    | op::FETCH_OBJ_R
+                    | op::FETCH_OBJ_IS
+                    | op::ISSET_ISEMPTY_DIM_OBJ
+                    | op::ISSET_ISEMPTY_PROP_OBJ
+                    | op::INIT_METHOD_CALL
+                    | op::INIT_DYNAMIC_CALL
+                    | op::QM_ASSIGN
+                    | op::ROPE_INIT
+                    | op::ROPE_ADD
+                    | op::ROPE_END
+                    | op::FE_RESET_R
+                    | op::UNSET_CV => {}
+                    op::ASSIGN => {
+                        if !op2_scalar {
+                            maybe_rc.set(k);
+                        }
+                    }
+                    op::ASSIGN_OP => {
+                        let numeric_op = matches!(
+                            o.extended_value as u8,
+                            op::ADD
+                                | op::SUB
+                                | op::MUL
+                                | op::DIV
+                                | op::MOD
+                                | op::POW
+                                | op::SL
+                                | op::SR
+                                | op::BW_OR
+                                | op::BW_AND
+                                | op::BW_XOR
+                        );
+                        if !(numeric_op && !maybe_rc.get(k) && op2_scalar) {
+                            maybe_rc.set(k);
+                        }
+                    }
+                    op::PRE_INC | op::PRE_DEC | op::POST_INC | op::POST_DEC => {
+                        // Safe iff `k` is already strictly scalar (`maybe_rc[k] == 0`).
+                    }
+                    _ => {
+                        maybe_rc.set(k);
+                    }
+                }
+            }
+        }
+
+        // 2. Check whether `op2` (when `IS_CV`) could be mutated (e.g.
+        //    `ASSIGN_REF`, `BIND_LEXICAL`, `FE_FETCH_*`). Strict read-only whitelist.
+        if o.op2_type == IS_CV {
+            if let Some(k) = cv_idx(o.op2) {
+                let ro_op2 = matches!(
+                    o.opcode,
+                    op::ASSIGN
+                        | op::ASSIGN_OP
+                        | op::ADD
+                        | op::SUB
+                        | op::MUL
+                        | op::DIV
+                        | op::MOD
+                        | op::POW
+                        | op::SL
+                        | op::SR
+                        | op::BW_OR
+                        | op::BW_AND
+                        | op::BW_XOR
+                        | op::CONCAT
+                        | op::FAST_CONCAT
+                        | op::BOOL_XOR
+                        | op::IS_EQUAL
+                        | op::IS_NOT_EQUAL
+                        | op::IS_IDENTICAL
+                        | op::IS_NOT_IDENTICAL
+                        | op::IS_SMALLER
+                        | op::IS_SMALLER_OR_EQUAL
+                        | op::SPACESHIP
+                        | op::CASE
+                        | op::CASE_STRICT
+                        | op::IN_ARRAY
+                        | op::FETCH_DIM_R
+                        | op::FETCH_DIM_IS
+                        | op::FETCH_OBJ_R
+                        | op::FETCH_OBJ_IS
+                        | op::ISSET_ISEMPTY_DIM_OBJ
+                        | op::ISSET_ISEMPTY_PROP_OBJ
+                        | op::INIT_METHOD_CALL
+                        | op::ROPE_INIT
+                        | op::ROPE_ADD
+                        | op::ROPE_END
+                        | op::FRAMELESS_ICALL_2
+                        | op::FRAMELESS_ICALL_3
+                );
+                if !ro_op2 {
+                    maybe_rc.set(k);
+                }
+            }
+        }
+
+        // 3. Compute whether `result` is proven strict scalar, and update
+        //    `maybe_rc` (if `IS_CV`) or `tmp_scalar` (if `IS_TMP_VAR`).
+        let result_scalar = match o.opcode {
+            op::BOOL
+            | op::BOOL_NOT
+            | op::BOOL_XOR
+            | op::IS_EQUAL
+            | op::IS_NOT_EQUAL
+            | op::IS_IDENTICAL
+            | op::IS_NOT_IDENTICAL
+            | op::IS_SMALLER
+            | op::IS_SMALLER_OR_EQUAL
+            | op::SPACESHIP
+            | op::CASE
+            | op::CASE_STRICT
+            | op::STRLEN
+            | op::COUNT
+            | op::TYPE_CHECK
+            | op::ISSET_ISEMPTY_CV
+            | op::ISSET_ISEMPTY_VAR
+            | op::ISSET_ISEMPTY_DIM_OBJ
+            | op::ISSET_ISEMPTY_PROP_OBJ
+            | op::ISSET_ISEMPTY_STATIC_PROP
+            | op::DEFINED
+            | op::IN_ARRAY
+            | op::INSTANCEOF
+            | op::FUNC_NUM_ARGS => true,
+            op::CAST => matches!(o.extended_value, 4 | 5),
+            op::ADD
+            | op::SUB
+            | op::MUL
+            | op::DIV
+            | op::MOD
+            | op::POW
+            | op::SL
+            | op::SR
+            | op::BW_OR
+            | op::BW_AND
+            | op::BW_XOR => op1_scalar && op2_scalar,
+            op::BW_NOT
+            | op::QM_ASSIGN
+            | op::PRE_INC
+            | op::PRE_DEC
+            | op::POST_INC
+            | op::POST_DEC => op1_scalar,
+            op::ASSIGN => op1_scalar && op2_scalar,
+            op::ASSIGN_OP => {
+                matches!(
+                    o.extended_value as u8,
+                    op::ADD
+                        | op::SUB
+                        | op::MUL
+                        | op::DIV
+                        | op::MOD
+                        | op::POW
+                        | op::SL
+                        | op::SR
+                        | op::BW_OR
+                        | op::BW_AND
+                        | op::BW_XOR
+                ) && op1_scalar
+                    && op2_scalar
+            }
+            _ => false,
+        };
+
+        if res_ty == IS_CV {
+            if let Some(k) = cv_idx(o.result) {
+                if matches!(o.opcode, op::RECV | op::RECV_INIT) {
+                    let scalar_param = in_prologue_block
+                        && !op0_targeted
+                        && o.op1 >= 1
+                        && (k as u32) < num_args
+                        && params.get(o.op1 as usize - 1).is_some_and(|p| {
+                            !p.by_ref
+                                && !p.variadic
+                                && p.ty.as_ref().is_some_and(is_strictly_scalar_type)
+                        });
+                    if scalar_param {
+                        maybe_rc.clear(k);
+                    } else {
+                        maybe_rc.set(k);
+                    }
+                } else if !result_scalar {
+                    maybe_rc.set(k);
+                }
+            }
+        } else if res_ty == IS_TMP_VAR {
+            if let Some(k) = tmp_idx(o.result) {
+                if result_scalar {
+                    tmp_scalar.set(k);
+                } else {
+                    tmp_scalar.clear(k);
+                }
+            }
+        }
+        let _ = i;
+    };
+
+    // Entry state: caller-supplied parameters `0..num_args` start conservatively
+    // marked; uninitialized locals `num_args..last_var` start `UNDEF` (strict scalar).
+    let mut entry = CvSet::default();
+    entry.set_range((num_args.min(last_var)) as usize);
+
+    let mut in_state: Vec<Option<CvSet>> = vec![None; nb];
+    in_state[0] = Some(entry);
+    let mut worklist: Vec<usize> = Vec::with_capacity(nb);
+    let mut in_worklist = vec![false; nb];
+    worklist.push(0);
+    in_worklist[0] = true;
+
+    let propagate = |target_op: usize,
+                     state: CvSet,
+                     in_state: &mut [Option<CvSet>],
+                     worklist: &mut Vec<usize>,
+                     in_worklist: &mut [bool]| {
+        let tb = op_to_block[target_op];
+        let changed = match &mut in_state[tb] {
+            None => {
+                in_state[tb] = Some(state);
+                true
+            }
+            Some(existing) => existing.union_with(state),
+        };
+        if changed && !in_worklist[tb] {
+            in_worklist[tb] = true;
+            worklist.push(tb);
+        }
+    };
+
+    while let Some(b) = worklist.pop() {
+        in_worklist[b] = false;
+        let Some(mut state) = in_state[b] else {
+            continue;
+        };
+        let mut tmp_scalar = CvSet::default();
+        let (start, end) = blocks[b];
+        for i in start..end {
+            step_op(i, &ops[i], b == 0, &mut state, &mut tmp_scalar);
+        }
+
+        // Any op in `[start, end)` inside a `try` region may throw to its `catch_op`.
+        for tc in try_catch {
+            if tc.catch_op != 0
+                && (tc.catch_op as usize) < n
+                && start < tc.catch_op as usize
+                && end > tc.try_op as usize
+            {
+                propagate(
+                    tc.catch_op as usize,
+                    state,
+                    &mut in_state,
+                    &mut worklist,
+                    &mut in_worklist,
+                );
+            }
+        }
+
+        let last_i = end - 1;
+        let last = &ops[last_i];
+        let mut falls_through = true;
+        match last.opcode {
+            op::JMP => {
+                if let Some(t) = rel_target(last_i, last.op1) {
+                    propagate(t, state, &mut in_state, &mut worklist, &mut in_worklist);
+                }
+                falls_through = false;
+            }
+            op::JMPZ
+            | op::JMPNZ
+            | op::JMPZ_EX
+            | op::JMPNZ_EX
+            | op::JMP_SET
+            | op::COALESCE
+            | op::FE_RESET_R
+            | op::FE_RESET_RW
+            | op::JMP_NULL
+            | op::BIND_INIT_STATIC_OR_JMP
+            | op::JMP_FRAMELESS
+            | op::ASSERT_CHECK => {
+                if let Some(t) = rel_target(last_i, last.op2) {
+                    propagate(t, state, &mut in_state, &mut worklist, &mut in_worklist);
+                }
+            }
+            op::CATCH => {
+                if last.extended_value & 1 == 0 {
+                    if let Some(t) = rel_target(last_i, last.op2) {
+                        propagate(t, state, &mut in_state, &mut worklist, &mut in_worklist);
+                    }
+                }
+            }
+            op::FE_FETCH_R | op::FE_FETCH_RW => {
+                if let Some(t) = rel_target(last_i, last.extended_value) {
+                    propagate(t, state, &mut in_state, &mut worklist, &mut in_worklist);
+                }
+            }
+            op::SWITCH_LONG | op::SWITCH_STRING | op::MATCH => {
+                if let Some(t) = rel_target(last_i, last.extended_value) {
+                    propagate(t, state, &mut in_state, &mut worklist, &mut in_worklist);
+                }
+                if last.op2_type == IS_CONST {
+                    // SAFETY: `last` is a post-`pass_two` op in `ops`.
+                    let lit = unsafe { &*rt_constant(&raw const ops[last_i], last.op2) };
+                    if let Some(table) = lit.as_array() {
+                        for (_, v) in table.iter() {
+                            if let Some(off) = v.as_int().and_then(|x| i32::try_from(x).ok()) {
+                                if let Some(t) = rel_target(last_i, off as u32) {
+                                    propagate(
+                                        t,
+                                        state,
+                                        &mut in_state,
+                                        &mut worklist,
+                                        &mut in_worklist,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                falls_through = false;
+            }
+            op::RETURN | op::RETURN_BY_REF | op::GENERATOR_RETURN | op::THROW => {
+                falls_through = false;
+            }
+            _ => {}
+        }
+        if falls_through && end < n {
+            propagate(end, state, &mut in_state, &mut worklist, &mut in_worklist);
+        }
+    }
+
+    // Populate `opline.op2` at each reachable return op; unreachable returns
+    // stay at `last_var`.
+    let mut updates: Vec<(usize, u32)> = Vec::new();
+    for (b, &(start, end)) in blocks.iter().enumerate() {
+        let Some(mut state) = in_state[b] else {
+            for (i, o) in ops[start..end].iter().enumerate() {
+                if matches!(
+                    o.opcode,
+                    op::RETURN | op::RETURN_BY_REF | op::GENERATOR_CREATE
+                ) {
+                    updates.push((start + i, last_var));
+                }
+            }
+            continue;
+        };
+        let mut tmp_scalar = CvSet::default();
+        for i in start..end {
+            let o = &ops[i];
+            step_op(i, o, b == 0, &mut state, &mut tmp_scalar);
+            if matches!(
+                o.opcode,
+                op::RETURN | op::RETURN_BY_REF | op::GENERATOR_CREATE
+            ) {
+                updates.push((i, state.live_end(last_var)));
+            }
+        }
+    }
+    for (i, bound) in updates {
+        ops[i].op2 = bound;
+    }
+}
+
 /// An op array of C's ops from its compilation: `pass_two`, each op's
 /// handler, a cleared run-time cache; the functions it declared built the
 /// same way into `functions`. `None` when an op has no handler yet.
@@ -34613,6 +35527,7 @@ fn build_op_array_with_decls(
         return None;
     }
     const_expr_handlers(ops, &c.const_expr_ranges);
+    compute_return_live_rc_cv_end(ops, last_var, c.num_args, &[], &c.try_catch);
     #[cfg(debug_assertions)]
     verify_operands(ops, last_var, c.t, filename, &c.function_name);
     let live_range = crate::zend_opcode::calc_live_ranges(ops, last_var, c.t);
@@ -36095,6 +37010,66 @@ mod tests {
             1,
         );
         assert_eq!(r.as_float(), Some(9.223_372_036_854_775_808e18));
+    }
+
+    #[test]
+    fn live_rc_cv_end_skips_scalar_params_and_early_return_locals() {
+        let compile_func = |src: &str, name: &str| -> Vec<u32> {
+            let mut vm = Vm::new(&crate::VmOptions::default(), Box::new(std::io::sink()));
+            vm.run_script(src.as_bytes(), "t.php");
+            let lc = ZStr::from(name);
+            let Some(crate::func::Func::User(u)) = vm.functions.get(&lc) else {
+                panic!("function {name} declared");
+            };
+            let oa = u.zend_op_array().expect("has zend op array");
+            oa.block
+                .ops()
+                .iter()
+                .filter(|o| matches!(o.opcode, op::RETURN | op::RETURN_BY_REF))
+                .map(|o| o.op2)
+                .collect()
+        };
+
+        // Pure scalar-typed params and scalar local: reachable return has
+        // op2 == 0 (trailing unreachable implicit `RETURN null` stays at
+        // `last_var == 3`).
+        let ops = compile_func(
+            "<?php function f(int $a, float $b): float { $c = $a + $b; return $c + 1; }",
+            "f",
+        );
+        assert_eq!(
+            ops.first().copied(),
+            Some(0),
+            "reachable return in pure scalar function should have op2 == 0, got {ops:?}"
+        );
+
+        // Early return before refcounted locals are assigned: early return has
+        // op2 == 0, late return covers all CVs.
+        let ops = compile_func(
+            "<?php function g(int $x) { if ($x < 0) return 0; $a = [$x]; $b = [$a]; return $b; }",
+            "g",
+        );
+        assert!(
+            ops.contains(&0) && ops.iter().any(|&b| b >= 3),
+            "early return should narrow op2 to 0 while late return covers locals, got {ops:?}"
+        );
+
+        // By-ref param stays conservative (`op2 >= 1`).
+        let ops = compile_func("<?php function h(int &$a): int { return $a; }", "h");
+        assert!(
+            ops.iter().all(|&b| b >= 1),
+            "by-ref param must remain in live_rc_cv_end, got {ops:?}"
+        );
+
+        // `try/finally` stays conservative (`op2 == last_var`).
+        let ops = compile_func(
+            "<?php function fin(int $a): int { $b = $a + 1; try { return $b; } finally { $b = 2; } }",
+            "fin",
+        );
+        assert!(
+            ops.iter().all(|&b| b >= 2),
+            "try/finally must stay conservative, got {ops:?}"
+        );
     }
 }
 

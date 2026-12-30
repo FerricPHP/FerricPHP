@@ -126,8 +126,18 @@ pub(crate) fn startup(vm: &mut Vm) {
 /// runtime are restored (running their handlers, as `zend_ini_deactivate`).
 pub(crate) fn request_shutdown(vm: &mut Vm) {
     urlscan::request_shutdown();
+    let modified = MODIFIED.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.is_empty() {
+            Vec::new()
+        } else {
+            std::mem::take(&mut *m)
+        }
+    });
+    if modified.is_empty() {
+        return;
+    }
     let startup = STARTUP.with(|s| s.borrow().clone());
-    let modified = MODIFIED.with(|m| std::mem::take(&mut *m.borrow_mut()));
     for (name, orig) in startup {
         if modified.iter().any(|m| m == name) {
             let _ = on_modify(vm, name, &orig);

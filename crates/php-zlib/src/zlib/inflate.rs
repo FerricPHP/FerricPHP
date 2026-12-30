@@ -825,7 +825,7 @@ impl State {
                     }
                     Mode::Len_ => self.mode = Mode::Len,
                     Mode::Len => {
-                        if have >= 6 && left >= 258 {
+                        if have >= 8 && left >= 258 && bits <= 32 {
                             self.inflate_fast(
                                 input,
                                 &mut next,
@@ -1065,7 +1065,7 @@ impl State {
         ret
     }
 
-    /// `inflate_fast()`: decodes while at least 6 bytes of input and 258
+    /// `inflate_fast()`: decodes while at least 8 bytes of input and 258
     /// of output are left.
     #[allow(
         clippy::too_many_arguments,
@@ -1085,7 +1085,9 @@ impl State {
         start: u32,
     ) {
         let mut inp = *next;
-        let last = inp + (*have as usize - 5);
+        let input_end = inp + *have as usize;
+        let input = &input[..input_end];
+        let last = input_end - 7;
         let mut out = *put;
         // The start of this inflate() call's output.
         let beg = out - (start - *left) as usize;
@@ -1093,8 +1095,8 @@ impl State {
         let wsize = self.wsize as usize;
         let whave = self.whave as usize;
         let wnext = self.wnext as usize;
-        let mut hold = *hold_io;
         let mut bits = *bits_io;
+        let mut hold = *hold_io & ((1u64 << bits) - 1);
         let lcode_t = self.lencode;
         let dcode_t = self.distcode;
         let lmask = (1u64 << self.lenbits) - 1;
@@ -1113,18 +1115,18 @@ impl State {
             };
             (lcode, dcode, &self.window[..])
         };
+        // Pre-sliced root tables allow LLVM to elide per-symbol bounds checks
+        // on `(hold & lmask)` / `(hold & dmask)` while keeping the full
+        // `lcode` / `dcode` slices for secondary subtable links.
+        let lroot = &lcode[..(1usize << self.lenbits)];
+        let droot = &dcode[..(1usize << self.distbits)];
         let mut new_mode = None;
         let mut msg = None;
         'outer: loop {
             if bits < 15 {
-                hold += u64::from(input[inp]) << bits;
-                inp += 1;
-                bits += 8;
-                hold += u64::from(input[inp]) << bits;
-                inp += 1;
-                bits += 8;
+                refill64(input, &mut inp, &mut hold, &mut bits);
             }
-            let mut here = lcode[(hold & lmask) as usize];
+            let mut here = lroot[(hold & lmask) as usize];
             loop {
                 // dolen:
                 let op = u32::from(here.bits);
@@ -1135,27 +1137,18 @@ impl State {
                     output[out] = here.val as u8;
                     out += 1;
                 } else if op & 16 != 0 {
-                    let mut len = u32::from(here.val);
-                    let op = op & 15;
-                    if op != 0 {
-                        if bits < op {
-                            hold += u64::from(input[inp]) << bits;
-                            inp += 1;
-                            bits += 8;
-                        }
-                        len += (hold as u32) & ((1u32 << op) - 1);
-                        hold >>= op;
-                        bits -= op;
+                    // A match consumes at most 5 (len extra) + 15 (dist code)
+                    // + 13 (dist extra) = 33 bits. If top refill ran, bits is
+                    // >= 56 - 15 = 41 >= 33, so `inp < last` still holds when
+                    // this branch triggers.
+                    if bits < 33 {
+                        refill64(input, &mut inp, &mut hold, &mut bits);
                     }
-                    if bits < 15 {
-                        hold += u64::from(input[inp]) << bits;
-                        inp += 1;
-                        bits += 8;
-                        hold += u64::from(input[inp]) << bits;
-                        inp += 1;
-                        bits += 8;
-                    }
-                    let mut dhere = dcode[(hold & dmask) as usize];
+                    let extra = op & 15;
+                    let len = u32::from(here.val) + ((hold as u32) & ((1u32 << extra) - 1));
+                    hold >>= extra;
+                    bits -= extra;
+                    let mut dhere = droot[(hold & dmask) as usize];
                     loop {
                         // dodist:
                         let op = u32::from(dhere.bits);
@@ -1163,21 +1156,11 @@ impl State {
                         bits -= op;
                         let op = u32::from(dhere.op);
                         if op & 16 != 0 {
-                            let mut dist = u32::from(dhere.val);
-                            let op = op & 15;
-                            if bits < op {
-                                hold += u64::from(input[inp]) << bits;
-                                inp += 1;
-                                bits += 8;
-                                if bits < op {
-                                    hold += u64::from(input[inp]) << bits;
-                                    inp += 1;
-                                    bits += 8;
-                                }
-                            }
-                            dist += (hold as u32) & ((1u32 << op) - 1);
-                            hold >>= op;
-                            bits -= op;
+                            let extra = op & 15;
+                            let dist =
+                                u32::from(dhere.val) + ((hold as u32) & ((1u32 << extra) - 1));
+                            hold >>= extra;
+                            bits -= extra;
                             let dist = dist as usize;
                             let mut len = len as usize;
                             let op = out - beg; // max distance in output
@@ -1197,7 +1180,7 @@ impl State {
                                             .copy_from_slice(&window[from..from + op]);
                                         out += op;
                                         from = out - dist;
-                                        copy_overlap(output, &mut out, from, len);
+                                        copy_overlap_cold(output, &mut out, from, len);
                                         len = 0;
                                     }
                                 } else if wnext < op {
@@ -1216,7 +1199,7 @@ impl State {
                                                 .copy_from_slice(&window[from..from + op]);
                                             out += op;
                                             from = out - dist;
-                                            copy_overlap(output, &mut out, from, len);
+                                            copy_overlap_cold(output, &mut out, from, len);
                                             len = 0;
                                         }
                                     }
@@ -1228,7 +1211,7 @@ impl State {
                                             .copy_from_slice(&window[from..from + op]);
                                         out += op;
                                         from = out - dist;
-                                        copy_overlap(output, &mut out, from, len);
+                                        copy_overlap_cold(output, &mut out, from, len);
                                         len = 0;
                                     }
                                 }
@@ -1276,9 +1259,9 @@ impl State {
         if msg.is_some() {
             self.msg = msg;
         }
-        let len = bits >> 3;
-        inp -= len as usize;
-        bits -= len << 3;
+        let back = (bits >> 3).min((inp - *next) as u32);
+        inp -= back as usize;
+        bits -= back << 3;
         hold &= (1u64 << bits) - 1;
         *have -= (inp - *next) as u32;
         *next = inp;
@@ -1289,16 +1272,122 @@ impl State {
     }
 }
 
-/// Copies `len` bytes from `from` to `*out` in `output`, byte by byte
-/// where they overlap (a match that repeats its own output).
+/// Branchless 64-bit bit-buffer refill (Fabian Giesen Variant 4): loads 8
+/// bytes at `input[*inp..*inp + 8]`, ORs them above `*bits`, advances `*inp`
+/// by `(63 - *bits) >> 3` complete bytes, and raises `*bits` into `56..=63`.
+#[inline]
+fn refill64(input: &[u8], inp: &mut usize, hold: &mut u64, bits: &mut u32) {
+    if let Some(chunk) = input.get(*inp..*inp + 8) {
+        let w = u64::from_le_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+        *hold |= w << *bits;
+        *inp += ((63 - *bits) >> 3) as usize;
+        *bits |= 0x38;
+    }
+}
+
+/// Out-of-line overlapping copy (`distance < len`), kept out of `inflate_fast`
+/// to preserve register allocation and L1i density on the common
+/// non-overlapping match path.
+#[cold]
+#[inline(never)]
+fn copy_overlap_slow(output: &mut [u8], dst: usize, distance: usize, len: usize) {
+    if distance == 1 {
+        let b = output[dst - 1];
+        output[dst..dst + len].fill(b);
+        return;
+    }
+    let from = dst - distance;
+    let win = &mut output[from..dst + len];
+    if len <= 16 {
+        for i in 0..len {
+            win[distance + i] = win[i];
+        }
+    } else {
+        let mut copied = 0usize;
+        while copied < len {
+            let step = distance + copied;
+            let n = step.min(len - copied);
+            let (src, dst_tail) = win.split_at_mut(step);
+            dst_tail[..n].copy_from_slice(&src[..n]);
+            copied += n;
+        }
+    }
+}
+
+/// Non-inlined wrapper for cold window-wrap call sites in `inflate_fast`.
+#[cold]
+#[inline(never)]
+fn copy_overlap_cold(output: &mut [u8], out: &mut usize, from: usize, len: usize) {
+    copy_overlap(output, out, from, len);
+}
+
+/// Copies `len` bytes from `from` to `*out` in `output`, fast-pathing short
+/// non-overlapping matches inline and delegating overlapping matches to
+/// [`copy_overlap_slow`].
 #[inline]
 fn copy_overlap(output: &mut [u8], out: &mut usize, from: usize, len: usize) {
-    if *out - from >= len {
-        output.copy_within(from..from + len, *out);
-    } else {
+    let dst = *out;
+    let distance = dst - from;
+    if distance >= len {
+        let (head, tail) = output.split_at_mut(dst);
+        let src = &head[from..from + len];
+        let dst_slice = &mut tail[..len];
+        if len <= 8 {
+            if len >= 4 {
+                dst_slice[..4].copy_from_slice(&src[..4]);
+                dst_slice[len - 4..].copy_from_slice(&src[len - 4..]);
+            } else if len == 3 {
+                dst_slice[0] = src[0];
+                dst_slice[1] = src[1];
+                dst_slice[2] = src[2];
+            } else {
+                dst_slice.copy_from_slice(src);
+            }
+        } else if len <= 16 {
+            dst_slice[..8].copy_from_slice(&src[..8]);
+            dst_slice[len - 8..].copy_from_slice(&src[len - 8..]);
+        } else {
+            dst_slice.copy_from_slice(src);
+        }
+    } else if len != 0 {
+        copy_overlap_slow(output, dst, distance, len);
+    }
+    *out = dst + len;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_overlap;
+
+    fn copy_overlap_ref(output: &mut [u8], out: &mut usize, from: usize, len: usize) {
         for i in 0..len {
             output[*out + i] = output[from + i];
         }
+        *out += len;
     }
-    *out += len;
+
+    #[test]
+    fn copy_overlap_matches_reference() {
+        let seed: Vec<u8> = (0..64u8)
+            .map(|i| i.wrapping_mul(37).wrapping_add(11))
+            .collect();
+        for dist in [1usize, 2, 3, 4, 5, 7, 8, 12, 16, 17, 32] {
+            for len in [0usize, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 64, 258] {
+                let start = 32;
+                let total = start + len + 4;
+                let mut got = vec![0xaa; total];
+                let mut expected = vec![0xaa; total];
+                got[..start].copy_from_slice(&seed[..start]);
+                expected[..start].copy_from_slice(&seed[..start]);
+                let mut out_got = start;
+                let mut out_exp = start;
+                copy_overlap(&mut got, &mut out_got, start - dist, len);
+                copy_overlap_ref(&mut expected, &mut out_exp, start - dist, len);
+                assert_eq!(out_got, out_exp, "dist={dist} len={len}");
+                assert_eq!(got, expected, "dist={dist} len={len}");
+            }
+        }
+    }
 }

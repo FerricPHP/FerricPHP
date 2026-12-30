@@ -564,9 +564,7 @@ impl PhpThread {
                     // What a large request took goes back; the blocks an
                     // ordinary one freed stay for the next.
                     php_memlimit::collect_at_request_end();
-                    // The reset discards every user declaration, the
-                    // preloaded ones too (php-src keeps them persistent).
-                    crate::sapi::install_preload(&mut used);
+                    // Preloaded declarations stay installed across `request_reset()`.
                     vm = crate::sapi::PreparedVm {
                         vm: used,
                         slot: slot.clone(),

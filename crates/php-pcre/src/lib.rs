@@ -48,6 +48,7 @@ mod ctype;
 mod engine;
 mod error;
 mod exec;
+mod fast;
 mod matching;
 mod regex;
 mod replace;
@@ -58,8 +59,9 @@ mod value;
 pub use cache::{pattern_hash, MatchConfig, Pcre, RegexCache, PCRE_CACHE_SIZE};
 pub use error::{CompileError, PregError};
 pub use matching::{
-    flat_span, match_all, match_all_flat, match_all_spans, match_first, match_first_at, match_one,
-    match_one_spans, FirstMatch, MatchFailure, MatchOutcome, MatchRef, MatchSpans,
+    flat_span, match_all, match_all_count, match_all_flat, match_all_flat_at, match_all_spans,
+    match_first, match_first_at, match_one, match_one_spans, FirstMatch, MatchFailure,
+    MatchOutcome, MatchRef, MatchSpans,
 };
 pub use regex::{parse_pattern, ParsedPattern, Regex};
 pub use replace::{
@@ -68,8 +70,8 @@ pub use replace::{
     Replacement, ReplacementPiece, Replacements,
 };
 pub use split::{
-    grep, grep_one, quote, quote_if_needed, quote_into, quote_single_pass, quoted_len, split,
-    split_spans, split_with_tail, BufferTooSmall, UNSET_SPAN,
+    grep, grep_batch, grep_one, quote, quote_if_needed, quote_into, quote_single_pass, quoted_len,
+    split, split_spans, split_with_tail, BufferTooSmall, GrepMatcher, UNSET_SPAN,
 };
 pub use value::{Key, MatchArray, Value};
 

@@ -173,12 +173,21 @@ pub(crate) struct ObserverState {
 impl ObserverState {
     /// The state for the next request: the same hooks, nothing observed yet.
     pub(crate) fn renew(&mut self) {
-        self.release_table();
-        *self = Self {
-            enabled: self.enabled,
-            hooks: self.hooks,
-            ..Self::default()
-        };
+        self.in_hook = false;
+        self.keep_builtin_frame = false;
+        self.quiet_builtin = false;
+        self.quiet_link = false;
+        if !self.initialized.is_empty() {
+            if self.initialized.capacity() > 512 {
+                self.release_table();
+            } else {
+                self.initialized.clear();
+            }
+        }
+        self.open.clear();
+        self.fiber_open.clear();
+        self.exception = None;
+        self.unwind_exit = false;
     }
 
     /// Lets the table of observed functions go as it grew: its entries

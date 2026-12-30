@@ -189,9 +189,24 @@ impl<C> OutputStack<C> {
         }
     }
 
-    /// `php_output_activate()`: resets everything for a new request.
+    /// `php_output_activate()`: resets everything for a new request, reusing
+    /// the handler vector's allocation when small.
     pub fn activate(&mut self) {
-        *self = Self::new();
+        self.reset();
+    }
+
+    /// Resets the output stack in place for a new request without dropping
+    /// small pre-existing capacity.
+    pub fn reset(&mut self) {
+        self.handlers.clear();
+        if self.handlers.capacity() > 8 {
+            self.handlers = Vec::new();
+        }
+        self.detached = None;
+        self.active = None;
+        self.running = None;
+        self.flags = status::ACTIVATED;
+        self.next_id = 1;
     }
 
     fn find(&self, id: u64) -> Option<&Handler<C>> {

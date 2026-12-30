@@ -107,11 +107,18 @@ impl<'a> Exec<'a> {
 
     #[inline]
     pub(crate) fn mark(&self) -> Option<Vec<u8>> {
+        if !self.re.has_mark() {
+            return None;
+        }
         self.md.mark(self.re.code())
     }
 
     /// Whether the match has a `(*MARK)` name.
+    #[inline]
     pub(crate) fn has_mark(&self) -> bool {
+        if !self.re.has_mark() {
+            return false;
+        }
         self.md.has_mark(self.re.code())
     }
 

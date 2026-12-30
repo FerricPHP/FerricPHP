@@ -18,6 +18,7 @@ use crate::cache::MatchConfig;
 use crate::engine;
 use crate::error::PregError;
 use crate::exec::{match_value, off, offset_pair, pairs, populate_subpat_array, Exec};
+use crate::fast::FastOutcome;
 use crate::regex::Regex;
 use crate::value::{Key, MatchArray, Value};
 use crate::{PREG_OFFSET_CAPTURE, PREG_PATTERN_ORDER, PREG_SET_ORDER, PREG_UNMATCHED_AS_NULL};
@@ -408,6 +409,34 @@ pub fn match_first_at<R>(
         return None;
     }
     let start = start_of(offset, subject.len())?;
+    if let Some(fast) = re.fast() {
+        if let FastOutcome::Done(res) = fast.try_match_first(re.is_utf(), cfg, subject, start) {
+            return Some(match res {
+                Ok(Some((s, e))) => {
+                    let ov = [s, e];
+                    let visited = capture.then(|| visit(MatchRef::new(subject, &ov, None)));
+                    FirstMatch {
+                        result: Ok(1),
+                        last_error: PregError::NoError,
+                        subject_valid_utf8: re.is_utf() && start == 0,
+                        visited,
+                    }
+                }
+                Ok(None) => FirstMatch {
+                    result: Ok(0),
+                    last_error: PregError::NoError,
+                    subject_valid_utf8: re.is_utf() && start == 0,
+                    visited: None,
+                },
+                Err(error) => FirstMatch {
+                    result: Err(MatchFailure::Failed),
+                    last_error: error,
+                    subject_valid_utf8: false,
+                    visited: None,
+                },
+            });
+        }
+    }
     let mut ex = Exec::new(re, cfg, subject)?;
     let count = ex.run(start, ex.first_options(start));
     let mut matched = 0usize;
@@ -490,16 +519,41 @@ pub fn match_all_spans<'s>(
 /// [`flat_span`]). Returns the number of matches and the error that ended
 /// them. `None` when [`match_all_spans`] has to be asked (which starts
 /// over): a `(*MARK)` name, or a match that ends before it starts.
+#[inline]
 pub fn match_all_flat(
     re: &Regex,
     cfg: &MatchConfig,
     subject: &[u8],
     flat: &mut Vec<usize>,
 ) -> Option<(usize, PregError)> {
+    match_all_flat_at(re, cfg, subject, 0, flat)
+}
+
+/// [`match_all_flat`] starting from PHP `$offset` (negative offsets count back
+/// from the end of `subject`). Returns `None` for `i64::MIN`, an offset past
+/// the end of `subject`, a `(*MARK)` match, or a match ending before its start.
+pub fn match_all_flat_at(
+    re: &Regex,
+    cfg: &MatchConfig,
+    subject: &[u8],
+    offset: i64,
+    flat: &mut Vec<usize>,
+) -> Option<(usize, PregError)> {
+    if offset == i64::MIN {
+        return None;
+    }
+    let start = start_of(offset, subject.len())?;
+    if let Some(fast) = re.fast() {
+        if let FastOutcome::Done(res) =
+            fast.try_match_all_flat(re.is_utf(), cfg, subject, start, flat)
+        {
+            return Some(res);
+        }
+    }
     let width = 2 * (re.capture_count() + 1);
     let mut matched = 0usize;
     let mut ex = Exec::new(re, cfg, subject)?;
-    let mut pos = 0;
+    let mut pos = start;
     let mut count = ex.run(pos, ex.first_options(pos));
     loop {
         if count < 0 {
@@ -526,6 +580,54 @@ pub fn match_all_flat(
             if count < 0 {
                 if count != engine::PCRE2_ERROR_NOMATCH || pos >= subject.len() {
                     return Some((matched, end_of_matches(count)));
+                }
+                pos += ex.unit_length(pos);
+                break;
+            }
+        }
+        count = ex.next(pos);
+    }
+}
+
+/// Zero-allocation count-only `preg_match_all($pattern, $subject)` (when
+/// `$matches` is omitted, no flags, offset 0): returns `(match_count, error,
+/// subject_valid_utf8)` or `None` if `MatchData` could not be acquired.
+pub fn match_all_count(
+    re: &Regex,
+    cfg: &MatchConfig,
+    subject: &[u8],
+) -> Option<(usize, PregError, bool)> {
+    if let Some(fast) = re.fast() {
+        if let FastOutcome::Done((n, error)) =
+            fast.try_match_all_count(re.is_utf(), cfg, subject, 0)
+        {
+            let valid_utf8 = error == PregError::NoError && re.is_utf();
+            return Some((n, error, valid_utf8));
+        }
+    }
+    let mut matched = 0usize;
+    let mut ex = Exec::new(re, cfg, subject)?;
+    let mut pos = 0usize;
+    let mut count = ex.run(pos, ex.first_options(pos));
+    loop {
+        if count < 0 {
+            let error = end_of_matches(count);
+            let valid_utf8 = error == PregError::NoError && re.is_utf();
+            return Some((matched, error, valid_utf8));
+        }
+        loop {
+            matched += 1;
+            let (s, e) = ex.span();
+            pos = e;
+            if e != s {
+                break;
+            }
+            count = ex.retry_not_empty(pos);
+            if count < 0 {
+                if count != engine::PCRE2_ERROR_NOMATCH || pos >= subject.len() {
+                    let error = end_of_matches(count);
+                    let valid_utf8 = error == PregError::NoError && re.is_utf();
+                    return Some((matched, error, valid_utf8));
                 }
                 pos += ex.unit_length(pos);
                 break;
@@ -605,6 +707,67 @@ fn match_impl<'s>(
         spans.last_error = Some(PregError::Internal);
         return spans;
     };
+
+    if let Some(fast) = re.fast() {
+        if !global {
+            if let FastOutcome::Done(res) = fast.try_match_first(re.is_utf(), cfg, subject, start) {
+                match res {
+                    Ok(Some((s, e))) => {
+                        if capture {
+                            spans.ov_inline[0] = s;
+                            spans.ov_inline[1] = e;
+                            spans.single = Some(Recorded {
+                                at: None,
+                                count: 1,
+                                mark: None,
+                            });
+                        }
+                        spans.result = Ok(1);
+                        spans.last_error = Some(PregError::NoError);
+                        spans.subject_valid_utf8 = re.is_utf() && start == 0;
+                    }
+                    Ok(None) => {
+                        spans.result = Ok(0);
+                        spans.last_error = Some(PregError::NoError);
+                        spans.subject_valid_utf8 = re.is_utf() && start == 0;
+                    }
+                    Err(e) => {
+                        spans.last_error = Some(e);
+                    }
+                }
+                return spans;
+            }
+        } else if !capture {
+            if let FastOutcome::Done((n, error)) =
+                fast.try_match_all_count(re.is_utf(), cfg, subject, start)
+            {
+                spans.last_error = Some(error);
+                if error == PregError::NoError {
+                    spans.result = Ok(n);
+                    spans.subject_valid_utf8 = re.is_utf() && start == 0;
+                }
+                return spans;
+            }
+        } else if let FastOutcome::Done((n, error)) =
+            fast.try_match_all_flat(re.is_utf(), cfg, subject, start, &mut spans.ov)
+        {
+            if n > 0 {
+                spans.recorded = (0..n)
+                    .map(|i| Recorded {
+                        at: Some(2 * i),
+                        count: 1,
+                        mark: None,
+                    })
+                    .collect();
+            }
+            spans.last_error = Some(error);
+            if error == PregError::NoError {
+                spans.result = Ok(n);
+                spans.subject_valid_utf8 = re.is_utf() && start == 0;
+            }
+            return spans;
+        }
+    }
 
     let num_subpats = re.capture_count() + 1;
     let mut matched = 0usize;

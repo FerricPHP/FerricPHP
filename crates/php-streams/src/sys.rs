@@ -113,6 +113,17 @@ pub trait ByteBuf {
     /// when `memory_limit` does not allow them.
     fn reserve(&mut self, additional: usize) -> bool;
 
+    /// Number of bytes stored so far.
+    fn len(&self) -> usize;
+
+    /// Whether no bytes are stored.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Truncates to at most `len` bytes.
+    fn truncate(&mut self, len: usize);
+
     /// The free room after the bytes.
     fn spare(&mut self) -> &mut [MaybeUninit<u8>];
 
@@ -149,6 +160,14 @@ impl ByteBuf for Vec<u8> {
         crate::util::reserve_more(self, additional)
     }
 
+    fn len(&self) -> usize {
+        Vec::len(self)
+    }
+
+    fn truncate(&mut self, len: usize) {
+        Vec::truncate(self, len);
+    }
+
     fn spare(&mut self) -> &mut [MaybeUninit<u8>] {
         self.spare_capacity_mut()
     }
@@ -162,6 +181,90 @@ impl ByteBuf for Vec<u8> {
     fn push(&mut self, b: &[u8]) {
         self.extend_from_slice(b);
     }
+}
+
+/// Exposes a [`ByteBuf`] as a [`FilterSink`](crate::filter::FilterSink) so
+/// native filters can write directly into a `Vec<u8>` or `ZStrBuilder`.
+pub(crate) struct ByteBufSink<'a> {
+    out: &'a mut dyn ByteBuf,
+    /// Prefix of `out.spare()` already zero-initialised (invalidated on
+    /// reallocation or rollback).
+    zeroed: usize,
+}
+
+impl<'a> ByteBufSink<'a> {
+    pub(crate) fn new(out: &'a mut dyn ByteBuf) -> Self {
+        Self { out, zeroed: 0 }
+    }
+}
+
+impl crate::filter::FilterSink for ByteBufSink<'_> {
+    fn reserve_spare(&mut self, min: usize) -> Option<&mut [u8]> {
+        if self.out.spare().len() < min {
+            if !self.out.reserve(min) {
+                return None;
+            }
+            self.zeroed = 0;
+        }
+        let spare = self.out.spare();
+        if spare.len() < min {
+            return None;
+        }
+        if self.zeroed < min {
+            // SAFETY: `self.zeroed < min <= spare.len()`, so the range
+            // `self.zeroed..min` lies inside the allocated spare capacity.
+            unsafe {
+                std::ptr::write_bytes(spare.as_mut_ptr().add(self.zeroed), 0, min - self.zeroed);
+            }
+            self.zeroed = min;
+        }
+        // SAFETY: the first `min` bytes of `spare` are initialised and
+        // properly aligned for `u8`.
+        Some(unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr().cast::<u8>(), min) })
+    }
+
+    fn commit(&mut self, n: usize) {
+        let take = n.min(self.zeroed);
+        // SAFETY: `take <= self.zeroed`, and those `take` bytes at the start
+        // of `self.out.spare()` were initialised in `reserve_spare`.
+        unsafe { self.out.advance(take) };
+        self.zeroed -= take;
+    }
+
+    fn len(&self) -> usize {
+        self.out.len()
+    }
+
+    fn rollback(&mut self, saved: usize) {
+        self.out.truncate(saved);
+        self.zeroed = 0;
+    }
+}
+
+/// Reads up to `n` bytes directly into `out`'s spare capacity via `f`,
+/// avoiding an intermediate `Vec<u8>` allocation and copy.
+pub(crate) fn read_with_bytebuf(
+    out: &mut dyn ByteBuf,
+    n: usize,
+    f: impl FnOnce(&mut [u8]) -> Result<usize, crate::stream::OpFailed>,
+) -> Result<usize, crate::stream::OpFailed> {
+    if !out.reserve(n) {
+        return Err(crate::stream::OpFailed);
+    }
+    let spare = out.spare();
+    let take = n.min(spare.len());
+    // SAFETY: `spare.as_mut_ptr()` points to `take` writable bytes;
+    // zero-initialising them makes the slice valid as `&mut [u8]`.
+    let buf = unsafe {
+        std::ptr::write_bytes(spare.as_mut_ptr(), 0, take);
+        std::slice::from_raw_parts_mut(spare.as_mut_ptr().cast::<u8>(), take)
+    };
+    let got = f(buf)?;
+    let got = got.min(take);
+    // SAFETY: `got <= take` bytes at the start of `spare` were initialised
+    // above and populated by `f`.
+    unsafe { out.advance(got) };
+    Ok(got)
 }
 
 /// `read(2)` of up to `n` bytes of `file` into the free room of `out`.

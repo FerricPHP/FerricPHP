@@ -3170,6 +3170,7 @@ name = "php-pcre"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "memchr",
  "pcre2-oxide",
  "pcre2-oxide-jit",
  "pcre2-sys",

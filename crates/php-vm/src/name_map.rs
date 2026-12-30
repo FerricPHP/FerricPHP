@@ -408,8 +408,20 @@ impl<V> NameMap<V> {
     }
     /// Takes every name out, the room kept.
     pub fn clear(&mut self) {
+        if self.slots.is_empty() {
+            return;
+        }
+        if !self.index.is_empty() {
+            if self.slots.len() * 8 < self.index.len() {
+                let mask = self.index.len() - 1;
+                for s in &self.slots {
+                    self.index[s.tag as usize & mask] = NONE;
+                }
+            } else {
+                self.index.fill(NONE);
+            }
+        }
         self.slots.clear();
-        self.index.fill(NONE);
     }
     /// Keeps the entries `keep` answers true for, asked from the last one
     /// back (`zend_hash_reverse_apply`): what a request added goes from

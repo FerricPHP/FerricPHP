@@ -258,7 +258,9 @@ pub(crate) fn fastcgi_request(
     };
     if done.startup_failed {
         conn.finish_request(true);
+        drop(vm);
         drop(ctx);
+        php_vm::reset::release_dropped_vm_objects();
         return done;
     }
     // FPM's `fpm_request_end()` and `fpm_log_write()` come before
@@ -336,8 +338,7 @@ pub(crate) fn keep_worker_vm(ini: IniList, mut prepared: PreparedVm) {
     // What a large request took goes back, as `zend_mm_shutdown()` gives it
     // back; the blocks an ordinary one freed stay for the next.
     php_memlimit::collect_at_request_end();
-    // The reset discards every user declaration, the preloaded ones too.
-    php_cli_server::sapi::install_preload(&mut prepared.vm);
+    // Preloaded declarations stay installed across `request_reset()`.
     WORKER_VM.with(|w| *w.borrow_mut() = Some((ini, prepared)));
 }
 

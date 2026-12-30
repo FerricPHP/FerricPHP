@@ -530,6 +530,21 @@ pub fn fgets(stream: &mut Stream, length: Option<i64>) -> Result<Option<Vec<u8>>
 
 /// `fread($stream, $length)`.
 pub fn fread(stream: &mut Stream, length: i64) -> Result<Option<Vec<u8>>, ArgError> {
+    let mut out = Vec::new();
+    if fread_into(stream, length, &mut out)? {
+        Ok(Some(out))
+    } else {
+        Ok(None)
+    }
+}
+
+/// [`fread`] reading directly into `out`; `Ok(false)` on read error or
+/// `memory_limit` violation.
+pub fn fread_into(
+    stream: &mut Stream,
+    length: i64,
+    out: &mut dyn sys::ByteBuf,
+) -> Result<bool, ArgError> {
     if length <= 0 {
         return Err(ArgError::new(2, "($length) must be greater than 0"));
     }
@@ -538,9 +553,9 @@ pub fn fread(stream: &mut Stream, length: i64) -> Result<Option<Vec<u8>>, ArgErr
     // front: a length beyond `memory_limit` is the "Allowed memory size"
     // fatal (left recorded for the VM), never a real allocation.
     if php_memlimit::try_reserve(zend_string_size(len)).is_err() {
-        return Ok(None);
+        return Ok(false);
     }
-    Ok(stream.read_vec(len))
+    Ok(stream.read_into_buf(len, out).is_ok())
 }
 
 /// `_ZSTR_STRUCT_SIZE(len)` rounded like `zend_mm`: the 24-byte header, the
@@ -635,6 +650,22 @@ pub fn stream_get_contents(
     maxlen: Option<i64>,
     offset: i64,
 ) -> Result<Option<Vec<u8>>, ArgError> {
+    let mut out = Vec::new();
+    if stream_get_contents_into(stream, maxlen, offset, &mut out)? {
+        Ok(Some(out))
+    } else {
+        Ok(None)
+    }
+}
+
+/// [`stream_get_contents`] reading directly into `out`; `Ok(false)` when
+/// seeking failed.
+pub fn stream_get_contents_into(
+    stream: &mut Stream,
+    maxlen: Option<i64>,
+    offset: i64,
+    out: &mut dyn sys::ByteBuf,
+) -> Result<bool, ArgError> {
     let maxlen = match maxlen {
         None | Some(-1) => None,
         Some(m) if m < 0 => {
@@ -655,10 +686,13 @@ pub fn stream_get_contents(
         }
         if r != 0 {
             diag::warning(format!("Failed to seek to position {offset} in the stream"));
-            return Ok(None);
+            return Ok(false);
         }
     }
-    Ok(Some(stream.copy_to_mem(maxlen).unwrap_or_default()))
+    if !stream.copy_to(maxlen, out) {
+        out.truncate(0);
+    }
+    Ok(true)
 }
 
 /// `stream_get_line($stream, $length, $ending)`.

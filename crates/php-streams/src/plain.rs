@@ -78,6 +78,14 @@ impl StdioOps {
         self.is_pipe
     }
 
+    /// Whether the cached open-time `fstat` saw a regular file (not a pipe,
+    /// directory, or device).
+    pub(crate) fn is_regular_file(&self) -> bool {
+        self.cached_stat
+            .as_ref()
+            .is_some_and(std::fs::Metadata::is_file)
+    }
+
     fn do_fstat(&mut self, force: bool) -> Option<StatBuf> {
         if self.cached_stat.is_none() || (force && !self.no_forced_fstat) {
             let file = self.file.as_ref()?;

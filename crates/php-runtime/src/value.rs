@@ -1258,6 +1258,14 @@ impl Value {
         self.flags & IS_TYPE_REFCOUNTED != 0
     }
 
+    /// `Z_COLLECTABLE_P`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub const fn is_collectable(&self) -> bool {
+        self.flags & IS_TYPE_COLLECTABLE != 0
+    }
+
     /// `Z_ISUNDEF_P`.
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[cfg_attr(debug_assertions, inline)]

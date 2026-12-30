@@ -153,7 +153,16 @@ impl ZStream {
         }
     }
 
-    fn run(&mut self, input: &[u8], output: &mut [u8], flush: i32) -> Step {
+    /// One `deflate()` call.
+    pub fn deflate(&mut self, input: &[u8], output: &mut [u8], flush: i32) -> Step {
+        debug_assert!(!matches!(self.inner, Inner::Inflate(_)));
+        let Inner::Deflate(s) = &mut self.inner else {
+            return Step {
+                status: Z_STREAM_ERROR,
+                consumed: 0,
+                produced: 0,
+            };
+        };
         let input = &input[..clamp(input.len())];
         let olen = clamp(output.len());
         let mut io = Io {
@@ -162,11 +171,7 @@ impl ZStream {
             output: &mut output[..olen],
             next_out: 0,
         };
-        let status = match &mut self.inner {
-            Inner::Deflate(s) => s.deflate(&mut io, flush),
-            Inner::Inflate(s) => s.inflate(&mut io, flush),
-            Inner::Ended(_) => Z_STREAM_ERROR,
-        };
+        let status = s.deflate(&mut io, flush);
         Step {
             status,
             consumed: io.next_in,
@@ -174,16 +179,30 @@ impl ZStream {
         }
     }
 
-    /// One `deflate()` call.
-    pub fn deflate(&mut self, input: &[u8], output: &mut [u8], flush: i32) -> Step {
-        debug_assert!(!matches!(self.inner, Inner::Inflate(_)));
-        self.run(input, output, flush)
-    }
-
     /// One `inflate()` call.
     pub fn inflate(&mut self, input: &[u8], output: &mut [u8], flush: i32) -> Step {
         debug_assert!(!matches!(self.inner, Inner::Deflate(_)));
-        self.run(input, output, flush)
+        let Inner::Inflate(s) = &mut self.inner else {
+            return Step {
+                status: Z_STREAM_ERROR,
+                consumed: 0,
+                produced: 0,
+            };
+        };
+        let input = &input[..clamp(input.len())];
+        let olen = clamp(output.len());
+        let mut io = Io {
+            input,
+            next_in: 0,
+            output: &mut output[..olen],
+            next_out: 0,
+        };
+        let status = s.inflate(&mut io, flush);
+        Step {
+            status,
+            consumed: io.next_in,
+            produced: io.next_out,
+        }
     }
 
     /// `deflateReset()` / `inflateReset()`.

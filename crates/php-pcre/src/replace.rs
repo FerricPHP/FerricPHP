@@ -12,6 +12,7 @@ use crate::cache::{MatchConfig, Pcre};
 use crate::engine;
 use crate::error::{CompileError, PregError};
 use crate::exec::{pairs, populate_subpat_array, Exec};
+use crate::fast::FastOutcome;
 use crate::matching::MatchRef;
 use crate::regex::Regex;
 use crate::value::MatchArray;
@@ -85,7 +86,7 @@ impl<'a> Replacement<'a> {
     /// Parses a replacement string.
     pub fn parse(replacement: &'a [u8]) -> Self {
         // The usual replacement has no `\` or `$`: one literal, borrowed.
-        if !replacement.iter().any(|&c| c == b'\\' || c == b'$') {
+        if memchr::memchr2(b'\\', b'$', replacement).is_none() {
             let pieces = if replacement.is_empty() {
                 Pieces::Empty
             } else {
@@ -279,6 +280,12 @@ trait Substitute {
     fn len_hint(&self, _ex: &Exec<'_>, _count: usize) -> usize {
         0
     }
+
+    /// Plain literal replacement bytes (no backreferences, no callback),
+    /// enabling [`crate::fast::FastMatcher`] single-pass replacement.
+    fn plain_literal(&self) -> Option<&[u8]> {
+        None
+    }
 }
 
 struct Static<'r>(&'r Replacement<'r>);
@@ -291,6 +298,14 @@ impl Substitute for Static<'_> {
 
     fn len_hint(&self, ex: &Exec<'_>, count: usize) -> usize {
         self.0.expanded_len(ex.ov(), count)
+    }
+
+    fn plain_literal(&self) -> Option<&[u8]> {
+        match self.0.pieces() {
+            [] => Some(b""),
+            [ReplacementPiece::Literal(l)] => Some(l.as_ref()),
+            _ => None,
+        }
     }
 }
 
@@ -316,6 +331,12 @@ impl Substitute for Lazy<'_> {
 
     fn len_hint(&self, ex: &Exec<'_>, count: usize) -> usize {
         self.get().expanded_len(ex.ov(), count)
+    }
+
+    fn plain_literal(&self) -> Option<&[u8]> {
+        memchr::memchr2(b'\\', b'$', self.text)
+            .is_none()
+            .then_some(self.text)
     }
 }
 
@@ -370,6 +391,22 @@ fn replace_loop<S: Substitute + ?Sized>(
     sub: &mut S,
     spare: &Cell<Vec<u8>>,
 ) -> ReplaceSplit {
+    // Matches C `php_pcre.c`: when `limit == 0`, the loop immediately takes
+    // the `not_matched:` branch (`limit == 0`), returning the subject untouched
+    // with `PREG_NO_ERROR` even on invalid UTF-8 or `backtrack_limit = 0`.
+    if limit == 0 {
+        return ReplaceSplit {
+            result: Ok(None),
+            count: 0,
+        };
+    }
+    if let Some(fast) = re.fast() {
+        if let FastOutcome::Done(res) =
+            fast.try_replace(re.is_utf(), cfg, subject, limit, sub.plain_literal(), spare)
+        {
+            return res;
+        }
+    }
     let mut replaced = 0usize;
     let num_subpats = re.capture_count() + 1;
     let Some(mut ex) = Exec::new(re, cfg, subject) else {

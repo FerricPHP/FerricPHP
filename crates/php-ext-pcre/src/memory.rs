@@ -106,9 +106,9 @@ pub(crate) fn try_check(bytes: u64) -> bool {
 /// Number of matches of `re` in `subject` (an extra matching pass, only
 /// made when a result might not fit in the memory limit).
 fn count_matches(re: &Regex, cfg: &MatchConfig, subject: &[u8]) -> u64 {
-    php_pcre::match_all(re, cfg, subject, false, 0, 0)
-        .result
-        .map_or(0, |n| n as u64)
+    php_pcre::match_all_count(re, cfg, subject)
+        .filter(|&(_, e, _)| e == php_pcre::PregError::NoError)
+        .map_or(0, |(n, _, _)| n as u64)
 }
 
 /// `memory_limit` pre-check for `preg_replace()`: `php-pcre` builds the
@@ -201,6 +201,45 @@ pub(crate) fn precheck_match_all(
     }
 }
 
+/// Outcome of the upfront `memory_limit` check for in-place `preg_match_all()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AllFit {
+    /// Even the worst-case result (`subject.len() + 1` matches) fits cheaply,
+    /// so no post-match size check is needed.
+    UpperFits,
+    /// Precheck passed, but a post-match check against the actual match count
+    /// is still needed.
+    NeedsPostCheck,
+    /// May exceed `memory_limit` — decline to the framed path.
+    No,
+}
+
+/// Combined upfront `memory_limit` check for in-place `preg_match_all()`:
+/// avoids a redundant post-match `would_fit` check whenever the worst-case
+/// upper bound already fits in a single check.
+pub(crate) fn match_all_check(
+    re: &Regex,
+    cfg: &MatchConfig,
+    subject: &[u8],
+    flags: i64,
+    sets: bool,
+) -> AllFit {
+    let max_n = subject.len().saturating_add(1);
+    let upper_fits = if sets {
+        sets_fit_cheaply_with(max_n, re, subject.len(), flags)
+    } else {
+        matches_fit_cheaply_with(max_n, re, subject.len(), flags)
+    };
+    if upper_fits {
+        return AllFit::UpperFits;
+    }
+    if match_all_fits(re, cfg, subject) {
+        AllFit::NeedsPostCheck
+    } else {
+        AllFit::No
+    }
+}
+
 /// [`precheck_match_all`] without raising: whether the call may go on (an
 /// overrun is left to the general path, which raises it).
 pub(crate) fn match_all_fits(re: &Regex, cfg: &MatchConfig, subject: &[u8]) -> bool {
@@ -275,23 +314,42 @@ pub(crate) fn spans_size(spans: &MatchSpans<'_>, re: &Regex, global: bool, flags
 /// upper bound on [`spans_size`] (every group of every match a string as
 /// long as the subject) well inside the limit, so the exact size need not
 /// be worked out. Never records a violation.
+#[cfg(test)]
 pub(crate) fn spans_fit_cheaply(spans: &MatchSpans<'_>, re: &Regex, subject_len: usize) -> bool {
-    matches_fit_cheaply(spans.match_count(), re, subject_len)
+    matches_fit_cheaply_with(spans.match_count(), re, subject_len, 0)
 }
 
-/// [`spans_fit_cheaply`] of `n` matches.
-pub(crate) fn matches_fit_cheaply(n: usize, re: &Regex, subject_len: usize) -> bool {
+/// [`spans_fit_cheaply`] of `n` matches (with optional `PREG_OFFSET_CAPTURE`).
+pub(crate) fn matches_fit_cheaply_with(
+    n: usize,
+    re: &Regex,
+    subject_len: usize,
+    flags: i64,
+) -> bool {
     let groups = re.capture_count() as u64 + 1;
+    let names = re.name_count() as u64;
     let n = n as u64;
-    let per = 16 + string_size(subject_len) + 16;
-    let upper = (n + 2).saturating_mul(groups).saturating_mul(per) + (groups + 2) * ARRAY_HEADER;
+    let pair = if flags & PREG_OFFSET_CAPTURE != 0 {
+        ARRAY_HEADER + 32
+    } else {
+        0
+    };
+    let per = 16 + pair + string_size(subject_len) + 16;
+    let upper = (n + 2).saturating_mul(groups).saturating_mul(per)
+        + (groups + 2) * ARRAY_HEADER
+        + names * 48;
     upper <= 1 << 20 && fits(upper)
 }
 
-/// [`matches_fit_cheaply`] in set order: an array of its own for each match.
-pub(crate) fn sets_fit_cheaply(n: usize, re: &Regex, subject_len: usize) -> bool {
+/// [`matches_fit_cheaply_with`] in set order: an array of its own for each match.
+pub(crate) fn sets_fit_cheaply_with(n: usize, re: &Regex, subject_len: usize, flags: i64) -> bool {
     let groups = (re.capture_count() as u64 + 1).max(8);
-    let per = ARRAY_HEADER + groups.saturating_mul(16 + string_size(subject_len) + 16);
+    let pair = if flags & PREG_OFFSET_CAPTURE != 0 {
+        ARRAY_HEADER + 32
+    } else {
+        0
+    };
+    let per = ARRAY_HEADER + groups.saturating_mul(16 + pair + string_size(subject_len) + 16);
     let upper = (n as u64 + 2).saturating_mul(per);
     upper <= 1 << 20 && fits(upper)
 }

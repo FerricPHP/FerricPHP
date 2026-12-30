@@ -305,6 +305,34 @@ impl FilterEnv {
     }
 }
 
+/// Direct output target for native stream filters ([`StreamFilter::filter_direct`]),
+/// allowing a filter to write straight into a stream's read buffer, an output
+/// buffer, or a reusable write scratch buffer without allocating [`Bucket`]s.
+pub trait FilterSink {
+    /// Ensures at least `min` writable bytes are available after the current
+    /// output position and returns the available spare slice (at least `min`
+    /// bytes). Returns `None` when reserving would exceed `memory_limit` or
+    /// overflow.
+    fn reserve_spare(&mut self, min: usize) -> Option<&mut [u8]>;
+
+    /// Commits the first `n` bytes written into the slice last returned by
+    /// [`reserve_spare`](Self::reserve_spare).
+    fn commit(&mut self, n: usize);
+
+    /// Number of bytes currently committed to this sink (for rollback
+    /// checkpoints).
+    fn len(&self) -> usize;
+
+    /// Whether no bytes are committed to this sink.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Rolls back any bytes committed since `saved` (used when a filter
+    /// returns [`FilterStatus::ErrFatal`] or [`FilterStatus::FeedMe`]).
+    fn rollback(&mut self, saved: usize);
+}
+
 /// A stream filter instance (`php_stream_filter` + its ops).
 pub trait StreamFilter: fmt::Debug {
     /// The filter ops label (`"string.rot13"`, `"user-filter"`, …).
@@ -320,6 +348,19 @@ pub trait StreamFilter: fmt::Debug {
         consumed: Option<&mut usize>,
         flags: FilterFlags,
     ) -> FilterStatus;
+
+    /// Direct (brigade-free) filter fast path. Returns `None` when the filter
+    /// only implements the [`Brigade`] interface (the default).
+    fn filter_direct(
+        &mut self,
+        _env: &mut FilterEnv,
+        _input: &[u8],
+        _out: &mut dyn FilterSink,
+        _consumed: Option<&mut usize>,
+        _flags: FilterFlags,
+    ) -> Option<FilterStatus> {
+        None
+    }
 
     /// Seek notification (`fops->seek`); returns false on failure.
     fn seek(&mut self, _env: &mut FilterEnv, _offset: i64, _whence: i32) -> bool {
@@ -449,6 +490,16 @@ impl FilterChain {
     /// The last filter.
     pub fn last_mut(&mut self) -> Option<&mut Box<dyn StreamFilter>> {
         self.list.as_mut()?.back_mut().map(|f| &mut f.filter)
+    }
+
+    /// The sole filter in the chain, when `self.len() == 1`.
+    pub fn single_mut(&mut self) -> Option<&mut Box<dyn StreamFilter>> {
+        let list = self.list.as_mut()?;
+        if list.len() == 1 {
+            list.front_mut().map(|f| &mut f.filter)
+        } else {
+            None
+        }
     }
 
     /// Detaches every filter, head first (the chain is left empty).

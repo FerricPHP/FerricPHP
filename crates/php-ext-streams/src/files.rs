@@ -235,10 +235,11 @@ fn fclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn fread(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
     let len = a.int(1);
-    match with_stream(vm, &cell, |s| lib::fread(s, len))? {
-        Some(Ok(v)) => Ok(str_or_false(v)),
+    let mut buf = StrBuf::default();
+    match with_stream(vm, &cell, |s| lib::fread_into(s, len, &mut buf))? {
+        Some(Ok(true)) => Ok(Value::Str(buf.0.finish_trimmed())),
         Some(Err(e)) => Err(arg_error(vm, a, &e)),
-        None => Ok(Value::Bool(false)),
+        _ => Ok(Value::Bool(false)),
     }
 }
 
@@ -387,14 +388,17 @@ fn readfile(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// The string a file is read into (`zend_string_alloc` in
 /// `_php_stream_copy_to_mem`).
 #[derive(Default)]
-struct StrBuf(ZStrBuilder);
+pub(crate) struct StrBuf(pub(crate) ZStrBuilder);
 
 impl ByteBuf for StrBuf {
     fn reserve(&mut self, additional: usize) -> bool {
         if additional <= self.0.capacity() - self.0.len() {
             return true;
         }
-        if !php_streams::sys::memory_allows(self.0.len() + additional) {
+        let Some(needed) = self.0.len().checked_add(additional) else {
+            return false;
+        };
+        if !php_streams::sys::memory_allows(needed) {
             return false;
         }
         if self.0.is_empty() {
@@ -403,6 +407,14 @@ impl ByteBuf for StrBuf {
             self.0.reserve(additional);
         }
         true
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.0.truncate(len);
     }
 
     fn spare(&mut self) -> &mut [MaybeUninit<u8>] {

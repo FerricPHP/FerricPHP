@@ -643,8 +643,6 @@ pub(crate) struct CallBufs {
     /// [`CallBufs::args_pool`]; the first record given back fills the slot
     /// again, the next ones go to the pool.
     pub(crate) args_spare: Option<Box<crate::func::Args>>,
-    /// Prewarmed and pooled user function frames.
-    pub(crate) user_frames: Vec<Frame>,
     /// The run-time cache of `ZEND_INIT_METHOD_CALL`.
     pub(crate) methods: crate::call::MethodCache,
 }
@@ -653,43 +651,59 @@ impl CallBufs {
     /// Pools pre-filled at startup so that reaching steady state does not
     /// allocate while user code runs (`memory_get_usage()` deltas, e.g.
     /// Zend/tests/bug79514.phpt, must not see the pools grow).
-    pub(crate) fn prewarmed(empty_code: &Rc<Code>) -> Self {
-        Self::with_methods(empty_code, crate::call::MethodCache::default())
+    pub(crate) fn prewarmed() -> Self {
+        Self::with_methods(crate::call::MethodCache::default())
     }
 
-    /// The buffers for the next request: pools as [`CallBufs::prewarmed`]
-    /// fills them, the method table emptied and kept.
-    pub(crate) fn renew(&mut self, empty_code: &Rc<Code>) {
+    /// Resets the pools in place for the next request without freeing and
+    /// reallocating steady-state buffers; oversized buffers from large calls
+    /// shrink back to their prewarmed size.
+    pub(crate) fn renew(&mut self) {
+        fn repair_vec_pool<T>(pool: &mut Vec<Vec<T>>, target_len: usize, cap: usize) {
+            pool.truncate(target_len);
+            for v in pool.iter_mut() {
+                v.clear();
+                if v.capacity() > cap * 4 {
+                    *v = Vec::with_capacity(cap);
+                }
+            }
+            while pool.len() < target_len {
+                pool.push(Vec::with_capacity(cap));
+            }
+        }
         self.methods.clear();
-        if self.as_prewarmed(empty_code) {
-            return;
+        repair_vec_pool(&mut self.args, 4, 8);
+        repair_vec_pool(&mut self.values, 4, ZPP_BUF_CAP);
+        repair_vec_pool(&mut self.passed, 4, ZPP_BUF_CAP);
+        self.lent_values.clear();
+        if self.lent_values.capacity() > ZPP_BUF_CAP * 4
+            || self.lent_values.capacity() < ZPP_BUF_CAP
+        {
+            self.lent_values = Vec::with_capacity(ZPP_BUF_CAP);
         }
-        let methods = std::mem::replace(&mut self.methods, crate::call::MethodCache::none());
-        *self = Self::with_methods(empty_code, methods);
+        self.lent_passed.clear();
+        if self.lent_passed.capacity() > ZPP_BUF_CAP * 4
+            || self.lent_passed.capacity() < ZPP_BUF_CAP
+        {
+            self.lent_passed = Vec::with_capacity(ZPP_BUF_CAP);
+        }
+        if let Some(a) = &mut self.args_spare {
+            a.reset_for_pool();
+        } else {
+            let mut a = self.args_pool.pop().unwrap_or_else(CallBufs::new_args);
+            a.reset_for_pool();
+            self.args_spare = Some(a);
+        }
+        self.args_pool.truncate(4);
+        for a in &mut self.args_pool {
+            a.reset_for_pool();
+        }
+        while self.args_pool.len() < 4 {
+            self.args_pool.push(CallBufs::new_args());
+        }
     }
 
-    /// Whether the pools are as [`CallBufs::prewarmed`] fills them (a
-    /// request that called no user function): nothing held, nothing grown.
-    fn as_prewarmed(&self, empty_code: &Rc<Code>) -> bool {
-        fn four<T>(pool: &[Vec<T>]) -> bool {
-            pool.len() == 4 && pool.iter().all(|v| v.is_empty() && v.capacity() == 8)
-        }
-        four(&self.args)
-            && four(&self.values)
-            && four(&self.passed)
-            && (self.lent_values.is_empty() && self.lent_values.capacity() == 8)
-            && (self.lent_passed.is_empty() && self.lent_passed.capacity() == 8)
-            && self
-                .args_spare
-                .as_deref()
-                .is_some_and(crate::func::Args::is_new_record)
-            && self.args_pool.len() == 4
-            && self.args_pool.iter().all(|a| a.is_new_record())
-            && self.user_frames.len() == 4
-            && self.user_frames.iter().all(|f| f.is_new_pooled(empty_code))
-    }
-
-    fn with_methods(empty_code: &Rc<Code>, methods: crate::call::MethodCache) -> Self {
+    fn with_methods(methods: crate::call::MethodCache) -> Self {
         let mut b = CallBufs {
             args: Vec::with_capacity(128),
             values: Vec::with_capacity(16),
@@ -698,14 +712,12 @@ impl CallBufs {
             lent_passed: Vec::with_capacity(ZPP_BUF_CAP),
             args_pool: Vec::with_capacity(ARGS_POOL),
             args_spare: Some(CallBufs::new_args()),
-            user_frames: Vec::with_capacity(8),
             methods,
         };
         for _ in 0..4 {
             b.args.push(Vec::with_capacity(8));
             b.values.push(Vec::with_capacity(ZPP_BUF_CAP));
             b.passed.push(Vec::with_capacity(ZPP_BUF_CAP));
-            b.user_frames.push(Frame::new_pooled(empty_code.clone()));
             b.args_pool.push(CallBufs::new_args());
         }
         b
@@ -3846,41 +3858,6 @@ impl Frame {
         }
     }
 
-    /// Whether the frame is as [`Frame::new_pooled`] made it: no call took
-    /// it, so it holds nothing and its buffers have their first size.
-    pub(crate) fn is_new_pooled(&self, empty_code: &Rc<Code>) -> bool {
-        fn first<T>(buffer: &Vec<T>, capacity: usize) -> bool {
-            buffer.is_empty() && buffer.capacity() == capacity
-        }
-        matches!(self.kind, FrameKind::Function)
-            && Rc::ptr_eq(&self.code.0, empty_code)
-            && !self.code_borrowed
-            && !self.scopes_borrowed
-            && !self.func_borrowed
-            && self.call_info.get() == 0
-            && self.slots.block.is_null()
-            && first(&self.slots.tmps, 16)
-            && first(&self.slots.cvs, 8)
-            && first(&self.iters, 4)
-            && first(&self.fins, 2)
-            && first(&self.calls, 4)
-            && first(&self.args, 8)
-            && self
-                .cold
-                .as_ref()
-                .is_some_and(|c| c.is_empty() && first(&c.named, 4) && first(&c.silence_saved, 2))
-            && self.this.is_none()
-            && self.closure.is_none()
-            && self.statics.is_none()
-            && self.func.is_none()
-            && self.ufn.is_none()
-            && self.scope.is_none()
-            && self.called.is_none()
-            && self.builtin_name.is_none()
-            && self.magic_name.is_none()
-            && self.return_value.is_none()
-    }
-
     /// Releases everything the frame holds, in the order a dropped `Frame`
     /// releases it (see the type's documentation: php-src's
     /// `zend_leave_helper` order), and leaves it ready for the pool:
@@ -4721,6 +4698,21 @@ impl<T> Versioned<T> {
     pub fn version(&self) -> u64 {
         self.version
     }
+
+    /// Borrows the inner table without changing its version.
+    #[inline]
+    #[must_use]
+    pub fn inner(&self) -> &T {
+        &self.inner
+    }
+
+    /// Mutably borrows the inner table without bumping [`Versioned::version`]
+    /// (for user-constant inserts/removals that do not alter internal
+    /// compile-time constants).
+    #[inline]
+    pub(crate) fn inner_mut_unversioned(&mut self) -> &mut T {
+        &mut self.inner
+    }
 }
 
 impl<T> std::ops::Deref for Versioned<T> {
@@ -4908,7 +4900,8 @@ pub struct Vm {
     /// [`Vm::classes`] and [`Vm::class_order`] they were made from.
     pub(crate) declared_lists: [Option<(u64, u64, Value)>; 3],
     /// Constants by name (`EG(zend_constants)`, a [`NameMap`]).
-    pub constants: NameMap<Value>,
+    /// Every non-user-constant change bumps its [`Versioned::version`].
+    pub constants: Versioned<NameMap<Value>>,
     /// User-defined constant names in definition order.
     pub user_constants: Vec<ZStr>,
     /// The global symbol table (`EG(symbol_table)`): a `HashTable` whose
@@ -5317,15 +5310,17 @@ pub struct Vm {
     /// namespace part only; GH-11423).
     pub const_names: crate::class::NameMap<ZStr>,
     /// Deprecated native constants: name → " since X, msg" suffix.
-    pub deprecated_constants: HashMap<ZStr, Vec<u8>>,
-    /// `(entries, sorted hashes)` of the names in `deprecated_constants`
-    /// and `const_attributes`, rebuilt when their size changes (entries
-    /// are only ever added).
-    pub(crate) const_deprecation_filter: std::cell::RefCell<(usize, Vec<u64>)>,
+    pub deprecated_constants: Versioned<HashMap<ZStr, Vec<u8>>>,
+    /// `((deprecated_constants.version(), const_attributes.len()), sorted hashes)`
+    /// of the names in `deprecated_constants` and `const_attributes`, rebuilt
+    /// when either changes.
+    pub(crate) const_deprecation_filter: std::cell::RefCell<((u64, usize), Vec<u64>)>,
     /// The constants the compiler substitutes (`zend_try_ct_eval_const`),
-    /// keyed by the number of internal and deprecated constants it was
-    /// built from (see [`Vm::ct_constants`]).
-    pub(crate) ct_constants: Option<((usize, usize), crate::compiler::CtConstants)>,
+    /// keyed by `(constants.version(), deprecated_constants.version())`
+    /// (see [`Vm::ct_constants`]).
+    pub(crate) ct_constants: Option<((u64, u64), crate::compiler::CtConstants)>,
+    /// Post-preload watermarks preserved across [`Vm::request_reset`].
+    pub(crate) preloaded_base: crate::reset::PreloadBase,
     /// `ZEND_COMPILE_NO_BUILTINS`: compile every builtin call as a call
     /// instead of the dedicated opcodes and constants of
     /// `zend_try_compile_special_func()` (see [`Vm::special_builtins`]).
@@ -5557,8 +5552,7 @@ mod tests {
 
     #[test]
     fn argument_records_are_lent_whole_and_the_pool_keeps_eight() {
-        let code = Code::new(OpArray::default());
-        let mut bufs = super::CallBufs::prewarmed(&code);
+        let mut bufs = super::CallBufs::prewarmed();
         let prewarmed = bufs.args_pool.len();
         assert_eq!(prewarmed, 4);
         assert!(bufs.args_spare.is_some());
@@ -5594,8 +5588,7 @@ mod tests {
 
     #[test]
     fn lent_call_buffers_go_home_and_nested_calls_take_pooled_ones() {
-        let code = Code::new(OpArray::default());
-        let mut bufs = super::CallBufs::prewarmed(&code);
+        let mut bufs = super::CallBufs::prewarmed();
         let pooled = bufs.values.len();
         // The first call borrows the lent pair.
         let outer = bufs.take_values();

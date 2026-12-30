@@ -168,6 +168,21 @@ impl Drop for Written {
     }
 }
 
+/// Post-preload table watermarks recorded by
+/// [`Vm::install_persistent_declarations`] so [`Vm::request_reset`] preserves
+/// preloaded functions, classes, aliases, units, bound declarations, halt
+/// offsets, and parsed sources without re-installing them on every request.
+#[derive(Debug, Default)]
+pub(crate) struct PreloadBase {
+    pub(crate) functions_len: usize,
+    pub(crate) classes_len: usize,
+    pub(crate) class_order_len: usize,
+    pub(crate) units_len: usize,
+    pub(crate) bound_decls: Vec<(usize, Rc<Class>)>,
+    pub(crate) halt_offsets: Vec<(ZStr, i64)>,
+    pub(crate) parsed_sources: Vec<(ZStr, Rc<php_parser::Program>)>,
+}
+
 /// The static properties of an internal class go back to their initial
 /// values at the end of a request.
 fn reset_static_props(c: &Class) {
@@ -310,9 +325,47 @@ impl Vm {
         }
     }
 
+    /// Records the post-preload table lengths and side tables so subsequent
+    /// [`Vm::request_reset`] calls keep preloaded declarations intact.
+    pub(crate) fn record_preload_base(
+        &mut self,
+        persistent: &crate::persistence::PersistentDeclarations,
+    ) {
+        self.preloaded_base = PreloadBase {
+            functions_len: self.functions.len(),
+            classes_len: self.classes.len(),
+            class_order_len: self.class_order.len(),
+            units_len: self.units.len(),
+            bound_decls: self
+                .bound_decls
+                .iter()
+                .map(|(&k, c)| (k, c.clone()))
+                .collect(),
+            halt_offsets: persistent
+                .halt_offsets
+                .iter()
+                .map(|(k, &v)| (k.clone(), v))
+                .collect(),
+            parsed_sources: persistent
+                .parsed_sources
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        };
+        let fn_stamp = (Rc::downgrade(&self.empty_code), self.functions.len());
+        CLEAN_FUNCTIONS.with(|c| *c.borrow_mut() = Some(fn_stamp));
+        let cls_stamp = (
+            Rc::downgrade(&self.empty_code),
+            self.classes.len(),
+            self.class_order.len(),
+        );
+        CLEAN_CLASSES.with(|c| *c.borrow_mut() = Some(cls_stamp));
+    }
+
     /// Worker mode: runs the extensions' hooks for `phase`.
     pub fn worker_run_hooks(&mut self, phase: crate::ext::WorkerPhase) {
-        for hook in self.worker_hooks.clone() {
+        for i in 0..self.worker_hooks.len() {
+            let hook = self.worker_hooks[i];
             hook(self, phase);
         }
     }
@@ -363,7 +416,7 @@ impl Vm {
         self.send_default_content_type = true;
         crate::builtins::headers::reset();
         php_sapi::connection::request_startup();
-        self.output = php_support::output::OutputStack::new();
+        self.output.reset();
         self.output_handler_threw = false;
         self.last_error = None;
         self.error_msg_html_ready = false;
@@ -419,12 +472,17 @@ impl Vm {
         // Internal functions leave the table only at startup
         // (`disable_functions`) or together with their own registration
         // (the destructor fiber's), so the first ones are still these.
-        let clean = self.clean_functions_len().unwrap_or(0);
-        debug_assert!(self
-            .functions
-            .values()
-            .take(clean)
-            .all(|f| matches!(f, Func::Builtin(_))));
+        let clean = self
+            .clean_functions_len()
+            .unwrap_or(self.preloaded_base.functions_len);
+        debug_assert!(
+            self.preloaded_base.functions_len > 0
+                || self
+                    .functions
+                    .values()
+                    .take(clean)
+                    .all(|f| matches!(f, Func::Builtin(_)))
+        );
         self.written.clear_functions();
         if clean != self.functions.len() {
             self.forget_functions(clean);
@@ -448,13 +506,19 @@ impl Vm {
             let mut internal_alias_dropped = false;
             let look = clean_lens.is_none() || self.classes.internal_added();
             // (Internal classes leave the table only as they are registered:
-            // the hidden ones.)
-            let clean = clean_lens.map_or(0, |(len, _)| len);
-            debug_assert!(self
-                .classes
-                .values()
-                .take(clean)
-                .all(|c| c.flags & cflags::INTERNAL != 0));
+            // the hidden ones. Preloaded classes and aliases sit below
+            // `preloaded_base.classes_len` and stay intact.)
+            let clean = clean_lens
+                .map_or(self.preloaded_base.classes_len, |(len, _)| len)
+                .max(self.preloaded_base.classes_len);
+            debug_assert!(
+                self.preloaded_base.classes_len > 0
+                    || self
+                        .classes
+                        .values()
+                        .take(clean)
+                        .all(|c| c.flags & cflags::INTERNAL != 0)
+            );
             self.classes.retain_from(clean, |key, c| {
                 if look && c.flags & cflags::INTERNAL != 0 {
                     // The lowercase name is usually the very key (one
@@ -478,13 +542,14 @@ impl Vm {
         // Then the internal classes' static properties go back to their
         // initial values: after the user classes, as a subclass that does
         // not redeclare a static property shares its parent's cell.
+        // Preloaded user classes are reset lazily via `self.written.clear_classes()`.
         let table = (self.classes.len(), self.internal_class_gen);
         if self.written.collected_at != Some(table) {
             self.written.collected_at = Some(table);
             self.written.with_statics = self
                 .classes
                 .values()
-                .filter(|c| !c.static_props.is_empty())
+                .filter(|c| c.flags & cflags::INTERNAL != 0 && !c.static_props.is_empty())
                 .cloned()
                 .collect();
         }
@@ -495,24 +560,30 @@ impl Vm {
         // dropped (a request that declared no class) it still does.
         if dropped || self.class_order.len() != self.classes.len() {
             // A request only appends to the order, so with the table back
-            // at the length the last pass left it (the same startup
+            // at the length the last pass left it (startup + preloaded
             // classes), the order's first names are theirs, as they were.
             let n = self.classes.len();
-            let kept_whole = clean_lens == Some((n, n))
-                && self.class_order.len() >= n
-                && n.checked_sub(1).is_none_or(|last| {
-                    self.classes
-                        .get(&self.class_order[last])
-                        .is_some_and(|c| c.flags & cflags::INTERNAL != 0)
-                });
-            if kept_whole {
-                self.class_order.truncate(n);
+            let pre_n = self.preloaded_base.classes_len;
+            let pre_order = self.preloaded_base.class_order_len;
+            if pre_n > 0 && n == pre_n && self.class_order.len() >= pre_order {
+                self.class_order.truncate(pre_order);
             } else {
-                self.class_order.retain(|name| {
-                    self.classes
-                        .get(name)
-                        .is_some_and(|c| c.flags & cflags::INTERNAL != 0)
-                });
+                let kept_whole = clean_lens == Some((n, n))
+                    && self.class_order.len() >= n
+                    && n.checked_sub(1).is_none_or(|last| {
+                        self.classes
+                            .get(&self.class_order[last])
+                            .is_some_and(|c| c.flags & cflags::INTERNAL != 0)
+                    });
+                if kept_whole {
+                    self.class_order.truncate(n);
+                } else {
+                    self.class_order.retain(|name| {
+                        self.classes
+                            .get(name)
+                            .is_some_and(|c| c.flags & cflags::INTERNAL != 0)
+                    });
+                }
             }
         }
         let order_len = self.class_order.len();
@@ -522,39 +593,50 @@ impl Vm {
             }
         });
 
-        // Clear bound class declarations, units and parsed sources.
+        // Clear bound class declarations, units and parsed sources (preserving
+        // any `opcache.preload` baseline entries).
         self.bound_decls.clear();
-        self.units.clear();
+        for &(k, ref c) in &self.preloaded_base.bound_decls {
+            self.bound_decls.insert(k, c.clone());
+        }
+        self.units.truncate(self.preloaded_base.units_len);
         crate::include::clear_reused_units();
         // `EG(partial_function_application_cache)`.
         crate::pfa::clear_request_cache();
-        self.parsed_sources.borrow_mut().clear();
+        {
+            let mut ps = self.parsed_sources.borrow_mut();
+            ps.clear();
+            for (k, v) in &self.preloaded_base.parsed_sources {
+                ps.insert(k.clone(), v.clone());
+            }
+        }
         // (`CG(rtd_key_counter)` is set once, at startup: the numbers go
         // on in the next request.)
         // The linked classes kept for the next requests may be handed out
         // again; those of declarations no cached script holds are dropped.
         crate::classlink::end_request();
 
-        // 3. User constants: remove all user-defined constants.
-        for name in std::mem::take(&mut self.user_constants) {
-            self.constants.remove(&name);
-            self.const_attributes.remove(&name);
-            self.const_files.remove(&name);
-            self.const_names.remove(&name);
+        // 3. User constants: remove all user-defined constants in place
+        // without bumping the internal constants version (`ct_constants` stays
+        // valid across requests unless internal/deprecated constants changed).
+        let had_const_attrs = !self.const_attributes.is_empty();
+        for i in 0..self.user_constants.len() {
+            let name = &self.user_constants[i];
+            self.constants.inner_mut_unversioned().remove(name);
+            self.const_attributes.remove(name);
+            self.const_files.remove(name);
+            self.const_names.remove(name);
         }
+        self.user_constants.clear();
         self.const_deprecation_guard.clear();
-        // The constants the compiler substitutes are listed again by the
-        // next request (no count of them is this one's); the table stays
-        // to be compared with (`Vm::ct_constants`).
-        if let Some((key, _)) = &mut self.ct_constants {
-            *key = (usize::MAX, usize::MAX);
+        if had_const_attrs {
+            *self.const_deprecation_filter.borrow_mut() = ((u64::MAX, usize::MAX), Vec::new());
         }
-        *self.const_deprecation_filter.borrow_mut() = (0, Vec::new());
 
-        // 4. Superglobals: fresh symbol table.
-        let globals = php_runtime::HashTable::with_capacity_mixed(64);
+        // 4. Superglobals: reset symbol table in place (reusing the mixed
+        // allocation when `cap <= 128`).
         let mut old = DeepRelease::new();
-        old.push_table(std::mem::replace(&mut self.globals, globals));
+        old.clear_mixed_table(&mut self.globals, 128);
         old.finish();
         self.request_id = crate::vm::next_request_id();
 
@@ -566,16 +648,21 @@ impl Vm {
         self.error_handlers.clear();
         self.exception_handlers.clear();
         self.in_error_handler = 0;
+        self.eg_exception = None;
         self.eg_exception_pending = None;
+        self.icall_thrown = None;
         self.last_error = None;
         self.last_fatal_error_backtrace = None;
+        self.display_errors_off = false;
         self.error_msg_html_ready = false;
         self.reporting_oom = false;
         self.oom_returned = false;
         self.request_ending = false;
+        self.startup_bailout = false;
+        self.end_usage = 0;
 
         // 7. Output buffers.
-        self.output = php_support::output::OutputStack::new();
+        self.output.reset();
         self.output_handler_threw = false;
 
         // 8. Headers.
@@ -585,10 +672,12 @@ impl Vm {
         crate::builtins::headers::reset();
 
         // 9. INI settings: revert alterations back to server configuration.
-        let mut sink: Vec<php_support::Diagnostic> = Vec::new();
-        self.ini.deactivate(&mut sink);
-        for n in ["error_reporting", "precision", "serialize_precision"] {
-            self.sync_ini(n);
+        if self.ini.has_modified() {
+            let mut sink: Vec<php_support::Diagnostic> = Vec::new();
+            self.ini.deactivate(&mut sink);
+            for n in ["error_reporting", "precision", "serialize_precision"] {
+                self.sync_ini(n);
+            }
         }
 
         // 10. Handle counter, object store and collector: emptied last
@@ -609,14 +698,25 @@ impl Vm {
         // 12. Execution state.
         self.frames.clear();
         crate::zend_execute::drop_spare_symbol_table();
+        self.fake_scope = None;
+        self.zend_dim_obj = None;
+        self.zend_gen_threw = None;
+        self.gc_aliases.clear();
+        self.include_setup = crate::include::IncludeSetup::default();
+        self.zend_fe_iters.clear();
+        self.zend_bridges.clear();
+        self.zend_bare_icall = crate::vm::BareIcall::NONE;
+        self.declared_lists = [None, None, None];
         self.included.clear();
         self.included_set.clear();
         self.attribute_call_sites.clear();
         self.exit_status = 0;
         self.shutdown_functions.clear();
         self.pending_throw = None;
+        self.server_input_filter_keys = None;
         self.script_path = ZStr::empty();
         self.sapi_script_path = ZStr::empty();
+        self.primary_script_name = None;
         self.argv.clear();
         self.depth = 0;
         self.stack_overflow_mark = None;
@@ -630,18 +730,22 @@ impl Vm {
         self.fibers.clear();
         self.pending_call_dst = None;
         self.builtin_deprecation_reported = false;
+        self.unwinding = false;
         self.dim_ctx = crate::ext::DimensionCtx::Read;
         self.prop_ctx = crate::ext::PropCtx::Read;
         self.ini_stage = crate::ext::IniStage::Runtime;
         self.request_info = php_sapi::RequestInfo::default();
         self.magic_call_name = None;
         self.main_return = Value::Null;
-        self.call_bufs.renew(&self.empty_code);
+        self.call_bufs.renew();
         self.prop_guards.clear();
         // The hooks and the opcode handlers are the process's: an extension
         // installs them once, at module startup.
         self.observer.renew();
-        self.ext = crate::builtins::ExtState::default();
+        self.ext.reset();
+        for (k, v) in &self.preloaded_base.halt_offsets {
+            self.ext.halt_offsets.insert(k.clone(), *v);
+        }
         // What a request in progress holds, as a fresh VM starts it: a
         // throw the tape left for its caller (an out-of-memory error in a
         // shutdown function), the include being opened, a trampoline being
@@ -652,6 +756,11 @@ impl Vm {
         self.including = None;
         self.trampoline_entry = None;
         self.checked_callable = None;
+        self.keep_parse_for_cache = false;
+        self.cache_parse = None;
+        self.eval_asked = None;
+        self.zend_filename_override = None;
+        self.trampoline_deprecation_raised = false;
         // Last: an aborted shutdown (a fatal error in a shutdown function)
         // leaves the request's objects to the drops above, which put their
         // handles back on the store's free list. What the request leaked to
@@ -1380,5 +1489,82 @@ echo substr($c, strrpos($c, '$')), ",";
             out.contains("object(stdClass)#1"),
             "handle counter must start at #1, got: {out}"
         );
+    }
+
+    #[test]
+    fn request_reset_preserves_ct_constants_across_user_defines_and_invalidates_on_internal_change()
+    {
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink));
+        let first = vm.ct_constants();
+        let v0 = vm.constants.version();
+        vm.run_script(
+            b"<?php define('REQ_USER_C1', 123); const REQ_USER_C2 = 'abc'; echo REQ_USER_C1;",
+            "req1.php",
+        );
+        // User constants must not bump the internal constants version.
+        assert_eq!(vm.constants.version(), v0);
+        vm.request_reset();
+        assert_eq!(vm.constants.version(), v0);
+        let second = vm.ct_constants();
+        assert!(
+            first.shares_table(&second),
+            "ct_constants must stay cached without rebuilding after user define() + reset"
+        );
+        assert!(vm.constants.get(&ZStr::from("REQ_USER_C1")).is_none());
+        assert!(vm.constants.get(&ZStr::from("REQ_USER_C2")).is_none());
+
+        // Direct internal mutation bumps version and rebuilds immediately.
+        vm.constants.insert(
+            ZStr::from("DIRECT_INTERNAL_CONST"),
+            php_runtime::Value::Int(99),
+        );
+        assert_ne!(vm.constants.version(), v0);
+        let third = vm.ct_constants();
+        assert!(!first.shares_table(&third));
+        vm.constants.remove(&ZStr::from("DIRECT_INTERNAL_CONST"));
+    }
+
+    #[test]
+    fn request_reset_reuses_globals_call_bufs_and_clears_abnormal_state() {
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        // Exercise >8 args + globals + abnormal bailout fields.
+        vm.run_script(
+            b"<?php
+            $g1 = 'hello';
+            $g2 = [1, 2, 3];
+            $s = sprintf('%d-%d-%d-%d-%d-%d-%d-%d-%d-%d', 1,2,3,4,5,6,7,8,9,10);
+            echo $s;
+            ",
+            "req1.php",
+        );
+        vm.display_errors_off = true;
+        vm.unwinding = true;
+        vm.zend_filename_override = Some((ZStr::from("stale.php"), 99));
+        vm.trampoline_deprecation_raised = true;
+        vm.keep_parse_for_cache = true;
+        vm.primary_script_name = Some(ZStr::from("old.php"));
+        vm.server_input_filter_keys = Some(vec![ZStr::from("FOO")]);
+
+        vm.request_reset();
+
+        assert!(!vm.display_errors_off);
+        assert!(!vm.unwinding);
+        assert!(vm.zend_filename_override.is_none());
+        assert!(!vm.trampoline_deprecation_raised);
+        assert!(!vm.keep_parse_for_cache);
+        assert!(vm.primary_script_name.is_none());
+        assert!(vm.server_input_filter_keys.is_none());
+        assert!(vm.globals.is_empty());
+        assert!(vm.declared_lists.iter().all(Option::is_none));
+
+        sink.0.borrow_mut().clear();
+        vm.run_script(
+            b"<?php var_dump(isset($g1), isset($g2), count($GLOBALS) >= 0);",
+            "req2.php",
+        );
+        let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
+        assert_eq!(out, "bool(false)\nbool(false)\nbool(true)\n");
     }
 }

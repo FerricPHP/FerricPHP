@@ -11,7 +11,8 @@
 
 use php_runtime::string::ZStrBuilder;
 use php_runtime::{
-    Obj, PropertyPurpose, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
+    HashTable, KeyOwned, Obj, PropertyPurpose, RtResult, RuntimeContext, RuntimeError, Value,
+    ZArray, ZStr,
 };
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -234,6 +235,24 @@ pub trait JsonHost: RuntimeContext {
         Err(RuntimeError::Error(
             "Cannot write object properties without a VM".to_string(),
         ))
+    }
+
+    /// Attaches a built property table to a `stdClass` created by
+    /// [`new_std_class`](Self::new_std_class). Every key in `table` is a raw
+    /// string key (never numeric-normalized) and never starts with a NUL byte.
+    ///
+    /// The default implementation writes each entry through
+    /// [`std_class_write`](Self::std_class_write); a VM overrides this to
+    /// attach `ZArray::from_table(table)` directly in O(1).
+    fn finish_std_class(&mut self, obj: &Value, table: HashTable) -> RtResult<()> {
+        for (k, v) in table {
+            let name = match k.into_owned() {
+                KeyOwned::Str(s) => s,
+                KeyOwned::Int(i) => ZStr::from_long(i),
+            };
+            self.std_class_write(obj, name, v)?;
+        }
+        Ok(())
     }
 
     /// Marks `key` as being encoded. Returns `false` if it already was

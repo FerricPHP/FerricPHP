@@ -212,8 +212,12 @@ impl Vm {
             return false;
         }
         let h = name.hash_value();
+        let key = (
+            self.deprecated_constants.version(),
+            self.const_attributes.len(),
+        );
         let mut f = self.const_deprecation_filter.borrow_mut();
-        if f.0 != total {
+        if f.0 != key || f.1.len() != total {
             // php-src keeps the deprecation flag in the constant
             // itself (`ZEND_ACC_DEPRECATED`), so this index is not
             // request memory: building it on the first fetch must not
@@ -227,7 +231,7 @@ impl Vm {
                     .map(ZStr::hash_value)
                     .collect();
                 hashes.sort_unstable();
-                *f = (total, hashes);
+                *f = (key, hashes);
             });
         }
         f.1.binary_search(&h).is_ok()

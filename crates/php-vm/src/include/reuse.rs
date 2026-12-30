@@ -86,7 +86,10 @@ pub(crate) fn clear() {
     let entries = CACHE.with(|c| {
         let mut c = c.borrow_mut();
         c.bytes = 0;
-        c.seen = rustc_hash::FxHashSet::default();
+        if c.entries.is_empty() && c.seen.is_empty() {
+            return FxHashMap::default();
+        }
+        c.seen.clear();
         std::mem::take(&mut c.entries)
     });
     drop(entries);

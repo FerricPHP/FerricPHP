@@ -116,7 +116,6 @@ impl OutputContext {
             self.buffer.clear();
             return Some(Vec::new());
         }
-        self.buffer.extend_from_slice(input);
         let mut out = vec![0u8; buffer_size_guess(input.len())];
         let flush = if op & flags::FINAL != 0 {
             Z_FINISH
@@ -126,14 +125,26 @@ impl OutputContext {
             Z_SYNC_FLUSH
         };
         let z = self.z.as_mut()?;
-        let step = z.deflate(&self.buffer, &mut out, flush);
+        let direct = self.buffer.is_empty();
+        let step = if direct {
+            z.deflate(input, &mut out, flush)
+        } else {
+            self.buffer.extend_from_slice(input);
+            z.deflate(&self.buffer, &mut out, flush)
+        };
         match step.status {
             Z_OK if flush == Z_FINISH => {
                 self.end();
                 return None;
             }
             Z_OK | Z_STREAM_END => {
-                self.buffer.drain(..step.consumed);
+                if direct {
+                    if step.consumed < input.len() {
+                        self.buffer.extend_from_slice(&input[step.consumed..]);
+                    }
+                } else {
+                    self.buffer.drain(..step.consumed);
+                }
                 out.truncate(step.produced);
             }
             _ => {

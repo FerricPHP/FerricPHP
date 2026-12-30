@@ -9639,6 +9639,57 @@ impl DeepRelease {
         self.free_arrays();
     }
 
+    /// Empties mixed-mode `t` in place (pushing its counted elements and keys
+    /// into this release batch), preserving its allocated data block when
+    /// `t.cap <= max_cap`. Falls back to replacing `t` with a fresh 64-slot
+    /// mixed table when `t` is packed, keyed, uninitialized, or oversized.
+    #[allow(clippy::cast_ptr_alignment, clippy::verbose_bit_mask)]
+    pub fn clear_mixed_table(&mut self, t: &mut HashTable, max_cap: u32) {
+        if t.cap == 0 || t.flags & (PACKED | KEYED) != 0 || t.cap > max_cap {
+            let old = std::mem::replace(t, HashTable::with_capacity_mixed(64));
+            self.push_table(old);
+            return;
+        }
+        #[cfg(debug_assertions)]
+        t.assert_chains();
+        if unexpected(t.flags & ITER_MASK != 0) {
+            iterators_remove(t.ident());
+        }
+        if t.used != 0 {
+            // SAFETY: `t` is a live initialized plain mixed table whose
+            // buckets `0..t.used` are initialized; every counted handle is
+            // moved into `self` once and `t.used` is reset to 0 right after.
+            unsafe {
+                if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
+                    let data = t.data.as_ptr();
+                    let keys = t.flags & STATIC_KEYS == 0;
+                    for i in 0..t.used as usize {
+                        let at = data.add(i * 32);
+                        if *at.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
+                            self.counted(
+                                at.cast::<*mut u32>().read(),
+                                at.add(crate::value::TYPE_OFFSET).cast::<u32>().read(),
+                            );
+                        }
+                        if keys {
+                            let kw = *b_key(at.cast());
+                            if kw != 0 && kw & 3 == 0 {
+                                self.counted(kw as *mut u32, u32::from(ty::STRING));
+                            }
+                        }
+                    }
+                }
+                t.clear_hash_heads();
+            }
+        }
+        t.used = 0;
+        t.count = 0;
+        t.pos = 0;
+        t.next_free = i64::MIN;
+        t.flags = STATIC_KEYS;
+        self.free_arrays();
+    }
+
     /// Releases everything pushed.
     pub fn finish(&mut self) {
         loop {

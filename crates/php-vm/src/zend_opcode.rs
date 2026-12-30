@@ -343,6 +343,11 @@ pub fn pass_two(mut ops: Vec<ZendOp>, mut literals: Vec<Value>, info: PassTwo) -
             op::RETURN | op::RETURN_BY_REF if info.generator => {
                 opline.opcode = op::GENERATOR_RETURN;
             }
+            op::RETURN | op::RETURN_BY_REF | op::GENERATOR_CREATE => {
+                // Conservative CV release bound for `LeaveFast`; narrowed per
+                // return op once the op array is finalized.
+                opline.op2 = info.last_var;
+            }
             _ => {}
         }
         let here = at * size_of::<ZendOp>();

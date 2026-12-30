@@ -1557,6 +1557,9 @@ pub(super) fn zend_ops_in_range(
             op::FRAMELESS_ICALL_0..=op::FRAMELESS_ICALL_3 => {
                 (o.extended_value as usize) < crate::zend_execute::FLF_FUNCTIONS.len()
             }
+            op::RETURN | op::RETURN_BY_REF | op::GENERATOR_CREATE => {
+                o.op2_type == crate::zend_op::IS_UNUSED && o.op2 <= last_var
+            }
             _ => true,
         };
         if !targets_ok {

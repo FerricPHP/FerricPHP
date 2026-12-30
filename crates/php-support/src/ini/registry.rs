@@ -806,6 +806,14 @@ impl IniRegistry {
         self.restore(name, Stage::Runtime, diag);
     }
 
+    /// Whether any directive has been modified since startup or the last
+    /// [`IniRegistry::deactivate`].
+    #[inline]
+    #[must_use]
+    pub fn has_modified(&self) -> bool {
+        !self.modified.is_empty()
+    }
+
     /// The directives modified since startup or the last
     /// [`IniRegistry::deactivate`], in the order they were first modified
     /// (`EG(modified_ini_directives)`).
@@ -818,23 +826,32 @@ impl IniRegistry {
     /// end of the request. When there is none, the generation stays: what
     /// was derived from the values holds for the next request too.
     pub fn deactivate(&mut self, diag: &mut dyn DiagnosticSink) {
-        for name in std::mem::take(&mut self.modified) {
+        if self.modified.is_empty() {
+            return;
+        }
+        let mut modified = std::mem::take(&mut self.modified);
+        for name in modified.drain(..) {
             if let Some(e) = self.entries.get(&name) {
-                let mut e = e.clone();
-                if e.modified {
+                if !e.modified {
+                    continue;
+                }
+                let orig = e.orig_value.as_deref();
+                let new_typed = self
+                    .on_modify(e, orig, Stage::Deactivate, diag)
+                    .ok()
+                    .map(|(typed, _)| typed);
+                if let Some(e) = self.entries.get_mut(&name) {
                     Self::touch(&mut self.generation, &mut self.module_generations, e.module);
-                    if let Ok((typed, _)) =
-                        self.on_modify(&e, e.orig_value.as_deref(), Stage::Deactivate, diag)
-                    {
+                    if let Some(typed) = new_typed {
                         e.typed = typed;
                     }
                     e.value = e.orig_value.take();
                     e.modifiable = e.orig_modifiable;
                     e.modified = false;
-                    self.entries.insert(name, e);
                 }
             }
         }
+        self.modified = modified;
     }
 
     /// `set_include_path()`: returns the old value or `None` on failure.

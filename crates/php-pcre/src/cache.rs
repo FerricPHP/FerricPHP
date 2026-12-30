@@ -120,6 +120,45 @@ struct Entry {
     regex: Regex,
 }
 
+/// One hash bucket of [`RegexCache`]: inline for the non-colliding common
+/// case, promoting to a `Vec` only on a 64-bit hash collision.
+#[derive(Debug)]
+enum Slot {
+    One(Entry),
+    Many(Vec<Entry>),
+}
+
+impl Slot {
+    #[inline]
+    fn find(&self, key: &[u8]) -> Option<&Entry> {
+        match self {
+            Self::One(e) => (*e.key == *key).then_some(e),
+            Self::Many(v) => v.iter().find(|e| *e.key == *key),
+        }
+    }
+
+    fn find_mut(&mut self, key: &[u8]) -> Option<&mut Entry> {
+        match self {
+            Self::One(e) => (*e.key == *key).then_some(e),
+            Self::Many(v) => v.iter_mut().find(|e| *e.key == *key),
+        }
+    }
+
+    fn push(&mut self, entry: Entry) {
+        match self {
+            Self::Many(v) => v.push(entry),
+            Self::One(_) => {
+                let prev = std::mem::replace(self, Self::Many(Vec::new()));
+                if let (Self::One(first), Self::Many(v)) = (prev, self) {
+                    v.reserve(2);
+                    v.push(first);
+                    v.push(entry);
+                }
+            }
+        }
+    }
+}
+
 /// The compiled-pattern cache.  Like PHP it is keyed by the exact pattern
 /// bytes (prefixed with the `LC_CTYPE` name for locale-aware patterns),
 /// found by their [`pattern_hash`], and, when it reaches
@@ -127,8 +166,8 @@ struct Entry {
 /// entries that are not currently in use.
 #[derive(Debug, Default)]
 pub struct RegexCache {
-    /// The entries by hash; more than one only when two keys collide.
-    map: HashMap<u64, Vec<Entry>, BuildHasherDefault<PatternHasher>>,
+    /// The entries by hash; inline `Slot::One` unless two keys collide.
+    map: HashMap<u64, Slot, BuildHasherDefault<PatternHasher>>,
     /// The keys (and their hashes) in insertion order, for eviction.
     order: Vec<(u64, Box<[u8]>)>,
 }
@@ -158,11 +197,7 @@ impl RegexCache {
     #[inline]
     pub fn get_hashed(&self, key: &[u8], hash: u64) -> Option<Regex> {
         debug_assert_eq!(hash, pattern_hash(key));
-        self.map
-            .get(&hash)?
-            .iter()
-            .find(|e| *e.key == *key)
-            .map(|e| e.regex.clone())
+        self.map.get(&hash)?.find(key).map(|e| e.regex.clone())
     }
 
     /// [`Self::get_hashed`] without taking a handle (no reference count
@@ -170,11 +205,7 @@ impl RegexCache {
     #[inline]
     pub fn get_hashed_ref(&self, key: &[u8], hash: u64) -> Option<&Regex> {
         debug_assert_eq!(hash, pattern_hash(key));
-        self.map
-            .get(&hash)?
-            .iter()
-            .find(|e| *e.key == *key)
-            .map(|e| &e.regex)
+        self.map.get(&hash)?.find(key).map(|e| &e.regex)
     }
 
     /// Whether `key` is cached, found by its [`pattern_hash`] `hash` (no
@@ -182,9 +213,7 @@ impl RegexCache {
     #[inline]
     pub fn contains_hashed(&self, key: &[u8], hash: u64) -> bool {
         debug_assert_eq!(hash, pattern_hash(key));
-        self.map
-            .get(&hash)
-            .is_some_and(|b| b.iter().any(|e| *e.key == *key))
+        self.map.get(&hash).is_some_and(|s| s.find(key).is_some())
     }
 
     /// Whether `key` is cached.
@@ -195,18 +224,29 @@ impl RegexCache {
     /// Stores a freshly compiled regex, evicting first if the cache is full
     /// (`pcre_clean_cache`).
     pub fn insert(&mut self, key: Vec<u8>, regex: Regex) {
+        use std::collections::hash_map::Entry as MapEntry;
+
         if self.order.len() >= PCRE_CACHE_SIZE {
             self.clean();
         }
         let hash = pattern_hash(&key);
-        let bucket = self.map.entry(hash).or_default();
-        if let Some(e) = bucket.iter_mut().find(|e| *e.key == *key) {
-            e.regex = regex;
-            return;
+        match self.map.entry(hash) {
+            MapEntry::Vacant(v) => {
+                let key = key.into_boxed_slice();
+                self.order.push((hash, key.clone()));
+                v.insert(Slot::One(Entry { key, regex }));
+            }
+            MapEntry::Occupied(mut o) => {
+                let slot = o.get_mut();
+                if let Some(e) = slot.find_mut(&key) {
+                    e.regex = regex;
+                    return;
+                }
+                let key = key.into_boxed_slice();
+                self.order.push((hash, key.clone()));
+                slot.push(Entry { key, regex });
+            }
         }
-        let key = key.into_boxed_slice();
-        self.order.push((hash, key.clone()));
-        bucket.push(Entry { key, regex });
     }
 
     /// `pcre_clean_cache()`: drops the oldest `PCRE_CACHE_SIZE / 8`
@@ -218,17 +258,29 @@ impl RegexCache {
             if num_clean == 0 {
                 return true;
             }
-            let Some(bucket) = map.get_mut(hash) else {
-                return false;
+            let remove_slot = match map.get_mut(hash) {
+                None => return false,
+                Some(Slot::One(e)) => {
+                    if e.key != *key {
+                        return false;
+                    }
+                    if e.regex.in_use() {
+                        return true;
+                    }
+                    true
+                }
+                Some(Slot::Many(v)) => {
+                    let Some(i) = v.iter().position(|e| e.key == *key) else {
+                        return false;
+                    };
+                    if v[i].regex.in_use() {
+                        return true;
+                    }
+                    v.swap_remove(i);
+                    v.is_empty()
+                }
             };
-            let Some(i) = bucket.iter().position(|e| e.key == *key) else {
-                return false;
-            };
-            if bucket[i].regex.in_use() {
-                return true;
-            }
-            bucket.swap_remove(i);
-            if bucket.is_empty() {
+            if remove_slot {
                 map.remove(hash);
             }
             num_clean -= 1;
@@ -506,8 +558,7 @@ mod tests {
                 regex: b.clone(),
             });
         let found = cache.map[&pattern_hash(b"/a/")]
-            .iter()
-            .find(|e| &*e.key == b"/b/")
+            .find(b"/b/")
             .map(|e| e.regex.clone())
             .unwrap();
         assert!(Regex::ptr_eq(&b, &found));

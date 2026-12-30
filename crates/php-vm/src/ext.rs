@@ -371,14 +371,11 @@ thread_local! {
 /// [`PregSplitInPlaceFn`]).
 pub type PregLeafFn = fn(&ZStr) -> bool;
 
-thread_local! {
-    static PREG_LEAF_HOOK: std::cell::Cell<Option<PregLeafFn>> =
-        const { std::cell::Cell::new(None) };
-}
+static PREG_LEAF_HOOK: std::sync::OnceLock<PregLeafFn> = std::sync::OnceLock::new();
 
 /// Installs the PCRE extension's [`PregLeafFn`].
 pub fn set_preg_leaf_hook(f: PregLeafFn) {
-    PREG_LEAF_HOOK.with(|h| h.set(Some(f)));
+    let _ = PREG_LEAF_HOOK.set(f);
 }
 
 /// `json_encode($value[, $flags[, $depth]])` of a plain value (scalars,
@@ -476,21 +473,39 @@ pub type PregMatchInPlaceFn = fn(&ZStr, &ZStr, bool, i64, i64, &mut Value) -> Op
 /// run in place for a cached compiled pattern without `Args` or a call frame.
 pub type PregMatch2InPlaceFn = fn(&ZStr, &ZStr) -> Option<Value>;
 
-thread_local! {
-    static PREG_MATCH_HOOK: std::cell::Cell<Option<PregMatchInPlaceFn>> =
-        const { std::cell::Cell::new(None) };
-    static PREG_MATCH2_HOOK: std::cell::Cell<Option<PregMatch2InPlaceFn>> =
-        const { std::cell::Cell::new(None) };
-}
+/// `preg_match_all($pattern, $subject)` without `$matches` (2 args): returns
+/// the match count without building any `$matches` array.
+pub type PregMatchAll2InPlaceFn = fn(&ZStr, &ZStr) -> Option<Value>;
+
+/// `preg_replace($pattern, $replacement, $subject, $limit, &$count)` of three
+/// strings with by-ref `$count`.
+pub type PregReplaceCountInPlaceFn = fn(&ZStr, &ZStr, &ZStr, i64, &mut Value) -> Option<Value>;
+
+static PREG_MATCH_HOOK: std::sync::OnceLock<PregMatchInPlaceFn> = std::sync::OnceLock::new();
+static PREG_MATCH2_HOOK: std::sync::OnceLock<PregMatch2InPlaceFn> = std::sync::OnceLock::new();
+static PREG_MATCH_ALL2_HOOK: std::sync::OnceLock<PregMatchAll2InPlaceFn> =
+    std::sync::OnceLock::new();
+static PREG_REPLACE_COUNT_HOOK: std::sync::OnceLock<PregReplaceCountInPlaceFn> =
+    std::sync::OnceLock::new();
 
 /// Installs the PCRE extension's [`PregMatchInPlaceFn`].
 pub fn set_preg_match_hook(f: PregMatchInPlaceFn) {
-    PREG_MATCH_HOOK.with(|h| h.set(Some(f)));
+    let _ = PREG_MATCH_HOOK.set(f);
 }
 
 /// Installs the PCRE extension's [`PregMatch2InPlaceFn`].
 pub fn set_preg_match2_hook(f: PregMatch2InPlaceFn) {
-    PREG_MATCH2_HOOK.with(|h| h.set(Some(f)));
+    let _ = PREG_MATCH2_HOOK.set(f);
+}
+
+/// Installs the PCRE extension's [`PregMatchAll2InPlaceFn`].
+pub fn set_preg_match_all2_hook(f: PregMatchAll2InPlaceFn) {
+    let _ = PREG_MATCH_ALL2_HOOK.set(f);
+}
+
+/// Installs the PCRE extension's [`PregReplaceCountInPlaceFn`].
+pub fn set_preg_replace_count_hook(f: PregReplaceCountInPlaceFn) {
+    let _ = PREG_REPLACE_COUNT_HOOK.set(f);
 }
 
 /// The installed [`PregMatchInPlaceFn`]'s answer; `None` without one.
@@ -503,21 +518,35 @@ pub(crate) fn preg_match_in_place(
     offset: i64,
     slot: &mut Value,
 ) -> Option<Value> {
-    let f = PREG_MATCH_HOOK
-        .try_with(std::cell::Cell::get)
-        .ok()
-        .flatten()?;
+    let f = *PREG_MATCH_HOOK.get()?;
     f(pattern, subject, global, flags, offset, slot)
 }
 
 /// The installed [`PregMatch2InPlaceFn`]'s answer; `None` without one.
 #[inline]
 pub(crate) fn preg_match2_in_place(pattern: &ZStr, subject: &ZStr) -> Option<Value> {
-    let f = PREG_MATCH2_HOOK
-        .try_with(std::cell::Cell::get)
-        .ok()
-        .flatten()?;
+    let f = *PREG_MATCH2_HOOK.get()?;
     f(pattern, subject)
+}
+
+/// The installed [`PregMatchAll2InPlaceFn`]'s answer; `None` without one.
+#[inline]
+pub(crate) fn preg_match_all2_in_place(pattern: &ZStr, subject: &ZStr) -> Option<Value> {
+    let f = *PREG_MATCH_ALL2_HOOK.get()?;
+    f(pattern, subject)
+}
+
+/// The installed [`PregReplaceCountInPlaceFn`]'s answer; `None` without one.
+#[inline]
+pub(crate) fn preg_replace_count_in_place(
+    pattern: &ZStr,
+    replacement: &ZStr,
+    subject: &ZStr,
+    limit: i64,
+    count_slot: &mut Value,
+) -> Option<Value> {
+    let f = *PREG_REPLACE_COUNT_HOOK.get()?;
+    f(pattern, replacement, subject, limit, count_slot)
 }
 
 /// `preg_replace($pattern, $replacement, $subject, $limit)` of three
@@ -540,38 +569,31 @@ pub type PregSplitInPlaceFn = fn(&ZStr, &ZStr, i64, i64) -> Option<Value>;
 /// call. `false` (nothing done) leaves all of it to the framed call.
 pub type PregNoMatchFn = fn(&ZStr, &ZStr) -> bool;
 
-thread_local! {
-    static PREG_NO_MATCH_HOOK: std::cell::Cell<Option<PregNoMatchFn>> =
-        const { std::cell::Cell::new(None) };
-    static PREG_REPLACE_HOOK: std::cell::Cell<Option<PregReplaceInPlaceFn>> =
-        const { std::cell::Cell::new(None) };
-    static PREG_SPLIT_HOOK: std::cell::Cell<Option<PregSplitInPlaceFn>> =
-        const { std::cell::Cell::new(None) };
-}
+static PREG_NO_MATCH_HOOK: std::sync::OnceLock<PregNoMatchFn> = std::sync::OnceLock::new();
+static PREG_REPLACE_HOOK: std::sync::OnceLock<PregReplaceInPlaceFn> = std::sync::OnceLock::new();
+static PREG_SPLIT_HOOK: std::sync::OnceLock<PregSplitInPlaceFn> = std::sync::OnceLock::new();
 
 /// Installs the PCRE extension's [`PregNoMatchFn`].
 pub fn set_preg_no_match_hook(f: PregNoMatchFn) {
-    PREG_NO_MATCH_HOOK.with(|h| h.set(Some(f)));
+    let _ = PREG_NO_MATCH_HOOK.set(f);
 }
 
 /// The installed [`PregNoMatchFn`]'s answer; `false` without one.
 #[inline]
 pub(crate) fn preg_no_match(pattern: &ZStr, subject: &ZStr) -> bool {
     PREG_NO_MATCH_HOOK
-        .try_with(std::cell::Cell::get)
-        .ok()
-        .flatten()
+        .get()
         .is_some_and(|f| f(pattern, subject))
 }
 
 /// Installs the PCRE extension's [`PregReplaceInPlaceFn`].
 pub fn set_preg_replace_hook(f: PregReplaceInPlaceFn) {
-    PREG_REPLACE_HOOK.with(|h| h.set(Some(f)));
+    let _ = PREG_REPLACE_HOOK.set(f);
 }
 
 /// Installs the PCRE extension's [`PregSplitInPlaceFn`].
 pub fn set_preg_split_hook(f: PregSplitInPlaceFn) {
-    PREG_SPLIT_HOOK.with(|h| h.set(Some(f)));
+    let _ = PREG_SPLIT_HOOK.set(f);
 }
 
 /// `preg_grep($pattern, $array, $flags)` of an array of strings, run
@@ -579,14 +601,11 @@ pub fn set_preg_split_hook(f: PregSplitInPlaceFn) {
 /// an entry is not a string (its conversion could warn or throw).
 pub type PregGrepInPlaceFn = fn(&ZStr, &php_runtime::ZArray, i64) -> Option<Value>;
 
-thread_local! {
-    static PREG_GREP_HOOK: std::cell::Cell<Option<PregGrepInPlaceFn>> =
-        const { std::cell::Cell::new(None) };
-}
+static PREG_GREP_HOOK: std::sync::OnceLock<PregGrepInPlaceFn> = std::sync::OnceLock::new();
 
 /// Installs the PCRE extension's [`PregGrepInPlaceFn`].
 pub fn set_preg_grep_hook(f: PregGrepInPlaceFn) {
-    PREG_GREP_HOOK.with(|h| h.set(Some(f)));
+    let _ = PREG_GREP_HOOK.set(f);
 }
 
 /// The installed [`PregGrepInPlaceFn`]'s answer; `None` without one.
@@ -596,10 +615,7 @@ pub(crate) fn preg_grep_in_place(
     input: &php_runtime::ZArray,
     flags: i64,
 ) -> Option<Value> {
-    let f = PREG_GREP_HOOK
-        .try_with(std::cell::Cell::get)
-        .ok()
-        .flatten()?;
+    let f = *PREG_GREP_HOOK.get()?;
     f(pattern, input, flags)
 }
 
@@ -611,10 +627,7 @@ pub(crate) fn preg_replace_in_place(
     subject: &ZStr,
     limit: i64,
 ) -> Option<Value> {
-    let f = PREG_REPLACE_HOOK
-        .try_with(std::cell::Cell::get)
-        .ok()
-        .flatten()?;
+    let f = *PREG_REPLACE_HOOK.get()?;
     f(pattern, replacement, subject, limit)
 }
 
@@ -626,10 +639,7 @@ pub(crate) fn preg_split_in_place(
     limit: i64,
     flags: i64,
 ) -> Option<Value> {
-    let f = PREG_SPLIT_HOOK
-        .try_with(std::cell::Cell::get)
-        .ok()
-        .flatten()?;
+    let f = *PREG_SPLIT_HOOK.get()?;
     f(pattern, subject, limit, flags)
 }
 

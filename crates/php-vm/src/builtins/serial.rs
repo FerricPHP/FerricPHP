@@ -3115,10 +3115,12 @@ mod tests {
 
     #[test]
     fn parse_cell_teardown_buffers_no_possible_roots() {
-        use php_runtime::{ref_roots, PhpRef, Value};
+        use php_runtime::{ref_roots, HashTable, PhpRef, Value, ZArray};
         let prev = ref_roots::set_recording(true);
         drop(ref_roots::take());
-        let cell = PhpRef::new(Value::empty_array());
+        let mut tbl = HashTable::new();
+        let _ = tbl.push(Value::Int(1));
+        let cell = PhpRef::new(Value::Array(ZArray::from_table(tbl)));
         let table_handle = cell.clone();
         super::without_root_recording(|| drop(cell));
         assert_eq!(ref_roots::len(), 0);

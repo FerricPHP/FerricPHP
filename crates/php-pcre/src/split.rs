@@ -3,9 +3,10 @@
 //! `preg_split()` (`php_pcre_split_impl`), `preg_grep()` and `preg_quote()`.
 
 use crate::cache::MatchConfig;
-use crate::engine;
+use crate::engine::{self, MatchContext, MatchData, Pooled};
 use crate::error::PregError;
 use crate::exec::{off, pairs, Exec};
+use crate::fast::FastOutcome;
 use crate::regex::Regex;
 use crate::value::{MatchArray, Value};
 use crate::{PREG_SPLIT_DELIM_CAPTURE, PREG_SPLIT_NO_EMPTY, PREG_SPLIT_OFFSET_CAPTURE};
@@ -103,6 +104,13 @@ pub fn split_spans(
     };
 
     if run {
+        if let Some(fast) = re.fast() {
+            if let FastOutcome::Done(res) =
+                fast.try_split_spans(re.is_utf(), cfg, subject, limit_val, flags, out)
+            {
+                return res;
+            }
+        }
         let mut ex = Exec::new(re, cfg, subject).ok_or(PregError::Internal)?;
         let mut start = 0usize;
         let mut count = ex.run(start, ex.first_options(start));
@@ -176,6 +184,65 @@ pub fn split_spans(
 /// The start of a [`split_spans`] range standing for an unset group.
 pub const UNSET_SPAN: usize = engine::PCRE2_UNSET;
 
+/// Reusable batch matcher for `preg_grep()`: acquires `MatchData` at most
+/// once across all elements of the input array (and skips `MatchData` entirely
+/// when [`Regex`] has a bytecode fast path that decides every element).
+#[derive(Debug)]
+pub struct GrepMatcher<'a> {
+    re: &'a Regex,
+    cfg: MatchConfig,
+    ctx: MatchContext,
+    md: Option<Pooled>,
+}
+
+impl<'a> GrepMatcher<'a> {
+    /// Creates a batch matcher for `re` under `cfg`.
+    #[inline]
+    pub fn new(re: &'a Regex, cfg: MatchConfig) -> Self {
+        let ctx = MatchContext::new(cfg.backtrack_limit, cfg.recursion_limit);
+        Self {
+            re,
+            cfg: cfg.with_known_valid_utf8(false),
+            ctx,
+            md: None,
+        }
+    }
+
+    /// Returns whether `re` matches `subject`, honouring the caller's
+    /// per-element `known_valid_utf8` hint (`IS_STR_VALID_UTF8`).
+    #[inline]
+    pub fn matches(&mut self, subject: &[u8], known_valid_utf8: bool) -> Result<bool, PregError> {
+        if let Some(fast) = self.re.fast() {
+            let elem_cfg = self.cfg.with_known_valid_utf8(known_valid_utf8);
+            if let FastOutcome::Done(res) = fast.try_grep_one(self.re.is_utf(), &elem_cfg, subject)
+            {
+                return res;
+            }
+        }
+        let md = match &mut self.md {
+            Some(md) => md,
+            slot @ None => slot.insert(
+                MatchData::acquire(self.re.capture_count() + 1).ok_or(PregError::Internal)?,
+            ),
+        };
+        let skip_utf = !self.re.is_utf()
+            || (known_valid_utf8 && subject.first().is_none_or(|&b| b & 0xC0 != 0x80));
+        let options = if skip_utf {
+            engine::PCRE2_NO_UTF_CHECK
+        } else {
+            0
+        };
+        let count = md.run(self.re.code(), subject, 0, options, &self.ctx);
+        if count >= 0 {
+            Ok(true)
+        } else if count == engine::PCRE2_ERROR_NOMATCH {
+            Ok(false)
+        } else {
+            Err(PregError::from_pcre2(count))
+        }
+    }
+}
+
 /// Whether `re` matches `subject` (`php_pcre_grep_impl()` for one entry,
 /// where `invert` keeps the entries that do not match).
 pub fn grep_one(
@@ -186,6 +253,11 @@ pub fn grep_one(
 ) -> Result<bool, PregError> {
     // The UTF-8 validity hint describes one subject, not a whole array.
     let cfg = cfg.with_known_valid_utf8(false);
+    if let Some(fast) = re.fast() {
+        if let FastOutcome::Done(res) = fast.try_grep_one(re.is_utf(), &cfg, subject) {
+            return res.map(|m| m != invert);
+        }
+    }
     let mut ex = Exec::new(re, &cfg, subject).ok_or(PregError::Internal)?;
     let count = ex.run(0, ex.first_options(0));
     if count >= 0 {
@@ -209,22 +281,25 @@ pub fn grep<'s, I>(
 where
     I: IntoIterator<Item = &'s [u8]>,
 {
-    // The UTF-8 validity hint describes one subject, not a whole array.
-    let cfg = cfg.with_known_valid_utf8(false);
+    grep_batch(re, cfg, items.into_iter().map(|s| (s, false)), invert)
+}
+
+/// Batch [`grep`] accepting `(subject, known_valid_utf8)` pairs and acquiring
+/// `MatchData` at most once across all elements.
+pub fn grep_batch<'s, I>(
+    re: &Regex,
+    cfg: &MatchConfig,
+    items: I,
+    invert: bool,
+) -> Result<Vec<usize>, PregError>
+where
+    I: IntoIterator<Item = (&'s [u8], bool)>,
+{
+    let mut matcher = GrepMatcher::new(re, *cfg);
     let mut kept = Vec::new();
-    for (idx, subject) in items.into_iter().enumerate() {
-        let mut ex = Exec::new(re, &cfg, subject).ok_or(PregError::Internal)?;
-        let count = ex.run(0, ex.first_options(0));
-        if count >= 0 {
-            if !invert {
-                kept.push(idx);
-            }
-        } else if count == engine::PCRE2_ERROR_NOMATCH {
-            if invert {
-                kept.push(idx);
-            }
-        } else {
-            return Err(PregError::from_pcre2(count));
+    for (idx, (subject, valid_utf8)) in items.into_iter().enumerate() {
+        if matcher.matches(subject, valid_utf8)? != invert {
+            kept.push(idx);
         }
     }
     Ok(kept)

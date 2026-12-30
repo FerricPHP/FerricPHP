@@ -1746,17 +1746,27 @@ pub struct Args {
 }
 
 impl Args {
-    /// Whether the record is as [`crate::vm::CallBufs`] makes one (room for
-    /// eight arguments): it holds nothing and did not grow.
-    pub(crate) fn is_new_record(&self) -> bool {
-        self.values.is_empty()
-            && self.values.owned.capacity() == 8
-            && self.passed.bits.is_empty()
-            && self.passed.bits.capacity() == 8
-            && self.named.capacity() == 0
-            && self.this.is_none()
-            && self.called.is_none()
-            && self.func.is_none()
+    /// Empties the argument record in place for reuse in [`crate::vm::CallBufs`],
+    /// shrinking buffers back to the prewarmed 8-slot size only if a request
+    /// grew them far beyond steady state.
+    pub(crate) fn reset_for_pool(&mut self) {
+        self.values.borrowed_ptr = std::ptr::null();
+        self.values.borrowed_len = 0;
+        self.values.owned.clear();
+        if self.values.owned.capacity() > 32 {
+            self.values.owned = Vec::with_capacity(8);
+        }
+        self.passed.clear();
+        if self.passed.bits.capacity() > 32 {
+            self.passed.bits = Vec::with_capacity(8);
+        }
+        self.named.clear();
+        if self.named.capacity() > 8 {
+            self.named = Vec::new();
+        }
+        self.this = None;
+        self.called = None;
+        self.func = None;
     }
 
     /// Constructs a zero-allocation, zero-drop stack `Args` borrowing

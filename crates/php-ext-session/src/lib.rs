@@ -138,9 +138,15 @@ pub(crate) fn callable_name(vm: &mut Vm, callable: &Value) -> String {
     php_session::user::callable_name(callable)
 }
 
-/// Removes the `SID` constant and its deprecation.
+/// Removes the `SID` constant and its deprecation (guarded with read-only
+/// `contains_key` checks so non-session requests do not bump the VM's
+/// `Versioned` constant tables).
 pub(crate) fn forget_sid(vm: &mut Vm) {
     let sid = php_runtime::ZStr::from("SID");
-    vm.constants.remove(&sid);
-    vm.deprecated_constants.remove(&sid);
+    if vm.constants.contains_key(&sid) {
+        vm.constants.remove(&sid);
+    }
+    if vm.deprecated_constants.contains_key(&sid) {
+        vm.deprecated_constants.remove(&sid);
+    }
 }

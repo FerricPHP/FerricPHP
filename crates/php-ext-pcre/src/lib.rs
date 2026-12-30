@@ -25,6 +25,11 @@ use php_support::ini::{Access, IniDirective, ModifyHandler};
 use php_vm::ext::{Extension, InfoItem, ModuleBuilder, VmResult};
 use php_vm::Vm;
 
+pub use functions::{
+    grep_in_place, match2_in_place, match_all2_in_place, match_in_place, no_match_in_place,
+    replace_count_in_place, replace_in_place, split_in_place,
+};
+
 /// Stores what `preg_last_error()` returns, for a match another extension
 /// made (`RegexIterator`).
 pub fn set_last_error(e: php_pcre::PregError) {
@@ -49,7 +54,9 @@ impl Extension for Pcre {
         php_vm::ext::set_preg_leaf_hook(state::leaf_cached);
         php_vm::ext::set_preg_match_hook(functions::match_in_place);
         php_vm::ext::set_preg_match2_hook(functions::match2_in_place);
+        php_vm::ext::set_preg_match_all2_hook(functions::match_all2_in_place);
         php_vm::ext::set_preg_replace_hook(functions::replace_in_place);
+        php_vm::ext::set_preg_replace_count_hook(functions::replace_count_in_place);
         php_vm::ext::set_preg_no_match_hook(functions::no_match_in_place);
         php_vm::ext::set_preg_split_hook(functions::split_in_place);
         php_vm::ext::set_preg_grep_hook(functions::grep_in_place);

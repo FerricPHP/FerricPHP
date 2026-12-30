@@ -222,29 +222,49 @@ fn json_decode_leaf(vm: &mut Vm, args: &[&Value]) -> Option<Value> {
         Some(Kind::Int(f)) => *f,
         _ => return None,
     };
-    // Leave `JSON_THROW_ON_ERROR` to the framed handler so exception backtraces
-    // include the `json_decode` frame cleanly.
-    if flags & php_json::flags::THROW_ON_ERROR != 0 {
+    let bytes = json.as_bytes();
+    if bytes.is_empty() {
         return None;
     }
-    // Check memory headroom up front so OOM takes the framed handler.
-    if !php_memlimit::would_fit(json.len().saturating_mul(16).saturating_add(1 << 16)) {
+    let skip_oom = php_memlimit::is_unlimited()
+        || php_memlimit::would_fit(bytes.len().saturating_mul(128).saturating_add(1 << 16));
+    if !skip_oom && !php_memlimit::would_fit(bytes.len().saturating_mul(16).saturating_add(1 << 16))
+    {
         return None;
     }
-    let mut st = STATE.with(|s| *s.borrow());
+    if php_vm::oom_pending() {
+        return None;
+    }
+    let throw = flags & php_json::flags::THROW_ON_ERROR != 0;
     let r = {
         let mut h = VmJsonHost::new(vm);
-        functions::json_decode(&mut st, &mut h, json.as_bytes(), assoc, depth, flags)
+        if skip_oom {
+            php_json::decode::decode_unchecked_oom(bytes, assoc, depth, flags, &mut h)
+        } else {
+            php_json::decode::decode(bytes, assoc, depth, flags, &mut h)
+        }
     };
     if php_vm::oom_pending() {
         return None;
     }
     match r {
         Ok(val) => {
-            STATE.with(|s| *s.borrow_mut() = st);
+            if !throw {
+                STATE.with(|s| s.borrow_mut().clear());
+            }
             Some(val)
         }
-        Err(_) => None,
+        Err(php_json::DecodeError::Json(e)) => {
+            if throw {
+                // Leave JSON_THROW_ON_ERROR failures to the framed handler so
+                // exception backtraces include the `json_decode` frame cleanly.
+                None
+            } else {
+                STATE.with(|s| s.borrow_mut().last_error = e);
+                Some(Value::Null)
+            }
+        }
+        Err(php_json::DecodeError::Exception(_)) => None,
     }
 }
 

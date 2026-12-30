@@ -9,7 +9,7 @@ use std::rc::Rc;
 use php_streams::diag::{self, Diagnostic, Severity};
 use php_streams::filter::{
     parse_write_seek_mode, Brigade, Bucket, FilterEnv, FilterFactory, FilterFlags, FilterRegistry,
-    FilterStatus, Seekable, StreamFilter,
+    FilterSink, FilterStatus, Seekable, StreamFilter,
 };
 use php_streams::value::Value;
 
@@ -27,6 +27,10 @@ const Z_FINISH: i32 = 4;
 /// Size of the filters' input and output buffers (`inbuf_len`,
 /// `outbuf_len`).
 const BUF_LEN: usize = 0x8000;
+
+/// Minimum output step size for [`InflateFilter::filter_direct`] (64 KiB,
+/// halving sliding-window updates relative to 32 KiB steps).
+const DIRECT_INFLATE_STEP: usize = 0x1_0000;
 
 /// `sizeof(php_zlib_filter_data)` on LP64 targets: the 112-byte
 /// `z_stream`, the two buffers and their lengths, `windowBits`,
@@ -47,9 +51,10 @@ pub fn register_filters(reg: &mut FilterRegistry) -> bool {
 #[derive(Debug)]
 struct Data {
     z: ZStream,
-    /// Input is copied here before each `inflate()`/`deflate()` call, as C
-    /// copies each bucket's bytes into `inbuf`.
-    inbuf: Vec<u8>,
+    /// Kept allocated at `BUF_LEN` to match C's `php_zlib_filter_data`
+    /// `memory_get_usage()` footprint (`filters_allocate_as_c`), while input
+    /// slices are passed directly to `ZStream` without copying.
+    _inbuf: Vec<u8>,
     outbuf: Vec<u8>,
     window_bits: i32,
     finished: bool,
@@ -66,7 +71,7 @@ impl Data {
     ) -> Box<T> {
         Box::new(wrap(Data {
             z: ZStream::ended(),
-            inbuf: Vec::new(),
+            _inbuf: Vec::new(),
             outbuf: Vec::new(),
             window_bits,
             finished: false,
@@ -75,13 +80,17 @@ impl Data {
     }
 
     fn buffers(&mut self) {
-        self.inbuf = vec![0; BUF_LEN];
+        // Retained for `filters_allocate_as_c` memory-accounting parity.
+        #[allow(clippy::used_underscore_binding)]
+        {
+            self._inbuf = vec![0; BUF_LEN];
+        }
         self.outbuf = vec![0; BUF_LEN];
     }
 
-    /// Copies up to `BUF_LEN` bytes of `src` into `inbuf` and runs one
-    /// `inflate()` or `deflate()` call on them into `outbuf`; the output,
-    /// if any, goes to `out` as one bucket.
+    /// Runs one `inflate()` or `deflate()` call on up to `BUF_LEN` bytes of
+    /// `src` directly into `outbuf`; the output, if any, goes to `out` as one
+    /// bucket.
     fn step(
         &mut self,
         src: &[u8],
@@ -90,11 +99,10 @@ impl Data {
         out: &mut Brigade,
     ) -> (i32, usize, bool) {
         let n = src.len().min(BUF_LEN);
-        self.inbuf[..n].copy_from_slice(&src[..n]);
         let step = if inflate {
-            self.z.inflate(&self.inbuf[..n], &mut self.outbuf, flush)
+            self.z.inflate(&src[..n], &mut self.outbuf, flush)
         } else {
-            self.z.deflate(&self.inbuf[..n], &mut self.outbuf, flush)
+            self.z.deflate(&src[..n], &mut self.outbuf, flush)
         };
         let emitted = step.produced > 0;
         if emitted {
@@ -187,6 +195,69 @@ impl StreamFilter for InflateFilter {
             *c = total;
         }
         exit
+    }
+
+    fn filter_direct(
+        &mut self,
+        _env: &mut FilterEnv,
+        input: &[u8],
+        out: &mut dyn FilterSink,
+        consumed: Option<&mut usize>,
+        flags: FilterFlags,
+    ) -> Option<FilterStatus> {
+        let d = &mut self.d;
+        let mut exit = FilterStatus::FeedMe;
+        let flush = if flags.is_closing() {
+            Z_FINISH
+        } else {
+            Z_SYNC_FLUSH
+        };
+        let mut bin = 0usize;
+        while bin < input.len() && !d.finished {
+            // Output is unbounded relative to the input: stop once a
+            // memory_limit violation is pending (`ZEND_HAS_OOM()`).
+            if php_memlimit::is_pending() {
+                break;
+            }
+            let Some(spare) = out.reserve_spare(DIRECT_INFLATE_STEP) else {
+                break;
+            };
+            let step = d.z.inflate(&input[bin..], spare, flush);
+            if step.status == Z_STREAM_END {
+                d.z.end();
+                d.finished = true;
+                exit = FilterStatus::PassOn;
+            } else if step.status != Z_OK && step.status != Z_BUF_ERROR {
+                diag::notice(format!("zlib: {}", z_error(step.status)));
+                return Some(FilterStatus::ErrFatal);
+            }
+            if step.produced > 0 {
+                out.commit(step.produced);
+                exit = FilterStatus::PassOn;
+            }
+            bin += step.consumed;
+            if step.consumed == 0 && step.produced == 0 {
+                break;
+            }
+        }
+        if !d.finished && flags.is_closing() {
+            let mut status = Z_OK;
+            while status == Z_OK && !php_memlimit::is_pending() {
+                let Some(spare) = out.reserve_spare(DIRECT_INFLATE_STEP) else {
+                    break;
+                };
+                let step = d.z.inflate(&[], spare, Z_FINISH);
+                status = step.status;
+                if step.produced > 0 {
+                    out.commit(step.produced);
+                    exit = FilterStatus::PassOn;
+                }
+            }
+        }
+        if let Some(c) = consumed {
+            *c = input.len();
+        }
+        Some(exit)
     }
 
     fn seek(&mut self, _env: &mut FilterEnv, _offset: i64, _whence: i32) -> bool {
@@ -299,6 +370,68 @@ impl StreamFilter for DeflateFilter {
             *c = total;
         }
         exit
+    }
+
+    fn filter_direct(
+        &mut self,
+        _env: &mut FilterEnv,
+        input: &[u8],
+        out: &mut dyn FilterSink,
+        consumed: Option<&mut usize>,
+        flags: FilterFlags,
+    ) -> Option<FilterStatus> {
+        let d = &mut self.d;
+        let mut exit = FilterStatus::FeedMe;
+        let flush_mode = match flags {
+            FilterFlags::FlushClose => Z_FULL_FLUSH,
+            FilterFlags::FlushInc => Z_SYNC_FLUSH,
+            FilterFlags::Normal => Z_NO_FLUSH,
+        };
+        let mut bin = 0usize;
+        while bin < input.len() {
+            d.finished = flush_mode != Z_NO_FLUSH;
+            let Some(spare) = out.reserve_spare(BUF_LEN) else {
+                return Some(FilterStatus::ErrFatal);
+            };
+            let end = if flush_mode == Z_NO_FLUSH {
+                input.len()
+            } else {
+                (bin + BUF_LEN).min(input.len())
+            };
+            let step = d.z.deflate(&input[bin..end], spare, flush_mode);
+            if step.status != Z_OK {
+                return Some(FilterStatus::ErrFatal);
+            }
+            if step.produced > 0 {
+                out.commit(step.produced);
+                exit = FilterStatus::PassOn;
+            }
+            bin += step.consumed;
+        }
+        if flags.is_closing() || (flags == FilterFlags::FlushInc && !d.finished) {
+            let flush = if flags.is_closing() {
+                Z_FINISH
+            } else {
+                Z_SYNC_FLUSH
+            };
+            let mut status = Z_OK;
+            while status == Z_OK {
+                let Some(spare) = out.reserve_spare(BUF_LEN) else {
+                    return Some(FilterStatus::ErrFatal);
+                };
+                let step = d.z.deflate(&[], spare, flush);
+                status = step.status;
+                d.finished = true;
+                if step.produced > 0 {
+                    out.commit(step.produced);
+                    exit = FilterStatus::PassOn;
+                }
+            }
+        }
+        if let Some(c) = consumed {
+            *c = input.len();
+        }
+        Some(exit)
     }
 
     fn seek(&mut self, _env: &mut FilterEnv, _offset: i64, _whence: i32) -> bool {
@@ -751,5 +884,195 @@ mod tests {
             out.into_iter().flat_map(|b| b.data).collect::<Vec<_>>(),
             b"round trip"
         );
+    }
+
+    struct VecSink {
+        buf: Vec<u8>,
+        len: usize,
+    }
+
+    impl VecSink {
+        fn new() -> Self {
+            Self {
+                buf: Vec::new(),
+                len: 0,
+            }
+        }
+
+        fn into_bytes(mut self) -> Vec<u8> {
+            self.buf.truncate(self.len);
+            self.buf
+        }
+    }
+
+    impl FilterSink for VecSink {
+        fn reserve_spare(&mut self, min: usize) -> Option<&mut [u8]> {
+            if self.buf.len() - self.len < min {
+                self.buf.resize(self.len + min, 0);
+            }
+            Some(&mut self.buf[self.len..])
+        }
+
+        fn commit(&mut self, n: usize) {
+            self.len += n;
+        }
+
+        fn len(&self) -> usize {
+            self.len
+        }
+
+        fn rollback(&mut self, saved: usize) {
+            self.len = saved;
+        }
+    }
+
+    #[test]
+    fn filter_direct_matches_brigade_for_deflate_and_inflate() {
+        // Large repetitive payload (> 128 KiB) exercises multi-step direct
+        // inflate/deflate loops and window updates.
+        let text = b"The quick brown fox jumps over the lazy dog. 0123456789\n".repeat(4000);
+        let mut env = FilterEnv::detached(ChainKind::Write);
+
+        let mut d_brig = create("zlib.deflate", None).unwrap();
+        let mut d_dir = create("zlib.deflate", None).unwrap();
+        let (_, brig_packed) = run(d_brig.as_mut(), &[&text], FilterFlags::FlushClose);
+        let mut sink = VecSink::new();
+        let mut consumed = 0usize;
+        let st = d_dir
+            .filter_direct(
+                &mut env,
+                &text,
+                &mut sink,
+                Some(&mut consumed),
+                FilterFlags::FlushClose,
+            )
+            .unwrap();
+        assert_eq!(st, FilterStatus::PassOn);
+        assert_eq!(consumed, text.len());
+        let dir_packed = sink.into_bytes();
+        assert_eq!(dir_packed, brig_packed);
+
+        // Verify oracle_fflush_sequence byte-for-byte via filter_direct.
+        let mut d_seq = create("zlib.deflate", Some(&Value::Int(9))).unwrap();
+        let mut seq_sink = VecSink::new();
+        assert_eq!(
+            d_seq.filter_direct(
+                &mut env,
+                b"hello world ",
+                &mut seq_sink,
+                None,
+                FilterFlags::Normal,
+            ),
+            Some(FilterStatus::FeedMe)
+        );
+        assert_eq!(
+            d_seq.filter_direct(&mut env, &[], &mut seq_sink, None, FilterFlags::FlushInc),
+            Some(FilterStatus::PassOn)
+        );
+        assert_eq!(
+            d_seq.filter_direct(
+                &mut env,
+                b"hello again",
+                &mut seq_sink,
+                None,
+                FilterFlags::Normal,
+            ),
+            Some(FilterStatus::FeedMe)
+        );
+        assert_eq!(
+            d_seq.filter_direct(&mut env, &[], &mut seq_sink, None, FilterFlags::FlushClose),
+            Some(FilterStatus::PassOn)
+        );
+        let hex: String = seq_sink
+            .into_bytes()
+            .iter()
+            .fold(String::new(), |mut acc, b| {
+                use std::fmt::Write as _;
+                let _ = write!(acc, "{b:02x}");
+                acc
+            });
+        assert_eq!(
+            hex,
+            "ca48cdc9c95728cf2fca495100000000ffffcb00b313d31333f300"
+        );
+
+        // Inflate in chunks through filter_direct and compare with Brigade.
+        let mut i_brig = create("zlib.inflate", None).unwrap();
+        let mut i_dir = create("zlib.inflate", None).unwrap();
+        let (_, brig_plain) = run(i_brig.as_mut(), &[&dir_packed], FilterFlags::Normal);
+        let mut isink = VecSink::new();
+        for piece in dir_packed.chunks(1024) {
+            let mut c = 0;
+            let st = i_dir
+                .filter_direct(
+                    &mut env,
+                    piece,
+                    &mut isink,
+                    Some(&mut c),
+                    FilterFlags::Normal,
+                )
+                .unwrap();
+            assert_ne!(st, FilterStatus::ErrFatal);
+            assert_eq!(c, piece.len());
+        }
+        assert_eq!(isink.into_bytes(), brig_plain);
+        assert_eq!(brig_plain, text);
+    }
+
+    #[test]
+    fn filter_direct_stream_lifecycle_and_err_fatal_rollback() {
+        use php_streams::memory::memory_create;
+        use php_streams::mode::TempMode;
+        use php_streams::stream::SEEK_SET;
+
+        let text = b"stream lifecycle payload ".repeat(5000);
+        // Write through zlib.deflate direct write filter, then remove_filter.
+        let mut m = memory_create(TempMode::Default);
+        let df = create("zlib.deflate", None).unwrap();
+        let df_id = m.append_filter(ChainKind::Write, df).unwrap();
+        assert_eq!(m.write(&text), Ok(text.len()));
+        assert!(m.remove_filter(df_id));
+        assert_eq!(m.rewind(), 0);
+
+        // Read through zlib.inflate direct read filter: partial fread checks
+        // unread_bytes & feof, seek(0) resets filter, copy_to_mem reads all.
+        let inf = create("zlib.inflate", None).unwrap();
+        let inf_id = m.append_filter(ChainKind::Read, inf).unwrap();
+        let head = m.read_vec(100).unwrap();
+        assert_eq!(head, &text[..100]);
+        assert!(m.unread_bytes() > 0);
+        assert!(!m.eof());
+        assert_eq!(m.seek(0, SEEK_SET), 0);
+        assert_eq!(m.unread_bytes(), 0);
+        let all = m.copy_to_mem(None).unwrap();
+        assert_eq!(all, text);
+        assert!(m.eof());
+        assert!(m.remove_filter(inf_id));
+
+        // Corrupt gzip stream mid-stream: inflate produces data then hits bad
+        // CRC/data -> ErrFatal, caller rolls back partial output of failing step.
+        let _ = diag::take();
+        let mut gz = crate::codec::gzencode(&text, -1, 31).unwrap();
+        let mid = gz.len() / 2;
+        gz[mid] ^= 0xff;
+        gz[mid + 1] ^= 0xff;
+        let crc_pos = gz.len() - 5;
+        gz[crc_pos] ^= 0xff;
+        let p = Value::Array(vec![(Key::str("window"), Value::Int(31))]);
+        let mut i = create("zlib.inflate", Some(&p)).unwrap();
+        let mut env = FilterEnv::detached(ChainKind::Read);
+        let mut sink = VecSink::new();
+        sink.reserve_spare(4).unwrap()[..4].copy_from_slice(b"KEEP");
+        sink.commit(4);
+        let saved = sink.len();
+        let st = i
+            .filter_direct(&mut env, &gz, &mut sink, None, FilterFlags::Normal)
+            .unwrap();
+        assert_eq!(st, FilterStatus::ErrFatal);
+        sink.rollback(saved);
+        assert_eq!(sink.into_bytes(), b"KEEP");
+        let diags = diag::take();
+        assert_ne!(diags.len(), 0);
+        assert_eq!(diags[0].severity, Severity::Notice);
     }
 }

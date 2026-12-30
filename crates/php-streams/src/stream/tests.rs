@@ -515,3 +515,189 @@ fn opendir_attaches_no_context() {
     assert!(d.context.is_none());
     assert_eq!(std::rc::Rc::strong_count(&ctx), 1);
 }
+
+/// Test filter implementing `filter_direct`: uppercases ASCII bytes,
+/// returning `ErrFatal` if it sees `b'!'` (after committing earlier bytes
+/// to verify caller rollback).
+#[derive(Debug)]
+struct DirectUpperOrFail {
+    direct_calls: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl crate::filter::StreamFilter for DirectUpperOrFail {
+    fn label(&self) -> &'static str {
+        "test.direct"
+    }
+
+    fn filter(
+        &mut self,
+        _env: &mut crate::filter::FilterEnv,
+        input: &mut Brigade,
+        output: &mut Brigade,
+        consumed: Option<&mut usize>,
+        _flags: crate::filter::FilterFlags,
+    ) -> crate::filter::FilterStatus {
+        let mut n = 0;
+        while let Some(mut b) = input.pop_front() {
+            n += b.data.len();
+            if b.data.contains(&b'!') {
+                return crate::filter::FilterStatus::ErrFatal;
+            }
+            b.data.make_ascii_uppercase();
+            output.push_back(b);
+        }
+        if let Some(c) = consumed {
+            *c = n;
+        }
+        if output.is_empty() {
+            crate::filter::FilterStatus::FeedMe
+        } else {
+            crate::filter::FilterStatus::PassOn
+        }
+    }
+
+    fn filter_direct(
+        &mut self,
+        _env: &mut crate::filter::FilterEnv,
+        input: &[u8],
+        out: &mut dyn crate::filter::FilterSink,
+        consumed: Option<&mut usize>,
+        _flags: crate::filter::FilterFlags,
+    ) -> Option<crate::filter::FilterStatus> {
+        self.direct_calls.set(self.direct_calls.get() + 1);
+        if input.is_empty() {
+            if let Some(c) = consumed {
+                *c = 0;
+            }
+            return Some(crate::filter::FilterStatus::FeedMe);
+        }
+        let Some(spare) = out.reserve_spare(input.len()) else {
+            return Some(crate::filter::FilterStatus::ErrFatal);
+        };
+        for (i, &b) in input.iter().enumerate() {
+            if b == b'!' {
+                out.commit(i);
+                return Some(crate::filter::FilterStatus::ErrFatal);
+            }
+            spare[i] = b.to_ascii_uppercase();
+        }
+        out.commit(input.len());
+        if let Some(c) = consumed {
+            *c = input.len();
+        }
+        Some(crate::filter::FilterStatus::PassOn)
+    }
+}
+
+#[test]
+fn filter_direct_read_write_and_rollback() {
+    use crate::filter::ChainKind;
+
+    // Read path (fill_read_buffer + copy_to_mem) uses filter_direct.
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut m = memory_create(TempMode::Default);
+    m.write(b"hello direct world").unwrap();
+    m.rewind();
+    let id = m
+        .append_filter(
+            ChainKind::Read,
+            Box::new(DirectUpperOrFail {
+                direct_calls: std::rc::Rc::clone(&calls),
+            }),
+        )
+        .unwrap();
+    assert_eq!(m.read_vec(5).unwrap(), b"HELLO");
+    assert_eq!(m.unread_bytes(), 13);
+    assert!(!m.eof());
+    assert_eq!(m.copy_to_mem(None).unwrap(), b" DIRECT WORLD");
+    assert_eq!(m.tell(), 18);
+    assert!(m.eof());
+    assert!(calls.get() >= 2);
+    assert!(m.remove_filter(id));
+
+    // ErrFatal rollback on read: partial bytes committed before '!' are rolled back.
+    let calls2 = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut m2 = memory_create(TempMode::Default);
+    m2.write(b"abc!def").unwrap();
+    m2.rewind();
+    m2.append_filter(
+        ChainKind::Read,
+        Box::new(DirectUpperOrFail {
+            direct_calls: std::rc::Rc::clone(&calls2),
+        }),
+    )
+    .unwrap();
+    assert!(m2.read_vec(10).is_none());
+    assert_eq!(m2.unread_bytes(), 0);
+    assert!(m2.eof());
+
+    // ErrFatal rollback on copy_to: partial bytes committed before '!' are rolled back.
+    let calls3 = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut m3 = memory_create(TempMode::Default);
+    m3.write(b"abc!def").unwrap();
+    m3.rewind();
+    m3.append_filter(
+        ChainKind::Read,
+        Box::new(DirectUpperOrFail {
+            direct_calls: std::rc::Rc::clone(&calls3),
+        }),
+    )
+    .unwrap();
+    assert_eq!(m3.copy_to_mem(None), None);
+
+    // Write path uses filter_direct and rolls back on ErrFatal.
+    let wcalls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut w = memory_create(TempMode::Default);
+    let wid = w
+        .append_filter(
+            ChainKind::Write,
+            Box::new(DirectUpperOrFail {
+                direct_calls: std::rc::Rc::clone(&wcalls),
+            }),
+        )
+        .unwrap();
+    assert_eq!(w.write(b"ok "), Ok(3));
+    assert!(w.write(b"bad!data").is_err());
+    assert!(w.remove_filter(wid));
+    w.rewind();
+    assert_eq!(w.copy_to_mem(None).unwrap(), b"OK ");
+    assert!(wcalls.get() >= 2);
+}
+
+#[test]
+fn read_into_buf_and_stdio_direct_read_parity() {
+    let dir = TempDir::new();
+    let path = dir.file("big.bin");
+    let data: Vec<u8> = (0..30_000u32)
+        .map(|i| u8::try_from((i * 13 + 7) % 251).unwrap())
+        .collect();
+    std::fs::write(crate::util::os_path(&path), &data).unwrap();
+
+    // Non-multiple > CHUNK_SIZE: direct read of 16384, then buffered tail
+    // leaving unread_bytes == 8192 - (20000 - 16384) == 4576.
+    let mut f = open::fopen(&path, "rb", false, None).unwrap();
+    let mut out = Vec::new();
+    assert_eq!(f.read_into_buf(20_000, &mut out), Ok(20_000));
+    assert_eq!(out, &data[..20_000]);
+    assert_eq!(f.tell(), 20_000);
+    assert_eq!(f.unread_bytes(), 4576);
+    assert!(!f.eof());
+    // Drain exact unread tail + rest of file.
+    let mut rest = Vec::new();
+    assert_eq!(f.read_into_buf(20_000, &mut rest), Ok(10_000));
+    assert_eq!(rest, &data[20_000..]);
+    assert_eq!(f.unread_bytes(), 0);
+    assert!(f.eof());
+
+    // Exact multiple of CHUNK_SIZE: feof stays false until next read.
+    let path_exact = dir.file("exact.bin");
+    std::fs::write(crate::util::os_path(&path_exact), &data[..16_384]).unwrap();
+    let mut fe = open::fopen(&path_exact, "rb", false, None).unwrap();
+    let mut got = Vec::new();
+    assert_eq!(fe.read_into_buf(16_384, &mut got), Ok(16_384));
+    assert_eq!(got, &data[..16_384]);
+    assert_eq!(fe.unread_bytes(), 0);
+    assert!(!fe.eof());
+    assert_eq!(fe.read_into_buf(1, &mut got), Ok(0));
+    assert!(fe.eof());
+}

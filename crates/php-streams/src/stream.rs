@@ -20,8 +20,8 @@ use std::os::fd::RawFd;
 use crate::context::ContextRef;
 use crate::diag::{self, Severity, StreamErrorCode};
 use crate::filter::{
-    Brigade, Bucket, ChainKind, FilterChain, FilterEnv, FilterFlags, FilterId, FilterStatus,
-    Seekable, StreamFilter,
+    Brigade, Bucket, ChainKind, FilterChain, FilterEnv, FilterFlags, FilterId, FilterSink,
+    FilterStatus, Seekable, StreamFilter,
 };
 use crate::stat::StatBuf;
 use crate::sys::ByteBuf;
@@ -450,6 +450,283 @@ thread_local! {
     /// The buffer [`Stream::copy_to_mem`] reads a bounded length into
     /// (taken while in use: a nested read makes its own).
     static COPY_SCRATCH: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
+    /// Reusable 8 KiB read chunk for filtered streams (`fill_read_buffer` /
+    /// `copy_to`), taken while in use so nested stream reads stay re-entrant.
+    static FILTER_CHUNK: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
+    /// Reusable 64 KiB output buffer for single-filter direct writes.
+    static WRITE_FILTER_SCRATCH: std::cell::Cell<Vec<u8>> =
+        const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// Reusable scratch buffer capacity for single-filter direct writes (64 KiB so
+/// both 32 KiB deflate and 64 KiB inflate direct steps fit without growing).
+const WRITE_FILTER_SCRATCH_LEN: usize = 0x1_0000;
+
+/// RAII guard for a thread-local persistent scratch buffer (`COPY_SCRATCH`,
+/// `FILTER_CHUNK`, `WRITE_FILTER_SCRATCH`). Allocated inside
+/// `php_memlimit::persistent` so it never perturbs `memory_get_usage()`.
+struct ScratchBuf {
+    slot: &'static std::thread::LocalKey<std::cell::Cell<Vec<u8>>>,
+    buf: Vec<u8>,
+}
+
+impl ScratchBuf {
+    fn take(
+        slot: &'static std::thread::LocalKey<std::cell::Cell<Vec<u8>>>,
+        min_len: usize,
+    ) -> Self {
+        let mut buf = slot.with(std::cell::Cell::take);
+        if buf.len() < min_len {
+            let old = std::mem::take(&mut buf);
+            buf = php_memlimit::persistent(|| {
+                drop(old);
+                vec![0u8; min_len]
+            });
+        }
+        Self { slot, buf }
+    }
+}
+
+impl Drop for ScratchBuf {
+    fn drop(&mut self) {
+        let buf = std::mem::take(&mut self.buf);
+        self.slot.with(|c| {
+            let prev = c.take();
+            if prev.capacity() > buf.capacity() {
+                c.set(prev);
+                php_memlimit::persistent(|| drop(buf));
+            } else {
+                c.set(buf);
+                php_memlimit::persistent(|| drop(prev));
+            }
+        });
+    }
+}
+
+fn is_socket_label(label: &str) -> bool {
+    label.ends_with("_socket") || label.ends_with("/ssl")
+}
+
+fn compact_parts(readbuf: &mut [u8], readpos: &mut usize, writepos: &mut usize) {
+    if *writepos > *readpos {
+        readbuf.copy_within(*readpos..*writepos, 0);
+    }
+    *writepos -= *readpos;
+    *readpos = 0;
+}
+
+/// Grows `readbuf` by at least `by` bytes, trying doubling first when
+/// `memory_limit` allows it and falling back to exact `old_len + by` so tight
+/// `memory_limit` cases behave identically to exact growth.
+fn grow_readbuf_parts(readbuf: &mut Box<[u8]>, by: usize) -> bool {
+    let old_len = readbuf.len();
+    let Some(exact) = old_len.checked_add(by) else {
+        return false;
+    };
+    let doubled = old_len.saturating_mul(2).max(exact);
+    let new_len =
+        if doubled > exact && !php_memlimit::is_pending() && php_memlimit::would_fit(doubled) {
+            doubled
+        } else if php_memlimit::try_reserve(exact).is_ok() {
+            exact
+        } else {
+            return false;
+        };
+    let mut v = std::mem::take(readbuf).into_vec();
+    v.reserve_exact(new_len - old_len);
+    v.resize(new_len, 0);
+    *readbuf = v.into_boxed_slice();
+    true
+}
+
+/// [`FilterSink`] writing straight into `StreamData`'s `readbuf`.
+struct ReadBufSink<'a> {
+    readbuf: &'a mut Box<[u8]>,
+    readpos: &'a mut usize,
+    writepos: &'a mut usize,
+}
+
+impl FilterSink for ReadBufSink<'_> {
+    fn reserve_spare(&mut self, min: usize) -> Option<&mut [u8]> {
+        if *self.readpos == *self.writepos {
+            *self.readpos = 0;
+            *self.writepos = 0;
+        } else if *self.readpos > 0 && self.readbuf.len() - *self.writepos < min {
+            compact_parts(self.readbuf, self.readpos, self.writepos);
+        }
+        let avail = self.readbuf.len() - *self.writepos;
+        if avail < min && !grow_readbuf_parts(self.readbuf, min - avail) {
+            return None;
+        }
+        Some(&mut self.readbuf[*self.writepos..])
+    }
+
+    fn commit(&mut self, n: usize) {
+        *self.writepos += n;
+    }
+
+    fn len(&self) -> usize {
+        *self.writepos - *self.readpos
+    }
+
+    fn rollback(&mut self, saved: usize) {
+        *self.writepos = *self.readpos + saved;
+    }
+}
+
+/// Disjoint borrow of `StreamData`'s write-buffer fields so a write filter's
+/// [`FilterSink`] can flush straight to the underlying ops without conflicting
+/// with `&mut self.write_filters`.
+struct WriteTarget<'a> {
+    ops: &'a mut dyn StreamOps,
+    state: &'a mut StreamState,
+    position: &'a mut i64,
+    readpos: &'a mut usize,
+    writepos: &'a mut usize,
+    chunk_size: usize,
+    context: Option<&'a ContextRef>,
+}
+
+impl WriteTarget<'_> {
+    fn write_buffer(&mut self, mut buf: &[u8]) -> Result<usize, OpFailed> {
+        if self.ops.can_seek()
+            && self.state.flags & flags::NO_SEEK == 0
+            && *self.readpos != *self.writepos
+        {
+            *self.readpos = 0;
+            *self.writepos = 0;
+            let mut pos = *self.position;
+            self.ops
+                .seek(self.state, *self.position, SEEK_SET, &mut pos);
+            *self.position = pos;
+        }
+        let chunk = if self.ops.is_userspace() {
+            self.chunk_size
+        } else {
+            buf.len()
+        };
+        let mut didwrite = 0usize;
+        while !buf.is_empty() {
+            let n = buf.len().min(chunk.max(1));
+            let old_eof = self.state.eof;
+            let r = self.ops.write(self.state, &buf[..n]);
+            if let Ok(w) = r {
+                if w > 0 && self.context.is_some() && is_socket_label(self.ops.label()) {
+                    crate::context::notify_progress_increment(
+                        self.context,
+                        u64::try_from(w).unwrap_or(u64::MAX),
+                        0,
+                    );
+                }
+            }
+            if old_eof != self.state.eof {
+                crate::context::notify_completed(self.context);
+            }
+            match r {
+                Ok(w) if w > 0 => {
+                    buf = &buf[w..];
+                    didwrite += w;
+                    *self.position += to_i64(w);
+                }
+                other => {
+                    if didwrite == 0 {
+                        return other;
+                    }
+                    return Ok(didwrite);
+                }
+            }
+        }
+        Ok(didwrite)
+    }
+}
+
+/// [`FilterSink`] backed by `WRITE_FILTER_SCRATCH` for single-filter direct
+/// writes, flushing chunks straight to `target` when full on non-PHP ops.
+struct WriteScratchSink<'a> {
+    target: WriteTarget<'a>,
+    scratch: ScratchBuf,
+    overflow: Option<Vec<u8>>,
+    len: usize,
+    flush_on_full: bool,
+    write_err: bool,
+}
+
+impl WriteScratchSink<'_> {
+    fn flush_pending(&mut self) {
+        if self.len == 0 {
+            return;
+        }
+        let data = match self.overflow.as_deref() {
+            Some(ov) => &ov[..self.len],
+            None => &self.scratch.buf[..self.len],
+        };
+        if self.target.write_buffer(data).is_err() {
+            self.write_err = true;
+        }
+        self.len = 0;
+    }
+}
+
+impl FilterSink for WriteScratchSink<'_> {
+    fn reserve_spare(&mut self, min: usize) -> Option<&mut [u8]> {
+        if let Some(ref mut ov) = self.overflow {
+            let avail = ov.len() - self.len;
+            if avail < min {
+                let need = min - avail;
+                if !crate::util::reserve_more(ov, need) {
+                    return None;
+                }
+                let cap = ov.capacity();
+                ov.resize(cap, 0);
+            }
+            return Some(&mut ov[self.len..]);
+        }
+        if self.scratch.buf.len() - self.len < min {
+            if self.flush_on_full {
+                if self.len > 0 {
+                    if self
+                        .target
+                        .write_buffer(&self.scratch.buf[..self.len])
+                        .is_err()
+                    {
+                        self.write_err = true;
+                    }
+                    self.len = 0;
+                }
+                if self.scratch.buf.len() < min {
+                    let old = std::mem::take(&mut self.scratch.buf);
+                    self.scratch.buf = php_memlimit::persistent(|| {
+                        drop(old);
+                        vec![0u8; min]
+                    });
+                }
+            } else {
+                let need = self.len.checked_add(min)?;
+                let mut ov = Vec::new();
+                if !crate::util::reserve_more(&mut ov, need) {
+                    return None;
+                }
+                ov.extend_from_slice(&self.scratch.buf[..self.len]);
+                let cap = ov.capacity();
+                ov.resize(cap, 0);
+                let ov = self.overflow.insert(ov);
+                return Some(&mut ov[self.len..]);
+            }
+        }
+        Some(&mut self.scratch.buf[self.len..])
+    }
+
+    fn commit(&mut self, n: usize) {
+        self.len += n;
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn rollback(&mut self, saved: usize) {
+        self.len = saved.min(self.len);
+    }
 }
 
 /// Installs the hook that numbers new streams. `php_stream_alloc()`
@@ -935,18 +1212,22 @@ impl StreamData {
         }
     }
 
-    fn compact(&mut self) {
-        if self.writepos > self.readpos {
-            self.readbuf.copy_within(self.readpos..self.writepos, 0);
+    #[inline]
+    fn reset_if_empty(&mut self) {
+        if self.readpos == self.writepos {
+            self.readpos = 0;
+            self.writepos = 0;
         }
-        self.writepos -= self.readpos;
-        self.readpos = 0;
     }
 
-    /// Copies a filtered bucket into the read buffer, which grows by the
-    /// bucket's length exactly (`fperealloc(readbuf, readbuflen + buflen)`,
-    /// fallible): `false`, nothing copied, when that does not fit.
+    fn compact(&mut self) {
+        compact_parts(&mut self.readbuf, &mut self.readpos, &mut self.writepos);
+    }
+
+    /// Copies a filtered bucket into the read buffer, growing under
+    /// `memory_limit`: `false`, nothing copied, when that does not fit.
     fn append_to_readbuf(&mut self, data: &[u8]) -> bool {
+        self.reset_if_empty();
         if !self.readbuf.is_empty() && self.readbuf.len() - self.writepos < data.len() {
             self.compact();
         }
@@ -958,22 +1239,38 @@ impl StreamData {
         true
     }
 
-    /// `perealloc(readbuf, readbuflen + by)`, fallible: `false`, the buffer
-    /// unchanged, when that does not fit.
+    /// Grows `readbuf` by at least `by` bytes (doubling when `memory_limit`
+    /// allows, falling back to exact `by`): `false`, the buffer unchanged,
+    /// when that does not fit.
     fn grow_readbuf(&mut self, by: usize) -> bool {
-        let mut v = std::mem::take(&mut self.readbuf).into_vec();
-        let ok = crate::util::reserve_more_exact(&mut v, by);
-        if ok {
-            let newlen = v.len() + by;
-            v.resize(newlen, 0);
-        }
-        self.readbuf = v.into_boxed_slice();
-        ok
+        grow_readbuf_parts(&mut self.readbuf, by)
     }
 
     /// Passes a read chain's output into the read buffer; when it stops
     /// fitting, the buckets left are dropped (`php_stream_bucket_delref()`).
     fn append_buckets(&mut self, out: Brigade) {
+        let total: usize = out
+            .iter()
+            .fold(0usize, |acc, b| acc.saturating_add(b.data.len()));
+        if total == 0 {
+            return;
+        }
+        self.reset_if_empty();
+        if !self.readbuf.is_empty() && self.readbuf.len() - self.writepos < total {
+            self.compact();
+        }
+        let avail = self.readbuf.len() - self.writepos;
+        if avail >= total
+            || (php_memlimit::would_fit(self.readbuf.len().saturating_add(total - avail))
+                && self.grow_readbuf(total - avail))
+        {
+            for b in out {
+                let n = b.data.len();
+                self.readbuf[self.writepos..self.writepos + n].copy_from_slice(&b.data);
+                self.writepos += n;
+            }
+            return;
+        }
         for b in out {
             if !self.append_to_readbuf(&b.data) {
                 break;
@@ -981,62 +1278,106 @@ impl StreamData {
         }
     }
 
+    fn fill_read_buffer_filtered(&mut self, size: usize) -> Result<(), OpFailed> {
+        let to_read_now = size.min(self.chunk_size);
+        if self.state.eof || self.writepos - self.readpos >= to_read_now {
+            return Ok(());
+        }
+        let mut scratch = if self.chunk_size <= CHUNK_SIZE {
+            Some(ScratchBuf::take(&FILTER_CHUNK, CHUNK_SIZE))
+        } else {
+            None
+        };
+        let mut large_chunk = Vec::new();
+        let chunk: &mut [u8] = if let Some(s) = scratch.as_mut() {
+            &mut s.buf[..self.chunk_size]
+        } else {
+            if !crate::util::reserve_more(&mut large_chunk, self.chunk_size) {
+                return Err(OpFailed);
+            }
+            large_chunk.resize(self.chunk_size, 0);
+            &mut large_chunk
+        };
+        while !self.state.eof && self.writepos - self.readpos < to_read_now {
+            let justread = self.ops.read(&mut self.state, chunk);
+            if let Ok(n) = justread {
+                self.note_progress(n);
+            }
+            let (input_slice, flags) = match justread {
+                Err(_) if self.writepos == self.readpos => return Err(OpFailed),
+                Ok(n) if n > 0 => (
+                    &chunk[..n],
+                    if self.state.eof {
+                        FilterFlags::FlushClose
+                    } else {
+                        FilterFlags::Normal
+                    },
+                ),
+                _ => (
+                    &chunk[..0],
+                    if self.state.eof {
+                        FilterFlags::FlushClose
+                    } else {
+                        FilterFlags::FlushInc
+                    },
+                ),
+            };
+            let mut env = self.filter_env(ChainKind::Read);
+            let sid = env.stream_id;
+            let direct_status = if let Some(f) = self.read_filters.single_mut() {
+                let mut sink = ReadBufSink {
+                    readbuf: &mut self.readbuf,
+                    readpos: &mut self.readpos,
+                    writepos: &mut self.writepos,
+                };
+                let saved = sink.len();
+                let r = crate::diag::applying_chain(sid, || {
+                    f.filter_direct(&mut env, input_slice, &mut sink, None, flags)
+                });
+                if matches!(r, Some(st) if st != FilterStatus::PassOn) {
+                    sink.rollback(saved);
+                }
+                r
+            } else {
+                None
+            };
+            let status = if let Some(st) = direct_status {
+                st
+            } else {
+                let mut input = Brigade::new();
+                if !input_slice.is_empty() {
+                    input.push_back(Bucket::new(input_slice));
+                }
+                let (st, out) = self.read_filters.run(0, &mut env, input, None, flags);
+                if st == FilterStatus::PassOn {
+                    self.append_buckets(out);
+                }
+                st
+            };
+            match status {
+                FilterStatus::PassOn | FilterStatus::FeedMe => {}
+                FilterStatus::ErrFatal => {
+                    self.state.eof = true;
+                    self.state.fatal_error = true;
+                    crate::context::notify_completed(self.context.as_ref());
+                    return Err(OpFailed);
+                }
+            }
+            self.apply_filter_requests(&env);
+            if !matches!(justread, Ok(n) if n > 0) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// `php_stream_fill_read_buffer()`.
     pub fn fill_read_buffer(&mut self, size: usize) -> Result<(), OpFailed> {
         if !self.read_filters.is_empty() {
-            let to_read_now = size.min(self.chunk_size);
-            if self.state.eof || self.writepos - self.readpos >= to_read_now {
-                return Ok(());
-            }
-            let mut chunk = Vec::new();
-            if !crate::util::reserve_more(&mut chunk, self.chunk_size) {
-                return Err(OpFailed);
-            }
-            chunk.resize(self.chunk_size, 0);
-            while !self.state.eof && self.writepos - self.readpos < to_read_now {
-                let justread = self.ops.read(&mut self.state, &mut chunk);
-                if let Ok(n) = justread {
-                    self.note_progress(n);
-                }
-                let mut input = Brigade::new();
-                let flags = match justread {
-                    Err(_) if self.writepos == self.readpos => return Err(OpFailed),
-                    Ok(n) if n > 0 => {
-                        input.push_back(Bucket::new(&chunk[..n]));
-                        if self.state.eof {
-                            FilterFlags::FlushClose
-                        } else {
-                            FilterFlags::Normal
-                        }
-                    }
-                    _ => {
-                        if self.state.eof {
-                            FilterFlags::FlushClose
-                        } else {
-                            FilterFlags::FlushInc
-                        }
-                    }
-                };
-                let mut env = self.filter_env(ChainKind::Read);
-                let (status, out) = self.read_filters.run(0, &mut env, input, None, flags);
-                match status {
-                    FilterStatus::PassOn => self.append_buckets(out),
-                    FilterStatus::FeedMe => {}
-                    FilterStatus::ErrFatal => {
-                        self.state.eof = true;
-                        self.state.fatal_error = true;
-                        crate::context::notify_completed(self.context.as_ref());
-                        return Err(OpFailed);
-                    }
-                }
-                self.apply_filter_requests(&env);
-                if !matches!(justread, Ok(n) if n > 0) {
-                    break;
-                }
-            }
-            return Ok(());
+            return self.fill_read_buffer_filtered(size);
         }
         if self.writepos - self.readpos < size {
+            self.reset_if_empty();
             if !self.readbuf.is_empty() && self.readbuf.len() - self.writepos < self.chunk_size {
                 self.compact();
             }
@@ -1065,8 +1406,7 @@ impl StreamData {
     /// Whether the ops are a socket (`xp_socket` / `xp_ssl`), whose reads
     /// and writes advance the context's progress notifications.
     fn is_socket(&self) -> bool {
-        let l = self.ops.label();
-        l.ends_with("_socket") || l.ends_with("/ssl")
+        is_socket_label(self.ops.label())
     }
 
     /// `php_stream_notify_progress_increment()` after socket I/O.
@@ -1078,6 +1418,20 @@ impl StreamData {
                 0,
             );
         }
+    }
+
+    /// Whether a buffered read of `size` bytes on an empty read buffer may
+    /// read whole `chunk_size` multiples straight from `StdioOps` without
+    /// staging through `readbuf` (preserving `unread_bytes`, `feof`, and
+    /// `Read of 8192 bytes failed` notices on non-readable/directory fds).
+    fn can_direct_stdio_read(&self, size: usize) -> bool {
+        self.read_filters.is_empty()
+            && self.chunk_size > 1
+            && size >= self.chunk_size
+            && self.mode.contains(['r', '+'])
+            && self
+                .ops_as::<crate::plain::StdioOps>()
+                .is_some_and(crate::plain::StdioOps::is_regular_file)
     }
 
     /// `php_stream_read()`: returns the number of bytes read; `Err` when
@@ -1092,6 +1446,7 @@ impl StreamData {
                 buf[off..off + toread]
                     .copy_from_slice(&self.readbuf[self.readpos..self.readpos + toread]);
                 self.readpos += toread;
+                self.reset_if_empty();
                 size -= toread;
                 self.state.has_buffered_data = true;
                 off += toread;
@@ -1116,6 +1471,25 @@ impl StreamData {
                         break;
                     }
                 }
+            } else if self.can_direct_stdio_read(size) {
+                let direct = size - (size % self.chunk_size);
+                let old_eof = self.state.eof;
+                let r = self.ops.read(&mut self.state, &mut buf[off..off + direct]);
+                if old_eof != self.state.eof {
+                    crate::context::notify_completed(self.context.as_ref());
+                }
+                match r {
+                    Ok(n) => {
+                        self.note_progress(n);
+                        toread = n;
+                    }
+                    Err(e) => {
+                        if didread == 0 {
+                            return Err(e);
+                        }
+                        break;
+                    }
+                }
             } else {
                 if self.fill_read_buffer(size).is_err() {
                     if didread == 0 {
@@ -1128,11 +1502,133 @@ impl StreamData {
                     buf[off..off + toread]
                         .copy_from_slice(&self.readbuf[self.readpos..self.readpos + toread]);
                     self.readpos += toread;
+                    self.reset_if_empty();
                 }
             }
             if toread > 0 {
                 didread += toread;
                 off += toread;
+                size -= toread;
+                self.state.has_buffered_data = true;
+            } else {
+                break;
+            }
+            if !self.greedy() {
+                break;
+            }
+        }
+        if didread > 0 {
+            self.position += to_i64(didread);
+            self.state.has_buffered_data = false;
+        }
+        Ok(didread)
+    }
+
+    /// Like [`read`](Self::read), appending up to `len` bytes directly into
+    /// `out` without allocating or zero-filling an intermediate `Vec<u8>`.
+    #[allow(clippy::too_many_lines)]
+    pub fn read_into_buf(&mut self, len: usize, out: &mut dyn ByteBuf) -> Result<usize, OpFailed> {
+        let mut size = len;
+        let mut didread = 0usize;
+        while size > 0 {
+            if self.writepos > self.readpos {
+                let toread = (self.writepos - self.readpos).min(size);
+                if !out.reserve(toread) {
+                    return if didread == 0 {
+                        Err(OpFailed)
+                    } else {
+                        Ok(didread)
+                    };
+                }
+                out.push(&self.readbuf[self.readpos..self.readpos + toread]);
+                self.readpos += toread;
+                self.reset_if_empty();
+                size -= toread;
+                self.state.has_buffered_data = true;
+                didread += toread;
+            }
+            if size == 0 {
+                break;
+            }
+            let toread;
+            if self.read_filters.is_empty()
+                && (self.has_flag(flags::NO_BUFFER) || self.chunk_size == 1)
+            {
+                let r = if matches!(self.ops.label(), "STDIO" | "MEMORY") {
+                    if !out.reserve(size) {
+                        return if didread == 0 {
+                            Err(OpFailed)
+                        } else {
+                            Ok(didread)
+                        };
+                    }
+                    self.ops.read_into(&mut self.state, out, size)
+                } else {
+                    crate::sys::read_with_bytebuf(out, size, |buf| {
+                        self.ops.read(&mut self.state, buf)
+                    })
+                };
+                match r {
+                    Ok(n) => {
+                        self.note_progress(n);
+                        toread = n;
+                    }
+                    Err(e) => {
+                        if didread == 0 {
+                            return Err(e);
+                        }
+                        break;
+                    }
+                }
+            } else if self.can_direct_stdio_read(size) {
+                let direct = size - (size % self.chunk_size);
+                if !out.reserve(direct) {
+                    return if didread == 0 {
+                        Err(OpFailed)
+                    } else {
+                        Ok(didread)
+                    };
+                }
+                let old_eof = self.state.eof;
+                let r = self.ops.read_into(&mut self.state, out, direct);
+                if old_eof != self.state.eof {
+                    crate::context::notify_completed(self.context.as_ref());
+                }
+                match r {
+                    Ok(n) => {
+                        self.note_progress(n);
+                        toread = n;
+                    }
+                    Err(e) => {
+                        if didread == 0 {
+                            return Err(e);
+                        }
+                        break;
+                    }
+                }
+            } else {
+                if self.fill_read_buffer(size).is_err() {
+                    if didread == 0 {
+                        return Err(OpFailed);
+                    }
+                    break;
+                }
+                toread = (self.writepos - self.readpos).min(size);
+                if toread > 0 {
+                    if !out.reserve(toread) {
+                        return if didread == 0 {
+                            Err(OpFailed)
+                        } else {
+                            Ok(didread)
+                        };
+                    }
+                    out.push(&self.readbuf[self.readpos..self.readpos + toread]);
+                    self.readpos += toread;
+                    self.reset_if_empty();
+                }
+            }
+            if toread > 0 {
+                didread += toread;
                 size -= toread;
                 self.state.has_buffered_data = true;
             } else {
@@ -1237,6 +1733,7 @@ impl StreamData {
                 out.extend_from_slice(&self.readbuf[self.readpos..self.readpos + cpysz]);
                 self.position += to_i64(cpysz);
                 self.readpos += cpysz;
+                self.reset_if_empty();
                 if let Some(m) = maxlen.as_mut() {
                     *m -= cpysz;
                 }
@@ -1321,50 +1818,22 @@ impl StreamData {
         if found.is_some() {
             self.readpos += delim.len();
             self.position += to_i64(delim.len());
+            self.reset_if_empty();
         }
         Some(out)
     }
 
-    fn write_buffer(&mut self, mut buf: &[u8]) -> Result<usize, OpFailed> {
-        if self.ops.can_seek() && !self.has_flag(flags::NO_SEEK) && self.readpos != self.writepos {
-            self.readpos = 0;
-            self.writepos = 0;
-            let mut pos = self.position;
-            self.ops
-                .seek(&mut self.state, self.position, SEEK_SET, &mut pos);
-            self.position = pos;
-        }
-        let chunk = if self.ops.is_userspace() {
-            self.chunk_size
-        } else {
-            buf.len()
+    fn write_buffer(&mut self, buf: &[u8]) -> Result<usize, OpFailed> {
+        let mut target = WriteTarget {
+            ops: &mut *self.ops,
+            state: &mut self.state,
+            position: &mut self.position,
+            readpos: &mut self.readpos,
+            writepos: &mut self.writepos,
+            chunk_size: self.chunk_size,
+            context: self.context.as_ref(),
         };
-        let mut didwrite = 0usize;
-        while !buf.is_empty() {
-            let n = buf.len().min(chunk.max(1));
-            let old_eof = self.state.eof;
-            let r = self.ops.write(&mut self.state, &buf[..n]);
-            if let Ok(w) = r {
-                self.note_progress(w);
-            }
-            if old_eof != self.state.eof {
-                crate::context::notify_completed(self.context.as_ref());
-            }
-            match r {
-                Ok(w) if w > 0 => {
-                    buf = &buf[w..];
-                    didwrite += w;
-                    self.position += to_i64(w);
-                }
-                other => {
-                    if didwrite == 0 {
-                        return other;
-                    }
-                    return Ok(didwrite);
-                }
-            }
-        }
-        Ok(didwrite)
+        target.write_buffer(buf)
     }
 
     fn write_filtered(
@@ -1372,27 +1841,70 @@ impl StreamData {
         buf: Option<&[u8]>,
         flags: FilterFlags,
     ) -> Result<usize, OpFailed> {
-        let mut input = Brigade::new();
-        if let Some(b) = buf {
-            input.push_back(Bucket::new(b));
-        }
         let mut consumed = 0usize;
         let mut env = self.filter_env(ChainKind::Write);
-        let (status, out) = self
-            .write_filters
-            .run(0, &mut env, input, Some(&mut consumed), flags);
-        let mut result = Ok(consumed);
-        match status {
-            FilterStatus::PassOn => {
-                for b in out {
-                    if self.write_buffer(&b.data).is_err() {
-                        result = Err(OpFailed);
+        let sid = env.stream_id;
+        let direct = if let Some(f) = self.write_filters.single_mut() {
+            let flush_on_full = self.ops.runs_no_php() && f.label() == "zlib.deflate";
+            let mut sink = WriteScratchSink {
+                target: WriteTarget {
+                    ops: &mut *self.ops,
+                    state: &mut self.state,
+                    position: &mut self.position,
+                    readpos: &mut self.readpos,
+                    writepos: &mut self.writepos,
+                    chunk_size: self.chunk_size,
+                    context: self.context.as_ref(),
+                },
+                scratch: ScratchBuf::take(&WRITE_FILTER_SCRATCH, WRITE_FILTER_SCRATCH_LEN),
+                overflow: None,
+                len: 0,
+                flush_on_full,
+                write_err: false,
+            };
+            let input_slice = buf.unwrap_or(&[]);
+            let r = crate::diag::applying_chain(sid, || {
+                f.filter_direct(&mut env, input_slice, &mut sink, Some(&mut consumed), flags)
+            });
+            r.map(|status| match status {
+                FilterStatus::PassOn => {
+                    sink.flush_pending();
+                    if sink.write_err {
+                        Err(OpFailed)
+                    } else {
+                        Ok(consumed)
                     }
                 }
+                FilterStatus::ErrFatal => Err(OpFailed),
+                FilterStatus::FeedMe => Ok(consumed),
+            })
+        } else {
+            None
+        };
+        let result = if let Some(r) = direct {
+            r
+        } else {
+            let mut input = Brigade::new();
+            if let Some(b) = buf {
+                input.push_back(Bucket::new(b));
             }
-            FilterStatus::ErrFatal => result = Err(OpFailed),
-            FilterStatus::FeedMe => {}
-        }
+            let (status, out) =
+                self.write_filters
+                    .run(0, &mut env, input, Some(&mut consumed), flags);
+            let mut r = Ok(consumed);
+            match status {
+                FilterStatus::PassOn => {
+                    for b in out {
+                        if self.write_buffer(&b.data).is_err() {
+                            r = Err(OpFailed);
+                        }
+                    }
+                }
+                FilterStatus::ErrFatal => r = Err(OpFailed),
+                FilterStatus::FeedMe => {}
+            }
+            r
+        };
         self.apply_filter_requests(&env);
         result
     }
@@ -1522,6 +2034,7 @@ impl StreamData {
             match whence {
                 SEEK_CUR if offset > 0 && offset <= avail => {
                     self.readpos += usize::try_from(offset).unwrap_or(0);
+                    self.reset_if_empty();
                     self.position += offset;
                     self.state.eof = false;
                     self.state.fatal_error = false;
@@ -1533,6 +2046,7 @@ impl StreamData {
                 }
                 SEEK_SET if offset > self.position && offset <= self.position + avail => {
                     self.readpos += usize::try_from(offset - self.position).unwrap_or(0);
+                    self.reset_if_empty();
                     self.position = offset;
                     self.state.eof = false;
                     self.state.fatal_error = false;
@@ -1827,30 +2341,174 @@ impl StreamData {
         self.copy_to(maxlen, &mut result).then_some(result)
     }
 
+    /// Unbounded `copy_to` with a single read filter: streams raw chunks from
+    /// `FILTER_CHUNK` straight through `filter_direct` into `out` (bypassing
+    /// `readbuf`, `Brigade`, and `COPY_SCRATCH`). Returns `Some(ok)` when the
+    /// direct path handled the stream, or `None` if the filter does not
+    /// implement `filter_direct` (with the first chunk already run via the
+    /// brigade chain into `self.readbuf`).
+    #[allow(clippy::too_many_lines)]
+    fn copy_to_direct_filter(&mut self, out: &mut dyn ByteBuf, len: &mut usize) -> Option<bool> {
+        if self.writepos > self.readpos {
+            let avail = self.writepos - self.readpos;
+            if !out.reserve(avail) {
+                return Some(false);
+            }
+            out.push(&self.readbuf[self.readpos..self.writepos]);
+            self.readpos = 0;
+            self.writepos = 0;
+            self.position += to_i64(avail);
+            *len += avail;
+        }
+        if self.state.eof {
+            return Some(*len > 0);
+        }
+        let mut scratch = if self.chunk_size <= CHUNK_SIZE {
+            Some(ScratchBuf::take(&FILTER_CHUNK, CHUNK_SIZE))
+        } else {
+            None
+        };
+        let mut large_chunk = Vec::new();
+        let chunk: &mut [u8] = if let Some(s) = scratch.as_mut() {
+            &mut s.buf[..self.chunk_size]
+        } else {
+            if !crate::util::reserve_more(&mut large_chunk, self.chunk_size) {
+                return Some(false);
+            }
+            large_chunk.resize(self.chunk_size, 0);
+            &mut large_chunk
+        };
+        while !self.state.eof {
+            let justread = self.ops.read(&mut self.state, chunk);
+            if let Ok(n) = justread {
+                self.note_progress(n);
+            }
+            let (input_slice, flags) = match justread {
+                Err(_) => break,
+                Ok(n) if n > 0 => (
+                    &chunk[..n],
+                    if self.state.eof {
+                        FilterFlags::FlushClose
+                    } else {
+                        FilterFlags::Normal
+                    },
+                ),
+                _ => (
+                    &chunk[..0],
+                    if self.state.eof {
+                        FilterFlags::FlushClose
+                    } else {
+                        FilterFlags::FlushInc
+                    },
+                ),
+            };
+            let mut env = self.filter_env(ChainKind::Read);
+            let sid = env.stream_id;
+            let saved = out.len();
+            let direct_status = if let Some(f) = self.read_filters.single_mut() {
+                let mut sink = crate::sys::ByteBufSink::new(out);
+                let r = crate::diag::applying_chain(sid, || {
+                    f.filter_direct(&mut env, input_slice, &mut sink, None, flags)
+                });
+                if matches!(r, Some(st) if st != FilterStatus::PassOn) {
+                    sink.rollback(saved);
+                }
+                r
+            } else {
+                None
+            };
+            let Some(status) = direct_status else {
+                let mut input = Brigade::new();
+                if !input_slice.is_empty() {
+                    input.push_back(Bucket::new(input_slice));
+                }
+                let (st, out_brigade) = self.read_filters.run(0, &mut env, input, None, flags);
+                match st {
+                    FilterStatus::PassOn => self.append_buckets(out_brigade),
+                    FilterStatus::FeedMe => {}
+                    FilterStatus::ErrFatal => {
+                        self.state.eof = true;
+                        self.state.fatal_error = true;
+                        crate::context::notify_completed(self.context.as_ref());
+                        return Some(*len > 0);
+                    }
+                }
+                self.apply_filter_requests(&env);
+                return None;
+            };
+            match status {
+                FilterStatus::PassOn => {
+                    let produced = out.len() - saved;
+                    *len += produced;
+                    self.position += to_i64(produced);
+                    if php_memlimit::is_pending() {
+                        return Some(false);
+                    }
+                }
+                FilterStatus::FeedMe => {
+                    if php_memlimit::is_pending() {
+                        return Some(false);
+                    }
+                }
+                FilterStatus::ErrFatal => {
+                    self.state.eof = true;
+                    self.state.fatal_error = true;
+                    crate::context::notify_completed(self.context.as_ref());
+                    break;
+                }
+            }
+            self.apply_filter_requests(&env);
+            if !matches!(justread, Ok(n) if n > 0) {
+                break;
+            }
+        }
+        self.state.has_buffered_data = false;
+        Some(*len > 0)
+    }
+
     /// [`copy_to_mem`](Self::copy_to_mem) into the empty `out`; `false`
     /// when nothing was read.
+    #[allow(clippy::too_many_lines)]
     pub fn copy_to(&mut self, maxlen: Option<usize>, out: &mut dyn ByteBuf) -> bool {
         if maxlen == Some(0) {
             return true;
         }
         if let Some(max) = maxlen.filter(|m| *m < 4 * CHUNK_SIZE) {
+            let mut len = 0;
+            if self.writepos > self.readpos {
+                let ahead = (self.writepos - self.readpos).min(max);
+                if !out.reserve(ahead) {
+                    return false;
+                }
+                out.push(&self.readbuf[self.readpos..self.readpos + ahead]);
+                self.readpos += ahead;
+                self.reset_if_empty();
+                self.position += to_i64(ahead);
+                len = ahead;
+                if len == max {
+                    return true;
+                }
+            }
             // Read into a buffer kept for the purpose, then copied at the
             // length read: a zeroed one of `max` bytes per call
             // (`file_get_contents($f, false, null, 0, 8192)` for every
             // plugin header WordPress reads) cost ~8,500 instructions.
-            let mut buf = COPY_SCRATCH.with(std::cell::Cell::take);
-            if buf.len() < 4 * CHUNK_SIZE {
-                buf = php_memlimit::persistent(|| vec![0u8; 4 * CHUNK_SIZE]);
-            }
-            let mut len = 0;
-            while len < max && !self.eof() {
-                match self.read(&mut buf[len..max]) {
-                    Ok(n) if n > 0 => len += n,
+            let mut scratch = ScratchBuf::take(&COPY_SCRATCH, 4 * CHUNK_SIZE);
+            let mut got = 0;
+            let rem = max - len;
+            while got < rem && !self.eof() {
+                match self.read(&mut scratch.buf[got..rem]) {
+                    Ok(n) if n > 0 => got += n,
                     _ => break,
                 }
             }
-            out.push(&buf[..len]);
-            COPY_SCRATCH.with(|c| c.set(buf));
+            if got > 0 {
+                if !out.reserve(got) {
+                    return false;
+                }
+                out.push(&scratch.buf[..got]);
+                len += got;
+            }
             return len > 0;
         }
         // "Avoid many reallocs by allocating a good-sized chunk to begin
@@ -1886,6 +2544,7 @@ impl StreamData {
             if ahead > 0 {
                 out.push(&self.readbuf[self.readpos..self.readpos + ahead]);
                 self.readpos += ahead;
+                self.reset_if_empty();
                 len = ahead;
             }
             // (The size of the read is seen where it fails: a directory's
@@ -1916,12 +2575,36 @@ impl StreamData {
                 _ => return true,
             }
         }
-        // (The buffer kept for the purpose, as above.)
-        let mut buf = COPY_SCRATCH.with(std::cell::Cell::take);
-        if buf.len() < CHUNK_SIZE {
-            buf = php_memlimit::persistent(|| vec![0u8; 4 * CHUNK_SIZE]);
+        if maxlen.is_none() && self.read_filters.len() == 1 {
+            if let Some(ok) = self.copy_to_direct_filter(out, &mut len) {
+                return ok;
+            }
         }
+        // (The buffer kept for the purpose, as above.)
+        let mut scratch = ScratchBuf::take(&COPY_SCRATCH, 4 * CHUNK_SIZE);
         loop {
+            if self.writepos > self.readpos {
+                let avail = self.writepos - self.readpos;
+                let take = match maxlen {
+                    Some(m) => avail.min(m - len),
+                    None => avail,
+                };
+                if take == 0 {
+                    break;
+                }
+                if !out.reserve(take) {
+                    return false;
+                }
+                out.push(&self.readbuf[self.readpos..self.readpos + take]);
+                self.readpos += take;
+                self.reset_if_empty();
+                self.position += to_i64(take);
+                len += take;
+                if maxlen == Some(len) {
+                    break;
+                }
+                continue;
+            }
             let want = match maxlen {
                 Some(m) => (m - len).min(CHUNK_SIZE),
                 None => CHUNK_SIZE,
@@ -1929,19 +2612,18 @@ impl StreamData {
             if want == 0 {
                 break;
             }
-            match self.read(&mut buf[..want]) {
+            match self.read(&mut scratch.buf[..want]) {
                 Ok(n) if n > 0 => {
                     if !out.reserve(n) {
                         // memory_limit: the result buffer cannot grow.
                         return false;
                     }
-                    out.push(&buf[..n]);
+                    out.push(&scratch.buf[..n]);
                     len += n;
                 }
                 _ => break,
             }
         }
-        COPY_SCRATCH.with(|c| c.set(buf));
         len > 0
     }
 
@@ -1961,7 +2643,8 @@ impl StreamData {
                     let data = self.readbuf[self.readpos..self.writepos].to_vec();
                     let mut env = self.filter_env(ChainKind::Read);
                     let mut consumed = 0usize;
-                    let mut input = Brigade::from(vec![Bucket::new(data.clone())]);
+                    let mut input = Brigade::new();
+                    input.push_back(Bucket::new(data));
                     let mut out = Brigade::new();
                     let f = self
                         .read_filters

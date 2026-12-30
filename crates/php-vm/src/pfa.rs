@@ -129,7 +129,14 @@ thread_local! {
 
 /// Empties [`CACHE`] (request shutdown).
 pub(crate) fn clear_request_cache() {
-    let old = CACHE.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    let old = CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.is_empty() {
+            None
+        } else {
+            Some(std::mem::take(&mut *c))
+        }
+    });
     drop(old);
 }
 
