@@ -775,6 +775,11 @@ impl Dialect for PhpDialect {
         Ok(read)
     }
 
+    /// Only the engine's MVCC mode reads that table, and no database is in it.
+    fn autoincrement_has_backing_table(&self) -> bool {
+        false
+    }
+
     fn parse_internal(&self, sql: &str) -> tc::Result<(Option<Cmd>, usize)> {
         let mut read = rewrite::parse_stored(sql)?;
         views::read_stored(read.0.as_mut(), sql);
