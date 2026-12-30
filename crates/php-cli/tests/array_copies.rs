@@ -44,3 +44,10 @@ fn an_array_held_alone_is_written_in_place() {
 fn a_list_with_holes_loses_them_when_it_becomes_a_hash() {
     as_php("squeezed.php", "squeezed.out");
 }
+
+/// `array_pad()` and `yield from` an array hand an element's reference on, also
+/// one only the array holds.
+#[test]
+fn an_elements_reference_is_handed_on_where_php_does() {
+    as_php("references.php", "references.out");
+}

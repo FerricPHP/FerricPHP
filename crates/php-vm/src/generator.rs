@@ -903,7 +903,8 @@ impl Vm {
             Delegate::Array(arr, pos) => {
                 let at = arr.valid_pos(pos);
                 if let Some((key, val)) = arr.at(at) {
-                    let (key, val) = (key.to_value(), val.deref());
+                    // (`ZVAL_COPY`: a reference in the array is handed on.)
+                    let (key, val) = (key.to_value(), val.clone());
                     with(g, |d| {
                         d.value = Some(val);
                         d.key = Some(key);
