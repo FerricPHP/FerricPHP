@@ -2915,14 +2915,15 @@ fn engine_vacuums() -> bool {
     !cfg!(target_family = "wasm")
 }
 
-/// The database of `conn` as `VACUUM INTO` writes it, in pages of `size` bytes.
-fn copied(conn: &Arc<tc::Connection>, size: i64) -> Result<Vec<u8>, LimboError> {
+/// The database `schema` (in quotes) of `conn` as `VACUUM INTO` writes it, in
+/// pages of `size` bytes.
+fn copied(conn: &Arc<tc::Connection>, schema: &str, size: i64) -> Result<Vec<u8>, LimboError> {
     let had = conn.get_page_size().get();
     let copy = temp_database_path();
     let _ = std::fs::remove_file(&copy);
     let into = copy.to_string_lossy().replace('\'', "''");
     let made = run(conn, &format!("PRAGMA main.page_size = {size}"))
-        .and_then(|()| run(conn, &format!("VACUUM INTO '{into}'")))
+        .and_then(|()| run(conn, &format!("VACUUM {schema} INTO '{into}'")))
         .and_then(|()| {
             std::fs::read(&copy).map_err(|e| LimboError::InternalError(format!("vacuum: {e}")))
         });
@@ -5337,7 +5338,7 @@ impl Connection {
         let run = || -> Result<(), (i32, Vec<u8>)> {
             let path = target.path.replace('\'', "''");
             let sql = format!("VACUUM {} INTO '{path}'", compat::quoted(&schema));
-            let _copying = views::Copying::new(&self.rules);
+            let _copying = views::Copying::new(&self.rules, &schema);
             let mut stmt = conn.prepare(&sql).map_err(|e| self.told(e, &sql))?;
             self.ready(&stmt, sql.as_bytes())?;
             while self.stepped(&mut stmt).map_err(|e| self.told(e, &sql))? {}
@@ -6029,10 +6030,10 @@ impl Connection {
     /// Takes the free pages out of the file: a `VACUUM`, one transaction like
     /// any other.
     fn compact_database(&self) -> Result<(), Failure> {
-        if !engine_vacuums() && self.rewrite(None)? {
+        if !engine_vacuums() && self.rewrite(None, None)? {
             return Ok(());
         }
-        let _copying = views::Copying::new(&self.rules);
+        let _copying = views::Copying::new(&self.rules, "main");
         self.run_instead("VACUUM")
             .map_err(|(code, message)| (code, Some(message)))
     }
@@ -7436,22 +7437,29 @@ impl Connection {
         if size.is_none() && engine_vacuums() {
             return Ok(false);
         }
-        self.rewrite(size)
+        self.rewrite(None, size)
     }
 
     /// Writes the main database anew, in pages of another `size` or of the one
-    /// it has: a copy that the engine makes goes into the file as one
-    /// transaction. False when the engine is to say why not.
-    fn rewrite(&self, size: Option<i64>) -> Result<bool, Failure> {
+    /// it has, or the one that is `attached` with that name, which the engine
+    /// has no `VACUUM` for: a copy that the engine makes goes into the file as
+    /// one transaction. False when the engine is to say why not.
+    fn rewrite(&self, attached: Option<&str>, size: Option<i64>) -> Result<bool, Failure> {
         let Some(conn) = self.engine() else {
             return Ok(false);
         };
-        let Some(file) = self.main_file().filter(|f| f.id.is_some()) else {
+        let engine_can = attached.is_none() && engine_vacuums();
+        let schema = attached.unwrap_or("main");
+        let file = conn.get_database_id_by_name(schema).ok().and_then(|db| {
+            let mine = |f: &&Opened| f.db == db && f.id.is_some();
+            Ref::filter_map(self.files.borrow(), |files| files.iter().find(mine)).ok()
+        });
+        let Some(file) = file else {
             // Nobody else sees that the file of this connection stays as long.
-            return Ok(!engine_vacuums());
+            return Ok(!engine_can);
         };
         if file.readonly || conn.is_query_only() {
-            return if engine_vacuums() {
+            return if engine_can {
                 Ok(false)
             } else {
                 Err((SQLITE_READONLY, None))
@@ -7466,11 +7474,12 @@ impl Connection {
         // The callbacks of collations are those of this connection, also where a
         // prepared statement runs this.
         let _preparing = dialect::preparing(&conn);
-        let _copying = views::Copying::new(&self.rules);
+        let _copying = views::Copying::new(&self.rules, schema);
         // Nobody else writes from here on.
         let done = self.take(&file, Need::Write).and_then(|()| {
             let now = i64::from(conn.get_page_size().get());
-            let copy = copied(&conn, size.unwrap_or(now)).map_err(|e| self.told(e, "VACUUM"))?;
+            let copy = copied(&conn, &compat::quoted(schema), size.unwrap_or(now))
+                .map_err(|e| self.told(e, "VACUUM"))?;
             if let Some(name) = collations::missed() {
                 // The indexes of the copy are in the order of the bytes.
                 return Err(self.told(collations::unknown(&name), "VACUUM"));
@@ -7589,9 +7598,10 @@ impl Connection {
 
     /// What the engine leaves undone of the `VACUUM` in `sql`, which is about
     /// to run: a database without any page gets its first one, where the
-    /// engine only reports an internal error, an attached database is left
-    /// alone where nothing could change, and one that is to have pages of
-    /// another size gets them here: true, there is nothing left to do then.
+    /// engine only reports an internal error, an attached database is written
+    /// anew here, or left alone where nothing could change, and one that is to
+    /// have pages of another size gets them here: true, there is nothing left
+    /// to do then.
     fn prepare_vacuum(&self, sql: &[u8]) -> Result<bool, Failure> {
         if !starts_with_keyword(sql, b"vacuum") {
             return Ok(false);
@@ -7642,9 +7652,7 @@ impl Connection {
             0 => self.write_first_page(&schema).map(|()| !engine_vacuums()),
             _ if main => self.resize(),
             1 => Ok(false),
-            _ => refuse(format!(
-                "VACUUM is only supported for the main database; schema '{name}' is not supported yet"
-            )),
+            _ => self.rewrite(Some(known.as_deref().unwrap_or(&name)), None),
         }
     }
 
@@ -11310,8 +11318,12 @@ mod tests {
             db.exec(b"commit; create table o.t(a); insert into o.t values (1)"),
             Ok(())
         );
-        // What the engine can't do is refused.
-        assert!(db.exec(b"vacuum o").is_err());
+        assert_eq!(
+            db.exec(b"insert into o.t values (zeroblob(100000)); delete from o.t"),
+            Ok(())
+        );
+        assert_eq!(db.exec(b"vacuum o"), Ok(()));
+        assert_eq!(size("d.db"), 2 * 4096);
         assert!(db.get_autocommit());
         assert!(db.exec(b"vacuum nosuch").is_err());
         assert_eq!(db.errmsg(), b"unknown database nosuch");
