@@ -155,6 +155,16 @@ pub trait UserWrapperClass: fmt::Debug {
     /// `context` property and calls the constructor. `None` when an
     /// exception was thrown.
     fn instantiate(&self, context: Option<&ContextRef>) -> Option<UserObject>;
+
+    /// `obj` opened a stream: `ZVAL_COPY(&stream->wrapperdata,
+    /// &us->object)`.
+    fn opened(&self, _obj: &UserObject) {}
+
+    /// `zval_ptr_dtor(&object)` at the end of an operation that leaves no
+    /// stream: the object's destructor runs before the operation returns.
+    fn release(&self, obj: UserObject) {
+        drop(obj);
+    }
 }
 
 /// The wrapper created by `stream_wrapper_register()`.
@@ -316,7 +326,7 @@ impl Wrapper for UserWrapper {
             return Some(Err(()));
         };
         let mut args = [Value::Str(path.to_vec()), Value::Int(i64::from(flags))];
-        match obj.call(methods::STATURL, &mut args) {
+        let result = match obj.call(methods::STATURL, &mut args) {
             UserCall::NotImplemented => {
                 wrapper_warn(
                     LABEL,
@@ -332,7 +342,9 @@ impl Wrapper for UserWrapper {
             }
             UserCall::Returned(v @ Value::Array(_)) => Some(Ok(StatBuf::from_value(&v))),
             UserCall::Threw | UserCall::Returned(_) => Some(Err(())),
-        }
+        };
+        self.class.release(obj);
+        result
     }
 
     fn has_dir_opener(&self) -> bool {
@@ -355,25 +367,28 @@ impl Wrapper for UserWrapper {
                 .instantiate(context)
                 .ok_or_else(OpenError::exception)?;
             let mut args = [Value::Str(path.to_vec()), Value::Int(i64::from(options))];
-            match obj.call(methods::DIR_OPEN, &mut args) {
-                UserCall::NotImplemented => Err(OpenError::msg(format!(
+            let e = match obj.call(methods::DIR_OPEN, &mut args) {
+                UserCall::NotImplemented => OpenError::msg(format!(
                     "\"{}::{}\" is not implemented",
                     self.class_name(),
                     methods::DIR_OPEN
-                ))),
-                UserCall::Threw => Err(OpenError {
+                )),
+                UserCall::Threw => OpenError {
                     exception: true,
                     ..OpenError::default()
-                }),
+                },
                 UserCall::Returned(v) if v.is_true() => {
-                    Ok(Stream::new(Box::new(UserDirOps { obj }), "r"))
+                    self.class.opened(&obj);
+                    return Ok(Stream::new(Box::new(UserDirOps { obj }), "r"));
                 }
-                UserCall::Returned(_) => Err(OpenError::msg(format!(
+                UserCall::Returned(_) => OpenError::msg(format!(
                     "\"{}::{}\" call failed",
                     self.class_name(),
                     methods::DIR_OPEN
-                ))),
-            }
+                )),
+            };
+            self.class.release(obj);
+            Err(e)
         })();
         state::set_user_stream_current_filename(None);
         r
@@ -467,35 +482,38 @@ impl UserWrapper {
             Value::Int(i64::from(options)),
             Value::Null,
         ];
-        match obj.call(methods::OPEN, &mut args) {
-            UserCall::NotImplemented => Err(OpenError::msg(format!(
+        let e = match obj.call(methods::OPEN, &mut args) {
+            UserCall::NotImplemented => OpenError::msg(format!(
                 "\"{}::{}\" is not implemented",
                 self.class_name(),
                 methods::OPEN
-            ))),
-            UserCall::Threw => Err(OpenError {
+            )),
+            UserCall::Threw => OpenError {
                 exception: true,
                 ..OpenError::default()
-            }),
+            },
             UserCall::Returned(v) if v.is_true() => {
                 if let Value::Str(p) = &args[3] {
                     *opened_path = Some(p.clone());
                 }
-                Ok(Stream::new(Box::new(UserStreamOps { obj }), mode))
+                self.class.opened(&obj);
+                return Ok(Stream::new(Box::new(UserStreamOps { obj }), mode));
             }
-            UserCall::Returned(_) => Err(OpenError::msg(format!(
+            UserCall::Returned(_) => OpenError::msg(format!(
                 "\"{}::{}\" call failed",
                 self.class_name(),
                 methods::OPEN
-            ))),
-        }
+            )),
+        };
+        self.class.release(obj);
+        Err(e)
     }
 
     fn simple_op(&self, method: &str, mut args: Vec<Value>, context: Option<&ContextRef>) -> bool {
         let Some(obj) = self.class.instantiate(context) else {
             return false;
         };
-        match obj.call(method, &mut args) {
+        let done = match obj.call(method, &mut args) {
             UserCall::NotImplemented => {
                 wrapper_warn(
                     LABEL,
@@ -507,7 +525,9 @@ impl UserWrapper {
             }
             UserCall::Returned(Value::Bool(b)) => b,
             _ => false,
-        }
+        };
+        self.class.release(obj);
+        done
     }
 }
 

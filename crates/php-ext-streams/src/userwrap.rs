@@ -22,8 +22,8 @@ use crate::bridge;
 use crate::res;
 
 thread_local! {
-    /// The most recently instantiated wrapper object (becomes the stream's
-    /// `wrapper_data` when an open succeeds).
+    /// The wrapper object of the user stream opened last (becomes the
+    /// stream resource's `wrapper_data`).
     static LAST_OBJECT: RefCell<Option<Obj>> = const { RefCell::new(None) };
     /// Whether [`LAST_OBJECT`] holds an object: asked at the end of every
     /// outermost stream operation (a `Cell`, which needs no destructor
@@ -48,7 +48,7 @@ pub fn shutdown() {
     }
 }
 
-/// Forgets the last instantiated object.
+/// Forgets the object of the stream opened last.
 #[inline]
 pub fn clear_last_object() {
     // Every outermost stream operation ends here; most made no object.
@@ -57,13 +57,13 @@ pub fn clear_last_object() {
     }
 }
 
-/// Puts `obj` in the place of the last instantiated object.
+/// Puts `obj` in the place of the object of the stream opened last.
 pub(crate) fn swap_last_object(obj: Option<Obj>) -> Option<Obj> {
     LAST_SET.with(|f| f.set(obj.is_some()));
     LAST_OBJECT.with(|l| l.replace(obj))
 }
 
-/// Takes the last instantiated object as a value.
+/// Takes the object of the stream opened last as a value.
 pub fn take_last_object() -> Option<Value> {
     LAST_SET.with(|f| f.set(false));
     LAST_OBJECT
@@ -112,12 +112,24 @@ impl UserWrapperClass for WrapperClass {
                     return None;
                 }
             }
-            // (Its constructor may have suspended the fiber.)
-            bridge::on_own_stack();
-            drop(swap_last_object(Some(obj.clone())));
             Some(UserObject::new(obj, &WRAPPER_HOOKS))
         })
         .flatten()
+    }
+
+    fn opened(&self, obj: &UserObject) {
+        drop(swap_last_object(Some(obj.object().clone())));
+    }
+
+    fn release(&self, obj: UserObject) {
+        drop(obj);
+        bridge::with_vm(|vm| {
+            // With what the operation threw in flight.
+            let thrown = bridge::take_pending().map_or(Ok(()), Err);
+            if let Err(t) = vm.run_destructors_after(thrown) {
+                bridge::set_pending(t);
+            }
+        });
     }
 }
 

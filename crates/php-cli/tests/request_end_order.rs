@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! What runs at the end of a request, in which order (`php_request_shutdown()`):
 //! the headers go out, and their callback runs, before the streams still
-//! open are closed. Expected
+//! open are closed. And when the object of a user wrapper goes. Expected
 //! output: PHP 8.5.4 and php-src master (8.7.0-dev), which agree.
 
 use std::io::Write;
@@ -108,5 +108,87 @@ fn the_output_layer_is_shut_down_when_the_streams_are_closed() {
     assert!(
         out.contains("Warning: Cannot modify header information - headers already sent"),
         "{out}"
+    );
+}
+
+/// Every object of the wrapper says when it is made and when it goes.
+const WRAPPER: &str = r#"<?php
+class W {
+    public $context;
+    static $made = 0;
+    public $number;
+    function __construct() { $this->number = ++self::$made; echo "new$this->number "; }
+    function __destruct() { echo "gone$this->number "; AT_END; }
+    function url_stat($path, $flags) { echo 'stat '; RESULT; }
+    function stream_open($path, $mode, $options, &$opened) { echo 'open '; RESULT; }
+    function dir_opendir($path, $options) { echo 'opendir '; RESULT; }
+    function unlink($path) { echo 'unlink '; RESULT; }
+    function rename($from, $to) { echo 'rename '; RESULT; }
+}
+stream_wrapper_register('test', 'W');
+set_include_path('test://one:test://two');
+function t($what, $f) {
+    W::$made = 0;
+    echo "$what: ";
+    try { $f(); } catch (Throwable $e) {
+        for (; $e; $e = $e->getPrevious()) echo 'caught ', $e->getMessage(), ' ';
+    }
+    unset($e);
+    echo "after\n";
+}
+t('include', function () { @include 'x.php'; });
+t('include of a URL', function () { @include 'test://a'; });
+t('fopen', function () { @fopen('x.php', 'r', true); });
+t('resolve', function () { stream_resolve_include_path('x.php'); });
+t('is_file', function () { is_file('test://a'); is_file('test://b'); });
+t('unlink', function () { unlink('test://a'); });
+t('rename', function () { rename('test://a', 'test://b'); });
+t('opendir', function () { @opendir('test://a'); });
+"#;
+
+fn wrapper(result: &str, at_end: &str) -> String {
+    run(&WRAPPER.replace("RESULT", result).replace("AT_END", at_end))
+}
+
+#[test]
+fn a_wrapper_object_goes_with_its_operation() {
+    assert_eq!(
+        wrapper("return false", ""),
+        "include: new1 stat gone1 new2 stat gone2 after\n\
+         include of a URL: new1 open gone1 after\n\
+         fopen: new1 stat gone1 new2 stat gone2 after\n\
+         resolve: new1 stat gone1 new2 stat gone2 after\n\
+         is_file: new1 stat gone1 new2 stat gone2 after\n\
+         unlink: new1 unlink gone1 after\n\
+         rename: new1 rename gone1 after\n\
+         opendir: new1 opendir gone1 after\n"
+    );
+}
+
+#[test]
+fn a_wrapper_object_goes_with_an_operation_that_throws() {
+    let throws = "throw new Exception('it')";
+    assert_eq!(
+        wrapper(throws, ""),
+        "include: new1 stat gone1 caught it after\n\
+         include of a URL: new1 open gone1 caught it after\n\
+         fopen: new1 stat gone1 caught it after\n\
+         resolve: new1 stat gone1 caught it after\n\
+         is_file: new1 stat gone1 caught it after\n\
+         unlink: new1 unlink gone1 caught it after\n\
+         rename: new1 rename gone1 caught it after\n\
+         opendir: new1 opendir gone1 caught it after\n"
+    );
+    // What the destructor throws comes first, the other is its previous.
+    assert_eq!(
+        wrapper(throws, "throw new Exception('late')"),
+        "include: new1 stat gone1 caught late caught it after\n\
+         include of a URL: new1 open gone1 caught late caught it after\n\
+         fopen: new1 stat gone1 caught late caught it after\n\
+         resolve: new1 stat gone1 caught late caught it after\n\
+         is_file: new1 stat gone1 caught late caught it after\n\
+         unlink: new1 unlink gone1 caught late caught it after\n\
+         rename: new1 rename gone1 caught late caught it after\n\
+         opendir: new1 opendir gone1 caught late caught it after\n"
     );
 }
