@@ -329,8 +329,8 @@ fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
     }
     OP_DEPTH.with(|d| d.set(depth));
     if depth == 0 {
-        // The outermost operation ended: a user wrapper instance made for
-        // a URL operation (unlink, stat, ...) is released now.
+        // The outermost operation ended: the object of a user stream it
+        // opened and closed again (`file_get_contents()`) is released now.
         crate::userwrap::clear_last_object();
     } else {
         // The enclosing operation reports with its own context again.

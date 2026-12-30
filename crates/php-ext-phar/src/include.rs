@@ -201,9 +201,10 @@ fn open(vm: &mut Vm, target: &[u8], kind: &str) -> VmResult<IncludeOpen> {
             (src, opened)
         })
     });
-    if let Some(t) = bridge::take_pending() {
-        return Err(t);
-    }
+    // The stream is closed: its wrapper object goes before the file runs.
+    php_ext_streams::userwrap::clear_last_object();
+    let thrown = bridge::take_pending().map_or(Ok(()), Err);
+    vm.run_destructors_after(thrown)?;
     report(vm, kind)?;
     Ok(match r {
         Some((source, opened)) => {
