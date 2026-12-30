@@ -7617,9 +7617,12 @@ impl HashTable {
                         continue;
                     }
                     let val = dup_merge_val(&raw const (*b).val);
-                    match (*b).key.kind() {
-                        KeyRef::Int(k) => drop(self.insert_int(*k, val)),
-                        KeyRef::Str(s) => drop(self.insert_str_raw_ref(s, val)),
+                    let old = match (*b).key.kind() {
+                        KeyRef::Int(k) => self.insert_int(*k, val),
+                        KeyRef::Str(s) => self.insert_str_raw_ref(s, val),
+                    };
+                    if let Some(old) = old {
+                        old.release_noted();
                     }
                 }
             } else if list && self.used == self.count && src.used == src.count {
@@ -7640,7 +7643,7 @@ impl HashTable {
                         let val = dup_merge_val(from.add(i as usize));
                         let slot = to.add(i as usize);
                         if i < old {
-                            drop(ptr::replace(slot, val));
+                            ptr::replace(slot, val).release_noted();
                         } else {
                             slot.write(val);
                         }
@@ -7655,7 +7658,9 @@ impl HashTable {
                 for i in 0..src.used {
                     let v = src.slots().add(i as usize);
                     if (*v).is_def() {
-                        drop(self.insert_int(i64::from(i), dup_merge_val(v)));
+                        if let Some(old) = self.insert_int(i64::from(i), dup_merge_val(v)) {
+                            old.release_noted();
+                        }
                     }
                 }
             }

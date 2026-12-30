@@ -13,7 +13,7 @@ use crate::objptr;
 use crate::stack;
 use crate::symtab::{Snapshot, ZendSymbols};
 use php_runtime::{Kind, KindMut, Owned};
-use php_runtime::{Value, ZArray, ZStr};
+use php_runtime::{PhpRef, Value, ZArray, ZStr};
 use php_stdarr as sa;
 use php_vm::ext::{Args, VmResult};
 use php_vm::Vm;
@@ -334,11 +334,21 @@ pub fn range(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 // sorting
 // ---------------------------------------------------------------------
 
+/// [`php_vm::gc::sorted_array`] of the array a sort left in `arr`.
+fn sorted(arr: &PhpRef) {
+    if let Some(v) = arr.try_borrow() {
+        if let Kind::Array(a) = v.kind() {
+            php_vm::gc::sorted_array(a);
+        }
+    }
+}
+
 macro_rules! sort_fn {
     ($name:ident, $f:path) => {
         pub fn $name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             let arr = by_ref(a, 0);
             let r = $f(vm, &arr, int_or(a, 1, sa::SORT_REGULAR));
+            sorted(&arr);
             rt(vm, r)?;
             Ok(Value::Bool(true))
         }
@@ -354,6 +364,7 @@ sort_fn!(krsort, sa::sort::krsort);
 pub fn natsort(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let arr = by_ref(a, 0);
     let r = sa::sort::natsort(vm, &arr);
+    sorted(&arr);
     rt(vm, r)?;
     Ok(Value::Bool(true))
 }
@@ -361,6 +372,7 @@ pub fn natsort(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 pub fn natcasesort(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let arr = by_ref(a, 0);
     let r = sa::sort::natcasesort(vm, &arr);
+    sorted(&arr);
     rt(vm, r)?;
     Ok(Value::Bool(true))
 }
@@ -389,6 +401,7 @@ macro_rules! usort_fn {
             let arr = by_ref(a, 0);
             let mut cb = callback(vm, cb)?;
             let r = $f(vm, &arr, &mut cb);
+            sorted(&arr);
             rt(vm, r)?;
             Ok(Value::Bool(true))
         }
@@ -400,6 +413,17 @@ usort_fn!(uksort, sa::sort::uksort);
 
 pub fn array_multisort(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let r = sa::sort::array_multisort(vm, &a.values);
+    // Each array is held while they are sorted, also one of a single element:
+    // letting go of it makes it a possible root.
+    for v in &a.values {
+        if let Kind::Reference(arr) = v.kind() {
+            if let Some(a) = arr.try_borrow().as_deref().and_then(Value::as_array) {
+                if !a.is_empty() && a.gc_root_mark() == 0 {
+                    php_runtime::ref_roots::array_released(a);
+                }
+            }
+        }
+    }
     rt(vm, r)?;
     Ok(Value::Bool(true))
 }
@@ -473,7 +497,9 @@ pub fn array_splice(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if used_ret {
         let rep = a.get(3);
         let r = sa::stack::array_splice(vm, &arr, offset, len, rep.as_ref());
-        return Ok(Value::Array(rt(vm, r)?));
+        let removed = rt(vm, r)?;
+        php_vm::gc::spliced_out(&removed);
+        return Ok(Value::Array(removed));
     }
     // php_splice() without a `removed` table: the removed elements are
     // destroyed in place, and iterator positions are computed without
@@ -762,11 +788,19 @@ macro_rules! ptr_fn {
                 Kind::Object(o) => Some(o.clone()),
                 _ => None,
             };
-            if let Some(o) = obj {
-                return objptr::run(vm, &a.func_name(), &o, objptr::Op::$op);
-            }
-            let r = $f(vm, &arr);
-            rt(vm, r)
+            let r = if let Some(o) = obj {
+                objptr::run(vm, &a.func_name(), &o, objptr::Op::$op)?
+            } else {
+                let r = $f(vm, &arr);
+                rt(vm, r)?
+            };
+            // `if (USED_RET())`: an element nobody asked for is not returned,
+            // so its release makes no possible root.
+            Ok(if vm.zend_used_ret() == Some(false) {
+                Value::Null
+            } else {
+                r
+            })
         }
     };
 }
@@ -961,6 +995,7 @@ fn compact_defined(vm: &mut Vm, args: &[Value]) -> Option<Value> {
                     return None;
                 };
                 out.insert_str_raw(name.clone(), val.deref());
+                php_vm::gc::release_duplicate(val);
                 Some(())
             }
             Kind::Array(arr) if depth < 8 => {

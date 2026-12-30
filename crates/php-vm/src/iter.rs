@@ -138,29 +138,32 @@ impl Vm {
         let mut table = Vec::new();
         for pi in &cls.props {
             let readable_hook = pi.hooks.as_ref().is_some_and(|h| h.get.is_some());
-            let value = if pi.is_virtual() {
-                None
+            let defined = if pi.is_virtual() {
+                false
             } else {
                 object::data(o)
                     .slots
                     .borrow()
                     .get(pi.slot as usize)
-                    .cloned()
-                    .and_then(Value::into_opt)
+                    .is_some_and(Value::is_def)
             };
-            if readable_hook || value.is_some() {
-                table.push((ArrayKey::Str(pi.name.clone()), value, Some(pi.clone())));
+            if readable_hook || defined {
+                table.push((ArrayKey::Str(pi.name.clone()), Some(pi.clone())));
             }
         }
-        table.extend(
-            self.object_prop_table(o, false)
-                .into_iter()
-                .filter(|(_, _, pi)| pi.is_none()),
-        );
-        if let Some(order) = object::prop_order(object::data(o)) {
-            order.sort(&mut table, |(k, _, pi)| (pi.as_ref().map(|p| p.slot), k));
+        for (k, v, pi) in self.object_prop_table(o, false) {
+            // (A copy php-src does not make: no possible root.)
+            if let Some(v) = v {
+                crate::gc::release_duplicate(v);
+            }
+            if pi.is_none() {
+                table.push((k, pi));
+            }
         }
-        for (k, _, pi) in table {
+        if let Some(order) = object::prop_order(object::data(o)) {
+            order.sort(&mut table, |(k, pi)| (pi.as_ref().map(|p| p.slot), k));
+        }
+        for (k, pi) in table {
             if let Some(pi) = pi {
                 let name = pi.name.clone();
                 match self.lookup_prop(&cls, &name, scope.as_ref()) {

@@ -306,9 +306,12 @@ fn replace_recursive(dest: &mut HashTable, src: &HashTable, guard: &mut Guard) -
         };
         let Kind::Array(sa) = src_zval.kind() else {
             // (Whatever is there: replaced, no key or old value copied.)
-            match k.kind() {
-                KeyRef::Int(i) => drop(dest.insert_int(*i, copy_elem(src_entry))),
-                KeyRef::Str(s) => drop(dest.insert_str_raw_ref(s, copy_elem(src_entry))),
+            let old = match k.kind() {
+                KeyRef::Int(i) => dest.insert_int(*i, copy_elem(src_entry)),
+                KeyRef::Str(s) => dest.insert_str_raw_ref(s, copy_elem(src_entry)),
+            };
+            if let Some(old) = old {
+                old.release_noted();
             }
             continue;
         };

@@ -2162,6 +2162,7 @@ fn compact(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                     vm.zend_caller_var_zstr(n)
                 {
                     out.insert(ArrayKey::from_zstr(n), val.deref());
+                    crate::gc::release_duplicate(val);
                 } else {
                     if n.as_bytes() == b"this" {
                         if let Some(t) = this {

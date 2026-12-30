@@ -1,0 +1,186 @@
+array
+  count(@): 0 | sizeof(@): 0 | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: 0 | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 1 | array_pop(@): 0
+  array_push(@, 1): 0 | array_shift(@): 0 | array_unshift(@, 1): 0 | array_splice(@, 0, 0): 0 | $x = array_splice(@, 0, 1): 1 | array_walk(@, fn(&$x) => 1): 2
+  preg_match("/a/", "a", @): 0 | preg_replace("/a/", "b", "a", 1, @): 0 | settype(@, "array"): 0 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): 3 | rsort(@): 3
+  asort(@): 3 | arsort(@): 3 | natsort(@): 1 | natcasesort(@): 1 | usort(@, fn($a, $b) => 0): 3 | uasort(@, fn($a, $b) => 0): 3
+  uksort(@, fn($a, $b) => 0): 3 | @ += [5 => 1]: 0 | @[0] = [1]: 0 | @[0] = 1: 0 | @[] = 1: 0 | @[0][] = 1: 0
+  @ = [1]: 0 | $x = array_replace(@, [1]): 1 | $x = array_replace_recursive(@, [1]): 1 | $x = array_merge(@, [1]): 0 | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 1
+  foreach (@ as $k => $x) {}: 1 | foreach (@ as &$x) {}: 1 | foreach (@ as $rr) {}: 1
+reference to an array
+  count(@): 0 | sizeof(@): 0 | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: 0 | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 1 | array_pop(@): 0
+  array_push(@, 1): 0 | array_shift(@): 0 | array_unshift(@, 1): 0 | array_splice(@, 0, 0): 0 | $x = array_splice(@, 0, 1): 1 | array_walk(@, fn(&$x) => 1): 2
+  preg_match("/a/", "a", @): 0 | preg_replace("/a/", "b", "a", 1, @): 0 | settype(@, "array"): 0 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): 3 | rsort(@): 3
+  asort(@): 3 | arsort(@): 3 | natsort(@): 1 | natcasesort(@): 1 | usort(@, fn($a, $b) => 0): 3 | uasort(@, fn($a, $b) => 0): 3
+  uksort(@, fn($a, $b) => 0): 3 | @ += [5 => 1]: 0 | @[0] = [1]: 0 | @[0] = 1: 0 | @[] = 1: 0 | @[0][] = 1: 0
+  @ = [1]: 0 | $x = array_replace(@, [1]): 1 | $x = array_replace_recursive(@, [1]): 1 | $x = array_merge(@, [1]): 0 | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 1
+  foreach (@ as $k => $x) {}: 1 | foreach (@ as &$x) {}: 1 | foreach (@ as $rr) {}: 1
+shared array
+  count(@): 0 | sizeof(@): 0 | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: 0 | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 1 | array_pop(@): 1
+  array_push(@, 1): 0 | array_shift(@): 1 | array_unshift(@, 1): 0 | array_splice(@, 0, 0): 0 | $x = array_splice(@, 0, 1): 1 | array_walk(@, fn(&$x) => 1): 2
+  preg_match("/a/", "a", @): 1 | preg_replace("/a/", "b", "a", 1, @): 1 | settype(@, "array"): 0 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): 3 | rsort(@): 3
+  asort(@): 3 | arsort(@): 3 | natsort(@): 1 | natcasesort(@): 1 | usort(@, fn($a, $b) => 0): 4 | uasort(@, fn($a, $b) => 0): 4
+  uksort(@, fn($a, $b) => 0): 2 | @ += [5 => 1]: 0 | @[0] = [1]: 1 | @[0] = 1: 1 | @[] = 1: 0 | @[0][] = 1: 0
+  @ = [1]: 1 | $x = array_replace(@, [1]): 1 | $x = array_replace_recursive(@, [1]): 1 | $x = array_merge(@, [1]): 0 | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 1
+  foreach (@ as $k => $x) {}: 1 | foreach (@ as &$x) {}: 1 | foreach (@ as $rr) {}: 1
+array of a reference
+  count(@): 0 | sizeof(@): 0 | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: 0 | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 1 | array_pop(@): 0
+  array_push(@, 1): 0 | array_shift(@): 1 | array_unshift(@, 1): 0 | array_splice(@, 0, 0): 0 | $x = array_splice(@, 0, 1): 1 | array_walk(@, fn(&$x) => 1): 2
+  preg_match("/a/", "a", @): 1 | preg_replace("/a/", "b", "a", 1, @): 1 | settype(@, "array"): 0 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): 3 | rsort(@): 3
+  asort(@): 3 | arsort(@): 3 | natsort(@): 1 | natcasesort(@): 1 | usort(@, fn($a, $b) => 0): 3 | uasort(@, fn($a, $b) => 0): 3
+  uksort(@, fn($a, $b) => 0): 3 | @ += [5 => 1]: 0 | @[0] = [1]: 0 | @[0] = 1: 0 | @[] = 1: 0 | @[0][] = 1: 0
+  @ = [1]: 1 | $x = array_replace(@, [1]): 1 | $x = array_replace_recursive(@, [1]): 1 | $x = array_merge(@, [1]): 0 | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 1
+  foreach (@ as $k => $x) {}: 1 | foreach (@ as &$x) {}: 1 | foreach (@ as $rr) {}: 0
+element
+  count(@): 0 | sizeof(@): 0 | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: 0 | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 1 | array_pop(@): 0
+  array_push(@, 1): 0 | array_shift(@): 0 | array_unshift(@, 1): 0 | array_splice(@, 0, 0): 0 | $x = array_splice(@, 0, 1): 1 | array_walk(@, fn(&$x) => 1): 2
+  preg_match("/a/", "a", @): 0 | preg_replace("/a/", "b", "a", 1, @): 0 | settype(@, "array"): 0 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): 3 | rsort(@): 3
+  asort(@): 3 | arsort(@): 3 | natsort(@): 1 | natcasesort(@): 1 | usort(@, fn($a, $b) => 0): 3 | uasort(@, fn($a, $b) => 0): 3
+  uksort(@, fn($a, $b) => 0): 3 | @ += [5 => 1]: 0 | @[0] = [1]: 0 | @[0] = 1: 0 | @[] = 1: 0 | @[0][] = 1: 0
+  @ = [1]: 0 | $x = array_replace(@, [1]): 1 | $x = array_replace_recursive(@, [1]): 1 | $x = array_merge(@, [1]): 0 | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 1
+  foreach (@ as $k => $x) {}: 1 | foreach (@ as &$x) {}: 1 | foreach (@ as $rr) {}: 1
+reference to an element
+  count(@): 0 | sizeof(@): 0 | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: 0 | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 1 | array_pop(@): 0
+  array_push(@, 1): 0 | array_shift(@): 0 | array_unshift(@, 1): 0 | array_splice(@, 0, 0): 0 | $x = array_splice(@, 0, 1): 1 | array_walk(@, fn(&$x) => 1): 2
+  preg_match("/a/", "a", @): 0 | preg_replace("/a/", "b", "a", 1, @): 0 | settype(@, "array"): 0 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): 3 | rsort(@): 3
+  asort(@): 3 | arsort(@): 3 | natsort(@): 1 | natcasesort(@): 1 | usort(@, fn($a, $b) => 0): 3 | uasort(@, fn($a, $b) => 0): 3
+  uksort(@, fn($a, $b) => 0): 3 | @ += [5 => 1]: 0 | @[0] = [1]: 0 | @[0] = 1: 0 | @[] = 1: 0 | @[0][] = 1: 0
+  @ = [1]: 0 | $x = array_replace(@, [1]): 1 | $x = array_replace_recursive(@, [1]): 1 | $x = array_merge(@, [1]): 0 | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 1
+  foreach (@ as $k => $x) {}: 1 | foreach (@ as &$x) {}: 1 | foreach (@ as $rr) {}: 1
+property
+  count(@): 0 | sizeof(@): 0 | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: 0 | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 1 | array_pop(@): 0
+  array_push(@, 1): 0 | array_shift(@): 0 | array_unshift(@, 1): 0 | array_splice(@, 0, 0): 0 | $x = array_splice(@, 0, 1): 1 | array_walk(@, fn(&$x) => 1): 2
+  preg_match("/a/", "a", @): 0 | preg_replace("/a/", "b", "a", 1, @): 0 | settype(@, "array"): 0 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): 3 | rsort(@): 3
+  asort(@): 3 | arsort(@): 3 | natsort(@): 1 | natcasesort(@): 1 | usort(@, fn($a, $b) => 0): 3 | uasort(@, fn($a, $b) => 0): 3
+  uksort(@, fn($a, $b) => 0): 3 | @ += [5 => 1]: 0 | @[0] = [1]: 0 | @[0] = 1: 0 | @[] = 1: 0 | @[0][] = 1: 0
+  @ = [1]: 0 | $x = array_replace(@, [1]): 1 | $x = array_replace_recursive(@, [1]): 1 | $x = array_merge(@, [1]): 0 | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 1
+  foreach (@ as $k => $x) {}: 1 | foreach (@ as &$x) {}: 1 | foreach (@ as $rr) {}: 1
+property with a type
+  count(@): 0 | sizeof(@): 0 | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: 0 | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 1 | array_pop(@): 0
+  array_push(@, 1): 0 | array_shift(@): 0 | array_unshift(@, 1): 0 | array_splice(@, 0, 0): 0 | $x = array_splice(@, 0, 1): 1 | array_walk(@, fn(&$x) => 1): 2
+  preg_match("/a/", "a", @): 0 | preg_replace("/a/", "b", "a", 1, @): - | settype(@, "array"): 1 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): 3 | rsort(@): 3
+  asort(@): 3 | arsort(@): 3 | natsort(@): 1 | natcasesort(@): 1 | usort(@, fn($a, $b) => 0): 3 | uasort(@, fn($a, $b) => 0): 3
+  uksort(@, fn($a, $b) => 0): 3 | @ += [5 => 1]: 2 | @[0] = [1]: 0 | @[0] = 1: 0 | @[] = 1: 0 | @[0][] = 1: 0
+  @ = [1]: 0 | $x = array_replace(@, [1]): 1 | $x = array_replace_recursive(@, [1]): 1 | $x = array_merge(@, [1]): 0 | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 1
+  foreach (@ as $k => $x) {}: 1 | foreach (@ as &$x) {}: 1 | foreach (@ as $rr) {}: 1
+reference to a property
+  count(@): 0 | sizeof(@): 0 | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: 0 | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 1 | array_pop(@): 0
+  array_push(@, 1): 0 | array_shift(@): 0 | array_unshift(@, 1): 0 | array_splice(@, 0, 0): 0 | $x = array_splice(@, 0, 1): 1 | array_walk(@, fn(&$x) => 1): 2
+  preg_match("/a/", "a", @): 0 | preg_replace("/a/", "b", "a", 1, @): 0 | settype(@, "array"): 0 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): 3 | rsort(@): 3
+  asort(@): 3 | arsort(@): 3 | natsort(@): 1 | natcasesort(@): 1 | usort(@, fn($a, $b) => 0): 3 | uasort(@, fn($a, $b) => 0): 3
+  uksort(@, fn($a, $b) => 0): 3 | @ += [5 => 1]: 0 | @[0] = [1]: 0 | @[0] = 1: 0 | @[] = 1: 0 | @[0][] = 1: 0
+  @ = [1]: 0 | $x = array_replace(@, [1]): 1 | $x = array_replace_recursive(@, [1]): 1 | $x = array_merge(@, [1]): 0 | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 1
+  foreach (@ as $k => $x) {}: 1 | foreach (@ as &$x) {}: 1 | foreach (@ as $rr) {}: 1
+reference to a property with a type
+  count(@): 0 | sizeof(@): 0 | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: 0 | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 1 | array_pop(@): 0
+  array_push(@, 1): 0 | array_shift(@): 0 | array_unshift(@, 1): 0 | array_splice(@, 0, 0): 0 | $x = array_splice(@, 0, 1): 1 | array_walk(@, fn(&$x) => 1): 2
+  preg_match("/a/", "a", @): 0 | preg_replace("/a/", "b", "a", 1, @): - | settype(@, "array"): 1 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): 3 | rsort(@): 3
+  asort(@): 3 | arsort(@): 3 | natsort(@): 1 | natcasesort(@): 1 | usort(@, fn($a, $b) => 0): 3 | uasort(@, fn($a, $b) => 0): 3
+  uksort(@, fn($a, $b) => 0): 3 | @ += [5 => 1]: 2 | @[0] = [1]: 0 | @[0] = 1: 0 | @[] = 1: 0 | @[0][] = 1: 0
+  @ = [1]: 1 | $x = array_replace(@, [1]): 1 | $x = array_replace_recursive(@, [1]): 1 | $x = array_merge(@, [1]): 0 | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 1
+  foreach (@ as $k => $x) {}: 1 | foreach (@ as &$x) {}: 1 | foreach (@ as $rr) {}: 1
+static property
+  count(@): 0 | sizeof(@): 0 | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: 0 | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 1 | array_pop(@): 0
+  array_push(@, 1): 0 | array_shift(@): 0 | array_unshift(@, 1): 0 | array_splice(@, 0, 0): 0 | $x = array_splice(@, 0, 1): 1 | array_walk(@, fn(&$x) => 1): 2
+  preg_match("/a/", "a", @): 0 | preg_replace("/a/", "b", "a", 1, @): 0 | settype(@, "array"): 0 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): 3 | rsort(@): 3
+  asort(@): 3 | arsort(@): 3 | natsort(@): 1 | natcasesort(@): 1 | usort(@, fn($a, $b) => 0): 3 | uasort(@, fn($a, $b) => 0): 3
+  uksort(@, fn($a, $b) => 0): 3 | @ += [5 => 1]: 0 | @[0] = [1]: 0 | @[0] = 1: 0 | @[] = 1: 0 | @[0][] = 1: 0
+  @ = [1]: 0 | $x = array_replace(@, [1]): 1 | $x = array_replace_recursive(@, [1]): 1 | $x = array_merge(@, [1]): 0 | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 1
+  foreach (@ as $k => $x) {}: 1 | foreach (@ as &$x) {}: 1 | foreach (@ as $rr) {}: 1
+list of numbers
+  count(@): 0 | sizeof(@): 0 | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: 0 | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 0 | array_pop(@): 0
+  array_push(@, 1): 0 | array_shift(@): 0 | array_unshift(@, 1): 0 | array_splice(@, 0, 0): 0 | $x = array_splice(@, 0, 1): 0 | array_walk(@, fn(&$x) => 1): 0
+  preg_match("/a/", "a", @): 0 | preg_replace("/a/", "b", "a", 1, @): 0 | settype(@, "array"): 0 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): 1 | rsort(@): 1
+  asort(@): 1 | arsort(@): 1 | natsort(@): 1 | natcasesort(@): 1 | usort(@, fn($a, $b) => 0): 1 | uasort(@, fn($a, $b) => 0): 1
+  uksort(@, fn($a, $b) => 0): 1 | @ += [5 => 1]: 0 | @[0] = [1]: 0 | @[0] = 1: 0 | @[] = 1: 0 | @[0][] = 1: -
+  @ = [1]: 0 | $x = array_replace(@, [1]): 0 | $x = array_replace_recursive(@, [1]): 0 | $x = array_merge(@, [1]): 0 | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 0
+  foreach (@ as $k => $x) {}: 0 | foreach (@ as &$x) {}: 0 | foreach (@ as $rr) {}: 0
+hash of strings
+  count(@): 0 | sizeof(@): 0 | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: 0 | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 0 | array_pop(@): 0
+  array_push(@, 1): 0 | array_shift(@): 0 | array_unshift(@, 1): 0 | array_splice(@, 0, 0): 0 | $x = array_splice(@, 0, 1): 0 | array_walk(@, fn(&$x) => 1): 0
+  preg_match("/a/", "a", @): 0 | preg_replace("/a/", "b", "a", 1, @): 0 | settype(@, "array"): 0 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): 1 | rsort(@): 1
+  asort(@): 1 | arsort(@): 1 | natsort(@): 1 | natcasesort(@): 1 | usort(@, fn($a, $b) => 0): 1 | uasort(@, fn($a, $b) => 0): 1
+  uksort(@, fn($a, $b) => 0): 1 | @ += [5 => 1]: 0 | @[0] = [1]: 0 | @[0] = 1: 0 | @[] = 1: 0 | @[0][] = 1: 0
+  @ = [1]: 0 | $x = array_replace(@, [1]): 0 | $x = array_replace_recursive(@, [1]): 0 | $x = array_merge(@, [1]): 0 | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 0
+  foreach (@ as $k => $x) {}: 0 | foreach (@ as &$x) {}: 0 | foreach (@ as $rr) {}: 0
+object
+  count(@): - | sizeof(@): - | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: - | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 1 | array_pop(@): -
+  array_push(@, 1): - | array_shift(@): - | array_unshift(@, 1): - | array_splice(@, 0, 0): - | $x = array_splice(@, 0, 1): - | array_walk(@, fn(&$x) => 1): 3
+  preg_match("/a/", "a", @): 0 | preg_replace("/a/", "b", "a", 1, @): 0 | settype(@, "array"): 3 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): - | rsort(@): -
+  asort(@): - | arsort(@): - | natsort(@): - | natcasesort(@): - | usort(@, fn($a, $b) => 0): - | uasort(@, fn($a, $b) => 0): -
+  uksort(@, fn($a, $b) => 0): - | @ += [5 => 1]: - | @[0] = [1]: - | @[0] = 1: - | @[] = 1: - | @[0][] = 1: -
+  @ = [1]: 0 | $x = array_replace(@, [1]): - | $x = array_replace_recursive(@, [1]): - | $x = array_merge(@, [1]): - | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 2
+  foreach (@ as $k => $x) {}: 2 | foreach (@ as &$x) {}: 2 | foreach (@ as $rr) {}: 2
+reference to an object
+  count(@): - | sizeof(@): - | @ == 1: 0 | @ != null: 0 | @ < 5: 0 | @ <=> @: 0
+  @ xor true: 0 | switch (@) { case 1: break; default: }: 0 | $x = (array)@: 0 | $x = clone (object)@: 0 | $x = [...@]: - | $x = isset(@): 0
+  $x = empty(@): 0 | $x = @ ?? 1: 0 | $x = is_array(@): 0 | one(@): 1 | byRef(@): 1 | reset(@): 0
+  end(@): 0 | next(@): 0 | $x = reset(@): 0 | $x = next(@): 0 | current(@): 1 | array_pop(@): -
+  array_push(@, 1): - | array_shift(@): - | array_unshift(@, 1): - | array_splice(@, 0, 0): - | $x = array_splice(@, 0, 1): - | array_walk(@, fn(&$x) => 1): 3
+  preg_match("/a/", "a", @): 0 | preg_replace("/a/", "b", "a", 1, @): 0 | settype(@, "array"): 3 | $z = [3, 1]; settype($z, "array"): 0 | sort(@): - | rsort(@): -
+  asort(@): - | arsort(@): - | natsort(@): - | natcasesort(@): - | usort(@, fn($a, $b) => 0): - | uasort(@, fn($a, $b) => 0): -
+  uksort(@, fn($a, $b) => 0): - | @ += [5 => 1]: - | @[0] = [1]: - | @[0] = 1: - | @[] = 1: - | @[0][] = 1: -
+  @ = [1]: 0 | $x = array_replace(@, [1]): - | $x = array_replace_recursive(@, [1]): - | $x = array_merge(@, [1]): - | $x = array_merge(["a" => @], ["a" => 1]): 1 | foreach (@ as $x) {}: 2
+  foreach (@ as $k => $x) {}: 2 | foreach (@ as &$x) {}: 2 | foreach (@ as $rr) {}: 1
+compact: 0 1
+ksort: 1
+ksort: 1
+ksort: 1
+ksort: 1
+ksort: 0
+krsort: 1
+krsort: 1
+krsort: 1
+krsort: 1
+krsort: 0
+array_multisort: 1
+array_multisort: 1
+array_multisort: 3
+array_multisort: 1
+array_multisort: 1
+of two: 2
+of two: 2
+of two: 2
+of two: 2
+of two: 2
