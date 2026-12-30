@@ -799,9 +799,7 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
     let Some(rules) = rules else {
         return Ok(());
     };
-    if rules.has_bad_views()
-        && !matches!(stmt, Stmt::DropView { .. } | Stmt::CreateView { .. })
-    {
+    if rules.has_bad_views() && !matches!(stmt, Stmt::DropView { .. } | Stmt::CreateView { .. }) {
         check_bad_views(stmt, rules)?;
     }
     if let Stmt::Attach { db_name, .. } = stmt {
@@ -1158,8 +1156,7 @@ fn rewrite_raw_text_exprs(stmt: &mut Stmt) {
                         || name.as_str().eq_ignore_ascii_case("string_agg") =>
                 {
                     for arg in args.iter_mut() {
-                        let inner =
-                            std::mem::replace(arg, Box::new(Expr::Literal(Literal::Null)));
+                        let inner = std::mem::replace(arg, Box::new(Expr::Literal(Literal::Null)));
                         *arg = Box::new(function_call("__ferric_blob_to_text", vec![inner]));
                     }
                 }
@@ -1338,7 +1335,8 @@ fn rewrite_distinct_collations(stmt: &mut Stmt, rules: &Rules) {
         match &mut **expr {
             Expr::Parenthesized(v) if v.len() == 1 => {
                 if let Some(coll) = extract_custom_collate(&mut v[0]) {
-                    let inner = std::mem::replace(&mut v[0], Box::new(Expr::Literal(Literal::Null)));
+                    let inner =
+                        std::mem::replace(&mut v[0], Box::new(Expr::Literal(Literal::Null)));
                     *expr = inner;
                     return Some(coll);
                 }
@@ -1446,16 +1444,14 @@ fn select_column_count(select: &Select, rules: &Rules) -> Option<usize> {
                     ResultColumn::Expr(..) => total += 1,
                     ResultColumn::Star => {
                         let from = from.as_ref()?;
-                        for t in std::iter::once(&from.select)
-                            .chain(from.joins.iter().map(|j| &j.table))
+                        for t in
+                            std::iter::once(&from.select).chain(from.joins.iter().map(|j| &j.table))
                         {
                             let SelectTable::Table(q, _, _) = &**t else {
                                 return None;
                             };
-                            let (_, cols) = rules.table(
-                                q.namespace.as_ref().map(Name::as_str),
-                                q.name.as_str(),
-                            )?;
+                            let (_, cols) = rules
+                                .table(q.namespace.as_ref().map(Name::as_str), q.name.as_str())?;
                             total += cols.len();
                         }
                     }
@@ -1520,7 +1516,11 @@ fn defer_mismatched_view(
     }
     rules.set_bad_view(
         name,
-        format!("expected {} columns for '{}' but got {got}", columns.len(), name),
+        format!(
+            "expected {} columns for '{}' but got {got}",
+            columns.len(),
+            name
+        ),
     );
     let nulls = (0..columns.len())
         .map(|_| ResultColumn::Expr(Box::new(Expr::Literal(Literal::Null)), None))

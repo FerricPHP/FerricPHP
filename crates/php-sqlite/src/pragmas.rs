@@ -193,7 +193,10 @@ pub(crate) fn tables() -> tc::Result<&'static [Named]> {
         Arc::new(RwLock::new(DbstatTable)),
         SqliteIdentRules::get(),
     )?;
-    made.push((Arc::from("dbstat"), Arc::new(Table::Virtual(Arc::new(dbstat)))));
+    made.push((
+        Arc::from("dbstat"),
+        Arc::new(Table::Virtual(Arc::new(dbstat))),
+    ));
     let sqlite_stmt = tc::VirtualTable::new_internal(
         "sqlite_stmt".to_string(),
         &sqlite_stmt_defs(),
@@ -360,14 +363,22 @@ impl InternalVirtualTableCursor for SimpleCursor {
             .unwrap_or(Value::Null))
     }
 
-    fn filter(&mut self, _args: &[Value], _idx_str: Option<String>, _idx_num: i32) -> tc::Result<bool> {
+    fn filter(
+        &mut self,
+        _args: &[Value],
+        _idx_str: Option<String>,
+        _idx_num: i32,
+    ) -> tc::Result<bool> {
         self.at = 0;
         self.rows.clear();
         match self.kind {
             SimpleTableKind::Dbstat => {
                 let page_size = query(&self.conn, "PRAGMA page_size")
                     .ok()
-                    .and_then(|r| r.first().and_then(|row| row.first().and_then(Value::as_int)))
+                    .and_then(|r| {
+                        r.first()
+                            .and_then(|row| row.first().and_then(Value::as_int))
+                    })
                     .unwrap_or(4096);
                 // Page 1: sqlite_schema itself.
                 self.rows.push(vec![

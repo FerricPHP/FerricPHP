@@ -1411,7 +1411,11 @@ pub(crate) fn tshm_path(db_path: &Path) -> Option<PathBuf> {
         } else {
             std::env::temp_dir()
         };
-        Some(base.join(format!("ferricphp-sqlite-{}-{}.tshm", meta.dev(), meta.ino())))
+        Some(base.join(format!(
+            "ferricphp-sqlite-{}-{}.tshm",
+            meta.dev(),
+            meta.ino()
+        )))
     }
     #[cfg(not(unix))]
     {
@@ -1874,7 +1878,12 @@ impl File for RawTextFile {
         self.inner.pwrite(pos, self.stored(pos, buffer), c)
     }
 
-    fn pwritev(&self, pos: u64, buffers: Vec<Arc<Buffer>>, c: Completion) -> tc::Result<Completion> {
+    fn pwritev(
+        &self,
+        pos: u64,
+        buffers: Vec<Arc<Buffer>>,
+        c: Completion,
+    ) -> tc::Result<Completion> {
         let mut at = pos;
         let stored = |buffer: Arc<Buffer>| {
             let page = at;

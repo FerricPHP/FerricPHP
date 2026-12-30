@@ -213,7 +213,8 @@ pub(crate) fn plan(sql: &[u8], has_custom: impl Fn(&str) -> bool) -> Option<Sort
                             return true;
                         }
                         match &**expr {
-                            Expr::Id(col) | Expr::Name(col)
+                            Expr::Id(col)
+                            | Expr::Name(col)
                             | Expr::Qualified(_, col)
                             | Expr::DoublyQualified(_, _, col)
                                 if col.as_str().eq_ignore_ascii_case(n) =>
@@ -559,7 +560,10 @@ mod tests {
             let parse = |s: &[u8]| -> (u8, i64) {
                 let t = std::str::from_utf8(s).unwrap_or("");
                 let (p, n) = t.split_at(1.min(t.len()));
-                (p.as_bytes().first().copied().unwrap_or(0), n.parse().unwrap_or(0))
+                (
+                    p.as_bytes().first().copied().unwrap_or(0),
+                    n.parse().unwrap_or(0),
+                )
             };
             match parse(a).cmp(&parse(b)) {
                 Ordering::Less => -1,

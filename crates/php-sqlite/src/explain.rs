@@ -143,7 +143,8 @@ fn compact(rows: Vec<Row>, deleted: &[bool]) -> Vec<Row> {
 fn affinity_from_comment(comment: &str) -> Option<String> {
     let (_, rhs) = comment.rsplit_once(" = ")?;
     let trimmed = rhs.trim();
-    (!trimmed.is_empty() && trimmed.bytes().all(|b| matches!(b, b'A'..=b'F'))).then(|| trimmed.to_string())
+    (!trimmed.is_empty() && trimmed.bytes().all(|b| matches!(b, b'A'..=b'F')))
+        .then(|| trimmed.to_string())
 }
 
 /// Normalizes Turso's `EXPLAIN` rows to `SQLite`'s VDBE representation.
@@ -227,8 +228,19 @@ fn normalize_vdbe_rows(rows: &mut Vec<Row>) {
                 let dst_used_elsewhere = rows.iter().enumerate().any(|(k, r)| {
                     k != i
                         && k != i + 2
-                        && (r.p1 == dst || (!p2_is_jump(&r.opcode, r.p2) && r.p2 == dst) || r.p3 == dst)
-                        && !matches!(r.opcode.as_str(), "Init" | "Goto" | "Halt" | "Transaction" | "OpenWrite" | "OpenRead" | "NewRowid")
+                        && (r.p1 == dst
+                            || (!p2_is_jump(&r.opcode, r.p2) && r.p2 == dst)
+                            || r.p3 == dst)
+                        && !matches!(
+                            r.opcode.as_str(),
+                            "Init"
+                                | "Goto"
+                                | "Halt"
+                                | "Transaction"
+                                | "OpenWrite"
+                                | "OpenRead"
+                                | "NewRowid"
+                        )
                 });
                 if !dst_used_elsewhere {
                     rows[i + 2].p1 = src;
@@ -244,10 +256,7 @@ fn normalize_vdbe_rows(rows: &mut Vec<Row>) {
         let mut deleted = vec![false; rows.len()];
         let mut any = false;
         for (i, r) in rows.iter().enumerate() {
-            if r.opcode == "Goto"
-                && r.p1 == 0
-                && usize::try_from(r.p2).ok() == Some(i + 1)
-            {
+            if r.opcode == "Goto" && r.p1 == 0 && usize::try_from(r.p2).ok() == Some(i + 1) {
                 deleted[i] = true;
                 any = true;
             }
@@ -323,7 +332,16 @@ pub(crate) fn normalize_eqp(mut rows: Vec<Vec<tc::Value>>) -> Vec<Vec<tc::Value>
 mod tests {
     use super::*;
 
-    fn row(addr: i64, op: &str, p1: i64, p2: i64, p3: i64, p4: Option<&str>, p5: i64, c: &str) -> Row {
+    fn row(
+        addr: i64,
+        op: &str,
+        p1: i64,
+        p2: i64,
+        p3: i64,
+        p4: Option<&str>,
+        p5: i64,
+        c: &str,
+    ) -> Row {
         Row {
             addr,
             opcode: op.to_string(),

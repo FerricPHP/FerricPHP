@@ -38,8 +38,8 @@
 
 mod authorize;
 mod beside;
-mod collations;
 pub mod blob;
+mod collations;
 mod compat;
 pub mod constants;
 mod conv;
@@ -51,8 +51,8 @@ mod ffi;
 mod gate;
 pub mod host;
 mod joins;
-mod norowid;
 mod messages;
+mod norowid;
 mod panics;
 pub mod pdo;
 mod pragmas;

@@ -870,7 +870,12 @@ fn setting(conn: &dyn Settings, name: &str, value: Option<&str>, main: bool) -> 
                 );
                 nothing()
             }
-            None => answer(&conn.kept("reverse_unordered_selects").unwrap_or(0).to_string()),
+            None => answer(
+                &conn
+                    .kept("reverse_unordered_selects")
+                    .unwrap_or(0)
+                    .to_string(),
+            ),
         },
         "trusted_schema" => match value {
             Some(v) => {

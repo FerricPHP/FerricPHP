@@ -576,7 +576,10 @@ mod tests {
 
     #[test]
     fn hex_with_encodings() {
-        assert_eq!(hex_of_text(&encode_bytes(b"caf\xe9"), DbEncoding::Utf8), "636166E9");
+        assert_eq!(
+            hex_of_text(&encode_bytes(b"caf\xe9"), DbEncoding::Utf8),
+            "636166E9"
+        );
         assert_eq!(hex_of_text("é", DbEncoding::Utf8), "C3A9");
         assert_eq!(hex_of_text("é", DbEncoding::Utf16le), "E900");
         assert_eq!(hex_of_text("é", DbEncoding::Utf16be), "00E9");

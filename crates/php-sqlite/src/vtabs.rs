@@ -123,12 +123,18 @@ impl VTabMeta {
                     continue;
                 }
                 if let Some(col) = first_ident(trimmed) {
-                    if !columns.iter().any(|c: &String| c.eq_ignore_ascii_case(&col)) {
+                    if !columns
+                        .iter()
+                        .any(|c: &String| c.eq_ignore_ascii_case(&col))
+                    {
                         columns.push(col);
                     }
                 }
             } else if let Some(col) = first_ident(trimmed.trim_start_matches('+')) {
-                if !columns.iter().any(|c: &String| c.eq_ignore_ascii_case(&col)) {
+                if !columns
+                    .iter()
+                    .any(|c: &String| c.eq_ignore_ascii_case(&col))
+                {
                     columns.push(col);
                 }
             }
@@ -158,10 +164,7 @@ impl VTabMeta {
         };
         let (rowid_col, backing_cols) = if let Some(existing) = existing_backing_cols {
             if existing.len() >= 1 + columns.len() {
-                (
-                    existing[0].clone(),
-                    existing[1..1 + columns.len()].to_vec(),
-                )
+                (existing[0].clone(), existing[1..1 + columns.len()].to_vec())
             } else {
                 (
                     default_rowid,
@@ -196,7 +199,10 @@ impl VTabMeta {
                 for bc in &self.backing_cols {
                     cols.push(quoted(bc));
                 }
-                format!("CREATE TABLE IF NOT EXISTS {prefix}{tbl}({})", cols.join(", "))
+                format!(
+                    "CREATE TABLE IF NOT EXISTS {prefix}{tbl}({})",
+                    cols.join(", ")
+                )
             }
             VTabEngine::RTree { i32_coords } => {
                 let coord_ty = if i32_coords { "INTEGER" } else { "REAL" };
@@ -208,7 +214,10 @@ impl VTabMeta {
                         cols.push(format!("{} {coord_ty}", quoted(bc)));
                     }
                 }
-                format!("CREATE TABLE IF NOT EXISTS {prefix}{tbl}({})", cols.join(", "))
+                format!(
+                    "CREATE TABLE IF NOT EXISTS {prefix}{tbl}({})",
+                    cols.join(", ")
+                )
             }
         }
     }
@@ -279,7 +288,9 @@ fn changed(table: &QualifiedName, rules: &Rules) -> tc::Result<Option<VTabMeta>>
 
 /// Parses a `CREATE VIRTUAL TABLE [IF NOT EXISTS] [db.]name USING mod[(args)]`
 /// SQL string into `(db, table_name, module_name, args)`.
-pub(crate) fn parse_create_vtab_sql(sql: &str) -> Option<(Option<String>, String, String, Vec<String>)> {
+pub(crate) fn parse_create_vtab_sql(
+    sql: &str,
+) -> Option<(Option<String>, String, String, Vec<String>)> {
     let bytes = sql.as_bytes();
     let toks = tokens(bytes);
     if toks.len() < 6 {
@@ -620,8 +631,8 @@ pub(crate) fn porter_stem(word: &str) -> String {
 
     // Step 4
     const STEP4: &[&[u8]] = &[
-        b"al", b"ance", b"ence", b"er", b"ic", b"able", b"ible", b"ant", b"ement", b"ment",
-        b"ent", b"ou", b"ism", b"ate", b"iti", b"ous", b"ive", b"ize",
+        b"al", b"ance", b"ence", b"er", b"ic", b"able", b"ible", b"ant", b"ement", b"ment", b"ent",
+        b"ou", b"ism", b"ate", b"iti", b"ous", b"ive", b"ize",
     ];
     let mut step4_done = false;
     for &suf in STEP4 {
@@ -890,11 +901,7 @@ fn parse_primary(toks: &[QTok], pos: &mut usize, tok: Tokenizer) -> Option<FtsQu
     }
 }
 
-fn eval_query(
-    q: &FtsQuery,
-    col_names: &[&str],
-    col_tokens: &[Vec<SpanToken>],
-) -> bool {
+fn eval_query(q: &FtsQuery, col_names: &[&str], col_tokens: &[Vec<SpanToken>]) -> bool {
     match q {
         FtsQuery::Term { col, norm, prefix } => {
             for (i, toks) in col_tokens.iter().enumerate() {
@@ -1200,11 +1207,14 @@ pub(crate) fn rewrite_vtab_stmt(stmt: &mut Stmt, rules: &Rules) -> tc::Result<()
                     if let OneSelect::Values(rows) = &mut sel.body.select {
                         for row in rows.iter_mut() {
                             for (i, expr) in row.iter_mut().enumerate() {
-                                let is_id = columns
-                                    .get(i)
-                                    .is_some_and(|c| c.as_str().eq_ignore_ascii_case(&meta.rowid_col));
+                                let is_id = columns.get(i).is_some_and(|c| {
+                                    c.as_str().eq_ignore_ascii_case(&meta.rowid_col)
+                                });
                                 if !is_id {
-                                    let orig = std::mem::replace(expr, Box::new(Expr::Literal(Literal::Null)));
+                                    let orig = std::mem::replace(
+                                        expr,
+                                        Box::new(Expr::Literal(Literal::Null)),
+                                    );
                                     *expr = Box::new(Expr::Cast {
                                         expr: orig,
                                         type_name: Some(Type {
@@ -1407,11 +1417,7 @@ impl VTabScope {
 
     fn find_fts_by_col(&self, col: &str) -> Option<&VTabBinding> {
         self.tables.iter().find(|b| {
-            b.meta.engine.is_fts()
-                && b.meta
-                    .columns
-                    .iter()
-                    .any(|c| c.eq_ignore_ascii_case(col))
+            b.meta.engine.is_fts() && b.meta.columns.iter().any(|c| c.eq_ignore_ascii_case(col))
         })
     }
 }
@@ -1556,11 +1562,7 @@ fn rewrite_select_table(tbl: &mut SelectTable, rules: &Rules, has_star: bool) {
             Box::new(Expr::Id(Name::exact(meta.rowid_col.clone()))),
             Some(As::As(Name::exact("rowid".to_string()))),
         ));
-        if !meta
-            .columns
-            .iter()
-            .any(|c| c.eq_ignore_ascii_case("docid"))
-        {
+        if !meta.columns.iter().any(|c| c.eq_ignore_ascii_case("docid")) {
             cols.push(ResultColumn::Expr(
                 Box::new(Expr::Id(Name::exact(meta.rowid_col.clone()))),
                 Some(As::As(Name::exact("docid".to_string()))),
@@ -1613,7 +1615,9 @@ fn int_lit(n: i64) -> Box<Expr> {
     if n < 0 {
         Box::new(Expr::Unary(
             UnaryOperator::Negative,
-            Box::new(Expr::Literal(Literal::Numeric(n.unsigned_abs().to_string()))),
+            Box::new(Expr::Literal(Literal::Numeric(
+                n.unsigned_abs().to_string(),
+            ))),
         ))
     } else {
         Box::new(Expr::Literal(Literal::Numeric(n.to_string())))
@@ -1662,13 +1666,25 @@ fn rewrite_vtab_expr(expr: &mut Expr, scope: &mut VTabScope, rules: &Rules) {
             }
             // Case 2: `col MATCH query` or `tbl.col MATCH query`
             .or_else(|| match lhs.as_ref() {
-                Expr::Id(n) | Expr::Name(n) => scope
-                    .find_fts_by_col(n.as_str())
-                    .map(|b| (b.alias.clone(), b.meta.clone(), b.use_backing_cols, Some(n.as_str().to_string()))),
+                Expr::Id(n) | Expr::Name(n) => scope.find_fts_by_col(n.as_str()).map(|b| {
+                    (
+                        b.alias.clone(),
+                        b.meta.clone(),
+                        b.use_backing_cols,
+                        Some(n.as_str().to_string()),
+                    )
+                }),
                 Expr::Qualified(t, c) => scope
                     .find_table(t.as_str())
                     .filter(|b| b.meta.engine.is_fts())
-                    .map(|b| (b.alias.clone(), b.meta.clone(), b.use_backing_cols, Some(c.as_str().to_string()))),
+                    .map(|b| {
+                        (
+                            b.alias.clone(),
+                            b.meta.clone(),
+                            b.use_backing_cols,
+                            Some(c.as_str().to_string()),
+                        )
+                    }),
                 _ => None,
             });
 
@@ -1747,7 +1763,9 @@ fn rewrite_vtab_expr(expr: &mut Expr, scope: &mut VTabScope, rules: &Rules) {
                             _ => (
                                 args.get(1).cloned().unwrap_or_else(|| str_lit("<b>")),
                                 args.get(2).cloned().unwrap_or_else(|| str_lit("</b>")),
-                                args.get(3).cloned().unwrap_or_else(|| str_lit("<b>...</b>")),
+                                args.get(3)
+                                    .cloned()
+                                    .unwrap_or_else(|| str_lit("<b>...</b>")),
                                 args.get(4).cloned().unwrap_or_else(|| int_lit(-1)),
                                 args.get(5).cloned().unwrap_or_else(|| int_lit(-15)),
                             ),

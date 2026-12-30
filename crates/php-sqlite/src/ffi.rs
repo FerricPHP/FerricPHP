@@ -614,10 +614,7 @@ fn is_unordered_select(sql: &[u8]) -> bool {
     if !select.order_by.is_empty() {
         return false;
     }
-    matches!(
-        select.body.select,
-        OneSelect::Select { from: Some(_), .. }
-    )
+    matches!(select.body.select, OneSelect::Select { from: Some(_), .. })
 }
 
 /// Formats a `tc::Value` as an inline SQL literal for recursive trigger substitution.
@@ -658,13 +655,16 @@ fn substitute_trigger_expr(
     let to_expr = |v: &tc::Value| -> Expr {
         match v {
             tc::Value::Null => Expr::Literal(Literal::Null),
-            tc::Value::Numeric(Numeric::Integer(i)) => Expr::Literal(Literal::Numeric(i.to_string())),
+            tc::Value::Numeric(Numeric::Integer(i)) => {
+                Expr::Literal(Literal::Numeric(i.to_string()))
+            }
             tc::Value::Numeric(Numeric::Float(f)) => {
                 Expr::Literal(Literal::Numeric(format!("{:?}", f64::from(*f))))
             }
-            tc::Value::Text(t) => {
-                Expr::Literal(Literal::String(format!("'{}'", t.as_str().replace('\'', "''"))))
-            }
+            tc::Value::Text(t) => Expr::Literal(Literal::String(format!(
+                "'{}'",
+                t.as_str().replace('\'', "''")
+            ))),
             tc::Value::Blob(b) => {
                 let mut hex = String::with_capacity(b.len() * 2);
                 for byte in b {
@@ -678,10 +678,7 @@ fn substitute_trigger_expr(
         if let Expr::Qualified(q, c) = e {
             if q.as_str().eq_ignore_ascii_case(qualifier) {
                 let cname = c.as_str();
-                if let Some((_, v)) = cols
-                    .iter()
-                    .find(|(n, _)| n.eq_ignore_ascii_case(cname))
-                {
+                if let Some((_, v)) = cols.iter().find(|(n, _)| n.eq_ignore_ascii_case(cname)) {
                     *e = to_expr(v);
                 } else if cname.eq_ignore_ascii_case("rowid")
                     || cname.eq_ignore_ascii_case("_rowid_")
@@ -703,31 +700,29 @@ fn substitute_trigger_cmd(
 ) {
     use tc::ast::{OneSelect, ResultColumn, TriggerCmd};
     match cmd {
-        TriggerCmd::Insert { select, .. } => {
-            match &mut select.body.select {
-                OneSelect::Values(rows) => {
-                    for row in rows {
-                        for e in row {
-                            substitute_trigger_expr(e, qualifier, rowid, cols);
-                        }
-                    }
-                }
-                OneSelect::Select {
-                    columns,
-                    where_clause,
-                    ..
-                } => {
-                    for c in columns {
-                        if let ResultColumn::Expr(e, _) = c {
-                            substitute_trigger_expr(e, qualifier, rowid, cols);
-                        }
-                    }
-                    if let Some(w) = where_clause {
-                        substitute_trigger_expr(w, qualifier, rowid, cols);
+        TriggerCmd::Insert { select, .. } => match &mut select.body.select {
+            OneSelect::Values(rows) => {
+                for row in rows {
+                    for e in row {
+                        substitute_trigger_expr(e, qualifier, rowid, cols);
                     }
                 }
             }
-        }
+            OneSelect::Select {
+                columns,
+                where_clause,
+                ..
+            } => {
+                for c in columns {
+                    if let ResultColumn::Expr(e, _) = c {
+                        substitute_trigger_expr(e, qualifier, rowid, cols);
+                    }
+                }
+                if let Some(w) = where_clause {
+                    substitute_trigger_expr(w, qualifier, rowid, cols);
+                }
+            }
+        },
         TriggerCmd::Delete { where_clause, .. } => {
             if let Some(w) = where_clause {
                 substitute_trigger_expr(w, qualifier, rowid, cols);
@@ -2869,8 +2864,7 @@ fn open_engine(
             if exists && std::fs::File::open(db_path).is_err() {
                 return Err(OpenError::new(SQLITE_CANTOPEN));
             }
-            let writable =
-                std::fs::metadata(db_path).map_or(true, |m| !m.permissions().readonly());
+            let writable = std::fs::metadata(db_path).map_or(true, |m| !m.permissions().readonly());
             if !writable || (exists && !parent_dir_writable(db_path)) {
                 target.readonly = true;
             } else {
@@ -3353,9 +3347,10 @@ impl Connection {
         };
         let me = self.conn_id();
         let files = open_files();
-        files.iter().find(|o| o.path == key).is_some_and(|o| {
-            !o.wal && o.rollback_readers.keys().any(|&id| id != me)
-        })
+        files
+            .iter()
+            .find(|o| o.path == key)
+            .is_some_and(|o| !o.wal && o.rollback_readers.keys().any(|&id| id != me))
     }
 
     fn release_locks(&self) {
@@ -3618,9 +3613,8 @@ impl Connection {
         let prefix = resolved_db
             .as_deref()
             .map_or(String::new(), |d| format!("{}.", compat::quoted(d)));
-        let del_sql = format!(
-            "DELETE FROM {schema_tbl} WHERE type = 'table' AND lower(name) = lower(?)"
-        );
+        let del_sql =
+            format!("DELETE FROM {schema_tbl} WHERE type = 'table' AND lower(name) = lower(?)");
         let alone = conn.get_auto_commit();
         if alone {
             self.transaction("BEGIN IMMEDIATE")
@@ -3868,7 +3862,9 @@ impl Connection {
         let Some(conn) = self.engine() else {
             return Ok(None);
         };
-        use turso_core::ast::{Cmd, InsertBody, OneSelect, ResolveType, Stmt, TriggerCmd, TriggerEvent};
+        use turso_core::ast::{
+            Cmd, InsertBody, OneSelect, ResolveType, Stmt, TriggerCmd, TriggerEvent,
+        };
         let Some(Ok(Cmd::Stmt(stmt))) = turso_parser::parser::Parser::new(sql).next() else {
             return Ok(None);
         };
@@ -3881,7 +3877,11 @@ impl Connection {
                 ..
             } => {
                 let table = tbl_name.name.as_str().to_string();
-                let Some(obj) = dialect::find(&conn, tbl_name.namespace.as_ref().map(|n| n.as_str()), &table) else {
+                let Some(obj) = dialect::find(
+                    &conn,
+                    tbl_name.namespace.as_ref().map(|n| n.as_str()),
+                    &table,
+                ) else {
                     return Ok(None);
                 };
                 let Some(btree) = obj.table.as_ref().and_then(|t| t.btree()) else {
@@ -3968,7 +3968,11 @@ impl Connection {
                                         ok = false;
                                         break;
                                     }
-                                    preds.push(format!("{} = {}", compat::quoted(kc), sql_literal(v)));
+                                    preds.push(format!(
+                                        "{} = {}",
+                                        compat::quoted(kc),
+                                        sql_literal(v)
+                                    ));
                                 }
                                 if ok && !preds.is_empty() {
                                     let del_sql = format!(
@@ -4024,7 +4028,11 @@ impl Connection {
                 ..
             } => {
                 let table = tbl_name.name.as_str().to_string();
-                let Some(obj) = dialect::find(&conn, tbl_name.namespace.as_ref().map(|n| n.as_str()), &table) else {
+                let Some(obj) = dialect::find(
+                    &conn,
+                    tbl_name.namespace.as_ref().map(|n| n.as_str()),
+                    &table,
+                ) else {
                     return Ok(None);
                 };
                 let Some(btree) = obj.table.as_ref().and_then(|t| t.btree()) else {
@@ -4146,11 +4154,8 @@ impl Connection {
                         ));
                         break;
                     }
-                    let pairs: Vec<(String, tc::Value)> = col_names
-                        .iter()
-                        .cloned()
-                        .zip(vals.into_iter())
-                        .collect();
+                    let pairs: Vec<(String, tc::Value)> =
+                        col_names.iter().cloned().zip(vals.into_iter()).collect();
                     for trig in &triggers {
                         if !eval_when(&trig.when_clause, "new", rowid, &pairs) {
                             continue;
@@ -4168,7 +4173,8 @@ impl Connection {
                                 err = Some(self.error_in(e, cmd_sql.as_bytes()));
                                 break;
                             }
-                            if matches!(cmd, TriggerCmd::Insert { ref tbl_name, .. } if tbl_name.as_str().eq_ignore_ascii_case(&table)) {
+                            if matches!(cmd, TriggerCmd::Insert { ref tbl_name, .. } if tbl_name.as_str().eq_ignore_ascii_case(&table))
+                            {
                                 let after_rows = self.fetch_table_rows(&table, &col_names);
                                 let mut newly: Vec<(i64, Vec<tc::Value>)> = after_rows
                                     .into_iter()
@@ -4217,11 +4223,8 @@ impl Connection {
                         ));
                         break;
                     }
-                    let pairs: Vec<(String, tc::Value)> = col_names
-                        .iter()
-                        .cloned()
-                        .zip(vals.into_iter())
-                        .collect();
+                    let pairs: Vec<(String, tc::Value)> =
+                        col_names.iter().cloned().zip(vals.into_iter()).collect();
                     for trig in &triggers {
                         if !eval_when(&trig.when_clause, "old", rowid, &pairs) {
                             continue;
@@ -4236,9 +4239,8 @@ impl Connection {
                                     tbl_name,
                                     where_clause,
                                 } if tbl_name.as_str().eq_ignore_ascii_case(&table) => {
-                                    let ws = where_clause
-                                        .as_ref()
-                                        .map(std::string::ToString::to_string);
+                                    let ws =
+                                        where_clause.as_ref().map(std::string::ToString::to_string);
                                     Some(self.fetch_matching_rowids(&table, ws.as_deref()))
                                 }
                                 _ => None,
@@ -4311,9 +4313,7 @@ impl Connection {
             | Stmt::CreateTable { tbl_name, .. }
             | Stmt::DropTable { tbl_name, .. } => Some(tbl_name),
             Stmt::Update(u) => Some(&u.tbl_name),
-            Stmt::CreateIndex { idx_name, .. } | Stmt::DropIndex { idx_name, .. } => {
-                Some(idx_name)
-            }
+            Stmt::CreateIndex { idx_name, .. } | Stmt::DropIndex { idx_name, .. } => Some(idx_name),
             Stmt::CreateView { view_name, .. } | Stmt::DropView { view_name, .. } => {
                 Some(view_name)
             }
@@ -4797,7 +4797,9 @@ impl Connection {
                 at.map_or(Seen::NOTHING, |at| all.swap_remove(at).1)
             };
             let seen = Self::look(&conn, id, &file, known)?;
-            self.seen_attached.borrow_mut().push((Arc::clone(state), seen));
+            self.seen_attached
+                .borrow_mut()
+                .push((Arc::clone(state), seen));
         }
         Ok(())
     }
@@ -5112,9 +5114,9 @@ impl Connection {
             let mut gate = Ok(None);
             if alive {
                 if last.as_ref().is_some_and(|o| o.state.touched()) {
-                    if let Ok(mut stmt) = conn.prepare_internal(
-                        "SELECT rootpage FROM sqlite_schema WHERE rootpage > 0",
-                    ) {
+                    if let Ok(mut stmt) = conn
+                        .prepare_internal("SELECT rootpage FROM sqlite_schema WHERE rootpage > 0")
+                    {
                         while matches!(step_blocking(&mut stmt), Ok(true)) {
                             if let Some(p) = stmt
                                 .row()
@@ -5442,10 +5444,18 @@ impl Connection {
         }
         let limit: Option<usize> = match tail {
             [] => None,
-            [eq, v] if eq.is(sql, "=") => v.name(sql).parse::<i64>().ok().filter(|n| *n > 0).map(|n| n as usize),
-            [open, v, close] if open.is(sql, "(") && close.is(sql, ")") => {
-                v.name(sql).parse::<i64>().ok().filter(|n| *n > 0).map(|n| n as usize)
-            }
+            [eq, v] if eq.is(sql, "=") => v
+                .name(sql)
+                .parse::<i64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .map(|n| n as usize),
+            [open, v, close] if open.is(sql, "(") && close.is(sql, ")") => v
+                .name(sql)
+                .parse::<i64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .map(|n| n as usize),
             _ => None,
         };
         if self.auto_vacuum_mode.get() != 2 || !self.get_autocommit() {
@@ -5675,20 +5685,17 @@ impl Connection {
         if journal.is_some() {
             stmt = Some(self.prepare_internal(JOURNAL_ROW)?);
         }
-        let sort = if stmt.is_some()
-            && self.as_written.get()
-            && journal.is_none()
-            && change.is_none()
-        {
-            if let Some((stripped, plan)) = self.prepare_sorted(&text[..used]) {
-                stmt = Some(stripped);
-                Some(plan)
+        let sort =
+            if stmt.is_some() && self.as_written.get() && journal.is_none() && change.is_none() {
+                if let Some((stripped, plan)) = self.prepare_sorted(&text[..used]) {
+                    stmt = Some(stripped);
+                    Some(plan)
+                } else {
+                    None
+                }
             } else {
                 None
-            }
-        } else {
-            None
-        };
+            };
         if stmt.is_some() {
             self.live.set(self.live.get() + 1);
         }
@@ -6605,9 +6612,8 @@ impl Connection {
                         if target.readonly || !create {
                             return cant_open();
                         }
-                        if let Some(parent) = resolved
-                            .parent()
-                            .filter(|d| !d.as_os_str().is_empty())
+                        if let Some(parent) =
+                            resolved.parent().filter(|d| !d.as_os_str().is_empty())
                         {
                             if !parent.is_dir() {
                                 return cant_open();
@@ -6701,7 +6707,11 @@ impl Connection {
         };
         if conn.get_query_only()
             || (main && self.is_readonly.get())
-            || (!main && self.readonly_attached.borrow().contains(&name.to_ascii_lowercase()))
+            || (!main
+                && self
+                    .readonly_attached
+                    .borrow()
+                    .contains(&name.to_ascii_lowercase()))
         {
             return Err((SQLITE_READONLY, None));
         }
@@ -6998,7 +7008,11 @@ impl Connection {
         if self.conn.borrow().is_none() || dest.conn.borrow().is_none() {
             return SQLITE_MISUSE;
         }
-        if let Some(code) = self.deferred_error.get().or_else(|| dest.deferred_error.get()) {
+        if let Some(code) = self
+            .deferred_error
+            .get()
+            .or_else(|| dest.deferred_error.get())
+        {
             dest.set_error(code, None);
             return code;
         }
@@ -7662,7 +7676,9 @@ impl RawStatement {
                 Ok(r) => r,
                 Err((code, message)) => {
                     if let (Some(change), Some(begun)) = (&self.change, begun) {
-                        let _ = self.conn.end_change(change, &begun, Err((code, message.clone())));
+                        let _ = self
+                            .conn
+                            .end_change(change, &begun, Err((code, message.clone())));
                     }
                     drop(guard);
                     return self.failed(code, message);
@@ -7681,7 +7697,9 @@ impl RawStatement {
                     let _ = self.conn.post_dml_recursive(r, false);
                 }
                 if let (Some(change), Some(begun)) = (&self.change, begun) {
-                    let _ = self.conn.end_change(change, &begun, Err((code, message.clone())));
+                    let _ = self
+                        .conn
+                        .end_change(change, &begun, Err((code, message.clone())));
                 }
                 drop(guard);
                 self.conn.close_detached();

@@ -340,7 +340,8 @@ impl Rules {
             conn.with_schema(obj.id, |schema| {
                 for idx in schema.get_indices(NamespaceId::ROOT, btree.name.as_str()) {
                     if idx.unique {
-                        let cols: Vec<String> = idx.columns.iter().map(|c| c.name.clone()).collect();
+                        let cols: Vec<String> =
+                            idx.columns.iter().map(|c| c.name.clone()).collect();
                         if !cols.is_empty() {
                             keys.push(cols);
                         }
@@ -852,7 +853,8 @@ impl Dialect for PhpDialect {
         if name.eq_ignore_ascii_case("__ferric_fts_bm25") && arg_count >= 3 {
             return Ok(Some(Func::Dialect("__ferric_fts_bm25".to_string())));
         }
-        if name.eq_ignore_ascii_case(views::KEEP) && current().is_some_and(|r| r.has_installed.get())
+        if name.eq_ignore_ascii_case(views::KEEP)
+            && current().is_some_and(|r| r.has_installed.get())
         {
             return Ok(Some(Func::Dialect(views::KEEP.to_string())));
         }
@@ -1036,8 +1038,10 @@ impl Dialect for PhpDialect {
                 let coll = coll.to_string();
                 match val {
                     tc::Value::Text(t) => {
-                        let out = rules_of(std::ptr::from_ref(conn) as usize)
-                            .map_or_else(|| t.to_string(), |r| r.canonicalize_text(slot, &coll, t.as_str()));
+                        let out = rules_of(std::ptr::from_ref(conn) as usize).map_or_else(
+                            || t.to_string(),
+                            |r| r.canonicalize_text(slot, &coll, t.as_str()),
+                        );
                         Ok(tc::Value::build_text(out))
                     }
                     other => Ok(other.clone()),
