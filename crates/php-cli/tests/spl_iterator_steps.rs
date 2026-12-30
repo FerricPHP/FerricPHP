@@ -74,3 +74,25 @@ fn uninitialized_objects_at_a_site() {
 fn cycles() {
     same_as_c("gc.php", &[], include_str!("spl_iterator_steps/gc.out"));
 }
+
+/// A temporary object as the key of an `ArrayAccess` is destroyed in the
+/// step that uses it, before the container is.
+#[test]
+fn temporary_keys() {
+    same_as_c(
+        "tempkeys.php",
+        &[],
+        include_str!("spl_iterator_steps/tempkeys.out"),
+    );
+}
+
+/// `next()` of a heap destroys the top before the others are compared, and
+/// what its destructor may do to the heap.
+#[test]
+fn heap_tops() {
+    same_as_c(
+        "heaptop.php",
+        &[],
+        include_str!("spl_iterator_steps/heaptop.out"),
+    );
+}

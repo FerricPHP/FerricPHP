@@ -344,6 +344,12 @@ pub(crate) fn quick_extract(st: &SplObject, pq: bool) -> Option<Value> {
     })
 }
 
+/// `spl_ptr_heap_delete_top` without an element to copy to: the top is
+/// destroyed before the others are compared.
+fn heap_drop_top(host: &mut dyn SplHost, obj: &Obj, st: &SplObject) -> RtResult<()> {
+    delete_top(host, obj, st, false).map(drop)
+}
+
 /// `spl_ptr_heap_delete_top`: removes and returns the top element (`None`
 /// when empty).
 pub fn heap_delete_top(
@@ -351,20 +357,45 @@ pub fn heap_delete_top(
     obj: &Obj,
     st: &SplObject,
 ) -> RtResult<Option<HeapElem>> {
-    let Some((kind, top, bottom, count)) = st.heap(|h| {
+    delete_top(host, obj, st, true)
+}
+
+fn delete_top(
+    host: &mut dyn SplHost,
+    obj: &Obj,
+    st: &SplObject,
+    keep: bool,
+) -> RtResult<Option<HeapElem>> {
+    let none = || HeapElem {
+        data: Value::Null,
+        priority: Value::Null,
+    };
+    let Some((kind, top)) = st.heap(|h| {
         if h.count == 0 {
             return None;
         }
         h.write_locked = true;
-        let top = h.elems[0].clone();
-        h.count -= 1;
-        Some((h.kind, top, h.elems[h.count].clone(), h.count))
+        Some((h.kind, std::mem::replace(&mut h.elems[0], none())))
     })?
     else {
         return Ok(None);
     };
-    let limit = count / 2; // (old_count - 1) / 2
     let mut cmp = cmp_for(host, obj, kind);
+    let top = if keep {
+        Some(top)
+    } else {
+        drop(top);
+        // (An exception of its destructor is there while the others are
+        // compared, which answers 0 then.)
+        cmp.err = host.run_pending_destructors().err();
+        None
+    };
+    let (bottom, count) = st.heap(|h| {
+        h.count = h.count.saturating_sub(1);
+        (h.elems.get(h.count).cloned(), h.count)
+    })?;
+    let bottom = bottom.unwrap_or_else(none);
+    let limit = count / 2; // (old_count - 1) / 2
     let mut parent = 0usize;
     while parent < limit {
         let mut child = parent * 2 + 1;
@@ -394,7 +425,7 @@ pub fn heap_delete_top(
     })?;
     match cmp.err {
         Some(e) => Err(e),
-        None => Ok(Some(top)),
+        None => Ok(top),
     }
 }
 
@@ -568,7 +599,7 @@ pub(crate) fn call(
             "next" => {
                 Args::none(f!("next"), args)?;
                 validate(&st, true)?;
-                heap_delete_top(host, this, &st)?;
+                heap_drop_top(host, this, &st)?;
                 Ok(Value::Null)
             }
             "valid" => {
@@ -773,13 +804,20 @@ pub fn count_elements(host: &mut dyn SplHost, obj: &Obj, st: &Rc<SplObject>) -> 
 pub struct HeapIter {
     obj: Obj,
     st: Rc<SplObject>,
+    /// A priority queue's value from its fetch to the next step
+    /// (`zend_user_iterator.value`): it outlives the top's removal.
+    value: Option<Value>,
 }
 
 impl HeapIter {
     /// Creates the iterator.
     #[must_use]
     pub fn new(obj: Obj, st: Rc<SplObject>) -> Self {
-        HeapIter { obj, st }
+        HeapIter {
+            obj,
+            st,
+            value: None,
+        }
     }
 }
 
@@ -795,11 +833,13 @@ impl ObjectIterator for HeapIter {
     }
     fn current(&mut self, _host: &mut dyn SplHost) -> RtResult<Option<Value>> {
         validate(&self.st, false)?;
+        let held = &mut self.value;
         self.st.heap(|h| {
             if h.count == 0 {
                 None
             } else if h.is_pqueue() {
-                Some(extract_value(&h.elems[0], h.flags))
+                let v = held.get_or_insert_with(|| extract_value(&h.elems[0], h.flags));
+                Some(v.clone())
             } else {
                 Some(h.elems[0].data.clone())
             }
@@ -810,7 +850,9 @@ impl ObjectIterator for HeapIter {
     }
     fn next(&mut self, host: &mut dyn SplHost) -> RtResult<()> {
         validate(&self.st, true)?;
-        heap_delete_top(host, &self.obj, &self.st).map(|_| ())
+        let stepped = heap_drop_top(host, &self.obj, &self.st);
+        self.value = None;
+        stepped
     }
 }
 

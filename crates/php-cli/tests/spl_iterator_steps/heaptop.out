@@ -1,0 +1,26 @@
+next: 5:1 1:4 5:2 1:2 2:3 4:6 
+  ~1 4:2 6:2 3:5 6:3 | ~2 4:3 6:3 6:5 6:5 | 4~3 ~5 ~4 ~6 
+extract: 5:1 1:4 5:2 1:2 2:3 4:6 
+  4:2 6:2 3:5 6:3 ~1 | 4:3 6:3 6:5 6:5 | 2 ~2 4~3 ~5 ~4 ~6 
+foreach: 5:1 1:4 5:2 1:2 2:3 4:6 
+  5=>1 | 4:2 6:2 3:5 6:3 ~1 4=>2 | 4:3 6:3 6:5 6:5 ~2 3=>3 | 4:5 6:4 ~3 2=>4 | ~5 ~6 ~4 
+foreach without a value: 5:1 1:4 5:2 1:2 2:3 4:6 
+  | ~1 4:2 6:2 3:5 6:3 | ~2 4:3 6:3 6:5 6:5 | ~3 4:5 6:4 | ~4 6:5 6:5 | ~5 | ~6 
+iterator_count: 5:1 1:4 5:2 1:2 2:3 4:6 
+  ~1 4:2 6:2 3:5 6:3 ~2 4:3 6:3 6:5 6:5 ~3 4:5 6:4 ~4 6:5 6:5 ~5 ~6 6
+queue 1: 5:1 5:4 1:2 5:2 2:3 5:3 
+  ~5 4:3 2:4 | 2:3 1:3 ~4 | | 2:1 2:2 ~3 | ~2 | ~1 
+queue 2: 5:1 5:4 1:2 5:2 2:3 5:3 
+  ~5 4:3 2:4 | 2:3 1:3 ~4 | | ~3 2:1 2:2 | ~2 | ~1 
+queue 3: 5:1 5:4 1:2 5:2 2:3 5:3 
+  ~5 4:3 2:4 | 2:3 1:3 ~4 | | 2:1 2:2 ~3 | ~2 | ~1 
+min heap: 
+  ~1 | ~2 ~3 ~5 ~4 ~6 
+the destructor throws: 5:1 1:4 5:2 1:2 2:3 4:6 
+  ~1 Exception gone | RuntimeException Heap is corrupted, heap properties are no longer ensured. | RuntimeException Heap is corrupted, heap properties are no longer ensured. | 5 true ~6 ~2 ~4 ~5 ~3 
+the destructor inserts: 5:1 1:4 5:2 1:2 2:3 4:6 
+  ~1 Heap cannot be changed when it is already being modified. ~9 4:2 6:2 3:5 6:3 | ~2 Heap cannot be changed when it is already being modified. ~9 4:3 6:3 6:5 6:5 | 4 ~3 4:5 6:4 ~4 6:5 6:5 ~5 ~6 
+the destructor counts: 5:1 1:4 5:2 1:2 2:3 4:6 
+  ~1 6 4:2 6:2 3:5 6:3 | ~2 5 4:3 6:3 6:5 6:5 | 4 ~3 4:5 6:4 ~4 6:5 6:5 ~5 ~6 
+a higher one comes while the queue is walked: 5:1 5:4 1:2 5:2 2:3 5:3 
+  4 4:7 5:7 | ~7 5:3 4:5 4 | 4:3 2:4 ~5 3 | 2:3 1:3 ~4 2 | 2:1 2:2 ~3 1 | ~2 0 | ~1 

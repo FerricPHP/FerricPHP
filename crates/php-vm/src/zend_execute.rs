@@ -2940,13 +2940,14 @@ unsafe fn zend_fetch_dim_full_handler<const M: u8>(
         }
         (*ex).opline = opline.cast();
         let r = fetch_dim_slow::<M>(vm, ex, opline, t1, t2, container, dim);
+        free_op_dyn(t2, dim);
         if M != DIM_LIST {
             free_op_dyn(t1, container);
         }
-        free_op_dyn(t2, dim);
         ptr::write(ex_var(ex, (*opline).result), r?);
-        if t1 & (IS_TMP_VAR | IS_VAR) != 0 && M != DIM_LIST {
-            // `FREE_OP1()`: a released object's destructor runs here.
+        if t1 & (IS_TMP_VAR | IS_VAR) != 0 && M != DIM_LIST || t2 & (IS_TMP_VAR | IS_VAR) != 0 {
+            // `FREE_OP2()`, `FREE_OP1()`: a released object's destructor
+            // runs here.
             poll_destructors(vm)?;
         }
         next(opline)
@@ -5513,9 +5514,13 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
         } else {
             None
         };
+        // (The offset goes after the value: `FREE_OP_DATA()`, `FREE_OP2()`.)
+        let mut offset = None;
         let r = if let Some(src) = deferred {
             drop(value);
-            vm.descend_slot_deref(slot, &seg, src)?
+            let r = vm.descend_slot_deref(slot, &seg, src)?;
+            offset = Some(seg);
+            r
         } else if pending_dim.is_some() || pending_value.is_some() {
             vm.zend_walk_slot(
                 &operand1::<T1>(ex, opline),
@@ -5526,22 +5531,26 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
                 crate::place::WOp::Assign(value),
             )?
         } else {
-            vm.descend_operand(
+            let r = vm.descend_operand(
                 &operand1::<T1>(ex, opline),
                 slot,
                 std::slice::from_ref(&seg),
                 crate::place::WOp::Assign(value),
-            )?
+            )?;
+            offset = Some(seg);
+            r
         };
         if (*opline).result_type != IS_UNUSED {
             ptr::write(ex_var(ex, (*opline).result), r);
         } else {
             drop(r);
         }
+        drop(offset);
         // A value the write released (an old element, or one an
-        // `offsetSet()` did not keep): its destructor runs now, as C's
-        // release runs it. (A memory limit the write exceeded waits for
-        // the next interrupt check.)
+        // `offsetSet()` did not keep) or an offset that was a temporary
+        // object: its destructor runs now, as C's release runs it. (A
+        // memory limit the write exceeded waits for the next interrupt
+        // check.)
         poll_destructors(vm)?;
         Ok(Flow::Next(opline.add(2)))
     }
@@ -7172,7 +7181,9 @@ unsafe fn unset_dim_in<const T1: u8, const T2: u8>(
         }
         let seg = crate::place::RSeg::Dim(d);
         vm.descend_slot(slot, std::slice::from_ref(&seg), crate::place::WOp::Unset)?;
-        // The removed element's destructor runs in this op.
+        drop(seg);
+        // The destructor of the removed element, or of an offset that was a
+        // temporary object, runs in this op.
         poll_destructors(vm)?;
         next(opline)
     }
