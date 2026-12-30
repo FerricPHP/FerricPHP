@@ -840,10 +840,6 @@ const GC_SLACK_PAGES: usize = 16384;
 /// [`Heap::gc_at_request_end`] keeps cached for subsequent requests before
 /// walking free lists.
 const GC_SLACK_CHUNKS: usize = 32;
-/// The pages (2 MiB) by which a heap may have grown since the last collection
-/// without being collected once its thread [has loaded](crate::note_loading)
-/// what it needs.
-const SETTLED_SLACK_PAGES: usize = 512;
 
 /// Empty chunks a heap keeps when a freed large block leaves one more
 /// (`heap->cached_chunks`); that goes back to the inner allocator.
@@ -1407,17 +1403,6 @@ impl Heap {
         unsafe { self.gc(inner) }
     }
 
-    /// Whether the pages in use are many more than the last collection left,
-    /// for a heap that [stays as it is](Self::gc_at_request_end) from here on.
-    ///
-    /// # Safety
-    ///
-    /// The calling thread owns the heap.
-    pub(crate) unsafe fn has_grown(&self) -> bool {
-        // SAFETY: forwarded contract.
-        unsafe { self.used_pages() > self.gc_pages.load(Relaxed) + SETTLED_SLACK_PAGES }
-    }
-
     /// The end of a request: how many pages its large blocks and those of the
     /// requests before it took beyond the ones in use now, which is what the
     /// next request will want. One that took them `for_once` doesn't count,
@@ -1473,7 +1458,7 @@ impl Heap {
     /// # Safety
     ///
     /// The calling thread owns the heap.
-    unsafe fn used_pages(&self) -> usize {
+    pub(crate) unsafe fn used_pages(&self) -> usize {
         let mut used = 0;
         let mut chunk = self.first.load(Relaxed);
         while !chunk.is_null() {
@@ -2283,7 +2268,7 @@ mod tests {
         let heap = Heap::new();
         let bin = 29;
         let per_run = usize::from(BIN_ELEMENTS[bin]);
-        let runs = 2 * SETTLED_SLACK_PAGES / usize::from(BIN_PAGES[bin]);
+        let runs = 1024 / usize::from(BIN_PAGES[bin]);
         // Written to, as blocks in use are.
         let blocks: Vec<*mut u8> = (0..runs * per_run)
             .map(|i| {
@@ -2296,8 +2281,6 @@ mod tests {
             })
             .collect();
         let resident = || resident(&heap);
-        // SAFETY: this thread owns `heap`, here and below.
-        assert!(unsafe { heap.has_grown() });
         assert!(resident() > PAGES - 8);
         // One block of every eighth run stays.
         let stays = |i: usize| i % (8 * per_run) == 0;
@@ -2307,10 +2290,9 @@ mod tests {
                 unsafe { heap.free(p, bin, true) };
             }
         }
-        // SAFETY: as above.
+        // SAFETY: this thread owns `heap`, here and below.
         unsafe {
             heap.gc(&System);
-            assert!(!heap.has_grown());
             heap.trim(0);
         }
         assert!(resident() < PAGES / 4, "{}", resident());
