@@ -282,4 +282,5 @@ gaps! {
     deleted_pages,
     not_a_database_settings,
     vacuum_beside_others,
+    ends_of_schema_texts,
 }
