@@ -239,7 +239,7 @@ fn raw(vm: &Vm, name: &str) -> Option<Vec<u8>> {
 fn on_modify(vm: &mut Vm, name: &str, value: &[u8]) -> VmResult<bool> {
     let value = match vm.ini_modify_stage() {
         IniStage::Runtime | IniStage::Activate | IniStage::Htaccess => Some(value.to_vec()),
-        IniStage::Restore => raw(vm, name),
+        IniStage::Restore | IniStage::Deactivate | IniStage::Shutdown => raw(vm, name),
     };
     // OnUpdateDefaultCharset (main/main.c) rejects a header-breaking value
     // before php_internal_encoding_changed() runs (bug81518b.phpt).

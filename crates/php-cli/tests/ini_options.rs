@@ -281,3 +281,22 @@ fn mysql_default_sockets_are_debians() {
         format!("{sock}{sock}")
     );
 }
+
+/// `ini_restore()` is a change at run time to a directive's handler, which
+/// opcache's refuses: the value stays "0" (ref: `OnEnable`). A directive
+/// nothing changed is left alone. Expected output: PHP 8.5.
+#[test]
+fn ini_restore_does_not_enable_opcache_again() {
+    let warning = "\nWarning: Zend OPcache can't be temporarily enabled (it may be only disabled \
+                   until the end of request) in Command line code on line 1\n";
+    let restored = |set: &str| {
+        let code = format!("{set} ini_restore('opcache.enable'); echo ini_get('opcache.enable');");
+        String::from_utf8(php(&["-r", &code]).stdout).unwrap()
+    };
+    assert_eq!(restored(""), "1");
+    assert_eq!(restored("ini_set('opcache.enable', '1');"), "1");
+    assert_eq!(
+        restored("ini_set('opcache.enable', '0');"),
+        format!("{warning}0")
+    );
+}

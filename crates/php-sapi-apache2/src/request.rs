@@ -817,7 +817,7 @@ pub(crate) fn restore_include_config(entries: &[DirEntry]) {
             }
             vm.sync_ini(&e.name);
             let value = vm.ini.get(&e.name).map(<[u8]>::to_vec).unwrap_or_default();
-            let _ = vm.run_ini_modify_hook(&e.name, &value, php_vm::ext::IniStage::Restore);
+            let _ = vm.run_ini_modify_hook(&e.name, &value, php_vm::ext::IniStage::Shutdown);
         }
         with_ctx(|c| c.refresh_facts(vm));
     });

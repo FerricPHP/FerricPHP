@@ -1469,11 +1469,11 @@ fn ini_restore(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // The value a refused restore keeps (`zend_restore_ini_entry_cb()`
     // leaves the entry alone when its on_modify fails, e.g.
     // `OnUpdateBaseDir` refusing to unset open_basedir at runtime).
-    let before = if vm.ini.is_modified(&n) {
-        vm.ini.raw(&n).map(<[u8]>::to_vec)
-    } else {
-        None
-    };
+    // An entry nothing changed is left alone, its handler too.
+    if !vm.ini.is_modified(&n) {
+        return Ok(Value::Null);
+    }
+    let before = vm.ini.raw(&n).map(<[u8]>::to_vec);
     vm.ini.ini_restore(&n, &mut sink);
     vm.sync_ini(&n);
     if let Some(h) = vm.ini_modify_hooks.get(n.as_str()).copied() {

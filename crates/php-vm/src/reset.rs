@@ -278,7 +278,7 @@ impl Vm {
         }
         if let Some(h) = self.ini_modify_hooks.get(name).copied() {
             let v = self.ini.get(name).map(<[u8]>::to_vec).unwrap_or_default();
-            self.ini_stage = crate::ext::IniStage::Restore;
+            self.ini_stage = crate::ext::IniStage::Deactivate;
             let _ = h(self, &v);
             self.ini_stage = crate::ext::IniStage::Runtime;
         }

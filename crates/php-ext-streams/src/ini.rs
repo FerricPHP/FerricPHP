@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 
 use php_streams::paths;
-use php_vm::ext::{ModuleBuilder, VmResult};
+use php_vm::ext::{IniStage, ModuleBuilder, VmResult};
 use php_vm::Vm;
 
 use crate::bridge;
@@ -58,10 +58,14 @@ fn on_open_basedir(vm: &mut Vm, new: &[u8]) -> VmResult<bool> {
     }
 }
 
-/// `OnUpdateErrorLog` at runtime: the log file must be inside
-/// `open_basedir` (with the usual warning).
+/// `OnUpdateErrorLog`: at runtime (and from an `.htaccess` file) the log
+/// file must be inside `open_basedir` (with the usual warning).
 fn on_error_log(vm: &mut Vm, new: &[u8]) -> VmResult<bool> {
-    if new.is_empty() || new == b"syslog" {
+    let checked = matches!(
+        vm.ini_modify_stage(),
+        IniStage::Runtime | IniStage::Restore | IniStage::Htaccess
+    );
+    if !checked || new.is_empty() || new == b"syslog" {
         return Ok(true);
     }
     bridge::run(vm, || paths::check_open_basedir(new))

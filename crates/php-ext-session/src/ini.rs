@@ -70,6 +70,12 @@ fn on_modify<const I: usize>(vm: &mut Vm, value: &[u8]) -> VmResult<bool> {
                 IniStage::Runtime | IniStage::Restore => {
                     php_session::ini::ini_set(h, name, value) == Some(true)
                 }
+                IniStage::Deactivate => {
+                    php_session::ini::restore(h, name, SessionStage::Deactivate).is_some()
+                }
+                IniStage::Shutdown => {
+                    php_session::ini::restore(h, name, SessionStage::Shutdown).is_some()
+                }
             }
         };
         match h.state().take_exception() {

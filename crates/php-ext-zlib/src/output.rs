@@ -210,7 +210,8 @@ fn update_compression(vm: &mut Vm, value: &[u8]) -> VmResult<bool> {
 
 /// `stage == PHP_INI_STAGE_RUNTIME`: `ini_set()` and `ini_restore()`
 /// (`zend_restore_ini_entry()` runs the handler at the runtime stage, so a
-/// restore after output has started is refused with the same warning).
+/// restore after output has started is refused with the same warning); not
+/// the end of the request.
 fn at_runtime(vm: &Vm) -> bool {
     matches!(vm.ini_modify_stage(), IniStage::Runtime | IniStage::Restore)
 }

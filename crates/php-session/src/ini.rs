@@ -923,8 +923,14 @@ pub fn ini_get_all(h: &mut dyn SessionHost) -> Vec<IniInfo> {
 /// `ini_restore(name)` (`zend_restore_ini_entry`, runtime stage). Returns
 /// `None` when `name` is not a session directive.
 pub fn ini_restore(h: &mut dyn SessionHost, name: &str) -> Option<()> {
+    restore(h, name, IniStage::Runtime)
+}
+
+/// `zend_restore_ini_entry(name, stage)`. Returns `None` when `name` is not
+/// a session directive.
+pub fn restore(h: &mut dyn SessionHost, name: &str, stage: IniStage) -> Option<()> {
     let idx = directive_index(name)?;
-    restore_entry(h, idx, IniStage::Runtime);
+    restore_entry(h, idx, stage);
     Some(())
 }
 

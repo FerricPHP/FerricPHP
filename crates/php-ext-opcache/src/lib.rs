@@ -52,9 +52,10 @@ thread_local! {
     /// `accel_blacklist`, loaded once per process/thread from
     /// `opcache.blacklist_filename`.
     static BLACKLIST: RefCell<Option<(String, Rc<Blacklist>)>> = const { RefCell::new(None) };
-    /// `JIT_G(enabled)`: decided at startup, cleared by a run-time
-    /// `opcache.jit=disable`.
+    /// `JIT_G(enabled)`: decided at startup.
     static JIT_ENABLED: Cell<bool> = const { Cell::new(true) };
+    /// The request turned `opcache.enable` off.
+    static ENABLE_TURNED_OFF: Cell<bool> = const { Cell::new(false) };
     /// Per-thread / per-request opcache globals (`ZCG`).
     static ZCG: RefCell<ThreadGlobals> = RefCell::new(ThreadGlobals::default());
 }
@@ -890,6 +891,9 @@ fn opcache_request_startup(vm: &mut Vm) {
     });
 
     let dirs = Directives::current(vm);
+    if dirs.enable {
+        ENABLE_TURNED_OFF.set(false);
+    }
     if !ACCEL_STARTUP_OK.load(Ordering::Acquire) || !dirs.enable || !dirs.for_sapi {
         ZCG.with(|g| g.borrow_mut().accelerator_enabled = false);
         forget_segment_strings(vm);
@@ -1086,8 +1090,12 @@ fn jit_enabled_at_startup(vm: &Vm) -> bool {
 
 /// `OnUpdateJit` (`zend_jit_config`): at run time the JIT mode can change
 /// only while the JIT is enabled.
-fn on_update_jit(vm: &mut Vm, value: &[u8]) -> VmResult<bool> {
-    if vm.ini_modify_stage() == php_vm::ext::IniStage::Restore {
+fn on_update_jit(vm: &mut Vm, _value: &[u8]) -> VmResult<bool> {
+    use php_vm::ext::IniStage;
+    if matches!(
+        vm.ini_modify_stage(),
+        IniStage::Deactivate | IniStage::Shutdown
+    ) {
         return Ok(true);
     }
     if !JIT_ENABLED.with(Cell::get) {
@@ -1097,9 +1105,7 @@ fn on_update_jit(vm: &mut Vm, value: &[u8]) -> VmResult<bool> {
         )?;
         return Ok(false);
     }
-    if let Ok(cfg) = JitConfig::parse(&String::from_utf8_lossy(value)) {
-        JIT_ENABLED.with(|c| c.set(cfg.enabled));
-    }
+    // (`JIT_G(enabled)` stays: "disable" clears it at startup only.)
     Ok(true)
 }
 
@@ -1107,18 +1113,23 @@ fn on_update_jit(vm: &mut Vm, value: &[u8]) -> VmResult<bool> {
 /// disabled; enabling it again warns and is rejected, unless it is already
 /// on (a no-op).
 fn on_update_enable(vm: &mut Vm, value: &[u8]) -> VmResult<bool> {
+    use php_vm::ext::IniStage;
     let want_enable = php_support::ini::quantity::parse_bool(value);
-    if vm.ini_modify_stage() == php_vm::ext::IniStage::Restore {
+    let stage = vm.ini_modify_stage();
+    if matches!(stage, IniStage::Deactivate | IniStage::Shutdown) {
+        ENABLE_TURNED_OFF.set(false);
         return Ok(true);
     }
     if !want_enable {
+        ENABLE_TURNED_OFF.set(true);
         ZCG.with(|g| g.borrow_mut().accelerator_enabled = false);
         return Ok(true);
     }
-    if vm.ini_bool("opcache.enable") {
+    // (`ini_restore()` has the restored value in place already.)
+    if vm.ini_bool("opcache.enable") && !(stage == IniStage::Restore && ENABLE_TURNED_OFF.get()) {
         return Ok(true);
     }
-    if vm.ini_modify_stage() == php_vm::ext::IniStage::Activate {
+    if stage == IniStage::Activate {
         let fpm = vm
             .constants
             .get(&ZStr::from("PHP_SAPI"))

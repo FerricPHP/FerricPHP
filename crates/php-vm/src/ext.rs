@@ -938,8 +938,15 @@ pub enum IniStage {
     /// `ini_set()` / `ini_alter()` (`ZEND_INI_STAGE_RUNTIME`).
     #[default]
     Runtime,
-    /// `ini_restore()` / request end (`ZEND_INI_STAGE_DEACTIVATE`).
+    /// `ini_restore()`: C's handlers see `ZEND_INI_STAGE_RUNTIME`, here
+    /// they are also told that the value is a restored one.
     Restore,
+    /// The end of the request (`ZEND_INI_STAGE_DEACTIVATE`): the value is
+    /// restored whatever the handler answers.
+    Deactivate,
+    /// `ZEND_INI_STAGE_SHUTDOWN`, at which `mod_php` restores what the
+    /// configuration of an include set.
+    Shutdown,
     /// Per-directory configuration applied at request start, e.g. `mod_php`'s
     /// `php_value` in `<Directory>` (`ZEND_INI_STAGE_ACTIVATE`).
     Activate,
