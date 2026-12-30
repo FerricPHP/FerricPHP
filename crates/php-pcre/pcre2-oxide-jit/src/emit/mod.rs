@@ -284,6 +284,14 @@ thread_local! {
     };
 }
 
+/// php-pcre: frees the kept buffers.
+pub(crate) fn release_parts() {
+    PARTS.with(|parts| {
+        parts.func.set(None);
+        parts.builder.set(None);
+    });
+}
+
 /// php-pcre: a function with no code and the context of its builder.
 fn take_parts(sig: Signature) -> (Function, FunctionBuilderContext) {
     let (func, builder) = PARTS.with(|parts| (parts.func.take(), parts.builder.take()));

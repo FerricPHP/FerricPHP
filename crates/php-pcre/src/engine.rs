@@ -463,4 +463,26 @@ mod tests {
             }
         }
     }
+
+    /// What the JIT keeps for the next pattern can be freed, once; the next
+    /// pattern is compiled all the same, and what was compiled stays.
+    #[test]
+    fn the_jits_buffers_are_freed_between_patterns() {
+        let subject = b"<p class=x>some <b>bold</b> text</p>\n".repeat(4096);
+        let limits = MatchContext::new(1_000_000, 100_000);
+        crate::release_jit_buffers();
+        let patterns: [&[u8]; 2] = [b"<[^>]+>", b"\\b[a-z]+\\b"];
+        let codes = patterns.map(|pattern| {
+            let code = Code::compile(pattern, 0, 0, None).unwrap();
+            assert!(!crate::release_jit_buffers(), "nothing compiled yet");
+            let first = all(&code, &subject, 0, &limits);
+            assert_eq!(code.0.is_jit(), NATIVE, "{pattern:?}");
+            assert_eq!(crate::release_jit_buffers(), NATIVE, "{pattern:?}");
+            assert!(!crate::release_jit_buffers());
+            (code, first)
+        });
+        for (code, first) in &codes {
+            assert_eq!(all(code, &subject, 0, &limits), *first);
+        }
+    }
 }

@@ -321,8 +321,12 @@ pub(crate) fn last_error() -> PregError {
 }
 
 /// `RSHUTDOWN`: resets the request's state; the compiled patterns stay
-/// for the next request, as php-src's `PCRE_G(pcre_cache)` does.
+/// for the next request, as php-src's `PCRE_G(pcre_cache)` does. What the
+/// JIT needed to compile some of them does not.
 pub(crate) fn reset() {
+    if php_pcre::release_jit_buffers() {
+        php_memlimit::note_large_freed();
+    }
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.pcre.end_request();
