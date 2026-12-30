@@ -1022,6 +1022,17 @@ impl OutputHost for Vm {
         let _ = self.stdout.write_all(data);
     }
 
+    /// `php_output_stdout()`: what is written once the output layer is
+    /// shut down (by a `stream_close()` at the request's end) goes to the
+    /// process's standard output. Of a web server that is not the response.
+    fn direct_write(&mut self, data: &[u8]) {
+        if self.send_headers_hook.is_none() {
+            self.sapi_write(data);
+        } else {
+            let _ = std::io::stdout().write_all(data);
+        }
+    }
+
     #[inline]
     fn send_headers(&mut self) -> bool {
         // Every write after the first: `SG(headers_sent)` is already set.

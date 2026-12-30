@@ -930,12 +930,21 @@ impl Vm {
         }
     }
 
+    /// `shutdown_executor()`'s `zend_close_rsrc_list()`: the last step that
+    /// runs PHP code (a user stream's `stream_close()`). The hooks run as
+    /// the `RSHUTDOWN`s do, the last one registered first.
+    pub(crate) fn close_resources(&mut self) {
+        for i in (0..self.close_resources_hooks.len()).rev() {
+            self.closing_resources(self.close_resources_hooks[i]);
+        }
+    }
+
     /// Runs `f` as `shutdown_executor()` runs `zend_close_rsrc_list()`,
     /// inside its own `zend_try`: a fatal error a resource's destructor
     /// raises (a user stream's `stream_close()`) ends that destructor, not
-    /// the process. For an extension whose request-shutdown hook also
-    /// closes the request's resources; a bailout in the rest of the hook
-    /// (its `RSHUTDOWN` proper) still ends the process.
+    /// the process. Also for an extension whose request-shutdown hook calls
+    /// such code; a bailout in the rest of the hook (its `RSHUTDOWN`
+    /// proper) still ends the process.
     pub fn closing_resources<R>(&mut self, f: impl FnOnce(&mut Vm) -> R) -> R {
         let before = self.bailouts;
         let r = f(self);

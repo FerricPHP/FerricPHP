@@ -42,7 +42,7 @@ impl Extension for Spl {
         // Ahead of the stream layer's shutdown hook (which closes all
         // resources; it was registered earlier, and the hooks run in
         // reverse): see `files::shutdown`.
-        m.on_request_shutdown(files::shutdown);
+        m.on_close_resources(files::shutdown);
         m.on_request_shutdown(|_| php_spl::functions::forget_autoloaders());
         // `PHP_RINIT(spl)`: the autoloader registry is the request's (a
         // server process runs many requests on one thread).

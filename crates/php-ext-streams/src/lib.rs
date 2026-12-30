@@ -111,22 +111,25 @@ fn request_startup(_vm: &mut Vm) {
     Resource::begin_request();
 }
 
+/// `PHP_RSHUTDOWN(basic)` (`user_filter_map`, `BG(last_http_headers)`,
+/// `BG(umask)`).
 fn shutdown(vm: &mut Vm) {
-    // `PHP_RSHUTDOWN(basic)` (user_filter_map, BG(last_http_headers)) runs before
-    // `zend_close_rsrc_list()` closes the remaining streams.
     userfilter::shutdown();
     http::shutdown();
+    files::restore_umask();
     // Streams whose last reference went in an `RSHUTDOWN` that ran before
     // this one (the session's data at its shutdown): C closes each right
     // then, inside that `RSHUTDOWN`, where a fatal error ends the process
     // (GHSA-g3vh-838c-65v7).
     res::close_released(vm);
-    // `zend_close_rsrc_list()`: a fatal error in a destructor ends only it.
-    vm.closing_resources(res::shutdown);
+}
+
+/// `zend_close_rsrc_list()` and what follows it.
+fn close_resources(vm: &mut Vm) {
+    res::shutdown(vm);
     userwrap::shutdown();
     http::shutdown();
     dirs::shutdown();
-    files::restore_umask();
     // `php_request_shutdown()` step 15, `php_shutdown_stream_hashes()`: the
     // request's own wrapper and filter registrations go
     // (`stream_wrapper_register()`, `_unregister()`, `_restore()`,
@@ -197,6 +200,7 @@ impl Extension for Streams {
         }
         files::note_umask();
         m.on_request_shutdown(shutdown);
+        m.on_close_resources(close_resources);
         // The headers of the last response, and the default context (which
         // may hold credentials) unless the worker script made it.
         m.on_worker_request(|_, phase| {

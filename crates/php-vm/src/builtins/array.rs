@@ -169,6 +169,22 @@ impl Vm {
         Ok(())
     }
 
+    /// [`Vm::run_released_destructors`] after a call that gave `r`: what it
+    /// threw is in flight while they run, and becomes the previous exception
+    /// of one they throw.
+    ///
+    /// # Errors
+    /// What the call or a destructor threw.
+    pub fn run_destructors_after<T>(
+        &mut self,
+        r: crate::vm::VmResult<T>,
+    ) -> crate::vm::VmResult<T> {
+        if object::has_pending_destructors() {
+            return self.run_due_after(r);
+        }
+        r
+    }
+
     /// Why `v` is not callable, as printed after "must be a valid
     /// callback, " (`zend_is_callable_ex` error text), e.g.
     /// `function "foo" not found or invalid function name`.

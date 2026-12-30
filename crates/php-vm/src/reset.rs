@@ -463,11 +463,12 @@ impl Vm {
         // The extensions' request shutdown (`RSHUTDOWN`) runs once per
         // request, as `php_request_shutdown()` runs it: when `Vm::shutdown`
         // ran (it sets `request_ending` first and always reaches its
-        // `run_shutdown_hooks()` and `run_post_deactivate_hooks()`), the
-        // hooks are not run a second time.
+        // `run_shutdown_hooks()` and what follows it), the hooks are not run
+        // a second time.
         if !self.in_shutdown && !self.request_ending {
             self.in_shutdown = true;
             self.run_shutdown_hooks();
+            self.close_resources();
             self.run_post_deactivate_hooks();
         }
         // The next request starts with the executor up (`zend_activate()`),

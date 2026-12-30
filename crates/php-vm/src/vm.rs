@@ -5127,7 +5127,10 @@ pub struct Vm {
     pub loaded_extensions: Vec<String>,
     /// Request shutdown hooks of extensions.
     pub shutdown_hooks: Vec<fn(&mut Vm)>,
-    /// Run after all `shutdown_hooks` (`post_deactivate_func`).
+    /// Run after all `shutdown_hooks` and once the headers are sent: close
+    /// the request's resources ([`crate::ext::ModuleBuilder::on_close_resources`]).
+    pub(crate) close_resources_hooks: Vec<fn(&mut Vm)>,
+    /// Run last (`post_deactivate_func`).
     pub(crate) post_deactivate_hooks: Vec<fn(&mut Vm)>,
     /// Run around each request of a long-running worker script
     /// ([`crate::ext::ModuleBuilder::on_worker_request`]).

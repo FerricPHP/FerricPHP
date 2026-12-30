@@ -386,6 +386,7 @@ impl Vm {
             fibers: Vec::new(),
             loaded_extensions: Vec::new(),
             shutdown_hooks: Vec::new(),
+            close_resources_hooks: Vec::new(),
             post_deactivate_hooks: Vec::new(),
             worker_hooks: Vec::new(),
             request_time: current_epoch_secs(),
@@ -672,6 +673,9 @@ impl Vm {
                 let _ = self.uncaught_exception(e);
             }
         }
+        // After a fatal error only the objects of that time go without
+        // their destructors, here and in the later steps.
+        self.survive_bailout();
         // Shutdown functions.
         let mut i = 0;
         while i < self.shutdown_functions.len() {
@@ -726,25 +730,31 @@ impl Vm {
             }
             self.frames.clear();
         }
-        let _ = fatal;
         // Destructors.
-        if object::destructors_enabled() {
-            self.in_shutdown = true;
-            let _ = self.call_global_destructors();
-            self.in_shutdown = false;
-        }
+        self.survive_bailout();
+        self.in_shutdown = true;
+        let _ = self.call_global_destructors();
+        self.in_shutdown = false;
         // `php_request_shutdown()`'s order: 3. flush all output buffers
         // (`php_output_end_all()`), 5. the extensions' RSHUTDOWN, 6. shut
-        // the output layer down (`php_output_deactivate()`). A handler a
-        // module started (`output_handler=ob_gzhandler`) still has its
-        // module's request state when it is flushed.
+        // the output layer down (`php_output_deactivate()`), 10. close the
+        // resources (`zend_deactivate()`). A handler a module started
+        // (`output_handler=ob_gzhandler`) still has its module's request
+        // state when it is flushed.
         php_support::output::end_all(self);
         self.run_shutdown_hooks();
-        php_support::output::deactivate(self);
-        object::set_destructors_enabled(false);
-        // `sapi_deactivate`: headers go out (and header_register_callback
-        // runs) even when the script produced no output.
+        // Headers go out (and header_register_callback runs) even when the
+        // script produced no output, with its streams still open. The
+        // callback has no frame to throw into.
         crate::builtins::headers::send_headers(self);
+        if let Some(Throw::Exception(e)) = self.pending_throw.take() {
+            let _ = self.uncaught_exception(e);
+        }
+        php_support::output::deactivate(self);
+        crate::builtins::headers::forget_output_start();
+        self.survive_bailout();
+        self.close_resources();
+        object::set_destructors_enabled(false);
         self.flush_stdout();
         // `zend_deactivate()`, before anything else of the request goes.
         object::free_native_states();
