@@ -1,0 +1,73 @@
+# The Docker image, docker/Dockerfile, for x86-64 and AArch64. FerricPHP/FerricPHP
+# publishes it to GitHub's registry as ghcr.io/ferricphp/ferricphp:
+#   latest     master, once a night
+#   <version>  a tag v<version>
+# Everywhere else (forks, pull requests that change the image) it is built and tried, and
+# nothing is published. No secret is needed: the workflow's own token may write packages.
+name: Docker image
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - docker/**
+      - .dockerignore
+      - .github/workflows/docker.yml
+  schedule:
+    - cron: '30 4 * * *'
+  workflow_dispatch: ~
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.url || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  IMAGE: ghcr.io/ferricphp/ferricphp
+  PUBLISH: ${{ github.repository == 'FerricPHP/FerricPHP' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || github.ref_type == 'tag') }}
+jobs:
+  IMAGE:
+    if: ${{ github.event_name != 'schedule' || github.repository == 'FerricPHP/FerricPHP' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    name: IMAGE_${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: git checkout
+        uses: actions/checkout@v4
+      - name: Build
+        run: docker build -f docker/Dockerfile -t ferricphp .
+      - name: Try it
+        run: docker/test.sh ferricphp
+      - name: Publish for ${{ matrix.arch }}
+        if: ${{ env.PUBLISH == 'true' }}
+        run: |
+          echo '${{ github.token }}' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+          docker tag ferricphp "$IMAGE:build-${{ github.run_id }}-${{ matrix.arch }}"
+          docker push "$IMAGE:build-${{ github.run_id }}-${{ matrix.arch }}"
+  # One name for both architectures: docker takes the one of the machine it runs on.
+  TAG:
+    if: ${{ github.repository == 'FerricPHP/FerricPHP' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || github.ref_type == 'tag') }}
+    needs: IMAGE
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - name: Tag
+        env:
+          REF: ${{ github.ref_name }}
+        run: |
+          echo '${{ github.token }}' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+          tag=latest
+          [ '${{ github.ref_type }}' != tag ] || tag=${REF#v}
+          docker buildx imagetools create -t "$IMAGE:$tag" \
+              "$IMAGE:build-${{ github.run_id }}-amd64" "$IMAGE:build-${{ github.run_id }}-arm64"

@@ -1,5 +1,33 @@
 # Installing what FerricPHP needs
 
+To try FerricPHP without building it, use the [Docker image](#docker). The rest of this page is
+about building it.
+
+## Docker
+
+In the directory of a PHP application:
+
+```sh
+docker run --rm -p 8080:8080 -v "$PWD:/app" ghcr.io/ferricphp/ferricphp
+```
+
+serves it at http://localhost:8080 with `php-server`; PHP's errors appear in the terminal, and
+Ctrl-C stops it. The image is there for x86-64 and AArch64, `latest` is master of last night, and
+`docker pull ghcr.io/ferricphp/ferricphp` fetches a newer one.
+
+| What | Arguments after the image's name |
+|---|---|
+| A document root below the directory (Laravel, Symfony) | `-t public` |
+| Any other [option of php-server](high-performance-server.md) | `-t public -d memory_limit=512M` |
+| A script | `php script.php` |
+| A command of the application | `php artisan migrate` |
+
+PHP runs as the owner of the mounted directory, so it can write there and the files belong to you
+(`docker run --user` chooses someone else). A database on your own machine is at
+`host.docker.internal`; on Linux that takes `--add-host=host.docker.internal:host-gateway`.
+
+`docker build -f docker/Dockerfile -t ferricphp .` builds the image from a checkout.
+
 The package names below are Debian and Ubuntu ones. CI builds on Ubuntu 24.04, on x86-64 and
 AArch64. On another system, install the same libraries under that system's package names.
 

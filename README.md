@@ -36,7 +36,14 @@ list with the php-src files each one ports is in [CLAUDE.md](CLAUDE.md). The imp
 
 ## Installing
 
-[INSTALL.md](INSTALL.md) lists everything a build needs, and what some tasks need on top:
+With Docker there is nothing to install. This serves the PHP application in the current directory
+at http://localhost:8080 (`-t public` at the end for a document root below it):
+
+```sh
+docker run --rm -p 8080:8080 -v "$PWD:/app" ghcr.io/ferricphp/ferricphp
+```
+
+To build it yourself: [INSTALL.md](INSTALL.md) lists everything a build needs, and what some tasks need on top:
 rustup, which installs the project's pinned nightly Rust by itself, and one `apt install` line
 for the system libraries that the extension crates link.
 

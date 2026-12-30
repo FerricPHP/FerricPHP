@@ -1,0 +1,9 @@
+# What the image is built from: the sources, without build output, clones and logs.
+.git
+**/target
+/build
+/logs
+/modules
+/scratchpad
+/site
+*.full-test-run.log
