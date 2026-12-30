@@ -181,3 +181,41 @@ const NAMED_EXPECTED: &str = r#"{"a":1,"j":2,"s":3}
 {"a":5,"j":5,"s":5}
 {"a":5,"j":5,"s":5}
 "#;
+
+/// An error handler that frees, replaces, writes to or holds on to the
+/// array while an offset of it converts: C lets go of the table it held and
+/// writes nothing unless it is the only one left with it (ref:
+/// `slow_index_convert_w`, `GC_DELREF(ht) != 1`). Expected output: PHP 8.5.
+#[test]
+fn an_error_handler_changes_the_array_its_offset_is_for() {
+    assert_eq!(run(CHANGED), CHANGED_EXPECTED);
+}
+
+const CHANGED: &str = r#"<?php
+function on($do) { set_error_handler(function ($n, $m) use ($do) { echo "[$n] "; $do(); }); }
+$null = function () { global $a; $a = null; };
+on($null);
+$a = [1]; $a[$u] = 'x'; echo json_encode($a), "\n";
+$a = [1]; $a[1.5] = 'x'; echo json_encode($a), "\n";
+$a = [1, 2]; unset($a[1.5]); echo json_encode($a), "\n";
+$a = [[1, 2]]; $a[0][1.5] = 3; echo json_encode($a), "\n";
+$a = [[1, 2]]; $a[0][1.5] .= 3; echo json_encode($a), "\n";
+$a = [[1, 2]]; unset($a[0][1.5]); echo json_encode($a), "\n";
+on(function () { global $a; $a = [7]; });
+$a = [1]; $a[1.5] = 'x'; echo json_encode($a), "\n";
+on(function () { global $a, $b; $b = $a; });
+$a = [1]; $a[1.5] = 'x'; echo json_encode([$a, $b]), "\n";
+on(function () { global $a; $a[] = 3; });
+$a = [1]; $a[1.5] = 'x'; echo json_encode($a), "\n";
+"#;
+
+const CHANGED_EXPECTED: &str = r"[2] null
+[8192] null
+[8192] null
+[8192] null
+[8192] null
+[8192] null
+[8192] [7]
+[8192] [[1],[1]]
+[8192] [1,3]
+";

@@ -980,15 +980,16 @@ pub(crate) fn descend(
                     let key = match k.kind() {
                         Kind::Int(n) => ArrayKey::Int(*n),
                         Kind::Str(s) => ArrayKey::from_zstr(s),
-                        _ => match slow_key(&mut arr, k, segs, i, is_unset, diags) {
-                            Ok(key) => key,
+                        _ => {
                             // `SEPARATE_ARRAY` comes before the key is
-                            // looked at, here and below.
-                            Err(step) => {
-                                arr.make_mut();
-                                return step;
+                            // looked at, here and below. (Not after a stop:
+                            // that holds the table, to see it freed.)
+                            arr.make_mut();
+                            match slow_key(&mut arr, k, segs, i, is_unset, diags) {
+                                Ok(key) => key,
+                                Err(step) => return step,
                             }
-                        },
+                        }
                     };
                     if is_unset {
                         if last {
