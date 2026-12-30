@@ -1731,6 +1731,15 @@ impl Vm {
                 if let Some(v) = self.typed_static_write(&cell, segs, &mut wop)? {
                     return Ok(v);
                 }
+                // An uninitialized typed property that is written to or
+                // made a reference (`zend_handle_fetch_obj_flags`); it stays
+                // one where it is used as an object, which fails.
+                if !matches!(segs.first(), Some(RSeg::Prop(_))) && !matches!(wop, WOp::Unset) {
+                    let mut b = cell.borrow_mut();
+                    if b.is_undef() {
+                        *b = Value::Null;
+                    }
+                }
                 if segs.is_empty() {
                     let mut b = cell.borrow_mut();
                     // `ZEND_ASSIGN_STATIC_PROP_OP` with `.=` on a string
@@ -2341,19 +2350,21 @@ impl Vm {
         sw: StaticWrite,
         value: impl FnOnce(&mut Vm) -> VmResult<WOp>,
     ) -> VmResult<Value> {
-        let cell = self.zend_static_prop_place(cls, name, sw)?;
+        let cell = self.zend_static_prop_place(cls, name, sw, false)?;
         self.zend_static_write_at(cell, value)
     }
 
-    /// The storage slot [`Vm::zend_static_prop_write`] writes; `None` when
-    /// the set visibility leaves nothing to write to.
+    /// The storage slot [`Vm::zend_static_prop_write`] writes, `reads` it
+    /// first or not; `None` when the set visibility leaves nothing to write
+    /// to.
     pub(crate) fn zend_static_prop_place(
         &mut self,
         cls: &Rc<crate::class::Class>,
         name: &ZStr,
         sw: StaticWrite,
+        reads: bool,
     ) -> VmResult<Option<Rc<RefCell<Value>>>> {
-        let (cell, fl) = self.static_prop_cell_flags(cls, name)?;
+        let (cell, fl) = self.static_prop_cell_flags(cls, name, reads)?;
         let kept_out = fl & crate::func::flags::SET_MASK != 0
             && self.check_static_set_access(cls, name, &cell, sw)?;
         Ok((!kept_out).then_some(cell))
@@ -2419,7 +2430,7 @@ impl Vm {
         name: &ZStr,
         inc: bool,
     ) -> VmResult<(Value, Value)> {
-        let (cell, fl) = self.static_prop_cell_flags(cls, name)?;
+        let (cell, fl) = self.static_prop_cell_flags(cls, name, true)?;
         let base = if fl & crate::func::flags::SET_MASK != 0
             && self.check_static_set_access(cls, name, &cell, StaticWrite::Indirect)?
         {
@@ -2524,7 +2535,18 @@ impl Vm {
     }
 
     /// [`Vm::fetch_w_slot`] of a property of object `o` (`$this->name`).
-    pub(crate) fn fetch_w_obj(&mut self, o: Obj, name: ZStr, rw: bool) -> VmResult<Value> {
+    pub(crate) fn fetch_w_obj(
+        &mut self,
+        o: Obj,
+        name: ZStr,
+        rw: bool,
+        dim: bool,
+    ) -> VmResult<Value> {
+        if !rw && !dim {
+            if let Some(slot) = self.typed_prop_to_use_as_object(&o, &name)? {
+                return Ok(slot);
+            }
+        }
         let wop = if rw {
             WOp::FetchRw
         } else {

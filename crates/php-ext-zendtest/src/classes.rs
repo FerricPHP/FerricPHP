@@ -934,7 +934,7 @@ fn register_traits(vm: &mut Vm) {
             ty: int_ty,
             class: c.name.clone(),
             cell: Rc::new(RefCell::new(Value::Int(999))),
-            default: None,
+            default: Some(ConstExpr::Value(Value::Int(999))),
             initialized: Rc::new(StaticState::new(true)),
             doc_comment: None,
         });

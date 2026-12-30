@@ -265,7 +265,7 @@ fn rp_get_value(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if p.meta.as_ref().is_some_and(|m| m.is_static) {
         let cell = static_cell(vm, &p)?;
         let v = cell.borrow().deref();
-        if super::class::static_uninit(&p.class, p.name.as_bytes(), &v) {
+        if v.is_undef() {
             let dc = decl_class(vm, &p);
             return Err(vm.make_throw(
                 "Error",
@@ -501,12 +501,8 @@ fn rp_is_initialized(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let p = this_prop(vm, a)?;
     if p.meta.as_ref().is_some_and(|m| m.is_static) {
         let cell = static_cell(vm, &p)?;
-        let v = cell.borrow().deref();
-        return Ok(Value::Bool(!super::class::static_uninit(
-            &p.class,
-            p.name.as_bytes(),
-            &v,
-        )));
+        let set = !cell.borrow().is_undef();
+        return Ok(Value::Bool(set));
     }
     let Some(o) = object_arg(a, 0) else {
         return Err(vm.make_throw(
@@ -893,12 +889,8 @@ fn rp_is_readable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     if prop.is_static {
         let cell = static_cell(vm, &p)?;
-        let v = cell.borrow().deref();
-        return Ok(Value::Bool(!super::class::static_uninit(
-            &p.class,
-            p.name.as_bytes(),
-            &v,
-        )));
+        let set = !cell.borrow().is_undef();
+        return Ok(Value::Bool(set));
     }
     if let (Some(o), false) = (&obj, has_get) {
         if let Some(pi) = &prop.info {

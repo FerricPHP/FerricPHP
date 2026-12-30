@@ -1,0 +1,513 @@
+int, read: Error: Typed static property C1::$P must not be accessed before initialization; uninitialized Error: Typed static property C1::$P must not be accessed before initialization; uninitialized 
+int, isset: bool(false)
+bool(true)
+string(4) "none"
+uninitialized bool(false)
+bool(true)
+string(4) "none"
+uninitialized 
+int, add: Error: Typed static property C3::$P must not be accessed before initialization; uninitialized Error: Typed static property C3::$P must not be accessed before initialization; uninitialized 
+int, add used: Error: Typed static property C4::$P must not be accessed before initialization; uninitialized Error: Typed static property C4::$P must not be accessed before initialization; uninitialized 
+int, concat: Error: Typed static property C5::$P must not be accessed before initialization; uninitialized Error: Typed static property C5::$P must not be accessed before initialization; uninitialized 
+int, div: Error: Typed static property C6::$P must not be accessed before initialization; uninitialized Error: Typed static property C6::$P must not be accessed before initialization; uninitialized 
+int, undefined: Error: Typed static property C7::$P must not be accessed before initialization; uninitialized Error: Typed static property C7::$P must not be accessed before initialization; uninitialized 
+int, ++p: Error: Typed static property C8::$P must not be accessed before initialization; uninitialized Error: Typed static property C8::$P must not be accessed before initialization; uninitialized 
+int, p++: Error: Typed static property C9::$P must not be accessed before initialization; uninitialized Error: Typed static property C9::$P must not be accessed before initialization; uninitialized 
+int, p--: Error: Typed static property C10::$P must not be accessed before initialization; uninitialized Error: Typed static property C10::$P must not be accessed before initialization; uninitialized 
+int, static: Error: Typed static property C11::$P must not be accessed before initialization; uninitialized Error: Typed static property C11::$P must not be accessed before initialization; uninitialized 
+int, by name: Error: Typed static property C12::$P must not be accessed before initialization; uninitialized Error: Typed static property C12::$P must not be accessed before initialization; uninitialized 
+int, of a name: Error: Typed static property C13::$P must not be accessed before initialization; uninitialized Error: Typed static property C13::$P must not be accessed before initialization; uninitialized 
+int, ??=: 1 1 
+int, ??= bad: TypeError: Cannot assign resource to property C15::$P of type int; uninitialized TypeError: Cannot assign resource to property C15::$P of type int; uninitialized 
+int, null: TypeError: Cannot assign null to property C16::$P of type int; uninitialized TypeError: Cannot assign null to property C16::$P of type int; uninitialized 
+int, null twice: TypeError: Cannot assign null to property C17::$P of type int; uninitialized TypeError: Cannot assign null to property C17::$P of type int; uninitialized 
+int, [] =: TypeError: Cannot auto-initialize an array inside property C18::$P of type int; uninitialized TypeError: Cannot auto-initialize an array inside property C18::$P of type int; uninitialized 
+int, [1] .=: Error: Typed static property C19::$P must not be accessed before initialization; uninitialized Error: Typed static property C19::$P must not be accessed before initialization; uninitialized 
+int, [1] ??=: TypeError: Cannot auto-initialize an array inside property C20::$P of type int; uninitialized TypeError: Cannot auto-initialize an array inside property C20::$P of type int; uninitialized 
+int, [][] =: TypeError: Cannot auto-initialize an array inside property C21::$P of type int; uninitialized TypeError: Cannot auto-initialize an array inside property C21::$P of type int; uninitialized 
+int, unset [1]: uninitialized uninitialized 
+int, read [1]: Error: Typed static property C23::$P must not be accessed before initialization; uninitialized Error: Typed static property C23::$P must not be accessed before initialization; uninitialized 
+int, isset [1]: bool(false)
+uninitialized bool(false)
+uninitialized 
+int, ->x =: Error: Attempt to assign property "x" on null; uninitialized Error: Attempt to assign property "x" on null; uninitialized 
+int, ->x .=: Error: Typed static property C26::$P must not be accessed before initialization; uninitialized Error: Typed static property C26::$P must not be accessed before initialization; uninitialized 
+int, ->x[] =: Error: Attempt to modify property "x" on null; uninitialized Error: Attempt to modify property "x" on null; uninitialized 
+int, ->x++: Error: Typed static property C28::$P must not be accessed before initialization; uninitialized Error: Typed static property C28::$P must not be accessed before initialization; uninitialized 
+int, unset ->x: uninitialized uninitialized 
+int, read ->x: Error: Typed static property C30::$P must not be accessed before initialization; uninitialized Error: Typed static property C30::$P must not be accessed before initialization; uninitialized 
+int, call: Error: Typed static property C31::$P must not be accessed before initialization; uninitialized Error: Typed static property C31::$P must not be accessed before initialization; uninitialized 
+int, & of it: Error: Cannot access uninitialized non-nullable property C32::$P by reference; uninitialized Error: Cannot access uninitialized non-nullable property C32::$P by reference; uninitialized 
+int, & to it: 4 4 
+int, & bad: TypeError: Cannot assign resource to property C34::$P of type int; uninitialized TypeError: Cannot assign resource to property C34::$P of type int; uninitialized 
+int, & []: TypeError: Cannot auto-initialize an array inside property C35::$P of type int; uninitialized TypeError: Cannot auto-initialize an array inside property C35::$P of type int; uninitialized 
+int, & ->x: Error: Attempt to modify property "x" on null; uninitialized Error: Attempt to modify property "x" on null; uninitialized 
+int, argument by reference: Error: Cannot access uninitialized non-nullable property C37::$P by reference; uninitialized Error: Cannot access uninitialized non-nullable property C37::$P by reference; uninitialized 
+int, argument by value: Error: Typed static property C38::$P must not be accessed before initialization; uninitialized Error: Typed static property C38::$P must not be accessed before initialization; uninitialized 
+int, argument of a name: Error: Cannot access uninitialized non-nullable property C39::$P by reference; uninitialized Error: Cannot access uninitialized non-nullable property C39::$P by reference; uninitialized 
+int, argument [1] of a name: {"1":5} {"1":5} 
+int, foreach: Error: Typed static property C41::$P must not be accessed before initialization; uninitialized Error: Typed static property C41::$P must not be accessed before initialization; uninitialized 
+int, foreach &: Error: Cannot access uninitialized non-nullable property C42::$P by reference; uninitialized Error: Cannot access uninitialized non-nullable property C42::$P by reference; uninitialized 
+int, list: 6 6 
+int, list &: 6 6 
+int, as a key: 8 8 
+int, object: TypeError: Cannot assign Any to property C46::$P of type int; uninitialized TypeError: Cannot assign Any to property C46::$P of type int; uninitialized 
+int, throws: Error: mine; uninitialized Error: mine; uninitialized 
+int, global: 1 1 
+?int, read: Error: Typed static property C49::$P must not be accessed before initialization; uninitialized Error: Typed static property C49::$P must not be accessed before initialization; uninitialized 
+?int, isset: bool(false)
+bool(true)
+string(4) "none"
+uninitialized bool(false)
+bool(true)
+string(4) "none"
+uninitialized 
+?int, add: Error: Typed static property C51::$P must not be accessed before initialization; uninitialized Error: Typed static property C51::$P must not be accessed before initialization; uninitialized 
+?int, add used: Error: Typed static property C52::$P must not be accessed before initialization; uninitialized Error: Typed static property C52::$P must not be accessed before initialization; uninitialized 
+?int, concat: Error: Typed static property C53::$P must not be accessed before initialization; uninitialized Error: Typed static property C53::$P must not be accessed before initialization; uninitialized 
+?int, div: Error: Typed static property C54::$P must not be accessed before initialization; uninitialized Error: Typed static property C54::$P must not be accessed before initialization; uninitialized 
+?int, undefined: Error: Typed static property C55::$P must not be accessed before initialization; uninitialized Error: Typed static property C55::$P must not be accessed before initialization; uninitialized 
+?int, ++p: Error: Typed static property C56::$P must not be accessed before initialization; uninitialized Error: Typed static property C56::$P must not be accessed before initialization; uninitialized 
+?int, p++: Error: Typed static property C57::$P must not be accessed before initialization; uninitialized Error: Typed static property C57::$P must not be accessed before initialization; uninitialized 
+?int, p--: Error: Typed static property C58::$P must not be accessed before initialization; uninitialized Error: Typed static property C58::$P must not be accessed before initialization; uninitialized 
+?int, static: Error: Typed static property C59::$P must not be accessed before initialization; uninitialized Error: Typed static property C59::$P must not be accessed before initialization; uninitialized 
+?int, by name: Error: Typed static property C60::$P must not be accessed before initialization; uninitialized Error: Typed static property C60::$P must not be accessed before initialization; uninitialized 
+?int, of a name: Error: Typed static property C61::$P must not be accessed before initialization; uninitialized Error: Typed static property C61::$P must not be accessed before initialization; uninitialized 
+?int, ??=: 1 1 
+?int, ??= bad: TypeError: Cannot assign resource to property C63::$P of type ?int; uninitialized TypeError: Cannot assign resource to property C63::$P of type ?int; uninitialized 
+?int, null: null null 
+?int, null twice: TypeError: Cannot assign string to property C65::$P of type ?int; null TypeError: Cannot assign string to property C65::$P of type ?int; null 
+?int, [] =: TypeError: Cannot auto-initialize an array inside property C66::$P of type ?int; uninitialized TypeError: Cannot auto-initialize an array inside property C66::$P of type ?int; uninitialized 
+?int, [1] .=: Error: Typed static property C67::$P must not be accessed before initialization; uninitialized Error: Typed static property C67::$P must not be accessed before initialization; uninitialized 
+?int, [1] ??=: TypeError: Cannot auto-initialize an array inside property C68::$P of type ?int; uninitialized TypeError: Cannot auto-initialize an array inside property C68::$P of type ?int; uninitialized 
+?int, [][] =: TypeError: Cannot auto-initialize an array inside property C69::$P of type ?int; uninitialized TypeError: Cannot auto-initialize an array inside property C69::$P of type ?int; uninitialized 
+?int, unset [1]: uninitialized uninitialized 
+?int, read [1]: Error: Typed static property C71::$P must not be accessed before initialization; uninitialized Error: Typed static property C71::$P must not be accessed before initialization; uninitialized 
+?int, isset [1]: bool(false)
+uninitialized bool(false)
+uninitialized 
+?int, ->x =: Error: Attempt to assign property "x" on null; uninitialized Error: Attempt to assign property "x" on null; uninitialized 
+?int, ->x .=: Error: Typed static property C74::$P must not be accessed before initialization; uninitialized Error: Typed static property C74::$P must not be accessed before initialization; uninitialized 
+?int, ->x[] =: Error: Attempt to modify property "x" on null; uninitialized Error: Attempt to modify property "x" on null; uninitialized 
+?int, ->x++: Error: Typed static property C76::$P must not be accessed before initialization; uninitialized Error: Typed static property C76::$P must not be accessed before initialization; uninitialized 
+?int, unset ->x: uninitialized uninitialized 
+?int, read ->x: Error: Typed static property C78::$P must not be accessed before initialization; uninitialized Error: Typed static property C78::$P must not be accessed before initialization; uninitialized 
+?int, call: Error: Typed static property C79::$P must not be accessed before initialization; uninitialized Error: Typed static property C79::$P must not be accessed before initialization; uninitialized 
+?int, & of it: NULL
+null NULL
+null 
+?int, & to it: 4 4 
+?int, & bad: TypeError: Cannot assign resource to property C82::$P of type ?int; uninitialized TypeError: Cannot assign resource to property C82::$P of type ?int; uninitialized 
+?int, & []: TypeError: Cannot auto-initialize an array inside property C83::$P of type ?int; uninitialized TypeError: Cannot auto-initialize an array inside property C83::$P of type ?int; uninitialized 
+?int, & ->x: Error: Attempt to modify property "x" on null; uninitialized Error: Attempt to modify property "x" on null; uninitialized 
+?int, argument by reference: 5 5 
+?int, argument by value: Error: Typed static property C86::$P must not be accessed before initialization; uninitialized Error: Typed static property C86::$P must not be accessed before initialization; uninitialized 
+?int, argument of a name: 5 5 
+?int, argument [1] of a name: {"1":5} {"1":5} 
+?int, foreach: Error: Typed static property C89::$P must not be accessed before initialization; uninitialized Error: Typed static property C89::$P must not be accessed before initialization; uninitialized 
+?int, foreach &: [foreach() argument must be of type array|object, null given] null [foreach() argument must be of type array|object, null given] null 
+?int, list: 6 6 
+?int, list &: 6 6 
+?int, as a key: 8 8 
+?int, object: TypeError: Cannot assign Any to property C94::$P of type ?int; uninitialized TypeError: Cannot assign Any to property C94::$P of type ?int; uninitialized 
+?int, throws: Error: mine; uninitialized Error: mine; uninitialized 
+?int, global: 1 1 
+string, read: Error: Typed static property C97::$P must not be accessed before initialization; uninitialized Error: Typed static property C97::$P must not be accessed before initialization; uninitialized 
+string, isset: bool(false)
+bool(true)
+string(4) "none"
+uninitialized bool(false)
+bool(true)
+string(4) "none"
+uninitialized 
+string, add: Error: Typed static property C99::$P must not be accessed before initialization; uninitialized Error: Typed static property C99::$P must not be accessed before initialization; uninitialized 
+string, add used: Error: Typed static property C100::$P must not be accessed before initialization; uninitialized Error: Typed static property C100::$P must not be accessed before initialization; uninitialized 
+string, concat: Error: Typed static property C101::$P must not be accessed before initialization; uninitialized Error: Typed static property C101::$P must not be accessed before initialization; uninitialized 
+string, div: Error: Typed static property C102::$P must not be accessed before initialization; uninitialized Error: Typed static property C102::$P must not be accessed before initialization; uninitialized 
+string, undefined: Error: Typed static property C103::$P must not be accessed before initialization; uninitialized Error: Typed static property C103::$P must not be accessed before initialization; uninitialized 
+string, ++p: Error: Typed static property C104::$P must not be accessed before initialization; uninitialized Error: Typed static property C104::$P must not be accessed before initialization; uninitialized 
+string, p++: Error: Typed static property C105::$P must not be accessed before initialization; uninitialized Error: Typed static property C105::$P must not be accessed before initialization; uninitialized 
+string, p--: Error: Typed static property C106::$P must not be accessed before initialization; uninitialized Error: Typed static property C106::$P must not be accessed before initialization; uninitialized 
+string, static: Error: Typed static property C107::$P must not be accessed before initialization; uninitialized Error: Typed static property C107::$P must not be accessed before initialization; uninitialized 
+string, by name: Error: Typed static property C108::$P must not be accessed before initialization; uninitialized Error: Typed static property C108::$P must not be accessed before initialization; uninitialized 
+string, of a name: Error: Typed static property C109::$P must not be accessed before initialization; uninitialized Error: Typed static property C109::$P must not be accessed before initialization; uninitialized 
+string, ??=: "1" "1" 
+string, ??= bad: TypeError: Cannot assign resource to property C111::$P of type string; uninitialized TypeError: Cannot assign resource to property C111::$P of type string; uninitialized 
+string, null: TypeError: Cannot assign null to property C112::$P of type string; uninitialized TypeError: Cannot assign null to property C112::$P of type string; uninitialized 
+string, null twice: TypeError: Cannot assign null to property C113::$P of type string; uninitialized TypeError: Cannot assign null to property C113::$P of type string; uninitialized 
+string, [] =: TypeError: Cannot auto-initialize an array inside property C114::$P of type string; uninitialized TypeError: Cannot auto-initialize an array inside property C114::$P of type string; uninitialized 
+string, [1] .=: Error: Typed static property C115::$P must not be accessed before initialization; uninitialized Error: Typed static property C115::$P must not be accessed before initialization; uninitialized 
+string, [1] ??=: TypeError: Cannot auto-initialize an array inside property C116::$P of type string; uninitialized TypeError: Cannot auto-initialize an array inside property C116::$P of type string; uninitialized 
+string, [][] =: TypeError: Cannot auto-initialize an array inside property C117::$P of type string; uninitialized TypeError: Cannot auto-initialize an array inside property C117::$P of type string; uninitialized 
+string, unset [1]: uninitialized uninitialized 
+string, read [1]: Error: Typed static property C119::$P must not be accessed before initialization; uninitialized Error: Typed static property C119::$P must not be accessed before initialization; uninitialized 
+string, isset [1]: bool(false)
+uninitialized bool(false)
+uninitialized 
+string, ->x =: Error: Attempt to assign property "x" on null; uninitialized Error: Attempt to assign property "x" on null; uninitialized 
+string, ->x .=: Error: Typed static property C122::$P must not be accessed before initialization; uninitialized Error: Typed static property C122::$P must not be accessed before initialization; uninitialized 
+string, ->x[] =: Error: Attempt to modify property "x" on null; uninitialized Error: Attempt to modify property "x" on null; uninitialized 
+string, ->x++: Error: Typed static property C124::$P must not be accessed before initialization; uninitialized Error: Typed static property C124::$P must not be accessed before initialization; uninitialized 
+string, unset ->x: uninitialized uninitialized 
+string, read ->x: Error: Typed static property C126::$P must not be accessed before initialization; uninitialized Error: Typed static property C126::$P must not be accessed before initialization; uninitialized 
+string, call: Error: Typed static property C127::$P must not be accessed before initialization; uninitialized Error: Typed static property C127::$P must not be accessed before initialization; uninitialized 
+string, & of it: Error: Cannot access uninitialized non-nullable property C128::$P by reference; uninitialized Error: Cannot access uninitialized non-nullable property C128::$P by reference; uninitialized 
+string, & to it: "4" "4" 
+string, & bad: TypeError: Cannot assign resource to property C130::$P of type string; uninitialized TypeError: Cannot assign resource to property C130::$P of type string; uninitialized 
+string, & []: TypeError: Cannot auto-initialize an array inside property C131::$P of type string; uninitialized TypeError: Cannot auto-initialize an array inside property C131::$P of type string; uninitialized 
+string, & ->x: Error: Attempt to modify property "x" on null; uninitialized Error: Attempt to modify property "x" on null; uninitialized 
+string, argument by reference: Error: Cannot access uninitialized non-nullable property C133::$P by reference; uninitialized Error: Cannot access uninitialized non-nullable property C133::$P by reference; uninitialized 
+string, argument by value: Error: Typed static property C134::$P must not be accessed before initialization; uninitialized Error: Typed static property C134::$P must not be accessed before initialization; uninitialized 
+string, argument of a name: Error: Cannot access uninitialized non-nullable property C135::$P by reference; uninitialized Error: Cannot access uninitialized non-nullable property C135::$P by reference; uninitialized 
+string, argument [1] of a name: {"1":5} {"1":5} 
+string, foreach: Error: Typed static property C137::$P must not be accessed before initialization; uninitialized Error: Typed static property C137::$P must not be accessed before initialization; uninitialized 
+string, foreach &: Error: Cannot access uninitialized non-nullable property C138::$P by reference; uninitialized Error: Cannot access uninitialized non-nullable property C138::$P by reference; uninitialized 
+string, list: "6" "6" 
+string, list &: "6" "6" 
+string, as a key: "8" "8" 
+string, object: TypeError: Cannot assign Any to property C142::$P of type string; uninitialized TypeError: Cannot assign Any to property C142::$P of type string; uninitialized 
+string, throws: Error: mine; uninitialized Error: mine; uninitialized 
+string, global: TypeError: Reference with value of type int held by property C48::$P of type int is not compatible with property C144::$P of type string; uninitialized TypeError: Reference with value of type int held by property C48::$P of type int is not compatible with property C144::$P of type string; uninitialized 
+array, read: Error: Typed static property C145::$P must not be accessed before initialization; uninitialized Error: Typed static property C145::$P must not be accessed before initialization; uninitialized 
+array, isset: bool(false)
+bool(true)
+string(4) "none"
+uninitialized bool(false)
+bool(true)
+string(4) "none"
+uninitialized 
+array, add: Error: Typed static property C147::$P must not be accessed before initialization; uninitialized Error: Typed static property C147::$P must not be accessed before initialization; uninitialized 
+array, add used: Error: Typed static property C148::$P must not be accessed before initialization; uninitialized Error: Typed static property C148::$P must not be accessed before initialization; uninitialized 
+array, concat: Error: Typed static property C149::$P must not be accessed before initialization; uninitialized Error: Typed static property C149::$P must not be accessed before initialization; uninitialized 
+array, div: Error: Typed static property C150::$P must not be accessed before initialization; uninitialized Error: Typed static property C150::$P must not be accessed before initialization; uninitialized 
+array, undefined: Error: Typed static property C151::$P must not be accessed before initialization; uninitialized Error: Typed static property C151::$P must not be accessed before initialization; uninitialized 
+array, ++p: Error: Typed static property C152::$P must not be accessed before initialization; uninitialized Error: Typed static property C152::$P must not be accessed before initialization; uninitialized 
+array, p++: Error: Typed static property C153::$P must not be accessed before initialization; uninitialized Error: Typed static property C153::$P must not be accessed before initialization; uninitialized 
+array, p--: Error: Typed static property C154::$P must not be accessed before initialization; uninitialized Error: Typed static property C154::$P must not be accessed before initialization; uninitialized 
+array, static: Error: Typed static property C155::$P must not be accessed before initialization; uninitialized Error: Typed static property C155::$P must not be accessed before initialization; uninitialized 
+array, by name: Error: Typed static property C156::$P must not be accessed before initialization; uninitialized Error: Typed static property C156::$P must not be accessed before initialization; uninitialized 
+array, of a name: Error: Typed static property C157::$P must not be accessed before initialization; uninitialized Error: Typed static property C157::$P must not be accessed before initialization; uninitialized 
+array, ??=: TypeError: Cannot assign int to property C158::$P of type array; uninitialized TypeError: Cannot assign int to property C158::$P of type array; uninitialized 
+array, ??= bad: TypeError: Cannot assign resource to property C159::$P of type array; uninitialized TypeError: Cannot assign resource to property C159::$P of type array; uninitialized 
+array, null: TypeError: Cannot assign null to property C160::$P of type array; uninitialized TypeError: Cannot assign null to property C160::$P of type array; uninitialized 
+array, null twice: TypeError: Cannot assign null to property C161::$P of type array; uninitialized TypeError: Cannot assign null to property C161::$P of type array; uninitialized 
+array, [] =: [1] [1,1] 
+array, [1] .=: Error: Typed static property C163::$P must not be accessed before initialization; uninitialized Error: Typed static property C163::$P must not be accessed before initialization; uninitialized 
+array, [1] ??=: {"1":1} {"1":1} 
+array, [][] =: [{"2":1}] [{"2":1},{"2":1}] 
+array, unset [1]: uninitialized uninitialized 
+array, read [1]: Error: Typed static property C167::$P must not be accessed before initialization; uninitialized Error: Typed static property C167::$P must not be accessed before initialization; uninitialized 
+array, isset [1]: bool(false)
+uninitialized bool(false)
+uninitialized 
+array, ->x =: Error: Attempt to assign property "x" on null; uninitialized Error: Attempt to assign property "x" on null; uninitialized 
+array, ->x .=: Error: Typed static property C170::$P must not be accessed before initialization; uninitialized Error: Typed static property C170::$P must not be accessed before initialization; uninitialized 
+array, ->x[] =: Error: Attempt to modify property "x" on null; uninitialized Error: Attempt to modify property "x" on null; uninitialized 
+array, ->x++: Error: Typed static property C172::$P must not be accessed before initialization; uninitialized Error: Typed static property C172::$P must not be accessed before initialization; uninitialized 
+array, unset ->x: uninitialized uninitialized 
+array, read ->x: Error: Typed static property C174::$P must not be accessed before initialization; uninitialized Error: Typed static property C174::$P must not be accessed before initialization; uninitialized 
+array, call: Error: Typed static property C175::$P must not be accessed before initialization; uninitialized Error: Typed static property C175::$P must not be accessed before initialization; uninitialized 
+array, & of it: Error: Cannot access uninitialized non-nullable property C176::$P by reference; uninitialized Error: Cannot access uninitialized non-nullable property C176::$P by reference; uninitialized 
+array, & to it: TypeError: Cannot assign int to property C177::$P of type array; uninitialized TypeError: Cannot assign int to property C177::$P of type array; uninitialized 
+array, & bad: TypeError: Cannot assign resource to property C178::$P of type array; uninitialized TypeError: Cannot assign resource to property C178::$P of type array; uninitialized 
+array, & []: {"1":null} {"1":null} 
+array, & ->x: Error: Attempt to modify property "x" on null; uninitialized Error: Attempt to modify property "x" on null; uninitialized 
+array, argument by reference: Error: Cannot access uninitialized non-nullable property C181::$P by reference; uninitialized Error: Cannot access uninitialized non-nullable property C181::$P by reference; uninitialized 
+array, argument by value: Error: Typed static property C182::$P must not be accessed before initialization; uninitialized Error: Typed static property C182::$P must not be accessed before initialization; uninitialized 
+array, argument of a name: Error: Cannot access uninitialized non-nullable property C183::$P by reference; uninitialized Error: Cannot access uninitialized non-nullable property C183::$P by reference; uninitialized 
+array, argument [1] of a name: {"1":5} {"1":5} 
+array, foreach: Error: Typed static property C185::$P must not be accessed before initialization; uninitialized Error: Typed static property C185::$P must not be accessed before initialization; uninitialized 
+array, foreach &: Error: Cannot access uninitialized non-nullable property C186::$P by reference; uninitialized Error: Cannot access uninitialized non-nullable property C186::$P by reference; uninitialized 
+array, list: TypeError: Cannot assign int to property C187::$P of type array; uninitialized TypeError: Cannot assign int to property C187::$P of type array; uninitialized 
+array, list &: TypeError: Cannot assign int to property C188::$P of type array; uninitialized TypeError: Cannot assign int to property C188::$P of type array; uninitialized 
+array, as a key: TypeError: Cannot assign int to property C189::$P of type array; uninitialized TypeError: Cannot assign int to property C189::$P of type array; uninitialized 
+array, object: TypeError: Cannot assign Any to property C190::$P of type array; uninitialized TypeError: Cannot assign Any to property C190::$P of type array; uninitialized 
+array, throws: Error: mine; uninitialized Error: mine; uninitialized 
+array, global: TypeError: Cannot assign int to property C192::$P of type array; uninitialized TypeError: Cannot assign int to property C192::$P of type array; uninitialized 
+mixed, read: Error: Typed static property C193::$P must not be accessed before initialization; uninitialized Error: Typed static property C193::$P must not be accessed before initialization; uninitialized 
+mixed, isset: bool(false)
+bool(true)
+string(4) "none"
+uninitialized bool(false)
+bool(true)
+string(4) "none"
+uninitialized 
+mixed, add: Error: Typed static property C195::$P must not be accessed before initialization; uninitialized Error: Typed static property C195::$P must not be accessed before initialization; uninitialized 
+mixed, add used: Error: Typed static property C196::$P must not be accessed before initialization; uninitialized Error: Typed static property C196::$P must not be accessed before initialization; uninitialized 
+mixed, concat: Error: Typed static property C197::$P must not be accessed before initialization; uninitialized Error: Typed static property C197::$P must not be accessed before initialization; uninitialized 
+mixed, div: Error: Typed static property C198::$P must not be accessed before initialization; uninitialized Error: Typed static property C198::$P must not be accessed before initialization; uninitialized 
+mixed, undefined: Error: Typed static property C199::$P must not be accessed before initialization; uninitialized Error: Typed static property C199::$P must not be accessed before initialization; uninitialized 
+mixed, ++p: Error: Typed static property C200::$P must not be accessed before initialization; uninitialized Error: Typed static property C200::$P must not be accessed before initialization; uninitialized 
+mixed, p++: Error: Typed static property C201::$P must not be accessed before initialization; uninitialized Error: Typed static property C201::$P must not be accessed before initialization; uninitialized 
+mixed, p--: Error: Typed static property C202::$P must not be accessed before initialization; uninitialized Error: Typed static property C202::$P must not be accessed before initialization; uninitialized 
+mixed, static: Error: Typed static property C203::$P must not be accessed before initialization; uninitialized Error: Typed static property C203::$P must not be accessed before initialization; uninitialized 
+mixed, by name: Error: Typed static property C204::$P must not be accessed before initialization; uninitialized Error: Typed static property C204::$P must not be accessed before initialization; uninitialized 
+mixed, of a name: Error: Typed static property C205::$P must not be accessed before initialization; uninitialized Error: Typed static property C205::$P must not be accessed before initialization; uninitialized 
+mixed, ??=: 1 1 
+mixed, ??= bad:   
+mixed, null: null null 
+mixed, null twice: "" "" 
+mixed, [] =: [1] [1,1] 
+mixed, [1] .=: Error: Typed static property C211::$P must not be accessed before initialization; uninitialized Error: Typed static property C211::$P must not be accessed before initialization; uninitialized 
+mixed, [1] ??=: {"1":1} {"1":1} 
+mixed, [][] =: [{"2":1}] [{"2":1},{"2":1}] 
+mixed, unset [1]: uninitialized uninitialized 
+mixed, read [1]: Error: Typed static property C215::$P must not be accessed before initialization; uninitialized Error: Typed static property C215::$P must not be accessed before initialization; uninitialized 
+mixed, isset [1]: bool(false)
+uninitialized bool(false)
+uninitialized 
+mixed, ->x =: Error: Attempt to assign property "x" on null; uninitialized Error: Attempt to assign property "x" on null; uninitialized 
+mixed, ->x .=: Error: Typed static property C218::$P must not be accessed before initialization; uninitialized Error: Typed static property C218::$P must not be accessed before initialization; uninitialized 
+mixed, ->x[] =: Error: Attempt to modify property "x" on null; uninitialized Error: Attempt to modify property "x" on null; uninitialized 
+mixed, ->x++: Error: Typed static property C220::$P must not be accessed before initialization; uninitialized Error: Typed static property C220::$P must not be accessed before initialization; uninitialized 
+mixed, unset ->x: uninitialized uninitialized 
+mixed, read ->x: Error: Typed static property C222::$P must not be accessed before initialization; uninitialized Error: Typed static property C222::$P must not be accessed before initialization; uninitialized 
+mixed, call: Error: Typed static property C223::$P must not be accessed before initialization; uninitialized Error: Typed static property C223::$P must not be accessed before initialization; uninitialized 
+mixed, & of it: NULL
+null NULL
+null 
+mixed, & to it: 4 4 
+mixed, & bad:   
+mixed, & []: {"1":null} {"1":null} 
+mixed, & ->x: Error: Attempt to modify property "x" on null; uninitialized Error: Attempt to modify property "x" on null; uninitialized 
+mixed, argument by reference: 5 5 
+mixed, argument by value: Error: Typed static property C230::$P must not be accessed before initialization; uninitialized Error: Typed static property C230::$P must not be accessed before initialization; uninitialized 
+mixed, argument of a name: 5 5 
+mixed, argument [1] of a name: {"1":5} {"1":5} 
+mixed, foreach: Error: Typed static property C233::$P must not be accessed before initialization; uninitialized Error: Typed static property C233::$P must not be accessed before initialization; uninitialized 
+mixed, foreach &: [foreach() argument must be of type array|object, null given] null [foreach() argument must be of type array|object, null given] null 
+mixed, list: 6 6 
+mixed, list &: 6 6 
+mixed, as a key: 8 8 
+mixed, object: int(8)
+{"x":8} int(8)
+{"x":8} 
+mixed, throws: Error: mine; uninitialized Error: mine; uninitialized 
+mixed, global: 1 1 
+?Any, read: Error: Typed static property C241::$P must not be accessed before initialization; uninitialized Error: Typed static property C241::$P must not be accessed before initialization; uninitialized 
+?Any, isset: bool(false)
+bool(true)
+string(4) "none"
+uninitialized bool(false)
+bool(true)
+string(4) "none"
+uninitialized 
+?Any, add: Error: Typed static property C243::$P must not be accessed before initialization; uninitialized Error: Typed static property C243::$P must not be accessed before initialization; uninitialized 
+?Any, add used: Error: Typed static property C244::$P must not be accessed before initialization; uninitialized Error: Typed static property C244::$P must not be accessed before initialization; uninitialized 
+?Any, concat: Error: Typed static property C245::$P must not be accessed before initialization; uninitialized Error: Typed static property C245::$P must not be accessed before initialization; uninitialized 
+?Any, div: Error: Typed static property C246::$P must not be accessed before initialization; uninitialized Error: Typed static property C246::$P must not be accessed before initialization; uninitialized 
+?Any, undefined: Error: Typed static property C247::$P must not be accessed before initialization; uninitialized Error: Typed static property C247::$P must not be accessed before initialization; uninitialized 
+?Any, ++p: Error: Typed static property C248::$P must not be accessed before initialization; uninitialized Error: Typed static property C248::$P must not be accessed before initialization; uninitialized 
+?Any, p++: Error: Typed static property C249::$P must not be accessed before initialization; uninitialized Error: Typed static property C249::$P must not be accessed before initialization; uninitialized 
+?Any, p--: Error: Typed static property C250::$P must not be accessed before initialization; uninitialized Error: Typed static property C250::$P must not be accessed before initialization; uninitialized 
+?Any, static: Error: Typed static property C251::$P must not be accessed before initialization; uninitialized Error: Typed static property C251::$P must not be accessed before initialization; uninitialized 
+?Any, by name: Error: Typed static property C252::$P must not be accessed before initialization; uninitialized Error: Typed static property C252::$P must not be accessed before initialization; uninitialized 
+?Any, of a name: Error: Typed static property C253::$P must not be accessed before initialization; uninitialized Error: Typed static property C253::$P must not be accessed before initialization; uninitialized 
+?Any, ??=: TypeError: Cannot assign int to property C254::$P of type ?Any; uninitialized TypeError: Cannot assign int to property C254::$P of type ?Any; uninitialized 
+?Any, ??= bad: TypeError: Cannot assign resource to property C255::$P of type ?Any; uninitialized TypeError: Cannot assign resource to property C255::$P of type ?Any; uninitialized 
+?Any, null: null null 
+?Any, null twice: TypeError: Cannot assign string to property C257::$P of type ?Any; null TypeError: Cannot assign string to property C257::$P of type ?Any; null 
+?Any, [] =: TypeError: Cannot auto-initialize an array inside property C258::$P of type ?Any; uninitialized TypeError: Cannot auto-initialize an array inside property C258::$P of type ?Any; uninitialized 
+?Any, [1] .=: Error: Typed static property C259::$P must not be accessed before initialization; uninitialized Error: Typed static property C259::$P must not be accessed before initialization; uninitialized 
+?Any, [1] ??=: TypeError: Cannot auto-initialize an array inside property C260::$P of type ?Any; uninitialized TypeError: Cannot auto-initialize an array inside property C260::$P of type ?Any; uninitialized 
+?Any, [][] =: TypeError: Cannot auto-initialize an array inside property C261::$P of type ?Any; uninitialized TypeError: Cannot auto-initialize an array inside property C261::$P of type ?Any; uninitialized 
+?Any, unset [1]: uninitialized uninitialized 
+?Any, read [1]: Error: Typed static property C263::$P must not be accessed before initialization; uninitialized Error: Typed static property C263::$P must not be accessed before initialization; uninitialized 
+?Any, isset [1]: bool(false)
+uninitialized bool(false)
+uninitialized 
+?Any, ->x =: Error: Attempt to assign property "x" on null; uninitialized Error: Attempt to assign property "x" on null; uninitialized 
+?Any, ->x .=: Error: Typed static property C266::$P must not be accessed before initialization; uninitialized Error: Typed static property C266::$P must not be accessed before initialization; uninitialized 
+?Any, ->x[] =: Error: Attempt to modify property "x" on null; uninitialized Error: Attempt to modify property "x" on null; uninitialized 
+?Any, ->x++: Error: Typed static property C268::$P must not be accessed before initialization; uninitialized Error: Typed static property C268::$P must not be accessed before initialization; uninitialized 
+?Any, unset ->x: uninitialized uninitialized 
+?Any, read ->x: Error: Typed static property C270::$P must not be accessed before initialization; uninitialized Error: Typed static property C270::$P must not be accessed before initialization; uninitialized 
+?Any, call: Error: Typed static property C271::$P must not be accessed before initialization; uninitialized Error: Typed static property C271::$P must not be accessed before initialization; uninitialized 
+?Any, & of it: NULL
+null NULL
+null 
+?Any, & to it: TypeError: Cannot assign int to property C273::$P of type ?Any; uninitialized TypeError: Cannot assign int to property C273::$P of type ?Any; uninitialized 
+?Any, & bad: TypeError: Cannot assign resource to property C274::$P of type ?Any; uninitialized TypeError: Cannot assign resource to property C274::$P of type ?Any; uninitialized 
+?Any, & []: TypeError: Cannot auto-initialize an array inside property C275::$P of type ?Any; uninitialized TypeError: Cannot auto-initialize an array inside property C275::$P of type ?Any; uninitialized 
+?Any, & ->x: Error: Attempt to modify property "x" on null; uninitialized Error: Attempt to modify property "x" on null; uninitialized 
+?Any, argument by reference: TypeError: Cannot assign int to reference held by property C277::$P of type ?Any; null TypeError: Cannot assign int to reference held by property C277::$P of type ?Any; null 
+?Any, argument by value: Error: Typed static property C278::$P must not be accessed before initialization; uninitialized Error: Typed static property C278::$P must not be accessed before initialization; uninitialized 
+?Any, argument of a name: TypeError: Cannot assign int to reference held by property C279::$P of type ?Any; null TypeError: Cannot assign int to reference held by property C279::$P of type ?Any; null 
+?Any, argument [1] of a name: {"1":5} {"1":5} 
+?Any, foreach: Error: Typed static property C281::$P must not be accessed before initialization; uninitialized Error: Typed static property C281::$P must not be accessed before initialization; uninitialized 
+?Any, foreach &: [foreach() argument must be of type array|object, null given] null [foreach() argument must be of type array|object, null given] null 
+?Any, list: TypeError: Cannot assign int to property C283::$P of type ?Any; uninitialized TypeError: Cannot assign int to property C283::$P of type ?Any; uninitialized 
+?Any, list &: TypeError: Cannot assign int to property C284::$P of type ?Any; uninitialized TypeError: Cannot assign int to property C284::$P of type ?Any; uninitialized 
+?Any, as a key: TypeError: Cannot assign int to property C285::$P of type ?Any; uninitialized TypeError: Cannot assign int to property C285::$P of type ?Any; uninitialized 
+?Any, object: int(8)
+{"x":8} int(8)
+{"x":8} 
+?Any, throws: Error: mine; uninitialized Error: mine; uninitialized 
+?Any, global: TypeError: Cannot assign int to property C288::$P of type ?Any; uninitialized TypeError: Cannot assign int to property C288::$P of type ?Any; uninitialized 
+
+inheritance
+Error: Typed static property P::$own must not be accessed before initialization
+Error: Typed static property P::$list must not be accessed before initialization
+array(3) {
+  [0]=>
+  bool(false)
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(true)
+}
+array(3) {
+  [0]=>
+  bool(false)
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(true)
+}
+array(1) {
+  [0]=>
+  int(1)
+}
+string(1) "P"
+Error: Typed static property P::$again must not be accessed before initialization
+int(2)
+int(2)
+
+traits
+Error: Typed static property U1::$t must not be accessed before initialization
+int(3)
+int(5)
+Error: Typed static property U2::$t must not be accessed before initialization
+Error: Typed static property U2::$m must not be accessed before initialization
+NULL
+Error: Typed static property U1::$m must not be accessed before initialization
+Error: Typed static property T::$t must not be accessed before initialization
+Error: Typed static property T::$t must not be accessed before initialization
+[Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait] bool(false)
+[Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait] int(4)
+[Accessing static trait property T::$t is deprecated, it should only be accessed on a class using the trait] int(4)
+
+constants to evaluate first
+Error: Typed static property K::$b must not be accessed before initialization
+Error: Typed static property K::$c must not be accessed before initialization
+NULL
+string(3) "8xy"
+string(2) "bz"
+NULL
+int(3)
+
+set visibility
+Error: Typed static property V::$i must not be accessed before initialization
+Error: Typed static property V::$i must not be accessed before initialization
+Error: Cannot modify private(set) property V::$i from global scope
+Error: Cannot indirectly modify protected(set) property V::$a from global scope
+NULL
+Error: Cannot indirectly modify private(set) property V::$i from global scope
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+Error: Cannot indirectly modify private(set) property V::$i from global scope
+
+Reflection
+array(7) {
+  ["o"]=>
+  NULL
+  ["on"]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["n"]=>
+  NULL
+  ["m"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["d"]=>
+  int(1)
+}
+array(8) {
+  ["o"]=>
+  NULL
+  ["on"]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["n"]=>
+  NULL
+  ["m"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["d"]=>
+  int(1)
+  ["p"]=>
+  NULL
+}
+{"u":null,"d":1} {"u":null,"d":1,"on":null}
+i: [false,false,null,false,true] Property [ public static int $i ] Error: Typed static property R::$i must not be accessed before initialization "default" Error: Typed property R::$i must not be accessed before initialization
+n: [false,false,null,false,true] Property [ public static ?int $n ] Error: Typed static property R::$n must not be accessed before initialization "default" Error: Typed property R::$n must not be accessed before initialization
+m: [false,false,null,false,true] Property [ public static mixed $m ] Error: Typed static property R::$m must not be accessed before initialization "default" Error: Typed property R::$m must not be accessed before initialization
+u: [true,true,null,true,true] Property [ public static $u = NULL ] null null null
+d: [true,true,1,true,true] Property [ public static int $d = 1 ] 1 1 1
+p: [false,false,null,false,false] Property [ private static array $p ] Error: Typed static property R::$p must not be accessed before initialization "default" Error: Typed property R::$p must not be accessed before initialization
+none: ReflectionException: Property R::$none does not exist "default" ReflectionException: Property R::$none does not exist
+TypeError: Cannot assign string to property R::$i of type int
+{"n":null,"m":null,"u":null,"d":1} {"u":null,"d":1,"on":null}
+i: [false,false,null,false,true] Property [ public static int $i ] Error: Typed static property R::$i must not be accessed before initialization "default" Error: Typed property R::$i must not be accessed before initialization
+n: [true,false,null,true,true] Property [ public static ?int $n ] null null null
+m: [true,false,null,true,true] Property [ public static mixed $m ] null null null
+u: [true,true,null,true,true] Property [ public static $u = NULL ] null null null
+d: [true,true,1,true,true] Property [ public static int $d = 1 ] 1 1 1
+p: [false,false,null,false,false] Property [ private static array $p ] Error: Typed static property R::$p must not be accessed before initialization "default" Error: Typed property R::$p must not be accessed before initialization
+none: ReflectionException: Property R::$none does not exist "default" ReflectionException: Property R::$none does not exist
+{"i":5,"n":2,"m":null,"u":null,"d":1} {"u":null,"d":1,"on":null}
+i: [true,false,null,true,true] Property [ public static int $i ] 5 5 5
+n: [true,false,null,true,true] Property [ public static ?int $n ] 2 2 2
+m: [true,false,null,true,true] Property [ public static mixed $m ] null null null
+u: [true,true,null,true,true] Property [ public static $u = NULL ] null null null
+d: [true,true,1,true,true] Property [ public static int $d = 1 ] 1 1 1
+p: [false,false,null,false,false] Property [ private static array $p ] Error: Typed static property R::$p must not be accessed before initialization "default" Error: Typed property R::$p must not be accessed before initialization
+none: ReflectionException: Property R::$none does not exist "default" ReflectionException: Property R::$none does not exist
+int(5)
+NULL
+array(7) {
+  ["o"]=>
+  NULL
+  ["on"]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["n"]=>
+  NULL
+  ["m"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["d"]=>
+  int(1)
+}
+
+a reference's life
+NULL
+int(5)
+TypeError: Cannot assign string to reference held by property L::$i of type ?int
+int(5)
+int(6)
+Error: Cannot access uninitialized non-nullable property L::$j by reference
+Error: Typed static property L::$j must not be accessed before initialization
+NULL
+array(0) {
+}
+Error: Typed static property L::$j must not be accessed before initialization
+Error: Typed static property L::$j must not be accessed before initialization
+Error: Cannot access uninitialized non-nullable property L::$j by reference
+array(1) {
+  [0]=>
+  int(1)
+}

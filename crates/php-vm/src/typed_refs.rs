@@ -962,9 +962,9 @@ impl Vm {
     /// The slot of an uninitialized typed property `name` of `o` that a
     /// reference operation handles itself (`zend_std_get_property_ptr_ptr`
     /// returns the `IS_UNDEF` slot for writes); `None` leaves the case to
-    /// the regular property path (untyped, hooked, readonly or
-    /// asymmetric-visibility properties, inaccessible ones, properties
-    /// `unset()` since, lazy objects).
+    /// the regular property path (untyped, hooked or readonly properties,
+    /// inaccessible ones or such the scope may not set, properties `unset()`
+    /// since, lazy objects).
     pub(crate) fn uninit_typed_slot(&mut self, o: &Obj, name: &ZStr) -> Option<Rc<PropInfo>> {
         let cls = object::class_of(o).clone();
         let scope = self.scope();
@@ -973,8 +973,9 @@ impl Vm {
             return None;
         };
         if pi.hooks.is_some()
-            || pi.flags & (crate::func::flags::READONLY | crate::func::flags::SET_MASK) != 0
+            || pi.flags & crate::func::flags::READONLY != 0
             || !is_checked_type(&pi)
+            || (pi.flags & crate::func::flags::SET_MASK != 0 && !self.has_set_access(&pi))
         {
             return None;
         }
@@ -1110,9 +1111,6 @@ impl Vm {
 struct StaticInfo {
     cell: Weak<RefCell<Value>>,
     prop: Rc<PropInfo>,
-    /// Whether a value was ever stored (typed static properties without a
-    /// default start out uninitialized).
-    init: Cell<bool>,
 }
 
 thread_local! {
@@ -1165,7 +1163,6 @@ pub(crate) fn note_static_prop(sp: &StaticProp) {
                 Rc::new(StaticInfo {
                     cell: Rc::downgrade(&sp.cell),
                     prop: Rc::new(static_prop_info(sp, ty)),
-                    init: Cell::new(sp.default.is_some()),
                 }),
             );
         }
@@ -1187,17 +1184,19 @@ fn static_info(cell: &Rc<RefCell<Value>>) -> Option<Rc<StaticInfo>> {
     })
 }
 
-impl StaticInfo {
-    /// Uninitialized: never assigned, no default, and still `null`.
-    fn is_uninit(&self, cell: &RefCell<Value>) -> bool {
-        !self.init.get() && cell.try_borrow().is_ok_and(|v| v.is_null())
-    }
+/// The declared property `name` of `cls` when it is typed, and neither
+/// static nor readonly nor hooked.
+fn plain_typed_prop<'a>(cls: &'a crate::class::Class, name: &ZStr) -> Option<&'a Rc<PropInfo>> {
+    use crate::func::flags;
+    cls.prop_map.get(name).filter(|pi| {
+        pi.ty.is_some() && pi.hooks.is_none() && pi.flags & (flags::STATIC | flags::READONLY) == 0
+    })
 }
 
-/// Whether `cell` is an uninitialized typed static property (`isset()` is
-/// false).
-pub(crate) fn static_cell_uninit(cell: &Rc<RefCell<Value>>) -> bool {
-    static_info(cell).is_some_and(|i| i.is_uninit(cell))
+/// Whether `cell`, the slot of a static property that has been given its
+/// default, is an uninitialized typed one's (`isset()` is false).
+pub(crate) fn static_cell_uninit(cell: &RefCell<Value>) -> bool {
+    cell.try_borrow().is_ok_and(|v| v.is_undef())
 }
 
 /// Whether arrays may be auto-vivified in a property of this type
@@ -1241,30 +1240,16 @@ impl Vm {
         self.make_throw("TypeError", &msg)
     }
 
+    /// The error of a read of the uninitialized static property `name` that
+    /// `class` declares.
     #[cold]
-    fn uninit_static_error(&mut self, prop: &PropInfo) -> Throw {
+    pub(crate) fn uninit_static_error(&mut self, class: &ZStr, name: &ZStr) -> Throw {
         let msg = format!(
             "Typed static property {}::${} must not be accessed before initialization",
-            prop.class.to_string_lossy(),
-            prop.name.to_string_lossy()
+            object::display_name(class),
+            name.to_string_lossy()
         );
         self.make_throw("Error", &msg)
-    }
-
-    /// Reading a static property (`zend_fetch_static_property_address`,
-    /// `BP_VAR_R`): uninitialized typed ones throw (`isset` mode does not).
-    pub(crate) fn typed_static_read_check(
-        &mut self,
-        cell: &Rc<RefCell<Value>>,
-        mode: crate::opcode::FetchMode,
-    ) -> VmResult<()> {
-        if mode == crate::opcode::FetchMode::Is {
-            return Ok(());
-        }
-        match static_info(cell) {
-            Some(i) if i.is_uninit(cell) => Err(self.uninit_static_error(&i.prop)),
-            _ => Ok(()),
-        }
     }
 
     /// `zend_handle_fetch_obj_flags`' `ZEND_FETCH_DIM_WRITE` for the static
@@ -1276,7 +1261,7 @@ impl Vm {
         let Some(info) = static_info(cell) else {
             return Ok(());
         };
-        let promotes = info.is_uninit(cell) || promotes_to_array(cell.try_borrow().ok().as_deref());
+        let promotes = promotes_to_array(cell.try_borrow().ok().as_deref());
         if promotes && !type_allows_array(info.prop.ty.as_ref()) {
             return Err(self.auto_init_in_prop_error(&info.prop));
         }
@@ -1300,20 +1285,17 @@ impl Vm {
         let Some(info) = static_info(cell) else {
             return Ok(None);
         };
-        let uninit = info.is_uninit(cell);
+        let uninit = static_cell_uninit(cell);
         if let Some(seg) = segs.first() {
             if matches!(wop, WOp::Unset) {
                 return Ok(None);
             }
-            if matches!(seg, RSeg::Dim(_) | RSeg::Append) {
-                let promotes = uninit || promotes_to_array(cell.try_borrow().ok().as_deref());
-                if promotes && !type_allows_array(info.prop.ty.as_ref()) {
-                    return Err(self.auto_init_in_prop_error(&info.prop));
-                }
-            } else if uninit {
-                return Err(self.uninit_static_error(&info.prop));
+            if uninit && matches!(wop, WOp::FetchRw | WOp::AssignOp(..)) {
+                return Err(self.uninit_static_error(&info.prop.class, &info.prop.name));
             }
-            info.init.set(true);
+            if matches!(seg, RSeg::Dim(_) | RSeg::Append) {
+                self.static_dim_write_check(cell)?;
+            }
             return Ok(None);
         }
         match wop {
@@ -1330,7 +1312,6 @@ impl Vm {
                     };
                     self.coerce_prop(None, &info.prop, v)?
                 };
-                info.init.set(true);
                 if let Some(r) = typed_ref {
                     return self.assign_ref(&r, v).map(Some);
                 }
@@ -1346,7 +1327,7 @@ impl Vm {
             }
             WOp::FetchRw | WOp::AssignOp(..) => {
                 if uninit {
-                    return Err(self.uninit_static_error(&info.prop));
+                    return Err(self.uninit_static_error(&info.prop.class, &info.prop.name));
                 }
                 Ok(None)
             }
@@ -1362,9 +1343,11 @@ impl Vm {
                 let Ok(mut c) = cell.try_borrow_mut() else {
                     return Ok(None);
                 };
+                if uninit {
+                    *c = Value::Null;
+                }
                 let r = c.make_ref();
                 drop(c);
-                info.init.set(true);
                 let decl = self.find_class(info.prop.class.as_bytes());
                 add_source(
                     &r,
@@ -1386,7 +1369,6 @@ impl Vm {
                         decl,
                     );
                 }
-                info.init.set(true);
                 let old = match cell.try_borrow_mut() {
                     Ok(mut c) => std::mem::replace(&mut *c, r.clone()),
                     Err(_) => return Ok(None),
@@ -1401,6 +1383,78 @@ impl Vm {
                 self.typed_static_write(cell, segs, wop)
             }
         }
+    }
+
+    /// `ZEND_FETCH_OBJ_W` of a declared typed property whose value is used
+    /// as an object next (`$o->p->x = 1`, no `ZEND_FETCH_DIM_WRITE`): its
+    /// slot as it is when it holds nothing, `null` or `false`, whatever its
+    /// type, for the next op to complain about
+    /// (`zend_std_get_property_ptr_ptr`). `None`: the general path's.
+    pub(crate) fn typed_prop_to_use_as_object(
+        &mut self,
+        o: &Obj,
+        name: &ZStr,
+    ) -> VmResult<Option<Value>> {
+        let initialized = self.initialized_for_write(o, name)?;
+        let o = initialized.as_ref().unwrap_or(o);
+        let Some((_, d, idx)) = self.typed_prop_without_array(o, name) else {
+            return Ok(None);
+        };
+        let slot = match d.slots.try_borrow_mut() {
+            Ok(mut s) => s.get_mut(idx).map(|v| Value::indirect(v)),
+            Err(_) => None,
+        };
+        Ok(slot)
+    }
+
+    /// The object to write the declared typed property `name` in when `o` is
+    /// a lazy one, which is initialized for it (a proxy's instance); `None`
+    /// when it isn't lazy, or has no such property.
+    fn initialized_for_write(&mut self, o: &Obj, name: &ZStr) -> VmResult<Option<Obj>> {
+        if object::data(o).not_lazy() || plain_typed_prop(object::class_of(o), name).is_none() {
+            return Ok(None);
+        }
+        self.lazy_object_for_write(o, name, crate::reflection::lazy::LazyOp::Ref)
+            .map(Some)
+    }
+
+    /// The declared typed property `name` of `o` that the running scope may
+    /// write to and that holds nothing, `null` or `false`
+    /// (`promotes_to_array`), with the object's data and the slot's place.
+    /// `None` for any other, and where an unset one is `__get()`'s or a
+    /// readonly one is concerned. A lazy object is initialized before
+    /// ([`Vm::initialized_for_write`]).
+    fn typed_prop_without_array<'a>(
+        &mut self,
+        o: &'a Obj,
+        name: &ZStr,
+    ) -> Option<(Rc<PropInfo>, &'a ObjectData, usize)> {
+        use crate::func::flags;
+        let cls = object::class_of(o).clone();
+        let pi = plain_typed_prop(&cls, name).cloned()?;
+        let d = object_rc(o)?;
+        let idx = pi.slot as usize;
+        let uninit = {
+            let slots = d.slots.try_borrow().ok()?;
+            let v = slots.get(idx)?;
+            if !promotes_to_array(v.as_opt()) {
+                return None;
+            }
+            v.is_undef()
+        };
+        // Access checks and `__get()`: the regular path.
+        let scope = self.scope();
+        let accessible = matches!(
+            self.lookup_prop(&cls, name, scope.as_ref()),
+            crate::props::PropLookup::Found(p) if Rc::ptr_eq(&p, &pi)
+        );
+        if !accessible
+            || (pi.flags & flags::SET_MASK != 0 && !self.has_set_access(&pi))
+            || (uninit && d.slot_unset(idx) && cls.magic.get.is_some())
+        {
+            return None;
+        }
+        Some((pi, d, idx))
     }
 
     /// `$o->p[...] = v` on a declared typed property
@@ -1426,49 +1480,17 @@ impl Vm {
         {
             return Ok(());
         }
-        let cls = object::class_of(o).clone();
-        let Some(pi) = cls.prop_map.get(name).cloned() else {
+        let initialized = self.initialized_for_write(o, name)?;
+        let o = initialized.as_ref().unwrap_or(o);
+        let Some((pi, d, idx)) = self.typed_prop_without_array(o, name) else {
             return Ok(());
         };
-        if pi.hooks.is_some() || pi.flags & crate::func::flags::STATIC != 0 || pi.ty.is_none() {
-            return Ok(());
-        }
-        let Some(d) = object_rc(o) else {
-            return Ok(());
-        };
-        let idx = pi.slot as usize;
-        let (promotes, uninit) = match d.slots.try_borrow() {
-            Ok(s) => match s.get(idx) {
-                Some(v) => (promotes_to_array(v.as_opt()), v.is_undef()),
-                None => return Ok(()),
-            },
-            Err(_) => return Ok(()),
-        };
-        if !promotes {
-            return Ok(());
-        }
-        // Access checks, `__get()` and lazy objects: the regular path.
-        let scope = self.scope();
-        let accessible = matches!(
-            self.lookup_prop(&cls, name, scope.as_ref()),
-            crate::props::PropLookup::Found(p) if Rc::ptr_eq(&p, &pi)
-        );
-        let unset_since = d.slot_unset(idx);
-        if !accessible
-            || (uninit && (unset_since && cls.magic.get.is_some()))
-            || pi.flags & (crate::func::flags::READONLY | crate::func::flags::SET_MASK) != 0
-            || !d.not_lazy()
-        {
-            return Ok(());
-        }
         if !type_allows_array(pi.ty.as_ref()) {
             return Err(self.auto_init_in_prop_error(&pi));
         }
-        if uninit {
-            if let Ok(mut s) = d.slots.try_borrow_mut() {
-                if let Some(slot) = s.get_mut(idx).filter(|v| v.is_undef()) {
-                    slot.set(Value::Null);
-                }
+        if let Ok(mut s) = d.slots.try_borrow_mut() {
+            if let Some(slot) = s.get_mut(idx).filter(|v| v.is_undef()) {
+                slot.set(Value::Null);
             }
         }
         Ok(())

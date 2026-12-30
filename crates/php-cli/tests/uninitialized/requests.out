@@ -1,0 +1,189 @@
+request 1
+0: Typed static property P::$i must not be accessed before initialization
+1: Typed static property P::$n must not be accessed before initialization
+2: Typed static property P::$m must not be accessed before initialization
+3: null
+4: [1]
+5: 9
+6: false
+7: Typed static property P::$t must not be accessed before initialization
+8: Typed static property Q::$t must not be accessed before initialization
+9: Typed static property P::$i must not be accessed before initialization
+10: Typed static property Q::$n must not be accessed before initialization
+11: Typed static property P::$i must not be accessed before initialization
+12: {"u":null,"d":[1],"k":9}
+0: 10
+1: null
+2: null
+3: 1
+4: [1,2]
+5: 9
+6: true
+7: 1
+8: Typed static property Q::$t must not be accessed before initialization
+9: 10
+10: Typed static property Q::$n must not be accessed before initialization
+11: 11
+12: {"i":11,"m":null,"u":1,"d":[1,2],"k":9,"o":{"self":null}}
+request 2
+0: Typed static property P::$i must not be accessed before initialization
+1: Typed static property P::$n must not be accessed before initialization
+2: Typed static property P::$m must not be accessed before initialization
+3: null
+4: [1]
+5: 9
+6: false
+7: Typed static property P::$t must not be accessed before initialization
+8: Typed static property Q::$t must not be accessed before initialization
+9: Typed static property P::$i must not be accessed before initialization
+10: Typed static property Q::$n must not be accessed before initialization
+11: Typed static property P::$i must not be accessed before initialization
+12: {"u":null,"d":[1],"k":9}
+0: 1
+1: "kept?"
+2: [1]
+3: null
+4: [1]
+5: 10
+6: false
+7: Typed static property P::$t must not be accessed before initialization
+8: 5
+9: 1
+10: "q"
+11: 2
+12: {"n":"q","t":5,"i":2,"m":[1],"u":null,"d":[1],"k":10}
+request 3
+0: Typed static property P::$i must not be accessed before initialization
+1: Typed static property P::$n must not be accessed before initialization
+2: Typed static property P::$m must not be accessed before initialization
+3: null
+4: [1]
+5: 9
+6: false
+7: Typed static property P::$t must not be accessed before initialization
+8: Typed static property Q::$t must not be accessed before initialization
+9: Typed static property P::$i must not be accessed before initialization
+10: Typed static property Q::$n must not be accessed before initialization
+11: Typed static property P::$i must not be accessed before initialization
+12: {"u":null,"d":[1],"k":9}
+0: 1
+1: Typed static property P::$n must not be accessed before initialization
+2: 
+3: null
+4: [1]
+5: 9
+6: true
+7: Typed static property P::$t must not be accessed before initialization
+8: Typed static property Q::$t must not be accessed before initialization
+9: 1
+10: Typed static property Q::$n must not be accessed before initialization
+11: 2
+12: 
+request 4
+0: Typed static property P::$i must not be accessed before initialization
+1: Typed static property P::$n must not be accessed before initialization
+2: Typed static property P::$m must not be accessed before initialization
+3: null
+4: [1]
+5: 9
+6: false
+7: Typed static property P::$t must not be accessed before initialization
+8: Typed static property Q::$t must not be accessed before initialization
+9: Typed static property P::$i must not be accessed before initialization
+10: Typed static property Q::$n must not be accessed before initialization
+11: Typed static property P::$i must not be accessed before initialization
+12: {"u":null,"d":[1],"k":9}
+0: Typed static property P::$i must not be accessed before initialization
+1: Typed static property P::$n must not be accessed before initialization
+2: Typed static property P::$m must not be accessed before initialization
+3: null
+4: [1]
+5: 9
+6: false
+7: Typed static property P::$t must not be accessed before initialization
+8: Typed static property Q::$t must not be accessed before initialization
+9: Typed static property P::$i must not be accessed before initialization
+10: Typed static property Q::$n must not be accessed before initialization
+11: Typed static property P::$i must not be accessed before initialization
+12: {"u":null,"d":[1],"k":9}
+request 5
+0: Typed static property P::$i must not be accessed before initialization
+1: Typed static property P::$n must not be accessed before initialization
+2: Typed static property P::$m must not be accessed before initialization
+3: null
+4: [1]
+5: 9
+6: false
+7: Typed static property P::$t must not be accessed before initialization
+8: Typed static property Q::$t must not be accessed before initialization
+9: Typed static property P::$i must not be accessed before initialization
+10: Typed static property Q::$n must not be accessed before initialization
+11: Typed static property P::$i must not be accessed before initialization
+12: {"u":null,"d":[1],"k":9}
+0: 10
+1: null
+2: null
+3: 1
+4: [1,2]
+5: 9
+6: true
+7: 1
+8: Typed static property Q::$t must not be accessed before initialization
+9: 10
+10: Typed static property Q::$n must not be accessed before initialization
+11: 11
+12: {"i":11,"m":null,"u":1,"d":[1,2],"k":9,"o":{"self":null}}
+request 6
+0: Typed static property P::$i must not be accessed before initialization
+1: Typed static property P::$n must not be accessed before initialization
+2: Typed static property P::$m must not be accessed before initialization
+3: null
+4: [1]
+5: 9
+6: false
+7: Typed static property P::$t must not be accessed before initialization
+8: Typed static property Q::$t must not be accessed before initialization
+9: Typed static property P::$i must not be accessed before initialization
+10: Typed static property Q::$n must not be accessed before initialization
+11: Typed static property P::$i must not be accessed before initialization
+12: {"u":null,"d":[1],"k":9}
+0: 1
+1: "kept?"
+2: [1]
+3: null
+4: [1]
+5: 10
+6: false
+7: Typed static property P::$t must not be accessed before initialization
+8: 5
+9: 1
+10: "q"
+11: 2
+12: {"n":"q","t":5,"i":2,"m":[1],"u":null,"d":[1],"k":10}
+request 7
+0: Typed static property P::$i must not be accessed before initialization
+1: Typed static property P::$n must not be accessed before initialization
+2: Typed static property P::$m must not be accessed before initialization
+3: null
+4: [1]
+5: 9
+6: false
+7: Typed static property P::$t must not be accessed before initialization
+8: Typed static property Q::$t must not be accessed before initialization
+9: Typed static property P::$i must not be accessed before initialization
+10: Typed static property Q::$n must not be accessed before initialization
+11: Typed static property P::$i must not be accessed before initialization
+12: {"u":null,"d":[1],"k":9}
+0: 1
+1: Typed static property P::$n must not be accessed before initialization
+2: 
+3: null
+4: [1]
+5: 9
+6: true
+7: Typed static property P::$t must not be accessed before initialization
+8: Typed static property Q::$t must not be accessed before initialization
+9: 1
+10: Typed static property Q::$n must not be accessed before initialization
+11: 2
+12: 
