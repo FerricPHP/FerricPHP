@@ -12,9 +12,10 @@
 use super::reg;
 use super::util::{b, i, s};
 use crate::func::Args;
-use crate::vm::{Vm, VmResult};
+use crate::vm::{Throw, Vm, VmResult};
 use php_runtime::Owned;
 use php_runtime::{Value, ZArray, ZStr};
+use php_support::output::OutputHost as _;
 use std::cell::RefCell;
 
 const E_WARNING: i64 = 2;
@@ -32,6 +33,8 @@ struct HeaderState {
     output_start: Option<(ZStr, u32)>,
     /// `sapi_send_headers()` is running the callback.
     sending: bool,
+    /// The callback is running.
+    calling: bool,
 }
 
 thread_local! {
@@ -54,6 +57,11 @@ pub fn output_start() -> Option<(ZStr, u32)> {
     with(|s| s.output_start.clone())
 }
 
+/// Whether the callback of the headers is running.
+pub(crate) fn callback_runs() -> bool {
+    with(|s| s.calling)
+}
+
 /// `php_output_deactivate()` forgets where output started.
 pub(crate) fn forget_output_start() {
     with(|s| s.output_start = None);
@@ -63,13 +71,21 @@ pub(crate) fn forget_output_start() {
 /// the output layer before output reaches the SAPI. Records where output
 /// started and runs the `header_register_callback()` callback once.
 /// Returns whether output is allowed (always, under the CLI).
+///
+/// A bailout of the callback leaves `sapi_send_headers()` before it sends
+/// anything: the next output, or the end of the request, sends them.
 pub fn send_headers(vm: &mut Vm) -> bool {
-    if vm.headers_sent || with(|s| s.sending) {
+    if vm.headers_sent {
         return true;
     }
     if vm.is_executing() && with(|s| s.output_start.is_none()) {
         let loc = vm.current_location();
         with(|s| s.output_start = Some(loc));
+    }
+    if with(|s| s.sending) {
+        // Output of the callback sends them from inside it.
+        vm.headers_sent = true;
+        return true;
     }
     if let Some(hook) = vm.send_headers_hook {
         // A non-CLI SAPI's `php_header()`: its header list, its
@@ -79,7 +95,7 @@ pub fn send_headers(vm: &mut Vm) -> bool {
         // and sends the headers from inside the callable, and a refusal
         // then disables that output too.
         let allowed = hook(vm);
-        vm.headers_sent = true;
+        vm.headers_sent |= !vm.has_pending_fatal();
         return allowed;
     }
     if vm.send_default_content_type {
@@ -88,17 +104,48 @@ pub fn send_headers(vm: &mut Vm) -> bool {
     // The callback is cleared before it runs (it may produce output).
     if let Some(cb) = with(|s| s.callback.take()) {
         with(|s| s.sending = true);
-        let r = vm.call_value(&cb, Vec::new());
-        let r = vm.run_destructors_after(r);
+        let ran = vm.run_header_callback(&cb);
         with(|s| s.sending = false);
-        if let Err(t) = r {
-            if vm.pending_throw.is_none() {
-                vm.pending_throw = Some(t);
-            }
+        if !ran {
+            return true;
         }
     }
     vm.headers_sent = true;
     true
+}
+
+impl Vm {
+    /// Calls the callable of `header_register_callback()`
+    /// (`sapi_send_headers()`). What it throws is the running code's, left
+    /// in [`Vm::pending_throw`]; with no frame to throw into, at the end of
+    /// the request, an exception is reported at once and is a bailout, as a
+    /// fatal error is. Returns whether the headers are to be sent: not
+    /// after a bailout.
+    pub fn run_header_callback(&mut self, cb: &Value) -> bool {
+        with(|s| s.calling = true);
+        let r = self.call_value(cb, Vec::new());
+        let r = self.run_destructors_after(r);
+        with(|s| s.calling = false);
+        let thrown = match r {
+            Ok(_) => return true,
+            Err(Throw::Exception(e)) if !self.is_executing() => match self.uncaught_exception(e) {
+                Ok(()) => return true,
+                Err(t) => t,
+            },
+            Err(t) => t,
+        };
+        self.pending_throw.get_or_insert(thrown);
+        !self.has_pending_fatal()
+    }
+
+    /// Reports the exception, if any, that the output of a call that is
+    /// over left pending: there is no code any more to throw it into. A
+    /// bailout has done its work.
+    pub(crate) fn report_pending_throw(&mut self) {
+        if let Some(Throw::Exception(e)) = self.pending_throw.take() {
+            let _ = self.uncaught_exception(e);
+        }
+    }
 }
 
 /// The `send_default_content_type` step of `sapi_send_headers()` under the

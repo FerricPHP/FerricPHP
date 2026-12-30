@@ -1143,3 +1143,33 @@ fn the_streams_left_open_are_closed_in_every_request() {
         std::fs::write(fpm.dir.join("notes"), "").unwrap();
     }
 }
+
+/// A fatal error in the header callback, before any header is out, makes
+/// the answer a 500 without the output that sent them; what a shutdown
+/// function adds then is part of it.
+#[test]
+fn a_fatal_error_of_the_header_callback_answers_500() {
+    let fpm = Fpm::start("headfatal", &LATE_INI);
+    let main = fpm.write(
+        "main.php",
+        r#"<?php ini_set('display_errors', '0');
+        header_register_callback(function () { trigger_error('fatal', E_USER_ERROR); });
+        if ($_SERVER['QUERY_STRING'] === 'late') register_shutdown_function(function () { header('X-Late: 1'); echo 'late'; });
+        if ($_SERVER['QUERY_STRING'] === 'buffer') ob_start();
+        echo 'body';"#,
+    );
+    for (q, header, body) in [
+        ("", false, ""),
+        ("late", true, "late"),
+        ("buffer", false, ""),
+    ] {
+        let mut s = fpm.connect();
+        s.write_all(&request(1, false, &main, &[("QUERY_STRING", q)], b""))
+            .unwrap();
+        let (head, got) = answer(&mut s, 1);
+        assert!(head.contains("Status: 500 "), "{q}: {head}");
+        assert_eq!(head.contains("X-Late: 1"), header, "{q}: {head}");
+        assert_eq!(head.matches("Content-type").count(), 1, "{q}: {head}");
+        assert_eq!(got, body, "{q}");
+    }
+}

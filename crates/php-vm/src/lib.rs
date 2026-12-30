@@ -662,6 +662,8 @@ impl Vm {
         self.zend_observer_fcall_end_all(r.as_ref().err());
         self.observer_unwind(0, r.as_ref().err());
         self.frames.clear();
+        // What the output of the script's last call left to be raised.
+        self.report_pending_throw();
         // A shutdown function may raise its own OOM.
         Vm::clear_pending_oom();
         // The destructors the main script's end queued (C runs them at the
@@ -741,14 +743,16 @@ impl Vm {
         // (`output_handler=ob_gzhandler`) still has its module's request
         // state when it is flushed.
         php_support::output::end_all(self);
+        // (One of a handler that is still marked running is for the next
+        // `end_all()` to see.)
+        if self.output.status() & php_support::output::status::LOCKED == 0 {
+            self.report_pending_throw();
+        }
         self.run_shutdown_hooks();
         // Headers go out (and header_register_callback runs) even when the
-        // script produced no output, with its streams still open. The
-        // callback has no frame to throw into.
+        // script produced no output, with its streams still open.
         crate::builtins::headers::send_headers(self);
-        if let Some(Throw::Exception(e)) = self.pending_throw.take() {
-            let _ = self.uncaught_exception(e);
-        }
+        self.report_pending_throw();
         php_support::output::deactivate(self);
         crate::builtins::headers::forget_output_start();
         self.survive_bailout();

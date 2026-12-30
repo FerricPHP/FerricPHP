@@ -521,13 +521,17 @@ fn php_header(vm: &mut Vm) -> bool {
     };
     if !ctx.headers_sent() {
         ctx.refresh_facts(vm);
-        call_header_callback(vm, &ctx);
-        ctx.send_headers();
+        if call_header_callback(vm, &ctx) {
+            ctx.send_headers();
+        }
     }
     !vm.request_info.headers_only
 }
 
-fn call_header_callback(vm: &mut Vm, ctx: &RequestCtx) {
+/// Runs the `header_register_callback()` callable, once. Returns whether
+/// the headers are to be sent now: a bailout of it leaves them to the next
+/// output or to the end of the request, with the status of the fatal error.
+fn call_header_callback(vm: &mut Vm, ctx: &RequestCtx) -> bool {
     // `sapi_send_headers()` adds the default Content-Type before it runs
     // the callable.
     {
@@ -538,19 +542,13 @@ fn call_header_callback(vm: &mut Vm, ctx: &RequestCtx) {
     // after the headers went out) may not outlive the request.
     let cb = ctx.header_callback.borrow_mut().take();
     if ctx.headers_sent() {
-        return;
+        return true;
     }
-    if let Some(cb) = cb {
-        // `sapi_run_header_callback()`: an exception the callable throws
-        // is the running code's (it surfaces after the output that sent
-        // the headers, uncaught: a fatal error).
-        let r = vm.call_value(&cb, Vec::new());
-        if let Err(t) = vm.run_destructors_after(r) {
-            if vm.pending_throw.is_none() {
-                vm.pending_throw = Some(t);
-            }
-        }
+    let ran = cb.is_none_or(|cb| vm.run_header_callback(&cb));
+    if !ran {
+        apply_fatal_status(vm, ctx);
     }
+    ran
 }
 
 // ---------------------------------------------------------------------
@@ -809,8 +807,9 @@ fn flush(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Null);
     }
     if let Some(ctx) = ctx {
-        call_header_callback(vm, &ctx);
-        ctx.send_headers();
+        if call_header_callback(vm, &ctx) {
+            ctx.send_headers();
+        }
         if let Some(fcgi) = &ctx.fcgi {
             if !fcgi.flush() {
                 php_vm::connection::handle_aborted_connection(vm)?;

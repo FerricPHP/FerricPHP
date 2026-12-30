@@ -550,7 +550,9 @@ pub fn php_header(vm: &mut Vm) -> bool {
     };
     if !ctx.headers_sent() {
         ctx.add_default_content_type();
-        crate::handler::execute_header_callback(vm);
+        if !crate::handler::execute_header_callback(vm) {
+            return !ctx.headers_only();
+        }
         ctx.send_headers();
     }
     vm.headers_sent = true;

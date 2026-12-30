@@ -874,10 +874,11 @@ impl Vm {
             let r = self.error_at(crate::errors::level::ERROR, &over.to_string(), &file, line);
             self.reporting_oom = false;
             self.trampoline_entry = None;
-            if locked && self.is_executing() {
+            if (locked || crate::builtins::headers::callback_runs()) && self.is_executing() {
                 // Unwind out of the active output handler (like `zend_handle_delayed_oom`
                 // throwing `UnwindExit`) so `handler_op` finishes, clears `running`, and
                 // forwards the buffered output + Fatal error to the SAPI (GH-25304).
+                // Out of the headers' callback, too: the output that sent them follows.
                 return Err(Throw::Exit);
             }
             r?;
