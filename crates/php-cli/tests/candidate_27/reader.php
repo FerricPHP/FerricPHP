@@ -44,7 +44,7 @@ class R extends XMLReader { public $mine = 1; public function __destruct() { ech
 $r = new R; var_dump($r->name, $r->nodeType, $r->mine, isset($r->name), isset($r->value), empty($r->depth), $r->nothing ?? 'default');
 try { $r->name = 'x'; } catch (Error $e) { echo get_class($e), ' ', $e->getMessage(), "\n"; }
 try { var_dump($r->read()); } catch (Error $e) { echo get_class($e), ' ', $e->getMessage(), "\n"; }
-$r->XML('<a longer_than_seven="value of some length">text of some length</a>'); $r->read();
+$r->XML('<element_name longer_than_seven="value of some length">text of some length</element_name>'); $r->read();
 $n = 'name'; $s = $r->$n; $t = $r->name; debug_zval_dump($s, $r->localName, $r->getAttribute('longer_than_seven')); $r->read(); debug_zval_dump($r->value, $r->name); $v = $r->value; $r->read(); var_dump($v, $r->nodeType === XMLReader::END_ELEMENT);
 foreach (['getAttribute', 'getAttributeNo', 'moveToAttribute', 'moveToAttributeNo', 'lookupNamespace'] as $m) foreach (['', 1, null, []] as $w) { try { echo $m, ' ', json_encode($w), ' '; var_dump(@$r->$m($w)); } catch (Error $e) { echo get_class($e), ' ', $e->getMessage(), "\n"; } }
 $r = null; echo "gone\n";

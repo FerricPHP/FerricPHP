@@ -2054,6 +2054,33 @@ unsafe fn pi_parse_comment(ctxt: *mut _xmlParserCtxt) {
         }
         pi_skip(ctxt, 2);
 
+        let input = pi_input(ctxt);
+        let body = (*input).cur;
+        let left = usize::try_from((*input).end.offset_from(body)).unwrap_or(0);
+        let comment = crate::libxml2::xml::parser::comment::scan_comment(
+            std::slice::from_raw_parts(body, left),
+            false,
+        );
+        use crate::libxml2::xml::parser::comment::BodyEnd;
+        if let BodyEnd::Closed(end) | BodyEnd::Stopped(end) = comment.end {
+            let upto = |at: usize| {
+                while (*input).cur < body.add(at) {
+                    let (_, l) = pi_current_char_recover(ctxt);
+                    pi_nextl(ctxt, l);
+                }
+            };
+            for e in &comment.errors {
+                upto(e.at);
+                pi_fatal_err_msg(ctxt, e.code, &e.msg);
+            }
+            upto(end);
+            if matches!(comment.end, BodyEnd::Closed(_)) {
+                pi_sax_comment(ctxt, &comment.text);
+            }
+            return;
+        }
+        // Bytes that are not UTF-8: `xmlParseCommentComplex` alone, which
+        // reads on in Latin-1.
         let mut buf: Vec<u8> = Vec::new();
         let (mut q, ql) = pi_current_char_recover(ctxt);
         if q == 0 {

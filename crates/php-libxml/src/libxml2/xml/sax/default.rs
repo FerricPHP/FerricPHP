@@ -1894,6 +1894,30 @@ pub(crate) mod default_sax_handler {
     // Comment and PI handlers
     // ═══════════════════════════════════════════════════════════════════════
 
+    /// The node a comment or processing instruction goes under (SAX2.c
+    /// `xmlSAX2AppendChild`): the DTD subset being read, else the current
+    /// element, else the document. NULL when there is none.
+    ///
+    /// # SAFETY
+    ///
+    /// - `c`'s document and node stack must be valid or NULL.
+    unsafe fn misc_parent(c: &_xmlParserCtxt) -> *mut _xmlNode {
+        unsafe {
+            if c.inSubset != 0 {
+                return match c.myDoc.as_ref() {
+                    None => core::ptr::null_mut(),
+                    Some(doc) if c.inSubset == 1 => doc.intSubset.cast(),
+                    Some(doc) => doc.extSubset.cast(),
+                };
+            }
+            if c.nodeNr > 0 && !c.nodeTab.is_null() {
+                *c.nodeTab.add((c.nodeNr - 1) as usize)
+            } else {
+                c.myDoc.cast()
+            }
+        }
+    }
+
     /// Default `comment` handler.
     ///
     /// Creates a comment node and adds it to the current element or document.
@@ -1912,13 +1936,7 @@ pub(crate) mod default_sax_handler {
         unsafe {
             let c = &*ctxt;
 
-            let parent = if c.nodeNr > 0 && !c.nodeTab.is_null() {
-                let idx = (c.nodeNr - 1) as usize;
-                *c.nodeTab.add(idx)
-            } else {
-                c.myDoc as *mut _xmlNode
-            };
-
+            let parent = misc_parent(c);
             if parent.is_null() {
                 return;
             }
@@ -1953,13 +1971,7 @@ pub(crate) mod default_sax_handler {
         unsafe {
             let c = &*ctxt;
 
-            let parent = if c.nodeNr > 0 && !c.nodeTab.is_null() {
-                let idx = (c.nodeNr - 1) as usize;
-                *c.nodeTab.add(idx)
-            } else {
-                c.myDoc as *mut _xmlNode
-            };
-
+            let parent = misc_parent(c);
             if parent.is_null() {
                 return;
             }

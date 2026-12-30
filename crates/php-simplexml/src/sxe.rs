@@ -1041,6 +1041,13 @@ impl Sxe {
         Ok(PropertyPtr::Value(v))
     }
 
+    /// Has `place`, a reference to what [`Self::property_ptr`] found, stand
+    /// for it in `sxe->tmp`: an operator's result goes there.
+    pub fn keep_place(this: &SxeRef, place: Value) {
+        let old = this.state.borrow_mut().tmp.replace(place);
+        drop(old);
+    }
+
     /// `has_property`.
     pub fn has_property(
         this: &SxeRef,

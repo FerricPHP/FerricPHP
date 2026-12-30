@@ -2661,12 +2661,21 @@ impl Vm {
                             // `zend_assign_op_overloaded_property` and the
                             // `get_property_ptr_ptr` path alike: read, operate,
                             // write back through the property handlers.
+                            // A native class that answers with a reference has
+                            // a place for the result (`get_property_ptr_ptr`
+                            // returning a zval of its own).
+                            let mut place = None;
                             let (cur, native) = match self.native_read_property(
                                 &obj,
                                 name,
                                 crate::ext::PropCtx::ReadWrite,
                             )? {
-                                Some(v) => (v.deref(), true),
+                                Some(v) => {
+                                    if let Kind::Reference(r) = v.kind() {
+                                        place = Some(r.clone());
+                                    }
+                                    (v.deref(), true)
+                                }
                                 None => (
                                     self.fetch_property_rw(&obj, name, RwThrow::Op(op, &rhs))?,
                                     false,
@@ -2684,6 +2693,9 @@ impl Vm {
                                 }
                             };
                             cur.release();
+                            if let Some(r) = place {
+                                return self.assign_ref(&r, nv);
+                            }
                             // `zend_binary_assign_op_typed_ref`: checked as
                             // the reference's value, not the property's.
                             if !native {

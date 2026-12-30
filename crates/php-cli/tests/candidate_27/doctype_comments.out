@@ -1,0 +1,296 @@
+== 0
+bool(false)
+  err 80 l3 c10 Double hyphen within comment: <!--a
+bool(false)
+  err 80 l3 c10 Double hyphen within comment: <!--a
+bool(false)
+  err 80 l3 c10 Double hyphen within comment: <!--a
+  err 80 l3 c10 Double hyphen within comment: <!--a
+XML fragment is not well-formed
+  err 80 l3 c10 Double hyphen within comment: <!--a
+  err 80 l3 c10 Double hyphen within comment: <!--a
+sax nall  80 3/30/80
+DEF[<!--c-->]@1/22/21
+PI[p|d]@1/29/28
+DEF[<!--e
+f-->]@3/5/55
+sax n7  80 3/30/80
+DEF[<!--c-->]@1/22/21
+PI[p|d]@1/29/28
+DEF[<!--e
+f-->]@3/5/55
+sax n1  80 3/30/80
+DEF[<!--c-->]@1/22/21
+PI[p|d]@1/29/28
+DEF[<!--e
+f-->]@3/5/55
+== 1
+bool(true)
+  err 80 l3 c10 Double hyphen within comment: <!--a
+  err 80 l3 c10 Double hyphen within comment: <!--a
+  err 80 l3 c10 Double hyphen within comment: <!--a
+<?xml version="1.0"?>
+<!DOCTYPE a>
+<a/>
+int: string(8) "<!--c-->"
+clone: <?xml version="1.0"?>
+<!DOCTYPE a>
+<a/>
+bool(true)
+bool(true)
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE a>
+<a/>
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE a>
+<a/>
+10:a:
+<!DOCTYPE a>
+1:a:
+sax nall 1 0 1/28/27
+DEF[<!--c-->]@1/22/21
+<A></A>
+sax n7 1 0 1/28/27
+DEF[<!--c-->]@1/22/21
+<A></A>
+sax n1 1 0 1/28/27
+DEF[<!--c-->]@1/22/21
+<A></A>
+== 2
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!--c--><?p d?><!ENTITY e "x">
+<!--e
+f--><?q?><!---->]>
+<a>&e;</a>
+int: string(53) "<!--c--><?p d?><!ENTITY e "x">
+<!--e
+f--><?q?><!---->"
+clone: <?xml version="1.0"?>
+<!DOCTYPE a [
+<!--c--><!ENTITY e "x">
+<!--e
+f--><!---->]>
+<a>&e;</a>
+bool(true)
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!--c--><?p d?><!ENTITY e "x">
+<!--e
+f--><?q?><!---->]>
+<a>&e;</a>
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE a [
+<!--c--><?p d?><!ENTITY e "x">
+<!--e
+f--><?q?><!---->]>
+<a>&e;</a>
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE a [
+<!--c--><!ENTITY e "x">
+<!--e
+f--><!---->]>
+<a>&e;</a>
+10:a:
+<!DOCTYPE a [
+<!--c--><!ENTITY e "x">
+<!--e
+f--><!---->]>
+1:a:
+5:e:
+15:a:
+sax nall 1 0 2/29/77
+DEF[<!--c-->]@1/22/21
+PI[p|d]@1/29/28
+DEF[<!--e
+f-->]@2/5/53
+PI[q|]@2/10/58
+DEF[<!---->]@2/17/65
+<A>DEF[&e;]@2/25/73
+</A>
+sax n7 1 0 2/29/77
+DEF[<!--c-->]@1/22/21
+PI[p|d]@1/29/28
+DEF[<!--e
+f-->]@2/5/53
+PI[q|]@2/10/58
+DEF[<!---->]@2/17/65
+<A>DEF[&e;]@2/25/73
+</A>
+sax n1 1 0 2/29/77
+DEF[<!--c-->]@1/22/21
+PI[p|d]@1/29/28
+DEF[<!--e
+f-->]@2/5/53
+PI[q|]@2/10/58
+DEF[<!---->]@2/17/65
+<A>DEF[&e;]@2/25/73
+</A>
+== 3
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!ENTITY % pe "<!--in pe--><?r s?><!ELEMENT b ANY>">
+<!--in pe--><?r s?><!ELEMENT b ANY>
+<!--after-->]>
+<a/>
+int: string(101) "<!ENTITY % pe "<!--in pe--><?r s?><!ELEMENT b ANY>">
+<!--in pe--><?r s?><!ELEMENT b ANY>
+<!--after-->"
+clone: <?xml version="1.0"?>
+<!DOCTYPE a [
+<!ENTITY % pe "<!--in pe--><?r s?><!ELEMENT b ANY>">
+<!--in pe--><!ELEMENT b ANY>
+<!--after-->]>
+<a/>
+bool(true)
+bool(true)
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE a [
+<!ENTITY % pe "<!--in pe--><?r s?><!ELEMENT b ANY>">
+<!--in pe--><?r s?><!ELEMENT b ANY>
+<!--after-->]>
+<a/>
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE a [
+<!ENTITY % pe "<!--in pe--><?r s?><!ELEMENT b ANY>">
+<!--in pe--><!ELEMENT b ANY>
+<!--after-->]>
+<a/>
+10:a:
+<!DOCTYPE a [
+<!ENTITY % pe "<!--in pe--><?r s?><!ELEMENT b ANY>">
+<!--in pe--><!ELEMENT b ANY>
+<!--after-->]>
+1:a:
+sax nall  26 1/86/85
+sax n7  26 1/86/85
+sax n1  26 1/86/85
+== 4
+bool(false)
+  err 26 l1 c71 PEReference: %pe; not found
+  err 26 l1 c71 PEReference: %pe; not found
+  err 26 l1 c71 PEReference: %pe; not found
+  err 80 l2 c6 Double hyphen within comment: <!--x
+bool(false)
+  err 80 l2 c6 Double hyphen within comment: <!--x
+bool(false)
+  err 80 l2 c6 Double hyphen within comment: <!--x
+  err 80 l2 c6 Double hyphen within comment: <!--x
+XML fragment is not well-formed
+  err 80 l2 c6 Double hyphen within comment: <!--x
+  err 80 l2 c6 Double hyphen within comment: <!--x
+sax nall  80 3/3/28
+sax n7  80 3/3/28
+sax n1  80 3/3/28
+== 5
+bool(false)
+  err 80 l2 c6 Double hyphen within comment: <!--x
+  err 80 l2 c6 Double hyphen within comment: <!--x
+  err 80 l2 c6 Double hyphen within comment: <!--x
+  err 80 l2 c6 Double hyphen within comment: <!--x
+  err 45 l3 c7 Comment not terminated
+  err 1 l3 c7 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l3 c7 DOCTYPE improperly terminated
+  err 4 l3 c7 Start tag expected, '<' not found
+bool(false)
+  err 80 l2 c6 Double hyphen within comment: <!--x
+  err 45 l3 c7 Comment not terminated
+  err 1 l3 c7 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l3 c7 DOCTYPE improperly terminated
+  err 4 l3 c7 Start tag expected, '<' not found
+bool(false)
+  err 80 l2 c6 Double hyphen within comment: <!--x
+  err 45 l3 c7 Comment not terminated
+  err 1 l3 c7 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l3 c7 DOCTYPE improperly terminated
+  err 4 l3 c7 Start tag expected, '<' not found
+  err 80 l2 c6 Double hyphen within comment: <!--x
+  err 45 l3 c7 Comment not terminated
+  err 1 l3 c7 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l3 c7 DOCTYPE improperly terminated
+  err 4 l3 c7 Start tag expected, '<' not found
+XML fragment is not well-formed
+  err 80 l2 c6 Double hyphen within comment: <!--x
+  err 45 l3 c7 Comment not terminated
+  err 1 l3 c7 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l3 c7 DOCTYPE improperly terminated
+  err 4 l3 c7 Start tag expected, '<' not found
+  err 80 l2 c6 Double hyphen within comment: <!--x
+  err 45 l3 c7 Comment not terminated
+  err 1 l3 c7 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l3 c7 DOCTYPE improperly terminated
+sax nall  61 3/7/30
+sax n7  61 3/5/28
+sax n1  61 3/3/26
+== 6
+bool(false)
+  err 80 l2 c6 Double hyphen within comment: <!--x
+  err 45 l3 c7 Comment not terminated
+  err 1 l3 c7 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l3 c7 DOCTYPE improperly terminated
+  err 80 l2 c6 Double hyphen within comment: <!--x
+  err 45 l3 c5 Comment not terminated
+  err 1 l3 c5 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l3 c5 DOCTYPE improperly terminated
+  err 80 l2 c6 Double hyphen within comment: <!--x
+  err 45 l3 c3 Comment not terminated
+  err 1 l3 c3 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l3 c3 DOCTYPE improperly terminated
+  err 64 l2 c6 XML declaration allowed only at the start of the document
+bool(false)
+  err 64 l2 c6 XML declaration allowed only at the start of the document
+bool(false)
+  err 64 l2 c6 XML declaration allowed only at the start of the document
+  err 64 l2 c6 XML declaration allowed only at the start of the document
+XML fragment is not well-formed
+  err 64 l2 c6 XML declaration allowed only at the start of the document
+  err 64 l2 c6 XML declaration allowed only at the start of the document
+sax nall  64 3/3/38
+sax n7  64 3/3/38
+sax n1  64 3/3/38
+== 7
+bool(false)
+  err 64 l2 c6 XML declaration allowed only at the start of the document
+  err 64 l2 c6 XML declaration allowed only at the start of the document
+  err 64 l2 c6 XML declaration allowed only at the start of the document
+  err 205 l2 c6 colons are forbidden from PI names 'b:c'
+  err 9 l2 c15 xmlParseComment: invalid xmlChar value 233
+  err 1 l2 c15 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l2 c15 DOCTYPE improperly terminated
+  err 4 l2 c15 Start tag expected, '<' not found
+bool(false)
+  err 205 l2 c6 colons are forbidden from PI names 'b:c'
+  err 9 l2 c15 xmlParseComment: invalid xmlChar value 233
+  err 1 l2 c15 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l2 c15 DOCTYPE improperly terminated
+  err 4 l2 c15 Start tag expected, '<' not found
+bool(false)
+  err 205 l2 c6 colons are forbidden from PI names 'b:c'
+  err 9 l2 c15 xmlParseComment: invalid xmlChar value 233
+  err 1 l2 c15 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l2 c15 DOCTYPE improperly terminated
+  err 4 l2 c15 Start tag expected, '<' not found
+  err 205 l2 c6 colons are forbidden from PI names 'b:c'
+  err 9 l2 c15 xmlParseComment: invalid xmlChar value 233
+  err 1 l2 c15 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l2 c15 DOCTYPE improperly terminated
+  err 4 l2 c15 Start tag expected, '<' not found
+XML fragment is not well-formed
+  err 205 l2 c6 colons are forbidden from PI names 'b:c'
+  err 9 l2 c15 xmlParseComment: invalid xmlChar value 233
+  err 1 l2 c15 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l2 c15 DOCTYPE improperly terminated
+  err 4 l2 c15 Start tag expected, '<' not found
+  err 205 l2 c6 colons are forbidden from PI names 'b:c'
+  err 9 l2 c15 xmlParseComment: invalid xmlChar value 233
+  err 1 l2 c15 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l2 c15 DOCTYPE improperly terminated
+sax nall  61 2/15/29
+PI[b:c|d]@2/10/23
+sax n7  61 2/15/29
+PI[b:c|d]@2/10/23
+sax n1  61 2/15/29
+PI[b:c|d]@2/10/23

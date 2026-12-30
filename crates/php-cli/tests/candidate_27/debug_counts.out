@@ -1,0 +1,288 @@
+
+Deprecated: Creation of dynamic property G::$dd is deprecated in %DIR%/debug_counts.php on line 7
+== 0
+object(SplFixedArray)#1 (2) refcount(5){
+  [0]=>
+  string(25) "abcdefabcdefabcdefabcdef0" refcount(15)
+  [1]=>
+  array(1) packed refcount(2){
+    [0]=>
+    string(25) "abcdefabcdefabcdefabcdef0" refcount(15)
+  }
+}
+== 1
+object(F)#2 (2) refcount(5){
+  [0]=>
+  string(25) "abcdefabcdefabcdefabcdef0" refcount(16)
+  ["k"]=>
+  string(25) "abcdefabcdefabcdefabcdef0" refcount(16)
+}
+== 2
+object(ArrayObject)#3 (1) refcount(3){
+  ["storage":"ArrayObject":private]=>
+  array(2) packed refcount(2){
+    [0]=>
+    string(25) "abcdefabcdefabcdefabcdef0" refcount(14)
+    [1]=>
+    string(25) "abcdefabcdefabcdefabcdef0" refcount(1)
+  }
+}
+== 3
+object(G)#4 (3) refcount(4){
+  ["k"]=>
+  string(25) "abcdefabcdefabcdefabcdef0" refcount(15)
+  ["dd"]=>
+  string(25) "abcdefabcdefabcdefabcdef0" refcount(2)
+  ["storage":"ArrayObject":private]=>
+  array(1) packed refcount(2){
+    [0]=>
+    int(1)
+  }
+}
+== 4
+object(ArrayIterator)#5 (1) refcount(3){
+  ["storage":"ArrayIterator":private]=>
+  array(1) packed refcount(2){
+    [0]=>
+    string(25) "abcdefabcdefabcdefabcdef0" refcount(1)
+  }
+}
+== 5
+object(SplObjectStorage)#6 (1) refcount(4){
+  ["storage":"SplObjectStorage":private]=>
+  array(2) packed refcount(1){
+    [0]=>
+    array(2) refcount(1){
+      ["obj"]=>
+      object(SplFixedArray)#1 (2) refcount(4){
+        [0]=>
+        string(25) "abcdefabcdefabcdefabcdef0" refcount(16)
+        [1]=>
+        array(1) packed refcount(2){
+          [0]=>
+          string(25) "abcdefabcdefabcdefabcdef0" refcount(16)
+        }
+      }
+      ["inf"]=>
+      string(25) "abcdefabcdefabcdefabcdef0" refcount(15)
+    }
+    [1]=>
+    array(2) refcount(1){
+      ["obj"]=>
+      object(F)#2 (2) refcount(4){
+        [0]=>
+        string(25) "abcdefabcdefabcdefabcdef0" refcount(17)
+        ["k"]=>
+        string(25) "abcdefabcdefabcdefabcdef0" refcount(17)
+      }
+      ["inf"]=>
+      string(25) "abcdefabcdefabcdefabcdef0" refcount(2)
+    }
+  }
+}
+== 6
+object(SplMaxHeap)#7 (3) refcount(4){
+  ["flags":"SplHeap":private]=>
+  int(0)
+  ["isCorrupted":"SplHeap":private]=>
+  bool(false)
+  ["heap":"SplHeap":private]=>
+  array(1) packed refcount(1){
+    [0]=>
+    string(25) "abcdefabcdefabcdefabcdef0" refcount(15)
+  }
+}
+== 7
+object(SplQueue)#8 (2) refcount(4){
+  ["flags":"SplDoublyLinkedList":private]=>
+  int(4)
+  ["dllist":"SplDoublyLinkedList":private]=>
+  array(2) packed refcount(1){
+    [0]=>
+    string(25) "abcdefabcdefabcdefabcdef0" refcount(15)
+    [1]=>
+    string(25) "abcdefabcdefabcdefabcdef0" refcount(2)
+  }
+}
+== 8
+object(SplPriorityQueue)#9 (3) refcount(4){
+  ["flags":"SplPriorityQueue":private]=>
+  int(1)
+  ["isCorrupted":"SplPriorityQueue":private]=>
+  bool(false)
+  ["heap":"SplPriorityQueue":private]=>
+  array(1) packed refcount(1){
+    [0]=>
+    array(2) refcount(1){
+      ["data"]=>
+      string(25) "abcdefabcdefabcdefabcdef0" refcount(15)
+      ["priority"]=>
+      string(25) "abcdefabcdefabcdefabcdef0" refcount(2)
+    }
+  }
+}
+== 9
+object(X)#10 (27) refcount(4){
+  ["k"]=>
+  string(25) "abcdefabcdefabcdefabcdef0" refcount(15)
+  ["tagName"]=>
+  string(1) "q" refcount(1)
+  ["className"]=>
+  string(0) "" interned
+  ["id"]=>
+  string(0) "" interned
+  ["schemaTypeInfo"]=>
+  NULL
+  ["firstElementChild"]=>
+  NULL
+  ["lastElementChild"]=>
+  NULL
+  ["childElementCount"]=>
+  int(0)
+  ["previousElementSibling"]=>
+  NULL
+  ["nextElementSibling"]=>
+  NULL
+  ["nodeName"]=>
+  string(1) "q" refcount(1)
+  ["nodeValue"]=>
+  string(0) "" refcount(1)
+  ["nodeType"]=>
+  int(1)
+  ["parentNode"]=>
+  NULL
+  ["parentElement"]=>
+  NULL
+  ["childNodes"]=>
+  string(22) "(object value omitted)" refcount(2)
+  ["firstChild"]=>
+  NULL
+  ["lastChild"]=>
+  NULL
+  ["previousSibling"]=>
+  NULL
+  ["nextSibling"]=>
+  NULL
+  ["attributes"]=>
+  string(22) "(object value omitted)" refcount(2)
+  ["isConnected"]=>
+  bool(false)
+  ["namespaceURI"]=>
+  NULL
+  ["prefix"]=>
+  string(0) "" interned
+  ["localName"]=>
+  string(1) "q" refcount(1)
+  ["baseURI"]=>
+  NULL
+  ["textContent"]=>
+  string(0) "" refcount(1)
+}
+== 10
+object(U)#11 (2) refcount(4){
+  ["k"]=>
+  string(25) "abcdefabcdefabcdefabcdef0" refcount(14)
+  ["o"]=>
+  string(25) "abcdefabcdefabcdefabcdef0" refcount(1)
+}
+== 11
+object(DateTime)#12 (3) refcount(3){
+  ["date"]=>
+  string(26) "2020-01-01 00:00:00.000000" refcount(1)
+  ["timezone_type"]=>
+  int(3)
+  ["timezone"]=>
+  string(3) "UTC" refcount(1)
+}
+== 12
+object(DateTimeZone)#13 (2) refcount(3){
+  ["timezone_type"]=>
+  int(3)
+  ["timezone"]=>
+  string(12) "Europe/Paris" refcount(1)
+}
+== 13
+object(SimpleXMLElement)#14 (3) refcount(3){
+  ["@attributes"]=>
+  array(1) refcount(1){
+    ["k"]=>
+    string(1) "1" refcount(1)
+  }
+  ["b"]=>
+  object(SimpleXMLElement)#19 (0) refcount(1){
+  }
+  ["c"]=>
+  string(16) "and another text" refcount(1)
+}
+== 14
+object(DateInterval)#15 (10) refcount(3){
+  ["y"]=>
+  int(0)
+  ["m"]=>
+  int(0)
+  ["d"]=>
+  int(1)
+  ["h"]=>
+  int(0)
+  ["i"]=>
+  int(0)
+  ["s"]=>
+  int(0)
+  ["f"]=>
+  float(0)
+  ["invert"]=>
+  int(0)
+  ["days"]=>
+  bool(false)
+  ["from_string"]=>
+  bool(false)
+}
+== 15
+object(WeakReference)#16 (1) refcount(3){
+  ["object"]=>
+  object(SplFixedArray)#1 (2) refcount(4){
+    [0]=>
+    string(25) "abcdefabcdefabcdefabcdef0" refcount(15)
+    [1]=>
+    array(1) packed refcount(2){
+      [0]=>
+      string(25) "abcdefabcdefabcdefabcdef0" refcount(15)
+    }
+  }
+}
+== 16
+object(WeakMap)#17 (2) refcount(4){
+  [0]=>
+  array(2) refcount(1){
+    ["key"]=>
+    object(SplFixedArray)#1 (2) refcount(4){
+      [0]=>
+      string(25) "abcdefabcdefabcdefabcdef0" refcount(16)
+      [1]=>
+      array(1) packed refcount(2){
+        [0]=>
+        string(25) "abcdefabcdefabcdefabcdef0" refcount(16)
+      }
+    }
+    ["value"]=>
+    string(25) "abcdefabcdefabcdefabcdef0" refcount(15)
+  }
+  [1]=>
+  array(2) refcount(1){
+    ["key"]=>
+    object(F)#2 (2) refcount(4){
+      [0]=>
+      string(25) "abcdefabcdefabcdefabcdef0" refcount(17)
+      ["k"]=>
+      string(25) "abcdefabcdefabcdefabcdef0" refcount(17)
+    }
+    ["value"]=>
+    string(25) "abcdefabcdefabcdefabcdef0" refcount(2)
+  }
+}
+== 17
+object(MultipleIterator)#18 (1) refcount(3){
+  ["storage":"SplObjectStorage":private]=>
+  array(0) refcount(1){
+  }
+}

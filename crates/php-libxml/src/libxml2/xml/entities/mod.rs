@@ -405,14 +405,9 @@ pub unsafe fn copy_entity(entity: *mut _xmlEntity) -> *mut _xmlEntity {
         (*copy).SystemID = string::xml_strdup(e.SystemID);
         (*copy).content = string::xml_strdup(e.content);
         (*copy).orig = string::xml_strdup(e.orig);
-        (*copy).length = e.length;
-        (*copy).flags = e.flags;
-        (*copy).expandedSize = e.expandedSize;
         (*copy).URI = string::xml_strdup(e.URI);
-        (*copy).parent = e.parent;
-        (*copy).doc = e.doc;
-        (*copy).nexte = ptr::null_mut();
-        (*copy).owner = e.owner;
+        // As in 2.9.14, which PHP 8.5 shows, the tree made of the content is
+        // not copied; the caller links the copy to its document and parent.
 
         copy
     }

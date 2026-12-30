@@ -68,6 +68,7 @@
 //! oracle surface. Do not lift the default parser limits — that would diverge
 //! from every 2.9+ oracle.
 
+pub(crate) mod comment;
 pub(crate) mod helpers;
 pub(crate) mod input;
 pub(crate) mod push;

@@ -963,8 +963,15 @@ unsafe fn set_tree_doc(tree: *mut _xmlNode, doc: *mut _xmlDoc) {
                     prop = (*prop).next;
                 }
             }
-            if !(*tree).children.is_null() && t != XML_ENTITY_REF_NODE as c_int {
-                set_tree_doc((*tree).children, doc);
+            if t == XML_ENTITY_REF_NODE as c_int {
+                /* The entity declaration of the document it came from. */
+                (*tree).children = ptr::null_mut();
+            } else {
+                let mut child = (*tree).children;
+                while !child.is_null() {
+                    set_tree_doc(child, doc);
+                    child = (*child).next;
+                }
             }
             (*tree).doc = doc;
         }
@@ -1042,6 +1049,59 @@ unsafe fn copy_name_into_doc(
     xml_strdup(name)
 }
 
+/// Port of upstream tree.c `xmlCopyDoc`: the document alone, or with its
+/// internal subset and tree when `recursive`. Returns the copy or NULL on
+/// allocation failure.
+///
+/// # SAFETY
+///
+/// - `doc` must be a valid document pointer or NULL.
+pub(crate) unsafe fn copy_doc(doc: *const _xmlDoc, recursive: c_int) -> *mut _xmlDoc {
+    if doc.is_null() {
+        return ptr::null_mut();
+    }
+    unsafe {
+        let d = &*doc;
+        let ret = crate::libxml2::xml::tree::new_doc(d.version);
+        if ret.is_null() {
+            return ptr::null_mut();
+        }
+        (*ret).type_ = d.type_;
+        (*ret).encoding = xml_strdup(d.encoding);
+        (*ret).URL = xml_strdup(d.URL);
+        (*ret).charset = d.charset;
+        (*ret).compression = d.compression;
+        (*ret).standalone = d.standalone;
+        let mut failed = ((*ret).encoding.is_null() && !d.encoding.is_null())
+            || ((*ret).URL.is_null() && !d.URL.is_null());
+        if recursive != 0 && !failed {
+            if !d.intSubset.is_null() {
+                (*ret).intSubset = copy_dtd_internal(d.intSubset);
+                failed = (*ret).intSubset.is_null();
+                set_tree_doc((*ret).intSubset.cast(), ret);
+            }
+            if !failed && !d.oldNs.is_null() {
+                (*ret).oldNs = copy_namespace_list(d.oldNs);
+                failed = (*ret).oldNs.is_null();
+            }
+            if !failed && !d.children.is_null() {
+                (*ret).children = static_copy_node_list(d.children, ret, ret.cast());
+                failed = (*ret).children.is_null();
+                let mut node = (*ret).children;
+                while !node.is_null() {
+                    (*ret).last = node;
+                    node = (*node).next;
+                }
+            }
+        }
+        if failed {
+            crate::libxml2::xml::tree::free_doc(ret);
+            return ptr::null_mut();
+        }
+        ret
+    }
+}
+
 /// Port of upstream tree.c `xmlStaticCopyNode`: copy `node` into document
 /// `doc` with parent `parent`; `extended` is 0 (shallow), 1 (deep) or 2
 /// (shallow plus properties/namespaces). Returns the copy or NULL on
@@ -1077,13 +1137,10 @@ unsafe fn static_copy_node(
         t if t == XML_NAMESPACE_DECL as c_int => {
             return copy_namespace_list(node as *mut _xmlNs) as *mut _xmlNode;
         }
-        t if t == XML_DTD_NODE as c_int => {
-            return copy_dtd_internal(node as *mut _xmlDtd) as *mut _xmlNode;
-        }
         t if t == XML_DOCUMENT_NODE as c_int || t == XML_HTML_DOCUMENT_NODE as c_int => {
-            return crate::libxml2::xml::tree::copy_doc(node as *const _xmlDoc, extended)
-                as *mut _xmlNode;
+            return copy_doc(node as *const _xmlDoc, extended) as *mut _xmlNode;
         }
+        // A document type (xmlCopyDtd copies one) or a declaration.
         _ => {
             return ptr::null_mut();
         }
@@ -1742,13 +1799,12 @@ unsafe fn copy_dtd_internal(dtd: *mut _xmlDtd) -> *mut _xmlDtd {
                 q = crate::libxml2::xml::dtd::get_element_decl(ret, (*tmp).name) as *mut _xmlNode;
             } else if ct == XML_ATTRIBUTE_DECL as c_int {
                 let tmp = cur as *mut _xmlAttribute;
-                let elem = if (*tmp).elem.is_null() {
-                    ptr::null_mut()
-                } else {
-                    crate::libxml2::xml::dtd::get_element_decl(ret, (*tmp).elem)
-                };
-                q = crate::libxml2::xml::dtd::get_attribute_decl(ret, elem, (*tmp).name, 0)
-                    as *mut _xmlNode;
+                q = crate::libxml2::xml::hash::hash_lookup3(
+                    (*ret).attributes as *mut crate::libxml2::xml::hash::HashTable,
+                    (*tmp).name,
+                    (*tmp).prefix,
+                    (*tmp).elem,
+                ) as *mut _xmlNode;
             } else if ct == XML_COMMENT_NODE as c_int {
                 q = copy_node(cur, 0);
                 if q.is_null() {
@@ -1762,8 +1818,11 @@ unsafe fn copy_dtd_internal(dtd: *mut _xmlDtd) -> *mut _xmlDtd {
                     (*ret).children = q;
                 } else {
                     (*p).next = q;
-                    (*q).prev = p;
                 }
+                (*q).prev = p;
+                (*q).parent = ret.cast();
+                (*q).next = ptr::null_mut();
+                (*ret).last = q;
                 p = q;
             }
             cur = (*cur).next;

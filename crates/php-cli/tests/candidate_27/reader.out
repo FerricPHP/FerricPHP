@@ -646,8 +646,8 @@ bool(true)
 string(7) "default"
 Error Cannot modify readonly property R::$name
 Error Data must be loaded before reading
-string(1) "a" refcount(2)
-string(1) "a" refcount(1)
+string(12) "element_name" refcount(2)
+string(12) "element_name" refcount(1)
 string(20) "value of some length" refcount(1)
 string(19) "text of some length" refcount(1)
 string(5) "#text" refcount(1)

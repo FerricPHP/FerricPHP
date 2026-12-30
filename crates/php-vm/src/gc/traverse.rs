@@ -32,7 +32,7 @@ use crate::closure::ClosureData;
 use crate::fiber::FiberData;
 use crate::generator::{Delegate, GenData};
 use crate::reflection::Refl;
-use crate::vm::{FinState, ForeachIter, Frame, PendingCall};
+use crate::vm::{FinState, ForeachIter, Frame, PendingCall, PlainClosure};
 use php_runtime::{HashTable, Obj, ObjWeak, PhpRef, Value, ZArray};
 use rustc_hash::FxHashMap;
 use std::any::{Any, TypeId};
@@ -127,6 +127,13 @@ impl<'a> GcVisitor<'a> {
     /// The values held by a prepared call the state owns.
     pub fn pending_call(&mut self, c: &PendingCall) {
         pending_call(self, c);
+    }
+
+    /// The objects held by a [`PlainClosure`] the state owns.
+    pub fn plain_closure(&mut self, c: &PlainClosure) {
+        for o in [&c.this, &c.closure].into_iter().flatten() {
+            self.obj(o);
+        }
     }
 
     /// Declares that the state holds references that cannot be reported

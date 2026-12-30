@@ -120,7 +120,8 @@ $k = null; show('released', isset($r->firstChild->mark));
 function leaf() { $d = new DOMDocument; $d->loadXML('<a><b c="d"><e>deep</e></b></a>'); return $d->documentElement->firstChild->firstChild; }
 $n = leaf(); show('leaf', [$n->nodeName, $n->textContent, $n->parentNode->getAttribute('c'), $n->ownerDocument->documentElement->nodeName]);
 $n->parentNode->parentNode->removeChild($n->parentNode); show('detached', [$n->parentNode->nodeName, $n->parentNode->parentNode, $n->isConnected]);
-$p = $n->parentNode; $p->removeChild($n); $p = null; show('alone', [$n->parentNode, $n->nodeName, $n->textContent]);
+// (The temporary handle was the last one of the detached <b>: `$n` is alone.)
+$n->parentNode?->removeChild($n); show('alone', [$n->parentNode, $n->nodeName, $n->textContent]);
 $a = $r->getAttributeNode('a'); $r->removeAttribute('a'); show('attribute', [$a->value, $a->ownerElement, $r->hasAttribute('a')]); $a->value = 'z'; show('attribute', $a->value);
 debug_zval_dump($r->getAttribute('longer')); $s = $l->item(0)->getAttribute('longer_than_seven'); debug_zval_dump($s); $u = $s; debug_zval_dump($s);
 debug_zval_dump($r->firstChild); $f = $r->firstChild; $g = $f; debug_zval_dump($f);

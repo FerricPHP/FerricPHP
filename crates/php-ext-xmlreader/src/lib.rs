@@ -368,12 +368,11 @@ fn step(
     a: &Args,
     f: impl Fn(&mut XmlReader) -> Result<bool, ReaderError>,
 ) -> VmResult<Value> {
-    let r = match now(vm, a, |r| r.only_moves().then(|| f(r)))? {
-        Some(r) => r,
-        None => {
-            let st = this_state(vm, a)?;
-            with_reader(vm, a, &st, f)?
-        }
+    let r = if let Some(r) = now(vm, a, |r| r.only_moves().then(|| f(r)))? {
+        r
+    } else {
+        let st = this_state(vm, a)?;
+        with_reader(vm, a, &st, f)?
     };
     r.map(Value::Bool).map_err(|e| throw(vm, &e))
 }

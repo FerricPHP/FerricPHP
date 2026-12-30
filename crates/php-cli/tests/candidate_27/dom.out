@@ -256,8 +256,236 @@ detached: array(3) {
   [2]=>
   bool(false)
 }
-
-Fatal error: Uncaught Error: Call to a member function removeChild() on null in %DIR%/dom.php:123
-Stack trace:
-#0 {main}
-  thrown in %DIR%/dom.php on line 123
+alone: array(3) {
+  [0]=>
+  NULL
+  [1]=>
+  string(1) "e"
+  [2]=>
+  string(4) "deep"
+}
+attribute: array(3) {
+  [0]=>
+  string(1) "3"
+  [1]=>
+  NULL
+  [2]=>
+  bool(false)
+}
+attribute: string(1) "z"
+string(0) "" interned
+string(21) "a longer value & more" refcount(2)
+string(21) "a longer value & more" refcount(3)
+object(DOMElement)#11 (27) refcount(1){
+  ["tagName"]=>
+  string(3) "p:y" refcount(1)
+  ["className"]=>
+  string(0) "" interned
+  ["id"]=>
+  string(0) "" interned
+  ["schemaTypeInfo"]=>
+  NULL
+  ["firstElementChild"]=>
+  NULL
+  ["lastElementChild"]=>
+  NULL
+  ["childElementCount"]=>
+  int(0)
+  ["previousElementSibling"]=>
+  NULL
+  ["nextElementSibling"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["nodeName"]=>
+  string(3) "p:y" refcount(1)
+  ["nodeValue"]=>
+  string(3) "two" refcount(1)
+  ["nodeType"]=>
+  int(1)
+  ["parentNode"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["parentElement"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["childNodes"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["firstChild"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["lastChild"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["previousSibling"]=>
+  NULL
+  ["nextSibling"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["attributes"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["isConnected"]=>
+  bool(true)
+  ["ownerDocument"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["namespaceURI"]=>
+  string(5) "urn:p" refcount(1)
+  ["prefix"]=>
+  string(1) "p" refcount(1)
+  ["localName"]=>
+  string(1) "y" refcount(1)
+  ["baseURI"]=>
+  string(53) "%DIR%/" refcount(1)
+  ["textContent"]=>
+  string(3) "two" refcount(1)
+}
+object(DOMElement)#11 (27) refcount(3){
+  ["tagName"]=>
+  string(3) "p:y" refcount(1)
+  ["className"]=>
+  string(0) "" interned
+  ["id"]=>
+  string(0) "" interned
+  ["schemaTypeInfo"]=>
+  NULL
+  ["firstElementChild"]=>
+  NULL
+  ["lastElementChild"]=>
+  NULL
+  ["childElementCount"]=>
+  int(0)
+  ["previousElementSibling"]=>
+  NULL
+  ["nextElementSibling"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["nodeName"]=>
+  string(3) "p:y" refcount(1)
+  ["nodeValue"]=>
+  string(3) "two" refcount(1)
+  ["nodeType"]=>
+  int(1)
+  ["parentNode"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["parentElement"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["childNodes"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["firstChild"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["lastChild"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["previousSibling"]=>
+  NULL
+  ["nextSibling"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["attributes"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["isConnected"]=>
+  bool(true)
+  ["ownerDocument"]=>
+  string(22) "(object value omitted)" refcount(9)
+  ["namespaceURI"]=>
+  string(5) "urn:p" refcount(1)
+  ["prefix"]=>
+  string(1) "p" refcount(1)
+  ["localName"]=>
+  string(1) "y" refcount(1)
+  ["baseURI"]=>
+  string(53) "%DIR%/" refcount(1)
+  ["textContent"]=>
+  string(3) "two" refcount(1)
+}
+-- subclasses
+~c override: array(6) {
+  [0]=>
+  string(3) "[b]"
+  [1]=>
+  bool(true)
+  [2]=>
+  string(1) "e"
+  [3]=>
+  string(11) "get nothing"
+  [4]=>
+  string(1) "r"
+  [5]=>
+  string(9) "MyElement"
+}
+create made MyElement
+~made 
+<r a="b"><c/><made>v</made></r>
+~r 
+unowned: array(3) {
+  [0]=>
+  NULL
+  [1]=>
+  string(5) "urn:f"
+  [2]=>
+  string(1) "v"
+}
+unowned change: DOMException(7) No Modification Allowed Error
+owned: bool(true)
+~free 
+no parent constructor: Error(0) Couldn't fetch Raw
+no parent constructor: DOMException(11) Invalid State Error
+no parent constructor: Error(0) Couldn't fetch Raw
+-- the other classes
+get: array(11) {
+  [0]=>
+  string(1) "1"
+  [1]=>
+  NULL
+  [2]=>
+  bool(true)
+  [3]=>
+  bool(true)
+  [4]=>
+  string(1) "r"
+  [5]=>
+  string(1) "r"
+  [6]=>
+  NULL
+  [7]=>
+  string(1) "r"
+  [8]=>
+  NULL
+  [9]=>
+  string(0) ""
+  [10]=>
+  string(0) ""
+}
+set: NULL
+set bad: ValueError(0) Dom\Element::setAttribute(): Argument #1 ($qualifiedName) must not be empty
+remove: NULL
+set ns: NULL
+set ns bad: DOMException(14) Namespace Error
+create: string(13) "Dom\Element x"
+create bad: DOMException(5) Invalid Character Error
+create two: ArgumentCountError(0) Dom\Document::createElement() expects exactly 1 argument, 2 given
+append: string(13) "Dom\Element x"
+append old: TypeError(0) Dom\Node::appendChild(): Argument #1 ($node) must be of type Dom\Node, DOMElement given
+append itself: DOMException(3) Hierarchy Request Error
+append foreign: DOMException(4) Wrong Document Error
+two roots: DOMException(3) Cannot have more than one element child in a document
+remove: DOMException(8) Not Found Error
+clone: int(8)
+tags: int(3)
+id: string(2) "i2"
+<r xmlns:p="urn:p" a="1" p:b="2" empty="" xmlns:q="urn:q" q:k="1"><x id="i1">one</x><p:y p:z="q">two<!--c--></p:y><![CDATA[cd]]>&e;<?pi data?><x id="i2" longer_than_seven="a longer value &amp; more"/> <x/></r>
+html: array(11) {
+  [0]=>
+  string(1) "P"
+  [1]=>
+  string(1) "P"
+  [2]=>
+  string(1) "p"
+  [3]=>
+  string(3) "a b"
+  [4]=>
+  bool(true)
+  [5]=>
+  string(3) "svg"
+  [6]=>
+  string(14) "linearGradient"
+  [7]=>
+  bool(false)
+  [8]=>
+  bool(true)
+  [9]=>
+  string(3) "a b"
+  [10]=>
+  string(1) "x"
+}
+<p id="x" class="a b" data-x="1">t<svg viewBox="1"><linearGradient></linearGradient></svg><div></div></p> DIV 01

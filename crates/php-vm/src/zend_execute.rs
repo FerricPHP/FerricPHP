@@ -1585,8 +1585,9 @@ unsafe fn zend_assign_op_handler<const T1: u8, const T2: u8>(
         if (*opline).result_type != IS_UNUSED {
             ptr::write(ex_var(ex, (*opline).result), new);
         }
-        // A freed operand's destructor runs in this op (`FREE_OP2`).
-        if T2 & (IS_TMP_VAR | IS_VAR) != 0 {
+        // A freed operand's destructor runs in this op (`FREE_OP2`,
+        // `FREE_OP1_VAR_PTR`).
+        if T1 == IS_VAR || T2 & (IS_TMP_VAR | IS_VAR) != 0 {
             poll_destructors(vm)?;
         }
         next(opline)
@@ -5023,8 +5024,9 @@ unsafe fn zend_assign_dim_handler<const T1: u8, const T2: u8, const T3: u8>(
             // then `FREE_OP1_VAR_PTR`.
             let slot = ex_var(ex, (*opline).op1);
             let r = zend_assign_dim_to::<T1, T2, T3>(vm, ex, opline, var_ptr(slot));
+            (*ex).opline = opline.cast();
             free_var_ptr(slot);
-            return r;
+            return poll_after_free(vm, true, r);
         }
         zend_assign_dim_to::<T1, T2, T3>(vm, ex, opline, ex_var(ex, (*opline).op1))
     }
@@ -6941,8 +6943,9 @@ unsafe fn zend_unset_dim_handler<const T1: u8, const T2: u8>(
             // `FREE_OP1_VAR_PTR`.
             let op1 = ex_var(ex, (*opline).op1);
             let r = unset_dim_in::<T1, T2>(vm, ex, opline, var_ptr(op1));
+            (*ex).opline = opline.cast();
             free_var_ptr(op1);
-            return r;
+            return poll_after_free(vm, true, r);
         }
         unset_dim_in::<T1, T2>(vm, ex, opline, ex_var(ex, (*opline).op1))
     }
@@ -12761,7 +12764,11 @@ unsafe fn zend_assign_obj_handler<const T1: u8, const T2: u8, const T3: u8>(
             // `FREE_OP1_VAR_PTR`.
             free_var_ptr(ex_var(ex, (*opline).op1));
         }
-        r
+        let freed = T1 == IS_VAR || T2 & (IS_TMP_VAR | IS_VAR) != 0;
+        if freed {
+            (*ex).opline = opline.cast();
+        }
+        poll_after_free(vm, freed, r)
     }
 }
 
@@ -15247,6 +15254,7 @@ unsafe fn zend_assign_ref_handler<const T1: u8, const T2: u8>(
             if (*opline).result_type != IS_UNUSED {
                 ptr::write(ex_var(ex, (*opline).result), v);
             }
+            poll_destructors(vm)?;
             return next(opline);
         }
         let variable_ptr = if T1 == IS_VAR { var_ptr(op1) } else { op1 };
@@ -15282,6 +15290,7 @@ unsafe fn zend_assign_ref_handler<const T1: u8, const T2: u8>(
             if (*opline).result_type != IS_UNUSED {
                 ptr::write(ex_var(ex, (*opline).result), v);
             }
+            poll_destructors(vm)?;
             return next(opline);
         }
         // `zend_assign_to_variable_reference`: the value made a reference
@@ -18003,8 +18012,9 @@ unsafe fn zend_incdec_helper<const T1: u8, const INC: bool, const POST: bool, co
             // `FREE_OP1_VAR_PTR`.
             let slot = ex_var(ex, (*opline).op1);
             let r = incdec_at::<T1, INC, POST, RV>(vm, ex, opline, var_ptr(slot));
+            (*ex).opline = opline.cast();
             free_var_ptr(slot);
-            return r;
+            return poll_after_free(vm, true, r);
         }
         incdec_at::<T1, INC, POST, RV>(vm, ex, opline, ex_var(ex, (*opline).op1))
     }
@@ -18830,6 +18840,8 @@ unsafe fn zend_echo_handler<const T1: u8>(
             echo_int(vm, *n);
         } else {
             zend_echo_other(vm, ex, opline, T1, z)?;
+            // (An object's destructor.)
+            poll_after_free(vm, T1 & (IS_TMP_VAR | IS_VAR) != 0, Ok(()))?;
             return next(opline);
         }
         free_op::<T1>(z);

@@ -1,0 +1,117 @@
+<?xml version="1.0"?>
+<!DOCTYPE p:a [
+<!NOTATION n SYSTEM "q" >
+<!ELEMENT p:a (b , c:d)>
+<!ELEMENT b ANY>
+<!ELEMENT c:d EMPTY>
+<!ATTLIST p:a x:y CDATA "q">
+<!ATTLIST p:a y CDATA #IMPLIED>
+<!ATTLIST zz k:m ID #IMPLIED>
+<!ENTITY u SYSTEM "k" NDATA n>
+<!ENTITY i "v&#38;#38;w">
+<!ENTITY s SYSTEM "f.xml">
+<!ENTITY % pe "z">
+]>
+<p:a xmlns:p="u" xmlns:x="v" xmlns:c="w"><b>&i;<b/>t<b/></b><c:d/></p:a>
+bool(false)
+i||||own|p:a
+s||||own|p:a
+u||n|k|own|p:a
+n|q|
+p:a+ b+ i+ i+ s+ pe+ b+ #text+ b+ c:d+ 
+<!DOCTYPE p:a [
+<!ELEMENT p:a (b , c:d)>
+<!ELEMENT b ANY>
+<!ELEMENT c:d EMPTY>
+<!ATTLIST p:a x:y CDATA "q">
+<!ATTLIST p:a y CDATA #IMPLIED>
+<!ATTLIST zz k:m ID #IMPLIED>
+<!ENTITY u SYSTEM "k" NDATA n>
+<!ENTITY i "v&#38;#38;w">
+<!ENTITY s SYSTEM "f.xml">
+<!ENTITY % pe "z">
+]>
+<?xml version="1.0"?>
+<!DOCTYPE r SYSTEM "s">
+<r/>
+<?xml version="1.0"?>
+<p:a xmlns:p="u" xmlns:x="v" xmlns:c="w"><b>&i;<b/>t<b/></b><c:d/></p:a>
+p:a- b- i- b- #text- b- c:d- 
+<?xml version="1.0"?>
+<!DOCTYPE p:a [
+<!NOTATION n SYSTEM "q" >
+<!ELEMENT p:a (b , c:d)>
+<!ELEMENT b ANY>
+<!ELEMENT c:d EMPTY>
+<!ATTLIST p:a x:y CDATA "q">
+<!ATTLIST p:a y CDATA #IMPLIED>
+<!ATTLIST zz k:m ID #IMPLIED>
+<!ENTITY u SYSTEM "k" NDATA n>
+<!ENTITY i "v&#38;#38;w">
+<!ENTITY s SYSTEM "f.xml">
+<!ENTITY % pe "z">
+]>
+<p:a xmlns:p="u" xmlns:x="v" xmlns:c="w"><b>v&amp;w<b/>t<b/></b><c:d/></p:a>
+bool(false)
+i||||own|p:a
+s||||own|p:a
+u||n|k|own|p:a
+n|q|
+p:a+ b+ #text+ b+ #text+ b+ c:d+ 
+<!DOCTYPE p:a [
+<!ELEMENT p:a (b , c:d)>
+<!ELEMENT b ANY>
+<!ELEMENT c:d EMPTY>
+<!ATTLIST p:a x:y CDATA "q">
+<!ATTLIST p:a y CDATA #IMPLIED>
+<!ATTLIST zz k:m ID #IMPLIED>
+<!ENTITY u SYSTEM "k" NDATA n>
+<!ENTITY i "v&#38;#38;w">
+<!ENTITY s SYSTEM "f.xml">
+<!ENTITY % pe "z">
+]>
+<?xml version="1.0"?>
+<!DOCTYPE r SYSTEM "s">
+<r/>
+<?xml version="1.0"?>
+<p:a xmlns:p="u" xmlns:x="v" xmlns:c="w"><b>v&amp;w<b/>t<b/></b><c:d/></p:a>
+p:a- b- #text- b- #text- b- c:d- 
+<?xml version="1.0"?>
+<!DOCTYPE p:a [
+<!NOTATION n SYSTEM "q" >
+<!ELEMENT p:a (b , c:d)>
+<!ELEMENT b ANY>
+<!ELEMENT c:d EMPTY>
+<!ATTLIST p:a x:y CDATA "q">
+<!ATTLIST p:a y CDATA #IMPLIED>
+<!ATTLIST zz k:m ID #IMPLIED>
+<!ENTITY u SYSTEM "k" NDATA n>
+<!ENTITY i "v&#38;#38;w">
+<!ENTITY s SYSTEM "f.xml">
+<!ENTITY % pe "z">
+]>
+<p:a xmlns:p="u" xmlns:x="v" xmlns:c="w" x:y="q"><b>&i;<b/>t<b/></b><c:d/></p:a>
+bool(false)
+i||||own|p:a
+s||||own|p:a
+u||n|k|own|p:a
+n|q|
+p:a+ b+ i+ i+ s+ pe+ b+ #text+ b+ c:d+ 
+<!DOCTYPE p:a [
+<!ELEMENT p:a (b , c:d)>
+<!ELEMENT b ANY>
+<!ELEMENT c:d EMPTY>
+<!ATTLIST p:a x:y CDATA "q">
+<!ATTLIST p:a y CDATA #IMPLIED>
+<!ATTLIST zz k:m ID #IMPLIED>
+<!ENTITY u SYSTEM "k" NDATA n>
+<!ENTITY i "v&#38;#38;w">
+<!ENTITY s SYSTEM "f.xml">
+<!ENTITY % pe "z">
+]>
+<?xml version="1.0"?>
+<!DOCTYPE r SYSTEM "s">
+<r/>
+<?xml version="1.0"?>
+<p:a xmlns:p="u" xmlns:x="v" xmlns:c="w" x:y="q"><b>&i;<b/>t<b/></b><c:d/></p:a>
+p:a- b- i- b- #text- b- c:d- 

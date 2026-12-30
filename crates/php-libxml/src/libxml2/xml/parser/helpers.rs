@@ -1044,7 +1044,12 @@ pub(crate) unsafe fn parse_document(ctxt: *mut _xmlParserCtxt) -> c_int {
 
     // SAFETY: ctxt is a valid, initialised parser context.
     let mut parser = unsafe { XmlParser::new(input_stack, ctxt) };
-    parser.set_pull_document();
+    // (The reader's parse is C's push parser, xmlParseChunk.)
+    if unsafe { (*ctxt).parseMode }
+        != crate::libxml2::abi::types::xmlParserMode::XML_PARSE_READER as c_int
+    {
+        parser.set_pull_document();
+    }
     parser.parse_document()
     // parser is dropped here, which drops the tokenizer and its InputStack,
     // which drops the InputBuffer.

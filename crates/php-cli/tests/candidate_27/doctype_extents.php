@@ -1,0 +1,11 @@
+<?php
+// Where a document type ends (brackets, quotes and `>` in its comments,
+// processing instructions and literals), unfinished constructs, and copies of
+// the documents, validated once their source is gone. Left out: a comment or
+// processing instruction unfinished in a parameter entity.
+libxml_use_internal_errors(true);
+foreach (["<!DOCTYPE a [<!-- ]> --><!ELEMENT a ANY>]><a/>", "<!DOCTYPE a [<!-- [ ' \" --><!ELEMENT a ANY>]><a/>", "<!DOCTYPE a [<?p ]> ' ?><!ELEMENT a ANY>]><a/>", "<!DOCTYPE a [<!--a---> ]><a/><!-- x -->", "<!DOCTYPE a [<!--x", "<!DOCTYPE a [<?p x", "<!DOCTYPE a [<?p x]><a/>", "<!DOCTYPE a [<? x?>]><a/>", "<!DOCTYPE a [<?p?>]><a/>", "<!DOCTYPE a [<?p ?>]><a><?p ?><?p?></a>", "<!DOCTYPE a [<!-->]><a/>", "<!DOCTYPE a [<!--->]><a/>", "<!DOCTYPE a [<!ENTITY e 'x]>[y'><!ENTITY f \"]\">]><a>&e;&f;</a>", "<!DOCTYPE a SYSTEM '[>' [<!ENTITY e 'x]>[y'>]><a>&e;</a>", "<!DOCTYPE a SYSTEM '[>'><a/>", "<!DOCTYPE a [<!ATTLIST a b CDATA ']>'>] ><a/>", "<!-- a", "<!--a--b--c", "<?p a", "<a><!-- a", "<a><!--é a", "<a><?p a", "<!--", "<a><!--x--></a", "<!DOCTYPE a [<!ENTITY e '<!--in--b--><i/>'>]><a>&e;</a>", "<!DOCTYPE a [<!ENTITY e '<!--in-'>]><a>&e;--></a>",  "<!DOCTYPE a [\n\n<!--\n\n-->\n\n<?p x\ny?><!ELEMENT a (b)><!ELEMENT b EMPTY><!--z-->\n<!ATTLIST a x CDATA 'd'><!NOTATION n SYSTEM 'q'><!ENTITY u SYSTEM 'k' NDATA n>]>\n<a>\n<b/></a>"] as $i => $x) {
+  echo "== $i\n";
+  foreach ([0, LIBXML_RECOVER, LIBXML_NOENT] as $o) { $d = new DOMDocument; var_dump($d->loadXML($x, $o)); echo $d->saveXML(); foreach (libxml_get_errors() as $e) echo "  err $e->code l$e->line c$e->column ", trim($e->message), "\n"; libxml_clear_errors(); }
+  $d = new DOMDocument; if ($d->loadXML($x)) { $c = clone $d; $e = new DOMDocument; $e->appendChild($e->importNode($d->documentElement, true)); unset($d); echo $c->saveXML(), $e->saveXML(); $c->documentElement->normalize(); echo $c->documentElement->textContent, "|\n"; if ($c->doctype) { $l = []; foreach ($c->doctype->entities as $n) $l[] = $n->nodeName . ' ' . $n->textContent; sort($l); echo implode("\n", $l), "\n"; foreach ($c->doctype->notations as $n) echo $n->nodeName, "\n"; var_dump(@$c->validate()); } } libxml_clear_errors();
+}

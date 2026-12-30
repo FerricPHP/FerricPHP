@@ -1,0 +1,596 @@
+== 0
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!-- ]> --><!ELEMENT a ANY>
+]>
+<a/>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!-- ]> --><!ELEMENT a ANY>
+]>
+<a/>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!-- ]> --><!ELEMENT a ANY>
+]>
+<a/>
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!-- ]> --><!ELEMENT a ANY>
+]>
+<a/>
+<?xml version="1.0"?>
+<a/>
+|
+
+bool(true)
+== 1
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!-- [ ' " --><!ELEMENT a ANY>
+]>
+<a/>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!-- [ ' " --><!ELEMENT a ANY>
+]>
+<a/>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!-- [ ' " --><!ELEMENT a ANY>
+]>
+<a/>
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!-- [ ' " --><!ELEMENT a ANY>
+]>
+<a/>
+<?xml version="1.0"?>
+<a/>
+|
+
+bool(true)
+== 2
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<?p ]> ' ?><!ELEMENT a ANY>
+]>
+<a/>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<?p ]> ' ?><!ELEMENT a ANY>
+]>
+<a/>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<?p ]> ' ?><!ELEMENT a ANY>
+]>
+<a/>
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!ELEMENT a ANY>
+]>
+<a/>
+<?xml version="1.0"?>
+<a/>
+|
+
+bool(true)
+== 3
+bool(false)
+<?xml version="1.0"?>
+  err 80 l1 c19 Double hyphen within comment: <!--a
+  err 80 l1 c32 Double hyphen within comment: <!--a---> ]><a/><!
+  err 1 l1 c40 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c40 DOCTYPE improperly terminated
+  err 4 l1 c40 Start tag expected, '<' not found
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a>
+  err 80 l1 c19 Double hyphen within comment: <!--a
+  err 80 l1 c32 Double hyphen within comment: <!--a---> ]><a/><!
+  err 1 l1 c40 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c40 DOCTYPE improperly terminated
+  err 4 l1 c40 Start tag expected, '<' not found
+bool(false)
+<?xml version="1.0"?>
+  err 80 l1 c19 Double hyphen within comment: <!--a
+  err 80 l1 c32 Double hyphen within comment: <!--a---> ]><a/><!
+  err 1 l1 c40 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c40 DOCTYPE improperly terminated
+  err 4 l1 c40 Start tag expected, '<' not found
+== 4
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c19 Comment not terminated
+  err 1 l1 c19 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c19 DOCTYPE improperly terminated
+  err 4 l1 c19 Start tag expected, '<' not found
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a>
+  err 45 l1 c19 Comment not terminated
+  err 1 l1 c19 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c19 DOCTYPE improperly terminated
+  err 4 l1 c19 Start tag expected, '<' not found
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c19 Comment not terminated
+  err 1 l1 c19 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c19 DOCTYPE improperly terminated
+  err 4 l1 c19 Start tag expected, '<' not found
+== 5
+bool(false)
+<?xml version="1.0"?>
+  err 47 l1 c19 ParsePI: PI p never end ...
+  err 1 l1 c19 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c19 DOCTYPE improperly terminated
+  err 4 l1 c19 Start tag expected, '<' not found
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a>
+  err 47 l1 c19 ParsePI: PI p never end ...
+  err 1 l1 c19 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c19 DOCTYPE improperly terminated
+  err 4 l1 c19 Start tag expected, '<' not found
+bool(false)
+<?xml version="1.0"?>
+  err 47 l1 c19 ParsePI: PI p never end ...
+  err 1 l1 c19 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c19 DOCTYPE improperly terminated
+  err 4 l1 c19 Start tag expected, '<' not found
+== 6
+bool(false)
+<?xml version="1.0"?>
+  err 47 l1 c25 ParsePI: PI p never end ...
+  err 1 l1 c25 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c25 DOCTYPE improperly terminated
+  err 4 l1 c25 Start tag expected, '<' not found
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a>
+  err 47 l1 c25 ParsePI: PI p never end ...
+  err 1 l1 c25 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c25 DOCTYPE improperly terminated
+  err 4 l1 c25 Start tag expected, '<' not found
+bool(false)
+<?xml version="1.0"?>
+  err 47 l1 c25 ParsePI: PI p never end ...
+  err 1 l1 c25 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c25 DOCTYPE improperly terminated
+  err 4 l1 c25 Start tag expected, '<' not found
+== 7
+bool(false)
+<?xml version="1.0"?>
+  err 46 l1 c16 xmlParsePI : no target name
+  err 1 l1 c17 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c17 DOCTYPE improperly terminated
+  err 4 l1 c17 Start tag expected, '<' not found
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a>
+  err 46 l1 c16 xmlParsePI : no target name
+  err 1 l1 c17 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c17 DOCTYPE improperly terminated
+  err 4 l1 c17 Start tag expected, '<' not found
+bool(false)
+<?xml version="1.0"?>
+  err 46 l1 c16 xmlParsePI : no target name
+  err 1 l1 c17 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c17 DOCTYPE improperly terminated
+  err 4 l1 c17 Start tag expected, '<' not found
+== 8
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a>
+<a/>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a>
+<a/>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a>
+<a/>
+<?xml version="1.0"?>
+<!DOCTYPE a>
+<a/>
+<?xml version="1.0"?>
+<a/>
+|
+
+bool(false)
+== 9
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a>
+<a><?p ?><?p?></a>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a>
+<a><?p ?><?p?></a>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a>
+<a><?p ?><?p?></a>
+<?xml version="1.0"?>
+<!DOCTYPE a>
+<a><?p ?><?p?></a>
+<?xml version="1.0"?>
+<a><?p ?><?p?></a>
+|
+
+bool(false)
+== 10
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c25 Comment not terminated
+  err 1 l1 c25 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c25 DOCTYPE improperly terminated
+  err 4 l1 c25 Start tag expected, '<' not found
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a>
+  err 45 l1 c25 Comment not terminated
+  err 1 l1 c25 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c25 DOCTYPE improperly terminated
+  err 4 l1 c25 Start tag expected, '<' not found
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c25 Comment not terminated
+  err 1 l1 c25 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c25 DOCTYPE improperly terminated
+  err 4 l1 c25 Start tag expected, '<' not found
+== 11
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c26 Comment not terminated
+  err 1 l1 c26 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c26 DOCTYPE improperly terminated
+  err 4 l1 c26 Start tag expected, '<' not found
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a>
+  err 45 l1 c26 Comment not terminated
+  err 1 l1 c26 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c26 DOCTYPE improperly terminated
+  err 4 l1 c26 Start tag expected, '<' not found
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c26 Comment not terminated
+  err 1 l1 c26 internal error: xmlParseInternalSubset: error detected in Markup declaration
+  err 61 l1 c26 DOCTYPE improperly terminated
+  err 4 l1 c26 Start tag expected, '<' not found
+== 12
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!ENTITY e "x]>[y">
+<!ENTITY f "]">
+]>
+<a>&e;&f;</a>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!ENTITY e "x]>[y">
+<!ENTITY f "]">
+]>
+<a>&e;&f;</a>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!ENTITY e "x]>[y">
+<!ENTITY f "]">
+]>
+<a>x]&gt;[y]</a>
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!ENTITY e "x]>[y">
+<!ENTITY f "]">
+]>
+<a>&e;&f;</a>
+<?xml version="1.0"?>
+<a>&e;&f;</a>
+|
+e 
+f 
+bool(false)
+== 13
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a SYSTEM "[>" [
+<!ENTITY e "x]>[y">
+]>
+<a>&e;</a>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a SYSTEM "[>" [
+<!ENTITY e "x]>[y">
+]>
+<a>&e;</a>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a SYSTEM "[>" [
+<!ENTITY e "x]>[y">
+]>
+<a>x]&gt;[y</a>
+<?xml version="1.0"?>
+<!DOCTYPE a SYSTEM "[>" [
+<!ENTITY e "x]>[y">
+]>
+<a>&e;</a>
+<?xml version="1.0"?>
+<a>&e;</a>
+|
+e 
+bool(false)
+== 14
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a SYSTEM "[>">
+<a/>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a SYSTEM "[>">
+<a/>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a SYSTEM "[>">
+<a/>
+<?xml version="1.0"?>
+<!DOCTYPE a SYSTEM "[>">
+<a/>
+<?xml version="1.0"?>
+<a/>
+|
+
+bool(false)
+== 15
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!ATTLIST a b CDATA "]>">
+]>
+<a/>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!ATTLIST a b CDATA "]>">
+]>
+<a/>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!ATTLIST a b CDATA "]>">
+]>
+<a/>
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!ATTLIST a b CDATA "]>">
+]>
+<a/>
+<?xml version="1.0"?>
+<a/>
+|
+
+bool(false)
+== 16
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c7 Comment not terminated
+  err 4 l1 c7 Start tag expected, '<' not found
+bool(true)
+<?xml version="1.0"?>
+  err 45 l1 c7 Comment not terminated
+  err 4 l1 c7 Start tag expected, '<' not found
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c7 Comment not terminated
+  err 4 l1 c7 Start tag expected, '<' not found
+== 17
+bool(false)
+<?xml version="1.0"?>
+  err 80 l1 c6 Double hyphen within comment: <!--a
+  err 80 l1 c9 Double hyphen within comment: <!--a--b
+  err 45 l1 c12 Comment not terminated
+  err 4 l1 c12 Start tag expected, '<' not found
+bool(true)
+<?xml version="1.0"?>
+  err 80 l1 c6 Double hyphen within comment: <!--a
+  err 80 l1 c9 Double hyphen within comment: <!--a--b
+  err 45 l1 c12 Comment not terminated
+  err 4 l1 c12 Start tag expected, '<' not found
+bool(false)
+<?xml version="1.0"?>
+  err 80 l1 c6 Double hyphen within comment: <!--a
+  err 80 l1 c9 Double hyphen within comment: <!--a--b
+  err 45 l1 c12 Comment not terminated
+  err 4 l1 c12 Start tag expected, '<' not found
+== 18
+bool(false)
+<?xml version="1.0"?>
+  err 47 l1 c6 ParsePI: PI p never end ...
+  err 4 l1 c6 Start tag expected, '<' not found
+bool(true)
+<?xml version="1.0"?>
+  err 47 l1 c6 ParsePI: PI p never end ...
+  err 4 l1 c6 Start tag expected, '<' not found
+bool(false)
+<?xml version="1.0"?>
+  err 47 l1 c6 ParsePI: PI p never end ...
+  err 4 l1 c6 Start tag expected, '<' not found
+== 19
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c10 Comment not terminated
+  err 77 l1 c10 Premature end of data in tag a line 1
+bool(true)
+<?xml version="1.0"?>
+<a/>
+  err 45 l1 c10 Comment not terminated
+  err 77 l1 c10 Premature end of data in tag a line 1
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c10 Comment not terminated
+  err 77 l1 c10 Premature end of data in tag a line 1
+== 20
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c11 Comment not terminated 
+<!--é
+  err 77 l1 c11 Premature end of data in tag a line 1
+bool(true)
+<?xml version="1.0"?>
+<a/>
+  err 45 l1 c11 Comment not terminated 
+<!--é
+  err 77 l1 c11 Premature end of data in tag a line 1
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c11 Comment not terminated 
+<!--é
+  err 77 l1 c11 Premature end of data in tag a line 1
+== 21
+bool(false)
+<?xml version="1.0"?>
+  err 47 l1 c9 ParsePI: PI p never end ...
+  err 77 l1 c9 Premature end of data in tag a line 1
+bool(true)
+<?xml version="1.0"?>
+<a/>
+  err 47 l1 c9 ParsePI: PI p never end ...
+  err 77 l1 c9 Premature end of data in tag a line 1
+bool(false)
+<?xml version="1.0"?>
+  err 47 l1 c9 ParsePI: PI p never end ...
+  err 77 l1 c9 Premature end of data in tag a line 1
+== 22
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c5 Comment not terminated
+  err 4 l1 c5 Start tag expected, '<' not found
+bool(true)
+<?xml version="1.0"?>
+  err 45 l1 c5 Comment not terminated
+  err 4 l1 c5 Start tag expected, '<' not found
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c5 Comment not terminated
+  err 4 l1 c5 Start tag expected, '<' not found
+== 23
+bool(false)
+<?xml version="1.0"?>
+  err 73 l1 c15 expected '>'
+bool(true)
+<?xml version="1.0"?>
+<a><!--x--></a>
+  err 73 l1 c15 expected '>'
+bool(false)
+<?xml version="1.0"?>
+  err 73 l1 c15 expected '>'
+== 24
+bool(false)
+<?xml version="1.0"?>
+  err 80 l1 c7 Double hyphen within comment: <!--in
+  err 26 l1 c52 Entity 'e' failed to parse
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!ENTITY e "<!--in--b--><i/>">
+]>
+<a>&e;</a>
+  err 80 l1 c7 Double hyphen within comment: <!--in
+  err 26 l1 c52 Entity 'e' failed to parse
+bool(false)
+<?xml version="1.0"?>
+  err 80 l1 c7 Double hyphen within comment: <!--in
+  err 26 l1 c52 Entity 'e' failed to parse
+== 25
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c8 Comment not terminated
+  err 26 l1 c43 Entity 'e' failed to parse
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!ENTITY e "<!--in-">
+]>
+<a>&e;--&gt;</a>
+  err 45 l1 c8 Comment not terminated
+  err 26 l1 c43 Entity 'e' failed to parse
+bool(false)
+<?xml version="1.0"?>
+  err 45 l1 c8 Comment not terminated
+  err 26 l1 c43 Entity 'e' failed to parse
+== 26
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!NOTATION n SYSTEM "q" >
+<!--
+
+--><?p x
+y?><!ELEMENT a (b)>
+<!ELEMENT b EMPTY>
+<!--z--><!ATTLIST a x CDATA "d">
+<!ENTITY u SYSTEM "k" NDATA n>
+]>
+<a>
+<b/></a>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!NOTATION n SYSTEM "q" >
+<!--
+
+--><?p x
+y?><!ELEMENT a (b)>
+<!ELEMENT b EMPTY>
+<!--z--><!ATTLIST a x CDATA "d">
+<!ENTITY u SYSTEM "k" NDATA n>
+]>
+<a>
+<b/></a>
+bool(true)
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!NOTATION n SYSTEM "q" >
+<!--
+
+--><?p x
+y?><!ELEMENT a (b)>
+<!ELEMENT b EMPTY>
+<!--z--><!ATTLIST a x CDATA "d">
+<!ENTITY u SYSTEM "k" NDATA n>
+]>
+<a>
+<b/></a>
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!NOTATION n SYSTEM "q" >
+<!--
+
+--><!ELEMENT a (b)>
+<!ELEMENT b EMPTY>
+<!--z--><!ATTLIST a x CDATA "d">
+<!ENTITY u SYSTEM "k" NDATA n>
+]>
+<a>
+<b/></a>
+<?xml version="1.0"?>
+<a>
+<b/></a>
+
+|
+u 
+n
+bool(true)

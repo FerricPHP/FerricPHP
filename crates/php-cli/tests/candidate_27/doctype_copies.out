@@ -1,0 +1,25 @@
+
+Notice: XMLReader::expand(): Cannot expand this node type in %DIR%/doctype_copies.php on line 6
+10 none
+1 DOMElement
+5 DOMEntityReference
+15 DOMElement
+a 2
+e
+a 2
+e
+DOMDocumentType 2
+f
+a
+<?xml version="1.0"?>
+<!DOCTYPE a [
+<!NOTATION n SYSTEM "s" >
+<!ENTITY e "x">
+<!ENTITY f "<b/>">
+<!ENTITY % p "q">
+<!ELEMENT a ANY>
+<!ATTLIST a k CDATA "d">
+<!--c-->]>
+e
+2
+done

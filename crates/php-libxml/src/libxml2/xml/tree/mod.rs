@@ -297,102 +297,6 @@ pub unsafe fn free_doc(doc: *mut _xmlDoc) {
     }
 }
 
-/// Rebind the `ns` pointer of one element (and each of its attributes) to a
-/// namespace declaration owned by `new_doc`'s tree, declaring it on `top`
-/// when nothing in scope matches the prefix (upstream tree.c
-/// `xmlStaticCopyNode`: `xmlSearchNsSafe(ret, node->ns->prefix, &ns)` then
-/// "search it in the original tree and add it at the top of the new tree").
-///
-/// # Safety
-///
-/// - `new_doc`/`el`/`top` must be valid tree pointers in the same document.
-unsafe fn rebind_copied_ns(new_doc: *mut _xmlDoc, top: *mut _xmlNode, el: *mut _xmlNode) {
-    unsafe {
-        let bind = |n: *mut _xmlNode| {
-            let ns = (*n).ns;
-            if ns.is_null() {
-                return;
-            }
-            let prefix = (*ns).prefix;
-            let mut found = search_ns(new_doc, el, prefix);
-            if found.is_null() {
-                found = new_ns(top, (*ns).href, prefix);
-            }
-            if !found.is_null() {
-                (*n).ns = found;
-            }
-        };
-        if (*el).type_ == XML_ELEMENT_NODE as c_int {
-            bind(el);
-            let mut a = (*el).properties;
-            while !a.is_null() {
-                if !(*a).ns.is_null() && a as *mut _xmlNode != el {
-                    // Attributes resolve their prefix against the element's
-                    // in-scope declarations.
-                    let prefix = (*(*a).ns).prefix;
-                    let mut found = search_ns(new_doc, el, prefix);
-                    if found.is_null() {
-                        found = new_ns(top, (*(*a).ns).href, prefix);
-                    }
-                    if !found.is_null() {
-                        (*a).ns = found;
-                    }
-                }
-                a = (*a).next;
-            }
-        }
-    }
-}
-
-/// Rebind every element/attribute namespace in a freshly deep-copied
-/// document to declarations owned by the copy (upstream xmlStaticCopyNode
-/// semantics for `xmlCopyDoc`). The generic copy keeps the source pointers
-/// verbatim; without this pass the copied tree's namespace pointers dangle
-/// as soon as the source document is freed.
-///
-/// # Safety
-///
-/// - `new_doc` must be the fresh copy; its tree must be fully built.
-pub(crate) unsafe fn reconcile_copied_tree_ns(new_doc: *mut _xmlDoc) {
-    if new_doc.is_null() {
-        return;
-    }
-    unsafe {
-        // The top element is where new declarations are attached (upstream
-        // adds missing namespaces "at the top of the new tree").
-        let mut top: *mut _xmlNode = ptr::null_mut();
-        let mut c = (*new_doc).children;
-        while !c.is_null() {
-            if (*c).type_ == XML_ELEMENT_NODE as c_int {
-                top = c;
-                break;
-            }
-            c = (*c).next;
-        }
-        if top.is_null() {
-            return;
-        }
-        // Pre-order walk: parents are processed before children, so a
-        // declaration attached to the top element is found by descendants.
-        let mut stack: Vec<*mut _xmlNode> = vec![top];
-        while let Some(el) = stack.pop() {
-            rebind_copied_ns(new_doc, top, el);
-            // Push children in reverse so they pop in document order.
-            let mut kids: Vec<*mut _xmlNode> = Vec::new();
-            let mut ch = (*el).children;
-            while !ch.is_null() {
-                if (*ch).type_ == XML_ELEMENT_NODE as c_int {
-                    kids.push(ch);
-                }
-                ch = (*ch).next;
-            }
-            for k in kids.into_iter().rev() {
-                stack.push(k);
-            }
-        }
-    }
-}
-
 /// Unlink a node from its parent's child list without freeing it
 /// (upstream xmlUnlinkNodeInternal semantics; doc is used for ID/ref
 /// bookkeeping which the candidate does not maintain on unlink).
@@ -417,131 +321,6 @@ unsafe fn unlink_node_internal(node: *mut _xmlNode, _doc: *mut _xmlDoc) {
     (*node).next = ptr::null_mut();
     (*node).prev = ptr::null_mut();
     (*node).parent = ptr::null_mut();
-}
-
-/// Copy a document (deep copy by default).
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlDocPtr xmlCopyDoc(xmlDocPtr doc, int recursive);
-/// ```
-///
-/// If `recursive` is 1, the entire tree is copied.
-/// If `recursive` is 0, only the document structure is copied (no children).
-///
-/// # SAFETY
-///
-/// - `doc` must be a valid pointer to an _xmlDoc, or NULL.
-pub unsafe fn copy_doc(doc: *const _xmlDoc, recursive: c_int) -> *mut _xmlDoc {
-    if doc.is_null() {
-        return ptr::null_mut();
-    }
-
-    let d = unsafe { &*doc };
-
-    let new_doc = new_doc(d.version);
-    if new_doc.is_null() {
-        return ptr::null_mut();
-    }
-
-    unsafe {
-        (*new_doc).type_ = d.type_;
-        (*new_doc).standalone = d.standalone;
-        (*new_doc).encoding = dup_xml_str(d.encoding);
-        (*new_doc).URL = dup_xml_str(d.URL);
-        (*new_doc).charset = d.charset;
-        (*new_doc).properties = d.properties;
-
-        // UPSTREAM-PARITY (tree.c xmlCopyDoc + xmlStaticCopyNodeList): the
-        // internal subset is copied FIRST (a plain DTD copy) and the SAME
-        // node is then linked into the children list at the DTD child's
-        // position — one shared DTD node serves both `intSubset` and the
-        // DocumentType child (the copy is NOT duplicated). The generic node
-        // copy must never be applied to a DTD child (its ExternalID/SystemID
-        // live at offsets the node copy leaves untouched — the corrupt-clone
-        // SEGV in DOMNode_isEqualNode / clone-of-doctype docs).
-        if recursive != 0 {
-            if !d.intSubset.is_null() {
-                let dtd_copy = crate::libxml2::xml::dtd::copy_dtd(d.intSubset);
-                if !dtd_copy.is_null() {
-                    (*new_doc).intSubset = dtd_copy;
-                }
-            }
-        }
-
-        if recursive != 0 && !d.children.is_null() {
-            // DTD-aware children walk (upstream xmlStaticCopyNodeList): a DTD
-            // child contributes the intSubset copy (created above, or a fresh
-            // DTD copy when the source child is not the recorded subset) at
-            // its original position; every other child is copied generically.
-            let mut head: *mut _xmlNode = ptr::null_mut();
-            let mut tail: *mut _xmlNode = ptr::null_mut();
-            let mut cur = d.children;
-            while !cur.is_null() {
-                let ct = (*cur).type_;
-                let copy: *mut _xmlNode = if ct == XML_DTD_NODE as c_int {
-                    if (*new_doc).intSubset.is_null() {
-                        let dc = crate::libxml2::xml::dtd::copy_dtd(
-                            cur as *const crate::libxml2::abi::structs::_xmlDtd,
-                        );
-                        if dc.is_null() {
-                            break;
-                        }
-                        (*new_doc).intSubset = dc;
-                        dc as *mut _xmlNode
-                    } else {
-                        (*new_doc).intSubset as *mut _xmlNode
-                    }
-                } else {
-                    copy_node(cur, recursive)
-                };
-                if copy.is_null() {
-                    break;
-                }
-                if tail.is_null() {
-                    head = copy;
-                } else {
-                    (*tail).next = copy;
-                    (*copy).prev = tail;
-                }
-                tail = copy;
-                cur = (*cur).next;
-            }
-            (*new_doc).children = head;
-            (*new_doc).last = tail;
-            if !head.is_null() {
-                // UPSTREAM-PARITY (tree.c xmlCopyDoc): every copied top-level
-                // child keeps the new DOCUMENT node as its parent
-                // (`xmlStaticCopyNodeList(doc->children, ret,
-                // (xmlNodePtr)ret)`). The pre-fix NULL parent made PHP treat a
-                // cloned document's root element as ownerless: its proxy
-                // teardown (php_libxml_node_free_resource, `parent == NULL`
-                // branch) freed the whole subtree while the cloned doc still
-                // referenced it, so the doc teardown double-freed the root
-                // (Phase 14.3 Bug-3 — DOMDocument clone + navigation).
-                let mut child = head;
-                while !child.is_null() {
-                    (*child).parent = new_doc as *mut _xmlNode;
-                    (*child).doc = new_doc;
-                    child = (*child).next;
-                }
-                propagate_doc(head, new_doc);
-                // UPSTREAM-PARITY (tree.c xmlStaticCopyNode): after a
-                // CROSS-document deep copy every element/attribute namespace
-                // pointer must reference namespace declarations owned by the
-                // COPY (the generic copy keeps the original pointers
-                // verbatim, which dangle once the source document is freed).
-                // Resolve each against the copied tree and declare missing
-                // namespaces on the top element — xmlCopyNode (same-doc)
-                // keeps verbatim pointers, only xmlCopyDoc/xmlDocCopyNode
-                // reconcile.
-                reconcile_copied_tree_ns(new_doc);
-            }
-        }
-    }
-
-    new_doc
 }
 
 /// Set the root element of a document.
@@ -4791,32 +4570,22 @@ unsafe fn dtd_dump_output(
     let lvl = *level;
     state.format = 0;
     *level = -1;
-    // Notations first: upstream xmlBufDumpNotationTable (hash-only table).
-    if !d.notations.is_null() {
+    // Notations first: upstream xmlBufDumpNotationTable (hash-only table),
+    // for a DTD on its own or the internal subset only.
+    let own = d.doc.is_null() || unsafe { ptr::eq((*d.doc).intSubset, dtd) };
+    if own && !d.notations.is_null() {
         crate::libxml2::xml::hash::hash_scan(
             d.notations as *mut crate::libxml2::xml::hash::HashTable,
             Some(dump_notation_decl_cb),
             buf as *mut c_void,
         );
     }
-    // Declarations in child-list (declaration) order: element, attribute,
-    // entity and parameter-entity declaration nodes.
-    let mut decl = d.children;
-    while !decl.is_null() {
-        let dt = unsafe { (*decl).type_ };
-        match dt {
-            t if t == XML_ELEMENT_DECL as c_int => {
-                dump_element_decl(buf, decl as *mut _xmlElement);
-            }
-            t if t == XML_ATTRIBUTE_DECL as c_int => {
-                dump_attribute_decl(buf, decl as *mut _xmlAttribute);
-            }
-            t if t == XML_ENTITY_DECL as c_int => {
-                dump_entity_decl(buf, decl as *mut _xmlEntity);
-            }
-            _ => {}
-        }
-        decl = unsafe { (*decl).next };
+    // The declarations, comments and processing instructions in child-list
+    // (document) order.
+    let mut child = d.children;
+    while !child.is_null() {
+        node_dump_internal(buf, child, child, cur, state, level);
+        child = unsafe { (*child).next };
     }
     state.format = format;
     *level = lvl;

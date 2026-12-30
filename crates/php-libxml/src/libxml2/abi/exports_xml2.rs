@@ -864,7 +864,7 @@ pub fn xmlDocGetRootElement(doc: *const _xmlDoc) -> *mut _xmlNode {
 ///
 /// Returns a newly allocated copy. Caller must free with `xmlFreeDoc`.
 pub unsafe fn xmlCopyDoc(doc: *const _xmlDoc, recursive: c_int) -> *mut _xmlDoc {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::tree::copy_doc(doc, recursive))
+    crate::libxml2::c_heap(|| super::exports_treedump::copy_doc(doc, recursive))
 }
 
 /// Create a text node.

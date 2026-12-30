@@ -1,0 +1,72 @@
+~ A
+~ B
+~ ~ C
+~ D
+~ E
+~ F
+~ G
+~ ~ H
+~ ~ I
+~ J
+.~ .~ ~ K
+~ ~ L
+~ M
+<?xml version="1.0"?>
+<a><b n="1" k="v"><n>1</n><c><d>q</d></c><z/></b><b>w</b></a>
+~ N
+~ O
+~ ~ P
+~ Q
+~ R
+~ ~ S
+~ T
+~ ~ U
+~ ~ ~ V
+~ p1
+~ p2
+~ p3
+~ ~ p4
+~ p5
+~ p6
+~ a1
+
+Deprecated: Creation of dynamic property A::$k is deprecated in %DIR%/freed_containers.php on line 11
+~ a2
+~ a3
+~ ~ a4
+~ d1
+~ d2
+~ d3
+~ d4
+~ d5
+~ d6
+~ ~ d7
+~ ~ d8
+~ d9
+~ d10
+~ ~ d11
+~ ~ d12
+~ ~ d13
+~ ~ ~ d14
+~ d15
+~ d16
+~ .~ d17
+~ d18
+~ ~ d19
+~ d20
+~ d21
+~ ok 0
+~ Exception d2 line 13
+~ ok 1
+~ Exception d4 line 13
+~ ok 2
+~ Exception d6 line 13
+~ ok 3
+~ Exception d8 line 13
+~ ok 4
+~ Exception d10 line 13
+~ ok 5
+~ Exception d12 line 13
+~ ok 6
+~ Exception d14 line 13
+~ ~ 

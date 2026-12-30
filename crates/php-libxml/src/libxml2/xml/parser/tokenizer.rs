@@ -147,7 +147,8 @@ pub(crate) enum XmlToken {
     /// pause instead of delivering the partial PI).
     ProcessingInstruction {
         target: Vec<u8>,
-        data: Vec<u8>,
+        /// (`None`: the target is followed by the `?>`.)
+        data: Option<Vec<u8>>,
         start_pos: usize,
         unterminated: bool,
     },
@@ -327,6 +328,24 @@ pub(crate) struct XmlTokenizer {
     class_run_bytes: usize,
 }
 
+/// Where the `>` of a document type declaration without internal subset is,
+/// from after its `<!DOCTYPE`.
+fn doctype_head_end(doctype: &[u8]) -> Option<usize> {
+    let mut quote = None;
+    doctype
+        .iter()
+        .position(|&b| {
+            match quote {
+                Some(q) if q == b => quote = None,
+                None if matches!(b, b'"' | b'\'') => quote = Some(b),
+                _ => {}
+            }
+            quote.is_none() && b == b'>'
+        })
+        // A literal without an end.
+        .or_else(|| doctype.iter().position(|&b| b == b'>'))
+}
+
 impl XmlTokenizer {
     /// Append a character's UTF-8 encoding to a byte vector.
     ///
@@ -443,6 +462,11 @@ impl XmlTokenizer {
         } else {
             BadUtf8::Short
         }
+    }
+
+    /// Reports the bad UTF-8 at the cursor.
+    pub(crate) fn report_bad_utf8(&mut self) {
+        let _ = self.bad_utf8();
     }
 
     /// Whether the cursor is on a byte that starts no valid UTF-8 character
@@ -661,7 +685,6 @@ impl XmlTokenizer {
         &self.input
     }
 
-
     /// Push a new input onto the input stack (for entity expansion).
     pub fn push_input(&mut self, buf: InputBuffer) {
         self.input.push(buf);
@@ -697,7 +720,6 @@ impl XmlTokenizer {
     pub fn current_pos(&self) -> (usize, usize, usize) {
         self.input.current_pos()
     }
-
 
     // ── Error recording ─────────────────────────────────────────────────────
 
@@ -892,12 +914,20 @@ impl XmlTokenizer {
     /// (`\r\n` = one break, `\r` = one break, `\n` = one break). The column
     /// counts characters (upstream `input->col` semantics).
     pub(crate) fn line_col_at(&self, byte_pos: usize) -> (c_int, c_int) {
+        self.line_col_from((0, 1, 1), byte_pos)
+    }
+
+    /// [`Self::line_col_at`] counted from a position before it (the byte
+    /// offset, its line and its column).
+    pub(crate) fn line_col_from(
+        &self,
+        (from, mut line, mut col): (usize, c_int, c_int),
+        byte_pos: usize,
+    ) -> (c_int, c_int) {
         let input = self.input.current_ref();
-        let consumed = input.consumed();
+        let consumed = input.raw_range(0, input.len());
         let end = byte_pos.min(consumed.len());
-        let mut line = 1i32;
-        let mut col = 1i32;
-        let mut i = 0usize;
+        let mut i = from;
         while i < end {
             match consumed[i] {
                 b'\n' => {
@@ -1755,7 +1785,7 @@ impl XmlTokenizer {
             );
             return XmlToken::ProcessingInstruction {
                 target,
-                data: Vec::new(),
+                data: None,
                 start_pos,
                 unterminated: false,
             };
@@ -1887,9 +1917,13 @@ impl XmlTokenizer {
             if self.at_invalid_utf8() && !matches!(self.bad_utf8(), BadUtf8::Switched) {
                 break;
             }
-            match self.input.read_char() {
-                Some(c) => self.push_src_char(&mut data, c),
-                None => break,
+            match self.input.peek_char() {
+                // xmlParsePI reads on only while IS_CHAR.
+                Some(c) if super::comment::is_xml_char(c.into()) => {
+                    self.input.read_char();
+                    self.push_src_char(&mut data, c);
+                }
+                _ => break,
             }
         }
 
@@ -1899,8 +1933,9 @@ impl XmlTokenizer {
             // The scan may continue on a later push call, so an incremental
             // probe pauses instead of delivering the error (SP-14.3.1-8
             // pattern, same as unterminated comments/CDATA; the construct
-            // is EOF-truncated by construction).
-            if !self.silent_truncated {
+            // is EOF-truncated by construction, unless a character that is
+            // not allowed ended it).
+            if !self.silent_truncated || !self.input.is_eof() {
                 self.record_error(
                     crate::libxml2::abi::types::XML_FROM_PARSER,
                     crate::libxml2::abi::types::XML_ERR_PI_NOT_FINISHED,
@@ -1920,7 +1955,7 @@ impl XmlTokenizer {
 
         XmlToken::ProcessingInstruction {
             target,
-            data,
+            data: (had_blank || !data.is_empty()).then_some(data),
             start_pos,
             unterminated: !terminated,
         }
@@ -2461,50 +2496,33 @@ impl XmlTokenizer {
             };
         }
         // §16.5.3 owned-or-span state (see scan_characters): comments at the
-        // base input whose bytes all reach the content verbatim are spans;
-        // the double-hyphen WFC error drops two hyphens, so it materializes.
-        let at_base = true;
+        // base input whose bytes all reach the content verbatim are spans.
+        let begin = self.input.current_pos();
         let mut owned: Option<Vec<u8>> = None;
-        let mut seg_start = self.input.current_pos().2;
-        // Byte offset just past the last CONTENT byte: the `-->` terminator
-        // is consumed before the break, so the span must end at the first
-        // '-' of the terminator, not at the post-consumption position.
-        let mut content_end = seg_start;
-        let mut unterminated = false;
-
-        loop {
-            if self.input.is_eof() {
-                unterminated = true;
-                content_end = self.input.current_pos().2;
-                break;
-            }
-            // Invalid UTF-8 (libxml2 2.9.14 xmlParseCommentComplex over
-            // xmlCurrentChar): after the switch to Latin-1 the byte stays in
-            // the comment as it is; otherwise the comment is not terminated.
-            if self.at_invalid_utf8() && !matches!(self.bad_utf8(), BadUtf8::Switched) {
-                unterminated = true;
-                content_end = self.input.current_pos().2;
-                break;
-            }
+        let mut seg_start = begin.2;
+        let content_end = loop {
             // §16.8 Level A: bulk-consume the verbatim comment-content run
             // (printable ASCII except '-'; CR/LF and non-ASCII are excluded, so
             // no line/column or encoding bookkeeping is skipped). The structural
             // index resolves it in O(1) when present; otherwise a bounded probe
             // either answers exactly or escalates to the parallel prepass. The
             // per-char loop resumes at the first byte needing a decision.
-            {
-                let run = self.class_content_run(
-                    crate::libxml2::xml::parser::scan::parallel::RunClass::Comment,
-                    crate::libxml2::xml::parser::scan::parallel::CleanClass::Comment,
-                );
-                if run > 0 {
-                    self.input.skip_linebreak_free(run);
-                    continue;
-                }
+            let run = self.class_content_run(
+                crate::libxml2::xml::parser::scan::parallel::RunClass::Comment,
+                crate::libxml2::xml::parser::scan::parallel::CleanClass::Comment,
+            );
+            if run > 0 {
+                self.input.skip_linebreak_free(run);
+                continue;
             }
-            let c = match self.input.peek_char() {
-                Some(c) => c,
-                None => break,
+            // The end of the input, bytes that are no UTF-8 and characters
+            // not allowed are all scan_malformed_comment's.
+            let Some(c) = self
+                .input
+                .peek_char()
+                .filter(|&c| super::comment::is_xml_char(c.into()))
+            else {
+                return self.scan_malformed_comment(begin);
             };
             if c == '\n' && self.input.peek_raw() == Some(b'\r') {
                 // §2.11: literal CR is delivered as LF.
@@ -2516,88 +2534,79 @@ impl XmlTokenizer {
                 seg_start = self.input.current_pos().2;
                 continue;
             }
-
-            // Check for `-->`
             if c == '-' {
-                let err_pos = self.input.current_pos().2;
+                let pos = self.input.current_pos().2;
                 self.input.read_char();
                 if self.input.peek_char() == Some('-') {
                     self.input.read_char();
-                    if self.input.peek_char() == Some('>') {
-                        self.input.read_char();
-                        content_end = err_pos;
-                        break;
+                    if self.input.peek_char() != Some('>') {
+                        return self.scan_malformed_comment(begin);
                     }
-                    // UPSTREAM-PARITY (parser.c xmlParseCommentComplex): a
-                    // double hyphen inside a comment (not `-->`) is a fatal
-                    // WFC error "Double hyphen within comment: <!--%.50s\n"
-                    // (XML_ERR_HYPHEN_IN_COMMENT); parsing continues past
-                    // the two hyphens, which are NOT part of the content.
-                    // R-000166. The dropped hyphens are a patch: materialize
-                    // the pending segment first (the error preview reads it).
-                    self.flush_clean_segment(&mut owned, seg_start, err_pos);
-                    let preview: Vec<u8> = match &owned {
-                        Some(v) => v.iter().copied().take(50).collect(),
-                        None => Vec::new(),
-                    };
-                    let msg = format!(
-                        "Double hyphen within comment: <!--{}\n",
-                        String::from_utf8_lossy(&preview)
-                    );
-                    self.record_error_at(
-                        crate::libxml2::abi::types::XML_FROM_PARSER,
-                        crate::libxml2::abi::types::XML_ERR_HYPHEN_IN_COMMENT,
-                        crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
-                        msg,
-                        // upstream xmlFatalErrMsgStr(..., "Double hyphen within
-                        // comment: <!--%.50s\n", buf) — the preview is `str1`.
-                        Some(preview),
-                        None,
-                        None,
-                        0,
-                        err_pos,
-                        None,
-                    );
-                    seg_start = self.input.current_pos().2;
-                    continue;
+                    self.input.read_char();
+                    break pos;
                 }
-                // Single '-' is ordinary content: it stays in the pending
+                // A single '-' is ordinary content: it stays in the pending
                 // segment (bulk-flushed at the next patch / finish).
                 continue;
             }
-
-            match self.input.read_char() {
-                Some(_c) => {
-                    // §16.5.3: clean bytes stay pending in `[seg_start, pos)`
-                    // and are bulk-flushed at the next patch / finish.
-                }
-                None => break,
-            }
-        }
-
-        if unterminated {
-            // upstream xmlParseComment: EOF → "Comment not terminated\n"
-            // (XML_ERR_COMMENT_NOT_FINISHED). EOF-truncated by
-            // construction: incremental probes/partial deliveries must not
-            // raise it (the comment may complete on a later push call).
-            if !self.silent_truncated {
-                self.record_error(
-                    crate::libxml2::abi::types::XML_FROM_PARSER,
-                    crate::libxml2::abi::types::XML_ERR_COMMENT_NOT_FINISHED,
-                    crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
-                    "Comment not terminated\n".to_string(),
-                    None,
-                    None,
-                    None,
-                    0,
-                    None,
-                );
-            }
-        }
+            // §16.5.3: clean bytes stay pending in `[seg_start, pos)`
+            // and are bulk-flushed at the next patch / finish.
+            self.input.read_char();
+        };
 
         XmlToken::Comment {
-            data: self.finish_text_run(&mut owned, seg_start, content_end, at_base),
-            unterminated,
+            data: self.finish_text_run(&mut owned, seg_start, content_end, true),
+            unterminated: false,
+        }
+    }
+
+    /// The comment whose body starts at `begin`, once
+    /// [`Self::scan_comment_body`] met something in it that is an error:
+    /// reads it again as libxml2 2.9.14 does, reporting what C reports. One
+    /// left unfinished (C calls no handler for it) leaves the cursor where C
+    /// gave up.
+    fn scan_malformed_comment(&mut self, begin: (usize, usize, usize)) -> XmlToken {
+        use super::comment::{scan_comment, BodyEnd};
+        let (line, col, start) = begin;
+        // Errors before this one were reported on the way to a switch of the
+        // input to Latin-1.
+        let mut reported = 0;
+        loop {
+            self.input
+                .current()
+                .set_diagnostic_position(start, line, col);
+            let comment =
+                scan_comment(self.input.current_ref().remaining(), self.input.is_latin1());
+            let (BodyEnd::Closed(end) | BodyEnd::Stopped(end) | BodyEnd::BadUtf8(end)) =
+                comment.end;
+            while self.input.current_pos().2 < start + end && self.input.read_char().is_some() {}
+            // (The position of an error is counted in what was read.)
+            for e in comment.errors {
+                if e.at >= reported {
+                    self.record_error_at(
+                        crate::libxml2::abi::types::XML_FROM_PARSER,
+                        e.code,
+                        crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
+                        e.msg,
+                        e.str1,
+                        None,
+                        None,
+                        e.int1,
+                        start + e.at,
+                        None,
+                    );
+                }
+            }
+            if matches!(comment.end, BodyEnd::BadUtf8(_))
+                && matches!(self.bad_utf8(), BadUtf8::Switched)
+            {
+                reported = end;
+                continue;
+            }
+            return XmlToken::Comment {
+                data: XmlText::Owned(comment.text),
+                unterminated: !matches!(comment.end, BodyEnd::Closed(_)),
+            };
         }
     }
 
@@ -2864,34 +2873,16 @@ impl XmlTokenizer {
         // the only consumed byte not included), the content is exactly the
         // source slice [start, '>'-position).
         let content_start = self.input.current_pos().2;
-        let mut depth: usize = 0;
-        let mut closed = false;
-
-        loop {
-            if self.input.is_eof() {
-                break;
-            }
-
-            match self.input.peek_char() {
-                Some('>') if depth == 0 => {
-                    self.input.read_char();
-                    closed = true;
-                    break;
-                }
-                Some('[') => {
-                    depth += 1;
-                    self.input.read_char();
-                }
-                Some(']') => {
-                    depth = depth.saturating_sub(1);
-                    self.input.read_char();
-                }
-                Some(_) => {
-                    self.input.read_char();
-                }
-                None => break,
-            }
-        }
+        let rest = self.input.current_ref().remaining();
+        let end = match super::comment::find_subset(rest) {
+            Some(subset) => subset
+                .close
+                .and_then(|close| Some(close + rest[close..].iter().position(|&b| b == b'>')?)),
+            None => doctype_head_end(rest),
+        };
+        let stop = content_start + end.map_or(rest.len(), |end| end + 1);
+        while self.input.current_pos().2 < stop && self.input.read_char().is_some() {}
+        let closed = end.is_some() && self.input.current_pos().2 == stop;
 
         let content = self
             .input
@@ -2984,42 +2975,17 @@ impl XmlTokenizer {
     pub fn scan_doctype_subset(&mut self) -> XmlToken {
         debug_assert_eq!(self.input.peek_char(), Some('['));
         let content_start = self.input.current_pos().2;
-        let mut depth: usize = 0;
-        let mut closed = false;
-        let mut saw_close_bracket = false;
-        loop {
-            if self.input.is_eof() {
-                break;
-            }
-            match self.input.peek_char() {
-                Some('[') => {
-                    depth += 1;
-                    self.input.read_char();
-                }
-                Some(']') => {
-                    depth = depth.saturating_sub(1);
-                    self.input.read_char();
-                    if depth == 0 {
-                        saw_close_bracket = true;
-                        if self.input.peek_char() == Some('>') {
-                            self.input.read_char();
-                            closed = true;
-                        }
-                        break;
-                    }
-                }
-                Some(_) => {
-                    self.input.read_char();
-                }
-                None => break,
-            }
-        }
-        if !closed && saw_close_bracket {
-            // `]` reached, `>` missing. Upstream reports this from the TAIL of
-            // `xmlParseInternalSubset` — i.e. AFTER the declaration it just
-            // parsed (which therefore still dispatches its `elementDecl`), as
-            // `doctype-trunc-seq` shows. The driver leaves the diagnostic to
-            // `parse_internal_subset` so the ordering survives.
+        let rest = self.input.current_ref().remaining();
+        // (Without the `]` or the `>` after it, parse_internal_subset
+        // reports it, after the declarations before it.)
+        let close = super::comment::find_subset(rest).and_then(|subset| subset.close);
+        let stop = content_start + close.map_or(rest.len(), |close| close + 1);
+        while self.input.current_pos().2 < stop && self.input.read_char().is_some() {}
+        let closed = close.is_some()
+            && self.input.current_pos().2 == stop
+            && self.input.peek_char() == Some('>');
+        if closed {
+            self.input.read_char();
         }
         let content = self
             .input

@@ -3957,8 +3957,9 @@ pub(crate) unsafe fn eval_pieces(
 }
 
 /// Evaluate the template `attr`, an attribute of a literal result element,
-/// has as its value (attrvt.c xsltEvalAVT): None for one without any piece,
-/// or when an expression failed, which stops the transformation.
+/// has as its value (attrvt.c xsltEvalAVT): None when no piece gives any,
+/// there being none or their expressions failing, which stops the
+/// transformation.
 ///
 /// # SAFETY
 ///
@@ -3970,26 +3971,25 @@ pub(crate) unsafe fn eval_literal_avt(
 ) -> Option<Vec<u8>> {
     let plan = plan::of(ctxt, attr.cast::<_xmlNode>());
     let avt = plan.avt(|| cbytes_of(value).map(Avt::literal))?;
-    if avt.0.is_empty() {
-        return None;
-    }
-    let mut out = Vec::new();
+    let mut out: Option<Vec<u8>> = None;
     for piece in &avt.0 {
         match piece {
-            Piece::Text(text) => out.extend_from_slice(text),
+            Piece::Text(text) => out.get_or_insert_default().extend_from_slice(text),
             Piece::Expr(expr) => {
                 let done = eval_at(ctxt, (*attr).parent, |xpath_ctxt| {
-                    expr.string(xpath_ctxt, |value| out.extend_from_slice(value))
+                    expr.string(xpath_ctxt, |value| {
+                        out.get_or_insert_default().extend_from_slice(value);
+                    })
                 });
                 if done.is_none() {
+                    // The other pieces are evaluated all the same.
                     (*ctxt).state = XSLT_STATE_STOPPED;
-                    return None;
                 }
             }
             Piece::Unmatched(_) => {}
         }
     }
-    Some(out)
+    out
 }
 
 /// Process a literal result element, as the literal result element branch

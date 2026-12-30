@@ -659,7 +659,8 @@ impl XmlParser {
     /// `case XML_PARSER_DTD`: the internal subset, once upstream's
     /// non-progressive `xmlParseLookupInternalSubset` says it is all here.
     fn step_doctype_subset(&mut self, machine: &mut PushMachine, terminate: bool) -> StepOutcome {
-        if !terminate && !self.lookup_internal_subset(machine) {
+        // (2.9.14 waits for its end in the terminating call too.)
+        if !self.lookup_internal_subset(machine) {
             return StepOutcome::Parked;
         }
         // The absolute offset of the subset's `[` (the cursor is still on it),
@@ -713,8 +714,15 @@ impl XmlParser {
         self.tokenizer().set_silent_truncated(false);
         self.flush_push_errors();
         match token {
-            XmlToken::ProcessingInstruction { target, data, .. } => {
-                self.sax_pi(&target, &data);
+            XmlToken::ProcessingInstruction {
+                target,
+                data,
+                unterminated,
+                ..
+            } => {
+                if !unterminated {
+                    self.sax_pi(&target, data.as_deref());
+                }
                 machine.note_event();
                 StepOutcome::Advanced
             }
@@ -730,8 +738,10 @@ impl XmlParser {
         self.tokenizer().set_silent_truncated(false);
         self.flush_push_errors();
         match token {
-            XmlToken::Comment { data, .. } => {
-                self.sax_comment(&data);
+            XmlToken::Comment { data, unterminated } => {
+                if !unterminated {
+                    self.sax_comment(&data);
+                }
                 machine.note_event();
                 StepOutcome::Advanced
             }

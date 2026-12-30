@@ -1059,10 +1059,12 @@ fn var_dump_object(
         }
     }
     // Our copy of the property table holds a handle to each value until
-    // the dump of this object ends; php-src walks the object's own table.
+    // the dump of this object ends; php-src walks the object's own table,
+    // or the one a native handler built, which holds one too.
     // (The synthetic proxy instance table owns a PHP-visible reference.)
     let _held = zv.map(|_| HeldMark::new());
     if zv.is_some()
+        && crate::ext::hooks_of(o).is_none_or(|h| h.properties_for.is_none())
         && !crate::object::data(o).extra().is_some_and(|e| {
             e.lazy
                 .borrow()

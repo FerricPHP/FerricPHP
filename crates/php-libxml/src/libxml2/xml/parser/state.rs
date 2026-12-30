@@ -80,6 +80,7 @@ use crate::libxml2::abi::types::xmlElementType::*;
 use crate::libxml2::abi::types::xmlElementTypeVal::*;
 use crate::libxml2::abi::types::xmlEntityType::*;
 use crate::libxml2::abi::types::*;
+use crate::libxml2::xml::parser::comment::{find_subset, scan_comment, scan_pi_data, BodyEnd, Subset};
 use crate::libxml2::xml::parser::input::{InputBuffer, InputStack};
 use crate::libxml2::xml::parser::tokenizer::{XmlText, XmlToken, XmlTokenizer};
 use crate::libxml2::xml::sax::dispatch::SaxDispatcher;
@@ -277,6 +278,9 @@ pub(crate) struct XmlParser {
     /// already delivered every event, so the final pass must not rebuild the
     /// tree or re-invoke handlers, but trailing-epilog errors must surface.
     sax_suppressed: bool,
+    /// The internal subset was left before its end (see
+    /// `abandon_internal_subset`).
+    subset_abandoned: bool,
     /// The parse aborted on a construct truncated by the end of the
     /// currently available input (an unterminated start tag / CDATA). An
     /// incremental probe must NOT deliver in that case: a later push call may
@@ -369,6 +373,9 @@ struct EventStrings {
     chunk: Vec<u8>,
     /// The full ones before it.
     full: Vec<Vec<u8>>,
+    /// The namespace URIs copied for this event: where each was copied from
+    /// (address and length) and its copy.
+    uris: Vec<(*const u8, usize, *const xmlChar)>,
 }
 
 impl EventStrings {
@@ -379,6 +386,7 @@ impl EventStrings {
     fn clear(&mut self) {
         self.chunk.clear();
         self.full.clear();
+        self.uris.clear();
     }
 
     /// A copy of `s` with a NUL after it.
@@ -394,6 +402,27 @@ impl EventStrings {
         self.chunk.extend_from_slice(s);
         self.chunk.push(0);
         self.chunk[at..].as_ptr()
+    }
+
+    /// A namespace URI, NULL without one. The names of one namespace share
+    /// their copy, as libxml2's share the string in its dictionary: a long
+    /// URI is not copied for every attribute. `uri` must stay as it is until
+    /// the event is over.
+    fn uri(&mut self, uri: Option<&[u8]>) -> *const xmlChar {
+        /// This many of the last ones are looked at.
+        const RECENT: usize = 8;
+        let Some(uri) = uri.filter(|u| !u.is_empty()) else {
+            return ptr::null();
+        };
+        let known = self.uris.iter().rev().take(RECENT);
+        for &(from, len, copy) in known {
+            if ptr::eq(from, uri.as_ptr()) && len == uri.len() {
+                return copy;
+            }
+        }
+        let copy = self.cstr(uri);
+        self.uris.push((uri.as_ptr(), uri.len(), copy));
+        copy
     }
 
     /// As [`Self::cstr`], NULL for an empty string.
@@ -518,6 +547,7 @@ impl XmlParser {
             started_unwellformed,
             paused: false,
             sax_suppressed,
+            subset_abandoned: false,
             partial_delivery: false,
             sax_suppress_until: 0,
             truncated_abort: false,
@@ -941,15 +971,15 @@ impl XmlParser {
             self.raise_pending_errors();
             match token {
                 XmlToken::Eof => {
-                    // upstream "Start tag expected, '<' not found" (only
-                    // while wellFormed). In an incremental probe (or an
+                    // upstream "Start tag expected, '<' not found" (see
+                    // `wants_root_error`). In an incremental probe (or an
                     // eager-partial delivery) the root element simply has not
                     // arrived yet — pause silently (SP-14.3.1-6).
                     if self.probe || self.partial_delivery {
                         self.paused = true;
                         return Err(());
                     }
-                    if unsafe { (*self.ctxt).wellFormed } != 0 {
+                    if self.wants_root_error() {
                         self.raise_error_now(
                             XML_FROM_PARSER,
                             XML_ERR_DOCUMENT_EMPTY,
@@ -1014,7 +1044,9 @@ impl XmlParser {
                         self.set_truncated();
                         return Err(());
                     }
-                    self.sax_comment(&data);
+                    if !unterminated {
+                        self.sax_comment(&data);
+                    }
                 }
                 XmlToken::ProcessingInstruction {
                     target,
@@ -1031,13 +1063,15 @@ impl XmlParser {
                         self.set_truncated();
                         return Err(());
                     }
-                    self.sax_pi(&target, &data);
+                    if !unterminated {
+                        self.sax_pi(&target, data.as_deref());
+                    }
                 }
                 XmlToken::Characters(text) => {
                     // Upstream misc stops at the first non-blank character;
                     // whitespace-only runs are skipped.
                     if !self.text_is_whitespace_only(&text) {
-                        if unsafe { (*self.ctxt).wellFormed } != 0 {
+                        if self.wants_root_error() {
                             self.raise_error_at(
                                 XML_FROM_PARSER,
                                 XML_ERR_DOCUMENT_EMPTY,
@@ -1079,7 +1113,7 @@ impl XmlParser {
                 XmlToken::Reference(_) => {
                     // A reference at document level: upstream treats it as
                     // char data via xmlParseContent → "Start tag expected".
-                    if unsafe { (*self.ctxt).wellFormed } != 0 {
+                    if self.wants_root_error() {
                         self.raise_error_at(
                             XML_FROM_PARSER,
                             XML_ERR_DOCUMENT_EMPTY,
@@ -1100,6 +1134,13 @@ impl XmlParser {
                 }
             }
         }
+    }
+
+    /// Whether something else than the root element raises "Start tag
+    /// expected": 2.9.14 xmlParseDocument always does, xmlParseChunk stops at
+    /// an earlier error.
+    fn wants_root_error(&self) -> bool {
+        self.pull_document || unsafe { (*self.ctxt).wellFormed } != 0
     }
 
     /// Handle an XML declaration (`<?xml ...?>`).
@@ -1224,7 +1265,22 @@ impl XmlParser {
     fn parse_dtd(&mut self, content: &[u8], start: usize) -> Result<(), ()> {
         let (root_name, ext_id, sys_id, has_internal) = self.parse_doctype_decl(content)?;
         if has_internal {
-            self.parse_internal_subset(content, Some(start))?;
+            let parsed = self.parse_internal_subset(content, Some(start));
+            if parsed.is_err() && self.subset_abandoned && self.pull_document {
+                // xmlParseDocument goes on, and wants the root element where
+                // the subset was left.
+                self.raise_error_now(
+                    XML_FROM_PARSER,
+                    XML_ERR_DOCUMENT_EMPTY,
+                    xmlErrorLevel::XML_ERR_FATAL as c_int,
+                    "Start tag expected, '<' not found\n".to_string(),
+                    None,
+                    None,
+                    None,
+                    0,
+                );
+            }
+            parsed?;
         }
         self.finish_doctype(&root_name, ext_id.as_deref(), sys_id.as_deref())
     }
@@ -1307,7 +1363,7 @@ impl XmlParser {
         }
 
         // Check for internal subset (content between [...])
-        let has_internal = content.contains(&b'[');
+        let has_internal = find_subset(content).is_some();
 
         // Fire internalSubset SAX event
         if !self.is_sax_disabled() && !self.below_delivery_boundary() {
@@ -1508,13 +1564,12 @@ impl XmlParser {
         }
 
         // Extract the text between the outermost '[' and ']'.
-        let Some(open) = content.iter().position(|&b| b == b'[') else {
+        let Some(Subset { open, close }) = find_subset(content) else {
             return Ok(());
         };
-        let close = content.iter().rposition(|&b| b == b']');
-        let truncated = !matches!(close, Some(close) if close > open);
+        let truncated = close.is_none();
         let subset: &[u8] = match close {
-            Some(close) if close > open => &content[open + 1..close],
+            Some(close) => &content[open + 1..close],
             // Truncated internal subset: a `[` without its matching `]`. The
             // declarations up to the end of the available input are still
             // scanned; a trailing unterminated declaration is a real error on a
@@ -1700,16 +1755,7 @@ impl XmlParser {
                 DeclKind::Other => {}
             }
         }
-        self.raise_error_now(
-            XML_FROM_PARSER,
-            XML_ERR_INT_SUBSET_NOT_FINISHED,
-            xmlErrorLevel::XML_ERR_FATAL as c_int,
-            "Content error in the internal subset\n".to_string(),
-            None,
-            None,
-            None,
-            0,
-        );
+        self.abandon_internal_subset(None);
         Err(())
     }
 
@@ -1734,6 +1780,7 @@ impl XmlParser {
         abs_base: Option<usize>,
     ) -> Option<usize> {
         let mut i = 0usize;
+        let mut place = (0, 1, 1);
         while i < data.len() {
             while i < data.len() && data[i].is_ascii_whitespace() {
                 i += 1;
@@ -1799,29 +1846,36 @@ impl XmlParser {
                 i += 1;
                 continue;
             }
-            if data[i..].starts_with(b"<!--") {
-                match find_subseq(&data[i..], b"-->") {
-                    Some(p) => i += p + 3,
-                    None => break,
-                }
-                continue;
-            }
-            if data[i..].starts_with(b"<?") {
-                match find_subseq(&data[i..], b"?>") {
-                    Some(p) => {
-                        // A text declaration opening an external subset or
-                        // entity is xmlParseTextDecl's, not a PI (2.9.14
-                        // xmlParseExternalSubset, xmlParsePEReference).
-                        let text_decl = ext
-                            && i == 0
-                            && data.starts_with(b"<?xml")
-                            && data.get(5).is_some_and(u8::is_ascii_whitespace);
-                        if !text_decl {
-                            self.check_subset_pi(&data[i..i + p + 2], abs_base.map(|b| b + i));
-                        }
-                        i += p + 2;
+            let comment = data[i..].starts_with(b"<!--");
+            if comment || data[i..].starts_with(b"<?") {
+                // A text declaration opening an external subset or
+                // entity is xmlParseTextDecl's, not a PI (2.9.14
+                // xmlParseExternalSubset, xmlParsePEReference).
+                let text_decl = ext
+                    && i == 0
+                    && data.starts_with(b"<?xml")
+                    && data.get(5).is_some_and(u8::is_ascii_whitespace);
+                let at = abs_base.map(|b| b + i);
+                let end = if comment {
+                    self.subset_comment(&data[i..], at, &mut place)
+                } else if text_decl {
+                    find_subseq(data, b"?>").map_or(BodyEnd::BadUtf8(0), |p| BodyEnd::Closed(p + 2))
+                } else {
+                    self.subset_pi(&data[i..], at, &mut place)
+                };
+                match end {
+                    BodyEnd::Closed(len) if i + len <= data.len() => i += len,
+                    // In the document, the end of its input: an unfinished
+                    // comment takes in the end of the subset.
+                    BodyEnd::Closed(len) | BodyEnd::Stopped(len) if at.is_some() => {
+                        self.abandon_internal_subset(at.map(|a| a + len));
+                        return Some(i + len);
                     }
-                    None => break,
+                    BodyEnd::BadUtf8(len) if at.is_some() => {
+                        self.bad_utf8_in_subset(at.map_or(0, |a| a + len));
+                        return Some(i + len);
+                    }
+                    _ => break,
                 }
                 continue;
             }
@@ -2050,12 +2104,154 @@ impl XmlParser {
         }
     }
 
+    /// Runs `event` with the cursor at `at` (when known), where C's is when
+    /// it calls the handler. `place` is a position before it with its line
+    /// and column.
+    fn at_subset_position(
+        &mut self,
+        at: Option<usize>,
+        place: &mut (usize, c_int, c_int),
+        event: impl FnOnce(&mut Self),
+    ) {
+        let Some(at) = at.filter(|_| !self.sax_blocked()) else {
+            event(self);
+            return;
+        };
+        let (line, col) = self.tokenizer.line_col_from(*place, at);
+        *place = (at, line, col);
+        let (saved_line, saved_col, saved) = self.tokenizer.input().current_ref().pos();
+        let input = self.tokenizer.input_mut().current();
+        input.set_diagnostic_position(at, line.max(1) as usize, col.max(1) as usize);
+        event(self);
+        let input = self.tokenizer.input_mut().current();
+        input.set_diagnostic_position(saved, saved_line, saved_col);
+        self.publish_input_window();
+    }
+
+    /// xmlParseComment for a comment in a DTD subset, at the start of `data`
+    /// and at `at` when known: its errors and its event.
+    fn subset_comment(
+        &mut self,
+        data: &[u8],
+        at: Option<usize>,
+        place: &mut (usize, c_int, c_int),
+    ) -> BodyEnd {
+        let comment = {
+            let input = self.tokenizer.input().current_ref();
+            let body = at.map_or(&data[4..], |a| input.raw_range(a + 4, input.len()));
+            scan_comment(body, input.is_latin1())
+        };
+        for e in comment.errors {
+            let pos = at.map(|a| a + 4 + e.at);
+            self.raise_maybe_at(
+                XML_FROM_PARSER,
+                e.code,
+                xmlErrorLevel::XML_ERR_FATAL,
+                e.msg,
+                e.str1,
+                pos,
+            );
+        }
+        match comment.end {
+            BodyEnd::Closed(end) => {
+                let text = XmlText::Owned(comment.text);
+                self.at_subset_position(at.map(|a| a + 4 + end), place, |p| p.sax_comment(&text));
+                BodyEnd::Closed(end + 4)
+            }
+            BodyEnd::Stopped(end) => BodyEnd::Stopped(end + 4),
+            BodyEnd::BadUtf8(end) => BodyEnd::BadUtf8(end + 4),
+        }
+    }
+
+    /// xmlParsePI for a processing instruction in a DTD subset, at the start
+    /// of `data` and at `at` when known: its errors and its event.
+    fn subset_pi(
+        &mut self,
+        data: &[u8],
+        at: Option<usize>,
+        place: &mut (usize, c_int, c_int),
+    ) -> BodyEnd {
+        let body = 2 + self.check_subset_pi(data, at);
+        let target = &data[2..body];
+        let blanks = data[body..]
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            .count();
+        let start = body + blanks;
+        if target.is_empty() {
+            // The parser goes on after the `<?`.
+            return BodyEnd::Stopped(start);
+        }
+        let (text, end) = {
+            let input = self.tokenizer.input().current_ref();
+            let rest = at.map_or(&data[start..], |a| input.raw_range(a + start, input.len()));
+            scan_pi_data(rest, input.is_latin1())
+        };
+        match end {
+            BodyEnd::Closed(end) => {
+                let end = start + end;
+                let text = (start + 2 != end || blanks > 0).then_some(text.as_slice());
+                self.at_subset_position(at.map(|a| a + end), place, |p| p.sax_pi(target, text));
+                BodyEnd::Closed(end)
+            }
+            BodyEnd::Stopped(end) => {
+                let end = start + end;
+                self.raise_maybe_at(
+                    XML_FROM_PARSER,
+                    XML_ERR_PI_NOT_FINISHED,
+                    xmlErrorLevel::XML_ERR_FATAL,
+                    format!(
+                        "ParsePI: PI {} never end ...\n",
+                        String::from_utf8_lossy(target)
+                    ),
+                    Some(target.to_vec()),
+                    at.map(|a| a + end),
+                );
+                BodyEnd::Stopped(end)
+            }
+            BodyEnd::BadUtf8(end) => BodyEnd::BadUtf8(start + end),
+        }
+    }
+
+    /// Reports the bytes at `at` that are not UTF-8, in the subset.
+    fn bad_utf8_in_subset(&mut self, at: usize) {
+        self.tokenizer.move_cursor_to(at);
+        self.tokenizer.report_bad_utf8();
+        self.raise_pending_errors();
+    }
+
+    /// 2.9.14 xmlParseInternalSubset when the parser stands at something
+    /// (`at`) that is no declaration: the errors of the subset and of the
+    /// declaration around it.
+    fn abandon_internal_subset(&mut self, at: Option<usize>) {
+        for (code, msg) in [
+            (
+                XML_ERR_INTERNAL_ERROR,
+                "internal error: xmlParseInternalSubset: error detected in Markup declaration\n\n",
+            ),
+            (
+                crate::libxml2::abi::types::XML_ERR_DOCTYPE_NOT_FINISHED,
+                "DOCTYPE improperly terminated\n",
+            ),
+        ] {
+            self.raise_maybe_at(
+                XML_FROM_PARSER,
+                code,
+                xmlErrorLevel::XML_ERR_FATAL,
+                msg.to_owned(),
+                None,
+                at,
+            );
+        }
+        self.subset_abandoned = true;
+    }
+
     /// 2.9.14 xmlParsePI's diagnostics for a PI in a DTD subset (`pi` runs
-    /// from its `<?` to its `?>`, which starts at `at` when known): the
+    /// from its `<?`, which starts at `at` when known): the
     /// xmlParsePITarget checks of the target, a missing target, and the
-    /// blank required between the target and the data. The subset holds no
-    /// PI node, so nothing else is done with it.
-    fn check_subset_pi(&mut self, pi: &[u8], at: Option<usize>) {
+    /// blank required between the target and the data. Returns the length
+    /// of the target.
+    fn check_subset_pi(&mut self, pi: &[u8], at: Option<usize>) -> usize {
         let body = &pi[2..];
         let starts_name = body
             .first()
@@ -2075,7 +2271,7 @@ impl XmlParser {
                 None,
                 after,
             );
-            return;
+            return 0;
         }
         let xml_prefixed = target.len() >= 3 && target[..3].eq_ignore_ascii_case(b"xml");
         if xml_prefixed && target == b"xml" {
@@ -2135,6 +2331,7 @@ impl XmlParser {
                 after,
             );
         }
+        end
     }
 
     /// 2.9.14 xmlParseEntityDecl / xmlParseNotationDecl: a declared name with
@@ -4097,7 +4294,7 @@ impl XmlParser {
         let wanted = unsafe { (*self.ctxt).wellFormed != 0 && !(*self.ctxt).myDoc.is_null() };
         if let Some(sys) = sys_id.filter(|_| wanted) {
             unsafe {
-                (*self.ctxt).inSubset = 1;
+                (*self.ctxt).inSubset = 2;
             }
             if let Some((content, filename)) = self.fetch_external_dtd(ext_id, sys) {
                 let dtd = unsafe {
@@ -4472,7 +4669,9 @@ impl XmlParser {
                         self.set_truncated();
                         return Err(());
                     }
-                    self.sax_comment(&data);
+                    if !unterminated {
+                        self.sax_comment(&data);
+                    }
                 }
                 XmlToken::ProcessingInstruction {
                     target,
@@ -4485,7 +4684,9 @@ impl XmlParser {
                         self.set_truncated();
                         return Err(());
                     }
-                    self.sax_pi(&target, &data);
+                    if !unterminated {
+                        self.sax_pi(&target, data.as_deref());
+                    }
                 }
                 XmlToken::Characters(text) => {
                     if !self.text_is_whitespace_only(&text) {
@@ -4801,7 +5002,9 @@ impl XmlParser {
                         self.pop_name();
                         return Err(());
                     }
-                    self.sax_comment(&data);
+                    if !unterminated {
+                        self.sax_comment(&data);
+                    }
                 }
                 XmlToken::ProcessingInstruction {
                     target,
@@ -4816,7 +5019,9 @@ impl XmlParser {
                         self.set_truncated();
                         return Err(());
                     }
-                    self.sax_pi(&target, &data);
+                    if !unterminated {
+                        self.sax_pi(&target, data.as_deref());
+                    }
                 }
                 XmlToken::Cdata {
                     data, unterminated, ..
@@ -6813,7 +7018,7 @@ impl XmlParser {
                             None,
                             None,
                             0,
-                            ref_end,
+                            dpos,
                         );
                         if !(*ent).content.is_null() {
                             *(*ent).content = 0;
@@ -7313,8 +7518,21 @@ impl XmlParser {
                     return self.entity_not_well_balanced();
                 }
                 XmlToken::Characters(text) => self.sax_characters_text(&text),
-                XmlToken::Comment { data, .. } => self.sax_comment(&data),
-                XmlToken::ProcessingInstruction { target, data, .. } => self.sax_pi(&target, &data),
+                XmlToken::Comment { data, unterminated } => {
+                    if !unterminated {
+                        self.sax_comment(&data);
+                    }
+                }
+                XmlToken::ProcessingInstruction {
+                    target,
+                    data,
+                    unterminated,
+                    ..
+                } => {
+                    if !unterminated {
+                        self.sax_pi(&target, data.as_deref());
+                    }
+                }
                 XmlToken::Cdata { data, .. } => self.sax_cdata(&data),
                 XmlToken::Reference(data) => self.parse_reference(&data)?,
                 XmlToken::Eof => return Ok(()),
@@ -7443,7 +7661,9 @@ impl XmlParser {
                         self.set_truncated();
                         return Err(());
                     }
-                    self.sax_comment(&data);
+                    if !unterminated {
+                        self.sax_comment(&data);
+                    }
                 }
                 XmlToken::ProcessingInstruction {
                     target,
@@ -7456,7 +7676,9 @@ impl XmlParser {
                         self.set_truncated();
                         return Err(());
                     }
-                    self.sax_pi(&target, &data);
+                    if !unterminated {
+                        self.sax_pi(&target, data.as_deref());
+                    }
                 }
                 XmlToken::Characters(text) => {
                     // Only whitespace is allowed in the epilog
@@ -7763,7 +7985,7 @@ impl XmlParser {
                 // declarations and the ancestor scope (upstream
                 // xmlParserNsLookupUri).
                 let uri_cstr = match prefix {
-                    Some(p) => strings.cstr_or_null(resolve_uri(Some(p)).unwrap_or_default()),
+                    Some(p) => strings.uri(resolve_uri(Some(p))),
                     None => ptr::null(),
                 };
                 // UPSTREAM-PARITY: the SAX2 atts array value pointer is
@@ -7823,7 +8045,7 @@ impl XmlParser {
                 let local_cstr = strings.cstr_or_null(dlocal);
                 let prefix_cstr = strings.cstr_or_null(dprefix.unwrap_or_default());
                 let uri_cstr = match dprefix {
-                    Some(dp) => strings.cstr_or_null(resolve_uri(Some(dp)).unwrap_or_default()),
+                    Some(dp) => strings.uri(resolve_uri(Some(dp))),
                     None => ptr::null(),
                 };
                 // Same empty-value rule as the tag's own attributes (a
@@ -7839,7 +8061,7 @@ impl XmlParser {
 
             let localname_cstr = self.sax_name_cstr(localname, &mut strings);
             let prefix_cstr = strings.cstr_or_null(prefix_opt.unwrap_or_default());
-            let uri_cstr = strings.cstr_or_null(uri.unwrap_or_default());
+            let uri_cstr = strings.uri(uri);
             let nb_namespaces = ns_decls.len() as c_int;
             let namespaces_ptr = if ns_vec.is_empty() {
                 ptr::null_mut()
@@ -8496,7 +8718,10 @@ impl XmlParser {
             return;
         }
         let data_cstr: *const xmlChar = {
-            let bytes = self.resolve_text(data);
+            let bytes = match data {
+                XmlText::Owned(bytes) => bytes,
+                XmlText::Span { .. } => self.resolve_text(data),
+            };
             // UPSTREAM-PARITY (parser.c xmlParseComment): an empty comment is
             // delivered as an EMPTY non-NULL string (the buf == NULL branch
             // passes BAD_CAST ""), not NULL. xmlSAX2Comment then creates a
@@ -8523,8 +8748,9 @@ impl XmlParser {
     /// - `self.ctxt` must be a valid, initialized `_xmlParserCtxt` with
     ///   valid `sax`/`userData`; `target` and `data` are caller-owned slices
     ///   live for the call.
-    pub(crate) fn sax_pi(&mut self, target: &[u8], data: &[u8]) {
-        if self.sax_blocked() || self.below_delivery_boundary() {
+    pub(crate) fn sax_pi(&mut self, target: &[u8], data: Option<&[u8]>) {
+        // (One without a target is an error only.)
+        if target.is_empty() || self.sax_blocked() || self.below_delivery_boundary() {
             return;
         }
         self.sync_input_position();
@@ -8532,7 +8758,8 @@ impl XmlParser {
             let sax = &*(*self.ctxt).sax;
             let ctx = (*self.ctxt).userData;
             let target_cstr = Self::vec_to_cstr_null(target);
-            let data_cstr = Self::vec_to_cstr_null(data);
+            // (Without data unless a blank follows the target.)
+            let data_cstr = data.map_or(ptr::null(), Self::vec_to_cstr_keep_empty);
             SaxDispatcher::processing_instruction(sax, ctx, target_cstr, data_cstr);
             if !target_cstr.is_null() {
                 crate::libxml2::abi::allocator::xmlFreeImpl(target_cstr as *mut c_void);

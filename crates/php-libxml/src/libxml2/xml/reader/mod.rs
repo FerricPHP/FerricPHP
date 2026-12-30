@@ -384,7 +384,7 @@ unsafe fn collect_siblings(mut node: *mut _xmlNode, text: &mut Vec<u8>) {
 }
 
 /// Append the markup of a copy of `node`, which declares the namespaces it
-/// uses, to `markup`; a document type is no node to copy.
+/// uses, to `markup`.
 ///
 /// # Safety
 ///
@@ -395,7 +395,7 @@ unsafe fn dump_copy(node: *mut _xmlNode, markup: &mut Vec<u8>) {
         return;
     }
     let copy = if (*node).type_ == XML_DTD_NODE as c_int {
-        ptr::null_mut()
+        crate::libxml2::abi::exports_treedump::xmlCopyDtd(node.cast()).cast()
     } else {
         crate::libxml2::abi::exports_treedump::xmlDocCopyNode(node, (*node).doc, 1)
     };

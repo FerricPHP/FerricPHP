@@ -11,7 +11,6 @@
 
 use php_runtime::{Kind, KindMut, Owned};
 use std::cell::RefCell;
-use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
@@ -49,8 +48,6 @@ fn slot(kind: HandlerKind) -> usize {
 /// handler is set and called as it is for every event.
 struct Handler {
     call: Call,
-    /// The objects [`Call::Plain`] holds, for the cycle collector.
-    held: Vec<Held>,
     /// Set for a method named by a string (`xml_set_object()`).
     method: Option<ObjectMethod>,
 }
@@ -75,19 +72,6 @@ struct ObjectMethod {
     name: ZStr,
 }
 
-/// An object the [`PlainClosure`] beside it holds a handle of; this is not
-/// another one, so `debug_zval_dump()` counts what php-src's cache holds.
-struct Held(ManuallyDrop<Obj>);
-
-impl Held {
-    fn of(object: &Obj) -> Self {
-        // SAFETY: the copy is never dropped or handed out, and is only looked
-        // at while the closure that owns a counted handle lives (`Handler`
-        // keeps both, neither changed after it is made).
-        Self(ManuallyDrop::new(unsafe { std::ptr::read(object) }))
-    }
-}
-
 impl Handler {
     /// `Z_PARAM_FUNC` of a value already found callable.
     fn callable(vm: &mut Vm, v: &Value) -> VmResult<Self> {
@@ -95,7 +79,6 @@ impl Handler {
             Some(call) => Self::settle(vm, call, Some(v)),
             None => Self {
                 call: Call::Dynamic(v.clone()),
-                held: Vec::new(),
                 method: None,
             },
         })
@@ -103,8 +86,6 @@ impl Handler {
 
     /// The handler for a resolved call, of `callable` if there is one.
     fn settle(vm: &Vm, call: PendingCall, callable: Option<&Value>) -> Self {
-        let objects = [call.this.as_ref(), call.closure.as_ref()];
-        let counts = objects.map(|o| o.map_or(0, Obj::refcount));
         let plain = callable
             .filter(|v| matches!(v.kind(), Kind::Object(_)))
             .and_then(|v| vm.prepare_plain_closure(v))
@@ -112,20 +93,11 @@ impl Handler {
         let Some(plain) = plain else {
             return Self {
                 call: Call::Prepared(Box::new(call)),
-                held: Vec::new(),
                 method: None,
             };
         };
-        // Only what the closure took a handle of may be reported as its own.
-        let held = objects
-            .into_iter()
-            .zip(counts)
-            .filter_map(|(o, before)| o.filter(|o| o.refcount() > before))
-            .map(Held::of)
-            .collect();
         Self {
             call: Call::Plain(plain),
-            held,
             method: None,
         }
     }
@@ -152,11 +124,7 @@ impl Handler {
     /// `zend_get_gc_buffer_add_fcc()`.
     fn gc(&self, v: &mut GcVisitor<'_>) {
         match &self.call {
-            Call::Plain(_) => {
-                for o in &self.held {
-                    v.obj(&o.0);
-                }
-            }
+            Call::Plain(call) => v.plain_closure(call),
             Call::Prepared(call) => v.pending_call(call),
             Call::Dynamic(callable) => v.value(callable),
         }

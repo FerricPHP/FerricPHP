@@ -199,94 +199,6 @@ pub unsafe fn create_int_subset(
 }
 
 
-/// extern "C" copier shim for `hash::hash_copy`: element declarations.
-///
-/// # Safety
-///
-/// - `payload` must be NULL or a valid pointer to an `_xmlElement` owned by
-///   the hash table being copied; it is forwarded to `copy_element`.
-/// - `_name` is unused.
-unsafe fn copy_elem_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
-    unsafe { copy_element(payload as *mut _xmlElement) as *mut c_void }
-}
-
-/// extern "C" copier shim for `hash::hash_copy`: attribute declarations.
-///
-/// # Safety
-///
-/// - `payload` must be NULL or a valid pointer to an `_xmlAttribute` owned by
-///   the hash table being copied; it is forwarded to `copy_attribute_decl`.
-/// - `_name` is unused.
-unsafe fn copy_attr_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
-    unsafe { copy_attribute_decl(payload as *mut _xmlAttribute) as *mut c_void }
-}
-
-/// extern "C" copier shim for `hash::hash_copy`: entity declarations.
-///
-/// # Safety
-///
-/// - `payload` must be NULL or a valid pointer to an `_xmlEntity` owned by
-///   the hash table being copied; it is forwarded to `copy_entity`.
-/// - `_name` is unused.
-unsafe fn copy_ent_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
-    unsafe { crate::libxml2::xml::entities::copy_entity(payload as *mut _xmlEntity) as *mut c_void }
-}
-
-/// extern "C" copier shim for `hash::hash_copy`: notation declarations.
-///
-/// # Safety
-///
-/// - `payload` must be NULL or a valid pointer to an `_xmlNotation` owned by
-///   the hash table being copied; it is forwarded to `copy_notation`.
-/// - `_name` is unused.
-unsafe fn copy_notation_cb(payload: *mut c_void, _name: *const xmlChar) -> *mut c_void {
-    unsafe { copy_notation(payload as *mut _xmlNotation) as *mut c_void }
-}
-
-/// Deep-copy a DTD: name, external identifiers, and all declaration tables.
-///
-/// UPSTREAM-PARITY: the DTD portion of `xmlCopyDoc` / `xmlCopyDtd`.
-///
-/// Returns the new DTD, or NULL on failure.
-///
-/// # SAFETY
-///
-/// - `dtd` must be a valid pointer to an _xmlDtd, or NULL.
-pub unsafe fn copy_dtd(dtd: *const _xmlDtd) -> *mut _xmlDtd {
-    if dtd.is_null() {
-        return ptr::null_mut();
-    }
-    let d = unsafe { &*dtd };
-
-    let copy = allocator::xmlMallocZero(size_of::<_xmlDtd>() as usize) as *mut _xmlDtd;
-    if copy.is_null() {
-        return ptr::null_mut();
-    }
-
-    unsafe {
-        (*copy).type_ = d.type_;
-        (*copy).name = string::xml_strdup(d.name);
-        (*copy).ExternalID = string::xml_strdup(d.ExternalID);
-        (*copy).SystemID = string::xml_strdup(d.SystemID);
-        // 2.9.14 xmlCopyDtd's order: each copy is a new table drawing its
-        // seed from __xmlRandom.
-        (*copy).entities =
-            hash::hash_copy(d.entities as *mut hash::HashTable, Some(copy_ent_cb)) as *mut c_void;
-        (*copy).notations =
-            hash::hash_copy(d.notations as *mut hash::HashTable, Some(copy_notation_cb))
-                as *mut c_void;
-        (*copy).elements =
-            hash::hash_copy(d.elements as *mut hash::HashTable, Some(copy_elem_cb)) as *mut c_void;
-        (*copy).attributes =
-            hash::hash_copy(d.attributes as *mut hash::HashTable, Some(copy_attr_cb))
-                as *mut c_void;
-        (*copy).pentities =
-            hash::hash_copy(d.pentities as *mut hash::HashTable, Some(copy_ent_cb)) as *mut c_void;
-    }
-
-    copy
-}
-
 /// Free a DTD and all its declarations.
 ///
 /// # UPSTREAM-PARITY
@@ -932,8 +844,6 @@ pub unsafe fn copy_element(elem: *mut _xmlElement) -> *mut _xmlElement {
         (*copy).content = copy_content_model(e.content);
         (*copy).prefix = string::xml_strdup(e.prefix);
         (*copy)._private = e._private;
-        (*copy).parent = e.parent;
-        (*copy).doc = e.doc;
 
         // UPSTREAM-PARITY (valid.c xmlCopyElement): the element->attribute
         // declaration links are NOT copied. Upstream deliberately leaves
@@ -1220,53 +1130,6 @@ pub unsafe fn add_attribute_decl(
     }
 }
 
-/// Look up an attribute declaration by element name and attribute name.
-///
-/// # UPSTREAM-PARITY
-///
-/// ```c
-/// xmlAttributePtr xmlGetAttributeDecl(xmlDtdPtr dtd, xmlElementPtr elem,
-///                                     const xmlChar *name, int namePrefix);
-/// ```
-///
-/// The `namePrefix` parameter is ignored in this implementation
-/// (it's a legacy parameter in libxml2).
-///
-/// # SAFETY
-///
-/// - `dtd` must be a valid pointer to an _xmlDtd, or NULL.
-/// - `name` must be a valid null-terminated string.
-/// - `elem` may be NULL.
-pub unsafe fn get_attribute_decl(
-    dtd: *mut _xmlDtd,
-    elem: *mut _xmlElement,
-    name: *const xmlChar,
-    _namePrefix: c_int,
-) -> *mut _xmlAttribute {
-    if dtd.is_null() || name.is_null() {
-        return ptr::null_mut();
-    }
-
-    unsafe {
-        let d = &*dtd;
-        let elem_name = if elem.is_null() {
-            ptr::null()
-        } else {
-            (*elem).name
-        };
-
-        // UPSTREAM-PARITY (valid.c xmlGetDtdQAttrDesc): keyed by
-        // (name, prefix, elem).
-        let payload = hash::hash_lookup3(
-            d.attributes as *mut hash::HashTable,
-            name,
-            ptr::null(),
-            elem_name,
-        );
-        payload as *mut _xmlAttribute
-    }
-}
-
 /// Deep copy an attribute declaration.
 ///
 /// # UPSTREAM-PARITY
@@ -1295,8 +1158,6 @@ pub unsafe fn copy_attribute_decl(attr: *mut _xmlAttribute) -> *mut _xmlAttribut
 
         (*copy).type_ = a.type_;
         (*copy).name = string::xml_strdup(a.name);
-        (*copy).parent = a.parent;
-        (*copy).doc = a.doc;
         (*copy).nexth = ptr::null_mut();
         (*copy).atype = a.atype;
         (*copy).def = a.def;

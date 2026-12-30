@@ -11,6 +11,13 @@
 //! - `sax`: what the handlers get and hold, and handlers that fail;
 //! - `dom`, `simplexml`, `simplexml_unlinked`: direct methods and property
 //!   accesses, identity, lifetime, subclasses, reference counts;
+//! - `doctype_copies`, `document_copies`: a DTD copied by a reader, an import
+//!   and a clone, and whole documents;
+//! - `doctype_comments`, `malformed_comments`, `doctype_extents`: comments and
+//!   processing instructions, in a DTD too, and where a DTD ends;
+//! - `simplexml_compound`, `freed_containers`: compound assignments to children,
+//!   and when the destructor of a temporary container runs;
+//! - `debug_counts`: `debug_zval_dump()` of native objects;
 //! - `random_dom`, `random_simplexml`: fixed random walks of tree changes
 //!   with nodes kept across them.
 //!
@@ -93,4 +100,44 @@ fn simplexml_unlinked() {
 #[test]
 fn random_simplexml() {
     check("random_simplexml");
+}
+
+#[test]
+fn doctype_copies() {
+    check("doctype_copies");
+}
+
+#[test]
+fn document_copies() {
+    check("document_copies");
+}
+
+#[test]
+fn doctype_comments() {
+    check("doctype_comments");
+}
+
+#[test]
+fn malformed_comments() {
+    check("malformed_comments");
+}
+
+#[test]
+fn doctype_extents() {
+    check("doctype_extents");
+}
+
+#[test]
+fn simplexml_compound() {
+    check("simplexml_compound");
+}
+
+#[test]
+fn freed_containers() {
+    check("freed_containers");
+}
+
+#[test]
+fn debug_counts() {
+    check("debug_counts");
 }

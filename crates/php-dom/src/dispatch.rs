@@ -1516,7 +1516,7 @@ fn read_node_property(n: &Node, name: &str) -> DomResult<PropRead> {
             if modern {
                 DomValue::opt_str(n.prefix_modern()?)
             } else {
-                DomValue::Str(n.prefix()?)
+                str_or_interned(n.prefix()?)
             }
         }
         "localName" => DomValue::opt_str(n.local_name()?),
@@ -1534,8 +1534,8 @@ fn read_node_property(n: &Node, name: &str) -> DomResult<PropRead> {
         "children" => DomValue::NodeList(n.children_collection()?),
         // Element
         "tagName" => DomValue::Str(n.tag_name()?),
-        "className" => DomValue::Str(n.class_name_attr()?),
-        "id" => DomValue::Str(n.id()?),
+        "className" => str_or_interned(n.class_name_attr()?),
+        "id" => str_or_interned(n.id()?),
         "schemaTypeInfo" => DomValue::Null,
         "classList" => DomValue::TokenList(n.class_list()?),
         "innerHTML" => DomValue::Shared(crate::inner_outer::inner_html(n)?),
@@ -1759,6 +1759,15 @@ fn write_node_property(n: &Node, name: &str, value: &DomValue) -> DomResult<bool
     Ok(true)
 }
 
+/// A string property that is `ZSTR_EMPTY_ALLOC()` when empty.
+fn str_or_interned(s: Vec<u8>) -> DomValue {
+    if s.is_empty() {
+        DomValue::Shared(php_runtime::ZStr::empty())
+    } else {
+        DomValue::Str(s)
+    }
+}
+
 /// `var_dump()` / `print_r()` view of the DOM-handled properties, in
 /// PHP's order, with objects replaced by `"(object value omitted)"` and
 /// failing handlers skipped (`dom_get_debug_info_helper`).
@@ -1777,11 +1786,13 @@ pub fn debug_info_checked(obj: &DomObject) -> (Vec<(&'static str, DomValue)>, Op
     crate::error::suppressed(|| {
         let mut out = Vec::new();
         let mut pending = None;
+        // (One string for all of them, `object_str`.)
+        let object = php_runtime::ZStr::from("(object value omitted)");
         for name in names {
             match read_property(obj, name) {
                 Ok(PropRead::Value(v)) => {
                     let v = if v.is_object() {
-                        DomValue::Str(b"(object value omitted)".to_vec())
+                        DomValue::Shared(object.clone())
                     } else {
                         v
                     };
