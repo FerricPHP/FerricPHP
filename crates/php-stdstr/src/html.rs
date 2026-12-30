@@ -24,6 +24,7 @@
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
+use crate::blocks::{find_html_special, HTML_STOP_DQUOTE, HTML_STOP_HIGH, HTML_STOP_SQUOTE};
 use crate::error::{Notice, Notices};
 use crate::html_tables::{
     EntityRow, INV_HTML4, INV_HTML5, TABLE_HTML4, TABLE_HTML5, TO_UNI_CP866, TO_UNI_ISO88591,
@@ -160,7 +161,7 @@ impl Charset {
     }
 
     /// `CHARSET_PARTIAL_SUPPORT`: multi-byte charsets other than UTF-8.
-    const fn partial_support(self) -> bool {
+    pub const fn partial_support(self) -> bool {
         matches!(
             self,
             Self::Big5 | Self::Gb2312 | Self::Big5Hkscs | Self::Sjis | Self::EucJp
@@ -510,6 +511,53 @@ fn write_octets<S: ByteSink>(out: &mut S, charset: Charset, code: u32) {
     }
 }
 
+/// Encodes one Unicode code point `k` as UTF-8 into `dst` (at least 4 bytes),
+/// returning the byte length (`1..=4`).
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+fn encode_utf8(dst: &mut [u8], k: u32) -> usize {
+    if k < 0x80 {
+        dst[0] = k as u8;
+        1
+    } else if k < 0x800 {
+        dst[0] = (0xC0 | (k >> 6)) as u8;
+        dst[1] = (0x80 | (k & 0x3F)) as u8;
+        2
+    } else if k < 0x10000 {
+        dst[0] = (0xE0 | (k >> 12)) as u8;
+        dst[1] = (0x80 | ((k >> 6) & 0x3F)) as u8;
+        dst[2] = (0x80 | (k & 0x3F)) as u8;
+        3
+    } else {
+        dst[0] = (0xF0 | (k >> 18)) as u8;
+        dst[1] = (0x80 | ((k >> 12) & 0x3F)) as u8;
+        dst[2] = (0x80 | ((k >> 6) & 0x3F)) as u8;
+        dst[3] = (0x80 | (k & 0x3F)) as u8;
+        4
+    }
+}
+
+/// Encodes `(code, code2)` for `charset` into a small stack buffer, returning
+/// the byte length (`1..=8`).
+#[inline]
+fn encode_octets(dst: &mut [u8; 8], charset: Charset, code: u32, code2: u32) -> usize {
+    if charset == Charset::Utf8 {
+        let mut n = encode_utf8(dst, code);
+        if code2 != 0 {
+            n += encode_utf8(&mut dst[n..], code2);
+        }
+        n
+    } else {
+        dst[0] = code.to_le_bytes()[0];
+        if code2 != 0 {
+            dst[1] = code2.to_le_bytes()[0];
+            2
+        } else {
+            1
+        }
+    }
+}
+
 /// `unimap_bsearch()`.
 fn unimap(table: &[(u16, u8)], code: u32) -> Option<u32> {
     let code = u16::try_from(code).ok()?;
@@ -806,19 +854,6 @@ impl RowIndex {
     }
 }
 
-/// ASCII bytes that [`escape_html_entities_into`] copies through when only the
-/// basic entities are encoded: all but `& < > " '`.
-#[allow(clippy::cast_possible_truncation)]
-const BASIC_PLAIN: [bool; 256] = {
-    let mut t = [false; 256];
-    let mut i = 0;
-    while i < 0x80 {
-        t[i] = !matches!(i as u8, b'&' | b'<' | b'>' | b'"' | b'\'');
-        i += 1;
-    }
-    t
-};
-
 fn row_index(html5: bool) -> &'static RowIndex {
     static HTML4: OnceLock<RowIndex> = OnceLock::new();
     static HTML5: OnceLock<RowIndex> = OnceLock::new();
@@ -908,9 +943,81 @@ fn flag_bits(flags: i64) -> u32 {
     u32::try_from(flags & 0xFF).unwrap_or(0)
 }
 
-/// `traverse_for_entities()`.
-fn traverse_for_entities<S: ByteSink>(
+/// Parses one HTML entity starting at `input[cur]` (which must be `b'&'`, with
+/// `input.len() - cur >= 4`).
+///
+/// Returns `Ok((code, code2, semi))` on a valid entity ending at
+/// `input[semi] == b';'`, `Err(None)` on an invalid/incomplete entity (emit
+/// `&` and advance by 1), or `Err(Some(semi))` on a syntactically complete
+/// entity rejected by quote flags or target charset (emit `input[cur..semi]`
+/// and advance to `semi`).
+#[inline]
+fn parse_entity_at(
     input: &[u8],
+    cur: usize,
+    all: bool,
+    flags: u32,
+    doctype: u32,
+    inv: InvMap,
+    charset: Charset,
+) -> Result<(u32, u32, usize), Option<usize>> {
+    let end = input.len();
+    let parsed: Result<(u32, u32, usize), Option<usize>> = if input[cur + 1] == b'#' {
+        match process_numeric_entity(input, cur + 2) {
+            (Some(code), semi) => {
+                let basic_ok = code <= 63 && basic_entity(code, DOC_XML1).is_some();
+                if (!all && !basic_ok)
+                    || !unicode_cp_is_allowed(code, doctype)
+                    || (doctype == DOC_HTML5 && code == 0x0D)
+                {
+                    Err(None)
+                } else {
+                    Ok((code, 0, semi))
+                }
+            }
+            (None, _) => Err(None),
+        }
+    } else {
+        let name_start = cur + 1;
+        let limit = name_start + LONGEST_ENTITY_LENGTH.min(end - name_start - 1);
+        let mut semi = name_start;
+        while semi < limit && is_entity_name_byte(input[semi]) {
+            semi += 1;
+        }
+        if input[semi] != b';' || semi == name_start {
+            Err(None)
+        } else {
+            let name = &input[name_start..semi];
+            match inv.resolve(name) {
+                Some((c1, c2)) => Ok((c1, c2, semi)),
+                None if doctype == DOC_XHTML && name == b"apos" => Ok((0x27, 0, semi)),
+                None => Err(None),
+            }
+        }
+    };
+
+    parsed.and_then(|(code, code2, semi)| {
+        if (code == 0x27 && flags & QUOTE_SINGLE == 0)
+            || (code == 0x22 && flags & QUOTE_DOUBLE == 0)
+        {
+            return Err(Some(semi));
+        }
+        if charset == Charset::Utf8 {
+            Ok((code, code2, semi))
+        } else {
+            match map_from_unicode(code, charset) {
+                Some(mapped) if code2 == 0 => Ok((mapped, 0, semi)),
+                _ => Err(Some(semi)),
+            }
+        }
+    })
+}
+
+/// Core loop of `traverse_for_entities()`, appending decoded bytes for
+/// `input[start..]` into `out` without re-initializing `out`.
+fn traverse_for_entities_body<S: ByteSink>(
+    input: &[u8],
+    start: usize,
     all: bool,
     flags: u32,
     inv: InvMap,
@@ -919,8 +1026,7 @@ fn traverse_for_entities<S: ByteSink>(
 ) {
     let doctype = flags & DOC_TYPE_MASK;
     let end = input.len();
-    out.init(end);
-    let mut cur = 0;
+    let mut cur = start;
     while cur < end {
         // Runs of `&` would search for every byte.
         let off = if input[cur] == b'&' {
@@ -932,66 +1038,15 @@ fn traverse_for_entities<S: ByteSink>(
             out.push_slice(&input[cur..]);
             break;
         };
-        out.push_slice(&input[cur..cur + off]);
-        cur += off;
+        if off > 0 {
+            out.push_slice(&input[cur..cur + off]);
+            cur += off;
+        }
         if end - cur < 4 {
             out.push_slice(&input[cur..]);
             break;
         }
-
-        // Ok((code, code2, entity_end)), Err(None) = invalid incomplete,
-        // Err(Some(entity_end)) = invalid complete.
-        let parsed: Result<(u32, u32, usize), Option<usize>> = if input[cur + 1] == b'#' {
-            match process_numeric_entity(input, cur + 2) {
-                (Some(code), semi) => {
-                    let basic_ok = code <= 63 && basic_entity(code, DOC_XML1).is_some();
-                    if (!all && !basic_ok)
-                        || !unicode_cp_is_allowed(code, doctype)
-                        || (doctype == DOC_HTML5 && code == 0x0D)
-                    {
-                        Err(None)
-                    } else {
-                        Ok((code, 0, semi))
-                    }
-                }
-                (None, _) => Err(None),
-            }
-        } else {
-            let name_start = cur + 1;
-            let limit = name_start + LONGEST_ENTITY_LENGTH.min(end - name_start - 1);
-            let mut semi = name_start;
-            while semi < limit && is_entity_name_byte(input[semi]) {
-                semi += 1;
-            }
-            if input[semi] != b';' || semi == name_start {
-                Err(None)
-            } else {
-                let name = &input[name_start..semi];
-                match inv.resolve(name) {
-                    Some((c1, c2)) => Ok((c1, c2, semi)),
-                    None if doctype == DOC_XHTML && name == b"apos" => Ok((0x27, 0, semi)),
-                    None => Err(None),
-                }
-            }
-        };
-
-        let parsed = parsed.and_then(|(code, code2, semi)| {
-            if (code == 0x27 && flags & QUOTE_SINGLE == 0)
-                || (code == 0x22 && flags & QUOTE_DOUBLE == 0)
-            {
-                return Err(Some(semi));
-            }
-            if charset == Charset::Utf8 {
-                Ok((code, code2, semi))
-            } else {
-                match map_from_unicode(code, charset) {
-                    Some(mapped) if code2 == 0 => Ok((mapped, 0, semi)),
-                    _ => Err(Some(semi)),
-                }
-            }
-        });
-
-        match parsed {
+        match parse_entity_at(input, cur, all, flags, doctype, inv, charset) {
             Ok((code, code2, semi)) => {
                 write_octets(out, charset, code);
                 if code2 != 0 {
@@ -1011,6 +1066,124 @@ fn traverse_for_entities<S: ByteSink>(
     }
 }
 
+/// `traverse_for_entities()` starting from `first` (where `input[..first]`
+/// contains no `&`).
+fn traverse_for_entities_from<S: ByteSink>(
+    input: &[u8],
+    first: usize,
+    all: bool,
+    flags: u32,
+    inv: InvMap,
+    charset: Charset,
+    out: &mut S,
+) {
+    out.init(input.len());
+    if first > 0 {
+        out.push_slice(&input[..first]);
+    }
+    traverse_for_entities_body(input, first, all, flags, inv, charset, out);
+}
+
+/// Outcome of [`traverse_for_entities_in_place`].
+enum InPlaceDecode {
+    /// Decoded completely in place into `buf[..new_len]`.
+    Done(usize),
+    /// An expanding HTML5 2-codepoint entity (e.g. `&nLt;` / `&nGt;`, 5 -> 6
+    /// UTF-8 bytes) would have written past unread input bytes. At this point:
+    /// - `buf[..decoded_prefix_len]` holds the already-decoded prefix,
+    /// - `entity_bytes[..entity_len]` holds the decoded expanding entity, and
+    /// - `buf[remainder_start..]` holds the untouched remainder of the input.
+    NeedSpill {
+        decoded_prefix_len: usize,
+        entity_bytes: [u8; 8],
+        entity_len: usize,
+        remainder_start: usize,
+    },
+}
+
+/// In-place `traverse_for_entities()` starting at `first` (where
+/// `buf[..first]` contains no `&`).
+///
+/// Maintains `w <= cur` at every step so unread input bytes in `buf[cur..]`
+/// are never overwritten. If an expanding entity would violate
+/// `w + decoded_len <= next_cur`, returns [`InPlaceDecode::NeedSpill`] before
+/// writing it so the caller can spill cleanly into a `ByteSink`.
+fn traverse_for_entities_in_place(
+    buf: &mut [u8],
+    first: usize,
+    all: bool,
+    flags: u32,
+    inv: InvMap,
+    charset: Charset,
+) -> InPlaceDecode {
+    let doctype = flags & DOC_TYPE_MASK;
+    let end = buf.len();
+    let mut cur = first;
+    let mut w = first;
+    while cur < end {
+        let off = if buf[cur] == b'&' {
+            Some(0)
+        } else {
+            find_byte(&buf[cur..], b'&')
+        };
+        let Some(off) = off else {
+            if w != cur {
+                buf.copy_within(cur..end, w);
+            }
+            w += end - cur;
+            break;
+        };
+        if off > 0 {
+            if w != cur {
+                buf.copy_within(cur..cur + off, w);
+            }
+            w += off;
+            cur += off;
+        }
+        if end - cur < 4 {
+            if w != cur {
+                buf.copy_within(cur..end, w);
+            }
+            w += end - cur;
+            break;
+        }
+        match parse_entity_at(buf, cur, all, flags, doctype, inv, charset) {
+            Ok((code, code2, semi)) => {
+                let mut tmp = [0u8; 8];
+                let tmp_len = encode_octets(&mut tmp, charset, code, code2);
+                let next_cur = semi + 1;
+                if w + tmp_len > next_cur {
+                    return InPlaceDecode::NeedSpill {
+                        decoded_prefix_len: w,
+                        entity_bytes: tmp,
+                        entity_len: tmp_len,
+                        remainder_start: next_cur,
+                    };
+                }
+                buf[w..w + tmp_len].copy_from_slice(&tmp[..tmp_len]);
+                w += tmp_len;
+                cur = next_cur;
+            }
+            Err(None) => {
+                if w != cur {
+                    buf[w] = buf[cur];
+                }
+                w += 1;
+                cur += 1;
+            }
+            Err(Some(semi)) => {
+                let n = semi - cur;
+                if w != cur {
+                    buf.copy_within(cur..semi, w);
+                }
+                w += n;
+                cur = semi;
+            }
+        }
+    }
+    InPlaceDecode::Done(w)
+}
+
 /// `php_unescape_html_entities()`: decodes all entities (`all`) or only the
 /// basic ones, writing the result to `out`. `false`, with nothing written,
 /// when `s` has no `&` (the C function gives the input itself back).
@@ -1023,16 +1196,24 @@ fn unescape_html_entities_into<S: ByteSink>(
     notices: &mut Notices,
     out: &mut S,
 ) -> bool {
-    if find_byte(s, b'&').is_none() {
+    let Some(first) = find_byte(s, b'&') else {
         return false;
-    }
+    };
     let cs = if all {
         determine_charset(charset, false, func, notices)
     } else {
         Charset::Iso8859_1
     };
     let flags = flag_bits(flags);
-    traverse_for_entities(s, all, flags, unescape_inverse_map(all, flags), cs, out);
+    traverse_for_entities_from(
+        s,
+        first,
+        all,
+        flags,
+        unescape_inverse_map(all, flags),
+        cs,
+        out,
+    );
     true
 }
 
@@ -1073,6 +1254,42 @@ pub fn htmlspecialchars_decode_into<S: ByteSink>(s: &[u8], flags: i64, out: &mut
     )
 }
 
+/// [`htmlspecialchars_decode`] writing to `out` when the caller has already
+/// located the first `&` at `first` (`s[..first]` contains no `&`).
+pub fn htmlspecialchars_decode_from_into<S: ByteSink>(
+    s: &[u8],
+    first: usize,
+    flags: i64,
+    out: &mut S,
+) {
+    let flags = flag_bits(flags);
+    traverse_for_entities_from(
+        s,
+        first,
+        false,
+        flags,
+        unescape_inverse_map(false, flags),
+        Charset::Iso8859_1,
+        out,
+    );
+}
+
+/// Decodes basic HTML entities in place in `buf`, starting at `first` (where
+/// `buf[..first]` contains no `&`), returning the new byte length
+/// (`<= buf.len()`).
+///
+/// Every entity `htmlspecialchars_decode()` decodes consumes at least 4 bytes
+/// and emits 1 ASCII byte, so in-place shrinking never overflows `buf` and
+/// preserves UTF-8 validity.
+pub fn htmlspecialchars_decode_in_place_from(buf: &mut [u8], first: usize, flags: i64) -> usize {
+    let flags = flag_bits(flags);
+    let inv = unescape_inverse_map(false, flags);
+    match traverse_for_entities_in_place(buf, first, false, flags, inv, Charset::Iso8859_1) {
+        InPlaceDecode::Done(new_len) => new_len,
+        InPlaceDecode::NeedSpill { .. } => unreachable!(),
+    }
+}
+
 /// Backs `html_entity_decode(string $string, int $flags = ENT_QUOTES |
 /// ENT_SUBSTITUTE | ENT_HTML401, ?string $encoding = null)`; `charset` is
 /// the [`effective_charset_hint`].
@@ -1095,6 +1312,68 @@ pub fn html_entity_decode_into<S: ByteSink>(
     out: &mut S,
 ) -> bool {
     unescape_html_entities_into(s, true, flags, charset, "html_entity_decode", notices, out)
+}
+
+/// [`html_entity_decode`] for an already-resolved [`Charset`] writing to `out`
+/// when the caller has already located the first `&` at `first` (`s[..first]`
+/// contains no `&`).
+pub fn html_entity_decode_from_into<S: ByteSink>(
+    s: &[u8],
+    first: usize,
+    flags: i64,
+    charset: Charset,
+    out: &mut S,
+) {
+    let flags = flag_bits(flags);
+    traverse_for_entities_from(
+        s,
+        first,
+        true,
+        flags,
+        unescape_inverse_map(true, flags),
+        charset,
+        out,
+    );
+}
+
+/// Decodes all HTML entities for an already-resolved [`Charset`] in place in
+/// `buf` starting at `first` (`buf[..first]` contains no `&`).
+///
+/// Returns `Some(new_len)` when the entire string decoded in place into
+/// `buf[..new_len]` (`new_len <= buf.len()`). If an expanding HTML5
+/// two-codepoint entity (such as `&nLt;` or `&nGt;`, 5 -> 6 UTF-8 bytes)
+/// would collide with unread input bytes (`write_pos + decoded_len >
+/// next_read_pos`), cleanly spills the decoded prefix, the entity, and the
+/// decoded remainder into `spill` and returns `None`.
+pub fn html_entity_decode_in_place_or_into<S: ByteSink>(
+    buf: &mut [u8],
+    first: usize,
+    flags: i64,
+    charset: Charset,
+    spill: &mut S,
+) -> Option<usize> {
+    let flags = flag_bits(flags);
+    let inv = unescape_inverse_map(true, flags);
+    match traverse_for_entities_in_place(buf, first, true, flags, inv, charset) {
+        InPlaceDecode::Done(new_len) => Some(new_len),
+        InPlaceDecode::NeedSpill {
+            decoded_prefix_len,
+            entity_bytes,
+            entity_len,
+            remainder_start,
+        } => {
+            let rest_len = buf.len() - remainder_start;
+            spill.init(decoded_prefix_len + entity_len + rest_len + rest_len / 5 + 2);
+            if decoded_prefix_len > 0 {
+                spill.push_slice(&buf[..decoded_prefix_len]);
+            }
+            spill.push_slice(&entity_bytes[..entity_len]);
+            if remainder_start < buf.len() {
+                traverse_for_entities_body(buf, remainder_start, true, flags, inv, charset, spill);
+            }
+            None
+        }
+    }
 }
 
 /// `find_entity_for_char()` for the full tables; may advance `cursor` over
@@ -1125,6 +1404,10 @@ fn find_entity_for_char(
     }
 }
 
+const _: () = assert!(
+    QUOTE_SINGLE == 1 && HTML_STOP_SQUOTE == 1 && QUOTE_DOUBLE == 2 && HTML_STOP_DQUOTE == 2
+);
+
 /// `html_verbatim_prefix_len()`: the length of the longest prefix of
 /// `old` that [`escape_html_entities`] copies unchanged when only the
 /// basic entities are encoded and disallowed characters are not
@@ -1132,27 +1415,28 @@ fn find_entity_for_char(
 /// above 0x7F except in a single-byte charset or as part of a valid UTF-8
 /// sequence; it ends on a character boundary.
 fn verbatim_prefix_len(old: &[u8], flags: u32, charset: Charset) -> usize {
-    let high_stops = !charset.single_byte();
-    let mut pos = 0;
-    while let Some(&b) = old.get(pos) {
-        let stop = match b {
-            b'&' | b'<' | b'>' => true,
-            b'\'' => flags & QUOTE_SINGLE != 0,
-            b'"' => flags & QUOTE_DOUBLE != 0,
-            0x80..=0xff => high_stops,
-            _ => false,
+    let mut stop_flags = (flags & (QUOTE_SINGLE | QUOTE_DOUBLE)).to_le_bytes()[0];
+    if !charset.single_byte() {
+        stop_flags |= HTML_STOP_HIGH;
+    }
+    let len = old.len();
+    let mut pos = 0usize;
+    while pos < len {
+        let Some(rel) = find_html_special(&old[pos..], stop_flags) else {
+            return len;
         };
-        if !stop {
-            pos += 1;
-            continue;
+        pos += rel;
+        if old[pos] < 0x80 || charset != Charset::Utf8 {
+            return pos;
         }
-        if b >= 0x80 && charset == Charset::Utf8 {
-            if let (Ok(_), next) = next_char_utf8(old, pos) {
-                pos = next;
-                continue;
-            }
+        // Validate consecutive non-ASCII UTF-8 sequences before resuming
+        // the 16-byte SIMD scan on the next ASCII run.
+        while pos < len && old[pos] >= 0x80 {
+            let (Ok(_), next) = next_char_utf8(old, pos) else {
+                return pos;
+            };
+            pos = next;
         }
-        return pos;
     }
     pos
 }
@@ -1198,6 +1482,325 @@ pub enum Escaped {
     Empty,
 }
 
+/// Outcome of [`htmlspecialchars_into_utf8_known`],
+/// [`htmlspecialchars_into_charset`], and [`htmlentities_into_charset`]:
+/// pairs [`Escaped`] with whether the resulting bytes are known to be valid
+/// UTF-8 so a caller holding a `ZStr` can mark `F_VALID_UTF8`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EscapedResult {
+    /// What happened to the input.
+    pub status: Escaped,
+    /// Whether the result (the input itself on [`Escaped::Unchanged`], or the
+    /// bytes written to `out` on [`Escaped::Written`]) is guaranteed valid
+    /// UTF-8.
+    pub valid_utf8: bool,
+}
+
+/// Handles `&` at `old[cursor - 1]` when `double_encode == false`, writing
+/// either the preserved existing entity or `&amp;` to `out`, and returning the
+/// next cursor position.
+fn write_amp_no_double_encode<S: ByteSink>(
+    old: &[u8],
+    cursor: usize,
+    flags: u32,
+    doctype: u32,
+    inv: InvMap,
+    out: &mut S,
+) -> usize {
+    let oldlen = old.len();
+    let ent_len = if at(old, cursor) == b'#' {
+        match process_numeric_entity(old, cursor + 1) {
+            (Some(cp), semi)
+                if flags & SUBSTITUTE_DISALLOWED == 0 || numeric_entity_is_allowed(cp, doctype) =>
+            {
+                Some(semi - cursor)
+            }
+            _ => None,
+        }
+    } else {
+        let mut next = cursor;
+        while next < oldlen && is_entity_name_byte(old[next]) {
+            next += 1;
+        }
+        let name = &old[cursor..next];
+        if at(old, next) != b';' || name.is_empty() {
+            None
+        } else if inv.resolve(name).is_some() || (doctype == DOC_XHTML && name == b"apos") {
+            Some(name.len())
+        } else {
+            None
+        }
+    };
+    match ent_len {
+        Some(n) => {
+            out.push_slice(&old[cursor - 1..=cursor + n]);
+            cursor + n + 1
+        }
+        None => {
+            out.push_slice(b"&amp;");
+            cursor
+        }
+    }
+}
+
+/// Fast path for basic HTML escaping (`!all && ENT_DISALLOWED == 0`) on input
+/// already known to be valid UTF-8, starting at `first` (the byte offset of
+/// the first active special character).
+///
+/// Non-ASCII UTF-8 bytes (`>= 0x80`) can never match `<>&"'` or be invalid, so
+/// UTF-8 decoding is skipped completely: we scan 16 bytes/iter with SSE2
+/// (`find_html_special` without `HTML_STOP_HIGH`) and stream verbatim chunks
+/// plus replacements straight into `out`.
+fn escape_basic_valid_utf8_from<S: ByteSink>(
+    old: &[u8],
+    first: usize,
+    flags: u32,
+    doctype: u32,
+    double_encode: bool,
+    out: &mut S,
+) {
+    let oldlen = old.len();
+    let stop_flags = (flags & (QUOTE_SINGLE | QUOTE_DOUBLE)).to_le_bytes()[0];
+    out.init(oldlen.saturating_add((oldlen >> 3).max(8)));
+    if first > 0 {
+        out.push_slice(&old[..first]);
+    }
+    let apos: &[u8] = if doctype == DOC_HTML401 {
+        b"&#039;"
+    } else {
+        b"&apos;"
+    };
+    let inv = (!double_encode).then(|| unescape_inverse_map(true, flags));
+    let mut cursor = first;
+    loop {
+        match old[cursor] {
+            b'<' => {
+                out.push_slice(b"&lt;");
+                cursor += 1;
+            }
+            b'>' => {
+                out.push_slice(b"&gt;");
+                cursor += 1;
+            }
+            b'"' => {
+                out.push_slice(b"&quot;");
+                cursor += 1;
+            }
+            b'\'' => {
+                out.push_slice(apos);
+                cursor += 1;
+            }
+            b'&' => {
+                cursor += 1;
+                if let Some(inv) = inv {
+                    cursor = write_amp_no_double_encode(old, cursor, flags, doctype, inv, out);
+                } else {
+                    out.push_slice(b"&amp;");
+                }
+            }
+            _ => unreachable!(),
+        }
+        if cursor >= oldlen {
+            break;
+        }
+        match find_html_special(&old[cursor..], stop_flags) {
+            Some(rel) => {
+                if rel > 0 {
+                    out.push_slice(&old[cursor..cursor + rel]);
+                    cursor += rel;
+                }
+            }
+            None => {
+                out.push_slice(&old[cursor..]);
+                break;
+            }
+        }
+    }
+}
+
+/// Core escaping engine for an already-resolved [`Charset`].
+#[allow(clippy::too_many_lines)]
+fn escape_html_entities_into_charset<S: ByteSink>(
+    old: &[u8],
+    all: bool,
+    flags: i64,
+    charset: Charset,
+    double_encode: bool,
+    known_valid_utf8: bool,
+    out: &mut S,
+) -> EscapedResult {
+    let flags = flag_bits(flags);
+    let doctype = flags & DOC_TYPE_MASK;
+    // LIMIT_ALL
+    let all = all && !charset.partial_support() && doctype != DOC_XML1;
+    let is_utf8 = charset == Charset::Utf8;
+
+    let verbatim = if !all && flags & SUBSTITUTE_DISALLOWED == 0 {
+        if known_valid_utf8 && is_utf8 {
+            let stop_flags = (flags & (QUOTE_SINGLE | QUOTE_DOUBLE)).to_le_bytes()[0];
+            let Some(first) = find_html_special(old, stop_flags) else {
+                return EscapedResult {
+                    status: Escaped::Unchanged,
+                    valid_utf8: true,
+                };
+            };
+            escape_basic_valid_utf8_from(old, first, flags, doctype, double_encode, out);
+            return EscapedResult {
+                status: Escaped::Written,
+                valid_utf8: true,
+            };
+        }
+        let n = verbatim_prefix_len(old, flags, charset);
+        if n == old.len() {
+            return EscapedResult {
+                status: Escaped::Unchanged,
+                valid_utf8: is_utf8,
+            };
+        }
+        n
+    } else {
+        0
+    };
+
+    // Avoid touching `row_index` when `!all` and `unescape_inverse_map` when
+    // `double_encode` is true — neither table is read in that hot case.
+    let index = all.then(|| row_index(doctype == DOC_HTML5));
+    let to_uni = if all && !charset.unicode_compat() {
+        charset.to_uni_table()
+    } else {
+        None
+    };
+    let inv = (!double_encode).then(|| unescape_inverse_map(true, flags));
+    let replacement: &[u8] = if is_utf8 {
+        "\u{FFFD}".as_bytes()
+    } else {
+        b"&#xFFFD;"
+    };
+    // When encoding only basic entities without `ENT_DISALLOWED`, scan runs of
+    // plain bytes 16 bytes/iter with SSE2/SWAR; for `all`, use `ascii_plain`.
+    let basic_stop: Option<u8> = if !all && flags & SUBSTITUTE_DISALLOWED == 0 {
+        let mut stop = (flags & (QUOTE_SINGLE | QUOTE_DOUBLE)).to_le_bytes()[0];
+        if !charset.single_byte() {
+            stop |= HTML_STOP_HIGH;
+        }
+        Some(stop)
+    } else {
+        None
+    };
+    let ascii_plain: Option<&[bool; 256]> =
+        if flags & SUBSTITUTE_DISALLOWED != 0 || to_uni.is_some() {
+            None
+        } else {
+            index.map(|idx| &idx.ascii_plain)
+        };
+
+    let oldlen = old.len();
+    out.init(oldlen + oldlen / 4);
+    if verbatim > 0 {
+        out.push_slice(&old[..verbatim]);
+    }
+    let mut cursor = verbatim;
+    while cursor < oldlen {
+        if let Some(stop) = basic_stop {
+            match find_html_special(&old[cursor..], stop) {
+                Some(rel) => {
+                    if rel > 0 {
+                        out.push_slice(&old[cursor..cursor + rel]);
+                        cursor += rel;
+                    }
+                }
+                None => {
+                    out.push_slice(&old[cursor..]);
+                    break;
+                }
+            }
+        } else if let Some(plain) = ascii_plain {
+            let start = cursor;
+            while cursor < oldlen && plain[usize::from(old[cursor])] {
+                cursor += 1;
+            }
+            if cursor > start {
+                out.push_slice(&old[start..cursor]);
+                continue;
+            }
+        }
+        let before = cursor;
+        let byte = old[cursor];
+        let mut this_char = u32::from(byte);
+        if byte >= 0x80 {
+            let (r, next) = next_char(charset, old, cursor);
+            cursor = next;
+            if let Ok(c) = r {
+                this_char = c;
+            } else if flags & IGNORE_ERRORS != 0 {
+                continue;
+            } else if flags & SUBSTITUTE_ERRORS != 0 {
+                out.push_slice(replacement);
+                continue;
+            } else {
+                return EscapedResult {
+                    status: Escaped::Empty,
+                    valid_utf8: true,
+                };
+            }
+        } else {
+            cursor += 1;
+        }
+        let mut mbsequence: &[u8] = &old[before..cursor];
+
+        if this_char == u32::from(b'&') {
+            if let Some(inv) = inv {
+                cursor = write_amp_no_double_encode(old, cursor, flags, doctype, inv, out);
+            } else {
+                out.push_slice(b"&amp;");
+            }
+            continue;
+        }
+
+        let is_unquoted = (this_char == 0x27 && flags & QUOTE_SINGLE == 0)
+            || (this_char == 0x22 && flags & QUOTE_DOUBLE == 0);
+        if !is_unquoted {
+            let mut rep = None;
+            let mut pass_through = false;
+            if let Some(idx) = index {
+                if let Some(t) = to_uni {
+                    // single-byte charset: this_char < 0x100
+                    this_char = u32::from(t[usize::from(byte)]);
+                    if this_char == 0xFFFF {
+                        pass_through = true;
+                    }
+                }
+                if !pass_through {
+                    rep = find_entity_for_char(this_char, charset, idx, old, &mut cursor);
+                }
+            } else if this_char < 64 {
+                rep = basic_entity(this_char, doctype);
+            }
+            if let Some(e) = rep {
+                out.push_byte(b'&');
+                out.push_slice(e.as_bytes());
+                out.push_byte(b';');
+                continue;
+            }
+            if !pass_through && flags & SUBSTITUTE_DISALLOWED != 0 {
+                let disallowed = if charset.unicode_compat() || to_uni.is_some() {
+                    !unicode_cp_is_allowed(this_char, doctype)
+                } else {
+                    this_char <= 0x7D && !unicode_cp_is_allowed(this_char, doctype)
+                };
+                if disallowed {
+                    mbsequence = replacement;
+                }
+            }
+        }
+        out.push_slice(mbsequence);
+    }
+    EscapedResult {
+        status: Escaped::Written,
+        valid_utf8: is_utf8,
+    }
+}
+
 /// [`escape_html_entities`] that gives `old` itself back when nothing in
 /// it is encoded (`escape_html_entities()` returning
 /// `zend_string_copy(old_str)` once `html_verbatim_prefix_len()` covers
@@ -1234,7 +1837,7 @@ pub fn escape_html_entities_cow<'a>(
 
 /// [`escape_html_entities_cow`] writing the result to `out` instead of
 /// returning it.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 pub fn escape_html_entities_into<S: ByteSink>(
     old: &[u8],
     all: bool,
@@ -1246,170 +1849,15 @@ pub fn escape_html_entities_into<S: ByteSink>(
     notices: &mut Notices,
     out: &mut S,
 ) -> Escaped {
-    let flags = flag_bits(flags);
     let charset = determine_charset(charset, quiet, func, notices);
-    let doctype = flags & DOC_TYPE_MASK;
-    let mut all = all;
-    if all {
-        if !quiet && charset.partial_support() {
-            notices.push(Notice::e_notice(
-                func,
-                "Only basic entities substitution is supported for multi-byte encodings other \
-                 than UTF-8; functionality is equivalent to htmlspecialchars",
-            ));
-        }
-        // LIMIT_ALL
-        all = !charset.partial_support() && doctype != DOC_XML1;
+    if all && !quiet && charset.partial_support() {
+        notices.push(Notice::e_notice(
+            func,
+            "Only basic entities substitution is supported for multi-byte encodings other \
+             than UTF-8; functionality is equivalent to htmlspecialchars",
+        ));
     }
-    let verbatim = if !all && flags & SUBSTITUTE_DISALLOWED == 0 {
-        let n = verbatim_prefix_len(old, flags, charset);
-        if n == old.len() {
-            return Escaped::Unchanged;
-        }
-        n
-    } else {
-        0
-    };
-
-    let index = row_index(doctype == DOC_HTML5);
-    let to_uni = if all && !charset.unicode_compat() {
-        charset.to_uni_table()
-    } else {
-        None
-    };
-    let inv = unescape_inverse_map(true, flags);
-    let replacement: &[u8] = if charset == Charset::Utf8 {
-        "\u{FFFD}".as_bytes()
-    } else {
-        b"&#xFFFD;"
-    };
-    // Runs of ASCII bytes that no entity is made for are copied through in
-    // one piece; with `ENT_DISALLOWED` or a charset that maps its bytes
-    // through a table every character takes the general path.
-    let plain: Option<&[bool; 256]> = if flags & SUBSTITUTE_DISALLOWED != 0 || to_uni.is_some() {
-        None
-    } else if all {
-        Some(&index.ascii_plain)
-    } else {
-        Some(&BASIC_PLAIN)
-    };
-
-    let oldlen = old.len();
-    out.init(oldlen + oldlen / 4);
-    out.push_slice(&old[..verbatim]);
-    let mut cursor = verbatim;
-    while cursor < oldlen {
-        if let Some(plain) = plain {
-            let start = cursor;
-            while cursor < oldlen && plain[usize::from(old[cursor])] {
-                cursor += 1;
-            }
-            if cursor > start {
-                out.push_slice(&old[start..cursor]);
-                continue;
-            }
-        }
-        let before = cursor;
-        let byte = old[cursor];
-        let mut this_char = u32::from(byte);
-        if byte >= 0x80 {
-            let (r, next) = next_char(charset, old, cursor);
-            cursor = next;
-            if let Ok(c) = r {
-                this_char = c;
-            } else if flags & IGNORE_ERRORS != 0 {
-                continue;
-            } else if flags & SUBSTITUTE_ERRORS != 0 {
-                out.push_slice(replacement);
-                continue;
-            } else {
-                return Escaped::Empty;
-            }
-        } else {
-            cursor += 1;
-        }
-        let mut mbsequence: &[u8] = &old[before..cursor];
-
-        if this_char == u32::from(b'&') {
-            if double_encode {
-                out.push_slice(b"&amp;");
-                continue;
-            }
-            let ent_len = if at(old, cursor) == b'#' {
-                match process_numeric_entity(old, cursor + 1) {
-                    (Some(cp), semi)
-                        if flags & SUBSTITUTE_DISALLOWED == 0
-                            || numeric_entity_is_allowed(cp, doctype) =>
-                    {
-                        Some(semi - cursor)
-                    }
-                    _ => None,
-                }
-            } else {
-                let mut next = cursor;
-                while next < oldlen && is_entity_name_byte(old[next]) {
-                    next += 1;
-                }
-                let name = &old[cursor..next];
-                if at(old, next) != b';' || name.is_empty() {
-                    None
-                } else if inv.resolve(name).is_some() || (doctype == DOC_XHTML && name == b"apos") {
-                    Some(name.len())
-                } else {
-                    None
-                }
-            };
-            match ent_len {
-                Some(n) => {
-                    out.push_byte(b'&');
-                    out.push_slice(&old[cursor..cursor + n]);
-                    out.push_byte(b';');
-                    cursor += n + 1;
-                }
-                None => out.push_slice(b"&amp;"),
-            }
-            continue;
-        }
-
-        let is_unquoted = (this_char == 0x27 && flags & QUOTE_SINGLE == 0)
-            || (this_char == 0x22 && flags & QUOTE_DOUBLE == 0);
-        if !is_unquoted {
-            let mut rep = None;
-            let mut pass_through = false;
-            if all {
-                if let Some(t) = to_uni {
-                    // single-byte charset: this_char < 0x100
-                    this_char = u32::from(t[usize::from(byte)]);
-                    if this_char == 0xFFFF {
-                        pass_through = true;
-                    }
-                }
-                if !pass_through {
-                    rep = find_entity_for_char(this_char, charset, index, old, &mut cursor);
-                }
-            } else if this_char < 64 {
-                rep = basic_entity(this_char, doctype);
-            }
-            if let Some(e) = rep {
-                out.push_byte(b'&');
-                out.push_slice(e.as_bytes());
-                out.push_byte(b';');
-                continue;
-            }
-            if !pass_through && flags & SUBSTITUTE_DISALLOWED != 0 {
-                let disallowed = if charset.unicode_compat() || to_uni.is_some() {
-                    !unicode_cp_is_allowed(this_char, doctype)
-                } else {
-                    this_char <= 0x7D && !unicode_cp_is_allowed(this_char, doctype)
-                };
-                if disallowed {
-                    mbsequence = replacement;
-                }
-            }
-        }
-        out.push_slice(mbsequence);
-    }
-    Escaped::Written
+    escape_html_entities_into_charset(old, all, flags, charset, double_encode, false, out).status
 }
 
 /// Backs `htmlspecialchars(string $string, int $flags = ENT_QUOTES |
@@ -1470,6 +1918,83 @@ pub fn htmlspecialchars_into<S: ByteSink>(
         false,
         "htmlspecialchars",
         notices,
+        out,
+    )
+}
+
+/// [`htmlspecialchars_into`] that skips UTF-8 validation when the caller
+/// already knows `s` is valid UTF-8 (`known_valid_utf8`, e.g. `ZStr::is_valid_utf8()`),
+/// and reports in [`EscapedResult::valid_utf8`] whether the result is verified
+/// valid UTF-8 so the caller can set `F_VALID_UTF8`.
+pub fn htmlspecialchars_into_utf8_known<S: ByteSink>(
+    s: &[u8],
+    flags: i64,
+    charset: Option<&[u8]>,
+    double_encode: bool,
+    known_valid_utf8: bool,
+    notices: &mut Notices,
+    out: &mut S,
+) -> EscapedResult {
+    if s.is_empty() {
+        return EscapedResult {
+            status: Escaped::Unchanged,
+            valid_utf8: true,
+        };
+    }
+    let cs = determine_charset(charset, false, "htmlspecialchars", notices);
+    escape_html_entities_into_charset(s, false, flags, cs, double_encode, known_valid_utf8, out)
+}
+
+/// [`htmlspecialchars_into_utf8_known`] for an already-resolved [`Charset`]
+/// (skips `determine_charset` and `Notices`).
+pub fn htmlspecialchars_into_charset<S: ByteSink>(
+    s: &[u8],
+    flags: i64,
+    charset: Charset,
+    double_encode: bool,
+    known_valid_utf8: bool,
+    out: &mut S,
+) -> EscapedResult {
+    if s.is_empty() {
+        return EscapedResult {
+            status: Escaped::Unchanged,
+            valid_utf8: true,
+        };
+    }
+    escape_html_entities_into_charset(
+        s,
+        false,
+        flags,
+        charset,
+        double_encode,
+        known_valid_utf8,
+        out,
+    )
+}
+
+/// [`htmlentities_into`] for an already-resolved [`Charset`] (caller handles
+/// the `partial_support()` `E_NOTICE` if needed) with `known_valid_utf8`.
+pub fn htmlentities_into_charset<S: ByteSink>(
+    s: &[u8],
+    flags: i64,
+    charset: Charset,
+    double_encode: bool,
+    known_valid_utf8: bool,
+    out: &mut S,
+) -> EscapedResult {
+    if s.is_empty() {
+        return EscapedResult {
+            status: Escaped::Unchanged,
+            valid_utf8: true,
+        };
+    }
+    escape_html_entities_into_charset(
+        s,
+        true,
+        flags,
+        charset,
+        double_encode,
+        known_valid_utf8,
         out,
     )
 }
@@ -1778,5 +2303,562 @@ mod tests {
             &mut out
         ));
         assert!(out.is_empty());
+    }
+
+    /// Independent byte-by-byte scalar reference for valid UTF-8
+    /// `htmlspecialchars(..., double_encode = true)` without `ENT_DISALLOWED`.
+    fn scalar_ref_htmlspecialchars_utf8(s: &[u8], flags: i64) -> Vec<u8> {
+        let fb = flag_bits(flags);
+        let q_single = fb & QUOTE_SINGLE != 0;
+        let q_double = fb & QUOTE_DOUBLE != 0;
+        let apos: &[u8] = if fb & DOC_TYPE_MASK == DOC_HTML401 {
+            b"&#039;"
+        } else {
+            b"&apos;"
+        };
+        let mut out = Vec::with_capacity(s.len());
+        for &b in s {
+            match b {
+                b'&' => out.extend_from_slice(b"&amp;"),
+                b'<' => out.extend_from_slice(b"&lt;"),
+                b'>' => out.extend_from_slice(b"&gt;"),
+                b'"' if q_double => out.extend_from_slice(b"&quot;"),
+                b'\'' if q_single => out.extend_from_slice(apos),
+                _ => out.push(b),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn sse2_vs_scalar_parity_all_lengths() {
+        let quotes = [ENT_NOQUOTES, ENT_COMPAT, ENT_QUOTES];
+        let doctypes = [ENT_HTML401, ENT_HTML5, ENT_XML1, ENT_XHTML];
+        let specials = [b'&', b'<', b'>', b'"', b'\''];
+
+        // Every length 0..=128: plain ASCII and special at multiple offsets.
+        for len in 0..=128 {
+            let plain = vec![b'a'; len];
+            for &q in &quotes {
+                for &dt in &doctypes {
+                    let flags = q | dt | ENT_SUBSTITUTE;
+                    for known in [false, true] {
+                        let mut out = Vec::new();
+                        let mut n = Notices::new();
+                        let r = htmlspecialchars_into_utf8_known(
+                            &plain, flags, None, true, known, &mut n, &mut out,
+                        );
+                        assert!(n.is_empty());
+                        assert_eq!(r.status, Escaped::Unchanged, "len={len} flags={flags}");
+                        assert!(r.valid_utf8, "pure ASCII must report valid_utf8");
+                        assert!(out.is_empty());
+                    }
+                }
+            }
+
+            if len == 0 {
+                continue;
+            }
+            for &sp in &specials {
+                for at in [0, 1, 7, 8, 15, 16, 17, len / 2, len - 1] {
+                    if at >= len {
+                        continue;
+                    }
+                    let mut buf = vec![b'a'; len];
+                    buf[at] = sp;
+                    for &q in &quotes {
+                        let flags = q | ENT_HTML5 | ENT_SUBSTITUTE;
+                        let expected = scalar_ref_htmlspecialchars_utf8(&buf, flags);
+                        for known in [false, true] {
+                            let mut out = Vec::new();
+                            let r = htmlspecialchars_into_charset(
+                                &buf,
+                                flags,
+                                Charset::Utf8,
+                                true,
+                                known,
+                                &mut out,
+                            );
+                            let actual = match r.status {
+                                Escaped::Unchanged => buf.clone(),
+                                Escaped::Written => out,
+                                Escaped::Empty => Vec::new(),
+                            };
+                            assert_eq!(
+                                actual, expected,
+                                "len={len} at={at} sp={sp:#x} flags={flags} known={known}"
+                            );
+                            assert!(r.valid_utf8);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sse2_vs_scalar_parity_multibyte_utf8() {
+        let quotes = [ENT_NOQUOTES, ENT_COMPAT, ENT_QUOTES];
+        let doctypes = [ENT_HTML401, ENT_HTML5, ENT_XML1, ENT_XHTML];
+        // Valid multi-byte UTF-8 (2-, 3-, 4-byte code points) across SIMD
+        // block boundaries: unchanged and with specials.
+        let utf8_samples: &[&[u8]] = &[
+            "café naïve résumé — 日本語 𝄞 plain".as_bytes(),
+            "prefix0123456789café<tag attr=\"v\" k='s'>&日本語𝄞</tag>tail0123456789".as_bytes(),
+            "0123456789abcdef€'\"<>&&'\"0123456789abcdef𝄞".as_bytes(),
+        ];
+        for &sample in utf8_samples {
+            for &q in &quotes {
+                for &dt in &doctypes {
+                    let flags = q | dt | ENT_SUBSTITUTE;
+                    let expected = scalar_ref_htmlspecialchars_utf8(sample, flags);
+                    let mut out_unknown = Vec::new();
+                    let r_unknown = htmlspecialchars_into_charset(
+                        sample,
+                        flags,
+                        Charset::Utf8,
+                        true,
+                        false,
+                        &mut out_unknown,
+                    );
+                    let mut out_known = Vec::new();
+                    let r_known = htmlspecialchars_into_charset(
+                        sample,
+                        flags,
+                        Charset::Utf8,
+                        true,
+                        true,
+                        &mut out_known,
+                    );
+                    assert_eq!(r_known, r_unknown);
+                    assert!(r_known.valid_utf8);
+                    let actual = match r_known.status {
+                        Escaped::Unchanged => sample.to_vec(),
+                        Escaped::Written => out_known,
+                        Escaped::Empty => Vec::new(),
+                    };
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+
+        // Single-byte charset (ISO-8859-1) with high bytes must not set
+        // `valid_utf8`.
+        let mut out = Vec::new();
+        let r = htmlspecialchars_into_charset(
+            b"0123456789abcdefcaf\xe9",
+            DEFAULT_FLAGS,
+            Charset::Iso8859_1,
+            true,
+            false,
+            &mut out,
+        );
+        assert_eq!(r.status, Escaped::Unchanged);
+        assert!(!r.valid_utf8);
+    }
+
+    #[test]
+    fn double_encode_false_known_and_unknown_utf8_all_doctypes() {
+        // Expected values verified against `/usr/bin/php8.5 -d memory_limit=1G`.
+        let input = b"prefix0123456789\xc3\xa9&amp;&apos;&eacute;&#039;&#x41;&nLt;&bogus;<\"'>tail";
+        let cases: &[(i64, &[u8])] = &[
+            (
+                ENT_QUOTES | ENT_HTML401,
+                b"prefix0123456789\xc3\xa9&amp;&amp;apos;&eacute;&#039;&#x41;&amp;nLt;&amp;bogus;&lt;&quot;&#039;&gt;tail",
+            ),
+            (
+                ENT_QUOTES | ENT_HTML5,
+                b"prefix0123456789\xc3\xa9&amp;&apos;&eacute;&#039;&#x41;&nLt;&amp;bogus;&lt;&quot;&apos;&gt;tail",
+            ),
+            (
+                ENT_QUOTES | ENT_XML1,
+                b"prefix0123456789\xc3\xa9&amp;&apos;&amp;eacute;&#039;&#x41;&amp;nLt;&amp;bogus;&lt;&quot;&apos;&gt;tail",
+            ),
+            (
+                ENT_QUOTES | ENT_XHTML,
+                b"prefix0123456789\xc3\xa9&amp;&apos;&eacute;&#039;&#x41;&amp;nLt;&amp;bogus;&lt;&quot;&apos;&gt;tail",
+            ),
+            (
+                ENT_COMPAT | ENT_HTML5,
+                b"prefix0123456789\xc3\xa9&amp;&apos;&eacute;&#039;&#x41;&nLt;&amp;bogus;&lt;&quot;'&gt;tail",
+            ),
+            (
+                ENT_NOQUOTES | ENT_HTML5,
+                b"prefix0123456789\xc3\xa9&amp;&apos;&eacute;&#039;&#x41;&nLt;&amp;bogus;&lt;\"'&gt;tail",
+            ),
+        ];
+        for &(flags, expected) in cases {
+            for known in [false, true] {
+                let mut out = Vec::new();
+                let r = htmlspecialchars_into_charset(
+                    input,
+                    flags,
+                    Charset::Utf8,
+                    false,
+                    known,
+                    &mut out,
+                );
+                assert_eq!(r.status, Escaped::Written);
+                assert!(r.valid_utf8);
+                assert_eq!(out, expected, "flags={flags} known={known}");
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_all_error_modes() {
+        let bad_seqs: &[&[u8]] = &[
+            b"\x80",
+            b"\xc0\xaf",
+            b"\xc3",
+            b"\xe2\x82",
+            b"\xed\xa0\x80",
+            b"\xf4\x90\x80\x80",
+            b"\xff",
+        ];
+        for &bad in bad_seqs {
+            for prefix_len in [0usize, 1, 7, 8, 15, 16, 17, 31, 32] {
+                let mut s = vec![b'a'; prefix_len];
+                s.extend_from_slice(bad);
+                s.extend_from_slice(b"<x>");
+
+                // Strict (neither ENT_IGNORE nor ENT_SUBSTITUTE): empty result.
+                let mut out = Vec::new();
+                let r = htmlspecialchars_into_charset(
+                    &s,
+                    ENT_QUOTES,
+                    Charset::Utf8,
+                    true,
+                    false,
+                    &mut out,
+                );
+                assert_eq!(r.status, Escaped::Empty, "bad={bad:?} p={prefix_len}");
+
+                // ENT_IGNORE: invalid sequence stripped, `<x>` escaped.
+                let mut out = Vec::new();
+                let r = htmlspecialchars_into_charset(
+                    &s,
+                    ENT_QUOTES | ENT_IGNORE,
+                    Charset::Utf8,
+                    true,
+                    false,
+                    &mut out,
+                );
+                assert_eq!(r.status, Escaped::Written);
+                assert!(r.valid_utf8);
+                let mut want = vec![b'a'; prefix_len];
+                want.extend_from_slice(b"&lt;x&gt;");
+                assert_eq!(out, want, "ENT_IGNORE bad={bad:?} p={prefix_len}");
+
+                // ENT_SUBSTITUTE: invalid sequence replaced with U+FFFD.
+                let mut out = Vec::new();
+                let r = htmlspecialchars_into_charset(
+                    &s,
+                    ENT_QUOTES | ENT_SUBSTITUTE,
+                    Charset::Utf8,
+                    true,
+                    false,
+                    &mut out,
+                );
+                assert_eq!(r.status, Escaped::Written);
+                assert!(r.valid_utf8);
+                assert!(std::str::from_utf8(&out).is_ok());
+                assert!(out.starts_with(&vec![b'a'; prefix_len]));
+                assert!(out.ends_with(b"&lt;x&gt;"));
+                assert!(out.windows(3).any(|w| w == "\u{FFFD}".as_bytes()));
+            }
+        }
+    }
+
+    #[test]
+    fn ent_disallowed_all_doctypes() {
+        // ENT_DISALLOWED across all doctypes (verified against `/usr/bin/php8.5`).
+        let dis = b"a\x00b\x01c\x0bd\xef\xbf\xbee";
+        let fffd = "\u{FFFD}".as_bytes();
+        let html4_want = [
+            b"a".as_slice(),
+            fffd,
+            b"b".as_slice(),
+            fffd,
+            b"c".as_slice(),
+            fffd,
+            b"d\xef\xbf\xbee".as_slice(),
+        ]
+        .concat();
+        let other_want = [
+            b"a".as_slice(),
+            fffd,
+            b"b".as_slice(),
+            fffd,
+            b"c".as_slice(),
+            fffd,
+            b"d".as_slice(),
+            fffd,
+            b"e".as_slice(),
+        ]
+        .concat();
+        for (dt, expected) in [
+            (ENT_HTML401, &html4_want),
+            (ENT_HTML5, &other_want),
+            (ENT_XML1, &other_want),
+            (ENT_XHTML, &other_want),
+        ] {
+            for known in [false, true] {
+                let mut out = Vec::new();
+                let r = htmlspecialchars_into_charset(
+                    dis,
+                    ENT_QUOTES | ENT_DISALLOWED | dt,
+                    Charset::Utf8,
+                    true,
+                    known,
+                    &mut out,
+                );
+                assert_eq!(r.status, Escaped::Written);
+                assert!(r.valid_utf8);
+                assert_eq!(&out, expected, "ENT_DISALLOWED dt={dt} known={known}");
+            }
+        }
+    }
+
+    #[test]
+    fn htmlentities_into_charset_parity() {
+        let samples: &[&[u8]] = &[
+            b"",
+            b"plain ascii text over sixteen bytes long",
+            "café ≤ ∂̸ <a href=\"x\" title='y'>&amp;</a>".as_bytes(),
+            b"a\x00b\x01c",
+        ];
+        for &s in samples {
+            for &flags in &[
+                DEFAULT_FLAGS,
+                ENT_COMPAT | ENT_HTML5,
+                ENT_NOQUOTES | ENT_HTML5,
+                ENT_QUOTES | ENT_XML1,
+                ENT_QUOTES | ENT_XHTML,
+                ENT_QUOTES | ENT_DISALLOWED | ENT_HTML5,
+            ] {
+                for double in [true, false] {
+                    let mut n = Notices::new();
+                    let expect = htmlentities(s, flags, None, double, &mut n);
+                    assert!(n.is_empty());
+                    for known in [false, true] {
+                        let mut out = Vec::new();
+                        let r = htmlentities_into_charset(
+                            s,
+                            flags,
+                            Charset::Utf8,
+                            double,
+                            known,
+                            &mut out,
+                        );
+                        let actual = match r.status {
+                            Escaped::Unchanged => s.to_vec(),
+                            Escaped::Written => out,
+                            Escaped::Empty => Vec::new(),
+                        };
+                        assert_eq!(actual, expect, "s={s:?} flags={flags} double={double}");
+                        assert!(r.valid_utf8);
+                    }
+                }
+            }
+        }
+
+        // ENT_XML1 reduces `all` to basic entities (`LIMIT_ALL`), so plain
+        // input returns `Escaped::Unchanged` (matching `html.c:1561`).
+        let mut out = Vec::new();
+        let r = htmlentities_into_charset(
+            b"plain text without specials",
+            ENT_QUOTES | ENT_XML1,
+            Charset::Utf8,
+            true,
+            false,
+            &mut out,
+        );
+        assert_eq!(r.status, Escaped::Unchanged);
+        assert!(r.valid_utf8);
+        assert!(out.is_empty());
+
+        // Invalid UTF-8 with neither ENT_IGNORE nor ENT_SUBSTITUTE -> Empty.
+        let mut out = Vec::new();
+        let r = htmlentities_into_charset(
+            b"abc\xffdef",
+            ENT_QUOTES,
+            Charset::Utf8,
+            true,
+            false,
+            &mut out,
+        );
+        assert_eq!(r.status, Escaped::Empty);
+    }
+
+    #[test]
+    fn htmlspecialchars_decode_in_place_matches_allocating() {
+        let cases: &[&[u8]] = &[
+            b"",
+            b"no ampersands at all",
+            b"&",
+            b"a&b",
+            b"trailing&",
+            b"&lt;&gt;&amp;&quot;&#039;&apos;",
+            b"&#34;&#38;&#39;&#60;&#62;&#x22;&#x26;&#x27;&#x3c;&#x3E;",
+            b"prefix &amp; &eacute; &bogus; &&amp; &amp;&amp; &#00039; suffix",
+            "café &lt;日本語&gt; &quot;𝄞&quot; &#039;ok&#039;".as_bytes(),
+            b"invalid\xffutf8 &lt;tag&gt; &amp;",
+        ];
+        let quotes = [ENT_NOQUOTES, ENT_COMPAT, ENT_QUOTES];
+        let doctypes = [ENT_HTML401, ENT_HTML5, ENT_XML1, ENT_XHTML];
+        for &src in cases {
+            for &q in &quotes {
+                for &dt in &doctypes {
+                    let flags = q | dt;
+                    let expected = htmlspecialchars_decode(src, flags);
+                    let first = find_byte(src, b'&').unwrap_or(src.len());
+
+                    let mut in_place = src.to_vec();
+                    let new_len =
+                        htmlspecialchars_decode_in_place_from(&mut in_place, first, flags);
+                    assert!(new_len <= src.len());
+                    in_place.truncate(new_len);
+                    assert_eq!(in_place, expected, "in_place src={src:?} flags={flags}");
+
+                    let mut out = Vec::new();
+                    htmlspecialchars_decode_from_into(src, first, flags, &mut out);
+                    assert_eq!(out, expected, "from_into src={src:?} flags={flags}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn html_entity_decode_in_place_and_expanding_html5_entities() {
+        // Expanding 2-codepoint HTML5 entities (`&nLt;` / `&nGt;` expand
+        // 5 -> 6 UTF-8 bytes; `&acE;` is 5 -> 5; `&bne;` 5 -> 4; `&npart;` 7 -> 5).
+        // Expected bytes verified against `/usr/bin/php8.5 -d memory_limit=1G`.
+        let q5 = ENT_QUOTES | ENT_HTML5;
+        let nq5 = ENT_NOQUOTES | ENT_HTML5;
+        let expanding_cases: &[(&[u8], i64, bool, &[u8])] = &[
+            (b"&nLt;", q5, true, "\u{226A}\u{20D2}".as_bytes()),
+            (b"&nGt;", q5, true, "\u{226B}\u{20D2}".as_bytes()),
+            (b"&acE;", q5, false, "\u{223E}\u{0333}".as_bytes()),
+            (b"&bne;", q5, false, "=\u{20E5}".as_bytes()),
+            (b"&npart;", q5, false, "\u{2202}\u{0338}".as_bytes()),
+            (
+                b"&nLt;&nGt;&nLt;&nGt;",
+                q5,
+                true,
+                "\u{226A}\u{20D2}\u{226B}\u{20D2}\u{226A}\u{20D2}\u{226B}\u{20D2}".as_bytes(),
+            ),
+            (
+                b"hello &nLt; &lt;world&gt;",
+                q5,
+                true,
+                "hello \u{226A}\u{20D2} <world>".as_bytes(),
+            ),
+            // Rejected quote entity before expanding entity (zero slack -> spill).
+            (
+                b"&quot;&nLt;",
+                nq5,
+                true,
+                "&quot;\u{226A}\u{20D2}".as_bytes(),
+            ),
+            // Accepted quote entity creates 5 bytes of slack -> fits in place.
+            (b"&quot;&nLt;", q5, false, "\"\u{226A}\u{20D2}".as_bytes()),
+            // `&lt;` creates 3 bytes of slack: 3 expanding entities consume all 3 in place.
+            (
+                b"&lt;&nLt;&nGt;&nLt;",
+                q5,
+                false,
+                "<\u{226A}\u{20D2}\u{226B}\u{20D2}\u{226A}\u{20D2}".as_bytes(),
+            ),
+            // A 4th expanding entity exceeds the 3 bytes of slack -> spills cleanly.
+            (
+                b"&lt;&nLt;&nGt;&nLt;&nLt;",
+                q5,
+                true,
+                "<\u{226A}\u{20D2}\u{226B}\u{20D2}\u{226A}\u{20D2}\u{226A}\u{20D2}".as_bytes(),
+            ),
+        ];
+
+        for &(src, flags, expect_spill, expected) in expanding_cases {
+            let mut n = Notices::new();
+            assert_eq!(html_entity_decode(src, flags, None, &mut n), expected);
+            assert!(n.is_empty());
+
+            let first = find_byte(src, b'&').unwrap_or(src.len());
+            let mut buf = src.to_vec();
+            let mut spill = Vec::new();
+            let res = html_entity_decode_in_place_or_into(
+                &mut buf,
+                first,
+                flags,
+                Charset::Utf8,
+                &mut spill,
+            );
+            if expect_spill {
+                assert!(res.is_none(), "expected spill for {src:?} flags={flags}");
+                assert_eq!(spill, expected, "spill mismatch for {src:?}");
+            } else {
+                let new_len = res.expect("expected in-place decode without spill");
+                buf.truncate(new_len);
+                assert_eq!(buf, expected, "in-place mismatch for {src:?}");
+                assert!(spill.is_empty());
+            }
+
+            let mut out = Vec::new();
+            html_entity_decode_from_into(src, first, flags, Charset::Utf8, &mut out);
+            assert_eq!(out, expected);
+        }
+    }
+
+    #[test]
+    fn html_entity_decode_in_place_general_parity() {
+        // General parity across all doctypes, quote modes, numeric/named/invalid entities.
+        let general_cases: &[&[u8]] = &[
+            b"plain no entities",
+            b"&lt;&gt;&amp;&quot;&apos;&#039;&eacute;&#65;&#x20AC;&#128512;&#x0D;&bogus;&;&#x;",
+            b"&nLt; &acE; &CounterClockwiseContourIntegral; &NewLine; &amp;lt; &",
+        ];
+        for &src in general_cases {
+            for &q in &[ENT_NOQUOTES, ENT_COMPAT, ENT_QUOTES] {
+                for &dt in &[ENT_HTML401, ENT_HTML5, ENT_XML1, ENT_XHTML] {
+                    let flags = q | dt;
+                    let mut n = Notices::new();
+                    let expected = html_entity_decode(src, flags, None, &mut n);
+                    let first = find_byte(src, b'&').unwrap_or(src.len());
+                    let mut buf = src.to_vec();
+                    let mut spill = Vec::new();
+                    let actual = match html_entity_decode_in_place_or_into(
+                        &mut buf,
+                        first,
+                        flags,
+                        Charset::Utf8,
+                        &mut spill,
+                    ) {
+                        Some(new_len) => {
+                            buf.truncate(new_len);
+                            buf
+                        }
+                        None => spill,
+                    };
+                    assert_eq!(actual, expected, "src={src:?} flags={flags}");
+                }
+            }
+        }
+
+        // ISO-8859-1: 2-codepoint entities cannot map and remain untouched in place.
+        let iso_src = b"&nLt;&eacute;&acE;";
+        let mut buf = iso_src.to_vec();
+        let mut spill = Vec::new();
+        let new_len = html_entity_decode_in_place_or_into(
+            &mut buf,
+            0,
+            ENT_QUOTES | ENT_HTML5,
+            Charset::Iso8859_1,
+            &mut spill,
+        )
+        .expect("single-byte charset always fits in place");
+        buf.truncate(new_len);
+        assert_eq!(buf, b"&nLt;\xe9&acE;");
+        assert!(spill.is_empty());
     }
 }

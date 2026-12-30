@@ -7,14 +7,13 @@
 //! class), so it holds at most `GROUP_SIZE - 1` entries.
 
 use super::strings::{
-    fits, steal_unique_str, trim_args, trim_args_mut, with_default_charset, zstr_size, ELEM_EMPTY,
+    default_charset, fits, steal_unique_str, trim_args, trim_args_mut, zstr_size, ELEM_EMPTY,
 };
 use super::{Entry, MutEntry};
 use crate::vm::Vm;
 use php_runtime::string::ZStrBuilder;
 use php_runtime::Kind;
 use php_runtime::{Value, ZArray, ZStr};
-use php_stdstr::error::Notices;
 use php_stdstr::sink::ByteSink;
 use php_stdstr::transform::{self, TrimMode};
 use php_stdstr::{analysis, html, search, versioning};
@@ -42,39 +41,143 @@ impl ByteSink for Out {
 
 /// Builds the entity lookup tables once per process, outside the request's
 /// memory accounting (they are process memory in php-src).
-fn warm_tables() {
+pub(super) fn warm_tables() {
     static WARM: Once = Once::new();
     WARM.call_once(|| php_memlimit::persistent(html::init_tables));
 }
 
+/// Parses an optional `$encoding` argument for direct HTML fast paths:
+/// `Some(None)` selects the INI default charset (null / empty string),
+/// `Some(Some(Charset::Utf8))` selects explicit `"UTF-8"` (case-insensitive),
+/// and `None` declines to the framed handler (other charsets, NUL-truncated
+/// hints, or unsupported-charset warnings).
+#[inline]
+pub(super) fn parse_html_encoding(v: &Value) -> Option<Option<html::Charset>> {
+    match v.kind() {
+        Kind::Undef | Kind::Null => Some(None),
+        Kind::Str(enc) => {
+            let eb = enc.as_bytes();
+            if eb.is_empty() {
+                Some(None)
+            } else if eb.eq_ignore_ascii_case(b"utf-8") {
+                Some(Some(html::Charset::Utf8))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 /// `htmlspecialchars(string $string, int $flags = ..., ?string $encoding =
 /// null, bool $double_encode = true)` (ref: `ext/standard/html.c`).
+///
+/// Observability invariants:
+/// - Declines (`None`) on non-string `$string`, non-int `$flags`, non-bool
+///   `$double_encode`, non-UTF-8 / NUL-containing `$encoding`, or an
+///   unsupported INI default charset (so warnings and coercions run in the
+///   framed handler).
+/// - Empty `$string` returns `ZStr::empty()` before charset lookup (matching
+///   `html.c:1590`).
+/// - Unchanged inputs mark `F_VALID_UTF8` when UTF-8 was verified and return
+///   `s.clone()` (matching `zend_string_copy` at `html.c:1561`).
+/// - UTF-8 outputs mark `F_VALID_UTF8` on the freshly built `ZStr`.
 fn htmlspecialchars(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, flags, double) = match php_runtime::Kinds::of(args).as_slice() {
-        &[Kind::Str(s)] => (s, html::DEFAULT_FLAGS, true),
-        &[Kind::Str(s), Kind::Int(f)] | &[Kind::Str(s), Kind::Int(f), Kind::Undef | Kind::Null] => {
-            (s, *f, true)
-        }
-        &[Kind::Str(s), Kind::Int(f), Kind::Undef | Kind::Null, Kind::Bool(d)] => (s, *f, *d),
+    let (s, flags, explicit_cs, double) = match *args {
+        [a0] => (a0.as_str()?, html::DEFAULT_FLAGS, None, true),
+        [a0, a1] => (a0.as_str()?, a1.as_int()?, None, true),
+        [a0, a1, a2] => (a0.as_str()?, a1.as_int()?, parse_html_encoding(a2)?, true),
+        [a0, a1, a2, a3] => (
+            a0.as_str()?,
+            a1.as_int()?,
+            parse_html_encoding(a2)?,
+            a3.as_bool()?,
+        ),
         _ => return None,
     };
     if s.is_empty() {
         return Some(Value::Str(ZStr::empty()));
     }
-    warm_tables();
-    let mut notices = Notices::new();
-    let mut out = Out(ZStrBuilder::new());
-    let r = with_default_charset(vm, |cs| {
-        html::htmlspecialchars_into(s.as_bytes(), flags, cs, double, &mut notices, &mut out)
-    });
-    if !notices.is_empty() {
-        return None;
+    let cs = explicit_cs.or_else(|| default_charset(vm))?;
+    if !double {
+        warm_tables();
     }
-    Some(Value::Str(match r {
+    let mut out = Out(ZStrBuilder::new());
+    let r = html::htmlspecialchars_into_charset(
+        s.as_bytes(),
+        flags,
+        cs,
+        double,
+        s.is_valid_utf8(),
+        &mut out,
+    );
+    Some(Value::Str(match r.status {
         // `escape_html_entities()`: nothing to encode gives the input
         // itself (`zend_string_copy`, php-src master).
-        html::Escaped::Unchanged => s.clone(),
-        html::Escaped::Written => out.0.finish(),
+        html::Escaped::Unchanged => {
+            if r.valid_utf8 && !s.is_valid_utf8() {
+                s.mark_valid_utf8();
+            }
+            s.clone()
+        }
+        html::Escaped::Written => {
+            let res = out.0.finish();
+            if r.valid_utf8 && !res.is_valid_utf8() {
+                res.mark_valid_utf8();
+            }
+            res
+        }
+        html::Escaped::Empty => ZStr::empty(),
+    }))
+}
+
+/// Mutable-slot `htmlspecialchars()` (same semantics and observability
+/// invariants as [`htmlspecialchars`]): avoids building the `&[&Value]` proxy
+/// slice and steals an unchanged `rc == 1` temporary directly without a
+/// refcount bump/drop pair.
+fn htmlspecialchars_mut(vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    let (flags, explicit_cs, double) = match &*args {
+        [a0] if a0.is_string() => (html::DEFAULT_FLAGS, None, true),
+        [a0, a1] if a0.is_string() => (a1.as_int()?, None, true),
+        [a0, a1, a2] if a0.is_string() => (a1.as_int()?, parse_html_encoding(a2)?, true),
+        [a0, a1, a2, a3] if a0.is_string() => {
+            (a1.as_int()?, parse_html_encoding(a2)?, a3.as_bool()?)
+        }
+        _ => return None,
+    };
+    if args[0].as_str()?.is_empty() {
+        return Some(Value::Str(ZStr::empty()));
+    }
+    let cs = explicit_cs.or_else(|| default_charset(vm))?;
+    if !double {
+        warm_tables();
+    }
+    let mut out = Out(ZStrBuilder::new());
+    let r = {
+        let s = args[0].as_str()?;
+        let r = html::htmlspecialchars_into_charset(
+            s.as_bytes(),
+            flags,
+            cs,
+            double,
+            s.is_valid_utf8(),
+            &mut out,
+        );
+        if r.status == html::Escaped::Unchanged && r.valid_utf8 && !s.is_valid_utf8() {
+            s.mark_valid_utf8();
+        }
+        r
+    };
+    Some(Value::Str(match r.status {
+        html::Escaped::Unchanged => steal_unique_str(&mut args[0])
+            .unwrap_or_else(|| args[0].as_str().map_or_else(ZStr::empty, ZStr::clone)),
+        html::Escaped::Written => {
+            let res = out.0.finish();
+            if r.valid_utf8 && !res.is_valid_utf8() {
+                res.mark_valid_utf8();
+            }
+            res
+        }
         html::Escaped::Empty => ZStr::empty(),
     }))
 }
@@ -82,20 +185,69 @@ fn htmlspecialchars(vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `htmlspecialchars_decode(string $string, int $flags = ...)` (ref:
 /// `ext/standard/html.c`).
 fn htmlspecialchars_decode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, flags) = match *php_runtime::Kinds::of(args).as_slice() {
-        [Kind::Str(s)] => (s, html::DEFAULT_FLAGS),
-        [Kind::Str(s), Kind::Int(f)] => (s, *f),
+    let (s, flags) = match *args {
+        [a0] => (a0.as_str()?, html::DEFAULT_FLAGS),
+        [a0, a1] => (a0.as_str()?, a1.as_int()?),
         _ => return None,
     };
-    warm_tables();
+    let Some(first) = search::find_byte(s.as_bytes(), b'&') else {
+        return Some(Value::Str(s.clone()));
+    };
+    let valid_utf8 = s.is_valid_utf8();
     let mut out = Out(ZStrBuilder::new());
-    Some(Value::Str(
-        if html::htmlspecialchars_decode_into(s.as_bytes(), flags, &mut out) {
-            out.0.finish()
-        } else {
-            s.clone()
-        },
-    ))
+    html::htmlspecialchars_decode_from_into(s.as_bytes(), first, flags, &mut out);
+    let res = out.0.finish();
+    if valid_utf8 && !res.is_valid_utf8() {
+        res.mark_valid_utf8();
+    }
+    Some(Value::Str(res))
+}
+
+/// Mutable-slot `htmlspecialchars_decode(string $string, int $flags = ...)`
+/// (ref: `ext/standard/html.c` `php_unescape_html_entities()`).
+///
+/// Observability invariants:
+/// - Declines (`None`) before touching any slot on shapes other than
+///   `(string)` or `(string, int)`.
+/// - When no `&` occurs, returns the input itself (stealing `rc == 1` or
+///   cloning `rc >= 2`, matching `zend_string_copy` at `html.c:1071`).
+/// - When `&` occurs and `args[0]` is uniquely held (`is_unique_counted()`,
+///   `rc == 1`), decodes in place via `make_mut()` + `shrink_in_place()`:
+///   every basic entity strictly shrinks (`>= 4` bytes -> 1 ASCII byte),
+///   cached hash and `F_LOWER` are invalidated, `F_VALID_UTF8` is preserved,
+///   and the resulting `rc == 1` string is indistinguishable from a fresh
+///   allocation even to `debug_zval_dump()`.
+/// - Shared/interned/inline strings with `&` write into a fresh `ZStrBuilder`,
+///   preserving `debug_zval_dump()` refcounts even when no entity is valid.
+fn htmlspecialchars_decode_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    let flags = match &*args {
+        [a0] if a0.is_string() => html::DEFAULT_FLAGS,
+        [a0, a1] if a0.is_string() => a1.as_int()?,
+        _ => return None,
+    };
+    let Some(first) = search::find_byte(args[0].as_str()?.as_bytes(), b'&') else {
+        return Some(Value::Str(steal_unique_str(&mut args[0]).unwrap_or_else(
+            || args[0].as_str().map_or_else(ZStr::empty, ZStr::clone),
+        )));
+    };
+    if let Some(mut owned) = steal_unique_str(&mut args[0]) {
+        let valid_utf8 = owned.is_valid_utf8();
+        let new_len = html::htmlspecialchars_decode_in_place_from(owned.make_mut(), first, flags);
+        owned.shrink_in_place(new_len);
+        if valid_utf8 && !owned.is_valid_utf8() {
+            owned.mark_valid_utf8();
+        }
+        return Some(Value::Str(owned));
+    }
+    let s = args[0].as_str()?;
+    let valid_utf8 = s.is_valid_utf8();
+    let mut out = Out(ZStrBuilder::new());
+    html::htmlspecialchars_decode_from_into(s.as_bytes(), first, flags, &mut out);
+    let res = out.0.finish();
+    if valid_utf8 && !res.is_valid_utf8() {
+        res.mark_valid_utf8();
+    }
+    Some(Value::Str(res))
 }
 
 /// `implode()` / `join()` of a list of scalars and nulls (ref:
@@ -583,6 +735,8 @@ fn str_replace_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
 }
 
 pub(super) const MUT_ENTRIES: &[MutEntry] = &[
+    (b"htmlspecialchars", htmlspecialchars_mut),
+    (b"htmlspecialchars_decode", htmlspecialchars_decode_mut),
     (b"trim", trim_mut),
     (b"ltrim", ltrim_mut),
     (b"rtrim", rtrim_mut),
