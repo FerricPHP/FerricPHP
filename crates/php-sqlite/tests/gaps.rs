@@ -246,6 +246,7 @@ gaps! {
     first_page,
     links_beside,
     vacuum_into_checked,
+    rows_in_every_mode,
     forked,
     forked_parent_dies,
     page_size_of_another,

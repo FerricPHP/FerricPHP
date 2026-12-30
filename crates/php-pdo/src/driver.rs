@@ -270,6 +270,14 @@ pub trait StmtDriver: Any {
     /// `describer`.
     fn describe(&self, cx: &mut DriverCx<'_>, colno: i64) -> Result<ColumnData, DriverError>;
 
+    /// Gives the values of the current row to `each`, from the first column
+    /// on: [`Self::get_col`] of all columns. False from a driver that needs a
+    /// context for them, or when there is no row.
+    fn values(&self, each: &mut dyn FnMut(Value)) -> bool {
+        let _ = each;
+        false
+    }
+
     /// `get_col`: the value of a column of the current row.
     fn get_col(&self, cx: &mut DriverCx<'_>, colno: i64) -> Result<Value, DriverError>;
 

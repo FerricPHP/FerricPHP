@@ -1409,9 +1409,12 @@ impl Sqlite3Result {
         }
         let (_, _, template) =
             cached.get_or_insert_with(|| (mode, n_cols, self.row_template(n_cols, mode)));
-        let row = template.row(|i| {
-            let col = i32::try_from(i).unwrap_or(i32::MAX);
-            stmt.column_zval(col, stringl)
+        let row = template.row_of(|each| stmt.row_zvals(stringl, each));
+        let row = row.unwrap_or_else(|| {
+            template.row(|i| {
+                let col = i32::try_from(i).unwrap_or(i32::MAX);
+                stmt.column_zval(col, stringl)
+            })
         });
         Value::Array(ZArray::from_table(row))
     }

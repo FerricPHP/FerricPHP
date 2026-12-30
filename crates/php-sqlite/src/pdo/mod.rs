@@ -1026,6 +1026,12 @@ impl PdoSqliteStmt {
         })
     }
 
+    /// Gives the values of the current row to `each` ([`Self::get_col`] of all
+    /// columns). False when there is none.
+    pub fn values(&self, each: &mut dyn FnMut(Value)) -> bool {
+        self.stmt.row_zvals(stringl_fast, each)
+    }
+
     /// `pdo_sqlite_stmt_get_col()`: native types (`int`, `float`, string,
     /// `null`).
     pub fn get_col(&self, colno: i64) -> Result<Value, SqlState> {

@@ -359,6 +359,23 @@ fn plain_row(cx: &mut Ctx<'_>, st: &Stmt, how: i64, count: i64) -> Option<HashTa
     }
     let dbh = st.dbh()?;
     let driver = st.driver();
+    // The values as the driver has them.
+    let natural = !matches!(dbh.oracle_nulls.get(), NULL_EMPTY_STRING | NULL_TO_STRING)
+        && !dbh.stringify.get();
+    if let Some(driver) = driver.as_ref().filter(|_| natural) {
+        let row = if let Some(template) = &template {
+            template.row_of(|each| driver.values(each))
+        } else {
+            let mut row = HashTable::with_capacity(usize::try_from(count).unwrap_or(0));
+            let done = driver.values(&mut |v| {
+                let _ = row.push(v);
+            });
+            (done && i64::try_from(row.len()) == Ok(count)).then_some(row)
+        };
+        if row.is_some() {
+            return row;
+        }
+    }
     let mut value = |colno: i64| column_value(cx, st, &dbh, driver.as_deref(), colno, None);
     if let Some(template) = template {
         return Some(template.row(|i| value(i64::try_from(i).unwrap_or(i64::MAX))));
