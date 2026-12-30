@@ -701,6 +701,22 @@ impl IniRegistry {
         true
     }
 
+    /// What `zend_alter_ini_entry_ex()` leaves of a change by `ini_set()`
+    /// that the handler refused: the directive counts as modified, with the
+    /// value it had. (For a handler outside the registry;
+    /// [`IniRegistry::alter`] does it for its own.)
+    pub fn change_refused(&mut self, name: &str) {
+        let Some(entry) = self.entries.get_mut(name) else {
+            return;
+        };
+        if !entry.modified && entry.modifiable.allows(Access::USER) {
+            entry.orig_value.clone_from(&entry.value);
+            entry.orig_modifiable = entry.modifiable;
+            entry.modified = true;
+            self.modified.push(name.to_string());
+        }
+    }
+
     /// `error_reporting($n)`: the directive's value becomes `n`'s text and
     /// its typed value `level`, whatever its access. The generation stays,
     /// as no value cached by it is `error_reporting`: scripts lower and

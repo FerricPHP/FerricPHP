@@ -300,3 +300,22 @@ fn ini_restore_does_not_enable_opcache_again() {
         format!("{warning}0")
     );
 }
+
+/// A change the handler refused leaves the directive modified: the handler
+/// is asked again by `ini_restore()` (ref: `zend_alter_ini_entry_ex()`).
+/// Expected output: PHP 8.5.
+#[test]
+fn ini_restore_after_a_refused_change_asks_the_handler() {
+    let code = "echo 1; ini_restore('zlib.output_handler'); \
+                ini_set('zlib.output_handler', 'x'); ini_restore('zlib.output_handler');";
+    let warning = |f: &str| {
+        format!(
+            "\nWarning: {f}(): Cannot change zlib.output_handler - headers already sent in \
+             Command line code on line 1\n"
+        )
+    };
+    assert_eq!(
+        String::from_utf8(php(&["-r", code]).stdout).unwrap(),
+        format!("1{}{}", warning("ini_set"), warning("ini_restore"))
+    );
+}

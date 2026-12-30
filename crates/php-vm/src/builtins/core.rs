@@ -1440,8 +1440,13 @@ fn ini_set(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     if let Some(h) = vm.ini_modify_hooks.get(&*n).copied() {
         vm.ini_stage = crate::ext::IniStage::Runtime;
-        if vm.ini.get(&n).is_some() && !h(vm, val)? {
-            return Ok(Value::Bool(false));
+        if vm.ini.get(&n).is_some() {
+            let changed = h(vm, val);
+            if !matches!(changed, Ok(true)) {
+                vm.ini.change_refused(&n);
+                changed?;
+                return Ok(Value::Bool(false));
+            }
         }
     }
     let r = vm.ini.ini_set(&n, val, &mut sink);
@@ -1469,7 +1474,7 @@ fn ini_restore(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // The value a refused restore keeps (`zend_restore_ini_entry_cb()`
     // leaves the entry alone when its on_modify fails, e.g.
     // `OnUpdateBaseDir` refusing to unset open_basedir at runtime).
-    // An entry nothing changed is left alone, its handler too.
+    // An entry nothing tried to change is left alone, its handler too.
     if !vm.ini.is_modified(&n) {
         return Ok(Value::Null);
     }
