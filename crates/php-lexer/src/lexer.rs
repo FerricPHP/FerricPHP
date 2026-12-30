@@ -741,14 +741,17 @@ impl<'a> Lexer<'a> {
     /// break or `?>` (neither included).
     fn line_comment_end(&self, mut q: usize) -> usize {
         let src: &[u8] = &self.src;
-        while q < src.len() {
-            match src[q] {
-                b'\r' | b'\n' => break,
-                b'?' if self.at(q + 1) == b'>' => break,
-                _ => q += 1,
+        while let Some(k) = src
+            .get(q..)
+            .and_then(|rest| memchr::memchr3(b'\n', b'\r', b'?', rest))
+        {
+            q += k;
+            if src[q] != b'?' || at(src, q + 1) == b'>' {
+                return q;
             }
+            q += 1;
         }
-        q
+        src.len()
     }
 
     fn handle_newlines(&mut self, start: usize, end: usize) {
@@ -788,10 +791,7 @@ impl<'a> Lexer<'a> {
         self.state = State::Initial;
         if self.cur() == b'#' && self.at(self.pos + 1) == b'!' {
             let rest = &self.src[self.pos..];
-            let end = rest
-                .iter()
-                .position(|&c| c == b'\n')
-                .or_else(|| rest.iter().rposition(|&c| c == b'\r'));
+            let end = memchr::memchr(b'\n', rest).or_else(|| memchr::memrchr(b'\r', rest));
             if let Some(nl) = end {
                 self.pos += nl + 1;
                 self.line += 1;
@@ -860,34 +860,28 @@ impl<'a> Lexer<'a> {
     fn inline_html(&mut self, start: usize) -> TokenKind {
         input_bytes!(self, src_in, src);
         let limit = src.len();
-        let mut cur = self.pos;
-        loop {
-            match src[cur.min(limit)..].iter().position(|&c| c == b'<') {
-                Some(i) => cur = cur + i + 1,
-                None => {
-                    cur = limit;
-                }
-            }
+        let mut cur = self.pos.min(limit);
+        while let Some(i) = memchr::memchr(b'<', &src[cur..limit]) {
+            cur += i + 1;
             if cur >= limit {
-                cur = limit;
                 break;
             }
-            if src[cur] == b'?' {
-                let at = |i: usize| src.get(i).copied().unwrap_or(0);
-                if self.opts.short_tags
-                    || at(cur + 1) == b'='
+            if src[cur] == b'?'
+                && (self.opts.short_tags
+                    || at(src, cur + 1) == b'='
                     || (cur + 4 <= limit
                         && src[cur + 1..cur + 4].eq_ignore_ascii_case(b"php")
                         && (cur + 4 == limit
-                            || matches!(at(cur + 4), b' ' | b'\t' | b'\n' | b'\r')))
-                {
-                    cur -= 1;
-                    break;
-                }
+                            || matches!(at(src, cur + 4), b' ' | b'\t' | b'\n' | b'\r'))))
+            {
+                cur -= 1;
+                self.pos = cur;
+                self.handle_newlines(start, cur);
+                return TokenKind::InlineHtml;
             }
         }
-        self.pos = cur;
-        self.handle_newlines(start, cur);
+        self.pos = limit;
+        self.handle_newlines(start, limit);
         TokenKind::InlineHtml
     }
 
@@ -1564,7 +1558,9 @@ impl<'a> Lexer<'a> {
 
     fn scan_single_quoted(&mut self, p: usize, bprefix: usize) -> TokenKind {
         input_bytes!(self, src_in, src);
-        let mut q = p + bprefix + 1;
+        let body_start = p + bprefix + 1;
+        let mut q = body_start;
+        let mut saw_backslash = false;
         loop {
             // Skip to the next quote or backslash in one (vectorised) scan.
             if let Some(k) = src
@@ -1577,6 +1573,7 @@ impl<'a> Lexer<'a> {
                 if c == b'\'' {
                     break;
                 }
+                saw_backslash = true;
                 if q < src.len() {
                     q += 1;
                 }
@@ -1594,8 +1591,17 @@ impl<'a> Lexer<'a> {
             self.handle_newlines(p, q);
         }
         if self.parser_mode() {
-            let body = &src[p + bprefix + 1..q - 1];
-            self.value = Some(TokenValue::Str(unescape_single_quoted(body)));
+            let body = &src[body_start..q - 1];
+            // Observability invariant: `saw_backslash == false` proves no `\`
+            // exists in `body`, so unescaping is an identity copy; `next_kind`
+            // still runs `self.encoding.output()` on `self.value` when
+            // `zend.multibyte` is active.
+            let bytes = if saw_backslash {
+                unescape_single_quoted(body).into_owned()
+            } else {
+                body.to_vec()
+            };
+            self.value = Some(TokenValue::Str(bytes));
         }
         TokenKind::ConstantEncapsedString
     }
@@ -1613,7 +1619,7 @@ impl<'a> Lexer<'a> {
                 }
                 self.handle_newlines(start, end);
                 if self.parser_mode() {
-                    self.value = Some(TokenValue::Str(u.bytes));
+                    self.value = Some(TokenValue::Str(u.bytes.into_owned()));
                 }
                 true
             }
@@ -1629,6 +1635,7 @@ impl<'a> Lexer<'a> {
         input_bytes!(self, src_in, src);
         let body_start = p + bprefix + 1;
         let mut q = body_start;
+        let mut saw_backslash = false;
         // The next `"`, `$` or backslash (a `{$` is found at its `$`).
         while let Some(k) = src
             .get(q..)
@@ -1639,6 +1646,21 @@ impl<'a> Lexer<'a> {
             match c {
                 b'"' => {
                     self.pos = at_c + 1;
+                    // Observability invariant: when `!saw_backslash`, `body`
+                    // has no `\`, so no escape sequence, octal warning, or
+                    // `\u{...}` error can occur; Tokenizer mode does 0 allocs
+                    // and 0 re-scans, and Parser mode still populates
+                    // `self.value` so `next_kind` applies `self.encoding`.
+                    if !saw_backslash {
+                        let body = &src[body_start..at_c];
+                        if memchr::memchr2(b'\n', b'\r', body).is_some() {
+                            self.handle_newlines(body_start, at_c);
+                        }
+                        if self.parser_mode() {
+                            self.value = Some(TokenValue::Str(body.to_vec()));
+                        }
+                        return TokenKind::ConstantEncapsedString;
+                    }
                     let ok = self.escape_value(body_start, at_c, b'"');
                     if ok || !self.parser_mode() {
                         return TokenKind::ConstantEncapsedString;
@@ -1655,6 +1677,7 @@ impl<'a> Lexer<'a> {
                     q = at_c + 1;
                 }
                 _ => {
+                    saw_backslash = true;
                     // A backslash escapes the byte after it, if any.
                     q = (at_c + 2).min(src.len());
                 }
@@ -2028,53 +2051,17 @@ impl<'a> Lexer<'a> {
     }
 
     fn scan_double_quotes(&mut self) -> TokenKind {
-        if let Some(k) = self.scan_interpolation_start() {
-            return k;
-        }
-        input_bytes!(self, src_in, src);
-        let p = self.pos;
-        if p >= src.len() {
-            return self.end_token();
-        }
-        if src[p] == b'"' {
-            self.pos = p + 1;
-            self.state = State::InScripting;
-            return TokenKind::DoubleQuote;
-        }
-        let mut q = p + 1;
-        if src[p] == b'\\' && q < src.len() {
-            q += 1;
-        }
-        while q < src.len() {
-            let c = src[q];
-            q += 1;
-            match c {
-                b'"' => {
-                    q -= 1;
-                    break;
-                }
-                b'$' if is_label_start(at(src, q)) || at(src, q) == b'{' => {
-                    q -= 1;
-                    break;
-                }
-                b'{' if at(src, q) == b'$' => {
-                    q -= 1;
-                    break;
-                }
-                b'\\' if q < src.len() => q += 1,
-                _ => {}
-            }
-        }
-        self.pos = q;
-        let ok = self.escape_value(p, q, b'"');
-        if ok || !self.parser_mode() {
-            TokenKind::EncapsedAndWhitespace
-        } else {
-            TokenKind::Error
-        }
+        self.scan_encapsed(b'"', TokenKind::DoubleQuote)
     }
 
     fn scan_backquote(&mut self) -> TokenKind {
+        self.scan_encapsed(b'`', TokenKind::Backtick)
+    }
+
+    /// Scans one interpolated double-quoted or backtick string segment using
+    /// `memchr3(quote, b'$', b'\\', ...)` (a `{$` is detected at its `$` when
+    /// the preceding `{` was not consumed by a backslash escape).
+    fn scan_encapsed(&mut self, quote: u8, close_kind: TokenKind) -> TokenKind {
         if let Some(k) = self.scan_interpolation_start() {
             return k;
         }
@@ -2083,37 +2070,56 @@ impl<'a> Lexer<'a> {
         if p >= src.len() {
             return self.end_token();
         }
-        if src[p] == b'`' {
+        if src[p] == quote {
             self.pos = p + 1;
             self.state = State::InScripting;
-            return TokenKind::Backtick;
+            return close_kind;
         }
-        let mut q = p + 1;
-        if src[p] == b'\\' && q < src.len() {
-            q += 1;
-        }
-        while q < src.len() {
-            let c = src[q];
-            q += 1;
-            match c {
-                b'`' => {
-                    q -= 1;
+        let mut saw_backslash = src[p] == b'\\';
+        let mut q = if saw_backslash && p + 1 < src.len() {
+            p + 2
+        } else {
+            p + 1
+        };
+        let mut end = src.len();
+        while let Some(k) = src
+            .get(q..)
+            .and_then(|rest| memchr::memchr3(quote, b'$', b'\\', rest))
+        {
+            let at_c = q + k;
+            let c = src[at_c];
+            if c == quote {
+                end = at_c;
+                break;
+            }
+            if c == b'$' {
+                if at_c > q && src[at_c - 1] == b'{' {
+                    end = at_c - 1;
                     break;
                 }
-                b'$' if is_label_start(at(src, q)) || at(src, q) == b'{' => {
-                    q -= 1;
+                let next = at(src, at_c + 1);
+                if is_label_start(next) || next == b'{' {
+                    end = at_c;
                     break;
                 }
-                b'{' if at(src, q) == b'$' => {
-                    q -= 1;
-                    break;
-                }
-                b'\\' if q < src.len() => q += 1,
-                _ => {}
+                q = at_c + 1;
+            } else {
+                saw_backslash = true;
+                q = (at_c + 2).min(src.len());
             }
         }
-        self.pos = q;
-        let ok = self.escape_value(p, q, b'`');
+        self.pos = end;
+        if !saw_backslash {
+            let body = &src[p..end];
+            if memchr::memchr2(b'\n', b'\r', body).is_some() {
+                self.handle_newlines(p, end);
+            }
+            if self.parser_mode() {
+                self.value = Some(TokenValue::Str(body.to_vec()));
+            }
+            return TokenKind::EncapsedAndWhitespace;
+        }
+        let ok = self.escape_value(p, end, quote);
         if ok || !self.parser_mode() {
             TokenKind::EncapsedAndWhitespace
         } else {
@@ -2137,12 +2143,24 @@ impl<'a> Lexer<'a> {
         };
         let mut newline = 0usize;
         let mut q = p;
-        let mut found_end = false;
+        let mut saw_backslash = false;
         while q < src.len() {
-            let c = src[q];
-            q += 1;
+            // Find the earliest of `\n`, `\r`, `$`, or `\` (`{$` is caught at
+            // its `$` unless `\` escaped the `{`). Checking `\r` only on the
+            // L1-hot slice up to `next` avoids scanning the whole file for `\r`.
+            let next = memchr::memchr3(b'\n', b'$', b'\\', &src[q..]).map_or(src.len(), |k| q + k);
+            let at_c = match memchr::memchr(b'\r', &src[q..next]) {
+                Some(cr) => q + cr,
+                None => next,
+            };
+            if at_c >= src.len() {
+                q = src.len();
+                break;
+            }
+            let c = src[at_c];
             match c {
                 b'\r' | b'\n' => {
+                    q = at_c + 1;
                     if c == b'\r' && at(src, q) == b'\n' && q < src.len() {
                         q += 1;
                     }
@@ -2192,25 +2210,30 @@ impl<'a> Lexer<'a> {
                             q -= indentation;
                         }
                         self.state = State::EndHeredoc;
-                        found_end = true;
                         break;
                     }
                 }
-                b'$' if is_label_start(at(src, q)) || at(src, q) == b'{' => {
-                    q -= 1;
-                    break;
+                b'$' => {
+                    if at_c > q && src[at_c - 1] == b'{' {
+                        q = at_c - 1;
+                        break;
+                    }
+                    let after = at(src, at_c + 1);
+                    if is_label_start(after) || after == b'{' {
+                        q = at_c;
+                        break;
+                    }
+                    q = at_c + 1;
                 }
-                b'{' if at(src, q) == b'$' => {
-                    q -= 1;
-                    break;
+                _ => {
+                    saw_backslash = true;
+                    q = at_c + 1;
+                    if q < src.len() && src[q] != b'\n' && src[q] != b'\r' {
+                        q += 1;
+                    }
                 }
-                b'\\' if q < src.len() && src[q] != b'\n' && src[q] != b'\r' => {
-                    q += 1;
-                }
-                _ => {}
             }
         }
-        let _ = found_end;
         self.pos = q;
         let content_end = q - newline;
         if !self.heredoc_scan_ahead && self.error.is_none() && self.parser_mode() {
@@ -2229,20 +2252,30 @@ impl<'a> Lexer<'a> {
                     return TokenKind::Error;
                 }
             };
-            let line = self.line;
-            match unescape_double_quoted(&stripped, 0, true) {
-                Ok(u) => {
-                    for (msg, nl) in u.warnings {
-                        self.warn(WarningKind::CompileWarning, msg, line + nl);
+            if saw_backslash {
+                let line = self.line;
+                let (warnings, owned_bytes) = match unescape_double_quoted(&stripped, 0, true) {
+                    Ok(u) => {
+                        let owned = match u.bytes {
+                            Cow::Borrowed(_) => None,
+                            Cow::Owned(v) => Some(v),
+                        };
+                        (u.warnings, owned)
                     }
-                    self.line += count_newlines(&stripped, 0, stripped.len());
-                    self.value = Some(TokenValue::Str(u.bytes));
+                    Err(e) => {
+                        self.line += e.newlines_before;
+                        self.throw(e.message);
+                        return TokenKind::Error;
+                    }
+                };
+                for (msg, nl) in warnings {
+                    self.warn(WarningKind::CompileWarning, msg, line + nl);
                 }
-                Err(e) => {
-                    self.line += e.newlines_before;
-                    self.throw(e.message);
-                    return TokenKind::Error;
-                }
+                self.line += count_newlines(&stripped, 0, stripped.len());
+                self.value = Some(TokenValue::Str(owned_bytes.unwrap_or(stripped)));
+            } else {
+                self.line += count_newlines(&stripped, 0, stripped.len());
+                self.value = Some(TokenValue::Str(stripped));
             }
         } else {
             self.handle_newlines(p, content_end);
@@ -2250,6 +2283,7 @@ impl<'a> Lexer<'a> {
         TokenKind::EncapsedAndWhitespace
     }
 
+    #[allow(clippy::too_many_lines)]
     fn scan_nowdoc(&mut self) -> TokenKind {
         input_bytes!(self, src_in, src);
         let p = self.pos;
@@ -2264,61 +2298,67 @@ impl<'a> Lexer<'a> {
         let mut indentation = 0usize;
         let mut spacing: Option<u8> = None;
         let mut q = p;
-        while q < src.len() {
-            let c = src[q];
-            q += 1;
-            if c == b'\r' || c == b'\n' {
-                if c == b'\r' && at(src, q) == b'\n' && q < src.len() {
-                    q += 1;
-                }
-                indentation = 0;
-                let mut sp = 0u8;
-                while q < src.len() && (src[q] == b' ' || src[q] == b'\t') {
-                    sp |= if src[q] == b'\t' {
-                        USING_TABS
-                    } else {
-                        USING_SPACES
-                    };
-                    q += 1;
-                    indentation += 1;
-                }
-                spacing = Some(sp);
-                if q == src.len() {
-                    self.pos = q;
-                    self.handle_newlines(p, q);
-                    return TokenKind::EncapsedAndWhitespace;
-                }
-                if is_label_start(src[q])
-                    && label.len < src.len() - q
-                    && src[q..q + label.len] == src[label.start..label.start + label.len]
-                {
-                    if is_label_char(src[q + label.len]) {
-                        continue;
-                    }
-                    if sp == (USING_SPACES | USING_TABS) {
-                        self.throw("Invalid indentation - tabs and spaces cannot be mixed");
-                        if self.parser_mode() {
-                            self.pos = q;
-                            return TokenKind::Error;
-                        }
-                    }
-                    newline = if q >= indentation + 2
-                        && src[q - indentation - 2] == b'\r'
-                        && src[q - indentation - 1] == b'\n'
-                    {
-                        2
-                    } else {
-                        1
-                    };
-                    self.increment_line = true;
-                    q -= indentation;
-                    if let Some(top) = self.heredoc_stack.last_mut() {
-                        top.indentation = indentation;
-                    }
-                    self.state = State::EndHeredoc;
-                    break;
-                }
+        let mut found_end = false;
+        while let Some(k) = src
+            .get(q..)
+            .and_then(|rest| memchr::memchr2(b'\n', b'\r', rest))
+        {
+            let c = src[q + k];
+            q = q + k + 1;
+            if c == b'\r' && at(src, q) == b'\n' && q < src.len() {
+                q += 1;
             }
+            indentation = 0;
+            let mut sp = 0u8;
+            while q < src.len() && (src[q] == b' ' || src[q] == b'\t') {
+                sp |= if src[q] == b'\t' {
+                    USING_TABS
+                } else {
+                    USING_SPACES
+                };
+                q += 1;
+                indentation += 1;
+            }
+            spacing = Some(sp);
+            if q == src.len() {
+                self.pos = q;
+                self.handle_newlines(p, q);
+                return TokenKind::EncapsedAndWhitespace;
+            }
+            if is_label_start(src[q])
+                && label.len < src.len() - q
+                && src[q..q + label.len] == src[label.start..label.start + label.len]
+            {
+                if is_label_char(src[q + label.len]) {
+                    continue;
+                }
+                if sp == (USING_SPACES | USING_TABS) {
+                    self.throw("Invalid indentation - tabs and spaces cannot be mixed");
+                    if self.parser_mode() {
+                        self.pos = q;
+                        return TokenKind::Error;
+                    }
+                }
+                newline = if q >= indentation + 2
+                    && src[q - indentation - 2] == b'\r'
+                    && src[q - indentation - 1] == b'\n'
+                {
+                    2
+                } else {
+                    1
+                };
+                self.increment_line = true;
+                q -= indentation;
+                if let Some(top) = self.heredoc_stack.last_mut() {
+                    top.indentation = indentation;
+                }
+                self.state = State::EndHeredoc;
+                found_end = true;
+                break;
+            }
+        }
+        if !found_end {
+            q = src.len();
         }
         self.pos = q;
         let content_end = q - newline;

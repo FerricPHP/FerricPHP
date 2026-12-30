@@ -344,3 +344,153 @@ fn skip_trivia_keeps_doc_comments_and_lines() {
     assert_eq!(f, Some((TokenKind::Function, 5, 5)));
     assert_eq!(lx.next_token(), None);
 }
+
+#[test]
+fn memchr_inline_html_and_line_comments_with_mixed_newlines() {
+    use TokenKind as T;
+    // Inline HTML with `<`, `<?` (short_tags off), `<?phpx`, trailing `<`,
+    // and mixed `\n`, `\r\n`, and lone `\r` line endings.
+    let src = "a<div>b\nc\r\nd\re<?phpx<?php\n// what? really??>$x;\n# hash\r$y;\n// eof?";
+    let toks = kinds(src);
+    let non_ws: Vec<_> = toks
+        .into_iter()
+        .filter(|(k, _, _)| *k != T::Whitespace)
+        .collect();
+    assert_eq!(
+        non_ws,
+        vec![
+            (T::InlineHtml, "a<div>b\nc\r\nd\re<?phpx".into(), 1),
+            (T::OpenTag, "<?php\n".into(), 4),
+            (T::Comment, "// what? really?".into(), 5),
+            (T::CloseTag, "?>".into(), 5),
+            (T::InlineHtml, "$x;\n# hash\r$y;\n// eof?".into(), 5),
+        ]
+    );
+
+    // Line comments terminated by `\n`, `\r\n`, lone `\r`, `?>`, and EOF.
+    let src = "<?php\n// a?b\r$x;\n# c??\r\n$y;\n// d?e?>html<?php // tail?";
+    let non_ws: Vec<_> = kinds(src)
+        .into_iter()
+        .filter(|(k, _, _)| *k != T::Whitespace)
+        .collect();
+    assert_eq!(
+        non_ws,
+        vec![
+            (T::OpenTag, "<?php\n".into(), 1),
+            (T::Comment, "// a?b".into(), 2),
+            (T::Variable, "$x".into(), 3),
+            (T::Semicolon, ";".into(), 3),
+            (T::Comment, "# c??".into(), 4),
+            (T::Variable, "$y".into(), 5),
+            (T::Semicolon, ";".into(), 5),
+            (T::Comment, "// d?e".into(), 6),
+            (T::CloseTag, "?>".into(), 6),
+            (T::InlineHtml, "html".into(), 6),
+            (T::OpenTag, "<?php ".into(), 6),
+            (T::Comment, "// tail?".into(), 6),
+        ]
+    );
+
+    // Trailing `<` at EOF in inline HTML.
+    assert_eq!(kinds("abc<"), vec![(T::InlineHtml, "abc<".into(), 1)]);
+}
+
+#[test]
+fn memchr_heredoc_and_nowdoc_newlines_and_escapes() {
+    use TokenKind as T;
+    // Heredoc with `\n`, `\r\n`, and lone `\r` line endings + interpolation +
+    // escaped `\{$x}` vs unescaped `{$x}`.
+    let src = "<?php\n<<<EOT\nline1\r\nline2\rline3\rEOT;\n$after;";
+    let non_ws: Vec<_> = kinds(src)
+        .into_iter()
+        .filter(|(k, _, _)| *k != T::Whitespace)
+        .collect();
+    assert_eq!(
+        non_ws,
+        vec![
+            (T::OpenTag, "<?php\n".into(), 1),
+            (T::StartHeredoc, "<<<EOT\n".into(), 2),
+            (
+                T::EncapsedAndWhitespace,
+                "line1\r\nline2\rline3\r".into(),
+                3
+            ),
+            (T::EndHeredoc, "EOT".into(), 6),
+            (T::Semicolon, ";".into(), 6),
+            (T::Variable, "$after".into(), 7),
+            (T::Semicolon, ";".into(), 7),
+        ]
+    );
+
+    // Nowdoc with `\n`, `\r\n`, lone `\r`, false label prefix `EOTX`, and
+    // unterminated trailing body.
+    let src = "<?php\n<<<'EOT'\n  a\r\n  EOTX\r  b\r  EOT;\n$z;";
+    let non_ws: Vec<_> = kinds(src)
+        .into_iter()
+        .filter(|(k, _, _)| *k != T::Whitespace)
+        .collect();
+    assert_eq!(
+        non_ws,
+        vec![
+            (T::OpenTag, "<?php\n".into(), 1),
+            (T::StartHeredoc, "<<<'EOT'\n".into(), 2),
+            (T::EncapsedAndWhitespace, "  a\r\n  EOTX\r  b\r".into(), 3),
+            (T::EndHeredoc, "  EOT".into(), 6),
+            (T::Semicolon, ";".into(), 6),
+            (T::Variable, "$z".into(), 7),
+            (T::Semicolon, ";".into(), 7),
+        ]
+    );
+
+    // Unterminated nowdoc without closing label consumes to EOF.
+    let toks = kinds("<?php\n<<<'EOT'\nhello\nworld");
+    assert_eq!(
+        toks.last(),
+        Some(&(T::EncapsedAndWhitespace, "hello\nworld".into(), 3))
+    );
+}
+
+#[test]
+fn parser_mode_escape_free_and_interpolated_strings() {
+    use TokenKind as T;
+    // Parser-mode values for escape-free vs escaped strings, interpolated
+    // double quotes (including `{$a}` vs `\{$a}` and `$$a`), and heredocs.
+    let parser_src = concat!(
+        "<?php ",
+        "'plain\r\nline' 'esc\\'d' ",
+        "\"plain\rline\" \"esc\\n\" ",
+        "\"a{$x}b\\{$y}c$$z\" ",
+        "<<<EOT\nplain heredoc\nEOT;\n",
+        "<<<EOT\nesc\\nheredoc\nEOT;\n",
+        "<<<'NOW'\nplain nowdoc\\n\nNOW;\n",
+    );
+    let mut lx = Lexer::with_options(
+        parser_src.as_bytes(),
+        LexerOptions {
+            mode: LexMode::Parser,
+            ..LexerOptions::default()
+        },
+    );
+    let mut str_vals: Vec<(TokenKind, Vec<u8>)> = Vec::new();
+    while let Some(t) = lx.next_token() {
+        if let Some(TokenValue::Str(bytes)) = lx.take_value() {
+            str_vals.push((t.kind, bytes));
+        }
+    }
+    assert_eq!(lx.error(), None);
+    assert_eq!(
+        str_vals,
+        vec![
+            (T::ConstantEncapsedString, b"plain\r\nline".to_vec()),
+            (T::ConstantEncapsedString, b"esc'd".to_vec()),
+            (T::ConstantEncapsedString, b"plain\rline".to_vec()),
+            (T::ConstantEncapsedString, b"esc\n".to_vec()),
+            (T::EncapsedAndWhitespace, b"a".to_vec()),
+            (T::EncapsedAndWhitespace, b"b\\{".to_vec()),
+            (T::EncapsedAndWhitespace, b"}c$".to_vec()),
+            (T::EncapsedAndWhitespace, b"plain heredoc".to_vec()),
+            (T::EncapsedAndWhitespace, b"esc\nheredoc".to_vec()),
+            (T::EncapsedAndWhitespace, b"plain nowdoc\\n".to_vec()),
+        ]
+    );
+}

@@ -1700,24 +1700,27 @@ impl Vm {
 
     fn run_top_level(&mut self, src: &[u8], path: &ZStr, is_eval: bool) -> Result<(), Throw> {
         self.begin_top_level(path, is_eval);
-        let src = if is_eval {
-            src.to_vec()
+        // Share a single `Rc<[u8]>` copy across compilation and `try_zend_main`
+        // (eliminating the separate `Vec` + `zend_src` + `Rc::from(Vec)`
+        // triple copy). When no `source_filter` hook is installed (or for
+        // `eval()`), copy `&[u8]` straight into `Rc<[u8]>`.
+        let src: Rc<[u8]> = if is_eval || self.source_filter.is_none() {
+            Rc::from(src)
         } else {
             match self.filter_source(path, src.to_vec()) {
-                Ok(s) => s,
+                Ok(s) => Rc::from(s),
                 Err(t) => return self.handle_top_throw(t),
             }
         };
         // A script runs on C's ops (ALIGNING_DATA.md, step 3), `php -r`
         // code too (`is_eval`: compiled as `eval()`'d code is).
-        let zend_src = src.to_vec();
         // The CLI opens its script as a `FILE *` (`cli_seek_file_begin`);
         // the other SAPIs pass a file name, which compiling opens as a
         // stream.
         let compiled = if is_eval || self.sapi_is_cli() {
-            self.compile_source(Rc::from(src), path, is_eval, !is_eval)
+            self.compile_source(Rc::clone(&src), path, is_eval, !is_eval)
         } else {
-            self.compile_read_file(Rc::from(src), path)
+            self.compile_read_file(Rc::clone(&src), path)
         };
         let unit = match compiled {
             Ok(CompileOutcome::Ok(u)) => u,
@@ -1728,7 +1731,7 @@ impl Vm {
             Ok(CompileOutcome::Fatal) => return Err(Throw::Fatal),
             Err(t) => return self.handle_top_throw(t),
         };
-        self.run_top_level_unit(&unit, &zend_src, path, is_eval)
+        self.run_top_level_unit(&unit, &src, path, is_eval)
     }
 
     /// Runs the unit of a top-level script. `zend_src` is its source, asked

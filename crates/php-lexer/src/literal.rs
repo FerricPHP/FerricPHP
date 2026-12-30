@@ -12,6 +12,7 @@
 //! indentation removal, following `Zend/zend_language_scanner.l`.
 
 use crate::token::TokenValue;
+use std::borrow::Cow;
 
 /// A non-fatal diagnostic raised while scanning (PHP's `E_COMPILE_WARNING` /
 /// `E_DEPRECATED` from the scanner).
@@ -78,18 +79,19 @@ pub fn count_newlines(src: &[u8], start: usize, end: usize) -> u32 {
     n
 }
 
-fn strip_underscores(digits: &[u8]) -> Vec<u8> {
-    digits.iter().copied().filter(|&c| c != b'_').collect()
-}
-
 /// Overflowing prefixed literal to float, rounding step by step like
 /// `zend_hex_strtod` / `zend_oct_strtod` / `zend_bin_strtod`
 /// (`Zend/zend_strtod.c`). The octal and binary loops compute
 /// `value * base + c - '0'`, i.e. add the ASCII code before subtracting
 /// `'0'`, which rounds differently once `value` exceeds 2^53.
+///
+/// Underscores (`b'_'`) are skipped in place with zero heap allocation.
 fn accumulate_float(digits: &[u8], radix: u32) -> f64 {
     let mut value = 0f64;
     for &c in digits {
+        if c == b'_' {
+            continue;
+        }
         let Some(d) = char::from(c).to_digit(radix) else {
             break;
         };
@@ -102,34 +104,71 @@ fn accumulate_float(digits: &[u8], radix: u32) -> f64 {
     value
 }
 
+/// Parses an unsigned integer in `radix` directly from `digits`, skipping
+/// `b'_'` separators in place with zero heap allocation. Returns `None` on
+/// overflow past `i64::MAX` or on any non-digit byte.
 fn parse_i64_radix(digits: &[u8], radix: u32) -> Option<i64> {
     let mut value: i64 = 0;
+    let base = i64::from(radix);
     for &c in digits {
+        if c == b'_' {
+            continue;
+        }
         let d = char::from(c).to_digit(radix)?;
-        value = value
-            .checked_mul(i64::from(radix))?
-            .checked_add(i64::from(d))?;
+        value = value.checked_mul(base)?.checked_add(i64::from(d))?;
     }
     Some(value)
 }
 
+#[cold]
+#[inline(never)]
+fn parse_float_heap(text: &[u8]) -> f64 {
+    let mut buf = Vec::with_capacity(text.len());
+    for &c in text {
+        if c != b'_' {
+            buf.push(c);
+        }
+    }
+    std::str::from_utf8(&buf)
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0)
+}
+
 /// Parses a decimal float literal (`DNUM` / `EXPONENT_DNUM`), underscores
 /// allowed.
+///
+/// # Observability invariant
+///
+/// Underscore-free literals parse straight from `text` with zero allocation;
+/// literals with `b'_'` strip underscores into a 64-byte stack buffer (falling
+/// back to a heap `Vec<u8>` only when more than 64 non-underscore bytes are
+/// present). Rust's `f64::from_str` accepts `.5`, `1.`, and `1.e3` directly
+/// with identical IEEE-754 rounding, so results are bit-for-bit identical to
+/// normalizing into a heap `String`.
 pub fn parse_float_literal(text: &[u8]) -> f64 {
-    let s = strip_underscores(text);
-    let s = String::from_utf8_lossy(&s);
-    let mut s = s.into_owned();
-    if s.starts_with('.') {
-        s.insert(0, '0');
+    if memchr::memchr(b'_', text).is_none() {
+        return std::str::from_utf8(text)
+            .ok()
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0);
     }
-    if let Some(pos) = s.find(['e', 'E']) {
-        if s[..pos].ends_with('.') {
-            s.insert(pos, '0');
+    let mut buf = [0u8; 64];
+    let mut len = 0usize;
+    for &c in text {
+        if c == b'_' {
+            continue;
         }
-    } else if s.ends_with('.') {
-        s.push('0');
+        if len == buf.len() {
+            return parse_float_heap(text);
+        }
+        buf[len] = c;
+        len += 1;
     }
-    s.parse::<f64>().unwrap_or(0.0)
+    std::str::from_utf8(&buf[..len])
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0)
 }
 
 /// Result of scanning a decimal integer literal (`LNUM`).
@@ -143,76 +182,111 @@ pub struct LnumResult {
 
 /// Parses a decimal (or legacy octal) integer literal, overflowing to float
 /// like the Zend scanner.
+///
+/// # Observability invariant
+///
+/// Skips `b'_'` separators in place with zero heap allocation, preserving
+/// exact legacy octal truncation at the first `8`/`9` (`invalid_octal`),
+/// `i64::MAX` overflow to `f64` via `zend_oct_strtod` / decimal float parsing,
+/// and `TokenKind::LNumber` vs `TokenKind::DNumber` classification.
 pub fn parse_lnum(text: &[u8]) -> LnumResult {
-    let is_octal = text.first() == Some(&b'0');
-    let mut digits = strip_underscores(text);
-    let mut invalid_octal = false;
-    if is_octal {
-        if let Some(i) = digits.iter().position(|&c| c == b'8' || c == b'9') {
-            invalid_octal = true;
-            digits.truncate(i);
+    if text.len() == 1 {
+        let c = text[0];
+        if c.is_ascii_digit() {
+            return LnumResult {
+                value: TokenValue::Int(i64::from(c - b'0')),
+                invalid_octal: false,
+            };
         }
     }
-    let radix = if is_octal { 8 } else { 10 };
-    let value = match parse_i64_radix(&digits, radix) {
-        Some(v) => TokenValue::Int(v),
-        None => {
-            if is_octal {
-                // zend_oct_strtod
-                TokenValue::Float(accumulate_float(&digits, 8))
-            } else {
-                TokenValue::Float(parse_float_literal(&digits))
+    if text.first() == Some(&b'0') {
+        let mut invalid_octal = false;
+        let mut trunc = text.len();
+        for (i, &c) in text.iter().enumerate() {
+            if c == b'8' || c == b'9' {
+                invalid_octal = true;
+                trunc = i;
+                break;
             }
         }
-    };
+        let digits = &text[..trunc];
+        let value = match parse_i64_radix(digits, 8) {
+            Some(v) => TokenValue::Int(v),
+            None => TokenValue::Float(accumulate_float(digits, 8)),
+        };
+        return LnumResult {
+            value,
+            invalid_octal,
+        };
+    }
+    let mut value: i64 = 0;
+    for &c in text {
+        if c == b'_' {
+            continue;
+        }
+        if !c.is_ascii_digit() {
+            return LnumResult {
+                value: TokenValue::Float(parse_float_literal(text)),
+                invalid_octal: false,
+            };
+        }
+        match value
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(i64::from(c - b'0')))
+        {
+            Some(v) => value = v,
+            None => {
+                return LnumResult {
+                    value: TokenValue::Float(parse_float_literal(text)),
+                    invalid_octal: false,
+                };
+            }
+        }
+    }
     LnumResult {
-        value,
-        invalid_octal,
+        value: TokenValue::Int(value),
+        invalid_octal: false,
     }
 }
 
 /// Parses a prefixed integer literal (`0x`, `0o` or `0b`, prefix included),
 /// overflowing to float like the Zend scanner.
+///
+/// # Observability invariant
+///
+/// Skips leading zeros and `b'_'` separators in place with zero heap
+/// allocation, overflowing past `i64::MAX` through `accumulate_float` to
+/// match `zend_hex_strtod` / `zend_oct_strtod` / `zend_bin_strtod` bit-for-bit.
 pub fn parse_prefixed_int(text: &[u8], radix: u32) -> TokenValue {
     let body = &text[2..];
     let start = body
         .iter()
         .position(|&c| c != b'0' && c != b'_')
         .unwrap_or(body.len());
-    let digits = strip_underscores(&body[start..]);
-    if digits.is_empty() {
+    let tail = &body[start..];
+    if tail.is_empty() {
         return TokenValue::Int(0);
     }
-    match radix {
-        16 => {
-            if digits.len() < 16 || (digits.len() == 16 && digits[0] <= b'7') {
-                TokenValue::Int(parse_i64_radix(&digits, 16).unwrap_or(0))
-            } else {
-                TokenValue::Float(accumulate_float(&digits, 16))
-            }
-        }
-        2 => {
-            if digits.len() < 64 {
-                TokenValue::Int(parse_i64_radix(&digits, 2).unwrap_or(0))
-            } else {
-                TokenValue::Float(accumulate_float(&digits, 2))
-            }
-        }
-        _ => match parse_i64_radix(&digits, radix) {
-            Some(v) => TokenValue::Int(v),
-            None => TokenValue::Float(accumulate_float(&digits, radix)),
-        },
+    match parse_i64_radix(tail, radix) {
+        Some(v) => TokenValue::Int(v),
+        None => TokenValue::Float(accumulate_float(tail, radix)),
     }
 }
 
 /// Processes the contents of a single-quoted string: only `\\` and `\'` are
 /// escapes.
-pub fn unescape_single_quoted(body: &[u8]) -> Vec<u8> {
+///
+/// Returns `Cow::Borrowed(body)` with zero allocation when `body` contains no
+/// backslash.
+pub fn unescape_single_quoted(body: &[u8]) -> Cow<'_, [u8]> {
+    let Some(first) = memchr::memchr(b'\\', body) else {
+        return Cow::Borrowed(body);
+    };
     let mut out = Vec::with_capacity(body.len());
     let mut i = 0;
+    let mut bs = first;
     // Copy each run up to the next backslash in one piece.
-    while let Some(k) = memchr::memchr(b'\\', &body[i..]) {
-        let bs = i + k;
+    loop {
         out.extend_from_slice(&body[i..bs]);
         match body.get(bs + 1) {
             Some(&n) => {
@@ -225,12 +299,16 @@ pub fn unescape_single_quoted(body: &[u8]) -> Vec<u8> {
             None => {
                 // A trailing lone backslash is kept.
                 out.push(b'\\');
-                return out;
+                return Cow::Owned(out);
             }
+        }
+        match memchr::memchr(b'\\', &body[i..]) {
+            Some(k) => bs = i + k,
+            None => break,
         }
     }
     out.extend_from_slice(&body[i..]);
-    out
+    Cow::Owned(out)
 }
 
 /// Error from [`unescape_double_quoted`].
@@ -244,9 +322,9 @@ pub struct EscapeError {
 
 /// Output of [`unescape_double_quoted`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Unescaped {
-    /// The processed bytes.
-    pub bytes: Vec<u8>,
+pub struct Unescaped<'a> {
+    /// The processed bytes (`Cow::Borrowed` when no backslash was present).
+    pub bytes: Cow<'a, [u8]>,
     /// Octal overflow warnings: (message, newlines before the escape).
     pub warnings: Vec<(String, u32)>,
 }
@@ -262,18 +340,36 @@ fn is_oct(c: u8) -> bool {
 /// Resolves escape sequences in double-quoted, backtick and heredoc string
 /// content (`zend_scan_escape_string`). `quote` is `b'"'`, `` b'`' `` or 0 for
 /// heredocs.
+///
+/// # Observability invariant
+///
+/// When `s` contains no backslash, no escape sequence, octal overflow warning,
+/// or `\u{...}` error can occur, so `Unescaped { bytes: Cow::Borrowed(s),
+/// warnings: Vec::new() }` is returned with zero allocation.
 #[allow(clippy::too_many_lines)]
 pub fn unescape_double_quoted(
     s: &[u8],
     quote: u8,
     warn_octal: bool,
-) -> Result<Unescaped, EscapeError> {
+) -> Result<Unescaped<'_>, EscapeError> {
+    let Some(first_bs) = memchr::memchr(b'\\', s) else {
+        return Ok(Unescaped {
+            bytes: Cow::Borrowed(s),
+            warnings: Vec::new(),
+        });
+    };
     let at = |i: usize| -> u8 { s.get(i).copied().unwrap_or(0) };
     let mut out = Vec::with_capacity(s.len());
     let mut warnings = Vec::new();
     let mut newlines = 0u32;
     let end = s.len();
-    let mut i = 0;
+    let mut i = first_bs;
+    if first_bs > 0 {
+        out.extend_from_slice(&s[..first_bs]);
+        if memchr::memchr2(b'\n', b'\r', &s[..first_bs]).is_some() {
+            newlines += count_newlines(s, 0, first_bs);
+        }
+    }
     while i < end {
         if s[i] == b'\\' {
             i += 1;
@@ -351,25 +447,29 @@ pub fn unescape_double_quoted(
                 }
                 _ => {
                     if is_oct(c) {
-                        let mut buf = vec![c];
+                        let mut buf = [c, 0, 0];
+                        let mut buf_len = 1usize;
                         if is_oct(at(i + 1)) {
                             i += 1;
-                            buf.push(s[i]);
+                            buf[buf_len] = s[i];
+                            buf_len += 1;
                             if is_oct(at(i + 1)) {
                                 i += 1;
-                                buf.push(s[i]);
+                                buf[buf_len] = s[i];
+                                buf_len += 1;
                             }
                         }
-                        if buf.len() == 3 && buf[0] > b'3' && warn_octal {
+                        let oct = &buf[..buf_len];
+                        if buf_len == 3 && buf[0] > b'3' && warn_octal {
                             warnings.push((
                                 format!(
                                     "Octal escape sequence overflow \\{} is greater than \\377",
-                                    String::from_utf8_lossy(&buf)
+                                    String::from_utf8_lossy(oct)
                                 ),
                                 newlines,
                             ));
                         }
-                        let v = buf
+                        let v = oct
                             .iter()
                             .fold(0u32, |acc, &d| acc * 8 + u32::from(d - b'0'));
                         out.push((v & 0xff) as u8);
@@ -379,17 +479,22 @@ pub fn unescape_double_quoted(
                     }
                 }
             }
+            let c = at(i);
+            if c == b'\n' || (c == b'\r' && at(i + 1) != b'\n') {
+                newlines += 1;
+            }
+            i += 1;
         } else {
-            out.push(s[i]);
+            let next = memchr::memchr(b'\\', &s[i..]).map_or(end, |k| i + k);
+            out.extend_from_slice(&s[i..next]);
+            if memchr::memchr2(b'\n', b'\r', &s[i..next]).is_some() {
+                newlines += count_newlines(s, i, next);
+            }
+            i = next;
         }
-        let c = at(i);
-        if c == b'\n' || (c == b'\r' && at(i + 1) != b'\n') {
-            newlines += 1;
-        }
-        i += 1;
     }
     Ok(Unescaped {
-        bytes: out,
+        bytes: Cow::Owned(out),
         warnings,
     })
 }
@@ -426,17 +531,14 @@ pub struct IndentError {
 }
 
 fn next_newline(s: &[u8], from: usize) -> Option<(usize, usize)> {
-    let mut i = from;
-    while i < s.len() {
-        if s[i] == b'\r' {
-            let len = if s.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
-            return Some((i, len));
-        } else if s[i] == b'\n' {
-            return Some((i, 1));
-        }
-        i += 1;
-    }
-    None
+    let k = memchr::memchr2(b'\r', b'\n', &s[from..])?;
+    let i = from + k;
+    let len = if s[i] == b'\r' && s.get(i + 1) == Some(&b'\n') {
+        2
+    } else {
+        1
+    };
+    Some((i, len))
 }
 
 /// Removes the closing-marker indentation from a heredoc/nowdoc body segment
@@ -448,6 +550,9 @@ pub fn strip_indentation(
     newline_at_start: bool,
     newline_at_end: bool,
 ) -> Result<Vec<u8>, IndentError> {
+    if indentation == 0 {
+        return Ok(s.to_vec());
+    }
     let end = s.len();
     let mut out: Vec<u8> = Vec::with_capacity(s.len());
     let mut newline_count = 0u32;
@@ -592,15 +697,148 @@ mod tests {
     #[test]
     fn escapes() {
         let r = unescape_double_quoted(br"a\nb\x41\101\u{1F600}\$\q\", b'"', true).unwrap();
-        assert_eq!(r.bytes, b"a\nbAA\xF0\x9F\x98\x80$\\q\\".to_vec());
+        assert!(matches!(r.bytes, Cow::Owned(_)));
+        assert_eq!(r.bytes.as_ref(), b"a\nbAA\xF0\x9F\x98\x80$\\q\\");
         let r = unescape_double_quoted(br#"\"\`"#, b'`', true).unwrap();
-        assert_eq!(r.bytes, br#"\"`"#.to_vec());
+        assert_eq!(r.bytes.as_ref(), br#"\"`"#);
         assert!(unescape_double_quoted(br"\u{}", b'"', true).is_err());
         assert!(unescape_double_quoted(br"\u{110000}", b'"', true).is_err());
         let r = unescape_double_quoted(br"\400", b'"', true).unwrap();
-        assert_eq!(r.bytes, vec![0]);
+        assert_eq!(r.bytes.as_ref(), b"\0");
         assert_eq!(r.warnings.len(), 1);
-        assert_eq!(unescape_single_quoted(br"a\'b\\c\d"), br"a'b\c\d".to_vec());
+        assert_eq!(unescape_single_quoted(br"a\'b\\c\d").as_ref(), br"a'b\c\d");
+    }
+
+    #[test]
+    fn integer_literals_zero_alloc_edges() {
+        // Single-digit and decimal fast paths + underscores + i64::MAX boundary.
+        for d in 0..=9u8 {
+            let b = [b'0' + d];
+            let r = parse_lnum(&b);
+            assert!(!r.invalid_octal);
+            assert_eq!(r.value, TokenValue::Int(i64::from(d)));
+        }
+        assert_eq!(
+            parse_lnum(b"1_000_000_000").value,
+            TokenValue::Int(1_000_000_000)
+        );
+        assert_eq!(
+            parse_lnum(b"9_223_372_036_854_775_807").value,
+            TokenValue::Int(i64::MAX)
+        );
+        assert_eq!(
+            parse_lnum(b"9_223_372_036_854_775_808").value,
+            TokenValue::Float(9_223_372_036_854_775_808.0)
+        );
+
+        // Legacy octal with underscores, overflow, and invalid 8/9 truncation.
+        let r = parse_lnum(b"0_7_7_7");
+        assert!(!r.invalid_octal);
+        assert_eq!(r.value, TokenValue::Int(511));
+        let r = parse_lnum(b"0777777777777777777777");
+        assert!(!r.invalid_octal);
+        assert_eq!(r.value, TokenValue::Int(i64::MAX));
+        let r = parse_lnum(b"01000000000000000000000");
+        assert!(!r.invalid_octal);
+        assert_eq!(r.value, TokenValue::Float(9_223_372_036_854_775_808.0));
+        let r = parse_lnum(b"0_8_9");
+        assert!(r.invalid_octal);
+        assert_eq!(r.value, TokenValue::Int(0));
+        let r = parse_lnum(b"0_10000000000000000000009");
+        assert!(r.invalid_octal);
+        assert_eq!(r.value, TokenValue::Float(9_223_372_036_854_775_808.0));
+
+        // Prefixed hex, binary, octal with leading zeros, underscores, and overflow.
+        assert_eq!(parse_prefixed_int(b"0x00_00", 16), TokenValue::Int(0));
+        assert_eq!(parse_prefixed_int(b"0b0_0_0", 2), TokenValue::Int(0));
+        assert_eq!(parse_prefixed_int(b"0o0_0_0", 8), TokenValue::Int(0));
+        assert_eq!(
+            parse_prefixed_int(b"0x0000_7FFF_FFFF_FFFF_FFFF", 16),
+            TokenValue::Int(i64::MAX)
+        );
+        assert_eq!(
+            parse_prefixed_int(b"0x8000_0000_0000_0000", 16),
+            TokenValue::Float(9_223_372_036_854_775_808.0)
+        );
+        let bin_max = format!("0b00_{}", "1".repeat(63));
+        assert_eq!(
+            parse_prefixed_int(bin_max.as_bytes(), 2),
+            TokenValue::Int(i64::MAX)
+        );
+        let bin_over = format!("0b1_{}", "0".repeat(63));
+        assert_eq!(
+            parse_prefixed_int(bin_over.as_bytes(), 2),
+            TokenValue::Float(9_223_372_036_854_775_808.0)
+        );
+        assert_eq!(
+            parse_prefixed_int(b"0o777_777_777_777_777_777_777", 8),
+            TokenValue::Int(i64::MAX)
+        );
+        assert_eq!(
+            parse_prefixed_int(b"0o1_000_000_000_000_000_000_000", 8),
+            TokenValue::Float(9_223_372_036_854_775_808.0)
+        );
+    }
+
+    #[test]
+    fn float_literals_stack_and_heap_paths() {
+        // Floats: <= 64B (direct & stack buffer) and > 64B (heap fallback).
+        assert_eq!(parse_float_literal(b"3.14").to_bits(), 3.14f64.to_bits());
+        assert_eq!(parse_float_literal(b".5_0").to_bits(), 0.5f64.to_bits());
+        assert_eq!(parse_float_literal(b"1_0.").to_bits(), 10.0f64.to_bits());
+        assert_eq!(
+            parse_float_literal(b"1_0.e3").to_bits(),
+            10_000.0f64.to_bits()
+        );
+        // > 64 bytes without underscores (direct borrow).
+        let long_plain = format!("1.{}5", "0".repeat(70));
+        assert_eq!(
+            parse_float_literal(long_plain.as_bytes()).to_bits(),
+            1.0f64.to_bits()
+        );
+        // > 64 non-underscore bytes WITH underscores (exercises heap fallback).
+        let long_underscored = format!("1_2.{}e2", "0_0".repeat(40));
+        assert_eq!(
+            parse_float_literal(long_underscored.as_bytes()).to_bits(),
+            1200.0f64.to_bits()
+        );
+        // > 64 input bytes whose stripped form fits in the 64-byte stack buffer.
+        let stack_fit = format!("1.{}e0", "_0".repeat(35));
+        assert_eq!(
+            parse_float_literal(stack_fit.as_bytes()).to_bits(),
+            1.0f64.to_bits()
+        );
+    }
+
+    #[test]
+    fn cow_borrowed_escape_free_and_owned_escaped_strings() {
+        let plain = b"hello world without escapes\nline2\rline3\r\n";
+        let sq = unescape_single_quoted(plain);
+        assert!(matches!(sq, Cow::Borrowed(_)));
+        assert_eq!(sq.as_ref(), plain);
+
+        let sq_esc = unescape_single_quoted(br"it\'s \\ fine");
+        assert!(matches!(sq_esc, Cow::Owned(_)));
+        assert_eq!(sq_esc.as_ref(), br"it's \ fine");
+
+        let dq = unescape_double_quoted(plain, b'"', true).unwrap();
+        assert!(matches!(dq.bytes, Cow::Borrowed(_)));
+        assert_eq!(dq.bytes.as_ref(), plain);
+        assert!(dq.warnings.is_empty());
+
+        // Multiline octal warning line counting with `\n`, `\r\n`, and lone `\r`.
+        let dq_oct = unescape_double_quoted(b"a\nb\r\nc\rd\\400tail", b'"', true).unwrap();
+        assert!(matches!(dq_oct.bytes, Cow::Owned(_)));
+        assert_eq!(dq_oct.bytes.as_ref(), b"a\nb\r\nc\rd\x00tail");
+        assert_eq!(dq_oct.warnings.len(), 1);
+        assert_eq!(dq_oct.warnings[0].1, 3);
+
+        // Escaped `\r` followed by `\n` must count only 1 line break before error.
+        let err = unescape_double_quoted(b"\\\r\n\\u{zz}", b'"', true).unwrap_err();
+        assert_eq!(err.newlines_before, 1);
+        // Escaped lone `\r` must count 1 line break before error.
+        let err = unescape_double_quoted(b"\\\rx\\u{zz}", b'"', true).unwrap_err();
+        assert_eq!(err.newlines_before, 1);
     }
 
     #[test]
@@ -624,12 +862,15 @@ mod scan_helper_tests {
 
     #[test]
     fn single_quoted_escapes() {
-        assert_eq!(unescape_single_quoted(b"plain"), b"plain");
-        assert_eq!(unescape_single_quoted(b""), b"");
-        assert_eq!(unescape_single_quoted(br"a\'b\\c\nd"), br"a'b\c\nd");
-        assert_eq!(unescape_single_quoted(br"end\"), br"end\");
-        assert_eq!(unescape_single_quoted(br"\\\\"), br"\\");
-        assert_eq!(unescape_single_quoted(br"\x"), br"\x");
+        assert_eq!(unescape_single_quoted(b"plain").as_ref(), b"plain");
+        assert_eq!(unescape_single_quoted(b"").as_ref(), b"");
+        assert_eq!(
+            unescape_single_quoted(br"a\'b\\c\nd").as_ref(),
+            br"a'b\c\nd"
+        );
+        assert_eq!(unescape_single_quoted(br"end\").as_ref(), br"end\");
+        assert_eq!(unescape_single_quoted(br"\\\\").as_ref(), br"\\");
+        assert_eq!(unescape_single_quoted(br"\x").as_ref(), br"\x");
     }
 
     #[test]
