@@ -1,0 +1,24 @@
+set ~1 a
+get ~2 b
+has ~3 c
+unset ~4 d
+set ~6 ~5 e
+get set ~7 f
+set ~8 g
+set ~9 h
+set ~10 i
+has get ~11 j
+has get ~12 k
+~13 l
+~14 m
+n
+get ~15 ~in1 o
+has get ~16 ~in2 p
+has ~17 ~in3 q
+set ~18 ~in4 r
+unset ~19 ~in4 s
+~20 t
+set ~21 u
+get ~22 v
+unset ~23 w
+get ~25 y
