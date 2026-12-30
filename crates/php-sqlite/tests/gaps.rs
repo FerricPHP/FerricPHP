@@ -285,5 +285,9 @@ gaps! {
     vacuum_keeps_texts,
     #[ignore = "the engine refuses it, and lists its own table of the AUTOINCREMENT"]
     vacuum_of_an_attached_file,
+    #[ignore = "an attached database lists the engine's own table of the AUTOINCREMENT"]
+    autoincrement_in_every_database,
+    #[ignore = "VACUUM of an attached file is refused"]
+    vacuum_attached_ways,
     ends_of_schema_texts,
 }
