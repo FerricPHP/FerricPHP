@@ -12828,7 +12828,13 @@ fn native_prop_handler(cls: &crate::class::Class, write: bool) -> bool {
 #[cold]
 #[inline(never)]
 fn native_prop_word(cls: &crate::class::Class, name: &ZStr, write: bool) -> Option<usize> {
-    let native = cls.hooks.as_ref()?.native_props?;
+    let hooks = cls.hooks.as_ref()?;
+    let Some(native) = hooks.native_props else {
+        // The handlers of `ArrayObject` take only a name that the object
+        // has no property of: never one whose slot holds a value, which a
+        // read looks at. (A write would fill the slot of an unset one.)
+        return hooks.standard_props.filter(|_| !write).map(|_| 0);
+    };
     Some(if !native.contains(&name.as_bytes()) {
         0
     } else if write {
@@ -13308,9 +13314,7 @@ unsafe fn prop_cache_look_up(
         // The usual property: the class's own entry settles it, being
         // public or used by the code that declares it, with no private one
         // of an ancestor in question.
-        if (own || cls.flags & crate::class::cflags::HAS_ANCESTOR_PRIVATE == 0)
-            && cls.hooks.is_none()
-        {
+        if (own || cls.flags & crate::class::cflags::HAS_ANCESTOR_PRIVATE == 0) && cls.std_props() {
             use crate::func::flags;
             let special = if write {
                 flags::STATIC | flags::VIRTUAL | flags::READONLY | flags::SET_MASK
@@ -13441,7 +13445,7 @@ fn remember_prop(
 ) {
     use crate::func::flags;
     use crate::lookup_memo::{ANY_SCOPE, WRITE};
-    if cls.hooks.is_some() || !name.is_permanent() {
+    if !cls.std_props() || !name.is_permanent() {
         return;
     }
     let mut word = if info.visibility() == flags::PUBLIC
@@ -13641,7 +13645,7 @@ unsafe fn prop_cache_read_magic(
         // declaration of the calling scope (the lookup found nothing but
         // the name is declared where the code runs) all skip `__get` and
         // warn instead.
-        if cls.hooks.is_some()
+        if !cls.std_props()
             || b.first().is_none_or(|&c| c == 0)
             || cls.find_static(b).is_some()
             || cls.prop_map.contains_key(name)
@@ -13743,7 +13747,7 @@ unsafe fn prop_fetch_w_dyn(
     unsafe {
         let data = crate::object::data_unchecked(o);
         if data.class.magic.get.is_some()
-            || data.class.hooks.is_some()
+            || !data.class.std_props()
             || name.as_bytes().first() == Some(&0)
         {
             return None;
@@ -13781,7 +13785,7 @@ unsafe fn prop_hit_make_ref(
 ) -> Option<Value> {
     // SAFETY: the caller's; the slot is touched at once.
     unsafe {
-        if crate::object::class_of(o).hooks.is_some() {
+        if !crate::object::class_of(o).std_props() {
             return None;
         }
         let r = php_runtime::Slot::from_mut(&mut *slot.as_indirect()?).make_ref();
@@ -13937,7 +13941,7 @@ unsafe fn prop_cache_fill_readonly(
     unsafe {
         let cls = crate::object::class_of(o);
         let name = (*rt_constant(opline, (*opline).op2)).as_str()?;
-        if frame_scope_ptr(vm, ex) != Some(std::rc::Rc::as_ptr(cls)) || cls.hooks.is_some() {
+        if frame_scope_ptr(vm, ex) != Some(std::rc::Rc::as_ptr(cls)) || !cls.std_props() {
             return None;
         }
         let info = cls.prop_map.get(name)?;
@@ -14198,7 +14202,7 @@ unsafe fn prop_cache_isset_dyn(
             let cls = crate::object::class_of(o);
             if !data.not_lazy()
                 || cls.magic.isset.is_some()
-                || cls.hooks.is_some()
+                || !cls.std_props()
                 || name.as_bytes().first() == Some(&0)
             {
                 return None;
@@ -21294,8 +21298,10 @@ unsafe fn zend_icall_get_mangled_object_vars(
             let p0 = zval_deref(slots);
             if (*p0).ty() == ty::OBJECT {
                 let o = &*p0.cast::<php_runtime::Obj>();
-                let res = crate::builtins::core::get_mangled_object_vars_fast(vm, o);
-                return icall_done_free1(vm, res, ret, slots);
+                if crate::builtins::core::own_get_properties(o).is_none() {
+                    let res = crate::builtins::core::get_mangled_object_vars_fast(vm, o);
+                    return icall_done_free1(vm, res, ret, slots);
+                }
             }
         }
         icall_direct(vm, b, slots, n, ret)

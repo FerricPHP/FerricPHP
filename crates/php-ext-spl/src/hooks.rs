@@ -25,10 +25,6 @@ pub fn class_hooks() -> ClassHooks {
         properties_for: Some(properties_for),
         compare: Some(compare),
         count: Some(count),
-        read_property: Some(read_property),
-        write_property: Some(write_property),
-        has_property: Some(has_property),
-        unset_property: Some(unset_property),
         read_dimension: Some(read_dimension),
         read_dimension_is: true,
         write_dimension: Some(write_dimension),
@@ -41,6 +37,23 @@ pub fn class_hooks() -> ClassHooks {
         unserialize: Some(unserialize),
         ..ClassHooks::default()
     }
+}
+
+/// Adds the property handlers to `hooks`, for the classes whose php-src
+/// handlers have some (`spl_handler_ArrayObject`: `ARRAY_AS_PROPS`). The
+/// properties of any other are the standard ones, which an op caches.
+pub fn add_property_handlers(hooks: &mut ClassHooks) {
+    hooks.read_property = Some(read_property);
+    hooks.write_property = Some(write_property);
+    hooks.has_property = Some(has_property);
+    hooks.unset_property = Some(unset_property);
+    hooks.standard_props = Some(standard_props);
+}
+
+/// `ClassHooks::standard_props`: without `ARRAY_AS_PROPS` the handlers
+/// below hand every name on.
+fn standard_props(o: &Obj) -> bool {
+    spl_state_of(o).is_none_or(|st| !st.has_array_as_props())
 }
 
 /// Adds the `get_method` check to `hooks`, for the classes whose php-src
@@ -299,7 +312,8 @@ fn read_property(vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
         return Ok(None);
     }
     let kind = match vm.property_context() {
-        PropCtx::Read | PropCtx::Isset | PropCtx::Exists => DimKind::Read,
+        PropCtx::Read | PropCtx::Exists => DimKind::Read,
+        PropCtx::Isset => DimKind::Is,
         PropCtx::Write | PropCtx::Ref => DimKind::Write,
         PropCtx::ReadWrite => DimKind::ReadWrite,
         PropCtx::Unset => DimKind::Unset,

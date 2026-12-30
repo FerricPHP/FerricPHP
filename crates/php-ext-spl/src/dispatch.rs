@@ -472,6 +472,9 @@ fn register_class(vm: &mut Vm, idx: usize, c: &'static ClassDef) {
         } else {
             crate::hooks::class_hooks()
         };
+        if extends_spl(c, "ArrayObject") || extends_spl(c, "ArrayIterator") {
+            crate::hooks::add_property_handlers(&mut hooks);
+        }
         if extends_spl(c, "IteratorIterator") || extends_spl(c, "RecursiveIteratorIterator") {
             hooks.forward_methods_to = Some(forward_methods_to);
         }

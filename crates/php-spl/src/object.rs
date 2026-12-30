@@ -100,6 +100,18 @@ macro_rules! accessor {
 }
 
 impl SplObject {
+    /// Whether the elements of an `ArrayObject` or `ArrayIterator` are its
+    /// properties too (`ARRAY_AS_PROPS`), also said while the state is in
+    /// use.
+    #[must_use]
+    pub fn has_array_as_props(&self) -> bool {
+        match self.state.try_borrow().as_deref() {
+            Ok(SplState::Array(a)) => a.flags & crate::array::ARRAY_AS_PROPS != 0,
+            Ok(_) => false,
+            Err(_) => true,
+        }
+    }
+
     /// A plain read of `$obj[$offset]` (`BP_VAR_R`) answered from the
     /// state alone: an element that is there, of an `ArrayObject` or
     /// `ArrayIterator` holding its own array or of an `SplFixedArray`.

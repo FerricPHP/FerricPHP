@@ -164,6 +164,7 @@ mod php_cli_tests {
     mod named_arguments_callbacks;
     mod native_method_calls;
     mod native_prop_handlers;
+    mod native_subclass_props;
     mod new_dynamic;
     mod new_fetched_class;
     mod new_missing_class;

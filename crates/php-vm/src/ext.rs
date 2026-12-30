@@ -1379,6 +1379,11 @@ pub struct ClassHooks {
     /// (`get_property_ptr_ptr` returning NULL). `read_property` must not
     /// run user code for a listed name.
     pub native_props: Option<&'static [&'static [u8]]>,
+    /// For a class whose property handlers depend on the object
+    /// (`ARRAY_AS_PROPS`): whether they decline every name of this one, so
+    /// that its properties are the standard handlers'. It must not run
+    /// user code.
+    pub standard_props: Option<fn(&Obj) -> bool>,
     /// `read_dimension` (`$o[$k]`); `Ok(None)` falls back to `ArrayAccess`.
     pub read_dimension: Option<fn(&mut Vm, &Obj, &Value) -> VmResult<Option<Value>>>,
     /// Whether `read_dimension` implements `BP_VAR_IS` itself
@@ -1454,6 +1459,32 @@ pub struct ClassHooks {
     /// slot is rebound; throw to refuse. (Other reference fetches ask
     /// [`ClassHooks::read_property`] with [`PropCtx::Ref`].)
     pub get_property_ptr_ptr: Option<fn(&mut Vm, &Obj, &ZStr) -> VmResult<()>>,
+}
+
+impl ClassHooks {
+    /// Whether none of them is about properties one by one: every access
+    /// is the standard handlers', which cache what they find.
+    #[inline]
+    pub(crate) fn std_props(&self) -> bool {
+        self.read_property.is_none()
+            && self.write_property.is_none()
+            && self.has_property.is_none()
+            && self.unset_property.is_none()
+            && self.get_property_ptr_ptr.is_none()
+            && self.get_properties.is_none()
+    }
+}
+
+impl ClassHooks {
+    /// Whether the property `name` of `o` is the standard handlers': the
+    /// class has no others, or they decline it.
+    pub(crate) fn std_prop(&self, o: &Obj, name: &ZStr) -> bool {
+        self.std_props()
+            || self
+                .native_props
+                .is_some_and(|names| !names.contains(&name.as_bytes()))
+            || self.standard_props.is_some_and(|f| f(o))
+    }
 }
 
 impl std::fmt::Debug for ClassHooks {

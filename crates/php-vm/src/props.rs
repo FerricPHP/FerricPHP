@@ -522,7 +522,7 @@ impl Vm {
         // write takes it only without `__set`.)
         if cls.prop_map.is_empty()
             || cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0
-            || cls.hooks.is_some()
+            || !cls.std_props()
             || !data.not_lazy()
         {
             return None;
@@ -559,8 +559,7 @@ impl Vm {
             })
         };
         let cls = &data.class;
-        if cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0 || cls.hooks.is_some() || !data.not_lazy()
-        {
+        if cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0 || !cls.std_props() || !data.not_lazy() {
             return None;
         }
         if let Some(pi) = cls.prop_map.get(name) {
@@ -593,7 +592,7 @@ impl Vm {
         want: bool,
     ) -> Option<Value> {
         let cls = &data.class;
-        if cls.hooks.is_some()
+        if !cls.std_props()
             || cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0
             || !data.not_lazy()
             || name.as_bytes().first() == Some(&0)
@@ -840,7 +839,7 @@ impl Vm {
         mode: FetchMode,
     ) -> bool {
         let cls = &data.class;
-        if cls.magic.get.is_none() || cls.hooks.is_some() || !data.not_lazy() {
+        if cls.magic.get.is_none() || !cls.std_props() || !data.not_lazy() {
             return false;
         }
         let b = name.as_bytes();
@@ -1630,7 +1629,7 @@ impl Vm {
         if cls.flags & KINDS != cflags::ALLOW_DYNAMIC
             || !cls.prop_map.is_empty()
             || !cls.static_map.is_empty()
-            || cls.hooks.is_some()
+            || !cls.std_props()
             || cls.magic.set.is_some()
             || !data.not_lazy()
             || name.as_bytes().first() == Some(&0)
@@ -2021,7 +2020,7 @@ impl Vm {
         temps: usize,
     ) -> VmResult<Option<Value>> {
         let cls = object::class_of(o).clone();
-        if cls.hooks.is_some()
+        if cls.hooks.as_ref().is_some_and(|h| !h.std_prop(o, name))
             || cls.prop_map.contains_key(name)
             || name.as_bytes().first() == Some(&0)
             || cls.find_static(&name).is_some()
