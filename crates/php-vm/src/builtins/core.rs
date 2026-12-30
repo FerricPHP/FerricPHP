@@ -1441,11 +1441,10 @@ fn ini_set(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if let Some(h) = vm.ini_modify_hooks.get(&*n).copied() {
         vm.ini_stage = crate::ext::IniStage::Runtime;
         if vm.ini.get(&n).is_some() {
-            let changed = h(vm, val);
-            if !matches!(changed, Ok(true)) {
-                vm.ini.change_refused(&n);
-                changed?;
-                return Ok(Value::Bool(false));
+            let accepted = h(vm, val);
+            if !matches!(accepted, Ok(true)) {
+                vm.ini.note_refused_change(&n);
+                return accepted.map(Value::Bool);
             }
         }
     }
@@ -1486,7 +1485,7 @@ fn ini_restore(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         vm.ini_stage = crate::ext::IniStage::Restore;
         let r = h(vm, &v);
         vm.ini_stage = crate::ext::IniStage::Runtime;
-        if !r? {
+        if !matches!(r, Ok(true)) {
             if let Some(before) = before {
                 vm.ini.alter(
                     &n,
@@ -1498,7 +1497,9 @@ fn ini_restore(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 );
                 vm.sync_ini(&n);
             }
+            vm.ini.note_refused_change(&n);
         }
+        r?;
     }
     Ok(Value::Null)
 }

@@ -58,7 +58,8 @@ fn on_modify<const I: usize>(vm: &mut Vm, value: &[u8]) -> VmResult<bool> {
     with_host_unsynced(vm, |h| {
         let ok = if restoring() {
             php_session::ini::ini_restore(h, name);
-            true
+            // A refused restore leaves the entry as changed as it was.
+            !h.state().ini.entries()[I].modified
         } else {
             match stage {
                 IniStage::Activate => {

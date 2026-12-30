@@ -319,3 +319,64 @@ fn ini_restore_after_a_refused_change_asks_the_handler() {
         format!("1{}{}", warning("ini_set"), warning("ini_restore"))
     );
 }
+
+/// A change the handler refused counts as one: `ini_restore()` asks the
+/// handler, which refuses again, with an error or a warning, and the
+/// directive keeps its value (ref: `zend_alter_ini_entry_ex()`,
+/// `zend_restore_ini_entry_cb()`). Expected output: PHP 8.5 and master.
+#[test]
+fn a_refused_change_is_one_to_restore() {
+    let run = |upload_progress: &str, code: &str| {
+        let out = php(&["-d", upload_progress, "-d", "session.name=ABC", "-r", code]);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let refused = "Session ini settings cannot be changed at runtime when \
+                   session.upload_progress.enabled is On";
+    assert_eq!(
+        run(
+            "session.upload_progress.enabled=1",
+            r#"function t(string $f, string ...$a) {
+                try { $r = json_encode($f(...$a)); } catch (Error $e) { $r = $e->getMessage(); }
+                echo "$f: $r, ", ini_get($a[0]), "\n";
+            }
+            t('ini_restore', 'session.name');
+            t('ini_set', 'session.name', 'x');
+            t('ini_restore', 'session.name');
+            t('ini_restore', 'session.name');"#,
+        ),
+        format!(
+            "ini_restore: null, ABC\nini_set: {refused}, ABC\n\
+             ini_restore: {refused}, ABC\nini_restore: {refused}, ABC\n"
+        )
+    );
+    assert_eq!(
+        run(
+            "session.upload_progress.enabled=0",
+            r#"function t(string $f, string ...$a) {
+                global $out;
+                $r = json_encode($f(...$a));
+                $out .= "$f: $r, " . ini_get($a[0]) . "\n";
+            }
+            set_error_handler(function ($n, $m) { global $out; $out .= strtok($m, '(') . "\n"; });
+            t('ini_set', 'session.name', 'x');
+            t('ini_restore', 'session.cookie_path');
+            session_start();
+            t('ini_restore', 'session.name');
+            t('ini_set', 'session.cookie_path', '/y');
+            t('ini_restore', 'session.cookie_path');
+            t('ini_restore', 'session.cookie_path');
+            t('ini_restore', 'session.cookie_domain');
+            session_destroy();
+            t('ini_restore', 'session.name');
+            t('ini_restore', 'session.cookie_path');
+            echo $out;"#,
+        ),
+        "ini_set: \"ABC\", x\nini_restore: null, /\n\
+         ini_restore\nini_restore: null, x\n\
+         ini_set\nini_set: false, /\n\
+         ini_restore\nini_restore: null, /\n\
+         ini_restore\nini_restore: null, /\n\
+         ini_restore: null, \n\
+         ini_restore: null, ABC\nini_restore: null, /\n"
+    );
+}

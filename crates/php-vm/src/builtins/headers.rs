@@ -298,8 +298,10 @@ pub(crate) fn alter_ini(vm: &mut Vm, name: &str, value: &[u8]) -> VmResult<()> {
         return Ok(());
     }
     if let Some(h) = vm.ini_modify_hooks.get(name).copied() {
-        if !h(vm, value)? {
-            return Ok(());
+        let accepted = h(vm, value);
+        if !matches!(accepted, Ok(true)) {
+            vm.ini.note_refused_change(name);
+            return accepted.map(drop);
         }
     }
     let mut diagnostics = Vec::new();

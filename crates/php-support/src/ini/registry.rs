@@ -306,6 +306,20 @@ struct Entry {
     module: usize,
 }
 
+impl Entry {
+    /// Keeps what the directive was before its first change; whether this is
+    /// the first one.
+    fn keep_original(&mut self, modifiable: Access) -> bool {
+        if self.modified {
+            return false;
+        }
+        self.orig_value.clone_from(&self.value);
+        self.orig_modifiable = modifiable;
+        self.modified = true;
+        true
+    }
+}
+
 /// One row of `ini_get_all()` with details.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IniEntryInfo {
@@ -680,10 +694,7 @@ impl IniRegistry {
         let Some(result) = result else {
             return false;
         };
-        if !entry.modified {
-            entry.orig_value.clone_from(&entry.value);
-            entry.orig_modifiable = was_modifiable;
-            entry.modified = true;
+        if entry.keep_original(was_modifiable) {
             self.modified.push(name.to_string());
         }
         let Ok((typed, over)) = result else {
@@ -701,19 +712,14 @@ impl IniRegistry {
         true
     }
 
-    /// What `zend_alter_ini_entry_ex()` leaves of a change by `ini_set()`
-    /// that the handler refused: the directive counts as modified, with the
-    /// value it had. (For a handler outside the registry;
-    /// [`IniRegistry::alter`] does it for its own.)
-    pub fn change_refused(&mut self, name: &str) {
-        let Some(entry) = self.entries.get_mut(name) else {
-            return;
-        };
-        if !entry.modified && entry.modifiable.allows(Access::USER) {
-            entry.orig_value.clone_from(&entry.value);
-            entry.orig_modifiable = entry.modifiable;
-            entry.modified = true;
-            self.modified.push(name.to_string());
+    /// A handler outside of the registry has refused what a script wanted to
+    /// set: the directive counts as changed all the same, as
+    /// `zend_alter_ini_entry_ex()` notes it before it asks the handler.
+    pub fn note_refused_change(&mut self, name: &str) {
+        if let Some(entry) = self.entries.get_mut(name) {
+            if entry.modifiable.allows(Access::USER) && entry.keep_original(entry.modifiable) {
+                self.modified.push(name.to_string());
+            }
         }
     }
 
@@ -727,10 +733,7 @@ impl IniRegistry {
         let Some(entry) = self.entries.get_mut(NAME) else {
             return;
         };
-        if !entry.modified {
-            entry.orig_value.clone_from(&entry.value);
-            entry.orig_modifiable = entry.modifiable;
-            entry.modified = true;
+        if entry.keep_original(entry.modifiable) {
             self.modified.push(NAME.to_string());
         }
         entry.typed = IniTyped::Long(level);
@@ -1628,6 +1631,16 @@ mod tests {
         r.deactivate(&mut d);
         assert!(!r.is_modified("precision"));
         assert_eq!(r.get("precision"), Some(&b"14"[..]));
+        r.note_refused_change("precision");
+        assert!(r.is_modified("precision"));
+        r.deactivate(&mut d);
+        assert!(!r.is_modified("precision"));
+        assert_eq!(r.get("precision"), Some(&b"14"[..]));
+        // Not one a script may not change, and none that isn't there.
+        r.note_refused_change("allow_url_include");
+        assert!(!r.is_modified("allow_url_include"));
+        r.note_refused_change("no.such.directive");
+        assert!(!r.is_modified("no.such.directive"));
     }
 
     #[test]
