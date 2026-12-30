@@ -59,8 +59,10 @@ pub(crate) struct Rules {
     pub has_installed: Cell<bool>,
     /// The `INSTEAD OF` trigger that is being made.
     pub made_trigger: RefCell<Option<views::Stored>>,
-    /// Whether the engine copies the main database now, for `VACUUM`.
+    /// Whether the engine copies a database now, for `VACUUM`, and the name of
+    /// an attached one.
     pub copying: Cell<bool>,
+    pub copied: RefCell<Option<String>>,
     /// Whether there was an `ATTACH`.
     pub attaches: Cell<bool>,
     /// `PRAGMA recursive_triggers`.
