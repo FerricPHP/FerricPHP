@@ -1119,12 +1119,17 @@ fn strip_tags_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
         Some(v) => Some(to_str(vm, &Value::from(v))?.as_bytes().to_vec()),
     };
+    if search::find_any_byte2(s_bytes, b'<', 0).is_none() {
+        return Ok(Value::Str(ZStr::new(s_bytes)));
+    }
     if s_bytes.len() <= 512 {
         let mut stack = [0u8; 512];
         let n = strip_tags::strip_tags_into(s_bytes, allowed.as_deref(), &mut stack);
         return Ok(Value::Str(ZStr::new(&stack[..n])));
     }
-    Ok(bytes(strip_tags::strip_tags(s_bytes, allowed.as_deref())))
+    let mut out = Out::new();
+    transform::strip_tags_into_sink(s_bytes, allowed.as_deref(), &mut out);
+    Ok(Value::Str(out.finish()))
 }
 
 /// `E_ERROR`.

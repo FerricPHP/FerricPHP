@@ -283,28 +283,15 @@ pub fn str_pad(input: &[u8], pad_length: i64, pad: &[u8], pad_type: i64) -> StdR
     }
 }
 
-/// The position of the first byte of `hay` that is `a` or `b`, eight bytes
-/// at a time (`memchr2`).
+/// The position of the first byte of `hay` that is `one` or `two`.
+/// Uses glibc `memchr` when `one == two`, else SSE2/scalar `strcspn_raw`.
 #[inline]
 fn find2(hay: &[u8], one: u8, two: u8) -> Option<usize> {
-    const LO: u64 = 0x0101_0101_0101_0101;
-    const HI: u64 = 0x8080_8080_8080_8080;
-    let (w1, w2) = (LO * u64::from(one), LO * u64::from(two));
-    let (chunks, rest) = hay.as_chunks::<8>();
-    let mut at = 0;
-    for chunk in chunks {
-        let word = u64::from_le_bytes(*chunk);
-        let (x1, x2) = (word ^ w1, word ^ w2);
-        // A zero byte of x1 or x2 is a match; the lowest flag is exact.
-        let zeros = (x1.wrapping_sub(LO) & !x1 | x2.wrapping_sub(LO) & !x2) & HI;
-        if zeros != 0 {
-            return Some(at + (zeros.trailing_zeros() / 8) as usize);
-        }
-        at += 8;
+    if one == two {
+        return crate::search::find_byte(hay, one);
     }
-    rest.iter()
-        .position(|&c| c == one || c == two)
-        .map(|i| at + i)
+    let pos = crate::search::strcspn_raw(hay, &[one, two]);
+    (pos < hay.len()).then_some(pos)
 }
 
 /// The one-byte-break, no-cut case of [`wordwrap`]: `buf` holds the text and
@@ -358,6 +345,111 @@ pub fn wordwrap_single_break(buf: &mut [u8], b: u8, width: i64) {
 /// How long a word [`wordwrap_single_break`] reads byte by byte.
 const LONG_WORD: usize = 16;
 
+/// [`wordwrap`] streaming directly into `out` ([`ByteSink`]) with zero
+/// intermediate `Vec<u8>`.
+pub fn wordwrap_into<S: ByteSink>(
+    text: &[u8],
+    width: i64,
+    brk: &[u8],
+    cut: bool,
+    out: &mut S,
+) -> StdResult<()> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    if brk.is_empty() {
+        return Err(StdError::arg_value(
+            "wordwrap",
+            3,
+            "break",
+            "must not be empty",
+        ));
+    }
+    if width == 0 && cut {
+        return Err(StdError::arg_value(
+            "wordwrap",
+            4,
+            "cut_long_words",
+            "cannot be true when argument #2 ($width) is 0",
+        ));
+    }
+    if width > 0 && text.len() <= to_usize(width) {
+        out.init(text.len());
+        out.push_slice(text);
+        return Ok(());
+    }
+    let len = len_i64(text.len());
+    let at = |i: i64| text[to_usize(i)];
+    let blen = len_i64(brk.len());
+    out.init(text.len() + text.len() / 8);
+    let (mut laststart, mut lastspace) = (0i64, 0i64);
+    let mut current = 0i64;
+    while current < len {
+        // php-src's loop, byte by byte, taken from one byte that starts
+        // the break or is a space to the next: in between only the line
+        // ends act, at the first byte at or past one.
+        let p =
+            find2(&text[to_usize(current)..], brk[0], b' ').map_or(len, |i| current + len_i64(i));
+        loop {
+            let t = current.max(laststart.saturating_add(width));
+            if t >= p {
+                break;
+            }
+            if cut && laststart >= lastspace {
+                out.push_slice(&text[to_usize(laststart)..to_usize(t)]);
+                out.push_slice(brk);
+                laststart = t;
+                lastspace = t;
+            } else if laststart < lastspace {
+                out.push_slice(&text[to_usize(laststart)..to_usize(lastspace)]);
+                out.push_slice(brk);
+                lastspace += 1;
+                laststart = lastspace;
+            } else {
+                break;
+            }
+            current = t + 1;
+        }
+        current = p;
+        if current >= len {
+            break;
+        }
+        if at(current) == brk[0]
+            && current + blen <= len
+            && text[to_usize(current)..].starts_with(brk)
+        {
+            out.push_slice(&text[to_usize(laststart)..to_usize(current + blen)]);
+            current += blen - 1;
+            laststart = current + 1;
+            lastspace = current + 1;
+        } else if at(current) == b' ' {
+            if current - laststart >= width {
+                out.push_slice(&text[to_usize(laststart)..to_usize(current)]);
+                out.push_slice(brk);
+                laststart = current + 1;
+            }
+            lastspace = current;
+        } else if current - laststart >= width && cut && laststart >= lastspace {
+            out.push_slice(&text[to_usize(laststart)..to_usize(current)]);
+            out.push_slice(brk);
+            laststart = current;
+            lastspace = current;
+        } else if current - laststart >= width && laststart < lastspace {
+            out.push_slice(&text[to_usize(laststart)..to_usize(lastspace)]);
+            out.push_slice(brk);
+            lastspace += 1;
+            laststart = lastspace;
+        }
+        current += 1;
+    }
+    // php-src's loop ends with `current` at the length.
+    let current = len;
+    if laststart != current {
+        out.push_slice(&text[to_usize(laststart)..to_usize(current)]);
+    }
+    Ok(())
+}
+
 /// Backs `wordwrap(string $string, int $width = 75, string $break = "\n",
 /// bool $cut_long_words = false)`.
 pub fn wordwrap(text: &[u8], width: i64, brk: &[u8], cut: bool) -> StdResult<Vec<u8>> {
@@ -380,83 +472,16 @@ pub fn wordwrap(text: &[u8], width: i64, brk: &[u8], cut: bool) -> StdResult<Vec
             "cannot be true when argument #2 ($width) is 0",
         ));
     }
-    let len = len_i64(text.len());
-    let at = |i: i64| text[to_usize(i)];
+    if width > 0 && text.len() <= to_usize(width) {
+        return Ok(text.to_vec());
+    }
     if brk.len() == 1 && !cut {
         let mut out = text.to_vec();
         wordwrap_single_break(&mut out, brk[0], width);
         return Ok(out);
     }
-    let blen = len_i64(brk.len());
-    let mut out = Vec::with_capacity(text.len() + text.len() / 8);
-    let copy = |out: &mut Vec<u8>, from: i64, to: i64| {
-        out.extend_from_slice(&text[to_usize(from)..to_usize(to)]);
-    };
-    let (mut laststart, mut lastspace) = (0i64, 0i64);
-    let mut current = 0i64;
-    while current < len {
-        // php-src's loop, byte by byte, taken from one byte that starts
-        // the break or is a space to the next: in between only the line
-        // ends act, at the first byte at or past one.
-        let p =
-            find2(&text[to_usize(current)..], brk[0], b' ').map_or(len, |i| current + len_i64(i));
-        loop {
-            let t = current.max(laststart.saturating_add(width));
-            if t >= p {
-                break;
-            }
-            if cut && laststart >= lastspace {
-                copy(&mut out, laststart, t);
-                out.extend_from_slice(brk);
-                laststart = t;
-                lastspace = t;
-            } else if laststart < lastspace {
-                copy(&mut out, laststart, lastspace);
-                out.extend_from_slice(brk);
-                lastspace += 1;
-                laststart = lastspace;
-            } else {
-                break;
-            }
-            current = t + 1;
-        }
-        current = p;
-        if current >= len {
-            break;
-        }
-        if at(current) == brk[0]
-            && current + blen <= len
-            && text[to_usize(current)..].starts_with(brk)
-        {
-            copy(&mut out, laststart, current + blen);
-            current += blen - 1;
-            laststart = current + 1;
-            lastspace = current + 1;
-        } else if at(current) == b' ' {
-            if current - laststart >= width {
-                copy(&mut out, laststart, current);
-                out.extend_from_slice(brk);
-                laststart = current + 1;
-            }
-            lastspace = current;
-        } else if current - laststart >= width && cut && laststart >= lastspace {
-            copy(&mut out, laststart, current);
-            out.extend_from_slice(brk);
-            laststart = current;
-            lastspace = current;
-        } else if current - laststart >= width && laststart < lastspace {
-            copy(&mut out, laststart, lastspace);
-            out.extend_from_slice(brk);
-            lastspace += 1;
-            laststart = lastspace;
-        }
-        current += 1;
-    }
-    // php-src's loop ends with `current` at the length.
-    let current = len;
-    if laststart != current {
-        copy(&mut out, laststart, current);
-    }
+    let mut out = Vec::new();
+    wordwrap_into(text, width, brk, cut, &mut out)?;
     Ok(out)
 }
 
@@ -572,6 +597,67 @@ pub fn str_split(s: &[u8], length: i64) -> StdResult<Vec<Vec<u8>>> {
     Ok(s.chunks(to_usize(length)).map(<[u8]>::to_vec).collect())
 }
 
+/// Builds the 256-byte translation table for 3-arg `strtr($string, $from, $to)`
+/// using the first `min(from.len(), to.len())` bytes (later duplicates win).
+/// Also returns `ascii_preserving`: `true` iff every effective replacement
+/// (`xlat[b] != b`) maps an ASCII byte (`< 0x80`) to an ASCII byte (`< 0x80`),
+/// so UTF-8 validity is preserved.
+#[inline]
+#[must_use]
+pub fn strtr_build_table(from: &[u8], to: &[u8]) -> ([u8; 256], bool) {
+    let n = from.len().min(to.len());
+    let mut xlat: [u8; 256] = std::array::from_fn(|i| u8::try_from(i).unwrap_or(0));
+    for (&from_b, &to_b) in from[..n].iter().zip(&to[..n]) {
+        xlat[usize::from(from_b)] = to_b;
+    }
+    let mut ascii_preserving = true;
+    for &from_b in &from[..n] {
+        let to_b = xlat[usize::from(from_b)];
+        if to_b != from_b && (from_b >= 0x80 || to_b >= 0x80) {
+            ascii_preserving = false;
+            break;
+        }
+    }
+    (xlat, ascii_preserving)
+}
+
+/// First offset in `src` where `xlat[c] != c`, or `None` if no byte changes.
+#[inline]
+#[must_use]
+pub fn strtr_first_change(src: &[u8], xlat: &[u8; 256]) -> Option<usize> {
+    src.iter().position(|&c| xlat[usize::from(c)] != c)
+}
+
+/// Translates `buf[first..]` in place using `xlat` (zero allocation).
+#[inline]
+pub fn strtr_table_in_place_from(buf: &mut [u8], first: usize, xlat: &[u8; 256]) {
+    for c in &mut buf[first..] {
+        *c = xlat[usize::from(*c)];
+    }
+}
+
+/// Translates `src` using `xlat` from `first` onward directly into `out`
+/// ([`ByteSink`], zero intermediate `Vec<u8>`).
+pub fn strtr_table_from_into<S: ByteSink>(src: &[u8], first: usize, xlat: &[u8; 256], out: &mut S) {
+    out.init(src.len());
+    out.push_slice(&src[..first]);
+    let mut rest = &src[first..];
+    let mut chunk = [0u8; 64];
+    while rest.len() >= chunk.len() {
+        for (dst, &byte) in chunk.iter_mut().zip(&rest[..chunk.len()]) {
+            *dst = xlat[usize::from(byte)];
+        }
+        out.push_slice(&chunk);
+        rest = &rest[chunk.len()..];
+    }
+    if !rest.is_empty() {
+        for (dst, &byte) in chunk.iter_mut().zip(rest) {
+            *dst = xlat[usize::from(byte)];
+        }
+        out.push_slice(&chunk[..rest.len()]);
+    }
+}
+
 /// `php_strtr_ex()`; backs the three-argument form `strtr($string, $from,
 /// $to)`: bytewise translation using the first `min(len(from), len(to))`
 /// bytes of both.  Later duplicates in `from` win.
@@ -580,10 +666,7 @@ pub fn strtr(s: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     if s.is_empty() || n == 0 {
         return s.to_vec();
     }
-    let mut xlat: [u8; 256] = std::array::from_fn(|i| u8::try_from(i).unwrap_or(0));
-    for (&f, &t) in from[..n].iter().zip(&to[..n]) {
-        xlat[usize::from(f)] = t;
-    }
+    let (xlat, _) = strtr_build_table(from, to);
     s.iter().map(|&c| xlat[usize::from(c)]).collect()
 }
 
@@ -750,6 +833,648 @@ pub fn strtr_scan_with<'a, V: ?Sized + 'a, R: AsRef<[u8]>, E>(
         buf.extend_from_slice(&s[old_pos..]);
     }
     Ok(out)
+}
+
+/// Like [`strtr_scan_with`], streaming translated bytes directly into `out`
+/// ([`ByteSink`]) with zero intermediate `Vec<u8>`. Returns `Ok(true)` when at
+/// least one replacement was written to `out`, or `Ok(false)` (leaving `out`
+/// untouched) when nothing matched (`RETURN_STR_COPY`).
+///
+/// # Errors
+///
+/// Propagates replacement conversion errors.
+pub fn strtr_scan_into<'a, V: ?Sized + 'a, R: AsRef<[u8]>, S: ByteSink, E>(
+    s: &[u8],
+    keys: &StrtrKeys,
+    out: &mut S,
+    mut lookup: impl FnMut(&[u8]) -> Option<&'a V>,
+    mut convert: impl FnMut(&[u8], &'a V) -> Result<R, E>,
+) -> Result<bool, E> {
+    let Some(&minlen) = keys.lengths.last() else {
+        return Ok(false);
+    };
+    let mut started = false;
+    let mut pos = 0;
+    let mut old_pos = 0;
+    while pos + minlen <= s.len() {
+        if keys.first[usize::from(s[pos])] {
+            let left = s.len() - pos;
+            for &len in keys.lengths.iter().skip_while(|&&len| len > left) {
+                let key = &s[pos..pos + len];
+                if let Some(v) = lookup(key) {
+                    let rep = convert(key, v)?;
+                    if !started {
+                        out.init(s.len());
+                        started = true;
+                    }
+                    out.push_slice(&s[old_pos..pos]);
+                    out.push_slice(rep.as_ref());
+                    old_pos = pos + len;
+                    pos = old_pos - 1;
+                    break;
+                }
+            }
+        }
+        pos += 1;
+    }
+    if started {
+        out.push_slice(&s[old_pos..]);
+    }
+    Ok(started)
+}
+
+/// Lowercased, NUL-truncated allowed-tags buffer for `strip_tags`, keeping
+/// small tag lists (`<= 256` bytes) on the stack without a heap allocation.
+enum StripTagsAllow {
+    None,
+    Stack([u8; 256], usize),
+    Heap(Vec<u8>),
+}
+
+impl StripTagsAllow {
+    fn new(allow: Option<&[u8]>) -> Self {
+        let Some(raw) = allow else {
+            return Self::None;
+        };
+        let trimmed = crate::search::find_byte(raw, 0).map_or(raw, |n| &raw[..n]);
+        if trimmed.len() <= 256 {
+            let mut buf = [0u8; 256];
+            for (dst, &src) in buf[..trimmed.len()].iter_mut().zip(trimmed) {
+                *dst = src.to_ascii_lowercase();
+            }
+            Self::Stack(buf, trimmed.len())
+        } else {
+            Self::Heap(trimmed.to_ascii_lowercase())
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> Option<&[u8]> {
+        match self {
+            Self::None => None,
+            Self::Stack(buf, len) => Some(&buf[..*len]),
+            Self::Heap(v) => Some(v.as_slice()),
+        }
+    }
+}
+
+/// C-locale `isspace()` used by `php_strip_tags_ex()`.
+#[inline]
+fn is_strip_space(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+/// `php_tag_find()` with stack normalization for tags up to 62 bytes.
+fn strip_tags_tag_find(tag: &[u8], set: &[u8]) -> bool {
+    if tag.is_empty() {
+        return false;
+    }
+    let at = |idx: usize| tag.get(idx).copied().unwrap_or(0).to_ascii_lowercase();
+    let mut stack = [0u8; 64];
+    let mut stack_len = 0usize;
+    let mut heap: Vec<u8> = Vec::new();
+    let use_stack = tag.len() + 2 <= stack.len();
+    if !use_stack {
+        heap.reserve(tag.len() + 1);
+    }
+    let mut push_norm = |ch: u8| {
+        if use_stack {
+            stack[stack_len] = ch;
+            stack_len += 1;
+        } else {
+            heap.push(ch);
+        }
+    };
+    let mut state = 0u8;
+    let mut idx = 0usize;
+    loop {
+        let ch = at(idx);
+        match ch {
+            b'<' => push_norm(ch),
+            b'>' => break,
+            _ => {
+                if is_strip_space(ch) {
+                    if state == 1 {
+                        break;
+                    }
+                } else {
+                    if state == 0 {
+                        state = 1;
+                    }
+                    let prev = if idx == 0 { 0 } else { tag[idx - 1] };
+                    if ch != b'/' || (prev != b'<' && at(idx + 1) != b'>') {
+                        push_norm(ch);
+                    }
+                }
+            }
+        }
+        idx += 1;
+        if idx > tag.len() {
+            break;
+        }
+    }
+    push_norm(b'>');
+    let norm = if use_stack {
+        &stack[..stack_len]
+    } else {
+        &heap[..]
+    };
+    crate::search::memnstr(set, norm).is_some()
+}
+
+/// In-place `php_strip_tags_ex(..., allow_tag_spaces = false)` mutating `buf`
+/// directly with zero output allocation and returning the new byte length
+/// (`<= buf.len()`).
+///
+/// Invariant: writes only occur in state 0 or when leaving state 1 back to
+/// state 0, and always satisfy `out_pos <= tag_start <= pos`, so every
+/// lookback inside states 1..=4 (`buf[pos - 1]`, `buf[pos - 2]`,
+/// `buf[pos - 4..pos]`, `buf[pos - 6..pos]`) either lies strictly at or after
+/// `tag_start` (unmodified) or contains the unmodified `buf[tag_start] == '<'`
+/// (which cannot match `"<?xm"` at a shifted offset or `"doctyp"`).
+#[allow(clippy::too_many_lines, clippy::collapsible_match)]
+pub fn strip_tags_in_place(buf: &mut [u8], allowed_tags: Option<&[u8]>) -> usize {
+    let allow = StripTagsAllow::new(allowed_tags);
+    let allow_slice = allow.as_slice();
+    let end = buf.len();
+    let mut tbuf: Vec<u8> = Vec::new();
+    let mut last_ch = 0u8;
+    let mut br: i32 = 0;
+    let mut depth: i32 = 0;
+    let mut in_q = 0u8;
+    let mut is_xml = false;
+    let mut state = 0u8;
+    let mut pos = 0usize;
+    let mut out_pos = 0usize;
+
+    while pos < end {
+        if state == 0 && depth == 0 {
+            let next =
+                crate::search::find_any_byte2(&buf[pos..], b'<', 0).map_or(end, |rel| pos + rel);
+            if next > pos {
+                if out_pos != pos {
+                    buf.copy_within(pos..next, out_pos);
+                }
+                out_pos += next - pos;
+                pos = next;
+                if pos >= end {
+                    break;
+                }
+            }
+            if buf[pos] == b'<' {
+                let after = buf.get(pos + 1).copied().unwrap_or(0);
+                if is_strip_space(after) {
+                    buf[out_pos] = b'<';
+                    out_pos += 1;
+                } else {
+                    last_ch = b'<';
+                    state = 1;
+                    if allow_slice.is_some() {
+                        tbuf.push(b'<');
+                    }
+                }
+            }
+            pos += 1;
+            continue;
+        }
+        let ch = buf[pos];
+        match state {
+            0 => match ch {
+                0 => {}
+                b'<' => {
+                    if in_q == 0 {
+                        if is_strip_space(buf.get(pos + 1).copied().unwrap_or(0)) {
+                            buf[out_pos] = ch;
+                            out_pos += 1;
+                        } else {
+                            last_ch = b'<';
+                            state = 1;
+                            if allow_slice.is_some() {
+                                tbuf.push(b'<');
+                            }
+                        }
+                    }
+                }
+                b'>' => {
+                    if depth != 0 {
+                        depth -= 1;
+                    } else if in_q == 0 {
+                        buf[out_pos] = ch;
+                        out_pos += 1;
+                    }
+                }
+                _ => {
+                    buf[out_pos] = ch;
+                    out_pos += 1;
+                }
+            },
+            1 => {
+                let mut reg_char = false;
+                match ch {
+                    0 => {}
+                    b'<' => {
+                        if in_q == 0 {
+                            if is_strip_space(buf.get(pos + 1).copied().unwrap_or(0)) {
+                                reg_char = true;
+                            } else {
+                                depth += 1;
+                            }
+                        }
+                    }
+                    b'>' => {
+                        if depth != 0 {
+                            depth -= 1;
+                        } else if in_q == 0 {
+                            last_ch = b'>';
+                            if !(is_xml && pos >= 1 && buf[pos - 1] == b'-') {
+                                in_q = 0;
+                                state = 0;
+                                is_xml = false;
+                                if let Some(set) = allow_slice {
+                                    tbuf.push(b'>');
+                                    if strip_tags_tag_find(&tbuf, set) {
+                                        buf[out_pos..out_pos + tbuf.len()].copy_from_slice(&tbuf);
+                                        out_pos += tbuf.len();
+                                    }
+                                    tbuf.clear();
+                                }
+                            }
+                        }
+                    }
+                    b'"' | b'\'' => {
+                        if pos != 0 && (in_q == 0 || ch == in_q) {
+                            in_q = if in_q != 0 { 0 } else { ch };
+                        }
+                        reg_char = true;
+                    }
+                    b'!' => {
+                        if pos >= 1 && buf[pos - 1] == b'<' {
+                            state = 3;
+                            last_ch = ch;
+                        } else {
+                            reg_char = true;
+                        }
+                    }
+                    b'?' => {
+                        if pos >= 1 && buf[pos - 1] == b'<' {
+                            br = 0;
+                            state = 2;
+                        } else {
+                            reg_char = true;
+                        }
+                    }
+                    _ => reg_char = true,
+                }
+                if reg_char && allow_slice.is_some() {
+                    tbuf.push(ch);
+                }
+            }
+            2 => match ch {
+                b'(' => {
+                    if last_ch != b'"' && last_ch != b'\'' {
+                        last_ch = b'(';
+                        br += 1;
+                    }
+                }
+                b')' => {
+                    if last_ch != b'"' && last_ch != b'\'' {
+                        last_ch = b')';
+                        br -= 1;
+                    }
+                }
+                b'>' => {
+                    if depth != 0 {
+                        depth -= 1;
+                    } else if in_q == 0
+                        && br == 0
+                        && pos >= 1
+                        && last_ch != b'"'
+                        && buf[pos - 1] == b'?'
+                    {
+                        in_q = 0;
+                        state = 0;
+                        tbuf.clear();
+                    }
+                }
+                b'"' | b'\'' => {
+                    if pos >= 1 && buf[pos - 1] != b'\\' {
+                        if last_ch == ch {
+                            last_ch = 0;
+                        } else if last_ch != b'\\' {
+                            last_ch = ch;
+                        }
+                        if pos != 0 && (in_q == 0 || ch == in_q) {
+                            in_q = if in_q != 0 { 0 } else { ch };
+                        }
+                    }
+                }
+                b'l' | b'L' => {
+                    if pos > 4
+                        && matches!(buf[pos - 1], b'm' | b'M')
+                        && matches!(buf[pos - 2], b'x' | b'X')
+                        && buf[pos - 3] == b'?'
+                        && buf[pos - 4] == b'<'
+                    {
+                        state = 1;
+                        is_xml = true;
+                    }
+                }
+                _ => {}
+            },
+            3 => match ch {
+                b'>' => {
+                    if depth != 0 {
+                        depth -= 1;
+                    } else if in_q == 0 {
+                        in_q = 0;
+                        state = 0;
+                        tbuf.clear();
+                    }
+                }
+                b'"' | b'\'' => {
+                    if pos != 0 && buf[pos - 1] != b'\\' && (in_q == 0 || ch == in_q) {
+                        in_q = if in_q != 0 { 0 } else { ch };
+                    }
+                }
+                b'-' => {
+                    if pos >= 2 && buf[pos - 1] == b'-' && buf[pos - 2] == b'!' {
+                        state = 4;
+                    }
+                }
+                b'E' | b'e' => {
+                    if pos > 6 && buf[pos - 6..pos].eq_ignore_ascii_case(b"doctyp") {
+                        state = 1;
+                    }
+                }
+                _ => {}
+            },
+            _ => {
+                if ch == b'>'
+                    && in_q == 0
+                    && pos >= 2
+                    && buf[pos - 1] == b'-'
+                    && buf[pos - 2] == b'-'
+                {
+                    in_q = 0;
+                    state = 0;
+                    tbuf.clear();
+                }
+            }
+        }
+        pos += 1;
+    }
+    out_pos
+}
+
+/// Streams `php_strip_tags_ex(..., allow_tag_spaces = false)` directly into
+/// `out` ([`ByteSink`]) with zero intermediate `Vec<u8>`.
+#[allow(clippy::too_many_lines, clippy::collapsible_match)]
+pub fn strip_tags_into_sink<S: ByteSink>(buf: &[u8], allowed_tags: Option<&[u8]>, out: &mut S) {
+    let allow = StripTagsAllow::new(allowed_tags);
+    let allow_slice = allow.as_slice();
+    let end = buf.len();
+    let mut inited = false;
+    let mut tbuf: Vec<u8> = Vec::new();
+    let mut last_ch = 0u8;
+    let mut br: i32 = 0;
+    let mut depth: i32 = 0;
+    let mut in_q = 0u8;
+    let mut is_xml = false;
+    let mut state = 0u8;
+    let mut pos = 0usize;
+
+    while pos < end {
+        if state == 0 && depth == 0 {
+            let next =
+                crate::search::find_any_byte2(&buf[pos..], b'<', 0).map_or(end, |rel| pos + rel);
+            if next > pos {
+                if !inited {
+                    out.init(end);
+                    inited = true;
+                }
+                out.push_slice(&buf[pos..next]);
+                pos = next;
+                if pos >= end {
+                    break;
+                }
+            }
+            if buf[pos] == b'<' {
+                let after = buf.get(pos + 1).copied().unwrap_or(0);
+                if is_strip_space(after) {
+                    if !inited {
+                        out.init(end);
+                        inited = true;
+                    }
+                    out.push_byte(b'<');
+                } else {
+                    last_ch = b'<';
+                    state = 1;
+                    if allow_slice.is_some() {
+                        tbuf.push(b'<');
+                    }
+                }
+            }
+            pos += 1;
+            continue;
+        }
+        let ch = buf[pos];
+        match state {
+            0 => match ch {
+                0 => {}
+                b'<' => {
+                    if in_q == 0 {
+                        if is_strip_space(buf.get(pos + 1).copied().unwrap_or(0)) {
+                            if !inited {
+                                out.init(end);
+                                inited = true;
+                            }
+                            out.push_byte(ch);
+                        } else {
+                            last_ch = b'<';
+                            state = 1;
+                            if allow_slice.is_some() {
+                                tbuf.push(b'<');
+                            }
+                        }
+                    }
+                }
+                b'>' => {
+                    if depth != 0 {
+                        depth -= 1;
+                    } else if in_q == 0 {
+                        if !inited {
+                            out.init(end);
+                            inited = true;
+                        }
+                        out.push_byte(ch);
+                    }
+                }
+                _ => {
+                    if !inited {
+                        out.init(end);
+                        inited = true;
+                    }
+                    out.push_byte(ch);
+                }
+            },
+            1 => {
+                let mut reg_char = false;
+                match ch {
+                    0 => {}
+                    b'<' => {
+                        if in_q == 0 {
+                            if is_strip_space(buf.get(pos + 1).copied().unwrap_or(0)) {
+                                reg_char = true;
+                            } else {
+                                depth += 1;
+                            }
+                        }
+                    }
+                    b'>' => {
+                        if depth != 0 {
+                            depth -= 1;
+                        } else if in_q == 0 {
+                            last_ch = b'>';
+                            if !(is_xml && pos >= 1 && buf[pos - 1] == b'-') {
+                                in_q = 0;
+                                state = 0;
+                                is_xml = false;
+                                if let Some(set) = allow_slice {
+                                    tbuf.push(b'>');
+                                    if strip_tags_tag_find(&tbuf, set) {
+                                        if !inited {
+                                            out.init(end);
+                                            inited = true;
+                                        }
+                                        out.push_slice(&tbuf);
+                                    }
+                                    tbuf.clear();
+                                }
+                            }
+                        }
+                    }
+                    b'"' | b'\'' => {
+                        if pos != 0 && (in_q == 0 || ch == in_q) {
+                            in_q = if in_q != 0 { 0 } else { ch };
+                        }
+                        reg_char = true;
+                    }
+                    b'!' => {
+                        if pos >= 1 && buf[pos - 1] == b'<' {
+                            state = 3;
+                            last_ch = ch;
+                        } else {
+                            reg_char = true;
+                        }
+                    }
+                    b'?' => {
+                        if pos >= 1 && buf[pos - 1] == b'<' {
+                            br = 0;
+                            state = 2;
+                        } else {
+                            reg_char = true;
+                        }
+                    }
+                    _ => reg_char = true,
+                }
+                if reg_char && allow_slice.is_some() {
+                    tbuf.push(ch);
+                }
+            }
+            2 => match ch {
+                b'(' => {
+                    if last_ch != b'"' && last_ch != b'\'' {
+                        last_ch = b'(';
+                        br += 1;
+                    }
+                }
+                b')' => {
+                    if last_ch != b'"' && last_ch != b'\'' {
+                        last_ch = b')';
+                        br -= 1;
+                    }
+                }
+                b'>' => {
+                    if depth != 0 {
+                        depth -= 1;
+                    } else if in_q == 0
+                        && br == 0
+                        && pos >= 1
+                        && last_ch != b'"'
+                        && buf[pos - 1] == b'?'
+                    {
+                        in_q = 0;
+                        state = 0;
+                        tbuf.clear();
+                    }
+                }
+                b'"' | b'\'' => {
+                    if pos >= 1 && buf[pos - 1] != b'\\' {
+                        if last_ch == ch {
+                            last_ch = 0;
+                        } else if last_ch != b'\\' {
+                            last_ch = ch;
+                        }
+                        if pos != 0 && (in_q == 0 || ch == in_q) {
+                            in_q = if in_q != 0 { 0 } else { ch };
+                        }
+                    }
+                }
+                b'l' | b'L' => {
+                    if pos > 4
+                        && matches!(buf[pos - 1], b'm' | b'M')
+                        && matches!(buf[pos - 2], b'x' | b'X')
+                        && buf[pos - 3] == b'?'
+                        && buf[pos - 4] == b'<'
+                    {
+                        state = 1;
+                        is_xml = true;
+                    }
+                }
+                _ => {}
+            },
+            3 => match ch {
+                b'>' => {
+                    if depth != 0 {
+                        depth -= 1;
+                    } else if in_q == 0 {
+                        in_q = 0;
+                        state = 0;
+                        tbuf.clear();
+                    }
+                }
+                b'"' | b'\'' => {
+                    if pos != 0 && buf[pos - 1] != b'\\' && (in_q == 0 || ch == in_q) {
+                        in_q = if in_q != 0 { 0 } else { ch };
+                    }
+                }
+                b'-' => {
+                    if pos >= 2 && buf[pos - 1] == b'-' && buf[pos - 2] == b'!' {
+                        state = 4;
+                    }
+                }
+                b'E' | b'e' => {
+                    if pos > 6 && buf[pos - 6..pos].eq_ignore_ascii_case(b"doctyp") {
+                        state = 1;
+                    }
+                }
+                _ => {}
+            },
+            _ => {
+                if ch == b'>'
+                    && in_q == 0
+                    && pos >= 2
+                    && buf[pos - 1] == b'-'
+                    && buf[pos - 2] == b'-'
+                {
+                    in_q = 0;
+                    state = 0;
+                    tbuf.clear();
+                }
+            }
+        }
+        pos += 1;
+    }
 }
 
 /// Replaces every non-overlapping occurrence of `needle` (non-empty) in
@@ -1652,6 +2377,188 @@ mod tests {
                 );
             }
             assert!(dirname_slice(path, 0).is_err());
+        }
+    }
+
+    /// `strtr` table/in-place/sink helpers and `strtr_scan_into` match the
+    /// allocating `strtr()` and `strtr_scan_with()` across unchanged, changed,
+    /// duplicate-key, and UTF-8 boundary cases.
+    #[test]
+    fn strtr_in_place_and_sink_parity() {
+        for (src, from, to, expect_ascii) in [
+            (&b""[..], &b"ab"[..], &b"cd"[..], true),
+            (b"hello world", b"xyz", b"123", true),
+            (b"hello world", b"lo", b"LO", true),
+            (b"hello world", b"ll", b"XY", true),
+            (b"hello world", b"he", b"he", true),
+            (b"caf\xc3\xa9", b"ae", b"AE", true),
+            (b"caf\xc3\xa9", b"\xc3\xa9", b"XY", false),
+            (b"abc", b"a", b"\xff", false),
+        ] {
+            let want = strtr(src, from, to);
+            let (xlat, ascii_ok) = strtr_build_table(from, to);
+            assert_eq!(ascii_ok, expect_ascii, "ascii_ok({from:?}, {to:?})");
+            match strtr_first_change(src, &xlat) {
+                None => assert_eq!(want, src, "unchanged({src:?}, {from:?}, {to:?})"),
+                Some(first) => {
+                    let mut in_place = src.to_vec();
+                    strtr_table_in_place_from(&mut in_place, first, &xlat);
+                    assert_eq!(in_place, want);
+                    let mut sink = Vec::new();
+                    strtr_table_from_into(src, first, &xlat, &mut sink);
+                    assert_eq!(sink, want);
+                }
+            }
+        }
+
+        // `strtr_scan_into` matches `strtr_scan_with`.
+        let pairs: [(&[u8], &[u8]); 4] = [
+            (b"Hi", b"Hello"),
+            (b"Hello", b"Hi"),
+            (b"H", b"X"),
+            (b"world", b""),
+        ];
+        for src in [
+            &b"Hi all, I said Hello world!"[..],
+            b"nothing matches here",
+            b"worldworld",
+            b"HHiHello",
+        ] {
+            let mut keys = StrtrKeys::new();
+            let mut map = std::collections::HashMap::new();
+            for &(k, v) in &pairs {
+                if keys.add(k, src.len()) {
+                    map.insert(k, v);
+                }
+            }
+            let want = strtr_scan_with(
+                src,
+                &keys,
+                |k| map.get(k).copied(),
+                |_, v, _| Ok::<_, ()>(*v),
+            )
+            .unwrap();
+            let mut sink = Vec::new();
+            let changed = strtr_scan_into(
+                src,
+                &keys,
+                &mut sink,
+                |k| map.get(k).copied(),
+                |_, v| Ok::<_, ()>(*v),
+            )
+            .unwrap();
+            assert_eq!(changed, want.is_some(), "changed({src:?})");
+            if let Some(expected) = want {
+                assert_eq!(sink, expected, "strtr_scan_into({src:?})");
+            } else {
+                assert!(sink.is_empty());
+            }
+        }
+    }
+
+    /// `wordwrap_into` and `wordwrap_single_break` match `wordwrap` across
+    /// short-circuit (`len <= width`), negative/zero widths, single-byte,
+    /// multi-byte, and `cut = true` cases.
+    #[test]
+    fn wordwrap_into_and_in_place_parity() {
+        let texts: &[&[u8]] = &[
+            b"",
+            b"short",
+            b"a b",
+            b"a b ",
+            b"The quick brown fox jumps over the lazy dog",
+            b"supercalifragilisticexpialidocious word",
+            b"line1\nline2\nline3   extra",
+        ];
+        let breaks: &[&[u8]] = &[b"\n", b" ", b"-", b"<br />", b"\r\n"];
+        for &text in texts {
+            for &brk in breaks {
+                for width in [-2i64, 0, 1, 3, 5, 10, 75] {
+                    for cut in [false, true] {
+                        if !text.is_empty() && width == 0 && cut {
+                            assert!(wordwrap_into(text, width, brk, cut, &mut Vec::new()).is_err());
+                            continue;
+                        }
+                        let want = wordwrap(text, width, brk, cut).unwrap();
+                        let mut sink = Vec::new();
+                        wordwrap_into(text, width, brk, cut, &mut sink).unwrap();
+                        assert_eq!(
+                            sink, want,
+                            "wordwrap_into({text:?}, {width}, {brk:?}, {cut})"
+                        );
+                        if brk.len() == 1 && !cut {
+                            let mut buf = text.to_vec();
+                            wordwrap_single_break(&mut buf, brk[0], width);
+                            assert_eq!(
+                                buf, want,
+                                "wordwrap_single_break({text:?}, {width}, {brk:?})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `strip_tags_in_place` and `strip_tags_into_sink` must match
+    /// `crate::strip_tags::strip_tags` byte-for-byte on normal, nested, NUL,
+    /// comment, PHP, XML, DOCTYPE, quote, and allowed-tag edge cases.
+    #[test]
+    fn strip_tags_in_place_and_sink_match_reference() {
+        let cases: &[&[u8]] = &[
+            b"",
+            b"plain text with no tags at all 0123456789abcdef",
+            b"a\0b\0c",
+            b"<b>bold</b> text",
+            b"<p>Hi <a href='x'>l</a><br/></p>",
+            b"a < b > c",
+            b"x<!-- comment -->y",
+            b"x<?php echo '>'; ?>y",
+            b"<?xml version='1.0' encoding='utf-8'?><root>ok</root>",
+            b"<!DOCTYPE html><html><body>hi</body></html>",
+            b"<a<!<!--x-->y>",
+            b"<b><a<!<!--x-->y></b>",
+            b"\0\0<a x='<?xm'>a<?l>text</a>",
+            b"<p><b></b></p>",
+            b"<div attr=\"a > b\">keep</div>",
+            b"<a <b>nested</b>>after",
+        ];
+        let allows: &[Option<&[u8]>] = &[
+            None,
+            Some(b""),
+            Some(b"<b>"),
+            Some(b"<a><br><b>"),
+            Some(b"<P><A>\0<b>"),
+        ];
+        for &src in cases {
+            for &allow in allows {
+                let want = crate::strip_tags::strip_tags(src, allow);
+                let mut buf = src.to_vec();
+                let new_len = strip_tags_in_place(&mut buf, allow);
+                buf.truncate(new_len);
+                assert_eq!(buf, want, "in_place({src:?}, {allow:?})");
+
+                let mut sink = Vec::new();
+                strip_tags_into_sink(src, allow, &mut sink);
+                assert_eq!(sink, want, "into_sink({src:?}, {allow:?})");
+            }
+        }
+        // Large (>512B) mixed HTML document.
+        let mut big = Vec::new();
+        for i in 0..40 {
+            big.extend_from_slice(b"<p class=\"x\">Hello ");
+            big.extend_from_slice(i.to_string().as_bytes());
+            big.extend_from_slice(b" <a href='u'>link</a><!-- c --> &amp; 1 < 2\0!</p>");
+        }
+        for &allow in allows {
+            let want = crate::strip_tags::strip_tags(&big, allow);
+            let mut buf = big.clone();
+            let new_len = strip_tags_in_place(&mut buf, allow);
+            buf.truncate(new_len);
+            assert_eq!(buf, want);
+            let mut sink = Vec::new();
+            strip_tags_into_sink(&big, allow, &mut sink);
+            assert_eq!(sink, want);
         }
     }
 }

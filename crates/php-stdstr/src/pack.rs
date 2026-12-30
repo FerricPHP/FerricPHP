@@ -33,6 +33,7 @@
 use std::collections::HashMap;
 
 use crate::error::{ErrorKind, Level, Notice, Notices, StdError, StdResult};
+use crate::sink::ByteSink;
 
 const INT_MAX: i64 = i32::MAX as i64;
 
@@ -373,28 +374,118 @@ fn strtol_digits(s: &[u8]) -> (i64, bool) {
     (v, overflow)
 }
 
-/// Writes the low `size` bytes of `v` in the given byte order (`php_pack`).
-fn put_int(out: &mut [u8], pos: usize, v: i64, size: usize, big: bool) {
-    let bytes = if big {
-        let b = (v as u64).to_be_bytes();
-        b[8 - size..].to_vec()
-    } else {
-        (v as u64).to_le_bytes()[..size].to_vec()
-    };
-    out[pos..pos + size].copy_from_slice(&bytes);
+/// Inline-buffered format code list: avoids a heap `Vec` allocation for the
+/// common case of up to 16 format items.
+struct CodeList {
+    inline: [(u8, i64, Endian); 16],
+    inline_len: usize,
+    heap: Vec<(u8, i64, Endian)>,
 }
 
-/// `pack(string $format, mixed ...$values): string`.
-///
-/// Returns the packed binary string.  Warnings (`'*' ignored`, `N
-/// arguments unused`, `outside of string`, `not enough characters in
-/// string`, `illegal hex digit`) are pushed to `notices` in PHP's order;
-/// format errors are returned as `ValueError`s.
-pub fn pack<V: PackValue>(format: &[u8], args: &[V], notices: &mut Notices) -> StdResult<Vec<u8>> {
+impl CodeList {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            inline: [(0, 0, Endian::None); 16],
+            inline_len: 0,
+            heap: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, item: (u8, i64, Endian)) {
+        if self.heap.is_empty() && self.inline_len < self.inline.len() {
+            self.inline[self.inline_len] = item;
+            self.inline_len += 1;
+        } else {
+            if self.heap.is_empty() {
+                self.heap.reserve(self.inline_len + 16);
+                self.heap.extend_from_slice(&self.inline[..self.inline_len]);
+            }
+            self.heap.push(item);
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[(u8, i64, Endian)] {
+        if self.heap.is_empty() {
+            &self.inline[..self.inline_len]
+        } else {
+            &self.heap
+        }
+    }
+}
+
+/// Parsed format plan produced before writing bytes.
+struct PackPlan {
+    codes: CodeList,
+    strings: Vec<Option<Vec<u8>>>,
+    outputsize: usize,
+    has_seek: bool,
+}
+
+/// Writes the low `size` bytes of `v` in the given byte order (`php_pack`)
+/// directly from a stack `[u8; 8]` buffer (zero heap allocation).
+#[inline]
+fn put_int(out: &mut [u8], pos: usize, v: i64, size: usize, big: bool) {
+    let bytes = if big {
+        (v as u64).to_be_bytes()
+    } else {
+        (v as u64).to_le_bytes()
+    };
+    let slice = if big {
+        &bytes[8 - size..]
+    } else {
+        &bytes[..size]
+    };
+    out[pos..pos + size].copy_from_slice(slice);
+}
+
+/// Streams the low `size` bytes of `v` in the given byte order into `out`
+/// directly from a stack `[u8; 8]` buffer (zero heap allocation).
+#[inline]
+fn push_int<S: ByteSink>(out: &mut S, v: i64, size: usize, big: bool) {
+    let bytes = if big {
+        (v as u64).to_be_bytes()
+    } else {
+        (v as u64).to_le_bytes()
+    };
+    let slice = if big {
+        &bytes[8 - size..]
+    } else {
+        &bytes[..size]
+    };
+    out.push_slice(slice);
+}
+
+/// Appends `n` copies of `fill` into `out` using a 64-byte stack chunk.
+#[inline]
+fn push_fill<S: ByteSink>(out: &mut S, mut n: usize, fill: u8) {
+    if n == 0 {
+        return;
+    }
+    let chunk = [fill; 64];
+    while n >= chunk.len() {
+        out.push_slice(&chunk);
+        n -= chunk.len();
+    }
+    if n > 0 {
+        out.push_slice(&chunk[..n]);
+    }
+}
+
+/// Parses `format`, validates argument counts, converts `*` string arguments
+/// early (matching PHP's warning/conversion order), and computes the exact
+/// output size and whether random-access seeks (`X`/`@`) are present.
+fn parse_pack_plan<V: PackValue>(
+    format: &[u8],
+    args: &[V],
+    notices: &mut Notices,
+) -> StdResult<PackPlan> {
     let num_args = i64::try_from(args.len()).unwrap_or(i64::MAX);
     // Filled only for a `*` string code, which converts its argument early.
     let mut strings: Vec<Option<Vec<u8>>> = Vec::new();
-    let mut codes: Vec<(u8, i64, Endian)> = Vec::with_capacity(format.len().min(16));
+    let mut codes = CodeList::new();
     let mut currentarg: i64 = 0;
     let formatlen = format.len();
     let mut i = 0;
@@ -507,10 +598,11 @@ pub fn pack<V: PackValue>(format: &[u8], args: &[V], notices: &mut Notices) -> S
         );
     }
 
-    // Calculate output length.
+    // Calculate output length and whether any seek code (`X` / `@`) is used.
     let mut outputpos: i64 = 0;
     let mut outputsize: i64 = 0;
-    for &(code, arg, _) in &codes {
+    let mut has_seek = false;
+    for &(code, arg, _) in codes.as_slice() {
         let inc = |outputpos: &mut i64, a: i64, b: i64| -> StdResult<()> {
             if a < 0 || (INT_MAX - *outputpos) / b < a {
                 return Err(value_error(format!(
@@ -530,19 +622,178 @@ pub fn pack<V: PackValue>(format: &[u8], args: &[V], notices: &mut Notices) -> S
             }
             b'q' | b'Q' | b'J' | b'P' | b'd' | b'e' | b'E' => inc(&mut outputpos, arg, 8)?,
             b'X' => {
+                has_seek = true;
                 outputpos -= arg;
                 if outputpos < 0 {
                     warn(notices, format!("Type {}: outside of string", ch(code)));
                     outputpos = 0;
                 }
             }
-            b'@' => outputpos = arg,
+            b'@' => {
+                has_seek = true;
+                outputpos = arg;
+            }
             _ => {}
         }
         outputsize = outputsize.max(outputpos);
     }
 
-    let mut out = vec![0u8; usize::try_from(outputsize).unwrap_or(0)];
+    Ok(PackPlan {
+        codes,
+        strings,
+        outputsize: usize::try_from(outputsize).unwrap_or(0),
+        has_seek,
+    })
+}
+
+/// Streams a seek-free [`PackPlan`] directly into `out` (zero intermediate
+/// output `Vec` and zero per-integer heap allocations).
+fn write_pack_sequential<V: PackValue, S: ByteSink>(
+    plan: PackPlan,
+    args: &[V],
+    notices: &mut Notices,
+    out: &mut S,
+) -> StdResult<()> {
+    let PackPlan {
+        codes,
+        mut strings,
+        outputsize,
+        ..
+    } = plan;
+    let warn = |n: &mut Notices, m: String| n.push(Notice::warning("pack", c_msg(m)));
+    out.init(outputsize);
+    let mut cur = 0usize;
+    let mut take_str = |cur: &mut usize| -> StdResult<Vec<u8>> {
+        let idx = *cur;
+        *cur += 1;
+        match strings.get_mut(idx).and_then(Option::take) {
+            Some(s) => Ok(s),
+            None => args[idx].to_bytes(),
+        }
+    };
+
+    for &(code, arg, endian) in codes.as_slice() {
+        match code {
+            b'a' | b'A' | b'Z' => {
+                let s = take_str(&mut cur)?;
+                let argu = usize::try_from(arg).unwrap_or(0);
+                let mut arg_cp = if code == b'Z' {
+                    argu.saturating_sub(1)
+                } else {
+                    argu
+                };
+                arg_cp = arg_cp.min(s.len());
+                out.push_slice(&s[..arg_cp]);
+                push_fill(out, argu - arg_cp, if code == b'A' { b' ' } else { 0 });
+            }
+            b'h' | b'H' => {
+                let s = take_str(&mut cur)?;
+                let mut nibbleshift = if code == b'h' { 0 } else { 4 };
+                let mut first = true;
+                let mut cur_byte = 0u8;
+                let mut count = arg;
+                if count as usize > s.len() {
+                    warn(
+                        notices,
+                        format!("Type {}: not enough characters in string", ch(code)),
+                    );
+                    count = s.len() as i64;
+                }
+                for &n in &s[..usize::try_from(count).unwrap_or(0)] {
+                    let v = match n {
+                        b'0'..=b'9' => n - b'0',
+                        b'A'..=b'F' => n - b'A' + 10,
+                        b'a'..=b'f' => n - b'a' + 10,
+                        _ => {
+                            warn(
+                                notices,
+                                format!("Type {}: illegal hex digit {}", ch(code), ch(n)),
+                            );
+                            0
+                        }
+                    };
+                    if first {
+                        cur_byte = v << nibbleshift;
+                        first = false;
+                    } else {
+                        cur_byte |= v << nibbleshift;
+                        out.push_byte(cur_byte);
+                        first = true;
+                    }
+                    nibbleshift = (nibbleshift + 4) & 7;
+                }
+                if !first {
+                    out.push_byte(cur_byte);
+                }
+            }
+            b'c' | b'C' | b's' | b'S' | b'n' | b'v' | b'i' | b'I' | b'l' | b'L' | b'N' | b'V'
+            | b'q' | b'Q' | b'J' | b'P' => {
+                let size = match code {
+                    b'c' | b'C' => 1,
+                    b's' | b'S' | b'n' | b'v' => 2,
+                    b'q' | b'Q' | b'J' | b'P' => 8,
+                    _ => 4,
+                };
+                let big = match code {
+                    b'n' | b'N' | b'J' => true,
+                    b'v' | b'V' | b'P' => false,
+                    _ => endian == Endian::Big,
+                };
+                for _ in 0..arg {
+                    let v = args[cur].to_long_for(code, notices);
+                    cur += 1;
+                    push_int(out, v, size, big);
+                }
+            }
+            b'f' | b'g' | b'G' => {
+                for _ in 0..arg {
+                    let v = args[cur].to_double_for(code) as f32;
+                    cur += 1;
+                    let big = code == b'G' || (code == b'f' && endian == Endian::Big);
+                    let b = if big {
+                        v.to_be_bytes()
+                    } else {
+                        v.to_le_bytes()
+                    };
+                    out.push_slice(&b);
+                }
+            }
+            b'd' | b'e' | b'E' => {
+                for _ in 0..arg {
+                    let v = args[cur].to_double_for(code);
+                    cur += 1;
+                    let big = code == b'E' || (code == b'd' && endian == Endian::Big);
+                    let b = if big {
+                        v.to_be_bytes()
+                    } else {
+                        v.to_le_bytes()
+                    };
+                    out.push_slice(&b);
+                }
+            }
+            b'x' => {
+                push_fill(out, usize::try_from(arg).unwrap_or(0), 0);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Random-access buffer writer for [`PackPlan`]s containing `X` or `@` seeks.
+fn write_pack_seek<V: PackValue>(
+    plan: PackPlan,
+    args: &[V],
+    notices: &mut Notices,
+) -> StdResult<Vec<u8>> {
+    let PackPlan {
+        codes,
+        mut strings,
+        outputsize,
+        ..
+    } = plan;
+    let warn = |n: &mut Notices, m: String| n.push(Notice::warning("pack", c_msg(m)));
+    let mut out = vec![0u8; outputsize];
     let mut pos: i64 = 0;
     let mut cur = 0usize;
     let mut take_str = |cur: &mut usize| -> StdResult<Vec<u8>> {
@@ -554,7 +805,7 @@ pub fn pack<V: PackValue>(format: &[u8], args: &[V], notices: &mut Notices) -> S
         }
     };
 
-    for &(code, arg, endian) in &codes {
+    for &(code, arg, endian) in codes.as_slice() {
         match code {
             b'a' | b'A' | b'Z' => {
                 let s = take_str(&mut cur)?;
@@ -678,6 +929,42 @@ pub fn pack<V: PackValue>(format: &[u8], args: &[V], notices: &mut Notices) -> S
     }
     out.truncate(usize::try_from(pos).unwrap_or(0));
     Ok(out)
+}
+
+/// [`pack`] streaming directly into `out` ([`ByteSink`]) with zero intermediate
+/// `Vec<u8>` whenever the format contains no random-access seeks (`X`/`@`).
+pub fn pack_into<V: PackValue, S: ByteSink>(
+    format: &[u8],
+    args: &[V],
+    notices: &mut Notices,
+    out: &mut S,
+) -> StdResult<()> {
+    let plan = parse_pack_plan(format, args, notices)?;
+    if plan.has_seek {
+        let buf = write_pack_seek(plan, args, notices)?;
+        out.init(buf.len());
+        out.push_slice(&buf);
+        Ok(())
+    } else {
+        write_pack_sequential(plan, args, notices, out)
+    }
+}
+
+/// `pack(string $format, mixed ...$values): string`.
+///
+/// Returns the packed binary string.  Warnings (`'*' ignored`, `N
+/// arguments unused`, `outside of string`, `not enough characters in
+/// string`, `illegal hex digit`) are pushed to `notices` in PHP's order;
+/// format errors are returned as `ValueError`s.
+pub fn pack<V: PackValue>(format: &[u8], args: &[V], notices: &mut Notices) -> StdResult<Vec<u8>> {
+    let plan = parse_pack_plan(format, args, notices)?;
+    if plan.has_seek {
+        write_pack_seek(plan, args, notices)
+    } else {
+        let mut out = Vec::new();
+        write_pack_sequential(plan, args, notices, &mut out)?;
+        Ok(out)
+    }
 }
 
 /// A key of the array `unpack()` returns.
@@ -1253,5 +1540,134 @@ mod tests {
         assert_eq!(php_gcvt(-1.5, 14), "-1.5");
         assert_eq!(php_gcvt(100.0, 14), "100");
         assert_eq!(php_gcvt(0.00001, 14), "1.0E-5");
+    }
+
+    /// Verifies stack `[u8; 8]` integer encoding across all integer format codes
+    /// (`c`/`C`/`s`/`S`/`s<`/`s>`/`S<`/`S>`/`n`/`v`/`i`/`I`/`l`/`L`/`l<`/`l>`/
+    /// `L<`/`L>`/`N`/`V`/`q`/`Q`/`q<`/`q>`/`Q<`/`Q>`/`J`/`P`), mixed formats,
+    /// >16 format items (spilling `CodeList`), seeks (`X`/`@`), and exact parity
+    /// between `pack` and `pack_into`.
+    #[test]
+    fn pack_int_formats_and_pack_into_parity() {
+        let cases: &[(&str, &[PackArg], &[u8])] = &[
+            ("cC", &[PackArg::Int(-1), PackArg::Int(0xab)], b"\xff\xab"),
+            (
+                "sS",
+                &[PackArg::Int(-2), PackArg::Int(0x1234)],
+                b"\xfe\xff\x34\x12",
+            ),
+            (
+                "s<s>S<S>",
+                &[
+                    PackArg::Int(0x0102),
+                    PackArg::Int(0x0102),
+                    PackArg::Int(0xabcd),
+                    PackArg::Int(0xabcd),
+                ],
+                b"\x02\x01\x01\x02\xcd\xab\xab\xcd",
+            ),
+            (
+                "nv",
+                &[PackArg::Int(0x1234), PackArg::Int(0x1234)],
+                b"\x12\x34\x34\x12",
+            ),
+            (
+                "iIlL",
+                &[
+                    PackArg::Int(-1),
+                    PackArg::Int(0x1234_5678),
+                    PackArg::Int(0x0102_0304),
+                    PackArg::Int(0x89ab_cdef),
+                ],
+                b"\xff\xff\xff\xff\x78\x56\x34\x12\x04\x03\x02\x01\xef\xcd\xab\x89",
+            ),
+            (
+                "l<l>L<L>NV",
+                &[
+                    PackArg::Int(0x0102_0304),
+                    PackArg::Int(0x0102_0304),
+                    PackArg::Int(0x0506_0708),
+                    PackArg::Int(0x0506_0708),
+                    PackArg::Int(0x1122_3344),
+                    PackArg::Int(0x1122_3344),
+                ],
+                b"\x04\x03\x02\x01\x01\x02\x03\x04\x08\x07\x06\x05\x05\x06\x07\x08\x11\x22\x33\x44\x44\x33\x22\x11",
+            ),
+            (
+                "qQq<q>Q<Q>JP",
+                &[
+                    PackArg::Int(0x0102_0304_0506_0708),
+                    PackArg::Int(-1),
+                    PackArg::Int(0x0102_0304_0506_0708),
+                    PackArg::Int(0x0102_0304_0506_0708),
+                    PackArg::Int(0x1122_3344_5566_7788),
+                    PackArg::Int(0x1122_3344_5566_7788),
+                    PackArg::Int(0x0123_4567_89ab_cdef),
+                    PackArg::Int(0x0123_4567_89ab_cdef),
+                ],
+                b"\x08\x07\x06\x05\x04\x03\x02\x01\
+                  \xff\xff\xff\xff\xff\xff\xff\xff\
+                  \x08\x07\x06\x05\x04\x03\x02\x01\
+                  \x01\x02\x03\x04\x05\x06\x07\x08\
+                  \x88\x77\x66\x55\x44\x33\x22\x11\
+                  \x11\x22\x33\x44\x55\x66\x77\x88\
+                  \x01\x23\x45\x67\x89\xab\xcd\xef\
+                  \xef\xcd\xab\x89\x67\x45\x23\x01",
+            ),
+            // Mixed sequential codes: strings, hex (odd & even), padding, floats, ints
+            (
+                "nH3h3a4A4Z*x2N",
+                &[
+                    PackArg::Int(0x00ff),
+                    PackArg::Str(b"4a5".to_vec()),
+                    PackArg::Str(b"4a5".to_vec()),
+                    PackArg::Str(b"hi".to_vec()),
+                    PackArg::Str(b"ok".to_vec()),
+                    PackArg::Str(b"z".to_vec()),
+                    PackArg::Int(i64::from(0xdead_beef_u32)),
+                ],
+                b"\x00\xff\x4a\x50\xa4\x05hi\0\0ok  z\0\0\0\xde\xad\xbe\xef",
+            ),
+            // Short hex string emits warning and packs only available digits.
+            (
+                "H4C",
+                &[PackArg::Str(b"4a".to_vec()), PackArg::Int(0x7f)],
+                b"\x4a\x7f",
+            ),
+            // Seek codes (`X` and `@`)
+            (
+                "N2X4V@10C",
+                &[
+                    PackArg::Int(0x1122_3344),
+                    PackArg::Int(0x5566_7788),
+                    PackArg::Int(0x0102_0304),
+                    PackArg::Int(0x7f),
+                ],
+                b"\x11\x22\x33\x44\x04\x03\x02\x01\0\0\x7f",
+            ),
+        ];
+
+        for &(fmt, args, expected) in cases {
+            let mut n1 = Notices::new();
+            let got = pack(fmt.as_bytes(), args, &mut n1).unwrap();
+            assert_eq!(got, expected, "pack({fmt:?})");
+
+            let mut n2 = Notices::new();
+            let mut sink = Vec::new();
+            pack_into(fmt.as_bytes(), args, &mut n2, &mut sink).unwrap();
+            assert_eq!(sink, expected, "pack_into({fmt:?})");
+            assert_eq!(n1, n2, "notices({fmt:?})");
+        }
+
+        // > 16 format items (forces `CodeList` spill to heap).
+        let fmt = "CCCCCCCCCCCCCCCCCCCC";
+        let args: Vec<PackArg> = (0..20).map(PackArg::Int).collect();
+        let want: Vec<u8> = (0u8..20).collect();
+        let mut n1 = Notices::new();
+        assert_eq!(pack(fmt.as_bytes(), &args, &mut n1).unwrap(), want);
+        let mut n2 = Notices::new();
+        let mut sink = Vec::new();
+        pack_into(fmt.as_bytes(), &args, &mut n2, &mut sink).unwrap();
+        assert_eq!(sink, want);
     }
 }

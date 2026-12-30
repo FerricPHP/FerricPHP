@@ -732,35 +732,311 @@ pub fn str_ends_with(haystack: &[u8], needle: &[u8]) -> bool {
 
 /// `php_strcspn()`: length of the prefix of `s` made of bytes *not* in
 /// `chars`.
-fn strcspn_raw(s: &[u8], chars: &[u8]) -> usize {
+#[inline]
+pub(crate) fn strcspn_raw(s: &[u8], chars: &[u8]) -> usize {
     span(s, chars, false)
 }
 
-/// `php_strspn_strcspn_common()`: the length of the prefix of `s` whose
-/// bytes are all in `chars` (`must_match`, `strspn`) or all not in it
-/// (`strcspn`). One character is compared directly (a `strcspn` over 16
-/// bytes or more that does not stop at once searched with `memchr`); more
-/// are looked up in a table of the 256 byte values set from `chars` first,
-/// one byte each, as php-src does. Testing each byte with
-/// `chars.contains()` called `memchr` once per byte of `s`.
-#[inline]
-fn span(s: &[u8], chars: &[u8], must_match: bool) -> usize {
-    if let [c] = *chars {
-        if !must_match && s.len() >= 16 && s[0] != c {
-            return find_byte(s, c).unwrap_or(s.len());
+/// Evaluates an SSE2 1..=4-byte set comparison on 16 bytes `v`, returning the
+/// 16-bit stop mask (`MUST_MATCH = true` for `strspn`, `false` for `strcspn`).
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn sse2_small_mask<const N: usize, const MUST_MATCH: bool>(
+    v: core::arch::x86_64::__m128i,
+    v0: core::arch::x86_64::__m128i,
+    v1: core::arch::x86_64::__m128i,
+    v2: core::arch::x86_64::__m128i,
+    v3: core::arch::x86_64::__m128i,
+) -> u32 {
+    use core::arch::x86_64::{_mm_cmpeq_epi8, _mm_movemask_epi8, _mm_or_si128};
+    // SAFETY: SSE2 is guaranteed on baseline x86-64; these intrinsics operate
+    // purely on XMM registers.
+    unsafe {
+        let mut m = _mm_cmpeq_epi8(v, v0);
+        if N >= 2 {
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(v, v1));
         }
-        return s
-            .iter()
-            .position(|&b| (b == c) != must_match)
-            .unwrap_or(s.len());
+        if N >= 3 {
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(v, v2));
+        }
+        if N >= 4 {
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(v, v3));
+        }
+        let bits = _mm_movemask_epi8(m).cast_unsigned();
+        if MUST_MATCH {
+            bits ^ 0xffff
+        } else {
+            bits
+        }
     }
+}
+
+/// SSE2 16-byte/iter `strspn`/`strcspn` scanner for 1..=4 character masks on
+/// `s.len() >= 16` without zeroing a 256-byte table.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn span_sse2_small<const N: usize, const MUST_MATCH: bool>(s: &[u8], set: [u8; 4]) -> usize {
+    use core::arch::x86_64::{_mm_loadu_si128, _mm_set1_epi8};
+    let len = s.len();
+    debug_assert!(len >= 16);
+    let ptr = s.as_ptr();
+    let last = len - 16;
+
+    // SAFETY: SSE2 is guaranteed on baseline x86-64; `len >= 16` ensures every
+    // unaligned 16-byte load (`pos < last` and `last = len - 16`) lies within `s`.
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe {
+        let v0 = _mm_set1_epi8(set[0].cast_signed());
+        let v1 = _mm_set1_epi8(set[1].cast_signed());
+        let v2 = _mm_set1_epi8(set[2].cast_signed());
+        let v3 = _mm_set1_epi8(set[3].cast_signed());
+
+        let mut pos = 0usize;
+        while pos < last {
+            let v = _mm_loadu_si128(ptr.add(pos).cast());
+            let mask = sse2_small_mask::<N, MUST_MATCH>(v, v0, v1, v2, v3);
+            if mask != 0 {
+                return pos + mask.trailing_zeros() as usize;
+            }
+            pos += 16;
+        }
+        let v = _mm_loadu_si128(ptr.add(last).cast());
+        let mask = sse2_small_mask::<N, MUST_MATCH>(v, v0, v1, v2, v3) >> (pos - last);
+        if mask != 0 {
+            return pos + mask.trailing_zeros() as usize;
+        }
+        len
+    }
+}
+
+/// Builds exact 16-byte `(lo_lut, hi_lut)` nibble tables for SSSE3 `pshufb`
+/// membership testing whenever `chars` spans at most 8 distinct high nibbles
+/// (which covers 100% of all ASCII character sets of any size).
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn build_nibble_luts(chars: &[u8]) -> Option<([u8; 16], [u8; 16])> {
+    let mut lo_lut = [0u8; 16];
+    let mut hi_lut = [0u8; 16];
+    let mut shift = 0u32;
+    for &c in chars {
+        let hi = usize::from(c >> 4);
+        let mut bit = hi_lut[hi];
+        if bit == 0 {
+            if shift >= 8 {
+                return None;
+            }
+            bit = 1u8 << shift;
+            hi_lut[hi] = bit;
+            shift += 1;
+        }
+        lo_lut[usize::from(c & 0x0f)] |= bit;
+    }
+    Some((lo_lut, hi_lut))
+}
+
+/// SSSE3 `pshufb` 16-byte/iter `strspn`/`strcspn` scanner using exact nibble
+/// lookup tables (`lo_lut[b & 0x0f] & hi_lut[b >> 4] != 0` iff `b` is in set).
+///
+/// # Safety
+/// Caller must have verified SSSE3 support via `is_x86_feature_detected!("ssse3")`
+/// and `s.len() >= 16`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn span_ssse3<const MUST_MATCH: bool>(
+    s: &[u8],
+    lo_lut: &[u8; 16],
+    hi_lut: &[u8; 16],
+) -> usize {
+    use core::arch::x86_64::{
+        _mm_and_si128, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_set1_epi8,
+        _mm_setzero_si128, _mm_shuffle_epi8, _mm_srli_epi16,
+    };
+    let len = s.len();
+    debug_assert!(len >= 16);
+    let ptr = s.as_ptr();
+    let last = len - 16;
+
+    // SAFETY: caller verified SSSE3 support; `lo_lut` and `hi_lut` are 16 bytes
+    // each; `len >= 16` ensures every unaligned 16-byte load (`pos < last` and
+    // `last = len - 16`) lies strictly within `s`.
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe {
+        let lo_tbl = _mm_loadu_si128(lo_lut.as_ptr().cast());
+        let hi_tbl = _mm_loadu_si128(hi_lut.as_ptr().cast());
+        let nib_mask = _mm_set1_epi8(0x0f);
+        let zero = _mm_setzero_si128();
+
+        let mut pos = 0usize;
+        while pos < last {
+            let v = _mm_loadu_si128(ptr.add(pos).cast());
+            let lo = _mm_and_si128(v, nib_mask);
+            let hi = _mm_and_si128(_mm_srli_epi16(v, 4), nib_mask);
+            let hit = _mm_and_si128(_mm_shuffle_epi8(lo_tbl, lo), _mm_shuffle_epi8(hi_tbl, hi));
+            let not_in = _mm_movemask_epi8(_mm_cmpeq_epi8(hit, zero)).cast_unsigned();
+            let mask = if MUST_MATCH { not_in } else { not_in ^ 0xffff };
+            if mask != 0 {
+                return pos + mask.trailing_zeros() as usize;
+            }
+            pos += 16;
+        }
+        let v = _mm_loadu_si128(ptr.add(last).cast());
+        let lo = _mm_and_si128(v, nib_mask);
+        let hi = _mm_and_si128(_mm_srli_epi16(v, 4), nib_mask);
+        let hit = _mm_and_si128(_mm_shuffle_epi8(lo_tbl, lo), _mm_shuffle_epi8(hi_tbl, hi));
+        let not_in = _mm_movemask_epi8(_mm_cmpeq_epi8(hit, zero)).cast_unsigned();
+        let mask = (if MUST_MATCH { not_in } else { not_in ^ 0xffff }) >> (pos - last);
+        if mask != 0 {
+            return pos + mask.trailing_zeros() as usize;
+        }
+        len
+    }
+}
+
+/// 4x-unrolled 256-byte lookup table scanner for `strspn`/`strcspn` fallback.
+#[inline]
+fn span_table_unrolled(s: &[u8], chars: &[u8], must_match: bool) -> usize {
     let mut table = [false; 256];
     for &c in chars {
         table[usize::from(c)] = true;
     }
-    s.iter()
-        .position(|&b| table[usize::from(b)] != must_match)
-        .unwrap_or(s.len())
+    let len = s.len();
+    let mut i = 0;
+    while i + 4 <= len {
+        if table[usize::from(s[i])] != must_match {
+            return i;
+        }
+        if table[usize::from(s[i + 1])] != must_match {
+            return i + 1;
+        }
+        if table[usize::from(s[i + 2])] != must_match {
+            return i + 2;
+        }
+        if table[usize::from(s[i + 3])] != must_match {
+            return i + 3;
+        }
+        i += 4;
+    }
+    while i < len {
+        if table[usize::from(s[i])] != must_match {
+            return i;
+        }
+        i += 1;
+    }
+    len
+}
+
+/// `php_strspn_strcspn_common()`: the length of the prefix of `s` whose
+/// bytes are all in `chars` (`must_match`, `strspn`) or all not in it
+/// (`strcspn`).
+///
+/// - 1..=4 mask bytes skip zeroing a 256-byte table and scan 16 bytes/iter via
+///   SSE2 on x86-64 (`strcspn` on 1 byte uses glibc `memchr`).
+/// - 5+ mask bytes on `s.len() >= 16` use runtime-detected SSSE3 `pshufb`
+///   nibble-bitsets (exact for all ASCII sets and any set with `<= 8` distinct
+///   high nibbles), falling back to a 32-byte bitset on short inputs (`< 16`)
+///   or a 4x-unrolled 256-byte lookup table otherwise.
+#[inline]
+fn span(s: &[u8], chars: &[u8], must_match: bool) -> usize {
+    if s.is_empty() {
+        return 0;
+    }
+    match *chars {
+        [] => {
+            if must_match {
+                0
+            } else {
+                s.len()
+            }
+        }
+        [c] => {
+            if !must_match {
+                if s[0] == c {
+                    return 0;
+                }
+                if s.len() >= 16 {
+                    return find_byte(s, c).unwrap_or(s.len());
+                }
+                return s.iter().position(|&b| b == c).unwrap_or(s.len());
+            }
+            if s[0] != c {
+                return 0;
+            }
+            #[cfg(target_arch = "x86_64")]
+            if s.len() >= 16 {
+                return span_sse2_small::<1, true>(s, [c, c, c, c]);
+            }
+            s.iter().position(|&b| b != c).unwrap_or(s.len())
+        }
+        [c0, c1] => {
+            #[cfg(target_arch = "x86_64")]
+            if s.len() >= 16 {
+                return if must_match {
+                    span_sse2_small::<2, true>(s, [c0, c1, c0, c0])
+                } else {
+                    span_sse2_small::<2, false>(s, [c0, c1, c0, c0])
+                };
+            }
+            s.iter()
+                .position(|&byte| (byte == c0 || byte == c1) != must_match)
+                .unwrap_or(s.len())
+        }
+        [c0, c1, c2] => {
+            #[cfg(target_arch = "x86_64")]
+            if s.len() >= 16 {
+                return if must_match {
+                    span_sse2_small::<3, true>(s, [c0, c1, c2, c0])
+                } else {
+                    span_sse2_small::<3, false>(s, [c0, c1, c2, c0])
+                };
+            }
+            s.iter()
+                .position(|&byte| (byte == c0 || byte == c1 || byte == c2) != must_match)
+                .unwrap_or(s.len())
+        }
+        [c0, c1, c2, c3] => {
+            #[cfg(target_arch = "x86_64")]
+            if s.len() >= 16 {
+                return if must_match {
+                    span_sse2_small::<4, true>(s, [c0, c1, c2, c3])
+                } else {
+                    span_sse2_small::<4, false>(s, [c0, c1, c2, c3])
+                };
+            }
+            s.iter()
+                .position(|&byte| {
+                    (byte == c0 || byte == c1 || byte == c2 || byte == c3) != must_match
+                })
+                .unwrap_or(s.len())
+        }
+        _ => {
+            if s.len() < 16 {
+                let mut bits = [0u64; 4];
+                for &c in chars {
+                    bits[usize::from(c >> 6)] |= 1u64 << (c & 63);
+                }
+                return s
+                    .iter()
+                    .position(|&b| ((bits[usize::from(b >> 6)] >> (b & 63)) & 1 != 0) != must_match)
+                    .unwrap_or(s.len());
+            }
+            #[cfg(target_arch = "x86_64")]
+            if std::arch::is_x86_feature_detected!("ssse3") {
+                if let Some((lo_lut, hi_lut)) = build_nibble_luts(chars) {
+                    // SAFETY: `is_x86_feature_detected!("ssse3")` confirmed SSSE3
+                    // support and `s.len() >= 16` was checked right above.
+                    return unsafe {
+                        if must_match {
+                            span_ssse3::<true>(s, &lo_lut, &hi_lut)
+                        } else {
+                            span_ssse3::<false>(s, &lo_lut, &hi_lut)
+                        }
+                    };
+                }
+            }
+            span_table_unrolled(s, chars, must_match)
+        }
+    }
 }
 
 /// Backs `strpbrk(string $string, string $characters): string|false`.
@@ -1369,5 +1645,112 @@ mod tests {
         assert!(strpos(b"abc", b"a", 4).is_err());
         assert_eq!(strspn(b"42 is the answer", b"1234567890", 0, None), 2);
         assert_eq!(strcspn(b"abcd", b"cd", -3, Some(-1)), 1);
+    }
+
+    /// SSE2/SSSE3/bitset/unrolled `strspn` and `strcspn` must match a naive
+    /// reference across all lengths `0..=128` and mask sizes `0..=32` (including
+    /// ASCII, NUL, high bytes with `<= 8` and `> 8` distinct high nibbles, and
+    /// duplicates).
+    #[test]
+    fn sse2_ssse3_strspn_strcspn_match_naive_across_lengths_and_masks() {
+        fn naive_span(s: &[u8], chars: &[u8], must_match: bool) -> usize {
+            s.iter()
+                .position(|b| chars.contains(b) != must_match)
+                .unwrap_or(s.len())
+        }
+
+        let masks: &[&[u8]] = &[
+            b"",
+            b"/",
+            b"\0",
+            b"\xff",
+            b"\r\n",
+            b"/?#",
+            b" \t\r\n",
+            b"aeiou",
+            b"0123456789",
+            b"0123456789abcdefABCDEF",
+            b"abcdefghijklmnopqrstuvwxyz012345",
+            // Duplicates & NUL
+            b"aa\0bb\0",
+            // High bytes spanning <= 8 distinct high nibbles (SSSE3 path)
+            b"\x00\x01\x7f\x80\x81\xc2\xc3\xfe\xff",
+            // High bytes spanning > 8 distinct high nibbles (unrolled table fallback)
+            b"\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff",
+        ];
+
+        for &mask in masks {
+            // Find one byte definitely not in `mask`.
+            let out_byte = (0u8..=255).find(|b| !mask.contains(b)).unwrap_or(b'Z');
+
+            for len in 0..=128 {
+                // All non-matching bytes (exercises full-length strcspn / 0-length strspn).
+                let all_out = vec![out_byte; len];
+                assert_eq!(
+                    span(&all_out, mask, false),
+                    naive_span(&all_out, mask, false),
+                    "all_out strcspn len={len} mask={mask:?}"
+                );
+                assert_eq!(
+                    span(&all_out, mask, true),
+                    naive_span(&all_out, mask, true),
+                    "all_out strspn len={len} mask={mask:?}"
+                );
+                assert_eq!(
+                    span_table_unrolled(&all_out, mask, false),
+                    naive_span(&all_out, mask, false),
+                    "unrolled all_out strcspn len={len}"
+                );
+
+                if !mask.is_empty() {
+                    // All matching bytes (exercises full-length strspn / 0-length strcspn).
+                    let all_in: Vec<u8> = (0..len).map(|i| mask[i % mask.len()]).collect();
+                    assert_eq!(
+                        span(&all_in, mask, true),
+                        naive_span(&all_in, mask, true),
+                        "all_in strspn len={len} mask={mask:?}"
+                    );
+                    assert_eq!(
+                        span(&all_in, mask, false),
+                        naive_span(&all_in, mask, false),
+                        "all_in strcspn len={len} mask={mask:?}"
+                    );
+
+                    // Single stop byte at every key boundary around 16-byte SIMD lanes.
+                    for at in [
+                        0usize,
+                        1,
+                        7,
+                        8,
+                        15,
+                        16,
+                        17,
+                        31,
+                        32,
+                        len / 2,
+                        len.saturating_sub(1),
+                    ] {
+                        if at >= len {
+                            continue;
+                        }
+                        let mut buf_c = vec![out_byte; len];
+                        buf_c[at] = mask[at % mask.len()];
+                        assert_eq!(
+                            span(&buf_c, mask, false),
+                            naive_span(&buf_c, mask, false),
+                            "strcspn len={len} at={at} mask={mask:?}"
+                        );
+
+                        let mut buf_s: Vec<u8> = (0..len).map(|i| mask[i % mask.len()]).collect();
+                        buf_s[at] = out_byte;
+                        assert_eq!(
+                            span(&buf_s, mask, true),
+                            naive_span(&buf_s, mask, true),
+                            "strspn len={len} at={at} mask={mask:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

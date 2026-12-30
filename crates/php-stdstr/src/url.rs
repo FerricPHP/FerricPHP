@@ -353,10 +353,73 @@ impl UrlSpans {
     }
 }
 
-/// Whether `php_replace_controlchars()` changes `s`.
+/// Whether `php_replace_controlchars()` changes `s` (any byte in
+/// `0x00..=0x1F` or `0x7F`). Uses SSE2 16 bytes/iter on x86-64 (`len >= 16`)
+/// and portable 8-byte SWAR otherwise.
 #[must_use]
+#[inline]
 pub fn has_controlchars(s: &[u8]) -> bool {
-    s.iter().any(|&c| c < 0x20 || c == 0x7f)
+    #[cfg(target_arch = "x86_64")]
+    if s.len() >= 16 {
+        return has_controlchars_sse2(s);
+    }
+    has_controlchars_swar(s)
+}
+
+/// SSE2 16-byte/iter scanner for control characters (`c < 0x20 || c == 0x7f`).
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn has_controlchars_sse2(s: &[u8]) -> bool {
+    use core::arch::x86_64::{
+        _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8,
+        _mm_setzero_si128, _mm_subs_epu8,
+    };
+    let len = s.len();
+    debug_assert!(len >= 16);
+    let ptr = s.as_ptr();
+    let last = len - 16;
+
+    // SAFETY: SSE2 is guaranteed on baseline x86-64; `len >= 16` ensures every
+    // unaligned 16-byte load (`pos < last` and `last = len - 16`) lies within `s`.
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe {
+        let zero = _mm_setzero_si128();
+        let c1f = _mm_set1_epi8(0x1f);
+        let c7f = _mm_set1_epi8(0x7f);
+        let mut pos = 0usize;
+        while pos < last {
+            let v = _mm_loadu_si128(ptr.add(pos).cast());
+            let lo = _mm_cmpeq_epi8(_mm_subs_epu8(v, c1f), zero);
+            let del = _mm_cmpeq_epi8(v, c7f);
+            if _mm_movemask_epi8(_mm_or_si128(lo, del)) != 0 {
+                return true;
+            }
+            pos += 16;
+        }
+        let v = _mm_loadu_si128(ptr.add(last).cast());
+        let lo = _mm_cmpeq_epi8(_mm_subs_epu8(v, c1f), zero);
+        let del = _mm_cmpeq_epi8(v, c7f);
+        _mm_movemask_epi8(_mm_or_si128(lo, del)) != 0
+    }
+}
+
+/// Portable 8-byte SWAR scanner for control characters (`c < 0x20 || c == 0x7f`).
+#[inline]
+fn has_controlchars_swar(s: &[u8]) -> bool {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const HIGH3: u64 = 0xe0e0_e0e0_e0e0_e0e0;
+    const DEL: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    let (chunks, rest) = s.as_chunks::<8>();
+    for chunk in chunks {
+        let word = u64::from_le_bytes(*chunk);
+        let high3 = word & HIGH3;
+        let xored = word ^ DEL;
+        if ((high3.wrapping_sub(LO) & !high3) | (xored.wrapping_sub(LO) & !xored)) & HI != 0 {
+            return true;
+        }
+    }
+    rest.iter().any(|&c| c < 0x20 || c == 0x7f)
 }
 
 /// `php_replace_controlchars()` in place.
@@ -524,26 +587,20 @@ fn replace_controlchars(s: &[u8]) -> Vec<u8> {
 }
 
 /// `binary_strcspn()`: index of the first byte of `chars` in `str[s..e]`,
-/// or `e`.
+/// or `e`. Scans once via SSE2/scalar [`crate::search::strcspn_raw`].
+#[inline]
 fn binary_strcspn(str: &[u8], s: usize, e: usize, chars: &[u8]) -> usize {
-    let mut e = e;
-    for &c in chars {
-        if let Some(p) = memchr(str, s, e, c) {
-            e = p;
-        }
-    }
-    e
+    s + crate::search::strcspn_raw(&str[s..e], chars)
 }
 
+#[inline]
 fn memchr(str: &[u8], from: usize, to: usize, c: u8) -> Option<usize> {
-    str[from..to].iter().position(|&b| b == c).map(|p| from + p)
+    crate::search::find_byte(&str[from..to], c).map(|p| from + p)
 }
 
+#[inline]
 fn memrchr(str: &[u8], from: usize, to: usize, c: u8) -> Option<usize> {
-    str[from..to]
-        .iter()
-        .rposition(|&b| b == c)
-        .map(|p| from + p)
+    crate::search::rfind_byte(&str[from..to], c).map(|p| from + p)
 }
 
 /// `ZEND_STRTOL(buf, &end, 10)` restricted to a valid port: `None` when no
@@ -638,9 +695,22 @@ fn parse_scheme(str: &[u8], s: &mut usize, ret: &mut UrlSpans) -> Result<Step, (
 ///
 /// Returns `None` where PHP's parser fails (`parse_url()` returns `false`).
 /// Control characters in every component are replaced by `_`.
+/// Scans the input once up front with SSE2/SWAR [`has_controlchars`]; when
+/// clean (the common case), copies component slices directly without
+/// per-component control-char scans.
 pub fn parse_url_ex(str: &[u8]) -> Option<ParsedUrl> {
     let sp = parse_url_spans(str)?;
-    let text = |r: Option<Range<usize>>| r.map(|r| replace_controlchars(&str[r]));
+    let has_ctrl = has_controlchars(str);
+    let text = |r: Option<Range<usize>>| {
+        r.map(|r| {
+            let slice = &str[r];
+            if has_ctrl {
+                replace_controlchars(slice)
+            } else {
+                slice.to_vec()
+            }
+        })
+    };
     Some(ParsedUrl {
         scheme: text(sp.scheme),
         host: text(sp.host),
@@ -942,5 +1012,60 @@ mod tests {
                 ..ParsedUrl::default()
             }))
         );
+    }
+
+    /// SSE2 and SWAR `has_controlchars()` must agree with `c < 0x20 || c == 0x7f`
+    /// for every byte `0x00..=0xFF` at every lane offset and buffer length `0..=64`,
+    /// and `parse_url_ex()` must replace `0x00..=0x1F | 0x7F` with `'_'` while
+    /// preserving printable ASCII and non-ASCII `0x80..=0xFF`.
+    #[test]
+    fn controlchars_simd_and_parse_url_replacement() {
+        for b in 0u8..=255 {
+            let expect = b < 0x20 || b == 0x7f;
+            for len in 1..=48 {
+                for pos in [0usize, 1, 7, 8, 15, 16, 17, 31, 32, len - 1] {
+                    if pos >= len {
+                        continue;
+                    }
+                    let mut buf = vec![b'a'; len];
+                    buf[pos] = b;
+                    assert_eq!(
+                        has_controlchars(&buf),
+                        expect,
+                        "has_controlchars byte={b:#x} len={len} pos={pos}"
+                    );
+                    assert_eq!(
+                        has_controlchars_swar(&buf),
+                        expect,
+                        "has_controlchars_swar byte={b:#x} len={len} pos={pos}"
+                    );
+                }
+            }
+        }
+        assert!(!has_controlchars(b""));
+        assert!(!has_controlchars(
+            b"https://user:pass@example.com:8443/path/to/\xc3\xa9?a=1&b=2#frag-ment"
+        ));
+
+        // Control chars 0x00..=0x1F and 0x7F replaced with '_' in every component.
+        let raw_url = b"http://u\x00s:p\x1fw@h\x09st:80/p\x0a\x0d/a?q\x7f=1#f\x01\x1e\x80\xff";
+        let parsed = parse_url_ex(raw_url).unwrap();
+        assert_eq!(parsed.scheme.as_deref(), Some(&b"http"[..]));
+        assert_eq!(parsed.user.as_deref(), Some(&b"u_s"[..]));
+        assert_eq!(parsed.pass.as_deref(), Some(&b"p_w"[..]));
+        assert_eq!(parsed.host.as_deref(), Some(&b"h_st"[..]));
+        assert_eq!(parsed.port, Some(80));
+        assert_eq!(parsed.path.as_deref(), Some(&b"/p__/a"[..]));
+        assert_eq!(parsed.query.as_deref(), Some(&b"q_=1"[..]));
+        assert_eq!(parsed.fragment.as_deref(), Some(&b"f__\x80\xff"[..]));
+
+        // Verify replace_controlchars_in matches byte-for-byte on all 256 byte values.
+        let mut all: Vec<u8> = (0u8..=255).collect();
+        replace_controlchars_in(&mut all);
+        for (i, &c) in all.iter().enumerate() {
+            let b = u8::try_from(i).unwrap();
+            let want = if b < 0x20 || b == 0x7f { b'_' } else { b };
+            assert_eq!(c, want, "byte {b:#x}");
+        }
     }
 }

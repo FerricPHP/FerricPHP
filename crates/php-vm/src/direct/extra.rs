@@ -566,18 +566,46 @@ pub(crate) fn str_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     replace_values(args, false)
 }
 
-/// Mutable-slot [`replace_values`] that mutates a uniquely held `rc == 1`
-/// subject in place on same-length replacements and returns it directly when
-/// nothing matches.
+/// Whether `b` is valid UTF-8 (fast ASCII short-circuit).
+#[inline]
+fn is_valid_utf8_bytes(b: &[u8]) -> bool {
+    b.is_ascii() || std::str::from_utf8(b).is_ok()
+}
+
+/// Mutable-slot [`replace_values`] for `str_replace()` and `str_ireplace()`.
+///
+/// # Observability invariants
+/// - Declines (`None`) before modifying or stealing any argument slot on
+///   invalid arity, non-string subject, non-string needle/replacement elements,
+///   or `string` `$search` with `array` `$replace` (which throws `TypeError`
+///   even on an empty subject).
+/// - Unchanged subjects return the input itself (stealing `rc == 1` or cloning
+///   `rc >= 2`, matching C's `zend_string_copy`).
+/// - Unique (`rc == 1`) subjects with `rb.len() <= sb.len()` mutate in place
+///   via `make_mut()` + `shrink_in_place()` (zero heap allocation, `rc` stays
+///   1, invisible to `debug_zval_dump()`). Whole-string matches with `!ci`
+///   return `ZStr::empty()` / `ZStr::from_byte()` for 0/1-byte replacements
+///   (matching C's `zend_string_init_fast`); shrinking to 0 bytes from partial
+///   matches or `ci` returns a non-interned empty `ZStr::new(&[])` (matching
+///   C's `zend_string_alloc(0, 0)`).
+/// - Array `$search` steals `args[2]` only when either there is at most one
+///   needle or every replacement satisfies `rlen <= ns.len()` (in which case
+///   every sequential pass on `rc == 1` or `<= 7` bytes runs in place/on stack
+///   and cannot fail `memory_limit`, so a bailout can never leave a mutated
+///   slot behind).
+/// - Cached hash and `F_LOWER` are invalidated by `make_mut()` /
+///   `shrink_in_place()`; `F_VALID_UTF8` is preserved only when the subject
+///   was `F_VALID_UTF8`, `sb` is non-empty valid UTF-8 (boundary-safe under
+///   both exact and ASCII case-folded matching), and `rb` is valid UTF-8.
 pub(crate) fn replace_values_mut(args: &mut [Value], ci: bool) -> Option<Value> {
     if args.len() != 3 || !args[2].is_string() {
         return None;
     }
-    if args[2].as_str()?.is_empty() {
-        return Some(Value::Str(ZStr::empty()));
-    }
     match (args[0].kind(), args[1].kind()) {
         (Kind::Str(_), Kind::Str(_)) => {
+            if args[2].as_str()?.is_empty() {
+                return Some(Value::Str(ZStr::empty()));
+            }
             if args[0].as_str()?.is_empty() {
                 return Some(Value::Str(steal_unique_str(&mut args[2]).unwrap_or_else(
                     || args[2].as_str().map_or_else(ZStr::empty, ZStr::clone),
@@ -599,12 +627,17 @@ pub(crate) fn replace_values_mut(args: &mut [Value], ci: bool) -> Option<Value> 
             replace_one(args[2].as_str()?, sb, rb, ci).map(Value::Str)
         }
         (Kind::Array(_), Kind::Str(_) | Kind::Array(_)) => {
+            if args[2].as_str()?.is_empty() {
+                return Some(Value::Str(ZStr::empty()));
+            }
             // Validate all needle/replacement elements are strings before
             // mutating/stealing `args[2]`, so declining leaves `args` intact.
-            // Only steal `args[2]` when no pass can fail `memory_limit`
-            // (non-growing case-sensitive replacements or single needle).
+            // Steal `args[2]` when there is at most one needle or every
+            // non-empty needle satisfies `rlen <= ns.len()` (infallible
+            // in-place / stack passes for `rc == 1` and `<= 7`-byte results).
             let needles = args[0].as_array()?;
-            let mut can_steal = !ci || needles.len() <= 1;
+            let n_count = needles.len();
+            let mut all_non_growing = true;
             let mut repl_check = args[1].as_array().map(|a| a.iter());
             let single_len = args[1].as_str().map(ZStr::len);
             for (_, n) in needles {
@@ -618,10 +651,11 @@ pub(crate) fn replace_values_mut(args: &mut [Value], ci: bool) -> Option<Value> 
                     },
                     None => single_len.unwrap_or(0),
                 };
-                if rlen > ns.len() && needles.len() > 1 {
-                    can_steal = false;
+                if !ns.is_empty() && rlen > ns.len() {
+                    all_non_growing = false;
                 }
             }
+            let can_steal = n_count <= 1 || all_non_growing;
             let mut cur = if can_steal {
                 steal_unique_str(&mut args[2])
                     .unwrap_or_else(|| args[2].as_str().map_or_else(ZStr::empty, ZStr::clone))
@@ -644,7 +678,12 @@ pub(crate) fn replace_values_mut(args: &mut [Value], ci: bool) -> Option<Value> 
                     continue;
                 }
                 match replace_one_owned(cur, needle.as_bytes(), rep, ci) {
-                    Ok(next) => cur = next,
+                    Ok(next) => {
+                        cur = next;
+                        if cur.is_empty() {
+                            break;
+                        }
+                    }
                     Err(orig) => {
                         if args[2].is_null() {
                             args[2] = Value::Str(orig);
@@ -660,9 +699,13 @@ pub(crate) fn replace_values_mut(args: &mut [Value], ci: bool) -> Option<Value> 
 }
 
 /// [`replace_one`] taking an owned `subject`: mutates in place when `subject`
-/// is uniquely held (`is_unique_counted()`) and `sb.len() == rb.len()`, and
-/// returns `subject` untouched when `sb` does not occur. Returns `Err(subject)`
-/// if the result would exceed `memory_limit`.
+/// is uniquely held (`is_unique_counted()`) and `rb.len() <= sb.len()`
+/// (same-length overwrite or shrinking compaction via `make_mut()` +
+/// `shrink_in_place()`), uses a stack `[u8; 7]` buffer for inline short
+/// strings with `rb.len() <= sb.len()`, and returns `subject` untouched when
+/// `sb` does not occur. Returns `Err(subject)` if a growing/shared result
+/// would exceed `memory_limit`.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn replace_one_owned(
     mut subject: ZStr,
     sb: &[u8],
@@ -678,40 +721,201 @@ pub(crate) fn replace_one_owned(
     let Some(first) = first else {
         return Ok(subject);
     };
-    if sb.len() == rb.len() && subject.is_unique_counted() {
+    let slen = sb.len();
+    let rlen = rb.len();
+    let orig_len = hay.len();
+    let preserve_utf8 = subject.is_valid_utf8()
+        && !sb.is_empty()
+        && is_valid_utf8_bytes(sb)
+        && is_valid_utf8_bytes(rb);
+
+    if rlen == slen && subject.is_unique_counted() {
         if let (&[from], &[to], false) = (sb, rb, ci) {
             let dst = subject.make_mut();
-            for c in &mut dst[first..] {
-                if *c == from {
-                    *c = to;
+            for byte in &mut dst[first..] {
+                if *byte == from {
+                    *byte = to;
                 }
             }
-            return Ok(subject);
-        }
-        if !ci {
+        } else if !ci {
             let mut pos = first;
             let dst = subject.make_mut();
-            while pos + sb.len() <= dst.len() {
+            while pos + slen <= dst.len() {
                 let Some(rel) = search::memnstr(&dst[pos..], sb) else {
                     break;
                 };
                 let hit = pos + rel;
-                dst[hit..hit + rb.len()].copy_from_slice(rb);
-                pos = hit + sb.len();
+                dst[hit..hit + rlen].copy_from_slice(rb);
+                pos = hit + slen;
+            }
+        } else {
+            let dst = subject.make_mut();
+            dst[first..first + rlen].copy_from_slice(rb);
+            let mut pos = first + slen;
+            while pos + slen <= dst.len() {
+                let Some(rel) = search::memnistr(&dst[pos..], sb) else {
+                    break;
+                };
+                let hit = pos + rel;
+                dst[hit..hit + rlen].copy_from_slice(rb);
+                pos = hit + slen;
+            }
+        }
+        if preserve_utf8 && !subject.is_valid_utf8() {
+            subject.mark_valid_utf8();
+        }
+        return Ok(subject);
+    }
+
+    if rlen < slen && subject.is_unique_counted() {
+        if slen == orig_len {
+            if !ci {
+                return Ok(match *rb {
+                    [] => ZStr::empty(),
+                    [b] => ZStr::from_byte(b),
+                    _ => {
+                        let dst = subject.make_mut();
+                        dst[..rlen].copy_from_slice(rb);
+                        subject.shrink_in_place(rlen);
+                        if preserve_utf8 && !subject.is_valid_utf8() {
+                            subject.mark_valid_utf8();
+                        }
+                        subject
+                    }
+                });
+            }
+            if rlen == 0 {
+                return Ok(ZStr::new(&[]));
+            }
+            let dst = subject.make_mut();
+            dst[..rlen].copy_from_slice(rb);
+            subject.shrink_in_place(rlen);
+            if preserve_utf8 && !subject.is_valid_utf8() {
+                subject.mark_valid_utf8();
             }
             return Ok(subject);
         }
-        if !fits(zstr_size(hay.len())) {
-            return Err(subject);
-        }
-        let lowered = hay[first..].to_ascii_lowercase();
-        let folded = sb.to_ascii_lowercase();
         let dst = subject.make_mut();
-        search::for_each_match(&lowered, &folded, |r| {
-            dst[first + r..first + r + rb.len()].copy_from_slice(rb);
-        });
+        let new_len = if let (&[from], &[], false) = (sb, rb, ci) {
+            let mut write = first;
+            let mut read = first + 1;
+            if orig_len - first <= 64 {
+                while read < orig_len {
+                    let byte = dst[read];
+                    if byte != from {
+                        dst[write] = byte;
+                        write += 1;
+                    }
+                    read += 1;
+                }
+            } else {
+                while read < orig_len {
+                    match search::find_byte(&dst[read..], from) {
+                        Some(rel) => {
+                            if rel > 0 {
+                                dst.copy_within(read..read + rel, write);
+                                write += rel;
+                            }
+                            read += rel + 1;
+                        }
+                        None => {
+                            dst.copy_within(read..orig_len, write);
+                            write += orig_len - read;
+                            break;
+                        }
+                    }
+                }
+            }
+            write
+        } else {
+            if rlen > 0 {
+                dst[first..first + rlen].copy_from_slice(rb);
+            }
+            let mut write = first + rlen;
+            let mut read = first + slen;
+            while read + slen <= orig_len {
+                let found = if ci {
+                    search::memnistr(&dst[read..], sb)
+                } else {
+                    search::memnstr(&dst[read..], sb)
+                };
+                let Some(rel) = found else {
+                    break;
+                };
+                if rel > 0 {
+                    dst.copy_within(read..read + rel, write);
+                    write += rel;
+                }
+                if rlen > 0 {
+                    dst[write..write + rlen].copy_from_slice(rb);
+                    write += rlen;
+                }
+                read += rel + slen;
+            }
+            if read < orig_len {
+                dst.copy_within(read..orig_len, write);
+                write += orig_len - read;
+            }
+            write
+        };
+        if new_len == 0 {
+            return Ok(ZStr::new(&[]));
+        }
+        subject.shrink_in_place(new_len);
+        if preserve_utf8 && !subject.is_valid_utf8() {
+            subject.mark_valid_utf8();
+        }
         return Ok(subject);
     }
+
+    if rlen <= slen && orig_len <= 7 {
+        if slen == orig_len && !ci {
+            if rlen == 0 {
+                return Ok(ZStr::empty());
+            }
+            if rlen == 1 {
+                return Ok(ZStr::from_byte(rb[0]));
+            }
+        }
+        let hay = subject.as_bytes();
+        let mut buf = [0u8; 7];
+        buf[..first].copy_from_slice(&hay[..first]);
+        if rlen > 0 {
+            buf[first..first + rlen].copy_from_slice(rb);
+        }
+        let mut write = first + rlen;
+        let mut read = first + slen;
+        while read + slen <= orig_len {
+            let found = if ci {
+                search::memnistr(&hay[read..], sb)
+            } else {
+                search::memnstr(&hay[read..], sb)
+            };
+            let Some(rel) = found else {
+                break;
+            };
+            if rel > 0 {
+                buf[write..write + rel].copy_from_slice(&hay[read..read + rel]);
+                write += rel;
+            }
+            if rlen > 0 {
+                buf[write..write + rlen].copy_from_slice(rb);
+                write += rlen;
+            }
+            read += rel + slen;
+        }
+        if read < orig_len {
+            let tail = orig_len - read;
+            buf[write..write + tail].copy_from_slice(&hay[read..orig_len]);
+            write += tail;
+        }
+        let out = ZStr::new(&buf[..write]);
+        if preserve_utf8 && !out.is_valid_utf8() {
+            out.mark_valid_utf8();
+        }
+        return Ok(out);
+    }
+
     match replace_one(&subject, sb, rb, ci) {
         Some(res) => Ok(res),
         None => Err(subject),
@@ -1038,5 +1242,64 @@ mod tests {
         // A string search with an array replace throws: the handler's.
         assert!(replaced(&s("o"), &list(&["0"]), "hello").is_none());
         assert!(replaced(&list(&["o"]), &Value::Int(1), "hello").is_none());
+    }
+
+    #[test]
+    fn shrinking_rc1_replace_preserves_hash_and_utf8_invariants() {
+        // Unique rc==1 heap string shrunk in place: cached hash must be
+        // invalidated and UTF-8 flag preserved only for UTF-8-safe needle/rep.
+        let z = ZStr::new(b"hello\r\nworld\r\nfoo\r\nbar");
+        z.mark_valid_utf8();
+        let old_hash = z.hash_value();
+        let out = replace_one_owned(z, b"\r", b"", false).unwrap();
+        assert_eq!(out.as_bytes(), b"hello\nworld\nfoo\nbar");
+        assert!(out.is_valid_utf8());
+        assert_ne!(out.hash_value(), old_hash);
+        assert_eq!(
+            out.hash_value(),
+            ZStr::new(b"hello\nworld\nfoo\nbar").hash_value()
+        );
+
+        // Long (>64B) single-byte deletion exercises the `find_byte` path.
+        let long = b"abcdefgh-".repeat(16);
+        let z_long = ZStr::new(&long);
+        z_long.mark_valid_utf8();
+        let out_long = replace_one_owned(z_long, b"-", b"", false).unwrap();
+        assert_eq!(out_long.as_bytes(), b"abcdefgh".repeat(16).as_slice());
+        assert!(out_long.is_valid_utf8());
+
+        // Multi-byte shrinking & case-insensitive shrinking.
+        let z_ci = ZStr::new(b"Hello <BR> World <br> End");
+        z_ci.mark_valid_utf8();
+        let out_ci = replace_one_owned(z_ci, b"<br>", b"\n", true).unwrap();
+        assert_eq!(out_ci.as_bytes(), b"Hello \n World \n End");
+        assert!(out_ci.is_valid_utf8());
+
+        // Non-UTF-8 needle splits a multi-byte char: MUST clear `F_VALID_UTF8`.
+        let z_utf = ZStr::new("caf\u{e9}_0123456789".as_bytes());
+        z_utf.mark_valid_utf8();
+        let out_bad = replace_one_owned(z_utf, b"\xa9", b"", false).unwrap();
+        assert_eq!(out_bad.as_bytes(), b"caf\xc3_0123456789");
+        assert!(!out_bad.is_valid_utf8());
+
+        // Non-UTF-8 replacement: MUST clear `F_VALID_UTF8`.
+        let z_utf2 = ZStr::new(b"hello_world_0123456789");
+        z_utf2.mark_valid_utf8();
+        let out_bad2 = replace_one_owned(z_utf2, b"world", b"\xff", false).unwrap();
+        assert_eq!(out_bad2.as_bytes(), b"hello_\xff_0123456789");
+        assert!(!out_bad2.is_valid_utf8());
+
+        // Sequential array needles on rc==1 unique subject.
+        let mut args = [
+            list(&["\r", "-", "<br>"]),
+            s(""),
+            Value::Str(ZStr::new(b"a\r-b<br>c\r-d<br>e")),
+        ];
+        let res = replace_values_mut(&mut args, true).unwrap();
+        assert_eq!(res.as_str().unwrap().as_bytes(), b"abcde");
+
+        // String search + array replace on empty subject must decline for TypeError.
+        let mut bad_args = [s("a"), list(&["b"]), Value::Str(ZStr::empty())];
+        assert!(replace_values_mut(&mut bad_args, false).is_none());
     }
 }

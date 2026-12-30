@@ -1025,19 +1025,42 @@ const PARSE_URL_MAX: usize = 2048;
 
 thread_local! {
     /// The keys of `parse_url()`'s array, in the order the components are
-    /// added, hashed once.
-    static URL_KEYS: [ZStr; 8] = [
-        "scheme", "host", "port", "user", "pass", "path", "query", "fragment",
-    ]
-    .map(ZStr::from);
+    /// added, permanently interned (outside request memory accounting) so all
+    /// 8 keys — including 8-byte `"fragment"` — are uncounted (`STATIC_KEYS`)
+    /// and pre-hashed once.
+    static URL_KEYS: [ZStr; 8] = php_memlimit::persistent(|| {
+        [
+            "scheme", "host", "port", "user", "pass", "path", "query", "fragment",
+        ]
+        .map(ZStr::intern_permanent)
+    });
 }
 
-/// The array `parse_url()` returns: the present components in order,
-/// each copied once out of the URL.
+/// The array `parse_url()` returns: pre-allocates a mixed `HashTable` of the
+/// exact component count (avoiding `packed_to_hash()`), scans the URL once up
+/// front with SSE2/SWAR `url::has_controlchars()` (skipping all 7
+/// per-component control-char scans on clean URLs), and inserts permanent
+/// `URL_KEYS` so `STATIC_KEYS` stays set.
+///
+/// # Observability invariants
+/// - Preserves exact component key order (`scheme`, `host`, `port`, `user`,
+///   `pass`, `path`, `query`, `fragment`) and control-char replacement
+///   (`0x00..=0x1F | 0x7F -> '_'`).
+/// - Initializing `URL_KEYS` runs under `php_memlimit::persistent` so
+///   `memory_get_usage()` is unaffected.
 fn url_array(u: &ZStr, p: &url::UrlSpans) -> Value {
-    let mut t = HashTable::new();
+    let count = usize::from(p.scheme.is_some())
+        + usize::from(p.host.is_some())
+        + usize::from(p.port.is_some())
+        + usize::from(p.user.is_some())
+        + usize::from(p.pass.is_some())
+        + usize::from(p.path.is_some())
+        + usize::from(p.query.is_some())
+        + usize::from(p.fragment.is_some());
+    let mut t = HashTable::with_capacity_mixed(count);
+    let has_ctrl = url::has_controlchars(u.as_bytes());
     URL_KEYS.with(|keys| {
-        let text = |r: &Option<Range<usize>>| r.clone().map(|r| url_text(u, r));
+        let text = |r: &Option<Range<usize>>| r.clone().map(|r| url_text_checked(u, r, has_ctrl));
         let port = p.port.map(|n| Value::Int(i64::from(n)));
         let parts = [
             text(&p.scheme),
@@ -1056,6 +1079,20 @@ fn url_array(u: &ZStr, p: &url::UrlSpans) -> Value {
         }
     });
     Value::Array(ZArray::from_table(t))
+}
+
+/// The component of `u` at `r`, replacing control characters only when
+/// `has_ctrl` indicates the input contains at least one.
+#[inline]
+fn url_text_checked(u: &ZStr, r: Range<usize>, has_ctrl: bool) -> Value {
+    let b = &u.as_bytes()[r];
+    Value::Str(if has_ctrl && url::has_controlchars(b) {
+        ZStr::from_slice_mapped(b, url::replace_controlchars_in)
+    } else if b.len() == u.len() {
+        u.clone()
+    } else {
+        ZStr::from(b)
+    })
 }
 
 /// The component of `u` at `r`, its control characters replaced

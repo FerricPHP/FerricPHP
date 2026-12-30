@@ -11,8 +11,9 @@ use php_runtime::Kind;
 use php_runtime::{Value, ZArray, ZStr};
 use php_stdstr::analysis::{self, WordCount};
 use php_stdstr::error::Notices;
+use php_stdstr::sink::ByteSink;
 use php_stdstr::transform::{self, TrimMode};
-use php_stdstr::{html, search};
+use php_stdstr::{html, search, strip_tags};
 use std::cell::Cell;
 
 /// Steals the `ZStr` out of an owned argument slot when it is a uniquely held
@@ -580,25 +581,67 @@ fn htmlentities(vm: &Vm, args: &[&Value]) -> Option<Value> {
     }))
 }
 
+/// Adapts [`php_runtime::string::ZStrFill`] to [`ByteSink`] for known-length
+/// zero-`Vec` writes (stack-inline for `<= 7` bytes, exact block for `>= 8`).
+struct FillOut<'a, 'b>(&'a mut php_runtime::string::ZStrFill<'b>);
+
+impl ByteSink for FillOut<'_, '_> {
+    #[inline]
+    fn init(&mut self, _capacity: usize) {}
+
+    #[inline]
+    fn push_byte(&mut self, b: u8) {
+        self.0.push_byte(b);
+    }
+
+    #[inline]
+    fn push_slice(&mut self, s: &[u8]) {
+        self.0.push(s);
+    }
+}
+
 /// `strtr($string, $from, $to)` of strings (`PHP_FUNCTION(strtr)` and
 /// `ZEND_FRAMELESS_FUNCTION(strtr, 3)`): the empty string for an empty
 /// subject, else `php_strtr_ex()`, which returns the subject itself
 /// (`zend_string_copy`) when no byte changes (no `$from` byte occurs, for
 /// one byte; no byte translates to another, for more) and a new string
-/// otherwise, even an identical one.
+/// otherwise (built directly into a `ZStr` with zero intermediate `Vec<u8>`).
 pub(crate) fn strtr_chars(s: &ZStr, from: &[u8], to: &[u8]) -> ZStr {
     if s.is_empty() {
         return ZStr::empty();
     }
-    let n = from.len().min(to.len());
-    if n == 0 || (n == 1 && !s.as_bytes().contains(&from[0])) {
+    let min_len = from.len().min(to.len());
+    if min_len == 0 {
         return s.clone();
     }
-    let r = transform::strtr(s.as_bytes(), from, to);
-    if n > 1 && r == s.as_bytes() {
-        return s.clone();
+    let src = s.as_bytes();
+    if min_len == 1 {
+        let (from_byte, to_byte) = (from[0], to[0]);
+        let Some(first) = search::find_byte(src, from_byte) else {
+            return s.clone();
+        };
+        if from_byte == to_byte {
+            // `php_strtr_ex`: `trlen == 1` allocates a fresh string whenever
+            // `ch_from` occurs, even when `ch_from == ch_to`.
+            return ZStr::new(src);
+        }
+        let preserve_utf8 = s.is_valid_utf8() && from_byte < 0x80 && to_byte < 0x80;
+        return ZStr::fill_exact(src.len(), preserve_utf8, |writer| {
+            writer.push(&src[..first]);
+            for &byte in &src[first..] {
+                writer.push_byte(if byte == from_byte { to_byte } else { byte });
+            }
+        });
     }
-    ZStr::from(r)
+    let (xlat, ascii_ok) = transform::strtr_build_table(from, to);
+    let Some(first) = transform::strtr_first_change(src, &xlat) else {
+        return s.clone();
+    };
+    let preserve_utf8 = s.is_valid_utf8() && ascii_ok;
+    ZStr::fill_exact(src.len(), preserve_utf8, |writer| {
+        let mut out = FillOut(writer);
+        transform::strtr_table_from_into(src, first, &xlat, &mut out);
+    })
 }
 
 /// `strtr($string, $from, $to)` and `strtr($string, $replace_pairs)`
@@ -614,7 +657,9 @@ fn strtr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 /// `php_strtr_array()` where every replacement is a string and no key is
-/// empty: the subject itself when nothing is replaced.
+/// empty: the subject itself when nothing is replaced, else written straight
+/// into a `ZStr` / `ZStrBuilder` with zero intermediate `Vec<u8>`.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn strtr_pairs(s: &ZStr, pairs: &php_runtime::ZArray) -> Option<Value> {
     if s.is_empty() {
         return Some(Value::Str(ZStr::empty()));
@@ -623,26 +668,26 @@ pub(crate) fn strtr_pairs(s: &ZStr, pairs: &php_runtime::ZArray) -> Option<Value
         return Some(Value::Str(s.clone()));
     }
     if pairs.len() == 1 {
-        let (k, v) = pairs.iter().next()?;
-        let Kind::Str(val) = v.kind() else {
+        let (key_ref, val_ref) = pairs.iter().next()?;
+        let Kind::Str(val) = val_ref.kind() else {
             return None;
         };
         let mut int_buf = [0u8; php_runtime::string::LONG_MAX_LEN];
-        let key: &[u8] = match k.kind() {
+        let key: &[u8] = match key_ref.kind() {
             php_runtime::KeyRef::Str(ks) => {
                 if ks.is_empty() {
                     return None;
                 }
                 ks.as_bytes()
             }
-            php_runtime::KeyRef::Int(i) => php_runtime::string::format_long(*i, &mut int_buf),
+            php_runtime::KeyRef::Int(num) => php_runtime::string::format_long(*num, &mut int_buf),
         };
         let hay = s.as_bytes();
         let mut count = 0usize;
         let mut scan = 0usize;
-        while let Some(r) = search::memnstr(&hay[scan..], key) {
+        while let Some(rel) = search::memnstr(&hay[scan..], key) {
             count += 1;
-            scan += r + key.len();
+            scan += rel + key.len();
         }
         if count == 0 {
             return Some(Value::Str(s.clone()));
@@ -653,54 +698,71 @@ pub(crate) fn strtr_pairs(s: &ZStr, pairs: &php_runtime::ZArray) -> Option<Value
         if !fits(zstr_size(grown)) {
             return None;
         }
-        let out_cap =
+        let out_len =
             grown.saturating_sub(count.saturating_mul(key.len().saturating_sub(val.len())));
-        let mut out = Vec::with_capacity(out_cap);
-        let mut p = 0;
-        while let Some(r) = search::memnstr(&hay[p..], key) {
-            out.extend_from_slice(&hay[p..p + r]);
-            out.extend_from_slice(val.as_bytes());
-            p += r + key.len();
+        if key.len() == hay.len() {
+            if out_len == 0 {
+                return Some(Value::Str(ZStr::empty()));
+            }
+            if out_len == 1 {
+                return Some(Value::Str(ZStr::from_byte(val.as_bytes()[0])));
+            }
         }
-        out.extend_from_slice(&hay[p..]);
-        return Some(Value::Str(ZStr::from(out)));
+        return Some(Value::Str(ZStr::fill_exact(out_len, false, |writer| {
+            let mut pos = 0;
+            while let Some(rel) = search::memnstr(&hay[pos..], key) {
+                writer.push(&hay[pos..pos + rel]);
+                writer.push(val.as_bytes());
+                pos += rel + key.len();
+            }
+            writer.push(&hay[pos..]);
+        })));
     }
     let mut keys = transform::StrtrKeys::new();
     let mut int_buf = [0u8; php_runtime::string::LONG_MAX_LEN];
-    for (k, v) in pairs {
-        if !matches!(v.kind(), Kind::Str(_)) {
+    for (key_ref, val_ref) in pairs {
+        if !matches!(val_ref.kind(), Kind::Str(_)) {
             return None;
         }
-        match k.kind() {
+        match key_ref.kind() {
             php_runtime::KeyRef::Str(ks) => {
                 if ks.is_empty() {
                     return None;
                 }
                 keys.add(ks.as_bytes(), s.len());
             }
-            php_runtime::KeyRef::Int(i) => {
-                keys.add(php_runtime::string::format_long(*i, &mut int_buf), s.len());
+            php_runtime::KeyRef::Int(num) => {
+                keys.add(
+                    php_runtime::string::format_long(*num, &mut int_buf),
+                    s.len(),
+                );
             }
         }
     }
+    let mut out = Out(ZStrBuilder::new());
     let mut alloc = s.len();
-    let r = transform::strtr_scan_with(
+    let mut checked = s.len();
+    let changed = transform::strtr_scan_into(
         s.as_bytes(),
         &keys,
+        &mut out,
         |key| pairs.get_sym(key),
-        |key, v, capacity| -> Result<ZStr, ()> {
-            let Kind::Str(val) = v.kind() else {
+        |key, val_ref| {
+            let Kind::Str(val) = val_ref.kind() else {
                 return Err(());
             };
             alloc = alloc.saturating_sub(key.len()).saturating_add(val.len());
-            if alloc > capacity && !fits(zstr_size(alloc - capacity)) {
-                return Err(());
+            if alloc > checked {
+                if !fits(zstr_size(alloc - checked)) {
+                    return Err(());
+                }
+                checked = alloc;
             }
-            Ok(val.clone())
+            Ok(val.as_bytes())
         },
     )
     .ok()?;
-    Some(Value::Str(r.map_or_else(|| s.clone(), ZStr::from)))
+    Some(Value::Str(if changed { out.0.finish() } else { s.clone() }))
 }
 
 /// `wordwrap()` (ref: `ext/standard/string.c`).
@@ -714,7 +776,7 @@ fn wordwrap(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         _ => return None,
     };
     if text.is_empty() {
-        return Some(Value::Str(text.clone()));
+        return Some(Value::Str(ZStr::empty()));
     }
     if brk.is_empty() || (width == 0 && cut) {
         return None;
@@ -732,6 +794,11 @@ fn wordwrap(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if !fits(zstr_size(alloc)) {
         return None;
     }
+    // Short-circuit `text.len() <= width` (`width > 0`): C still returns a fresh
+    // `zend_string` (`RETURN_NEW_STR`), so never clone `text` on shared inputs.
+    if width > 0 && tl <= usize::try_from(width).unwrap_or(usize::MAX) {
+        return Some(Value::Str(ZStr::new(text.as_bytes())));
+    }
     if let ([b], false) = (brk, cut) {
         return Some(Value::Str(ZStr::from_slice_mapped(
             text.as_bytes(),
@@ -740,9 +807,104 @@ fn wordwrap(_vm: &Vm, args: &[&Value]) -> Option<Value> {
             },
         )));
     }
-    transform::wordwrap(text.as_bytes(), width, brk, cut)
-        .ok()
-        .map(str_value)
+    let mut out = Out(ZStrBuilder::new());
+    transform::wordwrap_into(text.as_bytes(), width, brk, cut, &mut out).ok()?;
+    Some(Value::Str(out.0.finish()))
+}
+
+/// Allowed-tags buffer for direct `strip_tags()` without heap allocation for
+/// string, null, or small array (`<= 256` formatted bytes) tag lists.
+enum DirectAllowed<'a> {
+    None,
+    Borrowed(&'a [u8]),
+    Stack([u8; 256], usize),
+    Heap(Vec<u8>),
+}
+
+impl DirectAllowed<'_> {
+    #[inline]
+    fn as_deref(&self) -> Option<&[u8]> {
+        match self {
+            Self::None => None,
+            Self::Borrowed(s) => Some(s),
+            Self::Stack(buf, len) => Some(&buf[..*len]),
+            Self::Heap(v) => Some(v.as_slice()),
+        }
+    }
+}
+
+/// Validates and formats `$allowed_tags` for direct `strip_tags()`, declining
+/// (`None`) on any non-string array element, reference, or non-string/null/array
+/// type so coercions/warnings/exceptions run in the framed handler.
+fn parse_strip_tags_allowed(arg: Option<&Value>) -> Option<DirectAllowed<'_>> {
+    let Some(v) = arg else {
+        return Some(DirectAllowed::None);
+    };
+    match v.kind() {
+        Kind::Undef | Kind::Null => Some(DirectAllowed::None),
+        Kind::Str(s) => Some(DirectAllowed::Borrowed(s.as_bytes())),
+        Kind::Array(list) => {
+            if list.is_empty() {
+                return Some(DirectAllowed::None);
+            }
+            let mut total = 0usize;
+            for (_, elem) in list {
+                let s = elem.as_str()?;
+                total = total.checked_add(s.len())?.checked_add(2)?;
+            }
+            if total <= 256 {
+                let mut buf = [0u8; 256];
+                let mut pos = 0usize;
+                for (_, elem) in list {
+                    let sb = elem.as_str()?.as_bytes();
+                    buf[pos] = b'<';
+                    pos += 1;
+                    buf[pos..pos + sb.len()].copy_from_slice(sb);
+                    pos += sb.len();
+                    buf[pos] = b'>';
+                    pos += 1;
+                }
+                return Some(DirectAllowed::Stack(buf, pos));
+            }
+            if !fits(total) {
+                return None;
+            }
+            let mut out = Vec::with_capacity(total);
+            for (_, elem) in list {
+                let sb = elem.as_str()?.as_bytes();
+                out.push(b'<');
+                out.extend_from_slice(sb);
+                out.push(b'>');
+            }
+            Some(DirectAllowed::Heap(out))
+        }
+        _ => None,
+    }
+}
+
+/// `strip_tags(string $string, array|string|null $allowed_tags = null)`
+/// (ref: `ext/standard/string.c` `PHP_FUNCTION(strip_tags)`).
+fn strip_tags(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    if args.is_empty() || args.len() > 2 {
+        return None;
+    }
+    let s = args[0].as_str()?;
+    let allowed = parse_strip_tags_allowed(args.get(1).copied())?;
+    let s_bytes = s.as_bytes();
+    if search::find_any_byte2(s_bytes, b'<', 0).is_none() {
+        return Some(Value::Str(ZStr::new(s_bytes)));
+    }
+    if s_bytes.len() <= 512 {
+        let mut stack = [0u8; 512];
+        let n = strip_tags::strip_tags_into(s_bytes, allowed.as_deref(), &mut stack);
+        return Some(Value::Str(ZStr::new(&stack[..n])));
+    }
+    if !fits(zstr_size(s_bytes.len())) {
+        return None;
+    }
+    let mut out = Out(ZStrBuilder::new());
+    transform::strip_tags_into_sink(s_bytes, allowed.as_deref(), &mut out);
+    Some(Value::Str(out.0.finish()))
 }
 
 /// `substr_replace()` of a string or array of strings/ints (ref: `ext/standard/string.c`).
@@ -1538,6 +1700,333 @@ fn html_entity_decode_mut(vm: &Vm, args: &mut [Value]) -> Option<Value> {
     Some(Value::Str(res))
 }
 
+/// Mutable-slot `strtr()` (ref: `ext/standard/string.c` `PHP_FUNCTION(strtr)`).
+///
+/// # Observability invariants
+/// - Declines (`None`) before touching any slot on non-string/non-array shapes,
+///   empty array keys (which emit `E_WARNING`), non-string pair values (which
+///   coerce/warn/throw), or results exceeding `memory_limit`.
+/// - Empty `$string` returns `ZStr::empty()` (`RETURN_EMPTY_STRING()`).
+/// - 3-arg `strtr($s, $from, $to)`:
+///   - Mutates uniquely held (`rc == 1`) subjects directly in place via
+///     `make_mut()` (0 allocs; cached hash and `F_LOWER` cleared; `F_VALID_UTF8`
+///     preserved only when all effective byte changes are ASCII-to-ASCII).
+///   - On unchanged inputs, steals `rc == 1` or returns `s.clone()` (matching
+///     C's `zend_string_copy`), except `n == 1 && from[0] == to[0]` when
+///     `from[0]` occurs in a shared `rc >= 2` string (where C allocates a fresh
+///     string, observable via `debug_zval_dump()`).
+///   - Shared `rc >= 2` inputs stream directly into `ZStr::fill_exact` (zero
+///     intermediate `Vec<u8>`).
+/// - 2-arg `strtr($s, $pairs)`:
+///   - Single-pair non-growing replacements on `rc == 1` mutate in place via
+///     `replace_one_owned`; multi-pair replacements stream directly into
+///     `ZStrBuilder` via `strtr_scan_into` (zero `Vec<u8>`), stealing `rc == 1`
+///     or cloning `rc >= 2` when nothing matches.
+#[allow(clippy::too_many_lines)]
+fn strtr_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    match args {
+        [a0, a1, a2] if a0.is_string() && a1.is_string() && a2.is_string() => {
+            if a0.as_str()?.is_empty() {
+                return Some(Value::Str(ZStr::empty()));
+            }
+            let from_b = a1.as_str()?.as_bytes();
+            let to_b = a2.as_str()?.as_bytes();
+            let min_len = from_b.len().min(to_b.len());
+            if min_len == 0 {
+                return Some(Value::Str(steal_unique_str(a0).unwrap_or_else(|| {
+                    a0.as_str().map_or_else(ZStr::empty, ZStr::clone)
+                })));
+            }
+            if min_len == 1 {
+                let (from_byte, to_byte) = (from_b[0], to_b[0]);
+                let Some(first) = search::find_byte(a0.as_str()?.as_bytes(), from_byte) else {
+                    return Some(Value::Str(steal_unique_str(a0).unwrap_or_else(|| {
+                        a0.as_str().map_or_else(ZStr::empty, ZStr::clone)
+                    })));
+                };
+                if from_byte == to_byte {
+                    return Some(Value::Str(steal_unique_str(a0).unwrap_or_else(|| {
+                        ZStr::new(a0.as_str().map_or(&[][..], ZStr::as_bytes))
+                    })));
+                }
+                if let Some(mut owned) = steal_unique_str(a0) {
+                    let preserve_utf8 = owned.is_valid_utf8() && from_byte < 0x80 && to_byte < 0x80;
+                    for byte in &mut owned.make_mut()[first..] {
+                        if *byte == from_byte {
+                            *byte = to_byte;
+                        }
+                    }
+                    if preserve_utf8 && !owned.is_valid_utf8() {
+                        owned.mark_valid_utf8();
+                    }
+                    return Some(Value::Str(owned));
+                }
+                let subj = a0.as_str()?;
+                let src = subj.as_bytes();
+                let preserve_utf8 = subj.is_valid_utf8() && from_byte < 0x80 && to_byte < 0x80;
+                return Some(Value::Str(ZStr::fill_exact(
+                    src.len(),
+                    preserve_utf8,
+                    |writer| {
+                        writer.push(&src[..first]);
+                        for &byte in &src[first..] {
+                            writer.push_byte(if byte == from_byte { to_byte } else { byte });
+                        }
+                    },
+                )));
+            }
+            let (xlat, ascii_ok) = transform::strtr_build_table(from_b, to_b);
+            let Some(first) = transform::strtr_first_change(a0.as_str()?.as_bytes(), &xlat) else {
+                return Some(Value::Str(steal_unique_str(a0).unwrap_or_else(|| {
+                    a0.as_str().map_or_else(ZStr::empty, ZStr::clone)
+                })));
+            };
+            if let Some(mut owned) = steal_unique_str(a0) {
+                let preserve_utf8 = owned.is_valid_utf8() && ascii_ok;
+                transform::strtr_table_in_place_from(owned.make_mut(), first, &xlat);
+                if preserve_utf8 && !owned.is_valid_utf8() {
+                    owned.mark_valid_utf8();
+                }
+                return Some(Value::Str(owned));
+            }
+            let subj = a0.as_str()?;
+            let src = subj.as_bytes();
+            let preserve_utf8 = subj.is_valid_utf8() && ascii_ok;
+            Some(Value::Str(ZStr::fill_exact(
+                src.len(),
+                preserve_utf8,
+                |writer| {
+                    let mut out = FillOut(writer);
+                    transform::strtr_table_from_into(src, first, &xlat, &mut out);
+                },
+            )))
+        }
+        [a0, a1] if a0.is_string() && a1.is_array() => {
+            if a0.as_str()?.is_empty() {
+                return Some(Value::Str(ZStr::empty()));
+            }
+            let pairs = a1.as_array()?;
+            if pairs.is_empty() {
+                return Some(Value::Str(steal_unique_str(a0).unwrap_or_else(|| {
+                    a0.as_str().map_or_else(ZStr::empty, ZStr::clone)
+                })));
+            }
+            if pairs.len() == 1 {
+                let (key_ref, val_ref) = pairs.iter().next()?;
+                let Kind::Str(val) = val_ref.kind() else {
+                    return None;
+                };
+                let mut int_buf = [0u8; php_runtime::string::LONG_MAX_LEN];
+                let key: &[u8] = match key_ref.kind() {
+                    php_runtime::KeyRef::Str(ks) => {
+                        if ks.is_empty() {
+                            return None;
+                        }
+                        ks.as_bytes()
+                    }
+                    php_runtime::KeyRef::Int(num) => {
+                        php_runtime::string::format_long(*num, &mut int_buf)
+                    }
+                };
+                if val.len() <= key.len() {
+                    if let Some(owned) = steal_unique_str(a0) {
+                        return match super::extra::replace_one_owned(
+                            owned,
+                            key,
+                            val.as_bytes(),
+                            false,
+                        ) {
+                            Ok(res) => Some(Value::Str(res)),
+                            Err(orig) => {
+                                *a0 = Value::Str(orig);
+                                None
+                            }
+                        };
+                    }
+                }
+                return strtr_pairs(a0.as_str()?, pairs);
+            }
+            let mut keys = transform::StrtrKeys::new();
+            let mut int_buf = [0u8; php_runtime::string::LONG_MAX_LEN];
+            let s_len = a0.as_str()?.len();
+            for (key_ref, val_ref) in pairs {
+                if !matches!(val_ref.kind(), Kind::Str(_)) {
+                    return None;
+                }
+                match key_ref.kind() {
+                    php_runtime::KeyRef::Str(ks) => {
+                        if ks.is_empty() {
+                            return None;
+                        }
+                        keys.add(ks.as_bytes(), s_len);
+                    }
+                    php_runtime::KeyRef::Int(num) => {
+                        keys.add(php_runtime::string::format_long(*num, &mut int_buf), s_len);
+                    }
+                }
+            }
+            let mut out = Out(ZStrBuilder::new());
+            let mut alloc = s_len;
+            let mut checked = s_len;
+            let changed = transform::strtr_scan_into(
+                a0.as_str()?.as_bytes(),
+                &keys,
+                &mut out,
+                |key| pairs.get_sym(key),
+                |key, val_ref| {
+                    let Kind::Str(val) = val_ref.kind() else {
+                        return Err(());
+                    };
+                    alloc = alloc.saturating_sub(key.len()).saturating_add(val.len());
+                    if alloc > checked {
+                        if !fits(zstr_size(alloc - checked)) {
+                            return Err(());
+                        }
+                        checked = alloc;
+                    }
+                    Ok(val.as_bytes())
+                },
+            )
+            .ok()?;
+            if changed {
+                Some(Value::Str(out.0.finish()))
+            } else {
+                Some(Value::Str(steal_unique_str(a0).unwrap_or_else(|| {
+                    a0.as_str().map_or_else(ZStr::empty, ZStr::clone)
+                })))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Mutable-slot `wordwrap()` (ref: `ext/standard/string.c`
+/// `PHP_FUNCTION(wordwrap)`).
+///
+/// # Observability invariants
+/// - Declines (`None`) before modifying any slot on wrong arity/types, empty
+///   `$break`, `width == 0 && cut`, or when C's upfront buffer estimate would
+///   exceed `memory_limit`.
+/// - Empty `$string` returns `ZStr::empty()` (`RETURN_EMPTY_STRING()`).
+/// - C always returns a fresh `zend_string` (`RETURN_NEW_STR`) on non-empty
+///   inputs, so shared (`rc >= 2`), interned, and inline strings NEVER return
+///   `s.clone()`; only uniquely held (`rc == 1`) temporaries are stolen or
+///   mutated in place (preserving `rc == 1`, invisible even to
+///   `debug_zval_dump()`).
+/// - Short-circuits `width > 0 && text.len() <= width` (steal on `rc == 1`,
+///   `ZStr::new` on `rc >= 2`).
+/// - Single-byte `!cut` mutates `rc == 1` in place via `make_mut()` +
+///   `wordwrap_single_break()` (clearing cached hash and `F_LOWER`; preserving
+///   `F_VALID_UTF8` only when `b < 0x80`).
+/// - Multi-byte / `cut` streams directly into `ZStrBuilder` via
+///   `wordwrap_into()` (zero intermediate `Vec<u8>`).
+fn wordwrap_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    const NL: &[u8] = b"\n";
+    let (first_arg, rest) = args.split_first_mut()?;
+    if !first_arg.is_string() {
+        return None;
+    }
+    let (width, brk, cut) = match &*rest {
+        [] => (75i64, NL, false),
+        [a1] => (a1.as_int()?, NL, false),
+        [a1, a2] => (a1.as_int()?, a2.as_str()?.as_bytes(), false),
+        [a1, a2, a3] => (a1.as_int()?, a2.as_str()?.as_bytes(), a3.as_bool()?),
+        _ => return None,
+    };
+    let tl = first_arg.as_str()?.len();
+    if tl == 0 {
+        return Some(Value::Str(ZStr::empty()));
+    }
+    if brk.is_empty() || (width == 0 && cut) {
+        return None;
+    }
+    let alloc = if brk.len() == 1 && !cut {
+        tl
+    } else if width > 0 {
+        let chk = tl / usize::try_from(width).unwrap_or(usize::MAX) + 1;
+        tl.saturating_add(chk.saturating_mul(brk.len()))
+    } else {
+        tl.saturating_mul(brk.len() + 1)
+    };
+    if !fits(zstr_size(alloc)) {
+        return None;
+    }
+    if width > 0 && tl <= usize::try_from(width).unwrap_or(usize::MAX) {
+        return Some(Value::Str(steal_unique_str(first_arg).unwrap_or_else(
+            || ZStr::new(first_arg.as_str().map_or(&[][..], ZStr::as_bytes)),
+        )));
+    }
+    if let ([b], false) = (brk, cut) {
+        if let Some(mut owned) = steal_unique_str(first_arg) {
+            let preserve_utf8 = owned.is_valid_utf8() && *b < 0x80;
+            transform::wordwrap_single_break(owned.make_mut(), *b, width);
+            if preserve_utf8 && !owned.is_valid_utf8() {
+                owned.mark_valid_utf8();
+            }
+            return Some(Value::Str(owned));
+        }
+        return Some(Value::Str(ZStr::from_slice_mapped(
+            first_arg.as_str()?.as_bytes(),
+            |buf| {
+                transform::wordwrap_single_break(buf, *b, width);
+            },
+        )));
+    }
+    let mut out = Out(ZStrBuilder::new());
+    transform::wordwrap_into(first_arg.as_str()?.as_bytes(), width, brk, cut, &mut out).ok()?;
+    Some(Value::Str(out.0.finish()))
+}
+
+/// Mutable-slot `strip_tags()` (ref: `ext/standard/string.c`
+/// `PHP_FUNCTION(strip_tags)`).
+///
+/// # Observability invariants
+/// - Declines (`None`) before modifying any slot on wrong arity, non-string
+///   subject, non-string/null/array `$allowed_tags`, arrays containing
+///   non-string/reference elements, or results exceeding `memory_limit`.
+/// - C always returns a fresh non-interned `zend_string` (`zend_string_init` +
+///   `RETURN_NEW_STR`), even when input is empty or contains no tags. Hence
+///   shared (`rc >= 2`), interned, and inline strings always return a fresh
+///   `ZStr::new(...)` (and empty results return non-interned `ZStr::new(&[])`,
+///   never `ZStr::empty()`), while uniquely held (`rc == 1`) temporaries are
+///   stolen (when free of `<` and `\0`) or stripped directly in place via
+///   `make_mut()` + `shrink_in_place()` (preserving `rc == 1` and clearing
+///   cached hash, `F_LOWER`, and `F_VALID_UTF8`).
+/// - Shared `rc >= 2` inputs `<= 512` bytes strip into a stack buffer; inputs
+///   `> 512` bytes stream straight into `ZStrBuilder` (zero `Vec<u8>`).
+fn strip_tags_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    let (first_arg, rest) = args.split_first_mut()?;
+    if rest.len() > 1 || !first_arg.is_string() {
+        return None;
+    }
+    let allowed = parse_strip_tags_allowed(rest.first())?;
+    if search::find_any_byte2(first_arg.as_str()?.as_bytes(), b'<', 0).is_none() {
+        return Some(Value::Str(steal_unique_str(first_arg).unwrap_or_else(
+            || ZStr::new(first_arg.as_str().map_or(&[][..], ZStr::as_bytes)),
+        )));
+    }
+    if let Some(mut owned) = steal_unique_str(first_arg) {
+        let new_len = transform::strip_tags_in_place(owned.make_mut(), allowed.as_deref());
+        if new_len == 0 {
+            return Some(Value::Str(ZStr::new(&[])));
+        }
+        owned.shrink_in_place(new_len);
+        return Some(Value::Str(owned));
+    }
+    let s_bytes = first_arg.as_str()?.as_bytes();
+    if s_bytes.len() <= 512 {
+        let mut stack = [0u8; 512];
+        let n = strip_tags::strip_tags_into(s_bytes, allowed.as_deref(), &mut stack);
+        return Some(Value::Str(ZStr::new(&stack[..n])));
+    }
+    if !fits(zstr_size(s_bytes.len())) {
+        return None;
+    }
+    let mut out = Out(ZStrBuilder::new());
+    transform::strip_tags_into_sink(s_bytes, allowed.as_deref(), &mut out);
+    Some(Value::Str(out.0.finish()))
+}
+
 pub(super) const MUT_ENTRIES: &[MutEntry] = &[
     (b"strrev", strrev_mut),
     (b"str_rot13", str_rot13_mut),
@@ -1552,6 +2041,9 @@ pub(super) const MUT_ENTRIES: &[MutEntry] = &[
     (b"chop", chop_mut),
     (b"str_ireplace", str_ireplace_mut),
     (b"html_entity_decode", html_entity_decode_mut),
+    (b"strtr", strtr_mut),
+    (b"wordwrap", wordwrap_mut),
+    (b"strip_tags", strip_tags_mut),
 ];
 
 pub(super) const ENTRIES: &[Entry] = &[
@@ -1588,6 +2080,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"join", implode),
     (b"explode", explode),
     (b"strtr", strtr),
+    (b"strip_tags", strip_tags),
 ];
 
 #[cfg(test)]
