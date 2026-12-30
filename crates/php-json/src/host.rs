@@ -14,7 +14,7 @@ use php_runtime::{
     HashTable, KeyOwned, Obj, PropertyPurpose, RtResult, RuntimeContext, RuntimeError, Value,
     ZArray, ZStr,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -98,6 +98,31 @@ impl Hasher for GuardHasher {
 thread_local! {
     static GUARDS: RefCell<HashSet<GuardKey, BuildHasherDefault<GuardHasher>>> =
         RefCell::new(HashSet::default());
+    /// Count of active entries in [`GUARDS`], readable in one TLS load without
+    /// borrowing [`GUARDS`]. Zero whenever no array or object is currently
+    /// protected on this thread's call stack.
+    static ACTIVE_GUARDS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether any recursion guard is currently active in [`GUARDS`].
+///
+/// Used by the frameless `json_encode` fast path to bail to the full encoder
+/// whenever an enclosing `json_encode()` (e.g. calling `json_encode()` from
+/// inside `JsonSerializable::jsonSerialize()`) holds active recursion guards.
+#[inline]
+#[must_use]
+pub fn has_active_guards() -> bool {
+    ACTIVE_GUARDS.with(Cell::get) != 0
+}
+
+/// Whether `key` is currently present in [`GUARDS`], without inserting it.
+#[inline]
+#[must_use]
+pub fn default_is_protected(key: GuardKey) -> bool {
+    if !has_active_guards() {
+        return false;
+    }
+    GUARDS.with(|g| g.borrow().contains(&key))
 }
 
 /// Default [`JsonHost::json_protect`]: a thread-local set, so that nested
@@ -105,14 +130,19 @@ thread_local! {
 /// guards, like php-src's flags on the objects themselves.
 #[must_use]
 pub fn default_protect(key: GuardKey) -> bool {
-    GUARDS.with(|g| g.borrow_mut().insert(key))
+    let inserted = GUARDS.with(|g| g.borrow_mut().insert(key));
+    if inserted {
+        ACTIVE_GUARDS.with(|n| n.set(n.get() + 1));
+    }
+    inserted
 }
 
 /// Default [`JsonHost::json_unprotect`].
 pub fn default_unprotect(key: GuardKey) {
-    GUARDS.with(|g| {
-        g.borrow_mut().remove(&key);
-    });
+    let removed = GUARDS.with(|g| g.borrow_mut().remove(&key));
+    if removed {
+        ACTIVE_GUARDS.with(|n| n.set(n.get() - 1));
+    }
 }
 
 /// The services the JSON extension needs from the VM.
@@ -255,6 +285,13 @@ pub trait JsonHost: RuntimeContext {
         Ok(())
     }
 
+    /// Whether `key` is already protected by an enclosing encode, without
+    /// inserting it. Used for lazy cycle-guard entry on arrays: flat scalar
+    /// arrays check this once at entry and never insert or remove a guard.
+    fn json_is_protected(&self, key: GuardKey) -> bool {
+        default_is_protected(key)
+    }
+
     /// Marks `key` as being encoded. Returns `false` if it already was
     /// (recursion). The default uses a thread-local set; a VM may map these
     /// onto the same flags `var_dump()` and friends use.
@@ -305,9 +342,19 @@ mod tests {
     #[test]
     fn default_guards() {
         let k = GuardKey::Array(12345);
+        assert!(!has_active_guards());
+        assert!(!default_is_protected(k));
         assert!(default_protect(k));
+        assert!(has_active_guards());
+        assert!(default_is_protected(k));
+        // Duplicate protect does not double-count active guards.
         assert!(!default_protect(k));
         default_unprotect(k);
+        assert!(!has_active_guards());
+        assert!(!default_is_protected(k));
+        // Removing an absent key does not underflow.
+        default_unprotect(k);
+        assert!(!has_active_guards());
         assert!(default_protect(k));
         default_unprotect(k);
         assert_ne!(GuardKey::Object(1), GuardKey::JsonSerialize(1));

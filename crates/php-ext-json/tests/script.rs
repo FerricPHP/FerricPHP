@@ -273,3 +273,111 @@ string(28) "Maximum stack depth exceeded"
 "#
     );
 }
+
+#[test]
+fn throw_on_error_leaf_preserves_last_error_and_trace() {
+    let out = run(r#"
+        json_decode("[");
+        echo json_last_error(), "|", json_encode(["a" => 1, "b" => "hello world 1234567890"], JSON_THROW_ON_ERROR), "|", json_last_error(), "|";
+        try {
+            json_encode("bad\xff", JSON_THROW_ON_ERROR);
+        } catch (JsonException $e) {
+            $trace = $e->getTrace();
+            echo $e->getCode(), ":", $e->getMessage(), ":", $trace[0]["function"], "|", json_last_error(), "|";
+        }
+        echo json_encode(["ok" => true]), "|", json_last_error();
+    "#);
+    assert_eq!(
+        out,
+        r#"4|{"a":1,"b":"hello world 1234567890"}|4|5:Malformed UTF-8 characters, possibly incorrectly encoded:json_encode|4|{"ok":true}|0"#
+    );
+}
+
+#[test]
+fn plain_stdclass_and_dto_fast_path_matches_php85() {
+    let out = run(r#"
+        class PlainDto {
+            public int $id = 42;
+            public string $name = "Alice/Bob";
+            protected string $secret = "no";
+            private int $priv = 99;
+            public int $uninit;
+            public ?string $opt = null;
+        }
+        #[AllowDynamicProperties]
+        class DynDto {
+            public int $a = 1;
+            private int $x = 2;
+        }
+        class WithDebug {
+            public int $v = 7;
+            public function __debugInfo(): array { return ["debug" => 1]; }
+        }
+        $std = new stdClass();
+        $std->k = "val";
+        $std->{0} = "zero";
+        $std->{""} = "empty";
+        $std->nested = new PlainDto();
+        $shared = new stdClass();
+        $shared->s = 1;
+        $std->pair = [$shared, $shared];
+        $dyn = new DynDto();
+        $dyn->extra = "hi";
+        $nul = (object)["\0hidden" => 1, "visible" => 2];
+        echo json_encode(new stdClass()), "|", json_encode($std), "|", json_encode($dyn), "|", json_encode($nul), "|", json_encode(new WithDebug());
+    "#);
+    assert_eq!(
+        out,
+        r#"{}|{"k":"val","0":"zero","":"empty","nested":{"id":42,"name":"Alice\/Bob","opt":null},"pair":[{"s":1},{"s":1}]}|{"a":1,"extra":"hi"}|{"visible":2}|{"v":7}"#
+    );
+}
+
+#[test]
+fn plain_object_cycles_and_nested_outer_guard_detect_recursion() {
+    let out = run(r#"
+        $c1 = new stdClass();
+        $c1->self = $c1;
+        $c3a = new stdClass();
+        $c3b = new stdClass();
+        $c3a->b = $c3b;
+        $c3b->a = $c3a;
+        var_dump(json_encode($c1), json_last_error(), json_encode($c3a), json_last_error());
+        class OuterDto { public $inner; }
+        class InnerSer implements JsonSerializable {
+            public $parent;
+            public function jsonSerialize(): mixed {
+                $this->parent->inner = null;
+                return [json_encode($this->parent), json_last_error()];
+            }
+        }
+        $outer = new OuterDto();
+        $outer->inner = new InnerSer();
+        $outer->inner->parent = $outer;
+        echo json_encode($outer);
+        $c1->self = null;
+        $c3a->b = null;
+        $c3b->a = null;
+    "#);
+    assert_eq!(
+        out,
+        "bool(false)\nint(6)\nbool(false)\nint(6)\n{\"inner\":[false,6]}"
+    );
+}
+
+#[test]
+fn large_payloads_line_terminators_and_float_precisions() {
+    let out = run(r#"
+        $big = str_repeat("hello/world\"test", 2000);
+        echo strlen(json_encode($big)), "|", strlen(json_encode($big, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)), "|";
+        $lt = str_repeat("é", 15) . "\u{2028}" . str_repeat("€", 10) . "\u{2029}end";
+        echo json_encode($lt, JSON_UNESCAPED_UNICODE), "|", json_encode($lt, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS), "\n";
+        ini_set("serialize_precision", "-1");
+        echo json_encode([0.0, -0.0, 1.0, 1.5, 1e20, 1e-5], JSON_PRESERVE_ZERO_FRACTION), "|";
+        ini_set("serialize_precision", "0");
+        echo json_encode([0.0, -0.0, 1.0, 1.5, 0.1], JSON_PRESERVE_ZERO_FRACTION);
+    "#);
+    assert_eq!(
+        out,
+        "36002|34002|\"ééééééééééééééé\\u2028€€€€€€€€€€\\u2029end\"|\"ééééééééééééééé\u{2028}€€€€€€€€€€\u{2029}end\"\n[0.0,-0.0,1.0,1.5,1.0e+20,1.0e-5]|[0.0e+0,-0.0e+0,1.0e+0,2.0e+0,0.1]"
+    );
+}

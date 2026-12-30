@@ -18,11 +18,16 @@
 mod host;
 
 use host::VmJsonHost;
+use php_json::flags::{DEFAULT_DEPTH, FORCE_OBJECT, THROW_ON_ERROR};
+use php_json::plain::{
+    encode_plain_with, estimate_capacity, PlainEncoder, PlainHost, MAX_LEVEL, PLAIN_FLAGS,
+};
 use php_json::{functions, JsonState};
-use php_runtime::string::ZStrBuilder;
-use php_runtime::{KeyRef, Kind};
-use php_runtime::{Value, ZStr};
+use php_runtime::string::{format_long, ZStrBuilder, LONG_MAX_LEN};
+use php_runtime::{KeyRef, Kind, Obj, Value, ZArray, ZStr};
+use php_vm::class::InternalKind;
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, Extension, ModuleBuilder, VmResult};
+use php_vm::object::{self, oflags, ObjectData};
 use php_vm::Vm;
 use std::cell::RefCell;
 
@@ -69,92 +74,347 @@ fn with_state<R>(f: impl FnOnce(&mut JsonState) -> R) -> R {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Json;
 
-/// Validates string UTF-8 using `s.is_valid_utf8()` to fast-path string validation
-/// without re-checking bytes with `std::str::from_utf8`. If bytes are valid UTF-8,
-/// marks with `s.mark_valid_utf8()`.
-fn check_and_mark_utf8(s: &ZStr) -> bool {
-    if s.is_valid_utf8() {
-        return true;
-    }
-    if std::str::from_utf8(s.as_bytes()).is_ok() {
-        s.mark_valid_utf8();
-        true
-    } else {
-        false
-    }
+/// Object flags disqualifying an object from the frameless plain fast path.
+const BAD_OBJ_FLAGS: u32 = oflags::LAZY
+    | oflags::PROP_ORDER
+    | oflags::STALE_PROPS
+    | oflags::EXTRA
+    | oflags::TAIL_STATE
+    | oflags::INLINE_NATIVE;
+
+/// Static-dispatch [`PlainHost`] for [`json_encode_leaf`]: checks
+/// `memory_limit` headroom on buffer growth and encodes plain acyclic
+/// `stdClass` / public-declared DTO objects directly from [`ObjectData`].
+struct VmPlainHost {
+    check_mem: bool,
+    open_objs: [usize; MAX_LEVEL],
+    open_len: usize,
 }
 
-/// How deep [`check_value_utf8`] looks. The pass only pre-marks strings as
-/// valid UTF-8 for the encoder; anything deeper is checked by the encoder
-/// itself, so stopping early changes nothing but speed.
-const UTF8_PREPASS_MAX_DEPTH: usize = 64;
-
-/// Recursively fast-paths and marks valid UTF-8 on string values and keys before
-/// encoding. `open` holds the arrays being walked: an array reached again
-/// through a reference (`$a[] = &$a`) is a cycle the encoder reports as
-/// "Recursion detected", so it is not walked twice.
-fn check_value_utf8(v: &Value, open: &mut [usize; UTF8_PREPASS_MAX_DEPTH], depth: usize) {
-    match v.kind() {
-        Kind::Str(s) => {
-            check_and_mark_utf8(s);
-        }
-        Kind::Array(arr) => {
-            let addr = arr.addr();
-            if depth >= UTF8_PREPASS_MAX_DEPTH || open[..depth].contains(&addr) {
-                return;
-            }
-            open[depth] = addr;
-            for (key, entry) in arr {
-                if let KeyRef::Str(k) = key.kind() {
-                    check_and_mark_utf8(k);
+impl VmPlainHost {
+    fn encode_dynamic_props(
+        &mut self,
+        enc: &mut PlainEncoder<'_>,
+        table: &ZArray,
+        level: i64,
+        first: &mut bool,
+    ) -> bool {
+        for (key, data) in table {
+            match key.kind() {
+                KeyRef::Str(k) => {
+                    if k.as_bytes().first() == Some(&0) {
+                        continue;
+                    }
+                    if !*first && !enc.push_byte(self, b',') {
+                        return false;
+                    }
+                    *first = false;
+                    if !enc.encode_key_str(self, k) {
+                        return false;
+                    }
                 }
-                check_value_utf8(entry, open, depth + 1);
+                KeyRef::Int(i) => {
+                    if !*first && !enc.push_byte(self, b',') {
+                        return false;
+                    }
+                    *first = false;
+                    if !enc.encode_key_int(self, *i) {
+                        return false;
+                    }
+                }
+            }
+            if !enc.push_byte(self, b':') || !enc.encode_value(self, data, level) {
+                return false;
             }
         }
-        Kind::Reference(r) => {
-            check_value_utf8(&r.get(), open, depth);
+        true
+    }
+
+    fn encode_plain_object_body(
+        &mut self,
+        enc: &mut PlainEncoder<'_>,
+        d: &ObjectData,
+        level: i64,
+    ) -> bool {
+        if d.class.props.is_empty() {
+            let Ok(dyn_guard) = d.dynamic.try_borrow() else {
+                return false;
+            };
+            let Some(table) = dyn_guard.as_ref() else {
+                return enc.push_bytes(self, b"{}");
+            };
+            if table.is_empty() {
+                return enc.push_bytes(self, b"{}");
+            }
+            if !enc.push_byte(self, b'{') {
+                return false;
+            }
+            let mut first = true;
+            if !self.encode_dynamic_props(enc, table, level, &mut first) {
+                return false;
+            }
+            return enc.push_byte(self, b'}');
         }
-        _ => {}
+        if !enc.push_byte(self, b'{') {
+            return false;
+        }
+        let mut first = true;
+        {
+            let Ok(slots) = d.slots.try_borrow() else {
+                return false;
+            };
+            for pi in &d.class.props {
+                if pi.visibility() != acc::PUBLIC {
+                    continue;
+                }
+                let Some(val) = slots.get(pi.slot as usize).and_then(Value::as_opt) else {
+                    continue;
+                };
+                if !first && !enc.push_byte(self, b',') {
+                    return false;
+                }
+                first = false;
+                if !enc.encode_key_str(self, &pi.name)
+                    || !enc.push_byte(self, b':')
+                    || !enc.encode_value(self, val, level)
+                {
+                    return false;
+                }
+            }
+        }
+        let Ok(dyn_guard) = d.dynamic.try_borrow() else {
+            return false;
+        };
+        if let Some(table) = dyn_guard.as_ref() {
+            if !self.encode_dynamic_props(enc, table, level, &mut first) {
+                return false;
+            }
+        }
+        enc.push_byte(self, b'}')
     }
 }
 
-/// The `json_encode()` of a plain value without a frame
-/// ([`php_vm::ext::JsonEncodeLeafFn`]): scalars, strings and arrays of them
-/// under flags that cannot fail are encoded by [`php_json::plain`], which
-/// is what the handler computes for them. It sets the last error to none
-/// (a success), as the handler does. Anything else, any error and a large
-/// output are the handler's.
+impl PlainHost for VmPlainHost {
+    #[inline]
+    fn reserve(&mut self, buf: &mut ZStrBuilder, additional: usize) -> bool {
+        if !self.check_mem {
+            if buf.len().checked_add(additional).is_none() {
+                return false;
+            }
+            buf.reserve(additional);
+            return true;
+        }
+        match php_json::memory::grow_output(
+            buf.capacity(),
+            buf.len(),
+            additional,
+            php_memlimit::would_fit,
+        ) {
+            Ok(cap) => {
+                buf.reserve_exact(cap - buf.len());
+                !php_vm::oom_pending()
+            }
+            Err(_) => false,
+        }
+    }
+
+    #[inline]
+    fn reserve_exact(&mut self, buf: &mut ZStrBuilder, exact: usize) -> bool {
+        let Some(needed) = buf.len().checked_add(exact) else {
+            return false;
+        };
+        if !self.check_mem {
+            buf.reserve_exact(exact);
+            return true;
+        }
+        let room = buf.capacity() - buf.len();
+        if exact <= room {
+            return true;
+        }
+        let delta = php_json::memory::smart_str_size(needed).saturating_sub(buf.capacity());
+        if !php_memlimit::would_fit(delta) {
+            return false;
+        }
+        buf.reserve_exact(exact);
+        !php_vm::oom_pending()
+    }
+
+    fn encode_object(&mut self, enc: &mut PlainEncoder<'_>, obj: &Obj, level: i64) -> bool {
+        let addr = obj.addr();
+        if self.open_len >= self.open_objs.len() || self.open_objs[..self.open_len].contains(&addr)
+        {
+            return false;
+        }
+        let d = object::data(obj);
+        let cls = &d.class;
+        if cls.is_enum()
+            || cls.hooks.is_some()
+            || cls.internal != InternalKind::None
+            || cls.magic.debug_info.is_some()
+            || d.flags.get() & BAD_OBJ_FLAGS != 0
+            || (!cls.interfaces.is_empty() && cls.instance_of_name(b"jsonserializable"))
+            || (!cls.props.is_empty()
+                && cls
+                    .props
+                    .iter()
+                    .any(|p| p.hooks.is_some() || p.is_virtual()))
+        {
+            return false;
+        }
+        let idx = self.open_len;
+        self.open_objs[idx] = addr;
+        self.open_len = idx + 1;
+        let ok = self.encode_plain_object_body(enc, d, level);
+        self.open_len = idx;
+        ok
+    }
+}
+
+/// Estimates initial output buffer capacity for `value`, inspecting plain
+/// object property counts when `value` is a top-level object.
+#[inline]
+fn estimate_leaf_capacity(value: &Value) -> usize {
+    if let Kind::Object(o) = value.kind() {
+        let d = object::data(o);
+        let dyn_len = d
+            .dynamic
+            .try_borrow()
+            .ok()
+            .map_or(0, |g| g.as_ref().map_or(0, |t| t.len()));
+        let total = d.class.props.len().saturating_add(dyn_len);
+        if total == 0 {
+            return 2;
+        }
+        return total.saturating_mul(24).clamp(64, 64 * 1024);
+    }
+    estimate_capacity(value)
+}
+
+#[inline]
+fn finish_leaf(flags: i64, out: ZStr) -> Value {
+    // `ext/json/json.c`: when `JSON_THROW_ON_ERROR` is set (and
+    // `JSON_PARTIAL_OUTPUT_ON_ERROR` is not — `PLAIN_FLAGS` excludes it),
+    // `JSON_G(error_details)` is left untouched on both success and error.
+    if flags & THROW_ON_ERROR == 0 {
+        STATE.with(|s| s.borrow_mut().clear());
+    }
+    Value::Str(out)
+}
+
+/// The frameless `json_encode()` fast path ([`php_vm::ext::JsonEncodeLeafFn`]).
+///
+/// # Observability Invariants
+///
+/// Returns `Some(Value::Str(out))` only when output and all observable VM state
+/// match framed [`json_encode`] byte-for-byte:
+/// - **Argument types & range:** exact arity 1..=3 with `int` `$flags`/`$depth`
+///   and `$depth` inside C `int` (`i32::MIN..=i32::MAX`); otherwise bails to
+///   the framed handler for ZPP coercion / `TypeError` / `ValueError`.
+/// - **Flags & `json_last_error()`:** only [`PLAIN_FLAGS`] (including
+///   `JSON_THROW_ON_ERROR`, excluding `JSON_PARTIAL_OUTPUT_ON_ERROR`); clears
+///   `STATE.last_error` iff `JSON_THROW_ON_ERROR` is clear (matching
+///   `ext/json/json.c:261-278`), and bails on *any* error so `JsonException`
+///   captures the full PHP stack trace.
+/// - **`memory_limit` & pending OOM:** bails immediately if `oom_pending()` is
+///   set, checks `php_memlimit::would_fit` before pre-sizing and on every
+///   buffer growth beyond spare capacity, and trims buffers `> 16 KiB` with
+///   `finish_trimmed()` so `memory_get_usage()` matches C's `smart_str_extract`.
+/// - **Recursion & nested `json_encode()`:** bails immediately if an enclosing
+///   `json_encode()` holds active guards (`has_active_guards()`), rejects
+///   `Value::Reference`, tracks open object identities in a stack array for
+///   cycle detection, and caps nesting at [`MAX_LEVEL`] (`64`).
+/// - **Objects:** handles only plain acyclic `stdClass` / user objects with no
+///   `JsonSerializable`, not an enum, no custom `ClassHooks`, `InternalKind::None`,
+///   no `__debugInfo`, no `LAZY | PROP_ORDER | STALE_PROPS | EXTRA | TAIL_STATE
+///   | INLINE_NATIVE`, no property hooks or virtual properties, skipping
+///   non-public/uninitialized declared slots and `\0`-prefixed dynamic keys.
+/// - **UTF-8:** marks every clean input string and the returned JSON `ZStr`
+///   valid UTF-8 (`F_VALID_UTF8`); never modifies refcounts or GC root buffers.
 fn json_encode_leaf(args: &[&Value], precision: i64) -> Option<Value> {
     let int_at = |i: usize| args.get(i).and_then(|v| v.as_int());
     let (value, flags, depth) = match (args, int_at(1), int_at(2)) {
-        ([v], _, _) => (*v, 0, php_json::flags::DEFAULT_DEPTH),
-        ([v, _], Some(f), _) => (*v, f, php_json::flags::DEFAULT_DEPTH),
+        ([v], _, _) => (*v, 0, DEFAULT_DEPTH),
+        ([v, _], Some(f), _) => (*v, f, DEFAULT_DEPTH),
         ([v, _, _], Some(f), Some(d)) => (*v, f, d),
         _ => return None,
     };
+    if flags & !PLAIN_FLAGS != 0 {
+        return None;
+    }
     // A depth outside the C `int` is the handler's `ValueError`.
     if !(i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&depth) {
         return None;
     }
-    let mut out = ZStrBuilder::new();
-    if !php_json::plain::encode_plain(&mut out, value, flags, depth, precision) {
+    if php_vm::oom_pending() || php_json::host::has_active_guards() {
         return None;
     }
-    STATE.with(|s| s.borrow_mut().clear());
-    let out = out.finish();
+    // Zero-allocation inline shortcuts for tiny top-level values.
+    match value.kind() {
+        Kind::Null => return Some(finish_leaf(flags, ZStr::from_ascii(b"null"))),
+        Kind::Bool(true) => return Some(finish_leaf(flags, ZStr::from_ascii(b"true"))),
+        Kind::Bool(false) => return Some(finish_leaf(flags, ZStr::from_ascii(b"false"))),
+        Kind::Int(i) => {
+            let mut digits = [0u8; LONG_MAX_LEN];
+            return Some(finish_leaf(
+                flags,
+                ZStr::from_ascii(format_long(*i, &mut digits)),
+            ));
+        }
+        Kind::Str(s) if s.is_empty() => return Some(finish_leaf(flags, ZStr::from_ascii(b"\"\""))),
+        Kind::Array(a) if a.is_empty() => {
+            if depth < 1 {
+                return None;
+            }
+            let text: &[u8] = if flags & FORCE_OBJECT != 0 {
+                b"{}"
+            } else {
+                b"[]"
+            };
+            return Some(finish_leaf(flags, ZStr::from_ascii(text)));
+        }
+        _ => {}
+    }
+    let est = estimate_leaf_capacity(value);
+    if est > (usize::MAX >> 2) {
+        return None;
+    }
+    let unlimited = php_memlimit::is_unlimited();
+    if !unlimited && est > 7 && !php_memlimit::would_fit(php_json::memory::smart_str_size(est)) {
+        return None;
+    }
+    let mut out = if est > 256 * 1024 {
+        let mut b = ZStrBuilder::new();
+        b.reserve_exact(est);
+        b
+    } else if est > 7 {
+        ZStrBuilder::with_capacity(est)
+    } else {
+        ZStrBuilder::new()
+    };
+    let mut host = VmPlainHost {
+        check_mem: !unlimited,
+        open_objs: [0; MAX_LEVEL],
+        open_len: 0,
+    };
+    if !encode_plain_with(&mut out, value, flags, depth, precision, &mut host) {
+        return None;
+    }
+    if php_vm::oom_pending() {
+        return None;
+    }
+    let out = if out.capacity() > 16 * 1024 {
+        out.finish_trimmed()
+    } else {
+        out.finish()
+    };
     out.mark_valid_utf8();
-    Some(Value::Str(out))
+    Some(finish_leaf(flags, out))
 }
 
 fn json_encode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let value = a.at(0);
-    check_value_utf8(&value, &mut [0; UTF8_PREPASS_MAX_DEPTH], 0);
     let flags = if a.has(1) { a.int(1) } else { 0 };
-    let depth = if a.has(2) {
-        a.int(2)
-    } else {
-        php_json::flags::DEFAULT_DEPTH
-    };
+    let depth = if a.has(2) { a.int(2) } else { DEFAULT_DEPTH };
     let mut st = STATE.with(|s| *s.borrow());
     let r = {
         let mut h = VmJsonHost::new(vm);
@@ -176,11 +436,7 @@ fn json_encode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn json_decode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let json = a.str(0);
     let assoc = a.opt(1).map(|v| matches!(v.kind(), Kind::Bool(true)));
-    let depth = if a.has(2) {
-        a.int(2)
-    } else {
-        php_json::flags::DEFAULT_DEPTH
-    };
+    let depth = if a.has(2) { a.int(2) } else { DEFAULT_DEPTH };
     let flags = if a.has(3) { a.int(3) } else { 0 };
     let mut st = STATE.with(|s| *s.borrow());
     let r = {
@@ -213,7 +469,7 @@ fn json_decode_leaf(vm: &mut Vm, args: &[&Value]) -> Option<Value> {
         _ => return None,
     };
     let depth = match args.get(2).map(|v| v.kind()) {
-        None => php_json::flags::DEFAULT_DEPTH,
+        None => DEFAULT_DEPTH,
         Some(Kind::Int(d)) if *d > 0 && *d <= 0x7fff_ffff => *d,
         _ => return None,
     };
@@ -235,7 +491,7 @@ fn json_decode_leaf(vm: &mut Vm, args: &[&Value]) -> Option<Value> {
     if php_vm::oom_pending() {
         return None;
     }
-    let throw = flags & php_json::flags::THROW_ON_ERROR != 0;
+    let throw = flags & THROW_ON_ERROR != 0;
     let r = {
         let mut h = VmJsonHost::new(vm);
         if skip_oom {
@@ -270,11 +526,7 @@ fn json_decode_leaf(vm: &mut Vm, args: &[&Value]) -> Option<Value> {
 
 fn json_validate(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let json = a.str(0);
-    let depth = if a.has(1) {
-        a.int(1)
-    } else {
-        php_json::flags::DEFAULT_DEPTH
-    };
+    let depth = if a.has(1) { a.int(1) } else { DEFAULT_DEPTH };
     let flags = if a.has(2) { a.int(2) } else { 0 };
     with_state(|st| functions::json_validate(st, json.as_bytes(), depth, flags))
         .map(Value::Bool)
@@ -338,19 +590,6 @@ impl Extension for Json {
 mod tests {
     use super::*;
 
-    /// `$a = []; $a[] = &$a;`: the UTF-8 pre-pass stops at the cycle
-    /// instead of recursing until the stack overflows (json/tests/003).
-    #[test]
-    fn utf8_prepass_stops_at_reference_cycles() {
-        let r = php_runtime::PhpRef::new(Value::empty_array());
-        let mut arr = php_runtime::ZArray::new();
-        assert!(arr.make_mut().push(Value::Reference(r.clone())).is_ok());
-        r.set(Value::Array(arr.clone()));
-        check_value_utf8(&Value::Array(arr), &mut [0; UTF8_PREPASS_MAX_DEPTH], 0);
-        // Break the cycle so the test does not leak it.
-        r.set(Value::Null);
-    }
-
     #[test]
     fn state_round_trip() {
         with_state(|st| st.last_error = php_json::JsonError::new(php_json::ErrorCode::Syntax));
@@ -367,18 +606,41 @@ mod tests {
     }
 
     #[test]
-    fn utf8_caching_encode_and_decode() {
-        let s = ZStr::from("hello world");
-        assert!(!s.is_valid_utf8());
-        assert!(check_and_mark_utf8(&s));
+    fn leaf_throw_on_error_leaves_last_error_untouched_and_bails_on_error() {
+        with_state(|st| st.last_error = php_json::JsonError::new(php_json::ErrorCode::Syntax));
+        let val = Value::Str(ZStr::new(b"hello world 0123456789"));
+        let flags = Value::Int(THROW_ON_ERROR);
+        let out = json_encode_leaf(&[&val, &flags], -1).expect("leaf throw_on_error ok");
+        assert!(matches!(out.kind(), Kind::Str(s) if s == "\"hello world 0123456789\""));
+        assert!(out.as_str().expect("str").is_valid_utf8());
+        assert!(val.as_str().expect("str").is_valid_utf8());
+        // `JSON_THROW_ON_ERROR` leaves prior `json_last_error()` untouched.
+        assert_eq!(with_state(|st| functions::json_last_error(st)), 4);
+
+        // Encoding without `JSON_THROW_ON_ERROR` clears `json_last_error()`.
+        let out2 = json_encode_leaf(&[&val], -1).expect("leaf default ok");
+        assert!(matches!(out2.kind(), Kind::Str(s) if s == "\"hello world 0123456789\""));
+        assert_eq!(with_state(|st| functions::json_last_error(st)), 0);
+
+        // Invalid UTF-8 under `JSON_THROW_ON_ERROR` bails to framed handler.
+        let bad = Value::Str(ZStr::new(b"bad \xff bytes"));
+        assert!(json_encode_leaf(&[&bad, &flags], -1).is_none());
+        assert!(!bad.as_str().expect("str").is_valid_utf8());
+    }
+
+    #[test]
+    fn leaf_handles_large_payloads_and_active_guards_bailout() {
+        let big = Value::Str(ZStr::from("x".repeat(32 * 1024)));
+        let out = json_encode_leaf(&[&big], -1).expect("leaf >16KiB");
+        let s = out.as_str().expect("str");
+        assert_eq!(s.len(), 32 * 1024 + 2);
         assert!(s.is_valid_utf8());
 
-        let invalid = ZStr::new(b"\xff\xfe");
-        assert!(!check_and_mark_utf8(&invalid));
-        assert!(!invalid.is_valid_utf8());
-
-        let out = ZStr::from(r#"{"key":"val"}"#);
-        out.mark_valid_utf8();
-        assert!(out.is_valid_utf8());
+        // Active outer guard forces bailout so framed encoder sees outer guards.
+        let k = php_json::GuardKey::Object(0xDEAD_BEEF);
+        assert!(php_json::host::default_protect(k));
+        assert!(json_encode_leaf(&[&Value::Int(1)], -1).is_none());
+        php_json::host::default_unprotect(k);
+        assert!(json_encode_leaf(&[&Value::Int(1)], -1).is_some());
     }
 }

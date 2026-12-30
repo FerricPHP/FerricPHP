@@ -82,7 +82,9 @@ pub fn json_encode(
     // `smart_str_extract` trims the buffer to its length
     // (`smart_str_trim_to_size`), so the room the output grew into is not
     // kept with the result (and counted by `memory_get_usage()`).
-    Ok(Value::Str(buf.finish_trimmed()))
+    let out = buf.finish_trimmed();
+    out.mark_valid_utf8();
+    Ok(Value::Str(out))
 }
 
 /// A first allocation for the output that spares the doubling from one
@@ -90,7 +92,8 @@ pub fn json_encode(
 #[inline]
 fn initial_capacity(value: &Value) -> usize {
     match value.kind() {
-        Kind::Array(_) | Kind::Object(_) => 128,
+        Kind::Array(a) => a.len().saturating_mul(16).clamp(32, 4096),
+        Kind::Object(_) => 128,
         Kind::Str(s) if s.len() <= 4096 => s.len() + 16,
         _ => 32,
     }
