@@ -978,9 +978,9 @@ fn opcache_request_startup(vm: &mut Vm) {
 
 /// `accel_post_deactivate` (`ZendAccelerator.c:3206`): releases the
 /// per-request SHM byte-1 read lock and turns `ZCG(accelerator_enabled)`
-/// off until the next RINIT. After the other modules' shutdown: a session's
-/// save handler is code of the request, whose functions may still have to
-/// be read from the segment.
+/// off until the next RINIT. After the other modules' shutdown and the
+/// `header_register_callback()`: a session's save handler is code of the
+/// request too, whose functions may still have to be read from the segment.
 fn opcache_post_deactivate(vm: &mut Vm) {
     leave_unasked(vm);
     let was_counted = ZCG.with(|g| {

@@ -430,6 +430,30 @@ impl Vm {
         crate::builtins::headers::send_headers(self)
     }
 
+    /// `clean_non_persistent_constants()`: the constants the request defined
+    /// leave the table, without a new version of the internal ones (what the
+    /// compiler knows of those stays valid across requests).
+    pub(crate) fn clean_user_constants(&mut self) {
+        let had_attributes = !self.const_attributes.is_empty();
+        for name in &self.user_constants {
+            self.constants.inner_mut_unversioned().remove(name);
+            self.const_attributes.remove(name);
+            self.const_files.remove(name);
+            self.const_names.remove(name);
+        }
+        self.user_constants.clear();
+        if had_attributes {
+            *self.const_deprecation_filter.borrow_mut() = ((u64::MAX, usize::MAX), Vec::new());
+        }
+    }
+
+    /// Whether the table has an internal class under `name`.
+    fn is_internal_class(&self, name: &ZStr) -> bool {
+        self.classes
+            .get(name)
+            .is_some_and(|c| c.flags & cflags::INTERNAL != 0)
+    }
+
     /// Restores clean start-of-request state on a persistent VM instance:
     /// drops user functions, classes and constants, resets superglobals,
     /// statics, autoloaders, error handlers, output buffers, headers, INI,
@@ -439,10 +463,12 @@ impl Vm {
         // The extensions' request shutdown (`RSHUTDOWN`) runs once per
         // request, as `php_request_shutdown()` runs it: when `Vm::shutdown`
         // ran (it sets `request_ending` first and always reaches its
-        // `run_shutdown_hooks()`), the hooks are not run a second time.
+        // `run_shutdown_hooks()` and `run_post_deactivate_hooks()`), the
+        // hooks are not run a second time.
         if !self.in_shutdown && !self.request_ending {
             self.in_shutdown = true;
             self.run_shutdown_hooks();
+            self.run_post_deactivate_hooks();
         }
         // The next request starts with the executor up (`zend_activate()`),
         // whatever this one's shutdown (`Vm::ini_deactivate`) left.
@@ -565,25 +591,26 @@ impl Vm {
             let n = self.classes.len();
             let pre_n = self.preloaded_base.classes_len;
             let pre_order = self.preloaded_base.class_order_len;
+            let kept_whole = clean_lens == Some((n, n))
+                && self.class_order.len() >= n
+                && n.checked_sub(1)
+                    .is_none_or(|last| self.is_internal_class(&self.class_order[last]));
+            // Else (a VM's first request) all of these are looked at, but
+            // not the names after them: a declared class's may be a string
+            // of opcache's segment, whose lock this request has given up.
             if pre_n > 0 && n == pre_n && self.class_order.len() >= pre_order {
                 self.class_order.truncate(pre_order);
+            } else if kept_whole
+                || self
+                    .class_order
+                    .get(..n)
+                    .is_some_and(|first| first.iter().all(|name| self.is_internal_class(name)))
+            {
+                self.class_order.truncate(n);
             } else {
-                let kept_whole = clean_lens == Some((n, n))
-                    && self.class_order.len() >= n
-                    && n.checked_sub(1).is_none_or(|last| {
-                        self.classes
-                            .get(&self.class_order[last])
-                            .is_some_and(|c| c.flags & cflags::INTERNAL != 0)
-                    });
-                if kept_whole {
-                    self.class_order.truncate(n);
-                } else {
-                    self.class_order.retain(|name| {
-                        self.classes
-                            .get(name)
-                            .is_some_and(|c| c.flags & cflags::INTERNAL != 0)
-                    });
-                }
+                let mut order = std::mem::take(&mut self.class_order);
+                order.retain(|name| self.is_internal_class(name));
+                self.class_order = order;
             }
         }
         let order_len = self.class_order.len();
@@ -616,22 +643,10 @@ impl Vm {
         // again; those of declarations no cached script holds are dropped.
         crate::classlink::end_request();
 
-        // 3. User constants: remove all user-defined constants in place
-        // without bumping the internal constants version (`ct_constants` stays
-        // valid across requests unless internal/deprecated constants changed).
-        let had_const_attrs = !self.const_attributes.is_empty();
-        for i in 0..self.user_constants.len() {
-            let name = &self.user_constants[i];
-            self.constants.inner_mut_unversioned().remove(name);
-            self.const_attributes.remove(name);
-            self.const_files.remove(name);
-            self.const_names.remove(name);
-        }
-        self.user_constants.clear();
+        // 3. User constants: none is left since the shutdown, unless they
+        // were defined without a request.
+        self.clean_user_constants();
         self.const_deprecation_guard.clear();
-        if had_const_attrs {
-            *self.const_deprecation_filter.borrow_mut() = ((u64::MAX, usize::MAX), Vec::new());
-        }
 
         // 4. Superglobals: reset symbol table in place (reusing the mixed
         // allocation when `cap <= 128`).
@@ -934,6 +949,52 @@ echo substr($c, strrpos($c, '$')), ",";
         vm.request_reset();
         vm.constants.remove(&ZStr::from("BUZZS_CT_TEST"));
         assert_eq!(vm.compile_fingerprint(), fingerprint);
+    }
+
+    /// The request's constants are there for its last code, the
+    /// `header_register_callback()` of a request without output, and gone
+    /// when the post-deactivate hooks run: opcache's gives up the segment's
+    /// lock, and from then on another process may overwrite the names the
+    /// constants would be removed by.
+    #[test]
+    fn the_requests_constants_go_between_its_last_code_and_the_last_hooks() {
+        thread_local! {
+            static SEEN: RefCell<Vec<(&'static str, usize, bool, bool)>> =
+                const { RefCell::new(Vec::new()) };
+        }
+        fn note(at: &'static str, vm: &Vm) {
+            let has = |name: &str| vm.constants.contains_key(&ZStr::from(name));
+            let seen = (
+                at,
+                vm.user_constants.len(),
+                has("A_NAME"),
+                has("PHP_VERSION"),
+            );
+            SEEN.with_borrow_mut(|s| s.push(seen));
+        }
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(Sink::default()));
+        vm.shutdown_hooks.push(|vm| note("shutdown", vm));
+        vm.send_headers_hook = Some(|vm| {
+            note("headers", vm);
+            true
+        });
+        vm.post_deactivate_hooks.push(|vm| note("last", vm));
+        for _ in 0..2 {
+            vm.run_script(
+                b"<?php define('A_NAME', 'a value'); const ANOTHER_NAME = [A_NAME];
+                class A_Class {}",
+                "consts.php",
+            );
+            vm.request_reset();
+            assert_eq!(
+                SEEN.take(),
+                [
+                    ("shutdown", 2, true, true),
+                    ("headers", 2, true, true),
+                    ("last", 0, false, true)
+                ]
+            );
+        }
     }
 
     /// `f(...)` of the next request's `func` is not the closure the cache
@@ -1449,13 +1510,14 @@ echo substr($c, strrpos($c, '$')), ",";
             $test_global = 'foo';
             $obj = new stdClass;
             ini_set('precision', '20');
+            echo TEST_USER_CONST;
             ",
             "req1.php",
         );
+        assert_eq!(sink.0.borrow().as_slice(), b"hello");
 
         assert!(vm.functions.get(&ZStr::from("test_user_fn")).is_some());
         assert!(vm.classes.get(&ZStr::from("testuserclass")).is_some());
-        assert!(vm.constants.get(&ZStr::from("TEST_USER_CONST")).is_some());
         assert_eq!(vm.precision, 20);
 
         vm.request_reset();

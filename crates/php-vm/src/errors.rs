@@ -915,7 +915,16 @@ impl Vm {
                 std::process::exit(1);
             }
         }
-        // `zend_post_deactivate_modules()`.
+    }
+
+    /// The end of `php_request_shutdown()`, once no code of the request runs
+    /// any more (after its output layer's and headers' callbacks): what
+    /// `shutdown_executor()` removes by name, then
+    /// `zend_post_deactivate_modules()`. In this order: the names may be
+    /// strings of opcache's segment, which another process may overwrite as
+    /// soon as opcache's hook has given up the segment's lock.
+    pub(crate) fn run_post_deactivate_hooks(&mut self) {
+        self.clean_user_constants();
         for i in 0..self.post_deactivate_hooks.len() {
             self.post_deactivate_hooks[i](self);
         }

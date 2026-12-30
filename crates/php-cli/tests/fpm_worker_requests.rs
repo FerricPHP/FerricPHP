@@ -43,6 +43,10 @@ extern "C" {
 
 impl Fpm {
     fn start(tag: &str, ini: &[&str]) -> Fpm {
+        Fpm::with_workers(1, tag, ini)
+    }
+
+    fn with_workers(workers: u32, tag: &str, ini: &[&str]) -> Fpm {
         let dir = std::env::temp_dir().join(format!("fpmw-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -52,7 +56,7 @@ impl Fpm {
             dir.join("conf"),
             format!(
                 "[global]\ndaemonize = no\nerror_log = {0}/log\n[www]\nlisten = {0}/s\npm = static\n\
-                 pm.max_children = 1\nclear_env = no\nchdir = /\n",
+                 pm.max_children = {workers}\nclear_env = no\nchdir = /\n",
                 dir.display()
             ),
         )
@@ -903,6 +907,69 @@ fn a_save_handler_runs_before_the_cache_is_left() {
     assert_eq!(ask("save"), "ok");
     let once = "write:a|i:1;:true;close;";
     assert_eq!(ask("notes"), format!("{once}{once}"));
+}
+
+/// The `header_register_callback()` of a request without output runs at its
+/// very end, and is code of the request all the same: its constants are
+/// there, the cache is still on, and so is a function nothing had called.
+#[test]
+fn a_header_callback_runs_before_the_cache_is_left() {
+    let fpm = Fpm::start("latehead", &LATE_INI);
+    let main = fpm.write(
+        "main.php",
+        r#"<?php define("A_CONSTANT", "its value"); const ANOTHER = [A_CONSTANT, 2];
+        function called_last() { return json_encode([A_CONSTANT, ANOTHER, opcache_get_status(false)["opcache_enabled"] ?? null]); }
+        header_register_callback(function () { header("X-Last: " . called_last()); });"#,
+    );
+    let ask = || {
+        let mut s = fpm.connect();
+        s.write_all(&request(1, false, &main, &[], b"")).unwrap();
+        let (head, body) = answer(&mut s, 1);
+        let last = head.lines().find(|l| l.starts_with("X-Last"));
+        format!("{} {body}", last.unwrap_or(&head))
+    };
+    let want = r#"X-Last: ["its value",["its value",2],true] "#;
+    assert_eq!(ask(), want);
+    fpm.next_worker();
+    assert_eq!(ask(), want);
+    assert_eq!(ask(), want);
+}
+
+/// While one worker clears up after a request, another restarts the cache
+/// and puts other strings where the request's names were: its constants are
+/// gone all the same, for the next request to define them again. (The
+/// objects make the clearing up take long enough.)
+#[test]
+fn constants_leave_with_their_request_when_another_worker_restarts_the_cache() {
+    let fpm = Fpm::with_workers(2, "restart", &LATE_INI);
+    let define = |prefix: &str| -> String {
+        (0..40)
+            .map(|i| format!("define('{prefix}_CONSTANT_{i:02}', $v); "))
+            .collect()
+    };
+    let page = fpm.write(
+        "page.php",
+        &format!(
+            "<?php $v = $_SERVER['QUERY_STRING']; {} class Held {{ public $list = [1]; }}
+            for ($i = 0; $i < 60000; $i++) {{ $held[$i] = new Held; $held[$i]->list[] = $i; }}
+            echo ONE_CONSTANT_00, ONE_CONSTANT_39;",
+            define("ONE")
+        ),
+    );
+    let other = fpm.write(
+        "other.php",
+        &format!("<?php $v = 7; {} echo TWO_CONSTANT_39;", define("TWO")),
+    );
+    let reset = fpm.write("reset.php", "<?php echo json_encode(opcache_reset());");
+    for round in 0..6 {
+        let ask = |q: &str| fpm.get(&page, &[("QUERY_STRING", q)]);
+        for q in ["a", "b", "c", "d"] {
+            assert_eq!(ask(q), format!("{q}{q}"), "round {round}");
+        }
+        // (The answer is there before its worker has cleared up.)
+        assert_eq!(fpm.get(&reset, &[]), "true", "round {round}");
+        assert_eq!(fpm.get(&other, &[]), "7", "round {round}");
+    }
 }
 
 /// The answers of `scripts` (folder, file and query) from the worker that
