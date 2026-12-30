@@ -695,24 +695,27 @@ impl Vm {
                 return c.clone();
             }
         }
-        // Cloning the table copies its layout without rehashing the 2 700
-        // internal constants one by one; the few non-scalar, user-defined
-        // and deprecated names are then removed.
-        let mut table = self.constants.inner().clone();
-        table.retain(|_, v| v.ty_in(CT_CONSTANT_TYPES));
-        for name in &self.user_constants {
-            table.remove(name);
-        }
-        for name in self.deprecated_constants.keys() {
-            table.remove(name);
-        }
         // A request nearly always lists what the last one did: then the table
         // stays the one it was, and with it the fingerprint taken of it, a
         // sort and a hash of all its names that every request storing or
         // loading a cached script asks for.
+        let listed = self.constants.iter();
+        let listed = listed.filter(|(_, v)| v.ty_in(CT_CONSTANT_TYPES));
+        let without = self.user_constants.iter();
+        let without = without.chain(self.deprecated_constants.keys());
         let c = match self.ct_constants.take() {
-            Some((_, last)) if last.holds(&table) => last,
-            _ => CtConstants::new(table),
+            Some((_, last)) if last.are_those_of(listed, without.clone()) => last,
+            _ => {
+                // Cloning the table copies its layout without rehashing the
+                // 2 700 internal constants one by one; the few non-scalar,
+                // user-defined and deprecated names are then removed.
+                let mut table = self.constants.inner().clone();
+                table.retain(|_, v| v.ty_in(CT_CONSTANT_TYPES));
+                for name in without {
+                    table.remove(name);
+                }
+                CtConstants::new(table)
+            }
         };
         self.ct_constants = Some((key, c.clone()));
         c

@@ -1237,6 +1237,36 @@ fn functions_lie_once_in_the_segment() {
     }
 }
 
+/// What a worker makes of the built-in constants and functions in its first
+/// requests the master made before it forked: the worker writes to few pages
+/// of its own to find a script in the segment and call functions.
+#[test]
+fn built_in_functions_are_ready_before_the_fork() {
+    let fpm = Fpm::start("builtins", &LATE_INI);
+    let main = fpm.write(
+        "main.php",
+        r"<?php function own() {
+            $s = file_get_contents('/proc/self/smaps_rollup');
+            return (int) trim(substr($s, strpos($s, 'Private_Dirty:') + 14, 20));
+        }
+        $before = own();
+        foreach (get_defined_functions()['internal'] as $f) {
+            if (preg_match('/^(str|array_|ctype_|url|raw|html|mb_|md5|base|json|a?sin|a?cos)/', $f)) {
+                try { @$f(...range(1, 20)); } catch (Error) {}
+            }
+        }
+        echo $before, ' ', own();",
+    );
+    // (The first one compiles the script, the third one finds all there is.)
+    for _ in 0..2 {
+        fpm.get(&main, &[]);
+        fpm.next_worker();
+    }
+    let got = fpm.get(&main, &[]);
+    let kb: Vec<i64> = got.split(' ').filter_map(|n| n.parse().ok()).collect();
+    assert!(kb.len() == 2 && kb[0] < 1000, "{got} KB of its own");
+}
+
 /// After a restart another script's constant array lies where one was that
 /// `in_array()` was asked about, of the same length and with the same ends:
 /// what was found out about the first one is not said of it.

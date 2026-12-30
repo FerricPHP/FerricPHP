@@ -318,6 +318,7 @@ pub(crate) fn prepare_worker_vm(cfg: &Config, setup: Option<fn(&mut Vm)>) -> Kep
     if let Some(f) = setup {
         f(&mut p.vm);
     }
+    p.vm.prepare_for_workers();
     (Rc::new(ini), p)
 }
 
