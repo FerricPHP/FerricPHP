@@ -665,7 +665,11 @@ fn http_response_code(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let code = if a.has(0) { a.int(0) } else { 0 };
     let Some((sent, current, has_line)) = with_ctx(|c| {
         let h = c.headers.borrow();
-        (h.sent, h.response_code, h.status_line.is_some())
+        (
+            h.sent && !h.no_headers,
+            h.response_code,
+            h.status_line.is_some(),
+        )
     }) else {
         return Ok(Value::Bool(false));
     };
@@ -1786,6 +1790,12 @@ fn run_request_inner(
     crate::vars::read_post_data(vm, ctx);
     if vm.ini_bool("expose_php") && !ctx.headers_sent() {
         let _ = ctx.header_op(HeaderOp::Replace(powered_by_line(), 0));
+    }
+    if ctx.cgi.as_ref().is_some_and(|c| c.no_headers) {
+        let mut h = ctx.headers.borrow_mut();
+        h.no_headers = true;
+        h.sent = true;
+        vm.headers_sent = true;
     }
     let limit = u64::try_from(vm.ini.get_long("memory_limit")).unwrap_or(u64::MAX);
     if php_memlimit::request_start(php_memlimit::limit_from_ini(limit)).is_err() {

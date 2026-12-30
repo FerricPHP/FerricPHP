@@ -179,3 +179,57 @@ fn a_relative_script_name_is_the_absolute_opened_path() {
         )
     );
 }
+
+/// The directives the script changed get their values back at the end of the
+/// request, where the checks for `ini_set()` and `ini_restore()` are not
+/// made: that no output has been sent, that a log file is inside
+/// `open_basedir` (ref: `ZEND_INI_STAGE_DEACTIVATE`).
+#[test]
+fn directives_are_restored_at_the_end_without_a_word() {
+    let out = cgi(
+        "inideactivate",
+        "<?php\nini_set('zlib.output_compression', '0');\nini_set('zlib.output_handler', '');\n\
+         ini_set('session.name', 'abc');\nini_set('error_log', __DIR__ . '/log');\n\
+         ini_set('open_basedir', __DIR__);\necho \"out\\n\";\nflush();\n",
+        &["-d", "html_errors=0", "-d", "error_log=/nowhere/log"],
+        "GET",
+        b"",
+    );
+    assert!(out.ends_with("\n\nout\n"), "{out}");
+}
+
+/// `-q`: the headers count as sent, but nothing refuses to change them, and
+/// the callback for them does not run (ref: `SG(request_info).no_headers`).
+#[test]
+fn without_headers_they_are_sent_from_the_start() {
+    let dir = TempDir::new("noheaders");
+    let file = dir.0.join("s.php");
+    std::fs::write(
+        &file,
+        "<?php\nheader_register_callback(function () { echo 'called'; });\nvar_dump(headers_sent());\n\
+         header('X-A: 1');\nvar_dump(array_slice(headers_list(), 1), http_response_code(404), \
+         http_response_code());\nsession_name('q');\n",
+    )
+    .unwrap();
+    let out = php_cgi()
+        .args(["-n", "-q", "-d", "html_errors=0"])
+        .arg(&file)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&out.stdout);
+    let (values, warning) = out.split_once("\n\n").unwrap();
+    assert_eq!(
+        values,
+        "bool(true)\narray(1) {\n  [0]=>\n  string(6) \"X-A: 1\"\n}\nint(200)\nint(404)"
+    );
+    assert!(
+        warning.starts_with(
+            "Warning: session_name(): Session name cannot be changed after headers have already \
+             been sent in "
+        ),
+        "{warning}"
+    );
+}

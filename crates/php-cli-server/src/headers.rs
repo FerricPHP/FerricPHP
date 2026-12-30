@@ -86,6 +86,9 @@ pub struct SapiHeaders {
     pub send_default_content_type: bool,
     /// `SG(headers_sent)`.
     pub sent: bool,
+    /// `SG(request_info).no_headers`: they never go out, count as sent, and
+    /// can still be changed.
+    pub no_headers: bool,
 }
 
 impl Default for SapiHeaders {
@@ -104,6 +107,7 @@ impl SapiHeaders {
             mimetype: None,
             send_default_content_type: true,
             sent: false,
+            no_headers: false,
         }
     }
 
@@ -118,7 +122,7 @@ impl SapiHeaders {
 
     /// `sapi_header_op()`.  `Ok(false)` is a silent failure (empty line).
     pub fn op(&mut self, op: HeaderOp<'_>, facts: &HeaderFacts) -> Result<bool, HeaderError> {
-        if self.sent {
+        if self.sent && !self.no_headers {
             return Err(HeaderError::AlreadySent);
         }
         let (line, replace, response_code) = match op {
