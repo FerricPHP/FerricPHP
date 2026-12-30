@@ -11586,17 +11586,12 @@ unsafe fn zend_callable_convert_partial_handler(
         } else {
             None
         };
-        // (`Z_EXTRA_P(named_positions)`: an entry of the literal here.)
-        let const_args = if (*opline).op2_type == IS_UNUSED {
-            (*opline).op2
-        } else {
-            named
-                .as_ref()
-                .and_then(|a| a.get_str(crate::zend_compile::PFA_CONST_ARGS_KEY))
-                .and_then(Value::as_int)
-                .and_then(|n| u32::try_from(n).ok())
-                .unwrap_or(0)
-        };
+        // (`op2`, or `Z_EXTRA_P(named_positions)`: the literal after the
+        // name here.)
+        let const_args = (*rt_constant(opline, (*opline).op1).add(1))
+            .as_int()
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0);
         let target = pfa_target(vm, call);
         // `ZEND_CALL_NUM_ARGS(call)`, `ZEND_CALL_ARG(call, 1)`: taken.
         let n = (*call).num_args() as usize;

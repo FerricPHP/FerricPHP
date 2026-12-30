@@ -1,0 +1,91 @@
+f: {"a":1}
+later function: {"a":1}
+F: {"a":1}
+\f: {"a":1}
+conditional function: {"a":1}
+strrpos: {"haystack":"abc"}
+internal static: {"format":"Y"}
+internal method: {"year":1}
+Bound::stat: {"a":1}
+later class: {"a":1}
+Impl::s outside: {"a":1}
+En::s outside: {"a":1}
+CondC::s: {"a":1}
+UsesT::ts: {"a":1}
+Kid::stat: {"a":1}
+$closure: {"fn":{},"a":1}
+$closure->__invoke: {"a":1}
+$name: {"a":1}
+$n: {"a":1}
+constant expression: {"a":"k"}
+(function)(): {"fn":{},"a":1}
+$cl::stat: {"a":1}
+[array]: {"a":1}
+self::stat: {"a":1}
+self::prot: {"a":1}
+static::stat: {"a":1}
+Bound::prot in Bound: {"a":1}
+$o->m: {"a":1}
+$this->m: {"a":1}
+$this->priv: {"a":1}
+$this->fin: {"a":1}
+$this->later: {"a":1}
+$this->magic: {"arguments":1}
+self::m: {"a":1}
+$this->{m}: {"a":1}
+$this->$n: {"a":1}
+$t->m: {"a":1}
+$this->m in a closure: {"a":1}
+self::stat in a closure: {"a":1}
+f in a closure: {"a":1}
+Bound::stat in a closure: {"a":1}
+Bound::prot in a closure: {"a":1}
+inherited $this->m: {"a":1}
+inherited $this->fin: {"a":1}
+parent::m: {"a":1}
+self::stat inherited: {"a":1}
+self::prot inherited: {"a":1}
+Bound::prot from Kid: {"a":1}
+static::stat of a final class: {"a":1}
+Last::stat: {"a":1}
+own $this->i: {"a":1}
+own self::s: {"a":1}
+own self::p: {"a":1}
+own Impl::s: {"a":1}
+own $this->i: {"a":1}
+own self::s: {"a":1}
+own self::p: {"a":1}
+own Impl::s: {"a":1}
+$this->i of an unbound parent: {"a":1}
+Impl::s: {"a":1}
+self::s of an unbound parent: {"a":1}
+trait $this->t: {"a":1}
+trait self::ts: {"a":1}
+trait f: {"a":1}
+$this->u with a trait: {"a":1}
+$this->t, a trait's: {"a":1}
+self::ts: {"a":1}
+abstract $this->a: {"x":1}
+enum self::s: {"a":1}
+enum $this->on2: {"a":1}
+$this->m in a hook: {"a":1}
+$this->m2 of a conditional class: {"a":1}
+literals: {"a":"a","c2":3}
+array literal: {"a":[1,"x"]}
+null: {"a":null}
+expression: {"a":3}
+named: {"b":5}
+named, position: {"b":5}
+constant: {"a":8}
+new: {"a":{}}
+extra: {"a":1,"b":2,"c":3}
+nested: {"a":[1,2,[]]}
+f in the argument: {"a":{}}
+in a function with try: {"a":1}
+beside $$n: {"a":1}
+beside extract(): {"a":1}
+beside compact(): {"a":1}
+in a generator: {"a":1}
+beside global: {"a":1}
+beside f(...): {"a":1}
+in an arrow function: {"a":1}

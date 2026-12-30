@@ -72,11 +72,6 @@ impl Drop for CallGraphPass {
     }
 }
 
-/// The key under which a partial application's `named_positions` literal
-/// carries its `const_args` (C's `Z_EXTRA` of that literal): one no
-/// parameter's name can be.
-pub(crate) const PFA_CONST_ARGS_KEY: &[u8] = b"\0const_args";
-
 /// What the refusal of [`unsupported_site`] was of (empty: not named).
 #[must_use]
 pub fn unsupported_what() -> String {
@@ -1404,9 +1399,6 @@ struct PartialArgs {
     /// `named_positions`: each placeholder sent by name, its ordinal among
     /// them in syntax order (`None`: `IS_UNDEF`, there is none).
     named_positions: Option<php_runtime::HashTable>,
-    /// `const_args` (`zend_dfa_optimize_calls`): the positional pre-bound
-    /// arguments (of the first 32) sent as literals.
-    const_args: u32,
 }
 
 type R<T> = Result<T, CompileFail>;
@@ -10291,8 +10283,7 @@ impl ZendCompile {
     /// and `ZEND_CALLABLE_CONVERT_PARTIAL` where the call's op would be,
     /// its result a temporary: `op1` the closure's name
     /// ([`Self::partial_name`]), `op2` the `named_positions` array, or
-    /// unused and 0 without one (C's `const_args`, which only its optimizer
-    /// sets), `extended_value` the offset of two cache slots, with
+    /// unused without one, `extended_value` the offset of two cache slots, with
     /// [`ZEND_PARTIAL_USES_VARIADIC_PLACEHOLDER`] for `...`. No
     /// `ZEND_CHECK_UNDEF_ARGS`, no `ZEND_EXT_FCALL_BEGIN`/`_END`.
     ///
@@ -10362,17 +10353,18 @@ impl ZendCompile {
         };
         let name = self.partial_name(line);
         let name = self.add_literal(Value::Str(name));
-        let const_args = pa.const_args;
-        let named = pa.named_positions.map(|mut table| {
-            // (`Z_EXTRA_P(named_positions) = const_args`.)
-            if const_args != 0 {
-                table.insert(
-                    php_runtime::ArrayKey::Str(ZStr::from(PFA_CONST_ARGS_KEY)),
-                    Value::Int(i64::from(const_args)),
-                );
-            }
-            self.add_literal(Value::Array(php_runtime::ZArray::from_table(table)))
+        // `const_args`, after the name: opcache's optimizer sets it when the
+        // file is compiled ([`crate::pfa_const_args`]), but not where a
+        // constant expression is evaluated.
+        self.add_literal(if self.const_expr {
+            Value::Null
+        } else {
+            Value::Int(0)
         });
+        crate::pfa_const_args::note_partial();
+        let named = pa
+            .named_positions
+            .map(|table| self.add_literal(Value::Array(php_runtime::ZArray::from_table(table))));
         let conv = &mut self.ops[at];
         conv.extended_value = slot;
         if pa.uses_variadic_placeholder {
@@ -10381,8 +10373,6 @@ impl ZendCompile {
         (conv.op1_type, conv.op1) = (IS_CONST, name);
         if let Some(named) = named {
             (conv.op2_type, conv.op2) = (IS_CONST, named);
-        } else {
-            conv.op2 = const_args;
         }
         Ok(result)
     }
@@ -10416,7 +10406,6 @@ impl ZendCompile {
         let mut uses_variadic_placeholder = false;
         let mut arg_count = 0u32;
         let mut named_positions: Option<php_runtime::HashTable> = None;
-        let mut const_args = 0u32;
         for (i, arg) in args.args.iter().enumerate() {
             // `arg_num` (`None`: `(uint32_t) -1`) and `arg_name`.
             let mut arg_num = Some(i as u32 + 1);
@@ -10512,8 +10501,8 @@ impl ZendCompile {
                     // all have defaults may be replaced by that value
                     // (`PFA 4/n`, `zend_try_inline_call`, run when the partial
                     // application is optimized); see the method for when. Only
-                    // with the call-graph pass on (`PFA_CONST_ARGS`), the same
-                    // gate as the `const_args` marking below.
+                    // with the call-graph pass on (`PFA_CONST_ARGS`), whose
+                    // `const_args` it is for ([`crate::pfa_const_args`]).
                     if PFA_CONST_ARGS.with(std::cell::Cell::get) {
                         if let ExprKind::Call { callee, args } = &expr.kind {
                             if !by_ref && !args.is_partial() {
@@ -10543,23 +10532,11 @@ impl ZendCompile {
                     self.compile_send_unknown(expr, arg_name.as_ref(), slot, arg_list_line(args))?;
                 }
             }
-            // `zend_dfa_optimize_calls`: a positional send of a literal.
-            if PFA_CONST_ARGS.with(std::cell::Cell::get) && arg_name.is_none() && slot < 32 {
-                if let Some(o) = self.ops.last() {
-                    if matches!(o.opcode, op::SEND_VAL | op::SEND_VAL_EX)
-                        && o.op1_type == IS_CONST
-                        && o.op2_type != IS_CONST
-                    {
-                        const_args |= 1 << slot;
-                    }
-                }
-            }
         }
         Ok(PartialArgs {
             arg_count,
             uses_variadic_placeholder,
             named_positions,
-            const_args,
         })
     }
 
