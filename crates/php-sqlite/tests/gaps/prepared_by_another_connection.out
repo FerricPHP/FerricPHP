@@ -1,0 +1,668 @@
+-- nothing: before
+  select * from t where a < 3: a,b [[1, "one"], [2, "two"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["one", "ONE"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+after
+  select * from t where a < 3: a,b [[1, "one."], [2, "two"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["one.", "ONE."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+again
+  select * from t where a < 3: a,b [[1, "one.."], [2, "two"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["one..", "ONE.."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+-- rows: before
+  select * from t where a < 3: a,b [[1, "one..."], [2, "two"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["one...", "ONE..."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+after
+  select * from t where a < 3: a,b [[1, "ONE"], [2, "two"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE", "ONE"]] 0
+  select count(*) from t where b like 'O%': count(*) [[2]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 2
+again
+  select * from t where a < 3: a,b [[1, "ONE."], [2, "two"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE.", "ONE."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+-- a column: before
+  select * from t where a < 3: a,b [[1, "ONE.."], [2, "two"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE..", "ONE.."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+after
+  select * from t where a < 3: a,b,c [[1, "ONE...", 7], [2, "two", 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE...", "ONE..."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+again
+  select * from t where a < 3: a,b,c [[1, "ONE....", 7], [2, "two", 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE....", "ONE...."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+-- a column, by another process: before
+  select * from t where a < 3: a,b,c [[1, "ONE.....", 7], [2, "two", 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE.....", "ONE....."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  other process:
+    alter table t rename column c to d
+after
+  select * from t where a < 3: a,b,d [[1, "ONE......", 7], [2, "two", 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE......", "ONE......"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+again
+  select * from t where a < 3: a,b,d [[1, "ONE.......", 7], [2, "two", 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE.......", "ONE......."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+-- an index, by another process: before
+  select * from t where a < 3: a,b,d [[1, "ONE........", 7], [2, "two", 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE........", "ONE........"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  other process:
+    create index i on t(b collate nocase)
+after
+  select * from t where a < 3: a,b,d [[1, "ONE.........", 7], [2, "two", 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE.........", "ONE........."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+again
+  select * from t where a < 3: a,b,d [[1, "ONE..........", 7], [2, "two", 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE..........", "ONE.........."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+-- a table with the columns the other way round: before
+  select * from t where a < 3: a,b,d [[1, "ONE...........", 7], [2, "two", 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE...........", "ONE..........."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  other process:
+    begin
+    alter table t rename to old
+    create table t(b, a integer primary key, d)
+    insert into t select b, a, d from old
+    drop table old
+    commit
+after
+  select * from t where a < 3: b,a,d [["ONE............", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE............", "ONE............"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+again
+  select * from t where a < 3: b,a,d [["ONE.............", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE.............", "ONE............."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+-- a view instead of the table: before
+  select * from t where a < 3: b,a,d [["ONE..............", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE..............", "ONE.............."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  other process:
+    alter table t rename to u
+    create view t as select 1 as a, 'view' as b
+after
+  select * from t where a < 3: a,b [[1, "view"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["view", "VIEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[0]] 0
+  insert into t(b) values('new'): 1 cannot modify t because it is a view
+  update t set b = b || '.' where a = 1: 1 cannot modify t because it is a view
+  delete from t where a > 2: 1 cannot modify t because it is a view
+again
+  select * from t where a < 3: a,b [[1, "view"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["view", "VIEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[0]] 0
+  insert into t(b) values('new'): 1 cannot modify t because it is a view
+  update t set b = b || '.' where a = 1: 1 cannot modify t because it is a view
+  delete from t where a > 2: 1 cannot modify t because it is a view
+-- the table again: before
+  select * from t where a < 3: a,b [[1, "view"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["view", "VIEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[0]] 0
+  insert into t(b) values('new'): 1 cannot modify t because it is a view
+  update t set b = b || '.' where a = 1: 1 cannot modify t because it is a view
+  delete from t where a > 2: 1 cannot modify t because it is a view
+  other process:
+    drop view t
+    alter table u rename to t
+after
+  select * from t where a < 3: b,a,d [["ONE...............", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE...............", "ONE..............."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+again
+  select * from t where a < 3: b,a,d [["ONE................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE................", "ONE................"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+-- a trigger: before
+  select * from t where a < 3: b,a,d [["ONE.................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE.................", "ONE................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  other process:
+    create trigger g after insert on t begin update t set b = 'by g' where a = new.a; end
+after
+  select * from t where a < 3: b,a,d [["ONE..................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE..................", "ONE.................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+again
+  select * from t where a < 3: b,a,d [["ONE...................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE...................", "ONE..................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+-- none: before
+  select * from t where a < 3: b,a,d [["ONE....................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE....................", "ONE...................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  other process:
+    drop trigger g
+after
+  select * from t where a < 3: b,a,d [["ONE.....................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE.....................", "ONE....................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+again
+  select * from t where a < 3: b,a,d [["ONE......................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE......................", "ONE......................"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+-- statistics: before
+  select * from t where a < 3: b,a,d [["ONE.......................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE.......................", "ONE......................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+after
+  select * from t where a < 3: b,a,d [["ONE........................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE........................", "ONE........................"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+again
+  select * from t where a < 3: b,a,d [["ONE.........................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE.........................", "ONE........................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+-- none: before
+  select * from t where a < 3: b,a,d [["ONE..........................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE..........................", "ONE.........................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+after
+  select * from t where a < 3: b,a,d [["ONE...........................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE...........................", "ONE..........................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+again
+  select * from t where a < 3: b,a,d [["ONE............................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE............................", "ONE............................"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+-- vacuum: before
+  select * from t where a < 3: b,a,d [["ONE.............................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE.............................", "ONE............................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  other process:
+    vacuum
+after
+  select * from t where a < 3: b,a,d [["ONE..............................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE..............................", "ONE.............................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+again
+  select * from t where a < 3: b,a,d [["ONE...............................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE...............................", "ONE..............................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+-- pages of another size: before
+  select * from t where a < 3: b,a,d [["ONE................................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE................................", "ONE................................"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  other process:
+    pragma page_size = 8192
+    vacuum
+after
+  select * from t where a < 3: b,a,d [["ONE.................................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE.................................", "ONE................................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+again
+  select * from t where a < 3: b,a,d [["ONE..................................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE..................................", "ONE.................................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+-- wal: before
+  select * from t where a < 3: b,a,d [["ONE...................................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE...................................", "ONE..................................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  other process:
+    pragma journal_mode = wal
+      ["wal"]
+after
+  select * from t where a < 3: b,a,d [["ONE....................................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE....................................", "ONE...................................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+again
+  select * from t where a < 3: b,a,d [["ONE.....................................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE.....................................", "ONE....................................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+-- no wal: before
+  select * from t where a < 3: b,a,d [["ONE......................................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE......................................", "ONE......................................"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  other process:
+    pragma journal_mode = delete
+      ["delete"]
+after
+  select * from t where a < 3: b,a,d [["ONE.......................................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE.......................................", "ONE......................................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+again
+  select * from t where a < 3: b,a,d [["ONE........................................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE........................................", "ONE........................................"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+== the version is the same, the tables are not
+-- another file by this name: before
+  select * from t where a < 3: b,a,d [["ONE.........................................", 1, 7], ["two", 2, 7]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["two", "TWO"], ["ONE.........................................", "ONE........................................."]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: 1 no such table: x
+after
+  select * from t where a < 3: b,a,other [["of one", 1, 9]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of one", "OF ONE"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 0
+  select * from x: 1 no such table: x
+again
+  select * from t where a < 3: b,a,other [["of one.", 1, 9], ["new", 2, 9]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of one.", "OF ONE."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: 1 no such table: x
+-- one with the tables on other pages: before
+  select * from t where a < 3: b,a,other [["of one..", 1, 9], ["new", 2, 9]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of one..", "OF ONE.."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: 1 no such table: x
+after
+  select * from t where a < 3: a,b [[1, "of two"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of two", "OF TWO"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 0
+  select * from x: y [[1]] 0
+again
+  select * from t where a < 3: a,b [[1, "of two."], [2, "new"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of two.", "OF TWO."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: y [[1]] 0
+-- those pages the other way round: before
+  select * from t where a < 3: a,b [[1, "of two.."], [2, "new"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of two..", "OF TWO.."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: y [[1]] 0
+after
+  select * from t where a < 3: a,b [[1, "of three"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of three", "OF THREE"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 0
+  select * from x: y [[3]] 0
+again
+  select * from t where a < 3: a,b [[1, "of three."], [2, "new"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of three.", "OF THREE."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: y [[3]] 0
+-- a file is changed: before
+  select * from t where a < 3: a,b [[1, "of three.."], [2, "new"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of three..", "OF THREE.."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: y [[3]] 0
+after
+  select * from t where a < 3: a,b,late [[1, "of three...", 3], [2, "new", 3]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of three...", "OF THREE..."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: y [[3], ["late"]] 0
+again
+  select * from t where a < 3: a,b,late [[1, "of three....", 3], [2, "new", 3]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of three....", "OF THREE...."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: y [[3], ["late"]] 0
+-- and restored in place: before
+  select * from t where a < 3: a,b,late [[1, "of three.....", 3], [2, "new", 3]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of three.....", "OF THREE....."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: y [[3], ["late"]] 0
+after
+  select * from t where a < 3: a,b [[1, "of three.."], [2, "new"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of three..", "OF THREE.."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: y [[3]] 0
+again
+  select * from t where a < 3: a,b [[1, "of three..."], [2, "new"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of three...", "OF THREE..."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: y [[3]] 0
+-- and changed as often, but otherwise: before
+  select * from t where a < 3: a,b [[1, "of three...."], [2, "new"]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of three....", "OF THREE...."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: y [[3]] 0
+after
+  select * from t where a < 3: a,b,otherwise [[1, "of three.....", 4], [2, "new", 4]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of three.....", "OF THREE....."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: y [[3], ["otherwise"]] 0
+again
+  select * from t where a < 3: a,b,otherwise [[1, "of three......", 4], [2, "new", 4]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of three......", "OF THREE......"], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: y [[3], ["otherwise"]] 0
+-- its text is written over: before
+  select * from t where a < 3: a,b,otherwise [[1, "of three.......", 4], [2, "new", 4]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of three.......", "OF THREE......."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: y [[3], ["otherwise"]] 0
+after
+  select * from t where a < 3: a,b,otherwise [[1, "of three........", 4], [2, "new", 4]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of three........", "OF THREE........"], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: renamed [[3], ["otherwise"]] 0
+again
+  select * from t where a < 3: a,b,otherwise [[1, "of three.........", 4], [2, "new", 4]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of three.........", "OF THREE........."], ["new", "NEW"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 1
+  select * from x: renamed [[3], ["otherwise"]] 0
+== what a connection has of its own
+-- a function
+  select upper(b), f(b) from t: upper(b),f(b) [["ONE", "first one"], ["TWO", "first Two"]] 0
+  select b from t where b like 't%': b [["Two"]] 0
+another by its name
+  select upper(b), f(b) from t: upper(b),f(b) [["ONE", "second one"], ["TWO", "second Two"]] 0
+  select b from t where b like 't%': b [["Two"]] 0
+one for upper()
+  select upper(b) from t: upper(b) [["mine one"], ["mine Two"]] 0
+none
+  select upper(b), f(b) from t: 1 no such function: f
+  select b from t where b like 't%': b [["Two"]] 0
+  select upper(b) from t: upper(b) [["ONE"], ["TWO"]] 0
+one that comes later
+  select upper(b) from t: upper(b) [["ONE"], ["TWO"]] 0
+  upper(b) [["ONE"], ["TWO"]] 0
+  upper(b) [["late one"], ["late Two"]] 0
+and none again
+  select upper(b) from t: upper(b) [["ONE"], ["TWO"]] 0
+-- like
+  select upper(b), f(b) from t: 1 no such function: f
+  select b from t where b like 't%': b [] 0
+as ever
+  select upper(b), f(b) from t: 1 no such function: f
+  select b from t where b like 't%': b [["Two"]] 0
+-- a collation
+  select b from t order by b collate backwards: b [["one"], ["Two"]] 0
+none
+  select b from t order by b collate backwards: 1 no such collation sequence: backwards
+-- foreign keys
+  delete from parent where id = 1: 19 FOREIGN KEY constraint failed
+  insert into child values(9): 19 FOREIGN KEY constraint failed
+  update child set p = 8 where p = 2: 19 FOREIGN KEY constraint failed
+without
+  delete from parent where id = 1:  [] 1
+  insert into child values(9):  [] 1
+  update child set p = 8 where p = 2:  [] 1
+with
+  delete from parent where id = 1:  [] 0
+  insert into child values(9): 19 FOREIGN KEY constraint failed
+  update child set p = 8 where p = 2:  [] 0
+off
+  delete from parent where id = 1:  [] 0
+  insert into child values(9):  [] 1
+  update child set p = 8 where p = 2:  [] 0
+-- to write
+  select * from t: a,b,otherwise [[1, "one", 4], [2, "Two", 4]] 0
+  insert into t(b) values('ro'):  [] 1
+  select count(*) from t where b = 'ro': count(*) [[1]] 0
+to read
+  select * from t: a,b,otherwise [[1, "one", 4], [2, "Two", 4], [3, "ro", 4]] 0
+  insert into t(b) values('ro'): 8 attempt to write a readonly database
+  select count(*) from t where b = 'ro': count(*) [[1]] 0
+to write
+  select * from t: a,b,otherwise [[1, "one", 4], [2, "Two", 4], [3, "ro", 4]] 0
+  insert into t(b) values('ro'):  [] 1
+  select count(*) from t where b = 'ro': count(*) [[2]] 0
+-- a temporary table of the name
+  select * from t: temporary [["yes"]] 0
+none
+  select * from t: a,b,otherwise [[1, "one", 4], [2, "Two", 4], [3, "ro", 4], [4, "ro", 4]] 0
+-- attached
+  select * from o.t: b,a,other [["of one", 1, 9]] 0
+  select * from t: a,b,otherwise [[1, "one", 4], [2, "Two", 4], [3, "ro", 4], [4, "ro", 4]] 0
+none
+  select * from o.t: 1 no such table: o.t
+  select * from t: a,b,otherwise [[1, "one", 4], [2, "Two", 4], [3, "ro", 4], [4, "ro", 4]] 0
+-- an authorizer
+  ["one"]
+  Unable to prepare statement: access to t.b is prohibited
+  ["one"]
+-- two at a time, and a query that outlives its connection
+  a,b [[1, "one"]] 0a,b [[1, "one"]] 0
+  a,b [[1, "one"]] 0a,b [[1, "one"]] 0
+  a,b [[1, "one"]] 0
+  [[1, "one"]]a,b [[1, "one"]] 0
+   [] 4
+  a,b [[1, "one"]] 0
+== connections at the same time
+max(a) [[4]] 0
+  select * from t where a < 3: b,a,other [["of one", 1, 9]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["of one", "OF ONE"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 0
+the one with the first file
+  select * from t where a < 3: a,b,otherwise [[1, "one", 4], [2, "Two", 4]] 0
+  select b, upper(b) as u from t order by b collate nocase desc limit 2: b,u [["Two", "TWO"], ["ro", "RO"]] 0
+  select count(*) from t where b like 'O%': count(*) [[1]] 0
+  insert into t(b) values('new'):  [] 1
+  update t set b = b || '.' where a = 1:  [] 1
+  delete from t where a > 2:  [] 3
+before another process writes
+  select count(*) from t: count(*) [[2]] 0
+  select 'A' like 'a': 'A' like 'a' [[1]] 0
+  select 1 + 1: 1 + 1 [[2]] 0
+locked
+while it writes
+  select 1 + 1: 1 + 1 [[2]] 0
+  select 'A' like 'a': 'A' like 'a' [[1]] 0
+  select count(*) from t: 5 database is locked
+then
+  select 1 + 1: 1 + 1 [[2]] 0
+  select 'A' like 'a': 'A' like 'a' [[1]] 0
+  select count(*) from t: count(*) [[2]] 0
+== a setting that changes after a statement was compiled
+ [] 1
+with foreign keys
+  insert into owned values(7): 19 FOREIGN KEY constraint failed
+  delete from owned:  [] 1
+without
+  insert into owned values(7):  [] 1
+  delete from owned:  [] 1
+19 FOREIGN KEY constraint failed
+without
+  insert into owned values(7):  [] 1
+  delete from owned:  [] 1
+with foreign keys
+  insert into owned values(7): 19 FOREIGN KEY constraint failed
+  delete from owned:  [] 0
+== a collation of the application
+with it
+  select b from t order by b: b [["Two"], ["one."]] 0
+  select b from t order by b collate mine: b [["one."], ["Two"]] 0
+without
+  select b from t order by b: b [["Two"], ["one."]] 0
+  select b from t order by b collate mine: 1 no such collation sequence: mine
+with it
+  select b from t order by b: b [["Two"], ["one."]] 0
+  select b from t order by b collate mine: b [["one."], ["Two"]] 0

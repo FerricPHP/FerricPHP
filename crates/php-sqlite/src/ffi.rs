@@ -1764,6 +1764,8 @@ pub(crate) struct Connection {
     rules: dialect::Handle,
     /// The programs of the statements prepared last.
     programs: RefCell<Programs>,
+    /// Whether nothing happened that others don't compile with ([`Self::is_plain`]).
+    plain: Cell<bool>,
     /// Whether the program of the statement prepared last is that of its text
     /// alone ([`Programs`]).
     can_keep: Cell<bool>,
@@ -2646,13 +2648,18 @@ fn open_engine(
             None => Arc::new(tc::MemoryIO::new()),
         };
         if state.is_some_and(|s| s.number().is_some()) {
+            if let Some(schemas) = programs::schemas().filter(|_| !Blind::is()) {
+                options = options.schema_store(schemas);
+            }
             // Without its file the engine would first look for a database that
             // was opened by the same name, not by this number.
             let file = io.open_file(&target.path, tc::OpenFlags::Create, true);
             let file = tc::storage::database::DatabaseFile::new(file.map_err(OpenError::of)?);
             options = options.storage(Arc::new(file));
         }
-        panics::call(|| tc::Database::open(io, &target.path, options)).map_err(OpenError::of)
+        let db = panics::call(|| tc::Database::open(io, &target.path, options));
+        programs::drop_stale();
+        db.map_err(OpenError::of)
     }
 }
 
@@ -3243,6 +3250,7 @@ impl Connection {
             within: Cell::new(false),
             met_corrupt: Cell::new(false),
             programs: RefCell::default(),
+            plain: Cell::new(true),
             can_keep: Cell::new(false),
             readonly_attached: RefCell::default(),
             is_readonly: Cell::new(target.readonly),
@@ -5731,7 +5739,10 @@ impl Connection {
     /// Closes the engine connection and removes a private database file.
     /// The file has every transaction already.
     fn shut(&self) {
-        self.forget_programs();
+        let programs = self.programs.take();
+        if let Some(conn) = self.engine().filter(|_| self.is_plain()) {
+            programs.leave(&conn, self.settings(&conn));
+        }
         if let Some(name) = &self.shared {
             clear_shared_exclusive(name, std::ptr::from_ref(self) as usize);
         }
@@ -6263,6 +6274,8 @@ impl Connection {
         self.can_keep.set(false);
         if !programs::leaves_others(sql) {
             self.forget_programs();
+            let harmless = pragma_name(sql).is_some_and(|(_, name)| programs::is_harmless(&name));
+            self.plain.set(self.plain.get() && harmless);
         }
         let _preparing = dialect::preparing(&conn);
         // As in `SQLite`, a statement can be prepared with the schema that is
@@ -6490,7 +6503,8 @@ impl Connection {
             };
         let whole = empty + used == sql.len();
         if let Some(stmt) = stmt.as_ref().filter(|_| whole) {
-            if self.can_keep.get() && self.keeps_programs() && programs::has_one(sql) {
+            let keeps = self.can_keep.get() && self.keeps_programs() && self.knows_files();
+            if keeps && programs::has_one(sql) {
                 if let Some(conn) = self.engine() {
                     self.programs.borrow_mut().keep(&conn, sql, stmt);
                 }
@@ -6552,13 +6566,27 @@ impl Connection {
     /// somebody has changed the schema, the engine prepares it again, like any
     /// other.
     fn prepare_kept(self: &Rc<Self>, sql: &[u8]) -> Option<Result<RawStatement, i32>> {
-        if !self.keeps_programs() {
+        let left = self.is_plain() && programs::has_left(sql);
+        let settled = (left && !self.knows_files()).then(|| self.settled());
+        if settled.is_some() {
+            // The first statement about rows reads the schema, which waits for a
+            // lock ([`Self::prepare_first`]).
+            if let Some(why) = self.look(true) {
+                return Some(Err(self.locked_out(why)));
+            }
+        }
+        if !self.keeps_programs() || !self.knows_files() {
             return None;
         }
         let conn = self.engine()?;
         let _preparing = dialect::preparing(&conn);
         conn.maybe_update_schema();
-        let program = self.programs.borrow_mut().of(&conn, sql)?;
+        let mut programs = self.programs.borrow_mut();
+        if left {
+            programs.take(&conn, self.settings(&conn));
+        }
+        let program = programs.of(&conn, sql)?;
+        drop(programs);
         let program = tc::Program::from_prepared(program);
         let pager = conn.get_pager();
         let stmt = tc::Statement::new(program, conn, pager, tc::QueryMode::Normal, sql.len());
@@ -6576,11 +6604,26 @@ impl Connection {
     /// in the program.
     fn keeps_programs(&self) -> bool {
         !self.asks_all()
-            && self.knows_files()
             && !self.temp_open.get()
             && !self.rules.attached.get()
             && !self.rules.has_custom_collations()
             && !self.rules.has_vtabs()
+    }
+
+    /// Whether this connection compiles like any other with its [`Settings`]: it
+    /// has no functions of the application, and nothing was prepared that isn't
+    /// about rows, a transaction or a harmless setting.
+    ///
+    /// [`Settings`]: programs::Settings
+    fn is_plain(&self) -> bool {
+        self.plain.get() && self.keeps_programs() && !collations::any()
+    }
+
+    fn settings(&self, conn: &tc::Connection) -> programs::Settings {
+        programs::Settings {
+            foreign_keys: conn.foreign_keys_enabled(),
+            readonly: self.is_readonly.get(),
+        }
     }
 
     /// Forgets the programs, and so the functions of the application in them.
@@ -7227,6 +7270,7 @@ impl Connection {
         func: Option<UserFunction>,
     ) -> i32 {
         self.forget_programs();
+        self.plain.set(false);
         let Some(conn) = self.engine() else {
             return SQLITE_MISUSE;
         };
@@ -9866,6 +9910,163 @@ mod tests {
     fn keeps(db: &Rc<Connection>, sql: &str) -> bool {
         db.prepare(sql.as_bytes()).expect(sql);
         is_kept(db, sql)
+    }
+
+    /// `SQLITE_OPEN_READWRITE`.
+    const READWRITE: i32 = 0x2;
+
+    /// Whether the test has a process of its own; if not, it is run in one: a
+    /// collation that another test names is there for every thread.
+    fn is_alone(test: &str) -> bool {
+        const ALONE: &str = "PHP_SQLITE_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some() {
+            return true;
+        }
+        let tests = std::env::current_exe().expect("this program");
+        let ran = std::process::Command::new(tests)
+            .args(["--exact", &format!("ffi::tests::{test}")])
+            .env(ALONE, "1")
+            .output()
+            .expect("run");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+        false
+    }
+
+    /// `first` prepares `sql` and closes; whether the next connection has the
+    /// program of it.
+    fn is_left(path: &Path, flags: i32, first: impl Fn(&Rc<Connection>), sql: &str) -> bool {
+        let name = path.as_os_str().as_encoded_bytes();
+        let db = Connection::open(name, READWRITE).expect("open");
+        first(&db);
+        db.prepare(sql.as_bytes()).expect(sql).step();
+        assert!(db.engine().is_some());
+        db.close();
+        is_kept(&Connection::open(name, flags).expect("open"), sql)
+    }
+
+    /// What a connection compiled runs on the next one of the thread, unless it
+    /// had something the next one doesn't have, or the other way round.
+    #[test]
+    fn a_program_outlives_its_connection() {
+        /// PDO has one on each connection.
+        struct AsksToAttach;
+        impl AuthorizerFunction for AsksToAttach {
+            fn wants_all(&self) -> bool {
+                false
+            }
+            fn authorize(&self, _: i32, _: [Option<&[u8]>; 4]) -> i32 {
+                SQLITE_OK
+            }
+        }
+        if !is_alone("a_program_outlives_its_connection") {
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("php_sqlite_left_{}", std::process::id()));
+        let other = path.with_extension("other");
+        let run = |db: &Rc<Connection>, sql: &str| assert_eq!(db.exec(sql.as_bytes()), Ok(()));
+        for path in [&path, &other] {
+            let name = path.as_os_str().as_encoded_bytes();
+            let db = Connection::open(name, READWRITE | SQLITE_OPEN_CREATE).expect("open");
+            run(&db, "create table t(a); create index i on t(a)");
+        }
+        let sql = "select a from t where a like 'x'";
+        let left = |sqls: &str| is_left(&path, READWRITE, |db| run(db, sqls), sql);
+        assert!(left(""));
+        // One database after the other, which may have the same schema.
+        assert!(is_left(&other, READWRITE, |_| (), sql));
+        run(
+            &Connection::open(other.as_os_str().as_encoded_bytes(), READWRITE).expect("open"),
+            "create table u(a)",
+        );
+        assert!(left(""));
+        assert!(left("begin; insert into t values(1); commit"));
+        let asks = |db: &Rc<Connection>| db.set_authorizer(Box::new(AsksToAttach));
+        assert!(is_left(&path, READWRITE, asks, sql));
+        assert!(left("pragma synchronous = off; pragma journal_mode = wal"));
+        assert!(left("pragma journal_mode = delete"));
+        // It reads the schema again, and leaves that one.
+        assert!(!left("create table n(a)"));
+        assert!(left(""));
+        for setting in [
+            "pragma foreign_keys = on",
+            "pragma case_sensitive_like = on; pragma case_sensitive_like = off",
+            "pragma recursive_triggers = on",
+            "attach ':memory:' as m",
+            "create temp table temporary(a)",
+            "pragma writable_schema = on; pragma writable_schema = off",
+        ] {
+            // Nothing is there from before: one that has something of its own
+            // leaves that as it is.
+            assert!(is_left(&other, READWRITE, |_| (), "select a from u"));
+            assert!(!left(setting), "{setting}");
+            assert!(left(""), "{setting}");
+        }
+        let function = |db: &Rc<Connection>| {
+            db.create_function(b"f", 1, 0, None);
+        };
+        assert!(is_left(&other, READWRITE, |_| (), "select a from u"));
+        assert!(!is_left(&path, READWRITE, function, sql));
+        assert!(!is_left(&path, SQLITE_OPEN_READONLY, |_| (), sql));
+        // Nor does one take it that has something of its own.
+        assert!(left(""));
+        let db = Connection::open(path.as_os_str().as_encoded_bytes(), READWRITE).expect("open");
+        function(&db);
+        assert!(!is_kept(&db, sql));
+        db.close();
+        assert!(left(""));
+        let open = |path: &Path| {
+            Connection::open(path.as_os_str().as_encoded_bytes(), READWRITE).expect("open")
+        };
+        let prepares =
+            |db: &Rc<Connection>, sql: &str| drop(db.prepare(sql.as_bytes()).expect(sql));
+        // One of many instructions is not left, those before it are.
+        let columns: Vec<String> = (0..100).map(|i| format!("c{i} unique")).collect();
+        let wide = format!("create table wide({})", columns.join(", "));
+        run(&open(&path), &wide);
+        let long = "replace into wide(c0) values(1)";
+        assert!(!is_left(&path, READWRITE, |db| prepares(db, sql), long));
+        assert!(programs::has_left(sql.as_bytes()));
+        // Of two connections at once the one leaves its programs whose schema was
+        // read last, and what is left is of no use to the other.
+        let (one, two) = (open(&path), open(&other));
+        prepares(&one, "select 1 from t");
+        prepares(&two, "select 1 from u");
+        assert!(!programs::has_left(sql.as_bytes()), "of another database");
+        prepares(&two, sql);
+        two.close();
+        assert!(programs::has_left(sql.as_bytes()) && !is_kept(&one, sql));
+        prepares(&one, sql);
+        one.close();
+        assert!(is_kept(&open(&other), sql));
+        for path in [path, other] {
+            std::fs::remove_file(path).expect("removed");
+        }
+    }
+
+    /// What is left doesn't hold the file, nor the connection.
+    #[test]
+    fn what_is_left_holds_no_file() {
+        if !is_alone("what_is_left_holds_no_file") {
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("php_sqlite_let_go_{}", std::process::id()));
+        let name = path.as_os_str().as_encoded_bytes();
+        let db = Connection::open(name, READWRITE | SQLITE_OPEN_CREATE).expect("open");
+        assert_eq!(db.exec(b"create table t(a unique, b)"), Ok(()));
+        db.close();
+        let db = Connection::open(name, READWRITE).expect("open");
+        for sql in ["select * from t order by b", "insert into t values(1, 2)"] {
+            db.prepare(sql.as_bytes()).expect(sql).step();
+        }
+        let conn = db.engine().expect("a connection");
+        let (database, weak) = (Arc::downgrade(&conn.db), Arc::downgrade(&conn));
+        drop(conn);
+        db.close();
+        drop(db);
+        assert!(weak.upgrade().is_none() && database.upgrade().is_none());
+        assert!(is_left(&path, READWRITE, |_| (), "select 1 from t"));
+        std::fs::remove_file(path).expect("removed");
     }
 
     #[test]

@@ -71,6 +71,10 @@ impl Blind {
         BLIND.set(true);
         Blind(())
     }
+
+    pub fn is() -> bool {
+        BLIND.get()
+    }
 }
 
 impl Drop for Blind {

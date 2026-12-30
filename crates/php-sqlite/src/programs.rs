@@ -5,7 +5,14 @@
 //! query costs more than to run it. The engine never changes a program, and what
 //! a statement does with one (its cursors, registers and parameters) is its own,
 //! so statements that are open at once share it.
+//!
+//! In php-fpm each request opens its database anew. What a connection has of the
+//! schema and of programs when it closes stays with its thread for the next one,
+//! which takes it if the database has the same schema: the engine compares the
+//! version and all rows of `sqlite_schema` when it opens a file
+//! ([`tc::SchemaStore`]). Only the last database's is kept.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 use turso_core as tc;
 use turso_core::schema::Schema;
@@ -16,6 +23,30 @@ use turso_core::PreparedProgram;
 /// the text don't come back.
 const MOST: usize = 16;
 const LONGEST: usize = 2048;
+
+/// The most instructions of the programs that stay for the next connection, each
+/// about 60 bytes and what it points to.
+const MOST_INSNS: usize = 2000;
+
+/// What a connection leaves to the next one of its thread.
+#[derive(Default)]
+struct Left {
+    schemas: Arc<tc::SchemaStore>,
+    programs: Programs,
+    settings: Settings,
+}
+
+thread_local! {
+    static LEFT: RefCell<Left> = RefCell::default();
+}
+
+/// What a program depends on besides its text and the schema, for a connection
+/// that has no functions, collations or other settings of its own.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct Settings {
+    pub foreign_keys: bool,
+    pub readonly: bool,
+}
 
 #[derive(Default)]
 pub(crate) struct Programs {
@@ -49,6 +80,52 @@ impl Programs {
         Some(Arc::clone(&self.all[0].1))
     }
 
+    /// Adds what the last connection of this thread left, if that had the schema
+    /// `conn` has and the same `settings`.
+    pub fn take(&mut self, conn: &tc::Connection, settings: Settings) {
+        let schema = conn.current_schema();
+        let left = LEFT.try_with(|left| {
+            let mut left = left.try_borrow_mut().ok()?;
+            let same = |s: &Arc<Schema>| Arc::ptr_eq(s, &schema);
+            let fits = left.settings == settings && left.programs.schema.as_ref().is_some_and(same);
+            fits.then(|| std::mem::take(&mut left.programs))
+        });
+        let Ok(Some(mut left)) = left else { return };
+        if !self.are_valid(conn) {
+            self.all.clear();
+            self.schema = Some(schema);
+        }
+        left.all
+            .retain_mut(|(_, program)| PreparedProgram::move_to(program, conn));
+        self.all.append(&mut left.all);
+        self.all.truncate(MOST);
+    }
+
+    /// Leaves them to the next connection of this thread, when `conn` closes, if
+    /// its schema is still the one that was read when the file was opened.
+    pub fn leave(mut self, conn: &tc::Connection, settings: Settings) {
+        if self.all.is_empty() || !self.are_valid(conn) {
+            return;
+        }
+        let mut room = MOST_INSNS;
+        self.all.retain(|(_, program)| {
+            // One that doesn't read the file runs while another process locks it.
+            let left = room.checked_sub(program.insns.len());
+            let left = left.filter(|_| program.reads_database_file);
+            room = left.unwrap_or(room);
+            left.is_some()
+        });
+        let _ = LEFT.try_with(|left| {
+            let mut left = left.try_borrow_mut().ok()?;
+            let known = left.schemas.schema()?;
+            let same = |schema| Arc::ptr_eq(schema, &known);
+            if self.schema.as_ref().is_some_and(same) {
+                (left.programs, left.settings) = (self, settings);
+            }
+            Some(())
+        });
+    }
+
     /// Keeps the program of `stmt`, which was prepared from `sql`.
     pub fn keep(&mut self, conn: &tc::Connection, sql: &[u8], stmt: &tc::Statement) {
         let program = stmt.get_program().prepared();
@@ -62,6 +139,51 @@ impl Programs {
         self.all.truncate(MOST - 1);
         self.all.insert(0, (sql.into(), Arc::clone(program)));
     }
+}
+
+/// Where the engine finds the schema that was read last, and leaves the one it
+/// reads.
+pub(crate) fn schemas() -> Option<Arc<tc::SchemaStore>> {
+    LEFT.try_with(|left| Arc::clone(&left.borrow().schemas))
+        .ok()
+}
+
+/// Whether the last connection of this thread left a program of `sql`.
+pub(crate) fn has_left(sql: &[u8]) -> bool {
+    let has = |left: &RefCell<Left>| {
+        let left = left.borrow();
+        left.programs.all.iter().any(|(text, _)| **text == *sql)
+    };
+    LEFT.try_with(has).unwrap_or(false)
+}
+
+/// Frees the programs that were left when their schema is not in [`schemas`] any
+/// more.
+pub(crate) fn drop_stale() {
+    let _ = LEFT.try_with(|left| {
+        let mut left = left.borrow_mut();
+        let known = left.schemas.schema();
+        let of_known = |schema| known.as_ref().is_some_and(|k| Arc::ptr_eq(k, schema));
+        if !left.programs.schema.as_ref().is_none_or(of_known) {
+            left.programs = Programs::default();
+        }
+    });
+}
+
+/// Whether the pragma `name` changes nothing that a statement is compiled with
+/// but what [`Settings`] has.
+pub(crate) fn is_harmless(name: &str) -> bool {
+    const NAMES: [&str; 8] = [
+        "busy_timeout",
+        "cache_size",
+        "foreign_keys",
+        "journal_mode",
+        "journal_size_limit",
+        "mmap_size",
+        "synchronous",
+        "temp_store",
+    ];
+    NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
 /// Whether a statement that begins with the word at the start of `sql` has a
