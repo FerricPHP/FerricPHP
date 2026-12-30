@@ -93,6 +93,9 @@ gaps! {
     process_in_wal_mode,
 
     // SQL.
+    // Before the engine merged equal keys in their order (master 9d009edaf) a sort of
+    // more rows than the cache holds gave them in another one.
+    order_on_disk,
     update_delete_limit,
     without_rowid_unique,
     without_rowid_foreign_keys,
