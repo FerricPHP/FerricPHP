@@ -1,0 +1,112 @@
+== delete: writes to main
+nobody: null, null -> t() u(1) ok w() ok
+main: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null -> t() u(1) ok w() ok
+== delete: by a trigger that it fires
+nobody: null, null, null -> t() u(2) ok w() ok
+main: null, null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null, null -> t() u(2) ok w() ok
+== delete: empties a table of main
+nobody: null, null, null -> t() u() ok w() ok
+main: null, Unable to execute statement: database is locked, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null, null -> t() u() ok w() ok
+== delete: changes a row of main
+nobody: null, null, null -> t() u(5) ok w() ok
+main: null, Unable to execute statement: database is locked, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null, null -> t() u(5) ok w() ok
+== delete: in a transaction
+nobody: null, null, null, null, null -> t() u(1,2) ok w() ok
+main: null, null, Unable to execute statement: database is locked, Unable to execute statement: database is locked, null -> t() u() ok w() ok
+the attached file: null, null, null, null, null -> t() u(1,2) ok w() ok
+== delete: in savepoints
+nobody: null, null, null, null, null, null, null, null -> t() u(1,3) ok w() ok
+main: null, null, Unable to execute statement: database is locked, null, Unable to execute statement: database is locked, null, Unable to execute statement: database is locked, null -> t() u() ok w() ok
+the attached file: null, null, null, null, null, null, null, null -> t() u(1,3) ok w() ok
+== delete: rolled back
+nobody: null, null, null, null, null -> t() u(2) ok w() ok
+main: null, null, Unable to execute statement: database is locked, null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null, null, null, null -> t() u(2) ok w() ok
+== delete: raises an error after it
+nobody: null, Unable to execute statement: no -> t() u() ok w() ok
+main: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, Unable to execute statement: no -> t() u() ok w() ok
+== delete: returns a row
+nobody: null, 1 -> t() u(3) ok w() ok
+main: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, 1 -> t() u(3) ok w() ok
+== delete: on a table of main
+nobody: null, null -> t(1) u(1) ok w() ok
+main: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null -> t(1) u(1) ok w() ok
+== delete: writes to the attached file
+nobody: null, null -> t() u() ok w(1) ok
+main: null, null -> t() u() ok w(1) ok
+the attached file: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+== delete: reads the attached file and writes to main
+nobody: null, null -> t() u(40) ok w() ok
+main: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null -> t() u(40) ok w() ok
+== delete: only reads main
+nobody: null, null, 0 -> t() u() ok w() ok
+main: null, null, 0 -> t() u() ok w() ok
+the attached file: null, null, 0 -> t() u() ok w() ok
+== delete: writes to temp only
+nobody: null, null, 7 -> t() u() ok w() ok
+main: null, null, 7 -> t() u() ok w() ok
+the attached file: null, null, 7 -> t() u() ok w() ok
+== wal: writes to main
+nobody: null, null -> t() u(1) ok w() ok
+main: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null -> t() u(1) ok w() ok
+== wal: by a trigger that it fires
+nobody: null, null, null -> t() u(2) ok w() ok
+main: null, null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null, null -> t() u(2) ok w() ok
+== wal: empties a table of main
+nobody: null, null, null -> t() u() ok w() ok
+main: null, Unable to execute statement: database is locked, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null, null -> t() u() ok w() ok
+== wal: changes a row of main
+nobody: null, null, null -> t() u(5) ok w() ok
+main: null, Unable to execute statement: database is locked, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null, null -> t() u(5) ok w() ok
+== wal: in a transaction
+nobody: null, null, null, null, null -> t() u(1,2) ok w() ok
+main: null, null, Unable to execute statement: database is locked, Unable to execute statement: database is locked, null -> t() u() ok w() ok
+the attached file: null, null, null, null, null -> t() u(1,2) ok w() ok
+== wal: in savepoints
+nobody: null, null, null, null, null, null, null, null -> t() u(1,3) ok w() ok
+main: null, null, Unable to execute statement: database is locked, null, Unable to execute statement: database is locked, null, Unable to execute statement: database is locked, null -> t() u() ok w() ok
+the attached file: null, null, null, null, null, null, null, null -> t() u(1,3) ok w() ok
+== wal: rolled back
+nobody: null, null, null, null, null -> t() u(2) ok w() ok
+main: null, null, Unable to execute statement: database is locked, null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null, null, null, null -> t() u(2) ok w() ok
+== wal: raises an error after it
+nobody: null, Unable to execute statement: no -> t() u() ok w() ok
+main: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, Unable to execute statement: no -> t() u() ok w() ok
+== wal: returns a row
+nobody: null, 1 -> t() u(3) ok w() ok
+main: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, 1 -> t() u(3) ok w() ok
+== wal: on a table of main
+nobody: null, null -> t(1) u(1) ok w() ok
+main: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null -> t(1) u(1) ok w() ok
+== wal: writes to the attached file
+nobody: null, null -> t() u() ok w(1) ok
+main: null, null -> t() u() ok w(1) ok
+the attached file: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+== wal: reads the attached file and writes to main
+nobody: null, null -> t() u(40) ok w() ok
+main: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null -> t() u(40) ok w() ok
+== wal: only reads main
+nobody: null, null, 0 -> t() u() ok w() ok
+main: null, null, 0 -> t() u() ok w() ok
+the attached file: null, null, 0 -> t() u() ok w() ok
+== wal: writes to temp only
+nobody: null, null, 7 -> t() u() ok w() ok
+main: null, null, 7 -> t() u() ok w() ok
+the attached file: null, null, 7 -> t() u() ok w() ok
