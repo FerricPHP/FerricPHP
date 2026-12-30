@@ -2781,9 +2781,16 @@ impl Need {
                 // The tables of pragmas read the schema when they run, and the
                 // engine begins to read `main` with a savepoint.
                 tc::Insn::Savepoint { .. } if db == tc::MAIN_DB_ID => need = Need::Read,
-                tc::Insn::Checkpoint { .. }
-                | tc::Insn::VacuumInto { .. }
-                | tc::Insn::VOpen { .. } => need = Need::Read,
+                tc::Insn::Checkpoint { .. } | tc::Insn::VacuumInto { .. } => need = Need::Read,
+                tc::Insn::VOpen { cursor_id } if !is_rtree(stmt, *cursor_id) => need = Need::Read,
+                // `rtreecheck()` reads by itself, its first argument may be
+                // another database than `main`.
+                tc::Insn::Function { func, .. }
+                    if crate::rtree::reads(func)
+                        && (db == tc::MAIN_DB_ID || func.arg_count > 1) =>
+                {
+                    need = Need::Read;
+                }
                 _ => {}
             }
             if need == Need::Write {
@@ -2889,6 +2896,14 @@ fn rolls_back(stmt: &tc::Statement) -> bool {
     insns.iter().any(whole)
 }
 
+/// Whether a virtual table `stmt` opens is an R*Tree: then the program says which
+/// file it reads, as for a table.
+fn is_rtree(stmt: &tc::Statement, cursor: usize) -> bool {
+    let cursors = &stmt.get_program().prepared().cursor_ref;
+    let is = |t: &tc::vtab::VirtualTable| t.columns.iter().any(crate::rtree::is_mark);
+    matches!(cursors.get(cursor), Some((_, tc::CursorType::VirtualTable(t))) if is(t))
+}
+
 /// Whether `stmt` works in other databases only. The engine begins to read
 /// `main` with every statement.
 fn leaves_main_alone(stmt: &tc::Statement) -> bool {
@@ -2910,9 +2925,9 @@ fn leaves_main_alone(stmt: &tc::Statement) -> bool {
             {
                 return false;
             }
+            Insn::VOpen { cursor_id } if !is_rtree(stmt, *cursor_id) => return false,
             Insn::Savepoint { .. }
             | Insn::AutoCommit { .. }
-            | Insn::VOpen { .. }
             | Insn::Program { .. }
             | Insn::IntegrityCk { .. }
             | Insn::Checkpoint { .. }
@@ -3954,7 +3969,7 @@ impl Connection {
     fn prepare_vtab_ddl(&self, sql: &[u8]) -> Option<Result<(Option<tc::Statement>, usize), i32>> {
         let (stmt, parser) = vtab_ddl(sql)?;
         let used = tail_of(sql, parser);
-        let _ = self.vtab_steps(&stmt, sql)?;
+        let _ = self.vtab_ddl_in(&stmt)?;
         self.set_error(SQLITE_OK, None);
         Some(
             self.prepare_internal("PRAGMA auto_vacuum=NONE")
@@ -3962,43 +3977,71 @@ impl Connection {
         )
     }
 
-    /// The statements that create, rename or drop a virtual table of ours
-    /// with its shadow tables. The engine's own way knows only a table that
-    /// was made on this connection.
-    fn vtab_steps(&self, stmt: &tc::ast::Stmt, sql: &[u8]) -> Option<tc::Result<Vec<Step>>> {
+    /// The database of the virtual table `stmt` creates, renames or drops, if it
+    /// is one of ours. The engine's own way knows only a table that was made on
+    /// this connection.
+    fn vtab_ddl_in(&self, stmt: &tc::ast::Stmt) -> Option<String> {
         use turso_core::ast::Stmt;
-        let own = |d: &tc::ast::Name| {
-            let given = d.as_str().to_string();
-            self.rules.attached_as(d.as_str()).unwrap_or(given)
+        let own = |name: &tc::ast::QualifiedName| {
+            let given = name.namespace.as_ref()?.as_str();
+            Some(self.rules.attached_as(given).unwrap_or(given.to_string()))
         };
-        let Stmt::DropTable { tbl_name, .. } = stmt else {
-            return crate::rtree_sql::steps(&self.engine()?, stmt, sql, own);
-        };
-        let db = tbl_name.namespace.as_ref().map(own);
-        let name = tbl_name.name.as_str();
-        let (db, name, shadows) = match self.rules.vtab_meta(db.as_deref(), name) {
-            Some(meta) => (db, meta.name.clone(), meta.shadow_table_names()),
-            None => {
-                let (db, table) = crate::rtree::named(&self.engine()?, db.as_deref(), name)?;
-                let shadow = |of| format!("{}_{of}", table.name);
-                (
-                    Some(db),
-                    table.name.clone(),
-                    ["rowid", "node", "parent"].map(shadow).into(),
-                )
+        let name = match stmt {
+            Stmt::CreateVirtualTable(t) => {
+                let ours = crate::rtree::is_module(t.module_name.as_str());
+                return ours.then(|| own(&t.tbl_name).unwrap_or("main".to_string()));
             }
+            Stmt::DropTable { tbl_name, .. } => tbl_name,
+            Stmt::AlterTable(alter) => &alter.name,
+            _ => return None,
         };
-        let (schema, prefix) = compat::schema_of(db.as_deref());
+        let (db, name) = (own(name), name.name.as_str());
+        if let Some((db, _)) = crate::rtree::named(&self.engine()?, db.as_deref(), name) {
+            return Some(db);
+        }
+        let drops = matches!(stmt, Stmt::DropTable { .. });
+        let _ = self
+            .rules
+            .vtab_meta(db.as_deref(), name)
+            .filter(|_| drops)?;
+        dialect::find(&self.engine()?, db.as_deref(), name).map(|o| o.database)
+    }
+
+    /// The statements for that in the database `db`, the last one with
+    /// [`crate::rtree_sql::refresh`].
+    fn vtab_steps(&self, stmt: &tc::ast::Stmt, sql: &[u8], db: &str) -> tc::Result<Vec<Step>> {
+        let conn = self.engine().ok_or(LimboError::TableLocked)?;
+        let tc::ast::Stmt::DropTable {
+            tbl_name,
+            if_exists,
+        } = stmt
+        else {
+            return crate::rtree_sql::steps(&conn, stmt, sql, db);
+        };
+        let given = tbl_name.name.as_str();
+        let (name, shadows) = if let Some((_, table)) = crate::rtree::named(&conn, Some(db), given)
+        {
+            let shadows = ["rowid", "node", "parent"].map(|of| format!("{}_{of}", table.name));
+            (table.name, Vec::from(shadows))
+        } else if let Some(meta) = self.rules.vtab_meta(Some(db), given) {
+            (meta.name.clone(), meta.shadow_table_names())
+        } else if *if_exists {
+            return Ok(Vec::new());
+        } else {
+            return Err(LimboError::ParseError(format!("no such table: {given}")));
+        };
+        let (schema, prefix) = compat::schema_of(Some(db));
         let row = format!("DELETE FROM {schema} WHERE type = 'table' AND lower(name) = lower(?)");
         let mut steps = vec![(row, vec![tc::Value::build_text(name.clone())])];
         let drop = |s: &String| format!("DROP TABLE IF EXISTS {prefix}{}", compat::quoted(s));
         steps.extend(shadows.iter().map(|s| (drop(s), Vec::new())));
         steps.push(crate::rtree_sql::refresh(&prefix, &[name], &[]));
-        Some(Ok(steps))
+        Ok(steps)
     }
 
-    /// Runs [`Self::vtab_steps`], `beside` open queries or not. Returns
-    /// `Ok(true)` if there are any.
+    /// Creates, renames or drops a virtual table of ours with its shadow
+    /// tables, `beside` open queries or not. Returns `Ok(true)` if `sql` does
+    /// that.
     fn exec_vtab_ddl(&self, sql: &[u8], beside: bool) -> Result<bool, Failure> {
         use turso_core::ast::Stmt;
         let Some((stmt, _)) = vtab_ddl(sql) else {
@@ -4007,59 +4050,82 @@ impl Connection {
         let Some(conn) = self.engine() else {
             return Err((SQLITE_MISUSE, None));
         };
-        // The names are looked up here, before the engine sees a statement.
         if conn.get_auto_commit() {
-            let _ = conn.maybe_reparse_schema();
             conn.maybe_update_schema();
         }
-        // To rename one, its texts are read. In a transaction that is after
-        // the lock, as one that reads does not wait for those that write.
-        if let (Stmt::AlterTable(alter), false) = (&stmt, conn.get_auto_commit()) {
-            let given = alter.name.namespace.as_ref().map(tc::ast::Name::as_str);
-            let own = given.map(|d| self.rules.attached_as(d).unwrap_or(d.to_string()));
-            let table = alter.name.name.as_str();
-            if let Some((of, _)) = crate::rtree::named(&conn, own.as_deref(), table) {
-                self.lock_main(of.eq_ignore_ascii_case("main"))?;
-            }
-        }
-        let Some(steps) = self.vtab_steps(&stmt, sql) else {
+        let Some(db) = self.vtab_ddl_in(&stmt) else {
             return Ok(false);
         };
-        let steps = steps.map_err(|e| self.error_in(e, sql))?;
-        let Some(((refresh, _), steps)) = steps.split_last() else {
+        let version = format!("PRAGMA {}.schema_version", compat::quoted(&db));
+        let look = || self.transaction(&version);
+        let known = crate::rtree_sql::has_steps(&conn, &stmt, sql, &db);
+        if !known.map_err(|e| self.error_in(e, sql))? {
+            // It looks whether that is still so.
+            look()?;
             return Ok(true);
-        };
+        }
         if beside && matches!(stmt, Stmt::DropTable { .. }) {
             return Err((SQLITE_LOCKED, None));
         }
-        let main = |s: &Step| s.0.contains("main.sqlite_schema") || s.0.contains("\"main\".");
-        if conn.get_query_only() || (self.is_readonly.get() && steps.iter().any(main)) {
+        if conn.get_query_only() {
             return Err((SQLITE_READONLY, None));
         }
         let saved_changes = conn.changes();
         // If one fails, those before it are undone.
-        let (begin, end, undo) = if conn.get_auto_commit() {
-            ("BEGIN IMMEDIATE", "COMMIT", &["ROLLBACK"][..])
-        } else {
-            self.tell_savepoints(steps.iter().any(main))?;
+        let whole = ("COMMIT", &["ROLLBACK"][..]);
+        let (begin, (end, undo)) = if !conn.get_auto_commit() {
+            // The engine has to know the savepoints of the caller before ours.
+            look()?;
             let undo = &["ROLLBACK TO \"\u{1}\"", "RELEASE \"\u{1}\""][..];
-            ("SAVEPOINT \"\u{1}\"", "RELEASE \"\u{1}\"", undo)
+            ("SAVEPOINT \"\u{1}\"", ("RELEASE \"\u{1}\"", undo))
+        } else if conn.has_active_root_statement() {
+            // (See `begin_alone()`.)
+            ("SAVEPOINT \"\u{1}\"", whole)
+        } else {
+            ("BEGIN", whole)
         };
         self.transaction(begin)?;
+        let done = self.run_vtab_ddl(&conn, &stmt, sql, &db);
+        if let Err(e) = done.and_then(|()| self.transaction(end)) {
+            for sql in undo {
+                let _ = self.transaction(sql);
+            }
+            conn.set_changes(saved_changes);
+            return Err(e);
+        }
+        if matches!(stmt, Stmt::CreateVirtualTable(_)) {
+            // (In SQLite the last statement of that wrote the root node.)
+            conn.set_changes(1);
+            self.changed.set(None);
+        } else {
+            conn.set_changes(saved_changes);
+        }
+        if let Stmt::DropTable { tbl_name, .. } = &stmt {
+            self.rules.drop_table_meta(tbl_name.name.as_str());
+        }
+        Ok(true)
+    }
+
+    /// [`Self::exec_vtab_ddl`] in its transaction. What to do is looked up when
+    /// the file of `db` is locked: another process may have changed it.
+    fn run_vtab_ddl(
+        &self,
+        conn: &Arc<tc::Connection>,
+        stmt: &tc::ast::Stmt,
+        sql: &[u8],
+        db: &str,
+    ) -> Result<(), Failure> {
         let failed = |e| self.error_in(e, sql);
-        let mut writes = false;
-        let done = steps.iter().try_for_each(|(step, values)| {
+        let run = |(step, values): &Step, begins: bool| -> Result<(), Failure> {
             let mut stmt = conn.prepare_internal(step).map_err(failed)?;
             for (at, value) in (1..).map_while(NonZero::new).zip(values) {
                 stmt.bind_at(at, value.clone()).map_err(failed)?;
             }
-            // In a transaction it may be the first to write.
             let ready = self.ready(&stmt, step.as_bytes());
             ready.map_err(|(code, message)| (code, Some(message)))?;
             // In a transaction that hasn't written yet, no nested statement
             // begins to write: what it changes couldn't be undone. One that is
             // prepared like this is nested as long as it lives.
-            let begins = !std::mem::replace(&mut writes, true);
             if begins {
                 conn.end_nested();
             }
@@ -4073,23 +4139,24 @@ impl Connection {
                 conn.start_nested();
             }
             ran.map(|_| ()).map_err(failed)
-        });
+        };
+        let schema = compat::schema_of(Some(db)).0;
+        let nothing = format!("UPDATE {schema} SET sql = sql WHERE rowid = 0");
+        let nothing = (nothing, Vec::new());
+        // Another process may have changed the schema a moment ago. The engine
+        // then prepares this again, and refuses it, as it isn't nested now. But
+        // it knows the schema after that, and the file stays locked.
+        run(&nothing, true).or_else(|e| match e.0 {
+            SQLITE_ERROR => run(&nothing, true),
+            _ => Err(e),
+        })?;
+        let steps = self.vtab_steps(stmt, sql, db).map_err(failed)?;
+        let Some(((refresh, _), steps)) = steps.split_last() else {
+            return Ok(());
+        };
+        steps.iter().try_for_each(|step| run(step, false))?;
         // (That one isn't nested: the engine asks our catalog only then.)
-        let done = done.and_then(|()| self.transaction(refresh));
-        if let Err(e) = done.and_then(|()| self.transaction(end)) {
-            for sql in undo {
-                let _ = self.transaction(sql);
-            }
-            conn.set_changes(saved_changes);
-            return Err(e);
-        }
-        // (In SQLite the last statement of that wrote the root node.)
-        let made = matches!(stmt, Stmt::CreateVirtualTable(_));
-        conn.set_changes(if made { 1 } else { saved_changes });
-        if let Stmt::DropTable { tbl_name, .. } = &stmt {
-            self.rules.drop_table_meta(tbl_name.name.as_str());
-        }
-        Ok(true)
+        self.transaction(refresh)
     }
 
     fn recursive_triggers_on(&self) -> bool {
@@ -5644,9 +5711,6 @@ impl Connection {
         text: &[u8],
         beside: bool,
     ) -> Result<bool, Failure> {
-        if self.exec_vtab_ddl(text, beside)? {
-            return Ok(false);
-        }
         if let Some(freed) = self.exec_incremental_vacuum(text) {
             return freed.map(|_| false);
         }
@@ -5724,6 +5788,10 @@ impl Connection {
             let begun = if as_written {
                 self.run_on_file(&stmt, text, opens.as_ref())
                     .and_then(|ran| Ok(ran || self.savepoint(&mut stmt, text)?))
+                    .and_then(|ran| {
+                        let beside = self.is_reading(0);
+                        Ok(ran || self.exec_vtab_ddl(text, beside).map_err(with_text)?)
+                    })
             } else {
                 Ok(false)
             };
@@ -6739,8 +6807,7 @@ impl Connection {
         let is_ours = |[.., sql]: &texts::Object| crate::rtree_sql::is_ours(sql);
         if now.iter().any(|(_, object)| is_ours(object)) && !before.iter().any(is_ours) {
             let message = "ALTER TABLE is not supported beside this trigger on an R*Tree table";
-            let e = LimboError::ParseError(message.to_string());
-            return Err(self.error_in(e, b"ALTER"));
+            return Err((SQLITE_ERROR, Some(message.as_bytes().to_vec())));
         }
         let mut lost = false;
         let mut other_names = false;
@@ -8169,8 +8236,6 @@ impl RawStatement {
                 Err(e) => return self.refused(e),
             }
         }
-        let starts = self.state.get() == StepState::Ready && crate::rtree::any();
-        let running = starts.then(|| Running::new(conflict_of(self.text())));
         if self.state.get() == StepState::Ready && self.as_written && is_checkpoint(self.text()) {
             let row = self.conn.wal_checkpoint(self.text()).and_then(|[b, l, c]| {
                 let row = format!("SELECT {b} AS busy, {l} AS log, {c} AS checkpointed");
@@ -8201,6 +8266,8 @@ impl RawStatement {
                 Err(code) => return self.refused((code, self.conn.errmsg())),
             }
         }
+        let starts = self.state.get() == StepState::Ready && crate::rtree::any();
+        let running = starts.then(|| Running::new(conflict_of(self.text())));
         if self.state.get() == StepState::Ready {
             let beside = self.conn.is_reading(0);
             match self.conn.exec_vtab_ddl(self.text(), beside) {
