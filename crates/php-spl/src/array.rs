@@ -785,14 +785,62 @@ fn count_helper(host: &mut dyn SplHost, this: &Obj, st: &Rc<SplObject>) -> RtRes
 /// of the object's own (not `IS_SELF`, not a wrapped object); `None`
 /// otherwise.
 pub(crate) fn quick_count(st: &SplObject) -> Option<Value> {
-    st.array(|a| {
+    st.array_ref(|a| {
         if a.flags & IS_SELF != 0 {
             return None;
         }
         a.array.as_array().map(|t| Value::Int(to_long(t.len())))
     })
-    .ok()
     .flatten()
+}
+
+/// `getArrayCopy()` for storage that is an array of the object's own (not
+/// `IS_SELF`, not `USE_OTHER`, not a wrapped object), matching C's
+/// `zend_array_dup(spl_array_get_hash_table(intern))`; `None` otherwise.
+///
+/// Observability:
+/// - Always clones the underlying `HashTable` into a fresh `refcount == 1`
+///   `ZArray` (preserving `debug_zval_dump()` and keeping the `ArrayObject`'s
+///   internal table uniquely owned for `ht_iter`).
+/// - Bails (`None`) on `IS_SELF`, `USE_OTHER`, or wrapped-object storage.
+pub(crate) fn quick_copy(st: &SplObject) -> Option<Value> {
+    st.array_ref(|a| {
+        if a.flags & IS_SELF != 0 {
+            return None;
+        }
+        a.array
+            .as_array()
+            .map(|t| Value::Array(ZArray::from_table(t.clone())))
+    })
+    .flatten()
+}
+
+/// `offsetUnset($k)` on the state alone, as [`unset_dimension_ex`] does it
+/// for an integer or string key of the object's own array outside a sort;
+/// `None` otherwise (nothing done, the handler runs).
+///
+/// Observability:
+/// - Bails (`None`) on `IS_SELF`, `USE_OTHER`/wrapped objects, active sort
+///   (`apply_count > 0`), or non-int/string keys (null deprecation, resource
+///   warning, float conversion, illegal-offset `TypeError`).
+/// - Drops any removed value after releasing the state borrow.
+pub(crate) fn quick_unset(st: &SplObject, offset: &Value) -> Option<Value> {
+    let key = quick_key(offset)?;
+    let garbage = st
+        .array(|a| {
+            if a.flags & IS_SELF != 0 || a.apply_count > 0 {
+                return None;
+            }
+            if !matches!(a.array.kind(), Kind::Array(_)) {
+                return None;
+            }
+            let ht = a.array.as_array_mut()?;
+            Some(ht.remove(&key))
+        })
+        .ok()
+        .flatten()?;
+    drop(garbage);
+    Some(Value::Null)
 }
 
 /// `current()`/`key()`/`valid()` of an `ArrayIterator` without a host:
@@ -800,7 +848,7 @@ pub(crate) fn quick_count(st: &SplObject) -> Option<Value> {
 /// [`current_value`] would only read (own array storage held by this
 /// object alone, its iterator attached to that table); `None` otherwise.
 pub(crate) fn quick_at<R>(st: &SplObject, f: impl FnOnce(&HashTable, u32) -> R) -> Option<R> {
-    st.array(|a| {
+    st.array_ref(|a| {
         if a.flags & IS_SELF != 0 {
             return None;
         }
@@ -815,7 +863,6 @@ pub(crate) fn quick_at<R>(st: &SplObject, f: impl FnOnce(&HashTable, u32) -> R) 
         let pos = ht.iterator_pos_here(id)?;
         Some(f(ht, ht.valid_pos(pos)))
     })
-    .ok()
     .flatten()
 }
 

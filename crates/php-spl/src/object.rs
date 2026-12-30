@@ -97,6 +97,21 @@ macro_rules! accessor {
             }
         }
     };
+    ($name:ident, $ref_name:ident, $var:ident, $ty:ty) => {
+        accessor!($name, $var, $ty);
+        impl SplObject {
+            /// Read-only access to the state of this variant (`None` if
+            /// borrowed mutably or another variant).
+            #[inline]
+            pub(crate) fn $ref_name<R>(&self, f: impl FnOnce(&$ty) -> R) -> Option<R> {
+                let b = self.state.try_borrow().ok()?;
+                match &*b {
+                    SplState::$var(x) => Some(f(x)),
+                    _ => None,
+                }
+            }
+        }
+    };
 }
 
 impl SplObject {
@@ -202,11 +217,16 @@ impl SplObject {
     }
 }
 
-accessor!(fixed, FixedArray, crate::fixedarray::FixedArray);
+accessor!(fixed, fixed_ref, FixedArray, crate::fixedarray::FixedArray);
 accessor!(heap, Heap, crate::heap::Heap);
-accessor!(dllist, DlList, crate::dllist::DlList);
-accessor!(storage, Storage, crate::observer::ObjectStorage);
-accessor!(array, Array, crate::array::ArrayObject);
+accessor!(dllist, dllist_ref, DlList, crate::dllist::DlList);
+accessor!(
+    storage,
+    storage_ref,
+    Storage,
+    crate::observer::ObjectStorage
+);
+accessor!(array, array_ref, Array, crate::array::ArrayObject);
 accessor!(dual, DualIt, crate::iterators::DualIt);
 accessor!(recursive, RecursiveIt, crate::iterators::RecursiveIt);
 /// See [`set_file_access_hook`].
@@ -229,6 +249,21 @@ pub fn set_file_access_hook(hook: Option<FileAccessHook>) {
 }
 
 impl SplObject {
+    /// Read-only access to the `SplFileInfo`-family state without invoking
+    /// [`FILE_ACCESS_HOOK`]. Only for queries that never touch `stream` or
+    /// `dirp`.
+    #[inline]
+    pub(crate) fn file_ref<R>(
+        &self,
+        f: impl FnOnce(&crate::directory::FileState) -> R,
+    ) -> Option<R> {
+        let b = self.state.try_borrow().ok()?;
+        match &*b {
+            SplState::File(x) => Some(f(x)),
+            _ => None,
+        }
+    }
+
     /// Runs `f` on the `SplFileInfo`-family state (error for other
     /// variants), after the file access hook.
     pub fn file<R>(&self, f: impl FnOnce(&mut crate::directory::FileState) -> R) -> RtResult<R> {

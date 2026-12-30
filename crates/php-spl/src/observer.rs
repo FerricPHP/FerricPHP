@@ -230,7 +230,7 @@ fn quick_info<R>(
     let Kind::Object(o) = offset.kind() else {
         return None;
     };
-    st.storage(|s| {
+    st.storage_ref(|s| {
         let Some(e) = s.storage.get_int(i64::from(o.handle())) else {
             return f(None);
         };
@@ -242,7 +242,6 @@ fn quick_info<R>(
         }
         f(Some(a.get_int(1).unwrap_or(&Value::Null)))
     })
-    .ok()
     .flatten()
 }
 
@@ -361,7 +360,108 @@ pub fn clone_into(
 
 /// `count()` without `$mode`, as [`call`] answers it.
 pub(crate) fn quick_count(st: &SplObject) -> Option<Value> {
-    st.storage(|s| Value::Int(to_long(s.storage.len()))).ok()
+    st.storage_ref(|s| Value::Int(to_long(s.storage.len())))
+}
+
+/// `valid()`, as [`call`] answers it.
+pub(crate) fn quick_valid(st: &SplObject) -> Option<Value> {
+    st.storage_ref(|s| Value::Bool(s.storage.valid_pos(s.pos) < s.storage.used()))
+}
+
+/// `key()`, as [`call`] answers it.
+pub(crate) fn quick_key(st: &SplObject) -> Option<Value> {
+    st.storage_ref(|s| Value::Int(s.index))
+}
+
+/// `current()` when positioned on a valid entry, as [`call`] answers it;
+/// `None` when invalid (the handler throws `RuntimeException`).
+pub(crate) fn quick_current(st: &SplObject) -> Option<Value> {
+    st.storage_ref(|s| {
+        let p = s.storage.valid_pos(s.pos);
+        s.storage
+            .at(p)
+            .and_then(|(_, v)| entry_object(v))
+            .map(Value::Object)
+    })
+    .flatten()
+}
+
+/// `rewind()`, as [`call`] does it.
+pub(crate) fn quick_rewind(st: &SplObject) -> Option<Value> {
+    st.storage(ObjectStorage::reset).ok()?;
+    Some(Value::Null)
+}
+
+/// `next()`, as [`call`] does it; bails on `i64::MAX` index overflow.
+pub(crate) fn quick_next(st: &SplObject) -> Option<Value> {
+    st.storage(|s| {
+        let next_idx = s.index.checked_add(1)?;
+        s.pos = s.storage.pos_forward(s.pos);
+        s.index = next_idx;
+        Some(Value::Null)
+    })
+    .ok()
+    .flatten()
+}
+
+/// `offsetSet($object, $info = null)` when `getHash()` is not overridden by
+/// a user subclass (checked by caller via [`crate::QuickCall::native_method`])
+/// and not nested inside `getHash()`.
+///
+/// Observability:
+/// - Bails (`None`) if `GET_HASH_DEPTH > 0` (handler throws the
+///   `SplObjectStorage` mutation-during-`getHash()` error).
+/// - Bails (`None`) if `$object` is not an `Object` (exact `TypeError`) or
+///   `$info` is a reference.
+/// - Drops any replaced info value after releasing the state borrow.
+pub(crate) fn quick_set(st: &SplObject, obj: &Value, inf: Option<&Value>) -> Option<Value> {
+    if GET_HASH_DEPTH.with(Cell::get) > 0 {
+        return None;
+    }
+    let Kind::Object(o) = obj.kind() else {
+        return None;
+    };
+    let inf = match inf {
+        None => Value::Null,
+        Some(v) if v.is_reference() => return None,
+        Some(v) => v.clone(),
+    };
+    let key = ArrayKey::Int(i64::from(o.handle()));
+    let garbage = st.storage(|s| put(s, key, o, inf)).ok()?;
+    drop(garbage);
+    Some(Value::Null)
+}
+
+/// `offsetUnset($object)` when `getHash()` is not overridden by a user
+/// subclass (checked by caller via [`crate::QuickCall::native_method`]) and
+/// not nested inside `getHash()`.
+///
+/// Observability:
+/// - Bails (`None`) if `GET_HASH_DEPTH > 0` or `$object` is not an `Object`.
+/// - Drops any removed entry after releasing the state borrow and resets the
+///   storage iterator (`ObjectStorage::reset`) identically to [`call`].
+pub(crate) fn quick_unset(st: &SplObject, obj: &Value) -> Option<Value> {
+    if GET_HASH_DEPTH.with(Cell::get) > 0 {
+        return None;
+    }
+    let Kind::Object(o) = obj.kind() else {
+        return None;
+    };
+    let key = ArrayKey::Int(i64::from(o.handle()));
+    let removed = st
+        .storage(|s| {
+            let r = s.storage.remove(&key);
+            if r.is_none() {
+                s.reset();
+            }
+            r
+        })
+        .ok()?;
+    if removed.is_some() {
+        drop(removed);
+        st.storage(ObjectStorage::reset).ok()?;
+    }
+    Some(Value::Null)
 }
 
 /// `SplObjectStorage` / `MultipleIterator` methods.

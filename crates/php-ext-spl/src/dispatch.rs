@@ -717,15 +717,34 @@ fn resolve_target(vm: &Vm, a: &Args, f: &php_vm::func::Builtin) -> Option<Target
 
 /// The native handler of every SPL method.
 /// The [`php_spl::QuickRead`] answer of target `t` called with `a`, if it
-/// has one: no argument passed (defaults filled in are not), and the
-/// object's state answers.
+/// has one: no argument passed (defaults filled in are not), no user subclass
+/// override of a delegated method, and the object's state answers.
 fn quick_read(t: Target, a: &Args) -> Option<Value> {
     let q = t.quick?;
     if !a.values.is_empty() && (a.passed.len() != a.values.len() || a.passed.iter().any(|&p| p)) {
         return None;
     }
-    let st = spl_state_of(a.this.as_ref()?)?;
+    let o = a.this.as_ref()?;
+    if let Some(m) = q.native_method() {
+        if crate::host::is_user_method(php_vm::object::class_of(o), m) {
+            return None;
+        }
+    }
+    let st = spl_state_of(o)?;
     php_spl::quick_read(&st, q)
+}
+
+/// The [`php_spl::QuickRead`] `q` on `o`: not when a user subclass declares
+/// the method `q` would delegate to ([`php_spl::QuickRead::native_method`]).
+#[inline]
+fn quick_read_on(o: &php_runtime::Obj, q: php_spl::QuickRead) -> Option<Value> {
+    if let Some(m) = q.native_method() {
+        if crate::host::is_user_method(php_vm::object::class_of(o), m) {
+            return None;
+        }
+    }
+    php_vm::object::internal::<Rc<php_spl::SplObject>, _>(o, |st| php_spl::quick_read(st, q))
+        .flatten()
 }
 
 /// SPL's [`php_vm::ext::QuickMethodResolverFn`]: the
@@ -741,10 +760,7 @@ pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<php_vm::ext::Q
             match q {
                 $(php_spl::QuickRead::$v => {
                     fn read(o: &php_runtime::Obj) -> Option<Value> {
-                        php_vm::object::internal::<Rc<php_spl::SplObject>, _>(o, |st| {
-                            php_spl::quick_read(st, php_spl::QuickRead::$v)
-                        })
-                        .flatten()
+                        quick_read_on(o, php_spl::QuickRead::$v)
                     }
                     read
                 })*
@@ -755,9 +771,17 @@ pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<php_vm::ext::Q
         ListTop,
         ListBottom,
         ListCount,
+        ListIsEmpty,
+        ListValid,
+        ListCurrent,
+        ListKey,
         FixedSize,
         StorageCount,
+        StorageValid,
+        StorageCurrent,
+        StorageKey,
         ArrayCount,
+        ArrayCopy,
         ArrayCurrent,
         ArrayKey,
         ArrayValid,
@@ -767,6 +791,8 @@ pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<php_vm::ext::Q
         DualInner,
         DirHasChildren,
         FilePathname,
+        FileFilename,
+        DirFilename,
     ))
 }
 
@@ -794,6 +820,7 @@ pub(crate) fn quick_call_method(class: &[u8], method: &[u8]) -> Option<php_vm::e
         ArrayGet,
         ArraySet,
         ArrayExists,
+        ArrayUnset,
         ArrayAppend,
         ArrayNext,
         ArrayRewind,
@@ -801,16 +828,27 @@ pub(crate) fn quick_call_method(class: &[u8], method: &[u8]) -> Option<php_vm::e
         FixedGet,
         FixedSet,
         FixedExists,
+        FixedUnset,
         ListPush,
         ListUnshift,
         ListPop,
         ListShift,
+        ListRewind,
+        ListNext,
+        ListGet,
+        ListSet,
+        ListExists,
+        ListUnset,
         HeapInsert,
         HeapExtract,
         QueueInsert,
         QueueExtract,
         StorageGet,
         StorageExists,
+        StorageSet,
+        StorageUnset,
+        StorageRewind,
+        StorageNext,
     ))
 }
 

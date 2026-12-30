@@ -65,13 +65,30 @@ pub enum QuickRead {
     ListBottom,
     /// `SplDoublyLinkedList::count()`.
     ListCount,
+    /// `SplDoublyLinkedList::isEmpty()` (when `count()` is native).
+    ListIsEmpty,
+    /// `SplDoublyLinkedList::valid()`.
+    ListValid,
+    /// `SplDoublyLinkedList::current()`.
+    ListCurrent,
+    /// `SplDoublyLinkedList::key()`.
+    ListKey,
     /// `SplFixedArray::getSize()` and `count()`.
     FixedSize,
     /// `SplObjectStorage::count()` (its `$mode` not passed).
     StorageCount,
+    /// `SplObjectStorage::valid()`.
+    StorageValid,
+    /// `SplObjectStorage::current()` when valid.
+    StorageCurrent,
+    /// `SplObjectStorage::key()`.
+    StorageKey,
     /// `ArrayObject::count()` / `ArrayIterator::count()` over an array of
     /// its own.
     ArrayCount,
+    /// `ArrayObject::getArrayCopy()` / `ArrayIterator::getArrayCopy()` over
+    /// an array of its own.
+    ArrayCopy,
     /// `ArrayIterator::current()` at an iterator already attached.
     ArrayCurrent,
     /// `ArrayIterator::key()` likewise.
@@ -92,6 +109,24 @@ pub enum QuickRead {
     DirHasChildren,
     /// `SplFileInfo::getPathname()` and `__toString()`.
     FilePathname,
+    /// `SplFileInfo::getFilename()`.
+    FileFilename,
+    /// `DirectoryIterator::getFilename()` and `__toString()`.
+    DirFilename,
+}
+
+impl QuickRead {
+    /// The method this read hands part of its work to when a user subclass
+    /// overrides it (`SplDoublyLinkedList::isEmpty()` dispatches through a
+    /// subclass's `count()`): the quick read stands only while that method is
+    /// native, which is the caller's to check.
+    #[must_use]
+    pub fn native_method(self) -> Option<&'static str> {
+        match self {
+            QuickRead::ListIsEmpty => Some("count"),
+            _ => None,
+        }
+    }
 }
 
 /// The [`QuickRead`] of method `method` (as declared) of SPL class
@@ -108,12 +143,22 @@ pub fn quick_reader(class: &str, method: &str) -> Option<QuickRead> {
         ("IteratorIterator", "getInnerIterator") => Some(QuickRead::DualInner),
         ("RecursiveDirectoryIterator", "hasChildren") => Some(QuickRead::DirHasChildren),
         ("SplFileInfo", "getPathname" | "__toString") => Some(QuickRead::FilePathname),
+        ("SplFileInfo", "getFilename") => Some(QuickRead::FileFilename),
+        ("DirectoryIterator", "getFilename" | "__toString") => Some(QuickRead::DirFilename),
         ("SplDoublyLinkedList", "top") => Some(QuickRead::ListTop),
         ("SplDoublyLinkedList", "bottom") => Some(QuickRead::ListBottom),
         ("SplDoublyLinkedList", "count") => Some(QuickRead::ListCount),
+        ("SplDoublyLinkedList", "isEmpty") => Some(QuickRead::ListIsEmpty),
+        ("SplDoublyLinkedList", "valid") => Some(QuickRead::ListValid),
+        ("SplDoublyLinkedList", "current") => Some(QuickRead::ListCurrent),
+        ("SplDoublyLinkedList", "key") => Some(QuickRead::ListKey),
         ("SplFixedArray", "getSize" | "count") => Some(QuickRead::FixedSize),
         ("SplObjectStorage", "count") => Some(QuickRead::StorageCount),
+        ("SplObjectStorage", "valid") => Some(QuickRead::StorageValid),
+        ("SplObjectStorage", "current") => Some(QuickRead::StorageCurrent),
+        ("SplObjectStorage", "key") => Some(QuickRead::StorageKey),
         ("ArrayObject" | "ArrayIterator", "count") => Some(QuickRead::ArrayCount),
+        ("ArrayObject" | "ArrayIterator", "getArrayCopy") => Some(QuickRead::ArrayCopy),
         _ => None,
     }
 }
@@ -128,9 +173,17 @@ pub fn quick_read(st: &SplObject, q: QuickRead) -> Option<Value> {
         QuickRead::ListTop => dllist::quick_peek(st, true),
         QuickRead::ListBottom => dllist::quick_peek(st, false),
         QuickRead::ListCount => dllist::quick_count(st),
+        QuickRead::ListIsEmpty => dllist::quick_is_empty(st),
+        QuickRead::ListValid => dllist::quick_valid(st),
+        QuickRead::ListCurrent => dllist::quick_current(st),
+        QuickRead::ListKey => dllist::quick_key(st),
         QuickRead::FixedSize => fixedarray::quick_size(st),
         QuickRead::StorageCount => observer::quick_count(st),
+        QuickRead::StorageValid => observer::quick_valid(st),
+        QuickRead::StorageCurrent => observer::quick_current(st),
+        QuickRead::StorageKey => observer::quick_key(st),
         QuickRead::ArrayCount => array::quick_count(st),
+        QuickRead::ArrayCopy => array::quick_copy(st),
         QuickRead::ArrayCurrent => {
             array::quick_at(st, |ht, p| ht.at(p).map_or(Value::Null, |(_, v)| v.deref()))
         }
@@ -144,6 +197,8 @@ pub fn quick_read(st: &SplObject, q: QuickRead) -> Option<Value> {
         QuickRead::DualInner => iterators::dual_read(st, iterators::DualRead::Inner),
         QuickRead::DirHasChildren => directory::quick_has_children(st),
         QuickRead::FilePathname => directory::quick_pathname(st),
+        QuickRead::FileFilename => directory::quick_filename(st),
+        QuickRead::DirFilename => directory::quick_dir_filename(st),
     }
 }
 
@@ -188,6 +243,8 @@ pub enum QuickCall {
     ArraySet,
     /// `offsetExists()` of the same.
     ArrayExists,
+    /// `offsetUnset()` of the same.
+    ArrayUnset,
     /// `append()` of the same.
     ArrayAppend,
     /// `ArrayIterator::next()`.
@@ -202,6 +259,8 @@ pub enum QuickCall {
     FixedSet,
     /// `SplFixedArray::offsetExists()`.
     FixedExists,
+    /// `SplFixedArray::offsetUnset()`.
+    FixedUnset,
     /// `SplDoublyLinkedList::push()`, `SplQueue::enqueue()`.
     ListPush,
     /// `SplDoublyLinkedList::unshift()`.
@@ -210,6 +269,18 @@ pub enum QuickCall {
     ListPop,
     /// `SplDoublyLinkedList::shift()`, `SplQueue::dequeue()`.
     ListShift,
+    /// `SplDoublyLinkedList::rewind()`.
+    ListRewind,
+    /// `SplDoublyLinkedList::next()`.
+    ListNext,
+    /// `SplDoublyLinkedList::offsetGet()`.
+    ListGet,
+    /// `SplDoublyLinkedList::offsetSet()`.
+    ListSet,
+    /// `SplDoublyLinkedList::offsetExists()`.
+    ListExists,
+    /// `SplDoublyLinkedList::offsetUnset()`.
+    ListUnset,
     /// `SplHeap::insert()`.
     HeapInsert,
     /// `SplHeap::extract()`.
@@ -222,6 +293,14 @@ pub enum QuickCall {
     StorageGet,
     /// `SplObjectStorage::offsetExists()`.
     StorageExists,
+    /// `SplObjectStorage::offsetSet()`.
+    StorageSet,
+    /// `SplObjectStorage::offsetUnset()`.
+    StorageUnset,
+    /// `SplObjectStorage::rewind()`.
+    StorageRewind,
+    /// `SplObjectStorage::next()`.
+    StorageNext,
 }
 
 impl QuickCall {
@@ -238,7 +317,10 @@ impl QuickCall {
             | QuickCall::HeapExtract
             | QuickCall::QueueInsert
             | QuickCall::QueueExtract => Some("compare"),
-            QuickCall::StorageGet | QuickCall::StorageExists => Some("getHash"),
+            QuickCall::StorageGet
+            | QuickCall::StorageExists
+            | QuickCall::StorageSet
+            | QuickCall::StorageUnset => Some("getHash"),
             _ => None,
         }
     }
@@ -252,6 +334,7 @@ pub fn quick_caller(class: &str, method: &str) -> Option<QuickCall> {
         ("ArrayObject" | "ArrayIterator", "offsetGet") => QuickCall::ArrayGet,
         ("ArrayObject" | "ArrayIterator", "offsetSet") => QuickCall::ArraySet,
         ("ArrayObject" | "ArrayIterator", "offsetExists") => QuickCall::ArrayExists,
+        ("ArrayObject" | "ArrayIterator", "offsetUnset") => QuickCall::ArrayUnset,
         ("ArrayObject" | "ArrayIterator", "append") => QuickCall::ArrayAppend,
         ("ArrayIterator", "next") => QuickCall::ArrayNext,
         ("ArrayIterator", "rewind") => QuickCall::ArrayRewind,
@@ -259,16 +342,27 @@ pub fn quick_caller(class: &str, method: &str) -> Option<QuickCall> {
         ("SplFixedArray", "offsetGet") => QuickCall::FixedGet,
         ("SplFixedArray", "offsetSet") => QuickCall::FixedSet,
         ("SplFixedArray", "offsetExists") => QuickCall::FixedExists,
+        ("SplFixedArray", "offsetUnset") => QuickCall::FixedUnset,
         ("SplDoublyLinkedList", "push") | ("SplQueue", "enqueue") => QuickCall::ListPush,
         ("SplDoublyLinkedList", "unshift") => QuickCall::ListUnshift,
         ("SplDoublyLinkedList", "pop") => QuickCall::ListPop,
         ("SplDoublyLinkedList", "shift") | ("SplQueue", "dequeue") => QuickCall::ListShift,
+        ("SplDoublyLinkedList", "rewind") => QuickCall::ListRewind,
+        ("SplDoublyLinkedList", "next") => QuickCall::ListNext,
+        ("SplDoublyLinkedList", "offsetGet") => QuickCall::ListGet,
+        ("SplDoublyLinkedList", "offsetSet") => QuickCall::ListSet,
+        ("SplDoublyLinkedList", "offsetExists") => QuickCall::ListExists,
+        ("SplDoublyLinkedList", "offsetUnset") => QuickCall::ListUnset,
         ("SplHeap", "insert") => QuickCall::HeapInsert,
         ("SplHeap", "extract") => QuickCall::HeapExtract,
         ("SplPriorityQueue", "insert") => QuickCall::QueueInsert,
         ("SplPriorityQueue", "extract") => QuickCall::QueueExtract,
         ("SplObjectStorage", "offsetGet") => QuickCall::StorageGet,
         ("SplObjectStorage", "offsetExists") => QuickCall::StorageExists,
+        ("SplObjectStorage", "offsetSet") => QuickCall::StorageSet,
+        ("SplObjectStorage", "offsetUnset") => QuickCall::StorageUnset,
+        ("SplObjectStorage", "rewind") => QuickCall::StorageRewind,
+        ("SplObjectStorage", "next") => QuickCall::StorageNext,
         _ => return None,
     })
 }
@@ -288,6 +382,8 @@ pub fn quick_call(st: &SplObject, q: QuickCall, args: &[Value]) -> Option<Value>
         (QuickCall::ArraySet | QuickCall::FixedSet, [k, v]) => {
             st.quick_dimension_write(Some(k), v).then_some(Value::Null)
         }
+        (QuickCall::ArrayUnset, [k]) => array::quick_unset(st, k),
+        (QuickCall::FixedUnset, [k]) => fixedarray::quick_unset(st, k),
         (QuickCall::ArrayAppend, [v]) => st.quick_dimension_write(None, v).then_some(Value::Null),
         (QuickCall::ArrayExists | QuickCall::FixedExists, [k]) => {
             st.quick_has(k, QuickHas::Exists).map(Value::Bool)
@@ -299,6 +395,12 @@ pub fn quick_call(st: &SplObject, q: QuickCall, args: &[Value]) -> Option<Value>
         (QuickCall::ListUnshift, [v]) => dllist::quick_add(st, false, v),
         (QuickCall::ListPop, []) => dllist::quick_take(st, true),
         (QuickCall::ListShift, []) => dllist::quick_take(st, false),
+        (QuickCall::ListRewind, []) => dllist::quick_rewind(st),
+        (QuickCall::ListNext, []) => dllist::quick_next(st),
+        (QuickCall::ListGet, [k]) => dllist::quick_get(st, k),
+        (QuickCall::ListSet, [k, v]) => dllist::quick_set(st, k, v),
+        (QuickCall::ListExists, [k]) => dllist::quick_exists(st, k),
+        (QuickCall::ListUnset, [k]) => dllist::quick_unset(st, k),
         (QuickCall::HeapInsert, [v]) => heap::quick_insert(st, v, None),
         (QuickCall::QueueInsert, [v, p]) => heap::quick_insert(st, v, Some(p)),
         (QuickCall::HeapExtract, []) => heap::quick_extract(st, false),
@@ -307,6 +409,11 @@ pub fn quick_call(st: &SplObject, q: QuickCall, args: &[Value]) -> Option<Value>
         (QuickCall::StorageExists, [o]) => {
             observer::quick_has(st, o, QuickHas::Exists).map(Value::Bool)
         }
+        (QuickCall::StorageSet, [o]) => observer::quick_set(st, o, None),
+        (QuickCall::StorageSet, [o, inf]) => observer::quick_set(st, o, Some(inf)),
+        (QuickCall::StorageUnset, [o]) => observer::quick_unset(st, o),
+        (QuickCall::StorageRewind, []) => observer::quick_rewind(st),
+        (QuickCall::StorageNext, []) => observer::quick_next(st),
         _ => None,
     }
 }
@@ -523,94 +630,384 @@ mod tests {
     #[test]
     fn quick_readers_are_the_state_only_methods() {
         use super::{quick_reader, QuickRead};
-        assert_eq!(
-            quick_reader("SplDoublyLinkedList", "top"),
-            Some(QuickRead::ListTop)
-        );
-        assert_eq!(
-            quick_reader("SplDoublyLinkedList", "bottom"),
-            Some(QuickRead::ListBottom)
-        );
-        assert_eq!(
-            quick_reader("SplDoublyLinkedList", "count"),
-            Some(QuickRead::ListCount)
-        );
-        assert_eq!(
-            quick_reader("SplFixedArray", "getSize"),
-            Some(QuickRead::FixedSize)
-        );
-        assert_eq!(
-            quick_reader("SplFixedArray", "count"),
-            Some(QuickRead::FixedSize)
-        );
-        // `isEmpty()` may call a user `count()`; SplQueue's own methods
-        // are only `enqueue`/`dequeue`; other names go the general way.
-        assert_eq!(quick_reader("SplDoublyLinkedList", "isEmpty"), None);
-        assert_eq!(quick_reader("SplQueue", "count"), None);
-        assert_eq!(
-            quick_reader("SplObjectStorage", "count"),
-            Some(QuickRead::StorageCount)
-        );
-        assert_eq!(quick_reader("MultipleIterator", "count"), None);
-        assert_eq!(
-            quick_reader("ArrayObject", "count"),
-            Some(QuickRead::ArrayCount)
-        );
-        assert_eq!(
-            quick_reader("ArrayIterator", "count"),
-            Some(QuickRead::ArrayCount)
-        );
-        assert_eq!(
-            quick_reader("ArrayIterator", "current"),
-            Some(QuickRead::ArrayCurrent)
-        );
-        assert_eq!(quick_reader("ArrayIterator", "next"), None);
-        assert_eq!(quick_reader("ArrayObject", "current"), None);
-        assert_eq!(quick_reader("SplHeap", "top"), None);
-        assert_eq!(quick_reader("SplDoublyLinkedList", "pop"), None);
+        let cases = [
+            ("SplDoublyLinkedList", "top", Some(QuickRead::ListTop)),
+            ("SplDoublyLinkedList", "bottom", Some(QuickRead::ListBottom)),
+            ("SplDoublyLinkedList", "count", Some(QuickRead::ListCount)),
+            (
+                "SplDoublyLinkedList",
+                "isEmpty",
+                Some(QuickRead::ListIsEmpty),
+            ),
+            ("SplDoublyLinkedList", "valid", Some(QuickRead::ListValid)),
+            (
+                "SplDoublyLinkedList",
+                "current",
+                Some(QuickRead::ListCurrent),
+            ),
+            ("SplDoublyLinkedList", "key", Some(QuickRead::ListKey)),
+            ("SplFixedArray", "getSize", Some(QuickRead::FixedSize)),
+            ("SplFixedArray", "count", Some(QuickRead::FixedSize)),
+            // SplQueue's own methods are only `enqueue`/`dequeue`; inherited
+            // methods are asked about under `SplDoublyLinkedList`.
+            ("SplQueue", "count", None),
+            ("SplObjectStorage", "count", Some(QuickRead::StorageCount)),
+            ("SplObjectStorage", "valid", Some(QuickRead::StorageValid)),
+            (
+                "SplObjectStorage",
+                "current",
+                Some(QuickRead::StorageCurrent),
+            ),
+            ("SplObjectStorage", "key", Some(QuickRead::StorageKey)),
+            ("MultipleIterator", "count", None),
+            ("ArrayObject", "count", Some(QuickRead::ArrayCount)),
+            ("ArrayIterator", "count", Some(QuickRead::ArrayCount)),
+            ("ArrayObject", "getArrayCopy", Some(QuickRead::ArrayCopy)),
+            ("ArrayIterator", "getArrayCopy", Some(QuickRead::ArrayCopy)),
+            ("ArrayIterator", "current", Some(QuickRead::ArrayCurrent)),
+            ("SplFileInfo", "getPathname", Some(QuickRead::FilePathname)),
+            ("SplFileInfo", "__toString", Some(QuickRead::FilePathname)),
+            ("SplFileInfo", "getFilename", Some(QuickRead::FileFilename)),
+            (
+                "DirectoryIterator",
+                "getFilename",
+                Some(QuickRead::DirFilename),
+            ),
+            (
+                "DirectoryIterator",
+                "__toString",
+                Some(QuickRead::DirFilename),
+            ),
+            ("SplFileObject", "__toString", None),
+            ("ArrayIterator", "next", None),
+            ("ArrayObject", "current", None),
+            ("SplHeap", "top", None),
+            ("SplDoublyLinkedList", "pop", None),
+        ];
+        for (cls, meth, expected) in cases {
+            assert_eq!(quick_reader(cls, meth), expected, "{cls}::{meth}");
+        }
+        assert_eq!(QuickRead::ListIsEmpty.native_method(), Some("count"));
+        assert_eq!(QuickRead::ListCount.native_method(), None);
+        assert_eq!(QuickRead::FilePathname.native_method(), None);
     }
 
     #[test]
     fn quick_callers_are_the_declared_methods() {
         use super::{quick_caller, QuickCall};
-        assert_eq!(
-            quick_caller("ArrayObject", "offsetSet"),
-            Some(QuickCall::ArraySet)
-        );
-        assert_eq!(
-            quick_caller("ArrayIterator", "offsetGet"),
-            Some(QuickCall::ArrayGet)
-        );
-        assert_eq!(
-            quick_caller("ArrayIterator", "next"),
-            Some(QuickCall::ArrayNext)
-        );
-        assert_eq!(quick_caller("ArrayObject", "next"), None);
-        // A method is asked about under the class that declares it.
-        assert_eq!(
-            quick_caller("SplQueue", "enqueue"),
-            Some(QuickCall::ListPush)
-        );
-        assert_eq!(quick_caller("SplQueue", "push"), None);
-        assert_eq!(
-            quick_caller("SplHeap", "insert"),
-            Some(QuickCall::HeapInsert)
-        );
-        assert_eq!(quick_caller("SplMinHeap", "insert"), None);
-        assert_eq!(
-            quick_caller("SplPriorityQueue", "extract"),
-            Some(QuickCall::QueueExtract)
-        );
-        // Deprecated aliases and the classes sharing a state stay out.
-        assert_eq!(quick_caller("SplObjectStorage", "contains"), None);
-        assert_eq!(quick_caller("MultipleIterator", "offsetExists"), None);
-        assert_eq!(quick_caller("SplDoublyLinkedList", "top"), None);
+        let cases = [
+            ("ArrayObject", "offsetSet", Some(QuickCall::ArraySet)),
+            ("ArrayObject", "offsetUnset", Some(QuickCall::ArrayUnset)),
+            ("ArrayIterator", "offsetUnset", Some(QuickCall::ArrayUnset)),
+            ("ArrayIterator", "offsetGet", Some(QuickCall::ArrayGet)),
+            ("ArrayIterator", "next", Some(QuickCall::ArrayNext)),
+            ("ArrayObject", "next", None),
+            ("SplFixedArray", "offsetUnset", Some(QuickCall::FixedUnset)),
+            // A method is asked about under the class that declares it.
+            ("SplQueue", "enqueue", Some(QuickCall::ListPush)),
+            ("SplQueue", "push", None),
+            ("SplDoublyLinkedList", "rewind", Some(QuickCall::ListRewind)),
+            ("SplDoublyLinkedList", "next", Some(QuickCall::ListNext)),
+            ("SplDoublyLinkedList", "offsetGet", Some(QuickCall::ListGet)),
+            ("SplDoublyLinkedList", "offsetSet", Some(QuickCall::ListSet)),
+            (
+                "SplDoublyLinkedList",
+                "offsetExists",
+                Some(QuickCall::ListExists),
+            ),
+            (
+                "SplDoublyLinkedList",
+                "offsetUnset",
+                Some(QuickCall::ListUnset),
+            ),
+            ("SplHeap", "insert", Some(QuickCall::HeapInsert)),
+            ("SplMinHeap", "insert", None),
+            ("SplPriorityQueue", "extract", Some(QuickCall::QueueExtract)),
+            ("SplObjectStorage", "offsetSet", Some(QuickCall::StorageSet)),
+            (
+                "SplObjectStorage",
+                "offsetUnset",
+                Some(QuickCall::StorageUnset),
+            ),
+            ("SplObjectStorage", "rewind", Some(QuickCall::StorageRewind)),
+            ("SplObjectStorage", "next", Some(QuickCall::StorageNext)),
+            // Deprecated PHP 8.5 aliases (`attach`/`detach`/`contains`) and
+            // classes sharing a state (`MultipleIterator`) must stay out so
+            // `E_DEPRECATED` and class-specific handlers still run.
+            ("SplObjectStorage", "attach", None),
+            ("SplObjectStorage", "detach", None),
+            ("SplObjectStorage", "contains", None),
+            ("MultipleIterator", "offsetExists", None),
+            ("MultipleIterator", "rewind", None),
+            ("SplDoublyLinkedList", "top", None),
+        ];
+        for (cls, meth, expected) in cases {
+            assert_eq!(quick_caller(cls, meth), expected, "{cls}::{meth}");
+        }
         assert_eq!(QuickCall::ArrayAppend.native_method(), Some("offsetSet"));
         assert_eq!(QuickCall::QueueInsert.native_method(), Some("compare"));
         assert_eq!(QuickCall::HeapExtract.native_method(), Some("compare"));
         assert_eq!(QuickCall::StorageGet.native_method(), Some("getHash"));
+        assert_eq!(QuickCall::StorageSet.native_method(), Some("getHash"));
+        assert_eq!(QuickCall::StorageUnset.native_method(), Some("getHash"));
+        assert_eq!(QuickCall::StorageRewind.native_method(), None);
         assert_eq!(QuickCall::ListPop.native_method(), None);
+        assert_eq!(QuickCall::ListUnset.native_method(), None);
         assert_eq!(QuickCall::ArraySet.native_method(), None);
+        assert_eq!(QuickCall::ArrayUnset.native_method(), None);
+    }
+
+    #[test]
+    fn quick_read_file_and_dir_info() {
+        use super::{create_state, directory, quick_read, QuickRead};
+        use php_runtime::{Value, ZStr};
+
+        let fi = create_state("SplFileInfo").unwrap();
+        // Uninitialized SplFileInfo bails so slow path handles error/empty string.
+        assert_eq!(quick_read(&fi, QuickRead::FilePathname), None);
+        assert_eq!(quick_read(&fi, QuickRead::FileFilename), None);
+        fi.file(|f| {
+            f.file_name = Some(ZStr::from("/var/log/app.log"));
+            f.path = Some(ZStr::from("/var/log"));
+        })
+        .unwrap();
+        assert_eq!(
+            quick_read(&fi, QuickRead::FilePathname),
+            Some(Value::from("/var/log/app.log"))
+        );
+        assert_eq!(
+            quick_read(&fi, QuickRead::FileFilename),
+            Some(Value::from("app.log"))
+        );
+        // Bare filename (empty path) returns file_name copy directly.
+        fi.file(|f| {
+            f.file_name = Some(ZStr::from("plain.txt"));
+            f.path = Some(ZStr::empty());
+        })
+        .unwrap();
+        assert_eq!(
+            quick_read(&fi, QuickRead::FileFilename),
+            Some(Value::from("plain.txt"))
+        );
+        // FsKind::Dir bails on SplFileInfo::getFilename; DirectoryIterator bails if uninitialized.
+        let di = create_state("DirectoryIterator").unwrap();
+        assert_eq!(quick_read(&di, QuickRead::DirFilename), None);
+        di.file(|f| {
+            f.kind = directory::FsKind::Dir;
+            f.file_name = Some(ZStr::from("/tmp/x"));
+            f.entry = b"x".to_vec();
+        })
+        .unwrap();
+        assert_eq!(quick_read(&di, QuickRead::FileFilename), None);
+        assert_eq!(quick_read(&di, QuickRead::DirFilename), None);
+    }
+
+    #[test]
+    fn quick_call_fixed_array_and_array_object() {
+        use super::{array, create_state, quick_call, quick_read, QuickCall, QuickRead};
+        use php_runtime::{Kind, Value, ZArray};
+
+        // SplFixedArray: count & offsetUnset
+        let fa = create_state("SplFixedArray").unwrap();
+        fa.fixed(|f| {
+            f.elements = vec![Value::Int(10), Value::Int(20)];
+        })
+        .unwrap();
+        assert_eq!(quick_read(&fa, QuickRead::FixedSize), Some(Value::Int(2)));
+        assert_eq!(
+            quick_call(&fa, QuickCall::FixedUnset, &[Value::Int(0)]),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            quick_call(&fa, QuickCall::FixedGet, &[Value::Int(0)]),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            quick_call(&fa, QuickCall::FixedUnset, &[Value::Int(5)]),
+            None
+        );
+        assert_eq!(
+            quick_call(&fa, QuickCall::FixedUnset, &[Value::from("0")]),
+            None
+        );
+
+        // ArrayObject: offsetSet, getArrayCopy (fresh refcount == 1 copy), offsetUnset
+        let ao = create_state("ArrayObject").unwrap();
+        ao.array(|a| {
+            a.array = Value::Array(ZArray::from_values([Value::Int(10), Value::Int(20)]));
+        })
+        .unwrap();
+        assert_eq!(
+            quick_call(&ao, QuickCall::ArraySet, &[Value::from("k"), Value::Int(9)]),
+            Some(Value::Null)
+        );
+        let copy = quick_read(&ao, QuickRead::ArrayCopy).expect("array copy");
+        if let Kind::Array(z) = copy.kind() {
+            assert_eq!(z.refcount(), 1);
+            assert_eq!(z.len(), 3);
+        } else {
+            panic!("expected array");
+        }
+        assert_eq!(
+            quick_call(&ao, QuickCall::ArrayUnset, &[Value::Int(0)]),
+            Some(Value::Null)
+        );
+        assert_eq!(quick_read(&ao, QuickRead::ArrayCount), Some(Value::Int(2)));
+        // Guard bailouts: non-int/str key, active sort, IS_SELF
+        assert_eq!(quick_call(&ao, QuickCall::ArrayUnset, &[Value::Null]), None);
+        ao.array(|a| a.apply_count = 1).unwrap();
+        assert_eq!(
+            quick_call(&ao, QuickCall::ArrayUnset, &[Value::Int(1)]),
+            None
+        );
+        ao.array(|a| {
+            a.apply_count = 0;
+            a.flags |= array::IS_SELF;
+        })
+        .unwrap();
+        assert_eq!(quick_read(&ao, QuickRead::ArrayCopy), None);
+        assert_eq!(
+            quick_call(&ao, QuickCall::ArrayUnset, &[Value::Int(1)]),
+            None
+        );
+    }
+
+    #[test]
+    fn quick_read_and_call_object_storage() {
+        use super::{create_state, quick_call, quick_read, QuickCall, QuickRead};
+        use php_runtime::{Kind, Obj, PhpObject, PhpRef, Value, ZStr};
+        use std::any::Any;
+
+        struct HandleObj(u32);
+        impl PhpObject for HandleObj {
+            fn handle(&self) -> u32 {
+                self.0
+            }
+            fn class_name(&self) -> ZStr {
+                ZStr::from("stdClass")
+            }
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+        }
+
+        // SplObjectStorage: offsetSet (1 & 2 args), offsetUnset, rewind/valid/current/key/next
+        let os = create_state("SplObjectStorage").unwrap();
+        let o1 = Value::Object(Obj::new(HandleObj(1)));
+        let o2 = Value::Object(Obj::new(HandleObj(2)));
+        assert_eq!(
+            quick_read(&os, QuickRead::StorageValid),
+            Some(Value::Bool(false))
+        );
+        assert_eq!(quick_read(&os, QuickRead::StorageCurrent), None);
+        assert_eq!(
+            quick_call(&os, QuickCall::StorageSet, &[o1.clone(), Value::from("a")]),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            quick_call(&os, QuickCall::StorageSet, std::slice::from_ref(&o2)),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            quick_read(&os, QuickRead::StorageCount),
+            Some(Value::Int(2))
+        );
+        assert_eq!(
+            quick_call(&os, QuickCall::StorageGet, std::slice::from_ref(&o2)),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            quick_call(&os, QuickCall::StorageRewind, &[]),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            quick_read(&os, QuickRead::StorageValid),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(quick_read(&os, QuickRead::StorageKey), Some(Value::Int(0)));
+        assert!(quick_read(&os, QuickRead::StorageCurrent)
+            .is_some_and(|v| matches!(v.kind(), Kind::Object(o) if o.handle() == 1)));
+        assert_eq!(
+            quick_call(&os, QuickCall::StorageNext, &[]),
+            Some(Value::Null)
+        );
+        assert_eq!(quick_read(&os, QuickRead::StorageKey), Some(Value::Int(1)));
+        assert_eq!(
+            quick_call(&os, QuickCall::StorageUnset, std::slice::from_ref(&o1)),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            quick_read(&os, QuickRead::StorageCount),
+            Some(Value::Int(1))
+        );
+        assert_eq!(quick_read(&os, QuickRead::StorageKey), Some(Value::Int(0)));
+        // Type/ref/arity bailouts on SplObjectStorage
+        assert_eq!(
+            quick_call(&os, QuickCall::StorageSet, &[Value::Int(1)]),
+            None
+        );
+        let r = Value::Reference(PhpRef::new(Value::Int(1)));
+        assert_eq!(quick_call(&os, QuickCall::StorageSet, &[o2, r]), None);
+        assert_eq!(
+            quick_call(&os, QuickCall::StorageUnset, &[Value::Null]),
+            None
+        );
+        assert_eq!(quick_call(&os, QuickCall::StorageSet, &[]), None);
+    }
+
+    #[test]
+    fn quick_read_and_call_dllist() {
+        use super::{create_state, quick_call, quick_read, QuickCall, QuickRead};
+        use php_runtime::Value;
+
+        // SplDoublyLinkedList through top-level quick_read / quick_call
+        let dl = create_state("SplDoublyLinkedList").unwrap();
+        assert_eq!(
+            quick_read(&dl, QuickRead::ListIsEmpty),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(
+            quick_call(&dl, QuickCall::ListPush, &[Value::Int(10)]),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            quick_call(&dl, QuickCall::ListSet, &[Value::Int(0), Value::Int(15)]),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            quick_call(&dl, QuickCall::ListGet, &[Value::Int(0)]),
+            Some(Value::Int(15))
+        );
+        assert_eq!(
+            quick_call(&dl, QuickCall::ListExists, &[Value::Int(0)]),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(
+            quick_call(&dl, QuickCall::ListRewind, &[]),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            quick_read(&dl, QuickRead::ListValid),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(
+            quick_read(&dl, QuickRead::ListCurrent),
+            Some(Value::Int(15))
+        );
+        assert_eq!(quick_read(&dl, QuickRead::ListKey), Some(Value::Int(0)));
+        assert_eq!(quick_call(&dl, QuickCall::ListNext, &[]), Some(Value::Null));
+        assert_eq!(
+            quick_read(&dl, QuickRead::ListValid),
+            Some(Value::Bool(false))
+        );
+        assert_eq!(
+            quick_call(&dl, QuickCall::ListUnset, &[Value::Int(0)]),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            quick_read(&dl, QuickRead::ListIsEmpty),
+            Some(Value::Bool(true))
+        );
     }
 
     #[test]

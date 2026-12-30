@@ -337,8 +337,19 @@ pub(crate) fn quick_has(f: &FixedArray, offset: &Value, what: crate::QuickHas) -
 
 /// `getSize()` / `count()`, as [`simple`] answers them.
 pub(crate) fn quick_size(st: &SplObject) -> Option<Value> {
-    st.fixed(|f| Value::Int(i64::try_from(f.elements.len()).unwrap_or(i64::MAX)))
+    st.fixed_ref(|f| Value::Int(i64::try_from(f.elements.len()).unwrap_or(i64::MAX)))
+}
+
+/// `offsetUnset($i)` for an integer index in range, as [`unset_helper`] does
+/// it; drops the replaced value after releasing the state borrow. `None`
+/// otherwise (out-of-bounds or illegal offset errors are the handler's).
+pub(crate) fn quick_unset(st: &SplObject, offset: &Value) -> Option<Value> {
+    let old = st
+        .fixed(|f| quick_store(f, offset, &Value::Null))
         .ok()
+        .flatten()?;
+    drop(old);
+    Some(Value::Null)
 }
 
 fn set_size(host: &mut dyn SplHost, this: &Obj, args: &[Value]) -> RtResult<Value> {

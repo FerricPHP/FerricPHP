@@ -270,26 +270,79 @@ fn is_dot(name: &[u8]) -> bool {
 /// the entry's name or its `d_type` answers; `None` where C looks at the
 /// file itself.
 pub(crate) fn quick_has_children(st: &SplObject) -> Option<Value> {
-    st.file(|f| {
+    st.file_ref(|f| {
         if f.entry.is_empty() || is_dot(&f.entry) {
             return Some(Value::Bool(false));
         }
         f.entry_is_dir.map(Value::Bool)
     })
-    .ok()
     .flatten()
 }
 
 /// `SplFileInfo::getPathname()` / `__toString()` of an object that has its
 /// name (a directory iterator makes it on the first use).
+///
+/// Observability:
+/// - Read-only `file_ref` avoids `FILE_ACCESS_HOOK` TLS checks while never
+///   touching `stream`/`dirp`.
+/// - Bails (`None`) if `file_name` is `None` (uninitialized `SplFileObject`
+///   or uncached `FsKind::Dir`) or `FsKind::Dir` at EOF (`entry.is_empty()`).
+/// - Matches C's `RETURN_STR_COPY(path)`.
 pub(crate) fn quick_pathname(st: &SplObject) -> Option<Value> {
-    st.file(|f| {
+    st.file_ref(|f| {
         if f.kind == FsKind::Dir && f.entry.is_empty() {
             return None;
         }
         f.file_name.clone().map(Value::Str)
     })
-    .ok()
+    .flatten()
+}
+
+/// `SplFileInfo::getFilename()` of an initialized non-directory file info
+/// object, as [`call`] answers it without allocating an intermediate `Vec`.
+///
+/// Observability:
+/// - Bails (`None`) for `FsKind::Dir` (`get_path()` may inspect a parked
+///   `GlobOps` stream) and when `file_name` is `None` (uninitialized
+///   `SplFileInfo` / `SplFileObject` error path).
+/// - Matches C's `RETVAL_STRINGL` (fresh `ZStr`) when stripping `path/`,
+///   and `RETVAL_STR_COPY(intern->file_name)` otherwise.
+pub(crate) fn quick_filename(st: &SplObject) -> Option<Value> {
+    st.file_ref(|f| {
+        if f.kind == FsKind::Dir {
+            return None;
+        }
+        let fname = f.file_name.as_ref()?;
+        let out = match &f.path {
+            Some(p) if !p.is_empty() && p.len() < fname.len() => {
+                ZStr::from(&fname.as_bytes()[p.len() + 1..])
+            }
+            _ => fname.clone(),
+        };
+        Some(Value::Str(out))
+    })
+    .flatten()
+}
+
+/// `DirectoryIterator::getFilename()` / `__toString()` of an initialized
+/// directory iterator, as [`call`] answers it.
+///
+/// Observability:
+/// - Bails (`None`) when no open directory stream is present (uninitialized
+///   `DirectoryIterator`/`GlobIterator`, manually closed resource, or
+///   destroyed at shutdown).
+/// - Matches C's `RETURN_STRING(intern->u.dir.entry.d_name)`.
+pub(crate) fn quick_dir_filename(st: &SplObject) -> Option<Value> {
+    st.file_ref(|f| {
+        let open = f.dirp.is_some()
+            || f.dir_res
+                .as_ref()
+                .is_some_and(|v| matches!(v.kind(), Kind::Resource(r) if !r.is_closed()));
+        if !open {
+            return None;
+        }
+        Some(Value::Str(ZStr::from(f.entry.as_slice())))
+    })
     .flatten()
 }
 
