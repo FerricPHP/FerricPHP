@@ -160,13 +160,18 @@ fn arith(
 }
 
 /// The array union `$a + $b`: keys of `$b` missing from `$a` are appended.
+///
+/// The result is an array of its own also when nothing is appended
+/// (`add_function_array()`: `zend_array_dup(Z_ARR_P(op1))`): a second handle of
+/// `$a` would show in the counts `debug_zval_dump()` prints, and in the internal
+/// pointer, which a copy sets back from past the end.
 #[must_use]
 pub fn array_union(a: &ZArray, b: &ZArray) -> ZArray {
-    if ZArray::ptr_eq(a, b) {
-        return a.clone();
-    }
     let mut out = a.clone();
-    out.make_mut().merge(b, false);
+    let t = out.make_mut();
+    if !ZArray::ptr_eq(a, b) {
+        t.merge(b, false);
+    }
     out
 }
 
@@ -1973,5 +1978,21 @@ mod tests {
         assert_eq!(eq.message(), msg);
         assert_eq!(id.message(), msg);
         assert!(ok.unwrap());
+    }
+
+    /// `add_function_array()`: `$a + $b` is an array of its own, also when
+    /// nothing is appended or both are one array.
+    #[test]
+    fn a_union_is_a_new_array() {
+        let mut a = ZArray::from_values([Value::Int(1), Value::Int(2)]);
+        a.make_mut().set_internal_pointer(2);
+        let empty = ZArray::new();
+        for b in [&empty, &a] {
+            let sum = array_union(&a, b);
+            assert!(!ZArray::ptr_eq(&sum, &a));
+            assert_eq!(a.refcount(), 1);
+            assert_eq!(sum.table(), a.table());
+            assert_eq!(sum.internal_pointer(), 0);
+        }
     }
 }

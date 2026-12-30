@@ -2331,6 +2331,16 @@ impl Vm {
             });
             bound
         }));
+        // The internal classes' constants for the optimizer
+        // (`zend_optimizer_get_class_entry`): of a script opcache compiles,
+        // unless a file cache may keep it.
+        let internal_const = (for_cache && !seen && internal_methods).then(|| {
+            Rc::new(move |lc: &[u8], name: &[u8]| {
+                // SAFETY: as `find_class`.
+                let c = unsafe { &*classes_ptr }.get(lc)?;
+                c.decl.is_none().then(|| ct_class_constant(c, name))?
+            }) as crate::zend_opt::class_consts::InternalConst
+        });
         let internal = Some(self.zend_internal_lookup());
         let functions_ptr: *const crate::class::NameMap<crate::func::Func> =
             std::ptr::from_ref(&self.functions);
@@ -2363,6 +2373,7 @@ impl Vm {
             class_const,
             Some(others),
             ct_class_table,
+            internal_const,
         )
         .map(|r| {
             r.map(|mut u| {
@@ -2592,6 +2603,7 @@ pub(crate) fn compile_standalone_core(
     class_const: Option<crate::zend_compile::ClassConstLookup>,
     others: Option<crate::zend_compile::OtherClassMethods>,
     ct_class_table: Option<crate::compiler::ct_eval::CtClassTable>,
+    internal_const: Option<crate::zend_opt::class_consts::InternalConst>,
 ) -> Option<compiler::CResult<CompiledUnit>> {
     let attach_parse_warnings = |mut e: compiler::CompileError| -> compiler::CompileError {
         if !program.warnings.is_empty() {
@@ -2712,6 +2724,22 @@ pub(crate) fn compile_standalone_core(
     // compiled after a class is bound substitutes them, where another
     // class's may be substituted at all (`class_const`).
     let file_consts = crate::zend_compile::FileClassConsts::default();
+    // And as the optimizer sees them, which runs on each op array as it is
+    // built (pass 1; a script for the cache only: the level is 0 otherwise).
+    let fold_consts =
+        (crate::zend_opt::current_level() & compiler::optimizer::PASS_1 != 0).then(|| {
+            Rc::new(crate::zend_opt::class_consts::FileConsts::new(
+                scanned
+                    .file_classes
+                    .iter()
+                    .map(|(d, ns, ..)| (*d, ns))
+                    .chain(scanned.inner_classes.iter().map(|(d, ns, _)| (*d, ns)))
+                    .chain(scanned.anon_classes.iter().map(|(d, ns)| (*d, ns))),
+                &bound_classes,
+                internal_const,
+            ))
+        });
+    let _fold = crate::zend_opt::class_consts::ActiveConsts::new(fold_consts.clone());
     let class_const = class_const.map(|table| {
         crate::zend_compile::file_class_const_lookup(
             bound_classes.clone(),
@@ -2801,6 +2829,9 @@ pub(crate) fn compile_standalone_core(
             if d.members.is_empty() && d.extends.is_none() {
                 continue;
             }
+            if let Some(f) = &fold_consts {
+                f.enter(Some(d.span.start));
+            }
             let is_trait = d.kind == php_parser::ast::ClassKind::Trait;
             let full = if d.name.is_none() {
                 let start = d.span.start;
@@ -2842,6 +2873,9 @@ pub(crate) fn compile_standalone_core(
                         );
                         for c in &g.consts {
                             let value = menv.class_const_value(&c.value, g.ty.as_ref());
+                            if let Some(f) = &fold_consts {
+                                f.declare(&c.name.name, value.as_ref().filter(|_| !deprecated));
+                            }
                             if let Some(v) = &value {
                                 body_class_consts.push((
                                     d.span.start,
@@ -2980,6 +3014,9 @@ pub(crate) fn compile_standalone_core(
                 }
             }
             fenv.anon_next = menv.anon_next;
+        }
+        if let Some(f) = &fold_consts {
+            f.enter(None);
         }
         env.merge_record(fenv.take_record());
         env.anon_next = fenv.anon_next;

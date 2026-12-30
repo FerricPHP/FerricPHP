@@ -102,10 +102,12 @@ fn walk_inner<C: ArrayContext + ?Sized>(
         let KindMut::Array(mut a) = slot.kind_mut() else {
             return Ok(());
         };
-        if a.is_empty() {
+        // (Separated when it is empty too: `Z_PARAM_ARRAY_OR_OBJECT_EX2`, and
+        // `SEPARATE_ARRAY` of an array in it.)
+        let ht = a.make_mut();
+        if ht.is_empty() {
             return Ok(());
         }
-        let ht = a.make_mut();
         let pos = ht.valid_pos(0);
         ht.iterator_add(pos)
     };

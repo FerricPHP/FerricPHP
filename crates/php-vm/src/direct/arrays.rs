@@ -218,15 +218,8 @@ fn array_fill_keys(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         return Some(Value::Array(ZArray::init()));
     }
     let val = args[1];
-    let mut out = if keys
-        .values()
-        .next()
-        .is_some_and(|v| matches!(v.kind(), Kind::Int(0)))
-    {
-        HashTable::with_capacity(keys.len())
-    } else {
-        HashTable::with_capacity_mixed(keys.len())
-    };
+    // A list or a hash by its first key.
+    let mut out = HashTable::with_capacity(keys.len());
     for k in keys.values() {
         match k.kind() {
             Kind::Int(i) => out.add_int_if_absent(*i, val),
@@ -257,17 +250,8 @@ fn array_combine(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if keys.is_empty() {
         return Some(Value::Array(ZArray::new()));
     }
-    // A list only for the keys 0, 1, 2 ... in order: unless the first is
-    // 0, the table starts as a hash.
-    let mut out = if keys
-        .values()
-        .next()
-        .is_some_and(|k| matches!(k.kind(), Kind::Int(0)))
-    {
-        HashTable::with_capacity(keys.len())
-    } else {
-        HashTable::with_capacity_mixed(keys.len())
-    };
+    // `array_init_size`: a list or a hash by its first key.
+    let mut out = HashTable::with_capacity(keys.len());
     for (k, v) in keys.values().zip(values.values()) {
         let key = match k.kind() {
             Kind::Int(i) => ArrayKey::Int(*i),

@@ -24,7 +24,7 @@ use crate::zend_op::{
 };
 use crate::zend_opcode::OpBlock;
 use php_runtime::value::ty;
-use php_runtime::{ops, Value, ZStr};
+use php_runtime::{ops, FeStep, Value, ZStr};
 use std::ptr;
 
 use crate::run_time_cache::RunTimeCache;
@@ -1787,6 +1787,10 @@ unsafe fn assign_op_in_place(
                 return Ok((*var_ptr).clone());
             }
         }
+        if opcode == op::ADD && (*var_ptr).ty() == ty::ARRAY && b.ty() == ty::ARRAY {
+            add_assign_arrays(&mut *var_ptr, b);
+            return Ok((*var_ptr).clone());
+        }
         // The `*_function` with `result == op1`: the variable keeps its
         // value while the operands are converted (a `__toString()` or an
         // error handler reading it sees it), and the result replaces
@@ -1796,6 +1800,27 @@ unsafe fn assign_op_in_place(
         drop(cur);
         php_runtime::Slot::from_mut(&mut *var_ptr).set(new.clone());
         Ok(new)
+    }
+}
+
+/// `add_function_array()` with `result == op1` (`$a += $b`): nothing for
+/// `$a += $a`, else `$a` separated and the elements it lacks added to it where
+/// it is. So an array of its own is not copied, and keeps its internal pointer
+/// and the iterators on it, as in C; no PHP code runs. The caller holds a handle
+/// of `b`'s array, whatever becomes of the variable it came from.
+#[inline(never)]
+fn add_assign_arrays(var: &mut Value, b: &Value) {
+    let Some(add) = b.as_array() else {
+        return;
+    };
+    if var
+        .as_array()
+        .is_some_and(|a| php_runtime::ZArray::ptr_eq(a, add))
+    {
+        return;
+    }
+    if let Some(t) = var.as_array_mut() {
+        t.merge(add, false);
     }
 }
 
@@ -2672,6 +2697,131 @@ unsafe fn zend_fetch_dim_handler<const T1: u8, const T2: u8, const M: u8>(
     }
 }
 
+/// One step of [`zend_fetch_dim2_handler`]: the element of `c`, which is no
+/// reference, that `opline`'s key (a literal or a compiled variable) names,
+/// dereferenced; `Some(None)` where there is none (for `DIM_IS` also in null
+/// or a scalar), and `None` where only the op's own handler knows (an
+/// undefined variable, a key to convert, a string, an object).
+#[inline(always)]
+unsafe fn fetch_dim_step<const M: u8>(
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    c: *mut Value,
+) -> Option<Option<*mut Value>> {
+    // SAFETY: the op's operands; an element lives as long as its array, which
+    // the caller's container holds.
+    unsafe {
+        let literal = (*opline).op2_type == IS_CONST;
+        let dim = if literal {
+            rt_constant(opline, (*opline).op2).cast_mut()
+        } else {
+            zval_deref(ex_var(ex, (*opline).op2))
+        };
+        let c_ty = (*c).ty();
+        if c_ty != ty::ARRAY {
+            return (M == DIM_IS && c_ty <= ty::DOUBLE && !(*dim).is_undef()).then_some(None);
+        }
+        let a = &*c.cast::<php_runtime::ZArray>();
+        let d_ty = (*dim).ty();
+        let found = if d_ty == ty::STRING {
+            let k = &*dim.cast::<ZStr>();
+            if a.is_empty_handle() {
+                None
+            } else if literal {
+                a.get_str_fast(k)?
+            } else {
+                a.get_sym_fast(k)?
+            }
+        } else if d_ty == ty::LONG {
+            if a.is_empty_handle() {
+                None
+            } else {
+                a.get_int_fast(ptr::read(dim.cast::<i64>()))?
+            }
+        } else {
+            return None;
+        };
+        Some(found.map(|v| zval_deref(ptr::from_ref(v).cast_mut())))
+    }
+}
+
+/// Two `ZEND_FETCH_DIM_R` (`M` [`DIM_R`]) or two `ZEND_FETCH_DIM_IS`
+/// ([`DIM_IS`]) in a row, the second reading the first one's result
+/// ([`fused_dim_handler`]): `$a['x']['y']` without the array in between
+/// being copied to a temporary, counted and released again.
+///
+/// The two ops stay as they are (an opcode dump, a line number and a thrown
+/// error's op are theirs): this is only the first one's handler, and where
+/// it does not know the answer it runs that op alone, the second after it.
+/// What a program can see is guarded by that: a warning for a missing key,
+/// an undefined variable or a scalar container, `ArrayAccess`, string
+/// offsets and converted keys go that way. A temporary container is released
+/// here only where another holder keeps it (no destructor, no other value
+/// freed), before the result is stored, whose slot may be the container's.
+#[inline(always)]
+unsafe fn zend_fetch_dim2_handler<const T1: u8, const M: u8>(
+    _vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the op's operands, and those of the op after it, which reads
+    // the first one's result and nothing else does.
+    unsafe {
+        let second = opline.add(1);
+        let container = operand::<T1>(ex, opline, (*opline).op1);
+        if can_free_op_leaf::<T1>(container) {
+            let first = fetch_dim_step::<M>(ex, opline, zval_deref(container));
+            let found = match first {
+                Some(Some(v)) => fetch_dim_step::<M>(ex, second, v),
+                // (Null has no element whatever the key, if that is defined.)
+                Some(None) if M == DIM_IS => ((*second).op2_type == IS_CONST
+                    || !(*ex_var(ex, (*second).op2)).is_undef())
+                .then_some(None),
+                _ => None,
+            };
+            match found {
+                Some(Some(v)) => {
+                    free_op_leaf::<T1>(container);
+                    zval_copy(ex_var(ex, (*second).result), v);
+                    return Ok(Flow::Next(opline.add(2)));
+                }
+                Some(None) if M == DIM_IS => {
+                    free_op_leaf::<T1>(container);
+                    ptr::write(ex_var(ex, (*second).result), Value::Null);
+                    return Ok(Flow::Next(opline.add(2)));
+                }
+                _ => {}
+            }
+        }
+        Ok(Flow::Tail(tc_cold::<FetchDimFull<M>> as Handler))
+    }
+}
+
+/// The handler of `o` when it and `next`, the op after it, are two reads of
+/// a nested element ([`zend_fetch_dim2_handler`]): the temporary `o` gives is
+/// `next`'s container, which a read of an element uses up, so no other op
+/// sees it. Not for an opcode with a user handler, which is to see each op.
+fn fused_dim_handler(o: &ZendOp, next: &ZendOp) -> Option<Handler> {
+    let key = |t: u8| matches!(t, IS_CONST | IS_CV);
+    if !matches!(o.opcode, op::FETCH_DIM_R | op::FETCH_DIM_IS)
+        || next.opcode != o.opcode
+        || !matches!(next.op1_type, IS_TMP_VAR | IS_VAR)
+        || next.op1 != o.result
+        || !key(o.op2_type)
+        || !key(next.op2_type)
+        || crate::observer::has_user_opcode_handler(o.opcode)
+    {
+        return None;
+    }
+    match (o.op1_type, o.opcode == op::FETCH_DIM_IS) {
+        (IS_CV, false) => Some(tc::<FetchDim2<IS_CV, DIM_R>> as Handler),
+        (IS_CV, true) => Some(tc::<FetchDim2<IS_CV, DIM_IS>> as Handler),
+        (IS_TMP_VAR | IS_VAR, false) => Some(tc::<FetchDim2<IS_TMP_VAR, DIM_R>> as Handler),
+        (IS_TMP_VAR | IS_VAR, true) => Some(tc::<FetchDim2<IS_TMP_VAR, DIM_IS>> as Handler),
+        _ => None,
+    }
+}
+
 /// Cold path of [`zend_fetch_dim_handler`]: string offsets, unshared temp
 /// arrays, missing-key warnings, and object `ArrayAccess`.
 #[inline(always)]
@@ -3424,7 +3574,7 @@ unsafe fn zend_fetch_unset_handler<const T1: u8, const T2: u8, const OBJ: bool>(
         }
         // Direct C-style `zend_fetch_dimension_address_UNSET` fast path: avoids
         // `Vec<RSeg>` and `zend_walk_slot` on arrays and missing (`null`)
-        // containers; never separates a shared array when the key is absent.
+        // containers. (`SEPARATE_ARRAY` comes before the search for the key.)
         if !OBJ
             && (T1 == IS_CV
                 || (T1 == IS_VAR && ((*op1).ty() == ty::INDIRECT || (*op1).ty() == ty::NULL)))
@@ -3440,40 +3590,25 @@ unsafe fn zend_fetch_unset_handler<const T1: u8, const T2: u8, const OBJ: bool>(
                         match (*d).ty() {
                             ty::LONG => {
                                 let i = ptr::read(d.cast::<i64>());
-                                let present =
-                                    (*target).as_array().is_some_and(|a| a.get_int(i).is_some());
-                                let out = if present {
-                                    let slot =
-                                        (*target).as_array_mut().unwrap().get_int_mut(i).unwrap();
+                                let slot = (*target).as_array_mut().unwrap().get_int_mut(i);
+                                let out = slot.map_or(Value::Null, |slot| {
                                     Value::indirect(ptr::from_mut(slot).cast())
-                                } else {
-                                    Value::Null
-                                };
+                                });
                                 free_op::<T2>(dp);
                                 ptr::write(result, out);
                                 return Ok(Flow::Next(opline.add(1)));
                             }
                             ty::STRING => {
                                 if let Some(s) = (*d).as_str() {
-                                    let present = (*target).as_array().is_some_and(|a| {
-                                        if T2 == IS_CONST {
-                                            a.get_str(s).is_some()
-                                        } else {
-                                            a.get_sym(s).is_some()
-                                        }
-                                    });
-                                    let out = if present {
-                                        let t = (*target).as_array_mut().unwrap();
-                                        let slot = if T2 == IS_CONST {
-                                            t.get_str_mut(s)
-                                        } else {
-                                            t.get_sym_mut(s)
-                                        }
-                                        .unwrap();
-                                        Value::indirect(ptr::from_mut(slot).cast())
+                                    let t = (*target).as_array_mut().unwrap();
+                                    let slot = if T2 == IS_CONST {
+                                        t.get_str_mut(s)
                                     } else {
-                                        Value::Null
+                                        t.get_sym_mut(s)
                                     };
+                                    let out = slot.map_or(Value::Null, |slot| {
+                                        Value::indirect(ptr::from_mut(slot).cast())
+                                    });
                                     free_op::<T2>(dp);
                                     ptr::write(result, out);
                                     return Ok(Flow::Next(opline.add(1)));
@@ -6833,15 +6968,12 @@ unsafe fn unset_dim_in<const T1: u8, const T2: u8>(
                     let d = zval_deref(dp);
                     match (*d).ty() {
                         ty::LONG => {
+                            // (`SEPARATE_ARRAY` before the key is looked
+                            // for, here and below: that a shared array is
+                            // separated for a key it lacks shows in the
+                            // counts of `debug_zval_dump()`.)
                             let i = ptr::read(d.cast::<i64>());
-                            let shared = (*target).as_array().is_some_and(|a| a.refcount() > 1);
-                            let old = if !shared
-                                || (*target).as_array().is_some_and(|a| a.get_int(i).is_some())
-                            {
-                                (*target).as_array_mut().unwrap().remove_int(i)
-                            } else {
-                                None
-                            };
+                            let old = (*target).as_array_mut().unwrap().remove_int(i);
                             free_op::<T2>(dp);
                             if let Some(old) = old {
                                 if old.is_refcounted() {
@@ -6854,22 +6986,10 @@ unsafe fn unset_dim_in<const T1: u8, const T2: u8>(
                         }
                         ty::STRING => {
                             if let Some(s) = (*d).as_str() {
-                                let shared = (*target).as_array().is_some_and(|a| a.refcount() > 1);
-                                let old = if !shared
-                                    || (*target).as_array().is_some_and(|a| {
-                                        if T2 == IS_CONST {
-                                            a.get_str(s).is_some()
-                                        } else {
-                                            a.get_sym(s).is_some()
-                                        }
-                                    }) {
-                                    (*target)
-                                        .as_array_mut()
-                                        .unwrap()
-                                        .remove_sym(s, T2 != IS_CONST)
-                                } else {
-                                    None
-                                };
+                                let old = (*target)
+                                    .as_array_mut()
+                                    .unwrap()
+                                    .remove_sym(s, T2 != IS_CONST);
                                 free_op::<T2>(dp);
                                 if let Some(old) = old {
                                     if old.is_refcounted() {
@@ -23389,15 +23509,9 @@ unsafe fn zend_icall_sort<const KIND: u8>(
                 let mut handled = false;
                 if let Some(mut guard) = r0.try_borrow_mut() {
                     if let php_runtime::KindMut::Array(mut a) = guard.kind_mut() {
-                        if a.is_empty() {
-                            handled = true;
-                        } else if a.len() == 1 {
-                            if KIND >= 2 || (a.is_packed() && a.table().is_without_holes()) {
-                                if a.table().internal_pointer() != 0 {
-                                    a.make_mut().set_internal_pointer(0);
-                                }
-                                handled = true;
-                            }
+                        if a.len() <= 1 {
+                            // (Separated also when there is nothing to sort.)
+                            handled = a.make_mut().sort_at_most_one(KIND < 2);
                         } else {
                             // The first value says which sort may do (its keys
                             // the key sorts find out): an array of anything else
@@ -23450,11 +23564,8 @@ unsafe fn zend_icall_natsort<const FOLD_CASE: bool>(
                 let mut handled = false;
                 if let Some(mut guard) = r0.try_borrow_mut() {
                     if let php_runtime::KindMut::Array(mut a) = guard.kind_mut() {
-                        if a.is_empty() {
-                            handled = true;
-                        } else if a.len() == 1 {
-                            a.make_mut().reset();
-                            handled = true;
+                        if a.len() <= 1 {
+                            handled = a.make_mut().sort_at_most_one(false);
                         } else {
                             let ht = a.make_mut();
                             handled = ht.sort_strs_assoc_by(|x, y| {
@@ -24000,10 +24111,10 @@ unsafe fn zend_icall_array_ptr(
                     let name = b.name.as_bytes();
                     let ref_elem = {
                         let mut slot = r0.borrow_mut();
-                        if slot.as_array().is_some_and(|a| a.is_empty()) {
+                        let ht = slot.as_array_mut().expect("array");
+                        if ht.is_empty() {
                             Err(Value::Bool(false))
                         } else {
-                            let ht = slot.as_array_mut().expect("array");
                             match name {
                                 b"next" => ht.move_next(),
                                 b"prev" => ht.move_prev(),
@@ -25162,7 +25273,11 @@ impl Vm {
         // SAFETY: the caller's live frame; the slot read at once.
         unsafe {
             let t = function_symbol_table(ex);
-            let ht = if t.is_null() { &self.globals } else { &*t };
+            let ht = if t.is_null() {
+                &mut self.globals
+            } else {
+                &mut *t
+            };
             Some(match ht.symtab_find_slot(name) {
                 None => ZendCallerVar::Missing,
                 Some(p) if (*p).is_undef() => ZendCallerVar::Undefined,
@@ -27492,6 +27607,14 @@ impl<const T1: u8, const T2: u8, const M: u8> OpBody for FetchDim<T1, T2, M> {
         unsafe { zend_fetch_dim_handler::<T1, T2, M>(vm, ex, opline) }
     }
 }
+struct FetchDim2<const T1: u8, const M: u8>;
+impl<const T1: u8, const M: u8> OpBody for FetchDim2<T1, M> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_fetch_dim2_handler::<T1, M>(vm, ex, opline) }
+    }
+}
 struct FetchDimFull<const M: u8>;
 impl<const M: u8> OpBody for FetchDimFull<M> {
     #[inline(always)]
@@ -27619,6 +27742,7 @@ unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
                                         if let Some(Some(slot)) = t.get_int_fast(k) {
                                             if slot.ty() != ty::REFERENCE {
                                                 let slot = ptr::from_ref(slot).cast_mut();
+                                                t.note_value(&v);
                                                 let old = ptr::read(slot);
                                                 zval_copy_value(slot, &raw const v);
                                                 std::mem::forget(v);
@@ -27722,10 +27846,10 @@ impl<const T1: u8, const T2: u8> OpBody for FetchDimWFast<T1, T2> {
                                 match (*d).ty() {
                                     ty::LONG => {
                                         let i = ptr::read(d.cast::<i64>());
-                                        if let Some(Some(v)) = ht.get_int_fast(i) {
+                                        if let Some(v) = ht.get_int_mut_fast(i) {
                                             ptr::write(
                                                 ex_var(ex, (*opline).result),
-                                                Value::indirect(ptr::from_ref(v).cast_mut()),
+                                                Value::indirect(ptr::from_mut(v).cast()),
                                             );
                                             return next(opline);
                                         }
@@ -27733,14 +27857,14 @@ impl<const T1: u8, const T2: u8> OpBody for FetchDimWFast<T1, T2> {
                                     ty::STRING => {
                                         let s = &*d.cast::<ZStr>();
                                         let hit = if T2 == IS_CONST {
-                                            ht.get_str_fast(s)
+                                            ht.get_str_mut_fast(s)
                                         } else {
-                                            ht.get_sym_fast(s)
+                                            ht.get_sym_mut_fast(s)
                                         };
-                                        if let Some(Some(v)) = hit {
+                                        if let Some(v) = hit {
                                             ptr::write(
                                                 ex_var(ex, (*opline).result),
-                                                Value::indirect(ptr::from_ref(v).cast_mut()),
+                                                Value::indirect(ptr::from_mut(v).cast()),
                                             );
                                             return next(opline);
                                         }
@@ -28108,8 +28232,9 @@ unsafe fn let_go_by_count(slot: *const Value, ti: u32) -> bool {
 /// `ZEND_FE_FETCH_R` over an array: the element first, then one test of
 /// whether the variables it goes to hold anything counted. What they hold is
 /// let go of here when that is only a count ([`let_go_by_count`]); an object,
-/// and a variable whose value needs more, is [`FeFetchRFull`]'s, to which
-/// nothing has been changed by then.
+/// a hole at the loop's position (so that an array without holes needs no
+/// loop over them) and a variable whose value needs more is
+/// [`FeFetchRFull`]'s, to which nothing has been changed by then.
 struct FeFetchR<const WANT_KEY: bool>;
 impl<const WANT_KEY: bool> OpBody for FeFetchR<WANT_KEY> {
     #[inline(always)]
@@ -28128,14 +28253,21 @@ impl<const WANT_KEY: bool> OpBody for FeFetchR<WANT_KEY> {
             let array = ex_var(ex, (*opline).op1);
             if php_runtime::hint::expected((*array).ty() == ty::ARRAY) {
                 let t = &*array.cast::<php_runtime::ZArray>();
-                let Some((after, val_ptr, key)) = t.fe_next::<WANT_KEY>((*array).u2()) else {
+                let pos = (*array).u2();
+                let (val_ptr, key) = match t.fe_next::<WANT_KEY>(pos) {
+                    FeStep::Element(v, key) => (v, key),
                     // Past the end: the jump in `extended_value`.
-                    return Ok(Flow::Jump(
-                        opline
-                            .cast::<u8>()
-                            .offset((*opline).extended_value as i32 as isize)
-                            .cast(),
-                    ));
+                    FeStep::End => {
+                        return Ok(Flow::Jump(
+                            opline
+                                .cast::<u8>()
+                                .offset((*opline).extended_value as i32 as isize)
+                                .cast(),
+                        ));
+                    }
+                    FeStep::Hole => {
+                        return Ok(Flow::Tail(tc_cold::<FeFetchRFull<WANT_KEY>> as Handler));
+                    }
                 };
                 let var = ex_var(ex, (*opline).op2);
                 let key_var = if WANT_KEY {
@@ -28175,7 +28307,7 @@ impl<const WANT_KEY: bool> OpBody for FeFetchR<WANT_KEY> {
                     }
                 };
                 if php_runtime::hint::expected(free) {
-                    (*array).set_u2(after);
+                    (*array).set_u2(pos + 1);
                     if WANT_KEY {
                         ptr::write(key_var.cast::<u64>(), key.0);
                         ptr::write(
@@ -32672,6 +32804,11 @@ pub fn set_handlers(ops: &mut [ZendOp]) -> bool {
             None => return false,
         }
     }
+    for i in 1..ops.len() {
+        if let Some(h) = fused_dim_handler(&ops[i - 1], &ops[i]) {
+            ops[i - 1].handler = h as usize;
+        }
+    }
     if crate::op_pairs::wanted() {
         std::hint::cold_path();
         for o in ops {
@@ -32691,7 +32828,14 @@ extern "rust-preserve-none" fn zend_count_pair_handler(
     opline: *const ZendOp,
 ) -> usize {
     // SAFETY: the chain's contract: `opline` is the op about to run.
-    let Some(h) = zend_vm_get_opcode_handler(unsafe { &*opline }) else {
+    let o = unsafe { &*opline };
+    let fused = if matches!(o.opcode, op::FETCH_DIM_R | op::FETCH_DIM_IS) {
+        // SAFETY: an op array ends in a return, so an op follows this one.
+        fused_dim_handler(o, unsafe { &*opline.add(1) })
+    } else {
+        None
+    };
+    let Some(h) = fused.or_else(|| zend_vm_get_opcode_handler(o)) else {
         unreachable!("set_handlers found the op's handler");
     };
     crate::op_pairs::note(h as usize);

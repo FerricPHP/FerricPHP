@@ -21,11 +21,10 @@ pub fn array_push(array: &PhpRef, values: &[Value]) -> RtResult<i64> {
 /// written in place ([`with_array_in_place`]).
 pub fn array_push_owned(array: &PhpRef, values: Vec<Value>) -> RtResult<i64> {
     with_array_in_place(array, "array_push", 1, "array", |a| {
-        if !values.is_empty() {
-            let t = a.make_mut();
-            for v in values {
-                t.push(v).map_err(|_| cannot_add_element())?;
-            }
+        // (Separated also when there is nothing to push, as in C.)
+        let t = a.make_mut();
+        for v in values {
+            t.push(v).map_err(|_| cannot_add_element())?;
         }
         Ok(len_i64(a))
     })?
@@ -47,15 +46,13 @@ pub fn array_push_one(array: &PhpRef, value: Value) -> RtResult<i64> {
 /// could alias `array` under [`with_array_in_place`].
 pub fn array_push_plain(array: &PhpRef, values: &[Value]) -> RtResult<i64> {
     with_array_in_place(array, "array_push", 1, "array", |a| {
-        if !values.is_empty() {
-            let t = a.make_mut();
-            for v in values {
-                let elem = match v.kind() {
-                    Kind::Int(i) => Value::Int(*i),
-                    _ => v.clone(),
-                };
-                t.push(elem).map_err(|_| cannot_add_element())?;
-            }
+        let t = a.make_mut();
+        for v in values {
+            let elem = match v.kind() {
+                Kind::Int(i) => Value::Int(*i),
+                _ => v.clone(),
+            };
+            t.push(elem).map_err(|_| cannot_add_element())?;
         }
         Ok(len_i64(a))
     })?
@@ -64,9 +61,8 @@ pub fn array_push_plain(array: &PhpRef, values: &[Value]) -> RtResult<i64> {
 /// `array_pop(array &$array): mixed`.
 pub fn array_pop(array: &PhpRef) -> RtResult<Value> {
     let v = with_array_in_place(array, "array_pop", 1, "array", |a| {
-        if a.is_empty() {
-            return Value::Null;
-        }
+        // (`Z_PARAM_ARRAY_EX(stack, 0, 1)` separates an empty array too, here
+        // and in `array_shift()`.)
         a.make_mut().pop().map(|(_, v)| v).unwrap_or_default()
     })?;
     // Read after the borrow ends: the element may be a reference to the
@@ -77,10 +73,11 @@ pub fn array_pop(array: &PhpRef) -> RtResult<Value> {
 /// `array_shift(array &$array): mixed`.
 pub fn array_shift(array: &PhpRef) -> RtResult<Value> {
     let v = with_array_in_place(array, "array_shift", 1, "array", |a| {
-        if a.is_empty() {
+        let t = a.make_mut();
+        if t.is_empty() {
             return Value::Null;
         }
-        a.make_mut().shift().unwrap_or_default()
+        t.shift().unwrap_or_default()
     })?;
     Ok(deref_owned(v))
 }

@@ -1096,7 +1096,11 @@ fn register_mangled_buf(
                     if is_forbidden_name(name, var_name) {
                         return Ok(());
                     }
-                    as_table(table.lookup(ArrayKey::from_bytes(name)))
+                    let key = ArrayKey::from_bytes(name);
+                    if let (false, KeyRef::Int(k)) = (top_level, key.kind()) {
+                        table.singleton_key(*k);
+                    }
+                    as_table(table.lookup(key))
                 }
             };
             top_level = false;
@@ -1150,6 +1154,9 @@ fn plain_var(
             let key = ArrayKey::from_bytes(name);
             if opts.cookie && top_level && table.contains_key(&key) {
                 return;
+            }
+            if let (false, KeyRef::Int(k)) = (top_level, key.kind()) {
+                table.singleton_key(*k);
             }
             table.insert(key, val);
         }
@@ -1239,6 +1246,25 @@ pub type InputFilter<'a> = &'a mut dyn FnMut(ParseKind, &[u8], Vec<u8>) -> Optio
 /// `track`. `func` names the function for warnings (`"parse_str"`), or is
 /// empty during request startup.
 pub fn treat_data(
+    kind: ParseKind,
+    data: &[u8],
+    track: &mut ZArray,
+    settings: &InputSettings,
+    func: &str,
+    filter: Option<InputFilter<'_>>,
+    ctx: &mut (impl RuntimeContext + ?Sized),
+) -> RtResult<()> {
+    let result = register_all(kind, data, track, settings, func, filter, ctx);
+    // `$_GET`, `$_POST` and `$_COOKIE` are made by `array_init_singleton()`,
+    // the array of `parse_str()` is not.
+    if kind != ParseKind::String && !track.is_empty() {
+        track.make_mut().settle_singleton();
+    }
+    result
+}
+
+/// The variables of [`treat_data`].
+fn register_all(
     kind: ParseKind,
     data: &[u8],
     track: &mut ZArray,
@@ -1519,6 +1545,19 @@ fn add_post_vars(
     Ok(true)
 }
 
+/// Whether the first `&`-separated pair of `input` has a name of letters,
+/// digits and `_` that starts with a letter: stored as it is, always.
+fn first_name_is_plain(input: &[u8]) -> bool {
+    let end = input
+        .iter()
+        .position(|&c| c == b'=' || c == b'&')
+        .unwrap_or(input.len());
+    input[..end].first().is_some_and(u8::is_ascii_alphabetic)
+        && input[..end]
+            .iter()
+            .all(|&c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
 /// Fast zero-copy `parse_str($string, &$result)` for the common case where
 /// `arg_separator.input` is `"&"` and no default input filter is active.
 ///
@@ -1529,7 +1568,10 @@ fn add_post_vars(
 ///   `debug_zval_dump()`, not the shared empty array).
 /// - Pre-sizing via `HashTable::with_capacity_mixed` is capped at
 ///   `max_input_vars.min(1024)` and only allocates a block on first insert,
-///   preserving `memory_limit` and empty-result behavior.
+///   preserving `memory_limit` and empty-result behavior. It is done only
+///   when the first variable is sure to be stored under a string key: an
+///   integer key first (`1=a&2=b`) can make the array a list with holes, by
+///   the size C starts with (`array_init`), which `array_rand()` shows.
 /// - Enforces `max_input_vars` on every non-empty `&`-delimited segment
 ///   (including `=val`), `max_input_nesting_level` (dropping the top-level
 ///   variable and suppressing the warning when `display_errors` is on),
@@ -1558,7 +1600,11 @@ pub fn parse_str_fast(
     } else {
         0
     };
-    let mut table = HashTable::with_capacity_mixed(est);
+    let mut table = if first_name_is_plain(input) {
+        HashTable::with_capacity_mixed(est)
+    } else {
+        HashTable::new()
+    };
     let reg_opts = RegisterOptions {
         max_nesting_level: opts.max_input_nesting_level,
         display_errors: opts.display_errors,
@@ -1847,5 +1893,45 @@ mod tests {
         };
         assert_eq!(last.as_bytes(), b"a b!");
         assert!(ctx.messages().is_empty());
+    }
+
+    /// `array_init()` for `parse_str()`'s own array and
+    /// `array_init_singleton()` for `$_GET` and every nested one: whether a
+    /// small integer key first makes a list differs.
+    #[test]
+    fn lists_and_hashes_as_in_c() {
+        let mut ctx = CollectingContext::new();
+        let settings = InputSettings::default();
+        for (input, parse_str_list, get_list) in [
+            (&b"0=a&1=b"[..], true, true),
+            (b"1=a", true, false),
+            (b"12=a", false, false),
+            (b"x=a&0=b", false, false),
+        ] {
+            let arr = parse_str(input, &settings, &mut ctx).expect("parse_str");
+            assert_eq!(arr.is_packed(), parse_str_list, "{input:?}");
+            let mut get = ZArray::new();
+            treat_data(
+                ParseKind::Get,
+                input,
+                &mut get,
+                &settings,
+                "",
+                None,
+                &mut ctx,
+            )
+            .expect("treat_data");
+            assert_eq!(get.is_packed(), get_list, "{input:?}");
+        }
+        for (input, list) in [
+            (&b"a[]=1&a[]=2"[..], true),
+            (b"a[0]=1&a[1]=1", true),
+            (b"a[1]=x", false),
+            (b"a[k]=x&a[0]=1", false),
+        ] {
+            let arr = parse_str(input, &settings, &mut ctx).expect("parse_str");
+            let inner = arr.get_str(b"a").and_then(Value::as_array).expect("array");
+            assert_eq!(inner.is_packed(), list, "{input:?}");
+        }
     }
 }

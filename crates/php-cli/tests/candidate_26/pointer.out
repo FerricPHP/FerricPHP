@@ -1,0 +1,157 @@
+int(0)
+NULL
+int(0)
+int(0)
+int(0)
+int(0)
+NULL
+int(0)
+NULL
+string(1) "n"
+string(1) "n"
+string(1) "a"
+NULL
+string(1) "a"
+string(1) "a"
+string(1) "a"
+string(1) "a"
+NULL
+string(1) "a"
+NULL
+string(1) "a"
+string(1) "a"
+string(1) "a"
+NULL
+string(1) "a"
+string(1) "a"
+string(1) "a"
+string(1) "a"
+NULL
+string(1) "a"
+NULL
+string(1) "a"
+string(1) "a"
+string(1) "b"
+string(1) "b"
+string(1) "a"
+sort one: int(0)
+0 array(1) packed refcount(2){ 1
+sort hash1: int(0)
+0 array(1) packed refcount(2){ 1
+sort holed: int(0)
+0 array(1) packed refcount(2){ 1
+sort holedh: int(0)
+0 array(1) packed refcount(2){ 1
+sort empty: NULL
+- array(0) refcount(2){ 1
+sort two: int(0)
+0 array(2) packed refcount(2){ 2
+rsort one: int(0)
+0 array(1) packed refcount(2){ 1
+rsort hash1: int(0)
+0 array(1) packed refcount(2){ 1
+rsort holed: int(0)
+0 array(1) packed refcount(2){ 1
+rsort holedh: int(0)
+0 array(1) packed refcount(2){ 1
+rsort empty: NULL
+- array(0) refcount(2){ 1
+rsort two: int(0)
+0 array(2) packed refcount(2){ 2
+asort one: NULL
+0 array(1) refcount(2){ 1
+asort hash1: NULL
+"k1" array(1) refcount(2){ 0
+asort holed: NULL
+2 array(1) refcount(2){ 3
+asort holedh: NULL
+"c" array(1) refcount(2){ 0
+asort empty: NULL
+- array(0) refcount(2){ 1
+asort two: int(0)
+0 array(2) refcount(2){ 2
+arsort one: NULL
+0 array(1) refcount(2){ 1
+arsort hash1: NULL
+"k1" array(1) refcount(2){ 0
+arsort holed: NULL
+2 array(1) refcount(2){ 3
+arsort holedh: NULL
+"c" array(1) refcount(2){ 0
+arsort empty: NULL
+- array(0) refcount(2){ 1
+arsort two: int(1)
+1 array(2) refcount(2){ 2
+ksort hash1: NULL
+"k1" array(1) refcount(2){ 0
+ksort holedh: NULL
+"c" array(1) refcount(2){ 0
+ksort empty: NULL
+- array(0) packed refcount(2){ 1
+krsort hash1: NULL
+"k1" array(1) refcount(2){ 0
+krsort holedh: NULL
+"c" array(1) refcount(2){ 0
+krsort empty: NULL
+- array(0) packed refcount(2){ 1
+natsort one: NULL
+0 array(1) refcount(2){ 1
+natsort hash1: NULL
+"k1" array(1) refcount(2){ 0
+natsort holed: NULL
+2 array(1) refcount(2){ 3
+natsort holedh: NULL
+"c" array(1) refcount(2){ 0
+natsort empty: NULL
+- array(0) refcount(2){ 1
+natsort two: int(0)
+0 array(2) refcount(2){ 2
+natcasesort one: NULL
+0 array(1) refcount(2){ 1
+natcasesort hash1: NULL
+"k1" array(1) refcount(2){ 0
+natcasesort holed: NULL
+2 array(1) refcount(2){ 3
+natcasesort holedh: NULL
+"c" array(1) refcount(2){ 0
+natcasesort empty: NULL
+- array(0) refcount(2){ 1
+natcasesort two: int(0)
+0 array(2) refcount(2){ 2
+usort one: int(0)
+0 array(1) packed refcount(2){ 1
+usort hash1: int(0)
+0 array(1) packed refcount(2){ 1
+usort holed: int(0)
+0 array(1) packed refcount(2){ 1
+usort holedh: int(0)
+0 array(1) packed refcount(2){ 1
+usort empty: NULL
+- array(0) packed refcount(2){ 1
+usort two: int(0)
+0 array(2) packed refcount(2){ 2
+uasort one: int(0)
+0 array(1) refcount(2){ 1
+uasort hash1: string(2) "k1"
+"k1" array(1) refcount(2){ 0
+uasort holed: int(2)
+2 array(1) refcount(2){ 3
+uasort holedh: string(1) "c"
+"c" array(1) refcount(2){ 0
+uasort empty: NULL
+- array(0) packed refcount(2){ 1
+uasort two: int(0)
+0 array(2) refcount(2){ 2
+uksort one: int(0)
+0 array(1) refcount(2){ 1
+uksort hash1: string(2) "k1"
+"k1" array(1) refcount(2){ 0
+uksort holed: int(2)
+2 array(1) refcount(2){ 3
+uksort holedh: string(1) "c"
+"c" array(1) refcount(2){ 0
+uksort empty: NULL
+- array(0) packed refcount(2){ 1
+uksort two: int(0)
+0 array(2) refcount(2){ 2
+[1,2,3]0

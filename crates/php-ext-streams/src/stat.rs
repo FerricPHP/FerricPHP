@@ -3,26 +3,82 @@
 //! `ext/standard/filestat.c`: the stat family, permissions, ownership,
 //! `touch()` and disk space.
 
-use php_runtime::Owned;
-use php_runtime::Value;
+use php_runtime::{HashTable, Owned, Value, ZArray, ZStr};
 use php_streams::filestat::{self as lib, FsType, Principal, StatResult};
-use php_vm::ext::{Args, ModuleBuilder, VmResult};
+use php_streams::stat::StatBuf;
+use php_vm::ext::{file_fn, Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
 
 use crate::bridge;
 use crate::files::arg_error;
 use crate::res::path_arg;
 
+/// The array of `stat()` (`php_stat`'s `FS_STAT`): the thirteen values by
+/// number, then by name.
+fn stat_array(sb: &StatBuf) -> Value {
+    const NAMES: [&str; 13] = [
+        "dev", "ino", "mode", "nlink", "uid", "gid", "rdev", "size", "atime", "mtime", "ctime",
+        "blksize", "blocks",
+    ];
+    let vals = sb.values();
+    let mut t = HashTable::with_capacity_mixed(2 * vals.len());
+    for (i, v) in (0i64..).zip(vals) {
+        t.insert(i, Value::Int(v));
+    }
+    for (name, v) in NAMES.iter().zip(vals) {
+        t.insert(ZStr::intern_permanent(name), Value::Int(v));
+    }
+    Value::Array(ZArray::from_table(t))
+}
+
+/// A stat function of a path without a null byte, where no wrapper,
+/// `open_basedir` or warning comes in ([`lib::plain_stat`]).
+fn plain_stat(vm: &Vm, path: &[u8], ty: FsType) -> Option<Value> {
+    bridge::sync_settings(vm);
+    Some(match lib::plain_stat(path, ty)? {
+        StatResult::Bool(b) => Value::Bool(b),
+        StatResult::Int(i) => Value::Int(i),
+        StatResult::Stat(sb) => stat_array(&sb),
+        StatResult::Str(_) => return None,
+    })
+}
+
+/// The [`php_vm::ext::FileInPlaceFn`] of the functions here and of
+/// `realpath()`. A path with a null byte throws, a file that is not there
+/// may warn, a stream wrapper runs its own code and `open_basedir` warns:
+/// the framed call's, all of them.
+fn in_place(vm: &Vm, op: u8, path: &ZStr) -> Option<Value> {
+    let path = path.as_bytes();
+    if php_streams::util::has_nul(path) {
+        return None;
+    }
+    let ty = match op {
+        file_fn::REALPATH => {
+            bridge::sync_settings(vm);
+            return crate::files::plain_realpath(path);
+        }
+        file_fn::EXISTS => FsType::Exists,
+        file_fn::IS_FILE => FsType::IsFile,
+        file_fn::IS_DIR => FsType::IsDir,
+        file_fn::IS_LINK => FsType::IsLink,
+        file_fn::IS_READABLE => FsType::IsR,
+        file_fn::IS_WRITABLE => FsType::IsW,
+        file_fn::FILESIZE => FsType::Size,
+        file_fn::FILEMTIME => FsType::Mtime,
+        file_fn::STAT => FsType::Stat,
+        file_fn::LSTAT => FsType::Lstat,
+        _ => return None,
+    };
+    plain_stat(vm, path, ty)
+}
+
 fn stat_fn(vm: &mut Vm, a: &Args, ty: FsType) -> VmResult<Value> {
     let path = a.zstr(0);
     if php_streams::util::has_nul(path.as_bytes()) {
         return Err(a.value_error(vm, 1, "must not contain any null bytes"));
     }
-    bridge::sync_settings(vm);
-    match lib::plain_stat(path.as_bytes(), ty) {
-        Some(StatResult::Bool(b)) => return Ok(Value::Bool(b)),
-        Some(StatResult::Int(i)) => return Ok(Value::Int(i)),
-        _ => {}
+    if let Some(v) = plain_stat(vm, path.as_bytes(), ty) {
+        return Ok(v);
     }
     let r = bridge::run(vm, || lib::php_stat(path.as_bytes(), ty))?;
     Ok(bridge::from_lib(&r.to_value()))
@@ -123,6 +179,7 @@ fn disk_total_space(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// Registers the functions of this module.
 pub fn register(m: &mut ModuleBuilder<'_>) {
+    php_vm::ext::set_file_in_place_hook(in_place);
     for (name, ret, f) in [
         ("fileatime", "int|false", fileatime as php_vm::ext::NativeFn),
         ("filectime", "int|false", filectime),

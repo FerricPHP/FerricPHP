@@ -1,0 +1,22 @@
+empty: |
+list: 1 2 3 4 5 6 7 8 9 | 0=1 1=2 2=3 3=4 4=5 5=6 6=7 7=8 8=9
+hash: 1 "two" 3.5 [4] null true | a=1 b="two" c=3.5 d=[4] 5=null e=true
+list-0: 2 3 4 5 6 7 8 9 | 1=2 2=3 3=4 4=5 5=6 6=7 7=8 8=9
+list-8: 1 2 3 4 5 6 7 8 | 0=1 1=2 2=3 3=4 4=5 5=6 6=7 7=8
+list-0,1,2: 4 5 6 7 8 9 | 3=4 4=5 5=6 6=7 7=8 8=9
+list-4: 1 2 3 4 6 7 8 9 | 0=1 1=2 2=3 3=4 5=6 6=7 7=8 8=9
+list-3,4,5,8: 1 2 3 7 8 | 0=1 1=2 2=3 6=7 7=8
+list-0,1,2,3,4,5,6,7,8: |
+hash-a: "two" 3.5 [4] null true | b="two" c=3.5 d=[4] 5=null e=true
+hash-e: 1 "two" 3.5 [4] null | a=1 b="two" c=3.5 d=[4] 5=null
+hash-b,c: 1 [4] null true | a=1 d=[4] 5=null e=true
+hash-a,c,5,e: "two" [4] | b="two" d=[4]
+hash-a,b,c,d,5,e: |
+123456789 1
+a c 5 e 4
+~first ~key 0integer 1o 2string 3o 4array ~x ~y | ~z | ~ref 2
+0=>1 2=>3 3=>4 
+332667
+333333
+1 2 ~1 end ~2 
+3 4 ~3 end ~4 

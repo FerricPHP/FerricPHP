@@ -179,12 +179,19 @@ impl Place {
         match self {
             Place::Fixed(p) => Some(*p),
             Place::Element(table, key) => {
-                let table = table.upgrade()?;
-                // (The table stays: the handle that kept it alive does.)
-                let v = table.table().get(key)?;
-                Some(ptr::from_ref(v).cast_mut())
+                let mut table = table.upgrade()?;
+                // (The table stays: the handle that kept it alive does. The
+                // element is asked for as one to write, as anything may be
+                // stored in it: `UNCOUNTED_VALS` in `php_runtime`'s array.rs.)
+                // SAFETY: nothing else has the table borrowed between two ops.
+                let v = unsafe { table.table_mut_shared() }?.get_mut(key)?;
+                Some(ptr::from_mut(v).cast::<Value>())
             }
             Place::Global(globals, key) => {
+                // (Read-only is enough here: the fetch that found the variable
+                // first lent its slot (`symtab_find_or_add_slot`), and the
+                // table of the globals is never said to hold uncounted values
+                // only after that.)
                 // SAFETY: the caller's: the VM they belong to is alive.
                 let v = unsafe { (**globals).get(key) }?;
                 Some(v.as_indirect().unwrap_or(ptr::from_ref(v).cast_mut()))

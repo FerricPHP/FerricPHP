@@ -300,3 +300,16 @@ pub(crate) fn add_new(out: &mut HashTable, k: &ArrayKey, v: Value) {
         KeyRef::Str(s) => out.add_new_str(s.clone(), v),
     }
 }
+
+/// [`add_new`] into a table C makes with `array_init()`, for a copy of some
+/// of an array's `most` elements. `out` is `HashTable::new()` at first and
+/// keeps that size when the first key is an integer: the size decides, for
+/// this key and the next ones, between a list with holes and a hash. Before
+/// a string key it is made as large as it can get.
+#[inline]
+pub(crate) fn add_kept(out: &mut HashTable, k: &ArrayKey, v: Value, most: usize) {
+    if out.is_empty() && matches!(k.kind(), KeyRef::Str(_)) {
+        *out = HashTable::with_capacity_mixed(most);
+    }
+    add_new(out, k, v);
+}

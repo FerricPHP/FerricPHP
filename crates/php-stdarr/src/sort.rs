@@ -36,6 +36,9 @@ pub fn sort_table<C: ArrayContext + ?Sized>(
     kind: SortKind,
     renumber: bool,
 ) -> RtResult<()> {
+    if ht.len() <= 1 && ht.sort_at_most_one(renumber) {
+        return Ok(());
+    }
     // `sort()` / `rsort()` of ints or non-numeric strings (`SORT_REGULAR`).
     if !by_key
         && kind == SortKind::Regular
@@ -197,7 +200,8 @@ fn php_sort<C: ArrayContext + ?Sized>(
 ) -> RtResult<()> {
     let kind = SortKind::from_flags(flags);
     let live = match array.borrow().kind() {
-        Kind::Array(a) => !by_key && can_observe_sort(a),
+        // (A single element is compared with nothing.)
+        Kind::Array(a) => !by_key && a.len() > 1 && can_observe_sort(a),
         _ => return Err(not_array_error(func, 1, Some("array"), &array.get())),
     };
     if live {
@@ -515,6 +519,13 @@ pub fn array_multisort<C: ArrayContext + ?Sized>(ctx: &mut C, args: &[Value]) ->
         ));
     }
     if size == 0 {
+        // Each argument was separated all the same (`SEPARATE_ARRAY`).
+        drop(tables);
+        for &i in &arrays {
+            if let Kind::Reference(r) = args[i].kind() {
+                let _ = r.borrow_mut().as_array_mut();
+            }
+        }
         return Ok(());
     }
     funcs.push((SortKind::from_flags(sort_type), sort_order != SORT_ASC));

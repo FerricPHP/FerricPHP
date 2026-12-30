@@ -699,6 +699,7 @@ pub fn compile_with_functions(
         None,
         None,
         None,
+        None,
     )
     .unwrap_or_else(|| {
         let line = crate::zend_compile::unsupported_line();

@@ -1,0 +1,565 @@
+constA list 3,5,3,3,3,5,3,5,5,3,5,5 at 3
+constB hash 1,0,1,1,1,0,1,0,0,1,0,0 at 1
+constE list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+prop list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+st hash 9,2,9,9,9,2,9,2,2,9,2,2 at 9
+lit1 list 3,5,3,3,3,5,3,5,5,3,5,5 at 3
+lit2 list 3,4,3,3,3,4,3,4,4,3,4,4 at 3
+lit3 hash 9,9,9,9,9,9,9,9,9,9,9,9 at 9
+lit4 list 2,2,0,2,0,2,2,0,0,0,2,0 at 0
+lit5 hash 8,1,8,8,8,1,8,1,1,8,1,1 at 8
+lit6 hash 1,a,1,1,1,a,1,a,a,1,a,a at 1
+lit7 hash 7,1,7,7,7,1,7,1,1,7,1,1 at 7
+lit8 list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+lit9 hash -3,-2,-3,-3,-3,-2,-3,-2,-2,-3,-2,-2 at -3
+lit10 list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+lit11 list 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+lit12 hash 1,5,9,5,5,1,1,9,9,2,6,9 at 9
+lit13 hash 1,5,9,5,5,1,1,9,9,2,6,9 at 9
+wc2 hash 9,3,0,3,3,9,9,0,0,3,9,0 at 0
+wc2b hash 12,6,3,6,6,12,12,3,3,6,12,3 at 3
+cc1 list 3,1,3,1,3,3,1,3,3,1,1,1 at 1
+cc1b hash 97,98,97,97,97,98,97,98,98,97,98,98 at 97
+grep list 3,1,3,1,3,3,1,3,3,1,1,1 at 1
+grepk list 2,4,2,2,2,4,2,4,4,2,4,4 at 2
+split list 0,1,0,0,0,1,0,1,1,0,1,1 at 0
+pma list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+pma2 list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+pm list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+pm2 list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+sfa list 2,1,0,4,4,5,2,3,3,4,5,3 at 0
+flips list 3,1,3,1,3,3,1,3,3,1,1,1 at 1
+combs list 3,1,3,1,3,3,1,3,3,1,1,1 at 1
+fks list 3,5,3,3,3,5,3,5,5,3,5,5 at 3
+fks9 hash 9,5,9,9,9,5,9,5,5,9,5,5 at 9
+ini list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+ini2 list 3,4,3,3,3,4,3,4,4,3,4,4 at 3
+psn hash 1,2,1,1,1,2,1,2,2,1,2,2 at 1
+psn2 list 0,1,0,0,0,1,0,1,1,0,1,1 at 0
+ps10 hash 5,6,2,7,9,10,9,6,4,9,8,10 at 9
+ps10b list 10,3,3,9,10,9,2,3,10,4,10,6 at 1
+pssp list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+pspc list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+pse list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+jb hash 8,3,12,3,3,8,8,12,12,5,4,12 at 12
+jc hash 12,13,12,12,12,13,12,13,13,12,13,13 at 12
+jd hash 20,8,7,8,8,20,20,7,7,8,20,7 at 7
+je hash x,6,7,6,6,x,x,7,7,6,x,7 at 7
+jneg hash x,6,-7,6,6,x,x,-7,-7,6,x,-7 at -7
+dkb hash 14,15,18,16,10,11,10,15,13,10,17,11 at 10
+ikb hash 12,13,12,12,12,13,12,13,13,12,13,13 at 12
+ikb2 hash 5,13,5,5,5,13,5,13,13,5,13,13 at 5
+dab hash 14,15,18,16,10,11,10,15,13,10,17,11 at 10
+adb list 19,19,18,17,10,11,10,15,17,10,17,19 at 10
+aib list 12,13,12,12,12,13,12,13,13,12,13,13 at 12
+dub list 19,19,18,17,10,11,10,15,17,10,17,19 at 10
+duab hash 14,15,18,16,10,11,10,15,13,10,17,11 at 10
+filterb hash 14,15,18,16,10,11,10,15,13,10,17,11 at 10
+sliceb hash 12,11,10,11,11,12,12,10,10,11,12,10 at 10
+sliceb2 list 4,4,3,3,4,4,3,2,3,3,2,4 at 2
+chunkb hash 8,7,6,7,7,8,8,6,6,7,8,6 at 6
+chunkb2 hash 14,13,12,13,13,14,14,12,12,13,14,12 at 12
+uniqb hash 11,10,0,10,10,11,11,0,0,10,11,0 at 0
+flipb list 11,7,9,19,10,8,6,12,15,19,18,18 at 5
+combb list 18,25,18,15,25,20,19,13,20,29,14,18 at 12
+mapk hash a,2,a,a,a,2,a,2,2,a,2,2 at "a"
+col0 list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+fillbig list 7,7,11,12,10,12,7,5,12,12,9,11 at 5
+fill77 list 14,10,12,8,10,11,12,7,13,10,12,9 at 7
+fill87 hash 12,8,10,13,11,9,10,13,9,12,10,12 at 8
+dll list 0,1,0,0,0,1,0,1,1,0,1,1 at 0
+pq hash 1,0,1,1,1,0,1,0,0,1,0,0 at 1
+heap hash 1,0,1,1,1,0,1,0,0,1,0,0 at 1
+replr list 5,1,0,1,0,5,5,1,1,0,5,0 at 0
+replr2 list 5,5,5,5,5,5,5,5,5,5,5,5 at 5
+mrec list 3,4,3,3,3,4,3,4,4,3,4,4 at 3
+rrec list 3,5,3,3,3,5,3,5,5,3,5,5 at 3
+gen list 3,5,3,3,3,5,3,5,5,3,5,5 at 3
+spread hash 1,0,a,0,0,1,1,a,a,0,1,a at "a"
+spread2 list 7,6,5,6,6,7,7,5,5,6,7,5 at 5
+var hash x,1,0,1,1,x,x,0,0,1,x,0 at 0
+fga list 0,1,0,0,0,1,0,1,1,0,1,1 at 0
+dyn list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+dyn8 hash 8,8,8,8,8,8,8,8,8,8,8,8 at 8
+dyns list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+nest list 4,4,4,4,4,4,4,4,4,4,4,4 at 4
+coal list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+ref list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+lst hash 3,1,3,3,3,1,3,1,1,3,1,1 at 3
+sta hash 4,2,4,4,4,2,4,2,2,4,2,2 at 4
+us list 0,1,0,0,0,1,0,1,1,0,1,1 at 0
+ss list 0,1,0,0,0,1,0,1,1,0,1,1 at 0
+sh list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+rsh list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+ush list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+shc list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+shuf list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+msh list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+uss list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+spl0 list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+spl1 list 0,1,0,0,0,1,0,1,1,0,1,1 at 0
+spl2 list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+a[1]=x hash 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+a[1]=x&a[2]=x hash 1,2,1,1,1,2,1,2,2,1,2,2 at 1
+a[0]=1&a[1]=1 list 0,1,0,0,0,1,0,1,1,0,1,1 at 0
+a[]=1&a[]=2 list 0,1,0,0,0,1,0,1,1,0,1,1 at 0
+a[2][3]=1 hash 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+ [2] hash 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+a[2][]=1&a[2][3]=1 hash 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+ [2] hash 0,3,0,0,0,3,0,3,3,0,3,3 at 0
+a[]=1&a[3]=2 hash 0,3,0,0,0,3,0,3,3,0,3,3 at 0
+a[b]=1 hash b,b,b,b,b,b,b,b,b,b,b,b at "b"
+a[0]=1&a[3]=2 hash 0,3,0,0,0,3,0,3,3,0,3,3 at 0
+a[0]=1&a[1]=1&a[3]=2 list 0,1,0,0,3,3,1,3,3,0,1,1 at 0
+a[0]=1&a[1]=1&a[2]=1&a[3]=1&a[7]=2 list 7,3,0,2,2,3,2,7,3,0,1,1 at 0
+a[0]=1&a[1]=1&a[3]=1&a[7]=2&a[]=3 hash 8,0,7,1,0,1,0,0,7,0,3,1 at 0
+a[-1]=1 hash -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1 at -1
+a[0]=1&a[2]=1&a[1]=3 hash 1,2,0,2,2,1,1,0,0,2,1,0 at 0
+0.0 intersect_key list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+0.0 diff_key list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+0.0 diff_assoc list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+0.0 diff list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+0.0 diff one list 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+0.0 slice list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+0.0 flip list 3,1,3,2,2,3,2,3,3,2,1,1 at 1
+0.0 json list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.0 query list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.0 unset list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+0.0 asort hash 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.0 uasort one hash 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+0.0 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+0.0 plus list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.1 intersect_key list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+0.1 diff_key list 0,1,0,0,0,1,0,1,1,0,1,1 at 0
+0.1 diff_assoc list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.1 diff list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+0.1 diff one list 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+0.1 slice list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+0.1 flip list 3,1,3,2,2,3,2,3,3,2,1,1 at 1
+0.1 json list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.1 query list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.1 unset list 0,1,0,0,0,1,0,1,1,0,1,1 at 0
+0.1 asort hash 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.1 uasort one hash 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+0.1 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+0.1 plus list 0,1,0,2,2,3,2,3,3,2,1,1 at 0
+0.2 intersect_key empty null
+0.2 diff_key list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.2 diff_assoc list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.2 diff list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.2 diff one list 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+0.2 slice list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+0.2 flip list 3,1,3,2,2,3,2,3,3,2,1,1 at 1
+0.2 json list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.2 query list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.2 unset list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.2 asort hash 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.2 uasort one hash 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+0.2 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+0.2 plus list 2,1,0,2,0,5,2,1,1,0,5,0 at 0
+0.3 intersect_key list 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+0.3 diff_key list 2,2,0,2,0,2,2,0,0,0,2,0 at 0
+0.3 diff_assoc list 2,2,0,2,0,2,2,0,0,0,2,0 at 0
+0.3 diff list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+0.3 diff one empty null
+0.3 slice list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+0.3 flip list 3,1,3,2,2,3,2,3,3,2,1,1 at 1
+0.3 json list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.3 query list 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.3 unset list 2,2,0,2,0,2,2,0,0,0,2,0 at 0
+0.3 asort hash 2,1,0,1,1,2,2,0,0,1,2,0 at 0
+0.3 uasort one hash 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+0.3 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+0.3 plus hash 13,0,12,1,0,1,0,0,12,0,2,1 at 0
+1.0 intersect_key empty null
+1.0 diff_key list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.0 diff_assoc list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.0 diff list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.0 diff one list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.0 slice list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.0 flip list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.0 json list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.0 query list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.0 unset list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.0 asort hash 1,2,1,1,1,2,1,2,2,1,2,2 at 1
+1.0 uasort one hash 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.0 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+1.0 plus hash 0,2,1,2,2,0,0,1,1,2,0,1 at 1
+1.1 intersect_key list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.1 diff_key list 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+1.1 diff_assoc list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.1 diff list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.1 diff one list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.1 slice list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.1 flip list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.1 json list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.1 query list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.1 unset list 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+1.1 asort hash 1,2,1,1,1,2,1,2,2,1,2,2 at 1
+1.1 uasort one hash 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.1 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+1.1 plus list 3,1,3,2,2,3,2,3,3,2,1,1 at 1
+1.2 intersect_key empty null
+1.2 diff_key list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.2 diff_assoc list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.2 diff list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.2 diff one list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.2 slice list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.2 flip list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.2 json list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.2 query list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.2 unset list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.2 asort hash 1,2,1,1,1,2,1,2,2,1,2,2 at 1
+1.2 uasort one hash 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.2 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+1.2 plus list 2,1,5,2,1,5,2,1,1,5,5,5 at 1
+1.3 intersect_key list 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+1.3 diff_key list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.3 diff_assoc list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.3 diff empty null
+1.3 diff one empty null
+1.3 slice list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.3 flip list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.3 json list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.3 query list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+1.3 unset list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.3 asort hash 1,2,1,1,1,2,1,2,2,1,2,2 at 1
+1.3 uasort one hash 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+1.3 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+1.3 plus hash 1,2,1,12,12,13,12,13,13,12,2,2 at 1
+2.0 intersect_key empty null
+2.0 diff_key list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.0 diff_assoc list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.0 diff list 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.0 diff one list 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.0 slice list 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.0 flip list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+2.0 json list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.0 query list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.0 unset list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.0 asort hash 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.0 uasort one hash 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.0 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+2.0 plus hash 0,6,5,6,6,0,0,5,5,6,0,5 at 5
+2.1 intersect_key empty null
+2.1 diff_key list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.1 diff_assoc list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.1 diff list 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.1 diff one list 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.1 slice list 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.1 flip list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+2.1 json list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.1 query list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.1 unset list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.1 asort hash 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.1 uasort one hash 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.1 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+2.1 plus hash 5,6,5,2,2,3,2,3,3,2,6,6 at 5
+2.2 intersect_key list 5,5,5,5,5,5,5,5,5,5,5,5 at 5
+2.2 diff_key list 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.2 diff_assoc list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.2 diff list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.2 diff one list 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.2 slice list 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.2 flip list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+2.2 json list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.2 query list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.2 unset list 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.2 asort hash 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.2 uasort one hash 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.2 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+2.2 plus list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.3 intersect_key empty null
+2.3 diff_key list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.3 diff_assoc list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.3 diff empty null
+2.3 diff one empty null
+2.3 slice list 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.3 flip list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+2.3 json list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.3 query list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.3 unset list 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.3 asort hash 5,6,5,5,5,6,5,6,6,5,6,6 at 5
+2.3 uasort one hash 6,6,6,6,6,6,6,6,6,6,6,6 at 6
+2.3 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+2.3 plus hash 1,5,13,6,5,6,5,5,13,5,12,6 at 5
+3.0 intersect_key empty null
+3.0 diff_key hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.0 diff_assoc hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.0 diff list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+3.0 diff one list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+3.0 slice list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+3.0 flip list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+3.0 json hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.0 query hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.0 unset hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.0 asort hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.0 uasort one hash 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+3.0 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+3.0 plus hash 0,3,20,3,3,0,0,20,20,3,0,20 at 20
+3.1 intersect_key list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+3.1 diff_key hash 20,20,20,20,20,20,20,20,20,20,20,20 at 20
+3.1 diff_assoc hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.1 diff list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+3.1 diff one list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+3.1 slice list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+3.1 flip list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+3.1 json hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.1 query hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.1 unset hash 20,20,20,20,20,20,20,20,20,20,20,20 at 20
+3.1 asort hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.1 uasort one hash 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+3.1 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+3.1 plus hash 2,3,20,3,3,2,2,20,20,3,2,20 at 20
+3.2 intersect_key empty null
+3.2 diff_key hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.2 diff_assoc hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.2 diff hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.2 diff one list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+3.2 slice list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+3.2 flip list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+3.2 json hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.2 query hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.2 unset hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.2 asort hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.2 uasort one hash 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+3.2 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+3.2 plus hash 5,3,20,3,3,5,5,20,20,3,5,20 at 20
+3.3 intersect_key empty null
+3.3 diff_key hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.3 diff_assoc hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.3 diff empty null
+3.3 diff one empty null
+3.3 slice list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+3.3 flip list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+3.3 json hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.3 query hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.3 unset hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.3 asort hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+3.3 uasort one hash 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+3.3 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+3.3 plus hash 1,20,13,3,20,3,20,20,13,20,12,3 at 20
+4.0 intersect_key empty null
+4.0 diff_key hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.0 diff_assoc hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.0 diff hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.0 diff one hash b,b,b,b,b,b,b,b,b,b,b,b at "b"
+4.0 slice hash b,b,b,b,b,b,b,b,b,b,b,b at "b"
+4.0 flip hash 5,2,5,5,5,2,5,2,2,5,2,2 at 5
+4.0 json hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.0 query hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.0 unset hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.0 asort hash b,3,b,b,b,3,b,3,3,b,3,3 at "b"
+4.0 uasort one hash b,b,b,b,b,b,b,b,b,b,b,b at "b"
+4.0 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+4.0 plus hash 0,b,3,b,b,0,0,3,3,b,0,3 at 3
+4.1 intersect_key list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+4.1 diff_key hash b,b,b,b,b,b,b,b,b,b,b,b at "b"
+4.1 diff_assoc hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.1 diff hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.1 diff one hash b,b,b,b,b,b,b,b,b,b,b,b at "b"
+4.1 slice hash b,b,b,b,b,b,b,b,b,b,b,b at "b"
+4.1 flip hash 5,2,5,5,5,2,5,2,2,5,2,2 at 5
+4.1 json hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.1 query hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.1 unset hash b,b,b,b,b,b,b,b,b,b,b,b at "b"
+4.1 asort hash b,3,b,b,b,3,b,3,3,b,3,3 at "b"
+4.1 uasort one hash b,b,b,b,b,b,b,b,b,b,b,b at "b"
+4.1 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+4.1 plus hash 2,b,3,b,b,2,2,3,3,b,2,3 at 3
+4.2 intersect_key empty null
+4.2 diff_key hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.2 diff_assoc hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.2 diff hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.2 diff one hash b,b,b,b,b,b,b,b,b,b,b,b at "b"
+4.2 slice hash b,b,b,b,b,b,b,b,b,b,b,b at "b"
+4.2 flip hash 5,2,5,5,5,2,5,2,2,5,2,2 at 5
+4.2 json hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.2 query hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.2 unset hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.2 asort hash b,3,b,b,b,3,b,3,3,b,3,3 at "b"
+4.2 uasort one hash b,b,b,b,b,b,b,b,b,b,b,b at "b"
+4.2 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+4.2 plus hash 5,b,3,b,b,5,5,3,3,b,5,3 at 3
+4.3 intersect_key empty null
+4.3 diff_key hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.3 diff_assoc hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.3 diff list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+4.3 diff one empty null
+4.3 slice hash b,b,b,b,b,b,b,b,b,b,b,b at "b"
+4.3 flip hash 5,2,5,5,5,2,5,2,2,5,2,2 at 5
+4.3 json hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.3 query hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.3 unset hash 3,b,3,3,3,b,3,b,b,3,b,b at 3
+4.3 asort hash b,3,b,b,b,3,b,3,3,b,3,3 at "b"
+4.3 uasort one hash b,b,b,b,b,b,b,b,b,b,b,b at "b"
+4.3 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+4.3 plus hash 1,3,13,b,3,b,3,3,13,3,12,b at 3
+5.0 intersect_key list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+5.0 diff_key list 4,5,8,6,10,11,10,15,3,10,17,1 at 1
+5.0 diff_assoc list 4,5,8,6,10,11,10,15,3,10,17,1 at 1
+5.0 diff list 4,5,8,6,10,11,10,15,3,10,17,1 at 1
+5.0 diff one list 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+5.0 slice list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+5.0 flip list 11,7,9,19,10,8,2,12,15,4,2,18 at 1
+5.0 json list 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.0 query list 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.0 unset list 4,5,8,6,10,11,10,15,3,10,17,1 at 1
+5.0 asort hash 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.0 uasort one hash 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+5.0 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+5.0 plus list 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.1 intersect_key list 3,3,3,2,2,3,2,3,3,2,3,3 at 2
+5.1 diff_key list 4,5,8,6,10,11,10,15,8,10,17,1 at 0
+5.1 diff_assoc list 4,5,8,6,10,11,10,15,8,10,17,1 at 0
+5.1 diff list 4,5,8,6,10,11,10,15,8,10,17,1 at 1
+5.1 diff one list 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+5.1 slice list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+5.1 flip list 11,7,9,19,10,8,2,12,15,4,2,18 at 1
+5.1 json list 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.1 query list 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.1 unset list 4,5,8,6,10,11,10,15,8,10,17,1 at 0
+5.1 asort hash 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.1 uasort one hash 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+5.1 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+5.1 plus list 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.2 intersect_key list 5,5,5,5,5,5,5,5,5,5,5,5 at 5
+5.2 diff_key list 4,19,8,6,10,11,10,15,3,10,17,1 at 0
+5.2 diff_assoc list 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.2 diff list 4,5,7,6,10,11,10,15,3,10,17,1 at 0
+5.2 diff one list 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+5.2 slice list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+5.2 flip list 11,7,9,19,10,8,2,12,15,4,2,18 at 1
+5.2 json list 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.2 query list 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.2 unset list 4,19,8,6,10,11,10,15,3,10,17,1 at 0
+5.2 asort hash 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.2 uasort one hash 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+5.2 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+5.2 plus list 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.3 intersect_key hash 13,12,1,12,12,13,13,1,1,12,13,1 at 1
+5.3 diff_key list 4,5,8,6,10,11,10,15,3,10,17,19 at 0
+5.3 diff_assoc list 4,5,8,6,10,11,10,15,3,10,17,19 at 0
+5.3 diff list 4,5,8,6,10,11,10,15,3,10,17,19 at 2
+5.3 diff one empty null
+5.3 slice list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+5.3 flip list 11,7,9,19,10,8,2,12,15,4,2,18 at 1
+5.3 json list 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.3 query list 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.3 unset list 4,5,8,6,10,11,10,15,3,10,17,19 at 0
+5.3 asort hash 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+5.3 uasort one hash 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+5.3 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+5.3 plus list 4,5,8,6,10,11,10,15,3,10,17,1 at 0
+6.0 intersect_key empty null
+6.0 diff_key list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.0 diff_assoc list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.0 diff list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.0 diff one list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.0 slice list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.0 flip list 3,3,3,2,2,3,2,3,3,2,3,3 at 2
+6.0 json list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.0 query list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.0 unset hash 1,2,1,1,1,2,1,2,2,1,2,2 at 1
+6.0 asort hash 1,2,1,1,1,2,1,2,2,1,2,2 at 1
+6.0 uasort one hash 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.0 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+6.0 plus hash 0,2,1,2,2,0,0,1,1,2,0,1 at 1
+6.1 intersect_key list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.1 diff_key list 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+6.1 diff_assoc list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.1 diff list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.1 diff one list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.1 slice list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.1 flip list 3,3,3,2,2,3,2,3,3,2,3,3 at 2
+6.1 json list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.1 query list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.1 unset hash 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+6.1 asort hash 1,2,1,1,1,2,1,2,2,1,2,2 at 1
+6.1 uasort one hash 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.1 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+6.1 plus hash 3,2,1,2,2,3,3,1,1,2,3,1 at 1
+6.2 intersect_key empty null
+6.2 diff_key list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.2 diff_assoc list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.2 diff list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.2 diff one list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.2 slice list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.2 flip list 3,3,3,2,2,3,2,3,3,2,3,3 at 2
+6.2 json list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.2 query list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.2 unset hash 1,2,1,1,1,2,1,2,2,1,2,2 at 1
+6.2 asort hash 1,2,1,1,1,2,1,2,2,1,2,2 at 1
+6.2 uasort one hash 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.2 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+6.2 plus hash 5,2,1,2,2,5,5,1,1,2,5,1 at 1
+6.3 intersect_key list 1,1,1,1,1,1,1,1,1,1,1,1 at 1
+6.3 diff_key list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.3 diff_assoc list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.3 diff list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.3 diff one list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.3 slice list 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.3 flip list 3,3,3,2,2,3,2,3,3,2,3,3 at 2
+6.3 json list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.3 query list 2,1,2,1,1,2,2,1,1,1,2,2 at 1
+6.3 unset hash 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.3 asort hash 1,2,1,1,1,2,1,2,2,1,2,2 at 1
+6.3 uasort one hash 2,2,2,2,2,2,2,2,2,2,2,2 at 2
+6.3 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+6.3 plus hash 1,2,1,12,12,13,12,13,13,12,2,2 at 1
+7.0 intersect_key empty null
+7.0 diff_key hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.0 diff_assoc hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.0 diff hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.0 diff one list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+7.0 slice list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+7.0 flip list 3,3,3,2,2,3,2,3,3,2,3,3 at 2
+7.0 json hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.0 query hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.0 unset hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.0 asort hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.0 uasort one hash 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+7.0 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+7.0 plus hash 0,3,20,3,3,0,0,20,20,3,0,20 at 20
+7.1 intersect_key list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+7.1 diff_key hash 20,20,20,20,20,20,20,20,20,20,20,20 at 20
+7.1 diff_assoc hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.1 diff hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.1 diff one list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+7.1 slice list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+7.1 flip list 3,3,3,2,2,3,2,3,3,2,3,3 at 2
+7.1 json hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.1 query hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.1 unset hash 20,20,20,20,20,20,20,20,20,20,20,20 at 20
+7.1 asort hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.1 uasort one hash 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+7.1 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+7.1 plus hash 2,3,20,3,3,2,2,20,20,3,2,20 at 20
+7.2 intersect_key empty null
+7.2 diff_key hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.2 diff_assoc hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.2 diff hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.2 diff one list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+7.2 slice list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+7.2 flip list 3,3,3,2,2,3,2,3,3,2,3,3 at 2
+7.2 json hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.2 query hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.2 unset hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.2 asort hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.2 uasort one hash 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+7.2 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+7.2 plus hash 5,3,20,3,3,5,5,20,20,3,5,20 at 20
+7.3 intersect_key empty null
+7.3 diff_key hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.3 diff_assoc hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.3 diff list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+7.3 diff one list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+7.3 slice list 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+7.3 flip list 3,3,3,2,2,3,2,3,3,2,3,3 at 2
+7.3 json hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.3 query hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.3 unset hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.3 asort hash 20,3,20,20,20,3,20,3,3,20,3,3 at 20
+7.3 uasort one hash 3,3,3,3,3,3,3,3,3,3,3,3 at 3
+7.3 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
+7.3 plus hash 1,20,13,3,20,3,20,20,13,20,12,3 at 20

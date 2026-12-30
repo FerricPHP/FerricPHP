@@ -17,10 +17,13 @@
 //!   `IS_IDENTICAL`/`IS_EQUAL`/`ISSET_ISEMPTY_*`/`TYPE_CHECK` ops.
 //! - Constant branch folding (`JMPZ`/`JMPNZ` on constant), pure binary const
 //!   folding, and single-use `QM_ASSIGN(CONST)` propagation.
+//! - Class constants of the script's own and of internal classes
+//!   ([`class_consts`]).
 //! - Jump-to-jump threading and jump-to-next elimination (`pass3.c`).
 //! - Unreachable code elimination (trailing `RETURN null`, dead branches) and
 //!   NOP compaction (`nop_removal.c`).
 
+pub(crate) mod class_consts;
 mod const_strings;
 
 use crate::compiler::optimizer::{PASS_1, PASS_16, PASS_3, PASS_4, PASS_5, PASS_6};
@@ -740,6 +743,19 @@ fn pass1(c: &mut ZendCompile) -> bool {
                     }
                 }
             }
+            // `zend_fetch_class_const_info`: a class constant known now.
+            op::FETCH_CLASS_CONSTANT => {
+                if let Some(v) = class_consts::fold(c, i) {
+                    let lit = add_literal(&mut c.literals, v);
+                    c.ops[i].opcode = op::QM_ASSIGN;
+                    c.ops[i].op1_type = IS_CONST;
+                    c.ops[i].op1 = lit;
+                    c.ops[i].op2_type = IS_UNUSED;
+                    c.ops[i].op2 = 0;
+                    c.ops[i].extended_value = 0;
+                    changed = true;
+                }
+            }
             // Constant `STRLEN(CONST String)` folding.
             op::STRLEN => {
                 if c.ops[i].op1_type == IS_CONST {
@@ -812,6 +828,7 @@ fn pass1(c: &mut ZendCompile) -> bool {
                                 | op::BOOL
                                 | op::TYPE_CHECK
                                 | op::STRLEN
+                                | op::FETCH_DIM_R
                                 | op::IS_IDENTICAL
                                 | op::IS_NOT_IDENTICAL
                                 | op::IS_EQUAL

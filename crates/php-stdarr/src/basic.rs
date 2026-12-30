@@ -556,15 +556,8 @@ pub fn array_flip_plain(array: &HashTable) -> Option<ZArray> {
     if array.is_empty() {
         return Some(ZArray::init());
     }
-    let first_is_zero = array
-        .values()
-        .next()
-        .is_some_and(|v| matches!(v.kind(), Kind::Int(0)));
-    let mut out = if first_is_zero {
-        HashTable::with_capacity(array.len())
-    } else {
-        HashTable::with_capacity_mixed(array.len())
-    };
+    // (Its first key makes it a list or a hash, as in [`array_flip`].)
+    let mut out = HashTable::with_capacity(array.len());
     if array.is_packed() && array.is_without_holes() {
         for (i, v) in array.values().enumerate() {
             #[allow(clippy::cast_possible_wrap)]
@@ -611,18 +604,9 @@ pub fn array_flip_plain(array: &HashTable) -> Option<ZArray> {
 
 /// `array_flip(array $array): array`.
 pub fn array_flip<C: RuntimeContext + ?Sized>(ctx: &mut C, array: &HashTable) -> RtResult<ZArray> {
-    // A flipped array is a list only when its values are 0, 1, 2 ... in
-    // order: unless the first is 0, it starts as a hash, not as a list
-    // turned into one by its first out-of-order key.
-    let first_is_zero = array
-        .values()
-        .next()
-        .is_some_and(|v| matches!(v.kind(), Kind::Int(0)));
-    let mut out = if first_is_zero {
-        HashTable::with_capacity(array.len())
-    } else {
-        HashTable::with_capacity_mixed(array.len())
-    };
+    // `array_init_size`: the first key makes it a list, with holes before
+    // the key, or a hash.
+    let mut out = HashTable::with_capacity(array.len());
     for (k, v) in array {
         let old_key = || match k.kind() {
             KeyRef::Int(i) => Value::Int(*i),
@@ -810,7 +794,14 @@ pub fn array_fill(start: i64, num: i64, value: &Value) -> RtResult<ZArray> {
                 return Ok(ZArray::from_repeated(size, &copy_elem(value)));
             }
             let item = copy_elem(value);
-            let mut out = HashTable::with_capacity(size);
+            // From a small index a list with holes before it
+            // (`array_finit_size_packed`), from any other a hash
+            // (`array_finit_size_mixed`).
+            let mut out = if (0..n).contains(&start) {
+                HashTable::with_capacity(size + usize::try_from(start).unwrap_or(0))
+            } else {
+                HashTable::with_capacity_mixed(size)
+            };
             out.insert(start, item.clone());
             for _ in 1..n {
                 out.push(item.clone()).map_err(|_| cannot_add_element())?;
@@ -988,13 +979,9 @@ pub fn array_slice(
         }
         return ZArray::from_list_sized(take, array.values().skip(skip).take(take).map(copy_elem));
     }
-    // A hash's slice is a hash (`array_init_size`, then its first string
-    // key makes it one at that size): built as one, not converted.
-    let mut out = if packed {
-        HashTable::with_capacity(take)
-    } else {
-        HashTable::with_capacity_mixed(take.min(array.len()))
-    };
+    // `array_init_size`: a list or a hash by its first key, whatever the
+    // array itself is.
+    let mut out = HashTable::with_capacity(take);
     for (k, v) in array.iter().skip(skip).take(take) {
         match k.kind() {
             KeyRef::Str(_) => add_new(&mut out, k, copy_elem(v)),
@@ -1072,17 +1059,8 @@ pub fn array_combine<C: RuntimeContext + ?Sized>(
     if keys.is_empty() {
         return Ok(ZArray::new());
     }
-    // A list only for the keys 0, 1, 2 ... in order: unless the first is
-    // 0, the table starts as a hash.
-    let mut out = if keys
-        .values()
-        .next()
-        .is_some_and(|k| matches!(k.kind(), Kind::Int(0)))
-    {
-        HashTable::with_capacity(keys.len())
-    } else {
-        HashTable::with_capacity_mixed(keys.len())
-    };
+    // `array_init_size`: a list or a hash by its first key.
+    let mut out = HashTable::with_capacity(keys.len());
     for (k, v) in keys.values().zip(values.values()) {
         let key = match k.kind() {
             Kind::Int(i) => ArrayKey::Int(*i),

@@ -75,7 +75,8 @@ impl Sink for DecodeSink<'_> {
 
     fn object_create(&mut self) -> Result<ObjectBuilder, ActionError> {
         if self.assoc {
-            Ok(ObjectBuilder::Assoc(HashTable::with_capacity_mixed(8)))
+            // `array_init`: a list or a hash by its first key.
+            Ok(ObjectBuilder::Assoc(HashTable::new()))
         } else {
             let obj = self.host.new_std_class().map_err(ActionError::Exception)?;
             Ok(ObjectBuilder::Std(obj, HashTable::with_capacity_mixed(8)))
@@ -149,6 +150,17 @@ fn numeric_key_bytes(b: &[u8]) -> Option<i64> {
         Some(&c) if c <= b'9' && (c >= b'0' || c == b'-') => handle_numeric_str(b),
         _ => None,
     }
+}
+
+/// Whether the key looks like an integer from its first byte, so that
+/// [`numeric_key_bytes`] could take it.
+#[inline]
+fn may_be_index(key: &ScannedKey<'_>) -> bool {
+    let bytes: &[u8] = match key {
+        ScannedKey::Ascii(b) | ScannedKey::Utf8(b) => b,
+        ScannedKey::Owned(z) => z.as_bytes(),
+    };
+    bytes.first().is_some_and(|&c| c <= b'9')
 }
 
 #[inline]
@@ -430,7 +442,13 @@ impl<'a, const ASSOC: bool, const CHECK_OOM: bool> FastDecoder<'a, '_, ASSOC, CH
         } else {
             self.host.new_std_class().map_err(FastErr::Exception)?
         };
-        let mut table = HashTable::with_capacity_mixed(hint.max(8));
+        // `array_init`: an integer key first can make the array a list, and
+        // the size decides that, so only a hash is made larger than C's.
+        let mut table = if ASSOC && may_be_index(&first_key) {
+            HashTable::new()
+        } else {
+            HashTable::with_capacity_mixed(hint.max(8))
+        };
         insert_object_key::<ASSOC>(&mut table, first_key, first_val)?;
         loop {
             let p = skip_ws(self.input, self.cursor);
@@ -1168,6 +1186,31 @@ mod tests {
                     r_iter.as_ref().err().and_then(DecodeError::json_error),
                     "unchecked parity mismatch for {input:?} assoc={assoc}"
                 );
+            }
+        }
+    }
+
+    /// `array_init()`: the first key decides between a list, with holes, and
+    /// a hash.
+    #[test]
+    fn an_assoc_object_is_a_list_or_a_hash_by_its_first_key() {
+        for (input, packed) in [
+            (&br#"{"0":1,"1":2}"#[..], true),
+            (br#"{"3":1,"5":2}"#, true),
+            (br#"{"12":1}"#, false),
+            (br#"{"-1":1}"#, false),
+            (br#"{"a":1,"0":2}"#, false),
+        ] {
+            let mut h = TestHost::new();
+            for v in [
+                decode(input, Some(true), 512, 0, &mut h),
+                decode_iterative(input, true, 512, 0, &mut h),
+            ] {
+                let v = v.expect("decode");
+                let Kind::Array(a) = v.kind() else {
+                    panic!("expected array");
+                };
+                assert_eq!(a.is_packed(), packed, "{input:?}");
             }
         }
     }

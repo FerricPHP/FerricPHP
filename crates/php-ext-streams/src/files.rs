@@ -777,13 +777,21 @@ fn rmdir(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Bool(r))
 }
 
+/// `realpath()` of `path` (no null byte in it) without an `open_basedir`:
+/// nothing but the resolution itself, no warning, no PHP code to run. `None`
+/// with one.
+pub(crate) fn plain_realpath(path: &[u8]) -> Option<Value> {
+    php_streams::state::open_basedir_is_empty().then(|| {
+        php_streams::vcwd::tsrm_realpath_with(path, |r| Value::Str(ZStr::new(r)))
+            .unwrap_or(Value::Bool(false))
+    })
+}
+
 fn realpath(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let p = res::path_zstr(vm, a, 0)?;
     bridge::sync_settings(vm);
-    if php_streams::state::open_basedir_is_empty() {
-        // Nothing but the resolution itself: no warning, no PHP code to run.
-        let r = php_streams::vcwd::tsrm_realpath_with(p.as_bytes(), |r| Value::Str(ZStr::new(r)));
-        return Ok(r.unwrap_or(Value::Bool(false)));
+    if let Some(r) = plain_realpath(p.as_bytes()) {
+        return Ok(r);
     }
     let r = bridge::run(vm, || lib::realpath(p.as_bytes()))?;
     Ok(str_or_false(r))

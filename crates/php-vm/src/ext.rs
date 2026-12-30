@@ -780,6 +780,55 @@ pub(crate) fn intl_in_place(vm: &Vm, op: u8, args: &[&Value]) -> Option<Value> {
     f(vm, op, args)
 }
 
+/// The functions of a file's name [`FileInPlaceFn`] runs (its second argument).
+pub mod file_fn {
+    /// `realpath()`.
+    pub const REALPATH: u8 = 0;
+    /// `file_exists()`.
+    pub const EXISTS: u8 = 1;
+    /// `is_file()`.
+    pub const IS_FILE: u8 = 2;
+    /// `is_dir()`.
+    pub const IS_DIR: u8 = 3;
+    /// `is_link()`.
+    pub const IS_LINK: u8 = 4;
+    /// `is_readable()`.
+    pub const IS_READABLE: u8 = 5;
+    /// `is_writable()`, `is_writeable()`.
+    pub const IS_WRITABLE: u8 = 6;
+    /// `filesize()`.
+    pub const FILESIZE: u8 = 7;
+    /// `filemtime()`.
+    pub const FILEMTIME: u8 = 8;
+    /// `stat()`.
+    pub const STAT: u8 = 9;
+    /// `lstat()`.
+    pub const LSTAT: u8 = 10;
+}
+
+/// A function of a file's name ([`file_fn`]) run without a call frame,
+/// installed by the streams extension: its result, or `None` where the call
+/// may report something, throw or run PHP code (a stream wrapper), which the
+/// framed call then does.
+pub type FileInPlaceFn = fn(&Vm, u8, &ZStr) -> Option<Value>;
+
+thread_local! {
+    static FILE_HOOK: std::cell::Cell<Option<FileInPlaceFn>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Installs the streams extension's [`FileInPlaceFn`].
+pub fn set_file_in_place_hook(f: FileInPlaceFn) {
+    FILE_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// The installed [`FileInPlaceFn`]'s answer; `None` without one.
+#[inline]
+pub(crate) fn file_in_place(vm: &Vm, op: u8, path: &ZStr) -> Option<Value> {
+    let f = FILE_HOOK.try_with(std::cell::Cell::get).ok().flatten()?;
+    f(vm, op, path)
+}
+
 /// Hook installed by the streams extension for `http_get_last_response_headers()`.
 pub type HttpLastHeadersFn = fn() -> Value;
 

@@ -494,10 +494,51 @@ const ITER_OVERFLOW: u32 = 0x3f;
 /// past such a table without this check.
 const HAS_EMPTY_IND: u32 = 1 << 13;
 const INDEX_RESET: u32 = 1 << 16;
-/// Non-empty, hole-free read-only literal array with static keys and zero
-/// refcounted element values (`IS_ARRAY_IMMUTABLE` fast path in `dup_into`
-/// and `free_array_with`). Cleared on any mutable access or `dup_into`.
-const IMMUTABLE_LEAF: u32 = 1 << 17;
+/// No slot below `used` holds a refcounted value (a hole and an `IS_INDIRECT`
+/// are not): the values are freed without a walk ([`free_array_with`],
+/// `HashTable::destroy`, [`DeepRelease`]) and copied by one `memcpy`
+/// ([`HashTable::dup_into`]). It says nothing about holes or about the keys
+/// ([`STATIC_KEYS`] does).
+///
+/// The flag starts set, on the empty table, and is sticky the other way: once
+/// cleared it stays clear until the table is emptied, or built anew. A clear
+/// flag over uncounted values costs a walk; a set flag over a counted value is
+/// a leak, or a use after free once the array was copied. So every way a value
+/// can get into a slot clears it, and the ways are these, all in this file, as
+/// the fields of [`HashTable`] are private to it:
+///
+/// * A value stored: [`HashTable::note_value`] looks at it first. `push`,
+///   `try_push`, `push_first`, `insert_int` and `insert_int_slow`, `append`
+///   (under every insertion into a hash), `insert_str_raw`(`_ref`),
+///   `append_packed_at`, `insert_int_if_not_ref`, `insert_sym_if_not_ref`,
+///   `assign_packed_int`, `merge_next`, `unshift_iter`, `fill_packed`,
+///   `fill_repeated`, `ZArray::from_value_slice`, `single_int_one`,
+///   `pair_packed`, `pad_packed`.
+/// * Whole runs of slots copied from another table: the flag of the source
+///   goes with them. `dup_into` and its cold halves, `slice_packed`,
+///   `reverse_packed`, `to_list`, `keys_to_packed`, `concat_lists`,
+///   `append_list`, `append_string_keys`, `replace_with`, `splice_packed`,
+///   `symtab_dup`.
+/// * A slot lent for writing, whatever is then written:
+///   [`HashTable::lend_slot`]. Each function here that returns a
+///   `&mut Slot`, a `&mut Value`, a `&mut [Value]` or a `*mut Value`:
+///   `get*_mut*`, `lean_find_mut`, `entry_at_str_mut`, `at_mut`, `last_mut`,
+///   `iter_mut`, `values_mut`, `list_slots_mut`, `lookup*`, `*_lookup_ex`,
+///   `push_mut`, `entry_int_or_null`, `entry_str_or_null`, `update_ind`, and
+///   the symbol table's `symtab_*`. That is where `FETCH_DIM_W`/`RW`,
+///   `ASSIGN_DIM_OP`, `foreach` by reference, `array_walk()`, the static and
+///   property tables, `extract()` and `unserialize()` get their slots; the
+///   sorts that take values apart from their slots go through
+///   `list_slots_mut` or build the table anew.
+///
+/// Outside this file a slot is written through a pointer that was read from a
+/// shared table in two places only: `ASSIGN_DIM`'s store into a list
+/// (`zend_execute.rs`), which calls `note_value`, and a fetched element found
+/// again after user code ran (`held.rs`), which asks for it with `get_mut`.
+/// Moving values between the slots of one table, and taking them out, needs
+/// nothing. Debug builds check the flag wherever it is relied on
+/// (`HashTable::assert_uncounted`).
+const UNCOUNTED_VALS: u32 = 1 << 17;
 /// The chains are chosen by SipHash with a random per-process secret instead
 /// of raw `h`; `mask == u32::MAX`, `cap == 1`, `used >= 1`, and `*(data - 4)`
 /// holds `real_cap` (the index of the trailing sentinel bucket). Never set on
@@ -985,6 +1026,26 @@ unsafe fn dup_hash_counts<const STR_KEYS: bool>(
     }
 }
 
+/// Raises the counts of the keys of `n` buckets at `src`, whose values are
+/// uncounted: the rest of [`dup_hash_counts`]. Out of line: it is one loop
+/// for the copies of [`HashTable::dup_into`], and takes as long as its walk.
+///
+/// # Safety
+/// `src` holds `n` initialised buckets, just copied.
+#[inline(never)]
+#[allow(clippy::cast_ptr_alignment)] // a bucket is 8-aligned
+unsafe fn dup_key_counts(src: *const u8, n: usize) {
+    // SAFETY: the caller's; a key word is 0, or a string's (`key_addref`).
+    unsafe {
+        for i in 0..n {
+            let kw = src.add(i * 32 + 24).cast::<u64>().read();
+            if kw != 0 {
+                key_addref(kw);
+            }
+        }
+    }
+}
+
 /// Raises the count of the string a key word holds, if it is counted.
 #[inline(always)]
 unsafe fn key_addref(bits: u64) {
@@ -1010,8 +1071,59 @@ impl HashTable {
             used: 0,
             count: 0,
             pos: 0,
-            flags: PACKED | STATIC_KEYS,
+            flags: PACKED | STATIC_KEYS | UNCOUNTED_VALS,
             next_free: i64::MIN,
+        }
+    }
+
+    /// `v` is about to be stored in a slot: [`UNCOUNTED_VALS`] goes when it is
+    /// refcounted. (The flag is looked at first: a table that has held a
+    /// counted value is done after one test, and the flags' word is written
+    /// once in its life, as in [`Self::has_counted_key`].)
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // two tests in each store
+    pub fn note_value(&mut self, v: &Value) {
+        if self.flags & UNCOUNTED_VALS != 0 && v.is_refcounted() {
+            self.flags &= !UNCOUNTED_VALS;
+        }
+    }
+
+    /// A slot is lent for writing: anything may be in it afterwards
+    /// ([`UNCOUNTED_VALS`]).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // one test in each fetch for writing
+    fn lend_slot(&mut self) {
+        if self.flags & UNCOUNTED_VALS != 0 {
+            self.flags &= !UNCOUNTED_VALS;
+        }
+    }
+
+    /// Says of a table just filled whether its values are all uncounted.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // one store
+    fn set_uncounted(&mut self, all: bool) {
+        if all {
+            self.flags |= UNCOUNTED_VALS;
+        } else {
+            self.flags &= !UNCOUNTED_VALS;
+        }
+    }
+
+    /// Debug builds, wherever [`UNCOUNTED_VALS`] is relied on: it is true.
+    #[cfg(debug_assertions)]
+    fn assert_uncounted(&self) {
+        if self.flags & UNCOUNTED_VALS == 0 {
+            return;
+        }
+        for i in 0..self.used {
+            // SAFETY: every slot below `used` is initialised.
+            let v = unsafe { &*self.value_at(i) };
+            assert!(
+                !v.is_refcounted(),
+                "UNCOUNTED_VALS is set, but slot {i} of {} holds a counted {:?}",
+                self.used,
+                v.ty()
+            );
         }
     }
 
@@ -1091,12 +1203,13 @@ impl HashTable {
         }
     }
 
-    /// Whether this table is a read-only leaf literal (`IMMUTABLE_LEAF`):
-    /// static keys, no holes, and zero refcounted elements (cannot form a GC cycle).
+    /// Whether the table is known to hold no refcounted value
+    /// (`UNCOUNTED_VALS`), so that it can be part of no cycle. `false` says
+    /// only that nobody knows.
     #[inline(always)]
     #[must_use]
-    pub fn is_immutable_leaf(&self) -> bool {
-        self.flags & IMMUTABLE_LEAF != 0
+    pub fn holds_only_uncounted(&self) -> bool {
+        self.flags & UNCOUNTED_VALS != 0
     }
 
     /// `zend_array_is_list`: the keys are 0, 1, 2 ... in order.
@@ -1397,6 +1510,48 @@ impl HashTable {
             } else {
                 self.packed_to_hash();
             }
+        }
+    }
+
+    /// Whether C's table of `size` elements, a list with `count` of them,
+    /// becomes a hash when integer key `h` past its end is added.
+    fn list_ends_before(h: u64, size: u64, count: u64) -> bool {
+        h >= size && !((h >> 1) < size && (size >> 1) < count)
+    }
+
+    /// To be called before integer key `k` is stored in a table C made with
+    /// `zend_new_array_singleton()`, whose size starts at 1 instead of 8: a
+    /// list becomes a hash where C's does, the key being too far past its
+    /// end. (`array_rand()` and `debug_zval_dump()` show which it is.)
+    pub fn singleton_key(&mut self, k: i64) {
+        // C's size: it has doubled as often as the elements needed.
+        let size = u64::from(self.used.max(1).next_power_of_two());
+        if self.is_packed() && Self::list_ends_before(k as u64, size, u64::from(self.count)) {
+            self.ensure_hash();
+        }
+    }
+
+    /// [`singleton_key`](Self::singleton_key) for all the keys of a table at
+    /// once, after nothing but additions to it.
+    pub fn settle_singleton(&mut self) {
+        if !self.is_packed() {
+            return;
+        }
+        let (mut size, mut count) = (1u64, 0u64);
+        for i in 0..self.used {
+            // SAFETY: every slot below `used` is initialised.
+            if unsafe { (*self.slots().add(i as usize)).is_undef() } {
+                continue;
+            }
+            let h = u64::from(i);
+            if Self::list_ends_before(h, size, count) {
+                self.ensure_hash();
+                return;
+            }
+            if h >= size {
+                size *= 2;
+            }
+            count += 1;
         }
     }
 
@@ -1885,6 +2040,7 @@ impl HashTable {
         unsafe {
             if self.is_packed() {
                 if (k as u64) < u64::from(self.used) {
+                    self.lend_slot();
                     return (*self.slots().add(k as usize))
                         .as_opt_mut()
                         .map(Slot::from_mut);
@@ -1895,6 +2051,7 @@ impl HashTable {
             if b.is_null() {
                 None
             } else {
+                self.lend_slot();
                 Some(Slot::from_mut(chained_val(b)))
             }
         }
@@ -1911,6 +2068,7 @@ impl HashTable {
         if b.is_null() {
             None
         } else {
+            self.lend_slot();
             // SAFETY: a found bucket is live; `self` is borrowed mutably.
             Some(unsafe { Slot::from_mut(chained_val(b)) })
         }
@@ -1927,6 +2085,7 @@ impl HashTable {
         if b.is_null() {
             None
         } else {
+            self.lend_slot();
             // SAFETY: a found bucket is live; `self` is borrowed mutably.
             Some(unsafe { Slot::from_mut(chained_val(b)) })
         }
@@ -2078,6 +2237,7 @@ impl HashTable {
         if b.is_null() {
             None
         } else {
+            self.lend_slot();
             // SAFETY: a found bucket is live; `self` is borrowed mutably.
             Some(unsafe { Slot::from_mut(chained_val(b)) })
         }
@@ -2122,8 +2282,11 @@ impl HashTable {
             if (*b).val.as_opt().is_none() {
                 return None;
             }
-            let matches = matches!((&(*b).key).kind(), KeyRef::Str(k) if k == s);
-            matches.then(|| Slot::from_mut(&mut (*b).val))
+            if !matches!((&(*b).key).kind(), KeyRef::Str(k) if k == s) {
+                return None;
+            }
+            self.lend_slot();
+            Some(Slot::from_mut(&mut (*b).val))
         }
     }
 
@@ -2161,6 +2324,7 @@ impl HashTable {
         unsafe {
             if self.is_packed() {
                 if (k as u64) < u64::from(self.used) {
+                    self.lend_slot();
                     return (*self.slots().add(k as usize))
                         .as_opt_mut()
                         .map(Slot::from_mut);
@@ -2171,6 +2335,7 @@ impl HashTable {
             if b.is_null() {
                 None
             } else {
+                self.lend_slot();
                 Some(Slot::from_mut(chained_val(b)))
             }
         }
@@ -2185,8 +2350,12 @@ impl HashTable {
             // `zend_hash_find_known_hash`: the key carries its hash.
             KeyRef::Str(s) => {
                 let b = self.find_str(s, key.h());
+                if b.is_null() {
+                    return None;
+                }
+                self.lend_slot();
                 // SAFETY: a found bucket is live; `self` is borrowed mutably.
-                (!b.is_null()).then(|| unsafe { Slot::from_mut(chained_val(b)) })
+                Some(unsafe { Slot::from_mut(chained_val(b)) })
             }
         }
     }
@@ -2228,6 +2397,7 @@ impl HashTable {
         let used = self.used;
         let k = self.next_index();
         if self.flags & PACKED != 0 && k == i64::from(used) && used < self.cap {
+            self.note_value(&value);
             // SAFETY: slot `used` is inside the block and holds nothing.
             unsafe { self.slots().add(used as usize).write(value) };
             self.used = used + 1;
@@ -2244,6 +2414,7 @@ impl HashTable {
     #[inline(always)]
     fn push_first(&mut self, value: Value) {
         self.packed_resize(self.first_size());
+        self.note_value(&value);
         // SAFETY: the new block has at least one slot, none initialised.
         unsafe { self.slots().write(value) };
         self.used = 1;
@@ -2269,6 +2440,7 @@ impl HashTable {
     /// `zend_hash_index_update`: returns the value it replaced.
     #[inline(always)]
     pub fn insert_int(&mut self, k: i64, value: Value) -> Option<Value> {
+        self.note_value(&value);
         if self.flags & PACKED != 0 {
             let used = self.used;
             if (k as u64) < u64::from(used) {
@@ -2293,6 +2465,7 @@ impl HashTable {
     /// not settle.
     #[inline(never)]
     fn insert_int_slow(&mut self, k: i64, value: Value) -> Option<Value> {
+        self.note_value(&value);
         if self.is_packed() {
             let (h, used, cap) = (k as u64, u64::from(self.used), u64::from(self.cap));
             // SAFETY: every index written is below `cap` after the growth.
@@ -2359,6 +2532,7 @@ impl HashTable {
     /// linked at the head of its chain. The key is not in the table.
     #[inline(always)]
     unsafe fn append(&mut self, h: u64, key: usize, value: Value) {
+        self.note_value(&value);
         if unexpected(self.used >= self.cap) {
             // SAFETY: caller guarantees `!self.is_packed()` and key is absent.
             unsafe { self.append_slow(h, key, value) };
@@ -2370,9 +2544,10 @@ impl HashTable {
         unsafe { self.append_in_room(h, key, &raw const *value) };
     }
 
-    /// Out-of-line path of [`Self::append`]: handles first allocation, real
-    /// growth, virtual-cap collision checkpoints (`alloc_cap >= 128`), and
-    /// appends into an already-[`KEYED`] table.
+    /// Out-of-line path of [`Self::append`] (which has noted the value):
+    /// handles first allocation, real growth, virtual-cap collision
+    /// checkpoints (`alloc_cap >= 128`), and appends into an already-[`KEYED`]
+    /// table.
     #[cold]
     #[inline(never)]
     unsafe fn append_slow(&mut self, h: u64, key: usize, value: Value) {
@@ -2441,7 +2616,7 @@ impl HashTable {
             self.data = new_data;
             self.mask = u32::MAX;
             self.cap = 1;
-            self.flags = (self.flags & !IMMUTABLE_LEAF) | KEYED;
+            self.flags |= KEYED;
             self.keyed_rechain();
         }
     }
@@ -2478,7 +2653,8 @@ impl HashTable {
     }
 
     /// [`Self::append`] to a hash with room (`used < cap`) of what `value`
-    /// points to, which is the table's from then on.
+    /// points to, which is the table's from then on. The caller has noted the
+    /// value ([`Self::note_value`]).
     #[inline(always)]
     unsafe fn append_in_room(&mut self, h: u64, key: usize, value: *const Value) {
         let i = self.used;
@@ -2549,6 +2725,7 @@ impl HashTable {
         }
         let b = self.find_str(&s, h);
         if !b.is_null() {
+            self.note_value(&value);
             // SAFETY: a found bucket is live.
             return unsafe { (*b).val.replace(value) };
         }
@@ -2570,6 +2747,7 @@ impl HashTable {
         }
         let b = self.find_str(s, h);
         if !b.is_null() {
+            self.note_value(&value);
             // SAFETY: a found bucket is live.
             return unsafe { (*b).val.replace(value) };
         }
@@ -2583,6 +2761,7 @@ impl HashTable {
     /// `Value::Null` when absent.
     #[inline]
     pub fn entry_int_or_null(&mut self, k: i64) -> *mut Value {
+        self.lend_slot();
         if self.flags & PACKED != 0 {
             let used = self.used;
             if (k as u64) < u64::from(used) {
@@ -2626,6 +2805,7 @@ impl HashTable {
     /// when absent.
     #[inline]
     pub fn entry_str_or_null(&mut self, s: &ZStr, numeric_check: bool) -> *mut Value {
+        self.lend_slot();
         if numeric_check {
             if let Some(k) = numeric_key(s.as_bytes()) {
                 return self.entry_int_or_null(k);
@@ -2668,6 +2848,7 @@ impl HashTable {
     pub fn append_packed_at(&mut self, k: i64, value: Value) -> Result<(), Value> {
         let used = self.used;
         if self.flags & PACKED != 0 && k.cast_unsigned() == u64::from(used) && used < self.cap {
+            self.note_value(&value);
             // SAFETY: slot `used` is inside the block and holds nothing.
             unsafe { self.slots().add(used as usize).write(value) };
             self.used = used + 1;
@@ -2686,6 +2867,7 @@ impl HashTable {
     /// memory and read there in other parts than it was written in.)
     #[inline]
     pub fn insert_int_if_not_ref(&mut self, k: i64, value: &mut Value) -> bool {
+        self.note_value(value);
         if self.flags & PACKED != 0 {
             let used = self.used;
             if (k as u64) < u64::from(used) {
@@ -2723,7 +2905,8 @@ impl HashTable {
         true
     }
 
-    /// Cold [`KEYED`] fallback of [`Self::insert_int_if_not_ref`].
+    /// Cold [`KEYED`] fallback of [`Self::insert_int_if_not_ref`], which has
+    /// noted the value.
     #[cold]
     #[inline(never)]
     fn insert_int_if_not_ref_keyed(&mut self, k: i64, value: &mut Value) -> bool {
@@ -2759,6 +2942,7 @@ impl HashTable {
         numeric_check: bool,
         value: &mut Value,
     ) -> bool {
+        self.note_value(value);
         if self.flags & PACKED == 0 {
             if let Some((h, bits, same)) = s.sym_key_fast() {
                 if let Ok(b) = self.find_str_fast_with(s, h, bits, same) {
@@ -2789,7 +2973,8 @@ impl HashTable {
         self.insert_sym_if_not_ref_slow(s, numeric_check, value)
     }
 
-    /// [`Self::insert_sym_if_not_ref`] of any key into any table.
+    /// [`Self::insert_sym_if_not_ref`], which has noted the value, of any key
+    /// into any table.
     #[inline(never)]
     fn insert_sym_if_not_ref_slow(
         &mut self,
@@ -2853,9 +3038,10 @@ impl HashTable {
     /// `zend_hash_find_ind`: the bucket's value, unwrapped when it is an
     /// `IS_INDIRECT` whose target is defined. `None` when the key is
     /// absent, or an indirect's target is `IS_UNDEF` (C's `NULL` there);
-    /// the bucket value itself otherwise, indirect or not.
+    /// the bucket value itself otherwise, indirect or not. To be read only
+    /// ([`Self::symtab_find_slot`] lends the slot).
     #[inline]
-    pub fn find_ind(&self, s: &ZStr) -> Option<*mut Value> {
+    pub fn find_ind(&self, s: &ZStr) -> Option<*const Value> {
         let h = str_h(s);
         let b = self.find_str(s, h);
         if b.is_null() {
@@ -2863,10 +3049,10 @@ impl HashTable {
         }
         // SAFETY: a found bucket is live.
         unsafe {
-            let v = &mut (*b).val;
+            let v = &(*b).val;
             match v.as_indirect() {
-                Some(t) => (!(*t).is_undef()).then_some(t),
-                None => Some(ptr::from_mut(v)),
+                Some(t) => (!(*t).is_undef()).then_some(t.cast_const()),
+                None => Some(ptr::from_ref(v)),
             }
         }
     }
@@ -2901,6 +3087,7 @@ impl HashTable {
     /// slot), or `None` when it was appended.
     #[inline]
     pub fn update_ind(&mut self, s: ZStr, value: Value) -> Option<*mut Value> {
+        self.lend_slot();
         let h = str_h(&s);
         if self.flags & PACKED != 0 {
             self.packed_to_hash();
@@ -3042,7 +3229,9 @@ impl HashTable {
     // whose entries for the attached frame's compiled variables are
     // `IS_INDIRECT` zvals pointing at the frame's CV slots. Replaced or
     // removed values are returned so the VM can release them and run
-    // destructors after releasing its borrow of the table.
+    // destructors after releasing its borrow of the table. What stores into
+    // the table or lends a slot of it gives `UNCOUNTED_VALS` up at once: such
+    // a table holds anything.
 
     /// `zend_attach_symbol_table` for one compiled variable (`name`, CV slot
     /// `var`): moves any existing value from the table into `*var` and points
@@ -3057,6 +3246,7 @@ impl HashTable {
     #[inline]
     pub unsafe fn symtab_attach_cv(&mut self, name: ZStr, var: *mut Value) {
         debug_assert!(!var.is_null());
+        self.lend_slot();
         if self.flags & PACKED != 0 {
             self.packed_to_hash();
         }
@@ -3107,6 +3297,7 @@ impl HashTable {
                 return (!old.is_undef() && old.as_indirect().is_none()).then_some(old);
             }
             let v = ptr::replace(var, Value::UNDEF);
+            self.lend_slot();
             if self.flags & PACKED != 0 {
                 self.packed_to_hash();
             }
@@ -3178,33 +3369,34 @@ impl HashTable {
 
     /// Zero-call fast-path probe for `ZEND_BIND_GLOBAL` when the cached
     /// bucket index hits by string identity (`p->key == varname`) and the
-    /// bucket (and any `IS_INDIRECT` target) is defined.
+    /// bucket (and any `IS_INDIRECT` target) is defined. To be read only
+    /// ([`Self::symtab_bind_cached`] lends the slot).
     ///
     /// # Safety
     /// Any `IS_INDIRECT` entry in `self` points to a live CV slot.
     #[inline(always)]
     #[allow(clippy::inline_always)]
     pub unsafe fn symtab_bind_hit_fast(
-        &mut self,
+        &self,
         name_word: usize,
         cache_word: usize,
-    ) -> Option<*mut Value> {
+    ) -> Option<*const Value> {
         let idx = cache_word.wrapping_sub(1);
         if crate::hint::expected(idx < self.used as usize && (self.flags & PACKED) == 0) {
             // SAFETY: `idx < self.used` and table is in hash mode.
             unsafe {
                 let b = self.bucket(idx as u32);
                 if crate::hint::expected(*b_key(b) == name_word && !(*b).val.is_undef()) {
-                    let v = &mut (*b).val;
+                    let v = &(*b).val;
                     return match v.as_indirect() {
                         Some(t) => {
                             if crate::hint::expected(!(*t).is_undef()) {
-                                Some(t)
+                                Some(t.cast_const())
                             } else {
                                 None
                             }
                         }
-                        None => Some(ptr::from_mut(v)),
+                        None => Some(ptr::from_ref(v)),
                     };
                 }
             }
@@ -3222,6 +3414,7 @@ impl HashTable {
     #[inline(always)]
     #[allow(clippy::inline_always)]
     pub unsafe fn symtab_bind_cached(&mut self, name: &ZStr, cache: &mut usize) -> *mut Value {
+        self.lend_slot();
         let idx = (*cache).wrapping_sub(1);
         if crate::hint::expected(idx < self.used as usize && (self.flags & PACKED) == 0) {
             // SAFETY: `idx < self.used` and table is in hash mode; `ZStr` is a
@@ -3262,6 +3455,7 @@ impl HashTable {
     #[cold]
     #[inline(never)]
     unsafe fn symtab_bind_cached_slow(&mut self, name: &ZStr, cache: &mut usize) -> *mut Value {
+        self.lend_slot();
         if self.flags & PACKED != 0 {
             self.packed_to_hash();
         }
@@ -3294,7 +3488,8 @@ impl HashTable {
     /// even when its target is `IS_UNDEF`. Returns `None` only when the key
     /// is absent from the table.
     #[inline]
-    pub fn symtab_find_slot(&self, name: &ZStr) -> Option<*mut Value> {
+    pub fn symtab_find_slot(&mut self, name: &ZStr) -> Option<*mut Value> {
+        self.lend_slot();
         let h = str_h(name);
         let b = self.find_str(name, h);
         if b.is_null() {
@@ -3309,7 +3504,8 @@ impl HashTable {
 
     /// Byte-slice variant of [`symtab_find_slot`](Self::symtab_find_slot).
     #[inline]
-    pub fn symtab_find_slot_bytes(&self, name: &[u8]) -> Option<*mut Value> {
+    pub fn symtab_find_slot_bytes(&mut self, name: &[u8]) -> Option<*mut Value> {
+        self.lend_slot();
         let b = self.find_bytes(name);
         if b.is_null() {
             return None;
@@ -3326,6 +3522,7 @@ impl HashTable {
     #[inline]
     pub fn symtab_find_or_add_slot(&mut self, name: ZStr, init: Value) -> *mut Value {
         debug_assert!(!init.is_undef());
+        self.lend_slot();
         if self.flags & PACKED != 0 {
             self.packed_to_hash();
         }
@@ -3346,10 +3543,15 @@ impl HashTable {
     /// and returning `None` when absent or `IS_UNDEF`.
     #[inline]
     pub fn symtab_get(&self, name: &[u8]) -> Option<&Value> {
-        let p = self.symtab_find_slot_bytes(name)?;
-        // SAFETY: any `IS_INDIRECT` target in a live symbol table is live.
+        let b = self.find_bytes(name);
+        if b.is_null() {
+            return None;
+        }
+        // SAFETY: `b` is a live bucket; any `IS_INDIRECT` target in a live
+        // symbol table is live.
         unsafe {
-            let v = &*p;
+            let v = &(*b).val;
+            let v = v.as_indirect().map_or(v, |p| &*p);
             (!v.is_undef()).then_some(v)
         }
     }
@@ -3361,6 +3563,7 @@ impl HashTable {
     #[inline]
     pub fn symtab_set(&mut self, name: ZStr, value: Value) -> Option<Value> {
         debug_assert!(!value.is_undef());
+        self.lend_slot();
         if self.flags & PACKED != 0 {
             self.packed_to_hash();
         }
@@ -3515,6 +3718,7 @@ impl HashTable {
             out.data = Self::hash_alloc(real_cap);
             out.mask = self.mask;
             out.cap = real_cap;
+            out.set_uncounted(false);
             let mut to = 0u32;
             for from in 0..self.used {
                 let src = self.bucket(from);
@@ -3629,11 +3833,11 @@ impl HashTable {
         unsafe {
             let src = self.data.as_ptr().add(skip * 16);
             let dst = t.data.as_ptr();
-            if self.flags & IMMUTABLE_LEAF != 0 {
+            if self.flags & UNCOUNTED_VALS != 0 {
                 ptr::copy_nonoverlapping(src, dst, take * 16);
-                t.flags |= IMMUTABLE_LEAF;
             } else {
                 dup_packed_elements(src, dst, take, self);
+                t.set_uncounted(false);
             }
             t.used = take as u32;
             t.count = take as u32;
@@ -3662,7 +3866,7 @@ impl HashTable {
             } else {
                 (base, base.add(len * 16))
             };
-            let self_leaf = self.flags & IMMUTABLE_LEAF != 0;
+            let self_leaf = self.flags & UNCOUNTED_VALS != 0;
             if len > 0 {
                 if self_leaf {
                     ptr::copy_nonoverlapping(self.data.as_ptr(), src_dst, len * 16);
@@ -3678,9 +3882,7 @@ impl HashTable {
             for i in 0..pads {
                 pad_slots.add(i).write(ptr::read(value));
             }
-            if self_leaf && val_leaf {
-                t.flags |= IMMUTABLE_LEAF;
-            }
+            t.set_uncounted(self_leaf && val_leaf);
             t.used = size as u32;
             t.count = size as u32;
             t.next_free = size as i64;
@@ -3703,12 +3905,12 @@ impl HashTable {
         unsafe {
             let src = self.data.as_ptr();
             let dst = t.data.as_ptr();
-            if self.flags & IMMUTABLE_LEAF != 0 {
+            if self.flags & UNCOUNTED_VALS != 0 {
                 for i in 0..n {
                     ptr::copy_nonoverlapping(src.add((n - 1 - i) * 16), dst.add(i * 16), 16);
                 }
-                t.flags |= IMMUTABLE_LEAF;
             } else {
+                t.set_uncounted(false);
                 for i in 0..n {
                     let s = src.add((n - 1 - i) * 16);
                     let d = dst.add(i * 16);
@@ -3735,7 +3937,7 @@ impl HashTable {
     /// hole-free packed table, matching `dup_value_ref` / `copy_elem` semantics
     /// when transforming a uniquely held array in place.
     fn unwrap_lone_refs_packed(&mut self) {
-        if self.flags & IMMUTABLE_LEAF != 0 {
+        if self.flags & UNCOUNTED_VALS != 0 {
             return;
         }
         let n = self.used as usize;
@@ -3800,7 +4002,7 @@ impl HashTable {
         // down to `0..take`.
         unsafe {
             let slots = self.data.as_ptr().cast::<Value>();
-            if self.flags & IMMUTABLE_LEAF == 0 {
+            if self.flags & UNCOUNTED_VALS == 0 {
                 for i in 0..skip {
                     ptr::drop_in_place(slots.add(i));
                 }
@@ -3838,7 +4040,7 @@ impl HashTable {
         unsafe {
             if !val_leaf {
                 addref_raw_n(ptr::from_ref(value).cast::<u8>(), pads as u32);
-                self.flags &= !IMMUTABLE_LEAF;
+                self.flags &= !UNCOUNTED_VALS;
             }
             let pad_slots = self.data.as_ptr().cast::<Value>().add(len);
             for i in 0..pads {
@@ -3857,7 +4059,7 @@ impl HashTable {
     /// a possible root by that release, `gc_status()`, and its destructor's
     /// turn depends on it.)
     fn holds_only_plain(&self) -> bool {
-        self.flags & IMMUTABLE_LEAF != 0
+        self.flags & UNCOUNTED_VALS != 0
             || self
                 .values()
                 .all(|v| !v.is_refcounted() || v.ty() == ty::STRING)
@@ -4042,12 +4244,8 @@ impl HashTable {
             }
         }
         out.squeeze_hash_holes();
-        if out.count != 0
-            && out.used == out.count
-            && out.flags & (STATIC_KEYS | KEYED) == STATIC_KEYS
-        {
-            out.flags |= IMMUTABLE_LEAF;
-        }
+        // (The slots lent above got integers.)
+        out.set_uncounted(true);
         Some(ZArray::from_table(out))
     }
 
@@ -4343,6 +4541,7 @@ impl HashTable {
             // SAFETY: indices below `used` are initialised elements; the
             // value is the first field of a bucket.
             if let Some(v) = unsafe { (*self.value_at(i)).as_opt_mut() } {
+                self.lend_slot();
                 return Some(Slot::from_mut(v));
             }
         }
@@ -4375,6 +4574,7 @@ impl HashTable {
 
     /// The elements in order, values writable.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (&ArrayKey, &mut Slot)> + '_ {
+        self.lend_slot();
         let (packed, used, data) = (self.is_packed(), self.used, self.data.as_ptr());
         (0..used).filter_map(move |i| {
             // SAFETY: each index is visited once; `self` is borrowed mutably
@@ -4397,6 +4597,7 @@ impl HashTable {
 
     /// The values in order, writable.
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Slot> + '_ {
+        self.lend_slot();
         let (step, used, data) = (
             if self.is_packed() { 16 } else { 32 },
             self.used as usize,
@@ -4536,6 +4737,26 @@ impl HashTable {
         }
     }
 
+    /// `zend_array_sort_ex` of a table of at most one element: whether that
+    /// was all of the sort. Nothing is compared, but a list becomes a hash
+    /// first (`debug_zval_dump()` tells), and only a sort that renumbers the
+    /// element sets the internal pointer back to it. `false`, nothing done,
+    /// for one that has to renumber more than a list's first element.
+    #[must_use]
+    pub fn sort_at_most_one(&mut self, renumber: bool) -> bool {
+        debug_assert!(self.len() <= 1);
+        if renumber && self.count != 0 {
+            if !self.is_packed() || !self.is_without_holes() {
+                return false;
+            }
+            self.pos = 0;
+            self.next_free = 1;
+        } else if self.is_packed_initialized() {
+            self.packed_to_hash();
+        }
+        true
+    }
+
     /// `zend_hash_sort`: reorders the elements with php-src's sort
     /// (`zend_sort`), `cmp` comparing two elements as `(key, value, key,
     /// value)` and only its sign mattering. Elements that compare equal keep
@@ -4552,17 +4773,8 @@ impl HashTable {
             pos: u32,
         }
         let n = self.len();
-        // `zend_hash_sort_internal`: nothing to sort; one element of a list
-        // already has its index.
-        if n <= 1 {
-            if !renumber || n == 0 {
-                return;
-            }
-            if self.is_packed() && self.is_without_holes() {
-                self.pos = 0;
-                self.next_free = 1;
-                return;
-            }
+        if n <= 1 && self.sort_at_most_one(renumber) {
+            return;
         }
         let next_free = self.next_free;
         // A table whose entries stay where they are: the order only ever
@@ -4571,17 +4783,16 @@ impl HashTable {
         // values/buckets can be permuted in place without allocating a new
         // table or rehashing keys (`zend_hash_sort_ex`).
         if n > 1 && self.is_without_holes() {
-            if renumber && self.keys_are_sequential() {
-                // A renumbering sort over sequential keys leaves the
-                // keys where they are, so only the values move between
-                // positions.
-                if self.sort_values_in_place(&mut cmp) {
-                    self.pos = 0;
-                    // `zend_hash_sort_ex`: the renumbering sets the next
-                    // free index, which holes at the end had left above.
-                    self.next_free = i64::from(self.used);
-                    return;
-                }
+            if renumber && self.is_packed() {
+                // A renumbering sort of a list leaves the keys where they
+                // are, so only the values move between positions. (A hash
+                // becomes a list, whatever its keys.)
+                self.sort_values_in_place(&mut cmp);
+                self.pos = 0;
+                // `zend_hash_sort_ex`: the renumbering sets the next free
+                // index, which holes at the end had left above.
+                self.next_free = i64::from(self.used);
+                return;
             } else if !renumber {
                 // A sort that keeps the keys moves each key with its value,
                 // so whole buckets swap. A list becomes a hash first, as in
@@ -4636,33 +4847,14 @@ impl HashTable {
         self.pos = 0;
     }
 
-    /// Whether the keys are 0, 1, ... `used - 1` in place: a map already
-    /// in list shape, which a renumbering sort leaves as it is.
-    fn keys_are_sequential(&self) -> bool {
-        if self.is_packed() {
-            return true;
-        }
-        for i in 0..self.used {
-            let b = self.bucket(i);
-            // SAFETY: a live bucket.
-            let ok = unsafe { *b_key(b) == 0 && *b_h(b) as i64 == i64::from(i) };
-            if !ok {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Permute the values between the positions of a hole-free table with
-    /// `cmp`, leaving keys, buckets and the map alone (`zend_array_sort`:
-    /// the buckets are moved, but moving only the values between positions
-    /// is the same when the keys stay in place). Returns false if `cmp`
-    /// needs keys the packed form does not store and cannot synthesise.
+    /// Permute the values between the positions of a list without holes with
+    /// `cmp` (`zend_array_sort`: the buckets are moved, but moving only the
+    /// values between positions is the same when the keys stay in place).
     fn sort_values_in_place(
         &mut self,
         cmp: &mut impl FnMut(&ArrayKey, &Value, &ArrayKey, &Value) -> i32,
-    ) -> bool {
-        let packed = self.is_packed();
+    ) {
+        debug_assert!(self.is_packed() && self.is_without_holes());
         let used = self.used as usize;
         let mut stack_buf = [0u32; 256];
         let mut heap_buf = Vec::new();
@@ -4676,39 +4868,12 @@ impl HashTable {
             *slot = i as u32;
         }
         crate::sort::zend_sort(&mut *idx, &mut |a: &u32, b: &u32| {
-            let ka = if packed {
-                ArrayKey::Int(i64::from(*a))
-            } else {
-                ArrayKey::Int(0)
+            let ka = ArrayKey::Int(i64::from(*a));
+            let kb = ArrayKey::Int(i64::from(*b));
+            let (Some((va, _)), Some((vb, _))) = (self.entry_at(*a), self.entry_at(*b)) else {
+                return 0;
             };
-            let kb = if packed {
-                ArrayKey::Int(i64::from(*b))
-            } else {
-                ArrayKey::Int(0)
-            };
-            let ea = self.entry_at(*a);
-            let eb = self.entry_at(*b);
-            let (va, oa) = match ea {
-                Some(x) => x,
-                None => return 0,
-            };
-            let (vb, ob) = match eb {
-                Some(x) => x,
-                None => return 0,
-            };
-            // (`unwrap_or`'s argument would be eager: the synthesised
-            // keys are named only when the table is packed.)
-            let ra = match oa {
-                Some(k) => k,
-                None if packed => &ka,
-                None => return 0,
-            };
-            let rb = match ob {
-                Some(k) => k,
-                None if packed => &kb,
-                None => return 0,
-            };
-            let r = cmp(ra, va, rb, vb);
+            let r = cmp(&ka, va, &kb, vb);
             if r != 0 {
                 r
             } else if a > b {
@@ -4753,7 +4918,6 @@ impl HashTable {
             }
             pos += 1;
         }
-        true
     }
 
     /// Permute whole buckets (key and value together) between the
@@ -4837,7 +5001,7 @@ impl HashTable {
             unsafe {
                 let dst = t.data.as_ptr().add(at * 16);
                 ptr::copy_nonoverlapping(src.data.as_ptr(), dst, len * 16);
-                if src.flags & IMMUTABLE_LEAF == 0 {
+                if src.flags & UNCOUNTED_VALS == 0 {
                     all_leaf = false;
                     for i in 0..len {
                         let p = dst.add(i * 16);
@@ -4859,9 +5023,7 @@ impl HashTable {
             }
             at += len;
         }
-        if all_leaf {
-            t.flags |= IMMUTABLE_LEAF;
-        }
+        t.set_uncounted(all_leaf);
         t.used = at as u32;
         t.count = at as u32;
         t.next_free = at as i64;
@@ -5460,6 +5622,7 @@ fn fill_packed(n: usize, it: impl Iterator<Item = Value>) -> HashTable {
     let mut len = 0usize;
     while len < cap as usize {
         let Some(v) = it.next() else { break };
+        t.note_value(&v);
         // SAFETY: `len` is below `cap`. (Should `it` panic, the values
         // written so far are not dropped: they leak.)
         unsafe { base.add(len).write(v) };
@@ -5491,9 +5654,8 @@ fn fill_repeated(n: usize, v: &Value) -> HashTable {
     // copies are bitwise, and the one increment below pays for all of them
     // (`addref_raw_n`).
     unsafe {
-        if !v.is_refcounted() {
-            t.flags |= IMMUTABLE_LEAF;
-        } else {
+        t.note_value(v);
+        if v.is_refcounted() {
             addref_raw_n(std::ptr::from_ref(v).cast::<u8>(), n as u32);
         }
         for i in 0..n {
@@ -5520,6 +5682,17 @@ struct HtIter {
     /// `next_copy`: a circular list of the copies made when the iterated
     /// table was separated (`zend_array_dup_ht_iterators`).
     next_copy: u32,
+}
+
+/// What [`HashTable::fe_next`] finds at a position.
+#[derive(Clone, Copy, Debug)]
+pub enum FeStep {
+    /// An element: its value and its key, as the two words of a `Value`.
+    Element(*const Value, (u64, u32)),
+    /// A hole: the next element, if any, lies after it.
+    Hole,
+    /// The end of the table.
+    End,
 }
 
 /// `HT_POISONED_PTR`.
@@ -5947,6 +6120,7 @@ impl HashTable {
     #[must_use]
     pub fn at_mut(&mut self, pos: u32) -> Option<&mut Slot> {
         if pos < self.used {
+            self.lend_slot();
             // SAFETY: below `used`; the borrow of `self` covers the value.
             unsafe { (*self.value_at(pos)).as_opt_mut().map(Slot::from_mut) }
         } else {
@@ -5954,7 +6128,7 @@ impl HashTable {
         }
     }
 
-    /// SSE2 packed 16-byte `Value` scanner for `IMMUTABLE_LEAF` packed arrays
+    /// SSE2 packed 16-byte `Value` scanner for `UNCOUNTED_VALS` packed arrays
     /// (`STRIDE == 16`).
     ///
     /// # Layout & Observability Invariant
@@ -5971,7 +6145,7 @@ impl HashTable {
     /// `mask` keeps bytes `0..=8` (clearing bit 5 `IN_INTERNED = 0x20` of
     /// byte 0 for inline `<= 7`-byte `TAG_INLINE` strings) and zeroes bytes
     /// `9..16` (`flags`, `extra`, `u2`). Because the caller verified
-    /// `IMMUTABLE_LEAF`, no element can hold a `ty::REFERENCE` (references are
+    /// `UNCOUNTED_VALS`, no element can hold a `ty::REFERENCE` (references are
     /// always refcounted), and `Value::UNDEF` holes (`ty == 0`) never match
     /// `ty::LONG` or `ty::STRING`.
     ///
@@ -6043,11 +6217,11 @@ impl HashTable {
         None
     }
 
-    /// SSE2 packed `IMMUTABLE_LEAF` scan for `Value::Int(n)`.
+    /// SSE2 packed `UNCOUNTED_VALS` scan for `Value::Int(n)`.
     ///
     /// # Safety
     /// `base` points to `used` initialised 16-byte `Value` slots from an
-    /// `IMMUTABLE_LEAF` packed `HashTable`.
+    /// `UNCOUNTED_VALS` packed `HashTable`.
     #[cfg(target_arch = "x86_64")]
     #[inline]
     unsafe fn sse2_find_int_packed(base: *const u8, used: usize, n: i64) -> Option<usize> {
@@ -6060,13 +6234,13 @@ impl HashTable {
         }
     }
 
-    /// SSE2 packed `IMMUTABLE_LEAF` scan for an inline (`TAG_INLINE`,
+    /// SSE2 packed `UNCOUNTED_VALS` scan for an inline (`TAG_INLINE`,
     /// `<= 7`-byte) `ZStr`, masking out `IN_INTERNED` (bit 5 of byte 0) and
     /// bytes `9..16` (`flags`, `extra`, `u2`).
     ///
     /// # Safety
     /// `needle.is_inline()` must be true; `base` points to `used` initialised
-    /// 16-byte `Value` slots from an `IMMUTABLE_LEAF` packed `HashTable`.
+    /// 16-byte `Value` slots from an `UNCOUNTED_VALS` packed `HashTable`.
     #[cfg(target_arch = "x86_64")]
     #[inline]
     #[allow(clippy::cast_possible_wrap)] // bit-preserving `usize` -> `i64` for `_mm_set_epi64x`
@@ -6114,11 +6288,11 @@ impl HashTable {
     #[allow(clippy::inline_always, clippy::cast_ptr_alignment)]
     fn contains_int_strict_stride<const STRIDE: usize>(&self, n: i64, used: usize) -> Option<bool> {
         let mut p = self.data.as_ptr();
-        let is_leaf = self.flags & IMMUTABLE_LEAF != 0;
+        let is_leaf = self.flags & UNCOUNTED_VALS != 0;
         if is_leaf {
             #[cfg(target_arch = "x86_64")]
             if STRIDE == 16 {
-                // SAFETY: `used <= cap`, `STRIDE == 16`, and `IMMUTABLE_LEAF`
+                // SAFETY: `used <= cap`, `STRIDE == 16`, and `UNCOUNTED_VALS`
                 // guarantees no `ty::REFERENCE` slots.
                 return Some(unsafe { Self::sse2_find_int_packed(p, used, n).is_some() });
             }
@@ -6186,7 +6360,7 @@ impl HashTable {
         needle: &ZStr,
         used: usize,
     ) -> Option<bool> {
-        let is_leaf = self.flags & IMMUTABLE_LEAF != 0;
+        let is_leaf = self.flags & UNCOUNTED_VALS != 0;
         if needle.is_inline() {
             self.contains_str_strict_inline_stride::<STRIDE>(needle, used, is_leaf)
         } else {
@@ -6207,7 +6381,7 @@ impl HashTable {
             #[cfg(target_arch = "x86_64")]
             if STRIDE == 16 {
                 // SAFETY: `used <= cap`, `STRIDE == 16`, `needle.is_inline()`,
-                // and `IMMUTABLE_LEAF` guarantees no `ty::REFERENCE` slots.
+                // and `UNCOUNTED_VALS` guarantees no `ty::REFERENCE` slots.
                 return Some(unsafe {
                     Self::sse2_find_inline_str_packed(p, used, needle).is_some()
                 });
@@ -6430,10 +6604,10 @@ impl HashTable {
     ) -> Option<Option<Value>> {
         let base = self.data.as_ptr();
         let mut p = base;
-        if !INTS_ONLY && self.flags & IMMUTABLE_LEAF != 0 {
+        if !INTS_ONLY && self.flags & UNCOUNTED_VALS != 0 {
             #[cfg(target_arch = "x86_64")]
             if STRIDE == 16 {
-                // SAFETY: `used <= cap`, `STRIDE == 16`, and `IMMUTABLE_LEAF`
+                // SAFETY: `used <= cap`, `STRIDE == 16`, and `UNCOUNTED_VALS`
                 // guarantees no `ty::REFERENCE` slots.
                 return Some(
                     unsafe { Self::sse2_find_int_packed(base, used, n) }
@@ -6500,7 +6674,7 @@ impl HashTable {
         needle: &ZStr,
         used: usize,
     ) -> Option<Option<Value>> {
-        let is_leaf = self.flags & IMMUTABLE_LEAF != 0;
+        let is_leaf = self.flags & UNCOUNTED_VALS != 0;
         if needle.is_inline() {
             self.find_str_strict_inline_stride::<STRIDE>(needle, used, is_leaf)
         } else {
@@ -6527,7 +6701,7 @@ impl HashTable {
             #[cfg(target_arch = "x86_64")]
             if STRIDE == 16 {
                 // SAFETY: `used <= cap`, `STRIDE == 16`, `needle.is_inline()`,
-                // and `IMMUTABLE_LEAF` guarantees no `ty::REFERENCE` slots.
+                // and `UNCOUNTED_VALS` guarantees no `ty::REFERENCE` slots.
                 return Some(
                     unsafe { Self::sse2_find_inline_str_packed(base, used, needle) }
                         .map(|i| Value::Int(i as i64)),
@@ -6800,30 +6974,20 @@ impl HashTable {
         Some(false)
     }
 
-    /// Marks a newly-built table whose elements and keys are all non-refcounted
-    /// as `IMMUTABLE_LEAF`, skipping element release loops on drop.
-    #[inline(always)]
-    pub fn mark_immutable_leaf(&mut self) {
-        self.flags |= IMMUTABLE_LEAF;
-    }
-
     /// Builds a 1-element packed array `[1 => val]` directly (e.g. single-code
     /// `unpack()`), using packed storage (136 bytes instead of a 288-byte hash
-    /// table) and setting `IMMUTABLE_LEAF` when `val` is non-refcounted.
+    /// table).
     #[inline]
     #[must_use]
     pub fn single_int_one(val: Value) -> ZArray {
         let mut t = HashTable::new();
         t.packed_resize(MIN_SIZE);
-        let is_leaf = !val.is_refcounted();
+        t.note_value(&val);
         // SAFETY: `MIN_SIZE >= 2`; slots 0 and 1 are inside the packed block.
         unsafe {
             let slots = t.slots();
             slots.write(Value::UNDEF);
             slots.add(1).write(val);
-        }
-        if is_leaf {
-            t.flags |= IMMUTABLE_LEAF;
         }
         t.used = 2;
         t.count = 1;
@@ -6831,22 +6995,19 @@ impl HashTable {
         ZArray::boxed(t)
     }
 
-    /// Builds a 2-element packed array `[v0, v1]` directly (e.g. `hrtime(false)`),
-    /// setting `IMMUTABLE_LEAF` when both values are non-refcounted.
+    /// Builds a 2-element packed array `[v0, v1]` directly (e.g. `hrtime(false)`).
     #[inline]
     #[must_use]
     pub fn pair_packed(v0: Value, v1: Value) -> ZArray {
         let mut t = HashTable::new();
         t.packed_resize(MIN_SIZE);
-        let is_leaf = !v0.is_refcounted() && !v1.is_refcounted();
+        t.note_value(&v0);
+        t.note_value(&v1);
         // SAFETY: `MIN_SIZE >= 2`; slots 0 and 1 are inside the packed block.
         unsafe {
             let slots = t.slots();
             slots.write(v0);
             slots.add(1).write(v1);
-        }
-        if is_leaf {
-            t.flags |= IMMUTABLE_LEAF;
         }
         t.used = 2;
         t.count = 2;
@@ -6899,7 +7060,7 @@ impl HashTable {
                 let no_holes = self.used == self.count;
                 if self.flags & STATIC_KEYS != 0 {
                     // Every string key is non-counted (static/interned/inline):
-                    // zero refcount updates, and the output array is an `IMMUTABLE_LEAF`.
+                    // zero refcount updates, and the output array is uncounted.
                     if no_holes {
                         while b != end {
                             let kword = *b_key(b);
@@ -6965,9 +7126,7 @@ impl HashTable {
         t.used = self.count;
         t.count = self.count;
         t.next_free = i64::from(self.count);
-        if all_leaf {
-            t.flags |= IMMUTABLE_LEAF;
-        }
+        t.set_uncounted(all_leaf);
         ZArray::from_table(t)
     }
 
@@ -7067,6 +7226,9 @@ impl HashTable {
             if counted_key {
                 self.flags &= !STATIC_KEYS;
             }
+            if src.flags & UNCOUNTED_VALS == 0 {
+                self.lend_slot();
+            }
             seen
         }
     }
@@ -7102,6 +7264,7 @@ impl HashTable {
                         } else {
                             let found = self.find_str(s, h);
                             if !found.is_null() {
+                                self.note_value(&val);
                                 drop((*found).val.replace(val));
                             } else {
                                 self.append_str_ref(s, h, val);
@@ -7130,13 +7293,14 @@ impl HashTable {
         // room for its elements from `at` on, and the places below its
         // `used` are initialised.
         unsafe {
-            if self.flags & src.flags & IMMUTABLE_LEAF != 0 {
-                // Neither has holes or counted values.
+            if src.flags & UNCOUNTED_VALS != 0 && src.is_without_holes() {
                 let to = self.slots().add(at as usize);
                 ptr::copy_nonoverlapping(src.slots(), to, src.used as usize);
                 at += src.used;
             } else {
-                self.flags &= !IMMUTABLE_LEAF;
+                if src.flags & UNCOUNTED_VALS == 0 {
+                    self.lend_slot();
+                }
                 for i in 0..src.used {
                     let v = src.slots().add(i as usize);
                     if (*v).is_def() {
@@ -7166,7 +7330,6 @@ impl HashTable {
             if self.is_packed() && src.is_packed_initialized() {
                 self.append_list(src);
             } else if !src.is_empty() {
-                self.flags &= !IMMUTABLE_LEAF;
                 // (C ignores `zend_hash_next_index_insert_new` failing too;
                 // the caller has bounded the number of elements.)
                 let _ = self.merge_next(src);
@@ -7190,7 +7353,6 @@ impl HashTable {
         // queued), so nothing changes either table meanwhile.
         unsafe {
             if !src.is_packed() {
-                self.flags &= !IMMUTABLE_LEAF;
                 for i in 0..src.used {
                     let b = src.bucket(i);
                     if (*b).val.is_undef() {
@@ -7210,10 +7372,12 @@ impl HashTable {
                     self.packed_resize(size_for(new as usize));
                 }
                 let (from, to) = (src.slots(), self.slots());
-                if self.flags & src.flags & IMMUTABLE_LEAF != 0 {
+                if self.flags & src.flags & UNCOUNTED_VALS != 0 {
                     ptr::copy_nonoverlapping(from, to, new as usize);
                 } else {
-                    self.flags &= !IMMUTABLE_LEAF;
+                    if src.flags & UNCOUNTED_VALS == 0 {
+                        self.lend_slot();
+                    }
                     for i in 0..new {
                         let val = dup_merge_val(from.add(i as usize));
                         let slot = to.add(i as usize);
@@ -7230,7 +7394,6 @@ impl HashTable {
                     self.next_free = i64::from(new);
                 }
             } else {
-                self.flags &= !IMMUTABLE_LEAF;
                 for i in 0..src.used {
                     let v = src.slots().add(i as usize);
                     if (*v).is_def() {
@@ -7305,61 +7468,51 @@ impl HashTable {
         None
     }
 
-    /// `ZEND_FE_FETCH_R`'s step: the first element at or after `pos`, as the
-    /// position after it, its value and, when `WANT_KEY`, its key as the two
-    /// words of a `Value` (the payload, the type info). The key is lent: who
-    /// stores it counts the handle its type info tells of. Nothing is
-    /// changed, so the caller may still leave the step to someone else.
+    /// `ZEND_FE_FETCH_R`'s step over what lies at `pos`: its value and, when
+    /// `WANT_KEY`, its key as the two words of a `Value` (the payload, the
+    /// type info). The key is lent: who stores it counts the handle its type
+    /// info tells of. Nothing is changed, so the caller may still leave the
+    /// step to someone else, which is how a hole is passed
+    /// ([`FeStep::Hole`]): an array without holes needs no loop here.
     #[inline(always)]
     #[allow(clippy::inline_always)] // one step of every `foreach`
     #[must_use]
-    pub fn fe_next<const WANT_KEY: bool>(
-        &self,
-        pos: u32,
-    ) -> Option<(u32, *const Value, (u64, u32))> {
-        let used = self.used;
-        let mut p = pos;
+    pub fn fe_next<const WANT_KEY: bool>(&self, pos: u32) -> FeStep {
+        if pos >= self.used {
+            return FeStep::End;
+        }
         if self.flags & PACKED != 0 {
-            let slots = self.slots();
-            while p < used {
-                // SAFETY: `p < used <= cap`.
-                let v = unsafe { slots.add(p as usize) };
-                // SAFETY: as above; every slot below `used` is initialised.
-                if unsafe { !(*v).is_undef() } {
-                    return Some((p + 1, v.cast_const(), (u64::from(p), u32::from(ty::LONG))));
-                }
-                p += 1;
+            // SAFETY: `pos < used <= cap`: an initialised slot.
+            let v = unsafe { self.slots().add(pos as usize) };
+            // SAFETY: as above.
+            if unexpected(unsafe { (*v).is_undef() }) {
+                return FeStep::Hole;
             }
-            return None;
+            return FeStep::Element(v.cast_const(), (u64::from(pos), u32::from(ty::LONG)));
         }
-        let buckets = self.bucket(0);
-        while p < used {
-            // SAFETY: `p < used <= cap`.
-            let b = unsafe { buckets.add(p as usize) };
-            // SAFETY: as above; every bucket below `used` is initialised.
-            if unsafe { !(*b).val.is_undef() } {
-                let key = if WANT_KEY {
-                    // SAFETY: a live bucket; `key == 0` means an integer key
-                    // in `h`, anything else is a `ZStr` handle, counted when
-                    // its two low bits are clear.
-                    let (kw, h) = unsafe { (*b_key(b), *b_h(b)) };
-                    if kw == 0 {
-                        (h, u32::from(ty::LONG))
-                    } else if kw & 3 == 0 {
-                        let counted = u32::from(crate::value::IS_TYPE_REFCOUNTED) << 8;
-                        (kw as u64, u32::from(ty::STRING) | counted)
-                    } else {
-                        (kw as u64, u32::from(ty::STRING))
-                    }
-                } else {
-                    (0, 0)
-                };
-                // SAFETY: the live bucket's value.
-                return Some((p + 1, unsafe { ptr::from_ref(&(*b).val) }, key));
+        let b = self.bucket(pos);
+        // SAFETY: `pos < used <= cap`: an initialised bucket.
+        if unexpected(unsafe { (*b).val.is_undef() }) {
+            return FeStep::Hole;
+        }
+        let key = if WANT_KEY {
+            // SAFETY: a live bucket; `key == 0` means an integer key in `h`,
+            // anything else is a `ZStr` handle, counted when its two low bits
+            // are clear.
+            let (kw, h) = unsafe { (*b_key(b), *b_h(b)) };
+            if kw == 0 {
+                (h, u32::from(ty::LONG))
+            } else if kw & 3 == 0 {
+                let counted = u32::from(crate::value::IS_TYPE_REFCOUNTED) << 8;
+                (kw as u64, u32::from(ty::STRING) | counted)
+            } else {
+                (kw as u64, u32::from(ty::STRING))
             }
-            p += 1;
-        }
-        None
+        } else {
+            (0, 0)
+        };
+        // SAFETY: the live bucket's value.
+        FeStep::Element(unsafe { ptr::from_ref(&(*b).val) }, key)
     }
 
     /// The value at position `pos` and, for a table that is no list, its
@@ -7452,6 +7605,7 @@ impl HashTable {
     /// `null` when there is none, and whether it was added. One probe.
     #[inline]
     pub fn index_lookup_ex(&mut self, k: i64) -> (&mut Slot, bool) {
+        self.lend_slot();
         // SAFETY: an index below `used` is an initialised slot; a found
         // bucket is live. The references come from raw pointers into the
         // block, so they end no borrow of `self` early, and live as long as
@@ -7473,7 +7627,8 @@ impl HashTable {
         (Slot::from_mut(self.index_add_null(k)), true)
     }
 
-    /// `zend_hash_index_lookup`'s miss: `k` is not in the table.
+    /// `zend_hash_index_lookup`'s miss: `k` is not in the table. (The caller
+    /// has said that it lends the slot, here and in the two below.)
     #[inline(never)]
     fn index_add_null(&mut self, k: i64) -> &mut Value {
         if self.flags & PACKED != 0 {
@@ -7504,6 +7659,7 @@ impl HashTable {
     /// whether it was added. One probe, by the string's cached hash.
     #[inline]
     pub fn str_lookup_ex(&mut self, s: &ZStr) -> (&mut Slot, bool) {
+        self.lend_slot();
         let h = str_h(s);
         // A list, or a table with no block, reads two empty heads: a miss.
         let b = self.find_str(s, h);
@@ -7517,6 +7673,7 @@ impl HashTable {
     /// [`str_lookup_ex`](Self::str_lookup_ex) with a key the table may keep.
     #[inline]
     fn str_lookup_own(&mut self, s: ZStr) -> (&mut Value, bool) {
+        self.lend_slot();
         let h = str_h(&s);
         let b = self.find_str(&s, h);
         if !b.is_null() {
@@ -7587,7 +7744,7 @@ impl HashTable {
         // SAFETY: `t` has packed room for `count` elements; `self.used <= self.cap`.
         unsafe {
             let mut dst = t.data.as_ptr();
-            let self_leaf = self.flags & IMMUTABLE_LEAF != 0;
+            let self_leaf = self.flags & UNCOUNTED_VALS != 0;
             let no_holes = self.used == self.count;
             if self.flags & PACKED != 0 {
                 if no_holes {
@@ -7672,9 +7829,7 @@ impl HashTable {
                 }
             }
         }
-        if all_leaf {
-            t.flags |= IMMUTABLE_LEAF;
-        }
+        t.set_uncounted(all_leaf);
         t.used = self.count;
         t.count = self.count;
         t.next_free = i64::from(self.count);
@@ -7687,6 +7842,13 @@ impl HashTable {
     /// sort: the caller sets [`Self::set_next_free_element`] and the
     /// internal pointer when it is done.
     pub fn list_slots_mut(&mut self) -> Option<&mut [Value]> {
+        self.lend_slot();
+        self.list_slots_to_permute()
+    }
+
+    /// [`Self::list_slots_mut`] for a sort in this file, which only moves the
+    /// values about: `UNCOUNTED_VALS` stays.
+    fn list_slots_to_permute(&mut self) -> Option<&mut [Value]> {
         if self.is_packed() && self.used == self.count && self.used > 0 {
             // SAFETY: a packed table holds `used` initialised slots, all
             // values here (no holes), and `&mut self` is their only owner.
@@ -7703,7 +7865,7 @@ impl HashTable {
         // A list without holes: its keys are its positions, so sorting the
         // slots in place is the sort and the renumbering both. Nothing is
         // allocated; equal integers cannot be told apart.
-        if let Some(slots) = self.list_slots_mut() {
+        if let Some(slots) = self.list_slots_to_permute() {
             let int = |s: &Value| match s.kind() {
                 Kind::Int(i) => Some(*i),
                 _ => None,
@@ -7761,7 +7923,7 @@ impl HashTable {
         if self.len() < 2 || !self.all_strings(not_numeric) {
             return false;
         }
-        if let Some(slots) = self.list_slots_mut() {
+        if let Some(slots) = self.list_slots_to_permute() {
             sort(slots, reverse);
             self.next_free = i64::from(self.used);
         } else {
@@ -7880,7 +8042,9 @@ impl HashTable {
                     let base = self.slots();
                     ptr::copy(base, base.add(argc), used);
                     for i in 0..argc {
-                        base.add(i).write(values.next().unwrap_or(Value::Null));
+                        let v = values.next().unwrap_or(Value::Null);
+                        self.note_value(&v);
+                        base.add(i).write(v);
                     }
                 }
                 self.used += argc as u32;
@@ -8078,6 +8242,7 @@ impl HashTable {
                         length as usize,
                     );
                 }
+                r.set_uncounted(self.flags & UNCOUNTED_VALS != 0);
                 r.used = length;
                 r.count = length;
                 r.next_free = i64::from(length);
@@ -8119,6 +8284,9 @@ impl HashTable {
                 );
             }
             if let Some(repl) = replacement {
+                if repl.flags & UNCOUNTED_VALS == 0 {
+                    self.lend_slot();
+                }
                 let mut dst = offset as usize;
                 for v in repl.values() {
                     base.add(dst).write(v.clone());
@@ -8247,10 +8415,12 @@ impl HashTable {
     #[must_use]
     pub fn lean_find_mut(&mut self, s: &ZStr, h: u64) -> Option<&mut Slot> {
         let b = self.find_str(s, h);
+        if b.is_null() {
+            return None;
+        }
+        self.lend_slot();
         // SAFETY: a found bucket is live; `self` is borrowed mutably.
-        (!b.is_null())
-            .then(|| unsafe { chained_val(b) })
-            .map(Slot::from_mut)
+        Some(unsafe { Slot::from_mut(chained_val(b)) })
     }
 
     /// `zend_hash_index_find`.
@@ -8426,6 +8596,7 @@ impl HashTable {
     #[must_use]
     pub fn get_packed_mut(&mut self, i: i64) -> Option<&mut Slot> {
         if self.is_packed() && (i as u64) < u64::from(self.used) {
+            self.lend_slot();
             // SAFETY: below `used`; `self` is borrowed mutably.
             unsafe {
                 (*self.slots().add(i as usize))
@@ -8453,6 +8624,7 @@ impl HashTable {
             // SAFETY: below `used`.
             let slot = unsafe { &mut *self.slots().add(i as usize) };
             return if slot.is_def() {
+                self.note_value(&v);
                 Ok(Some(slot.assign(v)))
             } else {
                 Err(v)
@@ -8680,12 +8852,20 @@ impl HashTable {
     #[inline(never)]
     fn destroy(&mut self) {
         #[cfg(debug_assertions)]
-        self.assert_chains();
+        {
+            self.assert_chains();
+            self.assert_uncounted();
+        }
         // SAFETY: every element below `used` is initialised; each is
         // released once; the block has the layout it was allocated with.
         unsafe {
             let data = self.data.as_ptr();
-            if self.is_packed() {
+            if self.flags & UNCOUNTED_VALS != 0 {
+                // No value needs a release; a key may.
+                if self.flags & (PACKED | STATIC_KEYS) == 0 {
+                    release_keys(data, self.used as usize);
+                }
+            } else if self.is_packed() {
                 for i in 0..self.used as usize {
                     drop_raw(data.add(i * 16));
                 }
@@ -8721,9 +8901,11 @@ impl HashTable {
     /// `zend_array_dup` into the table at `t`, which holds nothing: the
     /// header is written there directly (a copy-on-write writes it into the
     /// new array's block, [`ZArray::separate`], not onto the stack first).
-    /// A list or a hash without holes is copied element by element in the
-    /// pass that raises the counts, the chain heads as they are; a hash with
-    /// holes is packed (`zend_array_dup_elements` with holes).
+    /// A list or a hash without holes is copied by one `memcpy`, the chain
+    /// heads as they are, and a pass that raises the counts, which a table of
+    /// uncounted values does without ([`UNCOUNTED_VALS`]; its keys are then
+    /// counted on their own, unless they are uncounted too); a hash with holes
+    /// is packed (`zend_array_dup_elements` with holes).
     ///
     /// # Safety
     ///
@@ -8744,61 +8926,19 @@ impl HashTable {
                     used: 0,
                     count: 0,
                     pos: 0,
-                    flags: PACKED | STATIC_KEYS,
+                    flags: PACKED | STATIC_KEYS | UNCOUNTED_VALS,
                     next_free: self.next_free,
                 });
                 return;
             }
             let src = self.data.as_ptr();
             let source: *const HashTable = self;
-            let flags = self.flags & !(ITER_MASK | INDEX_RESET | IMMUTABLE_LEAF);
-            if self.flags & IMMUTABLE_LEAF != 0 {
-                // `IS_ARRAY_IMMUTABLE` (`Zend/zend_hash.c:2702`): static keys,
-                // no holes, no refcounted values — one `memcpy`, zero element walk.
-                if self.is_packed() {
-                    let layout = packed_layout(self.cap);
-                    let p = alloc::alloc(layout);
-                    if unexpected(p.is_null()) {
-                        alloc::handle_alloc_error(layout);
-                    }
-                    let dst = p.add(8);
-                    t.write(HashTable {
-                        data: NonNull::new_unchecked(dst),
-                        mask: MIN_MASK,
-                        cap: self.cap,
-                        used: self.used,
-                        count: self.count,
-                        pos: self.pos,
-                        flags,
-                        next_free: self.next_free,
-                    });
-                    ptr::copy_nonoverlapping(src.sub(8), p, 8 + self.used as usize * 16);
-                } else if unexpected(self.flags & KEYED != 0) {
-                    // (its mask does not tell the size of the block)
-                    self.dup_keyed_into(t, flags);
-                } else {
-                    let real_cap = self.mask.wrapping_neg();
-                    let layout = hash_layout(real_cap);
-                    let p = alloc::alloc(layout);
-                    if unexpected(p.is_null()) {
-                        alloc::handle_alloc_error(layout);
-                    }
-                    let heads = real_cap as usize * 4;
-                    let dst = p.add(heads);
-                    t.write(HashTable {
-                        data: NonNull::new_unchecked(dst),
-                        mask: self.mask,
-                        cap: next_check_cap(self.used, real_cap),
-                        used: self.used,
-                        count: self.count,
-                        pos: self.pos,
-                        flags,
-                        next_free: self.next_free,
-                    });
-                    ptr::copy_nonoverlapping(src.sub(heads), p, heads + self.used as usize * 32);
-                }
-                return;
-            }
+            // An internal pointer past the end goes back to the start.
+            let pos = if self.pos < self.used { self.pos } else { 0 };
+            // (`UNCOUNTED_VALS` goes with the values: it is as true of the copy.)
+            let flags = self.flags & !(ITER_MASK | INDEX_RESET);
+            #[cfg(debug_assertions)]
+            self.assert_uncounted();
             if self.is_packed() {
                 // `zend_array_dup_packed_elements`: holes are copied too.
                 let layout = packed_layout(self.cap);
@@ -8814,11 +8954,18 @@ impl HashTable {
                     cap: self.cap,
                     used: self.used,
                     count: self.count,
-                    pos: self.pos,
+                    pos,
                     flags,
                     next_free: self.next_free,
                 });
-                dup_packed_elements(src, dst, self.used as usize, source);
+                let n = self.used as usize;
+                if self.flags & UNCOUNTED_VALS != 0 {
+                    // `zend_array_dup` of an `IS_ARRAY_IMMUTABLE` list, here
+                    // of any list of uncounted values: no count to raise.
+                    ptr::copy_nonoverlapping(src, dst, n * 16);
+                } else {
+                    dup_packed_elements(src, dst, n, source);
+                }
             } else if unexpected(self.flags & KEYED != 0) {
                 self.dup_keyed_into(t, flags);
             } else if self.used == self.count {
@@ -8838,13 +8985,17 @@ impl HashTable {
                     cap: next_check_cap(self.used, real_cap),
                     used: self.used,
                     count: self.count,
-                    pos: self.pos,
+                    pos,
                     flags,
                     next_free: self.next_free,
                 });
                 let n = self.used as usize;
                 ptr::copy_nonoverlapping(src.sub(heads), p, heads + n * 32);
-                if self.flags & STATIC_KEYS != 0 {
+                if self.flags & UNCOUNTED_VALS != 0 {
+                    if self.flags & STATIC_KEYS == 0 {
+                        dup_key_counts(src, n);
+                    }
+                } else if self.flags & STATIC_KEYS != 0 {
                     dup_hash_counts::<false>(src, dst, n, source);
                 } else {
                     dup_hash_counts::<true>(src, dst, n, source);
@@ -8865,6 +9016,7 @@ impl HashTable {
     unsafe fn dup_keyed_into(&self, t: *mut HashTable, flags: u32) {
         // SAFETY: `self` is a non-empty `KEYED` table (`count > 0`, `used >= 1`).
         unsafe {
+            let pos = if self.pos < self.used { self.pos } else { 0 };
             let real_cap = self.keyed_real_cap();
             let dst_data = Self::keyed_alloc(real_cap);
             let src = self.data.as_ptr();
@@ -8876,7 +9028,7 @@ impl HashTable {
                     cap: 1,
                     used: self.used,
                     count: self.count,
-                    pos: self.pos,
+                    pos,
                     flags,
                     next_free: self.next_free,
                 });
@@ -8904,7 +9056,7 @@ impl HashTable {
                     cap: 1,
                     used: 0,
                     count: 0,
-                    pos: self.pos,
+                    pos,
                     flags,
                     next_free: self.next_free,
                 });
@@ -8927,9 +9079,6 @@ impl HashTable {
                     }
                     to += 1;
                 }
-                if self.pos >= self.used {
-                    t.pos = to;
-                }
                 t.used = to;
                 t.count = to;
                 t.keyed_rechain();
@@ -8944,6 +9093,7 @@ impl HashTable {
     unsafe fn dup_into_holes(&self, t: *mut HashTable, flags: u32) {
         // SAFETY: as in `dup_into`.
         unsafe {
+            let pos = if self.pos < self.used { self.pos } else { 0 };
             let real_cap = self.mask.wrapping_neg();
             t.write(HashTable {
                 data: Self::hash_alloc(real_cap),
@@ -8951,7 +9101,7 @@ impl HashTable {
                 cap: next_check_cap(self.count, real_cap),
                 used: 0,
                 count: 0,
-                pos: self.pos,
+                pos,
                 flags,
                 next_free: self.next_free,
             });
@@ -8975,7 +9125,6 @@ impl HashTable {
             }
             t.used = to;
             t.count = to;
-            t.pos = t.pos.min(to);
             t.rechain();
         }
     }
@@ -9330,6 +9479,7 @@ impl ZArray {
         unsafe {
             let dst = t.slots();
             for (i, v) in src.iter().enumerate() {
+                t.note_value(v);
                 dst.add(i).write(v.clone());
             }
             #[allow(clippy::cast_possible_truncation)]
@@ -9404,55 +9554,35 @@ impl ZArray {
         // `self.0` is an untagged mutable `ArrBox`).
         unsafe {
             if !self.is_uncounted() && (*self.0.as_ptr()).count.get() == 1 {
-                let t = &mut (*self.0.as_ptr()).table;
-                t.flags &= !IMMUTABLE_LEAF;
-                t
+                &mut (*self.0.as_ptr()).table
             } else {
                 self.separate()
             }
         }
     }
 
-    /// Marks this array with `IMMUTABLE_LEAF` when it is a non-empty,
-    /// hole-free array with static keys, no active iterators or reset index,
-    /// and zero refcounted element values (enabling C's `IS_ARRAY_IMMUTABLE`
-    /// zero-walk `memcpy` in `dup_into` and `free_array_with`). Any mutable
-    /// access clears the bit.
-    pub fn try_mark_immutable_leaf(&self) {
+    /// Looks whether the values of a finished constant array are all
+    /// uncounted and marks it (`UNCOUNTED_VALS`) when they are: one built
+    /// through slots lent for writing, or whose strings were interned since,
+    /// has lost the mark. Nobody holds a slot of it for writing.
+    pub fn try_mark_uncounted(&self) {
         if self.is_uncounted() {
             return;
         }
         // SAFETY: live non-empty mutable `ArrBox`, single-threaded.
         unsafe {
             let t = &mut (*self.0.as_ptr()).table;
-            if t.count == 0
-                || t.used != t.count
-                || t.flags & STATIC_KEYS == 0
-                || t.flags & (ITER_MASK | INDEX_RESET | IMMUTABLE_LEAF) != 0
+            if t.flags & UNCOUNTED_VALS == 0
+                && (0..t.used).all(|i| !(*t.value_at(i)).is_refcounted())
             {
-                return;
+                t.flags |= UNCOUNTED_VALS;
             }
-            if t.flags & PACKED != 0 {
-                let slots = t.slots();
-                for i in 0..t.used {
-                    if (*slots.add(i as usize)).is_refcounted() {
-                        return;
-                    }
-                }
-            } else {
-                for i in 0..t.used {
-                    if (*t.bucket(i)).val.is_refcounted() {
-                        return;
-                    }
-                }
-            }
-            t.flags |= IMMUTABLE_LEAF;
         }
     }
 
     /// Recursively converts a constant/literal array (including nested arrays
     /// and counted strings) into a permanently allocated, uncounted
-    /// `IS_ARRAY_IMMUTABLE` handle (`IMMUTABLE_TAG` + `IMMUTABLE_LEAF` +
+    /// `IS_ARRAY_IMMUTABLE` handle (`IMMUTABLE_TAG` + `UNCOUNTED_VALS` +
     /// `STATIC_KEYS`). Returns `None` if any descendant holds a non-constant
     /// value (`Object`, `Resource`, `Reference`) or exceeds recursion depth.
     ///
@@ -9483,32 +9613,32 @@ impl ZArray {
                 return None;
             }
         }
-        let mut out = if src.is_packed() && src.used == src.count {
+        // A list stays one, holes included (`[3 => 1, 5 => 2]`): the positions
+        // of the holes and the layout show in `array_rand()` and
+        // `debug_zval_dump()`.
+        let mut out = if src.is_packed() {
             let mut t = HashTable::new();
-            t.packed_resize(size_for(src.count as usize));
-            for (_, v) in src.iter() {
-                let pv = Self::persist_value(v, depth + 1)?;
-                let _ = t.push(pv);
-            }
+            t.packed_resize(size_for(src.used as usize));
             t
         } else {
-            let mut t = HashTable::with_capacity_mixed(src.count as usize);
-            for (k, v) in src.iter() {
-                let pv = Self::persist_value(v, depth + 1)?;
-                match k.kind() {
-                    KeyRef::Int(i) => {
-                        t.insert_int(*i, pv);
-                    }
-                    KeyRef::Str(s) => {
-                        t.insert_str_raw(Self::persist_str(s), pv);
-                    }
+            HashTable::with_capacity_mixed(src.count as usize)
+        };
+        for (k, v) in src.iter() {
+            let pv = Self::persist_value(v, depth + 1)?;
+            match k.kind() {
+                KeyRef::Int(i) => {
+                    out.insert_int(*i, pv);
+                }
+                KeyRef::Str(s) => {
+                    out.insert_str_raw(Self::persist_str(s), pv);
                 }
             }
-            t
-        };
-        debug_assert_eq!(out.used, out.count);
+        }
+        out.next_free = src.next_free;
+        debug_assert_eq!(out.is_packed(), src.is_packed());
+        debug_assert_eq!(out.count, src.count);
         debug_assert!(out.flags & STATIC_KEYS != 0);
-        out.flags |= IMMUTABLE_LEAF;
+        out.flags |= UNCOUNTED_VALS;
         let b = Box::new(ArrBox {
             count: Cell::new(2),
             gc: Cell::new(0),
@@ -9565,9 +9695,8 @@ impl ZArray {
     }
 
     /// Zero-call fast path for unique mutable access: if this handle is the
-    /// sole mutable owner (`!empty && !immutable && refcount == 1`), clears
-    /// `IMMUTABLE_LEAF` (since the caller may write a refcounted element) and
-    /// returns `&mut HashTable` without any separation call.
+    /// sole mutable owner (`!empty && !immutable && refcount == 1`), returns
+    /// `&mut HashTable` without any separation call.
     #[inline(always)]
     pub fn table_mut_if_unique(&mut self) -> Option<&mut HashTable> {
         if self.is_empty_handle() || self.is_immutable() {
@@ -9579,7 +9708,6 @@ impl ZArray {
             if (*b).count.get() != 1 {
                 return None;
             }
-            (*b).table.flags &= !IMMUTABLE_LEAF;
             Some(&mut (*b).table)
         }
     }
@@ -9688,7 +9816,7 @@ impl ZArray {
     }
 
     /// Reverses a uniquely held, unrooted, hole-free packed array in place
-    /// while preserving `IMMUTABLE_LEAF`.
+    /// while preserving `UNCOUNTED_VALS`.
     #[inline]
     pub fn reverse_packed_in_place(&mut self) {
         debug_assert!(self.is_unique_unrooted());
@@ -9697,7 +9825,7 @@ impl ZArray {
     }
 
     /// Slices a uniquely held, unrooted, hole-free packed array in place
-    /// while preserving `IMMUTABLE_LEAF`.
+    /// while preserving `UNCOUNTED_VALS`.
     #[inline]
     pub fn slice_packed_in_place(&mut self, skip: usize, take: usize) {
         debug_assert!(self.is_unique_unrooted());
@@ -9706,7 +9834,7 @@ impl ZArray {
     }
 
     /// Right-pads a uniquely held, unrooted, hole-free packed array in place
-    /// while preserving `IMMUTABLE_LEAF` when `value` is uncounted.
+    /// while preserving `UNCOUNTED_VALS` when `value` is uncounted.
     #[inline]
     pub fn pad_packed_right_in_place(&mut self, size: usize, value: &Value) {
         debug_assert!(self.is_unique_unrooted());
@@ -9802,7 +9930,7 @@ impl ZArray {
     /// Whether a refcounted (non-empty) `ZArray` whose `ArrBox` pointer is
     /// `block` needs no GC root buffering when decremented while shared
     /// (already buffered, or empty: the shared `zend_empty_array` is
-    /// immutable in php-src). An `IMMUTABLE_LEAF` table is buffered like
+    /// immutable in php-src). An `UNCOUNTED_VALS` table is buffered like
     /// any other: it is our flag, and php-src's literal arrays are
     /// refcounted and collectable unless opcache made them immutable.
     ///
@@ -9928,7 +10056,7 @@ impl ZArray {
                 return;
             }
             t.clear_hash_heads();
-            t.flags = (t.flags & !IMMUTABLE_LEAF) | INDEX_RESET;
+            t.flags |= INDEX_RESET;
         }
     }
 
@@ -9969,9 +10097,7 @@ impl ZArray {
         }
         // SAFETY: a counted handle's block is live; the caller's rule
         // makes this the only borrow of its table.
-        let t = unsafe { &mut (*self.0.as_ptr()).table };
-        t.flags &= !IMMUTABLE_LEAF;
-        Some(t)
+        Some(unsafe { &mut (*self.0.as_ptr()).table })
     }
 
     /// The table a walk by reference with iterator `id` writes
@@ -9988,7 +10114,6 @@ impl ZArray {
             // makes this the only borrow of its table.
             let t = unsafe { &mut (*self.0.as_ptr()).table };
             if t.iterator_knows(id) {
-                t.flags &= !IMMUTABLE_LEAF;
                 return t;
             }
         }
@@ -10003,9 +10128,7 @@ impl ZArray {
         // SAFETY: a block whose count is 1 is this handle's alone.
         unsafe {
             if !self.is_uncounted() && (*self.0.as_ptr()).count.get() == 1 {
-                let t = &mut (*self.0.as_ptr()).table;
-                t.flags &= !IMMUTABLE_LEAF;
-                Some(t)
+                Some(&mut (*self.0.as_ptr()).table)
             } else {
                 None
             }
@@ -10080,7 +10203,6 @@ impl ZArray {
         // SAFETY: the block lives while this handle does. The table is
         // written while other handles to it may exist: that is the point.
         let mut table = unsafe { &mut (*self.0.as_ptr()).table };
-        table.flags &= !IMMUTABLE_LEAF;
         for step in down {
             let slot = match step {
                 Some(k) => table.get_mut(k)?,
@@ -11063,6 +11185,70 @@ unsafe fn release_slot_last_other<H: ElementRelease>(slot: *mut u8, rc: *mut u32
     }
 }
 
+/// Releases the key a bucket holds (`key` word of it), if it is counted.
+///
+/// # Safety
+/// `at` is an initialised bucket whose key is not used again.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a few instructions of the release loops
+#[allow(clippy::cast_ptr_alignment)] // a bucket is 8-aligned
+unsafe fn release_key(at: *mut u8) {
+    // SAFETY: the caller's; a counted string block starts with its count.
+    unsafe {
+        let kw = *b_key(at.cast());
+        if kw != 0 && (kw & 3) == 0 {
+            let rc = kw as *mut u32;
+            let c = (*rc).wrapping_sub(1);
+            *rc = c;
+            if unexpected(c == 0) {
+                crate::string::free_block(rc.cast());
+            }
+        }
+    }
+}
+
+/// Releases the keys of the `n` buckets at `data`, whose values are all
+/// uncounted ([`UNCOUNTED_VALS`]).
+///
+/// # Safety
+/// `data` holds `n` initialised buckets, not used again.
+#[inline(never)]
+unsafe fn release_keys(data: *mut u8, n: usize) {
+    for i in 0..n {
+        // SAFETY: the caller's.
+        unsafe { release_key(data.add(i * 32)) };
+    }
+}
+
+/// The destroy loop of `zend_array_destroy` over the `n` elements at `data`,
+/// `STEP` bytes each: slots of a list (16) or buckets of a hash (32), of
+/// which `KEYS` have keys to release, each after its value, as in C.
+///
+/// # Safety
+/// `data` holds `n` initialised elements of that kind, not used again.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the three loops of `free_array_with`
+unsafe fn release_elements<H: ElementRelease, const STEP: usize, const KEYS: bool>(
+    data: *mut u8,
+    n: usize,
+) {
+    // SAFETY: the caller's.
+    unsafe {
+        let mut at = data;
+        let end = data.add(n * STEP);
+        while at != end {
+            if *at.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
+                ask_ahead(at, end, STEP);
+                release_slot::<H>(at);
+            }
+            if KEYS {
+                release_key(at);
+            }
+            at = at.add(STEP);
+        }
+    }
+}
+
 /// Asks for the block of the element three after the one at `at`, which
 /// [`free_array_with`] is about to release: it reads each block's count,
 /// and most blocks left the caches since they were written. Only a counted
@@ -11086,9 +11272,13 @@ unsafe fn ask_ahead(at: *mut u8, end: *mut u8, step: usize) {
 /// `zend_array_destroy` of the block `p`, whose last handle is gone: out
 /// of the root buffer only if it is in it (`GC_REMOVE_FROM_BUFFER`; no
 /// root bookkeeping otherwise), the elements released in place by
-/// [`release_slot`] with the hook `H` inlined, in one loop for elements
-/// without keys to release and one for those with, the data block freed
-/// after either, then the `ArrBox` (`FREE_HASHTABLE`). Both release paths
+/// [`release_slot`] with the hook `H` inlined ([`release_elements`], a loop
+/// each for a list, a hash whose keys need no release and any other), the
+/// data block freed, then the `ArrBox` (`FREE_HASHTABLE`). A table of
+/// uncounted values ([`UNCOUNTED_VALS`]) has no elements to release: nothing
+/// that C does for one can be seen, as `i_zval_ptr_dtor` does nothing for an
+/// uncounted value (no destructor runs, no root is noted), and its keys go in
+/// [`release_keys`]. Both release paths
 /// come here: `Drop` ([`free_array`]) with [`EngineRelease`], and
 /// [`ZArray::release_last_with`] with the hook it is given.
 #[inline(never)]
@@ -11115,57 +11305,39 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
         }
         let t = &(*b).table;
         #[cfg(debug_assertions)]
-        t.assert_chains();
+        {
+            t.assert_chains();
+            t.assert_uncounted();
+        }
         let cap = t.cap;
         // `HASH_FLAG_UNINITIALIZED`: no data block, so nothing stored.
         if cap != 0 {
             let data = t.data.as_ptr();
-            // `HT_GET_DATA_ADDR` and `HT_SIZE`, and an element's size: with
-            // them known before the elements go, one loop and one `efree`
-            // serve lists and hashes.
-            let (block, layout, step) = if t.flags & PACKED != 0 {
-                (data.sub(8), packed_layout(cap), 16)
+            // `HT_GET_DATA_ADDR` and `HT_SIZE`: with them known before the
+            // elements go, one `efree` serves lists and hashes.
+            let (block, layout) = if t.flags & PACKED != 0 {
+                (data.sub(8), packed_layout(cap))
             } else if unexpected(t.flags & KEYED != 0) {
                 let real_cap = t.keyed_real_cap();
-                (
-                    data.sub(8 + real_cap as usize * 4),
-                    keyed_layout(real_cap),
-                    32,
-                )
+                (data.sub(8 + real_cap as usize * 4), keyed_layout(real_cap))
             } else {
                 let real_cap = t.mask.wrapping_neg();
-                (data.sub(real_cap as usize * 4), hash_layout(real_cap), 32)
+                (data.sub(real_cap as usize * 4), hash_layout(real_cap))
             };
-            if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
-                let mut at = data;
-                let end = data.add(t.used as usize * step);
-                if t.flags & (PACKED | STATIC_KEYS) != 0 {
-                    // `arPacked` (zvals only), or
-                    // `HT_HAS_STATIC_KEYS_ONLY`: no key is released.
-                    while at != end {
-                        if *at.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
-                            ask_ahead(at, end, step);
-                            release_slot::<H>(at);
-                        }
-                        at = at.add(step);
+            if t.count != 0 {
+                let used = t.used as usize;
+                if t.flags & UNCOUNTED_VALS != 0 {
+                    // No value to look at. `HT_HAS_STATIC_KEYS_ONLY` of a
+                    // hash: no key either.
+                    if t.flags & (PACKED | STATIC_KEYS) == 0 {
+                        release_keys(data, used);
                     }
+                } else if t.flags & PACKED != 0 {
+                    release_elements::<H, 16, false>(data, used);
+                } else if t.flags & STATIC_KEYS != 0 {
+                    release_elements::<H, 32, false>(data, used);
                 } else {
-                    while at != end {
-                        if *at.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
-                            ask_ahead(at, end, step);
-                            release_slot::<H>(at);
-                        }
-                        let kw = *b_key(at.cast());
-                        if kw != 0 && (kw & 3) == 0 {
-                            let rc = kw as *mut u32;
-                            let c = (*rc).wrapping_sub(1);
-                            *rc = c;
-                            if unexpected(c == 0) {
-                                crate::string::free_block(rc.cast());
-                            }
-                        }
-                        at = at.add(32);
-                    }
+                    release_elements::<H, 32, true>(data, used);
                 }
             }
             alloc::dealloc(block, layout);
@@ -11276,7 +11448,10 @@ impl DeepRelease {
             return;
         }
         #[cfg(debug_assertions)]
-        t.assert_chains();
+        {
+            t.assert_chains();
+            t.assert_uncounted();
+        }
         if unexpected(t.flags & ITER_MASK != 0) {
             iterators_remove(t.ident());
         }
@@ -11285,9 +11460,9 @@ impl DeepRelease {
             // buckets `0..t.used` are initialized; every counted handle is
             // moved into `self` once and `t.used` is reset to 0 right after.
             unsafe {
-                if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
+                let keys = t.flags & STATIC_KEYS == 0;
+                if t.count != 0 && (keys || t.flags & UNCOUNTED_VALS == 0) {
                     let data = t.data.as_ptr();
-                    let keys = t.flags & STATIC_KEYS == 0;
                     for i in 0..t.used as usize {
                         let at = data.add(i * 32);
                         if *at.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
@@ -11456,7 +11631,10 @@ impl DeepRelease {
     #[allow(clippy::cast_ptr_alignment, clippy::verbose_bit_mask)] // counted blocks and values are 8-aligned
     unsafe fn elements(&mut self, t: &HashTable) {
         #[cfg(debug_assertions)]
-        t.assert_chains();
+        {
+            t.assert_chains();
+            t.assert_uncounted();
+        }
         if unexpected(t.flags & ITER_MASK != 0) {
             iterators_remove(t.ident());
         }
@@ -11482,8 +11660,8 @@ impl DeepRelease {
                 let real_cap = t.mask.wrapping_neg();
                 (data.sub(real_cap as usize * 4), hash_layout(real_cap), 32)
             };
-            if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
-                let keys = t.flags & (PACKED | STATIC_KEYS) == 0;
+            let keys = t.flags & (PACKED | STATIC_KEYS) == 0;
+            if t.count != 0 && (keys || t.flags & UNCOUNTED_VALS == 0) {
                 for i in 0..t.used as usize {
                     let at = data.add(i * step);
                     if *at.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
@@ -12673,7 +12851,7 @@ mod tests {
         assert_eq!(t.get_int(42).and_then(Value::as_int), Some(99));
     }
 
-    /// A literal (`IMMUTABLE_LEAF`) whose keys collide is [`KEYED`] as well,
+    /// A literal (`UNCOUNTED_VALS`) whose keys collide is [`KEYED`] as well,
     /// and so is the copy a write to it makes.
     #[test]
     fn a_literal_of_colliding_keys_is_copied_whole() {
@@ -12687,13 +12865,15 @@ mod tests {
             assert!(t.flags & KEYED != 0);
             let built = ZArray::from_table(t);
             let literal = built.to_immutable_persistent().expect("a constant");
-            assert!(literal.table().flags & IMMUTABLE_LEAF != 0);
-            // (Marks the one with integer keys; strings built here are counted.)
-            built.try_mark_immutable_leaf();
+            assert!(literal.table().flags & UNCOUNTED_VALS != 0);
+            // (Integers are uncounted; the string keys built here are counted.)
             for leaf in [&built, &literal] {
                 let mut copy = leaf.table().clone();
                 assert_eq!(&copy, leaf.table());
-                assert_eq!(copy.flags & (KEYED | IMMUTABLE_LEAF), KEYED);
+                assert_eq!(
+                    copy.flags & (KEYED | UNCOUNTED_VALS),
+                    KEYED | UNCOUNTED_VALS
+                );
                 let third = copy.key_at(2).expect("the third key");
                 assert_eq!(copy.remove(&third).and_then(|v| v.as_int()), Some(2));
                 copy.insert(ArrayKey::Int(1), Value::Int(1000));
@@ -13450,7 +13630,7 @@ mod tests {
         // SAFETY: `a` is live and defined.
         assert_eq!(unsafe { (*got).as_int() }, Some(11));
         // An indirect's target is what `find_ind` unwraps to.
-        assert_eq!(t.find_ind(&ZStr::from("b")), Some(b));
+        assert_eq!(t.find_ind(&ZStr::from("b")), Some(b.cast_const()));
         assert!(t.find_ind(&ZStr::from("c")).is_none());
         // SAFETY: the boxes are freed; the table's entries were indirects,
         // which the table never releases.
@@ -13478,7 +13658,7 @@ mod tests {
         let w = t.update_ind(ZStr::from("p"), Value::Int(9)).expect("p");
         // SAFETY: the slot `update_ind` just wrote, in the live table.
         assert_eq!(unsafe { (*w).as_int() }, Some(9));
-        assert_eq!(t.find_ind(&ZStr::from("p")), Some(w));
+        assert_eq!(t.find_ind(&ZStr::from("p")), Some(w.cast_const()));
         // An absent key is appended with the plain value, not an indirect.
         assert!(t.update_ind(ZStr::from("q"), Value::Int(3)).is_none());
         assert!(!t
@@ -13533,7 +13713,7 @@ mod tests {
         for i in 0..40 {
             let key = ZStr::from(format!("k{i}"));
             let w = t.find_ind(&key).expect("entry");
-            assert_eq!(w, targets[i as usize]);
+            assert_eq!(w, targets[i as usize].cast_const());
             // SAFETY: the slot is live.
             assert_eq!(unsafe { (*w).as_int() }, Some(i as i64));
         }
@@ -13688,7 +13868,7 @@ mod tests {
         let imm = outer.to_immutable_persistent().expect("should persist");
         assert!(imm.is_immutable());
         assert!(imm.is_uncounted());
-        assert!(imm.is_immutable_leaf());
+        assert!(imm.holds_only_uncounted());
         assert_ne!(imm.table().flags & STATIC_KEYS, 0);
 
         // Value wrapping an immutable array must be non-refcounted & non-collectable.
@@ -13701,7 +13881,7 @@ mod tests {
         assert!(!nested_v.is_refcounted());
         let nested_a = nested_v.as_array().expect("nested array");
         assert!(nested_a.is_immutable());
-        assert!(nested_a.is_immutable_leaf());
+        assert!(nested_a.holds_only_uncounted());
         let inner_s = nested_a.get_str(b"k_inner").expect("k_inner");
         assert!(!inner_s.is_refcounted());
         assert_eq!(inner_s.as_str().unwrap().as_bytes(), b"v_inner");
@@ -13859,11 +14039,11 @@ mod tests {
         assert_eq!(side_index_cached_flags(&short_imm), None);
         assert_eq!(PERSISTENT_CALLS.load(Ordering::Relaxed), 0);
 
-        // Mutable `IMMUTABLE_LEAF` array (`len == 12`) never enters the side-index.
+        // Mutable `UNCOUNTED_VALS` array (`len == 12`) never enters the side-index.
         let mutable = ZArray::from_values((0..12).map(|i| Value::Int(i * 10)));
-        mutable.try_mark_immutable_leaf();
+        mutable.try_mark_uncounted();
         assert!(!mutable.is_immutable());
-        assert!(mutable.is_immutable_leaf());
+        assert!(mutable.holds_only_uncounted());
         for _ in 0..4 {
             assert_eq!(mutable.contains_int_strict(70), Some(true));
         }
@@ -14260,9 +14440,9 @@ mod tests {
             let ints = ZArray::from_values(
                 (0..len).map(|i| Value::Int(i64::try_from(i).unwrap() * 3 + 1)),
             );
-            ints.try_mark_immutable_leaf();
+            ints.try_mark_uncounted();
             if len > 0 {
-                assert!(ints.is_immutable_leaf());
+                assert!(ints.holds_only_uncounted());
             }
             for i in [0, len / 2, len.saturating_sub(1)] {
                 if i < len {
@@ -14283,7 +14463,7 @@ mod tests {
             assert_eq!(ints.contains_int_strict(-999), Some(false), "len={len}");
             assert_eq!(ints.find_int_strict(-999), Some(None), "len={len}");
 
-            // Packed `IMMUTABLE_LEAF` inline `<= 7`-byte strings: alternate
+            // Packed `UNCOUNTED_VALS` inline `<= 7`-byte strings: alternate
             // non-interned and interned elements to verify `IN_INTERNED` bit 5 masking.
             let strs = ZArray::from_values((0..len).map(|i| {
                 let text = format!("k{i}");
@@ -14294,7 +14474,7 @@ mod tests {
                 };
                 Value::Str(s)
             }));
-            strs.try_mark_immutable_leaf();
+            strs.try_mark_uncounted();
             for i in [0, len / 2, len.saturating_sub(1)] {
                 if i < len {
                     let idx = i64::try_from(i).unwrap();
@@ -14339,9 +14519,8 @@ mod tests {
             (*t.slots().add(3)).set_u2(0xCAFE_BABE);
             (*t.slots().add(3)).set_extra(0x5678);
         }
-        t.mark_immutable_leaf();
         let packed = ZArray::from_table(t);
-        assert!(packed.is_immutable_leaf());
+        assert!(packed.holds_only_uncounted());
         assert_eq!(packed.find_int_strict(77), Some(Some(Value::Int(3))));
         assert_eq!(packed.contains_int_strict(0), Some(false));
         assert_eq!(
@@ -14361,9 +14540,9 @@ mod tests {
             Some(Some(Value::Int(7)))
         );
 
-        // Packed `IMMUTABLE_LEAF` with `Value::UNDEF` hole at slot 0 (`[1 => 77]`).
+        // Packed `UNCOUNTED_VALS` with `Value::UNDEF` hole at slot 0 (`[1 => 77]`).
         let holey = HashTable::single_int_one(Value::Int(77));
-        assert!(holey.is_immutable_leaf());
+        assert!(holey.holds_only_uncounted());
         assert_eq!(holey.contains_int_strict(0), Some(false));
         assert_eq!(holey.find_int_strict(77), Some(Some(Value::Int(1))));
 
@@ -14372,7 +14551,7 @@ mod tests {
             Value::Reference(crate::PhpRef::new(Value::Int(55))),
             Value::Reference(crate::PhpRef::new(Value::Str(ZStr::from("via_ref")))),
         ]);
-        assert!(!with_ref.is_immutable_leaf());
+        assert!(!with_ref.holds_only_uncounted());
         assert_eq!(with_ref.contains_int_strict(55), Some(true));
         assert_eq!(with_ref.find_int_strict(55), Some(Some(Value::Int(0))));
         assert_eq!(
@@ -14384,7 +14563,7 @@ mod tests {
             Some(Some(Value::Int(1)))
         );
 
-        // Mixed (`STRIDE == 32`) `IMMUTABLE_LEAF` table.
+        // Mixed (`STRIDE == 32`) `UNCOUNTED_VALS` table.
         let mut mixed = ZArray::new();
         {
             let mt = mixed.make_mut();
@@ -14392,8 +14571,8 @@ mod tests {
             mt.insert(ZStr::intern_permanent(b"b"), Value::Str(ZStr::from("hi")));
             mt.insert(ZStr::intern_permanent(b"c"), Value::Int(22));
         }
-        mixed.try_mark_immutable_leaf();
-        assert!(mixed.is_immutable_leaf());
+        mixed.try_mark_uncounted();
+        assert!(mixed.holds_only_uncounted());
         assert_eq!(
             mixed.find_int_strict(22),
             Some(Some(Value::Str(ZStr::from("c"))))
@@ -14690,5 +14869,242 @@ mod tests {
         assert!(t.push(Value::from("b")).is_ok() && t.push(Value::Int(1)).is_ok());
         assert!(!t.sort_strs(false, false) && !t.sort_strs_assoc(false, false));
         assert_eq!(show(&t), "0='b' 1=1");
+    }
+
+    /// Three integers, known to be uncounted.
+    fn known_uncounted() -> HashTable {
+        let mut t = HashTable::new();
+        for i in 0..3 {
+            t.push(Value::Int(i)).unwrap();
+        }
+        assert!(t.holds_only_uncounted());
+        t
+    }
+
+    /// `UNCOUNTED_VALS` goes with the first counted value, whichever way it
+    /// comes, and with every slot lent for writing; the copy and the release
+    /// that follow count it right.
+    #[test]
+    fn every_writer_gives_up_the_uncounted_mark() {
+        type Writer = fn(&mut HashTable, Value);
+        let writers: [(&str, Writer); 13] = [
+            ("push", |t, v| t.push(v).unwrap()),
+            ("insert int", |t, v| {
+                t.insert(1, v);
+            }),
+            ("insert far int", |t, v| {
+                t.insert(1000, v);
+            }),
+            ("insert string", |t, v| {
+                t.insert(ArrayKey::from("k"), v);
+            }),
+            ("get_mut", |t, v| {
+                t.get_mut(&ArrayKey::Int(1)).unwrap().set(v);
+            }),
+            ("get_int_mut", |t, v| t.get_int_mut(1).unwrap().set(v)),
+            ("get_int_mut_fast", |t, v| {
+                t.get_int_mut_fast(1).unwrap().set(v);
+            }),
+            ("lookup", |t, v| t.lookup(ArrayKey::from("k")).set(v)),
+            ("index_lookup_ex", |t, v| t.index_lookup_ex(7).0.set(v)),
+            ("iter_mut", |t, v| {
+                t.iter_mut().next().unwrap().1.set(v);
+            }),
+            ("values_mut", |t, v| t.values_mut().last().unwrap().set(v)),
+            ("unshift", |t, v| t.unshift(vec![v])),
+            ("merge", |t, v| {
+                let mut other = HashTable::new();
+                other.insert(ArrayKey::from("k"), v);
+                t.merge(&other, true);
+            }),
+        ];
+        for (name, write) in writers {
+            let s = counted("written");
+            let mut t = known_uncounted();
+            write(&mut t, Value::Str(s.clone()));
+            assert!(!t.holds_only_uncounted(), "{name}");
+            assert_eq!(s.refcount(), 2, "{name}");
+            let a = ZArray::from_table(t);
+            let b = separated(&a);
+            assert_eq!(s.refcount(), 3, "{name}: copied");
+            drop(b);
+            drop(a);
+            assert_eq!(s.refcount(), 1, "{name}: released");
+        }
+    }
+
+    /// What stores no counted value leaves the mark, also in a copy.
+    #[test]
+    fn uncounted_writes_keep_the_uncounted_mark() {
+        let mut t = known_uncounted();
+        t.push(Value::from("short")).unwrap();
+        t.insert(1, Value::Null);
+        t.remove(&ArrayKey::Int(0));
+        t.insert(ArrayKey::from("k"), Value::Float(1.5));
+        assert!(t.holds_only_uncounted());
+        let a = ZArray::from_table(t);
+        let b = separated(&a);
+        assert!(b.holds_only_uncounted());
+        // (A counted value replaced by an uncounted one does not bring it
+        // back: nobody looked at the others.)
+        let mut t = known_uncounted();
+        t.insert(1, Value::Str(counted("x")));
+        t.insert(1, Value::Int(1));
+        assert!(!t.holds_only_uncounted());
+    }
+
+    /// Uncounted values say nothing about the keys.
+    #[test]
+    fn counted_keys_of_uncounted_values_are_copied_and_released() {
+        let k = counted("key");
+        let mut t = HashTable::new();
+        t.insert(k.clone(), Value::Int(1));
+        assert!(t.holds_only_uncounted());
+        let a = ZArray::from_table(t);
+        assert_eq!(k.refcount(), 2);
+        let b = separated(&a);
+        assert_eq!(k.refcount(), 3);
+        drop(b);
+        assert_eq!(k.refcount(), 2);
+        drop(a);
+        assert_eq!(k.refcount(), 1);
+    }
+
+    /// `zend_array_dup`: an internal pointer past the end goes to the start,
+    /// any other stays.
+    #[test]
+    fn a_copy_sets_back_an_internal_pointer_past_the_end() {
+        let hash = || {
+            let mut t = HashTable::new();
+            for k in ["a", "b", "c"] {
+                t.insert(ArrayKey::from(k), Value::Int(1));
+            }
+            t
+        };
+        for mut t in [known_uncounted(), hash()] {
+            t.set_internal_pointer(2);
+            let a = ZArray::from_table(t);
+            assert_eq!(separated(&a).internal_pointer(), 2);
+            let mut t = (*a).clone();
+            t.set_internal_pointer(3);
+            let a = ZArray::from_table(t);
+            assert_eq!(separated(&a).internal_pointer(), 0);
+            assert_eq!(a.internal_pointer(), 3);
+        }
+    }
+
+    #[test]
+    fn foreach_steps_name_elements_holes_and_the_end() {
+        /// One step: the value and the key's two words.
+        fn step(t: &HashTable, pos: u32) -> Option<(Value, (u64, u32))> {
+            match t.fe_next::<true>(pos) {
+                // SAFETY: a live element of `t`, which nobody writes to.
+                FeStep::Element(v, key) => Some((unsafe { (*v).clone() }, key)),
+                FeStep::Hole | FeStep::End => None,
+            }
+        }
+        let long = u32::from(ty::LONG);
+        let mut t = known_uncounted();
+        t.remove(&ArrayKey::Int(1));
+        assert_eq!(step(&t, 0), Some((Value::Int(0), (0, long))));
+        assert!(matches!(t.fe_next::<true>(1), FeStep::Hole));
+        assert_eq!(step(&t, 2), Some((Value::Int(2), (2, long))));
+        assert!(matches!(t.fe_next::<true>(3), FeStep::End));
+        assert!(matches!(HashTable::new().fe_next::<false>(0), FeStep::End));
+
+        let key = counted("key");
+        let mut t = HashTable::new();
+        t.insert(ArrayKey::from("gone"), Value::Null);
+        t.insert(key.clone(), Value::Int(1));
+        t.insert(-5, Value::Int(2));
+        t.insert(ArrayKey::from("k"), Value::Int(3));
+        t.remove(&ArrayKey::from("gone"));
+        assert!(matches!(t.fe_next::<true>(0), FeStep::Hole));
+        let counted_string =
+            u32::from(ty::STRING) | (u32::from(crate::value::IS_TYPE_REFCOUNTED) << 8);
+        assert_eq!(step(&t, 1).unwrap().1 .1, counted_string);
+        assert_eq!(
+            step(&t, 2),
+            Some((Value::Int(2), ((-5_i64).cast_unsigned(), long)))
+        );
+        // A key kept in its handle has no count.
+        assert_eq!(step(&t, 3).unwrap().1 .1, u32::from(ty::STRING));
+        assert!(matches!(t.fe_next::<false>(1), FeStep::Element(_, (0, 0))));
+        // (The key is lent: its count is as it was.)
+        assert_eq!(key.refcount(), 2);
+    }
+
+    /// `zend_array_sort_ex` of one element: `sort()` leaves a list, `asort()`
+    /// a hash.
+    #[test]
+    fn a_sort_of_one_element() {
+        let mut t = HashTable::new();
+        t.push(Value::Int(1)).unwrap();
+        let mut kept = t.clone();
+        assert!(t.sort_at_most_one(true) && t.is_packed());
+        assert!(kept.sort_at_most_one(false) && !kept.is_packed());
+        assert_eq!(show(&kept), "0=1");
+        // An element to renumber is left to the whole sort.
+        let mut t = HashTable::new();
+        t.insert(3, Value::Int(1));
+        assert!(!t.sort_at_most_one(true));
+        t.sort_by(|_, _, _, _| 0, true);
+        assert!(t.is_packed());
+        assert_eq!((show(&t).as_str(), t.next_index()), ("0=1", 1));
+    }
+
+    /// `sort()` of a hash leaves a list, also when the keys are 0, 1, 2 ...
+    /// already (`array_rand()` and `debug_zval_dump()` tell).
+    #[test]
+    fn a_renumbering_sort_leaves_a_list() {
+        let mut t = HashTable::with_capacity_mixed(4);
+        for (k, v) in [(0, 3), (1, 1), (2, 2)] {
+            t.insert(k, Value::Int(v));
+        }
+        assert!(!t.is_packed());
+        t.sort_by(|_, a, _, b| a.as_int().cmp(&b.as_int()) as i32, true);
+        assert!(t.is_packed());
+        assert_eq!(show(&t), "0=1 1=2 2=3");
+    }
+
+    /// `zend_persist_zval` keeps the form of the array: a list its holes and
+    /// both its next index.
+    #[test]
+    fn immutable_persistent_keeps_the_layout() {
+        let mut t = HashTable::new();
+        for i in 0..5 {
+            t.push(Value::Int(i)).unwrap();
+        }
+        t.remove(&ArrayKey::Int(1));
+        t.remove(&ArrayKey::Int(4));
+        let imm = ZArray::from_table(t).to_immutable_persistent().unwrap();
+        assert!(imm.is_packed() && !imm.is_without_holes());
+        assert_eq!((show(&imm).as_str(), imm.next_index()), ("0=0 2=2 3=3", 5));
+    }
+
+    /// An array C makes with `zend_new_array_singleton()` starts at size 1:
+    /// a first key other than 0 makes it a hash.
+    #[test]
+    fn singleton_arrays_are_lists_only_from_zero() {
+        for (keys, list) in [
+            (&[0][..], true),
+            (&[0, 1, 2, 3], true),
+            (&[1], false),
+            (&[3], false),
+            (&[0, 5], false),
+            (&[0, 1, 3], true),
+        ] {
+            let mut one_by_one = HashTable::new();
+            let mut at_once = HashTable::new();
+            for &k in keys {
+                one_by_one.singleton_key(k);
+                one_by_one.insert(k, Value::Null);
+                at_once.insert(k, Value::Null);
+            }
+            at_once.settle_singleton();
+            assert_eq!(one_by_one.is_packed(), list, "{keys:?}");
+            assert_eq!(at_once.is_packed(), list, "{keys:?}");
+            assert_eq!(at_once, one_by_one);
+        }
     }
 }

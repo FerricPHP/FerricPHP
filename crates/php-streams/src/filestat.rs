@@ -118,9 +118,9 @@ fn getuid() -> i64 {
     i64::from(sys::uid())
 }
 
-/// [`php_stat`] of an absolute path of a plain file, for the functions that
-/// answer one number or a boolean, where neither a wrapper, `open_basedir`
-/// nor a warning comes in: nothing PHP code could see happens, so the caller
+/// [`php_stat`] of an absolute path of a plain file, for every function but
+/// `filetype()`, where neither a wrapper, `open_basedir` nor a warning comes
+/// in: nothing PHP code could see happens, so the caller
 /// needs no error operation around it. `None` for anything else (a file that
 /// is not there included, where that warns): [`php_stat`] answers.
 pub fn plain_stat(filename: &[u8], ty: FsType) -> Option<StatResult> {
@@ -138,25 +138,43 @@ pub fn plain_stat(filename: &[u8], ty: FsType) -> Option<StatResult> {
     if let Some(m) = access {
         return Some(StatResult::Bool(sys::access(filename, m).is_ok()));
     }
-    if !matches!(
-        ty,
-        FsType::Size | FsType::Mtime | FsType::IsFile | FsType::IsDir
-    ) {
+    if matches!(ty, FsType::Type | FsType::Lperms) {
         return None;
     }
-    let sb = if let Some(sb) = state::stat_cache_get(filename, false) {
-        sb
-    } else if let Ok(sb) = crate::stat::stat_path(filename) {
-        state::stat_cache_put(filename, false, sb);
+    let link = ty.is_link_op();
+    let sb = if let Some(sb) = state::stat_cache_get(filename, link) {
         sb
     } else {
-        return ty.is_exists_check().then_some(StatResult::Bool(false));
+        let r = if link {
+            crate::stat::lstat_path(filename)
+        } else {
+            crate::stat::stat_path(filename)
+        };
+        let Ok(sb) = r else {
+            return ty.is_exists_check().then_some(StatResult::Bool(false));
+        };
+        if link {
+            state::stat_cache_put(filename, true, sb);
+        }
+        if !link || !sb.is_link() {
+            state::stat_cache_put(filename, false, sb);
+        }
+        sb
     };
     Some(match ty {
         FsType::Size => StatResult::Int(sb.size),
         FsType::Mtime => StatResult::Int(sb.mtime),
         FsType::IsFile => StatResult::Bool(sb.is_file()),
-        _ => StatResult::Bool(sb.is_dir()),
+        FsType::IsDir => StatResult::Bool(sb.is_dir()),
+        FsType::IsLink => StatResult::Bool(sb.is_link()),
+        FsType::Perms => StatResult::Int(sb.mode),
+        FsType::Inode => StatResult::Int(sb.ino),
+        FsType::Owner => StatResult::Int(sb.uid),
+        FsType::Group => StatResult::Int(sb.gid),
+        FsType::Atime => StatResult::Int(sb.atime),
+        FsType::Ctime => StatResult::Int(sb.ctime),
+        FsType::Stat | FsType::Lstat => StatResult::Stat(sb),
+        _ => return None,
     })
 }
 
@@ -519,5 +537,59 @@ pub fn disk_space(directory: &[u8], total: bool) -> Option<f64> {
             diag::warning(sys::error_text(&e));
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    /// The stat family answers from one `stat()` or `lstat()`, and a missing
+    /// file only where that raises no warning.
+    #[test]
+    fn plain_stat_answers_for_files_and_links() {
+        let dir = std::env::temp_dir().join(format!("php_plain_stat_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temporary directory");
+        let file = dir.join("file");
+        let link = dir.join("link");
+        std::fs::write(&file, b"12345").expect("file");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&file, &link).expect("link");
+        let (file, link) = (file.as_os_str().as_bytes(), link.as_os_str().as_bytes());
+        for path in [file, link] {
+            assert!(matches!(
+                plain_stat(path, FsType::Size),
+                Some(StatResult::Int(5))
+            ));
+            let Some(StatResult::Stat(sb)) = plain_stat(path, FsType::Stat) else {
+                panic!("no stat");
+            };
+            assert!(sb.is_file() && sb.size == 5);
+            assert!(matches!(
+                plain_stat(path, FsType::Inode),
+                Some(StatResult::Int(i)) if i == sb.ino
+            ));
+        }
+        // `lstat()` and `is_link()` see the link itself, whatever the cache
+        // holds of its target.
+        for (path, is_link) in [(file, false), (link, true)] {
+            assert!(matches!(
+                plain_stat(path, FsType::IsLink),
+                Some(StatResult::Bool(b)) if b == is_link
+            ));
+            let Some(StatResult::Stat(sb)) = plain_stat(path, FsType::Lstat) else {
+                panic!("no lstat");
+            };
+            assert_eq!(sb.is_link(), is_link);
+        }
+        let missing = [file, b"-missing"].concat();
+        assert!(matches!(
+            plain_stat(&missing, FsType::IsLink),
+            Some(StatResult::Bool(false))
+        ));
+        assert!(plain_stat(&missing, FsType::Stat).is_none());
+        assert!(plain_stat(file, FsType::Type).is_none());
+        std::fs::remove_dir_all(&dir).expect("removed");
     }
 }

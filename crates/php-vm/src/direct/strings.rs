@@ -1193,7 +1193,6 @@ pub(crate) fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                 .saturating_add(hay.len()),
         ) {
             let mut out = php_runtime::HashTable::with_capacity_packed(8);
-            let mut all_leaf = true;
             if sb.len() == 1 {
                 let needle = sb[0];
                 let mut start = 0usize;
@@ -1211,21 +1210,15 @@ pub(crate) fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                         break;
                     };
                     let i = start + at;
-                    let piece = Value::Str(ZStr::init_fast(&hay[start..i]));
-                    all_leaf &= !piece.is_refcounted();
-                    let _ = out.push(piece);
+                    let _ = out.push(Value::Str(ZStr::init_fast(&hay[start..i])));
                     start = i + 1;
                     splits += 1;
                 }
                 if start == 0 {
                     // No separator found: share the original string handle (`ZVAL_STR_COPY`).
-                    let piece = Value::Str(s.clone());
-                    all_leaf &= !piece.is_refcounted();
-                    let _ = out.push(piece);
+                    let _ = out.push(Value::Str(s.clone()));
                 } else {
-                    let piece = Value::Str(ZStr::init_fast(&hay[start..]));
-                    all_leaf &= !piece.is_refcounted();
-                    let _ = out.push(piece);
+                    let _ = out.push(Value::Str(ZStr::init_fast(&hay[start..])));
                 }
             } else {
                 let mut start = 0usize;
@@ -1233,24 +1226,15 @@ pub(crate) fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                     let Some(at) = search::memnstr(&hay[start..], sb) else {
                         break;
                     };
-                    let piece = Value::Str(ZStr::init_fast(&hay[start..start + at]));
-                    all_leaf &= !piece.is_refcounted();
-                    let _ = out.push(piece);
+                    let _ = out.push(Value::Str(ZStr::init_fast(&hay[start..start + at])));
                     start += at + sb.len();
                     splits += 1;
                 }
                 if start == 0 {
-                    let piece = Value::Str(s.clone());
-                    all_leaf &= !piece.is_refcounted();
-                    let _ = out.push(piece);
+                    let _ = out.push(Value::Str(s.clone()));
                 } else {
-                    let piece = Value::Str(ZStr::init_fast(&hay[start..]));
-                    all_leaf &= !piece.is_refcounted();
-                    let _ = out.push(piece);
+                    let _ = out.push(Value::Str(ZStr::init_fast(&hay[start..])));
                 }
-            }
-            if all_leaf {
-                out.mark_immutable_leaf();
             }
             return Some(Value::Array(ZArray::from_table(out)));
         }

@@ -275,7 +275,7 @@ pub struct ZendCompile {
     this_ok: bool,
     /// Compiling a closure's body: its scope is not known at compile time
     /// (`zend_is_scope_known`), as the closure may be rebound.
-    in_closure: bool,
+    pub(crate) in_closure: bool,
     /// `CG(context).active_property_info_name`: the property whose hook
     /// (or default value, or attributes) is being compiled, for
     /// `__PROPERTY__`. A closure in a hook has none

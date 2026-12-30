@@ -1896,3 +1896,64 @@ fn replace_recursive_of_one_reference_in_both_arrays() {
     assert_eq!(err.message(), Some("Recursion detected"));
     drop(one_more);
 }
+
+/// Whether a result is a list (holes before its first key included) or a
+/// hash is decided by that key and the size C makes the array with, not by
+/// the source: `array_rand()` with a seed shows it.
+#[test]
+fn results_are_lists_or_hashes_as_in_c() {
+    let mut ctx = Ctx::new();
+    let small = arr_of(&ints(&[3, 5]));
+    let large = arr_of(&ints(&[12, 5]));
+    for (keys, packed) in [(&small, true), (&large, false)] {
+        let out = basic::array_flip(&mut ctx, keys).unwrap();
+        assert_eq!(out.is_packed(), packed);
+        assert_eq!(basic::array_flip_plain(keys).unwrap().is_packed(), packed);
+        let out = basic::array_combine(&mut ctx, keys, &small).unwrap();
+        assert_eq!(out.is_packed(), packed);
+        assert_eq!(int_vals(&out), [3, 5]);
+    }
+
+    let fill = |start, n| {
+        basic::array_fill(start, n, &Value::Int(1))
+            .unwrap()
+            .is_packed()
+    };
+    assert!(fill(0, 3) && fill(1, 3));
+    assert!(!fill(3, 3) && !fill(-1, 3));
+
+    let list = arr_of(&ints(&(0..20).collect::<Vec<_>>()));
+    let slice = basic::array_slice(&list, 2, Some(3), true);
+    assert!(slice.is_packed());
+    assert_eq!(keys(&slice), ["2", "3", "4"]);
+    let slice = basic::array_slice(&list, 12, Some(3), true);
+    assert!(!slice.is_packed());
+    assert_eq!(keys(&slice), ["12", "13", "14"]);
+
+    // `array_init()`: size 8, however large the first array.
+    let first = Value::Array(list);
+    for (from, packed) in [(2_i64, true), (12, false)] {
+        let gone = Value::Array(ZArray::from_pairs((0..from).map(|k| (k, Value::Null))));
+        let out = setops::array_diff_key(&mut ctx, &[first.clone(), gone.clone()]).unwrap();
+        assert_eq!(out.is_packed(), packed);
+        let plain = setops::key_set_plain(&[&first, &gone], false).unwrap();
+        assert_eq!(plain.is_packed(), packed);
+        assert_eq!(int_vals(&plain), (from..20).collect::<Vec<_>>());
+        assert_eq!(keys(&out), keys(&plain));
+    }
+}
+
+/// `array_diff()` of an array of one element gives that array, or the empty
+/// one.
+#[test]
+fn array_diff_of_one_element() {
+    let one = Value::Array(ZArray::from_pairs([(ArrayKey::Int(4), Value::Int(1))]));
+    let others = ints(&[2, 3]);
+    let out = setops::array_diff_plain(&[&one, &others]).unwrap();
+    assert!(ZArray::ptr_eq(&out, one.as_array().unwrap()));
+    let text = Value::Array(list([Value::from("x"), Value::from("1")]));
+    assert!(setops::array_diff_plain(&[&one, &text]).unwrap().is_empty());
+    // A member whose conversion could raise is left to the general call.
+    let nested = Value::Array(list([ints(&[1])]));
+    assert!(setops::array_diff_plain(&[&one, &nested]).is_none());
+}

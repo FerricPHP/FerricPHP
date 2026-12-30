@@ -58,12 +58,12 @@ fn move_pointer<C: ArrayContext + ?Sized>(
     {
         let mut slot = array.borrow_mut();
         if slot.as_array().is_some() {
-            if slot.as_array().is_some_and(|a| a.is_empty()) {
-                return Ok(Value::Bool(false));
-            }
             let Some(ht) = slot.as_array_mut() else {
                 unreachable!("an array")
             };
+            if ht.is_empty() {
+                return Ok(Value::Bool(false));
+            }
             op(ht);
             // `php_array_iter_return_current()`'s `ZVAL_COPY_DEREF`: a
             // plain element is copied once; a reference (it may be to this

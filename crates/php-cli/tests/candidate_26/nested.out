@@ -1,0 +1,198 @@
+["x","y"]: 1 1 true
+["x",0]: "zero" "zero" true
+["x",7]: "seven" "seven" true
+["x","7"]: "seven" "seven" true
+["x",""]: "blank" "blank" true
+["x","n"]: null "none" false
+["x","gone"]: [22: Undefined array key "gone"] null "none" false
+["x",3]: [22: Undefined array key 3] null "none" false
+["x",1]: [22: Undefined array key 1] null "none" false
+["x",-1]: [22: Undefined array key -1] null "none" false
+["x",null]: [22: Using null as an array offset is deprecated, use an empty string instead] "blank" [23: Using null as an array offset is deprecated, use an empty string instead] "blank" [24: Using null as an array offset is deprecated, use an empty string instead] true
+["x",true]: [22: Undefined array key 1] null "none" false
+["x",1]: [22: Undefined array key 1] null "none" false
+[5,"y"]: "deep" "deep" true
+[5,0]: [22: Undefined array key 0] null "none" false
+[5,7]: [22: Undefined array key 7] null "none" false
+[5,"7"]: [22: Undefined array key 7] null "none" false
+[5,""]: [22: Undefined array key ""] null "none" false
+[5,"n"]: [22: Undefined array key "n"] null "none" false
+[5,"gone"]: [22: Undefined array key "gone"] null "none" false
+[5,3]: "three" "three" true
+[5,1]: [22: Undefined array key 1] null "none" false
+[5,-1]: [22: Undefined array key -1] null "none" false
+[5,null]: [22: Using null as an array offset is deprecated, use an empty string instead] [22: Undefined array key ""] null [23: Using null as an array offset is deprecated, use an empty string instead] "none" [24: Using null as an array offset is deprecated, use an empty string instead] false
+[5,true]: [22: Undefined array key 1] null "none" false
+[5,1]: [22: Undefined array key 1] null "none" false
+["r","y"]: "by ref" "by ref" true
+["r",0]: [22: Undefined array key 0] null "none" false
+["r",7]: [22: Undefined array key 7] null "none" false
+["r","7"]: [22: Undefined array key 7] null "none" false
+["r",""]: [22: Undefined array key ""] null "none" false
+["r","n"]: [22: Undefined array key "n"] null "none" false
+["r","gone"]: [22: Undefined array key "gone"] null "none" false
+["r",3]: [22: Undefined array key 3] null "none" false
+["r",1]: "one" "one" true
+["r",-1]: [22: Undefined array key -1] null "none" false
+["r",null]: [22: Using null as an array offset is deprecated, use an empty string instead] [22: Undefined array key ""] null [23: Using null as an array offset is deprecated, use an empty string instead] "none" [24: Using null as an array offset is deprecated, use an empty string instead] false
+["r",true]: "one" "one" true
+["r",1]: "one" "one" true
+["s","y"]: TypeError:Cannot access offset of type string on string "none" false
+["s",0]: "s" "s" true
+["s",7]: [22: Uninitialized string offset 7] "" "none" false
+["s","7"]: [22: Uninitialized string offset 7] "" "none" false
+["s",""]: TypeError:Cannot access offset of type string on string "none" false
+["s","n"]: TypeError:Cannot access offset of type string on string "none" false
+["s","gone"]: TypeError:Cannot access offset of type string on string "none" false
+["s",3]: "i" "i" true
+["s",1]: "t" "t" true
+["s",-1]: "g" "g" true
+["s",null]: [22: String offset cast occurred] "s" "s" true
+["s",true]: [22: String offset cast occurred] "t" "t" true
+["s",1]: [22: String offset cast occurred] "t" "t" true
+["e","y"]: [22: Undefined array key "y"] null "none" false
+["e",0]: [22: Undefined array key 0] null "none" false
+["e",7]: [22: Undefined array key 7] null "none" false
+["e","7"]: [22: Undefined array key 7] null "none" false
+["e",""]: [22: Undefined array key ""] null "none" false
+["e","n"]: [22: Undefined array key "n"] null "none" false
+["e","gone"]: [22: Undefined array key "gone"] null "none" false
+["e",3]: [22: Undefined array key 3] null "none" false
+["e",1]: [22: Undefined array key 1] null "none" false
+["e",-1]: [22: Undefined array key -1] null "none" false
+["e",null]: [22: Using null as an array offset is deprecated, use an empty string instead] [22: Undefined array key ""] null [23: Using null as an array offset is deprecated, use an empty string instead] "none" [24: Using null as an array offset is deprecated, use an empty string instead] false
+["e",true]: [22: Undefined array key 1] null "none" false
+["e",1]: [22: Undefined array key 1] null "none" false
+["null","y"]: [22: Trying to access array offset on null] null "none" false
+["null",0]: [22: Trying to access array offset on null] null "none" false
+["null",7]: [22: Trying to access array offset on null] null "none" false
+["null","7"]: [22: Trying to access array offset on null] null "none" false
+["null",""]: [22: Trying to access array offset on null] null "none" false
+["null","n"]: [22: Trying to access array offset on null] null "none" false
+["null","gone"]: [22: Trying to access array offset on null] null "none" false
+["null",3]: [22: Trying to access array offset on null] null "none" false
+["null",1]: [22: Trying to access array offset on null] null "none" false
+["null",-1]: [22: Trying to access array offset on null] null "none" false
+["null",null]: [22: Trying to access array offset on null] null "none" false
+["null",true]: [22: Trying to access array offset on null] null "none" false
+["null",1]: [22: Trying to access array offset on null] null "none" false
+["i","y"]: [22: Trying to access array offset on int] null "none" false
+["i",0]: [22: Trying to access array offset on int] null "none" false
+["i",7]: [22: Trying to access array offset on int] null "none" false
+["i","7"]: [22: Trying to access array offset on int] null "none" false
+["i",""]: [22: Trying to access array offset on int] null "none" false
+["i","n"]: [22: Trying to access array offset on int] null "none" false
+["i","gone"]: [22: Trying to access array offset on int] null "none" false
+["i",3]: [22: Trying to access array offset on int] null "none" false
+["i",1]: [22: Trying to access array offset on int] null "none" false
+["i",-1]: [22: Trying to access array offset on int] null "none" false
+["i",null]: [22: Trying to access array offset on int] null "none" false
+["i",true]: [22: Trying to access array offset on int] null "none" false
+["i",1]: [22: Trying to access array offset on int] null "none" false
+["t","y"]: [22: Trying to access array offset on true] null "none" false
+["t",0]: [22: Trying to access array offset on true] null "none" false
+["t",7]: [22: Trying to access array offset on true] null "none" false
+["t","7"]: [22: Trying to access array offset on true] null "none" false
+["t",""]: [22: Trying to access array offset on true] null "none" false
+["t","n"]: [22: Trying to access array offset on true] null "none" false
+["t","gone"]: [22: Trying to access array offset on true] null "none" false
+["t",3]: [22: Trying to access array offset on true] null "none" false
+["t",1]: [22: Trying to access array offset on true] null "none" false
+["t",-1]: [22: Trying to access array offset on true] null "none" false
+["t",null]: [22: Trying to access array offset on true] null "none" false
+["t",true]: [22: Trying to access array offset on true] null "none" false
+["t",1]: [22: Trying to access array offset on true] null "none" false
+["o","y"]: get("y") {"q":"aa"} has("y") get("y") {"q":"aa"} has("y") true
+["o",0]: get(0) "aa0" has(0) get(0) "aa0" has(0) true
+["o",7]: get(7) null has(7) "none" has(7) false
+["o","7"]: get("7") null has("7") "none" has("7") false
+["o",""]: get("") null has("") "none" has("") false
+["o","n"]: get("n") null has("n") "none" has("n") false
+["o","gone"]: get("gone") null has("gone") "none" has("gone") false
+["o",3]: get(3) null has(3) "none" has(3) false
+["o",1]: get(1) null has(1) "none" has(1) false
+["o",-1]: get(-1) null has(-1) "none" has(-1) false
+["o",null]: get(null) [7: Using null as an array offset is deprecated, use an empty string instead] null has(null) [6: Using null as an array offset is deprecated, use an empty string instead] "none" has(null) [6: Using null as an array offset is deprecated, use an empty string instead] false
+["o",true]: get(true) null has(true) "none" has(true) false
+["o",1]: get(1) null has(1) "none" has(1) false
+["f","y"]: [22: Trying to access array offset on float] null "none" false
+["f",0]: [22: Trying to access array offset on float] null "none" false
+["f",7]: [22: Trying to access array offset on float] null "none" false
+["f","7"]: [22: Trying to access array offset on float] null "none" false
+["f",""]: [22: Trying to access array offset on float] null "none" false
+["f","n"]: [22: Trying to access array offset on float] null "none" false
+["f","gone"]: [22: Trying to access array offset on float] null "none" false
+["f",3]: [22: Trying to access array offset on float] null "none" false
+["f",1]: [22: Trying to access array offset on float] null "none" false
+["f",-1]: [22: Trying to access array offset on float] null "none" false
+["f",null]: [22: Trying to access array offset on float] null "none" false
+["f",true]: [22: Trying to access array offset on float] null "none" false
+["f",1]: [22: Trying to access array offset on float] null "none" false
+["5","y"]: "deep" "deep" true
+["5",0]: [22: Undefined array key 0] null "none" false
+["5",7]: [22: Undefined array key 7] null "none" false
+["5","7"]: [22: Undefined array key 7] null "none" false
+["5",""]: [22: Undefined array key ""] null "none" false
+["5","n"]: [22: Undefined array key "n"] null "none" false
+["5","gone"]: [22: Undefined array key "gone"] null "none" false
+["5",3]: "three" "three" true
+["5",1]: [22: Undefined array key 1] null "none" false
+["5",-1]: [22: Undefined array key -1] null "none" false
+["5",null]: [22: Using null as an array offset is deprecated, use an empty string instead] [22: Undefined array key ""] null [23: Using null as an array offset is deprecated, use an empty string instead] "none" [24: Using null as an array offset is deprecated, use an empty string instead] false
+["5",true]: [22: Undefined array key 1] null "none" false
+["5",1]: [22: Undefined array key 1] null "none" false
+["gone","y"]: [22: Undefined array key "gone"] [22: Trying to access array offset on null] null "none" false
+["gone",0]: [22: Undefined array key "gone"] [22: Trying to access array offset on null] null "none" false
+["gone",7]: [22: Undefined array key "gone"] [22: Trying to access array offset on null] null "none" false
+["gone","7"]: [22: Undefined array key "gone"] [22: Trying to access array offset on null] null "none" false
+["gone",""]: [22: Undefined array key "gone"] [22: Trying to access array offset on null] null "none" false
+["gone","n"]: [22: Undefined array key "gone"] [22: Trying to access array offset on null] null "none" false
+["gone","gone"]: [22: Undefined array key "gone"] [22: Trying to access array offset on null] null "none" false
+["gone",3]: [22: Undefined array key "gone"] [22: Trying to access array offset on null] null "none" false
+["gone",1]: [22: Undefined array key "gone"] [22: Trying to access array offset on null] null "none" false
+["gone",-1]: [22: Undefined array key "gone"] [22: Trying to access array offset on null] null "none" false
+["gone",null]: [22: Undefined array key "gone"] [22: Trying to access array offset on null] null "none" false
+["gone",true]: [22: Undefined array key "gone"] [22: Trying to access array offset on null] null "none" false
+["gone",1]: [22: Undefined array key "gone"] [22: Trying to access array offset on null] null "none" false
+[6,"y"]: [22: Undefined array key 6] [22: Trying to access array offset on null] null "none" false
+[6,0]: [22: Undefined array key 6] [22: Trying to access array offset on null] null "none" false
+[6,7]: [22: Undefined array key 6] [22: Trying to access array offset on null] null "none" false
+[6,"7"]: [22: Undefined array key 6] [22: Trying to access array offset on null] null "none" false
+[6,""]: [22: Undefined array key 6] [22: Trying to access array offset on null] null "none" false
+[6,"n"]: [22: Undefined array key 6] [22: Trying to access array offset on null] null "none" false
+[6,"gone"]: [22: Undefined array key 6] [22: Trying to access array offset on null] null "none" false
+[6,3]: [22: Undefined array key 6] [22: Trying to access array offset on null] null "none" false
+[6,1]: [22: Undefined array key 6] [22: Trying to access array offset on null] null "none" false
+[6,-1]: [22: Undefined array key 6] [22: Trying to access array offset on null] null "none" false
+[6,null]: [22: Undefined array key 6] [22: Trying to access array offset on null] null "none" false
+[6,true]: [22: Undefined array key 6] [22: Trying to access array offset on null] null "none" false
+[6,1]: [22: Undefined array key 6] [22: Trying to access array offset on null] null "none" false
+1zerofourdeepby refonesg
+nonefournone
+undef [28: Undefined variable $undef] [28: Using null as an array offset is deprecated, use an empty string instead] undef [28: Undefined variable $undef] [28: Using null as an array offset is deprecated, use an empty string instead] blank [28: Undefined variable $undef] undef
+[29: Undefined variable $undef] [29: Trying to access array offset on null] [29: Trying to access array offset on null] null
+[29: Undefined variable $undef] [29: Using null as an array offset is deprecated, use an empty string instead] [29: Undefined array key ""] [29: Trying to access array offset on null] null
+[29: Undefined variable $undef] [29: Using null as an array offset is deprecated, use an empty string instead] "blank"
+[30: Undefined array key "gone"] [30: Trying to access array offset on null] null[30: Trying to access array offset on null] null[30: Trying to access array offset on int] null
+Cannot access offset of type array on array
+Cannot access offset of type P on array
+Cannot access offset of type string on string
+5get(1) 2none
+proponepropnonestaticnone
+lit1
+1
+array(2) packed refcount(3){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) packed refcount(4){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+[[[{"q":[1,2,3]}]],[1,2,3,4]]
+29
+[[1,2],[3,4],{"2":9}]

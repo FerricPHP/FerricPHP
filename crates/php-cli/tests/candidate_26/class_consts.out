@@ -1,0 +1,45 @@
+["p-a","k-a",7,"p-a","z","kid-a","i","cond","after","txt",false,null,1.5,"Y-m-d\\TH:i:sP","Y-m-d\\TH:i:sP",1,2,"Exception"]
+["p-a","priv","prot","p-a","fin","p-later","p-later"]
+["p-a","priv","prot","k-a","fin","p-later","k-later"]
+["p-ap-ap-a","priv","fin"]
+["p-ap-ak-a","priv","fin"]
+["k-a","p-a","k-a",7,"prot","prot","fin",7,"k-a","p-a","k-later"]
+["z","p-a","p-a",7]
+["u-a","trait","u-a","p-a","trait"]
+["u-a","trait","kid-a","p-a","trait"]
+["i","i","i","u-a","trait"]
+["i","i","i","u-a","trait"]
+["txt","One","2","txt",true]
+["abs","abs"]
+["conc","abs"]
+["p-a\/p-a","k-a\/p-a","p-a\/p-a","condcond"]
+[19: Constant App\P::OLD is deprecated] [19: Constant App\P::OLD is deprecated] [19: Constant App\P::OLD is deprecated] "oldoldold"
+[19: Constant App\P::OLD is deprecated] [19: Constant App\P::OLD is deprecated] [19: Constant App\P::OLD is deprecated] "oldoldold"
+[45: Constant App\P::OLD is deprecated] "old"
+[45: Constant App\P::OLD is deprecated] "old"
+Error: Undefined constant App\K::PRIV 25
+Error: Cannot access private constant App\P::PRIV 26
+Error: Cannot access private constant App\P::PRIV 46
+Error: Cannot access protected constant App\K::PROT 46
+Error: Undefined constant App\P::GONE 46
+Error: Class "App\Gone" not found 46
+Error: Cannot access trait constant App\T::IN_TRAIT directly 47
+Error: Undefined constant App\E::Three 47
+Error: Undefined constant DateTime::GONE 47
+["late!","late!","p-a+7","p-a+7"]
+mapmapone33noneset
+[51: Undefined array key "gone"] null[51: Undefined array key "gone"] null
+minemap3
+always
+seven
+87|-73p-ak-ain p-a text x
+K
+big
+p-ak-a7k-a7p-a
+nilfalsyp-a
+p-aoneTwo9k-aoneTwo10
+string(3) "p-a" interned
+int(7)
+NULL
+p-ap-ap-a
+{closure:%DIR%/class_consts.php:65}(): Argument #1 ($r) could not be passed by reference

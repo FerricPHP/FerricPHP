@@ -58,7 +58,7 @@ pub(crate) fn persist_const_value(v: Value) -> Value {
             match persisted {
                 Some(imm) => Value::Array(imm),
                 None => {
-                    a.try_mark_immutable_leaf();
+                    a.try_mark_uncounted();
                     v
                 }
             }
@@ -143,7 +143,7 @@ impl OpBlock {
                             if let Some(imm) = a.to_immutable_persistent() {
                                 *v = Value::Array(imm);
                             } else {
-                                a.try_mark_immutable_leaf();
+                                a.try_mark_uncounted();
                             }
                         }
                         Kind::Str(s) if s.is_counted() => {
@@ -160,7 +160,7 @@ impl OpBlock {
         } else {
             for v in &literals {
                 if let Some(a) = v.as_array() {
-                    a.try_mark_immutable_leaf();
+                    a.try_mark_uncounted();
                 }
             }
         }

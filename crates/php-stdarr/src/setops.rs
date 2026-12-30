@@ -11,7 +11,7 @@
 use crate::compare::{
     compare_data_by, data_compare_string, key_compare_string, SortKind, UserCompare,
 };
-use crate::util::{add_new, copy_elem, not_array_error, ErrSlot};
+use crate::util::{add_kept, add_new, copy_elem, not_array_error, ErrSlot};
 use crate::{ArrayContext, Callback, HT_MAX_SIZE, SORT_NUMERIC, SORT_REGULAR, SORT_STRING};
 use php_runtime::sort::zend_sort;
 use php_runtime::{
@@ -278,7 +278,7 @@ fn key_based<C: RuntimeContext + ?Sized>(
 ) -> RtResult<ZArray> {
     let first = check_first_array(func, args)?;
     let others = &args[1..];
-    let mut out = HashTable::with_capacity(first.len());
+    let mut out = HashTable::new();
     for (k, raw) in first {
         let mut ok = true;
         for other in others {
@@ -311,7 +311,7 @@ fn key_based<C: RuntimeContext + ?Sized>(
             }
         }
         if ok {
-            add_new(&mut out, k, copy_elem(raw));
+            add_kept(&mut out, k, copy_elem(raw), first.len());
         }
     }
     Ok(ZArray::from_table(out))
@@ -909,6 +909,9 @@ pub fn array_diff_plain(args: &[&Value]) -> Option<ZArray> {
     if other_total == 0 {
         return Some(first.clone());
     }
+    if first.len() == 1 {
+        return diff_one_plain(first, others);
+    }
     if other_total <= 32 {
         // Check first element of `first` to pick the homogeneous fast path.
         let first_val = first.values().next()?;
@@ -977,6 +980,29 @@ pub fn array_diff_plain(args: &[&Value]) -> Option<ZArray> {
         return diff_small_first(first, others);
     }
     None
+}
+
+/// [`array_diff_plain`] of an array of one element: the array itself, or the
+/// empty one when a member of the others has the element's string form
+/// (which ends the search).
+fn diff_one_plain(first: &ZArray, others: &[&Value]) -> Option<ZArray> {
+    let value = first.values().next()?;
+    let search = plain_zstr(value)?;
+    for o in others {
+        let Kind::Array(a) = o.kind() else {
+            return None;
+        };
+        for v in a.values() {
+            let same = match (value.kind(), v.kind()) {
+                (Kind::Int(x), Kind::Int(y)) => x == y,
+                _ => plain_zstr(v)? == search,
+            };
+            if same {
+                return Some(ZArray::new());
+            }
+        }
+    }
+    Some(first.clone())
 }
 
 /// The string form of an integer or string member (`zval_get_tmp_string`
@@ -1201,11 +1227,7 @@ pub fn assoc_set_plain(args: &[&Value], intersect: bool) -> Option<ZArray> {
     if first.is_empty() || (intersect && any_empty) {
         return Some(ZArray::init());
     }
-    let mut out = if first.is_packed() {
-        HashTable::with_capacity(first.len())
-    } else {
-        HashTable::with_capacity_mixed(first.len())
-    };
+    let mut out = HashTable::new();
     for (k, raw) in first {
         let mut keep = true;
         for other in others {
@@ -1226,7 +1248,7 @@ pub fn assoc_set_plain(args: &[&Value], intersect: bool) -> Option<ZArray> {
             }
         }
         if keep {
-            add_new(&mut out, k, copy_elem(raw));
+            add_kept(&mut out, k, copy_elem(raw), first.len());
         }
     }
     Some(ZArray::from_table(out))
@@ -1251,11 +1273,7 @@ pub fn key_set_plain(args: &[&Value], intersect: bool) -> Option<ZArray> {
     if !others.iter().all(|o| matches!(o.kind(), Kind::Array(_))) {
         return None;
     }
-    let mut out = if first.is_packed() {
-        HashTable::with_capacity(first.len())
-    } else {
-        HashTable::with_capacity_mixed(first.len())
-    };
+    let mut out = HashTable::new();
     for (k, raw) in first {
         let mut keep = true;
         for other in others {
@@ -1269,7 +1287,7 @@ pub fn key_set_plain(args: &[&Value], intersect: bool) -> Option<ZArray> {
             break;
         }
         if keep {
-            add_new(&mut out, k, copy_elem(raw));
+            add_kept(&mut out, k, copy_elem(raw), first.len());
         }
     }
     Some(ZArray::from_table(out))

@@ -20,6 +20,7 @@ pub(crate) mod arrays;
 pub(crate) mod date;
 pub(crate) mod ext_ops;
 pub(crate) mod extra;
+mod files;
 pub(crate) mod math;
 pub(crate) mod mbstring;
 mod misc;
@@ -58,7 +59,7 @@ pub(crate) const GROUP_SIZE: u16 = 64;
 pub(crate) const BASE: u16 = 32;
 
 /// The groups, in the order of their numbers.
-const GROUPS: [&[Entry]; 8] = [
+const GROUPS: [&[Entry]; 9] = [
     strings::ENTRIES,
     text::ENTRIES,
     arrays::ENTRIES,
@@ -67,6 +68,7 @@ const GROUPS: [&[Entry]; 8] = [
     mbstring::ENTRIES,
     extra::ENTRIES,
     ext_ops::ENTRIES,
+    files::ENTRIES,
 ];
 
 const _: () = {

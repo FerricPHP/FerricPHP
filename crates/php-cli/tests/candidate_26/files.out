@@ -1,0 +1,255 @@
+== file
+<dir>/file.txt true true false false true true true 12 1000000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+<dir>/file.txt true true false false true true true 12 1000000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+== dir
+<dir>/sub true false true false true true true
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=4
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=4
+<dir>/sub true false true false true true true
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=4
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=4
+== link
+<dir>/file.txt true true false true true true true 12 1000000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=12
+<dir>/file.txt true true false true true true true 12 1000000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=12
+== broken
+  [filesize(): stat failed for <dir>/broken]
+  [filemtime(): stat failed for <dir>/broken]
+false false false false true false false false false false
+  [stat(): stat failed for <dir>/broken]
+false
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=12
+  [filesize(): stat failed for <dir>/broken]
+  [filemtime(): stat failed for <dir>/broken]
+false false false false true false false false false false
+  [stat(): stat failed for <dir>/broken]
+false
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=12
+== missing
+  [filesize(): stat failed for <dir>/none]
+  [filemtime(): stat failed for <dir>/none]
+false false false false false false false false false false
+  [stat(): stat failed for <dir>/none]
+false
+  [lstat(): Lstat failed for <dir>/none]
+false
+  [filesize(): stat failed for <dir>/none]
+  [filemtime(): stat failed for <dir>/none]
+false false false false false false false false false false
+  [stat(): stat failed for <dir>/none]
+false
+  [lstat(): Lstat failed for <dir>/none]
+false
+== dots
+<dir>/file.txt true true false false true true true 12 1000000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+<dir>/file.txt true true false false true true true 12 1000000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+== slashes
+<dir>/sub true false true false true true true
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=4
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=4
+<dir>/sub true false true false true true true
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=4
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=4
+== under a file
+  [filesize(): stat failed for <dir>/file.txt/x]
+  [filemtime(): stat failed for <dir>/file.txt/x]
+false false false false false false false false false false
+  [stat(): stat failed for <dir>/file.txt/x]
+false
+  [lstat(): Lstat failed for <dir>/file.txt/x]
+false
+  [filesize(): stat failed for <dir>/file.txt/x]
+  [filemtime(): stat failed for <dir>/file.txt/x]
+false false false false false false false false false false
+  [stat(): stat failed for <dir>/file.txt/x]
+false
+  [lstat(): Lstat failed for <dir>/file.txt/x]
+false
+== file/
+  [filesize(): stat failed for <dir>/file.txt/]
+  [filemtime(): stat failed for <dir>/file.txt/]
+false false false false false false false false false false
+  [stat(): stat failed for <dir>/file.txt/]
+false
+  [lstat(): Lstat failed for <dir>/file.txt/]
+false
+  [filesize(): stat failed for <dir>/file.txt/]
+  [filemtime(): stat failed for <dir>/file.txt/]
+false false false false false false false false false false
+  [stat(): stat failed for <dir>/file.txt/]
+false
+  [lstat(): Lstat failed for <dir>/file.txt/]
+false
+== relative
+<dir>/file.txt true true false false true true true 12 1000000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+<dir>/file.txt true true false false true true true 12 1000000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+== relative dots
+<dir>/file.txt true true false true true true true 12 1000000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=12
+<dir>/file.txt true true false true true true true 12 1000000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=12
+== empty
+<dir> false false false false false false false false false
+false
+false
+<dir> false false false false false false false false false
+false
+false
+== dot
+<dir> true false true false true true true
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=4
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=4
+<dir> true false true false true true true
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=4
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=4
+== url
+false true true false false true true true 12 1000000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+false true true false false true true true 12 1000000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+== no wrapper
+  [file_exists(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [is_file(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [is_dir(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [is_link(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [is_readable(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [is_writable(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [is_writeable(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [is_dir(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [filesize(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [filesize(): stat failed for nosuch://x]
+  [is_dir(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [filemtime(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [filemtime(): stat failed for nosuch://x]
+false false false false false false false false false false
+  [stat(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [stat(): stat failed for nosuch://x]
+false
+  [lstat(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [lstat(): Lstat failed for nosuch://x]
+false
+  [file_exists(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [is_file(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [is_dir(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [is_link(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [is_readable(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [is_writable(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [is_writeable(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [is_dir(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [filesize(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [filesize(): stat failed for nosuch://x]
+  [is_dir(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [filemtime(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [filemtime(): stat failed for nosuch://x]
+false false false false false false false false false false
+  [stat(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [stat(): stat failed for nosuch://x]
+false
+  [lstat(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?]
+  [lstat(): Lstat failed for nosuch://x]
+false
+== data
+  [filesize(): stat failed for data:,abc]
+  [filemtime(): stat failed for data:,abc]
+false false false false false false false false false false
+  [stat(): stat failed for data:,abc]
+false
+  [lstat(): Lstat failed for data:,abc]
+false
+  [filesize(): stat failed for data:,abc]
+  [filemtime(): stat failed for data:,abc]
+false false false false false false false false false false
+  [stat(): stat failed for data:,abc]
+false
+  [lstat(): Lstat failed for data:,abc]
+false
+== by name
+<dir>/file.txt <dir>/file.txt
+true true
+true true
+12 12
+0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000 0,1,2,3,4,5,6,7,8,9,10,11,12,dev,ino,mode,nlink,uid,gid,rdev,size,atime,mtime,ctime,blksize,blocks same=true mode=100640 size=12 mtime=1000000000 atime=1100000000
+<dir>/file.txt
+== values
+(to string)(to string)(to string)  [file_exists(): Passing null to parameter #1 ($filename) of type string is deprecated]
+string(14) "<dir>/file.txt"
+bool(true)
+int(12)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+string(14) "<dir>/file.txt"
+ValueError: realpath(): Argument #1 ($path) must not contain any null bytes
+TypeError: realpath(): Argument #1 ($path) must be of type string, array given
+TypeError: stat(): Argument #1 ($filename) must be of type string, stdClass given
+ArgumentCountError: is_dir() expects exactly 1 argument, 0 given
+ArgumentCountError: realpath() expects exactly 1 argument, 2 given
+<dir>/file.txt
+true
+== the stat cache
+int(12)
+int(3)
+int(3)
+int(3)
+int(3)
+int(6)
+int(6)
+int(26)
+int(13)
+bool(false)
+bool(true)
+string(9) "<dir>/new"
+bool(false)
+bool(false)
+== a wrapper
+(url_stat wr://yes 6)(url_stat wr://no 6)(url_stat wr://no 5)  [lstat(): Lstat failed for wr://no]
+bool(true)
+bool(false)
+bool(true)
+int(7)
+int(7)
+bool(false)
+bool(false)
+bool(true)
+(url_stat /any/no 6)(url_stat /any/thing 4)bool(false)
+int(7)
+bool(true)
+string(14) "<dir>/file.txt"
+bool(true)
+bool(true)
+== open_basedir
+  [file_exists(): open_basedir restriction in effect. File(<dir>/file.txt) is not within the allowed path(s): (<dir>/sub)]
+  [is_file(): open_basedir restriction in effect. File(<dir>/file.txt) is not within the allowed path(s): (<dir>/sub)]
+  [stat(): open_basedir restriction in effect. File(<dir>/file.txt) is not within the allowed path(s): (<dir>/sub)]
+  [lstat(): open_basedir restriction in effect. File(<dir>/file.txt) is not within the allowed path(s): (<dir>/sub)]
+  [filesize(): open_basedir restriction in effect. File(<dir>/file.txt) is not within the allowed path(s): (<dir>/sub)]
+  [realpath(): open_basedir restriction in effect. File(<dir>/file.txt) is not within the allowed path(s): (<dir>/sub)]
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+string(9) "<dir>/sub"
