@@ -3,24 +3,25 @@
 //   Authors: David Wang <planetbeing@gmail.com>, Dmitry Stogov <dmitry@php.net>
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: BSD-3-Clause
-//! The possible-root buffers for references and arrays
+//! The possible-root buffer for arrays, those references hold included
 //! (`gc_check_possible_root`, `gc_possible_root`, `GC_REMOVE_FROM_BUFFER`,
 //! `Zend/zend_gc.c`), consumed by the VM's cycle collector.
 //!
-//! When a [`PhpRef`] handle is dropped while other handles remain, the
-//! reference may now be part of an unreachable cycle (`$a[] = &$a;
+//! When a [`PhpRef`] handle is dropped while other handles remain, what the
+//! reference holds may now be part of an unreachable cycle (`$a[] = &$a;
 //! unset($a);`). It is buffered (at most once) so that the collector can
-//! start from it. Nothing is recorded until the collector turns recording
-//! on.
+//! start from it: the array, or the object in the VM's buffer, never the
+//! reference itself (`gc_check_possible_root` looks through it). Nothing is
+//! recorded until the collector turns recording on.
 //!
-//! Arrays are possible roots too, as every non-persistent `zend_array` is
-//! collectable in php-src: the VM's release sites hand an array released to
-//! a non-zero count to [`array_released`].
+//! Every non-persistent `zend_array` is collectable in php-src: the VM's
+//! release sites hand an array released to a non-zero count to
+//! [`array_released`].
 //!
 //! As in php-src the buffer holds no count. A slot holds the block's
 //! address, and the block's `GC_INFO` word holds the slot number + 1
-//! ([`ZArray::gc_root_mark`], [`PhpRef::is_buffered`]), so "is it buffered
-//! already" is one load in the block's own header (`GC_MAY_LEAK`). A block
+//! ([`ZArray::gc_root_mark`]), so "is it buffered already" is one load in
+//! the block's own header (`GC_MAY_LEAK`). A block
 //! leaves the buffer when it is freed (`GC_REMOVE_FROM_BUFFER`): one
 //! indexed store links its slot into the unused list, threaded through the
 //! free slots themselves as php-src's is (`GC_LINK_UNUSED`), and the next
@@ -39,8 +40,8 @@
 
 use crate::array::{ArrBox, ZArray};
 use crate::hint::unexpected;
-use crate::reference::{PhpRef, RefBox};
-use crate::value::Value;
+use crate::reference::PhpRef;
+use crate::value::{Kind, Value};
 use std::cell::{Cell, UnsafeCell};
 
 /// The words a possible-root check reads or writes, in one thread-local
@@ -106,9 +107,8 @@ impl Hot {
 /// blocks that are in no buffer, and clears it before anything is released.
 pub const GC_NODE: u32 = 1 << 30;
 
-/// The two root buffers, and the positions all roots share.
+/// The arrays' root buffer, and the positions all roots share.
 struct Buffers {
-    refs: Roots<RefBox>,
     arrays: Roots<ArrBox>,
     pos: Positions,
     /// The positions of the roots the last [`take`] returned, in its order.
@@ -179,23 +179,6 @@ impl Positions {
         }
     }
 
-    /// The top of the free list, taken if it is `p`.
-    fn take_top(p: u32) -> bool {
-        HOT.with(|h| {
-            if h.pos_top.get() == p {
-                h.pos_top.set(NO_POS);
-                true
-            } else {
-                false
-            }
-        })
-    }
-
-    /// Whether `p` is free.
-    fn is_free(&self, p: u32) -> bool {
-        HOT.with(|h| h.pos_top.get()) == p || self.free.contains(&p)
-    }
-
     /// Forgets the free positions; `next` is the next new one.
     fn reset(&mut self, next: u32) {
         HOT.with(|h| h.pos_top.set(NO_POS));
@@ -208,7 +191,6 @@ thread_local! {
     static HOT: Hot = const { Hot::new() };
     static BUFFERS: UnsafeCell<Buffers> = const {
         UnsafeCell::new(Buffers {
-            refs: Roots::new(),
             arrays: Roots::new(),
             pos: Positions::new(),
             taken: Vec::new(),
@@ -393,38 +375,6 @@ impl<T> Roots<T> {
         pos.release(own);
     }
 
-    /// `GC_REMOVE_FROM_BUFFER` of `block`, whose mark is `mark`: whether a
-    /// slot was freed (not when the slot holds another block).
-    #[inline]
-    fn remove(&mut self, block: *const T, mark: u32, pos: &mut Positions) -> bool {
-        let i = (mark - 1) as usize;
-        match self.slots.get(i) {
-            Some(s) if std::ptr::eq(s.block, block) => {
-                self.release(i, pos);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// `block`, buffered with `mark`, takes position `at`, which was just
-    /// released: its own goes back (as if never handed out, when it was
-    /// the last one).
-    fn take_position(&mut self, block: *const T, mark: u32, at: u32, pos: &mut Positions) {
-        let Some(s) = self.slots.get_mut((mark - 1) as usize) else {
-            return;
-        };
-        if !std::ptr::eq(s.block, block) || s.pos < at || !Positions::take_top(at) {
-            return;
-        }
-        let own = std::mem::replace(&mut s.pos, at);
-        if own.wrapping_add(1) == pos.next && !pos.is_free(own) {
-            pos.next = own;
-        } else {
-            pos.release(own);
-        }
-    }
-
     /// Takes the blocks in the buffer (not those set aside), in slot order;
     /// their slots are freed. The caller clears their marks.
     fn take(&mut self, pos: &mut Positions, taken: &mut Vec<u32>) -> Vec<*const T> {
@@ -509,20 +459,6 @@ impl<T> Roots<T> {
         self.last_stash = last_stash;
         blocks
     }
-}
-
-/// Whether the array or reference block `p` is a buffered root (or an
-/// immutable array): its `GC_INFO`, at the same place in both.
-///
-/// # Safety
-/// `p` points to a live block of one of the two kinds.
-#[inline(always)]
-#[allow(clippy::inline_always)] // one load, in the loop of every return
-#[must_use]
-pub unsafe fn block_is_buffered(p: *const u32) -> bool {
-    const _: () = assert!(ZArray::GC_ROOT_OFFSET == 4);
-    // SAFETY: the caller's; both blocks have the word there (asserted).
-    unsafe { *p.add(1) & !crate::array::WATCHED != 0 }
 }
 
 /// Whether roots are recorded.
@@ -633,11 +569,27 @@ fn array_released_full(a: &ZArray) {
 /// the slot holds another block. Nothing here drops a value.
 #[inline(never)]
 pub(crate) fn array_freed(p: *const ArrBox, mark: u32) {
+    leave_buffer(p, mark);
+}
+
+/// `GC_REMOVE_FROM_BUFFER` of an array that lives on
+/// (`zend_gc_remove_root_tmpvars`).
+pub fn unroot_array(a: &ZArray) {
+    let mark = a.gc_root_mark();
+    if mark != 0 && leave_buffer(a.block(), mark) {
+        // SAFETY: `a` keeps the block alive.
+        unsafe { ZArray::set_block_mark(a.block(), 0) };
+    }
+}
+
+/// Frees the slot of the array block `p` with `mark` (not 0), if it has one.
+#[inline]
+fn leave_buffer(p: *const ArrBox, mark: u32) -> bool {
     let buffers = HOT.with(|h| h.buffers.get());
     // SAFETY: this thread's live buffers, if any; no reference to them
     // exists here, as in `with_buffers`.
     let Some(b) = (unsafe { buffers.as_mut() }) else {
-        return;
+        return false;
     };
     // (An immutable array's mark is past every slot.)
     let i = (mark - 1) as usize;
@@ -648,26 +600,9 @@ pub(crate) fn array_freed(p: *const ArrBox, mark: u32) {
     {
         buffered_freed();
         b.arrays.release(i, &mut b.pos);
+        return true;
     }
-}
-
-/// `GC_REMOVE_FROM_BUFFER` of the reference block `p`, being freed, whose
-/// mark is `mark` (not 0).
-#[inline(never)]
-pub(crate) fn ref_freed(p: *const RefBox, mark: u32, inner: Option<(*const ArrBox, u32)>) {
-    if with_buffers(|b| {
-        let at = b.refs.slots.get((mark - 1) as usize).map(|s| s.pos);
-        if !b.refs.remove(p, mark, &mut b.pos) {
-            return false;
-        }
-        if let (Some(at), Some((arr, amark))) = (at, inner) {
-            b.arrays.take_position(arr, amark, at, &mut b.pos);
-        }
-        true
-    }) == Some(true)
-    {
-        buffered_freed();
-    }
+    false
 }
 
 /// Forgets every buffered array, also those set aside, clearing their
@@ -762,9 +697,9 @@ pub fn deferred() -> usize {
 }
 
 /// Called by `PhpRef::drop` (and the inline value release) when a handle
-/// is released, others remain, and the reference is not buffered and
-/// holds an array or object (only those can close a cycle,
-/// `Z_COLLECTABLE`): the callers test both inline. Costs one
+/// is released, others remain, and the reference holds an object or an
+/// array not buffered yet ([`PhpRef::may_leak`]: only those can close a
+/// cycle, `Z_COLLECTABLE`), which the callers test inline. Costs one
 /// thread-local load while recording is off.
 #[inline]
 pub(crate) fn released(r: &PhpRef) {
@@ -773,65 +708,49 @@ pub(crate) fn released(r: &PhpRef) {
     }
 }
 
-/// [`released`] while recording: buffers the reference
-/// (`gc_possible_root`).
+/// [`released`] while recording: the root is what the reference refers to
+/// (`gc_check_possible_root` looks through it), never the reference. The
+/// array or object keeps its place in the buffer when the reference is
+/// freed or given another value.
 #[inline(never)]
 fn buffer(r: &PhpRef) {
-    debug_assert!(!r.is_buffered() && r.holds_collectable());
-    if unexpected(!fetch_quiet_slot()) {
-        possible_root_when_full();
-        if r.is_buffered() {
-            return;
-        }
+    match r.borrow().kind() {
+        Kind::Array(a) => array_released(a),
+        Kind::Object(o) => o.note_possible_root(),
+        _ => {}
     }
-    let block = r.block();
-    with_buffers(|b| {
-        if let Some(mark) = b.refs.insert(block, &mut b.pos) {
-            r.set_gc_mark(mark);
-        }
-    });
 }
 
 /// `gc_check_possible_root` for a reference a live temporary or loop
 /// variable holds after a collection (`zend_gc_check_root_tmpvars`):
-/// buffers it like a release of one of its handles would.
+/// buffers what it holds like a release of one of its handles would.
 pub fn check_possible_root(r: &PhpRef) {
-    if r.gc_mark() == 0 && r.holds_collectable() && recording() {
+    if r.may_leak() && recording() {
         buffer(r);
     }
 }
 
-/// Takes the buffered references, then the buffered arrays, as strong
-/// handles, and empties the buffers (roots set aside by [`stash`] stay).
+/// Takes the buffered arrays as strong handles and empties the buffer
+/// (roots set aside by [`stash`] stay).
 #[must_use]
 pub fn take() -> Vec<Value> {
     forget_freed_slots();
-    let (refs, arrays) = with_buffers(|b| {
-        if b.refs.live == 0 && b.arrays.live == 0 {
-            return (Vec::new(), Vec::new());
+    let arrays = with_buffers(|b| {
+        if b.arrays.live == 0 {
+            b.taken.clear();
+            return Vec::new();
         }
         let mut taken = std::mem::take(&mut b.taken);
         taken.clear();
-        let refs = b.refs.take(&mut b.pos, &mut taken);
         let arrays = b.arrays.take(&mut b.pos, &mut taken);
         b.taken = taken;
-        (refs, arrays)
+        arrays
     })
     .unwrap_or_default();
-    if refs.is_empty() && arrays.is_empty() {
-        return Vec::new();
-    }
-    let mut out = Vec::with_capacity(refs.len() + arrays.len());
-    for p in refs {
+    let mut out = Vec::with_capacity(arrays.len());
+    for p in arrays {
         // SAFETY: a block taken from its slot was alive: it leaves the
         // buffer before it is freed, and nothing was dropped since.
-        unsafe {
-            PhpRef::set_block_mark(p, 0);
-            out.push(Value::Reference(PhpRef::from_block(p)));
-        }
-    }
-    for p in arrays {
-        // SAFETY: as above.
         unsafe {
             ZArray::set_block_mark(p, 0);
             out.push(Value::Array(ZArray::from_block(p)));
@@ -920,34 +839,23 @@ pub fn alloc_ready_position() -> u32 {
     unsafe { (*b).pos.alloc_below() }
 }
 
-/// The positions of the buffered references and arrays, set aside too.
+/// The positions of the buffered arrays, set aside too.
 #[must_use]
 pub fn positions() -> Vec<u32> {
     with_buffers(|b| {
-        let refs = b
-            .refs
-            .slots
-            .iter()
+        let slots = b.arrays.slots.iter();
+        slots
             .filter(|s| !s.block.is_null())
-            .map(|s| s.pos);
-        let arrays = b
-            .arrays
-            .slots
-            .iter()
-            .filter(|s| !s.block.is_null())
-            .map(|s| s.pos);
-        refs.chain(arrays).collect()
+            .map(|s| s.pos)
+            .collect()
     })
     .unwrap_or_default()
 }
 
 /// Gives every root a new position (`gc_compact` after a collection): the
-/// references' and arrays' through `map`, and none is free below `next`.
+/// arrays' through `map`, and none is free below `next`.
 pub fn renumber_positions(map: &dyn Fn(u32) -> u32, next: u32) {
     with_buffers(|b| {
-        for s in b.refs.slots.iter_mut().filter(|s| !s.block.is_null()) {
-            s.pos = map(s.pos);
-        }
         for s in b.arrays.slots.iter_mut().filter(|s| !s.block.is_null()) {
             s.pos = map(s.pos);
         }
@@ -955,13 +863,13 @@ pub fn renumber_positions(map: &dyn Fn(u32) -> u32, next: u32) {
     });
 }
 
-/// Resets the shared position allocator to 0 in place when no reference or
-/// array root is currently buffered (the common case at request reset),
-/// returning `true` if the fast path applied.
+/// Resets the shared position allocator to 0 in place when no array root is
+/// currently buffered (the common case at request reset), returning `true`
+/// if the fast path applied. The caller's object roots must be gone too.
 #[must_use]
 pub fn reset_positions_if_empty() -> bool {
     with_buffers(|b| {
-        if b.refs.used == 0 && b.arrays.used == 0 {
+        if b.arrays.used == 0 {
             b.pos.reset(0);
             true
         } else {
@@ -971,10 +879,10 @@ pub fn reset_positions_if_empty() -> bool {
     .unwrap_or(true)
 }
 
-/// Number of buffered references and arrays (not set aside).
+/// Number of buffered arrays (not set aside).
 #[must_use]
 pub fn len() -> usize {
-    with_buffers(|b| b.refs.live + b.arrays.live).unwrap_or(0)
+    with_buffers(|b| b.arrays.live).unwrap_or(0)
 }
 
 /// Roots set aside by [`stash`]: the roots a due collection will look at,
@@ -985,31 +893,17 @@ pub fn len() -> usize {
 /// of it changes nothing).
 #[derive(Default)]
 pub struct Stash {
-    refs: u32,
     arrays: u32,
 }
 
 impl Stash {
-    /// Number of set-aside references and arrays still alive.
+    /// Number of set-aside arrays still alive.
     #[must_use]
     pub fn len(&self) -> usize {
-        if self.refs == 0 && self.arrays == 0 {
+        if self.arrays == 0 {
             return 0;
         }
-        with_buffers(|b| {
-            let refs = if self.refs == 0 {
-                0
-            } else {
-                b.refs.stashed(self.refs)
-            };
-            let arrays = if self.arrays == 0 {
-                0
-            } else {
-                b.arrays.stashed(self.arrays)
-            };
-            refs + arrays
-        })
-        .unwrap_or(0)
+        with_buffers(|b| b.arrays.stashed(self.arrays)).unwrap_or(0)
     }
 
     /// Whether no set-aside root is alive.
@@ -1021,16 +915,15 @@ impl Stash {
 
 impl std::fmt::Debug for Stash {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Stash({}, {})", self.refs, self.arrays)
+        write!(f, "Stash({})", self.arrays)
     }
 }
 
-/// Sets every buffered reference and array aside.
+/// Sets every buffered array aside.
 #[must_use]
 pub fn stash() -> Stash {
     forget_freed_slots();
     with_buffers(|b| Stash {
-        refs: b.refs.stash(),
         arrays: b.arrays.stash(),
     })
     .unwrap_or_default()
@@ -1043,7 +936,6 @@ pub fn unstash(s: Stash) {
     // freed before is no longer one to reuse.
     forget_freed_slots();
     with_buffers(|b| {
-        b.refs.unstash(s.refs);
         b.arrays.unstash(s.arrays);
     });
 }
@@ -1069,6 +961,19 @@ mod tests {
 
     fn arr() -> Value {
         Value::Array(list(1))
+    }
+
+    /// The root-buffer mark of the array `r` holds.
+    fn mark(r: &PhpRef) -> u32 {
+        r.borrow().as_array().map_or(0, ZArray::gc_root_mark)
+    }
+
+    /// Whether the root `v` is the array `r` holds.
+    fn is_array_of(v: &Value, r: &PhpRef) -> bool {
+        match (v.as_array(), r.borrow().as_array()) {
+            (Some(a), Some(b)) => ZArray::ptr_eq(a, b),
+            _ => false,
+        }
     }
 
     #[test]
@@ -1105,8 +1010,8 @@ mod tests {
         unstash(s);
         assert_eq!(len(), 2);
         let roots = take();
-        assert!(matches!(roots[0].kind(), Kind::Reference(r) if PhpRef::ptr_eq(r, &a)));
-        assert!(matches!(roots[1].kind(), Kind::Reference(r) if PhpRef::ptr_eq(r, &b)));
+        assert!(is_array_of(&roots[0], &a));
+        assert!(is_array_of(&roots[1], &b));
         set_recording(false);
         drop(roots);
     }
@@ -1126,39 +1031,63 @@ mod tests {
         assert_eq!(len(), refs.len());
         let roots = take();
         assert_eq!(roots.len(), refs.len());
-        assert!(roots
-            .iter()
-            .zip(&refs)
-            .all(|(v, r)| matches!(v.kind(), Kind::Reference(x) if PhpRef::ptr_eq(x, r))));
+        assert!(roots.iter().zip(&refs).all(|(v, r)| is_array_of(v, r)));
         set_recording(false);
         drop(roots);
     }
 
     /// The buffered mark follows the entry: set while buffered, cleared by
-    /// `take`, so the next release buffers the reference again.
+    /// `take`, so the next release buffers the array again.
     #[test]
     fn take_clears_the_buffered_mark() {
         set_recording(true);
         drop(take());
         let r = PhpRef::new(arr());
-        assert!(!r.is_buffered());
+        assert_eq!(mark(&r), 0);
         drop(r.clone());
-        assert!(r.is_buffered());
+        assert_ne!(mark(&r), 0);
         let roots = take();
-        assert_eq!(roots.len(), 1);
-        assert!(!r.is_buffered());
+        assert_eq!((roots.len(), mark(&r), len()), (1, 0, 0));
         drop(roots);
-        // Dropping the taken root (a handle while `r` remains) buffers again.
-        assert!(r.is_buffered());
+        drop(r.clone());
+        assert_ne!(mark(&r), 0);
         assert_eq!(len(), 1);
         let roots = take();
-        assert!(!r.is_buffered());
+        assert_eq!(mark(&r), 0);
         set_recording(false);
         drop(roots);
-        assert!(!r.is_buffered());
+        assert_eq!(mark(&r), 0);
     }
 
-    /// A reference freed while buffered leaves the buffer.
+    /// The root is the array, not the reference: it is one root for a
+    /// reference and another holder, stays one when the reference is freed,
+    /// and leaves the buffer when the reference gets another value.
+    #[test]
+    fn a_reference_buffers_what_it_holds() {
+        set_recording(true);
+        drop(take());
+        let a = list(1);
+        let r = PhpRef::new(Value::Array(a.clone()));
+        drop(r.clone());
+        assert_eq!(len(), 1);
+        release_copy(&a);
+        assert_eq!(len(), 1);
+        let at = mark(&r);
+        drop(r);
+        assert_eq!((len(), a.gc_root_mark()), (1, at));
+        drop(a);
+        assert_eq!(len(), 0);
+        let r = PhpRef::new(arr());
+        drop(r.clone());
+        assert_eq!(len(), 1);
+        r.set(Value::Array(ZArray::new()));
+        assert_eq!(len(), 0);
+        drop(r.clone());
+        assert_eq!(len(), 0);
+        set_recording(false);
+    }
+
+    /// An array freed with its reference while buffered leaves the buffer.
     #[test]
     fn reference_freed_while_buffered() {
         set_recording(true);
@@ -1172,7 +1101,7 @@ mod tests {
         assert_eq!(len(), 1);
         let roots = take();
         assert_eq!(roots.len(), 1);
-        assert!(matches!(roots[0].kind(), Kind::Reference(r) if PhpRef::ptr_eq(r, &b)));
+        assert!(is_array_of(&roots[0], &b));
         set_recording(false);
         drop(roots);
         drop(b);
@@ -1286,9 +1215,9 @@ mod tests {
         drop(take());
         let r = PhpRef::new(arr());
         let a = ZArray::from_values([Value::Reference(r.clone())]);
-        assert!(!r.is_buffered());
+        assert_eq!(mark(&r), 0);
         drop(a);
-        assert!(r.is_buffered());
+        assert_ne!(mark(&r), 0);
         assert_eq!(len(), 1);
         set_recording(false);
         drop(take());
@@ -1301,7 +1230,6 @@ mod tests {
         let r = PhpRef::new(Value::Int(1));
         drop(r.clone());
         assert_eq!(len(), 0);
-        assert!(!r.is_buffered());
         check_possible_root(&r);
         assert_eq!(len(), 0);
         set_recording(false);

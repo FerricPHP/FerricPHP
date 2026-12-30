@@ -1,0 +1,6 @@
+a global array: 2
+a global array and a copy: 2
+a global array replaced: 1
+the reference goes, the array stays: 2
+~C ~A ~B 
+~C ~A ~B ~D 

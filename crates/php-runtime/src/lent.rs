@@ -103,10 +103,10 @@ mod tests {
         let copy = || ZArray::from_values([Value::Array(inner.clone())]);
         assert_eq!(noted(|| drop(Lent::new(copy()))), 0);
         assert_eq!(inner.refcount(), 1);
-        let r = PhpRef::new(Value::Array(inner.clone()));
+        let r = PhpRef::new(Value::Array(copy()));
         assert_eq!(noted(|| drop(Lent::new(r.clone()))), 0);
         assert_eq!(r.refcount(), 1);
-        // The same without: the array others hold, then the reference.
+        // The same without: the array others hold, then the reference's.
         assert_eq!(noted(|| drop(copy())), 1);
         assert_eq!(noted(|| drop(r.clone())), 1);
     }

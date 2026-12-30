@@ -4137,6 +4137,9 @@ unsafe fn zend_assign_obj_ref_handler<const T1: u8, const DYN: bool>(
         let v = r?;
         if (*opline).result_type != IS_UNUSED {
             ptr::write(ex_var(ex, (*opline).result), v);
+        } else {
+            // (php-src copies it only into a result.)
+            v.drop_nogc();
         }
         poll_destructors(vm)?;
         Ok(Flow::Next(opline.add(2)))
@@ -4202,6 +4205,9 @@ unsafe fn zend_assign_static_prop_ref_handler(
         let v = r?;
         if (*opline).result_type != IS_UNUSED {
             ptr::write(ex_var(ex, (*opline).result), v);
+        } else {
+            // (php-src copies it only into a result.)
+            v.drop_nogc();
         }
         poll_destructors(vm)?;
         Ok(Flow::Next(opline.add(2)))
@@ -5807,7 +5813,7 @@ unsafe fn zend_fe_fetch_r_handler<const WANT_KEY: bool>(
                         } else if ty == ty::OBJECT {
                             (*variable_ptr).as_object().is_some_and(|o| {
                                 crate::object::data_unchecked(o).flags.get()
-                                    & crate::object::oflags::GC_ROOTED
+                                    & crate::object::oflags::NO_NEW_ROOT
                                     != 0
                             })
                         } else {
@@ -22722,6 +22728,60 @@ pub(crate) fn registered_fast_call(
     Some((std::ptr::from_ref(oa), word, this.is_some()))
 }
 
+/// [`call_plain_fast`] of the callable in the argument slot `callable`,
+/// which [`resolve_fast_callable`] found to be `callee`; then
+/// [`released_callee`].
+///
+/// # Safety
+/// As [`call_plain_fast`]; `callable` keeps the callee alive for the call.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a type test and a flag test around a call
+unsafe fn call_callback(
+    vm: &mut Vm,
+    callable: *const Value,
+    (oa, this_word, has_this): (*const OpArray, u64, bool),
+    args: &mut [Value],
+) -> VmResult<Value> {
+    // SAFETY: the caller's.
+    unsafe {
+        let r = call_plain_fast(vm, &*oa, this_word, has_this, args);
+        released_callee((*callable).as_object(), this_word, has_this);
+        r
+    }
+}
+
+/// What `zend_call_function` held while [`call_plain_fast`] ran and
+/// released: the closure (`ZEND_CALL_CLOSURE`), then the object of the
+/// method or closure (`pinned_this`). The caller still holds both, so each
+/// is a possible root now.
+///
+/// # Safety
+/// `closure` is a closure of the VM's; with `has_this`, `this_word` is that
+/// of a live object of the VM's ([`obj_word`]).
+#[inline(always)]
+#[allow(clippy::inline_always)] // two flag tests
+pub(crate) unsafe fn released_callee(
+    closure: Option<&php_runtime::Obj>,
+    this_word: u64,
+    has_this: bool,
+) {
+    // SAFETY: the caller's; an object's word is its handle, only borrowed
+    // here.
+    unsafe {
+        if let Some(c) = closure {
+            if php_runtime::hint::unexpected(!is_rooted(c)) {
+                crate::gc::root_shared_obj(c);
+            }
+        }
+        if has_this {
+            let o = &*ptr::from_ref(&this_word).cast::<php_runtime::Obj>();
+            if php_runtime::hint::unexpected(!is_rooted(o)) {
+                crate::gc::root_shared_obj(o);
+            }
+        }
+    }
+}
+
 /// Zero-clone fast-callable resolver for `zend_icall_array_*` handlers.
 /// The returned `*const OpArray` stays valid as long as `callable` (or `vm.functions`)
 /// stays alive.
@@ -22831,7 +22891,7 @@ unsafe fn zend_icall_array_map(
                     Vm::free_icall_slots(slots, 2);
                     return Some(icall_finish(vm, Value::Array(res)));
                 }
-                if let Some((oa, this_word, has_this)) = resolve_fast_callable(vm, &*slots) {
+                if let Some(callee) = resolve_fast_callable(vm, &*slots) {
                     let input = input.clone();
                     if input.is_empty() {
                         Vm::free_icall_slots(slots, 2);
@@ -22846,7 +22906,7 @@ unsafe fn zend_icall_array_map(
                                     continue;
                                 };
                                 let mut a0 = [icall_clone_val(v)];
-                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut a0)?;
+                                let r = call_callback(vm, slots, callee, &mut a0)?;
                                 if hole_free {
                                     let _ = out.push(r);
                                 } else {
@@ -22865,7 +22925,7 @@ unsafe fn zend_icall_array_map(
                             let mut out = php_runtime::HashTable::with_capacity_mixed(input.len());
                             for (k, v) in input.iter() {
                                 let mut a0 = [icall_clone_val(v)];
-                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut a0)?;
+                                let r = call_callback(vm, slots, callee, &mut a0)?;
                                 out.insert(k.clone(), r);
                             }
                             out
@@ -22882,7 +22942,7 @@ unsafe fn zend_icall_array_map(
                 ((*slots.add(1)).kind(), (*slots.add(2)).kind())
             {
                 if let Some(callee) = resolve_fast_callable(vm, &*slots) {
-                    let res = icall_array_map2(vm, callee, a, b);
+                    let res = icall_array_map2(vm, slots, callee, a, b);
                     Vm::free_icall_slots(slots, 3);
                     return Some(res.and_then(|v| icall_finish(vm, v)));
                 }
@@ -22897,12 +22957,13 @@ unsafe fn zend_icall_array_map(
 /// past its end.
 ///
 /// # Safety
-/// `callee` is [`resolve_fast_callable`]'s answer for a callable the call
-/// keeps, as it keeps `a` and `b` (they are arguments in its frame).
+/// `callee` is [`resolve_fast_callable`]'s answer for `callable`, which the
+/// call keeps, as it keeps `a` and `b` (they are arguments in its frame).
 #[inline(never)]
 unsafe fn icall_array_map2(
     vm: &mut Vm,
-    (oa, this_word, has_this): (*const OpArray, u64, bool),
+    callable: *const Value,
+    callee: (*const OpArray, u64, bool),
     a: &php_runtime::ZArray,
     b: &php_runtime::ZArray,
 ) -> VmResult<Value> {
@@ -22918,7 +22979,7 @@ unsafe fn icall_array_map2(
             b.next().map_or(Value::Null, icall_clone_val),
         ];
         // SAFETY: the caller's; no parameter of `oa` is by reference.
-        let r = unsafe { call_plain_fast(vm, &*oa, this_word, has_this, &mut args)? };
+        let r = unsafe { call_callback(vm, callable, callee, &mut args)? };
         let _ = out.push(r);
     }
     Ok(Value::Array(php_runtime::ZArray::from_table(out)))
@@ -22987,7 +23048,8 @@ unsafe fn zend_icall_array_filter(
         }
         if n == 2 {
             if let php_runtime::Kind::Array(input) = (*slots).kind() {
-                if let Some((oa, this_word, has_this)) = resolve_fast_callable(vm, &*slots.add(1)) {
+                let callback = slots.add(1).cast_const();
+                if let Some(callee) = resolve_fast_callable(vm, &*callback) {
                     let input = input.clone();
                     if input.is_empty() {
                         Vm::free_icall_slots(slots, 2);
@@ -23001,7 +23063,7 @@ unsafe fn zend_icall_array_filter(
                                     continue;
                                 };
                                 let mut a0 = [icall_clone_val(v)];
-                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut a0)?;
+                                let r = call_callback(vm, callback, callee, &mut a0)?;
                                 if icall_is_true(vm, &r)? {
                                     let key = i64::from(pos);
                                     if out.next_index() == key {
@@ -23014,7 +23076,7 @@ unsafe fn zend_icall_array_filter(
                         } else {
                             for (k, v) in input.iter() {
                                 let mut a0 = [icall_clone_val(v)];
-                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut a0)?;
+                                let r = call_callback(vm, callback, callee, &mut a0)?;
                                 if icall_is_true(vm, &r)? {
                                     out.insert(k.clone(), icall_copy_elem(v));
                                 }
@@ -23043,7 +23105,8 @@ unsafe fn zend_icall_array_reduce(
     unsafe {
         if n == 2 || n == 3 {
             if let php_runtime::Kind::Array(input) = (*slots).kind() {
-                if let Some((oa, this_word, has_this)) = resolve_fast_callable(vm, &*slots.add(1)) {
+                let callback = slots.add(1).cast_const();
+                if let Some(callee) = resolve_fast_callable(vm, &*callback) {
                     let input = input.clone();
                     let mut acc = if n == 3 {
                         icall_clone_val(&*slots.add(2))
@@ -23057,7 +23120,7 @@ unsafe fn zend_icall_array_reduce(
                                     continue;
                                 };
                                 let mut args = [acc, icall_clone_val(v)];
-                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut args)?;
+                                let r = call_callback(vm, callback, callee, &mut args)?;
                                 acc = match r.kind() {
                                     php_runtime::Kind::Reference(rf) => rf.get(),
                                     _ => r,
@@ -23066,7 +23129,7 @@ unsafe fn zend_icall_array_reduce(
                         } else {
                             for v in input.values() {
                                 let mut args = [acc, icall_clone_val(v)];
-                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut args)?;
+                                let r = call_callback(vm, callback, callee, &mut args)?;
                                 acc = match r.kind() {
                                     php_runtime::Kind::Reference(rf) => rf.get(),
                                     _ => r,
@@ -23097,7 +23160,8 @@ unsafe fn zend_icall_array_find<const MODE: u8>(
     unsafe {
         if n == 2 {
             if let php_runtime::Kind::Array(input) = (*slots).kind() {
-                if let Some((oa, this_word, has_this)) = resolve_fast_callable(vm, &*slots.add(1)) {
+                let callback = slots.add(1).cast_const();
+                if let Some(callee) = resolve_fast_callable(vm, &*callback) {
                     let input = input.clone();
                     let res: VmResult<Value> = (|| {
                         if input.is_packed() {
@@ -23107,7 +23171,7 @@ unsafe fn zend_icall_array_find<const MODE: u8>(
                                 };
                                 let kv = Value::Int(i64::from(pos));
                                 let mut args = [icall_clone_val(v), kv];
-                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut args)?;
+                                let r = call_callback(vm, callback, callee, &mut args)?;
                                 let hit = icall_is_true(vm, &r)?;
                                 match MODE {
                                     0 => {
@@ -23136,7 +23200,7 @@ unsafe fn zend_icall_array_find<const MODE: u8>(
                             for (k, v) in input.iter() {
                                 let kv = k.to_value();
                                 let mut args = [icall_clone_val(v), kv];
-                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut args)?;
+                                let r = call_callback(vm, callback, callee, &mut args)?;
                                 let hit = icall_is_true(vm, &r)?;
                                 match MODE {
                                     0 => {
@@ -23301,9 +23365,8 @@ unsafe fn zend_icall_natsort<const FOLD_CASE: bool>(
 unsafe fn icall_usort_non_int(
     vm: &mut Vm,
     func: &str,
-    oa: &OpArray,
-    this_word: u64,
-    has_this: bool,
+    callback: *const Value,
+    callee: (*const OpArray, u64, bool),
     warned: &mut bool,
     ret: Value,
     a: Value,
@@ -23323,8 +23386,8 @@ unsafe fn icall_usort_non_int(
         }
         if !bv {
             let mut rev_args = [b, a];
-            // SAFETY: caller validated `oa`, `this_word`, `has_this`.
-            let ret2 = unsafe { call_plain_fast(vm, oa, this_word, has_this, &mut rev_args)? };
+            // SAFETY: the caller's.
+            let ret2 = unsafe { call_callback(vm, callback, callee, &mut rev_args)? };
             let n = ret2.to_long(vm).map_err(|e| vm.rt_throw(e))?;
             return Ok(match n.cmp(&0) {
                 std::cmp::Ordering::Greater => -1,
@@ -23355,7 +23418,8 @@ unsafe fn zend_icall_usort<const KIND: u8>(
     unsafe {
         if n == 2 {
             if let php_runtime::Kind::Reference(r0) = (*slots).kind() {
-                if let Some((oa, this_word, has_this)) = resolve_fast_callable(vm, &*slots.add(1)) {
+                let callback = slots.add(1).cast_const();
+                if let Some(callee) = resolve_fast_callable(vm, &*callback) {
                     let initial: Option<Option<php_runtime::HashTable>> = {
                         let guard = r0.borrow();
                         match guard.kind() {
@@ -23394,8 +23458,7 @@ unsafe fn zend_icall_usort<const KIND: u8>(
                                     (icall_clone_val(va), icall_clone_val(vb))
                                 };
                                 let mut call_args = [a_val, b_val];
-                                match call_plain_fast(vm, &*oa, this_word, has_this, &mut call_args)
-                                {
+                                match call_callback(vm, callback, callee, &mut call_args) {
                                     Ok(ret) => {
                                         if let php_runtime::Kind::Int(i) = ret.kind() {
                                             if *i > 0 {
@@ -23414,9 +23477,8 @@ unsafe fn zend_icall_usort<const KIND: u8>(
                                             match icall_usort_non_int(
                                                 vm,
                                                 func_name,
-                                                &*oa,
-                                                this_word,
-                                                has_this,
+                                                callback,
+                                                callee,
                                                 &mut warned,
                                                 ret,
                                                 a_arg,
@@ -23438,7 +23500,11 @@ unsafe fn zend_icall_usort<const KIND: u8>(
                             },
                             renumber,
                         );
-                        r0.set(Value::Array(php_runtime::ZArray::from_table(copy)));
+                        // `zval_ptr_dtor(&garbage)` of the array sorted.
+                        let sorted = Value::Array(php_runtime::ZArray::from_table(copy));
+                        let garbage = r0.replace(sorted);
+                        crate::gc::possible_root(&garbage);
+                        drop(garbage);
                         Vm::free_icall_slots(slots, 2);
                         return match err {
                             Some(t) => icall_threw(vm, t),
@@ -23473,9 +23539,9 @@ unsafe fn zend_icall_call_user_func<const ARRAY: bool>(
         return IcallRet::Declined;
     }
     // SAFETY: the frame's `n` argument slots, which stay in place, with the
-    // callable that keeps `oa` and `this_word` alive, until they are freed.
+    // callable that keeps `callee` alive, until they are freed.
     unsafe {
-        let Some((oa, this_word, has_this)) = resolve_fast_callable(vm, &*slots) else {
+        let Some(callee) = resolve_fast_callable(vm, &*slots) else {
             return IcallRet::Declined;
         };
         let sent = std::slice::from_raw_parts(slots.add(1).cast_const(), n - 1);
@@ -23516,7 +23582,7 @@ unsafe fn zend_icall_call_user_func<const ARRAY: bool>(
         } else {
             &mut heap
         };
-        let r = call_plain_fast(vm, &*oa, this_word, has_this, args);
+        let r = call_callback(vm, slots, callee, args);
         if count <= INLINE {
             // (Undefined where the call took them.)
             ptr::drop_in_place(ptr::from_mut(args));
@@ -25921,41 +25987,49 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Ze
     }
 }
 
-/// Whether the shared collectable value in `cv`, of type info `ti`, needs no
-/// GC root buffering (an already-buffered root, or a reference holding a
-/// non-collectable value such as a scalar or string), so that its release is
-/// simply its count taken down; `false` where [`release_cv_counted`] must run.
+/// Whether the shared collectable value in `cv`, of type info `ti`, is a
+/// buffered root (`GC_INFO`), or a reference to what is one or can't be, so
+/// that its release is its count taken down; `false` too where
+/// [`release_cv_counted`] has more to look at.
 ///
 /// # Safety
 /// `cv` holds a counted array, an object, or a reference.
 #[inline(always)]
-#[allow(clippy::cast_possible_truncation)]
+#[allow(clippy::cast_possible_truncation)] // the type's bits
 unsafe fn is_buffered_root(cv: *mut Value, ti: u32) -> bool {
     // SAFETY: the caller's.
     unsafe {
-        // (Early-return branches: as one boolean expression LLVM emits shifts
-        // and masks instead of single-byte `testb`.)
-        if ti as u8 == ty::OBJECT {
-            if !is_rooted(&*cv.cast::<php_runtime::Obj>()) {
-                return false;
+        // (Branches: as one value LLVM makes them conditional moves, with a
+        // constant that every leave would load.)
+        match ti as u8 {
+            ty::OBJECT => {
+                if !is_rooted(&*cv.cast::<php_runtime::Obj>()) {
+                    return false;
+                }
             }
-        } else {
-            let p = *cv.cast::<*const u32>();
-            if !php_runtime::ref_roots::block_is_buffered(p)
-                && (ti as u8 != ty::REFERENCE || php_runtime::PhpRef::block_holds_collectable(p))
-            {
-                return false;
+            ty::ARRAY => {
+                if !php_runtime::ZArray::block_skip_gc_root(*cv.cast::<*const u32>()) {
+                    return false;
+                }
+            }
+            _ => {
+                if (*cv.cast::<php_runtime::PhpRef>()).may_leak() {
+                    return false;
+                }
             }
         }
         true
     }
 }
 
-/// Whether the object is a buffered root (`GC_INFO`).
+/// Whether the object is a buffered root, or never one (`GC_MAY_LEAK` says
+/// no).
 #[inline(always)]
 unsafe fn is_rooted(o: &php_runtime::Obj) -> bool {
     // SAFETY: a live object's data.
-    unsafe { crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED != 0 }
+    unsafe {
+        crate::object::data_unchecked(o).flags.get() & crate::object::oflags::NO_NEW_ROOT != 0
+    }
 }
 
 /// What the call of a returning frame holds, released: its object
@@ -26029,7 +26103,7 @@ unsafe fn release_cv_counted(cv: *mut Value) {
                     let o = &*cv.cast::<php_runtime::Obj>();
                     *count = c - 1;
                     if crate::object::data_unchecked(o).flags.get()
-                        & crate::object::oflags::GC_ROOTED
+                        & crate::object::oflags::NO_NEW_ROOT
                         == 0
                     {
                         crate::gc::root_shared_obj(o);
@@ -26491,7 +26565,7 @@ unsafe fn can_overwrite_cv_leaf(slot: *const Value, ti: u32) -> bool {
             php_runtime::ZArray::block_skip_gc_root(rc)
         } else if ty == ty::OBJECT {
             let o = &*slot.cast::<php_runtime::Obj>();
-            crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED != 0
+            crate::object::data_unchecked(o).flags.get() & crate::object::oflags::NO_NEW_ROOT != 0
         } else {
             false
         }
@@ -27920,7 +27994,7 @@ unsafe fn let_go_by_count(slot: *const Value, ti: u32) -> bool {
             php_runtime::ZArray::block_skip_gc_root(rc)
         } else if ty == ty::OBJECT {
             let o = &*slot.cast::<php_runtime::Obj>();
-            crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED != 0
+            crate::object::data_unchecked(o).flags.get() & crate::object::oflags::NO_NEW_ROOT != 0
         } else {
             false
         }
@@ -38473,10 +38547,10 @@ unsafe fn unfinished_calls_sent(
     out
 }
 
-/// `zend_gc_check_root_tmpvars` over the frames on C's ops: each user
-/// frame's temporaries and loop variables live at its current op
-/// (`live_range`) made possible roots again after a collection.
-pub(crate) fn zend_gc_check_root_tmpvars(vm: &Vm) {
+/// The loop of `zend_gc_remove_root_tmpvars` and `zend_gc_check_root_tmpvars`
+/// over the frames on C's ops: `f` of each user frame's temporaries and loop
+/// variables live at its current op (`live_range`).
+pub(crate) fn zend_gc_root_tmpvars(vm: &Vm, f: &mut dyn FnMut(&Value)) {
     use crate::zend_opcode::{ZEND_LIVE_LOOP, ZEND_LIVE_MASK, ZEND_LIVE_TMPVAR};
     let mut ex = vm.current_execute_data;
     // SAFETY: `EG(current_execute_data)` and its `prev_execute_data` chain
@@ -38498,7 +38572,7 @@ pub(crate) fn zend_gc_check_root_tmpvars(vm: &Vm) {
                     }
                     let kind = r.var & ZEND_LIVE_MASK;
                     if kind == ZEND_LIVE_TMPVAR || kind == ZEND_LIVE_LOOP {
-                        crate::gc::root_live_value(&*ex_var(ex, r.var & !ZEND_LIVE_MASK));
+                        f(&*ex_var(ex, r.var & !ZEND_LIVE_MASK));
                     }
                 }
             }

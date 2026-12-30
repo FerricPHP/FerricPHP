@@ -311,15 +311,23 @@ impl Vm {
                 // SAFETY: `callable` holds the closure or object while it
                 // runs (a function or class stays declared to the end of the
                 // request), and the op array takes nothing by reference.
-                unsafe {
+                let r = unsafe {
                     crate::zend_execute::call_plain_fast(
                         self,
                         &*oa,
                         this_word,
                         has_this,
                         &mut [arg],
-                    )?;
+                    )
+                };
+                let closure = callable
+                    .as_object()
+                    .filter(|o| object::data(o).class.internal == InternalKind::Closure);
+                // SAFETY: `callable` holds the object of `this_word`.
+                unsafe {
+                    crate::zend_execute::released_callee(closure, this_word, has_this);
                 }
+                r?;
             } else {
                 self.call_loader(pos, &callable, arg)?;
             }

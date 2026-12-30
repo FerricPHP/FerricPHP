@@ -74,11 +74,19 @@ fn dtor_first(g: &Graph, i: usize) -> bool {
     !g.live(i) && g.obj(i).is_some_and(|o| has_pending_dtor(object::data(&o)))
 }
 
+/// What a running frame holds ([`Vm::live_temporaries`]).
+enum LiveTemp<'a> {
+    Value(&'a Value),
+    Object(&'a Obj),
+    Array(&'a ZArray),
+    Reference(&'a php_runtime::PhpRef),
+}
+
 /// The handles a pass takes itself (see `graph::Node`): they are counted in
 /// the graph as the pass's own. The object roots stay in their buffer,
 /// which holds them weakly: nothing is released while the graph is used.
 struct Held {
-    /// The roots of the providers (references and arrays).
+    /// The roots of the providers (arrays).
     refs: Vec<Value>,
     /// The positions of `refs` in the single buffer, if known.
     ref_pos: Vec<u32>,
@@ -90,8 +98,8 @@ struct Held {
 
 impl Held {
     /// Builds the graph from the buffered objects (the one in slot `i` is
-    /// node `i`) and these roots; returns it with the nodes of the
-    /// references and arrays and of the self-containing arrays.
+    /// node `i`) and these roots; returns it with the nodes of the arrays
+    /// and of the self-containing arrays.
     /// (`NONE`: one without a node).
     fn graph(&self) -> (Graph, Vec<u32>, Vec<u32>) {
         let mut g = Graph::new(object::store_len(), self.refs.len());
@@ -128,6 +136,26 @@ impl White {
         let from = self.from.as_deref().unwrap_or_default();
         let at = |slot| from.get(slot as usize).copied().unwrap_or(slot);
         (0..self.len).map(at)
+    }
+
+    /// The nodes of the garbage roots of all kinds in the buffer's order:
+    /// with the arrays', whose positions in it and nodes are `arrays`, by
+    /// position. (The objects have the other positions.)
+    fn with_arrays<'a>(&'a self, arrays: &'a [(u32, u32)]) -> impl Iterator<Item = u32> + 'a {
+        const NONE_LEFT: (u32, u32) = (u32::MAX, NONE);
+        let mut objects = self.nodes();
+        let mut arrays = arrays.iter().copied();
+        let mut array = arrays.next().unwrap_or(NONE_LEFT);
+        (0..).map_while(move |at| {
+            if at < array.0 {
+                if let Some(x) = objects.next() {
+                    return Some(x);
+                }
+            }
+            let next = arrays.next().unwrap_or(NONE_LEFT);
+            let (_, x) = std::mem::replace(&mut array, next);
+            (x != NONE).then_some(x)
+        })
     }
 }
 
@@ -346,7 +374,7 @@ fn scan(providers: &[RootProvider], extra: Vec<Value>) -> (bool, Option<Found>) 
     let (roots, self_arrays) = with_state(|s| {
         s.roots.drop_dead();
         // `gc_compact` over the single buffer: the objects' order, and the
-        // references' and arrays' positions, follow.
+        // arrays' positions, follow.
         s.roots.compact_by_position(&mut ref_pos);
         s.ref_pending = 0;
         (s.roots.num_roots, take_self_arrays(s))
@@ -366,15 +394,14 @@ fn scan(providers: &[RootProvider], extra: Vec<Value>) -> (bool, Option<Found>) 
     };
     let (mut g, ref_nodes, self_nodes) = held.graph();
     let garbage = g.analyze();
-    // The references and arrays left are garbage too (one without a node
-    // holds nothing collectable: never garbage).
-    let mut ref_left: Vec<u32> = held
+    // The arrays left are garbage too (one without a node holds nothing
+    // collectable: never garbage).
+    let (mut ref_left, white_refs): (Vec<u32>, Vec<u32>) = held
         .ref_pos
         .iter()
         .zip(&ref_nodes)
         .filter(|&(_, &n)| n != NONE && !g.live(n as usize))
-        .map(|(&p, _)| p)
-        .collect();
+        .unzip();
     // `gc_collect_roots`: the live (black) roots leave the buffer, which is
     // compacted (its last roots move into the holes); the garbage roots, in
     // their new slot order, come first in the buffer order.
@@ -407,7 +434,9 @@ fn scan(providers: &[RootProvider], extra: Vec<Value>) -> (bool, Option<Found>) 
     with_state(|s| super::grow_buffer_to(s, super::FIRST_ROOT + tally.slots));
     // What the garbage roots reach, unless they are all there is.
     let added = if tally.dtors || tally.objects > white.len as usize {
-        g.white_order(|| white.nodes(), tally.dtors)
+        let mut arrays: Vec<(u32, u32)> = ref_left.into_iter().zip(white_refs).collect();
+        arrays.sort_unstable();
+        g.white_order(white.nodes(), white.with_arrays(&arrays), tally.dtors)
     } else {
         Vec::new()
     };
@@ -453,7 +482,7 @@ fn scan(providers: &[RootProvider], extra: Vec<Value>) -> (bool, Option<Found>) 
         g.own(keep, &mut to_free.0);
     }
     drop(g);
-    // (The buffered references and arrays are held by the program too.)
+    // (The buffered arrays are held by the program too.)
     drop(held.refs);
     let found = Found {
         held: (held.extra, held.self_arrays),
@@ -486,6 +515,12 @@ impl Vm {
         let mut total = 0;
         let mut err: Option<Throw> = None;
         let mut rerun = false;
+        self.live_temporaries(&mut |t| match t {
+            LiveTemp::Value(v) => super::unroot_live_value(v),
+            LiveTemp::Object(o) => super::unroot_live_obj(o),
+            LiveTemp::Array(a) => php_runtime::ref_roots::unroot_array(a),
+            LiveTemp::Reference(_) => {}
+        });
         loop {
             let pass = self.gc_pass(&providers, std::mem::take(&mut extra), &mut err);
             let pass = match pass {
@@ -522,7 +557,12 @@ impl Vm {
         // `zend_gc_check_root_tmpvars` with `gc_active` still set: the
         // live temporaries buffered again cannot make a run due before the
         // threshold is adjusted for this one.
-        self.root_live_temporaries();
+        self.live_temporaries(&mut |t| match t {
+            LiveTemp::Value(v) => super::root_live_value(v),
+            LiveTemp::Object(o) => super::root_live_obj(o),
+            LiveTemp::Array(a) => super::root_live_array(a),
+            LiveTemp::Reference(r) => php_runtime::ref_roots::check_possible_root(r),
+        });
         drop(guard);
         with_state(|s| s.collector_time += start.elapsed());
         // Values released by freeing (e.g. `WeakMap` entries) may have
@@ -534,29 +574,28 @@ impl Vm {
         }
     }
 
-    /// `zend_gc_check_root_tmpvars`: the values the running frames'
-    /// temporaries and `foreach` loops hold are rooted again after a run
-    /// (see [`super::root_live_value`]).
-    fn root_live_temporaries(&self) {
+    /// Calls `f` for what the running frames' temporaries and `foreach` loops
+    /// hold: it leaves the root buffer before a run
+    /// (`zend_gc_remove_root_tmpvars`) and is rooted again after it
+    /// (`zend_gc_check_root_tmpvars`, see [`super::root_live_value`]).
+    fn live_temporaries(&self, f: &mut dyn FnMut(LiveTemp)) {
         use crate::vm::ForeachIter;
-        crate::zend_execute::zend_gc_check_root_tmpvars(self);
-        for f in &self.frames {
-            for v in f.slots.tmps() {
-                super::root_live_value(v);
+        crate::zend_execute::zend_gc_root_tmpvars(self, &mut |v| f(LiveTemp::Value(v)));
+        for frame in &self.frames {
+            for v in frame.slots.tmps() {
+                f(LiveTemp::Value(v));
             }
-            for it in f.iters().iter().flatten() {
+            for it in frame.iters().iter().flatten() {
                 match it {
-                    ForeachIter::ArrayRef { r, .. } => {
-                        php_runtime::ref_roots::check_possible_root(r);
-                    }
-                    ForeachIter::Props { subject, .. } => super::root_live_value(subject),
+                    ForeachIter::ArrayRef { r, .. } => f(LiveTemp::Reference(r)),
+                    ForeachIter::Props { subject, .. } => f(LiveTemp::Value(subject)),
                     ForeachIter::Iterator { obj, .. } | ForeachIter::Generator { obj, .. } => {
-                        super::root_live_obj(obj);
+                        f(LiveTemp::Object(obj));
                     }
                     ForeachIter::PropsTable(walk) | ForeachIter::PropsSlots(walk) => {
-                        super::root_live_obj(&walk.obj);
+                        f(LiveTemp::Object(&walk.obj));
                     }
-                    ForeachIter::Array { arr, .. } => super::root_live_array(arr),
+                    ForeachIter::Array { arr, .. } => f(LiveTemp::Array(arr)),
                     ForeachIter::Native(..) | ForeachIter::Empty => {}
                 }
             }

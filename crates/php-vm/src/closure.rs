@@ -903,7 +903,15 @@ impl Vm {
             partial_inner: None,
             zend: ZendClosureFunc::default(),
         };
-        Value::Object(self.new_closure_object(data))
+        let bound = data.this.is_some();
+        let o = self.new_closure_object(data);
+        if !bound {
+            // `GC_ADD_FLAGS(&closure->std, GC_NOT_COLLECTABLE)`: it holds
+            // nothing a cycle could go through.
+            let f = &object::data(&o).flags;
+            f.set(f.get() | object::oflags::NOT_COLLECTABLE);
+        }
+        Value::Object(o)
     }
 
     /// `Z_PARAM_FUNC` for a callable kept past the call that received it

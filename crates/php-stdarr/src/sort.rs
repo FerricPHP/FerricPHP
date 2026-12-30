@@ -366,7 +366,11 @@ fn php_usort<C: ArrayContext + ?Sized>(
     let mut copy: HashTable = (*arr).clone();
     drop(arr);
     let res = user_sort_table(ctx, func, &mut copy, callback, by_key, renumber);
-    array.set(Value::Array(ZArray::from_table(copy)));
+    // `zval_ptr_dtor(&garbage)`: the array sorted may be held elsewhere.
+    let garbage = array.replace(Value::Array(ZArray::from_table(copy)));
+    if let Some(a) = garbage.as_array().filter(|a| a.refcount() > 1) {
+        php_runtime::ref_roots::array_released(a);
+    }
     res
 }
 

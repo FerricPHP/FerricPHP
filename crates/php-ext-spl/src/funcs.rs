@@ -114,6 +114,14 @@ fn sync_autoloaders(vm: &mut Vm, registered: Option<&PendingCall>) {
             ClassLoader { fcc, ..loader }
         })
         .collect();
+    // `zend_fcc_dtor` of the one unregistered: the object of the method or
+    // closure, then the closure, are released, and possible roots where
+    // they are held elsewhere.
+    for call in old.into_iter().flatten().filter_map(|l| l.fcc) {
+        for o in [call.this, call.closure].into_iter().flatten() {
+            php_vm::gc::possible_root(&Value::Object(o));
+        }
+    }
 }
 
 /// `zend_get_callable_zval_from_fcc` for `['self' | 'parent' | 'static',
