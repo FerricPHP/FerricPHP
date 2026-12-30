@@ -1,0 +1,203 @@
+-- its own rows and values
+[false,false,false]
+without a value: []
+nor that of another: []
+[[],[]]
+from the first row: [1,2,3]
+insert into t(a) values(?): [[],[],1,null]
+insert into t(id) values(7): [[],[],1,null] | execute: 19 UNIQUE constraint failed: t.id | execute: 19 UNIQUE constraint failed: t.id
+update t set a = a + 1 where id = 1: [[],[],1,null]
+select a, a from t where id = 1: [[],[[13,13]],0,null]
+delete from t where id > 3: [[],[],4,null] | [[],[],0,null] | [[],[],0,null]
+random: 3
+-- the schema
+> alter table t add column c default 5
+select * from t limit 1: [[],[[1,13,"x",5]],0,null]
+select * from v: prepare: 1 no such table: v
+> alter table t rename column a to aa
+select * from t limit 1: [[],[[1,13,"x",5]],0,null]
+select * from v: prepare: 1 no such table: v
+> alter table t drop column c
+select * from t limit 1: [[],[[1,13,"x"]],0,null]
+select * from v: prepare: 1 no such table: v
+> create index i on t(aa)
+select * from t limit 1: [[],[[1,13,"x"]],0,null]
+select * from v: prepare: 1 no such table: v
+> drop index i
+select * from t limit 1: [[],[[1,13,"x"]],0,null]
+select * from v: prepare: 1 no such table: v
+> analyze
+select * from t limit 1: [[],[[1,13,"x"]],0,null]
+select * from v: prepare: 1 no such table: v
+> reindex
+select * from t limit 1: [[],[[1,13,"x"]],0,null]
+select * from v: prepare: 1 no such table: v
+> vacuum
+select * from t limit 1: [[],[[1,13,"x"]],0,null]
+select * from v: prepare: 1 no such table: v
+> alter table t rename to u
+select * from t limit 1: prepare: 1 no such table: t
+select * from v: prepare: 1 no such table: v
+> create table t(z)
+select * from t limit 1: [[],[],0,null]
+select * from v: prepare: 1 no such table: v
+> drop table t
+select * from t limit 1: prepare: 1 no such table: t
+select * from v: prepare: 1 no such table: v
+> alter table u rename to t
+select * from t limit 1: [[],[[1,13,"x"]],0,null]
+select * from v: prepare: 1 no such table: v
+> create view v as select id from t
+select * from t limit 1: [[],[[1,13,"x"]],0,null]
+select * from v: [[],[[1],[2],[3]],0,null]
+> drop view v
+select * from t limit 1: [[],[[1,13,"x"]],0,null]
+select * from v: prepare: 1 no such table: v
+> create view v as select aa from t limit 1
+select * from t limit 1: [[],[[1,13,"x"]],0,null]
+select * from v: [[],[[13]],0,null]
+-- a change that is taken back
+> begin
+> create table n(a)
+> insert into n values(1)
+select * from n: [[],[[1]],0,null]
+> rollback
+> create table n(b, c)
+> insert into n values(2, 3)
+select * from n: [[],[[2,3]],0,null]
+> begin
+> savepoint s
+> drop table n
+select * from n: prepare: 1 no such table: n
+> rollback to s
+select * from n: [[],[[2,3]],0,null]
+> alter table n add column d
+select * from n: [[],[[2,3,null]],0,null]
+> rollback
+select * from n: [[],[[2,3]],0,null]
+select * from n: [[],[[2,3]],0,null]
+select * from n: prepare: 1 no such table: n
+-- triggers and defaults
+> create table log(n)
+> create table w(a default 1)
+insert into w default values: [[],[],1,null]
+> create trigger g after insert on w begin insert into log values(new.a); end
+insert into w default values: [[],[],1,null]
+select count(*) from log: [[],[[3]],0,null]
+> drop trigger g
+insert into w default values: [[],[],1,null]
+select count(*) from log: [[],[[3]],0,null]
+> create trigger g instead of insert on v begin insert into log values(new.aa); end
+insert into v values(9): [[],[],0,null]
+> drop trigger g
+insert into v values(9): prepare: 1 cannot modify v because it is a view
+select count(*) from log: [[],[[6]],0,null]
+-- another connection
+select * from t limit 1: [[],[[1,13,"x"]],0,null]
+select * from t limit 1: [[],[[1,13,"x",6]],0,null]
+select * from v: [[],[[1]],0,null]
+select count(*) from log: [[],[[7]],0,null]
+select * from t limit 1: execute: 5 database is locked
+insert into log values(1): execute: 5 database is locked
+select * from t limit 1: [[],[[1,13,"x",6]],0,null]
+-- other databases
+select * from only: prepare: 1 no such table: only
+select * from only: [[],[],0,null]
+select * from o.only: [[],[],0,null]
+select * from o.only: prepare: 1 no such table: o.only
+select * from o.only: [[],[],0,null]
+select * from only: prepare: 1 no such table: only
+> create temp table t(temporary)
+select * from t limit 1: [[],[],0,null]
+> drop table temp.t
+select * from t limit 1: [[],[[1,13,"x",6]],0,null]
+-- functions and collations
+select f(1): prepare: 1 no such function: f
+select f(1): [[],[["one 1"]],0,null]
+select f(1): [[],[["two 1"]],0,null]
+select f(1): [[],[["two 1"]],0,null]
+select f(): [[],[["none "]],0,null]
+select upper('a'): [[],[["A"]],0,null]
+select upper('a'): [[],[["upper a"]],0,null]
+select again(0): [[],[[3]],0,null]
+select inner(?): [[],[["321end"]],0,null]
+select f(1): [[],[["two 1"]],0,null]
+select swap(): [[],[["swapped"]],0,null]
+select f(1): [[],[["three 1"]],0,null]
+select g(id) from t: [[],[["sum 6"]],0,null]
+select g(id) from t: [[],[["less -6"]],0,null]
+select id from t order by b collate c: prepare: 1 no such collation sequence: c
+select id from t order by b collate c: [[],[[2],[1],[3]],0,null]
+select id from t order by b collate c: [[],[[3],[1],[2]],0,null]
+-- settings
+select t.id from t limit 1: [[],[[1]],0,null]
+> pragma short_column_names = off
+select t.id from t limit 1: [[],[[1]],0,null]
+> pragma full_column_names = on
+select t.id from t limit 1: [[],[[1]],0,null]
+> pragma full_column_names = off
+select t.id from t limit 1: [[],[[1]],0,null]
+> pragma short_column_names = on
+select t.id from t limit 1: [[],[[1]],0,null]
+select t.id from t limit 1: [[],[[1]],0,null]
+select t.id from t limit 1: [[],[[1]],0,null]
+select 'A' like 'a': [[],[[1]],0,null]
+> pragma case_sensitive_like = on
+select 'A' like 'a': [[],[[0]],0,null]
+> pragma case_sensitive_like = off
+select 'A' like 'a': [[],[[1]],0,null]
+> create table p(id integer primary key)
+> create table k(p references p(id))
+insert into k values(5): [[],[],1,null]
+> pragma foreign_keys = on
+insert into k values(5): execute: 19 FOREIGN KEY constraint failed
+> pragma foreign_keys = off
+insert into k values(5): [[],[],1,null]
+> pragma reverse_unordered_selects = on
+select id from t: [[],[[3],[2],[1]],0,null]
+> pragma reverse_unordered_selects = off
+select id from t: [[],[[1],[2],[3]],0,null]
+> create table r(a)
+> create trigger rr after insert on r when new.a < 3 begin insert into r values(new.a + 1); end
+insert into r values(1): [[],[],1,null]
+select count(*) from r: [[],[[6]],0,null]
+> pragma recursive_triggers = on
+insert into r values(1): [[],[],1,null]
+select count(*) from r: [[],[[15]],0,null]
+> pragma ignore_check_constraints = off
+> create table ch(a check(a > 0))
+insert into ch values(0): execute: 19 CHECK constraint failed: a > 0
+> pragma ignore_check_constraints = on
+insert into ch values(0): [[],[],1,null]
+-- an authorizer
+select id from t limit 1: [[],[[1]],0,null]
+select id from t limit 1: [[],[[1]],0,null]
+asked: each time
+select id from t limit 1: [[],[[null]],0,null]
+select id from t limit 1: prepare: 23 not authorized
+select id from t limit 1: [[],[[1]],0,null]
+-- what is locked and what is left
+> drop table log: database table is locked
+> drop table log
+select count(*) from log: prepare: 1 no such table: log
+forty texts: 40
+3000
+3000
+["select 1;",[[1]]]
+[" select 1",[[1]]]
+["select 1 ",[[1]]]
+["SELECT 1",[[1]]]
+["select 1; select 2",[[1]]]
+["\/* a *\/ select 1",[[1]]]
+["select 'é'",[["é"]]]
+PDO::prepare(): Argument #1 ($query) must not be empty
+SQLSTATE[HY000]: General error: 1 incomplete input
+SQLSTATE[HY000]: General error: 1 near "selec": syntax error
+> begin exclusive
+> rollback
+a.db
+-- SQLite3
+[[1,"a"],[1,"b"],[2,"a"],false,[2,"b"],2,true,"select id, ?1 as x from t where id < ?2"]
+changes: 3 3 0 not an error
+Unable to prepare statement: near "nothing": syntax error
+1 0 not an error

@@ -61,6 +61,7 @@ mod nothing;
 mod panics;
 pub mod pdo;
 mod pragmas;
+mod programs;
 mod rawtext;
 mod reading;
 mod rewrite;

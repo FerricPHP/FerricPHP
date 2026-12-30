@@ -1,0 +1,329 @@
+create table t(a integer primary key, b)
+insert into t(b) values('one'), ('two')
+  select * from t where a < 3: a,b [[1, "one"], [2, "two"]] 0 | a,b [[1, "one"], [2, "two"]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    pragma journal_mode = delete
+      ["delete"]
+  select * from t where a < 3: a,b [[1, "one.."], [2, "two"]] 0 | a,b [[1, "one.."], [2, "two"]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    alter table t add column c default 7
+  prepared before: a,b,c [[1, "one....", 7]]
+  select * from t where a < 3: a,b,c [[1, "one....", 7], [2, "two", 7]] 0 | a,b,c [[1, "one....", 7], [2, "two", 7]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    alter table t rename column c to d
+  prepared before: a,b,d [[1, "one......", 7]]
+  select * from t where a < 3: a,b,d [[1, "one......", 7], [2, "two", 7]] 0 | a,b,d [[1, "one......", 7], [2, "two", 7]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    alter table t drop column d
+  prepared before: a,b [[1, "one........"]]
+  select * from t where a < 3: a,b [[1, "one........"], [2, "two"]] 0 | a,b [[1, "one........"], [2, "two"]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    create index i on t(b)
+  prepared before: a,b [[1, "one.........."]]
+  select * from t where a < 3: a,b [[1, "one.........."], [2, "two"]] 0 | a,b [[1, "one.........."], [2, "two"]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    drop index i
+  prepared before: a,b [[1, "one............"]]
+  select * from t where a < 3: a,b [[1, "one............"], [2, "two"]] 0 | a,b [[1, "one............"], [2, "two"]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    analyze
+  prepared before: a,b [[1, "one.............."]]
+  select * from t where a < 3: a,b [[1, "one.............."], [2, "two"]] 0 | a,b [[1, "one.............."], [2, "two"]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    create trigger g after insert on t begin update t set b = 'by g' where a = new.a; end
+  prepared before: a,b [[1, "one................"]]
+  select * from t where a < 3: a,b [[1, "one................"], [2, "two"]] 0 | a,b [[1, "one................"], [2, "two"]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    drop trigger g
+  prepared before: a,b [[1, "one.................."]]
+  select * from t where a < 3: a,b [[1, "one.................."], [2, "two"]] 0 | a,b [[1, "one.................."], [2, "two"]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    begin
+    alter table t rename to old
+    create table t(b, a integer primary key)
+    insert into t select b, a from old
+    drop table old
+    commit
+  prepared before: b,a [["one....................", 1]]
+  select * from t where a < 3: b,a [["one....................", 1], ["two", 2]] 0 | b,a [["one....................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    alter table t rename to u
+  prepared before: no such table: t
+  select * from t where a < 3: 1 no such table: t | 1 no such table: t
+  select count(*), max(b) from t: 1 no such table: t | 1 no such table: t
+  insert into t(b) values('new'): 1 no such table: t | 1 no such table: t
+  update t set b = b || '.' where a = 1: 1 no such table: t | 1 no such table: t
+  delete from t where a > 2: 1 no such table: t | 1 no such table: t
+  other process:
+    create view t as select 1 as a, 2 as b
+  select * from t where a < 3: a,b [[1, 2]] 0 | a,b [[1, 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[1, 2]] 0 | count(*),max(b) [[1, 2]] 0
+  insert into t(b) values('new'): 1 cannot modify t because it is a view | 1 cannot modify t because it is a view
+  update t set b = b || '.' where a = 1: 1 cannot modify t because it is a view | 1 cannot modify t because it is a view
+  delete from t where a > 2: 1 cannot modify t because it is a view | 1 cannot modify t because it is a view
+  other process:
+    drop view t
+    alter table u rename to t
+  prepared before: b,a [["one......................", 1]]
+  select * from t where a < 3: b,a [["one......................", 1], ["two", 2]] 0 | b,a [["one......................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    begin
+    create table n(x)
+    rollback
+  prepared before: b,a [["one........................", 1]]
+  select * from t where a < 3: b,a [["one........................", 1], ["two", 2]] 0 | b,a [["one........................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    vacuum
+  prepared before: b,a [["one..........................", 1]]
+  select * from t where a < 3: b,a [["one..........................", 1], ["two", 2]] 0 | b,a [["one..........................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    pragma journal_mode = wal
+      ["wal"]
+  select * from t where a < 3: b,a [["one............................", 1], ["two", 2]] 0 | b,a [["one............................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    alter table t add column c default 7
+  prepared before: b,a,c [["one..............................", 1, 7]]
+  select * from t where a < 3: b,a,c [["one..............................", 1, 7], ["two", 2, 7]] 0 | b,a,c [["one..............................", 1, 7], ["two", 2, 7]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    alter table t rename column c to d
+  prepared before: b,a,d [["one................................", 1, 7]]
+  select * from t where a < 3: b,a,d [["one................................", 1, 7], ["two", 2, 7]] 0 | b,a,d [["one................................", 1, 7], ["two", 2, 7]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    alter table t drop column d
+  prepared before: b,a [["one..................................", 1]]
+  select * from t where a < 3: b,a [["one..................................", 1], ["two", 2]] 0 | b,a [["one..................................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    create index i on t(b)
+  prepared before: b,a [["one....................................", 1]]
+  select * from t where a < 3: b,a [["one....................................", 1], ["two", 2]] 0 | b,a [["one....................................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    drop index i
+  prepared before: b,a [["one......................................", 1]]
+  select * from t where a < 3: b,a [["one......................................", 1], ["two", 2]] 0 | b,a [["one......................................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    analyze
+  prepared before: b,a [["one........................................", 1]]
+  select * from t where a < 3: b,a [["one........................................", 1], ["two", 2]] 0 | b,a [["one........................................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    create trigger g after insert on t begin update t set b = 'by g' where a = new.a; end
+  prepared before: b,a [["one..........................................", 1]]
+  select * from t where a < 3: b,a [["one..........................................", 1], ["two", 2]] 0 | b,a [["one..........................................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    drop trigger g
+  prepared before: b,a [["one............................................", 1]]
+  select * from t where a < 3: b,a [["one............................................", 1], ["two", 2]] 0 | b,a [["one............................................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    begin
+    alter table t rename to old
+    create table t(b, a integer primary key)
+    insert into t select b, a from old
+    drop table old
+    commit
+  prepared before: b,a [["one..............................................", 1]]
+  select * from t where a < 3: b,a [["one..............................................", 1], ["two", 2]] 0 | b,a [["one..............................................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    alter table t rename to u
+  prepared before: no such table: t
+  select * from t where a < 3: 1 no such table: t | 1 no such table: t
+  select count(*), max(b) from t: 1 no such table: t | 1 no such table: t
+  insert into t(b) values('new'): 1 no such table: t | 1 no such table: t
+  update t set b = b || '.' where a = 1: 1 no such table: t | 1 no such table: t
+  delete from t where a > 2: 1 no such table: t | 1 no such table: t
+  other process:
+    create view t as select 1 as a, 2 as b
+  select * from t where a < 3: a,b [[1, 2]] 0 | a,b [[1, 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[1, 2]] 0 | count(*),max(b) [[1, 2]] 0
+  insert into t(b) values('new'): 1 cannot modify t because it is a view | 1 cannot modify t because it is a view
+  update t set b = b || '.' where a = 1: 1 cannot modify t because it is a view | 1 cannot modify t because it is a view
+  delete from t where a > 2: 1 cannot modify t because it is a view | 1 cannot modify t because it is a view
+  other process:
+    drop view t
+    alter table u rename to t
+  prepared before: b,a [["one................................................", 1]]
+  select * from t where a < 3: b,a [["one................................................", 1], ["two", 2]] 0 | b,a [["one................................................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    begin
+    create table n(x)
+    rollback
+  prepared before: b,a [["one..................................................", 1]]
+  select * from t where a < 3: b,a [["one..................................................", 1], ["two", 2]] 0 | b,a [["one..................................................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    vacuum
+  prepared before: b,a [["one....................................................", 1]]
+  select * from t where a < 3: b,a [["one....................................................", 1], ["two", 2]] 0 | b,a [["one....................................................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+-- while a query is read
+["one......................................................", 1]
+  other process:
+    alter table t add column e default 5
+  select * from t where a < 3: b,a [["one......................................................", 1], ["two", 2]] 0 | b,a [["one......................................................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'): 5 database is locked | 5 database is locked
+  update t set b = b || '.' where a = 1: 5 database is locked | 5 database is locked
+  delete from t where a > 2: 5 database is locked | 5 database is locked
+[["two", 2]]
+  select * from t where a < 3: b,a,e [["one......................................................", 1, 5], ["two", 2, 5]] 0 | b,a,e [["one......................................................", 1, 5], ["two", 2, 5]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+-- in a transaction
+begin
+select * from t
+  ["one........................................................", 1, 5]
+  ["two", 2, 5]
+  other process:
+    alter table t drop column e
+  select * from t where a < 3: b,a,e [["one........................................................", 1, 5], ["two", 2, 5]] 0 | b,a,e [["one........................................................", 1, 5], ["two", 2, 5]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'): 5 database is locked | 5 database is locked
+  update t set b = b || '.' where a = 1: 5 database is locked | 5 database is locked
+  delete from t where a > 2: 5 database is locked | 5 database is locked
+rollback
+  select * from t where a < 3: b,a [["one........................................................", 1], ["two", 2]] 0 | b,a [["one........................................................", 1], ["two", 2]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+-- pages of another size
+create table t(a integer primary key, b)
+insert into t(b) values('one'), ('two')
+  select * from t where a < 3: a,b [[1, "one"], [2, "two"]] 0 | a,b [[1, "one"], [2, "two"]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    pragma page_size = 8192
+    vacuum
+  select * from t where a < 3: a,b [[1, "one.."], [2, "two"]] 0 | a,b [[1, "one.."], [2, "two"]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+  other process:
+    alter table t add column f default 8
+  select * from t where a < 3: a,b,f [[1, "one....", 8], [2, "two", 8]] 0 | a,b,f [[1, "one....", 8], [2, "two", 8]] 0
+  select count(*), max(b) from t: count(*),max(b) [[2, "two"]] 0 | count(*),max(b) [[2, "two"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 2 |  [] 0
+-- another database in the file
+  select * from t where a < 3: b,a,other [["of another", 1, 9]] 0 | b,a,other [["of another", 1, 9]] 0
+  select count(*), max(b) from t: count(*),max(b) [[1, "of another"]] 0 | count(*),max(b) [[1, "of another"]] 0
+  insert into t(b) values('new'):  [] 1 |  [] 1
+  update t set b = b || '.' where a = 1:  [] 1 |  [] 1
+  delete from t where a > 2:  [] 1 |  [] 0
+  other process:
+    pragma integrity_check
+      ["ok"]
+    select * from t
+      ["of another..", 1, 9]
+      ["new", 2, 9]

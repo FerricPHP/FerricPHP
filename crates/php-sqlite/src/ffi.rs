@@ -36,6 +36,7 @@ use crate::journal::{Keep, Safety};
 use crate::locks::{of_open_files, wait, Hold, LockError};
 use crate::look::Look;
 use crate::panics;
+use crate::programs::{self, Programs};
 use crate::reading::Reading;
 use crate::rtree::Running;
 use crate::rtree_sql::Step;
@@ -1761,6 +1762,11 @@ pub(crate) struct Connection {
     temp_open: Cell<bool>,
     /// The functions, collations and settings the SQL depends on.
     rules: dialect::Handle,
+    /// The programs of the statements prepared last.
+    programs: RefCell<Programs>,
+    /// Whether the program of the statement prepared last is that of its text
+    /// alone ([`Programs`]).
+    can_keep: Cell<bool>,
     /// Whether the statement prepared last runs as it was written: the
     /// authorizer has nothing against it.
     as_written: Cell<bool>,
@@ -3236,6 +3242,8 @@ impl Connection {
             open: Cell::new(0),
             within: Cell::new(false),
             met_corrupt: Cell::new(false),
+            programs: RefCell::default(),
+            can_keep: Cell::new(false),
             readonly_attached: RefCell::default(),
             is_readonly: Cell::new(target.readonly),
             schema_version_override: Cell::new(None),
@@ -5723,6 +5731,7 @@ impl Connection {
     /// Closes the engine connection and removes a private database file.
     /// The file has every transaction already.
     fn shut(&self) {
+        self.forget_programs();
         if let Some(name) = &self.shared {
             clear_shared_exclusive(name, std::ptr::from_ref(self) as usize);
         }
@@ -6219,14 +6228,16 @@ impl Connection {
         const ROWS: [&[u8]; 7] = [
             b"select", b"insert", b"update", b"delete", b"replace", b"values", b"with",
         ];
-        let known = |f: &Opened| !f.fresh.get() && f.seen.get().is_some();
         ROWS.iter().any(|word| after_keyword(sql, word).is_some())
             && !self.asks_all()
-            && self
-                .files
-                .borrow()
-                .iter()
-                .all(|f| f.id.is_none() || known(f))
+            && self.knows_files()
+    }
+
+    /// Whether each file was read, so that its schema is known.
+    fn knows_files(&self) -> bool {
+        let known = |f: &Opened| !f.fresh.get() && f.seen.get().is_some();
+        let files = self.files.borrow();
+        files.iter().all(|f| f.id.is_none() || known(f))
     }
 
     /// Whether somebody has changed a file since this connection looked last:
@@ -6249,6 +6260,10 @@ impl Connection {
             return Err(SQLITE_MISUSE);
         };
         self.rules.names_file.set(None);
+        self.can_keep.set(false);
+        if !programs::leaves_others(sql) {
+            self.forget_programs();
+        }
         let _preparing = dialect::preparing(&conn);
         // As in `SQLite`, a statement can be prepared with the schema that is
         // known while somebody writes to the file.
@@ -6397,6 +6412,8 @@ impl Connection {
                 if let Some(e) = refuses(&stmt, &self.rules) {
                     return Err(self.fail(e));
                 }
+                // (A statement on a view is another one while it is prepared.)
+                self.can_keep.set(!self.rules.has_installed.get());
                 self.set_error(SQLITE_OK, None);
                 if !makes {
                     return Ok((Some(stmt), used));
@@ -6435,11 +6452,13 @@ impl Connection {
     }
 
     fn prepare_one(self: &Rc<Self>, sql: &[u8]) -> Result<RawStatement, i32> {
+        if let Some(prepared) = self.prepare_kept(sql) {
+            return prepared;
+        }
         let sql = until_nul(sql);
         let empty = compat::empty_statements(sql);
         let text = &sql[empty..];
         let (mut stmt, used) = self.prepare_engine(text)?;
-        let engine = Cell::new(self.engines.get());
         let opens = self.opens();
         // A `journal_mode` pragma runs here ([`RawStatement::step`]): the
         // engine statement stands for its one row.
@@ -6469,20 +6488,47 @@ impl Connection {
             } else {
                 None
             };
+        let whole = empty + used == sql.len();
+        if let Some(stmt) = stmt.as_ref().filter(|_| whole) {
+            if self.can_keep.get() && self.keeps_programs() && programs::has_one(sql) {
+                if let Some(conn) = self.engine() {
+                    self.programs.borrow_mut().keep(&conn, sql, stmt);
+                }
+            }
+        }
+        let mut made = self.statement(stmt, &sql[..empty + used], empty);
+        made.journal = journal;
+        made.change = change;
+        made.opens = opens;
+        made.as_written = as_written;
+        made.sort = RefCell::new(sort);
+        Ok(made)
+    }
+
+    /// The statement for the engine's `stmt`, prepared from `sql`, which has
+    /// `empty` bytes of empty statements before it.
+    fn statement(
+        self: &Rc<Self>,
+        stmt: Option<tc::Statement>,
+        sql: &[u8],
+        empty: usize,
+    ) -> RawStatement {
         if stmt.is_some() {
             self.live.set(self.live.get() + 1);
         }
-        Ok(RawStatement {
-            journal,
-            engine,
+        let text = &sql[empty..];
+        RawStatement {
+            journal: None,
+            engine: Cell::new(self.engines.get()),
             asked: RefCell::new((self.asks_all(), self.schemas())),
-            change,
-            opens,
-            as_written,
+            change: None,
+            opens: None,
+            as_written: stmt.is_some(),
             stmt: RefCell::new(stmt),
-            sql: sql[..empty + used].into(),
+            sql: sql.into(),
             empty,
             makes: nothing::makes_or_drops(text),
+            leaves_others: programs::leaves_others(text),
             conn: Rc::clone(self),
             stepping: Cell::new(0),
             finalize_pending: Cell::new(false),
@@ -6492,9 +6538,51 @@ impl Connection {
             holds_read: Cell::new(false),
             implicit: Cell::new(false),
             reading: Rc::default(),
-            sort: RefCell::new(sort),
+            sort: RefCell::new(None),
             buffered: RefCell::new(None),
+        }
+    }
+
+    /// The statement `sql` with the program it had when it was prepared the last
+    /// time, if that is there ([`Programs`]); all else is as in
+    /// [`Self::prepare_known`]: the files are not looked at. When it runs and
+    /// somebody has changed the schema, the engine prepares it again, like any
+    /// other.
+    fn prepare_kept(self: &Rc<Self>, sql: &[u8]) -> Option<Result<RawStatement, i32>> {
+        if !self.keeps_programs() {
+            return None;
+        }
+        let conn = self.engine()?;
+        let _preparing = dialect::preparing(&conn);
+        conn.maybe_update_schema();
+        let program = self.programs.borrow_mut().of(&conn, sql)?;
+        let program = tc::Program::from_prepared(program);
+        let pager = conn.get_pager();
+        let stmt = tc::Statement::new(program, conn, pager, tc::QueryMode::Normal, sql.len());
+        Some(match stmt {
+            Ok(stmt) => {
+                self.set_error(SQLITE_OK, None);
+                Ok(self.statement(Some(stmt), sql, 0))
+            }
+            Err(e) => Err(self.fail(e)),
         })
+    }
+
+    /// Whether a program depends on nothing but its text and what [`Programs`]
+    /// looks at. An authorizer is asked each time, and is to be: what it says is
+    /// in the program.
+    fn keeps_programs(&self) -> bool {
+        !self.asks_all()
+            && self.knows_files()
+            && !self.temp_open.get()
+            && !self.rules.attached.get()
+            && !self.rules.has_custom_collations()
+            && !self.rules.has_vtabs()
+    }
+
+    /// Forgets the programs, and so the functions of the application in them.
+    fn forget_programs(&self) {
+        self.programs.take();
     }
 
     /// If `sql` is a `SELECT` with top-level `ORDER BY ... COLLATE <custom>`,
@@ -7135,6 +7223,7 @@ impl Connection {
         flags: i64,
         func: Option<UserFunction>,
     ) -> i32 {
+        self.forget_programs();
         let Some(conn) = self.engine() else {
             return SQLITE_MISUSE;
         };
@@ -8112,6 +8201,8 @@ pub(crate) struct RawStatement {
     empty: usize,
     /// [`nothing::makes_or_drops`] of it.
     makes: bool,
+    /// [`programs::leaves_others`]
+    leaves_others: bool,
     conn: Rc<Connection>,
     stepping: Cell<u32>,
     finalize_pending: Cell<bool>,
@@ -8374,6 +8465,9 @@ impl RawStatement {
             let _ = stmt.reset();
             *self.buffered.borrow_mut() = None;
             self.state.set(StepState::Ready);
+        }
+        if self.state.get() == StepState::Ready && !self.leaves_others {
+            self.conn.forget_programs();
         }
         // The engine may prepare it again now.
         let engine = match self.state.get() {
@@ -9712,6 +9806,194 @@ mod tests {
         }
         assert_eq!(db.errcode(), SQLITE_DONE, "{sql}");
         rows.join(" ")
+    }
+
+    /// Whether `sql` runs with the program it was compiled to before.
+    fn is_kept(db: &Rc<Connection>, sql: &str) -> bool {
+        db.prepare_kept(sql.as_bytes()).is_some()
+    }
+
+    /// The same after `sql` was prepared.
+    fn keeps(db: &Rc<Connection>, sql: &str) -> bool {
+        db.prepare(sql.as_bytes()).expect(sql);
+        is_kept(db, sql)
+    }
+
+    #[test]
+    fn a_program_is_kept_until_something_changes() {
+        let db = open();
+        let run = |sql: &str| assert_eq!(db.exec(sql.as_bytes()), Ok(()), "{sql}");
+        run(
+            "create table t(a); create table log(a); create view v as select a from t;
+            create trigger i instead of insert on v begin insert into log values(1); end",
+        );
+        let conn = db.engine().expect("a connection");
+        let sql = "select 'x', a from t";
+        assert!(keeps(&db, sql));
+        for other in ["begin", "insert into t values(1)", "commit", "select 1"] {
+            run(other);
+            assert!(is_kept(&db, sql), "{other}");
+        }
+        for other in [
+            "select 'X', a from t",
+            "select 'x', a from t ",
+            "select 'x'",
+        ] {
+            assert!(!is_kept(&db, other), "{other}");
+        }
+        // Each of what it depends on is looked at by itself.
+        conn.with_schema_mut(|_| ()).expect("the schema");
+        assert!(!is_kept(&db, sql));
+        assert!(keeps(&db, sql));
+        conn.set_foreign_keys_enabled(true);
+        assert!(!is_kept(&db, sql));
+        conn.set_foreign_keys_enabled(false);
+        assert!(keeps(&db, sql));
+        let other = db.prepare(b"pragma user_version").expect("prepare");
+        assert!(!is_kept(&db, sql));
+        assert!(keeps(&db, sql));
+        assert_eq!(other.step(), SQLITE_ROW);
+        assert!(!is_kept(&db, sql));
+        drop(other);
+
+        run("pragma writable_schema = on");
+        let long = format!("select '{}'", "x".repeat(3000));
+        for sql in [
+            "select 1; select 2",
+            "insert into v values(1)",
+            "delete from sqlite_schema where 0",
+            "pragma user_version",
+            &long,
+        ] {
+            assert!(!keeps(&db, sql), "{sql}");
+        }
+        // The number of rows such a statement changed is not that of the next.
+        let insert = "insert into t values(2)";
+        assert!(keeps(&db, insert));
+        run("delete from sqlite_schema where 0");
+        assert_eq!(db.changes(), 0);
+        let insert = db.prepare_kept(insert.as_bytes()).expect("kept");
+        assert_eq!(insert.expect("prepare").step(), SQLITE_DONE);
+        assert_eq!(db.changes(), 1);
+
+        assert!(keeps(&db, sql));
+        for n in 0..99 {
+            assert!(keeps(&db, &format!("select {n}")));
+        }
+        assert!(!is_kept(&db, sql));
+    }
+
+    /// Where what a program was compiled for is not only in the schema of the one
+    /// database, none is kept.
+    #[test]
+    fn no_program_is_kept_beside_other_databases() {
+        struct Same;
+        impl CollationFunction for Same {
+            fn compare(&self, _: &[u8], _: &[u8]) -> i32 {
+                0
+            }
+        }
+        for (sql, kept) in [
+            ("create table t(a)", true),
+            ("create temp table t(a)", false),
+            ("attach ':memory:' as o", false),
+            ("create virtual table t using fts3(a)", false),
+        ] {
+            let db = open();
+            assert_eq!(db.exec(sql.as_bytes()), Ok(()), "{sql}");
+            assert_eq!(keeps(&db, "select 1"), kept, "{sql}");
+        }
+        let db = open();
+        assert_eq!(
+            db.create_collation(b"same", Some(Box::new(Same))),
+            SQLITE_OK
+        );
+        assert!(!keeps(&db, "select 1"));
+        // Nor before the database is made.
+        let path = std::env::temp_dir().join(format!("php_sqlite_unmade_{}", std::process::id()));
+        let db = Connection::open(path.to_string_lossy().as_bytes(), 0x6).expect("open");
+        assert!(!keeps(&db, "select 1"));
+        db.exec(b"create table t(a)").expect("made");
+        assert!(keeps(&db, "select 1"));
+        drop(db);
+        // Nor before it is read.
+        let db = Connection::open(path.to_string_lossy().as_bytes(), 0x6).expect("open");
+        assert!(!keeps(&db, "select 1"));
+        assert!(keeps(&db, "select * from t"));
+        assert!(keeps(&db, "select 1"));
+        drop(db);
+        std::fs::remove_file(&path).expect("removed");
+    }
+
+    /// The programs don't keep a function that was replaced.
+    #[test]
+    fn a_replaced_function_is_let_go_at_once() {
+        struct Function(Rc<Cell<u32>>);
+        impl ScalarFunction for Function {
+            fn call(&self, _: Vec<ArgValue>) -> FnResult {
+                FnResult::Null
+            }
+        }
+        impl Drop for Function {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let db = open();
+        let gone = Rc::new(Cell::new(0));
+        for replaced in 0..3 {
+            let function = UserFunction::Scalar(Box::new(Function(Rc::clone(&gone))));
+            assert_eq!(db.create_function(b"f", 0, 0, Some(function)), SQLITE_OK);
+            assert_eq!(gone.get(), replaced);
+            assert!(keeps(&db, "select f()"));
+        }
+    }
+
+    /// Another connection changes the schema, and then another process, which here
+    /// is one that writes a changed copy of the file over it.
+    #[test]
+    fn a_change_from_elsewhere_ends_what_is_kept() {
+        let path = std::env::temp_dir().join(format!("php_sqlite_kept_{}", std::process::id()));
+        let copy = path.with_extension("copy");
+        let open = |name: &str| Connection::open(name.as_bytes(), 0x46).expect("open");
+        let run = |db: &Rc<Connection>, sql: &str| assert_eq!(db.exec(sql.as_bytes()), Ok(()));
+        let sql = "select * from t";
+        let prepared = |db: &Rc<Connection>| Connection::prepare(db, sql.as_bytes()).expect(sql);
+        let db = open(&path.to_string_lossy());
+        run(&db, "create table t(a)");
+        assert!(keeps(&db, sql));
+        // It is prepared with the schema that is known, as in `SQLite`, and is
+        // another one when it runs.
+        let runs_with = |db: &Rc<Connection>, columns| {
+            let stmt = prepared(db);
+            assert_eq!(stmt.column_count(), columns - 1);
+            assert_eq!(stmt.step(), SQLITE_DONE);
+            assert_eq!(stmt.column_count(), columns);
+            assert!(!is_kept(db, sql));
+            assert!(keeps(db, sql));
+            assert_eq!(prepared(db).column_count(), columns);
+        };
+        let other = open(&path.to_string_lossy());
+        run(&other, "alter table t add column b");
+        runs_with(&db, 2);
+        drop(other);
+        std::fs::copy(&path, &copy).expect("copied");
+        let other = open(&copy.to_string_lossy());
+        run(&other, "alter table t add column c");
+        drop(other);
+        std::fs::write(&path, std::fs::read(&copy).expect("read")).expect("written");
+        runs_with(&db, 3);
+        drop(db);
+        for path in [path, copy] {
+            std::fs::remove_file(path).expect("removed");
+        }
+        // Those that share their memory know it at once.
+        let name = format!("file:kept{}?mode=memory&cache=shared", std::process::id());
+        let (db, other) = (open(&name), open(&name));
+        run(&db, "create table t(a)");
+        assert!(keeps(&db, sql));
+        run(&other, "alter table t add column b");
+        assert_eq!(prepared(&db).column_count(), 2);
     }
 
     /// The file is `SQLite`'s: two indexes of `t` name a collation the column

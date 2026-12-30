@@ -117,6 +117,11 @@ impl Rules {
         all.iter().map(|(name, _)| name.clone()).collect()
     }
 
+    /// Whether the full-text and R*Tree tables of the schema were looked at.
+    pub fn has_vtabs(&self) -> bool {
+        !self.vtabs.borrow().is_empty()
+    }
+
     pub fn has_custom_collations(&self) -> bool {
         !self.collations.borrow().is_empty()
     }

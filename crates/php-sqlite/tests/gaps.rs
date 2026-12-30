@@ -147,6 +147,8 @@ gaps! {
     rtree_rename_in_triggers,
     #[ignore = "OR FAIL and OR ROLLBACK are OR ABORT for an R*Tree table"]
     rtree_or_fail,
+    prepared_again,
+    prepared_again_beside_process,
     dbstat,
     #[ignore = "an index with a COLLATE of its own that names one of the application can't be made"]
     collation_in_schema,
