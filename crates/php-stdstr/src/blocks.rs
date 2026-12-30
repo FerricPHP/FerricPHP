@@ -126,46 +126,46 @@ fn find_html_special_sse2(s: &[u8], stop_flags: u8) -> Option<usize> {
     let quote_double = stop_flags & HTML_STOP_DQUOTE != 0;
     let high_stops = stop_flags & HTML_STOP_HIGH != 0;
 
-    let lt_mask = _mm_set1_epi8((!2u8).cast_signed());
-    let lt = _mm_set1_epi8(b'<'.cast_signed());
-    let apos_mask = _mm_set1_epi8((if quote_single { !1u8 } else { !0u8 }).cast_signed());
-    let amp = _mm_set1_epi8(b'&'.cast_signed());
-    let quot = _mm_set1_epi8((if quote_double { b'"' } else { b'&' }).cast_signed());
+    // SAFETY: SSE2 is guaranteed by the baseline x86-64 ABI, and every
+    // `_mm_loadu_si128` reads 16 in-bounds bytes (`pos < len - 16`, `last = len - 16`
+    // with `len >= 16`).
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe {
+        let lt_mask = _mm_set1_epi8((!2u8).cast_signed());
+        let lt = _mm_set1_epi8(b'<'.cast_signed());
+        let apos_mask = _mm_set1_epi8((if quote_single { !1u8 } else { !0u8 }).cast_signed());
+        let amp = _mm_set1_epi8(b'&'.cast_signed());
+        let quot = _mm_set1_epi8((if quote_double { b'"' } else { b'&' }).cast_signed());
 
-    let stop_mask = |v: __m128i| -> u32 {
-        let m_lt = _mm_cmpeq_epi8(_mm_and_si128(v, lt_mask), lt);
-        let m_amp = _mm_cmpeq_epi8(_mm_and_si128(v, apos_mask), amp);
-        let m_quot = _mm_cmpeq_epi8(v, quot);
-        let mut m = _mm_or_si128(_mm_or_si128(m_lt, m_amp), m_quot);
-        if high_stops {
-            m = _mm_or_si128(m, v);
+        let stop_mask = |v: __m128i| -> u32 {
+            let m_lt = _mm_cmpeq_epi8(_mm_and_si128(v, lt_mask), lt);
+            let m_amp = _mm_cmpeq_epi8(_mm_and_si128(v, apos_mask), amp);
+            let m_quot = _mm_cmpeq_epi8(v, quot);
+            let mut m = _mm_or_si128(_mm_or_si128(m_lt, m_amp), m_quot);
+            if high_stops {
+                m = _mm_or_si128(m, v);
+            }
+            _mm_movemask_epi8(m).cast_unsigned()
+        };
+
+        let mut pos = 0usize;
+        while pos < last {
+            let v = _mm_loadu_si128(ptr.add(pos).cast());
+            let mask = stop_mask(v);
+            if mask != 0 {
+                return Some(pos + mask.trailing_zeros() as usize);
+            }
+            pos += 16;
         }
-        _mm_movemask_epi8(m).cast_unsigned()
-    };
-
-    let mut pos = 0usize;
-    while pos < last {
-        // SAFETY: SSE2 is part of the baseline x86-64 ABI, and `pos < len - 16`
-        // guarantees 16 readable bytes at `ptr.add(pos)`.
-        #[allow(clippy::cast_ptr_alignment)]
-        let v = unsafe { _mm_loadu_si128(ptr.add(pos).cast()) };
-        let mask = stop_mask(v);
+        // Overlapping final 16-byte block ending at `len`; bytes before `pos`
+        // were already scanned cleanly.
+        let v = _mm_loadu_si128(ptr.add(last).cast());
+        let mask = stop_mask(v) >> (pos - last);
         if mask != 0 {
             return Some(pos + mask.trailing_zeros() as usize);
         }
-        pos += 16;
+        None
     }
-    // Overlapping final 16-byte block ending at `len`; bytes before `pos`
-    // were already scanned cleanly.
-    // SAFETY: SSE2 is part of the baseline x86-64 ABI, and `len >= 16`
-    // guarantees 16 readable bytes at `ptr.add(last)`.
-    #[allow(clippy::cast_ptr_alignment)]
-    let v = unsafe { _mm_loadu_si128(ptr.add(last).cast()) };
-    let mask = stop_mask(v) >> (pos - last);
-    if mask != 0 {
-        return Some(pos + mask.trailing_zeros() as usize);
-    }
-    None
 }
 
 /// Portable 8-byte SWAR scanner for [`find_html_special`], falling back to

@@ -613,9 +613,9 @@ mod tests {
             plain(&big_ascii, 0, DEFAULT_DEPTH),
             full(&big_ascii, 0, DEFAULT_DEPTH)
         );
-        // 50 KiB array of strings and ints.
+        // ~45 KiB array of strings and ints (well above the old 16 KiB cap).
         let big_arr = Value::Array(ZArray::from_values(
-            (0..2000)
+            (0..3000)
                 .map(|i| {
                     if i % 2 == 0 {
                         Value::Int(i)

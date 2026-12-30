@@ -1158,7 +1158,7 @@ fn serialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let d = ser_init();
     let mut s = Serializer::new(vm, &d);
     // The root: a by-value argument is never a reference.
-    let root = a.values.first().unwrap_or_else(Value::null_ref);
+    let root = a.values.first().unwrap_or(Value::null_ref());
     let r = match root.kind() {
         Kind::Reference(rf) => {
             let deref = rf.get();
@@ -3763,7 +3763,7 @@ echo "bug79031:", serialize([$shared, $s]);
         assert_eq!(ser_bytes(&vm, &Value::Int(-42)), Some(b"i:-42;".to_vec()));
         assert_eq!(ser_bytes(&vm, &Value::Float(-0.0)), Some(b"d:-0;".to_vec()));
         let big = Value::Str(ZStr::from(vec![b'x'; 70_000]));
-        assert_eq!(ser_bytes(&vm, &big).map(Vec::len), Some(70_011));
+        assert_eq!(ser_bytes(&vm, &big).map(|b| b.len()), Some(70_011));
 
         let big_arr = Value::Array(ZArray::from_values((0..5000).map(Value::Int)));
         assert!(ser_bytes(&vm, &big_arr).is_some_and(|b| b.len() > 65_536));

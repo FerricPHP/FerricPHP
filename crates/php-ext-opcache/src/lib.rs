@@ -1038,6 +1038,7 @@ fn forget_segment_strings(vm: &mut Vm) {
     if let Some(shm) = SHM.get() {
         let (start, end) = shm.interned_volatile_addr_range();
         php_runtime::string::drop_intern_entries_in_range(start, end);
+        php_runtime::array::clear_in_array_side_index();
         #[cfg(debug_assertions)]
         assert_eq!(
             php_vm::installed_strings_within(start..end),
