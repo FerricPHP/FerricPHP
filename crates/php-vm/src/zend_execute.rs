@@ -20436,6 +20436,7 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"array_reverse" => zend_icall_array_reverse,
         b"array_replace" => zend_icall_array_replace,
         b"array_flip" => zend_icall_array_flip,
+        b"array_change_key_case" => zend_icall_array_change_key_case,
         b"array_column" => zend_icall_array_column,
         b"array_diff_key" => zend_icall_array_setop::<0>,
         b"array_intersect_key" => zend_icall_array_setop::<1>,
@@ -21866,6 +21867,10 @@ unsafe fn zend_icall_array_reverse(
     }
 }
 
+/// `array_replace()` of arrays, any number of them: into the first one itself
+/// when the call alone holds it (`zend_may_modify_arg_in_place`), as C does,
+/// else into a copy of it (`zend_array_dup`). What it held is released as it
+/// is replaced, the arguments after that in their order.
 unsafe fn zend_icall_array_replace(
     vm: &mut Vm,
     b: &InternalFunction,
@@ -21875,59 +21880,75 @@ unsafe fn zend_icall_array_replace(
 ) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
-        if php_runtime::hint::expected(n == 2) {
-            let p0 = zval_deref(slots);
-            let p1 = zval_deref(slots.add(1));
-            if (*p0).ty() == ty::ARRAY && (*p1).ty() == ty::ARRAY {
-                let a0 = &*p0.cast::<php_runtime::ZArray>();
-                let a1 = &*p1.cast::<php_runtime::ZArray>();
-                let len = a0.len().saturating_add(a1.len());
-                if len == 0
-                    || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16))
-                {
-                    let res =
-                        Value::Array(php_stdarr::merge::array_replace_tables(a0, &[a1.table()]));
-                    Vm::free_icall_slots(slots, 2);
-                    return icall_done(vm, res, ret);
+        let mut len = 0usize;
+        for i in 0..n {
+            let Some(a) = (*zval_deref(slots.add(i))).as_array() else {
+                return icall_direct(vm, b, slots, n, ret);
+            };
+            len = len.saturating_add(a.len());
+        }
+        if n == 0
+            || (len != 0
+                && !php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16)))
+        {
+            return icall_direct(vm, b, slots, n, ret);
+        }
+        let first = slots.cast::<php_runtime::ZArray>();
+        let res = if (*slots).ty() == ty::ARRAY && (*first).refcount() == 1 {
+            // The slot gives its array away and holds nothing then.
+            let mut arr = ptr::read(first);
+            ptr::write(slots, Value::Null);
+            if n > 1 {
+                let table = arr.make_mut();
+                for i in 1..n {
+                    table.replace_with(&*zval_deref(slots.add(i)).cast::<php_runtime::ZArray>());
                 }
             }
-        } else if n == 1 {
-            let p0 = zval_deref(slots);
-            if (*p0).ty() == ty::ARRAY {
-                let a0 = &*p0.cast::<php_runtime::ZArray>();
-                // `zend_array_dup` of the one array: a new array, even of
-                // nothing or of values that are not counted.
-                if a0.is_empty() {
-                    return icall_done_free1(
-                        vm,
-                        Value::Array(php_runtime::ZArray::init()),
-                        ret,
-                        slots,
-                    );
-                }
-                if php_memlimit::would_fit(a0.len().saturating_mul(256).saturating_add(1 << 16)) {
-                    let res = Value::Array(php_stdarr::merge::array_replace_tables(a0, &[]));
-                    return icall_done_free1(vm, res, ret, slots);
-                }
+            arr
+        } else {
+            let mut table = (*zval_deref(slots).cast::<php_runtime::ZArray>())
+                .table()
+                .clone();
+            for i in 1..n {
+                table.replace_with(&*zval_deref(slots.add(i)).cast::<php_runtime::ZArray>());
             }
-        } else if n == 3 {
-            let p0 = zval_deref(slots);
-            let p1 = zval_deref(slots.add(1));
-            let p2 = zval_deref(slots.add(2));
-            if (*p0).ty() == ty::ARRAY && (*p1).ty() == ty::ARRAY && (*p2).ty() == ty::ARRAY {
-                let a0 = &*p0.cast::<php_runtime::ZArray>();
-                let a1 = &*p1.cast::<php_runtime::ZArray>();
-                let a2 = &*p2.cast::<php_runtime::ZArray>();
-                let len = a0.len().saturating_add(a1.len()).saturating_add(a2.len());
-                if len == 0
-                    || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16))
-                {
-                    let res = Value::Array(php_stdarr::merge::array_replace_tables(
-                        a0,
-                        &[a1.table(), a2.table()],
-                    ));
-                    Vm::free_icall_slots(slots, 3);
-                    return icall_done(vm, res, ret);
+            php_runtime::ZArray::from_table(table)
+        };
+        Vm::free_icall_slots(slots, n);
+        icall_done(vm, Value::Array(res), ret)
+    }
+}
+
+/// `array_change_key_case()`: the array itself when the call alone holds it
+/// and no key changes, else a new one.
+unsafe fn zend_icall_array_change_key_case(
+    vm: &mut Vm,
+    b: &InternalFunction,
+    slots: *mut Value,
+    n: usize,
+    ret: *mut Value,
+) -> IcallRet {
+    // SAFETY: forwarded contract.
+    unsafe {
+        let case = match n {
+            1 => Some(php_stdarr::CASE_LOWER),
+            2 => match (*slots.add(1)).kind() {
+                php_runtime::Kind::Int(c) => Some(*c),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(case @ (php_stdarr::CASE_LOWER | php_stdarr::CASE_UPPER)) = case {
+            // (The other argument is an integer: nothing to release.)
+            if (*slots).ty() == ty::ARRAY {
+                let arr = &mut *slots.cast::<php_runtime::ZArray>();
+                if arr.change_key_case_in_place(case == php_stdarr::CASE_UPPER) {
+                    return icall_done(vm, Value::Array(ptr::read(arr)), ret);
+                }
+                if php_memlimit::would_fit(arr.len().saturating_mul(256).saturating_add(1 << 16)) {
+                    if let Ok(res) = php_stdarr::basic::array_change_key_case(arr, case) {
+                        return icall_done_free1(vm, Value::Array(res), ret, slots);
+                    }
                 }
             }
         }
@@ -22094,6 +22115,10 @@ unsafe fn zend_icall_array_setop<const WHICH: u8>(
     }
 }
 
+/// `array_merge()` of arrays: into the first one when the call alone holds it
+/// and C would (a list without holes) or nobody can tell
+/// ([`php_runtime::ZArray::may_merge_in_place`]), so that adding to an array
+/// in a loop does not copy it each time; else into a new array.
 unsafe fn zend_icall_array_merge(
     vm: &mut Vm,
     b: &InternalFunction,
@@ -22103,51 +22128,50 @@ unsafe fn zend_icall_array_merge(
 ) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
+        let mut len = 0usize;
+        for i in 0..n {
+            let Some(a) = (*slots.add(i)).as_array() else {
+                return icall_direct(vm, b, slots, n, ret);
+            };
+            len = len.saturating_add(a.len());
+        }
         if n == 2 {
-            if let (php_runtime::Kind::Array(a), php_runtime::Kind::Array(b)) =
-                ((*slots).kind(), (*slots.add(1)).kind())
-            {
-                // One of them empty (every second call): the other one, no
-                // memory to ask for.
-                let res = if let Some(whole) = php_stdarr::merge::merge_two_shared(a, b) {
-                    Some(Value::Array(whole.clone()))
-                } else if php_memlimit::would_fit(
-                    (a.len() + b.len())
-                        .saturating_mul(256)
-                        .saturating_add(1 << 16),
-                ) {
-                    crate::direct::arrays::array_merge_two(a, b)
-                } else {
-                    None
-                };
-                if let Some(res) = res {
-                    Vm::free_icall_slots(slots, 2);
-                    return icall_done(vm, res, ret);
-                }
+            // One of them empty (every second call): the other one, no
+            // memory to ask for.
+            let (a, b) = (
+                &*slots.cast::<php_runtime::ZArray>(),
+                &*slots.add(1).cast::<php_runtime::ZArray>(),
+            );
+            if let Some(whole) = php_stdarr::merge::merge_two_shared(a, b) {
+                let res = Value::Array(whole.clone());
+                Vm::free_icall_slots(slots, 2);
+                return icall_done(vm, res, ret);
             }
-        } else if n <= 4 {
-            let mut refs: [std::mem::MaybeUninit<&Value>; 4] =
-                [const { std::mem::MaybeUninit::uninit() }; 4];
-            let mut ok = true;
-            let mut len = 0usize;
-            for i in 0..n {
-                let v = &*slots.add(i);
-                if v.ty() != ty::ARRAY {
-                    ok = false;
-                    break;
-                }
-                len = len.saturating_add(v.as_array().map_or(0, |a| a.len()));
-                refs[i].write(v);
+        }
+        if len == 0 || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16)) {
+            let first = slots.cast::<php_runtime::ZArray>();
+            if n >= 1 && len < php_stdarr::HT_MAX_SIZE as usize && (*first).may_merge_in_place() {
+                // The slot gives its array away and is not looked at again.
+                let mut arr = ptr::read(first);
+                arr.merge_in_place((1..n).map(|i| (*first.add(i)).table()));
+                Vm::free_icall_slots(slots.add(1), n - 1);
+                return icall_done(vm, Value::Array(arr), ret);
             }
-            if ok
-                && (len == 0
-                    || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16)))
-            {
-                let slice = std::slice::from_raw_parts(refs.as_ptr().cast::<&Value>(), n);
-                if let Some(res) = crate::direct::arrays::array_merge(vm, slice) {
-                    Vm::free_icall_slots(slots, n);
-                    return icall_done(vm, res, ret);
+            let res = match n {
+                2 => crate::direct::arrays::array_merge_two(&*first, &*first.add(1)),
+                0 | 1 | 3 | 4 => {
+                    let none = Value::Null;
+                    let mut refs = [&none; 4];
+                    for (i, r) in refs.iter_mut().enumerate().take(n) {
+                        *r = &*slots.add(i);
+                    }
+                    crate::direct::arrays::array_merge(vm, &refs[..n])
                 }
+                _ => None,
+            };
+            if let Some(res) = res {
+                Vm::free_icall_slots(slots, n);
+                return icall_done(vm, res, ret);
             }
         }
         icall_direct(vm, b, slots, n, ret)
@@ -23053,8 +23077,21 @@ unsafe fn icall_array_map2(
     Ok(Value::Array(php_runtime::ZArray::from_table(out)))
 }
 
-/// Direct `ZEND_DO_ICALL` handler for 2-arg `array_filter($arr, $cb)` on plain
-/// closures/user functions directly on `ExecuteData` slots.
+/// Adds an element `array_filter()` keeps to `out`, which has none under its
+/// key yet.
+#[inline(always)]
+fn icall_keep_elem(out: &mut php_runtime::HashTable, k: &php_runtime::ArrayKey, v: &Value) {
+    let v = icall_copy_elem(v);
+    match k.kind() {
+        php_runtime::KeyRef::Int(i) => drop(out.insert_int(*i, v)),
+        php_runtime::KeyRef::Str(s) => drop(out.insert_str_raw_ref(s, v)),
+    }
+}
+
+/// Direct `ZEND_DO_ICALL` handler for `array_filter($arr)` (without a callback
+/// in the array itself, when nobody else holds it and nobody can tell) and
+/// 2-arg `array_filter($arr, $cb)` on plain closures/user functions directly
+/// on `ExecuteData` slots.
 unsafe fn zend_icall_array_filter(
     vm: &mut Vm,
     slots: *mut Value,
@@ -23062,57 +23099,30 @@ unsafe fn zend_icall_array_filter(
 ) -> Option<VmResult<Value>> {
     // SAFETY: forwarded contract.
     unsafe {
-        if (n == 1 || (n == 2 && (*slots.add(1)).is_null()))
-            && (*slots).ty_in(php_runtime::tymask::ARRAY)
-        {
-            if let php_runtime::Kind::Array(input) = (*slots).kind() {
-                if input.is_empty() {
-                    Vm::free_icall_slots(slots, n);
-                    return Some(icall_finish(vm, Value::Array(php_runtime::ZArray::new())));
-                }
-                let input = input.clone();
-                let res: VmResult<Value> = (|| {
-                    let mut out = if input.is_packed() {
-                        php_runtime::HashTable::with_capacity(input.len().min(64))
-                    } else {
-                        php_runtime::HashTable::with_capacity_mixed(input.len().min(64))
-                    };
-                    if input.is_packed() {
-                        for pos in 0..input.used() {
-                            let Some((v, _)) = input.entry_at(pos) else {
-                                continue;
-                            };
-                            if icall_is_true(vm, v)? {
-                                let key = i64::from(pos);
-                                if out.next_index() == key {
-                                    let _ = out.push(icall_copy_elem(v));
-                                } else {
-                                    out.insert_int(key, icall_copy_elem(v));
-                                }
-                            }
-                        }
-                    } else {
-                        for (k, v) in &input {
-                            if icall_is_true(vm, v)? {
-                                match k.kind() {
-                                    php_runtime::KeyRef::Int(i) => {
-                                        out.insert_int(*i, icall_copy_elem(v));
-                                    }
-                                    php_runtime::KeyRef::Str(s) => {
-                                        out.insert_str_raw(s.clone(), icall_copy_elem(v));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Ok(Value::Array(php_runtime::ZArray::from_table(out)))
-                })();
-                Vm::free_icall_slots(slots, n);
-                return Some(match res {
-                    Ok(v) => icall_finish(vm, v),
-                    Err(e) => Err(e),
-                });
+        if (n == 1 || (n == 2 && (*slots.add(1)).is_null())) && (*slots).ty() == ty::ARRAY {
+            let input = &mut *slots.cast::<php_runtime::ZArray>();
+            if input.filter_true_in_place() {
+                // The slot gives its array away; the other argument is null.
+                return Some(icall_finish(vm, Value::Array(ptr::read(input))));
             }
+            if let Some(out) = input.filter_true() {
+                Vm::free_icall_slots(slots, n);
+                return Some(icall_finish(vm, Value::Array(out)));
+            }
+            let input = input.clone();
+            let res: VmResult<Value> = (|| {
+                let mut out = input.new_for_selection();
+                for (k, v) in &input {
+                    if icall_is_true(vm, v)? {
+                        icall_keep_elem(&mut out, k, v);
+                    }
+                }
+                out.squeeze_hash_holes();
+                Ok(Value::Array(php_runtime::ZArray::from_table(out)))
+            })();
+            drop(input);
+            Vm::free_icall_slots(slots, n);
+            return Some(res.and_then(|v| icall_finish(vm, v)));
         }
         if n == 2 {
             if let php_runtime::Kind::Array(input) = (*slots).kind() {
@@ -23123,7 +23133,7 @@ unsafe fn zend_icall_array_filter(
                         return Some(icall_finish(vm, Value::Array(php_runtime::ZArray::new())));
                     }
                     let res: VmResult<Value> = (|| {
-                        let mut out = php_runtime::HashTable::with_capacity(input.len().min(64));
+                        let mut out = input.new_for_selection();
                         if input.is_packed() {
                             for pos in 0..input.used() {
                                 let Some((v, _)) = input.entry_at(pos) else {
@@ -23132,12 +23142,7 @@ unsafe fn zend_icall_array_filter(
                                 let mut a0 = [icall_clone_val(v)];
                                 let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut a0)?;
                                 if icall_is_true(vm, &r)? {
-                                    let key = i64::from(pos);
-                                    if out.next_index() == key {
-                                        let _ = out.push(icall_copy_elem(v));
-                                    } else {
-                                        out.insert(key, icall_copy_elem(v));
-                                    }
+                                    out.insert_int(i64::from(pos), icall_copy_elem(v));
                                 }
                             }
                         } else {
@@ -23145,10 +23150,11 @@ unsafe fn zend_icall_array_filter(
                                 let mut a0 = [icall_clone_val(v)];
                                 let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut a0)?;
                                 if icall_is_true(vm, &r)? {
-                                    out.insert(k.clone(), icall_copy_elem(v));
+                                    icall_keep_elem(&mut out, k, v);
                                 }
                             }
                         }
+                        out.squeeze_hash_holes();
                         Ok(Value::Array(php_runtime::ZArray::from_table(out)))
                     })();
                     drop(input);
@@ -23308,8 +23314,10 @@ unsafe fn zend_icall_array_find<const MODE: u8>(
 }
 
 /// Direct `ZEND_DO_ICALL` handler for `sort`/`rsort`/`asort`/`arsort`/`ksort`/
-/// `krsort` on `SORT_REGULAR` (0) and `SORT_STRING` (2 for `ksort`/`krsort`)
-/// arrays directly on `ExecuteData` slots.
+/// `krsort` with `SORT_REGULAR` (0), `SORT_NUMERIC` (1) and `SORT_STRING` (2)
+/// directly on `ExecuteData` slots: of integers compared as numbers, and of
+/// strings compared as bytes (with `SORT_REGULAR`, strings that are no
+/// numbers); any other array is the general sort's.
 unsafe fn zend_icall_sort<const KIND: u8>(
     vm: &mut Vm,
     b: &InternalFunction,
@@ -23344,33 +23352,27 @@ unsafe fn zend_icall_sort<const KIND: u8>(
                                 handled = true;
                             }
                         } else {
-                            let ht = a.make_mut();
-                            handled = if flag == 0 {
-                                match KIND {
-                                    0 => ht.sort_ints(false),
-                                    1 => ht.sort_ints(true),
-                                    2 => ht.sort_ints_assoc(false),
-                                    3 => ht.sort_ints_assoc(true),
-                                    4 => ht.sort_int_keys(false) || ht.sort_str_keys(false),
-                                    _ => ht.sort_int_keys(true) || ht.sort_str_keys(true),
+                            // The first value says which sort may do (its keys
+                            // the key sorts find out): an array of anything else
+                            // is not separated for nothing.
+                            let first = a.values().next().map_or(ty::UNDEF, Value::ty);
+                            let reverse = KIND % 2 == 1;
+                            handled = match (KIND, flag, first) {
+                                (0 | 1, 0 | 1, ty::LONG) => a.make_mut().sort_ints(reverse),
+                                (2 | 3, 0 | 1, ty::LONG) => a.make_mut().sort_ints_assoc(reverse),
+                                (0 | 1, 0 | 2, ty::STRING) => {
+                                    a.make_mut().sort_strs(reverse, flag == 0)
                                 }
-                            } else if flag == 1 {
-                                // `SORT_NUMERIC` (1): exact match on all-int keys/values.
-                                match KIND {
-                                    0 => ht.sort_ints(false),
-                                    1 => ht.sort_ints(true),
-                                    2 => ht.sort_ints_assoc(false),
-                                    3 => ht.sort_ints_assoc(true),
-                                    4 => ht.sort_int_keys(false),
-                                    _ => ht.sort_int_keys(true),
+                                (2 | 3, 0 | 2, ty::STRING) => {
+                                    a.make_mut().sort_strs_assoc(reverse, flag == 0)
                                 }
-                            } else {
-                                // `SORT_STRING` (2)
-                                match KIND {
-                                    4 => ht.sort_str_keys_lex(false),
-                                    5 => ht.sort_str_keys_lex(true),
-                                    _ => false,
+                                (4 | 5, 0 | 1, _) => {
+                                    let ht = a.make_mut();
+                                    ht.sort_int_keys(reverse)
+                                        || (flag == 0 && ht.sort_str_keys(reverse))
                                 }
+                                (4 | 5, 2, _) => a.make_mut().sort_str_keys_lex(reverse),
+                                _ => false,
                             };
                         }
                     }

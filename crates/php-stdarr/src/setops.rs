@@ -12,7 +12,7 @@ use crate::compare::{
     compare_data_by, data_compare_string, key_compare_string, SortKind, UserCompare,
 };
 use crate::util::{add_new, copy_elem, not_array_error, ErrSlot};
-use crate::{ArrayContext, Callback, HT_MAX_SIZE, SORT_STRING};
+use crate::{ArrayContext, Callback, HT_MAX_SIZE, SORT_NUMERIC, SORT_REGULAR, SORT_STRING};
 use php_runtime::sort::zend_sort;
 use php_runtime::{
     ArrayKey, HashTable, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
@@ -39,12 +39,8 @@ impl StrSet {
     }
 
     /// Adds `s`; `false` when it was there already.
-    fn insert(&mut self, s: ZStr) -> bool {
-        if self.0.get_str(&s).is_some() {
-            return false;
-        }
-        self.0.add_new_str(s, Value::Null);
-        true
+    fn insert(&mut self, s: &ZStr) -> bool {
+        self.0.add_empty_element(s)
     }
 }
 
@@ -52,35 +48,135 @@ impl StrSet {
 // array_unique
 // ---------------------------------------------------------------------------
 
+/// The values `array_unique()` has seen, integers or borrowed strings:
+/// open addressing in one block, nothing copied or counted.
+struct Seen<T>(Vec<Option<T>>);
+
+impl<T: Copy + PartialEq> Seen<T> {
+    /// An empty set for up to `n` values, at most half full then.
+    fn with_capacity(n: usize) -> Self {
+        Self(vec![None; n.saturating_mul(2).next_power_of_two().max(8)])
+    }
+
+    /// Adds `v`, whose hash is `hash`; `Some(false)` when it was there
+    /// already. `None` after more steps than values not made to collide
+    /// take: [`StrSet`] then sees to them, as its table changes its hash.
+    #[inline]
+    fn insert(&mut self, hash: u64, v: T) -> Option<bool> {
+        let mask = self.0.len() - 1;
+        // (The hash of similar strings differs in the low bits by little,
+        // and integers are no hash at all: spread first.)
+        let h = hash.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        #[allow(clippy::cast_possible_truncation)] // the mask takes fewer bits
+        let mut at = (h ^ (h >> 32)) as usize & mask;
+        for _ in 0..64 {
+            match self.0[at] {
+                None => {
+                    self.0[at] = Some(v);
+                    return Some(true);
+                }
+                Some(seen) if seen == v => return Some(false),
+                Some(_) => at = (at + 1) & mask,
+            }
+        }
+        None
+    }
+}
+
+/// `array_unique(..., SORT_STRING)` of values that are the same string
+/// exactly when `key` gives the same hash and value for them; `None` when it
+/// gives none for one, or for [`Seen::insert`]'s reason.
+fn unique_by_key<'a, T: Copy + PartialEq>(
+    array: &'a ZArray,
+    key: impl Fn(&'a Value) -> Option<(u64, T)>,
+) -> Option<ZArray> {
+    let mut seen = Seen::with_capacity(array.len());
+    let mut out = array.new_for_selection();
+    for (k, v) in array {
+        let (hash, t) = key(v)?;
+        if seen.insert(hash, t)? {
+            add_new(&mut out, k, v.clone());
+        }
+    }
+    out.squeeze_hash_holes();
+    Some(ZArray::from_table(out))
+}
+
+/// `array_unique(..., SORT_STRING)`, `text` converting what is neither a
+/// string nor an integer.
+fn unique_by_text<E>(
+    array: &ZArray,
+    mut text: impl FnMut(&Value) -> Result<ZStr, E>,
+) -> Result<ZArray, E> {
+    let mut seen = StrSet::with_capacity(array.len());
+    let mut out = array.new_for_selection();
+    for (k, v) in array {
+        let fresh = match v.kind() {
+            Kind::Str(s) => seen.insert(s),
+            Kind::Int(i) => seen.insert(&php_runtime::convert::long_to_zstr(*i)),
+            _ => seen.insert(&text(v)?),
+        };
+        if fresh {
+            add_new(&mut out, k, copy_elem(v));
+        }
+    }
+    out.squeeze_hash_holes();
+    Ok(ZArray::from_table(out))
+}
+
+/// `array_unique()` where nothing is reported and no code runs: integers and
+/// strings compared as strings, or integers compared as numbers. `None` for
+/// any other flag or element.
+///
+/// As strings, the kept elements go into a new array, which has no holes
+/// unless it is a list with gaps; as numbers, the others are removed from a
+/// copy, which has. `array_rand()` tells them apart.
+#[must_use]
+pub fn array_unique_plain(array: &ZArray, flags: i64) -> Option<ZArray> {
+    // Nothing to compare: the array itself (`ZVAL_COPY`).
+    if array.len() <= 1 {
+        return Some(array.clone());
+    }
+    let int = |v: &Value| match v.kind() {
+        Kind::Int(i) => Some((i.cast_unsigned(), *i)),
+        _ => None,
+    };
+    match flags {
+        SORT_STRING => match array.values().next()?.kind() {
+            Kind::Int(_) => unique_by_key(array, int),
+            Kind::Str(_) => unique_by_key(array, |v| match v.kind() {
+                Kind::Str(s) => Some((s.hash_value(), (s.hash_value(), s))),
+                _ => None,
+            }),
+            _ => return None,
+        }
+        .or_else(|| unique_by_text(array, |_| Err(())).ok()),
+        SORT_REGULAR | SORT_NUMERIC if array.values().all(|v| int(v).is_some()) => {
+            let mut seen = Seen::with_capacity(array.len());
+            let mut out: HashTable = (**array).clone();
+            for (k, v) in array {
+                let (hash, i) = int(v)?;
+                if !seen.insert(hash, i)? {
+                    out.remove(k);
+                }
+            }
+            Some(ZArray::from_table(out))
+        }
+        _ => None,
+    }
+}
+
 /// `array_unique(array $array, int $flags = SORT_STRING): array`.
 pub fn array_unique<C: ArrayContext + ?Sized>(
     ctx: &mut C,
     array: &ZArray,
     flags: i64,
 ) -> RtResult<ZArray> {
-    if array.len() <= 1 {
-        return Ok(array.clone());
+    if let Some(res) = array_unique_plain(array, flags) {
+        return Ok(res);
     }
     if flags == SORT_STRING {
-        let mut seen = StrSet::with_capacity(array.len());
-        // Room for every element up front, as the list or hash the keys
-        // will make, so the first insert does not take the slow path.
-        let mut out = if array.is_packed() {
-            HashTable::with_capacity_packed(array.len())
-        } else {
-            HashTable::with_capacity_mixed(array.len())
-        };
-        for (k, v) in array {
-            let s = match v.kind() {
-                Kind::Str(s) => s.clone(),
-                Kind::Int(i) => php_runtime::convert::long_to_zstr(*i),
-                _ => v.to_zstr(ctx)?,
-            };
-            if seen.insert(s) {
-                add_new(&mut out, k, copy_elem(v));
-            }
-        }
-        return Ok(ZArray::from_table(out));
+        return unique_by_text(array, |v| v.to_zstr(ctx));
     }
     let kind = SortKind::from_flags(flags);
     let mut result: HashTable = (**array).clone();
@@ -755,7 +851,7 @@ pub fn array_diff<C: RuntimeContext + ?Sized>(ctx: &mut C, args: &[Value]) -> Rt
     for a in &args[1..] {
         if let Kind::Array(t) = a.kind() {
             for v in t.values() {
-                exclude.insert(v.to_zstr(ctx)?);
+                exclude.insert(&v.to_zstr(ctx)?);
             }
         }
     }

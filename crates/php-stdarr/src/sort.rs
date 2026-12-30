@@ -36,13 +36,32 @@ pub fn sort_table<C: ArrayContext + ?Sized>(
     kind: SortKind,
     renumber: bool,
 ) -> RtResult<()> {
-    // `sort()` / `rsort()` of ints: the numbers themselves are sorted.
-    if !by_key && kind == SortKind::Regular && renumber && ht.sort_ints(reverse) {
+    // `sort()` / `rsort()` of ints or non-numeric strings (`SORT_REGULAR`).
+    if !by_key
+        && kind == SortKind::Regular
+        && renumber
+        && (ht.sort_ints(reverse) || ht.sort_strs(reverse, true))
+    {
         return Ok(());
     }
-    // `asort()` / `arsort()` of ints: the buckets are ordered by number.
-    if !by_key && kind == SortKind::Regular && !renumber && ht.sort_ints_assoc(reverse) {
+    // `asort()` / `arsort()` of ints or non-numeric strings (`SORT_REGULAR`).
+    if !by_key
+        && kind == SortKind::Regular
+        && !renumber
+        && (ht.sort_ints_assoc(reverse) || ht.sort_strs_assoc(reverse, true))
+    {
         return Ok(());
+    }
+    // `sort()` / `rsort()` / `asort()` / `arsort()` of strings (`SORT_STRING`).
+    if !by_key && kind == SortKind::String {
+        let done = if renumber {
+            ht.sort_strs(reverse, false)
+        } else {
+            ht.sort_strs_assoc(reverse, false)
+        };
+        if done {
+            return Ok(());
+        }
     }
     // `ksort()` / `krsort()` of integer keys or non-numeric string keys: the
     // buckets are ordered directly by key without general comparison dispatch.
@@ -51,6 +70,9 @@ pub fn sort_table<C: ArrayContext + ?Sized>(
         && !renumber
         && (ht.sort_int_keys(reverse) || ht.sort_str_keys(reverse))
     {
+        return Ok(());
+    }
+    if by_key && kind == SortKind::String && !renumber && ht.sort_str_keys_lex(reverse) {
         return Ok(());
     }
     // The common comparisons get a copy of the sort with the comparison

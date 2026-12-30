@@ -510,17 +510,10 @@ pub fn array_count_values<C: RuntimeContext + ?Sized>(
     ctx: &mut C,
     array: &HashTable,
 ) -> RtResult<ZArray> {
-    // Counted values are keys: a list only for the values 0, 1, 2 ... in
-    // order, so the table starts as a hash unless the first value is 0.
-    let mut out = if array
-        .values()
-        .next()
-        .is_some_and(|v| matches!(v.kind(), Kind::Int(0)))
-    {
-        HashTable::new()
-    } else {
-        HashTable::with_capacity_mixed(array.len())
-    };
+    if let Some(res) = array.count_values_plain() {
+        return Ok(res);
+    }
+    let mut out = HashTable::new();
     for v in array.values() {
         // Integers and strings are looked up where they are, without a
         // copy; only a reference is read out first.
@@ -550,6 +543,7 @@ pub fn array_count_values<C: RuntimeContext + ?Sized>(
         };
         slot.set(Value::Int(n));
     }
+    out.squeeze_hash_holes();
     Ok(ZArray::from_table(out))
 }
 
@@ -684,22 +678,27 @@ pub fn array_change_key_case(array: &HashTable, case: i64) -> RtResult<ZArray> {
             "must be either CASE_LOWER or CASE_UPPER",
         ));
     }
+    if array.is_packed() && array.is_without_holes() {
+        return Ok(ZArray::from_table(array.to_list()));
+    }
     let mut out = HashTable::with_capacity(array.len());
     for (k, v) in array {
         match k.kind() {
             KeyRef::Int(i) => {
-                let _ = out.add(ArrayKey::Int(*i), copy_elem(v));
+                out.insert_int(*i, copy_elem(v));
             }
+            // (A key in that case already is the same string again.)
             KeyRef::Str(s) => {
-                let nk = if case == CASE_UPPER {
+                let s = if case == CASE_UPPER {
                     s.to_ascii_uppercase()
                 } else {
                     s.to_ascii_lowercase()
                 };
-                out.insert(ArrayKey::Str(nk), copy_elem(v));
+                out.insert_str_raw(s, copy_elem(v));
             }
         }
     }
+    out.squeeze_hash_holes();
     Ok(ZArray::from_table(out))
 }
 

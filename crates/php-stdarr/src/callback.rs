@@ -361,7 +361,7 @@ pub fn array_filter<C: RuntimeContext + ?Sized>(
     if array.is_empty() {
         return Ok(ZArray::new());
     }
-    let mut out = HashTable::with_capacity(array.len().min(64));
+    let mut out = array.new_for_selection();
     let mut cb = callback;
     if array.is_packed() {
         for pos in 0..array.used() {
@@ -412,6 +412,7 @@ pub fn array_filter<C: RuntimeContext + ?Sized>(
             }
         }
     }
+    out.squeeze_hash_holes();
     Ok(ZArray::from_table(out))
 }
 

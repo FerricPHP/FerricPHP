@@ -3845,6 +3845,220 @@ impl HashTable {
         self.next_free = size as i64;
     }
 
+    /// Whether every value is uncounted or a string: such values can be
+    /// moved from a dying argument into the result where C copies them and
+    /// then frees the argument. (A counted array or object would be noted as
+    /// a possible root by that release, `gc_status()`, and its destructor's
+    /// turn depends on it.)
+    fn holds_only_plain(&self) -> bool {
+        self.flags & IMMUTABLE_LEAF != 0
+            || self
+                .values()
+                .all(|v| !v.is_refcounted() || v.ty() == ty::STRING)
+    }
+
+    /// An empty table for a selection of this one's elements under their own
+    /// keys (`array_init`): it becomes a list or a hash by its first key, as
+    /// in C, except that room is made at once for a selection of string keys.
+    #[inline]
+    #[must_use]
+    pub fn new_for_selection(&self) -> HashTable {
+        if !self.is_packed() && self.next_free == i64::MIN {
+            HashTable::with_capacity_mixed(self.len().min(64))
+        } else {
+            HashTable::new()
+        }
+    }
+
+    /// Squeezes the holes out of a hash that was filled as a list first:
+    /// `zend_hash_packed_to_hash` ends in `zend_hash_rehash`, so a table C
+    /// builds by insertions alone has holes only while it is a list, which
+    /// `array_rand()` can tell.
+    #[inline]
+    pub fn squeeze_hash_holes(&mut self) {
+        if !self.is_packed() && self.used != self.count {
+            self.rehash();
+        }
+    }
+
+    /// `zend_is_true` of a value for which it reports nothing and runs no
+    /// code; `None` for any other (an object, a reference, NAN).
+    #[inline]
+    fn plain_truth(v: &Value) -> Option<bool> {
+        match v.kind() {
+            Kind::Undef | Kind::Null => Some(false),
+            Kind::Bool(b) => Some(*b),
+            Kind::Int(i) => Some(*i != 0),
+            Kind::Float(f) => (!f.is_nan()).then_some(*f != 0.0),
+            Kind::Str(s) => Some(!matches!(s.as_bytes(), b"" | b"0")),
+            Kind::Array(a) => Some(!a.is_empty()),
+            Kind::Object(_) | Kind::Resource(_) | Kind::Reference(_) => None,
+        }
+    }
+
+    /// `array_filter()` without a callback: a new array of the true elements
+    /// under their keys (the shared empty one for no elements at all, as
+    /// `RETURN_EMPTY_ARRAY`). `None` when testing an element could report or
+    /// run something (an object, a reference, NAN).
+    #[must_use]
+    pub fn filter_true(&self) -> Option<ZArray> {
+        if self.is_empty() {
+            return Some(ZArray::new());
+        }
+        let mut out = self.new_for_selection();
+        for (k, v) in self {
+            if Self::plain_truth(v)? {
+                match k.kind() {
+                    KeyRef::Int(i) => drop(out.insert_int(*i, v.clone())),
+                    KeyRef::Str(s) => drop(out.insert_str_raw_ref(s, v.clone())),
+                }
+            }
+        }
+        out.squeeze_hash_holes();
+        Some(ZArray::from_table(out))
+    }
+
+    /// [`Self::filter_true`] in the table itself, which nobody else holds.
+    /// `false`, nothing changed, unless what stays is laid out as the new
+    /// array would be: a list that keeps everything, or a hash whose first
+    /// kept key is a string (C's result is then a hash from the start and
+    /// has no holes, whatever was left out).
+    fn filter_true_in_place(&mut self) -> bool {
+        if !self.holds_only_plain() {
+            return false;
+        }
+        let (mut kept, mut next) = (0usize, i64::MIN);
+        for (k, v) in self.iter() {
+            match Self::plain_truth(v) {
+                None => return false,
+                Some(false) => {}
+                Some(true) => {
+                    if let KeyRef::Int(i) = k.kind() {
+                        if kept == 0 && !self.is_packed() {
+                            return false;
+                        }
+                        next = next.max(i.saturating_add(1));
+                    }
+                    kept += 1;
+                }
+            }
+        }
+        if kept == 0 || (self.is_packed() && kept != self.used as usize) {
+            return false;
+        }
+        if kept != self.used as usize {
+            // SAFETY: the buckets below `used` are initialised. One left out
+            // becomes a hole as in `unlink_and_take`; its chain is not mended,
+            // the rehash builds them all anew. What is dropped is uncounted
+            // or a string.
+            unsafe {
+                for i in 0..self.used {
+                    let b = self.bucket(i);
+                    if (*b).val.is_def() && Self::plain_truth(&(*b).val) == Some(false) {
+                        drop((*b).val.take_keep_u2());
+                        ptr::drop_in_place(&raw mut (*b).key);
+                        *b_h(b) = 0;
+                        *b_key(b) = 0;
+                        self.count -= 1;
+                    }
+                }
+            }
+            self.rehash();
+        }
+        self.pos = 0;
+        self.next_free = next;
+        true
+    }
+
+    /// `array_change_key_case()` in the table itself, which nobody else
+    /// holds, when no key changes. `false`, nothing changed, when one does,
+    /// or when the new array would be laid out otherwise: one with an integer
+    /// for its first key may be a list to begin with, with holes.
+    fn keeps_key_case(&mut self, upper: bool) -> bool {
+        if self.is_empty() || self.used != self.count || !self.holds_only_plain() {
+            return false;
+        }
+        let mut next = i64::from(self.used);
+        if !self.is_packed() {
+            next = i64::MIN;
+            for (at, k) in self.keys().enumerate() {
+                match k.kind() {
+                    KeyRef::Int(_) if at == 0 => return false,
+                    KeyRef::Int(i) => next = next.max(i.saturating_add(1)),
+                    KeyRef::Str(s) => {
+                        let other = if upper {
+                            u8::is_ascii_lowercase
+                        } else {
+                            u8::is_ascii_uppercase
+                        };
+                        if s.as_bytes().iter().any(other) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        self.pos = 0;
+        self.next_free = next;
+        true
+    }
+
+    /// `array_count_values()` of integers and strings, one probe an element:
+    /// a value seen before is counted where its count lies. `None` for any
+    /// other element (a reference is read through and the rest reported by
+    /// the caller).
+    #[must_use]
+    pub fn count_values_plain(&self) -> Option<ZArray> {
+        // (`array_init`: a list or a hash by the first key; a hash for sure
+        // when that is a string.)
+        let names = self.values().next().is_some_and(
+            |v| matches!(v.kind(), Kind::Str(s) if numeric_key(s.as_bytes()).is_none()),
+        );
+        let mut out = if names {
+            HashTable::with_capacity_mixed(self.len().min(64))
+        } else {
+            HashTable::new()
+        };
+        for v in self.values() {
+            let slot = match v.kind() {
+                Kind::Int(i) => out.entry_int_or_null(*i),
+                Kind::Str(s) => out.entry_str_or_null(s, true),
+                _ => return None,
+            };
+            // SAFETY: the slot of a live element of `out`, written before
+            // the table is touched again; an integer's word is its first.
+            unsafe {
+                if (*slot).ty() == ty::LONG {
+                    *slot.cast::<i64>() += 1;
+                } else {
+                    (*slot).set(Value::Int(1));
+                }
+            }
+        }
+        out.squeeze_hash_holes();
+        if out.count != 0
+            && out.used == out.count
+            && out.flags & (STATIC_KEYS | KEYED) == STATIC_KEYS
+        {
+            out.flags |= IMMUTABLE_LEAF;
+        }
+        Some(ZArray::from_table(out))
+    }
+
+    /// `zend_hash_add_empty_element`: whether string `s` (never read as an
+    /// integer) was not in the table yet; it is now, with one probe.
+    #[inline]
+    pub fn add_empty_element(&mut self, s: &ZStr) -> bool {
+        let h = str_h(s);
+        self.ensure_hash();
+        if !self.find_str(s, h).is_null() {
+            return false;
+        }
+        // SAFETY: a hash, and the key was just found absent.
+        unsafe { self.append_str_ref(s, h, Value::Null) };
+        true
+    }
+
     /// Single-probe add for integer key `k`: clones and inserts `value` only
     /// when `k` is not already present (`zend_hash_index_add`).
     #[inline]
@@ -4984,6 +5198,37 @@ impl HashTable {
         self.permute_buckets(idx);
         self.pos = 0;
         true
+    }
+
+    /// Whether every value is a string and, with `not_numeric`, none that
+    /// `zendi_smart_strcmp` could read as a number, so that `SORT_REGULAR`
+    /// compares any two as bytes.
+    fn all_strings(&self, not_numeric: bool) -> bool {
+        self.values().all(|v| match v.kind() {
+            Kind::Str(s) => {
+                let b = s.as_bytes();
+                !not_numeric
+                    // (No number starts above '9'.)
+                    || b.first().is_none_or(|&c| c > b'9')
+                    || crate::numeric::is_numeric_string_ex(b, false).is_none()
+            }
+            _ => false,
+        })
+    }
+
+    /// `asort()` / `arsort()` of a table of strings without holes, in byte
+    /// order (`SORT_STRING`, and with `not_numeric` `SORT_REGULAR`), equal
+    /// ones keeping their order. `false`, nothing changed, for any other
+    /// table, or one with a numeric string where those matter.
+    pub fn sort_strs_assoc(&mut self, reverse: bool, not_numeric: bool) -> bool {
+        if not_numeric && !self.all_strings(true) {
+            return false;
+        }
+        if reverse {
+            self.sort_strs_assoc_by(|a, b| b.cmp(a))
+        } else {
+            self.sort_strs_assoc_by(<[u8] as Ord>::cmp)
+        }
     }
 
     /// Sorts a hole-free hash table whose keys are all string keys under pure
@@ -6865,6 +7110,134 @@ impl HashTable {
         Ok(())
     }
 
+    /// `php_array_merge` of two lists (`ZEND_HASH_FILL_PACKED`): the
+    /// elements of `src` written after the last place in use, the next index
+    /// set after them and the internal pointer reset.
+    fn append_list(&mut self, src: &HashTable) {
+        debug_assert!(self.is_packed() && src.is_packed());
+        let room = size_for(self.used as usize + src.len());
+        if self.cap < room {
+            self.packed_resize(room);
+        }
+        let mut at = self.used;
+        // SAFETY: both are lists, `src` another table than `self`; there is
+        // room for its elements from `at` on, and the places below its
+        // `used` are initialised.
+        unsafe {
+            if self.flags & src.flags & IMMUTABLE_LEAF != 0 {
+                // Neither has holes or counted values.
+                let to = self.slots().add(at as usize);
+                ptr::copy_nonoverlapping(src.slots(), to, src.used as usize);
+                at += src.used;
+            } else {
+                self.flags &= !IMMUTABLE_LEAF;
+                for i in 0..src.used {
+                    let v = src.slots().add(i as usize);
+                    if (*v).is_def() {
+                        self.slots().add(at as usize).write(dup_merge_val(v));
+                        at += 1;
+                    }
+                }
+            }
+        }
+        self.count += at - self.used;
+        self.used = at;
+        self.next_free = i64::from(at);
+        self.pos = 0;
+    }
+
+    /// `php_array_merge_wrapper` from the second array on, into the first
+    /// ([`ZArray::may_merge_in_place`]). Into a list as C does it: the
+    /// internal pointer, the next index and the references of the list stay
+    /// as they are but for what [`Self::append_list`] sets. Into a hash, for
+    /// which C makes a new one: the pointer goes to the start.
+    fn merge_in_place<'a>(&mut self, srcs: impl Iterator<Item = &'a HashTable>) {
+        let list = self.is_packed();
+        if !list {
+            self.pos = 0;
+        }
+        for src in srcs {
+            if self.is_packed() && src.is_packed_initialized() {
+                self.append_list(src);
+            } else if !src.is_empty() {
+                self.flags &= !IMMUTABLE_LEAF;
+                // (C ignores `zend_hash_next_index_insert_new` failing too;
+                // the caller has bounded the number of elements.)
+                let _ = self.merge_next(src);
+            }
+        }
+        if list {
+            self.squeeze_hash_holes();
+        }
+    }
+
+    /// `zend_hash_merge(self, src, zval_add_ref, 1)`: every element of `src`
+    /// goes in under its key, in place of what is there, which is released
+    /// at once.
+    pub fn replace_with(&mut self, src: &HashTable) {
+        if src.is_empty() {
+            return;
+        }
+        let list = self.is_packed();
+        // SAFETY: `src` is another table than `self`, and its places below
+        // `used` are initialised; no release runs PHP code (destructors are
+        // queued), so nothing changes either table meanwhile.
+        unsafe {
+            if !src.is_packed() {
+                self.flags &= !IMMUTABLE_LEAF;
+                for i in 0..src.used {
+                    let b = src.bucket(i);
+                    if (*b).val.is_undef() {
+                        continue;
+                    }
+                    let val = dup_merge_val(&raw const (*b).val);
+                    match (*b).key.kind() {
+                        KeyRef::Int(k) => drop(self.insert_int(*k, val)),
+                        KeyRef::Str(s) => drop(self.insert_str_raw_ref(s, val)),
+                    }
+                }
+            } else if list && self.used == self.count && src.used == src.count {
+                // Two lists without holes: slot for slot, and what is left
+                // of a longer `src` after them.
+                let (old, new) = (self.used, src.used);
+                if self.cap < new {
+                    self.packed_resize(size_for(new as usize));
+                }
+                let (from, to) = (src.slots(), self.slots());
+                if self.flags & src.flags & IMMUTABLE_LEAF != 0 {
+                    ptr::copy_nonoverlapping(from, to, new as usize);
+                } else {
+                    self.flags &= !IMMUTABLE_LEAF;
+                    for i in 0..new {
+                        let val = dup_merge_val(from.add(i as usize));
+                        let slot = to.add(i as usize);
+                        if i < old {
+                            drop(ptr::replace(slot, val));
+                        } else {
+                            slot.write(val);
+                        }
+                    }
+                }
+                if new > old {
+                    self.used = new;
+                    self.count = new;
+                    self.next_free = i64::from(new);
+                }
+            } else {
+                self.flags &= !IMMUTABLE_LEAF;
+                for i in 0..src.used {
+                    let v = src.slots().add(i as usize);
+                    if (*v).is_def() {
+                        drop(self.insert_int(i64::from(i), dup_merge_val(v)));
+                    }
+                }
+            }
+        }
+        if list {
+            self.squeeze_hash_holes();
+        }
+    }
+
     /// `ZEND_FE_FETCH_R` direct iteration step: advances `*pos` over holes,
     /// returning a pointer to the element's `Value` and (only when `want_key`)
     /// the key as a `Value` without constructing an intermediate `ArrayKey`.
@@ -7356,6 +7729,41 @@ impl HashTable {
         }
         let t = fill_packed(ints.len(), ints.into_iter().map(Value::Int));
         drop(self.replace_contents(t));
+        self.pos = 0;
+        true
+    }
+
+    /// `sort()` / `rsort()` of a table of strings in byte order
+    /// (`SORT_STRING`, and with `not_numeric` `SORT_REGULAR`): the handles
+    /// are sorted, equal strings keeping their order, and the table
+    /// renumbered. `false`, nothing changed, for any other table, or one
+    /// with a numeric string where those matter.
+    pub fn sort_strs(&mut self, reverse: bool, not_numeric: bool) -> bool {
+        fn sort(values: &mut [Value], reverse: bool) {
+            fn text(v: &Value) -> &[u8] {
+                match v.kind() {
+                    Kind::Str(s) => s.as_bytes(),
+                    _ => &[],
+                }
+            }
+            if reverse {
+                values.sort_by(|a, b| text(b).cmp(text(a)));
+            } else {
+                values.sort_by(|a, b| text(a).cmp(text(b)));
+            }
+        }
+        if self.len() < 2 || !self.all_strings(not_numeric) {
+            return false;
+        }
+        if let Some(slots) = self.list_slots_mut() {
+            sort(slots, reverse);
+            self.next_free = i64::from(self.used);
+        } else {
+            let mut values: Vec<Value> = self.take_contents().into_iter().map(|(_, v)| v).collect();
+            sort(&mut values, reverse);
+            let t = fill_packed(values.len(), values.into_iter());
+            drop(self.replace_contents(t));
+        }
         self.pos = 0;
         true
     }
@@ -9302,6 +9710,56 @@ impl ZArray {
                 .table
                 .pad_packed_right_in_place(size, value);
         }
+    }
+
+    /// Whether the result of `array_merge()` can be built in this array, its
+    /// first argument, which the call owns: for a list without holes as
+    /// `php_array_merge_wrapper` does (`zend_may_modify_arg_in_place`); for a
+    /// hash, which C copies, only when nobody can tell: its keys are all
+    /// strings, so none is renumbered, and it has no holes and no counted
+    /// value but strings (`HashTable::holds_only_plain`).
+    #[must_use]
+    pub fn may_merge_in_place(&self) -> bool {
+        if self.is_packed() {
+            self.refcount() == 1 && self.is_packed_initialized() && self.is_without_holes()
+        } else {
+            self.is_unique_unrooted()
+                && self.next_free_element() == i64::MIN
+                && self.is_without_holes()
+                && self.holds_only_plain()
+        }
+    }
+
+    /// `array_merge()` of this array, which the call owns and
+    /// [`Self::may_merge_in_place`], and `srcs`.
+    pub fn merge_in_place<'a>(&mut self, srcs: impl Iterator<Item = &'a HashTable>) {
+        debug_assert!(self.may_merge_in_place());
+        // SAFETY: `may_merge_in_place`: the only handle of a counted block,
+        // so no `src` is this table.
+        unsafe { (*self.0.as_ptr()).table.merge_in_place(srcs) };
+    }
+
+    /// [`HashTable::filter_true`] in this array, when nobody else holds it
+    /// and nobody can tell; `false`, nothing changed, otherwise.
+    #[must_use]
+    pub fn filter_true_in_place(&mut self) -> bool {
+        if !self.is_unique_unrooted() {
+            return false;
+        }
+        // SAFETY: the only handle of a counted block.
+        unsafe { (*self.0.as_ptr()).table.filter_true_in_place() }
+    }
+
+    /// Whether this array can be the result of `array_change_key_case()` of
+    /// itself: nobody else holds it, and no key changes. Its internal pointer
+    /// and next index are then those of the new array C makes.
+    #[must_use]
+    pub fn change_key_case_in_place(&mut self, upper: bool) -> bool {
+        if !self.is_unique_unrooted() {
+            return false;
+        }
+        // SAFETY: the only handle of a counted block.
+        unsafe { (*self.0.as_ptr()).table.keeps_key_case(upper) }
     }
 
     /// Whether the two handles are the same array object.
@@ -13912,5 +14370,293 @@ mod tests {
             mixed.find_str_strict(&ZStr::intern_permanent(b"hi")),
             Some(Some(Value::Str(ZStr::from("b"))))
         );
+    }
+
+    /// `key=value` of every element in order.
+    fn show(t: &HashTable) -> String {
+        let text = |z: &ZStr| String::from_utf8_lossy(z.as_bytes()).into_owned();
+        let all: Vec<String> = t
+            .iter()
+            .map(|(k, v)| {
+                let v = match v.kind() {
+                    Kind::Int(i) => i.to_string(),
+                    Kind::Str(s) => format!("'{}'", text(s)),
+                    _ => format!("{v:?}"),
+                };
+                format!("{}={v}", text(&k.to_zstr()))
+            })
+            .collect();
+        all.join(" ")
+    }
+
+    fn int_list(vals: &[i64]) -> ZArray {
+        ZArray::from_values(vals.iter().map(|&i| Value::Int(i)))
+    }
+
+    fn str_list(vals: &[&str]) -> ZArray {
+        ZArray::from_values(vals.iter().map(|&s| Value::from(s)))
+    }
+
+    /// `function g() { $a = [1, 2, 3]; unset($a[2]); next($a); return $a; }`
+    fn advanced_list() -> ZArray {
+        let mut a = int_list(&[1, 2]);
+        a.make_mut().set_next_free_element(3);
+        a.make_mut().set_internal_pointer(1);
+        a
+    }
+
+    /// `array_merge()` into a list the call owns: PHP 8.5 keeps its next
+    /// index and internal pointer but when a list is appended.
+    #[test]
+    fn merge_in_place_into_a_list() {
+        let tail = ZArray::from_pairs([
+            (ArrayKey::from("k"), Value::Int(1)),
+            (ArrayKey::Int(7), Value::Int(9)),
+        ]);
+        let mut a = advanced_list();
+        let at = a.addr();
+        assert!(a.may_merge_in_place());
+        a.merge_in_place([tail.table()].into_iter());
+        assert_eq!(show(&a), "0=1 1=2 k=1 3=9");
+        assert_eq!((a.addr(), a.internal_pointer()), (at, 1));
+
+        let mut a = advanced_list();
+        a.merge_in_place([int_list(&[9]).table()].into_iter());
+        assert_eq!(a.internal_pointer(), 0);
+        assert!(a.make_mut().push(Value::Int(5)).is_ok());
+        assert_eq!(show(&a), "0=1 1=2 2=9 3=5");
+
+        let mut a = advanced_list();
+        a.merge_in_place([ZArray::new().table()].into_iter());
+        assert_eq!((a.internal_pointer(), a.next_free_element()), (1, 3));
+
+        // Strings among the values, more than there is room for.
+        let words = str_list(&["a", "b", "c", "d", "e", "f", "g", "h"]);
+        let mut a = int_list(&[1, 2]);
+        a.merge_in_place([words.table(), tail.table(), words.table()].into_iter());
+        assert_eq!(
+            show(&a),
+            "0=1 1=2 2='a' 3='b' 4='c' 5='d' 6='e' 7='f' 8='g' 9='h' k=1 10=9 \
+             11='a' 12='b' 13='c' 14='d' 15='e' 16='f' 17='g' 18='h'"
+        );
+    }
+
+    /// `array_merge()` of four arrays into a hash the call owns: string keys
+    /// overwritten where they are, integer keys renumbered.
+    #[test]
+    fn merge_in_place_into_a_hash() {
+        let mut a = ZArray::from_pairs([("a", Value::Int(1)), ("b", Value::from("x"))]);
+        a.make_mut().set_internal_pointer(1);
+        assert!(a.may_merge_in_place());
+        let c = ZArray::from_pairs([("c", Value::Int(1))]);
+        let b = ZArray::from_pairs([
+            (ArrayKey::from("b"), Value::Int(3)),
+            (ArrayKey::Int(5), Value::from("y")),
+        ]);
+        a.merge_in_place([c.table(), b.table(), int_list(&[7]).table()].into_iter());
+        assert_eq!(show(&a), "a=1 b=3 c=1 0='y' 1=7");
+        assert_eq!((a.internal_pointer(), a.next_free_element()), (0, 2));
+    }
+
+    #[test]
+    fn merge_in_place_needs_an_array_nobody_can_tell_from_a_copy() {
+        let shared = int_list(&[1]);
+        let other = shared.clone();
+        assert!(!other.may_merge_in_place());
+        assert!(!ZArray::new().may_merge_in_place());
+        // A hole, an integer key to renumber, a counted value to release.
+        let mut hole = int_list(&[1, 2, 3]);
+        hole.make_mut().remove(&ArrayKey::Int(1));
+        assert!(!hole.may_merge_in_place());
+        let numbered = ZArray::from_pairs([
+            (ArrayKey::from("a"), Value::Int(1)),
+            (ArrayKey::Int(5), Value::Int(2)),
+        ]);
+        assert!(!numbered.may_merge_in_place());
+        let nested = ZArray::from_pairs([("a", Value::Array(int_list(&[1])))]);
+        assert!(!nested.may_merge_in_place());
+    }
+
+    /// Expected values from PHP 8.5's `array_replace()`.
+    #[test]
+    fn replace_with_overwrites_and_appends() {
+        // The next index of the list was ahead of it: a longer list sets it.
+        let mut t = (*int_list(&[0, 1])).clone();
+        t.set_next_free_element(11);
+        let mut u = t.clone();
+        t.replace_with(&int_list(&[5, 6, 7, 8]));
+        assert_eq!((show(&t).as_str(), t.next_index()), ("0=5 1=6 2=7 3=8", 4));
+        u.replace_with(&int_list(&[5]));
+        assert_eq!((show(&u).as_str(), u.next_index()), ("0=5 1=1", 11));
+
+        let mut t = (*advanced_list()).clone();
+        t.replace_with(&ZArray::from_pairs([
+            (ArrayKey::from("a"), Value::from("s")),
+            (ArrayKey::Int(1), Value::from("t")),
+        ]));
+        assert!(t.push(Value::Int(5)).is_ok());
+        assert_eq!(show(&t), "0=1 1='t' a='s' 3=5");
+        assert_eq!(t.internal_pointer(), 1);
+        // (No hole stays when the list has become a hash.)
+        t.replace_with(&int_list(&[7, 8, 9]));
+        assert_eq!(show(&t), "0=7 1=8 a='s' 3=5 2=9");
+
+        // A list with a hole as the source, strings among the values.
+        let mut src = str_list(&["x", "y", "z"]);
+        src.make_mut().remove(&ArrayKey::Int(1));
+        let mut t = (*int_list(&[1, 2])).clone();
+        t.replace_with(&src);
+        assert_eq!(show(&t), "0='x' 1=2 2='z'");
+    }
+
+    #[test]
+    fn count_values_plain_counts_by_key() {
+        let of = |vals: Vec<Value>| ZArray::from_values(vals).count_values_plain();
+        let out = of(vec![
+            Value::from("1"),
+            Value::Int(1),
+            Value::from("a"),
+            Value::Int(1),
+            Value::from("a"),
+            Value::from("01"),
+        ])
+        .unwrap();
+        assert_eq!(show(&out), "1=3 a=2 01=1");
+        // 5 makes a list with holes, and 4 a hash of it: none stays.
+        let out = of(vec![Value::Int(5), Value::Int(4), Value::Int(5)]).unwrap();
+        assert_eq!(show(&out), "5=2 4=1");
+        assert!(out.is_without_holes() && !out.is_packed());
+        assert_eq!(out.next_index(), 6);
+        assert_eq!(out.get_int(4), Some(&Value::Int(1)));
+
+        assert!(of(Vec::new()).unwrap().is_empty());
+        for odd in [Value::Bool(true), Value::Null, Value::from(1.5)] {
+            assert!(of(vec![Value::Int(1), odd]).is_none());
+        }
+        let r = crate::PhpRef::new(Value::Int(1));
+        assert!(of(vec![Value::Reference(r)]).is_none());
+    }
+
+    /// `array_filter()` without a callback, in place and into a new array.
+    #[test]
+    fn filter_true_keeps_keys() {
+        let mut a = ZArray::from_pairs([
+            (ArrayKey::from("a"), Value::Int(0)),
+            (ArrayKey::from("b"), Value::from("x")),
+            (ArrayKey::Int(4), Value::Int(2)),
+            (ArrayKey::from("c"), Value::from("0")),
+        ]);
+        a.make_mut().set_internal_pointer(2);
+        assert_eq!(show(&a.filter_true().unwrap()), "b='x' 4=2");
+        assert!(a.filter_true_in_place());
+        assert_eq!(show(&a), "b='x' 4=2");
+        assert!(a.is_without_holes());
+        assert_eq!((a.internal_pointer(), a.next_index()), (0, 5));
+        assert!(a.get(&ArrayKey::from("a")).is_none());
+        assert_eq!(a.get(&ArrayKey::from("b")), Some(&Value::from("x")));
+
+        let mut all = int_list(&[1, 2]);
+        assert!(all.filter_true_in_place());
+        assert_eq!(show(&all), "0=1 1=2");
+
+        // A list with gaps, a hash that begins with an integer key, an array
+        // with another holder, and one with a counted value: a new array.
+        let gaps = int_list(&[1, 0, 2]);
+        let numbered = ZArray::from_pairs([(1, Value::Int(5)), (0, Value::Int(4))]);
+        let nested = ZArray::from_pairs([("a", Value::Array(int_list(&[1])))]);
+        for (mut a, kept) in [(gaps, 2), (numbered, 2), (nested, 1)] {
+            let before = show(&a);
+            assert!(!a.filter_true_in_place());
+            assert_eq!(show(&a), before);
+            let out = a.filter_true().unwrap();
+            assert_eq!(out.len(), kept);
+            assert!(out.is_packed() || out.is_without_holes());
+            let holder = a.clone();
+            assert!(!a.filter_true_in_place());
+            drop(holder);
+        }
+
+        // Testing these reports something or may run code.
+        let nan = ZArray::from_values([Value::Int(1), Value::from(f64::NAN)]);
+        assert!(nan.filter_true().is_none());
+    }
+
+    #[test]
+    fn change_key_case_in_place_only_without_a_change() {
+        let mut a = ZArray::from_pairs([
+            (ArrayKey::from("a"), Value::Int(1)),
+            (ArrayKey::from("b-1"), Value::from("x")),
+            (ArrayKey::Int(4), Value::Int(2)),
+        ]);
+        a.make_mut().set_internal_pointer(1);
+        a.make_mut().set_next_free_element(9);
+        assert!(!a.change_key_case_in_place(true));
+        assert_eq!((a.internal_pointer(), a.next_index()), (1, 9));
+        assert!(a.change_key_case_in_place(false));
+        assert_eq!((a.internal_pointer(), a.next_index()), (0, 5));
+        assert_eq!(show(&a), "a=1 b-1='x' 4=2");
+
+        let mut numbered = ZArray::from_pairs([
+            (ArrayKey::Int(4), Value::Int(2)),
+            (ArrayKey::from("a"), Value::Int(1)),
+        ]);
+        assert!(!numbered.change_key_case_in_place(false));
+        let holder = a.clone();
+        assert!(!a.change_key_case_in_place(false));
+        drop(holder);
+    }
+
+    /// Expected orders from PHP 8.5's `sort()`, `rsort()`, `asort()` and
+    /// `arsort()`.
+    #[test]
+    fn string_sorts_follow_the_flags() {
+        let mixed = ["10", "9", "1e1", "x", " 9", "b10", "b9", "9 ", ""];
+        let mut t = (*str_list(&mixed)).clone();
+        let before = show(&t);
+        // `SORT_REGULAR` compares numeric strings as numbers.
+        assert!(!t.sort_strs(false, true) && !t.sort_strs_assoc(false, true));
+        assert_eq!(show(&t), before);
+        assert!(t.sort_strs(false, false));
+        assert_eq!(
+            show(&t),
+            "0='' 1=' 9' 2='10' 3='1e1' 4='9' 5='9 ' 6='b10' 7='b9' 8='x'"
+        );
+        assert!(t.sort_strs(true, false));
+        assert_eq!(
+            show(&t),
+            "0='x' 1='b9' 2='b10' 3='9 ' 4='9' 5='1e1' 6='10' 7=' 9' 8=''"
+        );
+
+        // None of them a number: bytes for `SORT_REGULAR` too.
+        let mut t = (*str_list(&["x", "b9", "", "b10", "-"])).clone();
+        t.set_internal_pointer(2);
+        assert!(t.sort_strs(false, true));
+        assert_eq!(show(&t), "0='' 1='-' 2='b10' 3='b9' 4='x'");
+        assert_eq!(t.internal_pointer(), 0);
+
+        let named = ZArray::from_pairs([
+            ("x", Value::from("b")),
+            ("y", Value::from("a")),
+            ("z", Value::from("c")),
+            ("w", Value::from("a")),
+        ]);
+        let mut t = (*named).clone();
+        assert!(t.sort_strs(false, true));
+        assert_eq!(
+            (show(&t).as_str(), t.next_index()),
+            ("0='a' 1='a' 2='b' 3='c'", 4)
+        );
+        let mut t = (*named).clone();
+        assert!(t.sort_strs_assoc(false, true));
+        assert_eq!(show(&t), "y='a' w='a' x='b' z='c'");
+        // (Equal ones keep their order in the reverse sort as well.)
+        let mut t = (*named).clone();
+        assert!(t.sort_strs_assoc(true, false));
+        assert_eq!(show(&t), "z='c' x='b' y='a' w='a'");
+
+        let mut t = HashTable::new();
+        assert!(t.push(Value::from("b")).is_ok() && t.push(Value::Int(1)).is_ok());
+        assert!(!t.sort_strs(false, false) && !t.sort_strs_assoc(false, false));
+        assert_eq!(show(&t), "0='b' 1=1");
     }
 }

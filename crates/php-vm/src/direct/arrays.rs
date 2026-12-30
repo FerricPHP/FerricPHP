@@ -560,13 +560,13 @@ fn array_intersect_assoc(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 // counting, searching, summing
 // ---------------------------------------------------------------------
 
+/// `array_count_values()` of integers and strings (a reference, or an element
+/// that is warned about, is the framed call's).
 fn array_count_values(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
-    let mut ctx = CollectingContext::new();
-    let r = sa::basic::array_count_values(&mut ctx, a).ok()?;
-    ctx.diagnostics.is_empty().then_some(Value::Array(r))
+    a.count_values_plain().map(Value::Array)
 }
 
 fn array_flip(_vm: &Vm, args: &[&Value]) -> Option<Value> {
@@ -748,26 +748,14 @@ fn array_product(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 /// `array_unique()` of integers and strings, by the default string
-/// comparison.
+/// comparison, or of integers by number.
 fn array_unique(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
-        return None;
+    let (a, flags) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Array(a)] => (a, sa::SORT_STRING),
+        [Kind::Array(a), Kind::Int(f)] => (a, *f),
+        _ => return None,
     };
-    if !a
-        .values()
-        .all(|e| e.ty_in(php_runtime::tymask::LONG | php_runtime::tymask::STRING))
-    {
-        return None;
-    }
-    // At most one element: nothing to compare, the array itself
-    // (`ZVAL_COPY`). Any other result is a new array, even with nothing
-    // removed (`array_init`).
-    if a.len() <= 1 {
-        return Some(Value::Array(a.clone()));
-    }
-    let mut ctx = CollectingContext::new();
-    let r = sa::setops::array_unique(&mut ctx, a, sa::SORT_STRING).ok()?;
-    ctx.diagnostics.is_empty().then_some(Value::Array(r))
+    sa::setops::array_unique_plain(a, flags).map(Value::Array)
 }
 
 pub(super) const ENTRIES: &[Entry] = &[

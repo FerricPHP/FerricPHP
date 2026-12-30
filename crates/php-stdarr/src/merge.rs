@@ -5,29 +5,10 @@
 
 use crate::util::{cannot_add_element, copy_elem, deref, not_array_error, Guard};
 use crate::HT_MAX_SIZE;
-use php_runtime::{ArrayKey, HashTable, RtResult, RuntimeContext, RuntimeError, Value, ZArray};
+use php_runtime::{
+    ArrayKey, HashTable, PhpRef, RtResult, RuntimeContext, RuntimeError, Value, ZArray,
+};
 use php_runtime::{KeyRef, Kind, Owned};
-
-/// Checks that every argument is an array; `first_name` is the declared
-/// name of the first parameter (`None` when it is variadic).
-fn arrays<'a>(
-    func: &str,
-    args: &'a [Value],
-    first_name: Option<&str>,
-) -> RtResult<Vec<&'a ZArray>> {
-    args.iter()
-        .enumerate()
-        .map(|(i, a)| match a.kind() {
-            Kind::Array(t) => Ok(t),
-            _ => Err(not_array_error(
-                func,
-                i + 1,
-                if i == 0 { first_name } else { None },
-                a,
-            )),
-        })
-        .collect()
-}
 
 fn too_many() -> RuntimeError {
     RuntimeError::Error(format!(
@@ -277,8 +258,8 @@ fn as_table(v: &Value) -> Option<&ZArray> {
     }
 }
 
-/// [`arrays`]' type check alone: the error for the first argument that
-/// is not an array.
+/// The error for the first argument that is not an array; `first_name` is
+/// the declared name of the first parameter (`None` when it is variadic).
 fn check_arrays(func: &str, args: &[Value], first_name: Option<&str>) -> RtResult<()> {
     for (i, a) in args.iter().enumerate() {
         if !matches!(a.kind(), Kind::Array(_)) {
@@ -312,103 +293,104 @@ pub fn php_array_replace_recursive(dest: &mut HashTable, src: &HashTable) -> RtR
 }
 
 fn replace_recursive(dest: &mut HashTable, src: &HashTable, guard: &mut Guard) -> RtResult<()> {
+    let list = dest.is_packed();
     for (k, src_entry) in src {
-        let src_zval = deref(src_entry);
-        if !matches!(src_zval.kind(), Kind::Array(_)) {
+        // Read where it is, but for a reference's value.
+        let held;
+        let src_zval = match src_entry.kind() {
+            Kind::Reference(r) => {
+                held = r.get();
+                &held
+            }
+            _ => src_entry,
+        };
+        let Kind::Array(sa) = src_zval.kind() else {
             // (Whatever is there: replaced, no key or old value copied.)
             match k.kind() {
                 KeyRef::Int(i) => drop(dest.insert_int(*i, copy_elem(src_entry))),
                 KeyRef::Str(s) => drop(dest.insert_str_raw_ref(s, copy_elem(src_entry))),
             }
             continue;
-        }
+        };
+        let Some(slot) = dest.get_mut(k) else {
+            match k.kind() {
+                KeyRef::Int(i) => drop(dest.insert_int(*i, copy_elem(src_entry))),
+                KeyRef::Str(s) => drop(dest.insert_str_raw_ref(s, copy_elem(src_entry))),
+            }
+            continue;
+        };
         // An array in the slot itself is changed where it is, copied first
         // only when somebody else holds it (`SEPARATE_ZVAL`).
-        if let (Kind::Array(sa), Some(slot)) = (src_zval.kind(), dest.get_mut(k)) {
-            if let Kind::Array(da) = slot.kind() {
-                if guard.contains(da.addr()) || guard.contains(sa.addr()) {
-                    return Err(RuntimeError::Error("Recursion detected".to_string()));
-                }
-                if let Some(table) = slot.as_array_mut() {
-                    let dk = std::ptr::from_mut(table).addr();
-                    let sk = sa.addr();
-                    guard.push(dk);
-                    guard.push(sk);
-                    let r = replace_recursive(table, sa, guard);
-                    guard.pop(sk);
-                    guard.pop(dk);
-                    r?;
-                    continue;
-                }
+        if let Kind::Array(da) = slot.kind() {
+            if guard.contains(da.addr()) || guard.contains(sa.addr()) {
+                return Err(RuntimeError::Error("Recursion detected".to_string()));
+            }
+            if let Some(table) = slot.as_array_mut() {
+                let dk = std::ptr::from_mut(table).addr();
+                let sk = sa.addr();
+                guard.push(dk);
+                guard.push(sk);
+                let r = replace_recursive(table, sa, guard);
+                guard.pop(sk);
+                guard.pop(dk);
+                r?;
+                continue;
             }
         }
-        let dest_entry = dest.get(k).cloned();
-        let (Kind::Array(sa), Some(dest_entry)) = (src_zval.kind(), dest_entry) else {
-            dest.insert(k.clone(), copy_elem(src_entry));
-            continue;
-        };
-        let Owned::Array(da) = deref(&dest_entry).into_owned() else {
-            dest.insert(k.clone(), copy_elem(src_entry));
-            continue;
-        };
-        let same_ref = match (src_entry.kind(), &dest_entry.kind()) {
-            (Kind::Reference(a), Kind::Reference(b)) => {
-                php_runtime::PhpRef::ptr_eq(a, b) && a.refcount() % 2 == 1
+        // (The same reference on both sides counts as a cycle when its count
+        // is odd, `Z_REFCOUNT_P(dest_entry) % 2`: not raised here.)
+        let held_by_ref = match slot.kind() {
+            Kind::Reference(dr) => {
+                let same_ref = matches!(
+                    src_entry.kind(),
+                    Kind::Reference(sr) if PhpRef::ptr_eq(sr, dr) && dr.refcount() % 2 == 1
+                );
+                Some((dr.get(), same_ref))
             }
-            _ => false,
+            _ => None,
+        };
+        let Some((Owned::Array(mut da), same_ref)) =
+            held_by_ref.map(|(v, same_ref)| (v.into_owned(), same_ref))
+        else {
+            slot.set(copy_elem(src_entry));
+            continue;
         };
         if guard.contains(da.addr()) || guard.contains(sa.addr()) || same_ref {
             return Err(RuntimeError::Error("Recursion detected".to_string()));
         }
-        drop(dest_entry);
-        // SEPARATE_ZVAL: the destination slot gets its own copy (a reference
-        // in the slot is broken).
-        let mut new_dest = da;
-        new_dest.make_mut();
-        let (dk, sk) = (new_dest.addr(), sa.addr());
+        // SEPARATE_ZVAL: the destination slot gets its own copy (the
+        // reference in it is broken).
+        let table = da.make_mut();
+        let dk = std::ptr::from_mut(table).addr();
+        let sk = sa.addr();
         guard.push(dk);
         guard.push(sk);
-        let r = replace_recursive(new_dest.make_mut(), sa, guard);
+        let r = replace_recursive(table, sa, guard);
         guard.pop(sk);
         guard.pop(dk);
-        dest.insert(k.clone(), Value::Array(new_dest));
+        slot.set(Value::Array(da));
         r?;
+    }
+    if list {
+        dest.squeeze_hash_holes();
     }
     Ok(())
 }
 
 fn replace_wrapper(func: &str, args: &[Value], recursive: bool) -> RtResult<ZArray> {
-    let tables = arrays(func, args, Some("array"))?;
-    let Some(first) = tables.first() else {
+    check_arrays(func, args, Some("array"))?;
+    let Some(first) = args.first().and_then(as_table) else {
         return Ok(ZArray::new());
     };
-    let mut dest: HashTable = (***first).clone();
-    for a in &tables[1..] {
+    let mut dest: HashTable = (**first).clone();
+    for a in args[1..].iter().filter_map(as_table) {
         if recursive {
             php_array_replace_recursive(&mut dest, a)?;
         } else {
-            replace_into(&mut dest, a);
+            dest.replace_with(a);
         }
     }
     Ok(ZArray::from_table(dest))
-}
-
-/// `zend_hash_merge(dest, src, zval_add_ref, 1)`: every member of `src`
-/// overwrites `dest`'s under the same key.
-fn replace_into(dest: &mut HashTable, src: &HashTable) {
-    // A list's keys are its positions: no key is built per element.
-    if src.is_packed() && src.is_list() {
-        for (i, v) in (0i64..).zip(src.values()) {
-            drop(dest.insert_int(i, copy_elem(v)));
-        }
-        return;
-    }
-    for (k, v) in src {
-        match k.kind() {
-            KeyRef::Int(i) => drop(dest.insert_int(*i, copy_elem(v))),
-            KeyRef::Str(s) => drop(dest.insert_str_raw_ref(s, copy_elem(v))),
-        }
-    }
 }
 
 /// `array_replace()` of arrays the caller holds already: a copy of
@@ -418,7 +400,7 @@ fn replace_into(dest: &mut HashTable, src: &HashTable) {
 pub fn array_replace_tables(first: &HashTable, rest: &[&HashTable]) -> ZArray {
     let mut dest = first.clone();
     for a in rest {
-        replace_into(&mut dest, a);
+        dest.replace_with(a);
     }
     ZArray::from_table(dest)
 }

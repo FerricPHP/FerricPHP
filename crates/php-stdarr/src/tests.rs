@@ -1749,3 +1749,150 @@ fn key_set_plain_agrees_with_the_general_key_functions() {
     assert!(setops::key_set_plain(&[&first, &Value::Int(1)], false).is_none());
     assert!(setops::key_set_plain(&[], true).is_none());
 }
+
+/// Expected keys from PHP 8.5: compared as strings the elements go into a new
+/// array, whose next index follows the last kept key; compared as numbers the
+/// repeats are taken out of a copy, which keeps its own.
+#[test]
+fn array_unique_plain_of_integers() {
+    let input = list([1, 2, 2, 7, 1].map(Value::Int));
+    for (flags, next) in [(SORT_STRING, 4), (SORT_REGULAR, 5), (SORT_NUMERIC, 5)] {
+        let out = setops::array_unique_plain(&input, flags).unwrap();
+        assert_eq!(int_vals(&out), [1, 2, 7]);
+        assert_eq!(keys(&out), ["0", "1", "3"]);
+        assert_eq!(out.next_index(), next, "flags {flags}");
+    }
+    // Integers that all start their search at a few places.
+    let far = list((0..600i64).map(|i| Value::Int((i % 300) << 40)));
+    for flags in [SORT_STRING, SORT_REGULAR] {
+        let out = setops::array_unique(&mut Ctx::new(), &far, flags).unwrap();
+        assert_eq!(out.len(), 300);
+        assert_eq!(keys(&out).last().map(String::as_str), Some("299"));
+    }
+}
+
+#[test]
+fn array_unique_plain_of_strings_and_other_values() {
+    let words = Value::Array(ZArray::from_pairs([
+        (ArrayKey::from("x"), Value::from("b")),
+        (ArrayKey::Int(3), Value::from("a")),
+        (ArrayKey::from("y"), Value::from("b")),
+        (ArrayKey::Int(1), Value::from("c")),
+        (ArrayKey::from("z"), Value::from("a")),
+    ]));
+    let out = setops::array_unique_plain(&arr_of(&words), SORT_STRING).unwrap();
+    assert_eq!(keys(&out), ["x", "3", "1"]);
+    assert_eq!(out.next_index(), 4);
+
+    // An integer and its text are the same string, "03" another one.
+    let mixed = list([
+        Value::Int(3),
+        Value::from("3"),
+        Value::from("a"),
+        Value::Int(3),
+        Value::from("a"),
+        Value::from("03"),
+    ]);
+    let out = setops::array_unique_plain(&mixed, SORT_STRING).unwrap();
+    assert_eq!(keys(&out), ["0", "2", "5"]);
+
+    assert!(setops::array_unique_plain(&mixed, SORT_REGULAR).is_none());
+    let float = list([Value::Int(1), Value::from(1.0)]);
+    assert!(setops::array_unique_plain(&float, SORT_STRING).is_none());
+    // One element or none: the array itself.
+    let one = list([Value::from(1.0)]);
+    let out = setops::array_unique_plain(&one, SORT_REGULAR).unwrap();
+    assert_eq!(out.addr(), one.addr());
+}
+
+/// Expected orders from PHP 8.5.
+#[test]
+fn string_sort_flags_on_numeric_strings() {
+    let words = ["10", "9", "1e1", "x", " 9", "b10", "b9", "9 ", ""];
+    let r = PhpRef::new(Value::Array(list(words.map(Value::from))));
+    let now = |r: &PhpRef| -> Vec<String> {
+        arr_of(&r.get())
+            .values()
+            .map(|v| match v.kind() {
+                Kind::Str(s) => String::from_utf8_lossy(s.as_bytes()).into_owned(),
+                _ => unreachable!("strings only"),
+            })
+            .collect()
+    };
+    let mut ctx = Ctx::new();
+    sort::sort(&mut ctx, &r, SORT_REGULAR).unwrap();
+    assert_eq!(
+        now(&r),
+        ["", "9", " 9", "9 ", "10", "1e1", "b10", "b9", "x"]
+    );
+    sort::sort(&mut ctx, &r, SORT_STRING).unwrap();
+    assert_eq!(
+        now(&r),
+        ["", " 9", "10", "1e1", "9", "9 ", "b10", "b9", "x"]
+    );
+    sort::rsort(&mut ctx, &r, SORT_STRING).unwrap();
+    assert_eq!(
+        now(&r),
+        ["x", "b9", "b10", "9 ", "9", "1e1", "10", " 9", ""]
+    );
+    sort::asort(&mut ctx, &r, SORT_REGULAR).unwrap();
+    assert_eq!(
+        keys(&arr_of(&r.get())),
+        ["8", "3", "4", "7", "5", "6", "2", "1", "0"]
+    );
+}
+
+#[test]
+fn array_filter_keeps_keys_without_holes() {
+    let mut ctx = Ctx::new();
+    let input = ZArray::from_pairs([
+        (ArrayKey::Int(1), Value::Int(5)),
+        (ArrayKey::Int(0), Value::Int(4)),
+        (ArrayKey::from("a"), Value::Int(0)),
+        (ArrayKey::from("b"), Value::from("x")),
+    ]);
+    let out = callback::array_filter(&mut ctx, &input, None, ARRAY_FILTER_USE_VALUE).unwrap();
+    assert_eq!(keys(&out), ["1", "0", "b"]);
+    assert_eq!(out.next_index(), 2);
+    assert!(out.is_without_holes());
+}
+
+#[test]
+fn change_key_case_overwrites_where_the_first_key_was() {
+    let input = ZArray::from_pairs([
+        (ArrayKey::from("A"), Value::Int(1)),
+        (ArrayKey::from("b"), Value::Int(2)),
+        (ArrayKey::Int(5), Value::Int(3)),
+        (ArrayKey::from("a"), Value::Int(4)),
+    ]);
+    let out = basic::array_change_key_case(&input, CASE_LOWER).unwrap();
+    assert_eq!(keys(&out), ["a", "b", "5"]);
+    assert_eq!(int_vals(&out), [4, 2, 3]);
+    let out = basic::array_change_key_case(&input, CASE_UPPER).unwrap();
+    assert_eq!(keys(&out), ["A", "B", "5"]);
+    // A list has no key to change: a new list, its next index after it.
+    let mut a = list([Value::Int(1), Value::Int(2)]);
+    a.make_mut().set_next_free_element(9);
+    let out = basic::array_change_key_case(&a, CASE_LOWER).unwrap();
+    assert_eq!((int_vals(&out), out.next_index()), (vec![1, 2], 2));
+}
+
+/// The same reference under a key of both arrays is a cycle to PHP when its
+/// count is odd (`Z_REFCOUNT_P(dest_entry) % 2`), the result's copy counted.
+#[test]
+fn replace_recursive_of_one_reference_in_both_arrays() {
+    let r = PhpRef::new(ints(&[1, 2]));
+    let holder = || Value::Array(ZArray::from_pairs([("k", Value::Reference(r.clone()))]));
+    let args = [holder(), holder()];
+    // Two arguments, the result and `r` hold it.
+    let out = merge::array_replace_recursive(&args).unwrap();
+    assert_eq!(
+        int_vals(&arr_of(out.get(&ArrayKey::from("k")).unwrap())),
+        [1, 2]
+    );
+    drop(out);
+    let one_more = r.clone();
+    let err = merge::array_replace_recursive(&args).unwrap_err();
+    assert_eq!(err.message(), Some("Recursion detected"));
+    drop(one_more);
+}
