@@ -56,6 +56,10 @@ pub struct StreamCell {
     /// `file_get_contents()`, `include`, ...) while its user filter runs:
     /// never holds the stream, which is busy.
     proxy: bool,
+    /// One of the CLI's `STDIN`, `STDOUT` and `STDERR`
+    /// ([`new_std_stream`]). Not told by its number: under the other SAPIs
+    /// 1 to 3 are the script's own first resources.
+    std: bool,
 }
 
 impl std::fmt::Debug for StreamCell {
@@ -122,6 +126,11 @@ impl StreamCell {
         });
         self.id.set(new_id);
         old
+    }
+
+    /// Whether this is the CLI's `STDIN`, `STDOUT` or `STDERR`.
+    pub fn is_std(&self) -> bool {
+        self.std
     }
 
     /// The resource handle number.
@@ -437,6 +446,7 @@ pub fn new_stream_ex(mut stream: Stream, wrapper_data: Option<Value>, persistent
         handle: Cell::new(0),
         persistent,
         proxy: false,
+        std: false,
         close_requested: Cell::new(false),
         fclosing: Cell::new(false),
     });
@@ -493,8 +503,9 @@ pub fn persistent_stream(pid: &str) -> Option<Value> {
     v
 }
 
-/// Wraps a library stream in a resource with a fixed handle (`STDIN` & co.).
-pub fn new_stream_with_handle(stream: Stream, handle: i64) -> Value {
+/// Wraps the stream of `STDIN`, `STDOUT` or `STDERR` in a resource with the
+/// fixed handle 1, 2 or 3.
+pub fn new_std_stream(stream: Stream, handle: i64) -> Value {
     let id = stream.id();
     let cell = Rc::new(StreamCell {
         stream: RefCell::new(Some(stream)),
@@ -503,6 +514,7 @@ pub fn new_stream_with_handle(stream: Stream, handle: i64) -> Value {
         persistent: false,
         ctx_keep: Cell::new(None),
         proxy: false,
+        std: true,
         close_requested: Cell::new(false),
         fclosing: Cell::new(false),
     });
@@ -559,6 +571,7 @@ pub fn filter_stream_value(id: u64) -> Value {
                 persistent: false,
                 ctx_keep: Cell::new(None),
                 proxy: true,
+                std: false,
                 close_requested: Cell::new(false),
                 fclosing: Cell::new(false),
             });
@@ -625,7 +638,7 @@ pub fn shutdown(vm: &mut Vm) {
     let mut cells: Vec<Rc<StreamCell>> = STREAMS.with(|m| m.borrow().cells());
     cells.sort_by_key(|c| std::cmp::Reverse(c.handle()));
     for c in cells {
-        if c.handle() <= 3 {
+        if c.is_std() {
             // STDIN/STDOUT/STDERR keep their descriptors (NO_CLOSE), but
             // their write filters are flushed when the resource list is
             // destroyed.
@@ -1007,14 +1020,12 @@ mod tests {
             };
             stream_id_of(r).expect("a stream")
         };
-        let std: Vec<Value> = (1..=3)
-            .map(|h| new_stream_with_handle(memory(), h))
-            .collect();
+        let std: Vec<Value> = (1..=3).map(|h| new_std_stream(memory(), h)).collect();
         assert_eq!(table_capacity(), 0);
         let std_ids: Vec<u64> = std.iter().map(id_of).collect();
         assert!(std_ids.iter().all(|&id| cell_by_id(id).is_some()));
 
-        let v = new_stream_with_handle(memory(), 10);
+        let v = new_std_stream(memory(), 10);
         let id = id_of(&v);
         assert!(table_capacity() > 0);
         assert!(cell_by_id(id).is_some());

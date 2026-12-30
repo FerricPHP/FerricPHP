@@ -1103,3 +1103,43 @@ fn names_at_the_address_of_another_after_a_restart() {
         assert_eq!(fpm.get(&main, &off), *want, "script {i} without the cache");
     }
 }
+
+/// The streams of [`the_streams_left_open_are_closed_in_every_request`].
+const LEFT_OPEN: &str = r#"<?php
+class W {
+    public $context;
+    public $name;
+    function stream_open($path, $mode, $options, &$opened) { $this->name = substr($path, -1); return true; }
+    function stream_write($data) { return strlen($data); }
+    function stream_flush() { note("flush$this->name"); return true; }
+    function stream_close() { note("close$this->name"); echo 'too late'; }
+}
+function note($what) { file_put_contents(__DIR__ . '/notes', $what . ' ', FILE_APPEND); }
+stream_wrapper_register('late', 'W');
+$open = [];
+foreach ([1, 2, 3, 4, 5] as $i) fwrite($open[] = fopen("late://$i", 'w'), 'x');
+echo $_SERVER['QUERY_STRING'];
+"#;
+
+/// Under php-fpm the first numbers are a script's own streams', the CLI's
+/// `STDIN`, `STDOUT` and `STDERR` have them there: from the second request
+/// on, when nothing is opened to compile the script. Each is flushed and
+/// closed with its request, its object goes (a debug build ends the worker
+/// otherwise), and what is written then isn't part of the answer.
+#[test]
+fn the_streams_left_open_are_closed_in_every_request() {
+    let fpm = Fpm::start("leftopen", &LATE_INI);
+    let main = fpm.write("main.php", LEFT_OPEN);
+    let mut worker = None;
+    for q in ["a", "b", "c"] {
+        assert_eq!(fpm.get(&main, &[("QUERY_STRING", q)]), q);
+        let now = fpm.worker();
+        assert_eq!(*worker.get_or_insert(now), now);
+        let log = std::fs::read_to_string(fpm.dir.join("notes")).unwrap_or_default();
+        assert!(
+            log.ends_with("flush5 close5 flush4 close4 flush3 close3 flush2 close2 flush1 close1 "),
+            "{q}: {log}"
+        );
+        std::fs::write(fpm.dir.join("notes"), "").unwrap();
+    }
+}
