@@ -1,0 +1,95 @@
+== a property that doesn't exist, changed
+{Creation of dynamic property Arr::$n is deprecated}
+{Undefined property: Arr::$n}
+{Creation of dynamic property Arr::$k is deprecated}
+{Undefined property: Arr::$k}
+{Creation of dynamic property Arr::$j is deprecated}
+{Undefined property: Arr::$j}
+{Creation of dynamic property Arr::$m is deprecated}
+{Creation of dynamic property Arr::$l is deprecated}
+string(1) "z"
+int(1)
+int(2)
+int(5)
+array(1) {
+  [0]=>
+  int(1)
+}
+{Creation of dynamic property Ivl::$n is deprecated}
+{Undefined property: Ivl::$n}
+{Creation of dynamic property Ivl::$k is deprecated}
+{Undefined property: Ivl::$k}
+{Creation of dynamic property Ivl::$j is deprecated}
+{Undefined property: Ivl::$j}
+{Creation of dynamic property Ivl::$l is deprecated}
+string(1) "z"
+int(1)
+int(2)
+int(0)
+array(1) {
+  [0]=>
+  int(1)
+}
+== ARRAY_AS_PROPS and ??
+string(4) "none"
+int(1)
+string(4) "none"
+int(1)
+bool(false)
+bool(true)
+string(4) "deep"
+bool(false)
+{Undefined array key "x"}
+int(4)
+int(6)
+array(1) {
+  [0]=>
+  int(1)
+}
+NULL
+NULL
+{Undefined array key "gone"}
+NULL
+string(12) "in the array"
+string(12) "in the array"
+NULL
+string(13) "in the object"
+string(12) "in the array"
+exists(a) get(a) exists(b) exists(a) get(a) int(1)
+string(4) "none"
+bool(true)
+int(1)
+== hooks of a trait
+A::$h::set(): Argument #1 ($v) must be of type string|int, array given
+A::$g::set(): Argument #1 ($value) must be of type int, string given
+A $h::set
+2 A T::$g::get $g::get g A A
+1
+A::$h::set(): Argument #1 ($v) must be of type string|int, array given
+A::$g::set(): Argument #1 ($value) must be of type int, string given
+A $h::set
+4 A T::$g::get $g::get g A B
+1
+C2::$h::set(): Argument #1 ($v) must be of type string|int, array given
+C2::$g::set(): Argument #1 ($value) must be of type int, string given
+C2 $h::set
+2 C2 T::$g::get $g::get g C2 C2
+1
+T: T $h::get T
+T: T $h::set T
+A: A $h::get A
+A: A $h::set A
+B: A $h::get A
+B: A $h::set A
+C2: C2 $h::get C2
+C2: C2 $h::set C2
+== clone of an exception
+Trying to clone an uncloneable object of class Exc
+Trying to clone an uncloneable object of class Exception
+Trying to clone an uncloneable object of class Error
+Trying to clone an uncloneable object of class ErrorException
+Trying to clone an uncloneable object of class Exc
+bool(false)
+== get_mangled_object_vars() of an interval
+{"y":0,"m":0,"d":1,"h":2,"i":0,"s":0,"f":0,"invert":0,"days":false,"from_string":false} {"y":0,"m":1,"d":0,"h":0,"i":0,"s":0,"f":0,"invert":0,"days":false,"from_string":false}
+{"y":7,"m":0,"d":1,"h":2,"i":0,"s":0,"f":0,"invert":0,"days":false,"from_string":false}

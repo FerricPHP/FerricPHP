@@ -2832,29 +2832,56 @@ struct TraitAbstractCheck {
 /// copies the op array).
 fn trait_method_copy(f: &Func, name: &ZStr, scope_lc: &[u8]) -> Func {
     match f {
-        Func::User(u) => Func::User(Rc::new(UserFunction {
-            // `new_fn->common.function_name = name` (an alias).
-            name: name.clone(),
-            params: u.params.clone(),
-            required: u.required,
-            return_type: u.return_type.clone(),
-            flags: u.flags,
-            // The same ops, the class's scope (`zend_fixup_trait_method`),
-            // a run-time cache of its own (`function_add_ref`).
-            code: crate::opcode::Code::trait_copy(&u.code, scope_lc),
-            line_start: u.line_start,
-            line_end: u.line_end,
-            held_by: std::cell::Cell::default(),
-            doc_comment: u.doc_comment.clone(),
-            statics: crate::func::Statics::default(),
-            uses: u.uses.clone(),
-            class_name: u.class_name.clone(),
-            attributes: u.attributes.clone(),
-            hook_prop: u.hook_prop.clone(),
-            call_shape: crate::func::CallShape::default(),
-        })),
+        Func::User(u) => Func::User(trait_function_copy(u, name, scope_lc, u.class_name.clone())),
         Func::Builtin(_) => f.clone(),
     }
+}
+
+/// The hooks of a property that the class `class` gets from a trait: copies
+/// whose scope is the class (`zend_do_traits_property_binding`).
+fn trait_hooks_copy(
+    h: &crate::class::PropHooks,
+    class: &ZStr,
+    scope_lc: &[u8],
+) -> Rc<crate::class::PropHooks> {
+    let copy =
+        |u: &Rc<UserFunction>| trait_function_copy(u, &u.name, scope_lc, Some(class.clone()));
+    Rc::new(crate::class::PropHooks {
+        get: h.get.as_ref().map(copy),
+        set: h.set.as_ref().map(copy),
+        class: class.clone(),
+        ..h.clone()
+    })
+}
+
+/// The function `u` of a trait copied into the class `scope_lc` names.
+fn trait_function_copy(
+    u: &Rc<UserFunction>,
+    name: &ZStr,
+    scope_lc: &[u8],
+    class_name: Option<ZStr>,
+) -> Rc<UserFunction> {
+    Rc::new(UserFunction {
+        // `new_fn->common.function_name = name` (an alias).
+        name: name.clone(),
+        params: u.params.clone(),
+        required: u.required,
+        return_type: u.return_type.clone(),
+        flags: u.flags,
+        // The same ops, the class's scope (`zend_fixup_trait_method`),
+        // a run-time cache of its own (`function_add_ref`).
+        code: crate::opcode::Code::trait_copy(&u.code, scope_lc),
+        line_start: u.line_start,
+        line_end: u.line_end,
+        held_by: std::cell::Cell::default(),
+        doc_comment: u.doc_comment.clone(),
+        statics: crate::func::Statics::default(),
+        uses: u.uses.clone(),
+        class_name,
+        attributes: u.attributes.clone(),
+        hook_prop: u.hook_prop.clone(),
+        call_shape: crate::func::CallShape::default(),
+    })
 }
 
 /// Whether two functions share their code (`existing_fn->op_array.opcodes
@@ -3801,7 +3828,10 @@ fn build_class(
         all_props.push((std::borrow::Cow::Borrowed(p), name.clone(), None));
     }
     for (ti, t) in traits.iter().enumerate() {
-        for p in trait_prop_decls(t) {
+        for mut p in trait_prop_decls(t) {
+            p.hooks = p
+                .hooks
+                .map(|h| trait_hooks_copy(&h, &name, decl.lc_name.as_bytes()));
             all_props.push((std::borrow::Cow::Owned(p), name.clone(), Some(ti)));
         }
     }

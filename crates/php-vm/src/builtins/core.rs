@@ -513,10 +513,24 @@ pub(crate) fn get_mangled_object_vars_fast(vm: &mut Vm, o: &php_runtime::Obj) ->
     Value::Array(ZArray::from_table(t))
 }
 
+/// The `get_properties` handler of the object's class, if it isn't the
+/// standard one: `DateInterval`'s puts the fields into the table first.
+#[allow(clippy::type_complexity)]
+pub(crate) fn own_get_properties(
+    o: &php_runtime::Obj,
+) -> Option<fn(&mut Vm, &php_runtime::Obj) -> VmResult<Option<ZArray>>> {
+    object::class_of(o).hooks.as_ref()?.get_properties
+}
+
 fn get_mangled_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Owned::Object(o) = a.at(0).into_owned() else {
         return Ok(Value::Array(ZArray::new()));
     };
+    if let Some(f) = own_get_properties(&o) {
+        if let Some(t) = f(vm, &o)? {
+            return Ok(Value::Array(t));
+        }
+    }
     Ok(get_mangled_object_vars_fast(vm, &o))
 }
 

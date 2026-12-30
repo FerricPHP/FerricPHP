@@ -957,6 +957,14 @@ impl Class {
         }
     }
 
+    /// Whether the properties of the class's objects are the standard
+    /// handlers' (`zend_std_read_property()` and the others): it has no
+    /// native handlers, or none for properties (`DateTime`, `SplFileInfo`).
+    #[inline]
+    pub(crate) fn std_props(&self) -> bool {
+        self.hooks.as_ref().is_none_or(|h| h.std_props())
+    }
+
     /// [`Self::new_ctor`] the first time.
     #[cold]
     #[inline(never)]

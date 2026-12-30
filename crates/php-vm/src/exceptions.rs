@@ -1587,6 +1587,8 @@ pub(crate) fn register(vm: &mut Vm) {
         ClassBuilder::new(base)
             .implements(vm, &["Throwable"])
             .internal(InternalKind::Throwable)
+            // (`default_exception_handlers.clone_obj = NULL`.)
+            .flags(crate::class::cflags::NO_CLONE)
             .prop("message", PROT, None, Some(Value::Str(ZStr::empty())))
             .prop(
                 "string",
