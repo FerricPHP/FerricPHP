@@ -86,14 +86,10 @@ ksort hash1: NULL
 "k1" array(1) refcount(2){ 0
 ksort holedh: NULL
 "c" array(1) refcount(2){ 0
-ksort empty: NULL
-- array(0) packed refcount(2){ 1
 krsort hash1: NULL
 "k1" array(1) refcount(2){ 0
 krsort holedh: NULL
 "c" array(1) refcount(2){ 0
-krsort empty: NULL
-- array(0) packed refcount(2){ 1
 natsort one: NULL
 0 array(1) refcount(2){ 1
 natsort hash1: NULL
@@ -155,3 +151,12 @@ uksort empty: NULL
 uksort two: int(0)
 0 array(2) refcount(2){ 2
 [1,2,3]0
+NULL
+string(1) "l"
+string(1) "b"
+string(1) "c"
+string(1) "b"
+NULL
+int(0)
+NULL
+[[3,4],[2,3]]

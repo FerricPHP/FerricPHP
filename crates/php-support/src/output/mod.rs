@@ -721,6 +721,14 @@ fn grow_buffer_size<C>(h: &mut Handler<C>, data_len: usize, free: usize) {
 fn store<C>(h: &mut Handler<C>, data: &[u8]) {
     if h.buffer.capacity() == 0 {
         first_block(h);
+    } else if h.buffer.len() >= SMALL_STEPS_FROM
+        && data.len() > h.buffer.capacity() - h.buffer.len()
+    {
+        // C adds 16 KiB at a time. Half as much again, as `push_bytes` adds,
+        // could take a request from under its `memory_limit` to past the hard
+        // limit at once, the old block counted beside the new one, and that is
+        // another error than the limit's.
+        h.buffer.reserve_exact(data.len().max(h.buffer.len() / 8));
     }
     h.buffer.push_bytes(data);
 }
@@ -731,6 +739,9 @@ fn first_block<C>(h: &mut Handler<C>) {
     // The block's string header and NUL are within the size.
     h.buffer = ZStrBuilder::with_capacity(h.buffer_size.saturating_sub(BLOCK_OVERHEAD));
 }
+
+/// The length from which a buffer grows by an eighth ([`store`]).
+const SMALL_STEPS_FROM: usize = 256 << 10;
 
 /// What a string block holds besides its bytes, rounded up to a word.
 const BLOCK_OVERHEAD: usize = 32;

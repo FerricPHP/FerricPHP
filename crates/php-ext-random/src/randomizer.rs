@@ -200,10 +200,13 @@ fn get_bytes_from_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn shuffle_array(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let arr = a.array(0);
-    let mut values: Vec<Value> = arr.values().cloned().collect();
-    run(vm, a, |e| randomizer(e).shuffle_array(&mut values))?;
-    Ok(Value::Array(ZArray::from_values(values)))
+    // `zend_array_dup`: a reference only this array holds gives its value.
+    let mut table = HashTable::clone(&a.array(0));
+    table.renumber_as_list();
+    if let Some(slots) = table.list_slots_mut() {
+        run(vm, a, |e| randomizer(e).shuffle_array(slots))?;
+    }
+    Ok(Value::Array(ZArray::from_table(table)))
 }
 
 fn shuffle_bytes(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

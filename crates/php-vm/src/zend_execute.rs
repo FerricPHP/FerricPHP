@@ -23284,8 +23284,7 @@ unsafe fn zend_icall_array_filter(
                         icall_keep_elem(&mut out, k, v);
                     }
                 }
-                out.squeeze_hash_holes();
-                Ok(Value::Array(php_runtime::ZArray::from_table(out)))
+                Ok(Value::Array(out.finish_selection()))
             })();
             drop(input);
             Vm::free_icall_slots(slots, n);
@@ -23321,8 +23320,7 @@ unsafe fn zend_icall_array_filter(
                                 }
                             }
                         }
-                        out.squeeze_hash_holes();
-                        Ok(Value::Array(php_runtime::ZArray::from_table(out)))
+                        Ok(Value::Array(out.finish_selection()))
                     })();
                     drop(input);
                     Vm::free_icall_slots(slots, 2);

@@ -78,7 +78,8 @@ function step(array &$pool): string {
     case 24: usort($a, fn($x, $y) => strcmp(digest($x), digest($y))); break;
     case 25: uasort($a, fn($x, $y) => strcmp(digest($x), digest($y))); break;
     case 26: uksort($a, fn($x, $y) => strcmp((string) $x, (string) $y)); break;
-    case 27: ksort($a, SORT_STRING); break;
+    // (php-src after 8.5 makes a hash of a list ksort() is given: only what is a hash.)
+    case 27: if (array_filter(array_keys($a), 'is_string')) ksort($a, SORT_STRING); break;
     case 28: shuffle($a); break;
     case 29: if (array_is_list($a)) { $a = range(3, 1); sort($a); } break;
     case 30: by_ref($a, $k, val()); break;
@@ -131,4 +132,4 @@ function run(int $seed, int $rounds): void {
 }
 $g = [1];
 foreach ([1, 2, 3] as $seed) run($seed, 40);
-foreach (range(10, 60) as $seed) { ob_start(); run($seed, 25); echo $seed, ' ', md5(ob_get_clean()), ' ', D::$live, "\n"; }
+foreach (range(10, 60) as $seed) { ob_start(); run($seed, 25); $out = str_replace(__DIR__, '', ob_get_clean()); echo $seed, ' ', md5($out), ' ', D::$live, "\n"; }

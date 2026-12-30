@@ -1649,20 +1649,41 @@ impl HashTable {
     #[cold]
     #[inline(never)]
     fn packed_to_hash(&mut self) {
-        debug_assert!(self.is_packed());
+        // C ends in `zend_hash_rehash`, which squeezes the holes out and so
+        // makes room; without holes a full block has to double.
+        let double = self.used >= self.cap && self.used == self.count;
+        self.packed_to_hash_sized(self.cap << u32::from(double));
+    }
+
+    /// [`Self::packed_to_hash`] for an integer key above the list's, as
+    /// `_zend_hash_index_add_or_update_i` does it: a full block doubles even
+    /// if it has holes. (The size decides later whether a table stays a list
+    /// and when its holes go, which `array_rand()` can tell.)
+    #[cold]
+    #[inline(never)]
+    fn packed_to_hash_for_int(&mut self) {
+        let double = self.used >= self.cap;
+        self.packed_to_hash_sized(self.cap << u32::from(double));
+    }
+
+    /// [`Self::packed_to_hash`] for a sort, which adds nothing: the size
+    /// stays.
+    #[cold]
+    #[inline(never)]
+    fn packed_to_hash_to_sort(&mut self) {
+        self.packed_to_hash_sized(self.cap);
+    }
+
+    /// The conversion to a hash of `cap` buckets, at least as many as there
+    /// are slots.
+    fn packed_to_hash_sized(&mut self, cap: u32) {
+        debug_assert!(self.is_packed() && cap >= self.cap);
         let (old, old_cap, used) = (self.slots(), self.cap, self.used);
         if old_cap == 0 {
             self.flags &= !(PACKED | KEYED);
             return;
         }
-        // C ends in `zend_hash_rehash`, which squeezes the holes out and so
-        // makes room; without holes a full block has to double.
         let holes = used != self.count;
-        let cap = if used >= old_cap && !holes {
-            old_cap * 2
-        } else {
-            old_cap
-        };
         assert!(
             cap <= MAX_SIZE,
             "Possible integer overflow in memory allocation"
@@ -1823,9 +1844,6 @@ impl HashTable {
                 u32::MAX
             };
             for from in 0..self.used {
-                if self.pos == from {
-                    self.pos = to;
-                }
                 // An iterator at this element, or at a hole before it,
                 // moves with it (`zend_hash_rehash`).
                 while iter_pos <= from {
@@ -1839,10 +1857,16 @@ impl HashTable {
                 if to != from {
                     ptr::copy_nonoverlapping(b, self.bucket(to), 1);
                 }
+                // So does the internal pointer. One past the last element
+                // stays where it was, beyond the new end: an element appended
+                // next is not the current one, as an iterator's is.
+                if self.pos > to && self.pos <= from {
+                    self.pos = to;
+                }
                 to += 1;
             }
-            if self.pos > to {
-                self.pos = to;
+            if to == 0 {
+                self.pos = 0;
             }
             self.used = to;
             if iters {
@@ -2503,7 +2527,7 @@ impl HashTable {
                     self.count += 1;
                     return None;
                 } else {
-                    self.packed_to_hash();
+                    self.packed_to_hash_for_int();
                     // `h >= used` (including negative keys), so `k` cannot
                     // exist in the packed table: append directly without probing.
                     self.append(k as u64, 0, value);
@@ -3871,7 +3895,11 @@ impl HashTable {
                 if self_leaf {
                     ptr::copy_nonoverlapping(self.data.as_ptr(), src_dst, len * 16);
                 } else {
-                    dup_packed_elements(self.data.as_ptr(), src_dst, len, self);
+                    // `Z_TRY_ADDREF`: a reference nobody else holds stays one.
+                    for i in 0..len {
+                        let v = (*self.slots().add(i)).clone();
+                        src_dst.cast::<Value>().add(i).write(v);
+                    }
                 }
             }
             let val_leaf = !value.is_refcounted();
@@ -4028,7 +4056,6 @@ impl HashTable {
         debug_assert!(self.is_packed() && self.is_without_holes());
         let len = self.used as usize;
         debug_assert!(size > len);
-        self.unwrap_lone_refs_packed();
         let cap = size_for(size);
         if self.cap < cap {
             self.packed_resize(cap);
@@ -4089,6 +4116,33 @@ impl HashTable {
         }
     }
 
+    /// The array of a selection, all of it added to a
+    /// [`Self::new_for_selection`]: as large as C's, which grew by doubling,
+    /// and for no elements at all an array nothing was added to, which its
+    /// first key makes a list or a hash.
+    #[must_use]
+    pub fn finish_selection(mut self) -> ZArray {
+        if self.is_empty() {
+            self = HashTable::new();
+        } else if self.table_size() > size_for(self.len())
+            && matches!(
+                self.key_at(0).as_ref().map(ArrayKey::kind),
+                Some(KeyRef::Str(_))
+            )
+        {
+            // Room was made at once, for a first key that is a string: C has
+            // a hash from the start then, without holes.
+            let mut t = HashTable::with_capacity_mixed(self.len());
+            for (k, v) in self {
+                t.insert(k, v);
+            }
+            self = t;
+        } else {
+            self.squeeze_hash_holes();
+        }
+        ZArray::from_table(self)
+    }
+
     /// `zend_is_true` of a value for which it reports nothing and runs no
     /// code; `None` for any other (an object, a reference, NAN).
     #[inline]
@@ -4122,13 +4176,12 @@ impl HashTable {
                 }
             }
         }
-        out.squeeze_hash_holes();
-        Some(ZArray::from_table(out))
+        Some(out.finish_selection())
     }
 
     /// [`Self::filter_true`] in the table itself, which nobody else holds.
     /// `false`, nothing changed, unless what stays is laid out as the new
-    /// array would be: a list that keeps everything, or a hash whose first
+    /// array would be, in a table of the same size: a list that keeps everything, or a hash whose first
     /// kept key is a string (C's result is then a hash from the start and
     /// has no holes, whatever was left out).
     fn filter_true_in_place(&mut self) -> bool {
@@ -4151,7 +4204,10 @@ impl HashTable {
                 }
             }
         }
-        if kept == 0 || (self.is_packed() && kept != self.used as usize) {
+        if kept == 0
+            || (self.is_packed() && kept != self.used as usize)
+            || self.table_size() != size_for(kept)
+        {
             return false;
         }
         if kept != self.used as usize {
@@ -4752,7 +4808,7 @@ impl HashTable {
             self.pos = 0;
             self.next_free = 1;
         } else if self.is_packed_initialized() {
-            self.packed_to_hash();
+            self.packed_to_hash_to_sort();
         }
         true
     }
@@ -4777,6 +4833,9 @@ impl HashTable {
             return;
         }
         let next_free = self.next_free;
+        // (`zend_hash_sort_ex` keeps the size, which later decides whether
+        // the table stays a list and when its holes go.)
+        let size = self.table_size() as usize;
         // A table whose entries stay where they are: the order only ever
         // moves values between positions, never keys, so when no key is
         // added or renumbered (`sort()` of a list, every by-key sort) the
@@ -4798,7 +4857,7 @@ impl HashTable {
                 // so whole buckets swap. A list becomes a hash first, as in
                 // `zend_hash_sort_ex` (`zend_hash_packed_to_hash`).
                 if self.is_packed() {
-                    self.packed_to_hash();
+                    self.packed_to_hash_to_sort();
                 }
                 if self.sort_buckets_in_place(&mut cmp) {
                     self.pos = 0;
@@ -4824,9 +4883,9 @@ impl HashTable {
         let iters = self.flags & ITER_MASK;
         self.flags &= !ITER_MASK;
         if renumber {
-            *self = fill_packed(n, items.into_iter().map(|it| it.val));
+            *self = fill_packed(size, items.into_iter().map(|it| it.val));
         } else {
-            let mut t = HashTable::with_capacity_mixed(n);
+            let mut t = HashTable::with_capacity_mixed(size);
             for it in items {
                 // SAFETY: the keys came out of one table: each is new here.
                 unsafe {
@@ -5054,7 +5113,7 @@ impl HashTable {
             if n == 2 {
                 let swap = if reverse { v0 < v1 } else { v0 > v1 };
                 if self.is_packed() {
-                    self.packed_to_hash();
+                    self.packed_to_hash_to_sort();
                 }
                 self.pos = 0;
                 if swap {
@@ -5090,7 +5149,7 @@ impl HashTable {
                 }
             }
             if self.is_packed() {
-                self.packed_to_hash();
+                self.packed_to_hash_to_sort();
             }
             self.pos = 0;
             if a[0].1 == 0 && a[1].1 == 1 && a[2].1 == 2 {
@@ -5150,7 +5209,7 @@ impl HashTable {
         // A list becomes a hash first, as in `zend_hash_sort_ex`
         // (`zend_hash_packed_to_hash`).
         if self.is_packed() {
-            self.packed_to_hash();
+            self.packed_to_hash_to_sort();
         }
         self.pos = 0;
         if pairs.iter().zip(0u32..).all(|(p, i)| p.1 == i) {
@@ -5217,7 +5276,7 @@ impl HashTable {
             pairs.sort_unstable();
         }
         if self.is_packed() {
-            self.packed_to_hash();
+            self.packed_to_hash_to_sort();
         }
         self.pos = 0;
         if pairs.iter().zip(0u32..).all(|(p, i)| p.1 == i) {
@@ -5266,7 +5325,7 @@ impl HashTable {
             if n == 2 {
                 let swap = cmp(b0, b1).is_gt();
                 if self.is_packed() {
-                    self.packed_to_hash();
+                    self.packed_to_hash_to_sort();
                 }
                 self.pos = 0;
                 if swap {
@@ -5296,7 +5355,7 @@ impl HashTable {
             }
             let order = [a[0].1, a[1].1, a[2].1];
             if self.is_packed() {
-                self.packed_to_hash();
+                self.packed_to_hash_to_sort();
             }
             self.pos = 0;
             if order == [0, 1, 2] {
@@ -5361,7 +5420,7 @@ impl HashTable {
             &mut heap_idx
         };
         if self.is_packed() {
-            self.packed_to_hash();
+            self.packed_to_hash_to_sort();
         }
         self.permute_buckets(idx);
         self.pos = 0;
@@ -5837,6 +5896,26 @@ impl HashTable {
         let old = std::mem::replace(self, t);
         self.flags = (self.flags & !ITER_MASK) | iters;
         old
+    }
+
+    /// What `php_array_data_shuffle` makes of a table before it swaps the
+    /// elements: a list of them in order, in a table of the same size, with
+    /// the iterators on the elements they were on.
+    pub fn renumber_as_list(&mut self) {
+        if !self.is_packed() || !self.is_without_holes() {
+            let mut t = HashTable::new();
+            t.packed_resize(self.table_size().max(MIN_SIZE));
+            let mut from = self.take_contents().into_iter();
+            let mut to = 0;
+            while let Some((_, v)) = from.next() {
+                self.iterators_update(from.i - 1, to);
+                let _ = t.push(v);
+                to += 1;
+            }
+            drop(self.replace_contents(t));
+        }
+        self.pos = 0;
+        self.next_free = i64::from(self.used);
     }
 
     /// `zend_hash_iterator_add`: registers a position in this table
@@ -7895,7 +7974,7 @@ impl HashTable {
         } else {
             ints.sort_unstable();
         }
-        let t = fill_packed(ints.len(), ints.into_iter().map(Value::Int));
+        let t = fill_packed(self.table_size() as usize, ints.into_iter().map(Value::Int));
         drop(self.replace_contents(t));
         self.pos = 0;
         true
@@ -7927,9 +8006,10 @@ impl HashTable {
             sort(slots, reverse);
             self.next_free = i64::from(self.used);
         } else {
+            let size = self.table_size() as usize;
             let mut values: Vec<Value> = self.take_contents().into_iter().map(|(_, v)| v).collect();
             sort(&mut values, reverse);
-            let t = fill_packed(values.len(), values.into_iter());
+            let t = fill_packed(size, values.into_iter());
             drop(self.replace_contents(t));
         }
         self.pos = 0;
@@ -9063,9 +9143,6 @@ impl HashTable {
                 let t = &mut *t;
                 let mut to = 0u32;
                 for from in 0..self.used {
-                    if self.pos == from {
-                        t.pos = to;
-                    }
                     let b = self.bucket(from);
                     if (*b).val.is_undef() {
                         continue;
@@ -9076,6 +9153,9 @@ impl HashTable {
                     let kw = *b_key(d);
                     if kw != 0 {
                         key_addref(kw as u64);
+                    }
+                    if t.pos > to && t.pos <= from {
+                        t.pos = to;
                     }
                     to += 1;
                 }
@@ -9108,9 +9188,6 @@ impl HashTable {
             let t = &mut *t;
             let mut to = 0u32;
             for from in 0..self.used {
-                if self.pos == from {
-                    t.pos = to;
-                }
                 let b = self.bucket(from);
                 if (*b).val.is_undef() {
                     continue;
@@ -9120,6 +9197,9 @@ impl HashTable {
                 dup_value(d.cast(), self);
                 if *b_key(d) != 0 {
                     key_addref(*b_key(d) as u64);
+                }
+                if t.pos > to && t.pos <= from {
+                    t.pos = to;
                 }
                 to += 1;
             }
@@ -14007,10 +14087,12 @@ mod tests {
 
     #[test]
     fn side_index_two_hit_promotion_and_clear() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static PERSISTENT_CALLS: AtomicUsize = AtomicUsize::new(0);
+        // (The hook is the process's: another test's thread may call it too.)
+        thread_local! {
+            static PERSISTENT_CALLS: Cell<usize> = const { Cell::new(0) };
+        }
         fn count_persistent_scope(f: &mut dyn FnMut()) {
-            PERSISTENT_CALLS.fetch_add(1, Ordering::Relaxed);
+            PERSISTENT_CALLS.set(PERSISTENT_CALLS.get() + 1);
             f();
         }
         struct ResetScope;
@@ -14025,7 +14107,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         clear_in_array_side_index();
-        PERSISTENT_CALLS.store(0, Ordering::Relaxed);
+        PERSISTENT_CALLS.set(0);
         set_in_array_persistent_scope(Some(count_persistent_scope));
         let _reset = ResetScope;
 
@@ -14037,7 +14119,7 @@ mod tests {
             assert_eq!(short_imm.contains_str_strict(&ZStr::from("s3")), Some(true));
         }
         assert_eq!(side_index_cached_flags(&short_imm), None);
-        assert_eq!(PERSISTENT_CALLS.load(Ordering::Relaxed), 0);
+        assert_eq!(PERSISTENT_CALLS.get(), 0);
 
         // Mutable `UNCOUNTED_VALS` array (`len == 12`) never enters the side-index.
         let mutable = ZArray::from_values((0..12).map(|i| Value::Int(i * 10)));
@@ -14047,7 +14129,7 @@ mod tests {
         for _ in 0..4 {
             assert_eq!(mutable.contains_int_strict(70), Some(true));
         }
-        assert_eq!(PERSISTENT_CALLS.load(Ordering::Relaxed), 0);
+        assert_eq!(PERSISTENT_CALLS.get(), 0);
 
         // Immutable array (`len == 12 >= 8`): 1st hit scans without building,
         // 2nd hit builds inside the persistent scope, 3rd+ hit probes in O(1).
@@ -14058,7 +14140,7 @@ mod tests {
         // 1st hit: records candidate only (no allocation).
         assert_eq!(imm.contains_str_strict(&ZStr::from("item_9")), Some(true));
         assert_eq!(side_index_cached_flags(&imm), None);
-        assert_eq!(PERSISTENT_CALLS.load(Ordering::Relaxed), 0);
+        assert_eq!(PERSISTENT_CALLS.get(), 0);
 
         // 2nd hit: promotes and builds inside persistent scope.
         assert_eq!(
@@ -14066,7 +14148,7 @@ mod tests {
             Some(Some(Value::Int(4)))
         );
         assert!(side_index_cached_flags(&imm).is_some());
-        let builds_after_promote = PERSISTENT_CALLS.load(Ordering::Relaxed);
+        let builds_after_promote = PERSISTENT_CALLS.get();
         assert_eq!(builds_after_promote, 1);
 
         // 3rd+ hits: O(1) probe, zero persistent allocations.
@@ -14076,19 +14158,13 @@ mod tests {
             imm.find_str_strict(&ZStr::from("item_11")),
             Some(Some(Value::Int(11)))
         );
-        assert_eq!(
-            PERSISTENT_CALLS.load(Ordering::Relaxed),
-            builds_after_promote
-        );
+        assert_eq!(PERSISTENT_CALLS.get(), builds_after_promote);
 
         // `clear_in_array_side_index()` drops the built index inside the
         // persistent scope and requires fresh 2-hit promotion afterwards.
         clear_in_array_side_index();
         assert_eq!(side_index_cached_flags(&imm), None);
-        assert_eq!(
-            PERSISTENT_CALLS.load(Ordering::Relaxed),
-            builds_after_promote + 1
-        );
+        assert_eq!(PERSISTENT_CALLS.get(), builds_after_promote + 1);
 
         assert_eq!(imm.contains_str_strict(&ZStr::from("item_2")), Some(true));
         assert_eq!(side_index_cached_flags(&imm), None);
@@ -14507,7 +14583,7 @@ mod tests {
             Value::Int(77),
             Value::Str(ZStr::intern_permanent(b"1234567")),
             Value::Int(77),
-            Value::Str(ZStr::from("12345678")),
+            Value::Str(ZStr::intern_permanent(b"12345678")),
             Value::Str(ZStr::from("")),
         ] {
             let _ = t.push(v);

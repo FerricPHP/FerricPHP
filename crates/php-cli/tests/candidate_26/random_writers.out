@@ -58,9 +58,9 @@ Deprecated: Automatic conversion of false to array is deprecated in %DIR%/random
 2.15 25,50,62,27,50,37,41,14,60,6,48,14 70084c5403b8 "k8"/3/1 2/4/1 0/5/7 0/3/2 0/3/0 live 0 log 800774
 2.16 62,16,40,37,45,53,10,7,41,29,11,55 4c951d7f639e 0/4/1 0/9/1 0/5/7 "b"/2/"b" null/0/- live 0 log 800774
 2.17 5,18,52,40,7,16,11,54,16,37,25,46 9f9dadef44cf 0/4/1 0/4/1 0/9/1 "b"/15/"w" null/0/- live 0 log 800774
-2.18 26,27,56,43,2,43,15,7,9,14,6,43 ef3b136c15a7 0/5/3 0/4/12 0/11/3 0/15/4 "added"/2/2 live 1 log 800774
+2.18 26,27,56,43,2,43,15,7,9,14,6,43 5450d349e534 0/5/3 0/4/2 0/11/3 0/15/4 "added"/2/2 live 1 log 800774
 
-Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 116
+Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 117
 2.19 7,62,26,14,3,42,18,28,52,16,20,32 835f708a1b5c 0/5/2 0/4/12 0/12/8 0/13/2 "added"/16/6 live 1 log 800774
 2.20 46,6,26,45,6,12,52,17,1,38,40,4 89358dbc51ec 0/15/6 0/5/0 0/11/9 "b"/3/3 "added"/16/6 live 2 log 800774
 2.21 36,9,20,9,36,43,30,8,!37,35,20,21 1c176c398681 0/18/8 0/6/4 0/11/1 "k1"/3/0 0/3/0 live 2 log 542244
@@ -79,22 +79,22 @@ Notice: Object of class D could not be converted to int in %DIR%/random_writers.
 2.34 24,33,33,26,26,26,58,51,41,60,46,62 7da80e7f6f3f 0/3/2 0/4/2 0/4/8 1/2/2 0/4/2 live 2 log 549699
 2.35 11,19,34,12,46,19,28,40,16,27,39,44 649f9965048d 0/6/1 0/10/1 0/7/8 0/3/2 0/5/0 live 2 log 549699
 
-Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 116
+Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 117
 
-Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 116
+Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 117
 
-Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 116
+Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 117
 
-Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 116
+Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 117
 2.36 35,34,36,47,52,27,0,42,51,46,62,42 9f4e6973f15f 0/3/1 0/10/2 0/4/1 0/5/"c" 1/2/2 live 3 log 549699
 2.37 30,53,6,0,6,45,50,52,56,2,53,16 38edd89843bf "a"/3/"arr" 3/7/61 null/0/- 0/10/0 1/3/3 live 1 log 260148
 2.38 14,3,29,36,25,35,22,48,32,61,47,11 26afba5b9369 0/8/"k8" "w"/4/2 0/5/2 0/10/0 1/3/3 live 2 log 260148
 
-Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 116
+Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 117
 
-Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 116
+Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 117
 
-Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 116
+Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 117
 2.39 8,62,22,24,41,41,57,50,33,34,13,54 b6b064c3fc54 0/6/4 0/2/0 0/4/0 0/6/3 1/3/2 live 2 log 260148
 3.0 56,33,23,58,18,7,0,32,0,47,5,59 2097929564c3 null/0/- "m"/4/"m" "a"/9/"k3" 0/7/"k0" "m"/10/4 live 1 log 64598
 3.1 51,23,57,37,25,35,46,30,20,38,57,61 50cedc776f3c 0/18/4 0/21/11 0/9/7 null/7/0 0/4/0 live 1 log 64598
@@ -133,63 +133,63 @@ Notice: Object of class D could not be converted to int in %DIR%/random_writers.
 3.34 9,6,22,33,14,37,41,42,9,49,7,1 7001de7e109f "n"/1/"n" 0/5/2 0/3/0 0/6/"k5" 0/11/7 live 3 log 362311
 3.35 17,44,15,21,0,2,59,37,56,36,49,9 e1cb653ead70 0/4/"k4" "k2"/5/2 0/5/1 0/5/0 0/4/0 live 3 log 362311
 
-Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 116
+Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 117
 
-Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 116
+Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 117
 
-Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 116
+Notice: Object of class D could not be converted to int in %DIR%/random_writers.php on line 117
 3.36 14,32,36,55,35,54,62,14,20,59,7,26 e0b643a88a72 0/4/"k3" 0/3/2 0/5/5 "n"/1/"n" 0/5/2 live 3 log 362311
 3.37 27,29,24,41,7,62,44,59,20,1,6,29 d3069c109f5e 0/3/0 0/5/1 0/6/"k8" "n"/1/"n" 0/5/1 live 2 log 231666
 3.38 36,15,26,19,54,34,34,49,6,21,4,22 4b8f198cad6c null/0/- 0/1/0 0/9/4 "n"/2/"n" 0/5/1 live 2 log 231666
 3.39 42,62,36,10,49,53,53,0,12,32,45,32 491f13371402 0/4/1 null/0/- "a"/3/"b" 5/2/"k6" "p"/3/"q" live 2 log 231666
-76ea23db4bf53fe565b51c5200818bfc 1
-533d9be44a003a34096dd4b228c335f4 1
-718f2037a97f95da7632e05240e7da87 0
-8f1ac1030db2e21200ec1bfc37fb465c 0
-8c9729b96d7e6b3baf62f36bbfda3588 0
-3313bf31c01a109303130ee62b333fd6 0
-d8f88ef6715279139f5c64d30fd1760d 0
-63c4648a783d92bd6dafe2c916a63142 0
-1ba563ba97b493b387eda659fd17271e 0
-0c5eb3097fb6db29ae6ceb4d69cf03b7 0
-e3f436d4764f78dbc47a2105962b0a33 0
-52f1b9c91ef5f7b9da65863d01016a69 0
-bce693f6ea973372d2d68eca28d97c14 0
-38a988d942f558c7732df91608ca0ee5 0
-ed813ec9508af6b81313f75c9550a8df 0
-622aaebb8be263c73309779be88dc414 1
-5a7e6e7e06ed40f7a0eacc0b93eaf403 1
-d55b3556f59edf28cc9318e303c80c0d 1
-eb988e2d24434422649ae65a2aa77fc3 0
-b02df1d6d3327eeff23954800ede7c32 0
-c1b1c1392d7d54b8064cd41472444901 1
-46cba9e5cd74c9294cb81115557822d7 1
-2499599193729da9b8b7b939f883e542 0
-ef5e5820900d4a8348cb0f15a3d9109e 0
-d4e08e603aee396cbecf3dbcd5aac80a 0
-b17254c2982aec7f8b0941eee863280a 1
-a26d22cd0dab861df71a2d981d865fa4 0
-870e69a04129afbce03e0777aaa43427 0
-1a9f860a32613e33dda77abaea3b8673 0
-22eab7e1f39582805287862e965c86b9 0
-78f2c29f6b03802239e7249868106d60 0
-2b3719e2541c48abf08beb8a16bc0e63 0
-c9679b8b774ef7ec591d0e3e62c5305b 0
-5b261651b34932a2bb97cc9dbc2ee44b 0
-e6ac09314ccdae9dd46b3a1992877750 0
-3828d248b807affbfca3d33a5f91a5e9 0
-ccba73cb35dab65376422755177f5ced 1
-89f808ae00500ae919ec09ee81e6706d 0
-074b06b64121cc71b4d5061e3a1b1e78 1
-c6632969052e90ce0a550e85d8cd9830 1
-55ed0b3477db681dfeee7feddf3434bc 0
-24f85ef35aa844a80258c8c12d6ec103 0
-860f6e44a66edc38bacac0c63fdfd870 0
-44bba5670c1e240fa172e438af5cf60f 0
-e88f86fd4a2a423ac24ce1f8d6319687 1
-a4c3236990f9de60fbea1426639b5412 0
-af56b3162570fc147c68c876ecadd969 1
-3aed5f32338f6c5d98da47ff1e67dd91 0
-f6becf89bcdd477c3cf20407b7058c0e 0
-184ff5249e7ce6331b466eb88beaea6b 0
-ff5e657b93300b7bf3dd2450c79e7216 0
+10 2091876a01cabec17c8a4570bc9dc14f 1
+11 02f3cd7590d21e663eda83671b2c2ae9 1
+12 3c4d27d76264e92618326078b6d4ecb2 0
+13 c0d9a202ed935b8afb98f7a3b5c4aa44 0
+14 2c50d5318fcd61f289f1557a8d68ecae 0
+15 2e60aa47434008b4f6135977a6ad4ee4 0
+16 a3eae42a7ab53708051b48a34751ded1 0
+17 b5765058a8a760a9e3a7925125d8afe9 0
+18 c5929af496b49ae33b0edc7d2c72bc3f 0
+19 236045b216c4f7376777ed883dbb95e2 0
+20 12ecd668248984c4b72d709abd593543 0
+21 82877589d36406d73d08c81c0717d13c 0
+22 d6d6d1ad9858b3fafecac316efa274d2 0
+23 70303110e21f1901e066150dec55243d 0
+24 9a951678dda8f1bd98870eff9fa28138 0
+25 70148ebd3e4eef75133f1468389c6825 1
+26 bdaa423e9dd7d93519ec12d0d5aa2994 1
+27 a649a661fd25761bba88ea5f84939e69 1
+28 430d3a35f2b84e5271b6e74bb30f2ad1 0
+29 061f5f911b3a815fd361e77e06d23b6f 0
+30 23a2042a25ee3e5d73c20ae30df1e00b 1
+31 65d6d0c96b53c6f57beb5fee52bbc1f6 1
+32 612fdcc505554038dfbc91b4879d5ed1 0
+33 00a39bca80f41c0474f10c5e87a475f5 0
+34 ee76de98ff734b032e93793d906c196e 0
+35 62ccdfbf48ed16756aa58b0bd469d595 1
+36 f9e541c37d8ddd7cbf226a155d79249b 0
+37 520b17f430224f3b34f29c2f1ec91d4f 0
+38 4e83dee65c22113e2ceb854b895f673f 0
+39 909bc21af2808b96fa96fb4b44b94be7 0
+40 73a414adb291c346a3e18b915cabb1c2 0
+41 e6b7af01ee172ee5fc333ddf842a4210 0
+42 b08b78f65f3ccb7fc958b8bb968c9aa6 0
+43 2f7b5e9184158f21775862891ca0d860 0
+44 647ec98cd85a0633608c2242f4e6d666 0
+45 a1dc4f56cbb28dd40041d8e52170d553 0
+46 ccef42c1ac188ef0c96ca2a65c46f4eb 1
+47 9ce432b45eaf07df5a3b7e255a5b5f50 0
+48 db04569801ee31e5973e01971ac55d92 1
+49 b9a339a56c57363dd9e87b20ce8f54e9 1
+50 e57dd19804cb292234128ea418905c46 0
+51 72a37cc153f709b0864483fa1696539a 0
+52 c0ca5c37e441c699d403645ff02cf527 0
+53 9174d949a816b30aa205aa77990da3eb 0
+54 681166756d07e9e9fe2658a7ce41a2c8 1
+55 2cb85944058847b9cb2296b1c8d739b6 0
+56 78ca05e535aec358991a6e31144a57d4 1
+57 ca65d1c84619b31e6761d55e6d1ec3eb 0
+58 d6b5c904e580b9ec6e2599358a0473df 0
+59 5c7aabb349d987b0fbb5faac1d508a52 0
+60 528d33d69163dcb39a5029672f3c99b2 0

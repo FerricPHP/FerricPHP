@@ -25,7 +25,7 @@ foreach (['usort','uasort','uksort'] as $f) $sorts[$f] = fn(&$a) => $f($a, fn($x
 foreach ($sorts as $f => $sort)
  foreach ($mk as $n => $m) {
   // (php-src after 8.5 makes a hash of a list ksort() is given.)
-  if (($f === 'ksort' || $f === 'krsort') && in_array($n, ['one', 'holed', 'two'])) continue;
+  if (($f === 'ksort' || $f === 'krsort') && in_array($n, ['one', 'holed', 'empty', 'two'])) continue;
   $a = $m(); end($a); next($a);
   $sort($a);
   echo "$f $n: "; var_dump(key($a)); mt_srand(3); echo $a ? json_encode(array_rand($a)) : '-', ' ';
@@ -33,3 +33,10 @@ foreach ($sorts as $f => $sort)
  }
 $a = [rand(1, 1), 2, 3];
 sort($a); asort($a); echo json_encode($a), key($a), "\n";
+// Past the end of a list with holes that becomes a hash: beyond the hash's end.
+$a = [rand(1, 1), 2, 3]; unset($a[0]); end($a); next($a); $a['k'] = 1; var_dump(key($a)); $a['l'] = 1; var_dump(key($a));
+$a = ['a' => rand(1, 1), 'b' => 2, 'c' => 3, 'd' => 4]; unset($a['a'], $a['d']); $b = $a; $b['x'] = 1; var_dump(key($b));
+end($a); $b = $a; $b['x'] = 1; var_dump(key($b)); next($a); $b = $a; $b['x'] = 1; var_dump(key($b));
+// An array walked where it is keeps its pointer; a shared one is copied.
+$a = [rand(1, 1), 2]; end($a); next($a); array_walk($a, function (&$v) { $v++; }); var_dump(key($a));
+$b = $a; array_walk_recursive($a, function (&$v) { $v++; }); var_dump(key($a), key($b)); echo json_encode([$a, $b]), "\n";

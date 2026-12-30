@@ -98,8 +98,7 @@ fn unique_by_key<'a, T: Copy + PartialEq>(
             add_new(&mut out, k, v.clone());
         }
     }
-    out.squeeze_hash_holes();
-    Some(ZArray::from_table(out))
+    Some(out.finish_selection())
 }
 
 /// `array_unique(..., SORT_STRING)`, `text` converting what is neither a
@@ -120,8 +119,7 @@ fn unique_by_text<E>(
             add_new(&mut out, k, copy_elem(v));
         }
     }
-    out.squeeze_hash_holes();
-    Ok(ZArray::from_table(out))
+    Ok(out.finish_selection())
 }
 
 /// `array_unique()` where nothing is reported and no code runs: integers and
@@ -314,7 +312,7 @@ fn key_based<C: RuntimeContext + ?Sized>(
             add_kept(&mut out, k, copy_elem(raw), first.len());
         }
     }
-    Ok(ZArray::from_table(out))
+    Ok(out.finish_selection())
 }
 
 /// `INTERSECT_NORMAL` / `DIFF_NORMAL` (values), `*_KEY` (keys only) or
@@ -1251,7 +1249,7 @@ pub fn assoc_set_plain(args: &[&Value], intersect: bool) -> Option<ZArray> {
             add_kept(&mut out, k, copy_elem(raw), first.len());
         }
     }
-    Some(ZArray::from_table(out))
+    Some(out.finish_selection())
 }
 
 /// `array_diff_assoc()` of arrays (plain integer/string pairs).
@@ -1290,7 +1288,7 @@ pub fn key_set_plain(args: &[&Value], intersect: bool) -> Option<ZArray> {
             add_kept(&mut out, k, copy_elem(raw), first.len());
         }
     }
-    Some(ZArray::from_table(out))
+    Some(out.finish_selection())
 }
 
 /// `array_diff_assoc(array $array, array ...$arrays): array`.

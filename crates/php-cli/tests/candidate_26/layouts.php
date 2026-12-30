@@ -61,3 +61,42 @@ foreach ($bases as $i => $x) foreach ([[1], [2 => 1, 3 => 4], [5 => 9], [12 => 1
   $y = array_slice($x, 1, 1, true); usort($y, fn($a, $b) => $a <=> $b); t("$i.$j usort one", $y);
   $y = $x; $y += $c; t("$i.$j plus", $y);
 }
+
+// Table sizes, which decide whether a key further on leaves a list a list.
+function first_line($a){ ob_start(); debug_zval_dump($a); echo strtok(ob_get_clean(), "\n"), ' ', json_encode($a), "\n"; }
+$b = [2=>1]; foreach ([[0=>9,1=>[1]], [9, [1], 3], [0,1,3=>4], ['k'=>1, 0=>9, 1=>8]] as $src) {
+ $a = array_diff_key($src, $b); $x = $a; $x[11]=1; first_line($x);
+ $y=$a; usort($y, fn($q,$r)=>0); $x=$y; $x[11]=1; first_line($x); $y[11]=1; first_line($y);
+ $o = new ArrayObject($a); $o[11]=1; first_line($o->getArrayCopy());
+ foreach (['array_values','array_reverse','array_filter','array_unique','array_merge'] as $f) { $y = $f($a); $y[11]=1; echo $f,' '; first_line($y); }
+ $y = $a; shuffle($y); $y[11]=1; echo 'shuffle '; first_line($y);
+ $y = $a; sort($y); $y[11]=1; echo 'sort '; first_line($y); $y = $a; $y[]=1;$y[11]=1; echo 'push '; first_line($y); }
+// Of nothing left, the first key makes a list or a hash; what an integer key
+// far above a list doubles; a selection is as large as if it had grown.
+foreach ([[0], ['a' => 0], [1 => 0, 5 => null]] as $a) {
+  foreach ([fn($a) => array_filter($a), fn($a) => array_filter($a, 'boolval'), fn($a) => array_filter($a, fn($v) => (bool) $v), fn($a) => array_diff_key($a, $a)] as $f) {
+    $b = $f($a); $b[] = 1; first_line($b); $b = $f($a); $b[3] = 1; first_line($b); $b = $f($a); $b['k'] = 1; first_line($b);
+  }
+  unset($a[0], $a['a'], $a[1], $a[5]); shuffle($a); first_line($a); $a[2] = 1; first_line($a);
+}
+$src = []; for ($i = 0; $i < 60; $i++) $src["key$i"] = $i < 7 ? $i + 1 : 0;
+foreach ([fn($a) => array_filter($a), fn($a) => array_filter($a, 'boolval'), fn($a) => array_filter($a, fn($v) => (bool) $v), 'array_unique'] as $f) {
+  $b = $f($src); unset($b['key1'], $b['key3'], $b['key4']);
+  foreach (['x', 'y', 'z'] as $k) { $b[$k] = 1; mt_srand(4); echo json_encode([array_rand($b), array_rand($b), array_rand($b), array_rand($b)]), ' '; }
+  echo "\n";
+}
+$a = [9 => 1]; for ($i = 0; $i < 7; $i++) $a[] = $i; sort($a); asort($a); unset($a[2], $a[3]);
+foreach ([20, 21, 22] as $k) { $a[$k] = 1; mt_srand(4); echo json_encode([array_rand($a), array_rand($a), array_rand($a)]), ' '; }
+echo "\n";
+// The set functions and the sorts: the size again.
+$k = []; for ($i = 0; $i < 20; $i++) $k["s$i"] = $i;
+foreach ([range(0, 19), array_map('strval', range(0, 19)), $k, array_map('strval', $k), [5 => 7] + range(0, 19)] as $a) {
+  $most = array_slice($a, 0, 15, true); $few = [$a[15] ?? 15, $a[17] ?? 17];
+  foreach ([array_diff($a, $most), array_diff($a, $most, []), array_diff($a, $most, range(100, 140)), array_diff_key($a, $most), array_diff_assoc($a, $most), array_intersect($a, $few), array_intersect_key($a, [15 => 1, 17 => 1, 's15' => 1]), array_intersect_assoc($a, $few + [15 => 15]), array_diff($a, range(3, 19))] as $b) {
+    first_line($b); $b[] = 1; $b[12] = 2; first_line($b); unset($b[array_key_last($b)]); $b['x'] = 1; $b['y'] = 2; mt_srand(7); echo json_encode([array_rand($b), array_rand($b), array_rand($b)]), "\n";
+  }
+}
+foreach (['sort', 'rsort', 'asort', 'arsort', 'krsort'] as $f) foreach ([[9 => 3, 7 => 1], ['a' => 'x', 'b' => 'w'], ['a' => 2, 3 => 'z', 4 => 1.5]] as $a) {
+  for ($i = 20; $i < 32; $i++) $a[$i] = $i; for ($i = 20; $i < 32; $i++) unset($a[$i]);
+  $f($a); $a[30] = 1; first_line($a);
+}

@@ -199,8 +199,13 @@ fn php_walk<C: ArrayContext + ?Sized>(
     recursive: bool,
 ) -> RtResult<()> {
     let mut guard = Guard::default();
+    // (Not asked for as an owned value: a second handle of the array, for as
+    // long as it is walked, would have it copied by the first write.)
+    let is_array = matches!(array.borrow().kind(), Kind::Array(_));
+    if is_array {
+        return walk_inner(ctx, array, callback, userdata, recursive, &mut guard);
+    }
     match array.get().into_owned() {
-        Owned::Array(_) => walk_inner(ctx, array, callback, userdata, recursive, &mut guard),
         Owned::Object(o) => {
             deprecated(
                 ctx,
@@ -414,8 +419,7 @@ pub fn array_filter<C: RuntimeContext + ?Sized>(
             }
         }
     }
-    out.squeeze_hash_holes();
-    Ok(ZArray::from_table(out))
+    Ok(out.finish_selection())
 }
 
 /// `zend_is_true()` with the common scalars decided inline (a float, which

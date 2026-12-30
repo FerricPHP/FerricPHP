@@ -563,3 +563,252 @@ a[0]=1&a[2]=1&a[1]=3 hash 1,2,0,2,2,1,1,0,0,2,1,0 at 0
 7.3 uasort one hash 3,3,3,3,3,3,3,3,3,3,3,3 at 3
 7.3 usort one list 0,0,0,0,0,0,0,0,0,0,0,0 at 0
 7.3 plus hash 1,20,13,3,20,3,20,20,13,20,12,3 at 20
+array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+array(3) refcount(2){ {"0":9,"1":[1],"11":1}
+array_values array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+array_reverse array(3) refcount(3){ {"0":[1],"1":9,"11":1}
+array_filter array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+
+Warning: Array to string conversion in %DIR%/layouts.php on line 71
+array_unique array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+array_merge array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+shuffle array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+sort array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+push array(4) refcount(3){ {"0":9,"1":[1],"2":1,"11":1}
+array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+array(3) refcount(2){ {"0":9,"1":[1],"11":1}
+array_values array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+array_reverse array(3) refcount(3){ {"0":[1],"1":9,"11":1}
+array_filter array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+
+Warning: Array to string conversion in %DIR%/layouts.php on line 71
+array_unique array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+array_merge array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+shuffle array(3) refcount(3){ {"0":[1],"1":9,"11":1}
+sort array(3) refcount(3){ {"0":9,"1":[1],"11":1}
+push array(4) refcount(3){ {"0":9,"1":[1],"2":1,"11":1}
+array(4) refcount(3){ {"0":0,"1":1,"3":4,"11":1}
+array(4) refcount(3){ {"0":0,"1":1,"2":4,"11":1}
+array(4) refcount(3){ {"0":0,"1":1,"2":4,"11":1}
+array(4) refcount(2){ {"0":0,"1":1,"3":4,"11":1}
+array_values array(4) refcount(3){ {"0":0,"1":1,"2":4,"11":1}
+array_reverse array(4) refcount(3){ {"0":4,"1":1,"2":0,"11":1}
+array_filter array(3) refcount(3){ {"1":1,"3":4,"11":1}
+array_unique array(4) refcount(3){ {"0":0,"1":1,"3":4,"11":1}
+array_merge array(4) refcount(3){ {"0":0,"1":1,"2":4,"11":1}
+shuffle array(4) refcount(3){ {"0":0,"1":1,"2":4,"11":1}
+sort array(4) refcount(3){ {"0":0,"1":1,"2":4,"11":1}
+push array(5) refcount(3){ {"0":0,"1":1,"3":4,"4":1,"11":1}
+array(4) refcount(3){ {"k":1,"0":9,"1":8,"11":1}
+array(4) refcount(3){ {"0":1,"1":9,"2":8,"11":1}
+array(4) refcount(3){ {"0":1,"1":9,"2":8,"11":1}
+array(4) refcount(2){ {"k":1,"0":9,"1":8,"11":1}
+array_values array(4) refcount(3){ {"0":1,"1":9,"2":8,"11":1}
+array_reverse array(4) refcount(3){ {"0":8,"1":9,"k":1,"11":1}
+array_filter array(4) refcount(3){ {"k":1,"0":9,"1":8,"11":1}
+array_unique array(4) refcount(3){ {"k":1,"0":9,"1":8,"11":1}
+array_merge array(4) refcount(3){ {"k":1,"0":9,"1":8,"11":1}
+shuffle array(4) refcount(3){ {"0":8,"1":9,"2":1,"11":1}
+sort array(4) refcount(3){ {"0":1,"1":8,"2":9,"11":1}
+push array(5) refcount(3){ {"k":1,"0":9,"1":8,"2":1,"11":1}
+array(1) packed refcount(3){ [1]
+array(1) packed refcount(3){ {"3":1}
+array(1) refcount(3){ {"k":1}
+array(1) packed refcount(3){ [1]
+array(1) packed refcount(3){ {"3":1}
+array(1) refcount(3){ {"k":1}
+array(1) packed refcount(3){ [1]
+array(1) packed refcount(3){ {"3":1}
+array(1) refcount(3){ {"k":1}
+array(1) packed refcount(3){ [1]
+array(1) packed refcount(3){ {"3":1}
+array(1) refcount(3){ {"k":1}
+array(0) packed refcount(3){ []
+array(1) packed refcount(3){ {"2":1}
+array(1) packed refcount(3){ [1]
+array(1) packed refcount(3){ {"3":1}
+array(1) refcount(3){ {"k":1}
+array(1) packed refcount(3){ [1]
+array(1) packed refcount(3){ {"3":1}
+array(1) refcount(3){ {"k":1}
+array(1) packed refcount(3){ [1]
+array(1) packed refcount(3){ {"3":1}
+array(1) refcount(3){ {"k":1}
+array(1) packed refcount(3){ [1]
+array(1) packed refcount(3){ {"3":1}
+array(1) refcount(3){ {"k":1}
+array(0) refcount(3){ []
+array(1) refcount(3){ {"2":1}
+array(1) packed refcount(3){ [1]
+array(1) packed refcount(3){ {"3":1}
+array(1) refcount(3){ {"k":1}
+array(1) packed refcount(3){ [1]
+array(1) packed refcount(3){ {"3":1}
+array(1) refcount(3){ {"k":1}
+array(1) packed refcount(3){ [1]
+array(1) packed refcount(3){ {"3":1}
+array(1) refcount(3){ {"k":1}
+array(1) packed refcount(3){ [1]
+array(1) packed refcount(3){ {"3":1}
+array(1) refcount(3){ {"k":1}
+array(0) packed refcount(3){ []
+array(1) packed refcount(3){ {"2":1}
+["key2","key6","x","key5"] ["x","key0","key2","y"] ["key6","z","y","key6"] 
+["key2","key6","x","key5"] ["x","key0","key2","y"] ["key6","z","y","key6"] 
+["key2","key6","x","key5"] ["x","key0","key2","y"] ["key6","z","y","key6"] 
+["key7","key0","key2","x"] ["key6","y","x","key6"] ["key5","y","z","x"] 
+[5,20,7] [4,20,21] [6,5,6] 
+array(5) packed refcount(4){ {"15":15,"16":16,"17":17,"18":18,"19":19}
+array(7) refcount(3){ {"15":15,"16":16,"17":17,"18":18,"19":19,"20":1,"12":2}
+["y",19,16]
+array(5) packed refcount(4){ {"15":15,"16":16,"17":17,"18":18,"19":19}
+array(7) refcount(3){ {"15":15,"16":16,"17":17,"18":18,"19":19,"20":1,"12":2}
+["y",19,16]
+array(5) packed refcount(4){ {"15":15,"16":16,"17":17,"18":18,"19":19}
+array(7) refcount(3){ {"15":15,"16":16,"17":17,"18":18,"19":19,"20":1,"12":2}
+["y",19,16]
+array(5) refcount(4){ {"15":15,"16":16,"17":17,"18":18,"19":19}
+array(7) refcount(3){ {"15":15,"16":16,"17":17,"18":18,"19":19,"20":1,"12":2}
+["y",19,16]
+array(5) refcount(4){ {"15":15,"16":16,"17":17,"18":18,"19":19}
+array(7) refcount(3){ {"15":15,"16":16,"17":17,"18":18,"19":19,"20":1,"12":2}
+["y",19,16]
+array(2) packed refcount(4){ {"15":15,"17":17}
+array(4) refcount(3){ {"15":15,"17":17,"20":1,"12":2}
+[15,20,17]
+array(2) refcount(4){ {"15":15,"17":17}
+array(4) refcount(3){ {"15":15,"17":17,"18":1,"12":2}
+[15,18,17]
+array(1) refcount(4){ {"15":15}
+array(3) refcount(3){ {"15":15,"16":1,"12":2}
+["y",15,16]
+array(3) packed refcount(4){ [0,1,2]
+array(5) packed refcount(3){ {"0":0,"1":1,"2":2,"3":1,"12":2}
+[3,"x",1]
+array(5) packed refcount(4){ {"15":"15","16":"16","17":"17","18":"18","19":"19"}
+array(7) refcount(3){ {"15":"15","16":"16","17":"17","18":"18","19":"19","20":1,"12":2}
+["y",19,16]
+array(5) packed refcount(4){ {"15":"15","16":"16","17":"17","18":"18","19":"19"}
+array(7) refcount(3){ {"15":"15","16":"16","17":"17","18":"18","19":"19","20":1,"12":2}
+["y",19,16]
+array(5) packed refcount(4){ {"15":"15","16":"16","17":"17","18":"18","19":"19"}
+array(7) refcount(3){ {"15":"15","16":"16","17":"17","18":"18","19":"19","20":1,"12":2}
+["y",19,16]
+array(5) refcount(4){ {"15":"15","16":"16","17":"17","18":"18","19":"19"}
+array(7) refcount(3){ {"15":"15","16":"16","17":"17","18":"18","19":"19","20":1,"12":2}
+["y",19,16]
+array(5) refcount(4){ {"15":"15","16":"16","17":"17","18":"18","19":"19"}
+array(7) refcount(3){ {"15":"15","16":"16","17":"17","18":"18","19":"19","20":1,"12":2}
+["y",19,16]
+array(2) packed refcount(4){ {"15":"15","17":"17"}
+array(4) refcount(3){ {"15":"15","17":"17","20":1,"12":2}
+[15,20,17]
+array(2) refcount(4){ {"15":"15","17":"17"}
+array(4) refcount(3){ {"15":"15","17":"17","18":1,"12":2}
+[15,18,17]
+array(1) refcount(4){ {"15":"15"}
+array(3) refcount(3){ {"15":"15","16":1,"12":2}
+["y",15,16]
+array(3) packed refcount(4){ ["0","1","2"]
+array(5) packed refcount(3){ {"0":"0","1":"1","2":"2","3":1,"12":2}
+[3,"x",1]
+array(5) refcount(4){ {"s15":15,"s16":16,"s17":17,"s18":18,"s19":19}
+array(7) refcount(3){ {"s15":15,"s16":16,"s17":17,"s18":18,"s19":19,"0":1,"12":2}
+["y","s19","s16"]
+array(5) refcount(4){ {"s15":15,"s16":16,"s17":17,"s18":18,"s19":19}
+array(7) refcount(3){ {"s15":15,"s16":16,"s17":17,"s18":18,"s19":19,"0":1,"12":2}
+["y","s19","s16"]
+array(5) refcount(4){ {"s15":15,"s16":16,"s17":17,"s18":18,"s19":19}
+array(7) refcount(3){ {"s15":15,"s16":16,"s17":17,"s18":18,"s19":19,"0":1,"12":2}
+["y","s19","s16"]
+array(5) refcount(4){ {"s15":15,"s16":16,"s17":17,"s18":18,"s19":19}
+array(7) refcount(3){ {"s15":15,"s16":16,"s17":17,"s18":18,"s19":19,"0":1,"12":2}
+["y","s19","s16"]
+array(5) refcount(4){ {"s15":15,"s16":16,"s17":17,"s18":18,"s19":19}
+array(7) refcount(3){ {"s15":15,"s16":16,"s17":17,"s18":18,"s19":19,"0":1,"12":2}
+["y","s19","s16"]
+array(2) refcount(4){ {"s15":15,"s17":17}
+array(4) refcount(3){ {"s15":15,"s17":17,"0":1,"12":2}
+["s15",0,"s17"]
+array(1) refcount(4){ {"s15":15}
+array(3) refcount(3){ {"s15":15,"0":1,"12":2}
+["y","s15",0]
+array(0) refcount(4){ []
+array(2) refcount(3){ {"0":1,"12":2}
+[0,"x","x"]
+array(3) refcount(4){ {"s0":0,"s1":1,"s2":2}
+array(5) refcount(3){ {"s0":0,"s1":1,"s2":2,"0":1,"12":2}
+[0,"x","s1"]
+array(5) refcount(4){ {"s15":"15","s16":"16","s17":"17","s18":"18","s19":"19"}
+array(7) refcount(3){ {"s15":"15","s16":"16","s17":"17","s18":"18","s19":"19","0":1,"12":2}
+["y","s19","s16"]
+array(5) refcount(4){ {"s15":"15","s16":"16","s17":"17","s18":"18","s19":"19"}
+array(7) refcount(3){ {"s15":"15","s16":"16","s17":"17","s18":"18","s19":"19","0":1,"12":2}
+["y","s19","s16"]
+array(5) refcount(4){ {"s15":"15","s16":"16","s17":"17","s18":"18","s19":"19"}
+array(7) refcount(3){ {"s15":"15","s16":"16","s17":"17","s18":"18","s19":"19","0":1,"12":2}
+["y","s19","s16"]
+array(5) refcount(4){ {"s15":"15","s16":"16","s17":"17","s18":"18","s19":"19"}
+array(7) refcount(3){ {"s15":"15","s16":"16","s17":"17","s18":"18","s19":"19","0":1,"12":2}
+["y","s19","s16"]
+array(5) refcount(4){ {"s15":"15","s16":"16","s17":"17","s18":"18","s19":"19"}
+array(7) refcount(3){ {"s15":"15","s16":"16","s17":"17","s18":"18","s19":"19","0":1,"12":2}
+["y","s19","s16"]
+array(2) refcount(4){ {"s15":"15","s17":"17"}
+array(4) refcount(3){ {"s15":"15","s17":"17","0":1,"12":2}
+["s15",0,"s17"]
+array(1) refcount(4){ {"s15":"15"}
+array(3) refcount(3){ {"s15":"15","0":1,"12":2}
+["y","s15",0]
+array(0) refcount(4){ []
+array(2) refcount(3){ {"0":1,"12":2}
+[0,"x","x"]
+array(3) refcount(4){ {"s0":"0","s1":"1","s2":"2"}
+array(5) refcount(3){ {"s0":"0","s1":"1","s2":"2","0":1,"12":2}
+[0,"x","s1"]
+array(5) packed refcount(4){ {"15":15,"16":16,"17":17,"18":18,"19":19}
+array(7) refcount(3){ {"15":15,"16":16,"17":17,"18":18,"19":19,"20":1,"12":2}
+["y",19,16]
+array(5) packed refcount(4){ {"15":15,"16":16,"17":17,"18":18,"19":19}
+array(7) refcount(3){ {"15":15,"16":16,"17":17,"18":18,"19":19,"20":1,"12":2}
+["y",19,16]
+array(5) packed refcount(4){ {"15":15,"16":16,"17":17,"18":18,"19":19}
+array(7) refcount(3){ {"15":15,"16":16,"17":17,"18":18,"19":19,"20":1,"12":2}
+["y",19,16]
+array(5) refcount(4){ {"15":15,"16":16,"17":17,"18":18,"19":19}
+array(7) refcount(3){ {"15":15,"16":16,"17":17,"18":18,"19":19,"20":1,"12":2}
+["y",19,16]
+array(5) refcount(4){ {"15":15,"16":16,"17":17,"18":18,"19":19}
+array(7) refcount(3){ {"15":15,"16":16,"17":17,"18":18,"19":19,"20":1,"12":2}
+["y",19,16]
+array(2) refcount(4){ {"15":15,"17":17}
+array(4) refcount(3){ {"15":15,"17":17,"20":1,"12":2}
+[15,20,17]
+array(2) refcount(4){ {"15":15,"17":17}
+array(4) refcount(3){ {"15":15,"17":17,"18":1,"12":2}
+[15,18,17]
+array(1) refcount(4){ {"15":15}
+array(3) refcount(3){ {"15":15,"16":1,"12":2}
+["y",15,16]
+array(3) packed refcount(4){ [0,1,2]
+array(5) packed refcount(3){ {"0":0,"1":1,"2":2,"3":1,"12":2}
+[3,"x",1]
+array(3) refcount(3){ {"0":1,"1":3,"30":1}
+array(3) refcount(3){ {"0":"w","1":"x","30":1}
+array(4) refcount(3){ {"0":1.5,"1":2,"2":"z","30":1}
+array(3) refcount(3){ {"0":3,"1":1,"30":1}
+array(3) refcount(3){ {"0":"x","1":"w","30":1}
+array(4) refcount(3){ {"0":"z","1":2,"2":1.5,"30":1}
+array(3) refcount(3){ {"7":1,"9":3,"30":1}
+array(3) refcount(3){ {"b":"w","a":"x","30":1}
+array(4) refcount(3){ {"4":1.5,"a":2,"3":"z","30":1}
+array(3) refcount(3){ {"9":3,"7":1,"30":1}
+array(3) refcount(3){ {"a":"x","b":"w","30":1}
+array(4) refcount(3){ {"3":"z","a":2,"4":1.5,"30":1}
+array(3) refcount(3){ {"9":3,"7":1,"30":1}
+array(3) refcount(3){ {"b":"w","a":"x","30":1}
+array(4) refcount(3){ {"a":2,"4":1.5,"3":"z","30":1}

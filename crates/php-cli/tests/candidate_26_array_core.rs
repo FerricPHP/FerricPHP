@@ -15,6 +15,8 @@
 //! - `class_consts`: the class constants opcache's pass 1 folds, and those
 //!   it must leave;
 //! - `layouts`: which arrays are lists with holes and which are hashes;
+//! - `references`: which array functions keep an element that is a reference
+//!   nobody else holds, and which take its value;
 //! - `files`: `realpath()`, `stat()` and the other functions of a file name.
 
 use std::path::Path;
@@ -99,4 +101,9 @@ fn layouts() {
 #[test]
 fn files() {
     check("files");
+}
+
+#[test]
+fn references() {
+    check("references");
 }

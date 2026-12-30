@@ -5,10 +5,10 @@
 //! `Mt19937` engine's `php_mt_rand_range`), so the exact PHP sequences are
 //! reproduced when the VM plugs in `php-random`.
 
-use crate::util::{arg_value_error, with_bound_array};
+use crate::util::{arg_value_error, not_array_error};
 use crate::RangeFn;
 use php_runtime::{HashTable, PhpRef, RtResult, RuntimeError, Value, ZArray};
-use php_runtime::{KeyRef, Kind, Owned};
+use php_runtime::{KeyRef, Owned};
 
 /// `PHP_RANDOM_RANGE_ATTEMPTS`.
 pub const RANGE_ATTEMPTS: u32 = 50;
@@ -41,58 +41,45 @@ fn fisher_yates<T>(v: &mut [T], rng: &mut RangeFn<'_>) -> RtResult<()> {
     }
 }
 
-/// `php_array_data_shuffle` on a table: the values are shuffled and the
-/// table becomes a list (`0..n`).
+/// `php_array_data_shuffle`: the elements are renumbered as a list and
+/// swapped in place, a reference staying one. An iterator goes along with the
+/// element that moves up, not with the one it changes places with, as in C.
 pub fn shuffle_table(ht: &mut HashTable, rng: &mut RangeFn<'_>) -> RtResult<()> {
-    let n = ht.len();
-    if n < 1 {
+    if ht.is_empty() {
         return Ok(());
     }
-    let mut vals: Vec<Value> = ht.values().cloned().collect();
-    let res = fisher_yates(&mut vals, rng);
-    let repl = ZArray::from_values(vals);
-    let _ = ht.splice(0, len_i64(n), Some(&repl), false);
-    ht.set_internal_pointer(0);
-    res
+    ht.renumber_as_list();
+    if ht.has_iterators() {
+        for n_left in (1..ht.used()).rev() {
+            let rnd = u32::try_from(rng(0, i64::from(n_left))?).unwrap_or(n_left);
+            if rnd != n_left {
+                if let Some(slots) = ht.list_slots_mut() {
+                    slots.swap(n_left as usize, rnd as usize);
+                }
+                ht.iterators_update(rnd, n_left);
+            }
+        }
+        return Ok(());
+    }
+    ht.list_slots_mut()
+        .map_or(Ok(()), |slots| fisher_yates(slots, rng))
 }
 
-/// [`shuffle`] of a list without holes, which is permuted in place (as
-/// `php_array_data_shuffle` swaps its buckets): the table is taken out of
-/// the reference while the engine runs, which runs no PHP code, and put
-/// back. `None`, nothing changed, for any other value.
-fn shuffle_list_in_place(array: &PhpRef, rng: &mut RangeFn<'_>) -> Option<RtResult<()>> {
-    let is_list = matches!(
-        array.borrow().kind(),
-        Kind::Array(a) if a.is_packed() && a.is_without_holes() && !a.is_empty()
-    );
-    if !is_list {
-        return None;
-    }
-    let Owned::Array(mut work) = array.replace(Value::Null).into_owned() else {
-        return None;
+/// `shuffle(array &$array): true`. The array is taken out of the reference
+/// while the engine runs, which runs no PHP code, and put back.
+pub fn shuffle(array: &PhpRef, rng: &mut RangeFn<'_>) -> RtResult<()> {
+    let mut work = match array.replace(Value::Null).into_owned() {
+        Owned::Array(work) => work,
+        other => {
+            let other = Value::from(other);
+            let err = not_array_error("shuffle", 1, Some("array"), &other);
+            array.set(other);
+            return Err(err);
+        }
     };
-    let table = work.make_mut();
-    let res = table.list_slots_mut().map(|slots| fisher_yates(slots, rng));
-    if res.is_some() {
-        let n = i64::from(table.used());
-        table.set_next_free_element(n);
-        table.set_internal_pointer(0);
-    }
+    let res = shuffle_table(work.make_mut(), rng);
     array.set(Value::Array(work));
     res
-}
-
-/// `shuffle(array &$array): true`.
-pub fn shuffle(array: &PhpRef, rng: &mut RangeFn<'_>) -> RtResult<()> {
-    if let Some(res) = shuffle_list_in_place(array, rng) {
-        return res;
-    }
-    with_bound_array(array, "shuffle", 1, "array", |a| {
-        if a.is_empty() {
-            return Ok(());
-        }
-        shuffle_table(a, rng)
-    })
 }
 
 /// `str_shuffle(string $string): string` (`php_binary_string_shuffle`).
