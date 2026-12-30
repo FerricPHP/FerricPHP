@@ -449,7 +449,10 @@ mod tests {
             assert_eq!(image, again, "level {level}: re-encoding differs");
             for f in back.decls.functions.borrow().iter() {
                 let oa = f.zend_op_array().expect("on C's ops");
-                assert!(Rc::ptr_eq(&oa.arg_info, &f.params), "one parameter list");
+                assert!(
+                    std::ptr::eq(oa.arg_info.as_ptr(), f.params.as_ptr()),
+                    "one parameter list"
+                );
                 assert!(oa.statics_of.is_null() || oa.statics_of == Rc::as_ptr(f));
             }
         }
@@ -479,7 +482,10 @@ mod tests {
             assert_eq!(left(), 0, "read by the encoder");
             for f in functions.iter() {
                 let oa = f.zend_op_array().expect("on C's ops");
-                assert!(Rc::ptr_eq(&oa.arg_info, &f.params), "one parameter list");
+                assert!(
+                    std::ptr::eq(oa.arg_info.as_ptr(), f.params.as_ptr()),
+                    "one parameter list"
+                );
                 assert!(oa.statics_of.is_null() || oa.statics_of == Rc::as_ptr(f));
             }
             let still = functions[0].zend_op_array().expect("on C's ops");

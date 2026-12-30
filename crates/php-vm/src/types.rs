@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Type declarations (`zend_type`).
 
-use crate::few::Few;
+use crate::few::{Few, One};
 use php_runtime::Kind;
 use php_runtime::ZStr;
 use std::cell::OnceCell;
@@ -92,9 +92,9 @@ impl ClassRef {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClassRefs {
     /// One per `TypeDecl::classes` entry.
-    pub classes: Vec<ClassRef>,
+    pub classes: Few<ClassRef>,
     /// One group per `TypeDecl::intersections` entry.
-    pub intersections: Vec<Vec<ClassRef>>,
+    pub intersections: Few<Few<ClassRef>>,
 }
 
 /// A parsed type declaration.
@@ -114,20 +114,19 @@ pub struct TypeDecl {
     pub(crate) taken: crate::taken::Number,
     /// Class names of a union (resolved; `self`/`parent` kept as written,
     /// lower-case).
-    pub classes: Vec<ZStr>,
+    pub classes: Few<ZStr>,
     /// Intersection groups (`A&B`, or DNF members `(A&B)|C`).
-    pub intersections: Few<Vec<ZStr>>,
+    pub intersections: Few<Few<ZStr>>,
     /// Class-like members in source order; empty for legacy builtin declarations.
     pub members: Few<TypeMember>,
     /// [`Self::class_refs`], computed by the first runtime check of the
-    /// finished declaration; cloned along, ignored by equality. Boxed: it
-    /// is built for few declarations.
-    pub lc_cache: OnceCell<Box<ClassRefs>>,
+    /// finished declaration; cloned along, ignored by equality.
+    pub lc_cache: OnceCell<One<ClassRefs>>,
 }
 
 // (A worker holds tens of thousands, most of them in a parameter's `ParamInfo`.)
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<TypeDecl>() == 56);
+const _: () = assert!(size_of::<Option<TypeDecl>>() == 40);
 
 impl fmt::Debug for TypeDecl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -217,7 +216,7 @@ impl TypeDecl {
     #[inline(never)]
     fn init_class_refs(&self) -> &ClassRefs {
         self.lc_cache.get_or_init(|| {
-            Box::new(ClassRefs {
+            One::new(ClassRefs {
                 classes: self.classes.iter().map(ClassRef::from_name).collect(),
                 intersections: self
                     .intersections

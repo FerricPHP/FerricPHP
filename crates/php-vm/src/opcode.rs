@@ -173,13 +173,13 @@ pub struct ParamInfo {
     /// Whether a default exists (optional parameter).
     pub has_default: bool,
     /// Default value as source text for messages/reflection.
-    pub default_text: Option<Box<str>>,
+    pub default_text: Option<ZStr>,
     /// Constructor promotion flags (0 if not promoted).
     pub promote: u32,
     /// `#[SensitiveParameter]`
     pub sensitive: bool,
     /// Default value expression (for Reflection).
-    pub default_expr: Option<Box<crate::class::ConstExpr>>,
+    pub default_expr: Option<crate::few::One<crate::class::ConstExpr>>,
     /// Doc comment captured at compile time (`arg_info->doc_comment`).
     pub doc_comment: Option<ZStr>,
     /// Attributes.
@@ -187,6 +187,13 @@ pub struct ParamInfo {
 }
 
 impl ParamInfo {
+    /// [`ParamInfo::default_text`] as text, which it is.
+    #[must_use]
+    pub fn default_text(&self) -> Option<&str> {
+        let text = self.default_text.as_ref()?;
+        Some(std::str::from_utf8(text.as_bytes()).unwrap_or_default())
+    }
+
     /// The type a `@zpp-object` parameter ([`ZPP_OBJECT`]) is parsed with:
     /// its classes become `object`. `None` for other parameters.
     #[must_use]

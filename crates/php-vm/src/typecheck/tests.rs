@@ -147,7 +147,7 @@ fn anonymous_type_names_preserve_union_and_nullable_suffixes() {
     for class in [ZStr::from("self"), ZStr::from("parent"), name.clone()] {
         let mut ty = TypeDecl {
             mask: mask::STRING,
-            classes: vec![class],
+            classes: vec![class].into(),
             ..Default::default()
         };
         assert_eq!(
@@ -162,7 +162,7 @@ fn anonymous_type_names_preserve_union_and_nullable_suffixes() {
     }
     let ty = TypeDecl {
         mask: mask::STRING,
-        classes: vec![name.clone()],
+        classes: vec![name.clone()].into(),
         ..Default::default()
     };
     assert_eq!(ty.to_php_string(), "class@anonymous|string");
@@ -838,8 +838,9 @@ fn class_refs_are_computed_once_per_declaration() {
             ZStr::from("SELF"),
             ZStr::from("Parent"),
             ZStr::from("\\Foo\\BAR"),
-        ],
-        intersections: vec![vec![ZStr::from("Countable"), ZStr::from("iterator")]].into(),
+        ]
+        .into(),
+        intersections: vec![vec![ZStr::from("Countable"), ZStr::from("iterator")].into()].into(),
         ..Default::default()
     };
     let fresh = ty.clone();
@@ -854,10 +855,10 @@ fn class_refs_are_computed_once_per_declaration() {
     );
     assert_eq!(
         refs.intersections,
-        [vec![
+        [crate::few::Few::from(vec![
             ClassRef::Named(ZStr::from("countable")),
             ClassRef::Named(ZStr::from("iterator"))
-        ]]
+        ])]
     );
     assert!(std::ptr::eq(refs, ty.class_refs()));
     assert!(fresh.lc_cache.get().is_none());

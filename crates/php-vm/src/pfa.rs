@@ -497,7 +497,7 @@ impl Vm {
             if !p.has_default && p.default_text.is_none() {
                 return None;
             }
-            let t = p.default_text.as_deref()?.trim();
+            let t = p.default_text()?.trim();
             (!t.is_empty() && (!info.internal || t != "UNKNOWN")).then(|| t.to_string())
         });
         if let Some(t) = text {

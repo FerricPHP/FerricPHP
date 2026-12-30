@@ -3451,11 +3451,11 @@ impl Vm {
                         // (an enum case, `X::class`) stays unpassed.
                         let d = self.builtin_default(b, i);
                         if d.is_none() {
-                            if let Some(p) = b.params.get(i).filter(|p| {
-                                p.default_text
-                                    .as_deref()
-                                    .is_none_or(|t| t.trim() == "UNKNOWN")
-                            }) {
+                            if let Some(p) = b
+                                .params
+                                .get(i)
+                                .filter(|p| p.default_text().is_none_or(|t| t.trim() == "UNKNOWN"))
+                            {
                                 let pname = p.name.to_string_lossy();
                                 let shown = fname(self);
                                 // A parameter declared without a default is a
@@ -3917,7 +3917,7 @@ impl Vm {
     /// constant on every call of such a function cost ~250 instructions
     /// a call, and a script's own `UNKNOWN` constant is not the default.
     fn resolve_builtin_default(&mut self, b: &Builtin, i: usize) -> DefaultResolution {
-        let Some(text) = b.params.get(i).and_then(|p| p.default_text.as_deref()) else {
+        let Some(text) = b.params.get(i).and_then(|p| p.default_text()) else {
             return DefaultResolution::Absent;
         };
         let text = text.trim();

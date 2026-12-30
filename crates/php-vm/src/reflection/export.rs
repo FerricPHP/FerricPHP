@@ -420,7 +420,7 @@ pub(crate) fn param_default_repr(vm: &Vm, f: &FnRef, p: &ParamInfo) -> Option<Ve
         Some(ConstExpr::Value(v)) => Some(format_default_value(vm, v)),
         Some(ConstExpr::Native(f)) => Some(format_default_value(vm, &f())),
         Some(ConstExpr::Code(_)) => {
-            let text = p.default_text.clone().unwrap_or_default();
+            let text = p.default_text().unwrap_or_default();
             let declared_in_trait = match f.func() {
                 Func::User(u) => u
                     .class_name
@@ -476,7 +476,7 @@ pub(crate) fn parameter_string(vm: &Vm, f: &FnRef, idx: usize, required: bool) -
             }
             Func::Builtin(_) => {
                 b.s(" = ");
-                match p.default_text.as_deref() {
+                match p.default_text() {
                     Some(t) if t != "UNKNOWN" => b.s(t),
                     _ => b.s("<default>"),
                 };

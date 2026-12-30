@@ -28,7 +28,7 @@ pub(crate) enum Status {
 /// A class-like member of a type: a class name or an intersection group.
 enum Member {
     Class(ZStr),
-    Group(Vec<ZStr>),
+    Group(crate::few::Few<ZStr>),
 }
 
 /// A type as `zend_perform_covariant_type_check` sees it: `iterable` is
@@ -605,7 +605,7 @@ pub(crate) fn func_location(f: &Func) -> (ZStr, u32) {
 
 fn render_default(p: &ParamInfo, f: &Func, scope: &ZStr) -> String {
     if !f.is_user() {
-        return p.default_text.as_deref().unwrap_or("<default>").to_string();
+        return p.default_text().unwrap_or("<default>").to_string();
     }
     if let Some(ConstExpr::Value(v)) = p.default_expr.as_deref() {
         match v.kind() {
@@ -635,13 +635,15 @@ fn render_default(p: &ParamInfo, f: &Func, scope: &ZStr) -> String {
             _ => "<expression>".into(),
         }
     } else {
-        let t = p.default_text.clone().unwrap_or_default();
+        let t = p.default_text().unwrap_or_default();
         let t = t.trim();
         // `self::class` outside a trait is compiled to the class name.
         if t.eq_ignore_ascii_case("self::class") && !scope.is_empty() {
             return render_default(
                 &ParamInfo {
-                    default_expr: Some(Box::new(ConstExpr::Value(Value::Str(scope.clone())))),
+                    default_expr: Some(crate::few::One::new(ConstExpr::Value(Value::Str(
+                        scope.clone(),
+                    )))),
                     ..p.clone()
                 },
                 f,

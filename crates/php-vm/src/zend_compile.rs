@@ -15423,7 +15423,7 @@ mod tests {
             statics_of: std::ptr::null(),
             fn_flags: 0,
             ref_args: 0,
-            arg_info: std::rc::Rc::default(),
+            arg_info: crate::few::Few::default(),
             has_type_hints: false,
             return_type: None,
             strict_types: false,

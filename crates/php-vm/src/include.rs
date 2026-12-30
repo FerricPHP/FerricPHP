@@ -3133,8 +3133,9 @@ pub(crate) fn compile_standalone_core(
             let string_ret;
             let ret = match uf.return_type.as_ref() {
                 None if !is_hook && m_name.eq_ignore_ascii_case(b"__tostring") => {
-                    string_ret =
-                        Rc::new(crate::types::TypeDecl::simple(crate::types::mask::STRING));
+                    string_ret = crate::few::One::new(crate::types::TypeDecl::simple(
+                        crate::types::mask::STRING,
+                    ));
                     Some(&string_ret)
                 }
                 r => r,
@@ -3673,7 +3674,7 @@ impl Vm {
                         let string_ret;
                         let ret = match old.func.return_type.as_ref() {
                             None if md.name.name.eq_ignore_ascii_case(b"__tostring") => {
-                                string_ret = Rc::new(crate::types::TypeDecl::simple(
+                                string_ret = crate::few::One::new(crate::types::TypeDecl::simple(
                                     crate::types::mask::STRING,
                                 ));
                                 Some(&string_ret)

@@ -45,6 +45,7 @@
 
 use super::codec::{CountedStrings, DResult, DecodeError, Reader, StringTable};
 use super::graph;
+use crate::few::Few;
 use crate::func::UserFunction;
 use crate::opcode::{Code, DeclTable, ParamInfo};
 use crate::zend_execute::OpArray;
@@ -209,7 +210,7 @@ pub(super) struct Shared {
     /// The functions and classes its code declares.
     pub(super) decls: Option<Rc<DeclTable>>,
     /// Its function's parameters.
-    pub(super) arg_info: Rc<[ParamInfo]>,
+    pub(super) arg_info: Few<ParamInfo>,
 }
 
 /// An op array not read yet.

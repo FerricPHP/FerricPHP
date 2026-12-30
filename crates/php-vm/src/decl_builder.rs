@@ -591,7 +591,7 @@ fn build_fn_host_inner(
             sensitive: attrs
                 .iter()
                 .any(|a| a.name.eq_ignore_ascii_case(b"SensitiveParameter")),
-            default_expr: default_expr.map(Box::new),
+            default_expr: default_expr.map(crate::few::One::new),
             doc_comment: p.doc_comment.as_deref().map(ZStr::from),
             attributes: attrs.into(),
         });
@@ -695,7 +695,7 @@ fn build_fn_host_inner(
         name: ZStr::from(host_name(record)).into_interned(),
         params: params.into(),
         required,
-        return_type: return_type.map(Rc::new),
+        return_type: return_type.map(crate::few::One::new),
         flags: fl,
         code: Code::new(OpArray {
             cv_names,
@@ -1543,7 +1543,7 @@ pub(crate) fn build_main_host(
 ) -> Rc<UserFunction> {
     Rc::new(UserFunction {
         name: ZStr::empty(),
-        params: Rc::default(),
+        params: crate::few::Few::default(),
         required: 0,
         return_type: None,
         flags: 0,
@@ -1599,7 +1599,7 @@ mod tests {
     fn dummy_host(name: &str) -> Rc<UserFunction> {
         Rc::new(UserFunction {
             name: ZStr::from(name),
-            params: Rc::default(),
+            params: crate::few::Few::default(),
             required: 0,
             return_type: None,
             flags: 0,
@@ -1750,7 +1750,7 @@ mod tests {
         let ty = host.params[0].ty.as_ref().expect("typed");
         assert_eq!(ty.to_php_string(), "int");
         assert!(host.params[1].has_default);
-        assert_eq!(host.params[1].default_text.as_deref(), Some("'x'"));
+        assert_eq!(host.params[1].default_text(), Some("'x'"));
         assert!(host.params[2].variadic);
         assert!(host.flags & flags::VARIADIC != 0);
         assert_eq!(

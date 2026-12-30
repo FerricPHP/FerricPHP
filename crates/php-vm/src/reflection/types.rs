@@ -19,7 +19,7 @@ pub(crate) enum TypeElem {
     /// A class name.
     Class(ZStr),
     /// An intersection group.
-    Inter(Vec<ZStr>),
+    Inter(crate::few::Few<ZStr>),
 }
 
 /// A type in php-src form: a builtin type mask plus a list of class names /

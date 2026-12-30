@@ -75,7 +75,7 @@ pub(crate) fn type_of(_vm: &mut Vm, ty: &str) -> Option<TypeDecl> {
                 .collect::<Option<Vec<ZStr>>>()?;
             t.members
                 .push(TypeMember::Intersection(t.intersections.len()));
-            t.intersections.push(names);
+            t.intersections.push(names.into());
         } else if let Some(m) = builtin_type_mask(group) {
             if m == mask::ITERABLE {
                 t.members.push(TypeMember::Iterable);

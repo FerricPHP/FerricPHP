@@ -182,9 +182,9 @@ pub struct UserFunction {
     /// Name as declared (namespaced for functions; `{closure}` for closures).
     pub name: ZStr,
     /// Parameters, one list with the op array's `arg_info`.
-    pub params: Rc<[ParamInfo]>,
+    pub params: crate::few::Few<ParamInfo>,
     /// Return type, one with the op array's.
-    pub return_type: Option<Rc<TypeDecl>>,
+    pub return_type: Option<crate::few::One<TypeDecl>>,
     /// Doc comment.
     pub doc_comment: Option<ZStr>,
     /// Static variables (`static $x`), shared by all calls.
