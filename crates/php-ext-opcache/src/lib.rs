@@ -2216,7 +2216,9 @@ fn validate_timestamp_and_record(
 ) -> bool {
     let stored_ts = script.timestamp();
     if stored_ts == 0 {
-        return true; // preloaded script
+        // A preloaded script, or one another process has discarded since it
+        // was looked up.
+        return !script.corrupted();
     }
     if revalidate_freq > 0 && script.revalidate() >= request_time {
         return true;
@@ -4074,6 +4076,36 @@ mod tests {
             script_key_path(&ZStr::from("/srv/www/x.php")),
             std::path::PathBuf::from("/srv/www/x.php")
         );
+    }
+
+    /// A script without a time is a preloaded one, always up to date, or a
+    /// discarded one: another process may discard it (its file was
+    /// rewritten) after this one looked it up and before it asks whether
+    /// the file changed.
+    #[test]
+    fn a_script_discarded_after_its_lookup_is_not_up_to_date() {
+        let config = php_opcache::shm::Config {
+            memory_consumption: 32 * 1024 * 1024,
+            interned_strings_buffer: 0,
+            max_accelerated_files: 200,
+            lockfile_path: "/tmp".into(),
+        };
+        let shm = Shm::startup(&config, 1).unwrap();
+        let path = std::path::Path::new(file!());
+        let store = |name: &[u8], time| match shm
+            .add_script(name, None, time, true, 4096, 5, 0, 0.05, 180, &mut |_| {})
+            .unwrap()
+        {
+            Added::Stored(script) => script,
+            Added::Existing(_) => panic!("stored before"),
+        };
+        let preloaded = store(b"/preloaded.php", 0);
+        assert!(validate_timestamp_and_record(preloaded, path, 6, 2));
+        let looked_up = store(b"/rewritten.php", 7);
+        assert!(!looked_up.corrupted());
+        shm.discard(looked_up, 0.05, 180, 6, &mut |_| {});
+        assert!(!validate_timestamp_and_record(looked_up, path, 6, 0));
+        assert!(!validate_timestamp_and_record(looked_up, path, 6, 2));
     }
 
     #[test]
