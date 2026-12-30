@@ -155,12 +155,6 @@ fn fopen(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     )
 }
 
-/// Whether `handle` is one of the CLI's `STDIN`/`STDOUT`/`STDERR`
-/// resources (handles 1–3, registered with `NO_CLOSE`).
-fn is_cli_std_handle(handle: i64) -> bool {
-    (1..=3).contains(&handle)
-}
-
 fn fclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     const NO_FCLOSE: &str = "cannot close the provided stream, as it must not be manually closed";
     let (r, cell) = res::stream_arg_res(vm, a, 0)?;
@@ -201,7 +195,7 @@ fn fclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         };
         s = again;
     }
-    if is_cli_std_handle(r.handle()) {
+    if cell.is_std() {
         // GH-8827: an explicit fclose(STDIN/STDOUT/STDERR) closes the
         // descriptor; only dropping the constant's resource keeps it.
         s.clear_flags(php_streams::stream::flags::NO_CLOSE);

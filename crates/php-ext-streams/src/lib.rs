@@ -94,7 +94,7 @@ fn register_std_streams(m: &mut ModuleBuilder<'_>) {
         if let Some(mut s) = s {
             s.add_flags(php_streams::stream::flags::NO_CLOSE);
             let handle = i64::try_from(i).unwrap_or(0) + 1;
-            m.constant(name, res::new_stream_with_handle(s, handle));
+            m.constant(name, res::new_std_stream(s, handle));
         }
     }
     Resource::set_next_handle(4);
