@@ -1241,7 +1241,8 @@ impl<'a> ModuleBuilder<'a> {
     }
 
     /// Registers a callback run when every module's request shutdown is done
-    /// (`post_deactivate_func`): no code of the request runs after it.
+    /// and the headers are sent (`post_deactivate_func`): no code of the
+    /// request runs after it, and its constants are gone.
     pub fn on_post_deactivate(&mut self, f: fn(&mut Vm)) -> &mut Self {
         self.vm.post_deactivate_hooks.push(f);
         self
