@@ -696,9 +696,35 @@ pub fn init_master_signals() -> io::Result<RawFd> {
 /// request, then exit.
 static SOFT_QUIT: AtomicI32 = AtomicI32::new(0);
 
+/// The socket this worker takes its connections from.
+static LISTENING: AtomicI32 = AtomicI32::new(-1);
+
 extern "C" fn child_soft_quit(_signo: libc::c_int) {
     SOFT_QUIT.store(1, Ordering::Relaxed);
     crate::cgi::sys::request_shutdown();
+    let saved = errno();
+    stop_listening(LISTENING.load(Ordering::Relaxed));
+    // SAFETY: restores errno (async-signal-safe).
+    unsafe { *libc::__errno_location() = saved };
+}
+
+/// Puts a socket nobody connects to in the place of the listening socket `fd`
+/// in this process ("closing fastcgi listening socket will force
+/// `fcgi_accept()` exit immediately"): waiting for a connection there fails,
+/// also when the worker has already looked whether it is to stop and starts to
+/// wait only now. Async-signal-safe.
+fn stop_listening(fd: RawFd) {
+    // (Without a new socket, the log takes the place: no connections there.)
+    // SAFETY: plain integers; the owner of `fd` still has a descriptor there.
+    unsafe {
+        let none = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        if fd >= 0 {
+            libc::dup3(none.max(libc::STDERR_FILENO), fd, libc::O_CLOEXEC);
+        }
+        if none >= 0 {
+            libc::close(none);
+        }
+    }
 }
 
 /// Whether the worker was asked to stop after its request.
@@ -708,8 +734,10 @@ pub fn soft_quit() -> bool {
 
 /// `fpm_signals_init_child()`: the master's handlers go (SIGTERM, SIGINT,
 /// SIGUSR1, SIGUSR2, SIGCHLD back to their defaults), SIGQUIT finishes
-/// the request first, SIGPIPE stays ignored.
-pub fn init_child_signals() {
+/// the request first, SIGPIPE stays ignored. `listening` is the socket of the
+/// worker's pool.
+pub fn init_child_signals(listening: RawFd) {
+    LISTENING.store(listening, Ordering::Relaxed);
     let w = SIGNAL_PIPE.swap(-1, Ordering::Relaxed);
     if w >= 0 {
         close(w);
@@ -922,6 +950,25 @@ mod tests {
     #[test]
     fn strerror_has_no_rust_suffix() {
         assert_eq!(strerror(libc::ENOENT), "No such file or directory");
+    }
+
+    /// A worker told to quit right before it waits for a connection does not
+    /// wait, and the other workers' socket is as it was.
+    #[test]
+    fn no_wait_for_a_connection_after_sigquit() {
+        use std::os::fd::AsRawFd;
+        let at = std::env::temp_dir().join(format!("fpm-quit-{}", std::process::id()));
+        let _ = std::fs::remove_file(&at);
+        let theirs = std::os::unix::net::UnixListener::bind(&at).unwrap();
+        let ours = theirs.try_clone().unwrap();
+        stop_listening(ours.as_raw_fd());
+        let accepted = crate::cgi::sys::accept(ours.as_raw_fd());
+        assert_eq!(accepted.unwrap_err().raw_os_error(), Some(libc::EINVAL));
+        let events = poll(&[(ours.as_raw_fd(), libc::POLLIN)], 10_000).unwrap();
+        assert_ne!(events[0] & libc::POLLHUP, 0);
+        let _client = std::os::unix::net::UnixStream::connect(&at).unwrap();
+        assert!(crate::cgi::sys::accept(theirs.as_raw_fd()).is_ok());
+        let _ = std::fs::remove_file(&at);
     }
 
     #[test]
