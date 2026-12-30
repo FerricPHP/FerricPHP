@@ -1,0 +1,27 @@
+one child
+6: D C A B 
+5: D A B C 
+two children
+6: D C B A 
+5: D A B C 
+the children first
+6: D B A C 
+5: D A B C 
+a child of a child
+6: D C A B 
+5: D A B C 
+an undeclared property
+6: D C B A 
+5: D A B C 
+an array
+6: D C A B 
+5: D A B C 
+a closure and what it uses
+6: D C A B 
+5: D A B C 
+an ArrayObject
+6: D C A B 
+5: D A B C 
+an SplObjectStorage
+6: D C A B 
+5: D A B C 

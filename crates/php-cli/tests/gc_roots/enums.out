@@ -1,0 +1,16 @@
+case: 0 1
+case in object: 0 0 1
+object freed with it: 0 1
+array freed with it: 0 1
+dumped array: 1 1 1 1 1
+cycle with a case: 0 1 1
+cases: 0 1
+from: 0 1
+case: 0 1
+case in object: 0 0 1
+object freed with it: 0 1
+array freed with it: 0 1
+dumped array: 1 1 1 1 1
+cycle with a case: 0 1 1
+cases: 0 1
+from: 0 1

@@ -148,8 +148,12 @@ impl Vm {
         }
         let o = object::new_object(cls.clone(), slots);
         let d = object::data(&o);
-        d.flags
-            .set(d.flags.get() | object::oflags::ENUM_CASE | object::oflags::DESTRUCTED);
+        d.flags.set(
+            d.flags.get()
+                | object::oflags::ENUM_CASE
+                | object::oflags::NOT_COLLECTABLE
+                | object::oflags::DESTRUCTED,
+        );
         let v = Value::Object(o);
         *c.value.borrow_mut() = Some(v.clone());
         self.written.note_const(c);

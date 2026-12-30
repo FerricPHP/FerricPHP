@@ -813,26 +813,28 @@ impl Graph {
     }
 
     /// The order in which `gc_collect_white` adds garbage to the root
-    /// buffer after the garbage roots (`roots`, in slot order): walking
-    /// from each root in turn, a node is added when visited, its first
-    /// unvisited garbage child is visited next and the others are stacked
-    /// (popped last first); references take no slot. Garbage no object root
-    /// reaches (held by a root array or reference) follows, walked the same
-    /// way.
+    /// buffer after the garbage roots (`roots`, the objects among them):
+    /// walking from each root in turn (`starts`: those of all kinds, in the
+    /// buffer's order), a node is added when visited, its first unvisited
+    /// garbage child is visited next and the others are stacked (popped last
+    /// first); references take no slot. Garbage no root reaches follows,
+    /// walked the same way.
     ///
     /// Only the objects of it unless `all`: the arrays' places matter to
     /// the destructor phase alone.
-    pub fn white_order<R>(&mut self, roots: impl Fn() -> R, all: bool) -> Vec<u32>
-    where
-        R: Iterator<Item = u32>,
-    {
+    pub fn white_order(
+        &mut self,
+        roots: impl Iterator<Item = u32>,
+        starts: impl Iterator<Item = u32>,
+        all: bool,
+    ) -> Vec<u32> {
         let nodes = u32::try_from(self.nodes.len()).unwrap_or(LEAF);
-        for r in roots() {
+        for r in roots {
             self.nodes[r as usize].mark |= ROOT;
         }
         let mut added = Vec::new();
         let mut stack: Vec<u32> = Vec::new();
-        for start in roots().chain(0..nodes) {
+        for start in starts.chain(0..nodes) {
             let mark = &mut self.nodes[start as usize].mark;
             if *mark & (LIVE | SEEN) != 0 {
                 continue;

@@ -1,0 +1,70 @@
+plain, array_map: 2
+plain, array_map, no element: 1
+plain, array_map, two arrays: 2
+plain, array_filter: 2
+plain, array_reduce: 2
+plain, array_find: 2
+plain, array_any: 2
+plain, array_walk: 2
+plain, usort: 2
+plain, uasort: 2
+plain, uksort: 2
+plain, array_udiff: 2
+plain, call_user_func: 2
+plain, call_user_func_array: 2
+plain, called by its name: 2
+plain, autoloader: 2
+static, array_map: 2
+static, array_map, no element: 1
+static, array_map, two arrays: 2
+static, array_filter: 2
+static, array_reduce: 2
+static, array_find: 2
+static, array_any: 2
+static, array_walk: 2
+static, usort: 2
+static, uasort: 2
+static, uksort: 2
+static, array_udiff: 2
+static, call_user_func: 2
+static, call_user_func_array: 2
+static, called by its name: 2
+static, autoloader: 2
+bound, array_map: 3
+bound, array_map, no element: 1
+bound, array_map, two arrays: 3
+bound, array_filter: 3
+bound, array_reduce: 3
+bound, array_find: 3
+bound, array_any: 3
+bound, array_walk: 3
+bound, usort: 3
+bound, uasort: 3
+bound, uksort: 3
+bound, array_udiff: 3
+bound, call_user_func: 2
+bound, call_user_func_array: 2
+bound, called by its name: 3
+bound, autoloader: 3
+method, array_map: 2
+method, array_map, no element: 1
+method, array_map, two arrays: 2
+method, array_filter: 2
+method, array_reduce: 2
+method, array_find: 2
+method, array_any: 2
+method, array_walk: 2
+method, usort: 2
+method, uasort: 2
+method, uksort: 2
+method, array_udiff: 2
+method, call_user_func: 2
+method, call_user_func_array: 2
+method, called by its name: 2
+method, autoloader: 2
+strlen(...): 1
+one(...): 1
+one(...) as a callback: 1
+one(...), a copy: 2
+usort of a shared array: 2
+usort of a shared array, a builtin: 2

@@ -4870,7 +4870,7 @@ impl Vm {
             && refs_for_ref_params(unsafe { (*call.fast_oa).ref_args }, args)
         {
             // SAFETY: `call.fast_oa` lives for the call while `call` is borrowed.
-            return unsafe {
+            let r = unsafe {
                 crate::zend_execute::call_plain_fast(
                     self,
                     &*call.fast_oa,
@@ -4879,6 +4879,15 @@ impl Vm {
                     args,
                 )
             };
+            // SAFETY: `call` holds the object of `fast_this_word`.
+            unsafe {
+                crate::zend_execute::released_callee(
+                    call.closure.as_ref(),
+                    call.fast_this_word,
+                    call.fast_has_this,
+                );
+            }
+            return r;
         }
         let template = PendingCall {
             this: call.this.clone(),

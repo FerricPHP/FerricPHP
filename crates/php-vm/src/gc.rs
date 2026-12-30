@@ -204,7 +204,6 @@ fn set_rooted(d: &ObjectData, on: bool) {
 
 /// Whether `o` is in the current root buffer ([`oflags::GC_ROOTED`]):
 /// buffering it again would change nothing.
-#[cfg(test)]
 #[inline]
 pub(crate) fn is_rooted(o: &Obj) -> bool {
     o.downcast_ref::<ObjectData>()
@@ -461,6 +460,13 @@ impl RootBuffer {
         self.num_roots = self.num_roots.saturating_sub(1);
     }
 
+    /// [`RootBuffer::release`] of the slot of a live object, if it has one.
+    fn release_object(&mut self, o: &Obj, handle: u32) {
+        if let Some(i) = self.slot_of(handle, o.addr()) {
+            self.release(i);
+        }
+    }
+
     /// Releases slot `i` if it holds no live object: a garbage placeholder
     /// (or a root freed without notice), never a root buffered since.
     fn release_dead(&mut self, i: usize) {
@@ -611,7 +617,7 @@ impl RootBuffer {
 
     /// `gc_compact` over php-src's single buffer, whose order the
     /// collection follows: the positions of these roots and of the
-    /// references and arrays (`others`) are made dense, and the entries are
+    /// arrays (`others`) are made dense, and the entries are
     /// laid out in the order of their new ones: slots `0..num_roots`, no
     /// unused one. Returns the slot each entry was in before, `None` when
     /// every one stayed where it was; the slots past those given stayed too.
@@ -839,7 +845,7 @@ struct GcState {
     buf_size: usize,
     /// Object roots.
     roots: RootBuffer,
-    /// Possible roots buffered by providers (references) since their
+    /// Possible roots buffered by providers (arrays) since their
     /// buffers were last emptied: with the object slots handed out, they
     /// drive the threshold.
     ref_pending: usize,
@@ -1070,8 +1076,8 @@ pub fn add_root_provider(p: RootProvider) {
 /// Call it with the old value at the engine's release sites (assignment
 /// overwrite, `unset`, scope exit, element/property overwrite or removal)
 /// *before* dropping it; the `_nogc` sites of php-src (temporaries) do not
-/// call it. Objects are buffered here; references by a `php-runtime`
-/// [`RootProvider`], as are arrays: an array that stays held elsewhere is
+/// call it. Objects are buffered here, arrays by a `php-runtime`
+/// [`RootProvider`]: an array that stays held elsewhere is
 /// buffered unless its header mark says it is buffered already or
 /// immutable (`GC_MAY_LEAK`; [`php_runtime::ref_roots::array_released`]).
 /// The last handle of an array or a reference needs nothing here: its
@@ -1127,7 +1133,7 @@ pub(crate) fn possible_root_held_obj(o: &Obj) {
 #[allow(clippy::inline_always)] // a type test and a flag test
 fn root_unless_rooted(o: &Obj) {
     if let Some(d) = o.downcast_ref::<ObjectData>() {
-        if php_runtime::hint::unexpected(d.flags.get() & oflags::GC_ROOTED == 0) {
+        if php_runtime::hint::unexpected(d.flags.get() & oflags::NO_NEW_ROOT == 0) {
             // SAFETY: an `ObjectData`, as just found.
             unsafe { root_shared_obj(o) }
         }
@@ -1147,7 +1153,7 @@ fn root_unless_rooted(o: &Obj) {
 pub(crate) unsafe fn possible_root_vm_obj(o: &Obj) {
     // SAFETY: the caller's.
     unsafe {
-        if crate::object::data_unchecked(o).flags.get() & oflags::GC_ROOTED == 0 {
+        if crate::object::data_unchecked(o).flags.get() & oflags::NO_NEW_ROOT == 0 {
             root_shared_obj(o);
         }
     }
@@ -1227,11 +1233,30 @@ pub(crate) fn root_live_value(v: &Value) {
         Kind::Array(a) => root_live_array(a),
         Kind::Reference(r) => match r.try_borrow().as_deref().map(Value::kind) {
             Some(Kind::Object(o)) => root_live_obj(o),
-            // A reference to an array is the root in this model.
             Some(Kind::Array(_)) => php_runtime::ref_roots::check_possible_root(r),
             _ => {}
         },
         _ => {}
+    }
+}
+
+/// `zend_gc_remove_root_tmpvars` for one value: before a collection, what the
+/// live temporaries and loop variables hold leaves the buffer. (A reference
+/// itself never is in php-src's.)
+pub(crate) fn unroot_live_value(v: &Value) {
+    match v.kind() {
+        Kind::Object(o) => unroot_live_obj(o),
+        Kind::Array(a) => php_runtime::ref_roots::unroot_array(a),
+        _ => {}
+    }
+}
+
+/// [`unroot_live_value`] of an object.
+pub(crate) fn unroot_live_obj(o: &Obj) {
+    if let Some(d) = o.downcast_ref::<ObjectData>() {
+        if is_rooted(o) {
+            with_state(|s| s.roots.release_object(o, d.handle.get()));
+        }
     }
 }
 
@@ -1311,11 +1336,12 @@ fn root_shared_obj_slow(o: &Obj, d: &ObjectData) {
     with_state(|s| buffer_obj_data(s, o, d));
 }
 
-/// Whether `d` can become a root: not one yet, and registered.
+/// Whether `d` can become a root: not one yet, registered, and collectable
+/// (not `GC_NOT_COLLECTABLE`).
 #[inline(always)]
 #[allow(clippy::inline_always)] // a test in the two functions below
 fn takes_root(d: &ObjectData) -> bool {
-    d.flags.get() & (oflags::GC_ROOTED | oflags::UNREGISTERED) == 0
+    d.flags.get() & (oflags::GC_ROOTED | oflags::UNREGISTERED | oflags::NOT_COLLECTABLE) == 0
 }
 
 /// Slot `i` as [`RootBuffer::by_handle`] has it (`MAX_BUF_SIZE` keeps slot
@@ -1446,8 +1472,8 @@ fn buffer_obj_data(s: &mut GcState, o: &Obj, d: &ObjectData) -> Option<usize> {
     }
     // An unregistered object (a `Closure::call` temporary) is not in the
     // store, so no handle names it: never buffered, like C's fake closure
-    // with `GC_NULL`.
-    if d.unregistered() {
+    // with `GC_NULL`. An enum case is `GC_NOT_COLLECTABLE`.
+    if d.flags.get() & (oflags::UNREGISTERED | oflags::NOT_COLLECTABLE) != 0 {
         return None;
     }
     // php-src reads `GC_INFO` from the object itself; `GC_ROOTED` is it.
@@ -1873,7 +1899,7 @@ impl Compaction {
 }
 
 /// `gc_compact` after a collection: the positions are dense again, the
-/// objects' first (in buffer order), then the references' and arrays'.
+/// objects' first (in buffer order), then the arrays'.
 fn renumber_positions(s: &mut GcState) {
     let mut n: u32 = 0;
     let frozen = s.frozen.as_mut().map(|f| &mut f.objs);

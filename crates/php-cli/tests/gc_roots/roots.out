@@ -1,0 +1,65 @@
+-- bound
+element to its object 3
+element to a variable 4
+variable to an element 4
+variables 2
+elements 3
+properties 3
+typed property 2
+dynamic property 3
+static property 3
+array of arrays 2
+property to an array 3
+foreach 4
+argument 3
+use 3
+-- printed
+nothing 6
+print_r 6
+print_r of an object 6
+serialize 6
+var_dump 6
+json_encode 6
+count 6
+-- the order of destructors
+: 5 5 4
+~W second
+~W first
+1
+v: 5 5 4
+~W second
+~W first
+1
+s: 5 5 4
+~W second
+~W first
+1
+e: 5 5 4
+~W second
+~W first
+1
+o: 5 5 4
+~W second
+~W first
+1
+p: 5 5 4
+~W second
+~W first
+1
+a: 5 5 4
+~W second
+~W first
+1
+j: 5 5 4
+~W second
+~W first
+1
+r: 5 5 4
+~W second
+~W first
+1
+f: 5 5 4
+~W second
+~W first
+1
+~W first

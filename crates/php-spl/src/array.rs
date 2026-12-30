@@ -2005,6 +2005,15 @@ fn sort_method(
             // The iterators of `foreach` by reference stay with the table.
             drop(ht.replace_contents((**sorted).clone()));
         })?;
+        // `zend_array_sort`: a table of several elements is held while it is
+        // sorted, and released.
+        if let Target::Own(own) = &tgt {
+            own.array(|a| {
+                if let Some(z) = a.array.as_array().filter(|z| z.len() > 1) {
+                    php_runtime::ref_roots::array_released(z);
+                }
+            })?;
+        }
     }
     res?;
     Ok(Value::Bool(true))
@@ -2017,11 +2026,18 @@ fn user_sort<'h>(
     by_key: bool,
 ) -> RtResult<()> {
     let mut call = |h: &mut (dyn SplHost + 'h), a: &[Value]| h.call_callable(cb, a);
-    if by_key {
-        php_stdarr::sort::uksort::<dyn SplHost + 'h>(host, r, &mut call)
-    } else {
-        php_stdarr::sort::uasort::<dyn SplHost + 'h>(host, r, &mut call)
-    }
+    let func = if by_key { "uksort" } else { "uasort" };
+    // A copy, as in `php_usort`. (The array itself is no possible root here:
+    // php-src frees it, `zend_array_release(*ht_ptr)`.)
+    let mut copy = match r.borrow().kind() {
+        Kind::Array(a) if !a.is_empty() => (**a).clone(),
+        _ => return Ok(()),
+    };
+    let res = php_stdarr::sort::user_sort_table::<dyn SplHost + 'h>(
+        host, func, &mut copy, &mut call, by_key, false,
+    );
+    r.set(Value::Array(ZArray::from_table(copy)));
+    res
 }
 
 fn unserialize(

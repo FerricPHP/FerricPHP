@@ -311,9 +311,9 @@ pub(crate) unsafe fn drop_raw(p: *mut u8) {
                 drop_last(p);
             } else {
                 *rc -= 1;
-                // `gc_check_possible_root` of a reference that is not
-                // buffered yet (its `GC_INFO`, the word after the count),
-                // out of line so that every inline release stays the
+                // `gc_check_possible_root` of what a reference holds, if
+                // that is not buffered yet (its header's `GC_INFO`), out
+                // of line so that every inline release stays the
                 // decrement. Arrays and objects others hold are buffered by
                 // the engine's release sites (`php_vm::gc`), not by the
                 // release: php-src has two of them, `zval_ptr_dtor` and
@@ -323,7 +323,7 @@ pub(crate) unsafe fn drop_raw(p: *mut u8) {
                 if *p.add(TYPE_OFFSET) == ty::REFERENCE {
                     // SAFETY: the value word is a live `PhpRef`.
                     let r = &*p.cast::<PhpRef>();
-                    if crate::hint::unexpected(r.gc_mark() == 0 && r.holds_collectable()) {
+                    if crate::hint::unexpected(r.may_leak()) {
                         ref_released(p);
                     }
                 }
@@ -356,7 +356,7 @@ unsafe fn drop_counted(p: *mut u8) {
             *rc = c - 1;
             if crate::hint::unexpected(*p.add(TYPE_OFFSET) == ty::REFERENCE) {
                 let r = &*p.cast::<PhpRef>();
-                if crate::hint::unexpected(r.gc_mark() == 0 && r.holds_collectable()) {
+                if crate::hint::unexpected(r.may_leak()) {
                     ref_released(p);
                 }
             }
@@ -365,8 +365,8 @@ unsafe fn drop_counted(p: *mut u8) {
 }
 
 /// `gc_check_possible_root` of a reference one holder let go of, others
-/// still holding it: buffered as a possible root when it is not yet and
-/// holds an array or an object.
+/// still holding it: the array or object it holds is buffered as a possible
+/// root when it is not yet.
 ///
 /// # Safety
 ///
@@ -375,7 +375,7 @@ unsafe fn drop_counted(p: *mut u8) {
 unsafe fn ref_released(p: *mut u8) {
     // SAFETY: the caller's: the value word is the reference's handle.
     let r = unsafe { &*p.cast::<PhpRef>() };
-    if r.gc_mark() == 0 && r.holds_collectable() {
+    if r.may_leak() {
         crate::ref_roots::released(r);
     }
 }
@@ -1248,6 +1248,22 @@ impl Value {
         // The type byte is 0 to 10 (`TypeCode`), so the shift is in range;
         // a mask of one type folds to one compare.
         (1u16 << self.ty()) & mask != 0
+    }
+
+    /// `Z_COLLECTABLE_P` and `GC_MAY_LEAK`: whether the value is an array or
+    /// an object that is no possible root yet and can be one.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the test of `gc_check_possible_root`
+    pub(crate) fn may_leak(&self) -> bool {
+        // The type and its flags: an immutable array isn't collectable.
+        match u32::from(self.flags) << FLAGS_SHIFT | u32::from(self.ty()) {
+            // SAFETY: the word is the handle of the value's own type, and
+            // the flags say that it points to a block.
+            IS_ARRAY_EX => unsafe { self.handle::<crate::ZArray>().counted_may_leak() },
+            // SAFETY: as above.
+            IS_OBJECT_EX => unsafe { self.handle::<Obj>().may_leak() },
+            _ => false,
+        }
     }
 
     /// `Z_REFCOUNTED_P`.
@@ -2276,25 +2292,55 @@ struct ObjMeta {
     release: unsafe fn(&Obj),
     /// The payload's [`PhpObject::possible_root`].
     possible_root: unsafe fn(&Obj),
+    /// Where in the block the object says that it need not be asked for
+    /// that ([`ObjFamily::ROOTED`]), and the bits; no bits: it always is.
+    rooted_at: usize,
+    rooted: u32,
+}
+
+/// The header type a family of payload types shares
+/// ([`Obj::new_in_family`]).
+pub trait ObjFamily: 'static {
+    /// The offset in the payload of a 32-bit word (a `Cell<u32>` or
+    /// `u32`), and its bits of which one is set while the object is a
+    /// possible root already or can't be one: `GC_INFO`, which a release
+    /// reads before it calls anything ([`PhpObject::possible_root`]).
+    const ROOTED: (usize, u32);
 }
 
 /// The [`ObjMeta`] of the blocks holding a `T` that
 /// [`Obj::downcast_ref`] sees as an `F`.
 struct MetaOf<T, F>(std::marker::PhantomData<fn() -> (T, F)>);
 
+/// [`MetaOf::META`] of a type that is its own family and has no such word.
+struct MetaOfOne<T>(std::marker::PhantomData<fn() -> T>);
+
+impl<T: PhpObject> MetaOfOne<T> {
+    const META: ObjMeta = MetaOf::<T, T>::with_mark((0, 0));
+}
+
+impl<T: PhpObject, F: ObjFamily> MetaOf<T, F> {
+    const META: ObjMeta = MetaOf::<T, F>::with_mark(F::ROOTED);
+}
+
 impl<T: PhpObject, F: 'static> MetaOf<T, F> {
     // `TypeId::of` is `const` since Rust 1.91; the workspace builds with
     // the nightly `rust-toolchain.toml` pins (it needs `become`), so the
     // declared `rust-version` is not one it can be built with.
     #[allow(clippy::incompatible_msrv)]
-    const META: ObjMeta = ObjMeta {
-        vtable: vtable_of::<T>(),
-        type_id: TypeId::of::<F>(),
-        size: size_of::<ObjBox<T>>(),
-        align: align_of::<ObjBox<T>>(),
-        release: T::release,
-        possible_root: T::possible_root,
-    };
+    const fn with_mark((at, bits): (usize, u32)) -> ObjMeta {
+        assert!(bits == 0 || (at + 4 <= size_of::<F>() && at.is_multiple_of(4)));
+        ObjMeta {
+            vtable: vtable_of::<T>(),
+            type_id: TypeId::of::<F>(),
+            size: size_of::<ObjBox<T>>(),
+            align: align_of::<ObjBox<T>>(),
+            release: T::release,
+            possible_root: T::possible_root,
+            rooted_at: if bits == 0 { 0 } else { PAYLOAD_OFFSET + at },
+            rooted: bits,
+        }
+    }
 }
 
 /// The vtable of `T` as a [`PhpObject`], taken from a fat pointer with no
@@ -2317,6 +2363,8 @@ const EMPTY_META: ObjMeta = ObjMeta {
     align: align_of::<ObjHead>(),
     release: Obj::release_by_steps,
     possible_root: |_| {},
+    rooted_at: 0,
+    rooted: 0,
 };
 
 /// The offset of an object of type `T` inside its block: 16 for every type
@@ -2368,7 +2416,7 @@ impl Obj {
             p.write(ObjBox {
                 strong: Cell::new(1),
                 weak: Cell::new(1),
-                meta: &MetaOf::<T, T>::META,
+                meta: &MetaOfOne::<T>::META,
                 #[cfg(target_pointer_width = "32")]
                 pad: 0,
                 value,
@@ -2386,7 +2434,7 @@ impl Obj {
     ///
     /// `T` is `repr(C)` and starts with an `F`.
     #[must_use]
-    pub unsafe fn new_in_family<T: PhpObject, F: 'static>(value: T) -> Obj {
+    pub unsafe fn new_in_family<T: PhpObject, F: ObjFamily>(value: T) -> Obj {
         // SAFETY: the caller's; the closure writes the whole value.
         unsafe { Obj::new_in_family_with::<T, F>(|p| p.as_ptr().write(value)) }
     }
@@ -2399,7 +2447,7 @@ impl Obj {
     /// `T` is `repr(C)` and starts with an `F`, and `init` initialises the
     /// whole value (it must not unwind before it has).
     #[must_use]
-    pub unsafe fn new_in_family_with<T: PhpObject, F: 'static>(
+    pub unsafe fn new_in_family_with<T: PhpObject, F: ObjFamily>(
         init: impl FnOnce(NonNull<T>),
     ) -> Obj {
         assert!(
@@ -2721,6 +2769,22 @@ impl Obj {
     pub(crate) fn note_possible_root(&self) {
         // SAFETY: the block's `ObjMeta` is its payload type's.
         unsafe { (self.head().meta.possible_root)(self) }
+    }
+
+    /// `GC_MAY_LEAK`: `false` if the object says that it is a possible root
+    /// already, or never one ([`ObjFamily::ROOTED`]).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // four loads and a test, at releases
+    pub(crate) fn may_leak(&self) -> bool {
+        let meta = self.head().meta;
+        // SAFETY: the word is the count in the header for a type without
+        // bits, else a 32-bit word of the payload, which `F` starts
+        // (`with_mark` checked the offset); nothing runs while it is read.
+        let word = unsafe { self.0.as_ptr().cast::<u8>().add(meta.rooted_at) };
+        // SAFETY: as above; blocks are aligned to 8 bytes and more.
+        #[allow(clippy::cast_ptr_alignment)]
+        let word = unsafe { word.cast::<u32>().read() };
+        word & meta.rooted == 0
     }
 }
 
@@ -3763,6 +3827,71 @@ mod tests {
         let p = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(shared.data_mut())));
         assert!(p.is_err());
         assert!(shared.with_data(|_: &mut u8| ()).is_none());
+    }
+
+    /// `GC_MAY_LEAK` reads the object's own mark, also through a reference:
+    /// a marked object is not offered to its collector again; one of a type
+    /// without a mark always is, and an array until it is buffered.
+    #[test]
+    fn a_marked_object_is_no_new_root() {
+        #[repr(C)]
+        struct Marked {
+            other: u32,
+            flags: Cell<u32>,
+            offered: Cell<u32>,
+        }
+        impl ObjFamily for Marked {
+            const ROOTED: (usize, u32) = (std::mem::offset_of!(Marked, flags), 0b110);
+        }
+        impl PhpObject for Marked {
+            fn handle(&self) -> u32 {
+                1
+            }
+            fn class_name(&self) -> ZStr {
+                ZStr::from("Marked")
+            }
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+            unsafe fn possible_root(o: &Obj) {
+                let m = o.downcast_ref::<Marked>().expect("a Marked");
+                m.offered.set(m.offered.get() + 1);
+            }
+        }
+        let new = Marked {
+            other: u32::MAX,
+            flags: Cell::new(0b1001),
+            offered: Cell::new(0),
+        };
+        // SAFETY: the type is its own family.
+        let o = unsafe { Obj::new_in_family::<Marked, Marked>(new) };
+        let m = o.downcast_ref::<Marked>().expect("a Marked");
+        assert_eq!(m.other, u32::MAX);
+        let v = Value::Object(o.clone());
+        let r = PhpRef::new(v.clone());
+        let was = crate::ref_roots::set_recording(true);
+        for (flags, may_leak) in [(0b1001, true), (0b1011, false), (0b1101, false), (0, true)] {
+            m.flags.set(flags);
+            assert_eq!((v.may_leak(), r.may_leak()), (may_leak, may_leak));
+            let before = m.offered.get();
+            drop(r.clone());
+            drop(Value::Reference(r.clone()));
+            let offered = m.offered.get() - before;
+            assert_eq!(offered, if may_leak { 2 } else { 0 }, "{flags:b}");
+        }
+        crate::ref_roots::set_recording(was);
+
+        assert!(Value::Object(Obj::dummy("X")).may_leak());
+        let list = ZArray::from_values([Value::Int(1)]);
+        assert!(Value::Array(list.clone()).may_leak());
+        for v in [
+            Value::empty_array(),
+            Value::Int(1),
+            Value::from("s"),
+            Value::Reference(r),
+        ] {
+            assert!(!v.may_leak(), "{v:?}");
+        }
     }
 
     /// `ty_in` agrees with `kind()` for every type.

@@ -19,10 +19,8 @@
 //! the end of the block counts the borrows and a violation panics, as a
 //! `RefCell` would. Measured against C by `perf/bench/value-bench`.
 //!
-//! The word after the count is `GC_INFO`: the reference's slot in the
-//! possible-root buffer ([`crate::ref_roots`]), 0 while it is not buffered.
-//! Releasing a handle while others remain is `gc_check_possible_root`;
-//! freeing a buffered reference takes it out (`GC_REMOVE_FROM_BUFFER`).
+//! Releasing a handle while others remain is `gc_check_possible_root`: what
+//! the reference holds may be a root now ([`crate::ref_roots`]).
 
 use crate::value::Value;
 #[allow(unused_imports)]
@@ -39,7 +37,9 @@ use std::rc::Rc;
 #[repr(C)]
 pub(crate) struct RefBox {
     count: Cell<u32>,
-    /// `GC_INFO`: the root-buffer slot + 1 while buffered, else 0.
+    /// `GC_INFO` of the header every counted block starts with: a reference
+    /// is never a root, only what it holds is (`gc_check_possible_root`), so
+    /// it is 0 but for the collector's own use ([`PhpRef::set_gc_info`]).
     gc: Cell<u32>,
     value: UnsafeCell<Value>,
     /// `sources`: what the VM keeps about the typed properties bound to
@@ -58,9 +58,6 @@ pub type PropRefSource = Rc<dyn Any>;
 /// JIT reads directly.
 pub const CELL_OFFSET: usize = std::mem::offset_of!(RefBox, value);
 const _: () = assert!(CELL_OFFSET == 8);
-/// `GC_INFO` is where an array's block has it
-/// ([`block_is_buffered`](crate::ref_roots::block_is_buffered)).
-const _: () = assert!(std::mem::offset_of!(RefBox, gc) == crate::array::ZArray::GC_ROOT_OFFSET);
 
 #[cfg(debug_assertions)]
 const WRITING: u32 = u32::MAX;
@@ -300,24 +297,19 @@ impl PhpRef {
         drop(old);
     }
 
-    /// Whether the reference is in the possible-root buffer (`GC_INFO`).
-    #[inline(always)]
-    #[must_use]
-    pub fn is_buffered(&self) -> bool {
-        self.inner().gc.get() != 0
+    /// Sets `GC_INFO` of the reference, which is in no root buffer
+    /// ([`ZArray::set_gc_info`](crate::ZArray::set_gc_info)).
+    #[inline]
+    pub fn set_gc_info(&self, info: u32) {
+        self.inner().gc.set(info);
     }
 
-    /// `GC_INFO`: the root-buffer slot + 1, or 0.
-    /// The GC root-buffer mark word (0 when not buffered).
-    #[inline(always)]
+    /// `GC_INFO`: 0, or the reference's number in the graph of the running
+    /// collection ([`GC_NODE`](crate::ref_roots::GC_NODE)).
+    #[inline]
+    #[must_use]
     pub fn gc_mark(&self) -> u32 {
         self.inner().gc.get()
-    }
-
-    /// Sets `GC_INFO`.
-    #[inline(always)]
-    pub(crate) fn set_gc_mark(&self, mark: u32) {
-        self.inner().gc.set(mark);
     }
 
     /// The block's address as a pointer ([`Obj::as_raw`](crate::Obj::as_raw)).
@@ -327,76 +319,17 @@ impl PhpRef {
         self.0.cast()
     }
 
-    /// Sets `GC_INFO` of a reference that is in no root buffer
-    /// ([`ZArray::set_gc_info`](crate::ZArray::set_gc_info)).
-    #[inline]
-    pub fn set_gc_info(&self, info: u32) {
-        self.set_gc_mark(info);
-    }
-
-    /// The block, as the root buffer records it.
+    /// `GC_MAY_LEAK` of what the reference holds (`gc_check_possible_root`
+    /// looks through a reference): an object or an array that is neither
+    /// buffered as a possible root yet nor one that never is.
     #[inline(always)]
-    pub(crate) fn block(&self) -> *const RefBox {
-        self.0.as_ptr()
-    }
-
-    /// A new handle to the buffered reference at `p` (`GC_ADDREF`).
-    ///
-    /// # Safety
-    ///
-    /// `p` is the block of a live reference.
-    #[inline]
-    pub(crate) unsafe fn from_block(p: *const RefBox) -> PhpRef {
-        // SAFETY: the caller's; a live block is never null.
-        let r = PhpRef(unsafe { NonNull::new_unchecked(p.cast_mut()) });
-        let c = &r.inner().count;
-        c.set(c.get() + 1);
-        r
-    }
-
-    /// Sets `GC_INFO` of the reference at `p`.
-    ///
-    /// # Safety
-    ///
-    /// `p` is the block of a live reference.
-    #[inline]
-    pub(crate) unsafe fn set_block_mark(p: *const RefBox, mark: u32) {
-        // SAFETY: the caller's; only a `Cell` is written.
-        unsafe { (*p).gc.set(mark) }
-    }
-
-    /// Whether what the reference holds can close a cycle (`Z_COLLECTABLE_P`:
-    /// a counted array or an object, excluding the immutable empty array).
-    /// Reads the flags byte only.
-    #[inline(always)]
-    pub fn holds_collectable(&self) -> bool {
-        // SAFETY: the flags byte of a live value is read and nothing else;
-        // whoever borrows the value cannot change its type meanwhile, as
-        // nothing runs between this load and its use.
-        (unsafe { &*self.as_ptr() }).is_collectable()
-    }
-
-    /// Whether the reference block at `p` holds a collectable value
-    /// (`Z_COLLECTABLE_P(&ref->val)`): one byte load in the same cache line as
-    /// `count` and `gc`.
-    ///
-    /// # Safety
-    ///
-    /// `p` points to a live `RefBox` (its `count` word at offset 0).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // one byte load in `LeaveFast`
     #[must_use]
-    pub unsafe fn block_holds_collectable(p: *const u32) -> bool {
-        const _: () = assert!(CELL_OFFSET == 8);
-        const _: () = assert!(crate::value::TYPE_FLAGS_OFFSET == 9);
-        // SAFETY: the caller's; `value` sits at `CELL_OFFSET` and its `flags`
-        // byte at `CELL_OFFSET + TYPE_FLAGS_OFFSET`.
-        unsafe {
-            *p.cast::<u8>()
-                .add(CELL_OFFSET + crate::value::TYPE_FLAGS_OFFSET)
-                & crate::value::IS_TYPE_COLLECTABLE
-                != 0
-        }
+    pub fn may_leak(&self) -> bool {
+        // SAFETY: the tag of a live value and the header of what it holds
+        // are read and nothing else; whoever borrows the value cannot
+        // change it meanwhile, as nothing runs between these loads and
+        // their use.
+        unsafe { &*self.as_ptr() }.may_leak()
     }
 }
 
@@ -470,11 +403,11 @@ impl Clone for PhpRef {
 }
 
 impl PhpRef {
-    /// Buffers this shared reference as a possible GC root if it is not yet
-    /// buffered and holds a collectable value (`gc_check_possible_root`).
+    /// Buffers what this shared reference holds as a possible GC root if it
+    /// can be one and is not yet (`gc_check_possible_root`).
     #[inline]
     pub(crate) fn check_possible_root(&self) {
-        if self.inner().gc.get() == 0 && self.holds_collectable() {
+        if self.may_leak() {
             crate::ref_roots::released(self);
         }
     }
@@ -502,10 +435,10 @@ impl Drop for PhpRef {
         c.set(n);
         if n == 0 {
             free_ref(self.0);
-        } else if self.inner().gc.get() == 0 && self.holds_collectable() {
+        } else if self.may_leak() {
             // `gc_check_possible_root`: only a reference to an array or an
-            // object can close a cycle, which the tag beside the count says
-            // before the recording flag is read.
+            // object can close a cycle, which is seen here before the
+            // recording flag is read.
             crate::ref_roots::released(self);
         }
     }
@@ -526,7 +459,6 @@ pub(crate) unsafe fn into_inner(block: *mut u32) -> Option<Value> {
         if (*p).count.get() != 1 || (*(*p).sources.get()).is_some() {
             return None;
         }
-        leave_buffer(p);
         let v = (*p).value.get().read();
         alloc::dealloc(p.cast(), Layout::new::<RefBox>());
         Some(v)
@@ -539,41 +471,14 @@ pub(crate) unsafe fn into_inner(block: *mut u32) -> Option<Value> {
 #[cold]
 #[inline(never)]
 fn free_ref(p: NonNull<RefBox>) {
-    // SAFETY: the last handle is gone; a buffered reference leaves the
-    // buffer first, then the value is dropped, then the block. (Noting a
-    // root drops nothing and runs nothing: `EngineRelease` says why that is
-    // safe wherever a reference is dropped.)
+    // SAFETY: the last handle is gone; the value is dropped, then the
+    // block. (Noting a root drops nothing and runs nothing: `EngineRelease`
+    // says why that is safe wherever a reference is dropped.)
     unsafe {
-        // What others hold too is noted while it is still inside: a shared
-        // array takes the reference's place in the root buffer.
+        // What others hold too becomes a possible root.
         (*(*p.as_ptr()).value.get()).note_if_shared();
-        leave_buffer(p.as_ptr());
         std::ptr::drop_in_place(p.as_ptr());
         alloc::dealloc(p.as_ptr().cast(), Layout::new::<RefBox>());
-    }
-}
-
-/// `GC_REMOVE_FROM_BUFFER` of the reference at `p`, which is about to be
-/// freed.
-///
-/// # Safety
-///
-/// `p` is a live reference's block.
-#[inline]
-unsafe fn leave_buffer(p: *mut RefBox) {
-    // SAFETY: the caller's; nothing here drops a value.
-    unsafe {
-        let mark = (*p).gc.get();
-        if mark != 0 {
-            // php-src buffers the value of a reference, not the reference
-            // (`gc_check_possible_root` dereferences): an array buffered
-            // since takes the reference's place in the buffer.
-            let inner = match (*(*p).value.get()).as_array() {
-                Some(a) if a.gc_root_mark() != 0 => Some((a.block(), a.gc_root_mark())),
-                _ => None,
-            };
-            crate::ref_roots::ref_freed(p, mark, inner);
-        }
     }
 }
 
@@ -634,29 +539,17 @@ mod tests {
     }
 
     #[test]
-    fn holds_collectable_matches_z_collectable_p() {
+    fn only_a_counted_array_or_an_object_held_may_leak() {
         let scalar = PhpRef::new(Value::Int(42));
-        assert!(!scalar.holds_collectable());
-        // SAFETY: `scalar` is live.
-        assert!(!unsafe { PhpRef::block_holds_collectable(scalar.block().cast()) });
-
+        assert!(!scalar.may_leak());
         let s = PhpRef::new(Value::Str(ZStr::from("a heap string longer than inline")));
-        assert!(!s.holds_collectable());
-        // SAFETY: `s` is live.
-        assert!(!unsafe { PhpRef::block_holds_collectable(s.block().cast()) });
-
-        // Immutable empty array is NOT collectable (`Z_COLLECTABLE_P` is false).
-        let empty_arr = PhpRef::new(Value::Array(crate::ZArray::new()));
-        assert!(!empty_arr.holds_collectable());
-        // SAFETY: `empty_arr` is live.
-        assert!(!unsafe { PhpRef::block_holds_collectable(empty_arr.block().cast()) });
-
-        // Counted non-empty array IS collectable.
+        assert!(!s.may_leak());
+        // The immutable empty array is not `Z_COLLECTABLE_P`.
+        let empty = PhpRef::new(Value::Array(crate::ZArray::new()));
+        assert!(!empty.may_leak());
         let mut tbl = crate::HashTable::new();
         let _ = tbl.push(Value::Int(1));
-        let non_empty = PhpRef::new(Value::Array(crate::ZArray::from_table(tbl)));
-        assert!(non_empty.holds_collectable());
-        // SAFETY: `non_empty` is live.
-        assert!(unsafe { PhpRef::block_holds_collectable(non_empty.block().cast()) });
+        let counted = PhpRef::new(Value::Array(crate::ZArray::from_table(tbl)));
+        assert!(counted.may_leak());
     }
 }

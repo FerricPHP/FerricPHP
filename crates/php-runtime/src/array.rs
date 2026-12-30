@@ -10125,6 +10125,18 @@ impl ZArray {
         }
     }
 
+    /// Whether a counted array is no possible root yet (`GC_INFO`).
+    ///
+    /// # Safety
+    /// The array has a block ([`Self::is_uncounted`] says no).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a load and a test, at releases
+    pub(crate) unsafe fn counted_may_leak(&self) -> bool {
+        debug_assert!(!self.is_uncounted());
+        // SAFETY: the caller's; the block lives while a handle does.
+        unsafe { (*self.0.as_ptr()).gc.get() & !WATCHED == 0 }
+    }
+
     /// The block's address as a pointer ([`Obj::as_raw`](crate::Obj::as_raw)),
     /// for an array that is counted.
     #[inline]
@@ -11330,7 +11342,7 @@ unsafe fn release_slot_shared_other<H: ElementRelease>(slot: *mut u8) {
             H::release_shared_object(&*slot.cast::<crate::Obj>());
         } else if t == ty::REFERENCE {
             let r = &*slot.cast::<crate::PhpRef>();
-            if unexpected(r.gc_mark() == 0) {
+            if unexpected(r.may_leak()) {
                 H::release_shared_reference(r);
             }
         }
@@ -12118,16 +12130,19 @@ mod tests {
     }
 
     /// `zend_array_destroy` through `release_last_with`: only counted
-    /// arrays, objects and references reach `release`, in order; strings
-    /// are released in place; a shared handle is not released early.
+    /// arrays, objects and references to one of the two reach `release`, in
+    /// order; strings are released in place, and so are references to
+    /// anything else; a shared handle is not released early.
     #[test]
     fn release_last_with_hands_counted_containers_in_order() {
         let s = ZStr::from(String::from("a string that needs a block"));
         assert!(s.is_counted());
         let inner = ZArray::from_values([Value::Int(2)]);
-        let r = crate::PhpRef::new(Value::Int(3));
+        let r = crate::PhpRef::new(Value::Array(ZArray::from_values([Value::Int(3)])));
+        let plain = crate::PhpRef::new(Value::Int(3));
         let a = ZArray::from_values([
             Value::Int(1),
+            Value::Reference(plain.clone()),
             Value::Str(s.clone()),
             Value::Array(inner.clone()),
             Value::Array(ZArray::new()),
@@ -12141,7 +12156,7 @@ mod tests {
         assert_eq!(take_seen(), vec![ty::ARRAY, ty::REFERENCE]);
         assert_eq!(s.refcount(), 1);
         assert_eq!(inner.refcount(), 1);
-        assert_eq!(r.refcount(), 1);
+        assert_eq!((r.refcount(), plain.refcount()), (1, 1));
 
         // A hash with counted string keys, and one with a hole.
         let mut h = ZArray::new();
@@ -12206,7 +12221,7 @@ mod tests {
         }
         fn release_shared_reference(r: &crate::PhpRef) {
             SEEN.with(|s| s.borrow_mut().push(ty::REFERENCE));
-            if r.gc_mark() == 0 && r.holds_collectable() {
+            if r.may_leak() {
                 crate::ref_roots::released(r);
             }
         }
@@ -12344,8 +12359,8 @@ mod tests {
         }
     }
 
-    /// [`DeepRelease`] takes a reference and an array the collector buffered
-    /// out of its buffer, and goes on with what the reference holds; arrays
+    /// [`DeepRelease`] takes the array of a reference, which the collector
+    /// buffered, out of its buffer, and goes on with what it holds; arrays
     /// nested deeper than the stack could follow are released too.
     #[test]
     fn deep_release_of_buffered_roots_and_deep_nesting() {
@@ -12413,11 +12428,15 @@ mod tests {
         assert_eq!(shared.refcount(), 1);
         assert_eq!(s.refcount(), 2);
 
-        let a = ZArray::from_values([Value::Reference(shared.clone())]);
+        // `gc_check_possible_root` looks at what a reference holds: a string
+        // makes no root, an array may.
+        let list = ZArray::from_values([Value::Int(1)]);
+        let to_list = crate::PhpRef::new(Value::Array(list));
+        let a = ZArray::from_values([shared.clone(), to_list.clone()].map(Value::Reference));
         take_seen();
         a.release_last_with::<Recording>();
         assert_eq!(take_seen(), vec![ty::REFERENCE]);
-        assert_eq!(shared.refcount(), 1);
+        assert_eq!((shared.refcount(), to_list.refcount()), (1, 1));
     }
 
     /// An object element: a shared one loses a count, the last handle of

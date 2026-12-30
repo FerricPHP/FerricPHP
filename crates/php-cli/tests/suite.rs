@@ -131,6 +131,7 @@ mod php_cli_tests {
     mod gc_array_in_reference;
     mod gc_handle_order;
     mod gc_last_handles;
+    mod gc_roots;
     mod gc_run_memory;
     mod gc_unused_results;
     mod generator_return_destructor;
@@ -203,6 +204,8 @@ mod php_cli_tests {
     mod prop_redeclare_order;
     mod prop_refs;
     mod properties_bound;
+    mod property_order;
+    mod property_reads;
     mod property_table_sharing;
     mod quick_includes;
     mod quick_iterators;
