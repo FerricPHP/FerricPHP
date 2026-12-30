@@ -6,8 +6,8 @@
 //!
 //! The state lives in `ObjectData::lazy` ([`LazyInfo`]); `lazy_slots` marks
 //! the declared property slots that are still lazy (`IS_PROP_LAZY`). The VM's
-//! property handlers call [`object_for`] (through `Vm::lazy_object_for`)
-//! before every property operation.
+//! property handlers call [`object_for_property`] (through
+//! `Vm::lazy_object_for_prop`) before every property operation.
 
 use super::class::{this_class_obj, update_class_constants};
 use super::{rexc, this_refl, PropRef, Refl};
@@ -15,6 +15,7 @@ use crate::class::{cflags, Class};
 use crate::func::{flags, Args};
 use crate::lazy::LazyInfo;
 use crate::object::{self, oflags};
+use crate::props::{PropLookup, G_GET, G_ISSET, G_SET, G_UNSET};
 use crate::vm::{Throw, Vm, VmResult};
 use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZStr};
@@ -44,61 +45,159 @@ fn slot_is_lazy(o: &Obj, slot: usize) -> bool {
     })
 }
 
-/// The slot of a declared, non-virtual property `name` of `o`'s class.
-fn slot_of(o: &Obj, name: &ZStr) -> Option<usize> {
-    let c = object::class_of(o).clone();
-    let pi = c
-        .prop_map
-        .get(name)
-        .cloned()
-        .or_else(|| c.props.iter().find(|p| p.name == *name).cloned())?;
-    if pi.is_virtual() {
-        return None;
-    }
-    Some(pi.slot as usize)
+/// What is done to a property of a lazy object: the handlers of
+/// `zend_object_handlers.c` differ in when they initialize it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LazyOp {
+    /// `zend_std_read_property()`; `??` and the like with `true`.
+    Read(bool),
+    /// `zend_std_has_property()`.
+    Isset,
+    /// `zend_std_has_property(ZEND_PROPERTY_EXISTS)`: a class with an
+    /// `__isset()` has no such property, without a call.
+    Exists,
+    /// `zend_std_write_property()`.
+    Write,
+    /// `zend_std_get_property_ptr_ptr()`.
+    Ref,
+    /// `zend_std_unset_property()`.
+    Unset,
 }
 
-/// The object a property operation on `o` acts on (`Vm::lazy_object_for`).
-pub(crate) fn object_for(vm: &mut Vm, o: &Obj, name: Option<&ZStr>) -> VmResult<Obj> {
+impl LazyOp {
+    /// Whether a magic method of `o` takes the operation (none is asked
+    /// inside itself), and whether its class has one at all.
+    fn magic(self, vm: &Vm, o: &Obj, name: &ZStr) -> (bool, bool) {
+        let m = &object::class_of(o).magic;
+        match self {
+            LazyOp::Read(is) => (
+                vm.has_magic(o, name, G_GET) || is && vm.has_magic(o, name, G_ISSET),
+                is || m.get.is_some(),
+            ),
+            LazyOp::Isset => (vm.has_magic(o, name, G_ISSET), true),
+            LazyOp::Exists => (m.isset.is_some(), true),
+            LazyOp::Write => (vm.has_magic(o, name, G_SET), m.set.is_some()),
+            LazyOp::Ref => (vm.has_magic(o, name, G_GET), m.get.is_some()),
+            LazyOp::Unset => (vm.has_magic(o, name, G_UNSET), m.unset.is_some()),
+        }
+    }
+
+    /// Whether the operation is not an error for a property of `cls` that the
+    /// scope has no access to.
+    fn passes_wrong(self, cls: &Class) -> bool {
+        match self {
+            LazyOp::Isset | LazyOp::Exists => true,
+            LazyOp::Read(is) => is && cls.magic.get.is_none(),
+            LazyOp::Write | LazyOp::Ref | LazyOp::Unset => false,
+        }
+    }
+}
+
+/// The object `op` on the property `name` of `o` acts on: `o`, or what
+/// initializing it gives, or the real instance of an initialized proxy.
+/// `o` too where the handler has something to do first on it: a hook or a
+/// magic method runs on a proxy, not on its instance.
+pub(crate) fn object_for_property(vm: &mut Vm, o: &Obj, name: &ZStr, op: LazyOp) -> VmResult<Obj> {
+    let (done, instance) = {
+        let Some(extra) = object::data(o).extra() else {
+            return Ok(o.clone());
+        };
+        match extra.lazy.borrow().as_deref() {
+            Some(i) if !i.initializing && (!i.initialized || i.instance.is_some()) => {
+                (i.initialized, i.instance.clone())
+            }
+            _ => return Ok(o.clone()),
+        }
+    };
+    let cls = object::class_of(o).clone();
+    let scope = vm.scope();
+    match vm.lookup_prop(&cls, name, scope.as_ref()) {
+        // Hooks run on `o`, and what they do past themselves asks again
+        // (`Vm::lazy_backing`).
+        PropLookup::Found(pi) if pi.hooks.is_some() => return Ok(o.clone()),
+        PropLookup::Found(pi) if !done => {
+            let slot = pi.slot as usize;
+            let d = object::data(o);
+            if d.slots.borrow().get(slot).is_some_and(Value::is_def) {
+                return Ok(o.clone());
+            }
+            // The write to a readonly property, or one with a visibility of
+            // its own for writing, is refused first.
+            if pi.flags & (flags::READONLY | flags::SET_MASK) != 0 {
+                let verb = match op {
+                    LazyOp::Write => "modify",
+                    LazyOp::Unset => "unset",
+                    _ => "",
+                };
+                let magic = !slot_is_lazy(o, slot)
+                    && !d.slot_uninit(slot, pi.ty.is_some())
+                    && op.magic(vm, o, name).0;
+                if !verb.is_empty() && !magic {
+                    vm.check_write_access(o, &pi, false, verb)?;
+                }
+            }
+            if !slot_is_lazy(o, slot) {
+                // Not lazy and without a value: a typed one not initialized
+                // yet (`IS_PROP_UNINIT`) is so on this object, one that was
+                // unset may be there after the initialization.
+                let uninit = d.slot_uninit(slot, pi.ty.is_some());
+                let stays = match op {
+                    LazyOp::Read(_) => pi.ty.is_some(),
+                    LazyOp::Write | LazyOp::Unset => uninit,
+                    LazyOp::Isset | LazyOp::Exists | LazyOp::Ref => true,
+                };
+                if stays || !uninit && op.magic(vm, o, name).0 {
+                    return Ok(o.clone());
+                }
+            }
+        }
+        PropLookup::Found(_) => {}
+        // `ZEND_WRONG_PROPERTY_OFFSET`: the magic method or the error, or
+        // neither (`silent`): the initialization.
+        PropLookup::Inaccessible(_) => {
+            if !op.passes_wrong(&cls) || op.magic(vm, o, name).0 {
+                return Ok(o.clone());
+            }
+        }
+        PropLookup::NotFound => {
+            let there = object::data(o)
+                .dynamic
+                .borrow()
+                .as_ref()
+                .is_some_and(|t| t.get_str(name).is_some());
+            let (magic, silent) = op.magic(vm, o, name);
+            // (The notice of a static property is raised for `o` here, and
+            // for what it is initialized to by the handler.)
+            if there
+                || magic
+                || vm.undeclared_prop_check(&cls, name, silent, scope.as_deref())?
+                    && !op.passes_wrong(&cls)
+            {
+                return Ok(o.clone());
+            }
+        }
+    }
+    match instance {
+        Some(inst) => object_for_property(vm, &inst, name, op),
+        // (Nothing of the lazy state is held here: `init` has the
+        // initializer's last handle while it runs.)
+        None => init(vm, o),
+    }
+}
+
+/// The object an operation on all of `o` acts on (`Vm::lazy_object_for`).
+pub(crate) fn object_for(vm: &mut Vm, o: &Obj) -> VmResult<Obj> {
     let Some(i) = info(o) else {
         return Ok(o.clone());
     };
     if i.initialized {
         return match i.instance {
-            Some(inst) => object_for(vm, &inst, name),
+            Some(inst) => object_for(vm, &inst),
             None => Ok(o.clone()),
         };
     }
     if i.initializing {
         return Ok(o.clone());
-    }
-    if let Some(n) = name {
-        let c = object::class_of(o).clone();
-        if c.prop_map.get(n).is_some_and(|p| p.hooks.is_some()) {
-            return Ok(o.clone());
-        }
-        if let Some(slot) = slot_of(o, n) {
-            if !slot_is_lazy(o, slot) {
-                return Ok(o.clone());
-            }
-        } else {
-            let c = object::class_of(o).clone();
-            if !i.proxy && c.prop_map.get(n).is_some_and(|p| p.is_virtual()) {
-                return Ok(o.clone());
-            }
-            // Undeclared property handled by a magic method: the magic
-            // method runs first and initializes only if it observes state.
-            let m = &c.magic;
-            let guarded = vm
-                .prop_guards
-                .iter()
-                .any(|(h, gn, _)| *h == o.handle() && gn == n);
-            if !guarded
-                && (m.get.is_some() || m.set.is_some() || m.isset.is_some() || m.unset.is_some())
-            {
-                return Ok(o.clone());
-            }
-        }
     }
     // (`init` holds the initializer's last handle while it runs.)
     drop(i);
@@ -106,7 +205,7 @@ pub(crate) fn object_for(vm: &mut Vm, o: &Obj, name: Option<&ZStr>) -> VmResult<
 }
 
 /// The object whose slot `slot` a hook of `o` reads or writes past the hooks
-/// (`parent::$prop::get()`, `getRawValue()`): [`object_for`] of a property
+/// (`parent::$prop::get()`, `getRawValue()`): [`object_for_property`] of one
 /// without hooks.
 pub(crate) fn object_for_slot(vm: &mut Vm, o: &Obj, slot: usize) -> VmResult<Obj> {
     let Some(i) = info(o) else {
@@ -128,7 +227,7 @@ pub(crate) fn object_for_slot(vm: &mut Vm, o: &Obj, slot: usize) -> VmResult<Obj
 
 /// Forces initialization (if lazy) and returns the real instance.
 pub(crate) fn force_init(vm: &mut Vm, o: &Obj) -> VmResult<Obj> {
-    object_for(vm, o, None)
+    object_for(vm, o)
 }
 
 fn set_info(o: &Obj, i: Option<LazyInfo>) {
@@ -316,6 +415,11 @@ fn init_uninit(vm: &mut Vm, o: &Obj, i: &LazyInfo) -> VmResult<Obj> {
     };
     {
         let d = object::data(o);
+        for (k, lazy) in i.lazy_slots.iter().enumerate() {
+            if *lazy {
+                d.set_slot_kept_uninit(k, false);
+            }
+        }
         let mut slots = d.slots.borrow_mut();
         for (k, s) in slots.iter_mut().enumerate() {
             if i.lazy_slots.get(k).copied().unwrap_or(false) {
@@ -840,6 +944,7 @@ pub(crate) fn rp_set_raw_value_without_lazy_initialization(
     }
     r?;
     if was_lazy {
+        object::data(&o).set_slot_kept_uninit(slot, true);
         after_slot_unmarked(&o);
     }
     Ok(Value::Null)
@@ -858,6 +963,7 @@ pub(crate) fn rp_skip_lazy_initialization(vm: &mut Vm, a: &mut Args) -> VmResult
     if let Some(s) = object::data(&o).slots.borrow_mut().get_mut(slot) {
         *s = Value::from_opt(defaults.get(slot).cloned().and_then(Value::into_opt));
     }
+    object::data(&o).set_slot_kept_uninit(slot, false);
     unmark(&o, slot);
     after_slot_unmarked(&o);
     Ok(Value::Null)

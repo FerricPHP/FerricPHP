@@ -1,0 +1,2006 @@
+B, ghost, A::p: (init) "a"
+B, ghost, A::p=: (init) ["b","n"]
+B, ghost, isset A::p: (init) true
+B, ghost, unset A::p: (init) "b"
+B, ghost, &A::p: (init) "r"
+B, ghost, A::t: (init) 5
+B, ghost, A::nope: (init)[Undefined property: B::$nope] null
+B, ghost, p: (init) "b"
+B, ghost, p=: (init) 1
+B, ghost, isset p: (init) true
+B, ghost, unset p: (init) 0
+B, ghost, unset p, p: (init)[Undefined property: B::$p] null
+B, ghost, unset p, p=: (init) 3
+B, ghost, unset p, isset: (init) false
+B, ghost, unset p, unset: (init) 0
+B, ghost, unset p, &p: (init) 4
+B, ghost, unset p, p[]: (init) [4]
+B, ghost, p .=: (init) "bx"
+B, ghost, unset t, t: (init)[Undefined property: B::$t] null
+B, ghost, dyn: (init)[Undefined property: B::$dyn] null
+B, ghost, dyn=: (init)[Creation of dynamic property B::$dyn is deprecated] 1
+B, ghost, isset dyn: (init) false
+B, ghost, empty dyn: (init) true
+B, ghost, dyn ??: (init) "none"
+B, ghost, unset dyn: (init) 0
+B, ghost, &dyn: (init)[Creation of dynamic property B::$dyn is deprecated] 2
+B, ghost, dyn=&: (init)[Creation of dynamic property B::$dyn is deprecated] 6
+B, ghost, dyn[]: (init)[Creation of dynamic property B::$dyn is deprecated] [2]
+B, ghost, dyn++: (init)[Creation of dynamic property B::$dyn is deprecated][Undefined property: B::$dyn] null
+B, ghost, dyn= twice: (init)[Creation of dynamic property B::$dyn is deprecated] "gone"
+B, ghost, st: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Undefined property: B::$st] null
+B, ghost, st=: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 1
+B, ghost, isset st: (init) false
+B, ghost, unset st: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static] 0
+B, ghost, st=&: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 0
+B, ghost, &st: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 0
+B, ghost, st[]: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 0
+B, ghost, ps:  Error: Cannot access protected property B::$ps still lazy
+B, ghost, ps=:  Error: Cannot access protected property B::$ps still lazy
+B, ghost, isset ps: (init) false
+B, ghost, unset ps:  Error: Cannot access protected property B::$ps still lazy
+B, ghost, &ps:  Error: Cannot access protected property B::$ps still lazy
+B, ghost, h: (get hook on object)(init) 2
+B, ghost, h=: (set hook on object)(init) 9
+B, ghost, isset h: (get hook on object)(init) true
+B, ghost, unset h:  Error: Cannot unset hooked property B::$h still lazy
+B, ghost, h=&: (get hook on object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of B::$h is not allowed
+B, ghost, &h: (get hook on object)(init) Error: Indirect modification of B::$h is not allowed
+B, ghost, h[]: (get hook on object)(init) Error: Indirect modification of B::$h is not allowed
+B, ghost, b: (bget object)(init) 7
+B, ghost, b=: (bset object)(init) 9
+B, ghost, isset b: (bget object)(init) true
+B, ghost, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of B::$b is not allowed
+B, ghost, &b: (bget object)(init) Error: Indirect modification of B::$b is not allowed
+B, ghost, getValue p: (init) "b"
+B, ghost, getValue A::p: (init) "a"
+B, ghost, setValue A::p: (init) ["b","v"]
+B, ghost, unset, getValue p: (init)[Undefined property: B::$p] null
+B, ghost, unset, getRawValue p: (init)[Undefined property: B::$p] null
+B, ghost, unset, isInitialized p: (init) false
+B, ghost, unset, setValue p: (init) 5
+B, ghost, unset, setRawValue p: (init) 5
+B, ghost, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init)[Creation of dynamic property B::$dyn is deprecated] 5
+B, ghost, exists A::p: (init) true
+B, ghost, property_exists: (init) [true,false]
+B, ghost, clone, p: (init) "b"
+B, ghost, foreach: (init)(get hook on object)(bget object) ["p","t","u","h","b"]
+B, proxy, A::p: (init) "a"
+B, proxy, A::p=: (init) ["b","n"]
+B, proxy, isset A::p: (init) true
+B, proxy, unset A::p: (init) "b"
+B, proxy, &A::p: (init) "r"
+B, proxy, A::t: (init) 5
+B, proxy, A::nope: (init)[Undefined property: B::$nope] null
+B, proxy, p: (init) "b"
+B, proxy, p=: (init) 1
+B, proxy, isset p: (init) true
+B, proxy, unset p: (init) 0
+B, proxy, unset p, p: (init)[Undefined property: B::$p] null
+B, proxy, unset p, p=: (init) 3
+B, proxy, unset p, isset: (init) false
+B, proxy, unset p, unset: (init) 0
+B, proxy, unset p, &p: (init) 4
+B, proxy, unset p, p[]: (init) [4]
+B, proxy, p .=: (init) "bx"
+B, proxy, unset t, t: (init)[Undefined property: B::$t] null
+B, proxy, dyn: (init)[Undefined property: B::$dyn] null
+B, proxy, dyn=: (init)[Creation of dynamic property B::$dyn is deprecated] 1
+B, proxy, isset dyn: (init) false
+B, proxy, empty dyn: (init) true
+B, proxy, dyn ??: (init) "none"
+B, proxy, unset dyn: (init) 0
+B, proxy, &dyn: (init)[Creation of dynamic property B::$dyn is deprecated] 2
+B, proxy, dyn=&: (init)[Creation of dynamic property B::$dyn is deprecated] 6
+B, proxy, dyn[]: (init)[Creation of dynamic property B::$dyn is deprecated] [2]
+B, proxy, dyn++: (init)[Creation of dynamic property B::$dyn is deprecated][Undefined property: B::$dyn] null
+B, proxy, dyn= twice: (init)[Creation of dynamic property B::$dyn is deprecated] "gone"
+B, proxy, st: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Undefined property: B::$st] null
+B, proxy, st=: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 1
+B, proxy, isset st: (init) false
+B, proxy, unset st: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static] 0
+B, proxy, st=&: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 0
+B, proxy, &st: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 0
+B, proxy, st[]: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 0
+B, proxy, ps:  Error: Cannot access protected property B::$ps still lazy
+B, proxy, ps=:  Error: Cannot access protected property B::$ps still lazy
+B, proxy, isset ps: (init) false
+B, proxy, unset ps:  Error: Cannot access protected property B::$ps still lazy
+B, proxy, &ps:  Error: Cannot access protected property B::$ps still lazy
+B, proxy, h: (get hook on object)(init) 3
+B, proxy, h=: (set hook on object)(init) 9
+B, proxy, isset h: (get hook on object)(init) true
+B, proxy, unset h:  Error: Cannot unset hooked property B::$h still lazy
+B, proxy, h=&: (get hook on object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of B::$h is not allowed
+B, proxy, &h: (get hook on object)(init) Error: Indirect modification of B::$h is not allowed
+B, proxy, h[]: (get hook on object)(init) Error: Indirect modification of B::$h is not allowed
+B, proxy, b: (bget object)(init) 7
+B, proxy, b=: (bset object)(init) 9
+B, proxy, isset b: (bget object)(init) true
+B, proxy, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of B::$b is not allowed
+B, proxy, &b: (bget object)(init) Error: Indirect modification of B::$b is not allowed
+B, proxy, getValue p: (init) "b"
+B, proxy, getValue A::p: (init) "a"
+B, proxy, setValue A::p: (init) ["b","v"]
+B, proxy, unset, getValue p: (init)[Undefined property: B::$p] null
+B, proxy, unset, getRawValue p: (init)[Undefined property: B::$p] null
+B, proxy, unset, isInitialized p: (init) false
+B, proxy, unset, setValue p: (init) 5
+B, proxy, unset, setRawValue p: (init) 5
+B, proxy, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init)[Creation of dynamic property B::$dyn is deprecated] 5
+B, proxy, exists A::p: (init) true
+B, proxy, property_exists: (init) [true,false]
+B, proxy, clone, p: (init) "b"
+B, proxy, foreach: (init)(get hook on instance)(bget instance) ["p","t","u","h","b"]
+B, done proxy, A::p:  "a"
+B, done proxy, A::p=:  ["b","n"]
+B, done proxy, isset A::p:  true
+B, done proxy, unset A::p:  "b"
+B, done proxy, &A::p:  "r"
+B, done proxy, A::t:  5
+B, done proxy, A::nope: [Undefined property: B::$nope] null
+B, done proxy, p:  "b"
+B, done proxy, p=:  1
+B, done proxy, isset p:  true
+B, done proxy, unset p:  0
+B, done proxy, unset p, p: [Undefined property: B::$p] null
+B, done proxy, unset p, p=:  3
+B, done proxy, unset p, isset:  false
+B, done proxy, unset p, unset:  0
+B, done proxy, unset p, &p:  4
+B, done proxy, unset p, p[]:  [4]
+B, done proxy, p .=:  "bx"
+B, done proxy, unset t, t: [Undefined property: B::$t] null
+B, done proxy, dyn: [Undefined property: B::$dyn] null
+B, done proxy, dyn=: [Creation of dynamic property B::$dyn is deprecated] 1
+B, done proxy, isset dyn:  false
+B, done proxy, empty dyn:  true
+B, done proxy, dyn ??:  "none"
+B, done proxy, unset dyn:  0
+B, done proxy, &dyn: [Creation of dynamic property B::$dyn is deprecated] 2
+B, done proxy, dyn=&: [Creation of dynamic property B::$dyn is deprecated] 6
+B, done proxy, dyn[]: [Creation of dynamic property B::$dyn is deprecated] [2]
+B, done proxy, dyn++: [Creation of dynamic property B::$dyn is deprecated][Undefined property: B::$dyn] null
+B, done proxy, dyn= twice: [Creation of dynamic property B::$dyn is deprecated] "gone"
+B, done proxy, st: [Accessing static property B::$st as non static][Accessing static property B::$st as non static][Undefined property: B::$st] null
+B, done proxy, st=: [Accessing static property B::$st as non static][Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 1
+B, done proxy, isset st:  false
+B, done proxy, unset st: [Accessing static property B::$st as non static][Accessing static property B::$st as non static] 0
+B, done proxy, st=&: [Accessing static property B::$st as non static][Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 0
+B, done proxy, &st: [Accessing static property B::$st as non static][Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 0
+B, done proxy, st[]: [Accessing static property B::$st as non static][Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 0
+B, done proxy, ps:  Error: Cannot access protected property B::$ps
+B, done proxy, ps=:  Error: Cannot access protected property B::$ps
+B, done proxy, isset ps:  false
+B, done proxy, unset ps:  Error: Cannot access protected property B::$ps
+B, done proxy, &ps:  Error: Cannot access protected property B::$ps
+B, done proxy, h: (get hook on object) 3
+B, done proxy, h=: (set hook on object) 9
+B, done proxy, isset h: (get hook on object) true
+B, done proxy, unset h:  Error: Cannot unset hooked property B::$h
+B, done proxy, h=&: (get hook on object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of B::$h is not allowed
+B, done proxy, &h: (get hook on object) Error: Indirect modification of B::$h is not allowed
+B, done proxy, h[]: (get hook on object) Error: Indirect modification of B::$h is not allowed
+B, done proxy, b: (bget object) 7
+B, done proxy, b=: (bset object) 9
+B, done proxy, isset b: (bget object) true
+B, done proxy, b=&: (bget object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of B::$b is not allowed
+B, done proxy, &b: (bget object) Error: Indirect modification of B::$b is not allowed
+B, done proxy, getValue p:  "b"
+B, done proxy, getValue A::p:  "a"
+B, done proxy, setValue A::p:  ["b","v"]
+B, done proxy, unset, getValue p: [Undefined property: B::$p] null
+B, done proxy, unset, getRawValue p: [Undefined property: B::$p] null
+B, done proxy, unset, isInitialized p:  false
+B, done proxy, unset, setValue p:  5
+B, done proxy, unset, setRawValue p:  5
+B, done proxy, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated][Creation of dynamic property B::$dyn is deprecated] 5
+B, done proxy, exists A::p:  true
+B, done proxy, property_exists:  [true,false]
+B, done proxy, clone, p:  "b"
+B, done proxy, foreach: (get hook on instance)(bget instance) ["p","t","u","h","b"]
+B, throws, A::p: (init) Exception: no still lazy
+B, throws, A::p=: (init) Exception: no still lazy
+B, throws, isset A::p: (init) Exception: no still lazy
+B, throws, unset A::p: (init) Exception: no still lazy
+B, throws, &A::p: (init) Exception: no still lazy
+B, throws, A::t: (init) Exception: no still lazy
+B, throws, A::nope: (init) Exception: no still lazy
+B, throws, p: (init) Exception: no still lazy
+B, throws, p=: (init) Exception: no still lazy
+B, throws, isset p: (init) Exception: no still lazy
+B, throws, unset p: (init) Exception: no still lazy
+B, throws, unset p, p: (init) Exception: no still lazy
+B, throws, unset p, p=: (init) Exception: no still lazy
+B, throws, unset p, isset: (init) Exception: no still lazy
+B, throws, unset p, unset: (init) Exception: no still lazy
+B, throws, unset p, &p: (init) Exception: no still lazy
+B, throws, unset p, p[]: (init) Exception: no still lazy
+B, throws, p .=: (init) Exception: no still lazy
+B, throws, unset t, t: (init) Exception: no still lazy
+B, throws, dyn: (init) Exception: no still lazy
+B, throws, dyn=: (init) Exception: no still lazy
+B, throws, isset dyn: (init) Exception: no still lazy
+B, throws, empty dyn: (init) Exception: no still lazy
+B, throws, dyn ??: (init) Exception: no still lazy
+B, throws, unset dyn: (init) Exception: no still lazy
+B, throws, &dyn: (init) Exception: no still lazy
+B, throws, dyn=&: (init) Exception: no still lazy
+B, throws, dyn[]: (init) Exception: no still lazy
+B, throws, dyn++: (init) Exception: no still lazy
+B, throws, dyn= twice: (init) Exception: no still lazy
+B, throws, st: [Accessing static property B::$st as non static](init) Exception: no still lazy
+B, throws, st=: [Accessing static property B::$st as non static](init) Exception: no still lazy
+B, throws, isset st: (init) Exception: no still lazy
+B, throws, unset st: [Accessing static property B::$st as non static](init) Exception: no still lazy
+B, throws, st=&: [Accessing static property B::$st as non static](init) Exception: no still lazy
+B, throws, &st: [Accessing static property B::$st as non static](init) Exception: no still lazy
+B, throws, st[]: [Accessing static property B::$st as non static](init) Exception: no still lazy
+B, throws, ps:  Error: Cannot access protected property B::$ps still lazy
+B, throws, ps=:  Error: Cannot access protected property B::$ps still lazy
+B, throws, isset ps: (init) Exception: no still lazy
+B, throws, unset ps:  Error: Cannot access protected property B::$ps still lazy
+B, throws, &ps:  Error: Cannot access protected property B::$ps still lazy
+B, throws, h: (get hook on object)(init) Exception: no still lazy
+B, throws, h=: (set hook on object)(init) Exception: no still lazy
+B, throws, isset h: (get hook on object)(init) Exception: no still lazy
+B, throws, unset h:  Error: Cannot unset hooked property B::$h still lazy
+B, throws, h=&: (get hook on object)(init) Exception: no still lazy
+B, throws, &h: (get hook on object)(init) Exception: no still lazy
+B, throws, h[]: (get hook on object)(init) Exception: no still lazy
+B, throws, b: (bget object)(init) Exception: no still lazy
+B, throws, b=: (bset object)(init) Exception: no still lazy
+B, throws, isset b: (bget object)(init) Exception: no still lazy
+B, throws, b=&: (bget object)(init) Exception: no still lazy
+B, throws, &b: (bget object)(init) Exception: no still lazy
+B, throws, getValue p: (init) Exception: no still lazy
+B, throws, getValue A::p: (init) Exception: no still lazy
+B, throws, setValue A::p: (init) Exception: no still lazy
+B, throws, unset, getValue p: (init) Exception: no still lazy
+B, throws, unset, getRawValue p: (init) Exception: no still lazy
+B, throws, unset, isInitialized p: (init) Exception: no still lazy
+B, throws, unset, setValue p: (init) Exception: no still lazy
+B, throws, unset, setRawValue p: (init) Exception: no still lazy
+B, throws, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init) Exception: no still lazy
+B, throws, exists A::p: (init) Exception: no still lazy
+B, throws, property_exists: (init) Exception: no still lazy
+B, throws, clone, p: (init) Exception: no still lazy
+B, throws, foreach: (init) Exception: no still lazy
+B, part, A::p: (init) "a"
+B, part, A::p=: (init) ["set p","n"]
+B, part, isset A::p: (init) true
+B, part, unset A::p: (init) "set p"
+B, part, &A::p: (init) "r"
+B, part, A::t: (init) 5
+B, part, A::nope: (init)[Undefined property: B::$nope] null
+B, part, p:  "set p" still lazy
+B, part, p=:  1 still lazy
+B, part, isset p:  true still lazy
+B, part, unset p:  0 still lazy
+B, part, unset p, p: (init)[Undefined property: B::$p] null
+B, part, unset p, p=:  3 still lazy
+B, part, unset p, isset:  false still lazy
+B, part, unset p, unset:  0 still lazy
+B, part, unset p, &p:  4 still lazy
+B, part, unset p, p[]:  [4] still lazy
+B, part, p .=:  "set px" still lazy
+B, part, unset t, t: (init)[Undefined property: B::$t] null
+B, part, dyn: (init)[Undefined property: B::$dyn] null
+B, part, dyn=: (init)[Creation of dynamic property B::$dyn is deprecated] 1
+B, part, isset dyn: (init) false
+B, part, empty dyn: (init) true
+B, part, dyn ??: (init) "none"
+B, part, unset dyn: (init) 0
+B, part, &dyn: (init)[Creation of dynamic property B::$dyn is deprecated] 2
+B, part, dyn=&: (init)[Creation of dynamic property B::$dyn is deprecated] 6
+B, part, dyn[]: (init)[Creation of dynamic property B::$dyn is deprecated] [2]
+B, part, dyn++: (init)[Creation of dynamic property B::$dyn is deprecated][Undefined property: B::$dyn] null
+B, part, dyn= twice: (init)[Creation of dynamic property B::$dyn is deprecated] "gone"
+B, part, st: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Undefined property: B::$st] null
+B, part, st=: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 1
+B, part, isset st: (init) false
+B, part, unset st: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static] 0
+B, part, st=&: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 0
+B, part, &st: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 0
+B, part, st[]: [Accessing static property B::$st as non static](init)[Accessing static property B::$st as non static][Creation of dynamic property B::$st is deprecated] 0
+B, part, ps:  Error: Cannot access protected property B::$ps still lazy
+B, part, ps=:  Error: Cannot access protected property B::$ps still lazy
+B, part, isset ps: (init) false
+B, part, unset ps:  Error: Cannot access protected property B::$ps still lazy
+B, part, &ps:  Error: Cannot access protected property B::$ps still lazy
+B, part, h: (get hook on object) "set u" still lazy
+B, part, h=: (set hook on object) 9 still lazy
+B, part, isset h: (get hook on object) true still lazy
+B, part, unset h:  Error: Cannot unset hooked property B::$h still lazy
+B, part, h=&: (get hook on object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of B::$h is not allowed still lazy
+B, part, &h: (get hook on object) Error: Indirect modification of B::$h is not allowed still lazy
+B, part, h[]: (get hook on object) Error: Indirect modification of B::$h is not allowed still lazy
+B, part, b: (bget object)(init) 7
+B, part, b=: (bset object)(init) 9
+B, part, isset b: (bget object)(init) true
+B, part, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of B::$b is not allowed
+B, part, &b: (bget object)(init) Error: Indirect modification of B::$b is not allowed
+B, part, getValue p:  "set p" still lazy
+B, part, getValue A::p: (init) "a"
+B, part, setValue A::p: (init) ["set p","v"]
+B, part, unset, getValue p: (init)[Undefined property: B::$p] null
+B, part, unset, getRawValue p: (init)[Undefined property: B::$p] null
+B, part, unset, isInitialized p:  false still lazy
+B, part, unset, setValue p:  5 still lazy
+B, part, unset, setRawValue p:  5 still lazy
+B, part, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init)[Creation of dynamic property B::$dyn is deprecated] 5
+B, part, exists A::p: (init) true
+B, part, property_exists: (init) [true,false]
+B, part, clone, p: (init) "set p"
+B, part, foreach: (init)(get hook on object)(bget object) ["p","t","u","h","b"]
+G, ghost, A::p: (init) "a"
+G, ghost, A::p=: (init) ["b","n"]
+G, ghost, isset A::p: (init) true
+G, ghost, unset A::p: (init) "b"
+G, ghost, &A::p: (init) "r"
+G, ghost, A::t: (init) 5
+G, ghost, A::nope: (__get nope on object) "magic" still lazy
+G, ghost, p: (init) "b"
+G, ghost, p=: (init) 1
+G, ghost, isset p: (init) true
+G, ghost, unset p: (init) 0
+G, ghost, unset p, p: (init)(__get p on object) "magic"
+G, ghost, unset p, p=: (init) 3
+G, ghost, unset p, isset: (init) false
+G, ghost, unset p, unset: (init) 0
+G, ghost, unset p, &p: (init)(__get p on object)[Indirect modification of overloaded property G::$p has no effect] 4
+G, ghost, unset p, p[]: (init)(__get p on object)[Indirect modification of overloaded property G::$p has no effect] Error: [] operator not supported for strings
+G, ghost, p .=: (init) "bx"
+G, ghost, unset t, t: (init)(__get t on object) "magic"
+G, ghost, dyn: (__get dyn on object) "magic" still lazy
+G, ghost, dyn=: (init) 1
+G, ghost, isset dyn: (init) false
+G, ghost, empty dyn: (init) true
+G, ghost, dyn ??: (__get dyn on object) "magic" still lazy
+G, ghost, unset dyn: (init) 0
+G, ghost, &dyn: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect](__get dyn on object) "magic" still lazy
+G, ghost, dyn=&: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect] Error: Cannot assign by reference to overloaded object still lazy
+G, ghost, dyn[]: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect] Error: [] operator not supported for strings still lazy
+G, ghost, dyn++: (__get dyn on object)[Increment on non-numeric string is deprecated, use str_increment() instead](init) "magic"
+G, ghost, dyn= twice: (init)(__get dyn on object) "magic"
+G, ghost, st: (__get st on object) "magic" still lazy
+G, ghost, st=: [Accessing static property G::$st as non static](init)[Accessing static property G::$st as non static] 1
+G, ghost, isset st: (init) false
+G, ghost, unset st: [Accessing static property G::$st as non static](init)[Accessing static property G::$st as non static] 0
+G, ghost, st=&: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] Error: Cannot assign by reference to overloaded object still lazy
+G, ghost, &st: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] 0 still lazy
+G, ghost, st[]: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] Error: [] operator not supported for strings still lazy
+G, ghost, ps: (__get ps on object) "magic" still lazy
+G, ghost, ps=:  Error: Cannot access protected property G::$ps still lazy
+G, ghost, isset ps: (init) false
+G, ghost, unset ps:  Error: Cannot access protected property G::$ps still lazy
+G, ghost, &ps: (__get ps on object)[Indirect modification of overloaded property G::$ps has no effect] 0 still lazy
+G, ghost, h: (get hook on object)(init) 2
+G, ghost, h=: (set hook on object)(init) 9
+G, ghost, isset h: (get hook on object)(init) true
+G, ghost, unset h:  Error: Cannot unset hooked property G::$h still lazy
+G, ghost, h=&: (get hook on object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of G::$h is not allowed
+G, ghost, &h: (get hook on object)(init) Error: Indirect modification of G::$h is not allowed
+G, ghost, h[]: (get hook on object)(init) Error: Indirect modification of G::$h is not allowed
+G, ghost, b: (bget object)(init) 7
+G, ghost, b=: (bset object)(init) 9
+G, ghost, isset b: (bget object)(init) true
+G, ghost, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of G::$b is not allowed
+G, ghost, &b: (bget object)(init) Error: Indirect modification of G::$b is not allowed
+G, ghost, getValue p: (init) "b"
+G, ghost, getValue A::p: (init) "a"
+G, ghost, setValue A::p: (init) ["b","v"]
+G, ghost, unset, getValue p: (init)(__get p on object) "magic"
+G, ghost, unset, getRawValue p: (init)(__get p on object) "magic"
+G, ghost, unset, isInitialized p: (init) false
+G, ghost, unset, setValue p: (init) 5
+G, ghost, unset, setRawValue p: (init) 5
+G, ghost, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init) 5
+G, ghost, exists A::p: (init) true
+G, ghost, property_exists: (init) [true,false]
+G, ghost, clone, p: (init) "b"
+G, ghost, foreach: (init)(get hook on object)(bget object) ["p","t","u","h","b"]
+G, proxy, A::p: (init) "a"
+G, proxy, A::p=: (init) ["b","n"]
+G, proxy, isset A::p: (init) true
+G, proxy, unset A::p: (init) "b"
+G, proxy, &A::p: (init) "r"
+G, proxy, A::t: (init) 5
+G, proxy, A::nope: (__get nope on object) "magic" still lazy
+G, proxy, p: (init) "b"
+G, proxy, p=: (init) 1
+G, proxy, isset p: (init) true
+G, proxy, unset p: (init) 0
+G, proxy, unset p, p: (init)(__get p on instance) "magic"
+G, proxy, unset p, p=: (init) 3
+G, proxy, unset p, isset: (init) false
+G, proxy, unset p, unset: (init) 0
+G, proxy, unset p, &p: (init)(__get p on instance)[Indirect modification of overloaded property G::$p has no effect] 4
+G, proxy, unset p, p[]: (init)(__get p on instance)[Indirect modification of overloaded property G::$p has no effect] Error: [] operator not supported for strings
+G, proxy, p .=: (init) "bx"
+G, proxy, unset t, t: (init)(__get t on instance) "magic"
+G, proxy, dyn: (__get dyn on object) "magic" still lazy
+G, proxy, dyn=: (init) 1
+G, proxy, isset dyn: (init) false
+G, proxy, empty dyn: (init) true
+G, proxy, dyn ??: (__get dyn on object) "magic" still lazy
+G, proxy, unset dyn: (init) 0
+G, proxy, &dyn: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect](__get dyn on object) "magic" still lazy
+G, proxy, dyn=&: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect] Error: Cannot assign by reference to overloaded object still lazy
+G, proxy, dyn[]: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect] Error: [] operator not supported for strings still lazy
+G, proxy, dyn++: (__get dyn on object)[Increment on non-numeric string is deprecated, use str_increment() instead](init) "magic"
+G, proxy, dyn= twice: (init)(__get dyn on object) "magic"
+G, proxy, st: (__get st on object) "magic" still lazy
+G, proxy, st=: [Accessing static property G::$st as non static](init)[Accessing static property G::$st as non static] 1
+G, proxy, isset st: (init) false
+G, proxy, unset st: [Accessing static property G::$st as non static](init)[Accessing static property G::$st as non static] 0
+G, proxy, st=&: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] Error: Cannot assign by reference to overloaded object still lazy
+G, proxy, &st: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] 0 still lazy
+G, proxy, st[]: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] Error: [] operator not supported for strings still lazy
+G, proxy, ps: (__get ps on object) "magic" still lazy
+G, proxy, ps=:  Error: Cannot access protected property G::$ps still lazy
+G, proxy, isset ps: (init) false
+G, proxy, unset ps:  Error: Cannot access protected property G::$ps still lazy
+G, proxy, &ps: (__get ps on object)[Indirect modification of overloaded property G::$ps has no effect] 0 still lazy
+G, proxy, h: (get hook on object)(init) 3
+G, proxy, h=: (set hook on object)(init) 9
+G, proxy, isset h: (get hook on object)(init) true
+G, proxy, unset h:  Error: Cannot unset hooked property G::$h still lazy
+G, proxy, h=&: (get hook on object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of G::$h is not allowed
+G, proxy, &h: (get hook on object)(init) Error: Indirect modification of G::$h is not allowed
+G, proxy, h[]: (get hook on object)(init) Error: Indirect modification of G::$h is not allowed
+G, proxy, b: (bget object)(init) 7
+G, proxy, b=: (bset object)(init) 9
+G, proxy, isset b: (bget object)(init) true
+G, proxy, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of G::$b is not allowed
+G, proxy, &b: (bget object)(init) Error: Indirect modification of G::$b is not allowed
+G, proxy, getValue p: (init) "b"
+G, proxy, getValue A::p: (init) "a"
+G, proxy, setValue A::p: (init) ["b","v"]
+G, proxy, unset, getValue p: (init)(__get p on instance) "magic"
+G, proxy, unset, getRawValue p: (init)(__get p on instance) "magic"
+G, proxy, unset, isInitialized p: (init) false
+G, proxy, unset, setValue p: (init) 5
+G, proxy, unset, setRawValue p: (init) 5
+G, proxy, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init)(__get dyn on object) "magic"
+G, proxy, exists A::p: (init) true
+G, proxy, property_exists: (init) [true,false]
+G, proxy, clone, p: (init) "b"
+G, proxy, foreach: (init)(get hook on instance)(bget instance) ["p","t","u","h","b"]
+G, done proxy, A::p:  "a"
+G, done proxy, A::p=:  ["b","n"]
+G, done proxy, isset A::p:  true
+G, done proxy, unset A::p:  "b"
+G, done proxy, &A::p:  "r"
+G, done proxy, A::t:  5
+G, done proxy, A::nope: (__get nope on object) "magic"
+G, done proxy, p:  "b"
+G, done proxy, p=:  1
+G, done proxy, isset p:  true
+G, done proxy, unset p:  0
+G, done proxy, unset p, p: (__get p on instance) "magic"
+G, done proxy, unset p, p=:  3
+G, done proxy, unset p, isset:  false
+G, done proxy, unset p, unset:  0
+G, done proxy, unset p, &p: (__get p on instance)[Indirect modification of overloaded property G::$p has no effect] 4
+G, done proxy, unset p, p[]: (__get p on instance)[Indirect modification of overloaded property G::$p has no effect] Error: [] operator not supported for strings
+G, done proxy, p .=:  "bx"
+G, done proxy, unset t, t: (__get t on instance) "magic"
+G, done proxy, dyn: (__get dyn on object) "magic"
+G, done proxy, dyn=:  1
+G, done proxy, isset dyn:  false
+G, done proxy, empty dyn:  true
+G, done proxy, dyn ??: (__get dyn on object) "magic"
+G, done proxy, unset dyn:  0
+G, done proxy, &dyn: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect](__get dyn on object) "magic"
+G, done proxy, dyn=&: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect] Error: Cannot assign by reference to overloaded object
+G, done proxy, dyn[]: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect] Error: [] operator not supported for strings
+G, done proxy, dyn++: (__get dyn on object)[Increment on non-numeric string is deprecated, use str_increment() instead] "magic"
+G, done proxy, dyn= twice: (__get dyn on object) "magic"
+G, done proxy, st: (__get st on object) "magic"
+G, done proxy, st=: [Accessing static property G::$st as non static][Accessing static property G::$st as non static] 1
+G, done proxy, isset st:  false
+G, done proxy, unset st: [Accessing static property G::$st as non static][Accessing static property G::$st as non static] 0
+G, done proxy, st=&: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] Error: Cannot assign by reference to overloaded object
+G, done proxy, &st: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] 0
+G, done proxy, st[]: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] Error: [] operator not supported for strings
+G, done proxy, ps: (__get ps on object) "magic"
+G, done proxy, ps=:  Error: Cannot access protected property G::$ps
+G, done proxy, isset ps:  false
+G, done proxy, unset ps:  Error: Cannot access protected property G::$ps
+G, done proxy, &ps: (__get ps on object)[Indirect modification of overloaded property G::$ps has no effect] 0
+G, done proxy, h: (get hook on object) 3
+G, done proxy, h=: (set hook on object) 9
+G, done proxy, isset h: (get hook on object) true
+G, done proxy, unset h:  Error: Cannot unset hooked property G::$h
+G, done proxy, h=&: (get hook on object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of G::$h is not allowed
+G, done proxy, &h: (get hook on object) Error: Indirect modification of G::$h is not allowed
+G, done proxy, h[]: (get hook on object) Error: Indirect modification of G::$h is not allowed
+G, done proxy, b: (bget object) 7
+G, done proxy, b=: (bset object) 9
+G, done proxy, isset b: (bget object) true
+G, done proxy, b=&: (bget object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of G::$b is not allowed
+G, done proxy, &b: (bget object) Error: Indirect modification of G::$b is not allowed
+G, done proxy, getValue p:  "b"
+G, done proxy, getValue A::p:  "a"
+G, done proxy, setValue A::p:  ["b","v"]
+G, done proxy, unset, getValue p: (__get p on instance) "magic"
+G, done proxy, unset, getRawValue p: (__get p on instance) "magic"
+G, done proxy, unset, isInitialized p:  false
+G, done proxy, unset, setValue p:  5
+G, done proxy, unset, setRawValue p:  5
+G, done proxy, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](__get dyn on object) "magic"
+G, done proxy, exists A::p:  true
+G, done proxy, property_exists:  [true,false]
+G, done proxy, clone, p:  "b"
+G, done proxy, foreach: (get hook on instance)(bget instance) ["p","t","u","h","b"]
+G, throws, A::p: (init) Exception: no still lazy
+G, throws, A::p=: (init) Exception: no still lazy
+G, throws, isset A::p: (init) Exception: no still lazy
+G, throws, unset A::p: (init) Exception: no still lazy
+G, throws, &A::p: (init) Exception: no still lazy
+G, throws, A::t: (init) Exception: no still lazy
+G, throws, A::nope: (__get nope on object) "magic" still lazy
+G, throws, p: (init) Exception: no still lazy
+G, throws, p=: (init) Exception: no still lazy
+G, throws, isset p: (init) Exception: no still lazy
+G, throws, unset p: (init) Exception: no still lazy
+G, throws, unset p, p: (init) Exception: no still lazy
+G, throws, unset p, p=: (init) Exception: no still lazy
+G, throws, unset p, isset: (init) Exception: no still lazy
+G, throws, unset p, unset: (init) Exception: no still lazy
+G, throws, unset p, &p: (init) Exception: no still lazy
+G, throws, unset p, p[]: (init) Exception: no still lazy
+G, throws, p .=: (init) Exception: no still lazy
+G, throws, unset t, t: (init) Exception: no still lazy
+G, throws, dyn: (__get dyn on object) "magic" still lazy
+G, throws, dyn=: (init) Exception: no still lazy
+G, throws, isset dyn: (init) Exception: no still lazy
+G, throws, empty dyn: (init) Exception: no still lazy
+G, throws, dyn ??: (__get dyn on object) "magic" still lazy
+G, throws, unset dyn: (init) Exception: no still lazy
+G, throws, &dyn: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect](__get dyn on object) "magic" still lazy
+G, throws, dyn=&: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect] Error: Cannot assign by reference to overloaded object still lazy
+G, throws, dyn[]: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect] Error: [] operator not supported for strings still lazy
+G, throws, dyn++: (__get dyn on object)[Increment on non-numeric string is deprecated, use str_increment() instead](init) Exception: no still lazy
+G, throws, dyn= twice: (init) Exception: no still lazy
+G, throws, st: (__get st on object) "magic" still lazy
+G, throws, st=: [Accessing static property G::$st as non static](init) Exception: no still lazy
+G, throws, isset st: (init) Exception: no still lazy
+G, throws, unset st: [Accessing static property G::$st as non static](init) Exception: no still lazy
+G, throws, st=&: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] Error: Cannot assign by reference to overloaded object still lazy
+G, throws, &st: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] 0 still lazy
+G, throws, st[]: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] Error: [] operator not supported for strings still lazy
+G, throws, ps: (__get ps on object) "magic" still lazy
+G, throws, ps=:  Error: Cannot access protected property G::$ps still lazy
+G, throws, isset ps: (init) Exception: no still lazy
+G, throws, unset ps:  Error: Cannot access protected property G::$ps still lazy
+G, throws, &ps: (__get ps on object)[Indirect modification of overloaded property G::$ps has no effect] 0 still lazy
+G, throws, h: (get hook on object)(init) Exception: no still lazy
+G, throws, h=: (set hook on object)(init) Exception: no still lazy
+G, throws, isset h: (get hook on object)(init) Exception: no still lazy
+G, throws, unset h:  Error: Cannot unset hooked property G::$h still lazy
+G, throws, h=&: (get hook on object)(init) Exception: no still lazy
+G, throws, &h: (get hook on object)(init) Exception: no still lazy
+G, throws, h[]: (get hook on object)(init) Exception: no still lazy
+G, throws, b: (bget object)(init) Exception: no still lazy
+G, throws, b=: (bset object)(init) Exception: no still lazy
+G, throws, isset b: (bget object)(init) Exception: no still lazy
+G, throws, b=&: (bget object)(init) Exception: no still lazy
+G, throws, &b: (bget object)(init) Exception: no still lazy
+G, throws, getValue p: (init) Exception: no still lazy
+G, throws, getValue A::p: (init) Exception: no still lazy
+G, throws, setValue A::p: (init) Exception: no still lazy
+G, throws, unset, getValue p: (init) Exception: no still lazy
+G, throws, unset, getRawValue p: (init) Exception: no still lazy
+G, throws, unset, isInitialized p: (init) Exception: no still lazy
+G, throws, unset, setValue p: (init) Exception: no still lazy
+G, throws, unset, setRawValue p: (init) Exception: no still lazy
+G, throws, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init) Exception: no still lazy
+G, throws, exists A::p: (init) Exception: no still lazy
+G, throws, property_exists: (init) Exception: no still lazy
+G, throws, clone, p: (init) Exception: no still lazy
+G, throws, foreach: (init) Exception: no still lazy
+G, part, A::p: (init) "a"
+G, part, A::p=: (init) ["set p","n"]
+G, part, isset A::p: (init) true
+G, part, unset A::p: (init) "set p"
+G, part, &A::p: (init) "r"
+G, part, A::t: (init) 5
+G, part, A::nope: (__get nope on object) "magic" still lazy
+G, part, p:  "set p" still lazy
+G, part, p=:  1 still lazy
+G, part, isset p:  true still lazy
+G, part, unset p:  0 still lazy
+G, part, unset p, p: (init)[Undefined property: G::$p] null
+G, part, unset p, p=:  3 still lazy
+G, part, unset p, isset:  false still lazy
+G, part, unset p, unset:  0 still lazy
+G, part, p .=:  "set px" still lazy
+G, part, unset t, t: (init)[Undefined property: G::$t] null
+G, part, dyn: (__get dyn on object) "magic" still lazy
+G, part, dyn=: (init) 1
+G, part, isset dyn: (init) false
+G, part, empty dyn: (init) true
+G, part, dyn ??: (__get dyn on object) "magic" still lazy
+G, part, unset dyn: (init) 0
+G, part, &dyn: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect](__get dyn on object) "magic" still lazy
+G, part, dyn=&: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect] Error: Cannot assign by reference to overloaded object still lazy
+G, part, dyn[]: (__get dyn on object)[Indirect modification of overloaded property G::$dyn has no effect] Error: [] operator not supported for strings still lazy
+G, part, dyn++: (__get dyn on object)[Increment on non-numeric string is deprecated, use str_increment() instead](init) "magic"
+G, part, dyn= twice: (init)(__get dyn on object) "magic"
+G, part, st: (__get st on object) "magic" still lazy
+G, part, st=: [Accessing static property G::$st as non static](init)[Accessing static property G::$st as non static] 1
+G, part, isset st: (init) false
+G, part, unset st: [Accessing static property G::$st as non static](init)[Accessing static property G::$st as non static] 0
+G, part, st=&: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] Error: Cannot assign by reference to overloaded object still lazy
+G, part, &st: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] 0 still lazy
+G, part, st[]: (__get st on object)[Indirect modification of overloaded property G::$st has no effect] Error: [] operator not supported for strings still lazy
+G, part, ps: (__get ps on object) "magic" still lazy
+G, part, ps=:  Error: Cannot access protected property G::$ps still lazy
+G, part, isset ps: (init) false
+G, part, unset ps:  Error: Cannot access protected property G::$ps still lazy
+G, part, &ps: (__get ps on object)[Indirect modification of overloaded property G::$ps has no effect] 0 still lazy
+G, part, h: (get hook on object) "set u" still lazy
+G, part, h=: (set hook on object) 9 still lazy
+G, part, isset h: (get hook on object) true still lazy
+G, part, unset h:  Error: Cannot unset hooked property G::$h still lazy
+G, part, h=&: (get hook on object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of G::$h is not allowed still lazy
+G, part, &h: (get hook on object) Error: Indirect modification of G::$h is not allowed still lazy
+G, part, h[]: (get hook on object) Error: Indirect modification of G::$h is not allowed still lazy
+G, part, b: (bget object)(init) 7
+G, part, b=: (bset object)(init) 9
+G, part, isset b: (bget object)(init) true
+G, part, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of G::$b is not allowed
+G, part, &b: (bget object)(init) Error: Indirect modification of G::$b is not allowed
+G, part, getValue p:  "set p" still lazy
+G, part, getValue A::p: (init) "a"
+G, part, setValue A::p: (init) ["set p","v"]
+G, part, unset, getValue p: (init)[Undefined property: G::$p] null
+G, part, unset, getRawValue p: (init)[Undefined property: G::$p] null
+G, part, unset, isInitialized p:  false still lazy
+G, part, unset, setValue p:  5 still lazy
+G, part, unset, setRawValue p:  5 still lazy
+G, part, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init) 5
+G, part, exists A::p: (init) true
+G, part, property_exists: (init) [true,false]
+G, part, clone, p: (init) "set p"
+G, part, foreach: (init)(get hook on object)(bget object) ["p","t","u","h","b"]
+S, ghost, A::p: (init) "a"
+S, ghost, A::p=: (init) ["b","n"]
+S, ghost, isset A::p: (init) true
+S, ghost, unset A::p: (init) "b"
+S, ghost, &A::p: (init) "r"
+S, ghost, A::t: (init) 5
+S, ghost, A::nope: (init)[Undefined property: S::$nope] null
+S, ghost, p: (init) "b"
+S, ghost, p=: (init) 1
+S, ghost, isset p: (init) true
+S, ghost, unset p: (init) 0
+S, ghost, unset p, p: (init)[Undefined property: S::$p] null
+S, ghost, unset p, p=: (init)(__set p on object) 3
+S, ghost, unset p, isset: (init) false
+S, ghost, unset p, unset: (init) 0
+S, ghost, unset p, &p: (init) 4
+S, ghost, unset p, p[]: (init) [4]
+S, ghost, p .=: (init) "bx"
+S, ghost, unset t, t: (init)[Undefined property: S::$t] null
+S, ghost, dyn: (init)[Undefined property: S::$dyn] null
+S, ghost, dyn=: (__set dyn on object)(init) 1
+S, ghost, isset dyn: (init) false
+S, ghost, empty dyn: (init) true
+S, ghost, dyn ??: (init) "none"
+S, ghost, unset dyn: (init) 0
+S, ghost, &dyn: (init) 2
+S, ghost, dyn=&: (init) 6
+S, ghost, dyn[]: (init) [2]
+S, ghost, dyn++: (init)[Undefined property: S::$dyn] null
+S, ghost, dyn= twice: (__set dyn on object)(init) "gone"
+S, ghost, st: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static][Undefined property: S::$st] null
+S, ghost, st=: (__set st on object)(init) 1
+S, ghost, isset st: (init) false
+S, ghost, unset st: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static] 0
+S, ghost, st=&: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static] 0
+S, ghost, &st: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static] 0
+S, ghost, st[]: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static] 0
+S, ghost, ps:  Error: Cannot access protected property S::$ps still lazy
+S, ghost, ps=: (__set ps on object)(init) 1
+S, ghost, isset ps: (init) false
+S, ghost, unset ps:  Error: Cannot access protected property S::$ps still lazy
+S, ghost, &ps:  Error: Cannot access protected property S::$ps still lazy
+S, ghost, h: (get hook on object)(init) 2
+S, ghost, h=: (set hook on object)(init) 9
+S, ghost, isset h: (get hook on object)(init) true
+S, ghost, unset h:  Error: Cannot unset hooked property S::$h still lazy
+S, ghost, h=&: (get hook on object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of S::$h is not allowed
+S, ghost, &h: (get hook on object)(init) Error: Indirect modification of S::$h is not allowed
+S, ghost, h[]: (get hook on object)(init) Error: Indirect modification of S::$h is not allowed
+S, ghost, b: (bget object)(init) 7
+S, ghost, b=: (bset object)(init) 9
+S, ghost, isset b: (bget object)(init) true
+S, ghost, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of S::$b is not allowed
+S, ghost, &b: (bget object)(init) Error: Indirect modification of S::$b is not allowed
+S, ghost, getValue p: (init) "b"
+S, ghost, getValue A::p: (init) "a"
+S, ghost, setValue A::p: (init) ["b","v"]
+S, ghost, unset, getValue p: (init)[Undefined property: S::$p] null
+S, ghost, unset, getRawValue p: (init)[Undefined property: S::$p] null
+S, ghost, unset, isInitialized p: (init) false
+S, ghost, unset, setValue p: (init)(__set p on object) 5
+S, ghost, unset, setRawValue p: (init)(__set p on object) 5
+S, ghost, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](__set dyn on object)(init) 5
+S, ghost, exists A::p: (init) true
+S, ghost, property_exists: (init) [true,false]
+S, ghost, clone, p: (init) "b"
+S, ghost, foreach: (init)(get hook on object)(bget object) ["p","t","u","h","b"]
+S, proxy, A::p: (init) "a"
+S, proxy, A::p=: (init) ["b","n"]
+S, proxy, isset A::p: (init) true
+S, proxy, unset A::p: (init) "b"
+S, proxy, &A::p: (init) "r"
+S, proxy, A::t: (init) 5
+S, proxy, A::nope: (init)[Undefined property: S::$nope] null
+S, proxy, p: (init) "b"
+S, proxy, p=: (init) 1
+S, proxy, isset p: (init) true
+S, proxy, unset p: (init) 0
+S, proxy, unset p, p: (init)[Undefined property: S::$p] null
+S, proxy, unset p, p=: (init)(__set p on instance) 3
+S, proxy, unset p, isset: (init) false
+S, proxy, unset p, unset: (init) 0
+S, proxy, unset p, &p: (init) 4
+S, proxy, unset p, p[]: (init) [4]
+S, proxy, p .=: (init) "bx"
+S, proxy, unset t, t: (init)[Undefined property: S::$t] null
+S, proxy, dyn: (init)[Undefined property: S::$dyn] null
+S, proxy, dyn=: (__set dyn on object)(init) 1
+S, proxy, isset dyn: (init) false
+S, proxy, empty dyn: (init) true
+S, proxy, dyn ??: (init) "none"
+S, proxy, unset dyn: (init) 0
+S, proxy, &dyn: (init) 2
+S, proxy, dyn=&: (init) 6
+S, proxy, dyn[]: (init) [2]
+S, proxy, dyn++: (init)[Undefined property: S::$dyn] null
+S, proxy, dyn= twice: (__set dyn on object)(init)(__set dyn on object) "gone"
+S, proxy, st: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static][Undefined property: S::$st] null
+S, proxy, st=: (__set st on object)(init) 1
+S, proxy, isset st: (init) false
+S, proxy, unset st: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static] 0
+S, proxy, st=&: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static] 0
+S, proxy, &st: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static] 0
+S, proxy, st[]: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static] 0
+S, proxy, ps:  Error: Cannot access protected property S::$ps still lazy
+S, proxy, ps=: (__set ps on object)(init) 1
+S, proxy, isset ps: (init) false
+S, proxy, unset ps:  Error: Cannot access protected property S::$ps still lazy
+S, proxy, &ps:  Error: Cannot access protected property S::$ps still lazy
+S, proxy, h: (get hook on object)(init) 3
+S, proxy, h=: (set hook on object)(init) 9
+S, proxy, isset h: (get hook on object)(init) true
+S, proxy, unset h:  Error: Cannot unset hooked property S::$h still lazy
+S, proxy, h=&: (get hook on object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of S::$h is not allowed
+S, proxy, &h: (get hook on object)(init) Error: Indirect modification of S::$h is not allowed
+S, proxy, h[]: (get hook on object)(init) Error: Indirect modification of S::$h is not allowed
+S, proxy, b: (bget object)(init) 7
+S, proxy, b=: (bset object)(init) 9
+S, proxy, isset b: (bget object)(init) true
+S, proxy, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of S::$b is not allowed
+S, proxy, &b: (bget object)(init) Error: Indirect modification of S::$b is not allowed
+S, proxy, getValue p: (init) "b"
+S, proxy, getValue A::p: (init) "a"
+S, proxy, setValue A::p: (init) ["b","v"]
+S, proxy, unset, getValue p: (init)[Undefined property: S::$p] null
+S, proxy, unset, getRawValue p: (init)[Undefined property: S::$p] null
+S, proxy, unset, isInitialized p: (init) false
+S, proxy, unset, setValue p: (init)(__set p on instance) 5
+S, proxy, unset, setRawValue p: (init)(__set p on instance) 5
+S, proxy, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](__set dyn on object)(init) 5
+S, proxy, exists A::p: (init) true
+S, proxy, property_exists: (init) [true,false]
+S, proxy, clone, p: (init) "b"
+S, proxy, foreach: (init)(get hook on instance)(bget instance) ["p","t","u","h","b"]
+S, done proxy, A::p:  "a"
+S, done proxy, A::p=:  ["b","n"]
+S, done proxy, isset A::p:  true
+S, done proxy, unset A::p:  "b"
+S, done proxy, &A::p:  "r"
+S, done proxy, A::t:  5
+S, done proxy, A::nope: [Undefined property: S::$nope] null
+S, done proxy, p:  "b"
+S, done proxy, p=:  1
+S, done proxy, isset p:  true
+S, done proxy, unset p:  0
+S, done proxy, unset p, p: [Undefined property: S::$p] null
+S, done proxy, unset p, p=: (__set p on instance) 3
+S, done proxy, unset p, isset:  false
+S, done proxy, unset p, unset:  0
+S, done proxy, unset p, &p:  4
+S, done proxy, unset p, p[]:  [4]
+S, done proxy, p .=:  "bx"
+S, done proxy, unset t, t: [Undefined property: S::$t] null
+S, done proxy, dyn: [Undefined property: S::$dyn] null
+S, done proxy, dyn=: (__set dyn on object) 1
+S, done proxy, isset dyn:  false
+S, done proxy, empty dyn:  true
+S, done proxy, dyn ??:  "none"
+S, done proxy, unset dyn:  0
+S, done proxy, &dyn:  2
+S, done proxy, dyn=&:  6
+S, done proxy, dyn[]:  [2]
+S, done proxy, dyn++: [Undefined property: S::$dyn] null
+S, done proxy, dyn= twice: (__set dyn on object)(__set dyn on object) "gone"
+S, done proxy, st: [Accessing static property S::$st as non static][Accessing static property S::$st as non static][Undefined property: S::$st] null
+S, done proxy, st=: (__set st on object) 1
+S, done proxy, isset st:  false
+S, done proxy, unset st: [Accessing static property S::$st as non static][Accessing static property S::$st as non static] 0
+S, done proxy, st=&: [Accessing static property S::$st as non static][Accessing static property S::$st as non static] 0
+S, done proxy, &st: [Accessing static property S::$st as non static][Accessing static property S::$st as non static] 0
+S, done proxy, st[]: [Accessing static property S::$st as non static][Accessing static property S::$st as non static] 0
+S, done proxy, ps:  Error: Cannot access protected property S::$ps
+S, done proxy, ps=: (__set ps on object) 1
+S, done proxy, isset ps:  false
+S, done proxy, unset ps:  Error: Cannot access protected property S::$ps
+S, done proxy, &ps:  Error: Cannot access protected property S::$ps
+S, done proxy, h: (get hook on object) 3
+S, done proxy, h=: (set hook on object) 9
+S, done proxy, isset h: (get hook on object) true
+S, done proxy, unset h:  Error: Cannot unset hooked property S::$h
+S, done proxy, h=&: (get hook on object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of S::$h is not allowed
+S, done proxy, &h: (get hook on object) Error: Indirect modification of S::$h is not allowed
+S, done proxy, h[]: (get hook on object) Error: Indirect modification of S::$h is not allowed
+S, done proxy, b: (bget object) 7
+S, done proxy, b=: (bset object) 9
+S, done proxy, isset b: (bget object) true
+S, done proxy, b=&: (bget object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of S::$b is not allowed
+S, done proxy, &b: (bget object) Error: Indirect modification of S::$b is not allowed
+S, done proxy, getValue p:  "b"
+S, done proxy, getValue A::p:  "a"
+S, done proxy, setValue A::p:  ["b","v"]
+S, done proxy, unset, getValue p: [Undefined property: S::$p] null
+S, done proxy, unset, getRawValue p: [Undefined property: S::$p] null
+S, done proxy, unset, isInitialized p:  false
+S, done proxy, unset, setValue p: (__set p on instance) 5
+S, done proxy, unset, setRawValue p: (__set p on instance) 5
+S, done proxy, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](__set dyn on object) 5
+S, done proxy, exists A::p:  true
+S, done proxy, property_exists:  [true,false]
+S, done proxy, clone, p:  "b"
+S, done proxy, foreach: (get hook on instance)(bget instance) ["p","t","u","h","b"]
+S, throws, A::p: (init) Exception: no still lazy
+S, throws, A::p=: (init) Exception: no still lazy
+S, throws, isset A::p: (init) Exception: no still lazy
+S, throws, unset A::p: (init) Exception: no still lazy
+S, throws, &A::p: (init) Exception: no still lazy
+S, throws, A::t: (init) Exception: no still lazy
+S, throws, A::nope: (init) Exception: no still lazy
+S, throws, p: (init) Exception: no still lazy
+S, throws, p=: (init) Exception: no still lazy
+S, throws, isset p: (init) Exception: no still lazy
+S, throws, unset p: (init) Exception: no still lazy
+S, throws, unset p, p: (init) Exception: no still lazy
+S, throws, unset p, p=: (init) Exception: no still lazy
+S, throws, unset p, isset: (init) Exception: no still lazy
+S, throws, unset p, unset: (init) Exception: no still lazy
+S, throws, unset p, &p: (init) Exception: no still lazy
+S, throws, unset p, p[]: (init) Exception: no still lazy
+S, throws, p .=: (init) Exception: no still lazy
+S, throws, unset t, t: (init) Exception: no still lazy
+S, throws, dyn: (init) Exception: no still lazy
+S, throws, dyn=: (__set dyn on object)(init) Exception: no still lazy
+S, throws, isset dyn: (init) Exception: no still lazy
+S, throws, empty dyn: (init) Exception: no still lazy
+S, throws, dyn ??: (init) Exception: no still lazy
+S, throws, unset dyn: (init) Exception: no still lazy
+S, throws, &dyn: (init) Exception: no still lazy
+S, throws, dyn=&: (init) Exception: no still lazy
+S, throws, dyn[]: (init) Exception: no still lazy
+S, throws, dyn++: (init) Exception: no still lazy
+S, throws, dyn= twice: (__set dyn on object)(init) Exception: no still lazy
+S, throws, st: [Accessing static property S::$st as non static](init) Exception: no still lazy
+S, throws, st=: (__set st on object)(init) Exception: no still lazy
+S, throws, isset st: (init) Exception: no still lazy
+S, throws, unset st: [Accessing static property S::$st as non static](init) Exception: no still lazy
+S, throws, st=&: [Accessing static property S::$st as non static](init) Exception: no still lazy
+S, throws, &st: [Accessing static property S::$st as non static](init) Exception: no still lazy
+S, throws, st[]: [Accessing static property S::$st as non static](init) Exception: no still lazy
+S, throws, ps:  Error: Cannot access protected property S::$ps still lazy
+S, throws, ps=: (__set ps on object)(init) Exception: no still lazy
+S, throws, isset ps: (init) Exception: no still lazy
+S, throws, unset ps:  Error: Cannot access protected property S::$ps still lazy
+S, throws, &ps:  Error: Cannot access protected property S::$ps still lazy
+S, throws, h: (get hook on object)(init) Exception: no still lazy
+S, throws, h=: (set hook on object)(init) Exception: no still lazy
+S, throws, isset h: (get hook on object)(init) Exception: no still lazy
+S, throws, unset h:  Error: Cannot unset hooked property S::$h still lazy
+S, throws, h=&: (get hook on object)(init) Exception: no still lazy
+S, throws, &h: (get hook on object)(init) Exception: no still lazy
+S, throws, h[]: (get hook on object)(init) Exception: no still lazy
+S, throws, b: (bget object)(init) Exception: no still lazy
+S, throws, b=: (bset object)(init) Exception: no still lazy
+S, throws, isset b: (bget object)(init) Exception: no still lazy
+S, throws, b=&: (bget object)(init) Exception: no still lazy
+S, throws, &b: (bget object)(init) Exception: no still lazy
+S, throws, getValue p: (init) Exception: no still lazy
+S, throws, getValue A::p: (init) Exception: no still lazy
+S, throws, setValue A::p: (init) Exception: no still lazy
+S, throws, unset, getValue p: (init) Exception: no still lazy
+S, throws, unset, getRawValue p: (init) Exception: no still lazy
+S, throws, unset, isInitialized p: (init) Exception: no still lazy
+S, throws, unset, setValue p: (init) Exception: no still lazy
+S, throws, unset, setRawValue p: (init) Exception: no still lazy
+S, throws, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](__set dyn on object)(init) Exception: no still lazy
+S, throws, exists A::p: (init) Exception: no still lazy
+S, throws, property_exists: (init) Exception: no still lazy
+S, throws, clone, p: (init) Exception: no still lazy
+S, throws, foreach: (init) Exception: no still lazy
+S, part, A::p: (init) "a"
+S, part, A::p=: (init) ["set p","n"]
+S, part, isset A::p: (init) true
+S, part, unset A::p: (init) "set p"
+S, part, &A::p: (init) "r"
+S, part, A::t: (init) 5
+S, part, A::nope: (init)[Undefined property: S::$nope] null
+S, part, p:  "set p" still lazy
+S, part, p=:  1 still lazy
+S, part, isset p:  true still lazy
+S, part, unset p:  0 still lazy
+S, part, unset p, p: (init)[Undefined property: S::$p] null
+S, part, unset p, p=:  3 still lazy
+S, part, unset p, isset:  false still lazy
+S, part, unset p, unset:  0 still lazy
+S, part, unset p, &p:  4 still lazy
+S, part, unset p, p[]:  [4] still lazy
+S, part, p .=:  "set px" still lazy
+S, part, unset t, t: (init)[Undefined property: S::$t] null
+S, part, dyn: (init)[Undefined property: S::$dyn] null
+S, part, dyn=: (__set dyn on object)(init) 1
+S, part, isset dyn: (init) false
+S, part, empty dyn: (init) true
+S, part, dyn ??: (init) "none"
+S, part, unset dyn: (init) 0
+S, part, &dyn: (init) 2
+S, part, dyn=&: (init) 6
+S, part, dyn[]: (init) [2]
+S, part, dyn++: (init)[Undefined property: S::$dyn] null
+S, part, dyn= twice: (__set dyn on object)(init) "gone"
+S, part, st: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static][Undefined property: S::$st] null
+S, part, st=: (__set st on object)(init) 1
+S, part, isset st: (init) false
+S, part, unset st: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static] 0
+S, part, st=&: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static] 0
+S, part, &st: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static] 0
+S, part, st[]: [Accessing static property S::$st as non static](init)[Accessing static property S::$st as non static] 0
+S, part, ps:  Error: Cannot access protected property S::$ps still lazy
+S, part, ps=: (__set ps on object)(init) 1
+S, part, isset ps: (init) false
+S, part, unset ps:  Error: Cannot access protected property S::$ps still lazy
+S, part, &ps:  Error: Cannot access protected property S::$ps still lazy
+S, part, h: (get hook on object) "set u" still lazy
+S, part, h=: (set hook on object) 9 still lazy
+S, part, isset h: (get hook on object) true still lazy
+S, part, unset h:  Error: Cannot unset hooked property S::$h still lazy
+S, part, h=&: (get hook on object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of S::$h is not allowed still lazy
+S, part, &h: (get hook on object) Error: Indirect modification of S::$h is not allowed still lazy
+S, part, h[]: (get hook on object) Error: Indirect modification of S::$h is not allowed still lazy
+S, part, b: (bget object)(init) 7
+S, part, b=: (bset object)(init) 9
+S, part, isset b: (bget object)(init) true
+S, part, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of S::$b is not allowed
+S, part, &b: (bget object)(init) Error: Indirect modification of S::$b is not allowed
+S, part, getValue p:  "set p" still lazy
+S, part, getValue A::p: (init) "a"
+S, part, setValue A::p: (init) ["set p","v"]
+S, part, unset, getValue p: (init)[Undefined property: S::$p] null
+S, part, unset, getRawValue p: (init)[Undefined property: S::$p] null
+S, part, unset, isInitialized p:  false still lazy
+S, part, unset, setValue p:  5 still lazy
+S, part, unset, setRawValue p:  5 still lazy
+S, part, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](__set dyn on object)(init) 5
+S, part, exists A::p: (init) true
+S, part, property_exists: (init) [true,false]
+S, part, clone, p: (init) "set p"
+S, part, foreach: (init)(get hook on object)(bget object) ["p","t","u","h","b"]
+I, ghost, A::p: (init) "a"
+I, ghost, A::p=: (init) ["b","n"]
+I, ghost, isset A::p: (init) true
+I, ghost, unset A::p: (init) "b"
+I, ghost, &A::p: (init) "r"
+I, ghost, A::t: (init) 5
+I, ghost, A::nope: (init)[Undefined property: I::$nope] null
+I, ghost, p: (init) "b"
+I, ghost, p=: (init) 1
+I, ghost, isset p: (init) true
+I, ghost, unset p: (init) 0
+I, ghost, unset p, p: (init)[Undefined property: I::$p] null
+I, ghost, unset p, p=: (init) 3
+I, ghost, unset p, isset: (init)(__isset p on object) true
+I, ghost, unset p, unset: (init) 0
+I, ghost, unset p, &p: (init) 4
+I, ghost, unset p, p[]: (init) [4]
+I, ghost, p .=: (init) "bx"
+I, ghost, unset t, t: (init)[Undefined property: I::$t] null
+I, ghost, dyn: (init)[Undefined property: I::$dyn] null
+I, ghost, dyn=: (init) 1
+I, ghost, isset dyn: (__isset dyn on object) true still lazy
+I, ghost, empty dyn: (__isset dyn on object) true still lazy
+I, ghost, dyn ??: (__isset dyn on object)(init) "none"
+I, ghost, unset dyn: (init) 0
+I, ghost, &dyn: (init) 2
+I, ghost, dyn=&: (init) 6
+I, ghost, dyn[]: (init) [2]
+I, ghost, dyn++: (init)[Undefined property: I::$dyn] null
+I, ghost, dyn= twice: (init)(__isset dyn on object) "gone"
+I, ghost, st: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static][Undefined property: I::$st] null
+I, ghost, st=: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 1
+I, ghost, isset st: (__isset st on object) true still lazy
+I, ghost, unset st: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 0
+I, ghost, st=&: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 0
+I, ghost, &st: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 0
+I, ghost, st[]: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 0
+I, ghost, ps:  Error: Cannot access protected property I::$ps still lazy
+I, ghost, ps=:  Error: Cannot access protected property I::$ps still lazy
+I, ghost, isset ps: (__isset ps on object) true still lazy
+I, ghost, unset ps:  Error: Cannot access protected property I::$ps still lazy
+I, ghost, &ps:  Error: Cannot access protected property I::$ps still lazy
+I, ghost, h: (get hook on object)(init) 2
+I, ghost, h=: (set hook on object)(init) 9
+I, ghost, isset h: (get hook on object)(init) true
+I, ghost, unset h:  Error: Cannot unset hooked property I::$h still lazy
+I, ghost, h=&: (get hook on object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of I::$h is not allowed
+I, ghost, &h: (get hook on object)(init) Error: Indirect modification of I::$h is not allowed
+I, ghost, h[]: (get hook on object)(init) Error: Indirect modification of I::$h is not allowed
+I, ghost, b: (bget object)(init) 7
+I, ghost, b=: (bset object)(init) 9
+I, ghost, isset b: (bget object)(init) true
+I, ghost, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of I::$b is not allowed
+I, ghost, &b: (bget object)(init) Error: Indirect modification of I::$b is not allowed
+I, ghost, getValue p: (init) "b"
+I, ghost, getValue A::p: (init) "a"
+I, ghost, setValue A::p: (init) ["b","v"]
+I, ghost, unset, getValue p: (init)[Undefined property: I::$p] null
+I, ghost, unset, getRawValue p: (init)[Undefined property: I::$p] null
+I, ghost, unset, isInitialized p: (init) false
+I, ghost, unset, setValue p: (init) 5
+I, ghost, unset, setRawValue p: (init) 5
+I, ghost, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init) 5
+I, ghost, exists A::p: (init) true
+I, ghost, property_exists:  [true,false] still lazy
+I, ghost, clone, p: (init) "b"
+I, ghost, foreach: (init)(get hook on object)(bget object) ["p","t","u","h","b"]
+I, proxy, A::p: (init) "a"
+I, proxy, A::p=: (init) ["b","n"]
+I, proxy, isset A::p: (init) true
+I, proxy, unset A::p: (init) "b"
+I, proxy, &A::p: (init) "r"
+I, proxy, A::t: (init) 5
+I, proxy, A::nope: (init)[Undefined property: I::$nope] null
+I, proxy, p: (init) "b"
+I, proxy, p=: (init) 1
+I, proxy, isset p: (init) true
+I, proxy, unset p: (init) 0
+I, proxy, unset p, p: (init)[Undefined property: I::$p] null
+I, proxy, unset p, p=: (init) 3
+I, proxy, unset p, isset: (init) false
+I, proxy, unset p, unset: (init) 0
+I, proxy, unset p, &p: (init) 4
+I, proxy, unset p, p[]: (init) [4]
+I, proxy, p .=: (init) "bx"
+I, proxy, unset t, t: (init)[Undefined property: I::$t] null
+I, proxy, dyn: (init)[Undefined property: I::$dyn] null
+I, proxy, dyn=: (init) 1
+I, proxy, isset dyn: (__isset dyn on object) true still lazy
+I, proxy, empty dyn: (__isset dyn on object) true still lazy
+I, proxy, dyn ??: (__isset dyn on object)(init) "none"
+I, proxy, unset dyn: (init) 0
+I, proxy, &dyn: (init) 2
+I, proxy, dyn=&: (init) 6
+I, proxy, dyn[]: (init) [2]
+I, proxy, dyn++: (init)[Undefined property: I::$dyn] null
+I, proxy, dyn= twice: (init)(__isset dyn on object) "gone"
+I, proxy, st: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static][Undefined property: I::$st] null
+I, proxy, st=: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 1
+I, proxy, isset st: (__isset st on object) true still lazy
+I, proxy, unset st: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 0
+I, proxy, st=&: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 0
+I, proxy, &st: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 0
+I, proxy, st[]: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 0
+I, proxy, ps:  Error: Cannot access protected property I::$ps still lazy
+I, proxy, ps=:  Error: Cannot access protected property I::$ps still lazy
+I, proxy, isset ps: (__isset ps on object) true still lazy
+I, proxy, unset ps:  Error: Cannot access protected property I::$ps still lazy
+I, proxy, &ps:  Error: Cannot access protected property I::$ps still lazy
+I, proxy, h: (get hook on object)(init) 3
+I, proxy, h=: (set hook on object)(init) 9
+I, proxy, isset h: (get hook on object)(init) true
+I, proxy, unset h:  Error: Cannot unset hooked property I::$h still lazy
+I, proxy, h=&: (get hook on object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of I::$h is not allowed
+I, proxy, &h: (get hook on object)(init) Error: Indirect modification of I::$h is not allowed
+I, proxy, h[]: (get hook on object)(init) Error: Indirect modification of I::$h is not allowed
+I, proxy, b: (bget object)(init) 7
+I, proxy, b=: (bset object)(init) 9
+I, proxy, isset b: (bget object)(init) true
+I, proxy, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of I::$b is not allowed
+I, proxy, &b: (bget object)(init) Error: Indirect modification of I::$b is not allowed
+I, proxy, getValue p: (init) "b"
+I, proxy, getValue A::p: (init) "a"
+I, proxy, setValue A::p: (init) ["b","v"]
+I, proxy, unset, getValue p: (init)[Undefined property: I::$p] null
+I, proxy, unset, getRawValue p: (init)[Undefined property: I::$p] null
+I, proxy, unset, isInitialized p: (init) false
+I, proxy, unset, setValue p: (init) 5
+I, proxy, unset, setRawValue p: (init) 5
+I, proxy, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init) 5
+I, proxy, exists A::p: (init) true
+I, proxy, property_exists:  [true,false] still lazy
+I, proxy, clone, p: (init) "b"
+I, proxy, foreach: (init)(get hook on instance)(bget instance) ["p","t","u","h","b"]
+I, done proxy, A::p:  "a"
+I, done proxy, A::p=:  ["b","n"]
+I, done proxy, isset A::p:  true
+I, done proxy, unset A::p:  "b"
+I, done proxy, &A::p:  "r"
+I, done proxy, A::t:  5
+I, done proxy, A::nope: [Undefined property: I::$nope] null
+I, done proxy, p:  "b"
+I, done proxy, p=:  1
+I, done proxy, isset p:  true
+I, done proxy, unset p:  0
+I, done proxy, unset p, p: [Undefined property: I::$p] null
+I, done proxy, unset p, p=:  3
+I, done proxy, unset p, isset:  false
+I, done proxy, unset p, unset:  0
+I, done proxy, unset p, &p:  4
+I, done proxy, unset p, p[]:  [4]
+I, done proxy, p .=:  "bx"
+I, done proxy, unset t, t: [Undefined property: I::$t] null
+I, done proxy, dyn: [Undefined property: I::$dyn] null
+I, done proxy, dyn=:  1
+I, done proxy, isset dyn: (__isset dyn on object) true
+I, done proxy, empty dyn: (__isset dyn on object) true
+I, done proxy, dyn ??: (__isset dyn on object) "none"
+I, done proxy, unset dyn:  0
+I, done proxy, &dyn:  2
+I, done proxy, dyn=&:  6
+I, done proxy, dyn[]:  [2]
+I, done proxy, dyn++: [Undefined property: I::$dyn] null
+I, done proxy, dyn= twice: (__isset dyn on object) "gone"
+I, done proxy, st: [Accessing static property I::$st as non static][Accessing static property I::$st as non static][Undefined property: I::$st] null
+I, done proxy, st=: [Accessing static property I::$st as non static][Accessing static property I::$st as non static] 1
+I, done proxy, isset st: (__isset st on object) true
+I, done proxy, unset st: [Accessing static property I::$st as non static][Accessing static property I::$st as non static] 0
+I, done proxy, st=&: [Accessing static property I::$st as non static][Accessing static property I::$st as non static] 0
+I, done proxy, &st: [Accessing static property I::$st as non static][Accessing static property I::$st as non static] 0
+I, done proxy, st[]: [Accessing static property I::$st as non static][Accessing static property I::$st as non static] 0
+I, done proxy, ps:  Error: Cannot access protected property I::$ps
+I, done proxy, ps=:  Error: Cannot access protected property I::$ps
+I, done proxy, isset ps: (__isset ps on object) true
+I, done proxy, unset ps:  Error: Cannot access protected property I::$ps
+I, done proxy, &ps:  Error: Cannot access protected property I::$ps
+I, done proxy, h: (get hook on object) 3
+I, done proxy, h=: (set hook on object) 9
+I, done proxy, isset h: (get hook on object) true
+I, done proxy, unset h:  Error: Cannot unset hooked property I::$h
+I, done proxy, h=&: (get hook on object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of I::$h is not allowed
+I, done proxy, &h: (get hook on object) Error: Indirect modification of I::$h is not allowed
+I, done proxy, h[]: (get hook on object) Error: Indirect modification of I::$h is not allowed
+I, done proxy, b: (bget object) 7
+I, done proxy, b=: (bset object) 9
+I, done proxy, isset b: (bget object) true
+I, done proxy, b=&: (bget object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of I::$b is not allowed
+I, done proxy, &b: (bget object) Error: Indirect modification of I::$b is not allowed
+I, done proxy, getValue p:  "b"
+I, done proxy, getValue A::p:  "a"
+I, done proxy, setValue A::p:  ["b","v"]
+I, done proxy, unset, getValue p: [Undefined property: I::$p] null
+I, done proxy, unset, getRawValue p: [Undefined property: I::$p] null
+I, done proxy, unset, isInitialized p:  false
+I, done proxy, unset, setValue p:  5
+I, done proxy, unset, setRawValue p:  5
+I, done proxy, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated] 5
+I, done proxy, exists A::p:  true
+I, done proxy, property_exists:  [true,false]
+I, done proxy, clone, p:  "b"
+I, done proxy, foreach: (get hook on instance)(bget instance) ["p","t","u","h","b"]
+I, throws, A::p: (init) Exception: no still lazy
+I, throws, A::p=: (init) Exception: no still lazy
+I, throws, isset A::p: (init) Exception: no still lazy
+I, throws, unset A::p: (init) Exception: no still lazy
+I, throws, &A::p: (init) Exception: no still lazy
+I, throws, A::t: (init) Exception: no still lazy
+I, throws, A::nope: (init) Exception: no still lazy
+I, throws, p: (init) Exception: no still lazy
+I, throws, p=: (init) Exception: no still lazy
+I, throws, isset p: (init) Exception: no still lazy
+I, throws, unset p: (init) Exception: no still lazy
+I, throws, unset p, p: (init) Exception: no still lazy
+I, throws, unset p, p=: (init) Exception: no still lazy
+I, throws, unset p, isset: (init) Exception: no still lazy
+I, throws, unset p, unset: (init) Exception: no still lazy
+I, throws, unset p, &p: (init) Exception: no still lazy
+I, throws, unset p, p[]: (init) Exception: no still lazy
+I, throws, p .=: (init) Exception: no still lazy
+I, throws, unset t, t: (init) Exception: no still lazy
+I, throws, dyn: (init) Exception: no still lazy
+I, throws, dyn=: (init) Exception: no still lazy
+I, throws, isset dyn: (__isset dyn on object) true still lazy
+I, throws, empty dyn: (__isset dyn on object) true still lazy
+I, throws, dyn ??: (__isset dyn on object)(init) Exception: no still lazy
+I, throws, unset dyn: (init) Exception: no still lazy
+I, throws, &dyn: (init) Exception: no still lazy
+I, throws, dyn=&: (init) Exception: no still lazy
+I, throws, dyn[]: (init) Exception: no still lazy
+I, throws, dyn++: (init) Exception: no still lazy
+I, throws, dyn= twice: (init) Exception: no still lazy
+I, throws, st: [Accessing static property I::$st as non static](init) Exception: no still lazy
+I, throws, st=: [Accessing static property I::$st as non static](init) Exception: no still lazy
+I, throws, isset st: (__isset st on object) true still lazy
+I, throws, unset st: [Accessing static property I::$st as non static](init) Exception: no still lazy
+I, throws, st=&: [Accessing static property I::$st as non static](init) Exception: no still lazy
+I, throws, &st: [Accessing static property I::$st as non static](init) Exception: no still lazy
+I, throws, st[]: [Accessing static property I::$st as non static](init) Exception: no still lazy
+I, throws, ps:  Error: Cannot access protected property I::$ps still lazy
+I, throws, ps=:  Error: Cannot access protected property I::$ps still lazy
+I, throws, isset ps: (__isset ps on object) true still lazy
+I, throws, unset ps:  Error: Cannot access protected property I::$ps still lazy
+I, throws, &ps:  Error: Cannot access protected property I::$ps still lazy
+I, throws, h: (get hook on object)(init) Exception: no still lazy
+I, throws, h=: (set hook on object)(init) Exception: no still lazy
+I, throws, isset h: (get hook on object)(init) Exception: no still lazy
+I, throws, unset h:  Error: Cannot unset hooked property I::$h still lazy
+I, throws, h=&: (get hook on object)(init) Exception: no still lazy
+I, throws, &h: (get hook on object)(init) Exception: no still lazy
+I, throws, h[]: (get hook on object)(init) Exception: no still lazy
+I, throws, b: (bget object)(init) Exception: no still lazy
+I, throws, b=: (bset object)(init) Exception: no still lazy
+I, throws, isset b: (bget object)(init) Exception: no still lazy
+I, throws, b=&: (bget object)(init) Exception: no still lazy
+I, throws, &b: (bget object)(init) Exception: no still lazy
+I, throws, getValue p: (init) Exception: no still lazy
+I, throws, getValue A::p: (init) Exception: no still lazy
+I, throws, setValue A::p: (init) Exception: no still lazy
+I, throws, unset, getValue p: (init) Exception: no still lazy
+I, throws, unset, getRawValue p: (init) Exception: no still lazy
+I, throws, unset, isInitialized p: (init) Exception: no still lazy
+I, throws, unset, setValue p: (init) Exception: no still lazy
+I, throws, unset, setRawValue p: (init) Exception: no still lazy
+I, throws, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init) Exception: no still lazy
+I, throws, exists A::p: (init) Exception: no still lazy
+I, throws, property_exists:  [true,false] still lazy
+I, throws, clone, p: (init) Exception: no still lazy
+I, throws, foreach: (init) Exception: no still lazy
+I, part, A::p: (init) "a"
+I, part, A::p=: (init) ["set p","n"]
+I, part, isset A::p: (init) true
+I, part, unset A::p: (init) "set p"
+I, part, &A::p: (init) "r"
+I, part, A::t: (init) 5
+I, part, A::nope: (init)[Undefined property: I::$nope] null
+I, part, p:  "set p" still lazy
+I, part, p=:  1 still lazy
+I, part, isset p:  true still lazy
+I, part, unset p:  0 still lazy
+I, part, unset p, p: (init)[Undefined property: I::$p] null
+I, part, unset p, p=:  3 still lazy
+I, part, unset p, isset:  false still lazy
+I, part, unset p, unset:  0 still lazy
+I, part, unset p, &p:  4 still lazy
+I, part, unset p, p[]:  [4] still lazy
+I, part, p .=:  "set px" still lazy
+I, part, unset t, t: (init)[Undefined property: I::$t] null
+I, part, dyn: (init)[Undefined property: I::$dyn] null
+I, part, dyn=: (init) 1
+I, part, isset dyn: (__isset dyn on object) true still lazy
+I, part, empty dyn: (__isset dyn on object) true still lazy
+I, part, dyn ??: (__isset dyn on object)(init) "none"
+I, part, unset dyn: (init) 0
+I, part, &dyn: (init) 2
+I, part, dyn=&: (init) 6
+I, part, dyn[]: (init) [2]
+I, part, dyn++: (init)[Undefined property: I::$dyn] null
+I, part, dyn= twice: (init)(__isset dyn on object) "gone"
+I, part, st: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static][Undefined property: I::$st] null
+I, part, st=: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 1
+I, part, isset st: (__isset st on object) true still lazy
+I, part, unset st: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 0
+I, part, st=&: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 0
+I, part, &st: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 0
+I, part, st[]: [Accessing static property I::$st as non static](init)[Accessing static property I::$st as non static] 0
+I, part, ps:  Error: Cannot access protected property I::$ps still lazy
+I, part, ps=:  Error: Cannot access protected property I::$ps still lazy
+I, part, isset ps: (__isset ps on object) true still lazy
+I, part, unset ps:  Error: Cannot access protected property I::$ps still lazy
+I, part, &ps:  Error: Cannot access protected property I::$ps still lazy
+I, part, h: (get hook on object) "set u" still lazy
+I, part, h=: (set hook on object) 9 still lazy
+I, part, isset h: (get hook on object) true still lazy
+I, part, unset h:  Error: Cannot unset hooked property I::$h still lazy
+I, part, h=&: (get hook on object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of I::$h is not allowed still lazy
+I, part, &h: (get hook on object) Error: Indirect modification of I::$h is not allowed still lazy
+I, part, h[]: (get hook on object) Error: Indirect modification of I::$h is not allowed still lazy
+I, part, b: (bget object)(init) 7
+I, part, b=: (bset object)(init) 9
+I, part, isset b: (bget object)(init) true
+I, part, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of I::$b is not allowed
+I, part, &b: (bget object)(init) Error: Indirect modification of I::$b is not allowed
+I, part, getValue p:  "set p" still lazy
+I, part, getValue A::p: (init) "a"
+I, part, setValue A::p: (init) ["set p","v"]
+I, part, unset, getValue p: (init)[Undefined property: I::$p] null
+I, part, unset, getRawValue p: (init)[Undefined property: I::$p] null
+I, part, unset, isInitialized p:  false still lazy
+I, part, unset, setValue p:  5 still lazy
+I, part, unset, setRawValue p:  5 still lazy
+I, part, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init) 5
+I, part, exists A::p: (init) true
+I, part, property_exists:  [true,false] still lazy
+I, part, clone, p: (init) "set p"
+I, part, foreach: (init)(get hook on object)(bget object) ["p","t","u","h","b"]
+U, ghost, A::p: (init) "a"
+U, ghost, A::p=: (init) ["b","n"]
+U, ghost, isset A::p: (init) true
+U, ghost, unset A::p: (init) "b"
+U, ghost, &A::p: (init) "r"
+U, ghost, A::t: (init) 5
+U, ghost, A::nope: (init)[Undefined property: U::$nope] null
+U, ghost, p: (init) "b"
+U, ghost, p=: (init) 1
+U, ghost, isset p: (init) true
+U, ghost, unset p: (init) 0
+U, ghost, unset p, p: (init)[Undefined property: U::$p] null
+U, ghost, unset p, p=: (init) 3
+U, ghost, unset p, isset: (init) false
+U, ghost, unset p, unset: (init)(__unset p on object) 0
+U, ghost, unset p, &p: (init) 4
+U, ghost, unset p, p[]: (init) [4]
+U, ghost, p .=: (init) "bx"
+U, ghost, unset t, t: (init)[Undefined property: U::$t] null
+U, ghost, dyn: (init)[Undefined property: U::$dyn] null
+U, ghost, dyn=: (init) 1
+U, ghost, isset dyn: (init) false
+U, ghost, empty dyn: (init) true
+U, ghost, dyn ??: (init) "none"
+U, ghost, unset dyn: (__unset dyn on object)(init) 0
+U, ghost, &dyn: (init) 2
+U, ghost, dyn=&: (init) 6
+U, ghost, dyn[]: (init) [2]
+U, ghost, dyn++: (init)[Undefined property: U::$dyn] null
+U, ghost, dyn= twice: (init) "gone"
+U, ghost, st: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static][Undefined property: U::$st] null
+U, ghost, st=: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static] 1
+U, ghost, isset st: (init) false
+U, ghost, unset st: (__unset st on object)(init) 0
+U, ghost, st=&: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static] 0
+U, ghost, &st: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static] 0
+U, ghost, st[]: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static] 0
+U, ghost, ps:  Error: Cannot access protected property U::$ps still lazy
+U, ghost, ps=:  Error: Cannot access protected property U::$ps still lazy
+U, ghost, isset ps: (init) false
+U, ghost, unset ps: (__unset ps on object)(init) 0
+U, ghost, &ps:  Error: Cannot access protected property U::$ps still lazy
+U, ghost, h: (get hook on object)(init) 2
+U, ghost, h=: (set hook on object)(init) 9
+U, ghost, isset h: (get hook on object)(init) true
+U, ghost, unset h:  Error: Cannot unset hooked property U::$h still lazy
+U, ghost, h=&: (get hook on object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of U::$h is not allowed
+U, ghost, &h: (get hook on object)(init) Error: Indirect modification of U::$h is not allowed
+U, ghost, h[]: (get hook on object)(init) Error: Indirect modification of U::$h is not allowed
+U, ghost, b: (bget object)(init) 7
+U, ghost, b=: (bset object)(init) 9
+U, ghost, isset b: (bget object)(init) true
+U, ghost, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of U::$b is not allowed
+U, ghost, &b: (bget object)(init) Error: Indirect modification of U::$b is not allowed
+U, ghost, getValue p: (init) "b"
+U, ghost, getValue A::p: (init) "a"
+U, ghost, setValue A::p: (init) ["b","v"]
+U, ghost, unset, getValue p: (init)[Undefined property: U::$p] null
+U, ghost, unset, getRawValue p: (init)[Undefined property: U::$p] null
+U, ghost, unset, isInitialized p: (init) false
+U, ghost, unset, setValue p: (init) 5
+U, ghost, unset, setRawValue p: (init) 5
+U, ghost, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init) 5
+U, ghost, exists A::p: (init) true
+U, ghost, property_exists: (init) [true,false]
+U, ghost, clone, p: (init) "b"
+U, ghost, foreach: (init)(get hook on object)(bget object) ["p","t","u","h","b"]
+U, proxy, A::p: (init) "a"
+U, proxy, A::p=: (init) ["b","n"]
+U, proxy, isset A::p: (init) true
+U, proxy, unset A::p: (init) "b"
+U, proxy, &A::p: (init) "r"
+U, proxy, A::t: (init) 5
+U, proxy, A::nope: (init)[Undefined property: U::$nope] null
+U, proxy, p: (init) "b"
+U, proxy, p=: (init) 1
+U, proxy, isset p: (init) true
+U, proxy, unset p: (init) 0
+U, proxy, unset p, p: (init)[Undefined property: U::$p] null
+U, proxy, unset p, p=: (init) 3
+U, proxy, unset p, isset: (init) false
+U, proxy, unset p, unset: (init)(__unset p on instance) 0
+U, proxy, unset p, &p: (init) 4
+U, proxy, unset p, p[]: (init) [4]
+U, proxy, p .=: (init) "bx"
+U, proxy, unset t, t: (init)[Undefined property: U::$t] null
+U, proxy, dyn: (init)[Undefined property: U::$dyn] null
+U, proxy, dyn=: (init) 1
+U, proxy, isset dyn: (init) false
+U, proxy, empty dyn: (init) true
+U, proxy, dyn ??: (init) "none"
+U, proxy, unset dyn: (__unset dyn on object)(init) 0
+U, proxy, &dyn: (init) 2
+U, proxy, dyn=&: (init) 6
+U, proxy, dyn[]: (init) [2]
+U, proxy, dyn++: (init)[Undefined property: U::$dyn] null
+U, proxy, dyn= twice: (init)(__unset dyn on object) "gone"
+U, proxy, st: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static][Undefined property: U::$st] null
+U, proxy, st=: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static] 1
+U, proxy, isset st: (init) false
+U, proxy, unset st: (__unset st on object)(init) 0
+U, proxy, st=&: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static] 0
+U, proxy, &st: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static] 0
+U, proxy, st[]: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static] 0
+U, proxy, ps:  Error: Cannot access protected property U::$ps still lazy
+U, proxy, ps=:  Error: Cannot access protected property U::$ps still lazy
+U, proxy, isset ps: (init) false
+U, proxy, unset ps: (__unset ps on object)(init) 0
+U, proxy, &ps:  Error: Cannot access protected property U::$ps still lazy
+U, proxy, h: (get hook on object)(init) 3
+U, proxy, h=: (set hook on object)(init) 9
+U, proxy, isset h: (get hook on object)(init) true
+U, proxy, unset h:  Error: Cannot unset hooked property U::$h still lazy
+U, proxy, h=&: (get hook on object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of U::$h is not allowed
+U, proxy, &h: (get hook on object)(init) Error: Indirect modification of U::$h is not allowed
+U, proxy, h[]: (get hook on object)(init) Error: Indirect modification of U::$h is not allowed
+U, proxy, b: (bget object)(init) 7
+U, proxy, b=: (bset object)(init) 9
+U, proxy, isset b: (bget object)(init) true
+U, proxy, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of U::$b is not allowed
+U, proxy, &b: (bget object)(init) Error: Indirect modification of U::$b is not allowed
+U, proxy, getValue p: (init) "b"
+U, proxy, getValue A::p: (init) "a"
+U, proxy, setValue A::p: (init) ["b","v"]
+U, proxy, unset, getValue p: (init)[Undefined property: U::$p] null
+U, proxy, unset, getRawValue p: (init)[Undefined property: U::$p] null
+U, proxy, unset, isInitialized p: (init) false
+U, proxy, unset, setValue p: (init) 5
+U, proxy, unset, setRawValue p: (init) 5
+U, proxy, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init) 5
+U, proxy, exists A::p: (init) true
+U, proxy, property_exists: (init) [true,false]
+U, proxy, clone, p: (init) "b"
+U, proxy, foreach: (init)(get hook on instance)(bget instance) ["p","t","u","h","b"]
+U, done proxy, A::p:  "a"
+U, done proxy, A::p=:  ["b","n"]
+U, done proxy, isset A::p:  true
+U, done proxy, unset A::p:  "b"
+U, done proxy, &A::p:  "r"
+U, done proxy, A::t:  5
+U, done proxy, A::nope: [Undefined property: U::$nope] null
+U, done proxy, p:  "b"
+U, done proxy, p=:  1
+U, done proxy, isset p:  true
+U, done proxy, unset p:  0
+U, done proxy, unset p, p: [Undefined property: U::$p] null
+U, done proxy, unset p, p=:  3
+U, done proxy, unset p, isset:  false
+U, done proxy, unset p, unset: (__unset p on instance) 0
+U, done proxy, unset p, &p:  4
+U, done proxy, unset p, p[]:  [4]
+U, done proxy, p .=:  "bx"
+U, done proxy, unset t, t: [Undefined property: U::$t] null
+U, done proxy, dyn: [Undefined property: U::$dyn] null
+U, done proxy, dyn=:  1
+U, done proxy, isset dyn:  false
+U, done proxy, empty dyn:  true
+U, done proxy, dyn ??:  "none"
+U, done proxy, unset dyn: (__unset dyn on object) 0
+U, done proxy, &dyn:  2
+U, done proxy, dyn=&:  6
+U, done proxy, dyn[]:  [2]
+U, done proxy, dyn++: [Undefined property: U::$dyn] null
+U, done proxy, dyn= twice: (__unset dyn on object) "gone"
+U, done proxy, st: [Accessing static property U::$st as non static][Accessing static property U::$st as non static][Undefined property: U::$st] null
+U, done proxy, st=: [Accessing static property U::$st as non static][Accessing static property U::$st as non static] 1
+U, done proxy, isset st:  false
+U, done proxy, unset st: (__unset st on object) 0
+U, done proxy, st=&: [Accessing static property U::$st as non static][Accessing static property U::$st as non static] 0
+U, done proxy, &st: [Accessing static property U::$st as non static][Accessing static property U::$st as non static] 0
+U, done proxy, st[]: [Accessing static property U::$st as non static][Accessing static property U::$st as non static] 0
+U, done proxy, ps:  Error: Cannot access protected property U::$ps
+U, done proxy, ps=:  Error: Cannot access protected property U::$ps
+U, done proxy, isset ps:  false
+U, done proxy, unset ps: (__unset ps on object) 0
+U, done proxy, &ps:  Error: Cannot access protected property U::$ps
+U, done proxy, h: (get hook on object) 3
+U, done proxy, h=: (set hook on object) 9
+U, done proxy, isset h: (get hook on object) true
+U, done proxy, unset h:  Error: Cannot unset hooked property U::$h
+U, done proxy, h=&: (get hook on object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of U::$h is not allowed
+U, done proxy, &h: (get hook on object) Error: Indirect modification of U::$h is not allowed
+U, done proxy, h[]: (get hook on object) Error: Indirect modification of U::$h is not allowed
+U, done proxy, b: (bget object) 7
+U, done proxy, b=: (bset object) 9
+U, done proxy, isset b: (bget object) true
+U, done proxy, b=&: (bget object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of U::$b is not allowed
+U, done proxy, &b: (bget object) Error: Indirect modification of U::$b is not allowed
+U, done proxy, getValue p:  "b"
+U, done proxy, getValue A::p:  "a"
+U, done proxy, setValue A::p:  ["b","v"]
+U, done proxy, unset, getValue p: [Undefined property: U::$p] null
+U, done proxy, unset, getRawValue p: [Undefined property: U::$p] null
+U, done proxy, unset, isInitialized p:  false
+U, done proxy, unset, setValue p:  5
+U, done proxy, unset, setRawValue p:  5
+U, done proxy, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated] 5
+U, done proxy, exists A::p:  true
+U, done proxy, property_exists:  [true,false]
+U, done proxy, clone, p:  "b"
+U, done proxy, foreach: (get hook on instance)(bget instance) ["p","t","u","h","b"]
+U, throws, A::p: (init) Exception: no still lazy
+U, throws, A::p=: (init) Exception: no still lazy
+U, throws, isset A::p: (init) Exception: no still lazy
+U, throws, unset A::p: (init) Exception: no still lazy
+U, throws, &A::p: (init) Exception: no still lazy
+U, throws, A::t: (init) Exception: no still lazy
+U, throws, A::nope: (init) Exception: no still lazy
+U, throws, p: (init) Exception: no still lazy
+U, throws, p=: (init) Exception: no still lazy
+U, throws, isset p: (init) Exception: no still lazy
+U, throws, unset p: (init) Exception: no still lazy
+U, throws, unset p, p: (init) Exception: no still lazy
+U, throws, unset p, p=: (init) Exception: no still lazy
+U, throws, unset p, isset: (init) Exception: no still lazy
+U, throws, unset p, unset: (init) Exception: no still lazy
+U, throws, unset p, &p: (init) Exception: no still lazy
+U, throws, unset p, p[]: (init) Exception: no still lazy
+U, throws, p .=: (init) Exception: no still lazy
+U, throws, unset t, t: (init) Exception: no still lazy
+U, throws, dyn: (init) Exception: no still lazy
+U, throws, dyn=: (init) Exception: no still lazy
+U, throws, isset dyn: (init) Exception: no still lazy
+U, throws, empty dyn: (init) Exception: no still lazy
+U, throws, dyn ??: (init) Exception: no still lazy
+U, throws, unset dyn: (__unset dyn on object)(init) Exception: no still lazy
+U, throws, &dyn: (init) Exception: no still lazy
+U, throws, dyn=&: (init) Exception: no still lazy
+U, throws, dyn[]: (init) Exception: no still lazy
+U, throws, dyn++: (init) Exception: no still lazy
+U, throws, dyn= twice: (init) Exception: no still lazy
+U, throws, st: [Accessing static property U::$st as non static](init) Exception: no still lazy
+U, throws, st=: [Accessing static property U::$st as non static](init) Exception: no still lazy
+U, throws, isset st: (init) Exception: no still lazy
+U, throws, unset st: (__unset st on object)(init) Exception: no still lazy
+U, throws, st=&: [Accessing static property U::$st as non static](init) Exception: no still lazy
+U, throws, &st: [Accessing static property U::$st as non static](init) Exception: no still lazy
+U, throws, st[]: [Accessing static property U::$st as non static](init) Exception: no still lazy
+U, throws, ps:  Error: Cannot access protected property U::$ps still lazy
+U, throws, ps=:  Error: Cannot access protected property U::$ps still lazy
+U, throws, isset ps: (init) Exception: no still lazy
+U, throws, unset ps: (__unset ps on object)(init) Exception: no still lazy
+U, throws, &ps:  Error: Cannot access protected property U::$ps still lazy
+U, throws, h: (get hook on object)(init) Exception: no still lazy
+U, throws, h=: (set hook on object)(init) Exception: no still lazy
+U, throws, isset h: (get hook on object)(init) Exception: no still lazy
+U, throws, unset h:  Error: Cannot unset hooked property U::$h still lazy
+U, throws, h=&: (get hook on object)(init) Exception: no still lazy
+U, throws, &h: (get hook on object)(init) Exception: no still lazy
+U, throws, h[]: (get hook on object)(init) Exception: no still lazy
+U, throws, b: (bget object)(init) Exception: no still lazy
+U, throws, b=: (bset object)(init) Exception: no still lazy
+U, throws, isset b: (bget object)(init) Exception: no still lazy
+U, throws, b=&: (bget object)(init) Exception: no still lazy
+U, throws, &b: (bget object)(init) Exception: no still lazy
+U, throws, getValue p: (init) Exception: no still lazy
+U, throws, getValue A::p: (init) Exception: no still lazy
+U, throws, setValue A::p: (init) Exception: no still lazy
+U, throws, unset, getValue p: (init) Exception: no still lazy
+U, throws, unset, getRawValue p: (init) Exception: no still lazy
+U, throws, unset, isInitialized p: (init) Exception: no still lazy
+U, throws, unset, setValue p: (init) Exception: no still lazy
+U, throws, unset, setRawValue p: (init) Exception: no still lazy
+U, throws, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init) Exception: no still lazy
+U, throws, exists A::p: (init) Exception: no still lazy
+U, throws, property_exists: (init) Exception: no still lazy
+U, throws, clone, p: (init) Exception: no still lazy
+U, throws, foreach: (init) Exception: no still lazy
+U, part, A::p: (init) "a"
+U, part, A::p=: (init) ["set p","n"]
+U, part, isset A::p: (init) true
+U, part, unset A::p: (init) "set p"
+U, part, &A::p: (init) "r"
+U, part, A::t: (init) 5
+U, part, A::nope: (init)[Undefined property: U::$nope] null
+U, part, p:  "set p" still lazy
+U, part, p=:  1 still lazy
+U, part, isset p:  true still lazy
+U, part, unset p:  0 still lazy
+U, part, unset p, p: (init)[Undefined property: U::$p] null
+U, part, unset p, p=:  3 still lazy
+U, part, unset p, isset:  false still lazy
+U, part, unset p, unset:  0 still lazy
+U, part, unset p, &p:  4 still lazy
+U, part, unset p, p[]:  [4] still lazy
+U, part, p .=:  "set px" still lazy
+U, part, unset t, t: (init)[Undefined property: U::$t] null
+U, part, dyn: (init)[Undefined property: U::$dyn] null
+U, part, dyn=: (init) 1
+U, part, isset dyn: (init) false
+U, part, empty dyn: (init) true
+U, part, dyn ??: (init) "none"
+U, part, unset dyn: (__unset dyn on object)(init) 0
+U, part, &dyn: (init) 2
+U, part, dyn=&: (init) 6
+U, part, dyn[]: (init) [2]
+U, part, dyn++: (init)[Undefined property: U::$dyn] null
+U, part, dyn= twice: (init) "gone"
+U, part, st: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static][Undefined property: U::$st] null
+U, part, st=: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static] 1
+U, part, isset st: (init) false
+U, part, unset st: (__unset st on object)(init) 0
+U, part, st=&: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static] 0
+U, part, &st: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static] 0
+U, part, st[]: [Accessing static property U::$st as non static](init)[Accessing static property U::$st as non static] 0
+U, part, ps:  Error: Cannot access protected property U::$ps still lazy
+U, part, ps=:  Error: Cannot access protected property U::$ps still lazy
+U, part, isset ps: (init) false
+U, part, unset ps: (__unset ps on object)(init) 0
+U, part, &ps:  Error: Cannot access protected property U::$ps still lazy
+U, part, h: (get hook on object) "set u" still lazy
+U, part, h=: (set hook on object) 9 still lazy
+U, part, isset h: (get hook on object) true still lazy
+U, part, unset h:  Error: Cannot unset hooked property U::$h still lazy
+U, part, h=&: (get hook on object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of U::$h is not allowed still lazy
+U, part, &h: (get hook on object) Error: Indirect modification of U::$h is not allowed still lazy
+U, part, h[]: (get hook on object) Error: Indirect modification of U::$h is not allowed still lazy
+U, part, b: (bget object)(init) 7
+U, part, b=: (bset object)(init) 9
+U, part, isset b: (bget object)(init) true
+U, part, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of U::$b is not allowed
+U, part, &b: (bget object)(init) Error: Indirect modification of U::$b is not allowed
+U, part, getValue p:  "set p" still lazy
+U, part, getValue A::p: (init) "a"
+U, part, setValue A::p: (init) ["set p","v"]
+U, part, unset, getValue p: (init)[Undefined property: U::$p] null
+U, part, unset, getRawValue p: (init)[Undefined property: U::$p] null
+U, part, unset, isInitialized p:  false still lazy
+U, part, unset, setValue p:  5 still lazy
+U, part, unset, setRawValue p:  5 still lazy
+U, part, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](init) 5
+U, part, exists A::p: (init) true
+U, part, property_exists: (init) [true,false]
+U, part, clone, p: (init) "set p"
+U, part, foreach: (init)(get hook on object)(bget object) ["p","t","u","h","b"]
+All, ghost, A::p: (init) "a"
+All, ghost, A::p=: (init) ["b","n"]
+All, ghost, isset A::p: (init) true
+All, ghost, unset A::p: (init) "b"
+All, ghost, &A::p: (init) "r"
+All, ghost, A::t: (init) 5
+All, ghost, A::nope: (__get nope on object)(init)[Undefined property: All::$nope] null
+All, ghost, p: (init) "b"
+All, ghost, p=: (init) 1
+All, ghost, isset p: (init) true
+All, ghost, unset p: (init) 0
+All, ghost, unset p, p: (init)(__get p on object)[Undefined property: All::$p] null
+All, ghost, unset p, p=: (init)(__set p on object) 3
+All, ghost, unset p, isset: (init)(__isset p on object) false
+All, ghost, unset p, unset: (init)(__unset p on object) 0
+All, ghost, unset p, &p: (init)(__get p on object)[Undefined property: All::$p][Indirect modification of overloaded property All::$p has no effect] 4
+All, ghost, unset p, p[]: (init)(__get p on object)[Undefined property: All::$p][Indirect modification of overloaded property All::$p has no effect](__get p on object)[Undefined property: All::$p] null
+All, ghost, p .=: (init) "bx"
+All, ghost, unset t, t: (init)(__get t on object)[Undefined property: All::$t] null
+All, ghost, dyn: (__get dyn on object)(init)[Undefined property: All::$dyn] null
+All, ghost, dyn=: (__set dyn on object)(init) 1
+All, ghost, isset dyn: (__isset dyn on object)(init) false
+All, ghost, empty dyn: (__isset dyn on object)(init) true
+All, ghost, dyn ??: (__isset dyn on object)(init) "none"
+All, ghost, unset dyn: (__unset dyn on object)(init) 0
+All, ghost, &dyn: (__get dyn on object)(init)[Undefined property: All::$dyn][Indirect modification of overloaded property All::$dyn has no effect](__get dyn on object)[Undefined property: All::$dyn] null
+All, ghost, dyn=&: (__get dyn on object)(init)[Undefined property: All::$dyn][Indirect modification of overloaded property All::$dyn has no effect] Error: Cannot assign by reference to overloaded object
+All, ghost, dyn[]: (__get dyn on object)(init)[Undefined property: All::$dyn][Indirect modification of overloaded property All::$dyn has no effect](__get dyn on object)[Undefined property: All::$dyn] null
+All, ghost, dyn++: (__get dyn on object)(init)[Undefined property: All::$dyn](__set dyn on object) null
+All, ghost, dyn= twice: (__set dyn on object)(init)(__isset dyn on object) "gone"
+All, ghost, st: (__get st on object)(init)[Undefined property: All::$st] null
+All, ghost, st=: (__set st on object)(init) 1
+All, ghost, isset st: (__isset st on object)(init) false
+All, ghost, unset st: (__unset st on object)(init) 0
+All, ghost, st=&: (__get st on object)(init)[Undefined property: All::$st][Indirect modification of overloaded property All::$st has no effect] Error: Cannot assign by reference to overloaded object
+All, ghost, &st: (__get st on object)(init)[Undefined property: All::$st][Indirect modification of overloaded property All::$st has no effect] 0
+All, ghost, st[]: (__get st on object)(init)[Undefined property: All::$st][Indirect modification of overloaded property All::$st has no effect] 0
+All, ghost, ps: (__get ps on object)(init)[Undefined property: All::$ps] null
+All, ghost, ps=: (__set ps on object)(init) 1
+All, ghost, isset ps: (__isset ps on object)(init) false
+All, ghost, unset ps: (__unset ps on object)(init) 0
+All, ghost, &ps: (__get ps on object)(init)[Undefined property: All::$ps][Indirect modification of overloaded property All::$ps has no effect] 0
+All, ghost, h: (get hook on object)(init) 2
+All, ghost, h=: (set hook on object)(init) 9
+All, ghost, isset h: (get hook on object)(init) true
+All, ghost, unset h:  Error: Cannot unset hooked property All::$h still lazy
+All, ghost, h=&: (get hook on object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of All::$h is not allowed
+All, ghost, &h: (get hook on object)(init) Error: Indirect modification of All::$h is not allowed
+All, ghost, h[]: (get hook on object)(init) Error: Indirect modification of All::$h is not allowed
+All, ghost, b: (bget object)(init) 7
+All, ghost, b=: (bset object)(init) 9
+All, ghost, isset b: (bget object)(init) true
+All, ghost, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of All::$b is not allowed
+All, ghost, &b: (bget object)(init) Error: Indirect modification of All::$b is not allowed
+All, ghost, getValue p: (init) "b"
+All, ghost, getValue A::p: (init) "a"
+All, ghost, setValue A::p: (init) ["b","v"]
+All, ghost, unset, getValue p: (init)(__get p on object)[Undefined property: All::$p] null
+All, ghost, unset, getRawValue p: (init)(__get p on object)[Undefined property: All::$p] null
+All, ghost, unset, isInitialized p: (init) false
+All, ghost, unset, setValue p: (init)(__set p on object) 5
+All, ghost, unset, setRawValue p: (init)(__set p on object) 5
+All, ghost, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](__set dyn on object)(init) 5
+All, ghost, exists A::p: (init) true
+All, ghost, property_exists:  [true,false] still lazy
+All, ghost, clone, p: (init) "b"
+All, ghost, foreach: (init)(get hook on object)(bget object) ["p","t","u","h","b"]
+All, proxy, A::p: (init) "a"
+All, proxy, A::p=: (init) ["b","n"]
+All, proxy, isset A::p: (init) true
+All, proxy, unset A::p: (init) "b"
+All, proxy, &A::p: (init) "r"
+All, proxy, A::t: (init) 5
+All, proxy, A::nope: (__get nope on object)(init)[Undefined property: All::$nope] null
+All, proxy, p: (init) "b"
+All, proxy, p=: (init) 1
+All, proxy, isset p: (init) true
+All, proxy, unset p: (init) 0
+All, proxy, unset p, p: (init)(__get p on instance)[Undefined property: All::$p] null
+All, proxy, unset p, p=: (init)(__set p on instance) 3
+All, proxy, unset p, isset: (init) false
+All, proxy, unset p, unset: (init)(__unset p on instance) 0
+All, proxy, unset p, &p: (init)(__get p on instance)[Undefined property: All::$p][Indirect modification of overloaded property All::$p has no effect] 4
+All, proxy, unset p, p[]: (init)(__get p on instance)[Undefined property: All::$p][Indirect modification of overloaded property All::$p has no effect](__get p on instance)[Undefined property: All::$p] null
+All, proxy, p .=: (init) "bx"
+All, proxy, unset t, t: (init)(__get t on instance)[Undefined property: All::$t] null
+All, proxy, dyn: (__get dyn on object)(init)[Undefined property: All::$dyn] null
+All, proxy, dyn=: (__set dyn on object)(init) 1
+All, proxy, isset dyn: (__isset dyn on object)(init) false
+All, proxy, empty dyn: (__isset dyn on object)(init) true
+All, proxy, dyn ??: (__isset dyn on object)(init) "none"
+All, proxy, unset dyn: (__unset dyn on object)(init) 0
+All, proxy, &dyn: (__get dyn on object)(init)[Undefined property: All::$dyn][Indirect modification of overloaded property All::$dyn has no effect](__get dyn on object)[Undefined property: All::$dyn] null
+All, proxy, dyn=&: (__get dyn on object)(init)[Undefined property: All::$dyn][Indirect modification of overloaded property All::$dyn has no effect] Error: Cannot assign by reference to overloaded object
+All, proxy, dyn[]: (__get dyn on object)(init)[Undefined property: All::$dyn][Indirect modification of overloaded property All::$dyn has no effect](__get dyn on object)[Undefined property: All::$dyn] null
+All, proxy, dyn++: (__get dyn on object)(init)[Undefined property: All::$dyn](__set dyn on object) null
+All, proxy, dyn= twice: (__set dyn on object)(init)(__set dyn on object)(__unset dyn on object)(__isset dyn on object) "gone"
+All, proxy, st: (__get st on object)(init)[Undefined property: All::$st] null
+All, proxy, st=: (__set st on object)(init) 1
+All, proxy, isset st: (__isset st on object)(init) false
+All, proxy, unset st: (__unset st on object)(init) 0
+All, proxy, st=&: (__get st on object)(init)[Undefined property: All::$st][Indirect modification of overloaded property All::$st has no effect] Error: Cannot assign by reference to overloaded object
+All, proxy, &st: (__get st on object)(init)[Undefined property: All::$st][Indirect modification of overloaded property All::$st has no effect] 0
+All, proxy, st[]: (__get st on object)(init)[Undefined property: All::$st][Indirect modification of overloaded property All::$st has no effect] 0
+All, proxy, ps: (__get ps on object)(init)[Undefined property: All::$ps] null
+All, proxy, ps=: (__set ps on object)(init) 1
+All, proxy, isset ps: (__isset ps on object)(init) false
+All, proxy, unset ps: (__unset ps on object)(init) 0
+All, proxy, &ps: (__get ps on object)(init)[Undefined property: All::$ps][Indirect modification of overloaded property All::$ps has no effect] 0
+All, proxy, h: (get hook on object)(init) 3
+All, proxy, h=: (set hook on object)(init) 9
+All, proxy, isset h: (get hook on object)(init) true
+All, proxy, unset h:  Error: Cannot unset hooked property All::$h still lazy
+All, proxy, h=&: (get hook on object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of All::$h is not allowed
+All, proxy, &h: (get hook on object)(init) Error: Indirect modification of All::$h is not allowed
+All, proxy, h[]: (get hook on object)(init) Error: Indirect modification of All::$h is not allowed
+All, proxy, b: (bget object)(init) 7
+All, proxy, b=: (bset object)(init) 9
+All, proxy, isset b: (bget object)(init) true
+All, proxy, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of All::$b is not allowed
+All, proxy, &b: (bget object)(init) Error: Indirect modification of All::$b is not allowed
+All, proxy, getValue p: (init) "b"
+All, proxy, getValue A::p: (init) "a"
+All, proxy, setValue A::p: (init) ["b","v"]
+All, proxy, unset, getValue p: (init)(__get p on instance)[Undefined property: All::$p] null
+All, proxy, unset, getRawValue p: (init)(__get p on instance)[Undefined property: All::$p] null
+All, proxy, unset, isInitialized p: (init) false
+All, proxy, unset, setValue p: (init)(__set p on instance) 5
+All, proxy, unset, setRawValue p: (init)(__set p on instance) 5
+All, proxy, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](__set dyn on object)(init)(__get dyn on object) 5
+All, proxy, exists A::p: (init) true
+All, proxy, property_exists:  [true,false] still lazy
+All, proxy, clone, p: (init) "b"
+All, proxy, foreach: (init)(get hook on instance)(bget instance) ["p","t","u","h","b"]
+All, done proxy, A::p:  "a"
+All, done proxy, A::p=:  ["b","n"]
+All, done proxy, isset A::p:  true
+All, done proxy, unset A::p:  "b"
+All, done proxy, &A::p:  "r"
+All, done proxy, A::t:  5
+All, done proxy, A::nope: (__get nope on object)[Undefined property: All::$nope] null
+All, done proxy, p:  "b"
+All, done proxy, p=:  1
+All, done proxy, isset p:  true
+All, done proxy, unset p:  0
+All, done proxy, unset p, p: (__get p on instance)[Undefined property: All::$p] null
+All, done proxy, unset p, p=: (__set p on instance) 3
+All, done proxy, unset p, isset:  false
+All, done proxy, unset p, unset: (__unset p on instance) 0
+All, done proxy, unset p, &p: (__get p on instance)[Undefined property: All::$p][Indirect modification of overloaded property All::$p has no effect] 4
+All, done proxy, unset p, p[]: (__get p on instance)[Undefined property: All::$p][Indirect modification of overloaded property All::$p has no effect](__get p on instance)[Undefined property: All::$p] null
+All, done proxy, p .=:  "bx"
+All, done proxy, unset t, t: (__get t on instance)[Undefined property: All::$t] null
+All, done proxy, dyn: (__get dyn on object)[Undefined property: All::$dyn] null
+All, done proxy, dyn=: (__set dyn on object) 1
+All, done proxy, isset dyn: (__isset dyn on object) false
+All, done proxy, empty dyn: (__isset dyn on object) true
+All, done proxy, dyn ??: (__isset dyn on object) "none"
+All, done proxy, unset dyn: (__unset dyn on object) 0
+All, done proxy, &dyn: (__get dyn on object)[Undefined property: All::$dyn][Indirect modification of overloaded property All::$dyn has no effect](__get dyn on object)[Undefined property: All::$dyn] null
+All, done proxy, dyn=&: (__get dyn on object)[Undefined property: All::$dyn][Indirect modification of overloaded property All::$dyn has no effect] Error: Cannot assign by reference to overloaded object
+All, done proxy, dyn[]: (__get dyn on object)[Undefined property: All::$dyn][Indirect modification of overloaded property All::$dyn has no effect](__get dyn on object)[Undefined property: All::$dyn] null
+All, done proxy, dyn++: (__get dyn on object)[Undefined property: All::$dyn](__set dyn on object) null
+All, done proxy, dyn= twice: (__set dyn on object)(__set dyn on object)(__unset dyn on object)(__isset dyn on object) "gone"
+All, done proxy, st: (__get st on object)[Undefined property: All::$st] null
+All, done proxy, st=: (__set st on object) 1
+All, done proxy, isset st: (__isset st on object) false
+All, done proxy, unset st: (__unset st on object) 0
+All, done proxy, st=&: (__get st on object)[Undefined property: All::$st][Indirect modification of overloaded property All::$st has no effect] Error: Cannot assign by reference to overloaded object
+All, done proxy, &st: (__get st on object)[Undefined property: All::$st][Indirect modification of overloaded property All::$st has no effect] 0
+All, done proxy, st[]: (__get st on object)[Undefined property: All::$st][Indirect modification of overloaded property All::$st has no effect] 0
+All, done proxy, ps: (__get ps on object)[Undefined property: All::$ps] null
+All, done proxy, ps=: (__set ps on object) 1
+All, done proxy, isset ps: (__isset ps on object) false
+All, done proxy, unset ps: (__unset ps on object) 0
+All, done proxy, &ps: (__get ps on object)[Undefined property: All::$ps][Indirect modification of overloaded property All::$ps has no effect] 0
+All, done proxy, h: (get hook on object) 3
+All, done proxy, h=: (set hook on object) 9
+All, done proxy, isset h: (get hook on object) true
+All, done proxy, unset h:  Error: Cannot unset hooked property All::$h
+All, done proxy, h=&: (get hook on object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of All::$h is not allowed
+All, done proxy, &h: (get hook on object) Error: Indirect modification of All::$h is not allowed
+All, done proxy, h[]: (get hook on object) Error: Indirect modification of All::$h is not allowed
+All, done proxy, b: (bget object) 7
+All, done proxy, b=: (bset object) 9
+All, done proxy, isset b: (bget object) true
+All, done proxy, b=&: (bget object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of All::$b is not allowed
+All, done proxy, &b: (bget object) Error: Indirect modification of All::$b is not allowed
+All, done proxy, getValue p:  "b"
+All, done proxy, getValue A::p:  "a"
+All, done proxy, setValue A::p:  ["b","v"]
+All, done proxy, unset, getValue p: (__get p on instance)[Undefined property: All::$p] null
+All, done proxy, unset, getRawValue p: (__get p on instance)[Undefined property: All::$p] null
+All, done proxy, unset, isInitialized p:  false
+All, done proxy, unset, setValue p: (__set p on instance) 5
+All, done proxy, unset, setRawValue p: (__set p on instance) 5
+All, done proxy, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](__set dyn on object)(__get dyn on object) 5
+All, done proxy, exists A::p:  true
+All, done proxy, property_exists:  [true,false]
+All, done proxy, clone, p:  "b"
+All, done proxy, foreach: (get hook on instance)(bget instance) ["p","t","u","h","b"]
+All, throws, A::p: (init) Exception: no still lazy
+All, throws, A::p=: (init) Exception: no still lazy
+All, throws, isset A::p: (init) Exception: no still lazy
+All, throws, unset A::p: (init) Exception: no still lazy
+All, throws, &A::p: (init) Exception: no still lazy
+All, throws, A::t: (init) Exception: no still lazy
+All, throws, A::nope: (__get nope on object)(init) Exception: no still lazy
+All, throws, p: (init) Exception: no still lazy
+All, throws, p=: (init) Exception: no still lazy
+All, throws, isset p: (init) Exception: no still lazy
+All, throws, unset p: (init) Exception: no still lazy
+All, throws, unset p, p: (init) Exception: no still lazy
+All, throws, unset p, p=: (init) Exception: no still lazy
+All, throws, unset p, isset: (init) Exception: no still lazy
+All, throws, unset p, unset: (init) Exception: no still lazy
+All, throws, unset p, &p: (init) Exception: no still lazy
+All, throws, unset p, p[]: (init) Exception: no still lazy
+All, throws, p .=: (init) Exception: no still lazy
+All, throws, unset t, t: (init) Exception: no still lazy
+All, throws, dyn: (__get dyn on object)(init) Exception: no still lazy
+All, throws, dyn=: (__set dyn on object)(init) Exception: no still lazy
+All, throws, isset dyn: (__isset dyn on object)(init) Exception: no still lazy
+All, throws, empty dyn: (__isset dyn on object)(init) Exception: no still lazy
+All, throws, dyn ??: (__isset dyn on object)(init) Exception: no still lazy
+All, throws, unset dyn: (__unset dyn on object)(init) Exception: no still lazy
+All, throws, &dyn: (__get dyn on object)(init) Exception: no still lazy
+All, throws, dyn=&: (__get dyn on object)(init) Exception: no still lazy
+All, throws, dyn[]: (__get dyn on object)(init) Exception: no still lazy
+All, throws, dyn++: (__get dyn on object)(init) Exception: no still lazy
+All, throws, dyn= twice: (__set dyn on object)(init) Exception: no still lazy
+All, throws, st: (__get st on object)(init) Exception: no still lazy
+All, throws, st=: (__set st on object)(init) Exception: no still lazy
+All, throws, isset st: (__isset st on object)(init) Exception: no still lazy
+All, throws, unset st: (__unset st on object)(init) Exception: no still lazy
+All, throws, st=&: (__get st on object)(init) Exception: no still lazy
+All, throws, &st: (__get st on object)(init) Exception: no still lazy
+All, throws, st[]: (__get st on object)(init) Exception: no still lazy
+All, throws, ps: (__get ps on object)(init) Exception: no still lazy
+All, throws, ps=: (__set ps on object)(init) Exception: no still lazy
+All, throws, isset ps: (__isset ps on object)(init) Exception: no still lazy
+All, throws, unset ps: (__unset ps on object)(init) Exception: no still lazy
+All, throws, &ps: (__get ps on object)(init) Exception: no still lazy
+All, throws, h: (get hook on object)(init) Exception: no still lazy
+All, throws, h=: (set hook on object)(init) Exception: no still lazy
+All, throws, isset h: (get hook on object)(init) Exception: no still lazy
+All, throws, unset h:  Error: Cannot unset hooked property All::$h still lazy
+All, throws, h=&: (get hook on object)(init) Exception: no still lazy
+All, throws, &h: (get hook on object)(init) Exception: no still lazy
+All, throws, h[]: (get hook on object)(init) Exception: no still lazy
+All, throws, b: (bget object)(init) Exception: no still lazy
+All, throws, b=: (bset object)(init) Exception: no still lazy
+All, throws, isset b: (bget object)(init) Exception: no still lazy
+All, throws, b=&: (bget object)(init) Exception: no still lazy
+All, throws, &b: (bget object)(init) Exception: no still lazy
+All, throws, getValue p: (init) Exception: no still lazy
+All, throws, getValue A::p: (init) Exception: no still lazy
+All, throws, setValue A::p: (init) Exception: no still lazy
+All, throws, unset, getValue p: (init) Exception: no still lazy
+All, throws, unset, getRawValue p: (init) Exception: no still lazy
+All, throws, unset, isInitialized p: (init) Exception: no still lazy
+All, throws, unset, setValue p: (init) Exception: no still lazy
+All, throws, unset, setRawValue p: (init) Exception: no still lazy
+All, throws, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](__set dyn on object)(init) Exception: no still lazy
+All, throws, exists A::p: (init) Exception: no still lazy
+All, throws, property_exists:  [true,false] still lazy
+All, throws, clone, p: (init) Exception: no still lazy
+All, throws, foreach: (init) Exception: no still lazy
+All, part, A::p: (init) "a"
+All, part, A::p=: (init) ["set p","n"]
+All, part, isset A::p: (init) true
+All, part, unset A::p: (init) "set p"
+All, part, &A::p: (init) "r"
+All, part, A::t: (init) 5
+All, part, A::nope: (__get nope on object)(init)[Undefined property: All::$nope] null
+All, part, p:  "set p" still lazy
+All, part, p=:  1 still lazy
+All, part, isset p:  true still lazy
+All, part, unset p:  0 still lazy
+All, part, unset p, p: (init)[Undefined property: All::$p] null
+All, part, unset p, p=:  3 still lazy
+All, part, unset p, isset:  false still lazy
+All, part, unset p, unset:  0 still lazy
+All, part, p .=:  "set px" still lazy
+All, part, unset t, t: (init)[Undefined property: All::$t] null
+All, part, dyn: (__get dyn on object)(init)[Undefined property: All::$dyn] null
+All, part, dyn=: (__set dyn on object)(init) 1
+All, part, isset dyn: (__isset dyn on object)(init) false
+All, part, empty dyn: (__isset dyn on object)(init) true
+All, part, dyn ??: (__isset dyn on object)(init) "none"
+All, part, unset dyn: (__unset dyn on object)(init) 0
+All, part, &dyn: (__get dyn on object)(init)[Undefined property: All::$dyn][Indirect modification of overloaded property All::$dyn has no effect](__get dyn on object)[Undefined property: All::$dyn] null
+All, part, dyn=&: (__get dyn on object)(init)[Undefined property: All::$dyn][Indirect modification of overloaded property All::$dyn has no effect] Error: Cannot assign by reference to overloaded object
+All, part, dyn[]: (__get dyn on object)(init)[Undefined property: All::$dyn][Indirect modification of overloaded property All::$dyn has no effect](__get dyn on object)[Undefined property: All::$dyn] null
+All, part, dyn++: (__get dyn on object)(init)[Undefined property: All::$dyn](__set dyn on object) null
+All, part, dyn= twice: (__set dyn on object)(init)(__isset dyn on object) "gone"
+All, part, st: (__get st on object)(init)[Undefined property: All::$st] null
+All, part, st=: (__set st on object)(init) 1
+All, part, isset st: (__isset st on object)(init) false
+All, part, unset st: (__unset st on object)(init) 0
+All, part, st=&: (__get st on object)(init)[Undefined property: All::$st][Indirect modification of overloaded property All::$st has no effect] Error: Cannot assign by reference to overloaded object
+All, part, &st: (__get st on object)(init)[Undefined property: All::$st][Indirect modification of overloaded property All::$st has no effect] 0
+All, part, st[]: (__get st on object)(init)[Undefined property: All::$st][Indirect modification of overloaded property All::$st has no effect] 0
+All, part, ps: (__get ps on object)(init)[Undefined property: All::$ps] null
+All, part, ps=: (__set ps on object)(init) 1
+All, part, isset ps: (__isset ps on object)(init) false
+All, part, unset ps: (__unset ps on object)(init) 0
+All, part, &ps: (__get ps on object)(init)[Undefined property: All::$ps][Indirect modification of overloaded property All::$ps has no effect] 0
+All, part, h: (get hook on object) "set u" still lazy
+All, part, h=: (set hook on object) 9 still lazy
+All, part, isset h: (get hook on object) true still lazy
+All, part, unset h:  Error: Cannot unset hooked property All::$h still lazy
+All, part, h=&: (get hook on object) Error: Cannot assign by reference to overloaded object Error: Indirect modification of All::$h is not allowed still lazy
+All, part, &h: (get hook on object) Error: Indirect modification of All::$h is not allowed still lazy
+All, part, h[]: (get hook on object) Error: Indirect modification of All::$h is not allowed still lazy
+All, part, b: (bget object)(init) 7
+All, part, b=: (bset object)(init) 9
+All, part, isset b: (bget object)(init) true
+All, part, b=&: (bget object)(init) Error: Cannot assign by reference to overloaded object Error: Indirect modification of All::$b is not allowed
+All, part, &b: (bget object)(init) Error: Indirect modification of All::$b is not allowed
+All, part, getValue p:  "set p" still lazy
+All, part, getValue A::p: (init) "a"
+All, part, setValue A::p: (init) ["set p","v"]
+All, part, unset, getValue p: (init)[Undefined property: All::$p] null
+All, part, unset, getRawValue p: (init)[Undefined property: All::$p] null
+All, part, unset, isInitialized p:  false still lazy
+All, part, unset, setValue p:  5 still lazy
+All, part, unset, setRawValue p:  5 still lazy
+All, part, raw dyn: [Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated](__set dyn on object)(init) 5
+All, part, exists A::p: (init) true
+All, part, property_exists:  [true,false] still lazy
+All, part, clone, p: (init) "set p"
+All, part, foreach: (init)(get hook on object)(bget object) ["p","t","u","h","b"]

@@ -2247,7 +2247,7 @@ impl Vm {
         key: &ArrayKey,
         r: &PhpRef,
     ) -> VmResult<Obj> {
-        let target = self.lazy_object_for(o, None)?;
+        let target = self.lazy_object_for(o)?;
         let cls = crate::object::class_of(&target).clone();
         if let Some(pi) = cls.props.iter().find(|pi| {
             !pi.is_virtual() && pi.flags & flags::STATIC == 0 && crate::props::mangle(pi) == *key

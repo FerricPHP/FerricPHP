@@ -1,0 +1,37 @@
+<?php // matrix.php CLASS KIND: proxies and ghosts: which object hooks and magic methods run on, whose property a parent sees, what initializes
+set_error_handler(function ($n, $m) { echo "[$m]"; return true; });
+class A { private $p = 'a'; private ?int $t = 5; public static $st = 1; protected static $ps = 2; function p() { return $this->p; } function setp($v) { $this->p = $v; } function isp() { return isset($this->p); } function unp() { unset($this->p); } function refp() { $r = &$this->p; $r = 'r'; return $this->p; } function t() { return $this->t; } function np() { return $this->nope; } }
+class B extends A { public $p = 'b'; public $t = 'bt'; public $u = 1; public $h { get { echo '(get hook on ', id($this), ')'; return $this->u; } set { echo '(set hook on ', id($this), ')'; $this->u = $value; } } public $b = 7 { get { echo '(bget ', id($this), ')'; return $this->b; } set { echo '(bset ', id($this), ')'; $this->b = $value; } } }
+#[AllowDynamicProperties] class G extends B { function __get($n) { echo "(__get $n on ", id($this), ')'; return 'magic'; } }
+#[AllowDynamicProperties] class S extends B { function __set($n, $v) { echo "(__set $n on ", id($this), ')'; $this->$n = $v; } }
+#[AllowDynamicProperties] class I extends B { function __isset($n) { echo "(__isset $n on ", id($this), ')'; return true; } }
+#[AllowDynamicProperties] class U extends B { function __unset($n) { echo "(__unset $n on ", id($this), ')'; unset($this->$n); } }
+#[AllowDynamicProperties] class All extends B { function __get($n) { echo "(__get $n on ", id($this), ')'; return $this->$n; } function __set($n, $v) { echo "(__set $n on ", id($this), ')'; $this->$n = $v; } function __isset($n) { echo "(__isset $n on ", id($this), ')'; return isset($this->$n); } function __unset($n) { echo "(__unset $n on ", id($this), ')'; unset($this->$n); } }
+$ids = []; function id($o) { global $ids; foreach ($ids as $k => $x) if ($x === $o) return $k; return '?'; }
+function make($c, $kind) { global $ids; $r = new ReflectionClass($c); $ids = [];
+    $o = match ($kind) {
+        'ghost' => $r->newLazyGhost(function ($o) { echo '(init)'; $o->u = 2; }),
+        'proxy' => $r->newLazyProxy(function ($o) use ($c) { global $ids; echo '(init)'; $x = new $c; $x->u = 3; $ids['instance'] = $x; return $x; }),
+        'done proxy' => $r->newLazyProxy(function ($o) use ($c) { global $ids; $x = new $c; $x->u = 3; $ids['instance'] = $x; return $x; }),
+        'throws' => $r->newLazyGhost(function ($o) { echo '(init)'; throw new Exception('no'); }),
+        'part' => $r->newLazyGhost(function ($o) { echo '(init)'; }) };
+    $ids['object'] = $o; if ($kind === 'done proxy') $r->initializeLazyObject($o);
+    if ($kind === 'part') foreach (['p', 't', 'u'] as $n) $r->getProperty($n)->setRawValueWithoutLazyInitialization($o, "set $n");
+    return $o; }
+$ops = [
+ 'A::p' => fn($o) => $o->p(), 'A::p=' => function ($o) { $o->setp('n'); return [$o->p, $o->p()]; }, 'isset A::p' => fn($o) => $o->isp(), 'unset A::p' => function ($o) { $o->unp(); return $o->p; }, '&A::p' => fn($o) => $o->refp(), 'A::t' => fn($o) => $o->t(), 'A::nope' => fn($o) => $o->np(),
+ 'p' => fn($o) => $o->p, 'p=' => fn($o) => $o->p = 1, 'isset p' => fn($o) => isset($o->p), 'unset p' => function ($o) { unset($o->p); return 0; }, 'unset p, p' => function ($o) { unset($o->p); return $o->p; }, 'unset p, p=' => function ($o) { unset($o->p); return $o->p = 3; }, 'unset p, isset' => function ($o) { unset($o->p); return isset($o->p); }, 'unset p, unset' => function ($o) { unset($o->p); unset($o->p); return 0; }, 'unset p, &p' => function ($o) { unset($o->p); $r = &$o->p; $r = 4; return $r; },
+ 'unset p, p[]' => function ($o) { unset($o->p); $o->p[] = 4; return $o->p; }, 'p .=' => fn($o) => $o->p .= 'x', 'unset t, t' => function ($o) { unset($o->t); return $o->t; },
+ 'dyn' => fn($o) => $o->dyn, 'dyn=' => fn($o) => $o->dyn = 1, 'isset dyn' => fn($o) => isset($o->dyn), 'empty dyn' => fn($o) => empty($o->dyn), 'dyn ??' => fn($o) => $o->dyn ?? 'none', 'unset dyn' => function ($o) { unset($o->dyn); return 0; }, '&dyn' => function ($o) { $r = &$o->dyn; $r = 2; return $o->dyn; }, 'dyn=&' => function ($o) { $x = 5; $o->dyn = &$x; $x = 6; return $o->dyn; }, 'dyn[]' => function ($o) { $o->dyn[] = 2; return $o->dyn; }, 'dyn++' => fn($o) => $o->dyn++, 'dyn= twice' => function ($o) { $o->dyn = 1; $o->dyn = 2; unset($o->dyn); return $o->dyn ?? 'gone'; },
+ 'st' => fn($o) => $o->st, 'st=' => fn($o) => $o->st = 1, 'isset st' => fn($o) => isset($o->st), 'unset st' => function ($o) { unset($o->st); return 0; }, 'st=&' => function ($o) { $x = 5; $o->st = &$x; return 0; }, '&st' => function ($o) { $x = &$o->st; return 0; }, 'st[]' => function ($o) { $o->st[] = 5; return 0; }, 'ps' => fn($o) => $o->ps, 'ps=' => fn($o) => $o->ps = 1, 'isset ps' => fn($o) => isset($o->ps), 'unset ps' => function ($o) { unset($o->ps); return 0; }, '&ps' => function ($o) { $x = &$o->ps; return 0; },
+ 'h' => fn($o) => $o->h, 'h=' => fn($o) => $o->h = 9, 'isset h' => fn($o) => isset($o->h), 'unset h' => function ($o) { unset($o->h); return 0; }, 'h=&' => function ($o) { $x = 5; $o->h = &$x; return 0; }, '&h' => function ($o) { $x = &$o->h; return 0; }, 'h[]' => function ($o) { $o->h[] = 5; return 0; }, 'b' => fn($o) => $o->b, 'b=' => fn($o) => $o->b = 9, 'isset b' => fn($o) => isset($o->b), 'b=&' => function ($o) { $x = 5; $o->b = &$x; return 0; }, '&b' => function ($o) { $x = &$o->b; return 0; },
+ 'getValue p' => fn($o) => (new ReflectionProperty($o, 'p'))->getValue($o), 'getValue A::p' => fn($o) => (new ReflectionProperty('A', 'p'))->getValue($o), 'setValue A::p' => function ($o) { (new ReflectionProperty('A', 'p'))->setValue($o, 'v'); return [$o->p, $o->p()]; }, 'unset, getValue p' => function ($o) { unset($o->p); return (new ReflectionProperty('B', 'p'))->getValue($o); }, 'unset, getRawValue p' => function ($o) { unset($o->p); return (new ReflectionProperty('B', 'p'))->getRawValue($o); }, 'unset, isInitialized p' => function ($o) { unset($o->p); return (new ReflectionProperty('B', 'p'))->isInitialized($o); }, 'unset, setValue p' => function ($o) { unset($o->p); (new ReflectionProperty('B', 'p'))->setValue($o, 5); return $o->p; }, 'unset, setRawValue p' => function ($o) { unset($o->p); (new ReflectionProperty('B', 'p'))->setRawValue($o, 5); return $o->p; },
+ 'raw dyn' => function ($o) { (new ReflectionProperty(new class { public $dyn; }, 'dyn'))->setRawValue($o, 5); return $o->dyn; }, 'exists A::p' => fn($o) => (new ReflectionProperty('A', 'p'))->isInitialized($o), 'property_exists' => fn($o) => [property_exists($o, 'p'), property_exists($o, 'dyn')], 'clone, p' => function ($o) { $c = clone $o; return $c->p; }, 'foreach' => function ($o) { $r = []; foreach ($o as $k => $v) $r[] = $k; return $r; },
+];
+// (Writing through what C hands out for `unset p, &p` changes its global null: every property not found is that value from then on.)
+if ($argv[2] === 'part' && in_array($argv[1], ['G', 'All'])) unset($ops['unset p, &p'], $ops['unset p, p[]']);
+foreach ([$argv[1]] as $c) foreach ([$argv[2]] as $kind) foreach ($ops as $name => $f) {
+    $o = make($c, $kind); echo "$c, $kind, $name: ";
+    try { $r = $f($o); echo ' ', json_encode($r); } catch (Throwable $e) { for (; $e; $e = $e->getPrevious()) echo ' ', $e::class, ': ', $e->getMessage(); }
+    echo (new ReflectionClass($c))->isUninitializedLazyObject($o) ? " still lazy\n" : "\n";
+}

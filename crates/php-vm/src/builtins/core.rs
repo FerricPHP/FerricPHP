@@ -7,6 +7,7 @@ use super::{alias, constant, reg};
 use crate::class::Class;
 use crate::func::{flags, Args};
 use crate::object;
+use crate::reflection::lazy::LazyOp;
 use crate::vm::{ErrorHandler, FrameKind, PendingCall, Throw, Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, PropertyPurpose, Value, ZArray, ZStr};
 use php_runtime::{KeyOwned, KeyRef, Kind, Owned};
@@ -551,7 +552,7 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Owned::Object(o) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
-    let o = vm.lazy_object_for(&o, None)?;
+    let o = vm.lazy_object_for(&o)?;
     if let Some(f) = object::class_of(&o)
         .hooks
         .as_ref()
@@ -1034,7 +1035,9 @@ fn property_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
         // `zend_std_has_property(ZEND_PROPERTY_EXISTS)` from the calling
         // scope: an ancestor's private property counts when called from
-        // that ancestor and its slot is initialized (bug50810).
+        // that ancestor and its slot is initialized (bug50810). A lazy
+        // object that may have it is initialized.
+        let o = &vm.lazy_object_for_prop(o, &p, LazyOp::Exists)?;
         if let Some(scope) = vm.scope() {
             let data = object::data(o);
             let found = cls.props.iter().any(|x| {

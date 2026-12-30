@@ -193,7 +193,7 @@ impl Vm {
             purpose,
             PropertyPurpose::Serialize | PropertyPurpose::VarExport | PropertyPurpose::Json
         ) {
-            target = self.lazy_object_for(o, None)?;
+            target = self.lazy_object_for(o)?;
             &target
         } else {
             o
@@ -298,8 +298,8 @@ impl Vm {
     /// both (a clone's "fast copy") is equal to itself; otherwise each
     /// table compared becomes a possible root (`GC_TRY_DTOR_NO_REF`).
     fn compare_property_tables_of(&mut self, lhs: &Obj, rhs: &Obj) -> VmResult<i32> {
-        let lhs = self.lazy_object_for(lhs, None)?;
-        let rhs = self.lazy_object_for(rhs, None)?;
+        let lhs = self.lazy_object_for(lhs)?;
+        let rhs = self.lazy_object_for(rhs)?;
         if Obj::ptr_eq(&lhs, &rhs) {
             return Ok(0);
         }
