@@ -17,6 +17,8 @@ pub(crate) mod md;
 pub(crate) mod murmur;
 pub(crate) mod ripemd;
 pub(crate) mod sha1;
+#[cfg(target_arch = "x86_64")]
+mod sha1_ni;
 pub(crate) mod sha2;
 #[cfg(target_arch = "x86_64")]
 mod sha256_ni;

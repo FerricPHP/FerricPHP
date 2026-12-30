@@ -913,6 +913,15 @@ impl Digest {
 
 /// `hash($algo, $data, true, $options)`: returns the raw digest.
 pub fn hash(algo: &[u8], data: &[u8], options: &HashOptions) -> Result<Digest, HashError> {
+    if options.seed.is_none() && options.secret.is_none() {
+        let mut out = [0u8; MAX_DIGEST_SIZE];
+        if let Some(len) = hash_plain(algo, data, &mut out) {
+            return Ok(Digest {
+                bytes: out[..len].to_vec(),
+                diagnostics: Vec::new(),
+            });
+        }
+    }
     let mut ctx = HashContext::new(algo, 0, b"", options)?;
     ctx.update(data)?;
     let diagnostics = std::mem::take(&mut ctx.diagnostics);
@@ -926,13 +935,455 @@ pub fn hash(algo: &[u8], data: &[u8], options: &HashOptions) -> Result<Digest, H
 /// sha3-512).
 pub const MAX_DIGEST_SIZE: usize = 64;
 
-/// `hash($algo, $data, true)` with no options, written into `out`: the
-/// digest length, or `None` when the algorithm is unknown or the call
-/// needs the general path to report a diagnostic.
+/// Maximum HMAC block size among the stack-monomorphic hot cryptographic
+/// algorithms (`SHA-384`, `SHA-512`, `SHA-512/224`, `SHA-512/256` use 128;
+/// `MD5`, `SHA-1`, `SHA-224`, `SHA-256` use 64).
+const MAX_STACK_BLOCK_SIZE: usize = 128;
+
+/// Stack-allocated, monomorphic cryptographic hash state used to eliminate
+/// heap allocations and vtable dispatch in `hmac_plain`, `hash_hmac`,
+/// `hash_pbkdf2`, and `hash_hkdf`.
+trait StackHash: Clone {
+    const DIGEST_SIZE: usize;
+    const BLOCK_SIZE: usize;
+
+    fn init() -> Self;
+    fn update_bytes(&mut self, data: &[u8]);
+    fn finish_into(&mut self, out: &mut [u8]);
+}
+
+impl StackHash for Md5 {
+    const DIGEST_SIZE: usize = 16;
+    const BLOCK_SIZE: usize = 64;
+
+    #[inline]
+    fn init() -> Self {
+        Self::new()
+    }
+
+    #[inline]
+    fn update_bytes(&mut self, data: &[u8]) {
+        self.update(data);
+    }
+
+    #[inline]
+    fn finish_into(&mut self, out: &mut [u8]) {
+        self.finish(out);
+    }
+}
+
+impl StackHash for Sha1 {
+    const DIGEST_SIZE: usize = 20;
+    const BLOCK_SIZE: usize = 64;
+
+    #[inline]
+    fn init() -> Self {
+        Self::new()
+    }
+
+    #[inline]
+    fn update_bytes(&mut self, data: &[u8]) {
+        self.update(data);
+    }
+
+    #[inline]
+    fn finish_into(&mut self, out: &mut [u8]) {
+        self.finish(out);
+    }
+}
+
+#[derive(Clone)]
+struct Sha224State(Sha256);
+
+impl StackHash for Sha224State {
+    const DIGEST_SIZE: usize = 28;
+    const BLOCK_SIZE: usize = 64;
+
+    #[inline]
+    fn init() -> Self {
+        Self(Sha256::new(Sha256Variant::Sha224))
+    }
+
+    #[inline]
+    fn update_bytes(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    #[inline]
+    fn finish_into(&mut self, out: &mut [u8]) {
+        self.0.finish(out);
+    }
+}
+
+#[derive(Clone)]
+struct Sha256State(Sha256);
+
+impl StackHash for Sha256State {
+    const DIGEST_SIZE: usize = 32;
+    const BLOCK_SIZE: usize = 64;
+
+    #[inline]
+    fn init() -> Self {
+        Self(Sha256::new(Sha256Variant::Sha256))
+    }
+
+    #[inline]
+    fn update_bytes(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    #[inline]
+    fn finish_into(&mut self, out: &mut [u8]) {
+        self.0.finish(out);
+    }
+}
+
+#[derive(Clone)]
+struct Sha384State(Sha512);
+
+impl StackHash for Sha384State {
+    const DIGEST_SIZE: usize = 48;
+    const BLOCK_SIZE: usize = 128;
+
+    #[inline]
+    fn init() -> Self {
+        Self(Sha512::new(Sha512Variant::Sha384))
+    }
+
+    #[inline]
+    fn update_bytes(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    #[inline]
+    fn finish_into(&mut self, out: &mut [u8]) {
+        self.0.finish(out);
+    }
+}
+
+#[derive(Clone)]
+struct Sha512State(Sha512);
+
+impl StackHash for Sha512State {
+    const DIGEST_SIZE: usize = 64;
+    const BLOCK_SIZE: usize = 128;
+
+    #[inline]
+    fn init() -> Self {
+        Self(Sha512::new(Sha512Variant::Sha512))
+    }
+
+    #[inline]
+    fn update_bytes(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    #[inline]
+    fn finish_into(&mut self, out: &mut [u8]) {
+        self.0.finish(out);
+    }
+}
+
+#[derive(Clone)]
+struct Sha512t224State(Sha512);
+
+impl StackHash for Sha512t224State {
+    const DIGEST_SIZE: usize = 28;
+    const BLOCK_SIZE: usize = 128;
+
+    #[inline]
+    fn init() -> Self {
+        Self(Sha512::new(Sha512Variant::Sha512_224))
+    }
+
+    #[inline]
+    fn update_bytes(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    #[inline]
+    fn finish_into(&mut self, out: &mut [u8]) {
+        self.0.finish(out);
+    }
+}
+
+#[derive(Clone)]
+struct Sha512t256State(Sha512);
+
+impl StackHash for Sha512t256State {
+    const DIGEST_SIZE: usize = 32;
+    const BLOCK_SIZE: usize = 128;
+
+    #[inline]
+    fn init() -> Self {
+        Self(Sha512::new(Sha512Variant::Sha512_256))
+    }
+
+    #[inline]
+    fn update_bytes(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    #[inline]
+    fn finish_into(&mut self, out: &mut [u8]) {
+        self.0.finish(out);
+    }
+}
+
+/// Hot algorithms dispatched monomorphically on the stack in [`hash_plain`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HotHash {
+    Md5,
+    Sha1,
+    Sha224,
+    Sha256,
+    Sha384,
+    Sha512,
+    Sha512t224,
+    Sha512t256,
+    Crc32,
+    Crc32b,
+    Crc32c,
+    Xxh32,
+    Xxh64,
+    Xxh3,
+    Xxh128,
+    Fnv1a32,
+    Fnv1a64,
+}
+
+#[inline]
+fn hot_hash_exact(name: &[u8]) -> Option<HotHash> {
+    match name {
+        b"md5" => Some(HotHash::Md5),
+        b"sha1" => Some(HotHash::Sha1),
+        b"sha224" => Some(HotHash::Sha224),
+        b"sha256" => Some(HotHash::Sha256),
+        b"sha384" => Some(HotHash::Sha384),
+        b"sha512" => Some(HotHash::Sha512),
+        b"sha512/224" => Some(HotHash::Sha512t224),
+        b"sha512/256" => Some(HotHash::Sha512t256),
+        b"crc32" => Some(HotHash::Crc32),
+        b"crc32b" => Some(HotHash::Crc32b),
+        b"crc32c" => Some(HotHash::Crc32c),
+        b"xxh32" => Some(HotHash::Xxh32),
+        b"xxh64" => Some(HotHash::Xxh64),
+        b"xxh3" => Some(HotHash::Xxh3),
+        b"xxh128" => Some(HotHash::Xxh128),
+        b"fnv1a32" => Some(HotHash::Fnv1a32),
+        b"fnv1a64" => Some(HotHash::Fnv1a64),
+        _ => None,
+    }
+}
+
+/// Runs a [`HotHash`] directly on the stack with zero heap allocations.
+fn run_hot_hash(hot: HotHash, data: &[u8], out: &mut [u8; MAX_DIGEST_SIZE]) -> usize {
+    match hot {
+        HotHash::Md5 => {
+            out[..16].copy_from_slice(&Md5::digest(data));
+            16
+        }
+        HotHash::Sha1 => {
+            out[..20].copy_from_slice(&Sha1::digest(data));
+            20
+        }
+        HotHash::Sha224 => {
+            let d = Sha256::digest(Sha256Variant::Sha224, data);
+            out[..28].copy_from_slice(&d[..28]);
+            28
+        }
+        HotHash::Sha256 => {
+            out[..32].copy_from_slice(&Sha256::digest(Sha256Variant::Sha256, data));
+            32
+        }
+        HotHash::Sha384 => {
+            let mut st = Sha512::new(Sha512Variant::Sha384);
+            st.update(data);
+            st.finish(&mut out[..48]);
+            48
+        }
+        HotHash::Sha512 => {
+            let mut st = Sha512::new(Sha512Variant::Sha512);
+            st.update(data);
+            st.finish(&mut out[..64]);
+            64
+        }
+        HotHash::Sha512t224 => {
+            let mut st = Sha512::new(Sha512Variant::Sha512_224);
+            st.update(data);
+            st.finish(&mut out[..28]);
+            28
+        }
+        HotHash::Sha512t256 => {
+            let mut st = Sha512::new(Sha512Variant::Sha512_256);
+            st.update(data);
+            st.finish(&mut out[..32]);
+            32
+        }
+        HotHash::Crc32 => {
+            let mut st = Checksum32::new(Kind32::Crc32);
+            st.update(data);
+            st.finish(&mut out[..4]);
+            4
+        }
+        HotHash::Crc32b => {
+            out[..4].copy_from_slice(&crc32(data).to_be_bytes());
+            4
+        }
+        HotHash::Crc32c => {
+            let mut st = Checksum32::new(Kind32::Crc32c);
+            st.update(data);
+            st.finish(&mut out[..4]);
+            4
+        }
+        HotHash::Xxh32 => {
+            let mut st = Xxh32::new(0);
+            st.update(data);
+            st.finish(&mut out[..4]);
+            4
+        }
+        HotHash::Xxh64 => {
+            let mut st = Xxh64::new(0);
+            st.update(data);
+            st.finish(&mut out[..8]);
+            8
+        }
+        HotHash::Xxh3 => {
+            out[..8].copy_from_slice(&twox_hash::XxHash3_64::oneshot(data).to_be_bytes());
+            8
+        }
+        HotHash::Xxh128 => {
+            out[..16].copy_from_slice(&twox_hash::XxHash3_128::oneshot(data).to_be_bytes());
+            16
+        }
+        HotHash::Fnv1a32 => {
+            let mut st = Checksum32::new(Kind32::Fnv1a32);
+            st.update(data);
+            st.finish(&mut out[..4]);
+            4
+        }
+        HotHash::Fnv1a64 => {
+            let mut st = Fnv64::new(true);
+            st.update(data);
+            st.finish(&mut out[..8]);
+            8
+        }
+    }
+}
+
+/// Hot cryptographic algorithms (`is_crypto == true`) dispatched
+/// monomorphically on the stack for HMAC, PBKDF2, and HKDF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HotCrypto {
+    Md5,
+    Sha1,
+    Sha224,
+    Sha256,
+    Sha384,
+    Sha512,
+    Sha512t224,
+    Sha512t256,
+}
+
+#[inline]
+fn hot_crypto_exact(name: &[u8]) -> Option<HotCrypto> {
+    match name {
+        b"md5" => Some(HotCrypto::Md5),
+        b"sha1" => Some(HotCrypto::Sha1),
+        b"sha224" => Some(HotCrypto::Sha224),
+        b"sha256" => Some(HotCrypto::Sha256),
+        b"sha384" => Some(HotCrypto::Sha384),
+        b"sha512" => Some(HotCrypto::Sha512),
+        b"sha512/224" => Some(HotCrypto::Sha512t224),
+        b"sha512/256" => Some(HotCrypto::Sha512t256),
+        _ => None,
+    }
+}
+
+/// Prepares `k_ipad` (key padded with zeros to `S::BLOCK_SIZE` and `XORed`
+/// with `0x36`) in a stack buffer, hashing `key` first when
+/// `key.len() > S::BLOCK_SIZE`.
+#[inline]
+fn prep_hmac_ipad<S: StackHash>(key: &[u8]) -> [u8; MAX_STACK_BLOCK_SIZE] {
+    debug_assert!(S::BLOCK_SIZE <= MAX_STACK_BLOCK_SIZE);
+    let mut k = [0x36u8; MAX_STACK_BLOCK_SIZE];
+    if key.len() > S::BLOCK_SIZE {
+        let mut st = S::init();
+        st.update_bytes(key);
+        let mut hashed = [0u8; MAX_DIGEST_SIZE];
+        st.finish_into(&mut hashed[..S::DIGEST_SIZE]);
+        for (dst, &b) in k[..S::DIGEST_SIZE]
+            .iter_mut()
+            .zip(&hashed[..S::DIGEST_SIZE])
+        {
+            *dst ^= b;
+        }
+    } else {
+        for (dst, &b) in k[..key.len()].iter_mut().zip(key) {
+            *dst ^= b;
+        }
+    }
+    k
+}
+
+/// Stack-allocated monomorphic `HMAC(key, data)` written into `out` with zero
+/// heap allocations.
+fn hmac_stack<S: StackHash>(key: &[u8], data: &[u8], out: &mut [u8; MAX_DIGEST_SIZE]) -> usize {
+    let mut k = prep_hmac_ipad::<S>(key);
+    let mut inner = S::init();
+    inner.update_bytes(&k[..S::BLOCK_SIZE]);
+    inner.update_bytes(data);
+    let mut inner_digest = [0u8; MAX_DIGEST_SIZE];
+    inner.finish_into(&mut inner_digest[..S::DIGEST_SIZE]);
+
+    for b in &mut k[..S::BLOCK_SIZE] {
+        *b ^= 0x6A;
+    }
+    let mut outer = S::init();
+    outer.update_bytes(&k[..S::BLOCK_SIZE]);
+    outer.update_bytes(&inner_digest[..S::DIGEST_SIZE]);
+    outer.finish_into(&mut out[..S::DIGEST_SIZE]);
+    S::DIGEST_SIZE
+}
+
+fn run_hot_hmac(hot: HotCrypto, key: &[u8], data: &[u8], out: &mut [u8; MAX_DIGEST_SIZE]) -> usize {
+    match hot {
+        HotCrypto::Md5 => hmac_stack::<Md5>(key, data, out),
+        HotCrypto::Sha1 => hmac_stack::<Sha1>(key, data, out),
+        HotCrypto::Sha224 => hmac_stack::<Sha224State>(key, data, out),
+        HotCrypto::Sha256 => hmac_stack::<Sha256State>(key, data, out),
+        HotCrypto::Sha384 => hmac_stack::<Sha384State>(key, data, out),
+        HotCrypto::Sha512 => hmac_stack::<Sha512State>(key, data, out),
+        HotCrypto::Sha512t224 => hmac_stack::<Sha512t224State>(key, data, out),
+        HotCrypto::Sha512t256 => hmac_stack::<Sha512t256State>(key, data, out),
+    }
+}
+
+/// `hash($algo, $data, true)` with no options, written into `out`: returns the
+/// digest length, or `None` when `algo` is unknown.
+///
+/// Observability invariant: when `$options` is absent (empty), no registered
+/// PHP hashing algorithm emits diagnostics or errors (including `xxh32`,
+/// `xxh64`, `xxh3`, `xxh128`, and `murmur3*`, which default to seed `0`).
+/// Unknown algorithm names return `None` so callers fall back to raise PHP's
+/// exact `ValueError`. Hot algorithms run monomorphically on the stack with
+/// zero heap allocations; uncommon algorithms fall back to `HashState`.
 pub fn hash_plain(algo: &[u8], data: &[u8], out: &mut [u8; MAX_DIGEST_SIZE]) -> Option<usize> {
+    if let Some(hot) = hot_hash_exact(algo) {
+        return Some(run_hot_hash(hot, data, out));
+    }
+    hash_plain_slow(algo, data, out)
+}
+
+#[cold]
+#[inline(never)]
+fn hash_plain_slow(algo: &[u8], data: &[u8], out: &mut [u8; MAX_DIGEST_SIZE]) -> Option<usize> {
     let a = Algorithm::find(algo)?;
+    if let Some(hot) = hot_hash_exact(a.0.name.as_bytes()) {
+        return Some(run_hot_hash(hot, data, out));
+    }
     let size = a.digest_size();
-    if size > MAX_DIGEST_SIZE || a.0.options != OptionKind::None {
+    if size > MAX_DIGEST_SIZE {
         return None;
     }
     let mut st = a.state(&InitArgs::none());
@@ -953,7 +1404,7 @@ fn digest_of(algo: Algorithm, parts: &[&[u8]]) -> Vec<u8> {
 }
 
 /// `php_hash_hmac_prep_key`: the key padded to the block size and `XORed`
-/// with the ipad (0x36).
+/// with the ipad (`0x36`).
 fn hmac_prep_key(algo: Algorithm, key: &[u8]) -> Vec<u8> {
     let mut k = vec![0u8; algo.block_size()];
     if key.len() > algo.block_size() {
@@ -968,8 +1419,9 @@ fn hmac_prep_key(algo: Algorithm, key: &[u8]) -> Vec<u8> {
     k
 }
 
-/// `HMAC(key, data)` for a cryptographic algorithm.
-fn hmac_raw(algo: Algorithm, key: &[u8], data: &[u8]) -> Vec<u8> {
+/// Dynamic `HMAC(key, data)` fallback for uncommon cryptographic algorithms
+/// (including `sha3-224`/`sha3-256` whose block sizes exceed 128 bytes).
+fn hmac_raw_dynamic(algo: Algorithm, key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut k = hmac_prep_key(algo, key);
     let inner = digest_of(algo, &[&k, data]);
     for b in &mut k {
@@ -978,10 +1430,62 @@ fn hmac_raw(algo: Algorithm, key: &[u8], data: &[u8]) -> Vec<u8> {
     digest_of(algo, &[&k, &inner])
 }
 
+/// `hash_hmac($algo, $data, $key, true)` written into `out`: returns the MAC
+/// length, or `None` when `algo` is unknown or non-cryptographic.
+///
+/// Observability invariant: `hash_hmac()` accepts any key length (including
+/// empty keys) and rejects unknown or non-cryptographic algorithms (`crc32*`,
+/// `xxh*`, `fnv*`, `adler32`, `joaat`, `murmur3*`) with `ValueError`.
+/// `HotCrypto` includes only algorithms with `is_crypto == true`, and the
+/// slow path validates with `find_crypto`, so every unknown or
+/// non-cryptographic algorithm returns `None`. Hot algorithms run on the stack
+/// with `[u8; 128]` key pads and zero heap allocations.
+pub fn hmac_plain(
+    algo: &[u8],
+    data: &[u8],
+    key: &[u8],
+    out: &mut [u8; MAX_DIGEST_SIZE],
+) -> Option<usize> {
+    if let Some(hot) = hot_crypto_exact(algo) {
+        return Some(run_hot_hmac(hot, key, data, out));
+    }
+    hmac_plain_slow(algo, data, key, out)
+}
+
+#[cold]
+#[inline(never)]
+fn hmac_plain_slow(
+    algo: &[u8],
+    data: &[u8],
+    key: &[u8],
+    out: &mut [u8; MAX_DIGEST_SIZE],
+) -> Option<usize> {
+    let a = find_crypto(algo).ok()?;
+    if let Some(hot) = hot_crypto_exact(a.0.name.as_bytes()) {
+        return Some(run_hot_hmac(hot, key, data, out));
+    }
+    let size = a.digest_size();
+    if size > MAX_DIGEST_SIZE {
+        return None;
+    }
+    let mac = hmac_raw_dynamic(a, key, data);
+    out[..size].copy_from_slice(&mac);
+    Some(size)
+}
+
 /// `hash_hmac($algo, $data, $key, true)`: returns the raw MAC.
 pub fn hash_hmac(algo: &[u8], data: &[u8], key: &[u8]) -> Result<Vec<u8>, HashError> {
+    let mut out = [0u8; MAX_DIGEST_SIZE];
+    if let Some(hot) = hot_crypto_exact(algo) {
+        let len = run_hot_hmac(hot, key, data, &mut out);
+        return Ok(out[..len].to_vec());
+    }
     let a = find_crypto(algo)?;
-    Ok(hmac_raw(a, key, data))
+    if let Some(hot) = hot_crypto_exact(a.0.name.as_bytes()) {
+        let len = run_hot_hmac(hot, key, data, &mut out);
+        return Ok(out[..len].to_vec());
+    }
+    Ok(hmac_raw_dynamic(a, key, data))
 }
 
 /// A streaming HMAC context as used by `hash_hmac_file()` (which reports a
@@ -989,6 +1493,107 @@ pub fn hash_hmac(algo: &[u8], data: &[u8], key: &[u8]) -> Result<Vec<u8>, HashEr
 pub fn hmac_context(algo: &[u8], key: &[u8]) -> Result<HashContext, HashError> {
     let a = find_crypto(algo)?;
     Ok(HashContext::with_algorithm_hmac(a, key))
+}
+
+/// Stack-allocated HKDF extract + expand with pre-hashed `ipad`/`opad` base
+/// states for `prk`: zero heap allocations per expand round and one
+/// compression fewer per HMAC call than re-hashing the key block each round.
+///
+/// Observability invariant: pure byte-in/byte-out RFC 5869 HKDF after argument
+/// validation in [`hash_hkdf`]; absorbing `k_ipad` / `k_opad` (exact whole
+/// blocks of length `S::BLOCK_SIZE`) once into `inner_base` / `outer_base` and
+/// cloning per round is bit-identical to hashing `k || msg` from scratch.
+fn hkdf_stack<S: StackHash>(ikm: &[u8], length: usize, info: &[u8], salt: &[u8]) -> Vec<u8> {
+    let ds = S::DIGEST_SIZE;
+    let mut prk = [0u8; MAX_DIGEST_SIZE];
+    hmac_stack::<S>(salt, ikm, &mut prk);
+
+    let mut k = prep_hmac_ipad::<S>(&prk[..ds]);
+    let mut inner_base = S::init();
+    inner_base.update_bytes(&k[..S::BLOCK_SIZE]);
+    for b in &mut k[..S::BLOCK_SIZE] {
+        *b ^= 0x6A;
+    }
+    let mut outer_base = S::init();
+    outer_base.update_bytes(&k[..S::BLOCK_SIZE]);
+
+    let mut out = Vec::with_capacity(length);
+    let mut prev = [0u8; MAX_DIGEST_SIZE];
+    let rounds = length.div_ceil(ds);
+    for i in 1..=rounds {
+        #[allow(clippy::cast_possible_truncation)]
+        let c = [(i & 0xff) as u8];
+        let mut inner = inner_base.clone();
+        if i > 1 {
+            inner.update_bytes(&prev[..ds]);
+        }
+        if !info.is_empty() {
+            inner.update_bytes(info);
+        }
+        inner.update_bytes(&c);
+        inner.finish_into(&mut prev[..ds]);
+
+        let mut outer = outer_base.clone();
+        outer.update_bytes(&prev[..ds]);
+        outer.finish_into(&mut prev[..ds]);
+
+        let take = (length - out.len()).min(ds);
+        out.extend_from_slice(&prev[..take]);
+    }
+    out
+}
+
+fn run_hot_hkdf(hot: HotCrypto, ikm: &[u8], length: usize, info: &[u8], salt: &[u8]) -> Vec<u8> {
+    match hot {
+        HotCrypto::Md5 => hkdf_stack::<Md5>(ikm, length, info, salt),
+        HotCrypto::Sha1 => hkdf_stack::<Sha1>(ikm, length, info, salt),
+        HotCrypto::Sha224 => hkdf_stack::<Sha224State>(ikm, length, info, salt),
+        HotCrypto::Sha256 => hkdf_stack::<Sha256State>(ikm, length, info, salt),
+        HotCrypto::Sha384 => hkdf_stack::<Sha384State>(ikm, length, info, salt),
+        HotCrypto::Sha512 => hkdf_stack::<Sha512State>(ikm, length, info, salt),
+        HotCrypto::Sha512t224 => hkdf_stack::<Sha512t224State>(ikm, length, info, salt),
+        HotCrypto::Sha512t256 => hkdf_stack::<Sha512t256State>(ikm, length, info, salt),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn hkdf_dynamic(a: Algorithm, ikm: &[u8], length: usize, info: &[u8], salt: &[u8]) -> Vec<u8> {
+    let ds = a.digest_size();
+    let prk = hmac_raw_dynamic(a, salt, ikm);
+    let mut k = hmac_prep_key(a, &prk);
+    let mut inner_base = a.state(&InitArgs::none());
+    inner_base.update(&k);
+    for b in &mut k {
+        *b ^= 0x6A;
+    }
+    let mut outer_base = a.state(&InitArgs::none());
+    outer_base.update(&k);
+
+    let mut out = Vec::with_capacity(length);
+    let mut prev = [0u8; MAX_DIGEST_SIZE];
+    let rounds = length.div_ceil(ds);
+    for i in 1..=rounds {
+        #[allow(clippy::cast_possible_truncation)]
+        let c = [(i & 0xff) as u8];
+        let mut inner = inner_base.box_clone();
+        if i > 1 {
+            inner.update(&prev[..ds]);
+        }
+        if !info.is_empty() {
+            inner.update(info);
+        }
+        inner.update(&c);
+        inner.finish(&mut prev[..ds]);
+
+        let mut outer = outer_base.box_clone();
+        outer.update(&prev[..ds]);
+        outer.finish(&mut prev[..ds]);
+
+        let take = (length - out.len()).min(ds);
+        out.extend_from_slice(&prev[..take]);
+    }
+    out
 }
 
 /// `hash_hkdf($algo, $key, $length, $info, $salt)`: RFC 5869 HKDF.
@@ -1030,21 +1635,10 @@ pub fn hash_hkdf(
             ))
         }
     };
-    let prk = hmac_raw(a, salt, ikm);
-    let mut out = Vec::with_capacity(length + ds);
-    let mut prev: Vec<u8> = Vec::new();
-    let rounds = (length - 1) / ds + 1;
-    for i in 1..=rounds {
-        #[allow(clippy::cast_possible_truncation)]
-        let c = [(i & 0xff) as u8];
-        let mut msg = prev.clone();
-        msg.extend_from_slice(info);
-        msg.extend_from_slice(&c);
-        prev = hmac_raw(a, &prk, &msg);
-        out.extend_from_slice(&prev);
+    if let Some(hot) = hot_crypto_exact(a.0.name.as_bytes()) {
+        return Ok(run_hot_hkdf(hot, ikm, length, info, salt));
     }
-    out.truncate(length);
-    Ok(out)
+    Ok(hkdf_dynamic(a, ikm, length, info, salt))
 }
 
 fn out_of_memory(size: usize) -> HashError {
@@ -1100,6 +1694,144 @@ pub fn hash_pbkdf2_alloc_size(algo: &[u8], length: i64, binary: bool) -> Option<
         .map(|(_, _, size)| size)
 }
 
+/// Stack-allocated monomorphic PBKDF2 loop with pre-hashed `ipad`/`opad` base
+/// states: zero heap allocations per iteration and half the block compressions
+/// of hashing the padded key from scratch on every round.
+///
+/// Observability invariant: all argument checks and `result.try_reserve_exact`
+/// (`memory_limit` / OOM) run in [`hash_pbkdf2`] before entry; feeding
+/// `k_ipad` / `k_opad` once into `inner_base` / `outer_base` and cloning the
+/// stack struct per iteration is mathematically identical to re-hashing
+/// `k || msg` from scratch, and streaming `salt` followed by `counter` avoids
+/// copying `salt` into a temporary vector.
+fn pbkdf2_stack<S: StackHash>(
+    password: &[u8],
+    salt: &[u8],
+    iterations: i64,
+    loops: usize,
+    result: &mut Vec<u8>,
+) {
+    let mut k = prep_hmac_ipad::<S>(password);
+    let mut inner_base = S::init();
+    inner_base.update_bytes(&k[..S::BLOCK_SIZE]);
+
+    for b in &mut k[..S::BLOCK_SIZE] {
+        *b ^= 0x6A;
+    }
+    let mut outer_base = S::init();
+    outer_base.update_bytes(&k[..S::BLOCK_SIZE]);
+
+    let mut digest = [0u8; MAX_DIGEST_SIZE];
+    let mut temp = [0u8; MAX_DIGEST_SIZE];
+    let ds = S::DIGEST_SIZE;
+
+    for i in 1..=loops {
+        #[allow(clippy::cast_possible_truncation)]
+        let counter = (i as u32).to_be_bytes();
+        let mut inner = inner_base.clone();
+        inner.update_bytes(salt);
+        inner.update_bytes(&counter);
+        inner.finish_into(&mut digest[..ds]);
+
+        let mut outer = outer_base.clone();
+        outer.update_bytes(&digest[..ds]);
+        outer.finish_into(&mut digest[..ds]);
+
+        temp[..ds].copy_from_slice(&digest[..ds]);
+
+        for _ in 1..iterations {
+            let mut inner = inner_base.clone();
+            inner.update_bytes(&digest[..ds]);
+            inner.finish_into(&mut digest[..ds]);
+
+            let mut outer = outer_base.clone();
+            outer.update_bytes(&digest[..ds]);
+            outer.finish_into(&mut digest[..ds]);
+
+            for (t, &d) in temp[..ds].iter_mut().zip(&digest[..ds]) {
+                *t ^= d;
+            }
+        }
+        result.extend_from_slice(&temp[..ds]);
+    }
+}
+
+fn run_hot_pbkdf2(
+    hot: HotCrypto,
+    password: &[u8],
+    salt: &[u8],
+    iterations: i64,
+    loops: usize,
+    result: &mut Vec<u8>,
+) {
+    match hot {
+        HotCrypto::Md5 => pbkdf2_stack::<Md5>(password, salt, iterations, loops, result),
+        HotCrypto::Sha1 => pbkdf2_stack::<Sha1>(password, salt, iterations, loops, result),
+        HotCrypto::Sha224 => pbkdf2_stack::<Sha224State>(password, salt, iterations, loops, result),
+        HotCrypto::Sha256 => pbkdf2_stack::<Sha256State>(password, salt, iterations, loops, result),
+        HotCrypto::Sha384 => pbkdf2_stack::<Sha384State>(password, salt, iterations, loops, result),
+        HotCrypto::Sha512 => pbkdf2_stack::<Sha512State>(password, salt, iterations, loops, result),
+        HotCrypto::Sha512t224 => {
+            pbkdf2_stack::<Sha512t224State>(password, salt, iterations, loops, result);
+        }
+        HotCrypto::Sha512t256 => {
+            pbkdf2_stack::<Sha512t256State>(password, salt, iterations, loops, result);
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn pbkdf2_dynamic(
+    a: Algorithm,
+    password: &[u8],
+    salt: &[u8],
+    iterations: i64,
+    loops: usize,
+    result: &mut Vec<u8>,
+) {
+    let ds = a.digest_size();
+    let mut k = hmac_prep_key(a, password);
+    let mut inner_base = a.state(&InitArgs::none());
+    inner_base.update(&k);
+    for b in &mut k {
+        *b ^= 0x6A;
+    }
+    let mut outer_base = a.state(&InitArgs::none());
+    outer_base.update(&k);
+
+    let mut digest = [0u8; MAX_DIGEST_SIZE];
+    let mut temp = [0u8; MAX_DIGEST_SIZE];
+    for i in 1..=loops {
+        #[allow(clippy::cast_possible_truncation)]
+        let counter = (i as u32).to_be_bytes();
+        let mut inner = inner_base.box_clone();
+        inner.update(salt);
+        inner.update(&counter);
+        inner.finish(&mut digest[..ds]);
+
+        let mut outer = outer_base.box_clone();
+        outer.update(&digest[..ds]);
+        outer.finish(&mut digest[..ds]);
+
+        temp[..ds].copy_from_slice(&digest[..ds]);
+        for _ in 1..iterations {
+            let mut inner = inner_base.box_clone();
+            inner.update(&digest[..ds]);
+            inner.finish(&mut digest[..ds]);
+
+            let mut outer = outer_base.box_clone();
+            outer.update(&digest[..ds]);
+            outer.finish(&mut digest[..ds]);
+
+            for (t, &d) in temp[..ds].iter_mut().zip(&digest[..ds]) {
+                *t ^= d;
+            }
+        }
+        result.extend_from_slice(&temp[..ds]);
+    }
+}
+
 /// `hash_pbkdf2($algo, $password, $salt, $iterations, $length, $binary)`:
 /// returns exactly what PHP returns (hex unless `binary`).
 pub fn hash_pbkdf2(
@@ -1139,36 +1871,21 @@ pub fn hash_pbkdf2(
     let ds = a.digest_size();
     let loops = result_size / ds;
 
-    let k1 = hmac_prep_key(a, password);
-    let k2: Vec<u8> = k1.iter().map(|b| b ^ 0x6A).collect();
-    let round = |data: &[u8]| -> Vec<u8> {
-        let inner = digest_of(a, &[&k1, data]);
-        digest_of(a, &[&k2, &inner])
-    };
     let mut result = Vec::new();
     if result.try_reserve_exact(result_size).is_err() {
         return Err(out_of_memory(result_size));
     }
-    let mut computed_salt = salt.to_vec();
-    for i in 1..=loops {
-        computed_salt.truncate(salt.len());
-        #[allow(clippy::cast_possible_truncation)]
-        computed_salt.extend_from_slice(&(i as u32).to_be_bytes());
-        let mut digest = round(&computed_salt);
-        let mut temp = digest.clone();
-        for _ in 1..iterations {
-            digest = round(&digest);
-            for (t, d) in temp.iter_mut().zip(&digest) {
-                *t ^= d;
-            }
-        }
-        result.extend_from_slice(&temp);
+    if let Some(hot) = hot_crypto_exact(a.0.name.as_bytes()) {
+        run_hot_pbkdf2(hot, password, salt, iterations, loops, &mut result);
+    } else {
+        pbkdf2_dynamic(a, password, salt, iterations, loops, &mut result);
     }
     if binary {
         result.truncate(length);
         Ok(result)
     } else {
-        let mut hex = bin2hex(&result[..digest_length]).into_bytes();
+        let mut hex = vec![0u8; digest_length * 2];
+        bin2hex_into(&result[..digest_length], &mut hex);
         hex.truncate(length);
         Ok(hex)
     }
@@ -1187,17 +1904,137 @@ pub fn hash_equals(known: &[u8], user: &[u8]) -> bool {
         == 0
 }
 
+/// 512-byte lowercase hex lookup table (`HEX_LUT[b] = [hi, lo]`).
+const HEX_LUT: [[u8; 2]; 256] = {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut table = [[0u8; 2]; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = [DIGITS[i >> 4], DIGITS[i & 0x0f]];
+        i += 1;
+    }
+    table
+};
+
+/// Portable 2-byte LUT lowercase hex encoder (`dst.len() == src.len() * 2`).
+#[inline]
+fn bin2hex_lut(src: &[u8], dst: &mut [u8]) {
+    for (pair, &b) in dst.as_chunks_mut::<2>().0.iter_mut().zip(src) {
+        *pair = HEX_LUT[usize::from(b)];
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+static HAVE_SSSE3: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn have_ssse3() -> bool {
+    use std::sync::atomic::Ordering;
+    match HAVE_SSSE3.load(Ordering::Relaxed) {
+        2 => true,
+        1 => false,
+        _ => detect_ssse3(),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[cold]
+#[inline(never)]
+fn detect_ssse3() -> bool {
+    use std::sync::atomic::Ordering;
+    let ok = std::arch::is_x86_feature_detected!("ssse3");
+    HAVE_SSSE3.store(if ok { 2 } else { 1 }, Ordering::Relaxed);
+    ok
+}
+
+/// SSSE3 `pshufb` lowercase hex encoder for `src.len() >= 16`
+/// (`dst.len() == src.len() * 2`).
+///
+/// Encodes 16 input bytes into 32 ASCII hex bytes per step; any trailing
+/// `1..=15` bytes are encoded with one overlapping 16-byte vector at
+/// `src.len() - 16`.
+///
+/// # Safety
+/// The caller must ensure `have_ssse3()` returned `true`, `src.len() >= 16`,
+/// and `dst.len() == src.len() * 2`.
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::cast_ptr_alignment)]
+#[target_feature(enable = "sse2,ssse3")]
+unsafe fn bin2hex_ssse3(src: &[u8], dst: &mut [u8]) {
+    use std::arch::x86_64::{
+        __m128i, _mm_and_si128, _mm_loadu_si128, _mm_set1_epi8, _mm_shuffle_epi8, _mm_srli_epi16,
+        _mm_storeu_si128, _mm_unpackhi_epi8, _mm_unpacklo_epi8,
+    };
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+
+    let len = src.len();
+    debug_assert!(len >= 16 && dst.len() == len * 2);
+    let chunks = len / 16;
+
+    // SAFETY: Caller verified SSSE3 (plus baseline x86-64 SSE2), `len >= 16`,
+    // and `dst.len() == len * 2`. `HEX` is 16 readable bytes. Each loop step
+    // reads 16 bytes inside `src[..chunks * 16]` and writes 32 bytes inside
+    // `dst[..chunks * 32]`; the overlapping tail reads `src[len - 16..len]`
+    // and writes `dst[(len - 16) * 2..len * 2]`, both strictly in bounds.
+    unsafe {
+        let lut = _mm_loadu_si128(HEX.as_ptr().cast::<__m128i>());
+        let mask = _mm_set1_epi8(0x0f);
+        let mut s = src.as_ptr();
+        let mut d = dst.as_mut_ptr();
+        for _ in 0..chunks {
+            let v = _mm_loadu_si128(s.cast::<__m128i>());
+            let hi = _mm_and_si128(_mm_srli_epi16::<4>(v), mask);
+            let lo = _mm_and_si128(v, mask);
+            let hi_hex = _mm_shuffle_epi8(lut, hi);
+            let lo_hex = _mm_shuffle_epi8(lut, lo);
+            let out_lo = _mm_unpacklo_epi8(hi_hex, lo_hex);
+            let out_hi = _mm_unpackhi_epi8(hi_hex, lo_hex);
+            _mm_storeu_si128(d.cast::<__m128i>(), out_lo);
+            _mm_storeu_si128(d.add(16).cast::<__m128i>(), out_hi);
+            s = s.add(16);
+            d = d.add(32);
+        }
+        if len & 15 != 0 {
+            let tail = len - 16;
+            let v = _mm_loadu_si128(src.as_ptr().add(tail).cast::<__m128i>());
+            let hi = _mm_and_si128(_mm_srli_epi16::<4>(v), mask);
+            let lo = _mm_and_si128(v, mask);
+            let hi_hex = _mm_shuffle_epi8(lut, hi);
+            let lo_hex = _mm_shuffle_epi8(lut, lo);
+            let out_lo = _mm_unpacklo_epi8(hi_hex, lo_hex);
+            let out_hi = _mm_unpackhi_epi8(hi_hex, lo_hex);
+            let td = dst.as_mut_ptr().add(tail * 2);
+            _mm_storeu_si128(td.cast::<__m128i>(), out_lo);
+            _mm_storeu_si128(td.add(16).cast::<__m128i>(), out_hi);
+        }
+    }
+}
+
+/// Writes lowercase hex encoding of `src` directly into `dst`.
+///
+/// Uses runtime-detected SSSE3 `pshufb` (16 input bytes -> 32 hex bytes) on
+/// x86-64 for `src.len() >= 16` (covering `md5`, `sha1`, `sha2*`, `xxh128`),
+/// and a 512-byte 2-byte-pair LUT for shorter digests or CPUs without SSSE3.
+#[inline]
+pub fn bin2hex_into(src: &[u8], dst: &mut [u8]) {
+    assert_eq!(src.len().checked_mul(2), Some(dst.len()));
+    #[cfg(target_arch = "x86_64")]
+    if src.len() >= 16 && have_ssse3() {
+        // SAFETY: `have_ssse3()` verified SSSE3, `src.len() >= 16`, and
+        // `dst.len() == src.len() * 2` was asserted above.
+        unsafe {
+            bin2hex_ssse3(src, dst);
+        }
+        return;
+    }
+    bin2hex_lut(src, dst);
+}
+
 /// Lowercase hex encoding (`bin2hex`).
 pub fn bin2hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    // The digits written as bytes into a buffer of the final size
-    // (`make_digest_ex`): `String::push` of each digit as a `char` cost
-    // ~27 instructions a byte of an `md5()`.
     let mut out = vec![0u8; bytes.len() * 2];
-    for (pair, &b) in out.chunks_exact_mut(2).zip(bytes) {
-        pair[0] = HEX[usize::from(b >> 4)];
-        pair[1] = HEX[usize::from(b & 15)];
-    }
+    bin2hex_into(bytes, &mut out);
     // Hex digits are ASCII, so the check always passes.
     String::from_utf8(out).unwrap_or_default()
 }

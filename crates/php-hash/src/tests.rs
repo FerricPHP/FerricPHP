@@ -90,17 +90,17 @@ fn crc32_slices_match_bytewise() {
 fn plain_hash_matches_general_path() {
     let mut out = [0u8; MAX_DIGEST_SIZE];
     for name in hash_algos() {
-        let general = hash(name.as_bytes(), b"hello", &HashOptions::default()).unwrap();
+        let a = Algorithm::find(name.as_bytes()).unwrap();
+        let dynamic = digest_of(a, &[b"hello"]);
         assert_eq!(
             Algorithm::find(name.to_ascii_uppercase().as_bytes()).map(Algorithm::name),
             Some(name)
         );
-        // Algorithms taking `$options` are left to the general path.
-        if let Some(n) = hash_plain(name.as_bytes(), b"hello", &mut out) {
-            assert_eq!(&out[..n], &general.bytes[..], "{name}");
-        }
+        let n = hash_plain(name.as_bytes(), b"hello", &mut out).expect(name);
+        assert_eq!(&out[..n], &dynamic[..], "{name}");
     }
     assert_eq!(hash_plain(b"SHA256", b"", &mut out), Some(32));
+    assert_eq!(hash_plain(b"Md5", b"", &mut out), Some(16));
     assert_eq!(hash_plain(b"nope", b"", &mut out), None);
 }
 
@@ -544,4 +544,288 @@ fn md5_block_boundaries() {
     }
     assert_eq!(bin2hex(b"\x00\x0f\xf0\xff\xa5"), "000ff0ffa5");
     assert_eq!(bin2hex(b""), "");
+}
+
+/// Verifies `hash_plain` against dynamic `HashState` across all 60 algorithms,
+/// varied input sizes (empty, short, padding boundaries, multi-block), and
+/// case-insensitive names.
+#[test]
+fn hash_plain_matches_dynamic_all_algos_and_cases() {
+    let mut out = [0u8; MAX_DIGEST_SIZE];
+    #[allow(clippy::cast_possible_truncation)]
+    let big: Vec<u8> = (0..512usize).map(|i| ((i * 13 + 5) & 0xff) as u8).collect();
+    for len in [0, 1, 7, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 512] {
+        let data = &big[..len];
+        for name in hash_algos() {
+            let a = Algorithm::find(name.as_bytes()).unwrap();
+            let dynamic = digest_of(a, &[data]);
+            let n = hash_plain(name.as_bytes(), data, &mut out).expect(name);
+            assert_eq!(&out[..n], &dynamic[..], "{name} len={len}");
+        }
+    }
+    for (mixed, canonical) in [
+        ("MD5", "md5"),
+        ("Md5", "md5"),
+        ("SHA1", "sha1"),
+        ("SHA224", "sha224"),
+        ("SHA256", "sha256"),
+        ("Sha384", "sha384"),
+        ("SHA512", "sha512"),
+        ("SHA512/224", "sha512/224"),
+        ("Sha512/256", "sha512/256"),
+        ("CRC32", "crc32"),
+        ("CRC32B", "crc32b"),
+        ("Crc32c", "crc32c"),
+        ("XXH32", "xxh32"),
+        ("XXH64", "xxh64"),
+        ("XXH3", "xxh3"),
+        ("Xxh128", "xxh128"),
+        ("FNV1A32", "fnv1a32"),
+        ("Fnv1a64", "fnv1a64"),
+    ] {
+        let a = Algorithm::find(canonical.as_bytes()).unwrap();
+        let dynamic = digest_of(a, &[&big[..137]]);
+        let n = hash_plain(mixed.as_bytes(), &big[..137], &mut out).unwrap();
+        assert_eq!(&out[..n], &dynamic[..], "{mixed}");
+    }
+    assert_eq!(hash_plain(b"unknown-algo", b"abc", &mut out), None);
+}
+
+/// Verifies `hmac_plain` against `hmac_raw_dynamic` across all 44 cryptographic
+/// algorithms, case-insensitive names, and strictly rejects all 16
+/// non-cryptographic algorithms and unknown names.
+#[test]
+fn hmac_plain_matches_dynamic_and_rejects_non_crypto() {
+    let mut out = [0u8; MAX_DIGEST_SIZE];
+    let keys: [&[u8]; 3] = [b"", b"secret", &[0xABu8; 160]];
+    for name in hash_hmac_algos() {
+        let a = Algorithm::find(name.as_bytes()).unwrap();
+        for key in keys {
+            let dynamic = hmac_raw_dynamic(a, key, b"message payload");
+            let n = hmac_plain(name.as_bytes(), b"message payload", key, &mut out).expect(name);
+            assert_eq!(&out[..n], &dynamic[..], "{name} key_len={}", key.len());
+            assert_eq!(
+                hash_hmac(name.as_bytes(), b"message payload", key).unwrap(),
+                dynamic,
+                "hash_hmac {name} key_len={}",
+                key.len()
+            );
+        }
+        // Uppercase lookup also matches.
+        let upper = name.to_ascii_uppercase();
+        let dynamic = hmac_raw_dynamic(a, b"key", b"data");
+        let n = hmac_plain(upper.as_bytes(), b"data", b"key", &mut out).expect(&upper);
+        assert_eq!(&out[..n], &dynamic[..], "{upper}");
+    }
+    // Mixed-case hot crypto names.
+    for mixed in [
+        "Md5",
+        "Sha1",
+        "SHA224",
+        "SHA256",
+        "Sha384",
+        "SHA512",
+        "Sha512/224",
+        "SHA512/256",
+    ] {
+        let a = find_crypto(mixed.as_bytes()).unwrap();
+        let dynamic = hmac_raw_dynamic(a, b"k", b"v");
+        let n = hmac_plain(mixed.as_bytes(), b"v", b"k", &mut out).unwrap();
+        assert_eq!(&out[..n], &dynamic[..], "{mixed}");
+    }
+    // Every non-cryptographic algorithm MUST return `None`.
+    let mut non_crypto_count = 0usize;
+    for a in Algorithm::all() {
+        if !a.is_crypto() {
+            non_crypto_count += 1;
+            assert_eq!(
+                hmac_plain(a.name().as_bytes(), b"data", b"key", &mut out),
+                None,
+                "non-crypto {} must be rejected",
+                a.name()
+            );
+            let upper = a.name().to_ascii_uppercase();
+            assert_eq!(
+                hmac_plain(upper.as_bytes(), b"data", b"key", &mut out),
+                None,
+                "non-crypto {upper} must be rejected"
+            );
+        }
+    }
+    assert_eq!(non_crypto_count, 16);
+    assert_eq!(hmac_plain(b"nonexistent", b"data", b"key", &mut out), None);
+}
+
+/// Verifies `hmac_plain` across every key length `0..=200` (explicitly hitting
+/// block-size and padding boundaries `55, 56, 63, 64, 65, 119, 120, 127, 128,
+/// 129`) against `hmac_raw_dynamic` for every stack-monomorphic crypto algo.
+#[test]
+fn hmac_plain_key_length_boundaries() {
+    let mut out = [0u8; MAX_DIGEST_SIZE];
+    #[allow(clippy::cast_possible_truncation)]
+    let key_buf: Vec<u8> = (0..=200usize)
+        .map(|i| ((i * 29 + 11) & 0xff) as u8)
+        .collect();
+    let algos = [
+        "md5",
+        "sha1",
+        "sha224",
+        "sha256",
+        "sha384",
+        "sha512",
+        "sha512/224",
+        "sha512/256",
+    ];
+    for name in algos {
+        let a = Algorithm::find(name.as_bytes()).unwrap();
+        for key_len in 0..=200 {
+            let key = &key_buf[..key_len];
+            let dynamic = hmac_raw_dynamic(a, key, b"The quick brown fox jumps over the lazy dog");
+            let n = hmac_plain(
+                name.as_bytes(),
+                b"The quick brown fox jumps over the lazy dog",
+                key,
+                &mut out,
+            )
+            .expect(name);
+            assert_eq!(&out[..n], &dynamic[..], "{name} key_len={key_len}");
+        }
+    }
+}
+
+/// Verifies pre-hashed stack `pbkdf2_stack` (reached via `hash_pbkdf2`) matches
+/// `pbkdf2_dynamic` across hot crypto algorithms, password lengths around
+/// block boundaries, salt lengths, iteration counts, and binary/hex outputs.
+#[test]
+fn pbkdf2_stack_matches_dynamic() {
+    let passwords: [&[u8]; 5] = [b"", b"password", &[b'p'; 64], &[b'q'; 65], &[b'r'; 129]];
+    let salts: [&[u8]; 3] = [b"", b"salt", &[b's'; 70]];
+    let algos = [
+        "md5",
+        "sha1",
+        "sha224",
+        "sha256",
+        "sha384",
+        "sha512",
+        "sha512/224",
+        "sha512/256",
+    ];
+    for name in algos {
+        let a = Algorithm::find(name.as_bytes()).unwrap();
+        for &password in &passwords {
+            for &salt in &salts {
+                for (iterations, length, binary) in [
+                    (1, 0, true),
+                    (1, 0, false),
+                    (3, 3, false),
+                    (5, 45, true),
+                    (5, 45, false),
+                    (12, 80, true),
+                ] {
+                    let got =
+                        hash_pbkdf2(name.as_bytes(), password, salt, iterations, length, binary)
+                            .unwrap();
+                    let (out_len, digest_len, result_size) =
+                        pbkdf2_sizes(a, length, binary).unwrap();
+                    let loops = result_size / a.digest_size();
+                    let mut dyn_res = Vec::with_capacity(result_size);
+                    pbkdf2_dynamic(a, password, salt, iterations, loops, &mut dyn_res);
+                    let expected = if binary {
+                        dyn_res.truncate(out_len);
+                        dyn_res
+                    } else {
+                        let mut hex = bin2hex(&dyn_res[..digest_len]).into_bytes();
+                        hex.truncate(out_len);
+                        hex
+                    };
+                    assert_eq!(
+                        got,
+                        expected,
+                        "{name} pw_len={} salt_len={} it={iterations} len={length} bin={binary}",
+                        password.len(),
+                        salt.len()
+                    );
+                }
+            }
+        }
+        // Case-insensitive lookup also takes the stack path.
+        let upper = name.to_ascii_uppercase();
+        assert_eq!(
+            hash_pbkdf2(upper.as_bytes(), b"pw", b"salt", 4, 32, true).unwrap(),
+            hash_pbkdf2(name.as_bytes(), b"pw", b"salt", 4, 32, true).unwrap(),
+            "{upper}"
+        );
+    }
+}
+
+/// Verifies pre-hashed stack `hkdf_stack` (reached via `hash_hkdf`) matches
+/// `hkdf_dynamic` across hot crypto algorithms, salt/info combinations, and
+/// multi-round output lengths.
+#[test]
+fn hkdf_stack_matches_dynamic() {
+    let salts: [&[u8]; 5] = [b"", b"salt", &[0x55u8; 64], &[0xAAu8; 65], &[0xCCu8; 129]];
+    let infos: [&[u8]; 2] = [b"", b"hkdf-context-info"];
+    let algos = [
+        "md5",
+        "sha1",
+        "sha224",
+        "sha256",
+        "sha384",
+        "sha512",
+        "sha512/224",
+        "sha512/256",
+    ];
+    for name in algos {
+        let a = Algorithm::find(name.as_bytes()).unwrap();
+        for &salt in &salts {
+            for &info in &infos {
+                for length in [0i64, 1, 16, 20, 32, 48, 64, 100, 255] {
+                    let got =
+                        hash_hkdf(name.as_bytes(), b"ikm-material", length, info, salt).unwrap();
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let resolved = if length == 0 {
+                        a.digest_size()
+                    } else {
+                        length as usize
+                    };
+                    let expected = hkdf_dynamic(a, b"ikm-material", resolved, info, salt);
+                    assert_eq!(
+                        got,
+                        expected,
+                        "{name} salt_len={} info_len={} len={length}",
+                        salt.len(),
+                        info.len()
+                    );
+                }
+            }
+        }
+        let upper = name.to_ascii_uppercase();
+        assert_eq!(
+            hash_hkdf(upper.as_bytes(), b"ikm", 42, b"info", b"salt").unwrap(),
+            hash_hkdf(name.as_bytes(), b"ikm", 42, b"info", b"salt").unwrap(),
+            "{upper}"
+        );
+    }
+}
+
+/// Verifies `bin2hex_into` (SSSE3 + LUT) matches the portable LUT across all
+/// lengths `0..=128` and every byte value `0x00..=0xFF`.
+#[test]
+fn bin2hex_fast_matches_lut() {
+    let all_bytes: Vec<u8> = (0..=255u8).collect();
+    let mut got = vec![0u8; all_bytes.len() * 2];
+    let mut want = vec![0u8; all_bytes.len() * 2];
+    bin2hex_into(&all_bytes, &mut got);
+    bin2hex_lut(&all_bytes, &mut want);
+    assert_eq!(got, want);
+
+    for len in 0..=128 {
+        let src = &all_bytes[..len];
+        let mut g = vec![0u8; len * 2];
+        let mut w = vec![0u8; len * 2];
+        bin2hex_into(src, &mut g);
+        bin2hex_lut(src, &mut w);
+        assert_eq!(g, w, "len={len}");
+        assert_eq!(bin2hex(src).as_bytes(), &w[..], "bin2hex len={len}");
+    }
 }

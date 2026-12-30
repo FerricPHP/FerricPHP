@@ -172,8 +172,8 @@ pub(crate) struct Sha256 {
 }
 
 impl Sha256 {
-    pub(crate) fn new(variant: Sha256Variant) -> Self {
-        let state = match variant {
+    const fn init_state(variant: Sha256Variant) -> [u32; 8] {
+        match variant {
             Sha256Variant::Sha224 => [
                 0xc105_9ed8,
                 0x367c_d507,
@@ -194,12 +194,39 @@ impl Sha256 {
                 0x1f83_d9ab,
                 0x5be0_cd19,
             ],
-        };
+        }
+    }
+
+    pub(crate) fn new(variant: Sha256Variant) -> Self {
         Self {
-            state,
+            state: Self::init_state(variant),
             count: [0; 2],
             buffer: [0; 64],
         }
+    }
+
+    /// One-pass SHA-224/256 digest: hashes whole blocks directly from `data`
+    /// and copies only the padded tail (caller slices `&out[..28]` for
+    /// SHA-224).
+    pub(crate) fn digest(variant: Sha256Variant, data: &[u8]) -> [u8; 32] {
+        let mut state = Self::init_state(variant);
+        let transform = Self::transform_fn();
+        let whole = data.len() & !63;
+        for block in data[..whole].chunks_exact(64) {
+            transform(&mut state, block);
+        }
+        let rest = &data[whole..];
+        let mut tail = [0u8; 128];
+        tail[..rest.len()].copy_from_slice(rest);
+        tail[rest.len()] = 0x80;
+        let n = if rest.len() < 56 { 64 } else { 128 };
+        tail[n - 8..n].copy_from_slice(&(data.len() as u64).wrapping_mul(8).to_be_bytes());
+        for block in tail[..n].chunks_exact(64) {
+            transform(&mut state, block);
+        }
+        let mut out = [0u8; 32];
+        put_be32(&mut out, &state);
+        out
     }
 
     /// The compression function for this CPU: the SHA extensions where
@@ -474,6 +501,11 @@ impl HashState for Sha512 {
     }
 
     fn finish(&mut self, out: &mut [u8]) {
+        const PADDING_240: [u8; 240] = {
+            let mut p = [0u8; 240];
+            p[0] = 0x80;
+            p
+        };
         let mut bits = [0u8; 16];
         bits[..8].copy_from_slice(&self.count[1].to_be_bytes());
         bits[8..].copy_from_slice(&self.count[0].to_be_bytes());
@@ -483,9 +515,7 @@ impl HashState for Sha512 {
         } else {
             240 - index
         };
-        let mut padding = [0u8; 240];
-        padding[0] = 0x80;
-        self.update(&padding[..pad_len]);
+        self.update(&PADDING_240[..pad_len]);
         self.update(&bits);
         let mut full = [0u8; 64];
         for (c, s) in full.chunks_exact_mut(8).zip(self.state) {
@@ -571,6 +601,30 @@ mod tests {
             ni(&mut a, &block);
             Sha256::transform(&mut b, &block);
             assert_eq!(a, b);
+        }
+    }
+
+    #[test]
+    fn one_shot_sha256_and_sha224_match_streaming() {
+        let data: Vec<u8> = (0..300u32)
+            .map(|i| (i.wrapping_mul(31).wrapping_add(7) & 0xff).to_le_bytes()[0])
+            .collect();
+        for len in [0, 1, 3, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 300] {
+            let slice = &data[..len];
+            for (variant, out_len) in [(Sha256Variant::Sha256, 32), (Sha256Variant::Sha224, 28)] {
+                let one_shot = Sha256::digest(variant, slice);
+                let mut st = Sha256::new(variant);
+                for chunk in slice.chunks(13) {
+                    st.update(chunk);
+                }
+                let mut streamed = [0u8; 32];
+                st.finish(&mut streamed[..out_len]);
+                assert_eq!(
+                    &one_shot[..out_len],
+                    &streamed[..out_len],
+                    "{variant:?} len={len}"
+                );
+            }
         }
     }
 }

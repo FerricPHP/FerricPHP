@@ -299,16 +299,18 @@ fn base_convert(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// The `$binary` argument of the digest functions: `true` for the raw
 /// bytes, `false` (or absent) for the hex form.
+///
+/// Observability invariant: `ZStr::build` allocates a fresh `rc == 1` string
+/// (matching C's `zend_string_alloc` / `RETURN_NEW_STR`), and lowercase hex
+/// output (`0-9a-f`) is guaranteed valid ASCII/UTF-8 so `mark_valid_utf8()` is
+/// always sound (`F_LOWER` is internal to `php-runtime` and not publicly
+/// exposed on `ZStr`).
 fn digest(raw: &[u8], binary: Option<&&Value>) -> Option<Value> {
     match binary.map(|v| v.kind()) {
         None | Some(Kind::Bool(false)) => {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            Some(Value::Str(ZStr::build(raw.len() * 2, |out| {
-                for (pair, &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(raw) {
-                    pair[0] = HEX[usize::from(b >> 4)];
-                    pair[1] = HEX[usize::from(b & 15)];
-                }
-            })))
+            let s = ZStr::build(raw.len() * 2, |out| php_hash::bin2hex_into(raw, out));
+            s.mark_valid_utf8();
+            Some(Value::Str(s))
         }
         Some(Kind::Bool(true)) => Some(Value::Str(ZStr::new(raw))),
         Some(_) => None,
@@ -340,8 +342,13 @@ fn crc32(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 /// `hash()` of two strings, with no options (ref: `ext/hash/hash.c`
-/// `PHP_FUNCTION(hash))`: an unknown algorithm throws and an algorithm
-/// that reports a diagnostic is left to the framed call.
+/// `PHP_FUNCTION(hash)`): an unknown algorithm throws and a 4th `$options`
+/// argument (which may emit diagnostics or errors) is left to the framed call.
+///
+/// Observability invariant: `args` has 2 or 3 elements with string `$algo` and
+/// `$data` and optional bool `$binary` (so ZPP needs no coercion or notices);
+/// `php_hash::hash_plain` returns `None` for any unknown algorithm, falling
+/// back to the framed call to throw `ValueError`.
 fn hash(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let (Kind::Str(algo), Kind::Str(data), rest @ ([] | [_])) = (
         (*args.first()?).kind(),
@@ -356,8 +363,15 @@ fn hash(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 /// `hash_hmac()` of three strings (ref: `ext/hash/hash.c`
-/// `PHP_FUNCTION(hash_hmac))`: an algorithm that is not a cryptographic
-/// hash throws, which the framed call reports.
+/// `PHP_FUNCTION(hash_hmac)`): an unknown or non-cryptographic algorithm
+/// throws `ValueError`, which the framed call reports.
+///
+/// Observability invariant: `args` has 3 or 4 elements with string `$algo`,
+/// `$data`, `$key` and optional bool `$binary` (so ZPP needs no coercions);
+/// `php_hash::hmac_plain` returns `None` for unknown or non-cryptographic
+/// algorithms (such as `crc32*`, `xxh*`, `fnv*`, `adler32`, `joaat`,
+/// `murmur3*`), falling back to the framed call to throw the exact
+/// `ValueError`.
 fn hash_hmac(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let (Kind::Str(algo), Kind::Str(data), Kind::Str(key), rest @ ([] | [_])) = (
         (*args.first()?).kind(),
@@ -367,8 +381,9 @@ fn hash_hmac(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     ) else {
         return None;
     };
-    let mac = php_hash::hash_hmac(algo.as_bytes(), data.as_bytes(), key.as_bytes()).ok()?;
-    digest(&mac, rest.first())
+    let mut out = [0u8; php_hash::MAX_DIGEST_SIZE];
+    let len = php_hash::hmac_plain(algo.as_bytes(), data.as_bytes(), key.as_bytes(), &mut out)?;
+    digest(&out[..len], rest.first())
 }
 
 /// The most decimals, and the longest separator, `number_format()` is

@@ -13,12 +13,29 @@ use std::arch::x86_64::{
     _mm_sha256msg1_epu32, _mm_sha256msg2_epu32, _mm_sha256rnds2_epu32, _mm_shuffle_epi32,
     _mm_shuffle_epi8, _mm_storeu_si128,
 };
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// Cached runtime CPU feature state: `0` = unknown, `1` = absent, `2` = present.
+static AVAILABLE: AtomicU8 = AtomicU8::new(0);
 
 /// Whether this CPU has what [`transform`] needs.
+#[inline]
 pub(crate) fn available() -> bool {
-    std::arch::is_x86_feature_detected!("sha")
+    match AVAILABLE.load(Ordering::Relaxed) {
+        2 => true,
+        1 => false,
+        _ => detect(),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn detect() -> bool {
+    let ok = std::arch::is_x86_feature_detected!("sha")
         && std::arch::is_x86_feature_detected!("ssse3")
-        && std::arch::is_x86_feature_detected!("sse4.1")
+        && std::arch::is_x86_feature_detected!("sse4.1");
+    AVAILABLE.store(if ok { 2 } else { 1 }, Ordering::Relaxed);
+    ok
 }
 
 /// One block (`block.len() == 64`) into `state`; `k` is the round
