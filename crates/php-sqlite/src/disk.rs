@@ -520,9 +520,6 @@ pub(crate) struct FileState {
     lost: AtomicI32,
     /// `PRAGMA synchronous` as it is now ([`Self::set_sync`]).
     sync: AtomicU8,
-    /// How many bytes at the end of a page the database does not use, by the
-    /// first page as the engine was last shown it.
-    reserved: AtomicU8,
     /// `PRAGMA secure_delete`: what is deleted is overwritten with zeros in the
     /// pages that are written, and (1) the pages that become free are, too.
     secure_delete: AtomicU8,
@@ -676,16 +673,9 @@ struct Transaction<'a> {
     wiped: bool,
 }
 
-/// Has the texts in `page`, which the engine wrote at `pos`, as they are in the
-/// file. At the end of each page `reserved` bytes are not the database's.
-fn text_stored(pos: u64, page: &mut [u8], reserved: u8) {
-    let start = if pos == 0 { 100 } else { 0 };
-    crate::rawtext::transcode_btree_page(page, start, reserved, false);
-}
-
 /// Makes the file at `path`, which the engine wrote by itself for a
-/// `VACUUM INTO`, what is stored: it is not in WAL mode, and has the bytes of
-/// each text.
+/// `VACUUM INTO`, what is stored: it is not in WAL mode, and has nothing of what
+/// the engine moved from page to page where a page is free.
 pub(crate) fn finish_copy(path: &Path) -> io::Result<()> {
     let file = std::fs::File::options().read(true).write(true).open(path)?;
     let mut page = vec![0; 100];
@@ -694,7 +684,7 @@ pub(crate) fn finish_copy(path: &Path) -> io::Result<()> {
         // The copy of a database without a page.
         return Ok(());
     };
-    let reserved = page[20];
+    let usable = size - usize::from(page[20]);
     page.resize(size, 0);
     let mut pos = 0;
     let mut changed = false;
@@ -703,7 +693,7 @@ pub(crate) fn finish_copy(path: &Path) -> io::Result<()> {
         if pos == 0 && page[18..20] == [2, 2] {
             page[18..20].fill(1);
         }
-        text_stored(pos, &mut page, reserved);
+        zero_btree_page_free(&mut page, if pos == 0 { 100 } else { 0 }, usable);
         if page != before {
             write_at(&file, pos, &page)?;
             changed = true;
@@ -753,8 +743,6 @@ impl Pages for Transaction<'_> {
 
     fn image(&self, number: u32) -> io::Result<Vec<u8>> {
         let mut image = self.shown_image(number)?;
-        let pos = u64::from(number - 1) * self.page as u64;
-        text_stored(pos, &mut image, self.reserved);
         if self.wiped {
             let start = if number == 1 { 100 } else { 0 };
             let usable = self.page.saturating_sub(usize::from(self.reserved));
@@ -886,7 +874,6 @@ impl FileState {
             doubt: AtomicBool::new(false),
             lost: AtomicI32::new(0),
             sync: AtomicU8::new(2),
-            reserved: AtomicU8::new(0),
             secure_delete: AtomicU8::new(1),
         }
     }
@@ -1639,17 +1626,6 @@ impl FileState {
         }
     }
 
-    /// Has the texts in `page`, read from the file at `pos`, in the form the
-    /// engine gets ([`crate::rawtext`]).
-    fn text_shown(&self, pos: u64, page: &mut [u8]) {
-        if let Some(reserved) = crate::rawtext::reserved_bytes(page).filter(|_| pos == 0) {
-            self.reserved.store(reserved, Ordering::Relaxed);
-        }
-        let reserved = self.reserved.load(Ordering::Relaxed);
-        let start = if pos == 0 { 100 } else { 0 };
-        crate::rawtext::transcode_btree_page(page, start, reserved, true);
-    }
-
     fn read(&self, pos: u64, to: &mut [u8]) -> io::Result<usize> {
         let mut n = 0;
         if BLIND.get() {
@@ -1669,13 +1645,11 @@ impl FileState {
         if !self.logged.load(Ordering::SeqCst) {
             n = read_some(self.lock.file()?.as_ref(), pos, to)?;
             if pos != 0 && !self.mapped.load(Ordering::Relaxed) {
-                self.text_shown(pos, &mut to[..n]);
                 return Ok(n);
             }
         }
         let mut known = lock(&self.known);
         if let Some(n) = known.read_newer(pos, to)? {
-            self.text_shown(pos, &mut to[..n]);
             return Ok(n);
         }
         if let Some(log) = &known.shared {
@@ -1691,7 +1665,6 @@ impl FileState {
             }
         }
         Self::shown(&mut known, pos, &mut to[..n]);
-        self.text_shown(pos, &mut to[..n]);
         Ok(n)
     }
 
@@ -1915,7 +1888,6 @@ impl FileState {
         let reserved = new[20];
         let wiped = self.secure_delete.load(Ordering::Relaxed) != 0;
         for (n, page) in (0u64..).zip(new.chunks_exact_mut(to)) {
-            text_stored(n * to as u64, page, reserved);
             if wiped {
                 let start = if n == 0 { 100 } else { 0 };
                 zero_btree_page_free(page, start, to - usize::from(reserved));

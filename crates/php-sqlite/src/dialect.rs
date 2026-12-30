@@ -935,6 +935,11 @@ impl Dialect for PhpDialect {
             None
         };
         let args = converted.as_deref().unwrap_or(args);
+        let is_raw = |r: &tc::Register| match r.get_value() {
+            tc::Value::Text(t) => rawtext::has_sentinel_bytes(t.as_str().as_bytes()),
+            _ => false,
+        };
+        let raw = args.iter().any(is_raw);
         if matches!(func, ScalarFunc::Like | ScalarFunc::Glob) && OTHER_LIKE.with(Cell::get) > 0 {
             if let Some(rules) = rules(context.connection) {
                 let like = matches!(func, ScalarFunc::Like);
@@ -942,9 +947,15 @@ impl Dialect for PhpDialect {
                 if let Some(all) = rules.function(name, args.len()) {
                     return call_function(&all, args.iter().map(tc::Register::get_value));
                 }
-                if like && rules.case_sensitive_like.get() {
+                if like && !raw && rules.case_sensitive_like.get() {
                     return case_sensitive_like(args);
                 }
+            }
+        }
+        if raw {
+            let any_case = !rules(context.connection).is_some_and(|r| r.case_sensitive_like.get());
+            if let Some(value) = raw_scalar(func, args, any_case) {
+                return Ok(value);
             }
         }
         if matches!(func, ScalarFunc::TotalChanges) {
@@ -1004,6 +1015,16 @@ impl Dialect for PhpDialect {
                     }
                 }
                 let (sa, sb) = (to_s(a), to_s(b));
+                // Bytes that are no character on either side may be one together.
+                if [&sa, &sb]
+                    .iter()
+                    .any(|s| rawtext::has_sentinel_bytes(s.as_bytes()))
+                {
+                    let both = [rawtext::decode_str(&sa), rawtext::decode_str(&sb)].concat();
+                    return Ok(tc::Value::build_text(
+                        rawtext::encode_bytes(&both).into_owned(),
+                    ));
+                }
                 let mut out = String::with_capacity(sa.len() + sb.len());
                 out.push_str(&sa);
                 out.push_str(&sb);
@@ -1108,6 +1129,56 @@ fn matches_exactly(pattern: &str, text: &str, escape: Option<char>) -> bool {
         }
     }
     parts[p..].iter().all(|p| *p == Part::Any)
+}
+
+/// The functions that go by the characters of a text, for one whose bytes are
+/// not UTF-8. `None` for others, and for arguments that the engine converts.
+fn raw_scalar(func: &ScalarFunc, args: &[tc::Register], any_case: bool) -> Option<tc::Value> {
+    let raw = |i: usize| match args.get(i)?.get_value() {
+        tc::Value::Text(t) => Some(rawtext::decode_str(t.as_str())),
+        _ => None,
+    };
+    let text = |raw: &[u8]| tc::Value::build_text(rawtext::encode_bytes(raw).into_owned());
+    Some(match (func, args.len()) {
+        (ScalarFunc::Substr | ScalarFunc::Substring, 2 | 3) => {
+            let length = match args.get(2) {
+                Some(length) => Some(length.get_value().as_int()?),
+                None => None,
+            };
+            text(rawtext::substr(
+                &raw(0)?,
+                args[1].get_value().as_int()?,
+                length,
+            ))
+        }
+        (ScalarFunc::Instr, 2) => tc::Value::from_i64(rawtext::instr(&raw(0)?, &raw(1)?)),
+        (ScalarFunc::Replace, 3) => text(&rawtext::replace(&raw(0)?, &raw(1)?, &raw(2)?)),
+        (ScalarFunc::Unicode, 1) => match rawtext::code_points(&raw(0)?).first() {
+            Some(&c) => tc::Value::from_i64(i64::from(c)),
+            None => tc::Value::Null,
+        },
+        (ScalarFunc::Trim, 2) => text(rawtext::trim(&raw(0)?, &raw(1)?, true, true)),
+        (ScalarFunc::LTrim, 2) => text(rawtext::trim(&raw(0)?, &raw(1)?, true, false)),
+        (ScalarFunc::RTrim, 2) => text(rawtext::trim(&raw(0)?, &raw(1)?, false, true)),
+        (ScalarFunc::Like | ScalarFunc::Glob, 2 | 3) => {
+            let kind = if matches!(func, ScalarFunc::Glob) {
+                rawtext::Pattern::Glob
+            } else {
+                let escape = match args.len() {
+                    2 => None,
+                    // Not one character: the engine has the error.
+                    _ => match rawtext::code_points(&raw(2)?)[..] {
+                        [c] => Some(c),
+                        _ => return None,
+                    },
+                };
+                rawtext::Pattern::Like { any_case, escape }
+            };
+            let [pattern, of] = [raw(0)?, raw(1)?].map(|raw| rawtext::code_points(&raw));
+            tc::Value::from_i64(i64::from(rawtext::matches(&pattern, &of, kind)))
+        }
+        _ => return None,
+    })
 }
 
 /// `likeFunc()` after `PRAGMA case_sensitive_like = 1`.

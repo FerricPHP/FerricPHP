@@ -1637,7 +1637,9 @@ fn engine_sql(sql: &[u8], blobs: bool) -> (String, Vec<(usize, usize)>) {
             (end.unwrap_or(sql.len()), false)
         });
         let part = &sql[at..end];
-        if let Ok(part) = std::str::from_utf8(part) {
+        // In a literal the characters that stand for bytes are escaped, too.
+        let escaped = blobs && part[0] == b'\'' && crate::rawtext::has_sentinel_bytes(part);
+        if let Some(part) = std::str::from_utf8(part).ok().filter(|_| !escaped) {
             text.push_str(part);
         } else {
             if blobs && closed && part[0] == b'\'' {
@@ -2600,6 +2602,8 @@ fn open_engine(
     target: &Target,
     state: Option<&Arc<FileState>>,
 ) -> Result<Arc<tc::Database>, OpenError> {
+    // A text may have any bytes ([`crate::rawtext`]).
+    tc::raw_text::enable();
     let dialect: Arc<dyn tc::dialect::Dialect> = Arc::new(dialect::PhpDialect::new());
     if let Some(shared) = &target.shared {
         tc::Database::open_shared_memory(shared, dialect).map_err(OpenError::of)
@@ -6289,7 +6293,7 @@ impl Connection {
         }
         let (prepared, used) = {
             let _busy = BusyGuard::new(&self.busy);
-            if let Ok(text) = std::str::from_utf8(sql) {
+            if let Some(text) = crate::rawtext::plain(sql) {
                 let stmt = conn.prepare(text);
                 let used = stmt.as_ref().map_or(0, |s| tail_of(sql, s.tail_offset()));
                 (
@@ -7191,7 +7195,7 @@ impl Connection {
         if !auth.wants_all() {
             return Ok(Asked::Run);
         }
-        let utf8 = std::str::from_utf8(sql).ok();
+        let utf8 = crate::rawtext::plain(sql);
         let Some(text) = utf8 else {
             // The engine gets one text or the other, and only as it is.
             let mut read = false;

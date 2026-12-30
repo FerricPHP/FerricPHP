@@ -116,15 +116,15 @@ license = "BSD-3-Clause"
 rust-version = "1.88"
 
 # Turso 0.9.0-pre.10 with our patches (branch `ferric/0.9.0-pre.10`: tables
-# `WITHOUT ROWID`, and rows with equal keys keep their order when a sort goes to
-# disk), all six crates of one commit.
+# `WITHOUT ROWID`, rows with equal keys keep their order when a sort goes to disk,
+# TEXT that isn't UTF-8), all six crates of one commit.
 [patch.crates-io]
-turso_ast = { git = "https://github.com/FerricPHP/turso", rev = "0d27634d010330e87aa15c90c2a31b443e30ab42" }
-turso_core = { git = "https://github.com/FerricPHP/turso", rev = "0d27634d010330e87aa15c90c2a31b443e30ab42" }
-turso_ext = { git = "https://github.com/FerricPHP/turso", rev = "0d27634d010330e87aa15c90c2a31b443e30ab42" }
-turso_macros = { git = "https://github.com/FerricPHP/turso", rev = "0d27634d010330e87aa15c90c2a31b443e30ab42" }
-turso_parser = { git = "https://github.com/FerricPHP/turso", rev = "0d27634d010330e87aa15c90c2a31b443e30ab42" }
-turso_sqlite = { git = "https://github.com/FerricPHP/turso", rev = "0d27634d010330e87aa15c90c2a31b443e30ab42" }
+turso_ast = { git = "https://github.com/FerricPHP/turso", rev = "bdb0aebc226f69f6962e2baa0d30a92b3c71a0b7" }
+turso_core = { git = "https://github.com/FerricPHP/turso", rev = "bdb0aebc226f69f6962e2baa0d30a92b3c71a0b7" }
+turso_ext = { git = "https://github.com/FerricPHP/turso", rev = "bdb0aebc226f69f6962e2baa0d30a92b3c71a0b7" }
+turso_macros = { git = "https://github.com/FerricPHP/turso", rev = "bdb0aebc226f69f6962e2baa0d30a92b3c71a0b7" }
+turso_parser = { git = "https://github.com/FerricPHP/turso", rev = "bdb0aebc226f69f6962e2baa0d30a92b3c71a0b7" }
+turso_sqlite = { git = "https://github.com/FerricPHP/turso", rev = "bdb0aebc226f69f6962e2baa0d30a92b3c71a0b7" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
