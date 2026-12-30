@@ -11931,7 +11931,8 @@ unsafe fn pfa_target(vm: &mut Vm, call: *mut ExecuteData) -> Option<crate::pfa::
                         this,
                         called,
                         scope: d.scope,
-                        closure: Some(o),
+                        // (A first-class callable's is its function's.)
+                        closure: (!d.fake).then_some(o),
                         trampoline: None,
                         invoke: false,
                     });
@@ -13368,6 +13369,28 @@ unsafe fn running_op_array<'a>(ex: *mut ExecuteData) -> &'a OpArray {
     }
 }
 
+/// The function a closure's copy of an op array (`&closure->func`) was
+/// copied from: the closure's, or for a first-class callable's the one the
+/// op array was compiled for. `None` for an op array that is no copy.
+///
+/// # Safety
+/// `oa` is a live op array; a copy's closure is alive.
+unsafe fn closure_function(oa: &OpArray) -> Option<&crate::func::UserFunction> {
+    if oa.closure_obj == 0 {
+        return None;
+    }
+    // SAFETY: the caller's; the closure holds the function.
+    unsafe {
+        match oa.closure_data.as_ref() {
+            Some(d) => match &d.func {
+                crate::func::Func::User(u) => Some(&**u),
+                crate::func::Func::Builtin(_) => None,
+            },
+            None => oa.statics_of.as_ref(),
+        }
+    }
+}
+
 /// The run-time cache of `oa` has an entry in a kept slot that is this
 /// request's only: the next request clears them all.
 #[cold]
@@ -13375,11 +13398,9 @@ unsafe fn running_op_array<'a>(ex: *mut ExecuteData) -> &'a OpArray {
 fn void_kept(oa: &OpArray) {
     let void = |oa: &OpArray| oa.kept_from.set(oa.kept_from.get() | KEPT_VOID);
     void(oa);
-    if oa.closure_data.is_null() {
-        return;
-    }
-    // SAFETY: a closure's copy of an op array is part of the closure.
-    let crate::func::Func::User(u) = (unsafe { &(*oa.closure_data).func }) else {
+    // SAFETY: a closure's copy of an op array is part of the closure, which
+    // holds the function.
+    let Some(u) = (unsafe { closure_function(oa) }) else {
         return;
     };
     // A closure in its declaration's scope shares the declaration's cache.
@@ -15831,12 +15852,9 @@ fn first_lambda<'a>(
         .all(|o| o.opcode != op::DECLARE_LAMBDA_FUNCTION || (o.op2 as usize) < functions.len());
     if in_table {
         oa.lambdas.set(functions.as_ptr());
-        // SAFETY: a closure's data lives as long as its op array.
-        let closure_data = unsafe { oa.closure_data.as_ref() };
-        if let Some(crate::func::Func::User(u)) = closure_data.map(|d| &d.func) {
-            if let Some(base) = u.zend_op_array() {
-                base.lambdas.set(functions.as_ptr());
-            }
+        // SAFETY: a closure holds the function of its op array.
+        if let Some(base) = unsafe { closure_function(oa) }.and_then(|u| u.zend_op_array()) {
+            base.lambdas.set(functions.as_ptr());
         }
     }
     Ok(f)
@@ -38903,7 +38921,8 @@ pub(crate) fn zend_calling_closure(vm: &Vm, name: &[u8]) -> Option<php_runtime::
             return None;
         }
         let oa: &OpArray = &*(*prev).func.cast::<OpArray>();
-        if oa.closure_obj == 0 {
+        // (`ZEND_ACC_FAKE_CLOSURE`: no closure to the function's own code.)
+        if oa.closure_obj == 0 || oa.closure_data.is_null() {
             return None;
         }
         let o = std::mem::ManuallyDrop::new(u64_to_obj(oa.closure_obj));
