@@ -30,8 +30,20 @@ pub(crate) mod text;
 /// it answers).
 pub(crate) type DirectFn = fn(&Vm, &[&Value]) -> Option<Value>;
 
+/// One direct function with mutable access to the call frame's owned argument
+/// slots (`slots[0..n]`), allowing `rc == 1` temporaries to be mutated or
+/// returned in place with zero allocation/copy.
+///
+/// Invariant: a handler MUST NOT mutate or steal any slot unless it returns
+/// `Some(_)`; stolen slots are replaced with `Value::Null` so the caller's
+/// slot cleanup skips them.
+pub(crate) type DirectMutFn = fn(&Vm, &mut [Value]) -> Option<Value>;
+
 /// A group's entry: the function's lower-case name and its evaluation.
 pub(super) type Entry = (&'static [u8], DirectFn);
+
+/// A mutable-slot direct entry.
+pub(super) type MutEntry = (&'static [u8], DirectMutFn);
 
 /// A string result.
 fn str_value(bytes: Vec<u8>) -> Value {
@@ -82,6 +94,16 @@ pub(crate) fn class_of(lc: &[u8]) -> Option<u16> {
 /// `FLF_ENTRIES` for zero-copy `ZEND_FRAMELESS_ICALL_*` evaluation).
 pub(crate) fn fn_of_name(lc: &[u8]) -> Option<DirectFn> {
     for entries in GROUPS {
+        if let Some((_, f)) = entries.iter().find(|(name, _)| *name == lc) {
+            return Some(*f);
+        }
+    }
+    None
+}
+
+/// The mutable-slot direct function pointer for `lc`, if there is one.
+pub(crate) fn mut_fn_of_name(lc: &[u8]) -> Option<DirectMutFn> {
+    for entries in [strings::MUT_ENTRIES, extra::MUT_ENTRIES] {
         if let Some((_, f)) = entries.iter().find(|(name, _)| *name == lc) {
             return Some(*f);
         }

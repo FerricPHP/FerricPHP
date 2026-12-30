@@ -4,7 +4,7 @@
 //! (ref: `ext/standard/string.c`, `url.c`, `base64.c`).
 
 use super::extra::Out;
-use super::{str_value, Entry};
+use super::{str_value, Entry, MutEntry};
 use crate::vm::Vm;
 use php_runtime::string::{long_str_len, ZStrBuilder};
 use php_runtime::Kind;
@@ -14,6 +14,20 @@ use php_stdstr::error::Notices;
 use php_stdstr::transform::{self, TrimMode};
 use php_stdstr::{html, search};
 use std::cell::RefCell;
+
+/// Steals the `ZStr` out of an owned argument slot when it is a uniquely held
+/// counted block (`is_counted() && refcount() == 1`), replacing the slot with
+/// `Value::Null`. Mutating or returning the stolen string preserves `rc == 1`,
+/// invisible even to `debug_zval_dump()`.
+#[inline]
+pub(super) fn steal_unique_str(slot: &mut Value) -> Option<ZStr> {
+    if slot.as_str().is_some_and(ZStr::is_unique_counted) {
+        if let php_runtime::Owned::Str(s) = std::mem::replace(slot, Value::Null).into_owned() {
+            return Some(s);
+        }
+    }
+    None
+}
 
 thread_local! {
     /// The charset hint of a call without `$encoding`, and the INI
@@ -107,9 +121,14 @@ of_string!(bin2hex, |s| {
         }
     }))
 });
-of_string!(str_rot13, |s| str_value(php_stdstr::transform::str_rot13(
-    s.as_bytes()
-)));
+of_string!(str_rot13, |s| {
+    let valid = s.is_valid_utf8();
+    let out = ZStr::from_slice_mapped(s.as_bytes(), transform::str_rot13_in_place);
+    if valid && !out.is_valid_utf8() {
+        out.mark_valid_utf8();
+    }
+    Value::Str(out)
+});
 of_string!(base64_encode, |s| {
     let src = s.as_bytes();
     Value::Str(ZStr::build(
@@ -132,11 +151,9 @@ fn url_decode(s: &ZStr, plus_is_space: bool) -> Value {
         let n = php_stdstr::url::url_decode_to_slice(src, plus_is_space, &mut buf);
         return Value::Str(ZStr::from(&buf[..n]));
     }
-    str_value(if plus_is_space {
-        php_stdstr::url::urldecode(src)
-    } else {
-        php_stdstr::url::rawurldecode(src)
-    })
+    let mut out = Out(ZStrBuilder::new());
+    php_stdstr::url::url_decode_into(src, plus_is_space, &mut out);
+    Value::Str(out.0.finish())
 }
 of_string!(addslashes, |s| {
     // The result's length first, then written in place: one allocation.
@@ -151,28 +168,35 @@ of_string!(addslashes, |s| {
 // Nothing to strip or decode (no backslash, no `=`): a new string of the
 // same bytes, as C copies the argument before working on it.
 of_string!(stripslashes, |s| {
-    if php_stdstr::search::find_byte(s.as_bytes(), b'\\').is_some() {
-        str_value(php_stdstr::slashes::stripslashes(s.as_bytes()))
+    let src = s.as_bytes();
+    if php_stdstr::search::find_byte(src, b'\\').is_some() {
+        let mut out = Out(ZStrBuilder::new());
+        php_stdstr::slashes::stripslashes_into(src, &mut out);
+        Value::Str(out.0.finish())
     } else {
-        Value::Str(ZStr::new(s.as_bytes()))
+        Value::Str(ZStr::new(src))
     }
 });
 of_string!(quoted_printable_decode, |s| {
-    if s.is_empty() {
+    let src = s.as_bytes();
+    if src.is_empty() {
         Value::Str(ZStr::empty())
-    } else if php_stdstr::search::find_byte(s.as_bytes(), b'=').is_none() {
-        Value::Str(ZStr::new(s.as_bytes()))
+    } else if php_stdstr::search::find_byte(src, b'=').is_none() {
+        Value::Str(ZStr::new(src))
     } else {
-        str_value(php_stdstr::quoted_printable::quoted_printable_decode(
-            s.as_bytes(),
-        ))
+        let mut out = Out(ZStrBuilder::new());
+        php_stdstr::quoted_printable::quoted_printable_decode_into(src, &mut out);
+        Value::Str(out.0.finish())
     }
 });
 of_string!(stripcslashes, |s| {
-    if php_stdstr::search::find_byte(s.as_bytes(), b'\\').is_none() {
-        Value::Str(ZStr::new(s.as_bytes()))
+    let src = s.as_bytes();
+    if php_stdstr::search::find_byte(src, b'\\').is_none() {
+        Value::Str(ZStr::new(src))
     } else {
-        str_value(php_stdstr::slashes::stripcslashes(s.as_bytes()))
+        let mut out = Out(ZStrBuilder::new());
+        php_stdstr::slashes::stripcslashes_into(src, &mut out);
+        Value::Str(out.0.finish())
     }
 });
 of_string!(quotemeta, |s| str_value(php_stdstr::slashes::quotemeta(
@@ -1116,6 +1140,325 @@ pub(crate) fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 fn getrandmax(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     args.is_empty().then_some(Value::Int(2_147_483_647))
 }
+
+// ---------------------------------------------------------------------
+// Mutable-slot (`rc == 1` in-place) direct string builtins
+// ---------------------------------------------------------------------
+
+fn strrev_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    let [a0] = args else {
+        return None;
+    };
+    if !a0.is_string() {
+        return None;
+    }
+    if let Some(mut s) = steal_unique_str(a0) {
+        s.make_mut().reverse();
+        return Some(Value::Str(s));
+    }
+    let src = a0.as_str()?.as_bytes();
+    Some(Value::Str(ZStr::build(src.len(), |out| {
+        for (o, &c) in out.iter_mut().zip(src.iter().rev()) {
+            *o = c;
+        }
+    })))
+}
+
+fn str_rot13_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    let [a0] = args else {
+        return None;
+    };
+    if !a0.is_string() {
+        return None;
+    }
+    if let Some(mut s) = steal_unique_str(a0) {
+        let valid = s.is_valid_utf8();
+        transform::str_rot13_in_place(s.make_mut());
+        if valid && !s.is_valid_utf8() {
+            s.mark_valid_utf8();
+        }
+        return Some(Value::Str(s));
+    }
+    let s = a0.as_str()?;
+    let valid = s.is_valid_utf8();
+    let out = ZStr::from_slice_mapped(s.as_bytes(), transform::str_rot13_in_place);
+    if valid && !out.is_valid_utf8() {
+        out.mark_valid_utf8();
+    }
+    Some(Value::Str(out))
+}
+
+fn url_encode_mut(args: &mut [Value], raw: bool) -> Option<Value> {
+    let [a0] = args else {
+        return None;
+    };
+    let s = a0.as_str()?;
+    let src = s.as_bytes();
+    if src.len() <= 32 {
+        let mut buf = [0u8; 96];
+        return Some(
+            match php_stdstr::url::url_encode_one_pass(src, raw, &mut buf) {
+                None => Value::Str(
+                    steal_unique_str(a0)
+                        .unwrap_or_else(|| ZStr::new(a0.as_str().map_or(&[][..], ZStr::as_bytes))),
+                ),
+                Some(n) => Value::Str(ZStr::from(&buf[..n])),
+            },
+        );
+    }
+    match php_stdstr::url::url_encoded_len(src, raw) {
+        None => Some(Value::Str(steal_unique_str(a0).unwrap_or_else(|| {
+            ZStr::new(a0.as_str().map_or(&[][..], ZStr::as_bytes))
+        }))),
+        Some(len) => Some(Value::Str(ZStr::build(len, |out| {
+            php_stdstr::url::url_encode_to_slice(src, raw, out);
+        }))),
+    }
+}
+
+fn urlencode_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    url_encode_mut(args, false)
+}
+
+fn rawurlencode_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    url_encode_mut(args, true)
+}
+
+fn stripslashes_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    let [a0] = args else {
+        return None;
+    };
+    let Some(first) = search::find_byte(a0.as_str()?.as_bytes(), b'\\') else {
+        return Some(Value::Str(steal_unique_str(a0).unwrap_or_else(|| {
+            ZStr::new(a0.as_str().map_or(&[][..], ZStr::as_bytes))
+        })));
+    };
+    if let Some(mut owned) = steal_unique_str(a0) {
+        let new_len = php_stdstr::slashes::stripslashes_in_place_from(owned.make_mut(), first);
+        owned.shrink_in_place(new_len);
+        return Some(Value::Str(owned));
+    }
+    let mut out = Out(ZStrBuilder::new());
+    php_stdstr::slashes::stripslashes_into(a0.as_str()?.as_bytes(), &mut out);
+    Some(Value::Str(out.0.finish()))
+}
+
+fn stripcslashes_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    let [a0] = args else {
+        return None;
+    };
+    let Some(first) = search::find_byte(a0.as_str()?.as_bytes(), b'\\') else {
+        return Some(Value::Str(steal_unique_str(a0).unwrap_or_else(|| {
+            ZStr::new(a0.as_str().map_or(&[][..], ZStr::as_bytes))
+        })));
+    };
+    if let Some(mut owned) = steal_unique_str(a0) {
+        let new_len = php_stdstr::slashes::stripcslashes_in_place_from(owned.make_mut(), first);
+        owned.shrink_in_place(new_len);
+        return Some(Value::Str(owned));
+    }
+    let mut out = Out(ZStrBuilder::new());
+    php_stdstr::slashes::stripcslashes_into(a0.as_str()?.as_bytes(), &mut out);
+    Some(Value::Str(out.0.finish()))
+}
+
+fn quoted_printable_decode_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    let [a0] = args else {
+        return None;
+    };
+    let (empty, first) = {
+        let src = a0.as_str()?.as_bytes();
+        (src.is_empty(), search::find_byte(src, b'='))
+    };
+    if empty {
+        return Some(Value::Str(ZStr::empty()));
+    }
+    let Some(first) = first else {
+        return Some(Value::Str(steal_unique_str(a0).unwrap_or_else(|| {
+            ZStr::new(a0.as_str().map_or(&[][..], ZStr::as_bytes))
+        })));
+    };
+    if let Some(mut owned) = steal_unique_str(a0) {
+        let new_len = php_stdstr::quoted_printable::quoted_printable_decode_in_place_from(
+            owned.make_mut(),
+            first,
+        );
+        owned.shrink_in_place(new_len);
+        return Some(Value::Str(owned));
+    }
+    let mut out = Out(ZStrBuilder::new());
+    php_stdstr::quoted_printable::quoted_printable_decode_into(a0.as_str()?.as_bytes(), &mut out);
+    Some(Value::Str(out.0.finish()))
+}
+
+fn ucwords_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    let custom = match args {
+        [a0] if a0.is_string() => None,
+        [a0, a1] if a0.is_string() && a1.is_string() => Some(a1.as_str()?),
+        _ => return None,
+    };
+    let mask_owned;
+    let mask = if let Some(delims) = custom {
+        let mut n = Notices::new();
+        mask_owned = transform::ucwords_mask(delims.as_bytes(), &mut n);
+        if !n.is_empty() {
+            return None;
+        }
+        &mask_owned
+    } else {
+        &transform::UCWORDS_DEFAULT_MASK
+    };
+    if args[0].as_str()?.is_empty() {
+        return Some(Value::Str(ZStr::empty()));
+    }
+    if let Some(mut s) = steal_unique_str(&mut args[0]) {
+        let valid = s.is_valid_utf8();
+        transform::ucwords_in_place(s.make_mut(), mask);
+        if valid && !s.is_valid_utf8() {
+            s.mark_valid_utf8();
+        }
+        return Some(Value::Str(s));
+    }
+    let s = args[0].as_str()?;
+    let valid = s.is_valid_utf8();
+    let out = ZStr::from_slice_mapped(s.as_bytes(), |b| {
+        transform::ucwords_in_place(b, mask);
+    });
+    if valid && !out.is_valid_utf8() {
+        out.mark_valid_utf8();
+    }
+    Some(Value::Str(out))
+}
+
+fn addcslashes_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    let [a0, a1] = args else {
+        return None;
+    };
+    let (s, chars) = (a0.as_str()?, a1.as_str()?);
+    let list = chars.as_bytes();
+    if search::find_byte(list, b'.').is_some() {
+        return None;
+    }
+    if s.is_empty() {
+        return Some(Value::Str(ZStr::empty()));
+    }
+    if list.is_empty() {
+        return Some(Value::Str(steal_unique_str(a0).unwrap_or_else(|| {
+            a0.as_str().map_or_else(ZStr::empty, ZStr::clone)
+        })));
+    }
+    let mut notices = Notices::new();
+    let mask = analysis::charmask(list, "addcslashes", &mut notices);
+    let src = s.as_bytes();
+    match php_stdstr::slashes::addcslashes_len(src, &mask) {
+        Some(len) => Some(Value::Str(ZStr::build(len, |dst| {
+            php_stdstr::slashes::addcslashes_to_slice(src, &mask, dst);
+        }))),
+        None => Some(Value::Str(steal_unique_str(a0).unwrap_or_else(|| {
+            ZStr::new(a0.as_str().map_or(&[][..], ZStr::as_bytes))
+        }))),
+    }
+}
+
+fn basename_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    let (start, len) = {
+        let (p, suffix): (&ZStr, &[u8]) = match &*args {
+            [a0] if a0.is_string() => (a0.as_str()?, &[][..]),
+            [a0, a1] if a0.is_string() && a1.is_string() => (a0.as_str()?, a1.as_str()?.as_bytes()),
+            _ => return None,
+        };
+        let pb = p.as_bytes();
+        let slice = transform::basename_slice(pb, suffix);
+        if slice.is_empty() {
+            (0, 0)
+        } else {
+            (slice.as_ptr() as usize - pb.as_ptr() as usize, slice.len())
+        }
+    };
+    if len == 0 {
+        return Some(Value::Str(ZStr::empty()));
+    }
+    if start == 0 {
+        if let Some(mut s) = steal_unique_str(&mut args[0]) {
+            s.shrink_in_place(len);
+            return Some(Value::Str(s));
+        }
+    }
+    let pb = args[0].as_str()?.as_bytes();
+    Some(Value::Str(ZStr::from(&pb[start..start + len])))
+}
+
+pub(super) fn trim_args_mut(args: &mut [Value], mode: TrimMode) -> Option<Value> {
+    let has_custom = match args {
+        [a0] if a0.is_string() => false,
+        [a0, a1] if a0.is_string() && a1.is_string() => true,
+        _ => return None,
+    };
+    let (s_len, start, new_len) = {
+        let s = args[0].as_str()?;
+        let sb = s.as_bytes();
+        let r = if has_custom {
+            let w = args[1].as_str()?;
+            let mut n = Notices::new();
+            let r = transform::trim(sb, Some(w.as_bytes()), mode, &mut n);
+            if !n.is_empty() {
+                return None;
+            }
+            r
+        } else {
+            transform::trim_default(sb, mode)
+        };
+        let start = if r.is_empty() {
+            0
+        } else {
+            r.as_ptr() as usize - sb.as_ptr() as usize
+        };
+        (sb.len(), start, r.len())
+    };
+    if new_len == s_len {
+        return Some(Value::Str(steal_unique_str(&mut args[0]).unwrap_or_else(
+            || args[0].as_str().map_or_else(ZStr::empty, ZStr::clone),
+        )));
+    }
+    if new_len == 0 {
+        return Some(Value::Str(ZStr::empty()));
+    }
+    if start == 0 {
+        if let Some(mut s) = steal_unique_str(&mut args[0]) {
+            let valid = !has_custom && s.is_valid_utf8();
+            s.shrink_in_place(new_len);
+            if valid && !s.is_valid_utf8() {
+                s.mark_valid_utf8();
+            }
+            return Some(Value::Str(s));
+        }
+    }
+    let sb = args[0].as_str()?.as_bytes();
+    Some(Value::Str(ZStr::from(&sb[start..start + new_len])))
+}
+
+fn chop_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    trim_args_mut(args, TrimMode::Right)
+}
+
+fn str_ireplace_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    super::extra::replace_values_mut(args, true)
+}
+
+pub(super) const MUT_ENTRIES: &[MutEntry] = &[
+    (b"strrev", strrev_mut),
+    (b"str_rot13", str_rot13_mut),
+    (b"urlencode", urlencode_mut),
+    (b"rawurlencode", rawurlencode_mut),
+    (b"stripslashes", stripslashes_mut),
+    (b"stripcslashes", stripcslashes_mut),
+    (b"quoted_printable_decode", quoted_printable_decode_mut),
+    (b"ucwords", ucwords_mut),
+    (b"addcslashes", addcslashes_mut),
+    (b"basename", basename_mut),
+    (b"chop", chop_mut),
+    (b"str_ireplace", str_ireplace_mut),
+];
 
 pub(super) const ENTRIES: &[Entry] = &[
     (b"strrev", strrev),

@@ -168,22 +168,65 @@ pub fn addcslashes_to_slice(s: &[u8], mask: &[bool; 256], dst: &mut [u8]) {
     }
 }
 
+/// In-place `php_stripslashes()` on `buf`, returning the new length (`<= buf.len()`).
+/// In-place `php_stripslashes()` starting at byte offset `start` (where
+/// `buf[..start]` has no backslashes), returning the new byte length.
+pub fn stripslashes_in_place_from(buf: &mut [u8], start: usize) -> usize {
+    let len = buf.len();
+    let mut r = start;
+    let mut w = start;
+    while r < len {
+        let c = buf[r];
+        r += 1;
+        if c == b'\\' {
+            if r < len {
+                let n = buf[r];
+                r += 1;
+                buf[w] = if n == b'0' { 0 } else { n };
+                w += 1;
+            }
+        } else {
+            buf[w] = c;
+            w += 1;
+        }
+    }
+    w
+}
+
+/// In-place `php_stripslashes()`, returning the new byte length (`<= buf.len()`).
+pub fn stripslashes_in_place(buf: &mut [u8]) -> usize {
+    stripslashes_in_place_from(buf, 0)
+}
+
+/// Writes `php_stripslashes(s)` directly into `out` without an intermediate `Vec`.
+pub fn stripslashes_into<S: crate::sink::ByteSink>(s: &[u8], out: &mut S) {
+    out.init(s.len());
+    let mut pos = 0usize;
+    while let Some(rel) = crate::search::find_byte(&s[pos..], b'\\') {
+        if rel > 0 {
+            out.push_slice(&s[pos..pos + rel]);
+        }
+        let next = pos + rel + 1;
+        if next < s.len() {
+            let n = s[next];
+            out.push_byte(if n == b'0' { 0 } else { n });
+            pos = next + 1;
+        } else {
+            return;
+        }
+    }
+    if pos < s.len() {
+        out.push_slice(&s[pos..]);
+    }
+}
+
 /// `php_stripslashes()`; backs `stripslashes(string $string): string`.
 ///
 /// Removes one level of backslashes; `\0` becomes a NUL byte and a trailing
 /// lone backslash is dropped.
 pub fn stripslashes(s: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut it = s.iter();
-    while let Some(&c) = it.next() {
-        if c == b'\\' {
-            if let Some(&n) = it.next() {
-                out.push(if n == b'0' { 0 } else { n });
-            }
-        } else {
-            out.push(c);
-        }
-    }
+    let mut out = Vec::new();
+    stripslashes_into(s, &mut out);
     out
 }
 
@@ -232,18 +275,83 @@ pub fn addcslashes(s: &[u8], characters: &[u8], notices: &mut Notices) -> Vec<u8
     out
 }
 
-/// `php_stripcslashes()`; backs `stripcslashes(string $string): string`.
-///
-/// Understands `\n \r \a \t \v \b \f \\`, `\xH`/`\xHH` hex escapes and
-/// one-to-three digit octal escapes (truncated to a byte); any other escaped
-/// byte is kept without its backslash.
-pub fn stripcslashes(s: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len());
+/// In-place `php_stripcslashes()` on `buf`, returning the new length (`<= buf.len()`).
+/// In-place `php_stripcslashes()` starting at byte offset `start` (where
+/// `buf[..start]` has no backslashes), returning the new byte length.
+pub fn stripcslashes_in_place_from(buf: &mut [u8], start: usize) -> usize {
+    let end = buf.len();
+    let mut i = start;
+    let mut w = start;
+    while i < end {
+        if buf[i] != b'\\' || i + 1 >= end {
+            buf[w] = buf[i];
+            w += 1;
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let c = buf[i];
+        let simple = match c {
+            b'n' => Some(b'\n'),
+            b'r' => Some(b'\r'),
+            b'a' => Some(0x07),
+            b't' => Some(b'\t'),
+            b'v' => Some(0x0b),
+            b'b' => Some(0x08),
+            b'f' => Some(0x0c),
+            b'\\' => Some(b'\\'),
+            _ => None,
+        };
+        if let Some(byte) = simple {
+            buf[w] = byte;
+            w += 1;
+            i += 1;
+            continue;
+        }
+        if c == b'x' && i + 1 < end && buf[i + 1].is_ascii_hexdigit() {
+            let mut hex = hex_val(buf[i + 1]);
+            i += 1;
+            if i + 1 < end && buf[i + 1].is_ascii_hexdigit() {
+                hex = hex * 16 + hex_val(buf[i + 1]);
+                i += 1;
+            }
+            buf[w] = hex;
+            w += 1;
+            i += 1;
+            continue;
+        }
+        let mut digits = 0;
+        let mut octal: u32 = 0;
+        while i < end && (b'0'..=b'7').contains(&buf[i]) && digits < 3 {
+            octal = octal * 8 + u32::from(buf[i] - b'0');
+            i += 1;
+            digits += 1;
+        }
+        if digits > 0 {
+            buf[w] = octal.to_le_bytes()[0];
+            w += 1;
+        } else {
+            buf[w] = c;
+            w += 1;
+            i += 1;
+        }
+    }
+    w
+}
+
+/// In-place `php_stripcslashes()`, returning the new byte length (`<= buf.len()`).
+pub fn stripcslashes_in_place(buf: &mut [u8]) -> usize {
+    stripcslashes_in_place_from(buf, 0)
+}
+
+/// Writes `php_stripcslashes(s)` directly into `out` without an intermediate `Vec`.
+pub fn stripcslashes_into<S: crate::sink::ByteSink>(s: &[u8], out: &mut S) {
+    out.init(s.len());
     let end = s.len();
     let mut i = 0;
     while i < end {
         if s[i] != b'\\' || i + 1 >= end {
-            out.push(s[i]);
+            out.push_byte(s[i]);
             i += 1;
             continue;
         }
@@ -261,7 +369,7 @@ pub fn stripcslashes(s: &[u8]) -> Vec<u8> {
             _ => None,
         };
         if let Some(byte) = simple {
-            out.push(byte);
+            out.push_byte(byte);
             i += 1;
             continue;
         }
@@ -272,7 +380,7 @@ pub fn stripcslashes(s: &[u8]) -> Vec<u8> {
                 hex = hex * 16 + hex_val(s[i + 1]);
                 i += 1;
             }
-            out.push(hex);
+            out.push_byte(hex);
             i += 1;
             continue;
         }
@@ -285,12 +393,22 @@ pub fn stripcslashes(s: &[u8]) -> Vec<u8> {
         }
         if digits > 0 {
             // `(char)strtol(...)`: keep the low byte.
-            out.push(octal.to_le_bytes()[0]);
+            out.push_byte(octal.to_le_bytes()[0]);
         } else {
-            out.push(c);
+            out.push_byte(c);
             i += 1;
         }
     }
+}
+
+/// `php_stripcslashes()`; backs `stripcslashes(string $string): string`.
+///
+/// Understands `\n \r \a \t \v \b \f \\`, `\xH`/`\xHH` hex escapes and
+/// one-to-three digit octal escapes (truncated to a byte); any other escaped
+/// byte is kept without its backslash.
+pub fn stripcslashes(s: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    stripcslashes_into(s, &mut out);
     out
 }
 
@@ -435,5 +553,36 @@ mod tests {
             b"AA\nqx\xff\\"
         );
         assert_eq!(quotemeta(b"1+1=2?"), b"1\\+1=2\\?");
+    }
+
+    #[test]
+    fn slashes_in_place_and_into_match_allocating() {
+        let cases: &[&[u8]] = &[
+            b"",
+            b"plain text no slashes",
+            b"\\",
+            b"\\\\",
+            b"O\\'Re\\\\x\\0y\\",
+            b"prefix\\x41\\101\\n\\r\\t\\v\\b\\f\\a\\q\\x\\777\\",
+            b"\\0\\00\\000\\377\\x0\\x00\\xff",
+        ];
+        for &src in cases {
+            let first = src.iter().position(|&b| b == b'\\').unwrap_or(src.len());
+            let mut b1 = src.to_vec();
+            let n1 = stripslashes_in_place_from(&mut b1, first);
+            b1.truncate(n1);
+            assert_eq!(b1, stripslashes(src), "stripslashes_in_place({src:?})");
+            let mut o1 = Vec::new();
+            stripslashes_into(src, &mut o1);
+            assert_eq!(o1, stripslashes(src), "stripslashes_into({src:?})");
+
+            let mut b2 = src.to_vec();
+            let n2 = stripcslashes_in_place_from(&mut b2, first);
+            b2.truncate(n2);
+            assert_eq!(b2, stripcslashes(src), "stripcslashes_in_place({src:?})");
+            let mut o2 = Vec::new();
+            stripcslashes_into(src, &mut o2);
+            assert_eq!(o2, stripcslashes(src), "stripcslashes_into({src:?})");
+        }
     }
 }

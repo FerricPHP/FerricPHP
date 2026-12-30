@@ -132,6 +132,7 @@ mod php_cli_tests {
     mod held_elements;
     mod icall_arguments;
     mod implode_gc_roots;
+    mod in_place_and_generator_fast_paths;
     mod include_again;
     mod include_context;
     mod include_in_error_handler;

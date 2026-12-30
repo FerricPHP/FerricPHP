@@ -775,7 +775,7 @@ pub fn array_key_exists<C: RuntimeContext + ?Sized>(
                 1,
                 Some("key"),
                 "must be a valid array offset type",
-            ))
+            ));
         }
     })
 }
@@ -933,19 +933,16 @@ pub fn array_reverse(array: &HashTable, preserve_keys: bool) -> ZArray {
     ZArray::from_table(out)
 }
 
-/// `array_slice(array $array, int $offset, ?int $length = null, bool $preserve_keys = false): array`.
+/// Computes `(skip, take)` bounds for `array_slice(len, offset, length)`,
+/// matching PHP's clamping semantics (`(0, 0)` when the result is empty).
+#[inline]
 #[must_use]
-pub fn array_slice(
-    array: &HashTable,
-    offset: i64,
-    length: Option<i64>,
-    preserve_keys: bool,
-) -> ZArray {
-    let num_in = i64::try_from(array.len()).unwrap_or(i64::MAX);
+pub fn slice_bounds(len: usize, offset: i64, length: Option<i64>) -> (usize, usize) {
+    let num_in = i64::try_from(len).unwrap_or(i64::MAX);
     let mut length = length.unwrap_or(num_in);
     let mut offset = offset;
     if offset > num_in {
-        return ZArray::new();
+        return (0, 0);
     } else if offset < 0 {
         offset += num_in;
         if offset < 0 {
@@ -958,12 +955,29 @@ pub fn array_slice(
         length = num_in - offset;
     }
     if length <= 0 {
-        return ZArray::new();
+        return (0, 0);
     }
     let skip = usize::try_from(offset).unwrap_or(0);
-    let take = usize::try_from(length).unwrap_or(usize::MAX);
+    let take = usize::try_from(length)
+        .unwrap_or(usize::MAX)
+        .min(len.saturating_sub(skip));
+    (skip, take)
+}
+
+/// `array_slice(array $array, int $offset, ?int $length = null, bool $preserve_keys = false): array`.
+#[must_use]
+pub fn array_slice(
+    array: &HashTable,
+    offset: i64,
+    length: Option<i64>,
+    preserve_keys: bool,
+) -> ZArray {
+    let (skip, take) = slice_bounds(array.len(), offset, length);
+    if take == 0 {
+        return ZArray::new();
+    }
     let packed = array.is_packed();
-    let list = packed && (!preserve_keys || (offset == 0 && array.is_without_holes()));
+    let list = packed && (!preserve_keys || (skip == 0 && array.is_without_holes()));
     // `ZEND_HASH_FILL_PACKED` of a packed source: the list built to size.
     if list {
         // A list without holes: element `n` is at position `n`, so the

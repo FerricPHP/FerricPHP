@@ -67,22 +67,63 @@ fn hex2int(c: u8) -> u8 {
     }
 }
 
-/// `quoted_printable_decode(string $string): string`.
-///
-/// Works on the whole string, NUL bytes included.  `=XX`
-/// (either case) decodes; `=` followed by optional spaces/tabs and a line
-/// break (CRLF, CR or LF) or the end of input is a soft line break; any
-/// other `=` is copied literally.  The VM coerces the argument to string.
-pub fn quoted_printable_decode(s: &[u8]) -> Vec<u8> {
+/// In-place `quoted_printable_decode` on `buf`, returning the new length
+/// (`<= buf.len()`).
+/// In-place `quoted_printable_decode()` starting at byte offset `start`
+/// (where `buf[..start]` has no `=`), returning the new byte length.
+pub fn quoted_printable_decode_in_place_from(buf: &mut [u8], start: usize) -> usize {
+    let len = buf.len();
+    let mut i = start;
+    let mut w = start;
+    while i < len {
+        if buf[i] == b'=' {
+            if len - i > 2 && buf[i + 1].is_ascii_hexdigit() && buf[i + 2].is_ascii_hexdigit() {
+                buf[w] = (hex2int(buf[i + 1]) << 4).wrapping_add(hex2int(buf[i + 2]));
+                w += 1;
+                i += 3;
+            } else {
+                let mut k = 1;
+                while k < len - i && (buf[i + k] == b' ' || buf[i + k] == b'\t') {
+                    k += 1;
+                }
+                if k == len - i {
+                    i += k;
+                } else if buf[i + k] == b'\r' && k + 1 < len - i && buf[i + k + 1] == b'\n' {
+                    i += k + 2;
+                } else if buf[i + k] == b'\r' || buf[i + k] == b'\n' {
+                    i += k + 1;
+                } else {
+                    buf[w] = buf[i];
+                    w += 1;
+                    i += 1;
+                }
+            }
+        } else {
+            buf[w] = buf[i];
+            w += 1;
+            i += 1;
+        }
+    }
+    w
+}
+
+/// In-place `quoted_printable_decode()`, returning the new byte length (`<= buf.len()`).
+pub fn quoted_printable_decode_in_place(buf: &mut [u8]) -> usize {
+    quoted_printable_decode_in_place_from(buf, 0)
+}
+
+/// Writes `quoted_printable_decode(s)` directly into `out` without an
+/// intermediate `Vec`.
+pub fn quoted_printable_decode_into<S: crate::sink::ByteSink>(s: &[u8], out: &mut S) {
     // By length (php-src master, ba8c7aa4772): a NUL byte is data, not
     // the end of the input.
     let len = s.len();
-    let mut out = Vec::with_capacity(len);
+    out.init(len);
     let mut i = 0usize;
     while i < len {
         if s[i] == b'=' {
             if len - i > 2 && s[i + 1].is_ascii_hexdigit() && s[i + 2].is_ascii_hexdigit() {
-                out.push((hex2int(s[i + 1]) << 4).wrapping_add(hex2int(s[i + 2])));
+                out.push_byte((hex2int(s[i + 1]) << 4).wrapping_add(hex2int(s[i + 2])));
                 i += 3;
             } else {
                 let mut k = 1;
@@ -96,15 +137,26 @@ pub fn quoted_printable_decode(s: &[u8]) -> Vec<u8> {
                 } else if s[i + k] == b'\r' || s[i + k] == b'\n' {
                     i += k + 1;
                 } else {
-                    out.push(s[i]);
+                    out.push_byte(s[i]);
                     i += 1;
                 }
             }
         } else {
-            out.push(s[i]);
+            out.push_byte(s[i]);
             i += 1;
         }
     }
+}
+
+/// `quoted_printable_decode(string $string): string`.
+///
+/// Works on the whole string, NUL bytes included.  `=XX`
+/// (either case) decodes; `=` followed by optional spaces/tabs and a line
+/// break (CRLF, CR or LF) or the end of input is a soft line break; any
+/// other `=` is copied literally.  The VM coerces the argument to string.
+pub fn quoted_printable_decode(s: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    quoted_printable_decode_into(s, &mut out);
     out
 }
 
@@ -131,5 +183,19 @@ mod tests {
         );
         // php-src master (ba8c7aa4772): a NUL byte is data.
         assert_eq!(quoted_printable_decode(b"a\0=41"), b"a\0A");
+        for src in [
+            &b""[..],
+            b"no equals here",
+            b"a=3db=\r\nc=  \nd=\re=zz=",
+            b"a\0=41",
+            b"=\r\n",
+            b"=20=00=FF=",
+        ] {
+            let first = src.iter().position(|&b| b == b'=').unwrap_or(src.len());
+            let mut buf = src.to_vec();
+            let n = quoted_printable_decode_in_place_from(&mut buf, first);
+            buf.truncate(n);
+            assert_eq!(buf, quoted_printable_decode(src));
+        }
     }
 }

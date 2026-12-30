@@ -836,6 +836,7 @@ pub(crate) fn trim_default(s: &ZStr, mode: TrimMode) -> ZStr {
 /// `trim()`, `ltrim()` or `rtrim()` of `s` with the character list
 /// `chars`, which holds no `..` range (the handler then reports nothing),
 /// as the handler returns it: see [`trim_default`].
+#[cfg(test)]
 #[inline(never)]
 pub(crate) fn trim_chars(s: &ZStr, chars: &ZStr, mode: TrimMode) -> ZStr {
     let mut notices = php_stdstr::error::Notices::new();

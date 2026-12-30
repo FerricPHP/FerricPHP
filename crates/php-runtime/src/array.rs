@@ -3725,6 +3725,126 @@ impl HashTable {
         ZArray::from_table(t)
     }
 
+    /// Unwraps any lone `IS_REFERENCE` (`refcount == 1`) elements in a
+    /// hole-free packed table, matching `dup_value_ref` / `copy_elem` semantics
+    /// when transforming a uniquely held array in place.
+    fn unwrap_lone_refs_packed(&mut self) {
+        if self.flags & IMMUTABLE_LEAF != 0 {
+            return;
+        }
+        let n = self.used as usize;
+        let self_ptr = ptr::from_ref(self);
+        // SAFETY: `self` is a hole-free packed table with `n` initialized
+        // `Value` slots at `self.data`.
+        unsafe {
+            let slots = self.data.as_ptr().cast::<Value>();
+            for i in 0..n {
+                let slot = slots.add(i);
+                if unexpected((*slot).ty() == ty::REFERENCE) {
+                    let replacement = if let Kind::Reference(r) = (*slot).kind() {
+                        if r.refcount() == 1 {
+                            let inner = &*r.as_ptr();
+                            if !matches!(inner.kind(), Kind::Array(a) if ptr::eq(a.table(), self_ptr))
+                            {
+                                Some(inner.clone())
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(val) = replacement {
+                        drop(ptr::replace(slot, val));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reverses a hole-free packed table in place (`array_reverse($tmp, false)`),
+    /// unwrapping lone references and resetting `pos`/`next_free` to match C.
+    pub fn reverse_packed_in_place(&mut self) {
+        debug_assert!(self.is_packed() && self.is_without_holes());
+        let n = self.used as usize;
+        if n == 0 {
+            return;
+        }
+        // SAFETY: `self` has `n` initialized packed `Value` slots.
+        unsafe {
+            std::slice::from_raw_parts_mut(self.data.as_ptr().cast::<Value>(), n).reverse();
+        }
+        self.unwrap_lone_refs_packed();
+        self.pos = 0;
+        self.next_free = n as i64;
+    }
+
+    /// Slices a hole-free packed table in place (`array_slice($tmp, skip, take)`),
+    /// dropping only removed slots and shifting kept raw slots without touching
+    /// their refcounts, unwrapping lone references, and resetting `pos`/`next_free`.
+    pub fn slice_packed_in_place(&mut self, skip: usize, take: usize) {
+        debug_assert!(self.is_packed() && self.is_without_holes());
+        let n = self.used as usize;
+        debug_assert!(take > 0 && skip + take <= n);
+        let tail_start = skip + take;
+        // SAFETY: `0..n` are initialized `Value` slots; `0..skip` and
+        // `tail_start..n` are dropped once before moving `skip..tail_start`
+        // down to `0..take`.
+        unsafe {
+            let slots = self.data.as_ptr().cast::<Value>();
+            if self.flags & IMMUTABLE_LEAF == 0 {
+                for i in 0..skip {
+                    ptr::drop_in_place(slots.add(i));
+                }
+                for i in tail_start..n {
+                    ptr::drop_in_place(slots.add(i));
+                }
+            }
+            if skip > 0 {
+                ptr::copy(slots.add(skip), slots, take);
+            }
+        }
+        self.used = take as u32;
+        self.count = take as u32;
+        self.pos = 0;
+        self.next_free = take as i64;
+        self.unwrap_lone_refs_packed();
+    }
+
+    /// Right-pads a hole-free packed table in place to `size > self.len()`
+    /// (`array_pad($tmp, size, value)`), reusing the existing allocation when
+    /// capacity permits and bumping `value`'s refcount once in bulk.
+    pub fn pad_packed_right_in_place(&mut self, size: usize, value: &Value) {
+        debug_assert!(self.is_packed() && self.is_without_holes());
+        let len = self.used as usize;
+        debug_assert!(size > len);
+        self.unwrap_lone_refs_packed();
+        let cap = size_for(size);
+        if self.cap < cap {
+            self.packed_resize(cap);
+        }
+        let pads = size - len;
+        let val_leaf = !value.is_refcounted();
+        // SAFETY: `self.cap >= size`; `slots[len..size]` are uninitialized and
+        // writable; `value` is a live non-reference `Value`.
+        unsafe {
+            if !val_leaf {
+                addref_raw_n(ptr::from_ref(value).cast::<u8>(), pads as u32);
+                self.flags &= !IMMUTABLE_LEAF;
+            }
+            let pad_slots = self.data.as_ptr().cast::<Value>().add(len);
+            for i in 0..pads {
+                pad_slots.add(i).write(ptr::read(value));
+            }
+        }
+        self.used = size as u32;
+        self.count = size as u32;
+        self.pos = 0;
+        self.next_free = size as i64;
+    }
+
     /// Single-probe add for integer key `k`: clones and inserts `value` only
     /// when `k` is not already present (`zend_hash_index_add`).
     #[inline]
@@ -8677,6 +8797,51 @@ impl ZArray {
         }
     }
 
+    /// Whether this handle is the sole owner of a mutable, unrooted array
+    /// (`!is_uncounted() && count == 1 && gc == 0`): transforming it in place
+    /// is invisible to all PHP observers, including `debug_zval_dump()` and
+    /// `gc_status()['roots']`.
+    #[inline]
+    #[must_use]
+    pub fn is_unique_unrooted(&self) -> bool {
+        !self.is_uncounted() && {
+            // SAFETY: `!self.is_uncounted()` proves `self.0` points to a live `ArrBox`.
+            let b = unsafe { &*self.0.as_ptr() };
+            b.count.get() == 1 && b.gc.get() == 0
+        }
+    }
+
+    /// Reverses a uniquely held, unrooted, hole-free packed array in place
+    /// while preserving `IMMUTABLE_LEAF`.
+    #[inline]
+    pub fn reverse_packed_in_place(&mut self) {
+        debug_assert!(self.is_unique_unrooted());
+        // SAFETY: sole mutable owner of `ArrBox`.
+        unsafe { (*self.0.as_ptr()).table.reverse_packed_in_place() };
+    }
+
+    /// Slices a uniquely held, unrooted, hole-free packed array in place
+    /// while preserving `IMMUTABLE_LEAF`.
+    #[inline]
+    pub fn slice_packed_in_place(&mut self, skip: usize, take: usize) {
+        debug_assert!(self.is_unique_unrooted());
+        // SAFETY: sole mutable owner of `ArrBox`.
+        unsafe { (*self.0.as_ptr()).table.slice_packed_in_place(skip, take) };
+    }
+
+    /// Right-pads a uniquely held, unrooted, hole-free packed array in place
+    /// while preserving `IMMUTABLE_LEAF` when `value` is uncounted.
+    #[inline]
+    pub fn pad_packed_right_in_place(&mut self, size: usize, value: &Value) {
+        debug_assert!(self.is_unique_unrooted());
+        // SAFETY: sole mutable owner of `ArrBox`.
+        unsafe {
+            (*self.0.as_ptr())
+                .table
+                .pad_packed_right_in_place(size, value);
+        }
+    }
+
     /// Whether the two handles are the same array object.
     #[inline(always)]
     #[must_use]
@@ -11883,5 +12048,51 @@ mod tests {
             let s = v.as_str().expect("a string");
             assert!(s.is_interned(), "value {:?}", s.as_bytes());
         }
+    }
+
+    #[test]
+    fn unique_packed_in_place_ops() {
+        // Lone reference unwrapping + shared reference preservation + pointer reset.
+        let mut a = ZArray::new();
+        let shared = crate::PhpRef::new(Value::Int(99));
+        let lone = crate::PhpRef::new(Value::Int(42));
+        {
+            let t = a.make_mut();
+            let _ = t.push(Value::Int(10));
+            let _ = t.push(Value::Reference(lone));
+            let _ = t.push(Value::Reference(shared.clone()));
+            let _ = t.push(Value::Int(40));
+            t.end();
+            t.move_next(); // past-the-end pointer
+        }
+        assert!(a.is_unique_unrooted());
+        let shared_copy = a.clone();
+        assert!(!a.is_unique_unrooted());
+        drop(shared_copy);
+        assert!(a.is_unique_unrooted());
+
+        a.reverse_packed_in_place();
+        assert_eq!(a.current_key(), Some(&ArrayKey::Int(0)));
+        assert_eq!(a.get_int(0), Some(&Value::Int(40)));
+        assert!(a.get_int(1).is_some_and(Value::is_reference));
+        assert_eq!(a.get_int(2), Some(&Value::Int(42)));
+        assert!(!a.get_int(2).is_some_and(Value::is_reference));
+        assert_eq!(a.get_int(3), Some(&Value::Int(10)));
+
+        a.slice_packed_in_place(1, 2);
+        assert_eq!(a.len(), 2);
+        assert_eq!(a.current_key(), Some(&ArrayKey::Int(0)));
+        assert!(a.get_int(0).is_some_and(Value::is_reference));
+        assert_eq!(a.get_int(1), Some(&Value::Int(42)));
+
+        let nested = ZArray::new();
+        a.pad_packed_right_in_place(4, &Value::Array(nested));
+        assert_eq!(a.len(), 4);
+        assert_eq!(a.current_key(), Some(&ArrayKey::Int(0)));
+        assert!(a.get_int(2).is_some_and(Value::is_array));
+        assert!(a.get_int(3).is_some_and(Value::is_array));
+        // Updating shared ref is still visible through slot 0.
+        *shared.borrow_mut() = Value::Int(123);
+        assert_eq!(a.get_int(0).unwrap().deref(), Value::Int(123));
     }
 }

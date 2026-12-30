@@ -262,7 +262,7 @@ pub fn str_pad_into<S: ByteSink>(
                 4,
                 "pad_type",
                 "must be STR_PAD_LEFT, STR_PAD_RIGHT, or STR_PAD_BOTH",
-            ))
+            ));
         }
     };
     out.init(input.len() + num);
@@ -860,14 +860,23 @@ pub fn str_replace<T: AsRef<[u8]>, U: AsRef<[u8]>>(
 }
 
 /// Backs `str_rot13(string $string): string`.
+/// In-place ROT13 transformation on `buf` (ASCII letters rotated by 13).
+#[inline]
+pub fn str_rot13_in_place(buf: &mut [u8]) {
+    for c in buf {
+        *c = match *c {
+            b'a'..=b'm' | b'A'..=b'M' => *c + 13,
+            b'n'..=b'z' | b'N'..=b'Z' => *c - 13,
+            _ => *c,
+        };
+    }
+}
+
+/// Backs `str_rot13(string $string): string`.
 pub fn str_rot13(s: &[u8]) -> Vec<u8> {
-    s.iter()
-        .map(|&c| match c {
-            b'a'..=b'z' => (c - b'a' + 13) % 26 + b'a',
-            b'A'..=b'Z' => (c - b'A' + 13) % 26 + b'A',
-            _ => c,
-        })
-        .collect()
+    let mut out = s.to_vec();
+    str_rot13_in_place(&mut out);
+    out
 }
 
 /// Backs `chr(int $codepoint): string` (the result is one byte,
@@ -1209,37 +1218,39 @@ pub fn basename(path: &[u8], suffix: &[u8]) -> Vec<u8> {
     basename_slice(path, suffix).to_vec()
 }
 
-/// `zend_dirname()` (POSIX): one level.
-fn dirname_once(path: &[u8]) -> Vec<u8> {
+/// `zend_dirname()` (POSIX): one level, borrowing from `path` or static `"/"`/`"."`.
+#[inline]
+pub fn dirname_once_slice(path: &[u8]) -> &[u8] {
     if path.is_empty() {
-        return Vec::new();
+        return b"";
     }
     let mut end = path.len();
     while end > 0 && path[end - 1] == b'/' {
         end -= 1;
     }
     if end == 0 {
-        return b"/".to_vec();
+        return b"/";
     }
     while end > 0 && path[end - 1] != b'/' {
         end -= 1;
     }
     if end == 0 {
-        return b".".to_vec();
+        return b".";
     }
     while end > 0 && path[end - 1] == b'/' {
         end -= 1;
     }
     if end == 0 {
-        return b"/".to_vec();
+        return b"/";
     }
-    path[..end].to_vec()
+    &path[..end]
 }
 
-/// Backs `dirname(string $path, int $levels = 1)`.
-pub fn dirname(path: &[u8], levels: i64) -> StdResult<Vec<u8>> {
+/// Zero-copy `dirname(string $path, int $levels = 1)`, borrowing from `path`
+/// or a static `"/"`/`"."` slice.
+pub fn dirname_slice(path: &[u8], levels: i64) -> StdResult<&[u8]> {
     if levels == 1 {
-        return Ok(dirname_once(path));
+        return Ok(dirname_once_slice(path));
     }
     if levels < 1 {
         return Err(StdError::arg_value(
@@ -1249,17 +1260,22 @@ pub fn dirname(path: &[u8], levels: i64) -> StdResult<Vec<u8>> {
             "must be greater than or equal to 1",
         ));
     }
-    let mut cur = path.to_vec();
+    let mut cur = path;
     let mut levels = levels;
     loop {
         let prev_len = cur.len();
-        cur = dirname_once(&cur);
+        cur = dirname_once_slice(cur);
         levels -= 1;
         if !(cur.len() < prev_len && levels > 0) {
             break;
         }
     }
     Ok(cur)
+}
+
+/// Backs `dirname(string $path, int $levels = 1)`.
+pub fn dirname(path: &[u8], levels: i64) -> StdResult<Vec<u8>> {
+    dirname_slice(path, levels).map(<[u8]>::to_vec)
 }
 
 /// `PATHINFO_DIRNAME`.
@@ -1303,7 +1319,7 @@ pub fn pathinfo(path: &[u8], opt: i64) -> StdResult<PathInfo> {
     }
     // php_dirname() works on a C string copy: the result stops at a NUL.
     let dir = || {
-        let d = dirname_once(path);
+        let d = dirname_once_slice(path);
         let cut = d.iter().position(|&c| c == 0).unwrap_or(d.len());
         d[..cut].to_vec()
     };
@@ -1388,8 +1404,8 @@ mod tests {
         assert!(str_decrement(b"a").is_err());
         assert_eq!(basename(b"/etc/sudoers.d/", b".d"), b"sudoers");
         assert_eq!(dirname(b"/usr/local/lib", 2).ok(), Some(b"/usr".to_vec()));
-        assert_eq!(dirname_once(b"a"), b".");
-        assert_eq!(dirname_once(b"//a"), b"/");
+        assert_eq!(dirname_once_slice(b"a"), b".");
+        assert_eq!(dirname_once_slice(b"//a"), b"/");
         assert!(n.is_empty());
         assert_eq!(
             str_repeat(b"x", -1).map_err(|e| e.kind),
@@ -1604,5 +1620,38 @@ mod tests {
             ),
             Some(3)
         );
+    }
+
+    #[test]
+    fn in_place_rot13_and_dirname_slice_match_allocating() {
+        for s in [
+            &b""[..],
+            b"abcXYZ0123!@#",
+            b"Hello, World! \xc3\xa9",
+            b"NOPQRSTUVWXYZnopqrstuvwxyz",
+        ] {
+            let mut buf = s.to_vec();
+            str_rot13_in_place(&mut buf);
+            assert_eq!(buf, str_rot13(s));
+        }
+        for path in [
+            &b""[..],
+            b"/",
+            b"///",
+            b"foo",
+            b"/foo",
+            b"/foo/bar",
+            b"/foo/bar/",
+            b"/a/b/c/d/e",
+            b"a/b/c",
+        ] {
+            for levels in [1, 2, 3, 10] {
+                assert_eq!(
+                    dirname_slice(path, levels).unwrap(),
+                    dirname(path, levels).unwrap().as_slice()
+                );
+            }
+            assert!(dirname_slice(path, 0).is_err());
+        }
     }
 }

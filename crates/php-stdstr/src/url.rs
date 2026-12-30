@@ -210,6 +210,65 @@ pub fn url_decode_to_slice(s: &[u8], plus_is_space: bool, dst: &mut [u8]) -> usi
     j
 }
 
+/// In-place `php_url_decode_ex` / `php_raw_url_decode_ex` on `buf`, starting
+/// at byte offset `start` (where `buf[..start]` contains no `%` or `+`),
+/// returning the new length (`<= buf.len()`).
+pub fn url_decode_in_place_from(buf: &mut [u8], start: usize, plus_is_space: bool) -> usize {
+    let len = buf.len();
+    let mut i = start;
+    let mut j = start;
+    while i < len {
+        let c = buf[i];
+        let out = if plus_is_space && c == b'+' {
+            i += 1;
+            b' '
+        } else if c == b'%'
+            && i + 2 < len
+            && buf[i + 1].is_ascii_hexdigit()
+            && buf[i + 2].is_ascii_hexdigit()
+        {
+            let v = (hex_val(buf[i + 1]) << 4) | hex_val(buf[i + 2]);
+            i += 3;
+            v
+        } else {
+            i += 1;
+            c
+        };
+        buf[j] = out;
+        j += 1;
+    }
+    j
+}
+
+/// In-place `php_url_decode_ex` / `php_raw_url_decode_ex` on `buf`, returning
+/// the new length (`<= buf.len()`).
+pub fn url_decode_in_place(buf: &mut [u8], plus_is_space: bool) -> usize {
+    url_decode_in_place_from(buf, 0, plus_is_space)
+}
+
+/// Writes decoded URL bytes directly into `out` without an intermediate `Vec`.
+pub fn url_decode_into<S: crate::sink::ByteSink>(s: &[u8], plus_is_space: bool, out: &mut S) {
+    out.init(s.len());
+    let len = s.len();
+    let mut i = 0usize;
+    while i < len {
+        let c = s[i];
+        if plus_is_space && c == b'+' {
+            out.push_byte(b' ');
+        } else if c == b'%'
+            && i + 2 < len
+            && s[i + 1].is_ascii_hexdigit()
+            && s[i + 2].is_ascii_hexdigit()
+        {
+            out.push_byte((hex_val(s[i + 1]) << 4) | hex_val(s[i + 2]));
+            i += 2;
+        } else {
+            out.push_byte(c);
+        }
+        i += 1;
+    }
+}
+
 fn url_decode_impl(s: &[u8], plus_is_space: bool) -> Vec<u8> {
     let mut out = vec![0u8; s.len()];
     let n = url_decode_to_slice(s, plus_is_space, &mut out);
@@ -823,6 +882,38 @@ mod tests {
         assert_eq!(urldecode(b"a+b%7ec%2"), b"a b~c%2");
         assert_eq!(rawurldecode(b"a+b%41%"), b"a+bA%");
         assert_eq!(urldecode(b"%zz%4"), b"%zz%4");
+    }
+
+    #[test]
+    fn url_decode_in_place_and_into_match_allocating() {
+        let cases: &[&[u8]] = &[
+            b"",
+            b"plain_ascii_0123",
+            b"a+b%7ec%2",
+            b"a+b%41%",
+            b"%zz%4",
+            b"%20%2F%00+hello+world%21",
+        ];
+        for &src in cases {
+            for plus in [false, true] {
+                let want = if plus {
+                    urldecode(src)
+                } else {
+                    rawurldecode(src)
+                };
+                let first = src
+                    .iter()
+                    .position(|&b| b == b'%' || (plus && b == b'+'))
+                    .unwrap_or(src.len());
+                let mut buf = src.to_vec();
+                let n = url_decode_in_place_from(&mut buf, first, plus);
+                buf.truncate(n);
+                assert_eq!(buf, want, "in_place({src:?}, {plus})");
+                let mut out = Vec::new();
+                url_decode_into(src, plus, &mut out);
+                assert_eq!(out, want, "into({src:?}, {plus})");
+            }
+        }
     }
 
     #[test]

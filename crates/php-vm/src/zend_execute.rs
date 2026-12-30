@@ -682,8 +682,25 @@ pub struct InternalFunction {
     /// `zend_internal_function.handler`: at first [`zend_icall_resolve`],
     /// which puts the function's own entry here.
     pub(crate) handler: std::cell::Cell<crate::func::ZendIcallFn>,
-    /// The function [`zend_icall_direct_fn`] calls, where that is the entry.
-    pub(crate) direct_fn: std::cell::Cell<Option<crate::direct::DirectFn>>,
+    /// The function [`zend_icall_direct_fn`] (`ro`) or
+    /// [`zend_icall_direct_mut_fn`] (`rw`) calls, selected by `handler`.
+    pub(crate) direct_fn: std::cell::Cell<DirectEntry>,
+}
+
+/// 8-byte payload shared by [`zend_icall_direct_fn`] (`ro`),
+/// [`zend_icall_direct_mut_fn`] (`rw`), and [`zend_do_mcall_direct`] (`mcall`)
+/// so [`InternalFunction`] stays 64 bytes.
+#[derive(Clone, Copy)]
+pub(crate) union DirectEntry {
+    pub(crate) ro: crate::direct::DirectFn,
+    pub(crate) rw: crate::direct::DirectMutFn,
+    pub(crate) mcall: Option<crate::generator::DirectMcallFn>,
+}
+
+impl std::fmt::Debug for DirectEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DirectEntry(..)")
+    }
 }
 
 impl InternalFunction {
@@ -704,7 +721,7 @@ impl InternalFunction {
             quick,
             quick_call,
             handler: std::cell::Cell::new(zend_icall_resolve),
-            direct_fn: std::cell::Cell::new(None),
+            direct_fn: std::cell::Cell::new(DirectEntry { mcall: None }),
         })
     }
 }
@@ -9204,10 +9221,10 @@ fn own_builtin_method(
 }
 
 /// Whether the methods of builtin class `scope` run on a record's frame:
-/// generators and fibers switch stacks inside the handler, a closure's
-/// methods look at their caller.
+/// fibers switch stacks inside the handler, a closure's methods look at
+/// their caller.
 fn record_frame_class(scope: &crate::class::Class) -> bool {
-    !matches!(scope.name.as_bytes(), b"Generator" | b"Fiber" | b"Closure")
+    !matches!(scope.name.as_bytes(), b"Fiber" | b"Closure")
 }
 
 /// The call record of the builtin method the static call `pending`
@@ -9365,6 +9382,7 @@ pub(crate) fn add_quick_method_resolver(f: crate::ext::QuickMethodResolverFn) {
 /// The [`crate::ext::QuickMethodFn`] of method `method` of `class`.
 pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<crate::ext::QuickMethodFn> {
     crate::exceptions::quick_method(class, method)
+        .or_else(|| crate::generator::quick_method(class, method))
         .or_else(|| QUICK_RESOLVERS.with(|r| r.borrow().iter().find_map(|g| g(class, method))))
 }
 
@@ -9430,15 +9448,19 @@ fn new_method_rec(
     use crate::func::flags::{DEPRECATED, NODISCARD};
     let scope = m.scope();
     let class = scope.name.as_bytes();
-    let (quick, quick_call) = if b.flags & (DEPRECATED | NODISCARD) == 0 {
+    let (quick, quick_call, mcall) = if b.flags & (DEPRECATED | NODISCARD) == 0 {
         (
             quick_method(class, b.name.as_bytes()).or(b.getter()),
             quick_call_fn(class, b.name.as_bytes()),
+            crate::generator::direct_mcall(class, b.name.as_bytes()),
         )
     } else {
-        (None, None)
+        (None, None, None)
     };
     let rec = InternalFunction::new(std::rc::Rc::clone(b), Some(m.scope()), quick, quick_call);
+    if mcall.is_some() {
+        rec.direct_fn.set(DirectEntry { mcall });
+    }
     (std::rc::Rc::clone(m), rec)
 }
 
@@ -9627,7 +9649,10 @@ unsafe fn zend_do_mcall_lean(
         }
         vm.current_execute_data = ex;
         for i in 0..n {
-            ptr::drop_in_place(slots.add(i));
+            let p = slots.add(i);
+            if (*p).is_refcounted() {
+                ptr::drop_in_place(p);
+            }
         }
         release_this(call);
         (*vm.vm_stack).free_call_frame(call);
@@ -9730,6 +9755,142 @@ fn mcall_param_accepts(v: &Value, mask: u32, b: &crate::func::Builtin, i: usize)
         && crate::func::accepted_param(v, mask, b, i)
 }
 
+/// Fast zero-argument builtin method getter (`f.quick`) dispatched directly
+/// from [`zend_do_fcall_method`] without cloning `Rc<Class>` or building `Args`.
+///
+/// # Safety
+/// `call` is `EX(call)` with `num_args() == 0` and live object `o`.
+#[inline(never)]
+unsafe fn zend_do_mcall_quick(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    call: *mut ExecuteData,
+    q: crate::ext::QuickMethodFn,
+    o: &php_runtime::Obj,
+) -> Option<Body> {
+    let v = q(o)?;
+    // SAFETY: the caller's; `call` has 0 arguments and holds `this`.
+    unsafe {
+        (*ex).opline = opline.cast();
+        (*ex).call = (*call).prev_execute_data;
+        release_this(call);
+        (*vm.vm_stack).free_call_frame(call);
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+            return Some(mcall_quick_due(vm, ex, opline, v));
+        }
+        if (*opline).result_type != IS_UNUSED {
+            ptr::write(ex_var(ex, (*opline).result), v);
+        } else if v.is_refcounted() {
+            release_unused_counted(v);
+            if let Err(e) = poll_oom(vm) {
+                return Some(Err(e));
+            }
+        }
+        Some(next(opline))
+    }
+}
+
+/// Cold path of [`zend_do_mcall_quick`] when destructors, interrupts, or OOM
+/// are due.
+///
+/// # Safety
+/// As [`mcall_released_due`].
+#[cold]
+#[inline(never)]
+unsafe fn mcall_quick_due(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    v: Value,
+) -> Body {
+    let mut r = Ok(v);
+    if crate::object::has_pending_destructors() {
+        r = vm.run_due_after(r);
+    }
+    let v = r?;
+    vm.check_interrupt()?;
+    // SAFETY: the caller's.
+    unsafe {
+        if (*opline).result_type != IS_UNUSED {
+            ptr::write(ex_var(ex, (*opline).result), v);
+        } else {
+            release_unused(v);
+        }
+        poll_oom(vm)?;
+        next(opline)
+    }
+}
+
+/// Direct VM method call (`DirectMcallFn`, e.g. `Generator::send`/`next`):
+/// keeps `call` linked on `vm.current_execute_data` (preserving exact
+/// `debug_backtrace()` frames and arguments) while skipping `Args`
+/// construction and parameter-mask validation.
+///
+/// # Safety
+/// `call` is `EX(call)` holding `o` as `this` and `n` initialized argument
+/// slots.
+#[inline]
+unsafe fn zend_do_mcall_direct(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    call: *mut ExecuteData,
+    mcall: crate::generator::DirectMcallFn,
+    o: &php_runtime::Obj,
+    n: usize,
+) -> Option<Body> {
+    // SAFETY: the caller's; `slots[0..n]` are initialized values.
+    unsafe {
+        let slots = ExecuteData::var_num(call, 0);
+        (*ex).opline = opline.cast();
+        (*ex).call = (*call).prev_execute_data;
+        (*call).prev_execute_data = ex;
+        vm.current_execute_data = call;
+        let args = std::slice::from_raw_parts(slots.cast_const(), n);
+        let Some(mut r) = mcall(vm, o, args) else {
+            vm.current_execute_data = ex;
+            (*call).prev_execute_data = (*ex).call;
+            (*ex).call = call;
+            return None;
+        };
+        if php_runtime::hint::unexpected(
+            crate::interrupt::safe_point_due() | r.is_err() | vm.checked_callable.is_some(),
+        ) {
+            r = mcall_returned_due(vm, call, r);
+        }
+        vm.current_execute_data = ex;
+        for i in 0..n {
+            let p = slots.add(i);
+            if (*p).is_refcounted() {
+                ptr::drop_in_place(p);
+            }
+        }
+        release_this(call);
+        (*vm.vm_stack).free_call_frame(call);
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+            return Some(mcall_released_due(vm, ex, opline, r));
+        }
+        let v = match r {
+            Ok(v) => v,
+            Err(t) => return Some(Err(t)),
+        };
+        if (*opline).result_type == IS_UNUSED {
+            if v.is_refcounted() {
+                release_unused_counted(v);
+                if let Err(e) = poll_oom(vm) {
+                    return Some(Err(e));
+                }
+            }
+        } else if (*opline).result_type == IS_TMP_VAR && v.is_reference() {
+            return Some(mcall_released_due(vm, ex, opline, Ok(v)));
+        } else {
+            ptr::write(ex_var(ex, (*opline).result), v);
+        }
+        Some(next(opline))
+    }
+}
+
 /// `ZEND_DO_FCALL` of a builtin method a call site pushed from its cache:
 /// the usual call in [`zend_do_mcall_lean`]; else its handler on copies of
 /// the frame's arguments ([`Vm::call_builtin_method_framed`]), as
@@ -9759,48 +9920,58 @@ unsafe fn zend_do_fcall_method(
         // The usual call: a method on an object, every declared parameter
         // sent and taken as it is, none by reference. Its own short
         // function ([`zend_do_mcall_lean`]); everything else goes on below.
-        if this.is_some() {
+        if let Some(o) = this {
             let n = (*call).num_args() as usize;
-            if !named
-                && f.quick_call.is_none()
-                && (f.quick.is_none() || n != 0)
-                && !vm.observer.enabled
-            {
-                use crate::func::flags;
-                let b = &f.builtin;
-                let meta = b.direct_meta_ref();
-                // (`quick_min`: an eligible function, its parameters' masks
-                // in the record, none of the arguments by reference.)
-                if b.flags & (flags::DEPRECATED | flags::NODISCARD | flags::FRAMELESS) == 0
-                    && n >= meta.quick_min as usize
-                    && n <= meta.quick_max as usize
-                {
-                    let slots = ExecuteData::var_num(call, 0);
-                    let mut i = 0;
-                    while i < n {
-                        let v = &*slots.add(i).cast_const();
-                        let mask = if i < 4 {
-                            meta.accepts_inline[i]
-                        } else {
-                            meta.accepts_last
-                        };
-                        // (No mask has a reference's bit; an undefined slot
-                        // reads as `null` there.)
-                        if (v.is_undef() || crate::func::accept_bit(v) & mask == 0)
-                            && !mcall_param_accepts(v, mask, b, i)
-                        {
-                            break;
+            if !named && !vm.observer.enabled {
+                if n == 0 {
+                    if let Some(q) = f.quick {
+                        if let Some(res) = zend_do_mcall_quick(vm, ex, opline, call, q, o) {
+                            return res;
                         }
-                        i += 1;
                     }
-                    if i == n {
-                        let total = if n < meta.upto as usize {
-                            mcall_fill_defaults(vm, b, slots, n)
-                        } else {
-                            Some(n)
-                        };
-                        if let Some(total) = total {
-                            return zend_do_mcall_lean(vm, ex, opline, call, total);
+                }
+                if let Some(mcall) = f.direct_fn.get().mcall {
+                    if let Some(res) = zend_do_mcall_direct(vm, ex, opline, call, mcall, o, n) {
+                        return res;
+                    }
+                }
+                if f.quick_call.is_none() {
+                    use crate::func::flags;
+                    let b = &f.builtin;
+                    let meta = b.direct_meta_ref();
+                    // (`quick_min`: an eligible function, its parameters' masks
+                    // in the record, none of the arguments by reference.)
+                    if b.flags & (flags::DEPRECATED | flags::NODISCARD | flags::FRAMELESS) == 0
+                        && n >= meta.quick_min as usize
+                        && n <= meta.quick_max as usize
+                    {
+                        let slots = ExecuteData::var_num(call, 0);
+                        let mut i = 0;
+                        while i < n {
+                            let v = &*slots.add(i).cast_const();
+                            let mask = if i < 4 {
+                                meta.accepts_inline[i]
+                            } else {
+                                meta.accepts_last
+                            };
+                            // (No mask has a reference's bit; an undefined slot
+                            // reads as `null` there.)
+                            if (v.is_undef() || crate::func::accept_bit(v) & mask == 0)
+                                && !mcall_param_accepts(v, mask, b, i)
+                            {
+                                break;
+                            }
+                            i += 1;
+                        }
+                        if i == n {
+                            let total = if n < meta.upto as usize {
+                                mcall_fill_defaults(vm, b, slots, n)
+                            } else {
+                                Some(n)
+                            };
+                            if let Some(total) = total {
+                                return zend_do_mcall_lean(vm, ex, opline, call, total);
+                            }
                         }
                     }
                 }
@@ -20196,8 +20367,11 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"exp" if float1(b, ff::EXP) => zend_icall_float1::<{ ff::EXP }>,
         b"log" if float1(b, ff::LOG) => zend_icall_float1::<{ ff::LOG }>,
         name => {
-            if let Some(df) = crate::direct::fn_of_name(name) {
-                b.direct_fn.set(Some(df));
+            if let Some(df) = crate::direct::mut_fn_of_name(name) {
+                b.direct_fn.set(DirectEntry { rw: df });
+                zend_icall_direct_mut_fn
+            } else if let Some(df) = crate::direct::fn_of_name(name) {
+                b.direct_fn.set(DirectEntry { ro: df });
                 zend_icall_direct_fn
             } else if b.fast_eval_id() != crate::call::fe::NONE {
                 zend_icall_fe_handler(b.fast_eval_id())
@@ -20567,47 +20741,56 @@ unsafe fn zend_icall_first_case<const UPPER: bool>(
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 1) {
-            let p0 = zval_deref(slots);
+            let is_direct = (*slots).ty() == ty::STRING;
+            let p0 = if is_direct { slots } else { zval_deref(slots) };
             if (*p0).ty() == ty::STRING {
                 let s = &*p0.cast::<ZStr>();
                 let bytes = s.as_bytes();
-                let res = if let Some(&first) = bytes.first() {
-                    let changed = if UPPER {
-                        first.to_ascii_uppercase()
-                    } else {
-                        first.to_ascii_lowercase()
-                    };
-                    if changed == first {
-                        Value::Str(s.clone())
-                    } else if bytes.len() <= 256 {
-                        let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 256];
-                        let dst = buf.as_mut_ptr().cast::<u8>();
-                        dst.write(changed);
-                        if bytes.len() > 1 {
-                            ptr::copy_nonoverlapping(
-                                bytes.as_ptr().add(1),
-                                dst.add(1),
-                                bytes.len() - 1,
-                            );
-                        }
-                        let out = ZStr::init_fast(std::slice::from_raw_parts(dst, bytes.len()));
-                        if s.is_valid_utf8() && !out.is_valid_utf8() {
-                            out.mark_valid_utf8();
-                        }
-                        Value::Str(out)
-                    } else if php_memlimit::would_fit(bytes.len().saturating_add(1 << 16)) {
-                        let mut v = bytes.to_vec();
-                        v[0] = changed;
-                        let out = ZStr::from(v);
-                        if s.is_valid_utf8() && !out.is_valid_utf8() {
-                            out.mark_valid_utf8();
-                        }
-                        Value::Str(out)
-                    } else {
-                        return icall_direct(vm, b, slots, n, ret);
-                    }
+                let Some(&first) = bytes.first() else {
+                    return icall_done_free1(vm, Value::Str(ZStr::empty()), ret, slots);
+                };
+                let changed = if UPPER {
+                    first.to_ascii_uppercase()
                 } else {
-                    Value::Str(ZStr::empty())
+                    first.to_ascii_lowercase()
+                };
+                if is_direct && s.is_unique_counted() {
+                    let mut owned = ptr::read(slots.cast::<ZStr>());
+                    if changed != first {
+                        let valid = owned.is_valid_utf8();
+                        owned.make_mut()[0] = changed;
+                        if valid && !owned.is_valid_utf8() {
+                            owned.mark_valid_utf8();
+                        }
+                    }
+                    return icall_done(vm, Value::Str(owned), ret);
+                }
+                let res = if changed == first {
+                    Value::Str(s.clone())
+                } else if bytes.len() <= 256 {
+                    let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 256];
+                    let dst = buf.as_mut_ptr().cast::<u8>();
+                    dst.write(changed);
+                    if bytes.len() > 1 {
+                        ptr::copy_nonoverlapping(
+                            bytes.as_ptr().add(1),
+                            dst.add(1),
+                            bytes.len() - 1,
+                        );
+                    }
+                    let out = ZStr::init_fast(std::slice::from_raw_parts(dst, bytes.len()));
+                    if s.is_valid_utf8() && !out.is_valid_utf8() {
+                        out.mark_valid_utf8();
+                    }
+                    Value::Str(out)
+                } else if php_memlimit::would_fit(bytes.len().saturating_add(1 << 16)) {
+                    let out = ZStr::from_slice_mapped(bytes, |dst| dst[0] = changed);
+                    if s.is_valid_utf8() && !out.is_valid_utf8() {
+                        out.mark_valid_utf8();
+                    }
+                    Value::Str(out)
+                } else {
+                    return icall_direct(vm, b, slots, n, ret);
                 };
                 return icall_done_free1(vm, res, ret, slots);
             }
@@ -20724,12 +20907,33 @@ unsafe fn zend_icall_urldecode<const PLUS_IS_SPACE: bool>(
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 1) {
-            let p0 = zval_deref(slots);
+            let is_direct = (*slots).ty() == ty::STRING;
+            let p0 = if is_direct { slots } else { zval_deref(slots) };
             if (*p0).ty() == ty::STRING {
                 let s = &*p0.cast::<ZStr>();
                 let bytes = s.as_bytes();
                 if bytes.is_empty() {
                     return icall_done_free1(vm, Value::Str(ZStr::empty()), ret, slots);
+                }
+                if is_direct
+                    && s.is_unique_counted()
+                    && php_memlimit::would_fit(bytes.len().saturating_add(1 << 16))
+                {
+                    let first = if PLUS_IS_SPACE {
+                        php_stdstr::search::find_any_byte2(bytes, b'%', b'+')
+                    } else {
+                        php_stdstr::search::find_byte(bytes, b'%')
+                    };
+                    let mut owned = ptr::read(slots.cast::<ZStr>());
+                    if let Some(pos) = first {
+                        let new_len = php_stdstr::url::url_decode_in_place_from(
+                            owned.make_mut(),
+                            pos,
+                            PLUS_IS_SPACE,
+                        );
+                        owned.shrink_in_place(new_len);
+                    }
+                    return icall_done(vm, Value::Str(owned), ret);
                 }
                 if bytes.len() <= 256 {
                     let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 256];
@@ -20740,12 +20944,22 @@ unsafe fn zend_icall_urldecode<const PLUS_IS_SPACE: bool>(
                     return icall_done_free1(vm, out, ret, slots);
                 }
                 if php_memlimit::would_fit(bytes.len().saturating_add(1 << 16)) {
-                    let decoded = if PLUS_IS_SPACE {
-                        php_stdstr::url::urldecode(bytes)
-                    } else {
-                        php_stdstr::url::rawurldecode(bytes)
-                    };
-                    return icall_done_free1(vm, Value::Str(ZStr::from(decoded)), ret, slots);
+                    let mut out = php_runtime::string::ZStrBuilder::with_capacity(bytes.len());
+                    struct Sink<'a>(&'a mut php_runtime::string::ZStrBuilder);
+                    impl php_stdstr::sink::ByteSink for Sink<'_> {
+                        #[inline]
+                        fn init(&mut self, _: usize) {}
+                        #[inline]
+                        fn push_byte(&mut self, b: u8) {
+                            self.0.push(b);
+                        }
+                        #[inline]
+                        fn push_slice(&mut self, s: &[u8]) {
+                            self.0.push_bytes(s);
+                        }
+                    }
+                    php_stdstr::url::url_decode_into(bytes, PLUS_IS_SPACE, &mut Sink(&mut out));
+                    return icall_done_free1(vm, Value::Str(out.finish()), ret, slots);
                 }
             }
         }
@@ -21378,6 +21592,25 @@ unsafe fn zend_icall_array_slice(
                             a.len().saturating_mul(256).saturating_add(1 << 16),
                         ))
                 {
+                    if (*slots).ty() == ty::ARRAY
+                        && a.is_packed()
+                        && a.is_without_holes()
+                        && a.is_unique_unrooted()
+                    {
+                        let (skip, take) = php_stdarr::basic::slice_bounds(a.len(), offset, length);
+                        if take == 0 {
+                            Vm::free_icall_slots(slots, n);
+                            return icall_done(vm, Value::Array(php_runtime::ZArray::new()), ret);
+                        }
+                        if (!preserve || skip == 0) && (take >= a.len() / 2 || a.len() <= 64) {
+                            let mut arr = ptr::read(slots.cast::<php_runtime::ZArray>());
+                            arr.slice_packed_in_place(skip, take);
+                            if n > 1 {
+                                Vm::free_icall_slots(slots.add(1), n - 1);
+                            }
+                            return icall_done(vm, Value::Array(arr), ret);
+                        }
+                    }
                     let res =
                         Value::Array(php_stdarr::basic::array_slice(a, offset, length, preserve));
                     Vm::free_icall_slots(slots, n);
@@ -21412,6 +21645,18 @@ unsafe fn zend_icall_array_pad(
                             (abs as usize).saturating_mul(256).saturating_add(1 << 16),
                         ))
                 {
+                    if (*slots).ty() == ty::ARRAY
+                        && size > 0
+                        && (abs as usize) > a.len()
+                        && a.is_packed()
+                        && a.is_without_holes()
+                        && a.is_unique_unrooted()
+                    {
+                        let mut arr = ptr::read(slots.cast::<php_runtime::ZArray>());
+                        arr.pad_packed_right_in_place(abs as usize, p2);
+                        Vm::free_icall_slots(slots.add(1), 2);
+                        return icall_done(vm, Value::Array(arr), ret);
+                    }
                     if let Ok(arr) = php_stdarr::basic::array_pad(a, size, p2) {
                         Vm::free_icall_slots(slots, 3);
                         return icall_done(vm, Value::Array(arr), ret);
@@ -21451,6 +21696,20 @@ unsafe fn zend_icall_array_reverse(
                             a.len().saturating_mul(256).saturating_add(1 << 16),
                         )
                     {
+                        if !preserve
+                            && (*slots).ty() == ty::ARRAY
+                            && !a.is_empty()
+                            && a.is_packed()
+                            && a.is_without_holes()
+                            && a.is_unique_unrooted()
+                        {
+                            let mut arr = ptr::read(slots.cast::<php_runtime::ZArray>());
+                            arr.reverse_packed_in_place();
+                            if n > 1 {
+                                Vm::free_icall_slots(slots.add(1), n - 1);
+                            }
+                            return icall_done(vm, Value::Array(arr), ret);
+                        }
                         let res = Value::Array(php_stdarr::basic::array_reverse(a, preserve));
                         Vm::free_icall_slots(slots, n);
                         return icall_done(vm, res, ret);
@@ -21910,8 +22169,53 @@ unsafe fn zend_icall_json_decode(
     }
 }
 
+/// `ZEND_DO_ICALL` of a builtin with a mutable-slot direct function
+/// ([`crate::direct::DirectMutFn`], `InternalFunction::direct_fn` `rw`): hands
+/// `slots[0..n]` directly as `&mut [Value]` so `rc == 1` temporaries can be
+/// mutated or returned in place without building a `&[&Value]` proxy slice.
+unsafe fn zend_icall_direct_mut_fn(
+    vm: &mut Vm,
+    b: &InternalFunction,
+    slots: *mut Value,
+    n: usize,
+    ret: *mut Value,
+) -> IcallRet {
+    // SAFETY: forwarded contract; `zend_icall_resolve` set `b.direct_fn.rw`;
+    // `slots[0..n]` are owned initialized `Value`s.
+    unsafe {
+        let df = b.direct_fn.get().rw;
+        if php_runtime::hint::expected(n <= 4 && b.ref_args & ((1 << n) - 1) == 0) {
+            let mut budget = 0usize;
+            for i in 0..n {
+                let v = slots.add(i);
+                let t = (*v).ty();
+                if t >= ty::STRING {
+                    if t == ty::STRING {
+                        budget += (*v.cast::<ZStr>()).len();
+                    } else if t == ty::ARRAY {
+                        budget += (*v.cast::<php_runtime::ZArray>()).len() * 64;
+                    } else if t == ty::REFERENCE {
+                        return icall_direct(vm, b, slots, n, ret);
+                    }
+                }
+            }
+            if php_runtime::hint::expected(flf_budget_fits(budget)) {
+                let args = std::slice::from_raw_parts_mut(slots, n);
+                if zval_take_result(ret, df(vm, args)) {
+                    Vm::free_icall_slots(slots, n);
+                    if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                        return icall_interrupt_after(vm, ret);
+                    }
+                    return IcallRet::Done;
+                }
+            }
+        }
+        icall_direct(vm, b, slots, n, ret)
+    }
+}
+
 /// `ZEND_DO_ICALL` of a builtin with a direct function
-/// ([`crate::direct`], `InternalFunction::direct_fn`): up to four arguments, none a
+/// ([`crate::direct`], `InternalFunction::direct_fn` `ro`): up to four arguments, none a
 /// reference, lent to it where they were sent. What it does not answer,
 /// and arguments whose result may not fit the memory limit
 /// ([`flf_budget_ok`]), is the handler's.
@@ -21922,10 +22226,10 @@ unsafe fn zend_icall_direct_fn(
     n: usize,
     ret: *mut Value,
 ) -> IcallRet {
-    // SAFETY: forwarded contract; `zend_icall_resolve` set `b.direct_fn` to
-    // `Some`; `refs[..i]` are written.
+    // SAFETY: forwarded contract; `zend_icall_resolve` set `b.direct_fn.ro`;
+    // `refs[..i]` are written.
     unsafe {
-        let df = b.direct_fn.get().unwrap_unchecked();
+        let df = b.direct_fn.get().ro;
         if php_runtime::hint::expected(n <= 4 && b.ref_args & ((1 << n) - 1) == 0) {
             let mut refs = [const { std::mem::MaybeUninit::<&Value>::uninit() }; 4];
             // (The sum of four lengths of live blocks cannot wrap.)
@@ -22025,14 +22329,9 @@ unsafe fn zend_icall_class_exists(
     // SAFETY: forwarded contract.
     unsafe {
         let res = if n == 1 {
-            flf_class_exists_1(vm, slots.cast_const(), ptr::null(), ptr::null())
+            flf_class_exists_1(vm, slots, ptr::null_mut(), ptr::null_mut(), ptr::null())
         } else if n == 2 {
-            flf_class_exists_2(
-                vm,
-                slots.cast_const(),
-                slots.add(1).cast_const(),
-                ptr::null(),
-            )
+            flf_class_exists_2(vm, slots, slots.add(1), ptr::null_mut(), ptr::null())
         } else {
             None
         };
@@ -22086,12 +22385,9 @@ unsafe fn zend_icall_property_exists(
     // SAFETY: forwarded contract.
     unsafe {
         if n == 2 {
-            if let Some(v) = flf_property_exists_2(
-                vm,
-                slots.cast_const(),
-                slots.add(1).cast_const(),
-                ptr::null(),
-            ) {
+            if let Some(v) =
+                flf_property_exists_2(vm, slots, slots.add(1), ptr::null_mut(), ptr::null())
+            {
                 Vm::free_icall_slots(slots, 2);
                 return icall_done(vm, v, ret);
             }
@@ -32838,10 +33134,109 @@ pub const FLF_FUNCTIONS: [(&str, u8); 37] = [
 /// # Safety
 /// The first pointers, as many as the handler's name says, are the call's
 /// operands: live, initialised values. The others may be null and are not
-/// read. The operands can be a frame's own variables, so a handler must not
-/// run PHP code (an autoloader, an error handler, `__toString()`), which
+/// read. `opline` is the `ZEND_FRAMELESS_ICALL_*` op on the direct hot path
+/// (or null on the copy path); a handler that steals/mutates a uniquely counted
+/// temporary checks `flf_op1_owned(opline)` / `flf_op3_owned(opline)` *only*
+/// once it is committed to returning `Some(_)`, leaving `Value::Null` in that
+/// slot. Non-stealing handlers ignore `opline` at zero setup cost in
+/// `flf_quick`. The operands can be a frame's own variables, so a handler must
+/// not run PHP code (an autoloader, an error handler, `__toString()`), which
 /// could free what it is reading: it declines before anything that could.
-type FlfHandler = unsafe fn(&mut Vm, *const Value, *const Value, *const Value) -> Option<Value>;
+type FlfHandler =
+    unsafe fn(&mut Vm, *mut Value, *mut Value, *mut Value, *const ZendOp) -> Option<Value>;
+
+/// Whether operand 1 of a frameless call (`opline`) is an owned temporary.
+///
+/// # Safety
+/// `opline` is null or a live `ZEND_FRAMELESS_ICALL_*` op.
+#[inline(always)]
+unsafe fn flf_op1_owned(opline: *const ZendOp) -> bool {
+    // SAFETY: the caller's.
+    !opline.is_null() && unsafe { (*opline).op1_type & (IS_TMP_VAR | IS_VAR) != 0 }
+}
+
+/// Whether operand 3 (in `opline.add(1).op1_type`) is an owned temporary.
+///
+/// # Safety
+/// `opline` is null or a live `ZEND_FRAMELESS_ICALL_3` op followed by `OP_DATA`.
+#[inline(always)]
+unsafe fn flf_op3_owned(opline: *const ZendOp) -> bool {
+    // SAFETY: the caller's.
+    !opline.is_null() && unsafe { (*opline.add(1)).op1_type & (IS_TMP_VAR | IS_VAR) != 0 }
+}
+
+/// Steals a uniquely held counted string (`is_counted() && refcount() == 1`)
+/// from owned FLF operand `p`, replacing `*p` with `Value::Null`.
+///
+/// # Safety
+/// `p` is an owned live `Value` slot (`owned & bit != 0`).
+#[inline]
+unsafe fn flf_steal_str(p: *mut Value) -> Option<ZStr> {
+    // SAFETY: the caller's.
+    unsafe {
+        if (*p).as_str().is_some_and(ZStr::is_unique_counted) {
+            let s = ptr::read(p.cast::<ZStr>());
+            ptr::write(p, Value::Null);
+            return Some(s);
+        }
+    }
+    None
+}
+
+/// Shared `trim`/`ltrim`/`rtrim` FLF helper with `rc == 1` in-place shrinking
+/// and zero-refcount-churn return on unchanged temporaries.
+///
+/// # Safety
+/// `p0` is a live `Value` slot; `owned` indicates whether `p0` is owned by the op.
+#[inline]
+unsafe fn flf_trim_run(
+    p0: *mut Value,
+    owned: bool,
+    chars: Option<&ZStr>,
+    mode: php_stdstr::transform::TrimMode,
+) -> Option<Value> {
+    // SAFETY: the caller's.
+    unsafe {
+        let s = (*p0).as_str()?;
+        let sb = s.as_bytes();
+        let has_custom = chars.is_some();
+        let r = if let Some(c) = chars {
+            let cb = c.as_bytes();
+            if crate::special::has_char_range(cb) {
+                std::hint::cold_path();
+                return None;
+            }
+            let mut n = php_stdstr::error::Notices::new();
+            php_stdstr::transform::trim(sb, Some(cb), mode, &mut n)
+        } else {
+            php_stdstr::transform::trim_default(sb, mode)
+        };
+        let new_len = r.len();
+        if new_len == sb.len() {
+            if owned {
+                if let Some(stolen) = flf_steal_str(p0) {
+                    return Some(Value::Str(stolen));
+                }
+            }
+            return Some(Value::Str(s.clone()));
+        }
+        if new_len == 0 {
+            return Some(Value::Str(ZStr::empty()));
+        }
+        let is_prefix = ptr::eq(r.as_ptr(), sb.as_ptr());
+        if owned && is_prefix {
+            if let Some(mut stolen) = flf_steal_str(p0) {
+                let valid = !has_custom && stolen.is_valid_utf8();
+                stolen.shrink_in_place(new_len);
+                if valid && !stolen.is_valid_utf8() {
+                    stolen.mark_valid_utf8();
+                }
+                return Some(Value::Str(stolen));
+            }
+        }
+        Some(Value::Str(ZStr::from(r)))
+    }
+}
 
 #[inline(always)]
 fn flf_budget_ok(args: &[&Value]) -> bool {
@@ -32873,18 +33268,20 @@ fn flf_budget_fits(budget: usize) -> bool {
 
 unsafe fn flf_decline(
     _: &mut Vm,
-    _: *const Value,
-    _: *const Value,
-    _: *const Value,
+    _: *mut Value,
+    _: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     None
 }
 
 unsafe fn flf_min_2(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (a, b) = unsafe { (&*p0, &*p1) };
@@ -32897,9 +33294,10 @@ unsafe fn flf_min_2(
 
 unsafe fn flf_max_2(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (a, b) = unsafe { (&*p0, &*p1) };
@@ -32912,9 +33310,10 @@ unsafe fn flf_max_2(
 
 unsafe fn flf_clamp_3(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    p2: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    p2: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (v, lo, hi) = unsafe { (&*p0, &*p1, &*p2) };
@@ -32939,9 +33338,10 @@ unsafe fn flf_clamp_3(
 
 unsafe fn flf_in_array_2(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (needle, hay) = unsafe { (&*p0, (&*p1).as_array()?) };
@@ -32950,9 +33350,10 @@ unsafe fn flf_in_array_2(
 
 unsafe fn flf_in_array_3(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    p2: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    p2: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (needle, hay, strict) = unsafe { (&*p0, (&*p1).as_array()?, (&*p2).as_bool()?) };
@@ -32966,108 +33367,121 @@ unsafe fn flf_in_array_3(
 
 unsafe fn flf_trim_1(
     _: &mut Vm,
-    p0: *const Value,
-    _: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    _: *mut Value,
+    _: *mut Value,
+    opline: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
-    let s = unsafe { (&*p0).as_str()? };
-    Some(Value::Str(crate::special::trim_default(
-        s,
-        php_stdstr::transform::TrimMode::Both,
-    )))
+    unsafe {
+        flf_trim_run(
+            p0,
+            flf_op1_owned(opline),
+            None,
+            php_stdstr::transform::TrimMode::Both,
+        )
+    }
 }
 
 unsafe fn flf_trim_2(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    opline: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
-    let (s, chars) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
-    if crate::special::has_char_range(chars.as_bytes()) {
-        std::hint::cold_path();
-        return None;
+    unsafe {
+        let chars = (&*p1).as_str()?;
+        flf_trim_run(
+            p0,
+            flf_op1_owned(opline) && p0 != p1,
+            Some(chars),
+            php_stdstr::transform::TrimMode::Both,
+        )
     }
-    Some(Value::Str(crate::special::trim_chars(
-        s,
-        chars,
-        php_stdstr::transform::TrimMode::Both,
-    )))
 }
 
 unsafe fn flf_rtrim_1(
     _: &mut Vm,
-    p0: *const Value,
-    _: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    _: *mut Value,
+    _: *mut Value,
+    opline: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
-    let s = unsafe { (&*p0).as_str()? };
-    Some(Value::Str(crate::special::trim_default(
-        s,
-        php_stdstr::transform::TrimMode::Right,
-    )))
+    unsafe {
+        flf_trim_run(
+            p0,
+            flf_op1_owned(opline),
+            None,
+            php_stdstr::transform::TrimMode::Right,
+        )
+    }
 }
 
 unsafe fn flf_rtrim_2(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    opline: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
-    let (s, chars) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
-    if crate::special::has_char_range(chars.as_bytes()) {
-        std::hint::cold_path();
-        return None;
+    unsafe {
+        let chars = (&*p1).as_str()?;
+        flf_trim_run(
+            p0,
+            flf_op1_owned(opline) && p0 != p1,
+            Some(chars),
+            php_stdstr::transform::TrimMode::Right,
+        )
     }
-    Some(Value::Str(crate::special::trim_chars(
-        s,
-        chars,
-        php_stdstr::transform::TrimMode::Right,
-    )))
 }
 
 unsafe fn flf_ltrim_1(
     _: &mut Vm,
-    p0: *const Value,
-    _: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    _: *mut Value,
+    _: *mut Value,
+    opline: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
-    let s = unsafe { (&*p0).as_str()? };
-    Some(Value::Str(crate::special::trim_default(
-        s,
-        php_stdstr::transform::TrimMode::Left,
-    )))
+    unsafe {
+        flf_trim_run(
+            p0,
+            flf_op1_owned(opline),
+            None,
+            php_stdstr::transform::TrimMode::Left,
+        )
+    }
 }
 
 unsafe fn flf_ltrim_2(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    opline: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
-    let (s, chars) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
-    if crate::special::has_char_range(chars.as_bytes()) {
-        std::hint::cold_path();
-        return None;
+    unsafe {
+        let chars = (&*p1).as_str()?;
+        flf_trim_run(
+            p0,
+            flf_op1_owned(opline) && p0 != p1,
+            Some(chars),
+            php_stdstr::transform::TrimMode::Left,
+        )
     }
-    Some(Value::Str(crate::special::trim_chars(
-        s,
-        chars,
-        php_stdstr::transform::TrimMode::Left,
-    )))
 }
 
 unsafe fn flf_implode_1(
     vm: &mut Vm,
-    p0: *const Value,
-    _: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    _: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let a = unsafe { &*p0 };
@@ -33079,9 +33493,10 @@ unsafe fn flf_implode_1(
 
 unsafe fn flf_implode_2(
     vm: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (a, b) = unsafe { (&*p0, &*p1) };
@@ -33103,63 +33518,116 @@ unsafe fn flf_implode_2(
 
 unsafe fn flf_strtoupper_1(
     _: &mut Vm,
-    p0: *const Value,
-    _: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    _: *mut Value,
+    _: *mut Value,
+    opline: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
-    let s = unsafe { (&*p0).as_str()? };
-    Some(Value::Str(crate::special::case_quick(s, true)))
+    unsafe {
+        if flf_op1_owned(opline) {
+            if let Some(s) = flf_steal_str(p0) {
+                return Some(Value::Str(s.to_ascii_uppercase_owned()));
+            }
+        }
+        let s = (&*p0).as_str()?;
+        Some(Value::Str(crate::special::case_quick(s, true)))
+    }
 }
 
 unsafe fn flf_strtolower_1(
     _: &mut Vm,
-    p0: *const Value,
-    _: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    _: *mut Value,
+    _: *mut Value,
+    opline: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
-    let s = unsafe { (&*p0).as_str()? };
-    Some(Value::Str(crate::special::case_quick(s, false)))
+    unsafe {
+        if flf_op1_owned(opline) {
+            if let Some(s) = flf_steal_str(p0) {
+                return Some(Value::Str(s.to_ascii_lowercase_owned()));
+            }
+        }
+        let s = (&*p0).as_str()?;
+        Some(Value::Str(crate::special::case_quick(s, false)))
+    }
 }
 
 unsafe fn flf_dirname_1(
     _: &mut Vm,
-    p0: *const Value,
-    _: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    _: *mut Value,
+    _: *mut Value,
+    opline: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
-    let v = unsafe { &*p0 };
-    let s = v.as_str()?;
-    if !flf_budget_ok(&[v]) {
-        return None;
+    unsafe {
+        let v = &*p0;
+        let s = v.as_str()?;
+        if !flf_budget_ok(&[v]) {
+            return None;
+        }
+        let sb = s.as_bytes();
+        let out = php_stdstr::transform::dirname_once_slice(sb);
+        if out.is_empty() {
+            return Some(Value::Str(ZStr::empty()));
+        }
+        if flf_op1_owned(opline) && ptr::eq(out.as_ptr(), sb.as_ptr()) {
+            let new_len = out.len();
+            if let Some(mut stolen) = flf_steal_str(p0) {
+                let valid = stolen.is_valid_utf8();
+                stolen.shrink_in_place(new_len);
+                if valid && !stolen.is_valid_utf8() {
+                    stolen.mark_valid_utf8();
+                }
+                return Some(Value::Str(stolen));
+            }
+        }
+        Some(Value::Str(ZStr::from(out)))
     }
-    let out = php_stdstr::transform::dirname(s.as_bytes(), 1).ok()?;
-    Some(Value::Str(ZStr::from(out)))
 }
 
 unsafe fn flf_dirname_2(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    opline: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
-    let (v, lv) = unsafe { (&*p0, (&*p1).as_int()?) };
-    let s = v.as_str()?;
-    if lv < 1 || !flf_budget_ok(&[v]) {
-        return None;
+    unsafe {
+        let (v, lv) = (&*p0, (&*p1).as_int()?);
+        let s = v.as_str()?;
+        if lv < 1 || !flf_budget_ok(&[v]) {
+            return None;
+        }
+        let sb = s.as_bytes();
+        let out = php_stdstr::transform::dirname_slice(sb, lv).ok()?;
+        if out.is_empty() {
+            return Some(Value::Str(ZStr::empty()));
+        }
+        if flf_op1_owned(opline) && p0 != p1 && ptr::eq(out.as_ptr(), sb.as_ptr()) {
+            let new_len = out.len();
+            if let Some(mut stolen) = flf_steal_str(p0) {
+                let valid = stolen.is_valid_utf8();
+                stolen.shrink_in_place(new_len);
+                if valid && !stolen.is_valid_utf8() {
+                    stolen.mark_valid_utf8();
+                }
+                return Some(Value::Str(stolen));
+            }
+        }
+        Some(Value::Str(ZStr::from(out)))
     }
-    let out = php_stdstr::transform::dirname(s.as_bytes(), lv).ok()?;
-    Some(Value::Str(ZStr::from(out)))
 }
 
 unsafe fn flf_strstr_2(
     vm: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (a, b) = unsafe { (&*p0, &*p1) };
@@ -33171,9 +33639,10 @@ unsafe fn flf_strstr_2(
 
 unsafe fn flf_strstr_3(
     vm: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    p2: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    p2: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (a, b, c) = unsafe { (&*p0, &*p1, &*p2) };
@@ -33185,9 +33654,10 @@ unsafe fn flf_strstr_3(
 
 unsafe fn flf_strpos_2(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (h, n) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
@@ -33198,9 +33668,10 @@ unsafe fn flf_strpos_2(
 
 unsafe fn flf_strpos_3(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    p2: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    p2: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (h, n, off) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?, (&*p2).as_int()?) };
@@ -33211,9 +33682,10 @@ unsafe fn flf_strpos_3(
 
 unsafe fn flf_str_contains_2(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (h, n) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
@@ -33225,9 +33697,10 @@ unsafe fn flf_str_contains_2(
 
 unsafe fn flf_str_starts_with_2(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (h, n) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
@@ -33239,9 +33712,10 @@ unsafe fn flf_str_starts_with_2(
 
 unsafe fn flf_str_ends_with_2(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (h, n) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
@@ -33253,9 +33727,10 @@ unsafe fn flf_str_ends_with_2(
 
 unsafe fn flf_substr_2(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (s, off) = unsafe { ((&*p0).as_str()?, (&*p1).as_int()?) };
@@ -33264,9 +33739,10 @@ unsafe fn flf_substr_2(
 
 unsafe fn flf_substr_3(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    p2: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    p2: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (s, off, third) = unsafe { ((&*p0).as_str()?, (&*p1).as_int()?, &*p2) };
@@ -33280,9 +33756,10 @@ unsafe fn flf_substr_3(
 
 unsafe fn flf_strtr_2(
     vm: &mut Vm,
-    a: *const Value,
-    b: *const Value,
-    _: *const Value,
+    a: *mut Value,
+    b: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the caller's operands; the running frame is live.
     unsafe {
@@ -33303,9 +33780,10 @@ unsafe fn flf_strtr_2(
 
 unsafe fn flf_strtr_3(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    p2: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    p2: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (v, from, to) = unsafe { (&*p0, (&*p1).as_str()?, (&*p2).as_str()?) };
@@ -33323,23 +33801,53 @@ unsafe fn flf_strtr_3(
 
 unsafe fn flf_str_replace_3(
     vm: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    p2: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    p2: *mut Value,
+    opline: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
-    let (a, b, c) = unsafe { (&*p0, &*p1, &*p2) };
-    if !flf_budget_ok(&[a, b, c]) {
-        return None;
+    unsafe {
+        let (a, b, c) = (&*p0, &*p1, &*p2);
+        if !flf_budget_ok(&[a, b, c]) {
+            return None;
+        }
+        if flf_op3_owned(opline) && p2 != p0 && p2 != p1 {
+            if let (Some(needle), Some(rep), Some(subj)) = (a.as_str(), b.as_str(), c.as_str()) {
+                if subj.is_empty() {
+                    return Some(Value::Str(ZStr::empty()));
+                }
+                if needle.is_empty() {
+                    return Some(Value::Str(
+                        flf_steal_str(p2).unwrap_or_else(|| subj.clone()),
+                    ));
+                }
+                if let Some(stolen) = flf_steal_str(p2) {
+                    return match crate::direct::extra::replace_one_owned(
+                        stolen,
+                        needle.as_bytes(),
+                        rep.as_bytes(),
+                        false,
+                    ) {
+                        Ok(res) => Some(Value::Str(res)),
+                        Err(orig) => {
+                            ptr::write(p2, Value::Str(orig));
+                            None
+                        }
+                    };
+                }
+            }
+        }
+        crate::direct::extra::str_replace(vm, &[a, b, c])
     }
-    crate::direct::extra::str_replace(vm, &[a, b, c])
 }
 
 unsafe fn flf_dechex_1(
     _: &mut Vm,
-    p0: *const Value,
-    _: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    _: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operand, as `FlfHandler` says.
     Some(Value::Str(crate::special::dechex_str(unsafe {
@@ -33349,9 +33857,10 @@ unsafe fn flf_dechex_1(
 
 unsafe fn flf_is_numeric_1(
     vm: &mut Vm,
-    p0: *const Value,
-    _: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    _: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     crate::direct::math::is_numeric(vm, &[unsafe { &*p0 }])
@@ -33359,9 +33868,10 @@ unsafe fn flf_is_numeric_1(
 
 unsafe fn flf_property_exists_2(
     vm: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (target, prop) = unsafe { (&*p0, (&*p1).as_str()?) };
@@ -33420,9 +33930,10 @@ unsafe fn flf_property_exists_2(
 
 unsafe fn flf_class_exists_1(
     vm: &mut Vm,
-    p0: *const Value,
-    _: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    _: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     if crate::classlink::logging_enabled() {
         return None;
@@ -33485,9 +33996,10 @@ impl ClassExistsMemo {
 
 unsafe fn flf_class_exists_2(
     vm: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     if crate::classlink::logging_enabled() {
         return None;
@@ -33517,9 +34029,10 @@ unsafe fn flf_class_exists_2(
 
 unsafe fn flf_preg_match_2(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    _: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    _: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // SAFETY: the operands, as `FlfHandler` says.
     let (pat, subj) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
@@ -33528,9 +34041,10 @@ unsafe fn flf_preg_match_2(
 
 unsafe fn flf_preg_replace_3(
     _: &mut Vm,
-    p0: *const Value,
-    p1: *const Value,
-    p2: *const Value,
+    p0: *mut Value,
+    p1: *mut Value,
+    p2: *mut Value,
+    _: *const ZendOp,
 ) -> Option<Value> {
     // Three strings or the copying path. The hook asks `memory_limit`
     // itself, about the sizes it knows, and declines when it is near.
@@ -33646,7 +34160,7 @@ unsafe fn flf_quick<const N: u8>(
             (IS_UNUSED, ptr::null_mut())
         };
         let handler = *FLF_HANDLERS.get_unchecked((*opline).extended_value as usize);
-        let res = handler(vm, p0.cast_const(), p1.cast_const(), p2.cast_const());
+        let res = handler(vm, p0, p1, p2, opline);
         if !zval_take_result(ex_var(ex, (*opline).result), res) {
             return None;
         }
@@ -33736,9 +34250,10 @@ unsafe fn flf_copy_path<const N: u8>(
                     let handler = *FLF_HANDLERS.get_unchecked((*opline).extended_value as usize);
                     handler(
                         vm,
-                        &raw const args[0],
-                        &raw const args[1],
-                        &raw const args[2],
+                        &raw mut args[0],
+                        &raw mut args[1],
+                        &raw mut args[2],
+                        ptr::null(),
                     )
                 } else {
                     None

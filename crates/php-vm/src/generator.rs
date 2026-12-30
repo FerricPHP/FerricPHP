@@ -1240,24 +1240,95 @@ impl Vm {
 
     /// `Generator::next()` (also used by `foreach`).
     pub(crate) fn gen_next(&mut self, g: &Obj) -> VmResult<()> {
-        // A started generator has nothing to initialise
-        // ([`Vm::gen_ensure_initialized`]'s test): what `gen_resume` asks
-        // is answered in the same state access.
-        let plain = with(g, |d| {
-            let unstarted =
-                d.value.is_none() && d.state != GenState::Finished && d.parent.is_none();
-            !unstarted && resumes_plainly(d)
-        })
-        .unwrap_or(false);
-        if plain {
-            return self.gen_resume_plain(g);
+        match self.gen_step(g)? {
+            Stepped::Item(_) | Stepped::Other => Ok(()),
+            Stepped::No => {
+                self.gen_ensure_initialized(g)?;
+                self.gen_resume(g)
+            }
         }
-        self.gen_ensure_initialized(g)?;
-        self.gen_resume(g)
+    }
+
+    /// `Generator::send()` with a borrowed argument slot (from the direct
+    /// method call path): clones/derefs `arg` only when needed.
+    #[inline]
+    pub(crate) fn gen_send_arg(&mut self, g: &Obj, arg: &Value) -> VmResult<Value> {
+        if !self.observer.enabled {
+            // SAFETY: `g` is a live `Generator` held by the caller across this call.
+            unsafe {
+                let d = state_ptr(g);
+                if !d.is_null() {
+                    if (*d).state == GenState::Yielded {
+                        if let (Some(t), Some(zf)) = ((*d).send_target, (*d).zf.as_ref()) {
+                            let p = crate::zend_execute::frame_var(zf.ex, t);
+                            drop(std::ptr::replace(p, arg.deref()));
+                        }
+                        (*d).at_first_yield = false;
+                        let r = self.gen_continue(d, self.current_execute_data);
+                        if (*d).state == GenState::Yielded && r.is_ok() {
+                            return Ok((*d).value.clone().unwrap_or_default().deref());
+                        }
+                        if (*d).state == GenState::Finished
+                            && r.is_ok()
+                            && self.zend_gen_threw.is_none()
+                        {
+                            return Ok(Value::Null);
+                        }
+                        self.gen_step_ended(g, g, r)?;
+                        return self.gen_send_result(g);
+                    }
+                    if (*d).state == GenState::Finished && (*d).parent.is_none() {
+                        return Ok(Value::Null);
+                    }
+                }
+            }
+        }
+        self.gen_send_slow(g, arg.deref())
     }
 
     /// `Generator::send()`.
     pub(crate) fn gen_send(&mut self, g: &Obj, v: Value) -> VmResult<Value> {
+        if !self.observer.enabled {
+            // SAFETY: `g` is a live `Generator` held by the caller across this call.
+            unsafe {
+                let d = state_ptr(g);
+                if !d.is_null() {
+                    if (*d).state == GenState::Yielded {
+                        if let (Some(t), Some(zf)) = ((*d).send_target, (*d).zf.as_ref()) {
+                            let p = crate::zend_execute::frame_var(zf.ex, t);
+                            drop(std::ptr::replace(p, v));
+                        } else {
+                            drop(v);
+                        }
+                        (*d).at_first_yield = false;
+                        let r = self.gen_continue(d, self.current_execute_data);
+                        if (*d).state == GenState::Yielded && r.is_ok() {
+                            return Ok((*d).value.clone().unwrap_or_default().deref());
+                        }
+                        if (*d).state == GenState::Finished
+                            && r.is_ok()
+                            && self.zend_gen_threw.is_none()
+                        {
+                            return Ok(Value::Null);
+                        }
+                        self.gen_step_ended(g, g, r)?;
+                        return self.gen_send_result(g);
+                    }
+                    if (*d).state == GenState::Finished && (*d).parent.is_none() {
+                        drop(v);
+                        return Ok(Value::Null);
+                    }
+                }
+            }
+        }
+        self.gen_send_slow(g, v)
+    }
+
+    /// Slow path of [`Self::gen_send`] for unstarted, delegating, running,
+    /// or observer-monitored generators.
+    #[cold]
+    #[inline(never)]
+    fn gen_send_slow(&mut self, g: &Obj, v: Value) -> VmResult<Value> {
         self.gen_ensure_initialized(g)?;
         if finished(g) {
             return Ok(Value::Null);
@@ -1276,6 +1347,12 @@ impl Vm {
             }
         });
         self.gen_resume(g)?;
+        self.gen_send_result(g)
+    }
+
+    /// Reads the yielded value after [`Self::gen_send`] resumed a generator.
+    #[inline]
+    fn gen_send_result(&mut self, g: &Obj) -> VmResult<Value> {
         let root = self.gen_get_current(g)?;
         if finished(g) {
             return Ok(Value::Null);
@@ -1637,6 +1714,103 @@ fn gen_obj(a: &Args) -> Obj {
 /// The generator a method was called on, borrowed: no handle of its own
 /// on the native stack (a generator resumed from a fiber that suspends
 /// inside it would otherwise hold one the collector cannot see).
+/// Zero-argument `Generator` getters answered straight from inline `GenData`
+/// when the generator is suspended at a plain `yield` (`GenState::Yielded`) or
+/// finished without a delegation parent (unstarted, delegating, running, and
+/// suspended-with-pending-state generators return `None` to take the full path).
+/// Direct VM method handler for `Generator::send` and `Generator::next`
+/// (skips `Args` construction and parameter-mask checks while preserving the
+/// `ExecuteData` call frame for `debug_backtrace()`).
+pub(crate) type DirectMcallFn = fn(&mut Vm, &Obj, &[Value]) -> Option<VmResult<Value>>;
+
+pub(crate) fn direct_mcall(class: &[u8], method: &[u8]) -> Option<DirectMcallFn> {
+    if class != b"Generator" {
+        return None;
+    }
+    Some(match method {
+        b"send" => mcall_gen_send,
+        b"next" => mcall_gen_next,
+        _ => return None,
+    })
+}
+
+fn mcall_gen_send(vm: &mut Vm, g: &Obj, args: &[Value]) -> Option<VmResult<Value>> {
+    let [arg] = args else {
+        return None;
+    };
+    if arg.is_undef() {
+        return None;
+    }
+    Some(vm.gen_send_arg(g, arg))
+}
+
+fn mcall_gen_next(vm: &mut Vm, g: &Obj, args: &[Value]) -> Option<VmResult<Value>> {
+    if !args.is_empty() {
+        return None;
+    }
+    Some(vm.gen_next(g).map(|()| Value::Null))
+}
+
+pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<crate::ext::QuickMethodFn> {
+    if class != b"Generator" {
+        return None;
+    }
+    Some(match method {
+        b"valid" => quick_valid,
+        b"current" => quick_current,
+        b"key" => quick_key,
+        _ => return None,
+    })
+}
+
+fn quick_valid(o: &Obj) -> Option<Value> {
+    // SAFETY: `o` is a live `Generator` held by the caller.
+    let d = unsafe { state_ptr(o) };
+    if d.is_null() {
+        return None;
+    }
+    // SAFETY: `d` is the generator's inline `GenData`, read-only here.
+    unsafe {
+        match (*d).state {
+            GenState::Yielded => Some(Value::Bool(true)),
+            GenState::Finished if (*d).parent.is_none() => Some(Value::Bool(false)),
+            _ => None,
+        }
+    }
+}
+
+fn quick_current(o: &Obj) -> Option<Value> {
+    // SAFETY: `o` is a live `Generator` held by the caller.
+    let d = unsafe { state_ptr(o) };
+    if d.is_null() {
+        return None;
+    }
+    // SAFETY: `d` is the generator's inline `GenData`, read-only here.
+    unsafe {
+        match (*d).state {
+            GenState::Yielded => Some((*d).value.clone().unwrap_or_default().deref()),
+            GenState::Finished if (*d).parent.is_none() => Some(Value::Null),
+            _ => None,
+        }
+    }
+}
+
+fn quick_key(o: &Obj) -> Option<Value> {
+    // SAFETY: `o` is a live `Generator` held by the caller.
+    let d = unsafe { state_ptr(o) };
+    if d.is_null() {
+        return None;
+    }
+    // SAFETY: `d` is the generator's inline `GenData`, read-only here.
+    unsafe {
+        match (*d).state {
+            GenState::Yielded => Some((*d).key.clone().unwrap_or_default().deref()),
+            GenState::Finished if (*d).parent.is_none() => Some(Value::Null),
+            _ => None,
+        }
+    }
+}
+
 fn gen_ref(a: &Args) -> &Obj {
     a.this
         .as_ref()

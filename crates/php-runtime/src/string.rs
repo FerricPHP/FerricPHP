@@ -1290,6 +1290,19 @@ impl ZStr {
         }
     }
 
+    /// Whether this handle is the sole owner of a heap-allocated, counted
+    /// string block (`is_counted() && refcount() == 1`). Mutating or shrinking
+    /// such a string in place is invisible to all PHP observers, including
+    /// `debug_zval_dump()`.
+    #[inline(always)]
+    #[must_use]
+    pub fn is_unique_counted(&self) -> bool {
+        self.is_counted() && {
+            // SAFETY: `self.is_counted()` proves `self.0` points to a live block.
+            unsafe { rd32(self.0.as_ptr()) == 1 }
+        }
+    }
+
     /// The handle as a word, and the mask under which two handles of the
     /// same string are equal words: for a table that tests a key by
     /// identity before it compares bytes. Handles that differ under the
@@ -2504,6 +2517,66 @@ impl ZStr {
         }
     }
 
+    /// Shortens an owned string to `len` bytes, returning the interned empty
+    /// string when `len == 0` so `debug_zval_dump()` matches C PHP's
+    /// `ZSTR_EMPTY_ALLOC()`. Keeps the existing allocation without `realloc`
+    /// whenever its size is exact or a valid size class within 2× of
+    /// `exact_size(len)`.
+    #[inline]
+    pub fn shrink_in_place(&mut self, len: usize) {
+        if len == 0 {
+            *self = ZStr::empty();
+            return;
+        }
+        if INLINE_SHORT && len <= INLINE_MAX {
+            let b = self.as_bytes();
+            let n = len.min(b.len());
+            // SAFETY: `n <= INLINE_MAX` and `b` is readable for `n` bytes.
+            *self = ZStr::from_bits(unsafe { inline_from(b.as_ptr(), n, 0) });
+            return;
+        }
+        if self.is_unique_counted() {
+            // SAFETY: `self.is_unique_counted()` proves `self.0` is a live
+            // counted block owned exclusively by `self`.
+            unsafe {
+                let p = self.0.as_ptr();
+                let old = len_of(p);
+                if len >= old {
+                    return;
+                }
+                let fl = flags_of(p);
+                let k = fl >> CAP_SHIFT;
+                let size = block_size(p);
+                let exact = exact_size(len);
+                let keep_k = if exact == size {
+                    Some(0u32)
+                } else if k == K_PAGES {
+                    (pages_size(len) == size).then_some(K_PAGES)
+                } else if k != 0 {
+                    (exact * 2 >= size).then_some(k)
+                } else if (40..=MAX_SMALL_SIZE).contains(&size) && exact * 2 >= size {
+                    let ck = class_for(size);
+                    (class_size(ck) == size).then_some(ck)
+                } else {
+                    None
+                };
+                if let Some(new_k) = keep_k {
+                    ptr::write_bytes(p.add(HDR + len), 0, old - len);
+                    wr64(p.add(OFF_LEN), len as u64);
+                    wr64(p.add(OFF_HASH), extend_capacity(size) as u64);
+                    wr32(
+                        p.add(OFF_FLAGS),
+                        (fl & !(F_CONTENT | (0xff << CAP_SHIFT))) | (new_k << CAP_SHIFT),
+                    );
+                    return;
+                }
+            }
+        }
+        if len < self.len() {
+            self.realloc(len);
+        }
+    }
+
     // -- case ---------------------------------------------------------------
 
     /// `zend_string_tolower`: this string when it has no upper-case ASCII
@@ -2525,6 +2598,42 @@ impl ZStr {
         lower_block(self)
     }
 
+    /// Like [`Self::to_ascii_lowercase`], mutating a uniquely held counted
+    /// block in place (zero allocation, zero copy, zero free).
+    #[inline]
+    #[must_use]
+    pub fn to_ascii_lowercase_owned(self) -> ZStr {
+        let b = self.bits();
+        if INLINE_SHORT && b & TAG_INLINE != 0 {
+            let low = lower_word(b as u64) as usize;
+            return ZStr::from_bits(if low == b { b } else { low & !IN_FLAGS });
+        }
+        if self.is_unique_counted() {
+            // SAFETY: `self.is_unique_counted()` proves `self.0` is a live
+            // counted block owned exclusively by `self`.
+            unsafe {
+                let p = self.0.as_ptr();
+                let fl = flags_of(p);
+                if fl & F_LOWER != 0 {
+                    return self;
+                }
+                let bytes = slice::from_raw_parts_mut(p.add(HDR), len_of(p));
+                if let Some(pos) = bytes.iter().position(u8::is_ascii_uppercase) {
+                    bytes[pos..].make_ascii_lowercase();
+                    wr64(p.add(OFF_HASH), 0);
+                    wr32(
+                        p.add(OFF_FLAGS),
+                        (fl & !F_CONTENT) | (fl & F_VALID_UTF8) | F_LOWER,
+                    );
+                } else {
+                    wr32(p.add(OFF_FLAGS), fl | F_LOWER);
+                }
+            }
+            return self;
+        }
+        self.to_ascii_lowercase()
+    }
+
     /// `zend_string_toupper`.
     #[must_use]
     pub fn to_ascii_uppercase(&self) -> ZStr {
@@ -2541,6 +2650,29 @@ impl ZStr {
             s.mark_valid_utf8();
         }
         s
+    }
+
+    /// Like [`Self::to_ascii_uppercase`], mutating a uniquely held counted
+    /// block in place (zero allocation, zero copy, zero free).
+    #[inline]
+    #[must_use]
+    pub fn to_ascii_uppercase_owned(self) -> ZStr {
+        if self.is_unique_counted() {
+            // SAFETY: `self.is_unique_counted()` proves `self.0` is a live
+            // counted block owned exclusively by `self`.
+            unsafe {
+                let p = self.0.as_ptr();
+                let fl = flags_of(p);
+                let bytes = slice::from_raw_parts_mut(p.add(HDR), len_of(p));
+                if let Some(pos) = bytes.iter().position(u8::is_ascii_lowercase) {
+                    bytes[pos..].make_ascii_uppercase();
+                    wr64(p.add(OFF_HASH), 0);
+                    wr32(p.add(OFF_FLAGS), (fl & !F_CONTENT) | (fl & F_VALID_UTF8));
+                }
+            }
+            return self;
+        }
+        self.to_ascii_uppercase()
     }
 
     /// `zend_string_equals_ci`.
@@ -5915,5 +6047,66 @@ mod tests {
         assert!(
             ZStr::new("abc") != "abd" && ZStr::new("a longer text here") != "a longer text herf"
         );
+    }
+
+    #[test]
+    fn unique_owned_case_and_shrink_in_place() {
+        // Unique counted heap string: lowercase/uppercase mutate in place,
+        // invalidate cached hash, and preserve valid UTF-8 flag.
+        let s = ZStr::new("HelloWorld_0123456789_ABC");
+        assert!(s.is_unique_counted());
+        s.mark_valid_utf8();
+        let _old_h = s.hash_value();
+        let low = s.to_ascii_lowercase_owned();
+        assert_eq!(low.as_bytes(), b"helloworld_0123456789_abc");
+        assert_eq!(
+            low.hash_value(),
+            ZStr::new("helloworld_0123456789_abc").hash_value()
+        );
+        assert!(low.is_valid_utf8());
+        assert!(low.is_known_ascii_lowercase());
+
+        let up = low.to_ascii_uppercase_owned();
+        assert_eq!(up.as_bytes(), b"HELLOWORLD_0123456789_ABC");
+        assert_eq!(
+            up.hash_value(),
+            ZStr::new("HELLOWORLD_0123456789_ABC").hash_value()
+        );
+        assert!(up.is_valid_utf8());
+        assert!(!up.is_known_ascii_lowercase());
+
+        // Shared string (rc == 2): must NOT mutate original.
+        let shared = ZStr::new("SharedString_0123456789");
+        let hold = shared.clone();
+        assert!(!shared.is_unique_counted());
+        let shared_low = shared.to_ascii_lowercase_owned();
+        assert_eq!(hold.as_bytes(), b"SharedString_0123456789");
+        assert_eq!(shared_low.as_bytes(), b"sharedstring_0123456789");
+
+        // shrink_in_place on binned block whose exact size matches a size class
+        // (224 bytes -> exact_size 256 == bin 256, k == 0 -> shrinks to 216
+        // in place without realloc, zeroes tail, clears hash, remains valid on drop).
+        let base = ZStr::new("a".repeat(216));
+        let mut concat = ZStr::concat(&base, &ZStr::new("        "));
+        assert_eq!(concat.len(), 224);
+        assert!(concat.is_unique_counted());
+        let _h = concat.hash_value();
+        concat.shrink_in_place(216);
+        assert_eq!(concat.len(), 216);
+        assert_eq!(concat.as_bytes(), base.as_bytes());
+        assert_eq!(concat.hash_value(), base.hash_value());
+
+        // shrink_in_place > 2x shrink falls back cleanly, inline-short shrink
+        // packs into inline handle, and shrink to 0 yields interned empty.
+        let mut long = ZStr::new("x".repeat(200));
+        long.shrink_in_place(20);
+        assert_eq!(long.as_bytes(), b"xxxxxxxxxxxxxxxxxxxx");
+        assert_eq!(long.hash_value(), ZStr::new("x".repeat(20)).hash_value());
+        long.shrink_in_place(5);
+        assert_eq!(long.as_bytes(), b"xxxxx");
+        assert!(!long.is_interned());
+        long.shrink_in_place(0);
+        assert!(long.is_empty());
+        assert!(long.is_interned());
     }
 }

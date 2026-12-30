@@ -6,8 +6,10 @@
 //! This is the last group: its class ids end at 254 (255 is not a leaf
 //! class), so it holds at most `GROUP_SIZE - 1` entries.
 
-use super::strings::{fits, trim_args, with_default_charset, zstr_size, ELEM_EMPTY};
-use super::Entry;
+use super::strings::{
+    fits, steal_unique_str, trim_args, trim_args_mut, with_default_charset, zstr_size, ELEM_EMPTY,
+};
+use super::{Entry, MutEntry};
 use crate::vm::Vm;
 use php_runtime::string::ZStrBuilder;
 use php_runtime::Kind;
@@ -411,6 +413,181 @@ fn version_compare(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 pub(crate) fn str_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     replace_values(args, false)
 }
+
+/// Mutable-slot [`replace_values`] that mutates a uniquely held `rc == 1`
+/// subject in place on same-length replacements and returns it directly when
+/// nothing matches.
+pub(crate) fn replace_values_mut(args: &mut [Value], ci: bool) -> Option<Value> {
+    if args.len() != 3 || !args[2].is_string() {
+        return None;
+    }
+    if args[2].as_str()?.is_empty() {
+        return Some(Value::Str(ZStr::empty()));
+    }
+    match (args[0].kind(), args[1].kind()) {
+        (Kind::Str(_), Kind::Str(_)) => {
+            if args[0].as_str()?.is_empty() {
+                return Some(Value::Str(steal_unique_str(&mut args[2]).unwrap_or_else(
+                    || args[2].as_str().map_or_else(ZStr::empty, ZStr::clone),
+                )));
+            }
+            if let Some(owned) = steal_unique_str(&mut args[2]) {
+                let sb = args[0].as_str()?.as_bytes();
+                let rb = args[1].as_str()?.as_bytes();
+                return match replace_one_owned(owned, sb, rb, ci) {
+                    Ok(res) => Some(Value::Str(res)),
+                    Err(orig) => {
+                        args[2] = Value::Str(orig);
+                        None
+                    }
+                };
+            }
+            let sb = args[0].as_str()?.as_bytes();
+            let rb = args[1].as_str()?.as_bytes();
+            replace_one(args[2].as_str()?, sb, rb, ci).map(Value::Str)
+        }
+        (Kind::Array(_), Kind::Str(_) | Kind::Array(_)) => {
+            // Validate all needle/replacement elements are strings before
+            // mutating/stealing `args[2]`, so declining leaves `args` intact.
+            // Only steal `args[2]` when no pass can fail `memory_limit`
+            // (non-growing case-sensitive replacements or single needle).
+            let needles = args[0].as_array()?;
+            let mut can_steal = !ci || needles.len() <= 1;
+            let mut repl_check = args[1].as_array().map(|a| a.iter());
+            let single_len = args[1].as_str().map(ZStr::len);
+            for (_, n) in needles {
+                let Some(ns) = n.as_str() else {
+                    return None;
+                };
+                let rlen = match &mut repl_check {
+                    Some(it) => match it.next() {
+                        Some((_, v)) => v.as_str()?.len(),
+                        None => 0,
+                    },
+                    None => single_len.unwrap_or(0),
+                };
+                if rlen > ns.len() && needles.len() > 1 {
+                    can_steal = false;
+                }
+            }
+            let mut cur = if can_steal {
+                steal_unique_str(&mut args[2])
+                    .unwrap_or_else(|| args[2].as_str().map_or_else(ZStr::empty, ZStr::clone))
+            } else {
+                args[2].as_str()?.clone()
+            };
+            let needles = args[0].as_array()?;
+            let mut repl = args[1].as_array().map(|a| a.iter());
+            let single_rep = args[1].as_str().map(ZStr::as_bytes);
+            for (_, n) in needles {
+                let needle = n.as_str()?;
+                let rep = match &mut repl {
+                    Some(it) => it
+                        .next()
+                        .and_then(|(_, v)| v.as_str())
+                        .map_or(&[][..], ZStr::as_bytes),
+                    None => single_rep.unwrap_or(&[]),
+                };
+                if needle.is_empty() {
+                    continue;
+                }
+                match replace_one_owned(cur, needle.as_bytes(), rep, ci) {
+                    Ok(next) => cur = next,
+                    Err(orig) => {
+                        if args[2].is_null() {
+                            args[2] = Value::Str(orig);
+                        }
+                        return None;
+                    }
+                }
+            }
+            Some(Value::Str(cur))
+        }
+        _ => None,
+    }
+}
+
+/// [`replace_one`] taking an owned `subject`: mutates in place when `subject`
+/// is uniquely held (`is_unique_counted()`) and `sb.len() == rb.len()`, and
+/// returns `subject` untouched when `sb` does not occur. Returns `Err(subject)`
+/// if the result would exceed `memory_limit`.
+pub(crate) fn replace_one_owned(
+    mut subject: ZStr,
+    sb: &[u8],
+    rb: &[u8],
+    ci: bool,
+) -> Result<ZStr, ZStr> {
+    let hay = subject.as_bytes();
+    let first = if ci {
+        search::memnistr(hay, sb)
+    } else {
+        search::memnstr(hay, sb)
+    };
+    let Some(first) = first else {
+        return Ok(subject);
+    };
+    if sb.len() == rb.len() && subject.is_unique_counted() {
+        if let (&[from], &[to], false) = (sb, rb, ci) {
+            let dst = subject.make_mut();
+            for c in &mut dst[first..] {
+                if *c == from {
+                    *c = to;
+                }
+            }
+            return Ok(subject);
+        }
+        if !ci {
+            let mut pos = first;
+            let dst = subject.make_mut();
+            while pos + sb.len() <= dst.len() {
+                let Some(rel) = search::memnstr(&dst[pos..], sb) else {
+                    break;
+                };
+                let hit = pos + rel;
+                dst[hit..hit + rb.len()].copy_from_slice(rb);
+                pos = hit + sb.len();
+            }
+            return Ok(subject);
+        }
+        if !fits(zstr_size(hay.len())) {
+            return Err(subject);
+        }
+        let lowered = hay[first..].to_ascii_lowercase();
+        let folded = sb.to_ascii_lowercase();
+        let dst = subject.make_mut();
+        search::for_each_match(&lowered, &folded, |r| {
+            dst[first + r..first + r + rb.len()].copy_from_slice(rb);
+        });
+        return Ok(subject);
+    }
+    match replace_one(&subject, sb, rb, ci) {
+        Some(res) => Ok(res),
+        None => Err(subject),
+    }
+}
+
+fn trim_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    trim_args_mut(args, TrimMode::Both)
+}
+
+fn ltrim_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    trim_args_mut(args, TrimMode::Left)
+}
+
+fn rtrim_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    trim_args_mut(args, TrimMode::Right)
+}
+
+fn str_replace_mut(_vm: &Vm, args: &mut [Value]) -> Option<Value> {
+    replace_values_mut(args, false)
+}
+
+pub(super) const MUT_ENTRIES: &[MutEntry] = &[
+    (b"trim", trim_mut),
+    (b"ltrim", ltrim_mut),
+    (b"rtrim", rtrim_mut),
+    (b"str_replace", str_replace_mut),
+];
 
 /// [`str_replace`], and `str_ireplace()` (`ci`).
 pub(super) fn replace_values(args: &[&Value], ci: bool) -> Option<Value> {
