@@ -1984,19 +1984,83 @@ unsafe fn zend_fast_concat_handler<const T1: u8, const T2: u8>(
     }
 }
 
+/// The value of a literal's element (`op1` at `vp`, defined): a temporary
+/// taken, a reference's value copied.
+///
+/// # Safety
+/// `vp` is the operand of type `T1`; one of a temporary is used up.
+#[inline(always)]
+unsafe fn literal_element<const T1: u8>(vp: *mut Value) -> Value {
+    // SAFETY: the caller's.
+    unsafe {
+        if T1 == IS_TMP_VAR {
+            zval_take(vp)
+        } else if T1 == IS_VAR {
+            // (`ZVAL_DEREF`: a reference's value copied, the reference
+            // released.)
+            let v = zval_take(vp);
+            if v.is_reference() {
+                v.deref()
+            } else {
+                v
+            }
+        } else {
+            (*vp).deref()
+        }
+    }
+}
+
 /// `ZEND_INIT_ARRAY`: the result a new array (its size hint, mixed for
-/// `ZEND_ARRAY_NOT_PACKED`), then the first element added as
-/// `ZEND_ADD_ARRAY_ELEMENT` adds one.
+/// `ZEND_ARRAY_NOT_PACKED`) with its first element. One without a key, or
+/// with a string for one, goes in as the array is made.
 #[inline(always)]
 unsafe fn zend_init_array_handler<const T1: u8, const T2: u8>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
 ) -> Body {
-    // SAFETY: the op's result slot.
+    // SAFETY: the op's operands and result slot.
     unsafe {
         // `SAVE_OPLINE()`.
         (*ex).opline = opline.cast();
+        let ext = (*opline).extended_value;
+        let size = (ext >> 2) as usize;
+        let vp = operand::<T1>(ex, opline, (*opline).op1);
+        if !(T1 == IS_CV && (*vp).is_undef()) {
+            let made = if T2 == IS_UNUSED {
+                (ext & 2 == 0)
+                    .then(|| php_runtime::ZArray::literal_list(size, literal_element::<T1>(vp)))
+            } else {
+                let kp = operand::<T2>(ex, opline, (*opline).op2);
+                let made = (*kp).as_str().map(|s| {
+                    let v = literal_element::<T1>(vp);
+                    php_runtime::ZArray::literal_hash(size, s, T2 != IS_CONST, v)
+                });
+                if T2 & (IS_TMP_VAR | IS_VAR) != 0 && made.is_some() {
+                    zval_ptr_dtor_nogc(zval_take(kp));
+                }
+                made
+            };
+            if let Some(a) = made {
+                ptr::write(ex_var(ex, (*opline).result), Value::Array(a));
+                return next(opline);
+            }
+        }
+        init_array_general::<T1, T2>(vm, ex, opline)
+    }
+}
+
+/// `ZEND_INIT_ARRAY` in two steps: the empty array, then the first element
+/// added as `ZEND_ADD_ARRAY_ELEMENT` adds one.
+#[cold]
+#[inline(never)]
+unsafe fn init_array_general<const T1: u8, const T2: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the op's result slot.
+    unsafe {
         let ext = (*opline).extended_value;
         let size = (ext >> 2) as usize;
         ptr::write(
@@ -2007,7 +2071,6 @@ unsafe fn zend_init_array_handler<const T1: u8, const T2: u8>(
         if r.is_err() {
             // `ZEND_HANDLE_EXCEPTION` frees the result of the op that threw;
             // the array's live range starts after this op.
-            std::hint::cold_path();
             free_op::<IS_TMP_VAR>(ex_var(ex, (*opline).result));
         }
         r
@@ -2292,22 +2355,11 @@ unsafe fn zend_add_array_element_handler<const T1: u8, const T2: u8>(
     unsafe {
         (*ex).opline = opline.cast();
         let vp = operand::<T1>(ex, opline, (*opline).op1);
-        let value = if T1 == IS_TMP_VAR {
-            zval_take(vp)
-        } else if T1 == IS_VAR {
-            // (`ZVAL_DEREF`: a reference's value copied, the reference
-            // released.)
-            let v = zval_take(vp);
-            if v.is_reference() {
-                v.deref()
-            } else {
-                v
-            }
-        } else if T1 == IS_CV && (*vp).is_undef() {
+        let value = if T1 == IS_CV && (*vp).is_undef() {
             zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
             Value::Null
         } else {
-            (*vp).deref()
+            literal_element::<T1>(vp)
         };
         let array = ex_var(ex, (*opline).result);
         if T2 == IS_UNUSED {
@@ -2323,48 +2375,48 @@ unsafe fn zend_add_array_element_handler<const T1: u8, const T2: u8>(
             return next(opline);
         }
         let kp = operand::<T2>(ex, opline, (*opline).op2);
-        if T2 == IS_CONST {
-            // A literal string key (`['a' => $x, ...]`; already
-            // numeric-handled, `zend_handle_numeric_op`): one probe with
-            // the literal as it is, its count taken only when it goes in
-            // (`zend_hash_update`). A key that holds a reference already
-            // (`['k' => &$x, 'k' => 1]`) is replaced below.
-            if let php_runtime::Kind::Str(s) = (*kp).kind() {
-                let Some(t) = (*array).as_array_mut() else {
-                    unreachable!("ZEND_INIT_ARRAY made it an array");
-                };
-                let mut value = value;
-                if !t.insert_sym_if_not_ref(s, false, &mut value) {
-                    let old = t.insert(php_runtime::ArrayKey::Str(s.clone()), value);
-                    value = old.unwrap_or(Value::UNDEF);
-                }
-                if value.is_refcounted() {
-                    zval_ptr_dtor(value);
-                    poll_destructors(vm)?;
+        // A string key (`['a' => $x, ...]`, already numeric-handled:
+        // `zend_handle_numeric_op`; `[$k => $x]`: `ZEND_HANDLE_NUMERIC_STR`):
+        // one probe with the string as it is, its count taken only when it
+        // goes in (`zend_hash_update`). A key that holds a reference already
+        // (`['k' => &$x, 'k' => 1]`) is replaced below.
+        if let Some(s) = (*kp).as_str() {
+            let Some(t) = (*array).as_array_mut() else {
+                unreachable!("ZEND_INIT_ARRAY made it an array");
+            };
+            let mut value = value;
+            if !t.insert_sym_if_not_ref(s, T2 != IS_CONST, &mut value) {
+                std::hint::cold_path();
+                let key = if T2 == IS_CONST {
+                    php_runtime::ArrayKey::Str(s.clone())
                 } else {
-                    std::mem::forget(value);
-                }
-                return next(opline);
+                    php_runtime::ArrayKey::from_zstr(s)
+                };
+                value = t.insert(key, value).unwrap_or(Value::UNDEF);
             }
+            if T2 & (IS_TMP_VAR | IS_VAR) != 0 {
+                zval_ptr_dtor_nogc(zval_take(kp));
+            }
+            if value.is_refcounted() {
+                zval_ptr_dtor(value);
+                poll_destructors(vm)?;
+            } else {
+                std::mem::forget(value);
+            }
+            return next(opline);
         }
-        let key = if T2 == IS_CV && (*kp).is_undef() {
+        let key = if let Some(n) = (*kp).as_int() {
+            php_runtime::ArrayKey::Int(n)
+        } else if T2 == IS_CV && (*kp).is_undef() {
             zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
             php_runtime::ArrayKey::Str(ZStr::empty())
         } else if T2 == IS_CONST {
-            // A literal key is already numeric-handled
-            // (`zend_handle_numeric_op`).
-            match (*kp).kind() {
-                php_runtime::Kind::Str(s) => php_runtime::ArrayKey::Str(s.clone()),
-                _ => key_of_value(vm, &*kp)?,
-            }
+            key_of_value(vm, &*kp)?
         } else {
             let key = key_of_value(vm, &*kp);
             free_op::<T2>(kp);
             key?
         };
-        if T2 & (IS_TMP_VAR | IS_VAR) != 0 {
-            zval_ptr_dtor_nogc(zval_take(kp));
-        }
         let Some(t) = (*array).as_array_mut() else {
             unreachable!("ZEND_INIT_ARRAY made it an array");
         };

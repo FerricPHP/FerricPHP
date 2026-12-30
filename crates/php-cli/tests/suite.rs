@@ -29,6 +29,7 @@ mod php_cli_tests {
     mod argument_messages;
     mod array_ends;
     mod array_growth_memory_limit;
+    mod array_literals;
     mod array_object_storage;
     mod array_pad_memory_limit;
     mod array_result_sharing;
