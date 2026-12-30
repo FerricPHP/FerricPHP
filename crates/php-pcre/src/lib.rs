@@ -106,6 +106,13 @@ pub const PREG_BAD_UTF8_OFFSET_ERROR: i64 = 5;
 /// `PREG_JIT_STACKLIMIT_ERROR`
 pub const PREG_JIT_STACKLIMIT_ERROR: i64 = 6;
 
+/// Frees what the calling thread keeps for the next pattern the JIT compiles,
+/// at the end of a request: a worker of a server soon has all its patterns.
+/// Whether there was anything.
+pub fn release_jit_buffers() -> bool {
+    pcre2_oxide_jit::release_buffers()
+}
+
 /// `PCRE_VERSION`: the engine's version string, e.g. `"10.44 2024-06-07"`.
 pub fn pcre_version() -> String {
     engine::version()

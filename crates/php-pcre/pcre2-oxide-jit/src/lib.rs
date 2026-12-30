@@ -204,6 +204,37 @@ impl<M: Memory> JitExt for Code<u8, M> {
     }
 }
 
+/// php-pcre: frees the compiler's buffers, which the calling thread keeps from
+/// one pattern to the next: for a time when no more patterns are expected.
+/// They have the size of the largest pattern's, up to some megabytes. Whether
+/// there were any.
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(windows, target_os = "linux", target_os = "macos")
+    ),
+    all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))
+))]
+pub fn release_buffers() -> bool {
+    let any = codegen::release_context();
+    if any {
+        emit::release_parts();
+    }
+    any
+}
+
+/// php-pcre: there are no buffers without native code.
+#[cfg(not(any(
+    all(
+        target_arch = "x86_64",
+        any(windows, target_os = "linux", target_os = "macos")
+    ),
+    all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))
+)))]
+pub fn release_buffers() -> bool {
+    false
+}
+
 /// The native code of a pattern that became hot. It is made in a search,
 /// so a panic of the emitter leaves the pattern on the interpreter there.
 fn hot(re: RealCode<'_, u8>) -> Option<NativeCode> {

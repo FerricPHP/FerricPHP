@@ -42,23 +42,33 @@ pub(crate) fn isa() -> Option<&'static OwnedTargetIsa> {
     .as_ref()
 }
 
+// php-pcre: the thread keeps one `Context` from a pattern to the next, as
+// Cranelift advises, so that the register allocator and the passes before it
+// keep their buffers.
+thread_local! {
+    static CONTEXT: RefCell<Option<Context>> = const { RefCell::new(None) };
+}
+
+/// php-pcre: frees the kept `Context`; whether there was one.
+pub(crate) fn release_context() -> bool {
+    CONTEXT.with(|cell| {
+        cell.try_borrow_mut()
+            .is_ok_and(|mut kept| kept.take().is_some())
+    })
+}
+
 /// Compiles one function into executable memory. The code calls nothing
 /// by name, so it has no relocations. Cranelift panics on some invalid IR
 /// in place of an error, and a bug of the emitter must leave the pattern
 /// on the interpreter, so a panic becomes an error. A build with
 /// `panic = "abort"` ends the process there.
 pub(crate) fn assemble(isa: &OwnedTargetIsa, func: Function) -> Result<ExecMemory, JitError> {
-    // php-pcre: the thread keeps one `Context` from a pattern to the next,
-    // as Cranelift advises, so that the register allocator and the passes
-    // before it keep their buffers. A panic leaves a new one in its place.
-    thread_local! {
-        static CONTEXT: RefCell<Context> = RefCell::new(Context::new());
-    }
+    // (A panic leaves a new `Context` in the place of the kept one.)
     let compiled = CONTEXT.with(|cell| {
         let mut kept = cell.try_borrow_mut().ok();
         let mut own = None;
         let ctx = match kept.as_deref_mut() {
-            Some(ctx) => ctx,
+            Some(ctx) => ctx.get_or_insert_with(Context::new),
             None => own.insert(Context::new()),
         };
         ctx.clear();

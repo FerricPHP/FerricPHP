@@ -322,12 +322,13 @@ pub fn collect_at_request_end() {
         }
         n == 1
     });
-    let collect = if settled {
+    let mut collect = LARGE.with(|l| l.replace(false));
+    if settled {
         current().settle();
-        true
+        collect = true;
     } else {
-        current().collect_at_request_end()
-    };
+        collect |= current().collect_at_request_end();
+    }
     if collect {
         current().inner().collect();
     }
@@ -336,6 +337,14 @@ pub fn collect_at_request_end() {
 thread_local! {
     /// 2 in a request that loaded scripts, 1 in the next.
     static LOADING: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// See [`note_large_freed`].
+    static LARGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Notes that the calling thread freed large blocks which the next requests do
+/// not take again: they go back to the system at the end of this one.
+pub fn note_large_freed() {
+    LARGE.with(|l| l.set(true));
 }
 
 /// Notes that this request of the calling thread compiles a file or reads a
