@@ -9717,12 +9717,11 @@ unsafe fn method_frame_to_prepared(call: *mut ExecuteData) {
         };
         let called = match &this {
             Some(o) => Some(std::rc::Rc::clone(crate::object::class_of(o))),
-            None => {
-                let called = frame_called_ce(call);
-                (*call).this.word = 0;
-                called
-            }
+            None => frame_called_ce(call),
         };
+        // (Moved: without an object the word would be read as the called
+        // class, see [`frame_called_ce`].)
+        (*call).this.word = 0;
         let rec = Box::new(PreparedCall {
             ty: PREPARED_CALL,
             params: CallParams::Of(crate::func::Func::Builtin(b.clone())),
