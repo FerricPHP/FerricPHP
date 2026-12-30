@@ -145,6 +145,29 @@ pub fn dir_table(dirs: &BTreeMap<String, Counts>, total: &Counts) -> String {
     s
 }
 
+/// A line for each binary beside `php` for want of which tests were skipped: with their
+/// reasons hidden (`-q`), a run without `php-cgi` or `php-fpm` looks like a complete one.
+pub fn missing_binaries(results: &[TestResult]) -> String {
+    let mut s = String::new();
+    // The runner's own reason, then those of `skipif.inc` in `sapi/cgi/tests` and `sapi/fpm/tests`.
+    for (binary, reasons) in [
+        ("php-cgi", &["CGI not available", "CGI not found"][..]),
+        ("php-fpm", &["php-fpm binary not found"][..]),
+    ] {
+        let skipped = |r: &&TestResult| {
+            r.result == Status::Skip && reasons.iter().any(|why| r.info.ends_with(why))
+        };
+        let n = results.iter().filter(skipped).count();
+        if n > 0 {
+            let _ = writeln!(
+                s,
+                "No {binary}      : {n:5} of the skipped need one beside php, or --{binary} PATH"
+            );
+        }
+    }
+    s
+}
+
 /// run-tests.php style summary block (over in-scope tests).
 pub fn summary(total: &Counts, seconds: f64) -> String {
     let n = total.in_scope();
@@ -389,6 +412,33 @@ mod tests {
         assert_eq!(dir_key("Zend/tests/foo/a.phpt", None), "Zend/tests/foo");
         assert_eq!(dir_key("Zend/tests/foo/a.phpt", Some(2)), "Zend/tests");
         assert_eq!(dir_key("a.phpt", None), "");
+    }
+
+    #[test]
+    fn a_missing_binary_is_named_with_the_tests_that_need_it() {
+        let result = |result: Status, info: &str| TestResult {
+            path: "a.phpt".into(),
+            name: "a".into(),
+            result,
+            info: info.into(),
+            duration_ms: 0,
+            diff: None,
+            title: None,
+            junit_message: None,
+        };
+        let mut results = vec![
+            result(Status::Pass, ""),
+            result(Status::Skip, "reason: online test"),
+        ];
+        assert_eq!(missing_binaries(&results), "");
+        results.push(result(Status::Skip, "reason: CGI not available"));
+        results.push(result(Status::Skip, "reason: CGI not found"));
+        results.push(result(Status::Skip, "reason: php-fpm binary not found"));
+        assert_eq!(
+            missing_binaries(&results),
+            "No php-cgi      :     2 of the skipped need one beside php, or --php-cgi PATH\n\
+             No php-fpm      :     1 of the skipped need one beside php, or --php-fpm PATH\n"
+        );
     }
 
     #[test]
