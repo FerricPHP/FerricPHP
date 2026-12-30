@@ -140,7 +140,7 @@ fn only_plain_absolute_paths_are_looked_up_whole() {
     assert!(direct_cache_key(&long[..MAXPATHLEN - 2]).is_some());
 }
 
-/// A cached path answers from the cache however it is written, until it is
+/// A cached path answers from the cache in its plain spelling, until it is
 /// deleted from it (PHP 8.5's `realpath()` of a link removed by another
 /// process).
 #[test]
@@ -161,7 +161,9 @@ fn whole_path_hits_are_the_walks() {
     std::fs::remove_file(os_path(&l)).unwrap();
     assert_eq!(cached(&l), Some(a.clone()));
     assert_eq!(file_path_with(&l, <[u8]>::to_vec), Some(a.clone()));
-    assert_eq!(cached(&[&d.path()[..], b"//l"].concat()), Some(a.clone()));
+    // Only its plain spelling is looked up whole; any other is walked, and the
+    // walk finds no link.
+    assert_eq!(cached(&[&d.path()[..], b"//l"].concat()), None);
     // A file is no directory.
     assert_eq!(cached(&d.file("l/")), None);
     // Hits add nothing.

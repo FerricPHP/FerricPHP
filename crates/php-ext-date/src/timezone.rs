@@ -15,13 +15,14 @@ use std::sync::Arc;
 
 use crate::common::{get_str, set_str, E_WARNING};
 use crate::datetime::{
-    add_common_properties, clone_hook, invalid_serialization, null_byte_check, obj_arg,
-    restore_custom, wakeup_deprecation,
+    add_common_properties, invalid_serialization, null_byte_check, obj_arg, restore_custom,
+    wakeup_deprecation,
 };
 use crate::functions::{timezone_abbreviations_list, timezone_identifiers_list};
 use crate::objects::with_time;
 use crate::objects::{
-    class, instantiate, new_tz, require_tz, set_tz, std_props, tz_name, tz_of, uninit_error, TzObj,
+    class, copy_state, instantiate, new_tz, require_tz, set_tz, std_props, tz_name, tz_of,
+    uninit_error, TzObj,
 };
 
 /// `timezone_initialize()`.
@@ -344,7 +345,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
         .method("__set_state(array $array): static", ps, set_state)
         .hooks(ClassHooks {
             create: Some(create_hook),
-            clone: Some(clone_hook),
+            clone_after: Some(copy_state),
             properties_for: Some(properties_for),
             compare: Some(compare),
             ..ClassHooks::default()

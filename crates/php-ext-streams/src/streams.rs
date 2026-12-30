@@ -17,7 +17,7 @@ use php_vm::Vm;
 
 use crate::bridge::{self, bytes};
 use crate::files::arg_error;
-use crate::res::{self, path_arg, str_arg, stream_arg, with_stream, with_stream_arg};
+use crate::res::{self, path_arg, stream_arg, with_stream, with_stream_arg};
 
 fn opt_int(a: &Args, n: usize) -> Option<i64> {
     a.opt(n).map(|_| a.int(n))

@@ -1320,9 +1320,10 @@ mod tests {
             .prepare(
                 &mut cx,
                 b"SELECT NULL, 7, 1.25, '', 'x', 'caf\xc3\xa9', X'', X'DEADBEEF'",
+                CURSOR_FWDONLY,
             )
             .unwrap();
-        let info = stmt.execute(&mut cx).unwrap();
+        let info = stmt.execute(&mut cx, false).unwrap();
         assert_eq!(info.column_count, 8);
         assert!(stmt.fetch(&mut cx).unwrap());
 

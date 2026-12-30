@@ -20435,6 +20435,7 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"array_pad" => zend_icall_array_pad,
         b"array_reverse" => zend_icall_array_reverse,
         b"array_replace" => zend_icall_array_replace,
+        b"array_replace_recursive" => zend_icall_array_replace_recursive,
         b"array_flip" => zend_icall_array_flip,
         b"array_change_key_case" => zend_icall_array_change_key_case,
         b"array_column" => zend_icall_array_column,
@@ -21919,6 +21920,50 @@ unsafe fn zend_icall_array_replace(
     }
 }
 
+/// `array_replace_recursive()` into the first array itself when the call
+/// alone holds it (`zend_may_modify_arg_in_place`), as C does: what it held
+/// is released as it is replaced. Every other call is [`icall_direct`]'s,
+/// which copies the first array.
+unsafe fn zend_icall_array_replace_recursive(
+    vm: &mut Vm,
+    b: &InternalFunction,
+    slots: *mut Value,
+    n: usize,
+    ret: *mut Value,
+) -> IcallRet {
+    // SAFETY: forwarded contract.
+    unsafe {
+        // (A slot is a value, twice the size of the handle at its start.)
+        let arg = |i: usize| slots.add(i).cast::<php_runtime::ZArray>();
+        let in_place = n > 1
+            && (0..n).all(|i| {
+                (*slots.add(i)).ty() == ty::ARRAY
+                    && crate::direct::arrays::replaces_plainly(&*slots.add(i))
+            })
+            && (*arg(0)).refcount() == 1;
+        if in_place {
+            let len = (0..n).fold(0usize, |len, i| len.saturating_add((*arg(i)).len()));
+            if php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16)) {
+                // The slot gives its array away and holds nothing meanwhile.
+                let mut arr = ptr::read(arg(0));
+                ptr::write(slots, Value::Null);
+                let table = arr.make_mut();
+                let done = (1..n).try_for_each(|i| {
+                    php_stdarr::merge::php_array_replace_recursive(table, (*arg(i)).table())
+                });
+                if done.is_ok() {
+                    Vm::free_icall_slots(slots, n);
+                    return icall_done(vm, Value::Array(arr), ret);
+                }
+                // "Recursion detected": the framed call meets it again and
+                // throws, its first argument changed so far, as in C.
+                ptr::write(slots, Value::Array(arr));
+            }
+        }
+        icall_direct(vm, b, slots, n, ret)
+    }
+}
+
 /// `array_change_key_case()`: the array itself when the call alone holds it
 /// and no key changes, else a new one.
 unsafe fn zend_icall_array_change_key_case(
@@ -22149,16 +22194,18 @@ unsafe fn zend_icall_array_merge(
             }
         }
         if len == 0 || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16)) {
-            let first = slots.cast::<php_runtime::ZArray>();
-            if n >= 1 && len < php_stdarr::HT_MAX_SIZE as usize && (*first).may_merge_in_place() {
+            // Argument `i` (every one is an array): the slots are values, twice
+            // the size of the handle at the start of each.
+            let arg = |i: usize| slots.add(i).cast::<php_runtime::ZArray>();
+            if n >= 1 && len < php_stdarr::HT_MAX_SIZE as usize && (*arg(0)).may_merge_in_place() {
                 // The slot gives its array away and is not looked at again.
-                let mut arr = ptr::read(first);
-                arr.merge_in_place((1..n).map(|i| (*first.add(i)).table()));
+                let mut arr = ptr::read(arg(0));
+                arr.merge_in_place((1..n).map(|i| (*arg(i)).table()));
                 Vm::free_icall_slots(slots.add(1), n - 1);
                 return icall_done(vm, Value::Array(arr), ret);
             }
             let res = match n {
-                2 => crate::direct::arrays::array_merge_two(&*first, &*first.add(1)),
+                2 => crate::direct::arrays::array_merge_two(&*arg(0), &*arg(1)),
                 0 | 1 | 3 | 4 => {
                     let none = Value::Null;
                     let mut refs = [&none; 4];

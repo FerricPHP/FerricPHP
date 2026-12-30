@@ -1,0 +1,339 @@
+0 0 NULL 0 d41d8cd98f00b204e9800998ecf8427e true
+0 0 1 0 d41d8cd98f00b204e9800998ecf8427e false
+0 0 2 0 d41d8cd98f00b204e9800998ecf8427e true
+0 0 5 0 d41d8cd98f00b204e9800998ecf8427e true
+0 0 8192 0 d41d8cd98f00b204e9800998ecf8427e true
+0 0 8193 0 d41d8cd98f00b204e9800998ecf8427e true
+0 0 100000 0 d41d8cd98f00b204e9800998ecf8427e true
+0 1 NULL 0 d41d8cd98f00b204e9800998ecf8427e true
+0 1 1 0 d41d8cd98f00b204e9800998ecf8427e false
+0 1 2 0 d41d8cd98f00b204e9800998ecf8427e true
+0 1 5 0 d41d8cd98f00b204e9800998ecf8427e true
+0 1 8192 0 d41d8cd98f00b204e9800998ecf8427e true
+0 1 8193 0 d41d8cd98f00b204e9800998ecf8427e true
+0 1 100000 0 d41d8cd98f00b204e9800998ecf8427e true
+0be9bc41521fedbf19f16e33d0c8690c d41d8cd98f00b204e9800998ecf8427e d41d8cd98f00b204e9800998ecf8427e
+d7aee466c81ec9910e55b3416eb651ba
+1 0 NULL 1 927fd1e007f2717349ac43aa2912c691 true
+1 0 1 0 d41d8cd98f00b204e9800998ecf8427e false
+1 0 2 1 927fd1e007f2717349ac43aa2912c691 true
+1 0 5 1 927fd1e007f2717349ac43aa2912c691 true
+1 0 8192 1 927fd1e007f2717349ac43aa2912c691 true
+1 0 8193 1 927fd1e007f2717349ac43aa2912c691 true
+1 0 100000 1 927fd1e007f2717349ac43aa2912c691 true
+1 1 NULL 1 927fd1e007f2717349ac43aa2912c691 true
+1 1 1 0 d41d8cd98f00b204e9800998ecf8427e false
+1 1 2 1 927fd1e007f2717349ac43aa2912c691 true
+1 1 5 1 927fd1e007f2717349ac43aa2912c691 true
+1 1 8192 1 927fd1e007f2717349ac43aa2912c691 true
+1 1 8193 1 927fd1e007f2717349ac43aa2912c691 true
+1 1 100000 1 927fd1e007f2717349ac43aa2912c691 true
+61ad1baa7eabff358254667a72369935 68b329da9893e34099c7d8ad5cb9c940 d41d8cd98f00b204e9800998ecf8427e
+b325383c356040d7e72b320005f168bc
+2 0 NULL 1 fe0375f3f570de446167c9cfe8d367e0 true
+2 0 1 0 d41d8cd98f00b204e9800998ecf8427e false
+2 0 2 1 fe0375f3f570de446167c9cfe8d367e0 true
+2 0 5 1 fe0375f3f570de446167c9cfe8d367e0 true
+2 0 8192 1 fe0375f3f570de446167c9cfe8d367e0 true
+2 0 8193 1 fe0375f3f570de446167c9cfe8d367e0 true
+2 0 100000 1 fe0375f3f570de446167c9cfe8d367e0 true
+2 1 NULL 1 fe0375f3f570de446167c9cfe8d367e0 true
+2 1 1 0 d41d8cd98f00b204e9800998ecf8427e false
+2 1 2 1 fe0375f3f570de446167c9cfe8d367e0 true
+2 1 5 1 fe0375f3f570de446167c9cfe8d367e0 true
+2 1 8192 1 fe0375f3f570de446167c9cfe8d367e0 true
+2 1 8193 1 fe0375f3f570de446167c9cfe8d367e0 true
+2 1 100000 1 fe0375f3f570de446167c9cfe8d367e0 true
+23b796803ecab64ff22246541b518b36 0cc175b9c0f1b6a831c399e269772661 d41d8cd98f00b204e9800998ecf8427e
+a0e0d38ad583a2d45239880838751b4d
+3 0 NULL 2 eb1c4a007e44200e0b0ebf5b9916f4ba true
+3 0 1 0 d41d8cd98f00b204e9800998ecf8427e false
+3 0 2 3 b84795c16a9e9503db8df66d517d61f6 true
+3 0 5 2 eb1c4a007e44200e0b0ebf5b9916f4ba true
+3 0 8192 2 eb1c4a007e44200e0b0ebf5b9916f4ba true
+3 0 8193 2 eb1c4a007e44200e0b0ebf5b9916f4ba true
+3 0 100000 2 eb1c4a007e44200e0b0ebf5b9916f4ba true
+3 1 NULL 2 eb1c4a007e44200e0b0ebf5b9916f4ba true
+3 1 1 0 d41d8cd98f00b204e9800998ecf8427e false
+3 1 2 3 b84795c16a9e9503db8df66d517d61f6 true
+3 1 5 2 eb1c4a007e44200e0b0ebf5b9916f4ba true
+3 1 8192 2 eb1c4a007e44200e0b0ebf5b9916f4ba true
+3 1 8193 2 eb1c4a007e44200e0b0ebf5b9916f4ba true
+3 1 100000 2 eb1c4a007e44200e0b0ebf5b9916f4ba true
+f182b732e5e63ef1130d4bd5960dd5a2 8cdeb44417f3c26826595d5820cf5700 d41d8cd98f00b204e9800998ecf8427e
+25a1d8c53e835a4a81824c1530e45351
+4 0 NULL 2 073f5e141b8c512985bb2c053566a6d6 true
+4 0 1 0 d41d8cd98f00b204e9800998ecf8427e false
+4 0 2 6 5c1189eb097fb56a418243a96ebfda9e true
+4 0 5 2 073f5e141b8c512985bb2c053566a6d6 true
+4 0 8192 2 073f5e141b8c512985bb2c053566a6d6 true
+4 0 8193 2 073f5e141b8c512985bb2c053566a6d6 true
+4 0 100000 2 073f5e141b8c512985bb2c053566a6d6 true
+4 1 NULL 2 073f5e141b8c512985bb2c053566a6d6 true
+4 1 1 0 d41d8cd98f00b204e9800998ecf8427e false
+4 1 2 6 5c1189eb097fb56a418243a96ebfda9e true
+4 1 5 2 073f5e141b8c512985bb2c053566a6d6 true
+4 1 8192 2 073f5e141b8c512985bb2c053566a6d6 true
+4 1 8193 2 073f5e141b8c512985bb2c053566a6d6 true
+4 1 100000 2 073f5e141b8c512985bb2c053566a6d6 true
+2ff068fafb007042c4f82e300b5513a0 59b0d7772f0561efb95518f3cb8abc60 c5053d4da03789bfbc4bee760fade936
+c6ec540844d9a6d61ce7b414a24efda2
+5 0 NULL 1 dd4941764c2f7cd32cef2846b4b17655 true
+5 0 1 0 d41d8cd98f00b204e9800998ecf8427e false
+5 0 2 5 0aa5e8dff7a94e68badb3b1ad603211a true
+5 0 5 2 2887af3d35a0b7b1defc41b88a5b3105 true
+5 0 8192 1 dd4941764c2f7cd32cef2846b4b17655 true
+5 0 8193 1 dd4941764c2f7cd32cef2846b4b17655 true
+5 0 100000 1 dd4941764c2f7cd32cef2846b4b17655 true
+5 1 NULL 3 565c1905da401e2c737fca330cb6bf28 true
+5 1 1 0 d41d8cd98f00b204e9800998ecf8427e false
+5 1 2 5 0aa5e8dff7a94e68badb3b1ad603211a true
+5 1 5 3 565c1905da401e2c737fca330cb6bf28 true
+5 1 8192 3 565c1905da401e2c737fca330cb6bf28 true
+5 1 8193 3 565c1905da401e2c737fca330cb6bf28 true
+5 1 100000 3 565c1905da401e2c737fca330cb6bf28 true
+ba87c784142c490a3195896175e2920b ae610dbb6cee1b0ff9b3c911832b97f9 dbbc14f2c2f67d5c8e4b3f26ac6af3fa
+85c71d3f5afee98b1935d035ccd304b9
+6 0 NULL 3 53e657ec55d760ee72815b630a63c4ac true
+6 0 1 0 d41d8cd98f00b204e9800998ecf8427e false
+6 0 2 16388 cc81ece5ea92cc53b2149df5d019c295 true
+6 0 5 4098 c99bc1cc6e4f339e8a9e829aa5f7e25e true
+6 0 8192 5 ef7f587bf4251d8dbf33e2182a03159c true
+6 0 8193 4 7b1fec0c6eb522c97127bd834ca6eb97 true
+6 0 100000 3 53e657ec55d760ee72815b630a63c4ac true
+6 1 NULL 3 53e657ec55d760ee72815b630a63c4ac true
+6 1 1 0 d41d8cd98f00b204e9800998ecf8427e false
+6 1 2 16388 cc81ece5ea92cc53b2149df5d019c295 true
+6 1 5 4098 c99bc1cc6e4f339e8a9e829aa5f7e25e true
+6 1 8192 5 ef7f587bf4251d8dbf33e2182a03159c true
+6 1 8193 4 7b1fec0c6eb522c97127bd834ca6eb97 true
+6 1 100000 3 53e657ec55d760ee72815b630a63c4ac true
+4714552a503d6f8e28dbfb2fec28c7db d6dfaa8a042c2bcda7ed78c81a7c9922 354426a5d1613f8e4f67bfdbaa479967
+e12d2a9c906b83710740adffac2dccf5
+7 0 NULL 3000 a12f60c4759be755c7994e53786bbd56 true
+7 0 1 0 d41d8cd98f00b204e9800998ecf8427e false
+7 0 2 30001 600d3211b715f0fe705cd1055a746169 false
+7 0 5 12000 027111c282590ba80334661d07c2daea true
+7 0 8192 3000 a12f60c4759be755c7994e53786bbd56 true
+7 0 8193 3000 a12f60c4759be755c7994e53786bbd56 true
+7 0 100000 3000 a12f60c4759be755c7994e53786bbd56 true
+7 1 NULL 3000 a12f60c4759be755c7994e53786bbd56 true
+7 1 1 0 d41d8cd98f00b204e9800998ecf8427e false
+7 1 2 30001 600d3211b715f0fe705cd1055a746169 false
+7 1 5 12000 027111c282590ba80334661d07c2daea true
+7 1 8192 3000 a12f60c4759be755c7994e53786bbd56 true
+7 1 8193 3000 a12f60c4759be755c7994e53786bbd56 true
+7 1 100000 3000 a12f60c4759be755c7994e53786bbd56 true
+2c493e332be20296d98f826650dd2381 9721c758968d96f137ed415c8b774e9c 753d61f6ce3033477e4e0b5c78e2028c
+c8e789ed8106bf5dce2e1a3192bc275c
+8 0 NULL 2 c2a871b21d25167b1308640a0fba085f true
+8 0 1 0 d41d8cd98f00b204e9800998ecf8427e false
+8 0 2 7 d96116cfce6e691da5dde311baf0e253 true
+8 0 5 2 c2a871b21d25167b1308640a0fba085f true
+8 0 8192 2 c2a871b21d25167b1308640a0fba085f true
+8 0 8193 2 c2a871b21d25167b1308640a0fba085f true
+8 0 100000 2 c2a871b21d25167b1308640a0fba085f true
+8 1 NULL 2 c2a871b21d25167b1308640a0fba085f true
+8 1 1 0 d41d8cd98f00b204e9800998ecf8427e false
+8 1 2 7 d96116cfce6e691da5dde311baf0e253 true
+8 1 5 2 c2a871b21d25167b1308640a0fba085f true
+8 1 8192 2 c2a871b21d25167b1308640a0fba085f true
+8 1 8193 2 c2a871b21d25167b1308640a0fba085f true
+8 1 100000 2 c2a871b21d25167b1308640a0fba085f true
+c70b7e7d3a42401317e48c9358e325a6 2b7923284e5eb7498564fd44c97adc13 af1b06c9369768126a3de43623d8ae3c
+0aedc2bebe56a1d00520a42530db2b04
+9 0 NULL 1 2116e27de629c816f52ede0df53af319 true
+9 0 1 0 d41d8cd98f00b204e9800998ecf8427e false
+9 0 2 20000 53cccc1de5c8c4ad0c93cb0be4f22cbe true
+9 0 5 5000 8f978166791f39564c8e204f1ef920fa true
+9 0 8192 3 986c8ef4a006fdc7c57c72fe35aef3df true
+9 0 8193 3 9ea6a47def34b791a85eb0ad1b220a78 true
+9 0 100000 1 2116e27de629c816f52ede0df53af319 true
+9 1 NULL 1 2116e27de629c816f52ede0df53af319 true
+9 1 1 0 d41d8cd98f00b204e9800998ecf8427e false
+9 1 2 20000 53cccc1de5c8c4ad0c93cb0be4f22cbe true
+9 1 5 5000 8f978166791f39564c8e204f1ef920fa true
+9 1 8192 3 986c8ef4a006fdc7c57c72fe35aef3df true
+9 1 8193 3 9ea6a47def34b791a85eb0ad1b220a78 true
+9 1 100000 1 2116e27de629c816f52ede0df53af319 true
+0da770f751fb55376ee9c5ca66fd0a3a aa42e4a1a1c3fd6d37be94a7a0b23c59 e6c1ef25b5bcaaacc285489eae10d5e1
+ebb5eca6d71435746d93459c74587fce
+csv 0 0 394b3278c77c679761a59f4bc67bbf66 ec10e0c7a344da191700ab4ace1a5e26 [[["a","b","c"],["a","b","c"],["last","1"]],["a","b","c"]]
+c5d5b67eb6ad3a935cb7721af49dcce8
+csv 0 1 394b3278c77c679761a59f4bc67bbf66 ec10e0c7a344da191700ab4ace1a5e26 [[["a","b","c"],["a","b","c"],["last","1"]],["a","b","c"]]
+c5d5b67eb6ad3a935cb7721af49dcce8
+csv 0 2 ea79a88303e7b9e5f628f1225894cab6 b0589e21feaa235ca66d79d32d463c20 [[["a,b,c"],["a,b,c"],["last,1"]],["a,b,c"]]
+c5d5b67eb6ad3a935cb7721af49dcce8
+csv 0 3 ea79a88303e7b9e5f628f1225894cab6 b0589e21feaa235ca66d79d32d463c20 [[["a,b,c"],["a,b,c"],["last,1"]],["a,b,c"]]
+c5d5b67eb6ad3a935cb7721af49dcce8
+csv 1 0 cac79dbb3333c823fc3b8cf0b7658a7d fd5e14375eae6eb7f15c4cc5e737571c [[["a\"b","c"],["a\"b","c"],["last","1"]],["a\"b","c"]]
+0f181943611bb47bf6635c33680a8d4d
+csv 1 1 cac79dbb3333c823fc3b8cf0b7658a7d fd5e14375eae6eb7f15c4cc5e737571c [[["a\"b","c"],["a\"b","c"],["last","1"]],["a\"b","c"]]
+0f181943611bb47bf6635c33680a8d4d
+csv 1 2 6e42099c00aaabf4e3f2b14943c95127 153bb561a71ac10f9cbc34c8e3b1942b [[["\"a\"\"b\",c"],["\"a\"\"b\",c"],["last,1"]],["\"a\"\"b\",c"]]
+0f181943611bb47bf6635c33680a8d4d
+csv 1 3 60d0c93a9a0b30e9f92887fd459c9ab3 96407cf29deebd3c94e1b4815c4a5ed2 [[["a\"b,c"],["a\"b,c"],["last,1"]],["a\"b,c"]]
+ca64aea5ad6afff78294a07c65573fc4
+csv 2 0 911cb1b8a131be8655f07c80e8762bf6 df2491827d03c58b063ffc9eaac8915d [[["multi\nline","x"],["multi\nline","x"],["last","1"]],["multi\nline","x"]]
+9241cf143affe3e3864a21a444c15204
+csv 2 1 911cb1b8a131be8655f07c80e8762bf6 df2491827d03c58b063ffc9eaac8915d [[["multi\nline","x"],["multi\nline","x"],["last","1"]],["multi\nline","x"]]
+9241cf143affe3e3864a21a444c15204
+csv 2 2 bcbe70f776a770632bc991d01750d557 de7c95e6989402c52185962879ec2805 [[["\"multi"],["line\",x"],["\"multi"],["line\",x"],["last,1"]],["\"multi\nline\",x"]]
+9241cf143affe3e3864a21a444c15204
+csv 2 3 117182203e546f3689298f55d8797c41 6d9545c7ceba4cbf3ce7d2ff88d81042 [[["multi\nline,x"],["multi\nline,x"],["last,1"]],["multi\nline,x"]]
+e531e5ff260968fa1da8cadd3fb94a86
+csv 3 0 4e19022319042415210a53fec71fee14 9a076d7fd7e327e90b4326ae34830093 [[["a","b ","c"],["a","b ","c"],["last","1"]],["a","b ","c"]]
+a3c6c57708c8a626c95ab66df012a95a
+csv 3 1 4e19022319042415210a53fec71fee14 9a076d7fd7e327e90b4326ae34830093 [[["a","b ","c"],["a","b ","c"],["last","1"]],["a","b ","c"]]
+a3c6c57708c8a626c95ab66df012a95a
+csv 3 2 54cf11ddea02ec47ae717f5a584b06db 3880481e17ab55e41f27f3e335dce89f [[["a, \"b\" ,c"],["a, \"b\" ,c"],["last,1"]],["a, \"b\" ,c"]]
+5c5b5d7f978fa46ae71ce01c9516425b
+csv 3 3 54cf11ddea02ec47ae717f5a584b06db 3880481e17ab55e41f27f3e335dce89f [[["a, \"b\" ,c"],["a, \"b\" ,c"],["last,1"]],["a, \"b\" ,c"]]
+64d9ca4c94fad926b846453149e60e62
+csv 4 0 1bf3caad34d00695d0a49115d95809ee d6b67e71d3c938ea67dc6ed04ab79a20 [[[" lead","trail "],[" lead","trail "],["last","1"]],[" lead","trail "]]
+efdf95b52d6b507d89ac9d9b2a7990d6
+csv 4 1 1bf3caad34d00695d0a49115d95809ee d6b67e71d3c938ea67dc6ed04ab79a20 [[[" lead","trail "],[" lead","trail "],["last","1"]],[" lead","trail "]]
+efdf95b52d6b507d89ac9d9b2a7990d6
+csv 4 2 b69971fa8472c51de74406ac3b8ffede 24ab4343dd0399c116b38f0d53501917 [[[" lead,trail "],[" lead,trail "],["last,1"]],[" lead,trail "]]
+6600689961f0c0c423c8c24dcc9b96c8
+csv 4 3 b69971fa8472c51de74406ac3b8ffede 24ab4343dd0399c116b38f0d53501917 [[[" lead,trail "],[" lead,trail "],["last,1"]],[" lead,trail "]]
+c720b66efeeed837acea3f7a1b863b1c
+csv 5 0 b93d39fbc5b8394fe79aa2e7be5688eb 5864f7ccf52a5c60dd3b7d44547848ae [[["unterminated,abc\nunterminated","abc"],["last","1"]],["unterminated,abc\n"]]
+0e2aff7883f81980159ef4fe166bcc40
+csv 5 1 b93d39fbc5b8394fe79aa2e7be5688eb 5864f7ccf52a5c60dd3b7d44547848ae [[["unterminated,abc\nunterminated","abc"],["last","1"]],["unterminated,abc\n"]]
+0e2aff7883f81980159ef4fe166bcc40
+csv 5 2 80b85833ef2702ad54bb71f8b2798e17 db12b1cae7e95f4e6b20a90769c305bf [[["\"unterminated,abc"],["\"unterminated,abc"],["last,1"]],["\"unterminated,abc"]]
+a550bfa3d2c0b403c5f148b6add228a0
+csv 5 3 27d8f6e78ced766681960688b4cb28df 5864f7ccf52a5c60dd3b7d44547848ae [[["unterminated,abc\nunterminated,abc"],["last,1"]],["unterminated,abc\n"]]
+b7ac3346059e7c0b8f2c94854d0be58e
+csv 6 0 da96fdb50037254eadc78992c8978c21 38017a839aaeb8ff1a658fce9af6edd3 [[[null],[null],["last","1"]],[null]]
+112ecedc7ae90bd2549208196a89a55a
+csv 6 1 da96fdb50037254eadc78992c8978c21 38017a839aaeb8ff1a658fce9af6edd3 [[[null],[null],["last","1"]],[null]]
+112ecedc7ae90bd2549208196a89a55a
+csv 6 2 cc58d4b69620148fcacc64fd3fa3cc86 38017a839aaeb8ff1a658fce9af6edd3 [[[null],[null],["last,1"]],[null]]
+112ecedc7ae90bd2549208196a89a55a
+csv 6 3 cc58d4b69620148fcacc64fd3fa3cc86 38017a839aaeb8ff1a658fce9af6edd3 [[[null],[null],["last,1"]],[null]]
+112ecedc7ae90bd2549208196a89a55a
+csv 7 0 7883160f0e2fc89645e5d1a49f269946 0d41994c811fb3f9f0155e05ffa74917 [[["","",""],["","",""],["last","1"]],["","",""]]
+04516f2190db04c0cf6afc7ac184fad8
+csv 7 1 7883160f0e2fc89645e5d1a49f269946 0d41994c811fb3f9f0155e05ffa74917 [[["","",""],["","",""],["last","1"]],["","",""]]
+04516f2190db04c0cf6afc7ac184fad8
+csv 7 2 31ec2cc41a422143464919973970a5d1 6f397fbef4ab66df7dc40991d5347dc1 [[[",,"],[",,"],["last,1"]],[",,"]]
+04516f2190db04c0cf6afc7ac184fad8
+csv 7 3 31ec2cc41a422143464919973970a5d1 6f397fbef4ab66df7dc40991d5347dc1 [[[",,"],[",,"],["last,1"]],[",,"]]
+04516f2190db04c0cf6afc7ac184fad8
+csv 8 0 91a228b969584ab319d99b5bae4c4b33 71d229211dfb5c01197e8d48177ccd35 [[["ab\"c\"","d"],["ab\"c\"","d"],["last","1"]],["ab\"c\"","d"]]
+d686c6db49e314442c36bb4dd5323ae2
+csv 8 1 91a228b969584ab319d99b5bae4c4b33 71d229211dfb5c01197e8d48177ccd35 [[["ab\"c\"","d"],["ab\"c\"","d"],["last","1"]],["ab\"c\"","d"]]
+d686c6db49e314442c36bb4dd5323ae2
+csv 8 2 fdd3f0ab14c91fb742787f1c9c0cd506 372bb1e21996821d3dcdaa9131876ea1 [[["\"a\"b\"c\",d"],["\"a\"b\"c\",d"],["last,1"]],["\"a\"b\"c\",d"]]
+3acd81bb54ee46ca936bcb1f1a2c3670
+csv 8 3 94354aac0db88053f06f61bacf07b0d6 d143eb4a7ba0188eb3a2e5fcf3f9c9f5 [[["ab\"c\",d"],["ab\"c\",d"],["last,1"]],["ab\"c\",d"]]
+87d1165c1b8d6d030079db80a915751f
+csv 9 0 9502e0a8a5946f8c94aee32f6288516a 9b2102f72d072fd90f5a100a4ef119b8 [[["a\\\"b","c\\\"d","e"],["a\\\"b","c\\\"d","e"],["last","1"]],["a\\\"b","c\\\"d","e"]]
+166636ecd01392a9b8ccd4548a760c7c
+csv 9 1 c7e619b43c14aa568f3c9ba2bf1cc7b3 07182cdf1aea8ffdb6ad2bdbf6bde453 [[["a\\\"b","c\\d\"","e"],["a\\\"b","c\\d\"","e"],["last","1"]],["a\\\"b","c\\d\"","e"]]
+7aa41bd4205fc2379366b1e589b614aa
+csv 9 2 4cefec25cd6f7dbd3668ac0933d0c833 2b3b9227dbb45e77dd2edb1838b6e086 [[["a\\\"b,\"c\\\"d\",e"],["a\\\"b,\"c\\\"d\",e"],["last,1"]],["a\\\"b,\"c\\\"d\",e"]]
+a252bb77123b1ca6bc36fa2c93f3b26d
+csv 9 3 4cefec25cd6f7dbd3668ac0933d0c833 2b3b9227dbb45e77dd2edb1838b6e086 [[["a\\\"b,\"c\\\"d\",e"],["a\\\"b,\"c\\\"d\",e"],["last,1"]],["a\\\"b,\"c\\\"d\",e"]]
+55359704d7e08e72b3dbf67dd15f00f2
+csv 10 0 76928cd9d31b9f03325967376c45a27b a776750007e124b92c937cb110a1c9aa [[["\u00e9","\ufffd"],["\u00e9","\ufffd"],["last","1"]],["\u00e9","\ufffd"]]
+19be3160b6e3e6747d4acb279070af3e
+csv 10 1 76928cd9d31b9f03325967376c45a27b a776750007e124b92c937cb110a1c9aa [[["\u00e9","\ufffd"],["\u00e9","\ufffd"],["last","1"]],["\u00e9","\ufffd"]]
+19be3160b6e3e6747d4acb279070af3e
+csv 10 2 ee3af546bd757f5e7e1fda23608730fd 0c043648c7d4896bc510e7cddbd08f00 [[["\"\u00e9\",\ufffd"],["\"\u00e9\",\ufffd"],["last,1"]],["\"\u00e9\",\ufffd"]]
+9aa4278039e314d66095c6179cf87b90
+csv 10 3 7a541a6ebb36e795a5ec6507844b9665 7ce2f519113e72dd9580757ef9c5774a [[["\u00e9,\ufffd"],["\u00e9,\ufffd"],["last,1"]],["\u00e9,\ufffd"]]
+19be3160b6e3e6747d4acb279070af3e
+csv 11 0 fc63ed02d57559a94956d3f040d0515c 068b0f424d9c9c2a13096f8807a91a3d [[["'q","r'","s"],["'q","r'","s"],["last","1"]],["'q","r'","s"]]
+25a0f6ebccacc42b7de385775ecd0b56
+csv 11 1 fc63ed02d57559a94956d3f040d0515c 068b0f424d9c9c2a13096f8807a91a3d [[["'q","r'","s"],["'q","r'","s"],["last","1"]],["'q","r'","s"]]
+25a0f6ebccacc42b7de385775ecd0b56
+csv 11 2 7465db645012b20a32d7c7c8c8bd268a 9176e837757c956c79dd60a8bd54e6f8 [[["q,r,s"],["q,r,s"],["last,1"]],["q,r,s"]]
+1f7bb624a925ac83aa9ab732234cfc00
+csv 11 3 1624fbb203a1c14b137192714efcf870 6f989386463135d80f41e3bc51d3dae6 [[["'q,r',s"],["'q,r',s"],["last,1"]],["'q,r',s"]]
+25a0f6ebccacc42b7de385775ecd0b56
+csv 12 0 8894601b1360be05036eb983095ad278 26e5c751c7be2174639bbdcb52937061 [[["1;2;3"],["1;2;3"],["last","1"]],["1;2;3"]]
+0a7a0886500123e5f0ec1ea693365a3f
+csv 12 1 8894601b1360be05036eb983095ad278 26e5c751c7be2174639bbdcb52937061 [[["1;2;3"],["1;2;3"],["last","1"]],["1;2;3"]]
+0a7a0886500123e5f0ec1ea693365a3f
+csv 12 2 1eddecd97b9fe46f0cf87d2fa0a6d9e3 bb3c69bdb7f2a3057d65031fb7984964 [[["1","2","3"],["1","2","3"],["last,1"]],["1","2","3"]]
+0a7a0886500123e5f0ec1ea693365a3f
+csv 12 3 bcc3b7098c93d0da8b37418439a8636d 26e5c751c7be2174639bbdcb52937061 [[["1;2;3"],["1;2;3"],["last,1"]],["1;2;3"]]
+0a7a0886500123e5f0ec1ea693365a3f
+csv 13 0 7a84eace5fea87ef120e1155e0af0419 c9b4afdc4c512ce199ec73b39d957592 [[["a\\\\","b"],["a\\\\","b"],["last","1"]],["a\\\\","b"]]
+890bbc85a8d56076cec0e5da33df20cf
+csv 13 1 7a84eace5fea87ef120e1155e0af0419 c9b4afdc4c512ce199ec73b39d957592 [[["a\\\\","b"],["a\\\\","b"],["last","1"]],["a\\\\","b"]]
+7facdfdb2c892e149ed33617e77eb245
+csv 13 2 827213feb3d03a0c10de11f0195226b0 bba4fd68d86621595f44fbc3918b4b46 [[["\"a\\\\\",b"],["\"a\\\\\",b"],["last,1"]],["\"a\\\\\",b"]]
+95ab31f15399a557bb24dcd6ccda1035
+csv 13 3 151d987784a1b874c2c9ca2a20c6e9c3 ce001f2961a6d32b5944fdf84653331e [[["a\\\\,b"],["a\\\\,b"],["last,1"]],["a\\\\,b"]]
+7facdfdb2c892e149ed33617e77eb245
+csv 14 0 00cd25776d810c51eb807987629edb42 00955a71896ca71cce454153103cfd4d [[["xxlast","1"]],["x"]]
+39389b45723f7b59638720b504a87290
+csv 14 1 00cd25776d810c51eb807987629edb42 00955a71896ca71cce454153103cfd4d [[["xxlast","1"]],["x"]]
+39389b45723f7b59638720b504a87290
+csv 14 2 c51b60e8014751b6834f228bdff64f93 00955a71896ca71cce454153103cfd4d [[["xxlast,1"]],["x"]]
+39389b45723f7b59638720b504a87290
+csv 14 3 c51b60e8014751b6834f228bdff64f93 00955a71896ca71cce454153103cfd4d [[["xxlast,1"]],["x"]]
+39389b45723f7b59638720b504a87290
+csv 15 0 392dd7c05aef027bcc1d53622cff8ab2 348543c3a8ad67dd1fe19b326dda48c2 [[["a","b\n\nc","d"],["e","f"],["a","b\n\nc","d"],["e","f"],["last","1"]],["a","b\n\nc","d\ne","f"]]
+6da348cb5c210ed328530857fcd7faec
+csv 15 1 392dd7c05aef027bcc1d53622cff8ab2 348543c3a8ad67dd1fe19b326dda48c2 [[["a","b\n\nc","d"],["e","f"],["a","b\n\nc","d"],["e","f"],["last","1"]],["a","b\n\nc","d\ne","f"]]
+6da348cb5c210ed328530857fcd7faec
+csv 15 2 8a08073b8ab50c6bff49274a571f1d52 a4530564b914c49a44011fd9de97aeb3 [[["a,\"b"],[null],["c\",d"],["e,f"],["a,\"b"],[null],["c\",d"],["e,f"],["last,1"]],["a,\"b\n\nc\",d\ne,f"]]
+6da348cb5c210ed328530857fcd7faec
+csv 15 3 8a08073b8ab50c6bff49274a571f1d52 a4530564b914c49a44011fd9de97aeb3 [[["a,\"b"],[null],["c\",d"],["e,f"],["a,\"b"],[null],["c\",d"],["e,f"],["last,1"]],["a,\"b\n\nc\",d\ne,f"]]
+e48144998a267be58bdb7f5c640f583a
+csv 16 0 c7dd5d7f0636d3758b7a7c2a466a704e 5b448a7bdbeea0be7d7f758f5f8ee90b [[[""],[""],["last","1"]],[""]]
+112ecedc7ae90bd2549208196a89a55a
+csv 16 1 c7dd5d7f0636d3758b7a7c2a466a704e 5b448a7bdbeea0be7d7f758f5f8ee90b [[[""],[""],["last","1"]],[""]]
+112ecedc7ae90bd2549208196a89a55a
+csv 16 2 a5b65fcf360d967ea9b3cdaa23eae878 a504c8f3eb1a8a2af809b177afb89f77 [[["\"\""],["\"\""],["last,1"]],["\"\""]]
+9130d85897d4c99e4b0b8c7130748347
+csv 16 3 71368c68fa1a02427e5e28e114cafa2d 5b448a7bdbeea0be7d7f758f5f8ee90b [[[""],[""],["last,1"]],[""]]
+112ecedc7ae90bd2549208196a89a55a
+csv 17 0 7aaeff06bc9dead75c2edf354609e242 bb2411366c774d5d496dc1d807c5148f [[["a \"b\"","c"],["a \"b\"","c"],["last","1"]],["a \"b\"","c"]]
+ac965c7c2eef86e4af2b1ff84e273623
+csv 17 1 7aaeff06bc9dead75c2edf354609e242 bb2411366c774d5d496dc1d807c5148f [[["a \"b\"","c"],["a \"b\"","c"],["last","1"]],["a \"b\"","c"]]
+ac965c7c2eef86e4af2b1ff84e273623
+csv 17 2 5fdad38ef79e4312a2f8d922a3f5fb28 538abe47a859999da71b2b6e72205acb [[["\"a\" \"b\",c"],["\"a\" \"b\",c"],["last,1"]],["\"a\" \"b\",c"]]
+8d8162129a0277d5144ee155f88281e5
+csv 17 3 4ddd3853ca012cb24fb7a0c855216bc6 f4657542b080ff91c713702f6284cdc1 [[["a \"b\",c"],["a \"b\",c"],["last,1"]],["a \"b\",c"]]
+e38580e4b12863627885db207ccbf49c
+csv 18 0 eeccd071368f01f34fcc44c30a92790f 42269ae3b60a2c7247320282765bb8ef 
+2c60a8500f0ff5ae978297286b8d50db
+csv 18 1 eeccd071368f01f34fcc44c30a92790f 42269ae3b60a2c7247320282765bb8ef 
+2c60a8500f0ff5ae978297286b8d50db
+csv 18 2 5ff6ab7c71a012abed5fdd9fa914dc86 5d80621955656569fc0026c5e182410e 
+2c60a8500f0ff5ae978297286b8d50db
+csv 18 3 a707bdc4aebb8c24af0fbb6d21cc2f67 5d80621955656569fc0026c5e182410e 
+d77416e1b43897a956d52b8e9731cb27
+D/a/f => D/a/f
+D/a/f => D/a/f
+D/l/f => D/a/f
+D/l/f => D/a/f
+D/a/../a/./f => D/a/f
+D/a/../a/./f => D/a/f
+D//a//f => D/a/f
+D//a//f => D/a/f
+D/a/f/ => false
+D/a/f/ => false
+D/nope => false
+D/nope => false
+D/loop => false
+D/loop => false
+D/a/ => D/a
+D/a/ => D/a
+ => /home/buzz/phprust/crates/php-cli/tests/candidates_16_to_25
+ => /home/buzz/phprust/crates/php-cli/tests/candidates_16_to_25
+. => true
+. => true
+D/b/f
+false D/c/f
+D/b/ffalse
+false
+D/c/f
+D/c/f
+D/c

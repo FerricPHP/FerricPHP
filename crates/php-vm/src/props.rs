@@ -3428,7 +3428,18 @@ impl Vm {
                 ));
             }
         }
-        let d = object::data(&o);
+        let (n, cloned) = self.clone_members(&o);
+        cloned.map(|()| Value::Object(n))
+    }
+
+    /// The class's `clone_obj` handler: a copy of `o` on which `__clone()`
+    /// was called, with none of [`Vm::clone_value`]'s checks (an internal
+    /// function that clones, as `date_clone_immutable()`, makes none). The
+    /// copy comes back beside what `__clone()` threw, as in C, where the
+    /// caller goes on with it.
+    pub fn clone_members(&mut self, o: &Obj) -> (Obj, VmResult<()>) {
+        let cls = object::class_of(o).clone();
+        let d = object::data(o);
         // A reference kept in a slot (shared with another holder) makes the
         // clone a type source of it, registered below; without one there
         // is nothing to register (`add_object_type_sources` walks every
@@ -3470,17 +3481,34 @@ impl Vm {
         *nd.dynamic.borrow_mut() = object::clone_dynamic(d);
         object::copy_prop_order(d, nd);
         crate::lazy::copy_stale_slots(d, nd);
-        self.clone_internal(&o, &n)?;
-        if let Some(f) = cls.hooks.as_ref().and_then(|h| h.clone) {
-            f(self, &o, &n)?;
+        self.clone_internal(o, &n);
+        let hooks = cls.hooks.as_ref();
+        if let Some(f) = hooks.and_then(|h| h.clone) {
+            if let Err(e) = f(self, o, &n) {
+                return (n, Err(e));
+            }
+        }
+        let after = hooks.and_then(|h| h.clone_after);
+        if after.is_some() {
+            if let Some(f) = hooks.and_then(|h| h.create) {
+                if let Err(e) = f(self, &n) {
+                    return (n, Err(e));
+                }
+            }
         }
         // Markers left by an earlier object with the same handle (or by a
         // clone-with) must not leak into this clone.
         self.clear_reinit(&n);
-        if let Some(m) = cls.magic.clone.clone() {
-            self.with_reinitable_props(&n, |vm| vm.call_method(&n, &m, Vec::new()))?;
+        let called = match cls.magic.clone.clone() {
+            Some(m) => self
+                .with_reinitable_props(&n, |vm| vm.call_method(&n, &m, Vec::new()))
+                .map(drop),
+            None => Ok(()),
+        };
+        if let Some(f) = after {
+            f(o, &n);
         }
-        Ok(Value::Object(n))
+        (n, called)
     }
 
     /// `clone` of an object that needs none of [`Vm::clone_value`]'s
@@ -3523,7 +3551,10 @@ pub(crate) fn clone_plain_raw(o: &Obj) -> Option<Obj> {
     let cls = &d.class;
     if cls.flags & (cflags::ENUM | cflags::NO_CLONE) != 0
         || cls.magic.clone.is_some()
-        || cls.hooks.as_ref().is_some_and(|h| h.clone.is_some())
+        || cls
+            .hooks
+            .as_ref()
+            .is_some_and(|h| h.clone.is_some() || h.clone_after.is_some())
         || d.flags.get()
             & (oflags::PROP_ORDER
                 | oflags::PROPS_TABLE

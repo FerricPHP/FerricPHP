@@ -1489,7 +1489,8 @@ impl HashTable {
         self.cap = cap;
     }
 
-    /// `zend_hash_packed_to_hash`, with room for one more element.
+    /// `zend_hash_packed_to_hash`, with room for one more element. The
+    /// holes of the list go, so an element's position can change.
     #[cold]
     #[inline(never)]
     fn packed_to_hash(&mut self) {
@@ -1499,7 +1500,10 @@ impl HashTable {
             self.flags &= !(PACKED | KEYED);
             return;
         }
-        let cap = if used >= old_cap {
+        // C ends in `zend_hash_rehash`, which squeezes the holes out and so
+        // makes room; without holes a full block has to double.
+        let holes = used != self.count;
+        let cap = if used >= old_cap && !holes {
             old_cap * 2
         } else {
             old_cap
@@ -1517,11 +1521,10 @@ impl HashTable {
             for i in 0..used {
                 let b = data.as_ptr().cast::<Bucket>().add(i as usize);
                 let val = old.add(i as usize).read();
-                let live = !val.is_undef();
                 ptr::write(&raw mut (*b).val, val);
                 *b_h(b) = u64::from(i);
                 *b_key(b) = 0;
-                if live {
+                if !holes {
                     let head = heads.offset((i | mask) as i32 as isize);
                     *b_next(b) = *head;
                     *head = i;
@@ -1533,6 +1536,9 @@ impl HashTable {
             self.mask = mask;
         }
         self.flags &= !(PACKED | KEYED);
+        if holes {
+            self.rehash();
+        }
     }
 
     /// `zend_hash_do_resize`: makes room for one more bucket, by squeezing
@@ -13262,6 +13268,32 @@ mod tests {
             assert_eq!(b.get_int(k).and_then(Value::as_int), Some(k * 2));
         }
         assert_eq!(b.current_key(), Some(&ArrayKey::Int(100)));
+    }
+
+    /// `zend_hash_packed_to_hash` ends in `zend_hash_rehash`.
+    #[test]
+    fn list_with_holes_becomes_a_hash_without() {
+        // A full block and one with room; the pointer on an element.
+        for n in [8i64, 6] {
+            let mut t = HashTable::new();
+            for i in 0..n {
+                t.push(Value::from(counted(&format!("v{i}")))).unwrap();
+            }
+            for i in [0, 2, 3] {
+                t.remove(&ArrayKey::Int(i));
+            }
+            let p = t.position_of(&ArrayKey::Int(4)).unwrap();
+            t.set_internal_pointer(p);
+            assert!(t.is_packed() && !t.is_without_holes());
+            t.insert(ArrayKey::Str(ZStr::from("k")), Value::Int(1));
+            assert!(!t.is_packed() && t.is_without_holes());
+            assert_eq!(t.current_key(), Some(&ArrayKey::Int(4)));
+            assert_eq!(t.len() as i64, n - 2);
+            for i in 0..n {
+                let there = t.get(&ArrayKey::Int(i)).is_some();
+                assert_eq!(there, ![0, 2, 3].contains(&i), "{i} of {n}");
+            }
+        }
     }
 
     #[test]

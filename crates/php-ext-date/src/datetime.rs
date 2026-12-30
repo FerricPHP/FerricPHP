@@ -20,10 +20,10 @@ use php_vm::Vm;
 use crate::common::{default_tz, get_str, lossy, now, to_php, update_errors};
 use crate::functions::date_get_last_errors;
 use crate::objects::{
-    class, clone_raw, has_interval, has_time, instantiate, is_builtin_date_class, new_date,
-    new_date_direct, new_interval, new_tz, require_interval, require_time, restore_property,
-    set_time, std_props, time_of, tz_of, uninit_error, with_time, with_time_interval,
-    with_two_times, DateObj, TzObj,
+    class, clone_raw, copy_state, has_interval, has_time, instantiate, is_builtin_date_class,
+    new_date, new_date_direct, new_interval, new_tz, require_interval, require_time,
+    restore_property, set_time, std_props, time_of, tz_of, uninit_error, with_time,
+    with_time_interval, with_two_times, DateObj, TzObj,
 };
 
 /// The `DATE_*` / `DateTimeInterface::*` format constants.
@@ -676,16 +676,22 @@ fn instance_of_immutable(o: &Obj) -> bool {
     object::class_of(o).instance_of_name(b"datetimeimmutable")
 }
 
-/// Applies `op` to `$this` (`DateTime`) or to a raw clone of it
-/// (`DateTimeImmutable`), returning the affected object.
+/// Applies `op` to `$this` (`DateTime`) or to a clone of it
+/// (`DateTimeImmutable`, `date_clone_immutable()`), returning the affected
+/// object.
 fn apply(vm: &mut Vm, a: &Args, op: impl FnOnce(&mut Vm, &Obj) -> VmResult<()>) -> VmResult<Value> {
     let o = this(a);
-    let target = if instance_of_immutable(&o) {
-        clone_raw(&o)
+    let (target, cloned) = if !instance_of_immutable(&o) {
+        (o, Ok(()))
+    } else if object::class_of(&o).magic.clone.is_some() {
+        vm.clone_members(&o)
     } else {
-        o
+        (clone_raw(&o), Ok(()))
     };
-    op(vm, &target)?;
+    // (C changes the copy even when `__clone()` threw.)
+    let done = op(vm, &target);
+    cloned?;
+    done?;
     Ok(Value::Object(target))
 }
 
@@ -863,12 +869,6 @@ fn create_hook(_vm: &mut Vm, o: &Obj) -> VmResult<()> {
     Ok(())
 }
 
-/// The `clone_obj` handler shared by all date classes.
-pub(crate) fn clone_hook(_vm: &mut Vm, old: &Obj, new: &Obj) -> VmResult<()> {
-    crate::objects::copy_state(old, new);
-    Ok(())
-}
-
 /// `date_object_get_properties_for()`.
 fn properties_for(_vm: &mut Vm, o: &Obj, purpose: PropertyPurpose) -> VmResult<Option<ZArray>> {
     // php-src: only DatePeriod answers ZEND_PROP_PURPOSE_GET_OBJECT_VARS;
@@ -907,7 +907,7 @@ fn compare(vm: &mut Vm, a: &Value, b: &Value) -> VmResult<Option<i32>> {
 fn hooks() -> ClassHooks {
     ClassHooks {
         create: Some(create_hook),
-        clone: Some(clone_hook),
+        clone_after: Some(copy_state),
         properties_for: Some(properties_for),
         compare: Some(compare),
         ..ClassHooks::default()

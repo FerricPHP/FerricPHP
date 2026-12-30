@@ -1,0 +1,1276 @@
+a:5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";i:2;s:4:"name";s:0:"";s:1:"v";d:2;s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";N;s:1:"n";i:7;}
+7bf966f2c868039d154eed1332c9d595
+a:5:{i:0;i:1;i:1;s:1:"a";i:2;d:1.5;i:3;s:2:"@ÿ";i:4;N;}
+a:5:{i:0;i:2;i:1;s:0:"";i:2;d:2;i:3;s:0:"";i:4;s:1:"x";}
+a:5:{i:0;i:3;i:1;s:14:"long name here";i:2;d:0;i:3;N;i:4;i:7;}
+9e371ed127e1b8fe45acc04343500d8a
+a:10:{s:2:"id";i:1;i:0;i:1;s:4:"name";s:1:"a";i:1;s:1:"a";s:1:"v";d:1.5;i:2;d:1.5;s:1:"b";s:2:"@ÿ";i:3;s:2:"@ÿ";s:1:"n";N;i:4;N;}
+a:10:{s:2:"id";i:2;i:0;i:2;s:4:"name";s:0:"";i:1;s:0:"";s:1:"v";d:2;i:2;d:2;s:1:"b";s:0:"";i:3;s:0:"";s:1:"n";s:1:"x";i:4;s:1:"x";}
+a:10:{s:2:"id";i:3;i:0;i:3;s:4:"name";s:14:"long name here";i:1;s:14:"long name here";s:1:"v";d:0;i:2;d:0;s:1:"b";N;i:3;N;s:1:"n";i:7;i:4;i:7;}
+b42de2561b8e9f7f5e5a62c13ad7f7a7
+O:8:"stdClass":5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+O:8:"stdClass":5:{s:2:"id";i:2;s:4:"name";s:0:"";s:1:"v";d:2;s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+O:8:"stdClass":5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";N;s:1:"n";i:7;}
+c89330f4b33fcf1bbbeacf0a58705c4d
+a:5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";i:2;s:4:"name";s:0:"";s:1:"v";d:2;s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";N;s:1:"n";i:7;}
+7bf966f2c868039d154eed1332c9d595
+a:5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";i:2;s:4:"name";s:0:"";s:1:"v";d:2;s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";N;s:1:"n";i:7;}
+822ace78b9796ab79c4f24fd36211a73
+a:5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";i:2;s:4:"name";s:0:"";s:1:"v";d:2;s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";N;s:1:"n";i:7;}
+2e4344fc7ca17efa71504e2aab29fa2f
+a:3:{s:2:"id";s:1:"a";i:0;d:1.5;s:2:"1x";N;}
+a:3:{s:2:"id";s:0:"";i:0;d:2;s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;d:0;s:2:"1x";i:7;}
+184353a725bfb97101123f5be3bbf1fa
+a:5:{i:0;i:1;i:1;i:1;i:2;s:1:"a";i:3;d:1.5;i:4;N;}
+a:5:{i:0;i:2;i:1;i:2;i:2;s:0:"";i:3;d:2;i:4;s:1:"x";}
+a:5:{i:0;i:3;i:1;i:3;i:2;s:14:"long name here";i:3;d:0;i:4;i:7;}
+f391c26a44d473cf89846dd8e5b0c33c
+a:7:{s:2:"id";s:1:"a";i:0;d:1.5;i:1;i:1;i:2;s:1:"a";i:3;d:1.5;s:2:"1x";N;i:4;N;}
+a:7:{s:2:"id";s:0:"";i:0;d:2;i:1;i:2;i:2;s:0:"";i:3;d:2;s:2:"1x";s:1:"x";i:4;s:1:"x";}
+a:7:{s:2:"id";s:14:"long name here";i:0;d:0;i:1;i:3;i:2;s:14:"long name here";i:3;d:0;s:2:"1x";i:7;i:4;i:7;}
+647a56982197cb99f7a8a0356a3829fb
+O:8:"stdClass":3:{s:2:"id";s:1:"a";s:1:"0";d:1.5;s:2:"1x";N;}
+O:8:"stdClass":3:{s:2:"id";s:0:"";s:1:"0";d:2;s:2:"1x";s:1:"x";}
+O:8:"stdClass":3:{s:2:"id";s:14:"long name here";s:1:"0";d:0;s:2:"1x";i:7;}
+f7304255033a56c0bcae9c3bd67b05f7
+a:3:{s:2:"id";a:3:{i:0;i:1;i:1;i:1;i:2;s:1:"a";}s:1:"0";d:1.5;s:2:"1x";N;}
+a:3:{s:2:"id";a:3:{i:0;i:2;i:1;i:2;i:2;s:0:"";}s:1:"0";d:2;s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";a:3:{i:0;i:3;i:1;i:3;i:2;s:14:"long name here";}s:1:"0";d:0;s:2:"1x";i:7;}
+871b60752c5a7a81be0f52a57a984fb7
+a:3:{s:2:"id";s:1:"a";i:0;d:1.5;s:2:"1x";N;}
+a:3:{s:2:"id";s:0:"";i:0;d:2;s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;d:0;s:2:"1x";i:7;}
+a02c3eb166066d23c4f031d6c4a3b5fe
+a:3:{s:2:"id";s:1:"a";i:0;d:1.5;s:2:"1x";N;}
+a:3:{s:2:"id";s:0:"";i:0;d:2;s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;d:0;s:2:"1x";i:7;}
+c29aaff8d15a807a6815fe20a73a17ba
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;s:0:"";s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+dc4f9b64ef71d1a791033b5092f10e4a
+a:3:{i:0;i:1;i:1;s:1:"a";i:2;d:1.5;}
+a:3:{i:0;i:2;i:1;s:0:"";i:2;d:2;}
+a:3:{i:0;i:3;i:1;s:14:"long name here";i:2;d:0;}
+0a48de38196fa9a2bbb61a8e9fafe4b5
+a:6:{i:5;i:1;i:0;i:1;i:-1;s:1:"a";i:1;s:1:"a";s:0:"";d:1.5;i:2;d:1.5;}
+a:6:{i:5;i:2;i:0;i:2;i:-1;s:0:"";i:1;s:0:"";s:0:"";d:2;i:2;d:2;}
+a:6:{i:5;i:3;i:0;i:3;i:-1;s:14:"long name here";i:1;s:14:"long name here";s:0:"";d:0;i:2;d:0;}
+1120f2d838c718c8bb99910a8870842c
+O:8:"stdClass":3:{s:1:"5";i:1;s:2:"-1";s:1:"a";s:0:"";d:1.5;}
+O:8:"stdClass":3:{s:1:"5";i:2;s:2:"-1";s:0:"";s:0:"";d:2;}
+O:8:"stdClass":3:{s:1:"5";i:3;s:2:"-1";s:14:"long name here";s:0:"";d:0;}
+330af17cac44a577f7085d5b0b392eea
+a:3:{s:1:"5";i:1;s:2:"-1";s:1:"a";s:0:"";d:1.5;}
+a:3:{s:1:"5";i:2;s:2:"-1";s:0:"";s:0:"";d:2;}
+a:3:{s:1:"5";i:3;s:2:"-1";s:14:"long name here";s:0:"";d:0;}
+de646315a72884d57367c5c1362d4446
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;s:0:"";s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+e18c814b8a1d96092d6bec0f7860f23e
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;s:0:"";s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+45e48003b941ba54c22533e3aa10bade
+[{"id":1,"name":"a!","v":1.5},{"id":2,"name":"!","v":2},{"id":3,"name":"long name here!","v":0}]
+{"id":1,"name":"a"}
+Deprecated: Creation of dynamic property ArrayObject::$id is deprecated in %DIR%/sqlite.php on line 6
+
+Deprecated: Creation of dynamic property ArrayObject::$name is deprecated in %DIR%/sqlite.php on line 6
+{}
+0{"id":1,"0":1,"name":"a","1":"a"}
+1{"id":2,"0":2,"name":"","1":""}
+2{"id":3,"0":3,"name":"long name here","1":"long name here"}
+{"a":1.5,"":2,"long name here":0}[1.5,2,0]
+a:5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";i:2;s:4:"name";N;s:1:"v";d:2;s:1:"b";N;s:1:"n";s:1:"x";}
+a:5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";N;s:1:"n";i:7;}
+c30b6e0adb0317773444c76a8817fbfc
+a:5:{i:0;i:1;i:1;s:1:"a";i:2;d:1.5;i:3;s:2:"@ÿ";i:4;N;}
+a:5:{i:0;i:2;i:1;N;i:2;d:2;i:3;N;i:4;s:1:"x";}
+a:5:{i:0;i:3;i:1;s:14:"long name here";i:2;d:0;i:3;N;i:4;i:7;}
+e9cb7d705ae9f032db4911e8bc177ec8
+a:10:{s:2:"id";i:1;i:0;i:1;s:4:"name";s:1:"a";i:1;s:1:"a";s:1:"v";d:1.5;i:2;d:1.5;s:1:"b";s:2:"@ÿ";i:3;s:2:"@ÿ";s:1:"n";N;i:4;N;}
+a:10:{s:2:"id";i:2;i:0;i:2;s:4:"name";N;i:1;N;s:1:"v";d:2;i:2;d:2;s:1:"b";N;i:3;N;s:1:"n";s:1:"x";i:4;s:1:"x";}
+a:10:{s:2:"id";i:3;i:0;i:3;s:4:"name";s:14:"long name here";i:1;s:14:"long name here";s:1:"v";d:0;i:2;d:0;s:1:"b";N;i:3;N;s:1:"n";i:7;i:4;i:7;}
+e6161aeac6483e907cee013fa02a0c45
+O:8:"stdClass":5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+O:8:"stdClass":5:{s:2:"id";i:2;s:4:"name";N;s:1:"v";d:2;s:1:"b";N;s:1:"n";s:1:"x";}
+O:8:"stdClass":5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";N;s:1:"n";i:7;}
+9eda45d6cb074689e0418536ad3bbc8f
+a:5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";i:2;s:4:"name";N;s:1:"v";d:2;s:1:"b";N;s:1:"n";s:1:"x";}
+a:5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";N;s:1:"n";i:7;}
+c30b6e0adb0317773444c76a8817fbfc
+a:5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";i:2;s:4:"name";N;s:1:"v";d:2;s:1:"b";N;s:1:"n";s:1:"x";}
+a:5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";N;s:1:"n";i:7;}
+28d928c4b6128212681dd2f88206a919
+a:5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";i:2;s:4:"name";N;s:1:"v";d:2;s:1:"b";N;s:1:"n";s:1:"x";}
+a:5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";N;s:1:"n";i:7;}
+07810d90eae55ac0ce1c2860bddee7ef
+a:3:{s:2:"id";s:1:"a";i:0;d:1.5;s:2:"1x";N;}
+a:3:{s:2:"id";N;i:0;d:2;s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;d:0;s:2:"1x";i:7;}
+bcabc386c30ba58ce7c352550e0e5928
+a:5:{i:0;i:1;i:1;i:1;i:2;s:1:"a";i:3;d:1.5;i:4;N;}
+a:5:{i:0;i:2;i:1;i:2;i:2;N;i:3;d:2;i:4;s:1:"x";}
+a:5:{i:0;i:3;i:1;i:3;i:2;s:14:"long name here";i:3;d:0;i:4;i:7;}
+c987e75d0e7b7624118f714d6b85e4b6
+a:7:{s:2:"id";s:1:"a";i:0;d:1.5;i:1;i:1;i:2;s:1:"a";i:3;d:1.5;s:2:"1x";N;i:4;N;}
+a:7:{s:2:"id";N;i:0;d:2;i:1;i:2;i:2;N;i:3;d:2;s:2:"1x";s:1:"x";i:4;s:1:"x";}
+a:7:{s:2:"id";s:14:"long name here";i:0;d:0;i:1;i:3;i:2;s:14:"long name here";i:3;d:0;s:2:"1x";i:7;i:4;i:7;}
+91c7314415c14966bc44f30021d2e975
+O:8:"stdClass":3:{s:2:"id";s:1:"a";s:1:"0";d:1.5;s:2:"1x";N;}
+O:8:"stdClass":3:{s:2:"id";N;s:1:"0";d:2;s:2:"1x";s:1:"x";}
+O:8:"stdClass":3:{s:2:"id";s:14:"long name here";s:1:"0";d:0;s:2:"1x";i:7;}
+3f76808eb554b2918262e54d35f53bd0
+a:3:{s:2:"id";a:3:{i:0;i:1;i:1;i:1;i:2;s:1:"a";}s:1:"0";d:1.5;s:2:"1x";N;}
+a:3:{s:2:"id";a:3:{i:0;i:2;i:1;i:2;i:2;N;}s:1:"0";d:2;s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";a:3:{i:0;i:3;i:1;i:3;i:2;s:14:"long name here";}s:1:"0";d:0;s:2:"1x";i:7;}
+03f6ca18d5f79dec6f25477996a7b387
+a:3:{s:2:"id";s:1:"a";i:0;d:1.5;s:2:"1x";N;}
+a:3:{s:2:"id";N;i:0;d:2;s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;d:0;s:2:"1x";i:7;}
+4b78ee3e740d60a6a886150d947f56a7
+a:3:{s:2:"id";s:1:"a";i:0;d:1.5;s:2:"1x";N;}
+a:3:{s:2:"id";N;i:0;d:2;s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;d:0;s:2:"1x";i:7;}
+e550531d0ef9a61d761a077d6271a84f
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;N;s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+bc2d08e18d0a528496f1511594cd6afd
+a:3:{i:0;i:1;i:1;s:1:"a";i:2;d:1.5;}
+a:3:{i:0;i:2;i:1;N;i:2;d:2;}
+a:3:{i:0;i:3;i:1;s:14:"long name here";i:2;d:0;}
+b27b6463825bbc36c1b2cf7a78bd0a00
+a:6:{i:5;i:1;i:0;i:1;i:-1;s:1:"a";i:1;s:1:"a";s:0:"";d:1.5;i:2;d:1.5;}
+a:6:{i:5;i:2;i:0;i:2;i:-1;N;i:1;N;s:0:"";d:2;i:2;d:2;}
+a:6:{i:5;i:3;i:0;i:3;i:-1;s:14:"long name here";i:1;s:14:"long name here";s:0:"";d:0;i:2;d:0;}
+4cbb271a07f508020798d9b5d5d8fc01
+O:8:"stdClass":3:{s:1:"5";i:1;s:2:"-1";s:1:"a";s:0:"";d:1.5;}
+O:8:"stdClass":3:{s:1:"5";i:2;s:2:"-1";N;s:0:"";d:2;}
+O:8:"stdClass":3:{s:1:"5";i:3;s:2:"-1";s:14:"long name here";s:0:"";d:0;}
+8441d7d2cfad22b93b36113ca4a0baf2
+a:3:{s:1:"5";i:1;s:2:"-1";s:1:"a";s:0:"";d:1.5;}
+a:3:{s:1:"5";i:2;s:2:"-1";N;s:0:"";d:2;}
+a:3:{s:1:"5";i:3;s:2:"-1";s:14:"long name here";s:0:"";d:0;}
+78d1a515b5c7acea99874accbb3cff76
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;N;s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+798f90b8a10c028e8ddcb24a5114ac38
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;N;s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+434b01ecc7c210bf33df10b02fb9cb39
+[{"id":1,"name":"a!","v":1.5},{"id":2,"name":"!","v":2},{"id":3,"name":"long name here!","v":0}]
+{"id":1,"name":"a"}
+Deprecated: Creation of dynamic property ArrayObject::$id is deprecated in %DIR%/sqlite.php on line 6
+
+Deprecated: Creation of dynamic property ArrayObject::$name is deprecated in %DIR%/sqlite.php on line 6
+{}
+0{"id":1,"0":1,"name":"a","1":"a"}
+1{"id":2,"0":2,"name":null,"1":null}
+2{"id":3,"0":3,"name":"long name here","1":"long name here"}
+{"a":1.5,"":2,"long name here":0}[1.5,2,0]
+a:5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";s:0:"";}
+a:5:{s:2:"id";i:2;s:4:"name";s:0:"";s:1:"v";d:2;s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";s:0:"";s:1:"n";i:7;}
+bfed175d4bd032cf3516860f823bcd21
+a:5:{i:0;i:1;i:1;s:1:"a";i:2;d:1.5;i:3;s:2:"@ÿ";i:4;s:0:"";}
+a:5:{i:0;i:2;i:1;s:0:"";i:2;d:2;i:3;s:0:"";i:4;s:1:"x";}
+a:5:{i:0;i:3;i:1;s:14:"long name here";i:2;d:0;i:3;s:0:"";i:4;i:7;}
+e4091524ffaca9b58f9ddfdd470464f2
+a:10:{s:2:"id";i:1;i:0;i:1;s:4:"name";s:1:"a";i:1;s:1:"a";s:1:"v";d:1.5;i:2;d:1.5;s:1:"b";s:2:"@ÿ";i:3;s:2:"@ÿ";s:1:"n";s:0:"";i:4;s:0:"";}
+a:10:{s:2:"id";i:2;i:0;i:2;s:4:"name";s:0:"";i:1;s:0:"";s:1:"v";d:2;i:2;d:2;s:1:"b";s:0:"";i:3;s:0:"";s:1:"n";s:1:"x";i:4;s:1:"x";}
+a:10:{s:2:"id";i:3;i:0;i:3;s:4:"name";s:14:"long name here";i:1;s:14:"long name here";s:1:"v";d:0;i:2;d:0;s:1:"b";s:0:"";i:3;s:0:"";s:1:"n";i:7;i:4;i:7;}
+9b9249d47407ea41a18bd2d436ce3b1a
+O:8:"stdClass":5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";s:0:"";}
+O:8:"stdClass":5:{s:2:"id";i:2;s:4:"name";s:0:"";s:1:"v";d:2;s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+O:8:"stdClass":5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";s:0:"";s:1:"n";i:7;}
+f9daf9e1790af63be5edf3e87172544d
+a:5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";s:0:"";}
+a:5:{s:2:"id";i:2;s:4:"name";s:0:"";s:1:"v";d:2;s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";s:0:"";s:1:"n";i:7;}
+bfed175d4bd032cf3516860f823bcd21
+a:5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";s:0:"";}
+a:5:{s:2:"id";i:2;s:4:"name";s:0:"";s:1:"v";d:2;s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";s:0:"";s:1:"n";i:7;}
+501266ef3cd6f3d0ca8abc5ff4e496d1
+a:5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";s:0:"";}
+a:5:{s:2:"id";i:2;s:4:"name";s:0:"";s:1:"v";d:2;s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";s:0:"";s:1:"n";i:7;}
+cbb4955563c00ab59a2cb9f46fd3cf80
+a:3:{s:2:"id";s:1:"a";i:0;d:1.5;s:2:"1x";s:0:"";}
+a:3:{s:2:"id";s:0:"";i:0;d:2;s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;d:0;s:2:"1x";i:7;}
+d5d117dcddc7421740b6853d6b92bdff
+a:5:{i:0;i:1;i:1;i:1;i:2;s:1:"a";i:3;d:1.5;i:4;s:0:"";}
+a:5:{i:0;i:2;i:1;i:2;i:2;s:0:"";i:3;d:2;i:4;s:1:"x";}
+a:5:{i:0;i:3;i:1;i:3;i:2;s:14:"long name here";i:3;d:0;i:4;i:7;}
+dce4676355a8394f52e3d280927b4628
+a:7:{s:2:"id";s:1:"a";i:0;d:1.5;i:1;i:1;i:2;s:1:"a";i:3;d:1.5;s:2:"1x";s:0:"";i:4;s:0:"";}
+a:7:{s:2:"id";s:0:"";i:0;d:2;i:1;i:2;i:2;s:0:"";i:3;d:2;s:2:"1x";s:1:"x";i:4;s:1:"x";}
+a:7:{s:2:"id";s:14:"long name here";i:0;d:0;i:1;i:3;i:2;s:14:"long name here";i:3;d:0;s:2:"1x";i:7;i:4;i:7;}
+3c19adecfedd36ff297e44cd0db6d29e
+O:8:"stdClass":3:{s:2:"id";s:1:"a";s:1:"0";d:1.5;s:2:"1x";s:0:"";}
+O:8:"stdClass":3:{s:2:"id";s:0:"";s:1:"0";d:2;s:2:"1x";s:1:"x";}
+O:8:"stdClass":3:{s:2:"id";s:14:"long name here";s:1:"0";d:0;s:2:"1x";i:7;}
+1054bca3406cc4b6f8e87773cad0b1bd
+a:3:{s:2:"id";a:3:{i:0;i:1;i:1;i:1;i:2;s:1:"a";}s:1:"0";d:1.5;s:2:"1x";s:0:"";}
+a:3:{s:2:"id";a:3:{i:0;i:2;i:1;i:2;i:2;s:0:"";}s:1:"0";d:2;s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";a:3:{i:0;i:3;i:1;i:3;i:2;s:14:"long name here";}s:1:"0";d:0;s:2:"1x";i:7;}
+eb2fa9ec4531ca94b7cd891613e57c5b
+a:3:{s:2:"id";s:1:"a";i:0;d:1.5;s:2:"1x";s:0:"";}
+a:3:{s:2:"id";s:0:"";i:0;d:2;s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;d:0;s:2:"1x";i:7;}
+33cd54ea46ea45bd5ff1535828bee3a0
+a:3:{s:2:"id";s:1:"a";i:0;d:1.5;s:2:"1x";s:0:"";}
+a:3:{s:2:"id";s:0:"";i:0;d:2;s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;d:0;s:2:"1x";i:7;}
+84f889250f46e138b5218c95eba0798e
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;s:0:"";s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+dc4f9b64ef71d1a791033b5092f10e4a
+a:3:{i:0;i:1;i:1;s:1:"a";i:2;d:1.5;}
+a:3:{i:0;i:2;i:1;s:0:"";i:2;d:2;}
+a:3:{i:0;i:3;i:1;s:14:"long name here";i:2;d:0;}
+0a48de38196fa9a2bbb61a8e9fafe4b5
+a:6:{i:5;i:1;i:0;i:1;i:-1;s:1:"a";i:1;s:1:"a";s:0:"";d:1.5;i:2;d:1.5;}
+a:6:{i:5;i:2;i:0;i:2;i:-1;s:0:"";i:1;s:0:"";s:0:"";d:2;i:2;d:2;}
+a:6:{i:5;i:3;i:0;i:3;i:-1;s:14:"long name here";i:1;s:14:"long name here";s:0:"";d:0;i:2;d:0;}
+1120f2d838c718c8bb99910a8870842c
+O:8:"stdClass":3:{s:1:"5";i:1;s:2:"-1";s:1:"a";s:0:"";d:1.5;}
+O:8:"stdClass":3:{s:1:"5";i:2;s:2:"-1";s:0:"";s:0:"";d:2;}
+O:8:"stdClass":3:{s:1:"5";i:3;s:2:"-1";s:14:"long name here";s:0:"";d:0;}
+330af17cac44a577f7085d5b0b392eea
+a:3:{s:1:"5";i:1;s:2:"-1";s:1:"a";s:0:"";d:1.5;}
+a:3:{s:1:"5";i:2;s:2:"-1";s:0:"";s:0:"";d:2;}
+a:3:{s:1:"5";i:3;s:2:"-1";s:14:"long name here";s:0:"";d:0;}
+de646315a72884d57367c5c1362d4446
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;s:0:"";s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+e18c814b8a1d96092d6bec0f7860f23e
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;s:0:"";s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+45e48003b941ba54c22533e3aa10bade
+[{"id":1,"name":"a!","v":1.5},{"id":2,"name":"!","v":2},{"id":3,"name":"long name here!","v":0}]
+{"id":1,"name":"a"}
+Deprecated: Creation of dynamic property ArrayObject::$id is deprecated in %DIR%/sqlite.php on line 6
+
+Deprecated: Creation of dynamic property ArrayObject::$name is deprecated in %DIR%/sqlite.php on line 6
+{}
+0{"id":1,"0":1,"name":"a","1":"a"}
+1{"id":2,"0":2,"name":"","1":""}
+2{"id":3,"0":3,"name":"long name here","1":"long name here"}
+{"a":1.5,"":2,"long name here":0}[1.5,2,0]
+a:5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";i:2;s:4:"NAME";s:0:"";s:1:"V";d:2;s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";N;s:1:"N";i:7;}
+4af02d82816b7564f82733dafe030aa0
+a:5:{i:0;i:1;i:1;s:1:"a";i:2;d:1.5;i:3;s:2:"@ÿ";i:4;N;}
+a:5:{i:0;i:2;i:1;s:0:"";i:2;d:2;i:3;s:0:"";i:4;s:1:"x";}
+a:5:{i:0;i:3;i:1;s:14:"long name here";i:2;d:0;i:3;N;i:4;i:7;}
+9e371ed127e1b8fe45acc04343500d8a
+a:10:{s:2:"ID";i:1;i:0;i:1;s:4:"NAME";s:1:"a";i:1;s:1:"a";s:1:"V";d:1.5;i:2;d:1.5;s:1:"B";s:2:"@ÿ";i:3;s:2:"@ÿ";s:1:"N";N;i:4;N;}
+a:10:{s:2:"ID";i:2;i:0;i:2;s:4:"NAME";s:0:"";i:1;s:0:"";s:1:"V";d:2;i:2;d:2;s:1:"B";s:0:"";i:3;s:0:"";s:1:"N";s:1:"x";i:4;s:1:"x";}
+a:10:{s:2:"ID";i:3;i:0;i:3;s:4:"NAME";s:14:"long name here";i:1;s:14:"long name here";s:1:"V";d:0;i:2;d:0;s:1:"B";N;i:3;N;s:1:"N";i:7;i:4;i:7;}
+7306f3ee7fce5f426f7b941e61830361
+O:8:"stdClass":5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+O:8:"stdClass":5:{s:2:"ID";i:2;s:4:"NAME";s:0:"";s:1:"V";d:2;s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+O:8:"stdClass":5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";N;s:1:"N";i:7;}
+e454d84ea44e52e122fa60dbdceb0ac1
+a:5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";i:2;s:4:"NAME";s:0:"";s:1:"V";d:2;s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";N;s:1:"N";i:7;}
+4af02d82816b7564f82733dafe030aa0
+a:5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";i:2;s:4:"NAME";s:0:"";s:1:"V";d:2;s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";N;s:1:"N";i:7;}
+b58261723d08fb37b2b54ff194d726c3
+a:5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";i:2;s:4:"NAME";s:0:"";s:1:"V";d:2;s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";N;s:1:"N";i:7;}
+563204b54c95fa70b0fee23ffeea55f9
+a:3:{s:2:"ID";s:1:"a";i:0;d:1.5;s:2:"1X";N;}
+a:3:{s:2:"ID";s:0:"";i:0;d:2;s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;d:0;s:2:"1X";i:7;}
+726501e928866be2a82bb7a5d55ccb2f
+a:5:{i:0;i:1;i:1;i:1;i:2;s:1:"a";i:3;d:1.5;i:4;N;}
+a:5:{i:0;i:2;i:1;i:2;i:2;s:0:"";i:3;d:2;i:4;s:1:"x";}
+a:5:{i:0;i:3;i:1;i:3;i:2;s:14:"long name here";i:3;d:0;i:4;i:7;}
+f391c26a44d473cf89846dd8e5b0c33c
+a:7:{s:2:"ID";s:1:"a";i:0;d:1.5;i:1;i:1;i:2;s:1:"a";i:3;d:1.5;s:2:"1X";N;i:4;N;}
+a:7:{s:2:"ID";s:0:"";i:0;d:2;i:1;i:2;i:2;s:0:"";i:3;d:2;s:2:"1X";s:1:"x";i:4;s:1:"x";}
+a:7:{s:2:"ID";s:14:"long name here";i:0;d:0;i:1;i:3;i:2;s:14:"long name here";i:3;d:0;s:2:"1X";i:7;i:4;i:7;}
+243ab06fef06e72ac1e368a9e6aa58d5
+O:8:"stdClass":3:{s:2:"ID";s:1:"a";s:1:"0";d:1.5;s:2:"1X";N;}
+O:8:"stdClass":3:{s:2:"ID";s:0:"";s:1:"0";d:2;s:2:"1X";s:1:"x";}
+O:8:"stdClass":3:{s:2:"ID";s:14:"long name here";s:1:"0";d:0;s:2:"1X";i:7;}
+7db3738746056e2270bff8573268e69b
+a:3:{s:2:"ID";a:3:{i:0;i:1;i:1;i:1;i:2;s:1:"a";}s:1:"0";d:1.5;s:2:"1X";N;}
+a:3:{s:2:"ID";a:3:{i:0;i:2;i:1;i:2;i:2;s:0:"";}s:1:"0";d:2;s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";a:3:{i:0;i:3;i:1;i:3;i:2;s:14:"long name here";}s:1:"0";d:0;s:2:"1X";i:7;}
+607468274ea58e4edc654e7feb7a6886
+a:3:{s:2:"ID";s:1:"a";i:0;d:1.5;s:2:"1X";N;}
+a:3:{s:2:"ID";s:0:"";i:0;d:2;s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;d:0;s:2:"1X";i:7;}
+b28706a94f4d1df49356bf461b739854
+a:3:{s:2:"ID";s:1:"a";i:0;d:1.5;s:2:"1X";N;}
+a:3:{s:2:"ID";s:0:"";i:0;d:2;s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;d:0;s:2:"1X";i:7;}
+54f604eb1444ac5e8145998ee724e36c
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;s:0:"";s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+dc4f9b64ef71d1a791033b5092f10e4a
+a:3:{i:0;i:1;i:1;s:1:"a";i:2;d:1.5;}
+a:3:{i:0;i:2;i:1;s:0:"";i:2;d:2;}
+a:3:{i:0;i:3;i:1;s:14:"long name here";i:2;d:0;}
+0a48de38196fa9a2bbb61a8e9fafe4b5
+a:6:{i:5;i:1;i:0;i:1;i:-1;s:1:"a";i:1;s:1:"a";s:0:"";d:1.5;i:2;d:1.5;}
+a:6:{i:5;i:2;i:0;i:2;i:-1;s:0:"";i:1;s:0:"";s:0:"";d:2;i:2;d:2;}
+a:6:{i:5;i:3;i:0;i:3;i:-1;s:14:"long name here";i:1;s:14:"long name here";s:0:"";d:0;i:2;d:0;}
+1120f2d838c718c8bb99910a8870842c
+O:8:"stdClass":3:{s:1:"5";i:1;s:2:"-1";s:1:"a";s:0:"";d:1.5;}
+O:8:"stdClass":3:{s:1:"5";i:2;s:2:"-1";s:0:"";s:0:"";d:2;}
+O:8:"stdClass":3:{s:1:"5";i:3;s:2:"-1";s:14:"long name here";s:0:"";d:0;}
+330af17cac44a577f7085d5b0b392eea
+a:3:{s:1:"5";i:1;s:2:"-1";s:1:"a";s:0:"";d:1.5;}
+a:3:{s:1:"5";i:2;s:2:"-1";s:0:"";s:0:"";d:2;}
+a:3:{s:1:"5";i:3;s:2:"-1";s:14:"long name here";s:0:"";d:0;}
+de646315a72884d57367c5c1362d4446
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;s:0:"";s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+e18c814b8a1d96092d6bec0f7860f23e
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;s:0:"";s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+45e48003b941ba54c22533e3aa10bade
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+[{"ID":1,"NAME":"a","V":1.5,"name":"!"},{"ID":2,"NAME":"","V":2,"name":"!"},{"ID":3,"NAME":"long name here","V":0,"name":"!"}]
+{"ID":1,"NAME":"a"}
+Deprecated: Creation of dynamic property ArrayObject::$ID is deprecated in %DIR%/sqlite.php on line 6
+
+Deprecated: Creation of dynamic property ArrayObject::$NAME is deprecated in %DIR%/sqlite.php on line 6
+{}
+0{"ID":1,"0":1,"NAME":"a","1":"a"}
+1{"ID":2,"0":2,"NAME":"","1":""}
+2{"ID":3,"0":3,"NAME":"long name here","1":"long name here"}
+{"a":1.5,"":2,"long name here":0}[1.5,2,0]
+a:5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";i:2;s:4:"NAME";N;s:1:"V";d:2;s:1:"B";N;s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";N;s:1:"N";i:7;}
+c580dbd2512ad92beb35b8530328fde8
+a:5:{i:0;i:1;i:1;s:1:"a";i:2;d:1.5;i:3;s:2:"@ÿ";i:4;N;}
+a:5:{i:0;i:2;i:1;N;i:2;d:2;i:3;N;i:4;s:1:"x";}
+a:5:{i:0;i:3;i:1;s:14:"long name here";i:2;d:0;i:3;N;i:4;i:7;}
+e9cb7d705ae9f032db4911e8bc177ec8
+a:10:{s:2:"ID";i:1;i:0;i:1;s:4:"NAME";s:1:"a";i:1;s:1:"a";s:1:"V";d:1.5;i:2;d:1.5;s:1:"B";s:2:"@ÿ";i:3;s:2:"@ÿ";s:1:"N";N;i:4;N;}
+a:10:{s:2:"ID";i:2;i:0;i:2;s:4:"NAME";N;i:1;N;s:1:"V";d:2;i:2;d:2;s:1:"B";N;i:3;N;s:1:"N";s:1:"x";i:4;s:1:"x";}
+a:10:{s:2:"ID";i:3;i:0;i:3;s:4:"NAME";s:14:"long name here";i:1;s:14:"long name here";s:1:"V";d:0;i:2;d:0;s:1:"B";N;i:3;N;s:1:"N";i:7;i:4;i:7;}
+b84558844b60490ec08963189ea718ca
+O:8:"stdClass":5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+O:8:"stdClass":5:{s:2:"ID";i:2;s:4:"NAME";N;s:1:"V";d:2;s:1:"B";N;s:1:"N";s:1:"x";}
+O:8:"stdClass":5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";N;s:1:"N";i:7;}
+bcde7ca8ac853a6ee4ec08452bdbd98d
+a:5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";i:2;s:4:"NAME";N;s:1:"V";d:2;s:1:"B";N;s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";N;s:1:"N";i:7;}
+c580dbd2512ad92beb35b8530328fde8
+a:5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";i:2;s:4:"NAME";N;s:1:"V";d:2;s:1:"B";N;s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";N;s:1:"N";i:7;}
+2ab10b67f916b35d72282bea8f6f8f96
+a:5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";i:2;s:4:"NAME";N;s:1:"V";d:2;s:1:"B";N;s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";N;s:1:"N";i:7;}
+2d6788ed7088dce2a12cd07044f8ae0f
+a:3:{s:2:"ID";s:1:"a";i:0;d:1.5;s:2:"1X";N;}
+a:3:{s:2:"ID";N;i:0;d:2;s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;d:0;s:2:"1X";i:7;}
+0111964de64a821ff831afe24b6c70e2
+a:5:{i:0;i:1;i:1;i:1;i:2;s:1:"a";i:3;d:1.5;i:4;N;}
+a:5:{i:0;i:2;i:1;i:2;i:2;N;i:3;d:2;i:4;s:1:"x";}
+a:5:{i:0;i:3;i:1;i:3;i:2;s:14:"long name here";i:3;d:0;i:4;i:7;}
+c987e75d0e7b7624118f714d6b85e4b6
+a:7:{s:2:"ID";s:1:"a";i:0;d:1.5;i:1;i:1;i:2;s:1:"a";i:3;d:1.5;s:2:"1X";N;i:4;N;}
+a:7:{s:2:"ID";N;i:0;d:2;i:1;i:2;i:2;N;i:3;d:2;s:2:"1X";s:1:"x";i:4;s:1:"x";}
+a:7:{s:2:"ID";s:14:"long name here";i:0;d:0;i:1;i:3;i:2;s:14:"long name here";i:3;d:0;s:2:"1X";i:7;i:4;i:7;}
+ecc6a6ed8383304755f133cdd55b5e33
+O:8:"stdClass":3:{s:2:"ID";s:1:"a";s:1:"0";d:1.5;s:2:"1X";N;}
+O:8:"stdClass":3:{s:2:"ID";N;s:1:"0";d:2;s:2:"1X";s:1:"x";}
+O:8:"stdClass":3:{s:2:"ID";s:14:"long name here";s:1:"0";d:0;s:2:"1X";i:7;}
+6f3f25549df45eb0398a7492eed80bf2
+a:3:{s:2:"ID";a:3:{i:0;i:1;i:1;i:1;i:2;s:1:"a";}s:1:"0";d:1.5;s:2:"1X";N;}
+a:3:{s:2:"ID";a:3:{i:0;i:2;i:1;i:2;i:2;N;}s:1:"0";d:2;s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";a:3:{i:0;i:3;i:1;i:3;i:2;s:14:"long name here";}s:1:"0";d:0;s:2:"1X";i:7;}
+22b893a7afe6b7f747050ea9887abfe8
+a:3:{s:2:"ID";s:1:"a";i:0;d:1.5;s:2:"1X";N;}
+a:3:{s:2:"ID";N;i:0;d:2;s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;d:0;s:2:"1X";i:7;}
+575e58e6d7b90358d871e12cc5a7f226
+a:3:{s:2:"ID";s:1:"a";i:0;d:1.5;s:2:"1X";N;}
+a:3:{s:2:"ID";N;i:0;d:2;s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;d:0;s:2:"1X";i:7;}
+c16be425c52325bd7a859c043b6eca5d
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;N;s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+bc2d08e18d0a528496f1511594cd6afd
+a:3:{i:0;i:1;i:1;s:1:"a";i:2;d:1.5;}
+a:3:{i:0;i:2;i:1;N;i:2;d:2;}
+a:3:{i:0;i:3;i:1;s:14:"long name here";i:2;d:0;}
+b27b6463825bbc36c1b2cf7a78bd0a00
+a:6:{i:5;i:1;i:0;i:1;i:-1;s:1:"a";i:1;s:1:"a";s:0:"";d:1.5;i:2;d:1.5;}
+a:6:{i:5;i:2;i:0;i:2;i:-1;N;i:1;N;s:0:"";d:2;i:2;d:2;}
+a:6:{i:5;i:3;i:0;i:3;i:-1;s:14:"long name here";i:1;s:14:"long name here";s:0:"";d:0;i:2;d:0;}
+4cbb271a07f508020798d9b5d5d8fc01
+O:8:"stdClass":3:{s:1:"5";i:1;s:2:"-1";s:1:"a";s:0:"";d:1.5;}
+O:8:"stdClass":3:{s:1:"5";i:2;s:2:"-1";N;s:0:"";d:2;}
+O:8:"stdClass":3:{s:1:"5";i:3;s:2:"-1";s:14:"long name here";s:0:"";d:0;}
+8441d7d2cfad22b93b36113ca4a0baf2
+a:3:{s:1:"5";i:1;s:2:"-1";s:1:"a";s:0:"";d:1.5;}
+a:3:{s:1:"5";i:2;s:2:"-1";N;s:0:"";d:2;}
+a:3:{s:1:"5";i:3;s:2:"-1";s:14:"long name here";s:0:"";d:0;}
+78d1a515b5c7acea99874accbb3cff76
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;N;s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+798f90b8a10c028e8ddcb24a5114ac38
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;N;s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+434b01ecc7c210bf33df10b02fb9cb39
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+[{"ID":1,"NAME":"a","V":1.5,"name":"!"},{"ID":2,"NAME":null,"V":2,"name":"!"},{"ID":3,"NAME":"long name here","V":0,"name":"!"}]
+{"ID":1,"NAME":"a"}
+Deprecated: Creation of dynamic property ArrayObject::$ID is deprecated in %DIR%/sqlite.php on line 6
+
+Deprecated: Creation of dynamic property ArrayObject::$NAME is deprecated in %DIR%/sqlite.php on line 6
+{}
+0{"ID":1,"0":1,"NAME":"a","1":"a"}
+1{"ID":2,"0":2,"NAME":null,"1":null}
+2{"ID":3,"0":3,"NAME":"long name here","1":"long name here"}
+{"a":1.5,"":2,"long name here":0}[1.5,2,0]
+a:5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";s:0:"";}
+a:5:{s:2:"ID";i:2;s:4:"NAME";s:0:"";s:1:"V";d:2;s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";s:0:"";s:1:"N";i:7;}
+982b5cd6e83c0cd36484d3dcf7b7b07b
+a:5:{i:0;i:1;i:1;s:1:"a";i:2;d:1.5;i:3;s:2:"@ÿ";i:4;s:0:"";}
+a:5:{i:0;i:2;i:1;s:0:"";i:2;d:2;i:3;s:0:"";i:4;s:1:"x";}
+a:5:{i:0;i:3;i:1;s:14:"long name here";i:2;d:0;i:3;s:0:"";i:4;i:7;}
+e4091524ffaca9b58f9ddfdd470464f2
+a:10:{s:2:"ID";i:1;i:0;i:1;s:4:"NAME";s:1:"a";i:1;s:1:"a";s:1:"V";d:1.5;i:2;d:1.5;s:1:"B";s:2:"@ÿ";i:3;s:2:"@ÿ";s:1:"N";s:0:"";i:4;s:0:"";}
+a:10:{s:2:"ID";i:2;i:0;i:2;s:4:"NAME";s:0:"";i:1;s:0:"";s:1:"V";d:2;i:2;d:2;s:1:"B";s:0:"";i:3;s:0:"";s:1:"N";s:1:"x";i:4;s:1:"x";}
+a:10:{s:2:"ID";i:3;i:0;i:3;s:4:"NAME";s:14:"long name here";i:1;s:14:"long name here";s:1:"V";d:0;i:2;d:0;s:1:"B";s:0:"";i:3;s:0:"";s:1:"N";i:7;i:4;i:7;}
+17a68545c7178e33becaf3212caba1a9
+O:8:"stdClass":5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";s:0:"";}
+O:8:"stdClass":5:{s:2:"ID";i:2;s:4:"NAME";s:0:"";s:1:"V";d:2;s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+O:8:"stdClass":5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";s:0:"";s:1:"N";i:7;}
+f7dd2efaae2c23967a9fedc16e3f7423
+a:5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";s:0:"";}
+a:5:{s:2:"ID";i:2;s:4:"NAME";s:0:"";s:1:"V";d:2;s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";s:0:"";s:1:"N";i:7;}
+982b5cd6e83c0cd36484d3dcf7b7b07b
+a:5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";s:0:"";}
+a:5:{s:2:"ID";i:2;s:4:"NAME";s:0:"";s:1:"V";d:2;s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";s:0:"";s:1:"N";i:7;}
+5a6ecd8278f6b26e451ddc4a243bdc4e
+a:5:{s:2:"ID";i:1;s:4:"NAME";s:1:"a";s:1:"V";d:1.5;s:1:"B";s:2:"@ÿ";s:1:"N";s:0:"";}
+a:5:{s:2:"ID";i:2;s:4:"NAME";s:0:"";s:1:"V";d:2;s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";i:3;s:4:"NAME";s:14:"long name here";s:1:"V";d:0;s:1:"B";s:0:"";s:1:"N";i:7;}
+4d120d7228641f320c23763acbcd17d8
+a:3:{s:2:"ID";s:1:"a";i:0;d:1.5;s:2:"1X";s:0:"";}
+a:3:{s:2:"ID";s:0:"";i:0;d:2;s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;d:0;s:2:"1X";i:7;}
+08117b13474e5c99c30c7ef3ccc84dea
+a:5:{i:0;i:1;i:1;i:1;i:2;s:1:"a";i:3;d:1.5;i:4;s:0:"";}
+a:5:{i:0;i:2;i:1;i:2;i:2;s:0:"";i:3;d:2;i:4;s:1:"x";}
+a:5:{i:0;i:3;i:1;i:3;i:2;s:14:"long name here";i:3;d:0;i:4;i:7;}
+dce4676355a8394f52e3d280927b4628
+a:7:{s:2:"ID";s:1:"a";i:0;d:1.5;i:1;i:1;i:2;s:1:"a";i:3;d:1.5;s:2:"1X";s:0:"";i:4;s:0:"";}
+a:7:{s:2:"ID";s:0:"";i:0;d:2;i:1;i:2;i:2;s:0:"";i:3;d:2;s:2:"1X";s:1:"x";i:4;s:1:"x";}
+a:7:{s:2:"ID";s:14:"long name here";i:0;d:0;i:1;i:3;i:2;s:14:"long name here";i:3;d:0;s:2:"1X";i:7;i:4;i:7;}
+38a30ccfe6bd38810420f81273b8e412
+O:8:"stdClass":3:{s:2:"ID";s:1:"a";s:1:"0";d:1.5;s:2:"1X";s:0:"";}
+O:8:"stdClass":3:{s:2:"ID";s:0:"";s:1:"0";d:2;s:2:"1X";s:1:"x";}
+O:8:"stdClass":3:{s:2:"ID";s:14:"long name here";s:1:"0";d:0;s:2:"1X";i:7;}
+d12b69cc67f47f2fa1d40df44a62560b
+a:3:{s:2:"ID";a:3:{i:0;i:1;i:1;i:1;i:2;s:1:"a";}s:1:"0";d:1.5;s:2:"1X";s:0:"";}
+a:3:{s:2:"ID";a:3:{i:0;i:2;i:1;i:2;i:2;s:0:"";}s:1:"0";d:2;s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";a:3:{i:0;i:3;i:1;i:3;i:2;s:14:"long name here";}s:1:"0";d:0;s:2:"1X";i:7;}
+6e80ed28db382aa7ba8edabcfb5ef0b2
+a:3:{s:2:"ID";s:1:"a";i:0;d:1.5;s:2:"1X";s:0:"";}
+a:3:{s:2:"ID";s:0:"";i:0;d:2;s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;d:0;s:2:"1X";i:7;}
+2a6b013259d055b9169f330693919a2c
+a:3:{s:2:"ID";s:1:"a";i:0;d:1.5;s:2:"1X";s:0:"";}
+a:3:{s:2:"ID";s:0:"";i:0;d:2;s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;d:0;s:2:"1X";i:7;}
+69638d9ee990fe36ed73d56f9e725d65
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;s:0:"";s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+dc4f9b64ef71d1a791033b5092f10e4a
+a:3:{i:0;i:1;i:1;s:1:"a";i:2;d:1.5;}
+a:3:{i:0;i:2;i:1;s:0:"";i:2;d:2;}
+a:3:{i:0;i:3;i:1;s:14:"long name here";i:2;d:0;}
+0a48de38196fa9a2bbb61a8e9fafe4b5
+a:6:{i:5;i:1;i:0;i:1;i:-1;s:1:"a";i:1;s:1:"a";s:0:"";d:1.5;i:2;d:1.5;}
+a:6:{i:5;i:2;i:0;i:2;i:-1;s:0:"";i:1;s:0:"";s:0:"";d:2;i:2;d:2;}
+a:6:{i:5;i:3;i:0;i:3;i:-1;s:14:"long name here";i:1;s:14:"long name here";s:0:"";d:0;i:2;d:0;}
+1120f2d838c718c8bb99910a8870842c
+O:8:"stdClass":3:{s:1:"5";i:1;s:2:"-1";s:1:"a";s:0:"";d:1.5;}
+O:8:"stdClass":3:{s:1:"5";i:2;s:2:"-1";s:0:"";s:0:"";d:2;}
+O:8:"stdClass":3:{s:1:"5";i:3;s:2:"-1";s:14:"long name here";s:0:"";d:0;}
+330af17cac44a577f7085d5b0b392eea
+a:3:{s:1:"5";i:1;s:2:"-1";s:1:"a";s:0:"";d:1.5;}
+a:3:{s:1:"5";i:2;s:2:"-1";s:0:"";s:0:"";d:2;}
+a:3:{s:1:"5";i:3;s:2:"-1";s:14:"long name here";s:0:"";d:0;}
+de646315a72884d57367c5c1362d4446
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;s:0:"";s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+e18c814b8a1d96092d6bec0f7860f23e
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;s:0:"";s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+45e48003b941ba54c22533e3aa10bade
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+[{"ID":1,"NAME":"a","V":1.5,"name":"!"},{"ID":2,"NAME":"","V":2,"name":"!"},{"ID":3,"NAME":"long name here","V":0,"name":"!"}]
+{"ID":1,"NAME":"a"}
+Deprecated: Creation of dynamic property ArrayObject::$ID is deprecated in %DIR%/sqlite.php on line 6
+
+Deprecated: Creation of dynamic property ArrayObject::$NAME is deprecated in %DIR%/sqlite.php on line 6
+{}
+0{"ID":1,"0":1,"NAME":"a","1":"a"}
+1{"ID":2,"0":2,"NAME":"","1":""}
+2{"ID":3,"0":3,"NAME":"long name here","1":"long name here"}
+{"a":1.5,"":2,"long name here":0}[1.5,2,0]
+a:5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";s:1:"2";s:4:"name";s:0:"";s:1:"v";s:1:"2";s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";N;s:1:"n";s:1:"7";}
+94a0c47a8ef005a8529b8beb9c47a007
+a:5:{i:0;s:1:"1";i:1;s:1:"a";i:2;s:3:"1.5";i:3;s:2:"@ÿ";i:4;N;}
+a:5:{i:0;s:1:"2";i:1;s:0:"";i:2;s:1:"2";i:3;s:0:"";i:4;s:1:"x";}
+a:5:{i:0;s:1:"3";i:1;s:14:"long name here";i:2;s:1:"0";i:3;N;i:4;s:1:"7";}
+6e4e140ab76ff80d5fe7c26d7009f60d
+a:10:{s:2:"id";s:1:"1";i:0;s:1:"1";s:4:"name";s:1:"a";i:1;s:1:"a";s:1:"v";s:3:"1.5";i:2;s:3:"1.5";s:1:"b";s:2:"@ÿ";i:3;s:2:"@ÿ";s:1:"n";N;i:4;N;}
+a:10:{s:2:"id";s:1:"2";i:0;s:1:"2";s:4:"name";s:0:"";i:1;s:0:"";s:1:"v";s:1:"2";i:2;s:1:"2";s:1:"b";s:0:"";i:3;s:0:"";s:1:"n";s:1:"x";i:4;s:1:"x";}
+a:10:{s:2:"id";s:1:"3";i:0;s:1:"3";s:4:"name";s:14:"long name here";i:1;s:14:"long name here";s:1:"v";s:1:"0";i:2;s:1:"0";s:1:"b";N;i:3;N;s:1:"n";s:1:"7";i:4;s:1:"7";}
+16392c686844ea800caa7111ac960dc2
+O:8:"stdClass":5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+O:8:"stdClass":5:{s:2:"id";s:1:"2";s:4:"name";s:0:"";s:1:"v";s:1:"2";s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+O:8:"stdClass":5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";N;s:1:"n";s:1:"7";}
+cf1fada97fd12720c1956c4f8f88575e
+a:5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";s:1:"2";s:4:"name";s:0:"";s:1:"v";s:1:"2";s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";N;s:1:"n";s:1:"7";}
+94a0c47a8ef005a8529b8beb9c47a007
+a:5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";s:1:"2";s:4:"name";s:0:"";s:1:"v";s:1:"2";s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";N;s:1:"n";s:1:"7";}
+d070a2fdae89434aaf98ee379648abfb
+a:5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";s:1:"2";s:4:"name";s:0:"";s:1:"v";s:1:"2";s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";N;s:1:"n";s:1:"7";}
+a4db0cc6ef7d6576b7095dce291902e0
+a:3:{s:2:"id";s:1:"a";i:0;s:3:"1.5";s:2:"1x";N;}
+a:3:{s:2:"id";s:0:"";i:0;s:1:"2";s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;s:1:"0";s:2:"1x";s:1:"7";}
+ee059a7e975f2510444fee166fd6faee
+a:5:{i:0;s:1:"1";i:1;s:1:"1";i:2;s:1:"a";i:3;s:3:"1.5";i:4;N;}
+a:5:{i:0;s:1:"2";i:1;s:1:"2";i:2;s:0:"";i:3;s:1:"2";i:4;s:1:"x";}
+a:5:{i:0;s:1:"3";i:1;s:1:"3";i:2;s:14:"long name here";i:3;s:1:"0";i:4;s:1:"7";}
+7d67c106afe54e27a6a15eb049509514
+a:7:{s:2:"id";s:1:"a";i:0;s:3:"1.5";i:1;s:1:"1";i:2;s:1:"a";i:3;s:3:"1.5";s:2:"1x";N;i:4;N;}
+a:7:{s:2:"id";s:0:"";i:0;s:1:"2";i:1;s:1:"2";i:2;s:0:"";i:3;s:1:"2";s:2:"1x";s:1:"x";i:4;s:1:"x";}
+a:7:{s:2:"id";s:14:"long name here";i:0;s:1:"0";i:1;s:1:"3";i:2;s:14:"long name here";i:3;s:1:"0";s:2:"1x";s:1:"7";i:4;s:1:"7";}
+b911fb0efde1ce37d197c2c8920eba06
+O:8:"stdClass":3:{s:2:"id";s:1:"a";s:1:"0";s:3:"1.5";s:2:"1x";N;}
+O:8:"stdClass":3:{s:2:"id";s:0:"";s:1:"0";s:1:"2";s:2:"1x";s:1:"x";}
+O:8:"stdClass":3:{s:2:"id";s:14:"long name here";s:1:"0";s:1:"0";s:2:"1x";s:1:"7";}
+ffbb593045f99a9ae7b2e5ef688405c8
+a:3:{s:2:"id";a:3:{i:0;s:1:"1";i:1;s:1:"1";i:2;s:1:"a";}s:1:"0";s:3:"1.5";s:2:"1x";N;}
+a:3:{s:2:"id";a:3:{i:0;s:1:"2";i:1;s:1:"2";i:2;s:0:"";}s:1:"0";s:1:"2";s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";a:3:{i:0;s:1:"3";i:1;s:1:"3";i:2;s:14:"long name here";}s:1:"0";s:1:"0";s:2:"1x";s:1:"7";}
+1e567178930a799f7efe02df244f2380
+a:3:{s:2:"id";s:1:"a";i:0;s:3:"1.5";s:2:"1x";N;}
+a:3:{s:2:"id";s:0:"";i:0;s:1:"2";s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;s:1:"0";s:2:"1x";s:1:"7";}
+f437055784ed16d3bfd629b2cd6612cf
+a:3:{s:2:"id";s:1:"a";i:0;s:3:"1.5";s:2:"1x";N;}
+a:3:{s:2:"id";s:0:"";i:0;s:1:"2";s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;s:1:"0";s:2:"1x";s:1:"7";}
+07736fbcac3a4c806c68b0971cea4b7e
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;s:0:"";s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+ee286136ec79516456712e968179e9dd
+a:3:{i:0;s:1:"1";i:1;s:1:"a";i:2;s:3:"1.5";}
+a:3:{i:0;s:1:"2";i:1;s:0:"";i:2;s:1:"2";}
+a:3:{i:0;s:1:"3";i:1;s:14:"long name here";i:2;s:1:"0";}
+1f98d5df0aa1be5cff20b82b4519c3e6
+a:6:{i:5;s:1:"1";i:0;s:1:"1";i:-1;s:1:"a";i:1;s:1:"a";s:0:"";s:3:"1.5";i:2;s:3:"1.5";}
+a:6:{i:5;s:1:"2";i:0;s:1:"2";i:-1;s:0:"";i:1;s:0:"";s:0:"";s:1:"2";i:2;s:1:"2";}
+a:6:{i:5;s:1:"3";i:0;s:1:"3";i:-1;s:14:"long name here";i:1;s:14:"long name here";s:0:"";s:1:"0";i:2;s:1:"0";}
+3cc7a229a745b0d1fa2bb81b3dd4b86e
+O:8:"stdClass":3:{s:1:"5";s:1:"1";s:2:"-1";s:1:"a";s:0:"";s:3:"1.5";}
+O:8:"stdClass":3:{s:1:"5";s:1:"2";s:2:"-1";s:0:"";s:0:"";s:1:"2";}
+O:8:"stdClass":3:{s:1:"5";s:1:"3";s:2:"-1";s:14:"long name here";s:0:"";s:1:"0";}
+86fbff407439dad6e8b0defa2a2d660b
+a:3:{s:1:"5";s:1:"1";s:2:"-1";s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{s:1:"5";s:1:"2";s:2:"-1";s:0:"";s:0:"";s:1:"2";}
+a:3:{s:1:"5";s:1:"3";s:2:"-1";s:14:"long name here";s:0:"";s:1:"0";}
+31d190c341dd58d22a868f7258033188
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;s:0:"";s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+2c5b2fa2124f2e030f06f945c466bfd3
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;s:0:"";s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+01c3564148cb74cfaa6b9df299e9046c
+[{"id":"1","name":"a!","v":"1.5"},{"id":"2","name":"!","v":"2"},{"id":"3","name":"long name here!","v":"0"}]
+{"id":"1","name":"a"}
+Deprecated: Creation of dynamic property ArrayObject::$id is deprecated in %DIR%/sqlite.php on line 6
+
+Deprecated: Creation of dynamic property ArrayObject::$name is deprecated in %DIR%/sqlite.php on line 6
+{}
+0{"id":"1","0":"1","name":"a","1":"a"}
+1{"id":"2","0":"2","name":"","1":""}
+2{"id":"3","0":"3","name":"long name here","1":"long name here"}
+{"a":"1.5","":"2","long name here":"0"}["1.5","2","0"]
+a:5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";s:1:"2";s:4:"name";N;s:1:"v";s:1:"2";s:1:"b";N;s:1:"n";s:1:"x";}
+a:5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";N;s:1:"n";s:1:"7";}
+700423743cbdb50b5303b119aad0baa7
+a:5:{i:0;s:1:"1";i:1;s:1:"a";i:2;s:3:"1.5";i:3;s:2:"@ÿ";i:4;N;}
+a:5:{i:0;s:1:"2";i:1;N;i:2;s:1:"2";i:3;N;i:4;s:1:"x";}
+a:5:{i:0;s:1:"3";i:1;s:14:"long name here";i:2;s:1:"0";i:3;N;i:4;s:1:"7";}
+8a9750dc078e74e2f2f49abdfb60f8d3
+a:10:{s:2:"id";s:1:"1";i:0;s:1:"1";s:4:"name";s:1:"a";i:1;s:1:"a";s:1:"v";s:3:"1.5";i:2;s:3:"1.5";s:1:"b";s:2:"@ÿ";i:3;s:2:"@ÿ";s:1:"n";N;i:4;N;}
+a:10:{s:2:"id";s:1:"2";i:0;s:1:"2";s:4:"name";N;i:1;N;s:1:"v";s:1:"2";i:2;s:1:"2";s:1:"b";N;i:3;N;s:1:"n";s:1:"x";i:4;s:1:"x";}
+a:10:{s:2:"id";s:1:"3";i:0;s:1:"3";s:4:"name";s:14:"long name here";i:1;s:14:"long name here";s:1:"v";s:1:"0";i:2;s:1:"0";s:1:"b";N;i:3;N;s:1:"n";s:1:"7";i:4;s:1:"7";}
+0e6bf0fa46685da0def43c17994f8f64
+O:8:"stdClass":5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+O:8:"stdClass":5:{s:2:"id";s:1:"2";s:4:"name";N;s:1:"v";s:1:"2";s:1:"b";N;s:1:"n";s:1:"x";}
+O:8:"stdClass":5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";N;s:1:"n";s:1:"7";}
+d86efd115e914e2901dff22a02b740f5
+a:5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";s:1:"2";s:4:"name";N;s:1:"v";s:1:"2";s:1:"b";N;s:1:"n";s:1:"x";}
+a:5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";N;s:1:"n";s:1:"7";}
+700423743cbdb50b5303b119aad0baa7
+a:5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";s:1:"2";s:4:"name";N;s:1:"v";s:1:"2";s:1:"b";N;s:1:"n";s:1:"x";}
+a:5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";N;s:1:"n";s:1:"7";}
+89bfb09a7169c2c16a5877b40c926614
+a:5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";s:1:"2";s:4:"name";N;s:1:"v";s:1:"2";s:1:"b";N;s:1:"n";s:1:"x";}
+a:5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";N;s:1:"n";s:1:"7";}
+62d3be6fd7eb9ed56f788d6a675d6034
+a:3:{s:2:"id";s:1:"a";i:0;s:3:"1.5";s:2:"1x";N;}
+a:3:{s:2:"id";N;i:0;s:1:"2";s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;s:1:"0";s:2:"1x";s:1:"7";}
+a46f9137aa1c8f58d01210a5d9d6c597
+a:5:{i:0;s:1:"1";i:1;s:1:"1";i:2;s:1:"a";i:3;s:3:"1.5";i:4;N;}
+a:5:{i:0;s:1:"2";i:1;s:1:"2";i:2;N;i:3;s:1:"2";i:4;s:1:"x";}
+a:5:{i:0;s:1:"3";i:1;s:1:"3";i:2;s:14:"long name here";i:3;s:1:"0";i:4;s:1:"7";}
+7b46638b7249c367740e55dd90ef6e87
+a:7:{s:2:"id";s:1:"a";i:0;s:3:"1.5";i:1;s:1:"1";i:2;s:1:"a";i:3;s:3:"1.5";s:2:"1x";N;i:4;N;}
+a:7:{s:2:"id";N;i:0;s:1:"2";i:1;s:1:"2";i:2;N;i:3;s:1:"2";s:2:"1x";s:1:"x";i:4;s:1:"x";}
+a:7:{s:2:"id";s:14:"long name here";i:0;s:1:"0";i:1;s:1:"3";i:2;s:14:"long name here";i:3;s:1:"0";s:2:"1x";s:1:"7";i:4;s:1:"7";}
+ad6c0679107b9f7585da9f60aacee851
+O:8:"stdClass":3:{s:2:"id";s:1:"a";s:1:"0";s:3:"1.5";s:2:"1x";N;}
+O:8:"stdClass":3:{s:2:"id";N;s:1:"0";s:1:"2";s:2:"1x";s:1:"x";}
+O:8:"stdClass":3:{s:2:"id";s:14:"long name here";s:1:"0";s:1:"0";s:2:"1x";s:1:"7";}
+3ed4b0202571ce58d76dc922dc4451bd
+a:3:{s:2:"id";a:3:{i:0;s:1:"1";i:1;s:1:"1";i:2;s:1:"a";}s:1:"0";s:3:"1.5";s:2:"1x";N;}
+a:3:{s:2:"id";a:3:{i:0;s:1:"2";i:1;s:1:"2";i:2;N;}s:1:"0";s:1:"2";s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";a:3:{i:0;s:1:"3";i:1;s:1:"3";i:2;s:14:"long name here";}s:1:"0";s:1:"0";s:2:"1x";s:1:"7";}
+5f443c9e8b28addb49c87f1aca84978f
+a:3:{s:2:"id";s:1:"a";i:0;s:3:"1.5";s:2:"1x";N;}
+a:3:{s:2:"id";N;i:0;s:1:"2";s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;s:1:"0";s:2:"1x";s:1:"7";}
+43da3c4280198d8c9aafeea71ef62e00
+a:3:{s:2:"id";s:1:"a";i:0;s:3:"1.5";s:2:"1x";N;}
+a:3:{s:2:"id";N;i:0;s:1:"2";s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;s:1:"0";s:2:"1x";s:1:"7";}
+246bc42f444543a9cdcea229def1538f
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;N;s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+a5dbf49c9c4352bcd5da3fc4c34ee296
+a:3:{i:0;s:1:"1";i:1;s:1:"a";i:2;s:3:"1.5";}
+a:3:{i:0;s:1:"2";i:1;N;i:2;s:1:"2";}
+a:3:{i:0;s:1:"3";i:1;s:14:"long name here";i:2;s:1:"0";}
+131c9dff52d5c2a01b1cde8ab644cf75
+a:6:{i:5;s:1:"1";i:0;s:1:"1";i:-1;s:1:"a";i:1;s:1:"a";s:0:"";s:3:"1.5";i:2;s:3:"1.5";}
+a:6:{i:5;s:1:"2";i:0;s:1:"2";i:-1;N;i:1;N;s:0:"";s:1:"2";i:2;s:1:"2";}
+a:6:{i:5;s:1:"3";i:0;s:1:"3";i:-1;s:14:"long name here";i:1;s:14:"long name here";s:0:"";s:1:"0";i:2;s:1:"0";}
+b4fcd98c7f5ef3fbdc1a00c5c9f6acc8
+O:8:"stdClass":3:{s:1:"5";s:1:"1";s:2:"-1";s:1:"a";s:0:"";s:3:"1.5";}
+O:8:"stdClass":3:{s:1:"5";s:1:"2";s:2:"-1";N;s:0:"";s:1:"2";}
+O:8:"stdClass":3:{s:1:"5";s:1:"3";s:2:"-1";s:14:"long name here";s:0:"";s:1:"0";}
+b5d2d60353442ceb70f5ff010817be98
+a:3:{s:1:"5";s:1:"1";s:2:"-1";s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{s:1:"5";s:1:"2";s:2:"-1";N;s:0:"";s:1:"2";}
+a:3:{s:1:"5";s:1:"3";s:2:"-1";s:14:"long name here";s:0:"";s:1:"0";}
+b66c9080b946c5e1f43a70b0b3182169
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;N;s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+1e68381c84c9a5f676f71288e605821a
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;N;s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+41094491930507c8985cdefefc42744b
+[{"id":"1","name":"a!","v":"1.5"},{"id":"2","name":"!","v":"2"},{"id":"3","name":"long name here!","v":"0"}]
+{"id":"1","name":"a"}
+Deprecated: Creation of dynamic property ArrayObject::$id is deprecated in %DIR%/sqlite.php on line 6
+
+Deprecated: Creation of dynamic property ArrayObject::$name is deprecated in %DIR%/sqlite.php on line 6
+{}
+0{"id":"1","0":"1","name":"a","1":"a"}
+1{"id":"2","0":"2","name":null,"1":null}
+2{"id":"3","0":"3","name":"long name here","1":"long name here"}
+{"a":"1.5","":"2","long name here":"0"}["1.5","2","0"]
+a:5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";s:0:"";}
+a:5:{s:2:"id";s:1:"2";s:4:"name";s:0:"";s:1:"v";s:1:"2";s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";s:0:"";s:1:"n";s:1:"7";}
+8433d858c9c90d7c38c42bd8329b2b00
+a:5:{i:0;s:1:"1";i:1;s:1:"a";i:2;s:3:"1.5";i:3;s:2:"@ÿ";i:4;s:0:"";}
+a:5:{i:0;s:1:"2";i:1;s:0:"";i:2;s:1:"2";i:3;s:0:"";i:4;s:1:"x";}
+a:5:{i:0;s:1:"3";i:1;s:14:"long name here";i:2;s:1:"0";i:3;s:0:"";i:4;s:1:"7";}
+63402ff220f2014191a2c4d72863c3a1
+a:10:{s:2:"id";s:1:"1";i:0;s:1:"1";s:4:"name";s:1:"a";i:1;s:1:"a";s:1:"v";s:3:"1.5";i:2;s:3:"1.5";s:1:"b";s:2:"@ÿ";i:3;s:2:"@ÿ";s:1:"n";s:0:"";i:4;s:0:"";}
+a:10:{s:2:"id";s:1:"2";i:0;s:1:"2";s:4:"name";s:0:"";i:1;s:0:"";s:1:"v";s:1:"2";i:2;s:1:"2";s:1:"b";s:0:"";i:3;s:0:"";s:1:"n";s:1:"x";i:4;s:1:"x";}
+a:10:{s:2:"id";s:1:"3";i:0;s:1:"3";s:4:"name";s:14:"long name here";i:1;s:14:"long name here";s:1:"v";s:1:"0";i:2;s:1:"0";s:1:"b";s:0:"";i:3;s:0:"";s:1:"n";s:1:"7";i:4;s:1:"7";}
+2dbda1acc5ce3b0a7a16818b5e26d256
+O:8:"stdClass":5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";s:0:"";}
+O:8:"stdClass":5:{s:2:"id";s:1:"2";s:4:"name";s:0:"";s:1:"v";s:1:"2";s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+O:8:"stdClass":5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";s:0:"";s:1:"n";s:1:"7";}
+7c335e3220d7004ad748a39b275e328e
+a:5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";s:0:"";}
+a:5:{s:2:"id";s:1:"2";s:4:"name";s:0:"";s:1:"v";s:1:"2";s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";s:0:"";s:1:"n";s:1:"7";}
+8433d858c9c90d7c38c42bd8329b2b00
+a:5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";s:0:"";}
+a:5:{s:2:"id";s:1:"2";s:4:"name";s:0:"";s:1:"v";s:1:"2";s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";s:0:"";s:1:"n";s:1:"7";}
+c46815d4b63621211856a4d6d4777d3b
+a:5:{s:2:"id";s:1:"1";s:4:"name";s:1:"a";s:1:"v";s:3:"1.5";s:1:"b";s:2:"@ÿ";s:1:"n";s:0:"";}
+a:5:{s:2:"id";s:1:"2";s:4:"name";s:0:"";s:1:"v";s:1:"2";s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";s:1:"3";s:4:"name";s:14:"long name here";s:1:"v";s:1:"0";s:1:"b";s:0:"";s:1:"n";s:1:"7";}
+30efd34e5dbfe77c1bf77c0f833d8668
+a:3:{s:2:"id";s:1:"a";i:0;s:3:"1.5";s:2:"1x";s:0:"";}
+a:3:{s:2:"id";s:0:"";i:0;s:1:"2";s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;s:1:"0";s:2:"1x";s:1:"7";}
+c86c29593a94f7e74c3c524fcc954201
+a:5:{i:0;s:1:"1";i:1;s:1:"1";i:2;s:1:"a";i:3;s:3:"1.5";i:4;s:0:"";}
+a:5:{i:0;s:1:"2";i:1;s:1:"2";i:2;s:0:"";i:3;s:1:"2";i:4;s:1:"x";}
+a:5:{i:0;s:1:"3";i:1;s:1:"3";i:2;s:14:"long name here";i:3;s:1:"0";i:4;s:1:"7";}
+fa234c873e78ed5f5d1f7c62adb526a3
+a:7:{s:2:"id";s:1:"a";i:0;s:3:"1.5";i:1;s:1:"1";i:2;s:1:"a";i:3;s:3:"1.5";s:2:"1x";s:0:"";i:4;s:0:"";}
+a:7:{s:2:"id";s:0:"";i:0;s:1:"2";i:1;s:1:"2";i:2;s:0:"";i:3;s:1:"2";s:2:"1x";s:1:"x";i:4;s:1:"x";}
+a:7:{s:2:"id";s:14:"long name here";i:0;s:1:"0";i:1;s:1:"3";i:2;s:14:"long name here";i:3;s:1:"0";s:2:"1x";s:1:"7";i:4;s:1:"7";}
+7c06a2bc117711462d8d7c3d4ff26938
+O:8:"stdClass":3:{s:2:"id";s:1:"a";s:1:"0";s:3:"1.5";s:2:"1x";s:0:"";}
+O:8:"stdClass":3:{s:2:"id";s:0:"";s:1:"0";s:1:"2";s:2:"1x";s:1:"x";}
+O:8:"stdClass":3:{s:2:"id";s:14:"long name here";s:1:"0";s:1:"0";s:2:"1x";s:1:"7";}
+8b49ce78b565bb3245dd6c5c827f6f20
+a:3:{s:2:"id";a:3:{i:0;s:1:"1";i:1;s:1:"1";i:2;s:1:"a";}s:1:"0";s:3:"1.5";s:2:"1x";s:0:"";}
+a:3:{s:2:"id";a:3:{i:0;s:1:"2";i:1;s:1:"2";i:2;s:0:"";}s:1:"0";s:1:"2";s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";a:3:{i:0;s:1:"3";i:1;s:1:"3";i:2;s:14:"long name here";}s:1:"0";s:1:"0";s:2:"1x";s:1:"7";}
+11aa5901cdc059f6d7fd79fd9daddf87
+a:3:{s:2:"id";s:1:"a";i:0;s:3:"1.5";s:2:"1x";s:0:"";}
+a:3:{s:2:"id";s:0:"";i:0;s:1:"2";s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;s:1:"0";s:2:"1x";s:1:"7";}
+926d968cb4b59ba87dc825372f10a125
+a:3:{s:2:"id";s:1:"a";i:0;s:3:"1.5";s:2:"1x";s:0:"";}
+a:3:{s:2:"id";s:0:"";i:0;s:1:"2";s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;s:1:"0";s:2:"1x";s:1:"7";}
+5758973bc04d4c944c4334b258ffd9bf
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;s:0:"";s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+ee286136ec79516456712e968179e9dd
+a:3:{i:0;s:1:"1";i:1;s:1:"a";i:2;s:3:"1.5";}
+a:3:{i:0;s:1:"2";i:1;s:0:"";i:2;s:1:"2";}
+a:3:{i:0;s:1:"3";i:1;s:14:"long name here";i:2;s:1:"0";}
+1f98d5df0aa1be5cff20b82b4519c3e6
+a:6:{i:5;s:1:"1";i:0;s:1:"1";i:-1;s:1:"a";i:1;s:1:"a";s:0:"";s:3:"1.5";i:2;s:3:"1.5";}
+a:6:{i:5;s:1:"2";i:0;s:1:"2";i:-1;s:0:"";i:1;s:0:"";s:0:"";s:1:"2";i:2;s:1:"2";}
+a:6:{i:5;s:1:"3";i:0;s:1:"3";i:-1;s:14:"long name here";i:1;s:14:"long name here";s:0:"";s:1:"0";i:2;s:1:"0";}
+3cc7a229a745b0d1fa2bb81b3dd4b86e
+O:8:"stdClass":3:{s:1:"5";s:1:"1";s:2:"-1";s:1:"a";s:0:"";s:3:"1.5";}
+O:8:"stdClass":3:{s:1:"5";s:1:"2";s:2:"-1";s:0:"";s:0:"";s:1:"2";}
+O:8:"stdClass":3:{s:1:"5";s:1:"3";s:2:"-1";s:14:"long name here";s:0:"";s:1:"0";}
+86fbff407439dad6e8b0defa2a2d660b
+a:3:{s:1:"5";s:1:"1";s:2:"-1";s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{s:1:"5";s:1:"2";s:2:"-1";s:0:"";s:0:"";s:1:"2";}
+a:3:{s:1:"5";s:1:"3";s:2:"-1";s:14:"long name here";s:0:"";s:1:"0";}
+31d190c341dd58d22a868f7258033188
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;s:0:"";s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+2c5b2fa2124f2e030f06f945c466bfd3
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;s:0:"";s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+01c3564148cb74cfaa6b9df299e9046c
+[{"id":"1","name":"a!","v":"1.5"},{"id":"2","name":"!","v":"2"},{"id":"3","name":"long name here!","v":"0"}]
+{"id":"1","name":"a"}
+Deprecated: Creation of dynamic property ArrayObject::$id is deprecated in %DIR%/sqlite.php on line 6
+
+Deprecated: Creation of dynamic property ArrayObject::$name is deprecated in %DIR%/sqlite.php on line 6
+{}
+0{"id":"1","0":"1","name":"a","1":"a"}
+1{"id":"2","0":"2","name":"","1":""}
+2{"id":"3","0":"3","name":"long name here","1":"long name here"}
+{"a":"1.5","":"2","long name here":"0"}["1.5","2","0"]
+a:5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";s:1:"2";s:4:"NAME";s:0:"";s:1:"V";s:1:"2";s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";N;s:1:"N";s:1:"7";}
+8fbc41e657f1db33719200aabe6a2c44
+a:5:{i:0;s:1:"1";i:1;s:1:"a";i:2;s:3:"1.5";i:3;s:2:"@ÿ";i:4;N;}
+a:5:{i:0;s:1:"2";i:1;s:0:"";i:2;s:1:"2";i:3;s:0:"";i:4;s:1:"x";}
+a:5:{i:0;s:1:"3";i:1;s:14:"long name here";i:2;s:1:"0";i:3;N;i:4;s:1:"7";}
+6e4e140ab76ff80d5fe7c26d7009f60d
+a:10:{s:2:"ID";s:1:"1";i:0;s:1:"1";s:4:"NAME";s:1:"a";i:1;s:1:"a";s:1:"V";s:3:"1.5";i:2;s:3:"1.5";s:1:"B";s:2:"@ÿ";i:3;s:2:"@ÿ";s:1:"N";N;i:4;N;}
+a:10:{s:2:"ID";s:1:"2";i:0;s:1:"2";s:4:"NAME";s:0:"";i:1;s:0:"";s:1:"V";s:1:"2";i:2;s:1:"2";s:1:"B";s:0:"";i:3;s:0:"";s:1:"N";s:1:"x";i:4;s:1:"x";}
+a:10:{s:2:"ID";s:1:"3";i:0;s:1:"3";s:4:"NAME";s:14:"long name here";i:1;s:14:"long name here";s:1:"V";s:1:"0";i:2;s:1:"0";s:1:"B";N;i:3;N;s:1:"N";s:1:"7";i:4;s:1:"7";}
+44aa84f4e62ebcba48b1ef9b32cb8bc0
+O:8:"stdClass":5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+O:8:"stdClass":5:{s:2:"ID";s:1:"2";s:4:"NAME";s:0:"";s:1:"V";s:1:"2";s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+O:8:"stdClass":5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";N;s:1:"N";s:1:"7";}
+d58ade6d0f77180040a79f40bffb8c20
+a:5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";s:1:"2";s:4:"NAME";s:0:"";s:1:"V";s:1:"2";s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";N;s:1:"N";s:1:"7";}
+8fbc41e657f1db33719200aabe6a2c44
+a:5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";s:1:"2";s:4:"NAME";s:0:"";s:1:"V";s:1:"2";s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";N;s:1:"N";s:1:"7";}
+faa1756f65364158adce7fd28974d038
+a:5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";s:1:"2";s:4:"NAME";s:0:"";s:1:"V";s:1:"2";s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";N;s:1:"N";s:1:"7";}
+e91624f5eddb92a6c2055ea8dfc3f94e
+a:3:{s:2:"ID";s:1:"a";i:0;s:3:"1.5";s:2:"1X";N;}
+a:3:{s:2:"ID";s:0:"";i:0;s:1:"2";s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;s:1:"0";s:2:"1X";s:1:"7";}
+528f813a71eac70d45bf404657a6d348
+a:5:{i:0;s:1:"1";i:1;s:1:"1";i:2;s:1:"a";i:3;s:3:"1.5";i:4;N;}
+a:5:{i:0;s:1:"2";i:1;s:1:"2";i:2;s:0:"";i:3;s:1:"2";i:4;s:1:"x";}
+a:5:{i:0;s:1:"3";i:1;s:1:"3";i:2;s:14:"long name here";i:3;s:1:"0";i:4;s:1:"7";}
+7d67c106afe54e27a6a15eb049509514
+a:7:{s:2:"ID";s:1:"a";i:0;s:3:"1.5";i:1;s:1:"1";i:2;s:1:"a";i:3;s:3:"1.5";s:2:"1X";N;i:4;N;}
+a:7:{s:2:"ID";s:0:"";i:0;s:1:"2";i:1;s:1:"2";i:2;s:0:"";i:3;s:1:"2";s:2:"1X";s:1:"x";i:4;s:1:"x";}
+a:7:{s:2:"ID";s:14:"long name here";i:0;s:1:"0";i:1;s:1:"3";i:2;s:14:"long name here";i:3;s:1:"0";s:2:"1X";s:1:"7";i:4;s:1:"7";}
+9757334d4341ce8b4edd910224252648
+O:8:"stdClass":3:{s:2:"ID";s:1:"a";s:1:"0";s:3:"1.5";s:2:"1X";N;}
+O:8:"stdClass":3:{s:2:"ID";s:0:"";s:1:"0";s:1:"2";s:2:"1X";s:1:"x";}
+O:8:"stdClass":3:{s:2:"ID";s:14:"long name here";s:1:"0";s:1:"0";s:2:"1X";s:1:"7";}
+3ea137e2db0b6905867436cb6c27ef58
+a:3:{s:2:"ID";a:3:{i:0;s:1:"1";i:1;s:1:"1";i:2;s:1:"a";}s:1:"0";s:3:"1.5";s:2:"1X";N;}
+a:3:{s:2:"ID";a:3:{i:0;s:1:"2";i:1;s:1:"2";i:2;s:0:"";}s:1:"0";s:1:"2";s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";a:3:{i:0;s:1:"3";i:1;s:1:"3";i:2;s:14:"long name here";}s:1:"0";s:1:"0";s:2:"1X";s:1:"7";}
+3c1a16a43ce3e674d5cf90c40bb775d0
+a:3:{s:2:"ID";s:1:"a";i:0;s:3:"1.5";s:2:"1X";N;}
+a:3:{s:2:"ID";s:0:"";i:0;s:1:"2";s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;s:1:"0";s:2:"1X";s:1:"7";}
+3ee165b4a45e29cc643e9d3e4d63ff6f
+a:3:{s:2:"ID";s:1:"a";i:0;s:3:"1.5";s:2:"1X";N;}
+a:3:{s:2:"ID";s:0:"";i:0;s:1:"2";s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;s:1:"0";s:2:"1X";s:1:"7";}
+c460bede4207a7f0d61d6ab6b1026f33
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;s:0:"";s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+ee286136ec79516456712e968179e9dd
+a:3:{i:0;s:1:"1";i:1;s:1:"a";i:2;s:3:"1.5";}
+a:3:{i:0;s:1:"2";i:1;s:0:"";i:2;s:1:"2";}
+a:3:{i:0;s:1:"3";i:1;s:14:"long name here";i:2;s:1:"0";}
+1f98d5df0aa1be5cff20b82b4519c3e6
+a:6:{i:5;s:1:"1";i:0;s:1:"1";i:-1;s:1:"a";i:1;s:1:"a";s:0:"";s:3:"1.5";i:2;s:3:"1.5";}
+a:6:{i:5;s:1:"2";i:0;s:1:"2";i:-1;s:0:"";i:1;s:0:"";s:0:"";s:1:"2";i:2;s:1:"2";}
+a:6:{i:5;s:1:"3";i:0;s:1:"3";i:-1;s:14:"long name here";i:1;s:14:"long name here";s:0:"";s:1:"0";i:2;s:1:"0";}
+3cc7a229a745b0d1fa2bb81b3dd4b86e
+O:8:"stdClass":3:{s:1:"5";s:1:"1";s:2:"-1";s:1:"a";s:0:"";s:3:"1.5";}
+O:8:"stdClass":3:{s:1:"5";s:1:"2";s:2:"-1";s:0:"";s:0:"";s:1:"2";}
+O:8:"stdClass":3:{s:1:"5";s:1:"3";s:2:"-1";s:14:"long name here";s:0:"";s:1:"0";}
+86fbff407439dad6e8b0defa2a2d660b
+a:3:{s:1:"5";s:1:"1";s:2:"-1";s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{s:1:"5";s:1:"2";s:2:"-1";s:0:"";s:0:"";s:1:"2";}
+a:3:{s:1:"5";s:1:"3";s:2:"-1";s:14:"long name here";s:0:"";s:1:"0";}
+31d190c341dd58d22a868f7258033188
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;s:0:"";s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+2c5b2fa2124f2e030f06f945c466bfd3
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;s:0:"";s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+01c3564148cb74cfaa6b9df299e9046c
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+[{"ID":"1","NAME":"a","V":"1.5","name":"!"},{"ID":"2","NAME":"","V":"2","name":"!"},{"ID":"3","NAME":"long name here","V":"0","name":"!"}]
+{"ID":"1","NAME":"a"}
+Deprecated: Creation of dynamic property ArrayObject::$ID is deprecated in %DIR%/sqlite.php on line 6
+
+Deprecated: Creation of dynamic property ArrayObject::$NAME is deprecated in %DIR%/sqlite.php on line 6
+{}
+0{"ID":"1","0":"1","NAME":"a","1":"a"}
+1{"ID":"2","0":"2","NAME":"","1":""}
+2{"ID":"3","0":"3","NAME":"long name here","1":"long name here"}
+{"a":"1.5","":"2","long name here":"0"}["1.5","2","0"]
+a:5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";s:1:"2";s:4:"NAME";N;s:1:"V";s:1:"2";s:1:"B";N;s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";N;s:1:"N";s:1:"7";}
+4ec410914e89454f7fe5f61d6d75e6b3
+a:5:{i:0;s:1:"1";i:1;s:1:"a";i:2;s:3:"1.5";i:3;s:2:"@ÿ";i:4;N;}
+a:5:{i:0;s:1:"2";i:1;N;i:2;s:1:"2";i:3;N;i:4;s:1:"x";}
+a:5:{i:0;s:1:"3";i:1;s:14:"long name here";i:2;s:1:"0";i:3;N;i:4;s:1:"7";}
+8a9750dc078e74e2f2f49abdfb60f8d3
+a:10:{s:2:"ID";s:1:"1";i:0;s:1:"1";s:4:"NAME";s:1:"a";i:1;s:1:"a";s:1:"V";s:3:"1.5";i:2;s:3:"1.5";s:1:"B";s:2:"@ÿ";i:3;s:2:"@ÿ";s:1:"N";N;i:4;N;}
+a:10:{s:2:"ID";s:1:"2";i:0;s:1:"2";s:4:"NAME";N;i:1;N;s:1:"V";s:1:"2";i:2;s:1:"2";s:1:"B";N;i:3;N;s:1:"N";s:1:"x";i:4;s:1:"x";}
+a:10:{s:2:"ID";s:1:"3";i:0;s:1:"3";s:4:"NAME";s:14:"long name here";i:1;s:14:"long name here";s:1:"V";s:1:"0";i:2;s:1:"0";s:1:"B";N;i:3;N;s:1:"N";s:1:"7";i:4;s:1:"7";}
+27e66b3d9ce8daf0401166a7b7c97a7f
+O:8:"stdClass":5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+O:8:"stdClass":5:{s:2:"ID";s:1:"2";s:4:"NAME";N;s:1:"V";s:1:"2";s:1:"B";N;s:1:"N";s:1:"x";}
+O:8:"stdClass":5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";N;s:1:"N";s:1:"7";}
+6081961b6a36087a23ecf7371112c632
+a:5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";s:1:"2";s:4:"NAME";N;s:1:"V";s:1:"2";s:1:"B";N;s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";N;s:1:"N";s:1:"7";}
+4ec410914e89454f7fe5f61d6d75e6b3
+a:5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";s:1:"2";s:4:"NAME";N;s:1:"V";s:1:"2";s:1:"B";N;s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";N;s:1:"N";s:1:"7";}
+c46793bcd9d42eb6d1dbc8f0d300ffd9
+a:5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";N;}
+a:5:{s:2:"ID";s:1:"2";s:4:"NAME";N;s:1:"V";s:1:"2";s:1:"B";N;s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";N;s:1:"N";s:1:"7";}
+68247e58328ce35567d441a14aac00ab
+a:3:{s:2:"ID";s:1:"a";i:0;s:3:"1.5";s:2:"1X";N;}
+a:3:{s:2:"ID";N;i:0;s:1:"2";s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;s:1:"0";s:2:"1X";s:1:"7";}
+534f309805869096b4c4268afa831f67
+a:5:{i:0;s:1:"1";i:1;s:1:"1";i:2;s:1:"a";i:3;s:3:"1.5";i:4;N;}
+a:5:{i:0;s:1:"2";i:1;s:1:"2";i:2;N;i:3;s:1:"2";i:4;s:1:"x";}
+a:5:{i:0;s:1:"3";i:1;s:1:"3";i:2;s:14:"long name here";i:3;s:1:"0";i:4;s:1:"7";}
+7b46638b7249c367740e55dd90ef6e87
+a:7:{s:2:"ID";s:1:"a";i:0;s:3:"1.5";i:1;s:1:"1";i:2;s:1:"a";i:3;s:3:"1.5";s:2:"1X";N;i:4;N;}
+a:7:{s:2:"ID";N;i:0;s:1:"2";i:1;s:1:"2";i:2;N;i:3;s:1:"2";s:2:"1X";s:1:"x";i:4;s:1:"x";}
+a:7:{s:2:"ID";s:14:"long name here";i:0;s:1:"0";i:1;s:1:"3";i:2;s:14:"long name here";i:3;s:1:"0";s:2:"1X";s:1:"7";i:4;s:1:"7";}
+659e18c45e9691bd1f6b8264403fad78
+O:8:"stdClass":3:{s:2:"ID";s:1:"a";s:1:"0";s:3:"1.5";s:2:"1X";N;}
+O:8:"stdClass":3:{s:2:"ID";N;s:1:"0";s:1:"2";s:2:"1X";s:1:"x";}
+O:8:"stdClass":3:{s:2:"ID";s:14:"long name here";s:1:"0";s:1:"0";s:2:"1X";s:1:"7";}
+1208fcee14817b6dee2f9e7bfa5d0ffc
+a:3:{s:2:"ID";a:3:{i:0;s:1:"1";i:1;s:1:"1";i:2;s:1:"a";}s:1:"0";s:3:"1.5";s:2:"1X";N;}
+a:3:{s:2:"ID";a:3:{i:0;s:1:"2";i:1;s:1:"2";i:2;N;}s:1:"0";s:1:"2";s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";a:3:{i:0;s:1:"3";i:1;s:1:"3";i:2;s:14:"long name here";}s:1:"0";s:1:"0";s:2:"1X";s:1:"7";}
+99a5540eeea14f059fdd1e3aa4a353d6
+a:3:{s:2:"ID";s:1:"a";i:0;s:3:"1.5";s:2:"1X";N;}
+a:3:{s:2:"ID";N;i:0;s:1:"2";s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;s:1:"0";s:2:"1X";s:1:"7";}
+c0d98f4de4be01b739d2a496951b0f9f
+a:3:{s:2:"ID";s:1:"a";i:0;s:3:"1.5";s:2:"1X";N;}
+a:3:{s:2:"ID";N;i:0;s:1:"2";s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;s:1:"0";s:2:"1X";s:1:"7";}
+968222118da845741b1483122590744a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;N;s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+a5dbf49c9c4352bcd5da3fc4c34ee296
+a:3:{i:0;s:1:"1";i:1;s:1:"a";i:2;s:3:"1.5";}
+a:3:{i:0;s:1:"2";i:1;N;i:2;s:1:"2";}
+a:3:{i:0;s:1:"3";i:1;s:14:"long name here";i:2;s:1:"0";}
+131c9dff52d5c2a01b1cde8ab644cf75
+a:6:{i:5;s:1:"1";i:0;s:1:"1";i:-1;s:1:"a";i:1;s:1:"a";s:0:"";s:3:"1.5";i:2;s:3:"1.5";}
+a:6:{i:5;s:1:"2";i:0;s:1:"2";i:-1;N;i:1;N;s:0:"";s:1:"2";i:2;s:1:"2";}
+a:6:{i:5;s:1:"3";i:0;s:1:"3";i:-1;s:14:"long name here";i:1;s:14:"long name here";s:0:"";s:1:"0";i:2;s:1:"0";}
+b4fcd98c7f5ef3fbdc1a00c5c9f6acc8
+O:8:"stdClass":3:{s:1:"5";s:1:"1";s:2:"-1";s:1:"a";s:0:"";s:3:"1.5";}
+O:8:"stdClass":3:{s:1:"5";s:1:"2";s:2:"-1";N;s:0:"";s:1:"2";}
+O:8:"stdClass":3:{s:1:"5";s:1:"3";s:2:"-1";s:14:"long name here";s:0:"";s:1:"0";}
+b5d2d60353442ceb70f5ff010817be98
+a:3:{s:1:"5";s:1:"1";s:2:"-1";s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{s:1:"5";s:1:"2";s:2:"-1";N;s:0:"";s:1:"2";}
+a:3:{s:1:"5";s:1:"3";s:2:"-1";s:14:"long name here";s:0:"";s:1:"0";}
+b66c9080b946c5e1f43a70b0b3182169
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;N;s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+1e68381c84c9a5f676f71288e605821a
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;N;s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+41094491930507c8985cdefefc42744b
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+[{"ID":"1","NAME":"a","V":"1.5","name":"!"},{"ID":"2","NAME":null,"V":"2","name":"!"},{"ID":"3","NAME":"long name here","V":"0","name":"!"}]
+{"ID":"1","NAME":"a"}
+Deprecated: Creation of dynamic property ArrayObject::$ID is deprecated in %DIR%/sqlite.php on line 6
+
+Deprecated: Creation of dynamic property ArrayObject::$NAME is deprecated in %DIR%/sqlite.php on line 6
+{}
+0{"ID":"1","0":"1","NAME":"a","1":"a"}
+1{"ID":"2","0":"2","NAME":null,"1":null}
+2{"ID":"3","0":"3","NAME":"long name here","1":"long name here"}
+{"a":"1.5","":"2","long name here":"0"}["1.5","2","0"]
+a:5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";s:0:"";}
+a:5:{s:2:"ID";s:1:"2";s:4:"NAME";s:0:"";s:1:"V";s:1:"2";s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";s:0:"";s:1:"N";s:1:"7";}
+1f550fd2d1c6797d83d83ca3659368d5
+a:5:{i:0;s:1:"1";i:1;s:1:"a";i:2;s:3:"1.5";i:3;s:2:"@ÿ";i:4;s:0:"";}
+a:5:{i:0;s:1:"2";i:1;s:0:"";i:2;s:1:"2";i:3;s:0:"";i:4;s:1:"x";}
+a:5:{i:0;s:1:"3";i:1;s:14:"long name here";i:2;s:1:"0";i:3;s:0:"";i:4;s:1:"7";}
+63402ff220f2014191a2c4d72863c3a1
+a:10:{s:2:"ID";s:1:"1";i:0;s:1:"1";s:4:"NAME";s:1:"a";i:1;s:1:"a";s:1:"V";s:3:"1.5";i:2;s:3:"1.5";s:1:"B";s:2:"@ÿ";i:3;s:2:"@ÿ";s:1:"N";s:0:"";i:4;s:0:"";}
+a:10:{s:2:"ID";s:1:"2";i:0;s:1:"2";s:4:"NAME";s:0:"";i:1;s:0:"";s:1:"V";s:1:"2";i:2;s:1:"2";s:1:"B";s:0:"";i:3;s:0:"";s:1:"N";s:1:"x";i:4;s:1:"x";}
+a:10:{s:2:"ID";s:1:"3";i:0;s:1:"3";s:4:"NAME";s:14:"long name here";i:1;s:14:"long name here";s:1:"V";s:1:"0";i:2;s:1:"0";s:1:"B";s:0:"";i:3;s:0:"";s:1:"N";s:1:"7";i:4;s:1:"7";}
+0583c23db16472a115d7805c8c6e494c
+O:8:"stdClass":5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";s:0:"";}
+O:8:"stdClass":5:{s:2:"ID";s:1:"2";s:4:"NAME";s:0:"";s:1:"V";s:1:"2";s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+O:8:"stdClass":5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";s:0:"";s:1:"N";s:1:"7";}
+9f1f93f384ff95ec81621e4244c3d462
+a:5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";s:0:"";}
+a:5:{s:2:"ID";s:1:"2";s:4:"NAME";s:0:"";s:1:"V";s:1:"2";s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";s:0:"";s:1:"N";s:1:"7";}
+1f550fd2d1c6797d83d83ca3659368d5
+a:5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";s:0:"";}
+a:5:{s:2:"ID";s:1:"2";s:4:"NAME";s:0:"";s:1:"V";s:1:"2";s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";s:0:"";s:1:"N";s:1:"7";}
+6fd944f4ecec42589d1c47d3df0d924f
+a:5:{s:2:"ID";s:1:"1";s:4:"NAME";s:1:"a";s:1:"V";s:3:"1.5";s:1:"B";s:2:"@ÿ";s:1:"N";s:0:"";}
+a:5:{s:2:"ID";s:1:"2";s:4:"NAME";s:0:"";s:1:"V";s:1:"2";s:1:"B";s:0:"";s:1:"N";s:1:"x";}
+a:5:{s:2:"ID";s:1:"3";s:4:"NAME";s:14:"long name here";s:1:"V";s:1:"0";s:1:"B";s:0:"";s:1:"N";s:1:"7";}
+b07843869bd643b6e7c03e6cbcb4e19a
+a:3:{s:2:"ID";s:1:"a";i:0;s:3:"1.5";s:2:"1X";s:0:"";}
+a:3:{s:2:"ID";s:0:"";i:0;s:1:"2";s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;s:1:"0";s:2:"1X";s:1:"7";}
+1c3938380054c81d1447ba8f397d9272
+a:5:{i:0;s:1:"1";i:1;s:1:"1";i:2;s:1:"a";i:3;s:3:"1.5";i:4;s:0:"";}
+a:5:{i:0;s:1:"2";i:1;s:1:"2";i:2;s:0:"";i:3;s:1:"2";i:4;s:1:"x";}
+a:5:{i:0;s:1:"3";i:1;s:1:"3";i:2;s:14:"long name here";i:3;s:1:"0";i:4;s:1:"7";}
+fa234c873e78ed5f5d1f7c62adb526a3
+a:7:{s:2:"ID";s:1:"a";i:0;s:3:"1.5";i:1;s:1:"1";i:2;s:1:"a";i:3;s:3:"1.5";s:2:"1X";s:0:"";i:4;s:0:"";}
+a:7:{s:2:"ID";s:0:"";i:0;s:1:"2";i:1;s:1:"2";i:2;s:0:"";i:3;s:1:"2";s:2:"1X";s:1:"x";i:4;s:1:"x";}
+a:7:{s:2:"ID";s:14:"long name here";i:0;s:1:"0";i:1;s:1:"3";i:2;s:14:"long name here";i:3;s:1:"0";s:2:"1X";s:1:"7";i:4;s:1:"7";}
+8ebd89f7b996a9cd6783a72a090fc04d
+O:8:"stdClass":3:{s:2:"ID";s:1:"a";s:1:"0";s:3:"1.5";s:2:"1X";s:0:"";}
+O:8:"stdClass":3:{s:2:"ID";s:0:"";s:1:"0";s:1:"2";s:2:"1X";s:1:"x";}
+O:8:"stdClass":3:{s:2:"ID";s:14:"long name here";s:1:"0";s:1:"0";s:2:"1X";s:1:"7";}
+ae39457a93f706057a1a52c3d22f7e1b
+a:3:{s:2:"ID";a:3:{i:0;s:1:"1";i:1;s:1:"1";i:2;s:1:"a";}s:1:"0";s:3:"1.5";s:2:"1X";s:0:"";}
+a:3:{s:2:"ID";a:3:{i:0;s:1:"2";i:1;s:1:"2";i:2;s:0:"";}s:1:"0";s:1:"2";s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";a:3:{i:0;s:1:"3";i:1;s:1:"3";i:2;s:14:"long name here";}s:1:"0";s:1:"0";s:2:"1X";s:1:"7";}
+a8f910ee29e74a6c4f74f79dc9f14631
+a:3:{s:2:"ID";s:1:"a";i:0;s:3:"1.5";s:2:"1X";s:0:"";}
+a:3:{s:2:"ID";s:0:"";i:0;s:1:"2";s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;s:1:"0";s:2:"1X";s:1:"7";}
+1876eda239e638385b0b6376e5ca3b81
+a:3:{s:2:"ID";s:1:"a";i:0;s:3:"1.5";s:2:"1X";s:0:"";}
+a:3:{s:2:"ID";s:0:"";i:0;s:1:"2";s:2:"1X";s:1:"x";}
+a:3:{s:2:"ID";s:14:"long name here";i:0;s:1:"0";s:2:"1X";s:1:"7";}
+5d54703851c1e8e0554c9ec877257fc3
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+40cd750bba9870f18aada2478b24840a
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;s:0:"";s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+ee286136ec79516456712e968179e9dd
+a:3:{i:0;s:1:"1";i:1;s:1:"a";i:2;s:3:"1.5";}
+a:3:{i:0;s:1:"2";i:1;s:0:"";i:2;s:1:"2";}
+a:3:{i:0;s:1:"3";i:1;s:14:"long name here";i:2;s:1:"0";}
+1f98d5df0aa1be5cff20b82b4519c3e6
+a:6:{i:5;s:1:"1";i:0;s:1:"1";i:-1;s:1:"a";i:1;s:1:"a";s:0:"";s:3:"1.5";i:2;s:3:"1.5";}
+a:6:{i:5;s:1:"2";i:0;s:1:"2";i:-1;s:0:"";i:1;s:0:"";s:0:"";s:1:"2";i:2;s:1:"2";}
+a:6:{i:5;s:1:"3";i:0;s:1:"3";i:-1;s:14:"long name here";i:1;s:14:"long name here";s:0:"";s:1:"0";i:2;s:1:"0";}
+3cc7a229a745b0d1fa2bb81b3dd4b86e
+O:8:"stdClass":3:{s:1:"5";s:1:"1";s:2:"-1";s:1:"a";s:0:"";s:3:"1.5";}
+O:8:"stdClass":3:{s:1:"5";s:1:"2";s:2:"-1";s:0:"";s:0:"";s:1:"2";}
+O:8:"stdClass":3:{s:1:"5";s:1:"3";s:2:"-1";s:14:"long name here";s:0:"";s:1:"0";}
+86fbff407439dad6e8b0defa2a2d660b
+a:3:{s:1:"5";s:1:"1";s:2:"-1";s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{s:1:"5";s:1:"2";s:2:"-1";s:0:"";s:0:"";s:1:"2";}
+a:3:{s:1:"5";s:1:"3";s:2:"-1";s:14:"long name here";s:0:"";s:1:"0";}
+31d190c341dd58d22a868f7258033188
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;s:0:"";s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+2c5b2fa2124f2e030f06f945c466bfd3
+a:3:{i:5;s:1:"1";i:-1;s:1:"a";s:0:"";s:3:"1.5";}
+a:3:{i:5;s:1:"2";i:-1;s:0:"";s:0:"";s:1:"2";}
+a:3:{i:5;s:1:"3";i:-1;s:14:"long name here";s:0:"";s:1:"0";}
+01c3564148cb74cfaa6b9df299e9046c
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+
+Warning: Undefined array key "name" in %DIR%/sqlite.php on line 6
+[{"ID":"1","NAME":"a","V":"1.5","name":"!"},{"ID":"2","NAME":"","V":"2","name":"!"},{"ID":"3","NAME":"long name here","V":"0","name":"!"}]
+{"ID":"1","NAME":"a"}
+Deprecated: Creation of dynamic property ArrayObject::$ID is deprecated in %DIR%/sqlite.php on line 6
+
+Deprecated: Creation of dynamic property ArrayObject::$NAME is deprecated in %DIR%/sqlite.php on line 6
+{}
+0{"ID":"1","0":"1","NAME":"a","1":"a"}
+1{"ID":"2","0":"2","NAME":"","1":""}
+2{"ID":"3","0":"3","NAME":"long name here","1":"long name here"}
+{"a":"1.5","":"2","long name here":"0"}["1.5","2","0"]
+a:5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:"@ÿ";s:1:"n";N;}
+a:5:{s:2:"id";i:2;s:4:"name";s:0:"";s:1:"v";d:2;s:1:"b";s:0:"";s:1:"n";s:1:"x";}
+a:5:{s:2:"id";i:3;s:4:"name";s:14:"long name here";s:1:"v";d:0;s:1:"b";N;s:1:"n";i:7;}
+a:5:{i:0;i:1;i:1;s:1:"a";i:2;d:1.5;i:3;s:2:"@ÿ";i:4;N;}
+a:5:{i:0;i:2;i:1;s:0:"";i:2;d:2;i:3;s:0:"";i:4;s:1:"x";}
+a:5:{i:0;i:3;i:1;s:14:"long name here";i:2;d:0;i:3;N;i:4;i:7;}
+a:10:{i:0;i:1;s:2:"id";i:1;i:1;s:1:"a";s:4:"name";s:1:"a";i:2;d:1.5;s:1:"v";d:1.5;i:3;s:2:"@ÿ";s:1:"b";s:2:"@ÿ";i:4;N;s:1:"n";N;}
+a:10:{i:0;i:2;s:2:"id";i:2;i:1;s:0:"";s:4:"name";s:0:"";i:2;d:2;s:1:"v";d:2;i:3;s:0:"";s:1:"b";s:0:"";i:4;s:1:"x";s:1:"n";s:1:"x";}
+a:10:{i:0;i:3;s:2:"id";i:3;i:1;s:14:"long name here";s:4:"name";s:14:"long name here";i:2;d:0;s:1:"v";d:0;i:3;N;s:1:"b";N;i:4;i:7;s:1:"n";i:7;}
+a:3:{s:2:"id";s:1:"a";i:0;d:1.5;s:2:"1x";N;}
+a:3:{s:2:"id";s:0:"";i:0;d:2;s:2:"1x";s:1:"x";}
+a:3:{s:2:"id";s:14:"long name here";i:0;d:0;s:2:"1x";i:7;}
+a:5:{i:0;i:1;i:1;i:1;i:2;s:1:"a";i:3;d:1.5;i:4;N;}
+a:5:{i:0;i:2;i:1;i:2;i:2;s:0:"";i:3;d:2;i:4;s:1:"x";}
+a:5:{i:0;i:3;i:1;i:3;i:2;s:14:"long name here";i:3;d:0;i:4;i:7;}
+a:7:{i:0;d:1.5;s:2:"id";s:1:"a";i:1;i:1;i:2;s:1:"a";i:3;d:1.5;i:4;N;s:2:"1x";N;}
+a:7:{i:0;d:2;s:2:"id";s:0:"";i:1;i:2;i:2;s:0:"";i:3;d:2;i:4;s:1:"x";s:2:"1x";s:1:"x";}
+a:7:{i:0;d:0;s:2:"id";s:14:"long name here";i:1;i:3;i:2;s:14:"long name here";i:3;d:0;i:4;i:7;s:2:"1x";i:7;}
+a:3:{i:5;i:1;i:-1;s:1:"a";s:0:"";d:1.5;}
+a:3:{i:5;i:2;i:-1;s:0:"";s:0:"";d:2;}
+a:3:{i:5;i:3;i:-1;s:14:"long name here";s:0:"";d:0;}
+a:3:{i:0;i:1;i:1;s:1:"a";i:2;d:1.5;}
+a:3:{i:0;i:2;i:1;s:0:"";i:2;d:2;}
+a:3:{i:0;i:3;i:1;s:14:"long name here";i:2;d:0;}
+a:6:{i:0;i:1;i:5;i:1;i:1;s:1:"a";i:-1;s:1:"a";i:2;d:1.5;s:0:"";d:1.5;}
+a:6:{i:0;i:2;i:5;i:2;i:1;s:0:"";i:-1;s:0:"";i:2;d:2;s:0:"";d:2;}
+a:6:{i:0;i:3;i:5;i:3;i:1;s:14:"long name here";i:-1;s:14:"long name here";i:2;d:0;s:0:"";d:0;}
+a:5:{s:2:"id";i:1;s:4:"name";s:1:"a";s:1:"v";d:1.5;s:1:"b";s:2:" ÿ";s:1:"n";N;}s:1:"a";

@@ -421,6 +421,13 @@ fn plain(v: &Value, depth: usize) -> bool {
     }
 }
 
+/// Whether `array_replace_recursive()` can take the array `v` without its
+/// framed call: no reference in it, and not nested deeper than the native
+/// stack allows for.
+pub(crate) fn replaces_plainly(v: &Value) -> bool {
+    plain(v, REPLACE_DEPTH)
+}
+
 /// Whether `v` holds neither a reference nor an object within `depth` levels
 /// (objects cast via `Vm` properties in `array_merge_recursive`).
 fn plain_scalars(v: &Value, depth: usize) -> bool {
@@ -493,7 +500,7 @@ fn array_replace_recursive(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     // (`zend_array_dup` of the first).
     let owned = owned_arrays(args)?;
     let owned = &owned[..args.len()];
-    if !owned.iter().all(|v| plain(v, REPLACE_DEPTH)) {
+    if !owned.iter().all(replaces_plainly) {
         return None;
     }
     sa::merge::array_replace_recursive(owned)

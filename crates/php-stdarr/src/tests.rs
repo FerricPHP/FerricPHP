@@ -1781,7 +1781,7 @@ fn array_unique_plain_of_strings_and_other_values() {
         (ArrayKey::from("z"), Value::from("a")),
     ]));
     let out = setops::array_unique_plain(&arr_of(&words), SORT_STRING).unwrap();
-    assert_eq!(keys(&out), ["x", "3", "1"]);
+    assert_eq!(keys(&out), ["'x'", "3", "1"]);
     assert_eq!(out.next_index(), 4);
 
     // An integer and its text are the same string, "03" another one.
@@ -1852,7 +1852,7 @@ fn array_filter_keeps_keys_without_holes() {
         (ArrayKey::from("b"), Value::from("x")),
     ]);
     let out = callback::array_filter(&mut ctx, &input, None, ARRAY_FILTER_USE_VALUE).unwrap();
-    assert_eq!(keys(&out), ["1", "0", "b"]);
+    assert_eq!(keys(&out), ["1", "0", "'b'"]);
     assert_eq!(out.next_index(), 2);
     assert!(out.is_without_holes());
 }
@@ -1866,10 +1866,10 @@ fn change_key_case_overwrites_where_the_first_key_was() {
         (ArrayKey::from("a"), Value::Int(4)),
     ]);
     let out = basic::array_change_key_case(&input, CASE_LOWER).unwrap();
-    assert_eq!(keys(&out), ["a", "b", "5"]);
+    assert_eq!(keys(&out), ["'a'", "'b'", "5"]);
     assert_eq!(int_vals(&out), [4, 2, 3]);
     let out = basic::array_change_key_case(&input, CASE_UPPER).unwrap();
-    assert_eq!(keys(&out), ["A", "B", "5"]);
+    assert_eq!(keys(&out), ["'A'", "'B'", "5"]);
     // A list has no key to change: a new list, its next index after it.
     let mut a = list([Value::Int(1), Value::Int(2)]);
     a.make_mut().set_next_free_element(9);

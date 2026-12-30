@@ -967,3 +967,82 @@ TypeError: strtotime(): Argument #2 ($baseTimestamp) must be of type ?int, strin
 "#
     );
 }
+
+/// `clone` of a date object calls `__clone()` before it copies the native
+/// state (`date_object_clone_date()`), and so do the methods of
+/// `DateTimeImmutable` that return a changed copy, whatever the method's
+/// visibility; what it throws does not stop the change.
+#[test]
+fn clone_method_runs_before_the_state_is_copied() {
+    assert_eq!(
+        run(r#"
+class CI extends DateTimeImmutable {
+    public int $n = 0;
+    public function __clone(): void {
+        $this->n++;
+        try { echo "clone ", $this->format('c'), "\n"; } catch (Error $e) { echo get_class($e), "\n"; }
+    }
+}
+class PI extends DateTimeImmutable { private function __clone(): void { echo "private\n"; } }
+class TI extends DateTimeImmutable {
+    public static $kept;
+    public function __clone(): void { self::$kept = $this; throw new Exception("no"); }
+}
+$i = new CI('2020-01-02 03:04:05 UTC');
+$calls = [
+    fn() => $i->setTime(1, 2), fn() => $i->setDate(2021, 1, 1), fn() => $i->setISODate(2021, 1),
+    fn() => $i->setTimestamp(5), fn() => $i->setTimezone(new DateTimeZone('Asia/Tokyo')),
+    fn() => $i->modify('+1 day'), fn() => $i->add(new DateInterval('P1D')),
+    fn() => $i->sub(new DateInterval('P1D')), fn() => $i->setMicrosecond(3), fn() => clone $i,
+];
+foreach ($calls as $f) { $r = $f(); echo get_class($r), ' ', $r->n, ' ', $r->format('c'), "\n"; }
+echo $i->n, "\n";
+echo (new PI('2020-01-02 UTC'))->setTime(1, 2)->format('c'), "\n";
+$t = new TI('2020-01-02 UTC');
+try { $x = $t->setTime(1, 2); } catch (Exception $e) { echo $e->getMessage(), ' ', TI::$kept->format('c'), "\n"; }
+try { clone $t; } catch (Exception $e) { echo $e->getMessage(), ' ', TI::$kept->format('c'), "\n"; }
+class CM extends DateTime { function __clone(): void { try { echo $this->format('Y'), "\n"; } catch (Error $e) { echo $e->getMessage(), "\n"; } } }
+class CZ extends DateTimeZone { function __clone(): void { try { echo $this->getName(), "\n"; } catch (Error $e) { echo $e->getMessage(), "\n"; } } }
+class CV extends DateInterval { function __clone(): void { try { echo $this->format('%d'), "\n"; } catch (Error $e) { echo $e->getMessage(), "\n"; } } }
+class CP extends DatePeriod { function __clone(): void { try { echo $this->getEndDate(), "\n"; } catch (Error $e) { echo $e->getMessage(), "\n"; } } }
+$c = clone new CM('2020-01-02 UTC'); echo $c->format('c'), "\n";
+$c = clone new CZ('Asia/Tokyo'); echo $c->getName(), "\n";
+$c = clone new CV('P3D'); echo $c->format('%d'), "\n";
+$c = clone new CP(new DateTime('2020-01-01 UTC'), new DateInterval('P1D'), 2); echo $c->getStartDate()->format('c'), "\n";
+"#),
+        r#"clone DateObjectError
+CI 1 2020-01-02T01:02:00+00:00
+clone DateObjectError
+CI 1 2021-01-01T03:04:05+00:00
+clone DateObjectError
+CI 1 2021-01-04T03:04:05+00:00
+clone DateObjectError
+CI 1 1970-01-01T00:00:05+00:00
+clone DateObjectError
+CI 1 2020-01-02T12:04:05+09:00
+clone DateObjectError
+CI 1 2020-01-03T03:04:05+00:00
+clone DateObjectError
+CI 1 2020-01-03T03:04:05+00:00
+clone DateObjectError
+CI 1 2020-01-01T03:04:05+00:00
+clone DateObjectError
+CI 1 2020-01-02T03:04:05+00:00
+clone DateObjectError
+CI 1 2020-01-02T03:04:05+00:00
+0
+private
+2020-01-02T01:02:00+00:00
+no 2020-01-02T01:02:00+00:00
+no 2020-01-02T00:00:00+00:00
+Object of type CM (inheriting DateTime) has not been correctly initialized by calling parent::__construct() in its constructor
+2020-01-02T00:00:00+00:00
+Object of type CZ (inheriting DateTimeZone) has not been correctly initialized by calling parent::__construct() in its constructor
+Asia/Tokyo
+Object of type CV (inheriting DateInterval) has not been correctly initialized by calling parent::__construct() in its constructor
+3
+
+2020-01-01T00:00:00+00:00
+"#
+    );
+}

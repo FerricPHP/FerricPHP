@@ -18,10 +18,10 @@ use php_vm::object;
 use php_vm::Vm;
 
 use crate::common::{get_str, lossy, set_str, E_DEPRECATED};
-use crate::datetime::{add_common_properties, clone_hook, restore_custom, wakeup_deprecation};
+use crate::datetime::{add_common_properties, restore_custom, wakeup_deprecation};
 use crate::objects::{
-    class, instantiate, interval_of, new_date, new_interval, period_of, set_time, std_props,
-    time_of, uninit_error, value_instance_of, with_period, PeriodObj,
+    class, copy_state, instantiate, interval_of, new_date, new_interval, period_of, set_time,
+    std_props, time_of, uninit_error, value_instance_of, with_period, PeriodObj,
 };
 
 /// `INT_MAX - 8`.
@@ -794,7 +794,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
         .method("getIterator(): Iterator", p, get_iterator_m)
         .hooks(ClassHooks {
             create: Some(create_hook),
-            clone: Some(clone_hook),
+            clone_after: Some(copy_state),
             properties_for: Some(properties_for),
             read_property: Some(read_property),
             write_property: Some(write_property),

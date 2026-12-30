@@ -11,11 +11,9 @@ use php_vm::object;
 use php_vm::Vm;
 
 use crate::common::{dval_to_lval, get_str, lossy, to_php};
-use crate::datetime::{
-    add_common_properties, clone_hook, obj_arg, restore_custom, wakeup_deprecation,
-};
+use crate::datetime::{add_common_properties, obj_arg, restore_custom, wakeup_deprecation};
 use crate::objects::{
-    class, instantiate, interval_entries, interval_of, new_interval, require_interval,
+    class, copy_state, instantiate, interval_entries, interval_of, new_interval, require_interval,
     set_interval, std_props, sync_interval_props, IntervalObj,
 };
 
@@ -410,7 +408,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
         .method("__set_state(array $array): static", ps, set_state)
         .hooks(ClassHooks {
             create: Some(create_hook),
-            clone: Some(clone_hook),
+            clone_after: Some(copy_state),
             properties_for: Some(properties_for),
             get_properties: Some(get_properties),
             read_property: Some(read_property),

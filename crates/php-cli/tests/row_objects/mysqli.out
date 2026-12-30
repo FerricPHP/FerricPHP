@@ -47,3 +47,25 @@ string 78ff = '6'
 --
 Typed
 TypeError: Cannot assign string to property Typed::$b of type int
+Virt
+string 61 = '1'
+string 62 = 'x'
+string 63 = '3'
+integer 35 = '4'
+string 78ff = '6'
+--
+VirtSet
+string 61 = '1'
+string 62 = 'x'
+string 63 = '3'
+integer 35 = '4'
+string 78ff = '6'
+--
+VirtCtor
+5
+string 61 = '1'
+string 62 = 'x'
+string 63 = '3'
+integer 35 = '4'
+string 78ff = '6'
+--

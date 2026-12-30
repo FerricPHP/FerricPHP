@@ -1348,6 +1348,11 @@ pub struct ClassHooks {
     pub create: Option<fn(&mut Vm, &Obj) -> VmResult<()>>,
     /// `clone_obj`: copy internal state from `old` to `new`.
     pub clone: Option<fn(&mut Vm, &Obj, &Obj) -> VmResult<()>>,
+    /// `clone_obj` of a class whose handler calls
+    /// `zend_objects_clone_members()` (and so `__clone()`) before it copies
+    /// the internal state: `create` has run on `new`, `__clone()` sees it
+    /// uninitialised, and this copies the state, even when `__clone()` threw.
+    pub clone_after: Option<fn(&Obj, &Obj)>,
     /// `get_properties_for` (`var_dump`, `(array)`, `serialize`, ...).
     pub properties_for: Option<fn(&mut Vm, &Obj, PropertyPurpose) -> VmResult<Option<ZArray>>>,
     /// `compare` (both operands, at least one is an instance).

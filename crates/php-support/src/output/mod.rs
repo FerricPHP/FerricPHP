@@ -391,7 +391,7 @@ impl<C> OutputStack<C> {
         if free <= bytes.len() {
             grow_buffer_size(h, bytes.len(), free);
         }
-        h.buffer.push_bytes(bytes);
+        store(h, bytes);
         self.flags |= status::WRITTEN;
         true
     }
@@ -714,6 +714,27 @@ fn grow_buffer_size<C>(h: &mut Handler<C>, data_len: usize, free: usize) {
     h.buffer_size += grow_int.max(grow_buf);
 }
 
+/// Copies `data` in. The first block has the handler's `buffer_size` at once,
+/// as `php_output_handler_init()` allocates it: a buffer that stays below it
+/// never moves, nor shows in `memory_get_usage()` as it fills.
+#[inline(always)]
+fn store<C>(h: &mut Handler<C>, data: &[u8]) {
+    if h.buffer.capacity() == 0 {
+        first_block(h);
+    }
+    h.buffer.push_bytes(data);
+}
+
+#[cold]
+#[inline(never)]
+fn first_block<C>(h: &mut Handler<C>) {
+    // The block's string header and NUL are within the size.
+    h.buffer = ZStrBuilder::with_capacity(h.buffer_size.saturating_sub(BLOCK_OVERHEAD));
+}
+
+/// What a string block holds besides its bytes, rounded up to a word.
+const BLOCK_OVERHEAD: usize = 32;
+
 /// `php_output_handler_append()`: returns `true` when the handler does not
 /// need to run yet.
 fn handler_append<C>(o: &mut OutputStack<C>, id: u64, data: &[u8]) -> bool {
@@ -727,7 +748,7 @@ fn handler_append<C>(o: &mut OutputStack<C>, id: u64, data: &[u8]) -> bool {
     if free <= data.len() {
         grow_buffer_size(h, data.len(), free);
     }
-    h.buffer.push_bytes(data);
+    store(h, data);
     if h.size != 0 && h.buffer.len() >= h.size {
         return running;
     }
@@ -1067,7 +1088,7 @@ fn append_to_top<C>(o: &mut OutputStack<C>, data: &[u8]) -> bool {
     if free <= data.len() {
         grow_buffer_size(h, data.len(), free);
     }
-    h.buffer.push_bytes(data);
+    store(h, data);
     o.flags |= status::WRITTEN;
     true
 }
@@ -2043,6 +2064,12 @@ mod fast_path_tests {
         assert_ne!(h.stack.status() & status::WRITTEN, 0);
         assert_eq!(h.stack.length(), Some(11));
         assert_eq!(h.stack.active_status().expect("status").buffer_size, 16384);
+        // One block of that size, which filling it does not move.
+        let block = h.stack.handlers[0].buffer.as_bytes().as_ptr();
+        assert!(h.stack.try_append_plain(&[b'b'; 16000]));
+        let buffer = &mut h.stack.handlers[0].buffer;
+        assert_eq!(buffer.as_bytes().as_ptr(), block);
+        buffer.truncate(11);
 
         // Growth across initial 16384 boundary matches exact initbuf_size formula.
         let big = vec![b'a'; 16384];

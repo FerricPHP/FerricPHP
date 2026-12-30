@@ -1,0 +1,14 @@
+{"0":{"0":1,"a":3,"1":2},"a":3}
+Error: Recursion detected in array_replace_recursive [[[{"0":[1,2],"a":3}]],[{"0":[1,2],"a":3}]]
+{"x":{"y":{"0":[1,2],"a":{"0":[1,2],"a":3}},"0":[1,2],"a":3}}
+Error: Recursion detected in array_replace_recursive [[[{"0":[2147483647],"a":3}]],[{"0":[2147483647],"a":3}]]
+Error: Recursion detected in array_replace_recursive [[8,[{"0":[2147483647],"a":3}]],[8,{"0":[2147483647],"a":3}]]
+Error: Recursion detected in array_replace_recursive [[8,{"0":{"0":[2147483647],"a":3},"5":1}],{"1":{"5":1}},[8,{"0":[2147483647],"a":3}]]
+~5 ~4 after ~6 
+~4 after ~5 n ~6 
+after ~4 ~5 a ~6 
+{"0":1,"1":[2,3],"k":{"z":2,"q":5},"9":[1]}1
+{"0":1,"1":2,"2":3,"3":4,"4":5,"7":1}2
+8
+2
+[[1,[2],3,4,5],[1]]
