@@ -11,6 +11,7 @@ use crate::func::flags;
 use crate::object::{self, oflags, ObjectData};
 use crate::opcode::FetchMode;
 use crate::place::{PropContainer, StaticWrite};
+use crate::reflection::lazy::LazyOp;
 use crate::typecheck::{given_type, TypeCtx};
 use crate::vm::{Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, Value, ZArray, ZStr};
@@ -45,7 +46,7 @@ pub(crate) enum PropLookupRef<'a> {
 pub(crate) const G_GET: u8 = 0;
 pub(crate) const G_SET: u8 = 1;
 pub(crate) const G_ISSET: u8 = 2;
-const G_UNSET: u8 = 3;
+pub(crate) const G_UNSET: u8 = 3;
 /// Not a recursion guard: marks a readonly property of an object being
 /// cloned that was already re-initialized (`IS_PROP_REINITABLE` cleared).
 const G_REINIT: u8 = 4;
@@ -262,7 +263,7 @@ impl Vm {
                 })
     }
 
-    fn with_guard<T>(
+    pub(crate) fn with_guard<T>(
         &mut self,
         o: &Obj,
         name: &ZStr,
@@ -395,7 +396,7 @@ impl Vm {
             })
         });
         if lazy {
-            self.lazy_object_for(o, None)
+            self.lazy_object_for(o)
         } else {
             Ok(o.clone())
         }
@@ -645,18 +646,8 @@ impl Vm {
         let o: &Obj = if data.not_lazy() {
             o
         } else {
-            if data.extra().is_some_and(|e| e.lazy.borrow().is_some())
-                && !data.class.prop_map.contains_key(name)
-                && !data
-                    .dynamic
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|table| table.get_str(name).is_some())
-                && self.has_read_magic(o, name, mode)
-            {
-                return self.magic_read(o, name, mode);
-            }
-            lazy_target = self.lazy_object_for(o, Some(name))?;
+            lazy_target =
+                self.lazy_object_for_prop(o, name, LazyOp::Read(mode == FetchMode::Is))?;
             data = object::data(&lazy_target);
             &lazy_target
         };
@@ -755,12 +746,13 @@ impl Vm {
                 if let Some(v) = v.into_opt() {
                     return Ok(v.deref());
                 }
-                let was_unset = data.slot_unset(pi.slot as usize);
-                if (pi.ty.is_none() || was_unset) && self.has_read_magic(o, name, mode) {
-                    let mut v = self.magic_read(o, name, mode)?;
-                    if mode != FetchMode::Is {
-                        self.verify_magic_get_result(&pi, &mut v)?;
-                    }
+                let uninit = data.slot_uninit(pi.slot as usize, pi.ty.is_some());
+                if !uninit && self.has_read_magic(o, name, mode) {
+                    // (Nothing to verify where `__isset()` said no.)
+                    let Some(mut v) = self.magic_read_asked(o, name, mode)? else {
+                        return Ok(Value::Null);
+                    };
+                    self.verify_magic_get_result(&pi, &mut v)?;
                     return Ok(v);
                 }
                 if pi.ty.is_some() {
@@ -880,7 +872,7 @@ impl Vm {
     /// dynamic; returns `true` for a "wrong" offset (magic methods take
     /// over, or the caller reports it by calling again with `silent` off,
     /// which throws).
-    fn undeclared_prop_check(
+    pub(crate) fn undeclared_prop_check(
         &mut self,
         cls: &Class,
         name: &ZStr,
@@ -1061,22 +1053,54 @@ impl Vm {
     }
 
     pub(crate) fn magic_read(&mut self, o: &Obj, name: &ZStr, mode: FetchMode) -> VmResult<Value> {
+        Ok(self.magic_read_asked(o, name, mode)?.unwrap_or(Value::Null))
+    }
+
+    /// [`Vm::magic_read`], `None` when `__get()` wasn't called for the value.
+    fn magic_read_asked(
+        &mut self,
+        o: &Obj,
+        name: &ZStr,
+        mode: FetchMode,
+    ) -> VmResult<Option<Value>> {
         if mode == FetchMode::Is && self.has_magic(o, name, G_ISSET) {
             let m = object::class_of(o).magic.isset.clone().expect("__isset");
             let r = self.with_guard(o, name, G_ISSET, |vm| {
                 vm.call_known_method(o, &m, &mut [Value::Str(name.clone())])
             })?;
             if !self.to_bool(&r)? {
-                return Ok(Value::Null);
+                return Ok(None);
             }
             if let Some(v) = self.materialised_prop(o, name) {
-                return Ok(v);
+                return Ok(Some(v));
+            }
+            if !object::data(o).not_lazy() && !self.has_magic(o, name, G_GET) {
+                return self.lazy_read_past_isset(o, name).map(Some);
             }
         }
         if !self.has_magic(o, name, G_GET) {
-            return Ok(Value::Null);
+            return Ok(None);
         }
-        Ok(self.call_magic_get(o, name)?.deref())
+        Ok(Some(self.call_magic_get(o, name)?.deref()))
+    }
+
+    /// `uninit_error:` of `zend_std_read_property()` for the `??` of a lazy
+    /// object whose `__isset()` said yes and that has no `__get()` to ask:
+    /// what it is initialized to is read, inside the guard of `__isset()`.
+    #[cold]
+    fn lazy_read_past_isset(&mut self, o: &Obj, name: &ZStr) -> VmResult<Value> {
+        self.with_guard(o, name, G_ISSET, |vm| {
+            let (target, went_on) = vm.lazy_object_past(o, name, LazyOp::Read(true))?;
+            if !went_on {
+                return Ok(Value::Null);
+            }
+            if !vm.has_magic(&target, name, G_ISSET) {
+                return vm.read_property(&target, name, FetchMode::Is);
+            }
+            vm.with_guard(&target, name, G_ISSET, |vm| {
+                vm.read_property(&target, name, FetchMode::Is)
+            })
+        })
     }
 
     /// `zend_asymmetric_property_has_set_access`.
@@ -1207,7 +1231,7 @@ impl Vm {
     }
 
     /// Readonly / set-visibility checks for writes (`zend_std_write_property`).
-    fn check_write_access(
+    pub(crate) fn check_write_access(
         &mut self,
         o: &Obj,
         pi: &PropInfo,
@@ -1689,7 +1713,7 @@ impl Vm {
         let o: &Obj = if fast {
             caller
         } else {
-            lazy_target = self.lazy_object_for_write(caller, name)?;
+            lazy_target = self.lazy_object_for_write(caller, name, LazyOp::Write)?;
             data = object::data(&lazy_target);
             &lazy_target
         };
@@ -1789,7 +1813,7 @@ impl Vm {
                 };
                 let idx = pi.slot as usize;
                 let cur_defined = data.slots.borrow()[idx].is_def();
-                let magic_ok = !cur_defined && (pi.ty.is_none() || data.slot_unset(idx));
+                let magic_ok = !cur_defined && !data.slot_uninit(idx, pi.ty.is_some());
                 if magic_ok && self.has_magic(o, name, G_SET) {
                     let r = self.magic_write(o, name, v)?;
                     return Ok(need_result.then_some(r));
@@ -2057,6 +2081,22 @@ impl Vm {
         Ok(Some(t.lookup(key).deref()))
     }
 
+    /// `get_property_ptr_ptr()` of a read-modify-write makes an unset
+    /// property without a type null once it has warned: the write that
+    /// follows finds it there, and no `__set()` is called.
+    pub(crate) fn rw_define_unset(&mut self, o: &Obj, name: &ZStr) {
+        let scope = self.scope();
+        if let PropLookup::Found(pi) = self.lookup_prop(object::class_of(o), name, scope.as_ref()) {
+            if pi.hooks.is_none() && pi.ty.is_none() && !self.has_magic(o, name, G_GET) {
+                if let Some(slot) = object::data(o).slots.borrow_mut().get_mut(pi.slot as usize) {
+                    if slot.is_undef() {
+                        *slot = Value::Null;
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn magic_write(&mut self, o: &Obj, name: &ZStr, v: Value) -> VmResult<Value> {
         let m = object::class_of(o).magic.set.clone().expect("__set");
         self.with_guard(o, name, G_SET, |vm| {
@@ -2090,7 +2130,7 @@ impl Vm {
             _ => {}
         }
         // The slot of the real instance (a lazy proxy forwards).
-        let lazy_target = self.lazy_object_for_write(o, name)?;
+        let lazy_target = self.lazy_object_for_write(o, name, LazyOp::Ref)?;
         if !Obj::ptr_eq(o, &lazy_target)
             && !self.prop_guards.contains(o.handle(), name, G_GET)
             && self.guard_active(&lazy_target, name, G_GET)
@@ -2155,7 +2195,7 @@ impl Vm {
         caller_temps: usize,
     ) -> VmResult<PropContainer> {
         let rw = how == PropCtx::ReadWrite;
-        let lazy_target = self.lazy_object_for_write(o, name)?;
+        let lazy_target = self.lazy_object_for_write(o, name, LazyOp::Ref)?;
         let o = &lazy_target;
         let cls = object::class_of(o).clone();
         let scope = self.scope();
@@ -2174,9 +2214,16 @@ impl Vm {
                         ));
                     }
                 }
+                let backing;
+                let o = if pi.hooks.is_some() {
+                    backing = self.lazy_backing(o, &pi)?;
+                    &backing
+                } else {
+                    o
+                };
                 let idx = pi.slot as usize;
                 let defined = object::data(o).slots.borrow()[idx].is_def();
-                let uninit = !defined && pi.ty.is_some() && !self.slot_was_unset(o, idx);
+                let uninit = !defined && object::data(o).slot_uninit(idx, pi.ty.is_some());
                 let magic = !defined && !uninit && self.has_magic(o, name, G_GET);
                 if !defined && how == PropCtx::Unset && (!magic || self.write_restricted(&pi)) {
                     // Nothing to unset in; an untyped property is null now.
@@ -2319,6 +2366,16 @@ impl Vm {
         h: &crate::class::PropHooks,
     ) -> VmResult<PropContainer> {
         let v = self.hooked_write_fetch(o, pi, h)?;
+        self.hooked_value_container(o, pi, v)
+    }
+
+    /// [`Vm::hooked_container`] of the value `v` the fetch gave.
+    fn hooked_value_container(
+        &mut self,
+        o: &Obj,
+        pi: &PropInfo,
+        v: Value,
+    ) -> VmResult<PropContainer> {
         match v.kind() {
             Kind::Object(_) | Kind::Reference(_) => Ok(PropContainer::Value(v)),
             _ => Err(self.make_throw(
@@ -2420,7 +2477,7 @@ impl Vm {
         {
             f(self, o, name)?;
         }
-        let lazy_target = self.lazy_object_for_write(o, name)?;
+        let lazy_target = self.lazy_object_for_write(o, name, LazyOp::Ref)?;
         let o = &lazy_target;
         if crate::place::take_nonvar_ref(self.frames.len()) {
             return self.assign_property_nonvar_ref(o, name, r.deref());
@@ -2431,8 +2488,7 @@ impl Vm {
         // A hooked property hands out a value (after running its `get`
         // hook), never its storage.
         if let Some((pi, h)) = self.hooked_outside_hook(o, name) {
-            self.hooked_write_fetch(o, &pi, &h)?;
-            return Err(self.make_throw("Error", "Cannot assign by reference to overloaded object"));
+            return Err(self.hooked_ref_error(o, &pi, &h)?);
         }
         if let Some(idx) = self.uninit_backing_slot_in_hook(o, name) {
             self.bind_slot_ref(o, idx, &r)?;
@@ -2485,6 +2541,30 @@ impl Vm {
         }
     }
 
+    /// The error of an assignment by reference to a hooked property, which
+    /// has no place to bind (`zend_assign_to_property_reference()`): the
+    /// `get` hook's value may already have raised one, which comes first.
+    #[cold]
+    fn hooked_ref_error(
+        &mut self,
+        o: &Obj,
+        pi: &PropInfo,
+        h: &crate::class::PropHooks,
+    ) -> VmResult<crate::Throw> {
+        // (What the hook itself throws stays the only error.)
+        let v = self.hooked_write_fetch(o, pi, h)?;
+        let first = self.hooked_value_container(o, pi, v).err();
+        let first = match first {
+            Some(e) if h.get.is_none() => return Err(e),
+            first => first,
+        };
+        let e = self.make_throw("Error", "Cannot assign by reference to overloaded object");
+        if let (crate::Throw::Exception(new), Some(crate::Throw::Exception(prev))) = (&e, &first) {
+            crate::exceptions::chain_previous(new, prev);
+        }
+        Ok(e)
+    }
+
     /// `$o->name =& f()` where `f()` returned a value
     /// (`zend_assign_to_property_reference` with `ZEND_RETURNS_FUNCTION`):
     /// the property is fetched for writing first, so a hook or `__get()`
@@ -2496,8 +2576,7 @@ impl Vm {
     #[inline(never)]
     fn assign_property_nonvar_ref(&mut self, o: &Obj, name: &ZStr, v: Value) -> VmResult<Value> {
         if let Some((pi, h)) = self.hooked_outside_hook(o, name) {
-            self.hooked_write_fetch(o, &pi, &h)?;
-            return Err(self.make_throw("Error", "Cannot assign by reference to overloaded object"));
+            return Err(self.hooked_ref_error(o, &pi, &h)?);
         }
         // An uninitialized typed slot is handed out as is for writes
         // (`zend_std_get_property_ptr_ptr`).
@@ -2580,7 +2659,7 @@ impl Vm {
 
     /// `unset($o->name)`.
     pub(crate) fn unset_property(&mut self, o: &Obj, name: &ZStr) -> VmResult<()> {
-        let lazy_target = self.lazy_object_for_write(o, name)?;
+        let lazy_target = self.lazy_object_for_write(o, name, LazyOp::Unset)?;
         let o = &lazy_target;
         let cls = object::class_of(o).clone();
         if let Some(f) = cls.hooks.as_ref().and_then(|h| h.unset_property) {
@@ -2598,7 +2677,7 @@ impl Vm {
                 let idx = pi.slot as usize;
                 let defined = object::data(o).slots.borrow()[idx].is_def();
                 // `IS_PROP_UNINIT`: never initialized nor unset since.
-                let uninit = !defined && pi.ty.is_some() && !self.slot_was_unset(o, idx);
+                let uninit = !defined && object::data(o).slot_uninit(idx, pi.ty.is_some());
                 // `zend_std_unset_property`: the readonly / set-visibility
                 // checks apply unless `__unset()` takes over.
                 if pi.flags & (flags::READONLY | flags::SET_MASK) != 0
@@ -2619,6 +2698,7 @@ impl Vm {
                 let old = object::data(o).slots.borrow_mut()[idx].take();
                 object::data(o).set_slot_unset(idx, true);
                 let Some(old_value) = &old else {
+                    object::data(o).set_slot_kept_uninit(idx, false);
                     return Ok(());
                 };
                 // `zval_ptr_dtor` of the unset property: a possible root
@@ -2686,13 +2766,6 @@ impl Vm {
         r
     }
 
-    /// Whether declared slot `idx` was explicitly unset (the opposite of
-    /// `IS_PROP_UNINIT` for an undefined slot).
-    #[allow(clippy::unused_self)]
-    fn slot_was_unset(&self, o: &Obj, idx: usize) -> bool {
-        object::data(o).slot_unset(idx)
-    }
-
     fn magic_unset(&mut self, o: &Obj, name: &ZStr) -> VmResult<()> {
         let m = object::class_of(o).magic.unset.clone().expect("__unset");
         self.with_guard(o, name, G_UNSET, |vm| {
@@ -2722,7 +2795,19 @@ impl Vm {
                 };
             }
         }
-        let lazy_target = self.lazy_object_for(o, Some(name))?;
+        let lazy_target = if data.not_lazy() {
+            o.clone()
+        } else {
+            let (target, went_on) = self.lazy_object_past(o, name, LazyOp::Isset)?;
+            // (`zend_std_has_property()` sets the guard before it asks the
+            // initialized object: its `__isset()` isn't called.)
+            if went_on && self.has_magic(&target, name, G_ISSET) {
+                return self.with_guard(&target, name, G_ISSET, |vm| {
+                    vm.has_property(&target, name, empty)
+                });
+            }
+            target
+        };
         let o = &lazy_target;
         let cls = object::class_of(o).clone();
         if let Some(f) = cls.hooks.as_ref().and_then(|h| h.has_property) {
@@ -2780,13 +2865,20 @@ impl Vm {
                 match v.into_opt() {
                     Some(v) => Some(Some(v.deref())),
                     // Uninitialized typed properties skip `__isset()`.
-                    None if pi.ty.is_some() && !self.slot_was_unset(o, idx) => {
+                    None if object::data(o).slot_uninit(idx, pi.ty.is_some()) => {
                         return Ok(empty);
                     }
                     None => None,
                 }
             }
             PropLookup::Inaccessible(_) => None,
+            // A static property of the name that the scope has no access to
+            // hides a dynamic one.
+            PropLookup::NotFound
+                if !cls.static_map.is_empty() && self.hidden_by_static(&cls, name)? =>
+            {
+                None
+            }
             PropLookup::NotFound => object::data(o)
                 .dynamic
                 .borrow()
@@ -2804,6 +2896,12 @@ impl Vm {
             return self.magic_isset(o, name, empty);
         }
         Ok(empty)
+    }
+
+    #[cold]
+    fn hidden_by_static(&mut self, cls: &Class, name: &ZStr) -> VmResult<bool> {
+        let scope = self.scope();
+        self.undeclared_prop_check(cls, name, true, scope.as_deref())
     }
 
     /// The `__isset()` half of the generic `isset()`/`empty()` walk, out
@@ -3630,7 +3728,7 @@ fn parent_backing_get(vm: &mut Vm, a: &mut crate::func::Args) -> VmResult<Value>
             Some(v) => Ok(v.deref()),
             // `read_property` from the trampoline: an unset backing slot
             // falls back to `__get()`, whose result must fit the type.
-            None if (pi.ty.is_none() || object::data(&o).slot_unset(pi.slot as usize))
+            None if !object::data(&o).slot_uninit(pi.slot as usize, pi.ty.is_some())
                 && vm.has_read_magic(&o, &name, FetchMode::Read) =>
             {
                 let mut v = vm.magic_read(&o, &name, FetchMode::Read)?;

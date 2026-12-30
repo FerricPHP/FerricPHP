@@ -130,7 +130,7 @@ impl Vm {
     /// Visible property names of an object for iteration from the current
     /// scope: (key value, unmangled name, declaring class for privates).
     pub(crate) fn visible_props(&mut self, o: &Obj) -> VmResult<Vec<(Value, ZStr, Option<ZStr>)>> {
-        let target = self.lazy_object_for(o, None)?;
+        let target = self.lazy_object_for(o)?;
         let o = &target;
         let scope = self.scope();
         let cls = object::class_of(o).clone();
@@ -329,7 +329,7 @@ impl Vm {
     pub(crate) fn props_foreach(&mut self, o: Obj, by_ref: bool) -> VmResult<ForeachIter> {
         // Iterating properties initializes a lazy object (a proxy iterates
         // its real instance).
-        let o = self.lazy_object_for(&o, None)?;
+        let o = self.lazy_object_for(&o)?;
         if let Some(f) = object::class_of(&o)
             .hooks
             .as_ref()
@@ -468,7 +468,7 @@ impl Vm {
                 let obj = match subject.deref().into_owned() {
                     // A lazy object initialized first by reference (the
                     // proxy's instance iterated).
-                    Owned::Object(o) if by_ref => self.lazy_object_for(&o, None)?,
+                    Owned::Object(o) if by_ref => self.lazy_object_for(&o)?,
                     Owned::Object(o) => o,
                     _ => return Ok(None),
                 };

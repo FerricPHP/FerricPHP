@@ -40,7 +40,7 @@ impl sa::ArrayContext for Vm {
     }
 
     fn prepare_object_walk(&mut self, obj: &Obj) -> RtResult<()> {
-        self.lazy_object_for(obj, None)
+        self.lazy_object_for(obj)
             .map(|_| ())
             .map_err(|t| self.to_rt(t))
     }
@@ -50,7 +50,7 @@ impl sa::ArrayContext for Vm {
         obj: &Obj,
         key: &ArrayKey,
     ) -> RtResult<Option<sa::PropertyRef>> {
-        let target = self.lazy_object_for(obj, None).map_err(|t| self.to_rt(t))?;
+        let target = self.lazy_object_for(obj).map_err(|t| self.to_rt(t))?;
         let obj = &target;
         let cls = object::class_of(obj).clone();
         if cls

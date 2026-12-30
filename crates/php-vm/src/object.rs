@@ -144,6 +144,12 @@ pub struct ObjectExtra {
     pub internal: StateCell,
     /// Lazy-object state (`ReflectionClass::newLazyGhost()` & co).
     pub lazy: RefCell<Option<Box<crate::lazy::LazyInfo>>>,
+    /// The slots of untyped properties that were written by
+    /// `ReflectionProperty::setRawValueWithoutLazyInitialization()` while they
+    /// were lazy. php-src's writes to an untyped property leave the
+    /// `IS_PROP_UNINIT` of the lazy slot where it is, so that a first
+    /// `unset()` leaves the property uninitialized: no `__get()` & co.
+    pub kept_uninit: RefCell<Vec<usize>>,
 }
 
 /// The state of a PHP object: the fixed part of its allocation (the
@@ -289,6 +295,7 @@ impl ObjectData {
         let b = Box::new(ObjectExtra {
             internal: RefCell::new(None),
             lazy: RefCell::new(None),
+            kept_uninit: RefCell::new(Vec::new()),
         });
         let p = ptr::from_ref(&*b);
         let key = self.extra_key();
@@ -443,11 +450,43 @@ impl ObjectData {
         );
     }
 
-    /// Copies all "explicitly unset" flags from `from` (object clone,
+    /// php-src's `IS_PROP_UNINIT` of the undefined declared slot `idx`: no
+    /// magic method is asked for it. `typed`: the property has a type.
+    #[inline]
+    pub fn slot_uninit(&self, idx: usize, typed: bool) -> bool {
+        if typed {
+            return !self.slot_unset(idx);
+        }
+        self.extra()
+            .is_some_and(|e| e.kept_uninit.borrow().contains(&idx))
+    }
+
+    /// Notes or forgets the untyped slot `idx` in
+    /// [`ObjectExtra::kept_uninit`].
+    pub fn set_slot_kept_uninit(&self, idx: usize, kept: bool) {
+        if let Some(e) = self.extra() {
+            let mut slots = e.kept_uninit.borrow_mut();
+            slots.retain(|s| *s != idx);
+            if kept {
+                slots.push(idx);
+            }
+        }
+    }
+
+    /// Copies the flags of all undefined slots from `from` (object clone,
     /// `zend_objects_clone_members` copying each slot's property flags).
     pub fn copy_unset_flags(&self, from: &ObjectData) {
         for idx in 0..self.slots.len().min(from.slots.len()) {
             self.set_slot_unset(idx, from.slots.prop_flags(idx) & PROP_UNSET != 0);
+        }
+        if let Some(e) = from.extra() {
+            let kept = e.kept_uninit.borrow();
+            if !kept.is_empty() {
+                self.extra_or_init()
+                    .kept_uninit
+                    .borrow_mut()
+                    .clone_from(&kept);
+            }
         }
     }
 }

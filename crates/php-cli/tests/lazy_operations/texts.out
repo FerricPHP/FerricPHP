@@ -1,0 +1,53 @@
+isLazy, null: TypeError: ReflectionProperty::isLazy(): Argument #1 ($object) must be of type A, null given
+isLazy, int: TypeError: ReflectionProperty::isLazy(): Argument #1 ($object) must be of type A, int given
+isLazy, string: TypeError: ReflectionProperty::isLazy(): Argument #1 ($object) must be of type A, string given
+isLazy, array: TypeError: ReflectionProperty::isLazy(): Argument #1 ($object) must be of type A, array given
+isLazy, other class: TypeError: ReflectionProperty::isLazy(): Argument #1 ($object) must be of type A, stdClass given
+isLazy, closure: TypeError: ReflectionProperty::isLazy(): Argument #1 ($object) must be of type A, Closure given
+isLazy, child: false
+isLazy, no argument: ArgumentCountError: ReflectionProperty::isLazy() expects exactly 1 argument, 0 given
+isLazy, one more: ArgumentCountError: ReflectionProperty::isLazy() expects exactly 1 argument, 3 given
+isLazy, named: TypeError: ReflectionProperty::isLazy(): Argument #1 ($object) must be of type A, int given
+Parameter #0 [ <required> object $object ]
+skipLazyInitialization, null: TypeError: ReflectionProperty::skipLazyInitialization(): Argument #1 ($object) must be of type A, null given
+skipLazyInitialization, int: TypeError: ReflectionProperty::skipLazyInitialization(): Argument #1 ($object) must be of type A, int given
+skipLazyInitialization, string: TypeError: ReflectionProperty::skipLazyInitialization(): Argument #1 ($object) must be of type A, string given
+skipLazyInitialization, array: TypeError: ReflectionProperty::skipLazyInitialization(): Argument #1 ($object) must be of type A, array given
+skipLazyInitialization, other class: TypeError: ReflectionProperty::skipLazyInitialization(): Argument #1 ($object) must be of type A, stdClass given
+skipLazyInitialization, closure: TypeError: ReflectionProperty::skipLazyInitialization(): Argument #1 ($object) must be of type A, Closure given
+skipLazyInitialization, child: null
+skipLazyInitialization, no argument: ArgumentCountError: ReflectionProperty::skipLazyInitialization() expects exactly 1 argument, 0 given
+skipLazyInitialization, one more: ArgumentCountError: ReflectionProperty::skipLazyInitialization() expects exactly 1 argument, 3 given
+skipLazyInitialization, named: TypeError: ReflectionProperty::skipLazyInitialization(): Argument #1 ($object) must be of type A, int given
+Parameter #0 [ <required> object $object ]
+setRawValueWithoutLazyInitialization, null: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type A, null given
+setRawValueWithoutLazyInitialization, int: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type A, int given
+setRawValueWithoutLazyInitialization, string: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type A, string given
+setRawValueWithoutLazyInitialization, array: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type A, array given
+setRawValueWithoutLazyInitialization, other class: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type A, stdClass given
+setRawValueWithoutLazyInitialization, closure: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type A, Closure given
+setRawValueWithoutLazyInitialization, child: null
+setRawValueWithoutLazyInitialization, no argument: ArgumentCountError: ReflectionProperty::setRawValueWithoutLazyInitialization() expects exactly 2 arguments, 0 given
+setRawValueWithoutLazyInitialization, one more: ArgumentCountError: ReflectionProperty::setRawValueWithoutLazyInitialization() expects exactly 2 arguments, 3 given
+setRawValueWithoutLazyInitialization, named: TypeError: ReflectionProperty::setRawValueWithoutLazyInitialization(): Argument #1 ($object) must be of type A, int given
+Parameter #0 [ <required> object $object ]
+$o->get = &$x: Error: Cannot assign by reference to overloaded object
+Error: Indirect modification of H::$get is not allowed
+$x = &$o->get: Error: Indirect modification of H::$get is not allowed
+$o->get[] = 1: Error: Indirect modification of H::$get is not allowed
+$o->object = &$x: Error: Cannot assign by reference to overloaded object
+$x = &$o->object: 1
+$o->object[] = 1: Error: Cannot use object of type H as array
+$o->throws = &$x: Exception: from the hook
+$x = &$o->throws: Exception: from the hook
+$o->throws[] = 1: Exception: from the hook
+$o->set = &$x: Error: Cannot read from set-only virtual property H::$set
+$x = &$o->set: Error: Cannot read from set-only virtual property H::$set
+$o->set[] = 1: Error: Cannot read from set-only virtual property H::$set
+$o->both = &$x: Error: Cannot assign by reference to overloaded object
+Error: Indirect modification of H::$both is not allowed
+$x = &$o->both: Error: Indirect modification of H::$both is not allowed
+$o->both[] = 1: Error: Indirect modification of H::$both is not allowed
+$o->byref = &$x: Error: Cannot assign by reference to overloaded object
+$x = &$o->byref: 2
+$o->byref[] = 1: Error: Cannot use a scalar value as an array

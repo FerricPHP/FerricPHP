@@ -1,0 +1,1729 @@
+== 0 C2: 
+write ::dyn 1: (__set dyn)(init)1
+ref C0::z 2: [Accessing static property C2::$z as non static][Accessing static property C2::$z as non static]2
+empty ::u 1: false
+exists C0::h 'v': true
+write P::z NULL: NULL
+append C0::p NULL: Error: [] operator not supported for strings; 
+append ::s 'v': [Accessing static property C2::$s as non static][Accessing static property C2::$s as non static]["v"]
+clone
+write ::h NULL: (set h)NULL
+isset C0::q 1: false
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='ip' t='ct' b=7 dyn=1 z=NULL s=["v"] 
+== 1 C1: p is set, 
+exists P::dyn 'v': false lazy
+write P::p 1: (init)1
+isset ::u 2: false
+nested ::dyn 'v': true
+write ::t 'v': isWritable true
+write ::p 'v': 'v'
+isset ::p 'v': true
+coalesce ::prot 2: (__isset prot)(__get prot)'magic'
+write ::h 'v': (set h)'v'
+|P|p=1 |P|t=5 u='v' |*|prot='x' p='v' t='ct' b=7 dyn='id' 
+== 2 C0: (init)
+isset ::ty NULL: isLazy false
+empty P::u 1: setRawValue NULL
+unset P::z 1: [Accessing static property C0::$z as non static]'done'
+ref P::dyn 2: 2
+empty C0::u 'v': setRawValue NULL
+coalesce C0::dyn 'v': 2
+exists P::u 1: true
+nested C0::q 'v': isWritable true
+bind ::dyn 2: 
+|P|p='P' |P|t=5 u='v' |*|prot='x' p='C' t='ct' b=7 dyn=2 
+== 3 C4: p is set, 
+ref C0::ty 2: setRawValue (init)NULL
+unset P::prot 1: 'done'
+exists P::b 2: true
+empty P::dyn 'v': 
+read P::ty 1: isReadable true
+nested ::p NULL: true
+read P::u 'v': 'iu'
+or ::p NULL: getValue 'C'
+exists ::ro NULL: getValue Error: Typed property C0::$ro must not be accessed before initialization; 
+|P|p='P' |P|t=5 u='iu' p='C' t='ct' ty=2 b=7 
+== 4 C4: ty is set, 
+isset C0::s 'v':  lazy
+inc P::dyn 2: (proxy)Exception: not yet;  lazy
+or C0::z 'v': (__isset z)(proxy)[Accessing static property C4::$z as non static][Accessing static property C4::$z as non static]'v'
+coalesce P::dyn 1: (__isset dyn)'none'
+inc ::p 'v': [Increment on non-numeric string is deprecated, use str_increment() instead]'ip'
+read ::t NULL: 'ct'
+write P::u 'v': 'v'
+nested C0::ty 2: setValue NULL
+add ::t 'v': 'ct1'
+|P|p='P' |P|t=5 u='v' |*|prot='x' p='iq' t='ct1' ty=2 b=7 z='v' 
+== 5 C5: (init)(failed)u is set, t is set, 
+isset C0::q 1: (init)false
+coalesce ::b NULL: (get b)7
+empty C0::p 2: false
+bind P::u 'v': 8
+add P::u 'v': '81'
+write ::u 2: 2
+clone
+write ::dyn 'v': (__set dyn)'v'
+inc ::ro 2: Error: Typed property C0::$ro must not be accessed before initialization; 
+or ::u 'v': 2
+|P|p='P' |P|t=5 u=2 |*|prot='x' p='C' t=7 ty=3 b=7 
+== 6 C2: (proxy)(__set dyn)
+coalesce ::q NULL: setValue TypeError: Cannot assign null to property C0::$q of type int; 
+empty ::q 2: true
+write ::z 1: (__set z)1
+coalesce ::u 2: 'iu'
+exists C0::t 'v': true
+coalesce P::ro 1: 'none'
+coalesce C0::u 'v': 'iu'
+clone
+append ::u 2: Error: [] operator not supported for strings; 
+read ::s 2: [Accessing static property C2::$s as non static][Accessing static property C2::$s as non static][Undefined property: C2::$s]NULL
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p='C' t='ct' b=7 dyn='id' z=1 
+== 7 C3: (init)(__set dyn)
+write C0::z 1: (__set z)1
+read ::s NULL: (__get s)[Undefined property: C3::$s]NULL
+empty C0::s 1: (__isset s)true
+write P::ro NULL: setRawValue TypeError: Cannot assign null to property C0::$ro of type int; 
+write ::s NULL: 
+clone
+add ::u 2: 'iu1'
+exists ::u 2: true
+write ::t NULL: setValue NULL
+inc C0::dyn 'v': [Increment on non-numeric string is deprecated, use str_increment() instead]'id'
+clone
+|P|p='P' |P|t=5 u='iu1' |*|prot='x' p='ip' t=NULL b=7 dyn='ie' z=1 
+== 8 C3: (init)
+inc ::p 'v': [Increment on non-numeric string is deprecated, use str_increment() instead]'ip'
+isset C0::u 1: setValue NULL
+write P::ro NULL: isReadable false
+write ::prot NULL: isLazy false
+write P::s 'v': 
+empty ::dyn 'v': 
+write ::u NULL: NULL
+nested ::prot 'v': getValue 'x'
+coalesce C0::ro 2: 'none'
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='iq' t='ct' ty=3 b=7 
+== 9 C4: u is set, ty is set, 
+unset ::p 'v': (proxy)'done'
+exists ::dyn 1: false
+read ::s 'v': [Accessing static property C4::$s as non static][Accessing static property C4::$s as non static][Undefined property: C4::$s]NULL
+or ::q 2: (__isset q)Error: Cannot access protected property C4::$q; 
+inc C0::u NULL: NULL
+add ::u 1: '11'
+write ::ty NULL: TypeError: Cannot assign null to property C0::$ty of type int; 
+nested ::p 2: (__isset p)false
+isset ::s 1: (__isset s)true
+|P|p='P' |P|t=5 u='11' |*|prot='x' t='ct' ty=3 b=7 
+== 10 C5: 
+append ::z 2: Error: Cannot access protected property C5::$z;  lazy
+coalesce ::dyn 1: (proxy)'none'
+or C0::prot 2: 'x'
+bind P::prot 'v': 8
+empty ::b NULL: isReadable true
+read P::z 2: [Accessing static property C5::$z as non static][Accessing static property C5::$z as non static][Undefined property: C5::$z]NULL
+empty ::u 1: true
+append P::prot NULL: Error: Cannot use a scalar value as an array; 
+or P::u 1: 1
+|P|p='P' |P|t=5 u=1 |*|prot=8 p='C' t='ct' ty=3 b=7 
+== 11 C3: t is set, 
+coalesce ::b 'v': (get b)(proxy)(__set dyn)7
+write ::q 'v': (__set q)TypeError: Cannot assign string to property C0::$q of type int; 
+write ::p 'v': getValue 'ip'
+clone
+write P::s NULL: (__set s)NULL
+coalesce C0::z 1: (__isset z)'none'
+empty C0::h 2: getRawValue Error: Must not read from virtual property C3::$h; 
+read C0::z NULL: (__get z)[Undefined property: C3::$z]NULL
+write C0::u 1: 1
+empty P::z NULL: (__isset z)true
+|P|p='P' |P|t=5 u=1 |*|prot='x' p='ip' t='ct' ty=3 b=7 dyn='id' s=NULL 
+== 12 C3: (init)
+inc ::p 1: isLazy false
+add P::ro 2: Error: Typed property C0::$ro must not be accessed before initialization; 
+inc ::ro 2: Error: Typed property C0::$ro must not be accessed before initialization; 
+inc C0::h 'v': (get h)(__get u)[Undefined property: C3::$u](set h)(__set u)NULL
+write P::t 2: 2
+read C0::ro 'v': Error: Typed property C0::$ro must not be accessed before initialization; 
+isset ::s 2: (__isset s)false
+unset ::p NULL: isReadable true
+write ::p 1: getRawValue 'ip'
+|P|p='P' |P|t=2 u=1 |*|prot='x' p='ip' t='ct' ty=3 b=7 
+== 13 C4: (init)
+add P::q 1: Error: Typed property C0::$q must not be accessed before initialization; 
+isset ::ty 'v': false
+write P::q 1: 1
+nested P::dyn 'v': (__isset dyn)false
+exists ::u NULL: true
+write P::h 1: isWritable true
+bind C0::dyn 2: 
+exists C0::p 'v': true
+ref P::ro NULL: Error: Cannot indirectly modify readonly property C0::$ro; 
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='C' t='ct' |*|q=1 b=7 
+== 14 C3: (proxy)(failed)ty is set, 
+unset C0::u 2: (proxy)(__set dyn)'done'
+inc ::h 2: (get h)(__get u)[Undefined property: C3::$u](set h)(__set u)NULL
+isset ::prot 'v': (__isset prot)true
+exists C0::z NULL: true
+add C0::t 1: 'ct1'
+exists C0::h 'v': true
+or C0::h 2: (get h)1
+write ::ro NULL: isLazy false
+empty ::u 'v': false
+|P|p='P' |P|t=5 u=1 |*|prot='x' p='ip' t='ct1' b=7 dyn='id' 
+== 15 C0: u is set, 
+ref C0::prot NULL: (init)NULL
+coalesce ::u 'v': 'none'
+bind ::t 1: 8
+ref ::prot 2: Error: Cannot access protected property C0::$prot; 
+inc ::prot 2: Error: Cannot access protected property C0::$prot; 
+ref ::s 'v': [Accessing static property C0::$s as non static][Accessing static property C0::$s as non static]'v'
+exists P::u NULL: true
+or C0::b 1: (get b)7
+or ::t NULL: getValue 8
+|P|p='P' |P|t=5 |*|prot=NULL p='ip' t=8 ty=3 b=7 s='v' 
+== 16 C1: t is set, 
+write P::ro 2: (init)2
+empty P::u 2: (__isset u)true
+write ::prot 'v': Error: Cannot access protected property C1::$prot; 
+unset ::ro NULL: Error: Cannot unset readonly property C0::$ro; 
+write ::s 'v': [Accessing static property C1::$s as non static]'v'
+inc P::prot 'v': [Increment on non-numeric string is deprecated, use str_increment() instead]'x'
+write C0::ty 'v': TypeError: Cannot assign string to property C0::$ty of type int; 
+write ::u 1: getValue (__get u)'magic'
+write ::ro 1: Error: Cannot modify readonly property C0::$ro; 
+|P|p='P' |P|t=7 |*|prot='y' p='ip' t='ct' ty=3 ro=2 b=7 dyn='id' s='v' 
+== 17 C3: t is set, 
+coalesce P::ty 'v': (init)(__set dyn)'none'
+exists C0::ty NULL: true
+nested ::dyn 'v': true
+coalesce ::u 'v': 'iu'
+or P::z 2: 
+coalesce ::b NULL: (get b)7
+nested ::t 'v': true
+inc C0::dyn NULL: 
+write ::h 'v': (set h)'v'
+|P|p='P' |P|t=5 u='v' |*|prot='x' t='ct' b=7 dyn='id' 
+== 18 C4: p is set, ty is set, 
+add P::p 2: (proxy)'P1'
+nested C0::p NULL: true
+empty C0::ro 'v': true
+coalesce ::dyn 'v': (__isset dyn)'id'
+isset ::z 'v': (__isset z)true
+append C0::u NULL: isInitialized true
+add ::prot NULL: Error: Cannot access protected property C4::$prot; 
+unset ::u 2: 'done'
+append C0::h 'v': (get h)[Undefined property: C4::$u]Error: Indirect modification of C4::$h is not allowed; 
+|P|p='P1' |P|t=5 |*|prot='x' p='C' t='ct' ty=3 b=7 dyn='id' 
+== 19 C1: 
+write P::u 2: isWritable true lazy
+write C0::u NULL: (proxy)NULL
+read ::p 'v': 'C'
+clone
+add P::prot 'v': setValue NULL
+or ::dyn 'v': (__isset dyn)(__get dyn)'magic'
+exists ::dyn 2: 
+clone
+isset ::z 1: (__isset z)true
+add C0::u NULL: '1'
+empty ::p NULL: setRawValue NULL
+|P|p='P' |P|t=5 u='1' |*|prot='v' p=NULL t='ct' b=7 dyn='id' 
+== 20 C5: p is set, u is set, 
+nested P::u 2: false lazy
+ref P::dyn 2:  lazy
+(proxy)clone
+add C0::u 'v': 'iu1'
+or ::t NULL: 'ct'
+write C0::ty 'v': TypeError: Cannot assign string to property C0::$ty of type int; 
+write P::ty 1: 1
+append P::u NULL: isLazy false
+nested ::dyn 2: false
+unset C0::prot 2: isLazy false
+|P|p='P' |P|t=5 u='iu1' |*|prot='x' t='ct' ty=1 b=7 
+== 21 C3: (init)
+coalesce ::h 2: (get h)'none'
+inc ::t 'v': [Increment on non-numeric string is deprecated, use str_increment() instead]'ct'
+or ::prot 2: (__isset prot)(__get prot)'x'
+write ::h NULL: (set h)NULL
+unset P::h 'v': Error: Cannot unset hooked property C3::$h; 
+write ::q 2: (__set q)2
+inc P::u NULL: NULL
+nested ::b 1: (get b)false
+isset P::ro 1: getValue Error: Typed property C0::$ro must not be accessed before initialization; 
+|P|p='P' |P|t=5 u=1 |*|prot='x' p='C' t='cu' |*|q=2 b=7 
+== 22 C5: (init)
+append ::p 'v': Error: [] operator not supported for strings; 
+coalesce ::b 2: (get b)7
+unset C0::ro 1: 'done'
+unset ::dyn 2: 'done'
+exists ::ty NULL: true
+empty C0::p NULL: false
+append ::dyn NULL: [null]
+append ::u NULL: [null]
+append C0::h NULL: (get h)Error: Indirect modification of C5::$h is not allowed; 
+|P|p='P' |P|t=5 u=[null] |*|prot='x' p='C' t='ct' b=7 dyn=[null] 
+== 23 C3: (init)
+write P::t 'v': TypeError: Cannot assign string to property P::$t of type ?int; 
+coalesce ::ro 'v': 'none'
+add ::b 1: getValue (get b)7
+exists P::ty 'v': true
+write C0::p 1: 1
+write C0::z 2: (__set z)2
+isset P::q 'v': false
+unset C0::ty 1: 'done'
+exists P::p NULL: true
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p=1 t='ct' b=7 z=2 
+== 24 C2: u is set, 
+empty C0::u NULL: false lazy
+write C0::b NULL: getValue (get b)(proxy)(__set dyn)7
+isset ::u 2: false
+coalesce ::q NULL: 'none'
+read P::s 'v': 
+or C0::ro 1: getRawValue Error: Typed property C0::$ro must not be accessed before initialization; 
+append ::s 'v': [Accessing static property C2::$s as non static][Accessing static property C2::$s as non static][Accessing static property C2::$s as non static][Accessing static property C2::$s as non static]["v"]
+read ::t NULL: setRawValue NULL
+read ::dyn 1: 
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='ip' t=NULL ty=3 b=7 dyn='id' s=["v"] 
+== 25 C2: (init)
+unset ::u 1: 'done'
+coalesce ::u 'v': 'none'
+bind C0::z NULL: [Accessing static property C2::$z as non static][Accessing static property C2::$z as non static]8
+coalesce P::p NULL: 'P'
+or ::p 'v': isLazy false
+exists P::p 1: true
+read C0::s 'v': [Accessing static property C2::$s as non static][Undefined property: C2::$s]NULL
+clone
+read P::dyn 'v': [Undefined property: C2::$dyn]NULL
+exists ::b 2: true
+|P|p='P' |P|t=5 |*|prot='x' p='ip' t='ct' ty=3 b=7 z=8 
+== 26 C5: p is set, 
+isset ::s 'v': (init)false
+add P::p NULL: 'P1'
+bind C0::dyn NULL: 8
+nested ::ro NULL: false
+read P::dyn 1: 
+coalesce C0::h 1: (get h)'none'
+ref ::prot 1: getValue 'x'
+or C0::prot NULL: 'x'
+inc C0::dyn 1: 8
+|P|p='P1' |P|t=5 u=NULL |*|prot='x' p='ip' t='ct' b=7 dyn=9 
+== 27 C3: t is set, 
+unset P::z 2:  lazy
+read C0::u NULL: (proxy)Exception: not yet;  lazy
+write ::h 'v': (set h)(proxy)(__set u)'v'
+write P::u 2: 2
+coalesce P::ty NULL: 3
+write ::u 2: 2
+nested ::ty 2: false
+add C0::ty 1: 31
+read C0::q 1: Error: Typed property C0::$q must not be accessed before initialization; 
+clone
+|P|p='P' |P|t=5 u=2 |*|prot='x' p='C' t='ct' ty=31 b=7 
+== 28 C5: (init)
+add C0::q 1: Error: Typed property C0::$q must not be accessed before initialization; 
+or P::t 2: 5
+clone
+unset ::q 2: Error: Cannot access protected property C5::$q; 
+inc C0::dyn 1: [Undefined property: C5::$dyn]NULL
+write ::z 1: (__set z)1
+write ::dyn NULL: NULL
+clone
+nested ::prot 1: setRawValue NULL
+isset ::dyn 1: false
+read ::prot 2: isInitialized true
+|P|p='P' |P|t=5 u='iu' |*|prot=1 p='C' t='ct' b=7 dyn=NULL 
+== 29 C5: t is set, 
+exists ::h NULL: isLazy false lazy
+unset ::s 1: [Accessing static property C5::$s as non static](init)[Accessing static property C5::$s as non static]'done'
+unset C0::prot 2: getValue 'x'
+isset C0::ro NULL: setRawValue TypeError: Cannot assign null to property C0::$ro of type int; 
+nested P::s 'v': false
+or ::q 1: (__set q)1
+clone
+exists P::t 1: getRawValue 'ct'
+inc ::dyn NULL: [Undefined property: C5::$dyn]NULL
+empty ::q 'v': true
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='C' t='ct' ty=3 b=7 dyn=1 
+== 30 C3: t is set, 
+nested ::u 'v': isLazy true lazy
+write ::q 1: (__set q)(proxy)1
+read P::u NULL: isLazy false
+clone
+empty C0::prot NULL: false
+unset C0::p 1: isInitialized true
+unset ::s NULL: (__unset s)'done'
+unset C0::t 'v': setValue NULL
+add C0::p 1: 'C1'
+inc ::u NULL: (__get u)[Undefined property: C3::$u](__set u)NULL
+|P|p='P' |P|t=5 u=1 |*|prot='x' p='C1' t='v' |*|q=1 ty=3 b=7 
+== 31 C2: (proxy)(__set dyn)
+bind ::s 2: 
+inc P::dyn 2: [Increment on non-numeric string is deprecated, use str_increment() instead]'id'
+nested ::prot 'v': setValue NULL
+exists C0::ty NULL: true
+read ::b NULL: getValue (get b)7
+exists C0::ty 1: true
+exists P::q 'v': true
+empty ::z 2: true
+bind C0::z 2: 
+|P|p='P' |P|t=5 |*|prot='v' p='C' t='ct' b=7 dyn='ie' 
+== 32 C1: (init)
+write ::dyn NULL: NULL
+isset C0::h 'v': (get h)(__get u)true
+unset ::dyn 2: 'done'
+exists ::h 1: true
+exists ::q NULL: true
+or ::q 1: (__isset q)(__get q)'magic'
+write C0::dyn 2: 2
+read ::b 2: (get b)7
+write P::h NULL: (set h)NULL
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='C' t='ct' b=7 dyn=2 
+== 33 C0: u is set, 
+nested ::u 'v': setRawValue NULL lazy
+exists C0::ty 2: true lazy
+bind P::prot 1: (init)8
+append C0::z 'v': [Accessing static property C0::$z as non static][Accessing static property C0::$z as non static]["v"]
+exists C0::b NULL: true
+empty C0::z NULL: 
+inc ::u 1: [Increment on non-numeric string is deprecated, use str_increment() instead]'v'
+isset P::z 'v': true
+isset ::s 2: false
+|P|p='P' |P|t=5 u='w' |*|prot=8 p='C' t='ct' b=7 dyn='id' z=["v"] 
+== 34 C3: p is set, ty is set, 
+write ::u 'v': (init)(__set dyn)'v'
+write ::h 1: (set h)1
+nested C0::z 'v': 
+write C0::p 2: 2
+write P::u 'v': 'v'
+inc P::t 2: 5
+write P::q 2: 2
+write ::q NULL: (__set q)TypeError: Cannot assign null to property C0::$q of type int; 
+inc ::prot 1: (__get prot)[Increment on non-numeric string is deprecated, use str_increment() instead](__set prot)'x'
+|P|p='P' |P|t=6 u='v' |*|prot='y' p=2 t='ct' |*|q=2 ty=3 b=7 dyn='id' 
+== 35 C5: ty is set, 
+coalesce P::dyn 1:  lazy
+inc ::p 'v': (proxy)[Increment on non-numeric string is deprecated, use str_increment() instead]'ip'
+empty ::q NULL: true
+ref C0::h 1: (get h)Error: Indirect modification of C5::$h is not allowed; 
+inc ::dyn 'v': [Undefined property: C5::$dyn]NULL
+unset ::t 2: 'done'
+read P::s 2: 
+coalesce C0::dyn 2: 1
+exists ::p NULL: true
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='iq' ty=3 b=7 dyn=1 
+== 36 C5: ty is set, 
+coalesce P::dyn 2: (proxy)'none'
+empty P::q 1: true
+nested C0::ro 'v': isReadable false
+coalesce ::u 1: 'none'
+coalesce ::u NULL: setValue (__set u)NULL
+bind P::p 2: getRawValue 'ip'
+bind P::h 1: (get h)[Undefined property: C5::$u]Error: Cannot assign by reference to overloaded object; Error: Indirect modification of C5::$h is not allowed; 
+add ::h NULL: (get h)[Undefined property: C5::$u](set h)(__set u)'1'
+coalesce P::prot 1: 'x'
+|P|p='P' |P|t=5 |*|prot='x' p='ip' t='ct' b=7 
+== 37 C1: u is set, t is set, 
+write C0::dyn 2:  lazy
+write ::prot 1: Error: Cannot access protected property C1::$prot;  lazy
+(proxy)clone
+write ::z 2: Error: Cannot access protected property C1::$z; 
+empty P::u NULL: true
+write P::u 'v': 'v'
+write C0::z 2: 
+coalesce P::q NULL: 'none'
+nested C0::ro 1: false
+clone
+add ::b 1: (get b)(set b)'71'
+|P|p='P' |P|t=5 u='v' |*|prot='x' t='ct' ty=3 b='71' dyn='id' 
+== 38 C5: ty is set, 
+unset ::u 1: (init)'done'
+inc ::u 'v': [Undefined property: C5::$u]NULL
+write P::z NULL: (__set z)NULL
+ref C0::dyn 2: 2
+or ::s 'v': 
+or C0::ty 2: 3
+add ::p NULL: 'C1'
+read ::p 'v': getRawValue 'C1'
+empty C0::z 1: true
+|P|p='P' |P|t=5 u=1 |*|prot='x' p='C1' t='ct' ty=3 b=7 dyn=2 
+== 39 C1: (init)
+empty C0::z NULL: (__isset z)(__get z)false
+write ::p 1: 1
+write ::ty 2: 2
+write ::u 'v': 'v'
+nested ::u 1: true
+empty P::dyn 'v': (__isset dyn)(__get dyn)false
+inc ::ty 2: 2
+write ::u 2: getRawValue 'v'
+or ::dyn 'v': (__isset dyn)(__get dyn)'magic'
+|P|p='P' |P|t=5 u='v' |*|prot='x' p=1 t='ct' ty=3 b=7 
+== 40 C4: (init)
+bind C0::ro NULL: Error: Cannot indirectly modify readonly property C0::$ro; 
+append C0::dyn 'v': ["v"]
+empty ::b 1: (get b)false
+bind ::t 1: 8
+unset C0::q NULL: 'done'
+ref ::ro 1: Error: Cannot indirectly modify readonly property C0::$ro; 
+exists C0::t 2: isReadable true
+write C0::u 'v': getRawValue 'iu'
+append P::dyn 1: ["v",1]
+clone
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p='C' t=8 ty=3 b=7 dyn=["v",1] 
+== 41 C4: t is set, 
+add P::dyn 2: (init)'id1'
+clone
+append ::p NULL: Error: [] operator not supported for strings; 
+or ::h NULL: setValue (set h)NULL
+bind ::z 1: Error: Cannot access protected property C4::$z; 
+nested P::z NULL: (__isset z)false
+unset ::dyn 1: 'done'
+bind ::h 1: (get h)Error: Cannot assign by reference to overloaded object; Error: Indirect modification of C4::$h is not allowed; 
+isset P::dyn 2: 
+nested P::ty NULL: isLazy false
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='C' t='ct' b=7 
+== 42 C0: ty is set, 
+isset C0::ty NULL: true lazy
+read ::u NULL: (proxy)NULL
+coalesce C0::z NULL: 'none'
+clone
+isset ::s 1: false
+or P::ro 2: 2
+append C0::dyn 2: Error: [] operator not supported for strings; 
+ref P::p NULL: NULL
+exists P::s 1: true
+exists P::u 'v': true
+clone
+|P|p=NULL |P|t=5 u=NULL |*|prot='x' p='C' t='ct' ro=2 b=7 dyn='id' 
+== 43 C4: p is set, u is set, 
+read C0::ro NULL: (init)Exception: not yet;  lazy
+coalesce ::b NULL: (get b)(init)7
+empty ::b 1: (get b)false
+clone
+bind ::dyn 1: 8
+or ::u 'v': 'iu'
+clone
+write ::z 1: Error: Cannot access protected property C4::$z; 
+bind C0::ty 1: 8
+exists ::ro NULL: true
+write P::s 2: [Accessing static property C4::$s as non static]2
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p='ip' t='ct' ty=8 b=7 dyn=8 s=2 
+== 44 C4: 
+nested C0::prot NULL: (proxy)true
+isset ::s 1: (__isset s)true
+exists ::p NULL: true
+add ::p 2: 'ip1'
+or ::p 'v': getValue 'ip1'
+write P::h 1: (set h)1
+ref P::s 2: [Accessing static property C4::$s as non static][Accessing static property C4::$s as non static][Accessing static property C4::$s as non static][Accessing static property C4::$s as non static]2
+ref ::p 2: 2
+isset ::z 'v': (__isset z)true
+|P|p='P' |P|t=5 u=1 |*|prot='x' p=2 t='ct' ty=3 b=7 dyn='id' s=2 
+== 45 C5: t is set, 
+coalesce ::z 2:  lazy
+isset ::ro 1: (init)false
+clone
+write ::p 2: 2
+read ::b 2: setValue (set b)NULL
+read ::t 'v': 7
+inc P::b NULL: (get b)(set b)2
+empty C0::prot NULL: false
+read ::t 1: 7
+write ::t NULL: NULL
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p=2 t=NULL b=3 
+== 46 C3: p is set, 
+inc C0::ty NULL: (init)(__set dyn)Error: Typed property C0::$ty must not be accessed before initialization; 
+nested P::dyn 2: true
+add ::u 1: '1'
+exists C0::prot NULL: true
+inc ::p 1: [Undefined property: C3::$p]NULL
+read C0::h NULL: (get h)'1'
+unset ::dyn 'v': 'done'
+coalesce P::ty 1: 'none'
+clone
+write P::dyn NULL: (__set dyn)NULL
+|P|p='P' |P|t=5 u='1' |*|prot='x' p=1 t='ct' b=7 dyn=NULL 
+== 47 C1: p is set, u is set, t is set, 
+or P::ro 2: (init)2
+nested ::ro 1: isInitialized true
+empty ::u 'v': isInitialized true
+isset C0::p 'v': true
+empty ::ro 'v': false
+write C0::dyn 'v': 'v'
+inc ::t 2: [Increment on non-numeric string is deprecated, use str_increment() instead]'ct'
+write ::q NULL: Error: Cannot access protected property C1::$q; 
+or C0::u 2: 'iu'
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p=7 t='cu' ro=2 b=7 dyn='v' 
+== 48 C2: ty is set, 
+exists C0::dyn 2: (proxy)false
+nested P::z 1: false
+write ::ty 2: 2
+isset P::z 2: 
+read C0::q 2: Error: Typed property C0::$q must not be accessed before initialization; 
+bind C0::z 1: [Accessing static property C2::$z as non static][Accessing static property C2::$z as non static][Accessing static property C2::$z as non static][Accessing static property C2::$z as non static]8
+isset P::s 2: false
+clone
+isset P::u 2: true
+append ::t NULL: Error: [] operator not supported for strings; 
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p='ip' t='ct' ty=2 b=7 z=8 
+== 49 C2: t is set, 
+inc ::ro 2: (proxy)Error: Typed property C0::$ro must not be accessed before initialization; 
+coalesce ::u 2: 'none'
+nested ::ro NULL: false
+coalesce C0::dyn 1: 'none'
+isset C0::s 'v': false
+clone
+add ::prot 2: Error: Cannot access protected property C2::$prot; 
+clone
+unset C0::ro 1: 'done'
+write C0::prot 'v': 'v'
+coalesce ::h NULL: getRawValue Error: Must not read from virtual property C2::$h; 
+|P|p='P' |P|t=5 u=NULL |*|prot='v' p='C' t='ct' ty=3 b=7 
+== 50 C4: t is set, 
+isset C0::t NULL: true lazy
+bind C0::b 2: (get b)(proxy)Exception: not yet;  lazy
+empty C0::dyn 'v': (__isset dyn)true lazy
+inc P::h NULL: (get h)(proxy)[Undefined property: C4::$u](set h)NULL
+unset P::h 'v': getRawValue Error: Must not read from virtual property C4::$h; 
+unset P::prot 1: 'done'
+bind ::s 2: [Accessing static property C4::$s as non static][Accessing static property C4::$s as non static][Accessing static property C4::$s as non static][Accessing static property C4::$s as non static]8
+empty P::q 1: true
+nested C0::u 1: false
+|P|p='P' |P|t=5 u=1 p='ip' t='ct' ty=3 b=7 s=8 
+== 51 C4: t is set, 
+inc P::dyn 1: (init)[Increment on non-numeric string is deprecated, use str_increment() instead]'id'
+coalesce P::b 1: (get b)7
+exists ::dyn 'v': 
+isset ::z 1: (__isset z)true
+isset ::prot 'v': (__isset prot)true
+unset ::ty 2: 'done'
+nested C0::dyn 'v': true
+bind C0::u 'v': 8
+or ::prot 2: (__isset prot)Error: Cannot access protected property C4::$prot; 
+|P|p='P' |P|t=5 u=8 |*|prot='x' p='ip' t='ct' b=7 dyn='ie' 
+== 52 C3: (init)(failed)ty is set, 
+unset ::q NULL: (__unset q)(init)'done'
+or C0::dyn 1: (__isset dyn)(__set dyn)1
+coalesce ::q NULL: (__isset q)'none'
+clone
+unset ::p 1: 'done'
+unset C0::p 1: (__unset p)'done'
+write ::ro 2: Error: Cannot modify protected(set) readonly property C0::$ro from global scope; 
+write P::dyn 'v': 'v'
+exists C0::ty NULL: true
+write ::dyn 2: 2
+|P|p='P' |P|t=5 u='iu' |*|prot='x' t='ct' ty=3 b=7 dyn=2 
+== 53 C5: p is set, ty is set, 
+inc ::h 2: (get h)(proxy)[Undefined property: C5::$u](set h)(__set u)NULL
+or C0::prot 2: 'x'
+empty ::t 'v': false
+unset C0::h 2: Error: Cannot unset hooked property C5::$h; 
+read P::s 2: [Accessing static property C5::$s as non static][Accessing static property C5::$s as non static][Undefined property: C5::$s]NULL
+unset ::dyn NULL: 'done'
+unset P::p 'v': 'done'
+ref P::ty 1: 1
+bind C0::p 1: 8
+|P|t=5 |*|prot='x' p=8 t='ct' ty=1 b=7 
+== 54 C1: 
+write ::t 'v': (proxy)'v'
+write ::dyn 2: 
+unset P::s 'v': 
+write C0::p 2: 2
+write ::t 2: 2
+empty P::dyn NULL: 
+write ::u 1: 1
+exists ::prot NULL: setRawValue NULL
+coalesce ::prot 2: (__isset prot)(__get prot)'magic'
+|P|p='P' |P|t=5 u=1 |*|prot=NULL p=2 t=2 ty=3 b=7 dyn='id' 
+== 55 C1: p is set, u is set, ty is set, 
+inc P::p 'v': (init)[Increment on non-numeric string is deprecated, use str_increment() instead]'P'
+read C0::u NULL: (__get u)'magic'
+isset ::s NULL: (__isset s)true
+write C0::z 1: [Accessing static property C1::$z as non static]1
+nested C0::p 2: getValue 'ip'
+clone
+exists P::dyn 1: true
+write ::u 1: isLazy false
+write P::b 1: (set b)1
+empty ::p 1: getValue 'ip'
+|P|p='Q' |P|t=5 |*|prot='x' p='ip' t='ct' ty=7 b=1 dyn='id' z=1 
+== 56 C3: t is set, 
+unset C0::p 'v': setRawValue (proxy)(__set dyn)NULL
+coalesce C0::q 2: isLazy false
+empty P::b NULL: (get b)false
+write C0::s 1: (__set s)1
+nested P::z 2: (__isset z)false
+clone
+read P::dyn 2: (__get dyn)'id'
+write ::u 2: 2
+clone
+empty ::p 2: false
+coalesce ::ty NULL: 'none'
+|P|p='P' |P|t=5 u=2 |*|prot='x' p='v' t='ct' b=7 dyn='id' s=1 
+== 57 C1: (proxy)
+nested ::dyn 'v': (__isset dyn)(__get dyn)true
+write P::dyn 'v': 'v'
+unset P::z 1: [Accessing static property C1::$z as non static][Accessing static property C1::$z as non static]'done'
+isset P::s NULL: (__isset s)true
+empty P::p 1: false
+coalesce C0::p 2: 'ip'
+empty P::h NULL: (get h)false
+clone
+or ::dyn 2: (__isset dyn)(__get dyn)'magic'
+inc P::u 2: [Increment on non-numeric string is deprecated, use str_increment() instead]'iu'
+clone
+|P|p='P' |P|t=5 u='iv' |*|prot='x' p='ip' t='ct' b=7 dyn='v' 
+== 58 C3: 
+or P::b 2: isInitialized (proxy)(__set dyn)true
+exists C0::u 1: true
+add P::ro 'v': Error: Typed property C0::$ro must not be accessed before initialization; 
+nested ::q 2: (__isset q)false
+write ::s 2: (__set s)2
+nested C0::prot NULL: true
+nested C0::h 'v': (get h)true
+isset P::b 'v': (get b)true
+write ::ty 1: 1
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p='C' t='ct' ty=1 b=7 dyn='id' s=2 
+== 59 C5: (init)
+empty ::u NULL: false
+unset ::t 'v': 'done'
+isset ::dyn NULL: false
+inc ::u 'v': [Increment on non-numeric string is deprecated, use str_increment() instead]'iu'
+nested P::prot 1: true
+ref ::b NULL: (get b)Error: Indirect modification of C5::$b is not allowed; 
+isset ::u NULL: true
+append P::p 1: Error: [] operator not supported for strings; 
+unset ::u NULL: 'done'
+|P|p='P' |P|t=5 |*|prot='x' p='ip' ty=3 b=7 
+== 60 C5: 
+isset ::ty 2: (init)false
+or P::s 'v': (__set s)'v'
+nested C0::u 2: getValue NULL
+inc P::h 'v': (get h)(set h)NULL
+exists P::u 'v': true
+ref P::p 2: 2
+ref ::p 1: 1
+clone
+isset P::dyn NULL: false
+empty P::s 1: true
+|P|p=2 |P|t=5 u=1 |*|prot='x' p=1 t='ct' b=7 
+== 61 C1: 
+unset C0::u 1: (init)Exception: not yet;  lazy
+coalesce ::ty 2: (init)'none'
+write ::t 2: isInitialized true
+coalesce P::t NULL: 5
+empty ::dyn 'v': (__isset dyn)(__get dyn)false
+inc P::q 2: isInitialized false
+write ::q NULL: Error: Cannot access protected property C1::$q; 
+read ::s 1: (__get s)'magic'
+write C0::b 1: (set b)1
+|P|p='P' |P|t=5 |*|prot='x' p='ip' t='ct' b=1 
+== 62 C0: u is set, 
+empty ::z NULL: (init)true
+write C0::z 2: [Accessing static property C0::$z as non static]2
+bind ::q 'v': Error: Cannot access protected property C0::$q; 
+isset ::s 'v': 
+inc P::u 1: [Increment on non-numeric string is deprecated, use str_increment() instead]'iu'
+or ::z NULL: 
+write P::u NULL: getRawValue 'iv'
+clone
+coalesce C0::u NULL: 'iv'
+coalesce ::ro NULL: 'none'
+|P|p='P' |P|t=5 u='iv' |*|prot='x' t='ct' ty=3 b=7 dyn='id' z=2 
+== 63 C4: ty is set, 
+append P::u 'v': (proxy)["v"]
+clone
+bind ::u 1: 8
+nested P::z 'v': 
+write ::h 2: (set h)2
+unset ::dyn 2: 'done'
+ref ::prot 2: getRawValue 'x'
+inc ::dyn 'v': 
+write ::ro 2: Error: Cannot modify protected(set) readonly property C0::$ro from global scope; 
+or P::p 2: setValue NULL
+|P|p='P' |P|t=5 u=2 |*|prot='x' p=2 t='ct' ty=3 b=7 
+== 64 C2: t is set, 
+bind P::ty 1: isReadable (init)Exception: not yet;  lazy
+or ::b 'v': (get b)(init)(__set dyn)7
+write P::h 1: (set h)1
+unset ::dyn 2: 'done'
+inc C0::h 2: (get h)(set h)1
+bind P::dyn 2: 8
+nested C0::b NULL: (get b)false
+clone
+unset ::prot 1: (__unset prot)'done'
+ref ::ro 1: Error: Cannot indirectly modify readonly property C0::$ro; 
+|P|p='P' |P|t=7 u=2 t='ct' b=7 dyn=8 
+== 65 C0: ty is set, 
+or ::p 'v': (init)'ip'
+append P::t 2: Error: Cannot use a scalar value as an array; 
+write ::h NULL: setRawValue Error: Must not write to virtual property C0::$h; 
+read C0::s NULL: 
+add P::ro 'v': Error: Typed property C0::$ro must not be accessed before initialization; 
+empty C0::u 2: false
+or P::p 'v': 'P'
+bind ::u 1: 8
+add ::dyn 1: 'id1'
+clone
+|P|p='P' |P|t=5 u=8 |*|prot='x' p='ip' t='ct' b=7 dyn='id1' 
+== 66 C4: p is set, t is set, ty is set, 
+unset ::q NULL: Error: Cannot access protected property C4::$q;  lazy
+add P::u 2: (proxy)Exception: not yet;  lazy
+isset P::z 1: (__isset z)true lazy
+or P::t 'v': isInitialized (proxy)true
+write ::p 2: 2
+add ::ro 'v': Error: Typed property C0::$ro must not be accessed before initialization; 
+coalesce P::h 1: (get h)'iu'
+read ::t 2: isReadable true
+nested P::t 2: setRawValue NULL
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p=2 t=2 ty=3 b=7 dyn='id' 
+== 67 C5: p is set, t is set, 
+empty C0::prot 2: (init)false
+empty P::q 'v': true
+or C0::s NULL: (__set s)NULL
+inc ::dyn 'v': [Undefined property: C5::$dyn]NULL
+or C0::dyn 1: 1
+exists ::z 1: true
+bind P::u 2: 8
+isset C0::h 2: (get h)true
+ref C0::p 'v': isInitialized true
+|P|p='P' |P|t=5 u=8 |*|prot='x' p='ip' t='ct' ty=3 b=7 dyn=1 
+== 68 C1: (proxy)
+write C0::dyn 2: 2
+write C0::p NULL: NULL
+unset ::u 'v': isReadable true
+write C0::u 'v': 'v'
+coalesce P::s 1: 
+or C0::dyn NULL: (__isset dyn)(__get dyn)'magic'
+write ::b 1: (set b)1
+or ::ty 'v': TypeError: Cannot assign string to property C0::$ty of type int; 
+nested C0::q 2: isInitialized false
+|P|p='P' |P|t=5 u='v' |*|prot='x' p=NULL t='ct' b=1 dyn=2 
+== 69 C4: 
+exists ::p 2: true lazy
+nested ::s NULL: (__isset s)(init)false
+coalesce ::dyn 1: 'id'
+append ::dyn NULL: Error: [] operator not supported for strings; 
+inc ::t 'v': [Increment on non-numeric string is deprecated, use str_increment() instead]'ct'
+bind P::q NULL: TypeError: Cannot assign null to property C0::$q of type int; 
+append ::dyn 'v': Error: [] operator not supported for strings; 
+append P::u NULL: isInitialized true
+coalesce P::prot 'v': isWritable true
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p='C' t='cu' ty=3 b=7 dyn='id' 
+== 70 C0: t is set, ty is set, 
+inc C0::b 1: (get b)(proxy)(set b)7
+write ::q 1: setRawValue NULL
+isset ::u 'v': false
+clone
+add P::dyn NULL: 'id1'
+nested P::dyn NULL: true
+read P::u NULL: setValue NULL
+isset C0::dyn 'v': 
+empty P::p NULL: false
+or ::u 2: setValue NULL
+|P|p='P' |P|t=5 u=2 |*|prot='x' t='ct' |*|q=1 b=8 dyn='id1' 
+== 71 C5: u is set, 
+append ::ro 1: (init)Error: Cannot indirectly modify readonly property C0::$ro; 
+coalesce ::z 1: 'none'
+write ::p 2: (__set p)2
+empty P::q 2: isInitialized false
+or C0::dyn 2: (__set dyn)2
+isset P::u NULL: true
+append ::u 'v': getValue 'iu'
+inc C0::u 1: isWritable true
+inc C0::dyn 2: [Undefined property: C5::$dyn]NULL
+|P|p='P' |P|t=5 u='iu' |*|prot='x' t='ct' ty=3 b=7 dyn=1 
+== 72 C0: 
+or ::t 1: (init)'ct'
+read ::u 1: getValue NULL
+clone
+write ::ty 1: 1
+unset ::t NULL: 'done'
+empty ::p 2: getValue 'ip'
+append C0::dyn 1: [1]
+isset ::q 'v': false
+isset ::t 2: false
+or P::p 'v': 'P'
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='ip' ty=1 b=7 dyn=[1] 
+== 73 C4: p is set, 
+unset C0::q 1: setValue (init)NULL
+nested P::u 2: (__isset u)false
+unset ::p NULL: 'done'
+empty ::q NULL: (__isset q)true
+clone
+append ::ro 'v': Error: Cannot indirectly modify readonly property C0::$ro; 
+add P::prot 'v': isReadable true
+bind ::p NULL: isWritable true
+add ::q 2: Error: Cannot access protected property C4::$q; 
+ref ::ty 1: Error: Cannot access uninitialized non-nullable property C0::$ty by reference; 
+|P|p='P' |P|t=5 |*|prot='x' t='ct' |*|q=1 b=7 
+== 74 C2: 
+or P::t NULL: (proxy)5
+ref ::s 2: [Accessing static property C2::$s as non static][Accessing static property C2::$s as non static][Accessing static property C2::$s as non static][Accessing static property C2::$s as non static]2
+nested P::h NULL: (get h)true
+add P::b 1: (get b)(set b)'71'
+unset P::u NULL: isWritable true
+nested P::p 'v': true
+add C0::dyn 'v': [Undefined property: C2::$dyn]'1'
+coalesce P::s NULL: 
+empty P::ty NULL: false
+|P|p='P' |P|t=5 u='iu' |*|prot='x' t='ct' ty=3 b='71' s=2 dyn='1' 
+== 75 C2: t is set, 
+read C0::t 'v': setValue NULL lazy
+inc ::b 1: (get b)(proxy)(set b)7
+bind ::p 1: 8
+read ::b NULL: setValue (set b)NULL
+isset C0::prot 2: true
+empty ::p 2: false
+add ::u NULL: 'iu1'
+nested ::dyn 'v': false
+coalesce ::t 1: 'ct'
+|P|p='P' |P|t=5 u='iu1' |*|prot='x' p=8 t='ct' ty=3 b=NULL 
+== 76 C5: t is set, 
+isset ::b 1: isLazy true lazy
+(init)clone
+coalesce ::u 2: 'iu'
+exists P::ro 'v': true
+bind P::h 1: (get h)Error: Cannot assign by reference to overloaded object; Error: Indirect modification of C5::$h is not allowed; 
+exists ::u 2: setRawValue NULL
+bind ::dyn NULL: 8
+empty ::p 1: getRawValue 'C'
+inc ::prot NULL: Error: Cannot access protected property C5::$prot; 
+inc ::ro 'v': isInitialized false
+|P|p='P' |P|t=5 u=2 |*|prot='x' p='C' t=7 b=7 dyn=8 
+== 77 C5: (init)
+nested ::u 1: false
+write ::dyn 2: (__set dyn)2
+exists C0::z 2: true
+coalesce C0::dyn 2: 'none'
+write ::q 1: (__set q)1
+coalesce P::dyn 2: 'none'
+clone
+ref C0::ro 'v': getValue Error: Typed property C0::$ro must not be accessed before initialization; 
+add ::ty NULL: Error: Typed property C0::$ty must not be accessed before initialization; 
+empty ::ro 1: true
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='ip' t='ct' b=7 
+== 78 C1: (init)(failed)
+unset ::q 1: Error: Cannot access protected property C1::$q;  lazy
+coalesce C0::z 2: (__isset z)(__get z)'magic' lazy
+isset P::prot 1: isWritable true lazy
+coalesce ::p 'v': (init)(__isset p)(__get p)'magic'
+exists ::u 2: getValue 'iu'
+clone
+write P::dyn 1: 1
+write ::b 2: getValue (get b)7
+exists P::z NULL: true
+exists ::dyn 'v': 
+|P|p='P' |P|t=5 u='iu' |*|prot='x' t='ct' b=7 dyn=1 
+== 79 C3: p is set, u is set, ty is set, 
+coalesce ::prot 2: (__isset prot)(proxy)(__get prot)'x'
+clone
+read ::t NULL: 'ct'
+coalesce ::p NULL: 'C'
+inc ::ty NULL: 3
+coalesce ::t 2: 'ct'
+inc P::h 2: (get h)(set h)NULL
+exists P::prot 1: true
+exists C0::prot 2: true
+clone
+write P::q NULL: setValue TypeError: Cannot assign null to property C0::$q of type int; 
+|P|p='P' |P|t=5 u=1 |*|prot='x' p='C' t='ct' ty=4 b=7 
+== 80 C1: u is set, t is set, 
+read ::s 'v': (__get s)'magic' lazy
+read ::dyn NULL: (__get dyn)'magic' lazy
+exists C0::h NULL: true lazy
+add C0::dyn 'v': (__get dyn)(proxy)'magic1'
+clone
+write P::ro NULL: TypeError: Cannot assign null to property C0::$ro of type int; 
+read C0::p 'v': 'C'
+nested ::t 2: true
+inc ::dyn 'v': (__get dyn)[Increment on non-numeric string is deprecated, use str_increment() instead]'magic'
+read C0::h 'v': setValue (set h)NULL
+|P|p='P' |P|t=5 u='v' |*|prot='x' p='C' t='ct' ty=3 b=7 dyn='magid' 
+== 81 C3: 
+write ::b 2: (set b)(init)(__set dyn)2
+write ::t 'v': 'v'
+coalesce ::t 1: 'v'
+isset ::p NULL: true
+write C0::u NULL: NULL
+exists ::ro 1: true
+inc C0::prot 'v': [Increment on non-numeric string is deprecated, use str_increment() instead]'x'
+empty ::u 2: isInitialized true
+read ::u 'v': NULL
+|P|p='P' |P|t=5 u=NULL |*|prot='y' p='ip' t='v' b=2 dyn='id' 
+== 82 C3: u is set, t is set, ty is set, 
+or ::u NULL: getRawValue 7 lazy
+write ::p 1: (init)Exception: not yet;  lazy
+exists ::h NULL: true lazy
+(init)(__set dyn)clone
+write ::b NULL: getValue (get b)7
+clone
+coalesce ::t 2: 'ct'
+or ::p 'v': 'ip'
+clone
+write ::p 'v': isLazy false
+write ::u 1: 1
+nested ::dyn 1: 
+|P|p='P' |P|t=7 u=1 |*|prot='x' p='ip' t='ct' ty=3 b=7 dyn='id' 
+== 83 C2: (init)
+or ::ro 1: Error: Cannot modify protected(set) readonly property C0::$ro from global scope; 
+bind P::ty 2: 8
+empty ::s 'v': true
+clone
+coalesce ::b 'v': (get b)7
+clone
+bind ::ty 2: 8
+inc ::t NULL: [Increment on non-numeric string is deprecated, use str_increment() instead]'ct'
+ref C0::dyn NULL: NULL
+read C0::p 1: 'C'
+unset ::prot 'v': (__unset prot)'done'
+|P|p='P' |P|t=5 u=NULL p='C' t='cu' ty=8 b=7 dyn=NULL 
+== 84 C4: (init)
+unset P::p 2: setValue NULL
+or ::ro 'v': Error: Cannot modify protected(set) readonly property C0::$ro from global scope; 
+exists ::u 'v': true
+inc ::dyn 1: 
+or C0::ro 1: 1
+nested ::h 2: (get h)true
+read ::ro 'v': isLazy false
+unset ::u 2: 'done'
+read C0::ty NULL: Error: Typed property C0::$ty must not be accessed before initialization; 
+|P|p='P' |P|t=5 |*|prot='x' p=2 t='ct' ro=1 b=7 
+== 85 C0: p is set, 
+unset C0::b 2: Error: Cannot unset hooked property C0::$b;  lazy
+read P::b 1: setValue (set b)(init)NULL
+empty ::ty 'v': true
+ref ::s NULL: [Accessing static property C0::$s as non static][Accessing static property C0::$s as non static]NULL
+clone
+isset P::s 2: false
+or C0::z NULL: [Accessing static property C0::$z as non static]NULL
+add P::b NULL: (get b)(set b)'11'
+write ::z 2: Error: Cannot access protected property C0::$z; 
+bind ::dyn 1: 8
+|P|p='P' |P|t=5 |*|prot='x' p='ip' t='ct' b='11' dyn=8 s=NULL z=NULL 
+== 86 C4: p is set, u is set, 
+unset C0::h 1: Error: Cannot unset hooked property C4::$h;  lazy
+empty P::dyn 1: (__isset dyn)true lazy
+empty ::s NULL: (__isset s)true lazy
+nested ::dyn 1: (__isset dyn)(init)false
+inc ::dyn NULL: [Undefined property: C4::$dyn]NULL
+bind ::ro 'v': Error: Cannot indirectly modify readonly property C0::$ro; 
+read ::t 'v': 'ct'
+exists P::p 'v': true
+nested P::prot 'v': true
+|P|p='P' |P|t=5 u=7 |*|prot='x' t='ct' b=7 dyn=1 
+== 87 C2: (init)
+isset ::dyn 'v': false
+coalesce C0::ro 1: getValue Error: Typed property C0::$ro must not be accessed before initialization; 
+bind P::h NULL: (get h)Error: Cannot assign by reference to overloaded object; Error: Indirect modification of C2::$h is not allowed; 
+add C0::h 1: (get h)(set h)'iu1'
+or ::u 'v': 'iu1'
+bind ::dyn 1: 8
+write P::ty 'v': TypeError: Cannot assign string to property C0::$ty of type int; 
+nested ::p NULL: true
+read ::p 'v': 'ip'
+|P|p='P' |P|t=5 u='iu1' |*|prot='x' p='ip' t='ct' ty=3 b=7 dyn=8 
+== 88 C2: p is set, u is set, t is set, 
+ref C0::b 1: (get b)(proxy)Error: Indirect modification of C2::$b is not allowed; 
+ref C0::u 2: 2
+unset C0::u 'v': 'done'
+read P::p 1: 'P'
+isset ::z 'v': false
+empty P::s 'v': 
+empty C0::p 2: false
+nested ::u 1: false
+exists C0::ty 1: setRawValue NULL
+clone
+|P|p='P' |P|t=5 |*|prot='x' p='C' t='ct' ty=1 b=7 
+== 89 C3: (proxy)(failed)ty is set, 
+write ::u 'v': (proxy)(__set dyn)'v'
+isset ::b 'v': (get b)true
+clone
+write ::u NULL: NULL
+coalesce C0::b NULL: (get b)7
+or ::ty NULL: 3
+write ::p NULL: NULL
+exists C0::q 'v': true
+unset ::ty 2: 'done'
+or ::p 2: 2
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p=2 t='ct' b=7 dyn='id' 
+== 90 C1: p is set, 
+write P::dyn 'v': (proxy)'v'
+read P::u NULL: (__get u)'magic'
+isset ::u 2: false
+clone
+coalesce ::p NULL: 'ip'
+add P::p 2: 'P1'
+clone
+write P::p 1: 1
+clone
+read C0::u 'v': (__get u)'magic'
+clone
+isset P::h 1: (get h)(__get u)true
+nested P::h 'v': (get h)(__get u)true
+|P|p=1 |P|t=5 |*|prot='x' p='ip' t='ct' ty=3 b=7 dyn='v' 
+== 91 C2: (proxy)(failed)ty is set, 
+or ::q 'v': (proxy)(__set q)TypeError: Cannot assign string to property C0::$q of type int; 
+write ::dyn 1: (__set dyn)1
+inc ::p 2: [Undefined property: C2::$p]NULL
+or C0::ro 2: 2
+append C0::dyn 2: 
+read C0::u 2: isLazy false
+read P::q NULL: getRawValue Error: Typed property C0::$q must not be accessed before initialization; 
+unset C0::b NULL: isWritable true
+isset ::q 2: false
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p=1 t='ct' ro=2 b=7 dyn=1 
+== 92 C4: 
+or ::h 1: (get h)(proxy)'iu'
+read C0::p 2: 'ip'
+bind C0::prot 'v': 8
+coalesce ::dyn 1: 
+isset C0::u 1: true
+empty P::q 'v': setValue TypeError: Cannot assign string to property C0::$q of type int; 
+or C0::u 'v': 'iu'
+isset ::prot 1: setRawValue NULL
+ref C0::prot NULL: getRawValue 1
+|P|p='P' |P|t=5 u='iu' |*|prot=1 p='ip' t='ct' b=7 
+== 93 C3: p is set, t is set, ty is set, 
+write P::q 'v': (proxy)(__set dyn)TypeError: Cannot assign string to property C0::$q of type int; 
+or ::prot NULL: (__isset prot)(__get prot)'x'
+exists C0::h NULL: true
+or C0::dyn 1: 
+or C0::p 1: 'ip'
+add C0::prot NULL: 'x1'
+coalesce ::u 1: 'none'
+clone
+empty ::ro NULL: true
+inc C0::prot 1: [Increment on non-numeric string is deprecated, use str_increment() instead]'x1'
+|P|p='P' |P|t=5 u=NULL |*|prot='x2' p='ip' t='ct' b=7 dyn='id' 
+== 94 C3: ty is set, 
+isset P::u 2: (init)false
+isset P::prot 'v': true
+exists C0::prot 1: getValue 'x'
+write P::prot NULL: isLazy false
+write C0::u 2: 2
+isset P::t 'v': true
+coalesce C0::dyn NULL: (__isset dyn)'none'
+write ::b 2: (set b)2
+exists C0::s 2: true
+|P|p='P' |P|t=5 u=2 |*|prot='x' p='ip' t='ct' ty=3 b=2 
+== 95 C2: ty is set, 
+read ::t 'v': (proxy)(__set dyn)'ct'
+empty C0::b NULL: isWritable true
+exists C0::ty 1: true
+coalesce ::z 2: 'none'
+isset C0::ty 2: false
+coalesce P::q 1: isLazy false
+or P::prot NULL: 'x'
+coalesce C0::u 2: setRawValue NULL
+empty ::p 2: false
+|P|p='P' |P|t=5 u=2 |*|prot='x' p='C' t='ct' b=7 dyn='id' 
+== 96 C0: p is set, u is set, t is set, 
+inc ::ty 1: (proxy)Error: Typed property C0::$ty must not be accessed before initialization; 
+empty P::h NULL: (get h)true
+unset ::b 2: Error: Cannot unset hooked property C0::$b; 
+inc ::dyn 'v': [Increment on non-numeric string is deprecated, use str_increment() instead]'id'
+clone
+append ::u 'v': ["v"]
+bind P::t 2: 8
+empty P::p 'v': false
+nested ::z 2: false
+write C0::u NULL: NULL
+|P|p='P' |P|t=8 u=NULL |*|prot='x' p='C' t='ct' b=7 dyn='ie' 
+== 97 C2: ty is set, 
+isset ::h 1: (get h)(init)(__set dyn)true
+clone
+nested P::q 'v': false
+write P::p NULL: getValue 'ip'
+isset ::dyn 1: true
+nested P::u 'v': true
+ref P::dyn 1: 1
+unset C0::ty 2: 'done'
+add P::q 'v': Error: Typed property C0::$q must not be accessed before initialization; 
+bind C0::h 1: (get h)Error: Cannot assign by reference to overloaded object; Error: Indirect modification of C2::$h is not allowed; 
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p='ip' t='ct' b=7 dyn=1 
+== 98 C2: u is set, 
+ref ::u 2: 2 lazy
+unset C0::ro NULL: (proxy)(__set dyn)'done'
+empty P::ty 2: false
+bind P::ro 2: Error: Cannot indirectly modify readonly property C0::$ro; 
+empty ::h 'v': (get h)true
+or ::s NULL: (__set s)NULL
+unset ::q 2: (__unset q)'done'
+ref C0::dyn 1: 1
+coalesce C0::h 1: (get h)'none'
+|P|p='P' |P|t=5 u=NULL |*|prot='x' t='ct' ty=3 b=7 dyn=1 s=NULL 
+== 99 C3: p is set, ty is set, 
+write ::prot 1: (__set prot)(proxy)1
+empty ::q NULL: (__isset q)true
+or ::dyn 1: (__isset dyn)(__set dyn)1
+empty P::u NULL: false
+or ::u 1: 'iu'
+nested ::b 'v': (get b)false
+write P::s 2: 
+inc ::dyn 1: (__get dyn)(__set dyn)1
+inc C0::ro 2: isLazy false
+|P|p='P' |P|t=5 u='iu' |*|prot=1 p='ip' t='ct' b=7 dyn=2 
+== 100 C4: 
+bind ::b 1: (get b)(proxy)Error: Cannot assign by reference to overloaded object; Error: Indirect modification of C4::$b is not allowed; 
+add ::dyn 2: 
+empty P::b 2: (get b)false
+clone
+coalesce ::p 'v': 'ip'
+exists C0::prot NULL: isWritable true
+nested ::dyn 2: (__isset dyn)true
+inc P::b 'v': (get b)(set b)7
+inc C0::q 'v': getValue Error: Typed property C0::$q must not be accessed before initialization; 
+or ::q NULL: (__isset q)Error: Cannot access protected property C4::$q; 
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p='ip' t='ct' ty=3 b=8 dyn='id' 
+== 101 C3: u is set, 
+add ::ro 1: (init)(__set dyn)Error: Typed property C0::$ro must not be accessed before initialization; 
+write ::ty 1: 1
+or ::p NULL: (__isset p)(__set p)NULL
+inc ::dyn 1: [Increment on non-numeric string is deprecated, use str_increment() instead]'id'
+isset ::u NULL: true
+add C0::h 'v': (get h)(set h)'iu1'
+write C0::dyn NULL: 
+exists ::s 1: true
+write ::q 2: (__set q)2
+|P|p='P' |P|t=5 u='iu1' |*|prot='x' p=NULL t='ct' |*|q=2 ty=1 b=7 dyn='ie' 
+== 102 C2: ty is set, 
+exists C0::q 1: true lazy
+nested ::b 1: (get b)(init)(__set dyn)false
+empty ::s NULL: 
+write ::dyn NULL: 
+empty C0::prot 2: false
+append C0::ro 1: getRawValue Error: Typed property C0::$ro must not be accessed before initialization; 
+ref ::dyn 'v': 'v'
+add ::dyn NULL: 'v1'
+write ::t NULL: isWritable true
+|P|p='P' |P|t=5 u=NULL |*|prot='x' t='ct' b=7 dyn='v1' 
+== 103 C1: t is set, 
+empty ::dyn 'v': (__isset dyn)(__get dyn)false lazy
+write P::z 1: [Accessing static property C1::$z as non static](proxy)[Accessing static property C1::$z as non static]1
+coalesce ::p 2: 'ip'
+clone
+exists ::u 2: true
+write ::u NULL: NULL
+coalesce P::u NULL: 'none'
+empty ::u NULL: true
+coalesce ::u 1: 'none'
+write ::s 1: [Accessing static property C1::$s as non static][Accessing static property C1::$s as non static]1
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='ip' t='ct' ty=3 b=7 z=1 s=1 
+== 104 C3: (proxy)
+or C0::t NULL: 'ct'
+nested ::q 1: (__isset q)false
+isset P::t 1: true
+inc ::u NULL: isLazy false
+read P::s NULL: (__get s)[Undefined property: C3::$s]NULL
+unset P::u 2: isReadable (__isset u)false
+write C0::p NULL: setValue NULL
+inc P::u 1: (__get u)[Undefined property: C3::$u](__set u)NULL
+nested C0::p 1: false
+|P|p='P' |P|t=5 u=1 |*|prot='x' p=NULL t='ct' ty=3 b=7 
+== 105 C4: (proxy)
+add ::h 2: setValue (set h)NULL
+read ::b NULL: (get b)7
+add P::prot 1: 'x1'
+isset P::dyn 'v': (__isset dyn)true
+write ::u NULL: NULL
+read C0::dyn 2: [Undefined property: C4::$dyn]NULL
+isset C0::dyn 'v': (__isset dyn)true
+unset P::h 'v': Error: Cannot unset hooked property C4::$h; 
+exists P::u 2: true
+|P|p='P' |P|t=5 u=NULL |*|prot='x1' p='C' t='ct' ty=3 b=7 
+== 106 C4: 
+bind ::u NULL: (proxy)8
+exists P::dyn 'v': false
+coalesce ::u 1: 8
+empty C0::dyn 1: (__isset dyn)true
+unset P::s 2: [Accessing static property C4::$s as non static][Accessing static property C4::$s as non static]'done'
+or P::p 1: 'P'
+add P::b 1: (get b)(set b)'71'
+add C0::p 'v': 'ip1'
+write ::p 'v': 'v'
+|P|p='P' |P|t=5 u=8 |*|prot='x' p='v' t='ct' ty=3 b='71' 
+== 107 C2: p is set, 
+isset ::ro 'v': (init)(__set dyn)false
+isset ::t NULL: true
+isset C0::z NULL: false
+exists C0::dyn NULL: true
+nested ::p 1: setValue NULL
+bind C0::h 'v': getRawValue Error: Must not read from virtual property C2::$h; 
+unset ::t 1: 'done'
+add ::b 'v': (get b)(set b)'71'
+isset ::p 2: true
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p=1 b='71' dyn='id' 
+== 108 C3: p is set, t is set, 
+read ::prot 2: (__get prot)(proxy)'x'
+write ::z 1: (__set z)1
+unset P::h NULL: isReadable true
+coalesce C0::z 'v': (__isset z)(__get z)1
+exists P::p 1: true
+add P::dyn 1: 
+nested C0::u NULL: true
+empty C0::dyn 'v': (__isset dyn)true
+inc P::dyn NULL: (__get dyn)[Undefined property: C3::$dyn](__set dyn)NULL
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p='C' t='ct' ty=3 b=7 z=1 dyn=1 
+== 109 C0: (init)
+write ::p NULL: NULL
+unset P::dyn 1: 'done'
+or ::dyn 2: 
+isset P::ty NULL: true
+ref ::u NULL: NULL
+add ::p 2: '1'
+ref ::dyn 'v': 'v'
+isset C0::s NULL: false
+nested ::h 1: (get h)false
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='1' t='ct' ty=3 b=7 dyn='v' 
+== 110 C2: (proxy)(__set dyn)
+write P::u NULL: NULL
+inc ::t NULL: [Increment on non-numeric string is deprecated, use str_increment() instead]'ct'
+isset C0::u 1: false
+or C0::q 2: 2
+bind ::h NULL: (get h)Error: Cannot assign by reference to overloaded object; Error: Indirect modification of C2::$h is not allowed; 
+or ::h 'v': (get h)(set h)'v'
+nested P::prot 1: setValue NULL
+append ::u 'v': Error: [] operator not supported for strings; 
+unset C0::p 1: 'done'
+|P|p='P' |P|t=5 u='v' |*|prot=1 t='cu' |*|q=2 ty=3 b=7 dyn='id' 
+== 111 C2: u is set, t is set, 
+exists ::prot 1: true lazy
+(proxy)(__set dyn)clone
+write ::p 2: 2
+write P::z 1: (__set z)1
+ref ::p 2: isInitialized true
+or C0::p 'v': 2
+append ::b 2: getValue (get b)7
+nested P::u NULL: false
+or C0::p NULL: 2
+isset P::q 2: false
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p=2 t='ct' b=7 dyn='id' z=1 
+== 112 C2: p is set, u is set, t is set, 
+isset C0::b 2: (get b)(proxy)true
+inc C0::dyn NULL: [Undefined property: C2::$dyn]NULL
+coalesce ::p 1: isLazy false
+isset P::p 'v': true
+or ::z 2: (__set z)2
+clone
+exists ::ro NULL: true
+ref P::p 2: 2
+append C0::t 2: isInitialized true
+or ::ty NULL: isInitialized false
+|P|p=2 |P|t=5 |*|prot='x' p='ip' t='ct' b=7 dyn=1 z=2 
+== 113 C3: u is set, t is set, 
+exists C0::u NULL: getRawValue NULL lazy
+empty ::p 2: (init)Exception: not yet;  lazy
+(init)clone
+unset ::s NULL: (__unset s)'done'
+write ::b 'v': (set b)'v'
+nested P::q 'v': false
+isset ::h 2: setValue (set h)NULL
+add ::q 'v': (__get q)Error: Typed property C0::$q must not be accessed before initialization; 
+empty ::t 'v': false
+empty ::ro 1: true
+|P|p='P' |P|t=5 u=2 |*|prot='x' p='C' t=7 b='v' 
+== 114 C0: (proxy)
+write C0::ro 'v': TypeError: Cannot assign string to property C0::$ro of type int; 
+clone
+read P::ty 1: Error: Typed property C0::$ty must not be accessed before initialization; 
+add C0::t 2: 'ct1'
+add ::ro 2: Error: Typed property C0::$ro must not be accessed before initialization; 
+ref ::s 2: [Accessing static property C0::$s as non static][Accessing static property C0::$s as non static][Accessing static property C0::$s as non static][Accessing static property C0::$s as non static]2
+isset ::t NULL: isInitialized true
+nested ::ro 1: false
+ref ::ty 2: Error: Cannot access uninitialized non-nullable property C0::$ty by reference; 
+append C0::p 1: isLazy false
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='ip' t='ct1' b=7 dyn='id' s=2 
+== 115 C2: ty is set, 
+unset C0::h NULL: setValue (set h)(proxy)(__set u)NULL
+ref ::t NULL: NULL
+add ::p NULL: setValue NULL
+add ::u 'v': '1'
+or ::ro NULL: Error: Cannot modify protected(set) readonly property C0::$ro from global scope; 
+add C0::t 'v': getValue NULL
+read P::s 'v': 
+inc ::u NULL: '1'
+coalesce P::prot 'v': 'x'
+|P|p='P' |P|t=5 u=2 |*|prot='x' p=NULL t=NULL b=7 
+== 116 C5: p is set, t is set, 
+isset C0::z NULL: (proxy)false
+ref C0::p NULL: NULL
+isset P::z 2: false
+ref ::ro 2: Error: Cannot indirectly modify readonly property C0::$ro; 
+append C0::h NULL: isReadable true
+exists C0::dyn NULL: false
+exists ::t 1: setRawValue NULL
+empty C0::dyn NULL: 
+write ::z 'v': (__set z)'v'
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p=NULL t=1 b=7 
+== 117 C0: p is set, 
+bind C0::h 2: (get h)(init)Error: Cannot assign by reference to overloaded object; Error: Indirect modification of C0::$h is not allowed; 
+append ::s 'v': [Accessing static property C0::$s as non static][Accessing static property C0::$s as non static]["v"]
+or ::p 2: 2
+nested ::ro NULL: false
+ref ::s 'v': [Accessing static property C0::$s as non static][Accessing static property C0::$s as non static]'v'
+isset P::z NULL: false
+exists ::dyn NULL: true
+empty ::t 'v': false
+bind ::p 'v': 8
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p=8 t='ct' ty=3 b=7 dyn='id' s='v' 
+== 118 C2: u is set, 
+empty P::u 1: false lazy
+inc ::u 'v': 7 lazy
+add P::p 1: setValue (init)(__set dyn)NULL
+nested P::dyn NULL: true
+exists P::p NULL: true
+ref ::dyn 1: 1
+write P::prot 'v': 'v'
+bind ::t 'v': 8
+write ::ro 1: Error: Cannot modify protected(set) readonly property C0::$ro from global scope; 
+|P|p='P' |P|t=5 u='iu' |*|prot='v' p=1 t=8 ty=3 b=7 dyn=1 
+== 119 C4: (proxy)
+write ::u 2: 2
+bind P::b 1: (get b)Error: Cannot assign by reference to overloaded object; Error: Indirect modification of C4::$b is not allowed; 
+inc C0::u 1: 2
+isset C0::h 1: (get h)true
+append ::p 1: Error: [] operator not supported for strings; 
+exists C0::u NULL: true
+read P::h NULL: (get h)3
+isset ::s 2: 
+unset C0::z NULL: [Accessing static property C4::$z as non static][Accessing static property C4::$z as non static]'done'
+|P|p='P' |P|t=5 u=3 |*|prot='x' p='C' t='ct' b=7 dyn='id' 
+== 120 C5: (proxy)(failed)t is set, 
+write ::q 1: (__set q)1 lazy
+exists C0::t 'v': true lazy
+write ::z NULL:  lazy
+exists ::z 1:  lazy
+empty ::ro 1: (proxy)true
+isset ::q 1: false
+read ::q NULL: getValue Error: Typed property C0::$q must not be accessed before initialization; 
+add C0::p 'v': 'C1'
+append P::u 'v': ["v"]
+|P|p='P' |P|t=5 u=["v"] |*|prot='x' p='C1' t='ct' ty=3 b=7 
+== 121 C0: u is set, t is set, 
+read C0::ty 2: setRawValue (init)NULL
+add ::t 2: 'ct1'
+ref C0::p NULL: NULL
+read C0::b 1: getValue (get b)7
+clone
+bind C0::prot NULL: 8
+read P::q 1: Error: Typed property C0::$q must not be accessed before initialization; 
+read ::u 1: 7
+add ::ro NULL: Error: Typed property C0::$ro must not be accessed before initialization; 
+coalesce ::dyn NULL: 
+|P|p='P' |P|t=7 u=7 |*|prot=8 p=NULL t='ct1' ty=2 b=7 dyn='id' 
+== 122 C1: p is set, ty is set, 
+add C0::ty 'v': 71 lazy
+read C0::ro NULL: (proxy)Error: Typed property C0::$ro must not be accessed before initialization; 
+empty ::ro NULL: true
+write C0::p 2: 2
+write ::h NULL: (set h)NULL
+write P::b NULL: (set b)NULL
+nested C0::dyn NULL: (__isset dyn)(__get dyn)true
+write ::t 'v': setRawValue NULL
+isset C0::ro 1: false
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p=2 t='v' b=NULL 
+== 123 C4: t is set, ty is set, 
+nested P::ro NULL: (init)false
+clone
+bind C0::s 'v': [Accessing static property C4::$s as non static][Accessing static property C4::$s as non static]8
+bind ::ty 1: 8
+empty P::q 1: true
+append ::s 'v': [Accessing static property C4::$s as non static]Error: Cannot use a scalar value as an array; 
+add ::h 1: (get h)(set h)'1'
+empty P::dyn 2: (__isset dyn)true
+isset ::h NULL: isLazy false
+exists P::u 2: true
+|P|p='P' |P|t=5 u='1' |*|prot='x' p='C' t='ct' ty=8 b=7 s=8 
+== 124 C4: (proxy)
+or ::dyn 'v': (__isset dyn)'id'
+coalesce P::p 2: 'P'
+clone
+append ::u NULL: Error: [] operator not supported for strings; 
+add ::q 'v': Error: Cannot access protected property C4::$q; 
+coalesce P::ty 1: 3
+empty P::u 1: false
+isset ::z 2: (__isset z)true
+isset ::dyn 1: (__isset dyn)true
+inc C0::q 'v': Error: Typed property C0::$q must not be accessed before initialization; 
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p='C' t='ct' ty=3 b=7 dyn='id' 
+== 125 C3: p is set, 
+read C0::dyn NULL:  lazy
+unset ::b 1: Error: Cannot unset hooked property C3::$b;  lazy
+write ::t NULL: (init)(__set dyn)NULL
+isset ::s 2: 
+isset C0::p 1: true
+isset ::s 1: (__isset s)false
+inc ::ro 2: Error: Typed property C0::$ro must not be accessed before initialization; 
+isset C0::b 'v': isReadable true
+nested P::ty 'v': false
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='ip' t=NULL ty=3 b=7 dyn='id' 
+== 126 C0: u is set, t is set, ty is set, 
+inc ::dyn 2: (init)[Undefined property: C0::$dyn]NULL
+inc ::dyn 2: 1
+or P::ty 2: setValue NULL
+write P::p 'v': 'v'
+read ::z NULL: Error: Cannot access protected property C0::$z; 
+add ::h 1: (get h)[Undefined property: C0::$u](set h)'1'
+read ::dyn 2: 
+coalesce C0::dyn 1: 2
+ref ::h 'v': (get h)Error: Indirect modification of C0::$h is not allowed; 
+|P|p='v' |P|t=7 u='1' |*|prot='x' p='ip' t='ct' ty=2 b=7 dyn=2 
+== 127 C3: t is set, ty is set, 
+unset P::prot 1: isLazy true lazy
+write ::dyn 2: (__set dyn)(init)2
+write C0::t NULL: isLazy false
+write P::prot 2: 2
+add ::ro 1: Error: Typed property C0::$ro must not be accessed before initialization; 
+write P::dyn NULL: 
+nested ::p NULL: true
+nested P::ro 1: false
+write C0::p 1: isWritable true
+|P|p='P' |P|t=5 u=NULL |*|prot=2 p='C' t='ct' b=7 dyn=2 
+== 128 C4: 
+empty ::t 2: (proxy)false
+read ::z NULL: Error: Cannot access protected property C4::$z; 
+nested P::h NULL: (get h)true
+append C0::ro NULL: isInitialized false
+exists P::t NULL: true
+read C0::s NULL: [Accessing static property C4::$s as non static][Accessing static property C4::$s as non static][Undefined property: C4::$s]NULL
+add ::q 1: Error: Cannot access protected property C4::$q; 
+or ::q 2: isWritable false
+bind P::b NULL: getValue (get b)7
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p='ip' t='ct' b=7 
+== 129 C5: t is set, 
+nested ::ty 'v': setValue (proxy)TypeError: Cannot assign string to property C0::$ty of type int; 
+nested ::u 'v': false
+coalesce C0::b NULL: (get b)7
+inc P::b 1: (get b)(set b)7
+exists ::s 2: true
+coalesce ::b 1: (get b)8
+write ::z NULL: (__set z)NULL
+bind P::ty 1: getValue Error: Typed property C0::$ty must not be accessed before initialization; 
+isset C0::dyn 2: false
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='C' t='ct' b=8 
+== 130 C5: p is set, u is set, ty is set, 
+unset C0::p 1: isWritable true lazy
+coalesce P::dyn 'v': (proxy)'none'
+bind P::q 1: 8
+isset ::h 2: (get h)true
+unset P::dyn 'v': 
+ref P::h 2: (get h)Error: Indirect modification of C5::$h is not allowed; 
+empty ::p NULL: false
+read P::q 'v': 8
+exists P::s NULL: true
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p='C' t='ct' |*|q=8 ty=3 b=7 
+== 131 C5: t is set, 
+inc C0::prot 1: setRawValue (init)Exception: not yet;  lazy
+exists ::z 1:  lazy
+write P::ty NULL: (init)TypeError: Cannot assign null to property C0::$ty of type int; 
+isset C0::q 'v': false
+write C0::prot NULL: NULL
+read P::z 2: [Accessing static property C5::$z as non static][Undefined property: C5::$z]NULL
+nested C0::z NULL: false
+coalesce C0::dyn 'v': 'none'
+or P::dyn NULL: (__set dyn)NULL
+|P|p='P' |P|t=5 u=NULL |*|prot=NULL p='ip' t='ct' ty=3 b=7 
+== 132 C1: t is set, 
+isset C0::dyn 1: (__isset dyn)true lazy
+empty ::t 'v': (init)false
+isset ::b 1: (get b)true
+or ::u 'v': 'iu'
+write P::u 1: 1
+clone
+empty ::s NULL: (__isset s)(__get s)false
+read ::p 2: 'C'
+isset C0::z 'v': (__isset z)true
+write ::u 1: 1
+|P|p='P' |P|t=7 u=1 |*|prot='x' p='C' t='ct' b=7 
+== 133 C5: p is set, u is set, 
+nested P::h 1: (get h)false lazy
+write ::s NULL: (__set s)NULL lazy
+empty P::h 2: isWritable true lazy
+isset P::z 1: (init)Exception: not yet;  lazy
+isset ::p 1: getValue 7 lazy
+empty P::h 1: (get h)false lazy
+or C0::dyn NULL: (init)(__set dyn)NULL
+inc C0::ro NULL: Error: Typed property C0::$ro must not be accessed before initialization; 
+append C0::dyn 'v': ["v"]
+|P|p='P' |P|t=5 u=7 |*|prot='x' p=7 t='ct' ty=3 b=7 dyn=["v"] 
+== 134 C1: t is set, 
+coalesce P::p NULL: (proxy)'P'
+add ::b 1: (get b)(set b)'71'
+write ::q 'v': Error: Cannot access protected property C1::$q; 
+exists P::z 1: true
+read C0::dyn 'v': (__get dyn)'magic'
+unset C0::t 1: getValue 'ct'
+exists ::b 'v': true
+unset ::prot 1: setValue NULL
+unset C0::p 1: 'done'
+|P|p='P' |P|t=5 u=NULL |*|prot=1 t='ct' ty=3 b='71' 
+== 135 C1: t is set, ty is set, 
+unset C0::u 1: isWritable true lazy
+or ::dyn 1: (__isset dyn)(__get dyn)'magic' lazy
+(proxy)clone
+exists C0::dyn 'v': false
+exists ::ty 1: getRawValue 3
+write C0::dyn 1: 1
+write P::h NULL: (set h)NULL
+write ::t 'v': 'v'
+write P::prot NULL: NULL
+write C0::ro 'v': TypeError: Cannot assign string to property C0::$ro of type int; 
+|P|p='P' |P|t=5 u=NULL |*|prot=NULL p='C' t='v' ty=3 b=7 dyn=1 
+== 136 C5: (proxy)
+add P::ty 'v': 31
+ref P::prot 2: 2
+read ::ty 1: 31
+isset C0::ro NULL: false
+or ::t 2: 'ct'
+empty C0::t 1: false
+read C0::ro NULL: getRawValue Error: Typed property C0::$ro must not be accessed before initialization; 
+isset C0::h 1: (get h)false
+inc P::dyn 2: [Undefined property: C5::$dyn]NULL
+|P|p='P' |P|t=5 u=NULL |*|prot=2 p='C' t='ct' ty=31 b=7 dyn=1 
+== 137 C2: u is set, t is set, ty is set, 
+ref C0::p 'v': (init)(__set dyn)'v'
+read C0::dyn 1: 'id'
+write ::s NULL: (__set s)NULL
+empty ::q NULL: true
+write ::dyn 1: 
+ref C0::p 1: 1
+coalesce ::p 'v': 1
+inc P::b 'v': (get b)(set b)7
+ref ::p NULL: getRawValue 1
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p=1 t='ct' ty=3 b=8 dyn='id' s=NULL 
+== 138 C2: 
+inc ::b NULL: setValue (set b)(proxy)NULL
+isset ::s 'v': false
+isset P::u NULL: true
+exists P::p 2: setValue (__set p)NULL
+coalesce P::p 'v': 'P'
+exists C0::h NULL: getValue (get h)'iu'
+add ::p 2: '21'
+read P::ro 1: Error: Typed property C0::$ro must not be accessed before initialization; 
+nested ::dyn 1: false
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p='21' t='ct' ty=3 b=NULL 
+== 139 C0: t is set, 
+coalesce C0::dyn NULL:  lazy
+or P::t NULL: (init)Exception: not yet;  lazy
+ref ::h 1: setValue (set h)(init)NULL
+nested C0::prot 1: true
+read ::p 'v': 'ip'
+unset C0::u 'v': 'done'
+empty P::ro 2: true
+add P::u 1: setRawValue NULL
+write ::dyn 'v': 'v'
+|P|p='P' |P|t=5 u=1 |*|prot='x' p='ip' t=7 b=7 dyn='v' 
+== 140 C4: u is set, t is set, 
+add ::p 'v': (init)'ip1'
+exists P::q 1: true
+coalesce P::t NULL: 5
+inc ::ty 1: isInitialized false
+empty C0::p 1: false
+add C0::q 2: Error: Typed property C0::$q must not be accessed before initialization; 
+write P::dyn NULL: NULL
+unset P::prot NULL: 'done'
+ref ::ty NULL: Error: Cannot access uninitialized non-nullable property C0::$ty by reference; 
+|P|p='P' |P|t=5 u='iu' p='ip1' t='ct' b=7 dyn=NULL 
+== 141 C2: u is set, t is set, ty is set, 
+coalesce P::dyn NULL: (proxy)'none'
+nested ::dyn NULL: false
+isset C0::z 1: false
+append C0::z 2: 
+coalesce C0::s NULL: 'none'
+bind ::ro NULL: isReadable false
+isset ::dyn NULL: false
+read P::s 'v': 
+unset P::h NULL: Error: Cannot unset hooked property C2::$h; 
+|P|p='P' |P|t=5 |*|prot='x' p='ip' t='ct' ty=3 b=7 
+== 142 C5: t is set, 
+nested P::u 2: getRawValue (proxy)'iu'
+nested ::s NULL: false
+coalesce C0::u 1: setRawValue NULL
+coalesce C0::prot 1: isReadable true
+coalesce P::q 1: 'none'
+coalesce ::b 'v': (get b)7
+inc P::p 'v': [Increment on non-numeric string is deprecated, use str_increment() instead]'P'
+coalesce C0::p 2: 'C'
+exists ::ty NULL: true
+|P|p='Q' |P|t=5 u=1 |*|prot='x' p='C' t='ct' ty=3 b=7 
+== 143 C2: u is set, ty is set, 
+empty ::s 'v': (proxy)true
+clone
+nested P::t 1: false
+or ::b 'v': (get b)7
+read P::t NULL: 5
+add P::prot 2: 'x1'
+isset P::u 2: isInitialized false
+or P::b 1: (get b)7
+read C0::dyn 1: [Undefined property: C2::$dyn]NULL
+isset P::b 1: (get b)true
+|P|p='P' |P|t=5 |*|prot='x1' p='C' t='ct' ty=3 b=7 
+== 144 C3: 
+read ::ty 1: (proxy)Error: Typed property C0::$ty must not be accessed before initialization; 
+write ::ty 'v': isReadable false
+exists P::ty 2: isWritable true
+exists ::ro 1: isWritable false
+write P::ro 'v': TypeError: Cannot assign string to property C0::$ro of type int; 
+write ::s NULL: (__set s)NULL
+inc ::prot 1: isInitialized true
+isset C0::s 'v': 
+clone
+add ::t 2: getRawValue 'ct'
+|P|p='P' |P|t=5 u=NULL |*|prot='x' p='C' t='ct' b=7 s=NULL 
+== 145 C5: p is set, 
+bind ::h 'v': (get h)(proxy)Error: Cannot assign by reference to overloaded object; Error: Indirect modification of C5::$h is not allowed; 
+ref ::u 'v': 'v'
+read ::h 1: (get h)'v'
+or C0::prot 'v': 'x'
+nested ::ro 1: false
+nested P::t NULL: false
+or ::ty 'v': 3
+clone
+or ::u NULL: 'v'
+append C0::t 1: Error: [] operator not supported for strings; 
+|P|p='P' |P|t=5 u='v' |*|prot='x' p='C' t='ct' ty=3 b=7 
+== 146 C1: t is set, 
+empty ::u 2: (init)Exception: not yet;  lazy
+add C0::u 'v': (init)'iu1'
+unset P::dyn 1: 'done'
+empty P::ro NULL: true
+inc C0::u 2: [Increment on non-numeric string is deprecated, use str_increment() instead]'iu1'
+read P::s 'v': (__get s)'magic'
+or ::ty 2: 2
+exists ::p 1: true
+inc ::ro 'v': Error: Typed property C0::$ro must not be accessed before initialization; 
+|P|p='P' |P|t=5 u='iu2' |*|prot='x' t='ct' ty=2 b=7 
+== 147 C4: p is set, 
+bind P::q 1: (init)Exception: not yet;  lazy
+empty ::u NULL: (init)false
+read C0::b 1: (get b)7
+exists ::ro 'v': true
+clone
+coalesce ::prot 2: isWritable false
+append ::p 2: [2]
+empty ::p 2: false
+coalesce ::s 'v': (__isset s)'none'
+empty C0::dyn 2: false
+|P|p='P' |P|t=5 u='iu' |*|prot='x' p=[2] t='ct' ty=3 b=7 dyn='id' 
+== 148 C1: 
+write ::p 'v': (init)'v'
+isset ::dyn 'v': (__isset dyn)true
+clone
+add C0::dyn 2: (__get dyn)'magic1'
+add ::h 'v': getRawValue Error: Must not read from virtual property C1::$h; 
+or ::dyn 2: 
+empty ::prot 1: (__isset prot)(__get prot)false
+or C0::dyn NULL: 'magic1'
+add ::u 'v': (__get u)'magic1'
+write ::dyn 'v': 'v'
+|P|p='P' |P|t=5 u='magic1' |*|prot='x' p='v' t='ct' b=7 dyn='v' 
+== 149 C1: u is set, ty is set, 
+exists ::dyn NULL: false lazy
+nested ::b 2: (get b)(proxy)Exception: not yet;  lazy
+exists ::u NULL: true lazy
+isset ::z 2: (__isset z)true lazy
+unset ::s 1: [Accessing static property C1::$s as non static](proxy)[Accessing static property C1::$s as non static]'done'
+nested P::s NULL: (__isset s)(__get s)true
+isset C0::s 'v': (__isset s)true
+write P::p 2: 2
+write C0::h NULL: (set h)NULL
+|P|p=2 |P|t=5 u=NULL |*|prot='x' p='ip' t='ct' ty=3 b=7 dyn='id' 

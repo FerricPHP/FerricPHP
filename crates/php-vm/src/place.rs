@@ -24,6 +24,7 @@ use crate::exec::KeyCtx;
 use crate::held::Operand;
 use crate::object;
 use crate::opcode::FetchMode;
+use crate::props::PropLookup;
 use crate::vm::{Throw, Vm, VmResult};
 use php_runtime::{ops, ArrayKey, BinaryOp, Obj, PhpRef, Value, ZArray, ZStr};
 use php_runtime::{KeyRef, Kind, KindMut, Owned};
@@ -2650,9 +2651,14 @@ impl Vm {
                             crate::ext::PropCtx::ReadWrite,
                         )? {
                             Some(v) => Ok(v.deref()),
-                            None => self.fetch_property_rw(&obj, name, RwThrow::IncDec),
+                            None => {
+                                let obj = self.lazy_object_rw(obj, name)?;
+                                self.fetch_property_rw(&obj, name, RwThrow::IncDec)
+                            }
                         },
                         WOp::AssignOp(op, rhs) => {
+                            // (`get_property_ptr_ptr()`, asked first.)
+                            let obj = self.lazy_object_rw(obj, name)?;
                             if op == BinaryOp::Concat {
                                 if let Some(r) = Self::plain_prop_concat(&obj, name, &rhs) {
                                     return Ok(r);
@@ -2780,7 +2786,7 @@ impl Vm {
                 self.typed_prop_dim_write_check(&obj, name, &segs[i + 1], &wop)?;
                 match self.property_container(&obj, name, ctx, 1)? {
                     PropContainer::Declared(idx) => {
-                        let obj = self.lazy_object_for(&obj, Some(name))?;
+                        let obj = self.lazy_storage(&obj);
                         let walk = |sg: &[RSeg], w: &mut WOp, d: &mut Diags| {
                             let data = object::data(&obj);
                             let mut slots = data.slots.borrow_mut();
@@ -2790,7 +2796,7 @@ impl Vm {
                         self.descend_with(segs, wop, walk)
                     }
                     PropContainer::Dynamic(key) => {
-                        let obj = self.lazy_object_for(&obj, Some(name))?;
+                        let obj = self.lazy_storage(&obj);
                         let walk = |sg: &[RSeg], w: &mut WOp, d: &mut Diags| {
                             let data = object::data(&obj);
                             let mut dynp = data.dynamic.borrow_mut();
@@ -3134,10 +3140,33 @@ impl Vm {
             Err(t) => return self.rw_dynamic_threw(obj, name, after, t),
         }
         let v = self.read_property(obj, name, FetchMode::Read)?;
+        if v.is_null() && object::class_of(obj).magic.set.is_some() {
+            self.rw_define_unset(obj, name);
+        }
         if !v.is_null() || self.error_handlers.is_empty() {
             return Ok(v);
         }
-        Ok(stored_property(obj, name).unwrap_or(v))
+        Ok(self.stored_in_scope(obj, name).unwrap_or(v))
+    }
+
+    /// The value that the property `name` of `obj` the calling scope sees has
+    /// by now: in a parent's method its private one, not the child's.
+    fn stored_in_scope(&self, obj: &Obj, name: &ZStr) -> Option<Value> {
+        let scope = self.scope();
+        let data = object::data(obj);
+        match self.lookup_prop(&data.class, name, scope.as_ref()) {
+            PropLookup::Found(pi) if pi.hooks.is_none() => {
+                let slots = data.slots.borrow();
+                let v = slots.get(pi.slot as usize)?.as_opt()?;
+                Some(v.deref())
+            }
+            PropLookup::NotFound => {
+                let table = data.dynamic.borrow();
+                let v = table.as_ref()?.get_str(name)?;
+                Some(v.deref())
+            }
+            _ => None,
+        }
     }
 
     /// An error handler threw `t` at the dynamic-property deprecation or

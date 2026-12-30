@@ -3,6 +3,7 @@
 //! `ReflectionProperty`.
 
 use super::class::{has_dynamic, update_class_constants};
+use super::lazy::LazyOp;
 use super::order::{self, PropMeta};
 use super::{
     class_value, rexc, set_name_props, str_arg, this, this_refl, with_scope, PropRef, Refl, PRIV,
@@ -13,6 +14,7 @@ use crate::class::{cflags, Class, PropInfo, StaticProp};
 use crate::func::{flags, Args, Func, Method};
 use crate::object;
 use crate::opcode::FetchMode;
+use crate::props::G_ISSET;
 use crate::types::{mask, TypeDecl};
 use crate::vm::{Vm, VmResult};
 use php_runtime::{ArrayKey, Obj, Value, ZStr};
@@ -526,7 +528,9 @@ fn rp_is_initialized(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         // where a child has one of the same name.
         target = match info.filter(|pi| !pi.is_virtual()) {
             Some(pi) => vm.lazy_object_for_slot(&target, pi.slot as usize)?,
-            None => vm.lazy_object_for(&target, Some(&p.name))?,
+            None => with_scope(vm, Some(p.class.clone()), |vm| {
+                vm.lazy_object_for_prop(&target, &p.name, LazyOp::Exists)
+            })?,
         };
         info = effective_info(vm, &p, &target);
     }
@@ -824,18 +828,22 @@ fn magic_get_readable(
 ) -> VmResult<bool> {
     if ce.magic.get.is_some() {
         if let (Some(o), Some(isset)) = (obj, ce.magic.isset.clone()) {
-            let r = vm.call_method_n(o, &isset, [Value::Str(name.clone())])?;
-            return vm.to_bool(&r);
+            if !vm.has_magic(o, name, G_ISSET) {
+                return Ok(true);
+            }
+            return vm.with_guard(o, name, G_ISSET, |vm| {
+                let r = vm.call_method_n(o, &isset, [Value::Str(name.clone())])?;
+                vm.to_bool(&r)
+            });
         }
         return Ok(true);
     }
     if let Some(o) = obj {
-        if object::data(o)
-            .extra()
-            .is_some_and(|e| e.lazy.borrow().as_ref().is_some_and(|l| !l.initialized))
-        {
-            let t = vm.lazy_object_for(o, None)?;
-            super::lazy::force_init(vm, o)?;
+        if !object::data(o).not_lazy() {
+            let t = vm.lazy_object_for(o)?;
+            if super::lazy::is_uninit(o) {
+                super::lazy::force_init(vm, o)?;
+            }
             return Ok(has_dynamic(&t, name) || has_dynamic(o, name));
         }
     }
@@ -894,31 +902,19 @@ fn rp_is_readable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     if let (Some(o), false) = (&obj, has_get) {
         if let Some(pi) = &prop.info {
-            let mut o = o.clone();
-            if object::data(&o)
-                .slots
-                .borrow()
-                .get(pi.slot as usize)
-                .is_some_and(Value::is_undef)
-            {
-                if object::data(&o)
-                    .extra()
-                    .is_some_and(|e| e.lazy.borrow().as_ref().is_some_and(|l| !l.initialized))
-                {
-                    o = super::lazy::force_init(vm, &o)?;
-                    if object::data(&o)
-                        .slots
-                        .borrow()
-                        .get(pi.slot as usize)
-                        .is_some_and(Value::is_def)
-                    {
-                        return Ok(Value::Bool(true));
-                    }
+            let slot = pi.slot as usize;
+            let undef = |o: &Obj| {
+                let slots = object::data(o).slots.borrow();
+                slots.get(slot).is_some_and(Value::is_undef)
+            };
+            if undef(o) {
+                let o = vm.lazy_object_for_slot(o, slot)?;
+                if undef(&o) {
+                    return Ok(Value::Bool(
+                        !object::data(&o).slot_uninit(slot, pi.ty.is_some())
+                            && magic_get_readable(vm, &ce, Some(&o), &p.name)?,
+                    ));
                 }
-                if pi.ty.is_none() || object::data(&o).slot_unset(pi.slot as usize) {
-                    return Ok(Value::Bool(magic_get_readable(vm, &ce, Some(&o), &p.name)?));
-                }
-                return Ok(Value::Bool(false));
             }
         }
     }
@@ -1041,16 +1037,20 @@ pub(crate) fn register(vm: &mut Vm) {
             rp_set_raw_value,
         )
         .method(
-            "setRawValueWithoutLazyInitialization(object $object, mixed $value): void",
+            "setRawValueWithoutLazyInitialization(@unchecked object $object, mixed $value): void",
             PUB,
             lz::rp_set_raw_value_without_lazy_initialization,
         )
         .method(
-            "skipLazyInitialization(object $object): void",
+            "skipLazyInitialization(@unchecked object $object): void",
             PUB,
             lz::rp_skip_lazy_initialization,
         )
-        .method("isLazy(object $object): bool", PUB, lz::rp_is_lazy)
+        .method(
+            "isLazy(@unchecked object $object): bool",
+            PUB,
+            lz::rp_is_lazy,
+        )
         .method(
             "isInitialized(?object $object = null): bool",
             PUB,

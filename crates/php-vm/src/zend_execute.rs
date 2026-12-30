@@ -4563,6 +4563,15 @@ unsafe fn zend_incdec_obj_handler<const T1: u8, const DYN: bool>(
             let c = if T1 == IS_VAR { var_ptr(op1) } else { op1 };
             (*zval_deref(c)).as_object().cloned()
         };
+        let object = match object.map(|o| vm.lazy_object_rw(o, &name)).transpose() {
+            Ok(o) => o,
+            Err(t) => {
+                if T1 == IS_VAR {
+                    free_var_ptr(op1);
+                }
+                return Err(t);
+            }
+        };
         let walk = |vm: &mut Vm, wop: crate::place::WOp| -> VmResult<Value> {
             let seg = vec![crate::place::RSeg::Prop(name.clone())];
             if let Some(o) = &object {

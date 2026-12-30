@@ -11,6 +11,7 @@
 //! `zobj->properties` for lazy objects (built, shared, frozen tables).
 
 use crate::object::{self, oflags, ObjectData};
+use crate::reflection::lazy::LazyOp;
 use crate::vm::{Vm, VmResult};
 use php_runtime::Kind;
 use php_runtime::{ArrayKey, Obj, Value, ZStr};
@@ -296,15 +297,41 @@ fn separate_shared_props(d: &ObjectData) {
 }
 
 impl Vm {
-    /// The object a property operation on `o` must act on, initializing
-    /// `o` first if it is an uninitialized lazy object. `name` is the
-    /// property (or `None` for whole-object operations such as
-    /// `get_object_vars`).
-    pub(crate) fn lazy_object_for(&mut self, o: &Obj, name: Option<&ZStr>) -> VmResult<Obj> {
+    /// The object an operation on all of `o` must act on
+    /// (`get_object_vars`, `foreach`), initializing `o` first if it is an
+    /// uninitialized lazy object.
+    pub(crate) fn lazy_object_for(&mut self, o: &Obj) -> VmResult<Obj> {
         if object::data(o).not_lazy() {
             return Ok(o.clone());
         }
-        crate::reflection::lazy::object_for(self, o, name)
+        crate::reflection::lazy::object_for(self, o)
+    }
+
+    /// The object that holds the properties of `o` as they are now: the
+    /// real instance of an initialized lazy proxy, `o` itself otherwise.
+    pub(crate) fn lazy_storage(&self, o: &Obj) -> Obj {
+        let inner = object::data(o).extra().and_then(|e| {
+            let lazy = e.lazy.borrow();
+            lazy.as_ref().and_then(|i| i.instance.clone())
+        });
+        match inner {
+            Some(inst) => self.lazy_storage(&inst),
+            None => o.clone(),
+        }
+    }
+
+    /// [`Vm::lazy_object_for`] for `op` on the property `name`, in the
+    /// calling scope.
+    pub(crate) fn lazy_object_for_prop(
+        &mut self,
+        o: &Obj,
+        name: &ZStr,
+        op: LazyOp,
+    ) -> VmResult<Obj> {
+        if object::data(o).not_lazy() {
+            return Ok(o.clone());
+        }
+        crate::reflection::lazy::object_for_property(self, o, name, op)
     }
 
     /// [`Vm::lazy_object_for`] for an access to the slot `slot` of a hooked
@@ -316,17 +343,48 @@ impl Vm {
         crate::reflection::lazy::object_for_slot(self, o, slot)
     }
 
-    /// [`Vm::lazy_object_for`] for an operation that writes the property
+    /// The object `$o->name op= v` and `$o->name++` work on, asked for once
+    /// (`get_property_ptr_ptr()`): a property they create on the instance of
+    /// a proxy is written there without the `__set()` of the proxy.
+    #[inline]
+    pub(crate) fn lazy_object_rw(&mut self, o: Obj, name: &ZStr) -> VmResult<Obj> {
+        if object::data(&o).not_lazy() {
+            return Ok(o);
+        }
+        crate::reflection::lazy::object_for_property(self, &o, name, LazyOp::Ref)
+    }
+
+    /// [`Vm::lazy_object_for_prop`] of a lazy object, and whether that is
+    /// past the lazy object: it was initialized just now, or the operation
+    /// goes to the instance of an initialized proxy.
+    pub(crate) fn lazy_object_past(
+        &mut self,
+        o: &Obj,
+        name: &ZStr,
+        op: LazyOp,
+    ) -> VmResult<(Obj, bool)> {
+        let waiting = crate::reflection::lazy::is_uninit(o);
+        let target = crate::reflection::lazy::object_for_property(self, o, name, op)?;
+        let past = !Obj::ptr_eq(&target, o) || waiting && !crate::reflection::lazy::is_uninit(o);
+        Ok((target, past))
+    }
+
+    /// [`Vm::lazy_object_for_prop`] for an operation that writes the property
     /// `name` (assignment, fetch for write, reference, unset): a dynamic
     /// property write during a ghost's initialization first separates the
     /// properties table shared with the initialization snapshot
     /// ([`separate_props`]).
-    pub(crate) fn lazy_object_for_write(&mut self, o: &Obj, name: &ZStr) -> VmResult<Obj> {
+    pub(crate) fn lazy_object_for_write(
+        &mut self,
+        o: &Obj,
+        name: &ZStr,
+        op: LazyOp,
+    ) -> VmResult<Obj> {
         if object::data(o).not_lazy() {
             return Ok(o.clone());
         }
         separate_props(o, name);
-        crate::reflection::lazy::object_for(self, o, Some(name))
+        crate::reflection::lazy::object_for_property(self, o, name, op)
     }
 
     /// `zend_lazy_object_init` for extensions that read an object's
@@ -337,7 +395,7 @@ impl Vm {
     /// # Errors
     /// The initializer's exception (the object stays lazy).
     pub fn lazy_object_init(&mut self, o: &Obj) -> VmResult<Obj> {
-        self.lazy_object_for(o, None)
+        self.lazy_object_for(o)
     }
 
     /// Whether `o` is an uninitialized lazy object (`var_dump` prefix).

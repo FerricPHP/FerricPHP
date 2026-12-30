@@ -1,0 +1,5 @@
+<?php // a parent's methods and its private properties, with public ones of the same names in the child: an ordinary object, a lazy one
+set_error_handler(function ($n, $m) { echo "[$m]"; return true; });
+class P { private $p = 'P'; private $l = [1]; private $n = 1; private $x = 'x'; function dot($v) { $this->p .= $v; return $this->p; } function dot2() { $o = $this; $n = 'p'; $o->$n .= 'y'; return $this->p; } function app() { $this->l[] = 2; return count($this->l); } function inc() { $this->n++; return $this->n; } function add() { $this->n += 5; return $this->n; } function un() { unset($this->x); $this->x .= 'z'; return $this->x; } function un2() { unset($this->x); return isset($this->x); } }
+class C extends P { public $p = 'C'; public $l = []; public $n = 100; public $x = 'cx'; }
+foreach (['dot', 'dot2', 'app', 'inc', 'add', 'un', 'un2'] as $m) { $o = new C; echo "$m: ", json_encode($o->$m('v')), ' ', json_encode($o), ' | '; $o = (new ReflectionClass('C'))->newLazyGhost(function () {}); echo json_encode($o->$m('v')), ' ', json_encode($o), "\n"; }
