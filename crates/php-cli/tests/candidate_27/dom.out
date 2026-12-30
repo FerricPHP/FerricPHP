@@ -328,7 +328,7 @@ object(DOMElement)#11 (27) refcount(1){
   ["localName"]=>
   string(1) "y" refcount(1)
   ["baseURI"]=>
-  string(53) "%DIR%/" refcount(1)
+  string(%DIR_LEN%) "%DIR%/" refcount(1)
   ["textContent"]=>
   string(3) "two" refcount(1)
 }
@@ -384,7 +384,7 @@ object(DOMElement)#11 (27) refcount(3){
   ["localName"]=>
   string(1) "y" refcount(1)
   ["baseURI"]=>
-  string(53) "%DIR%/" refcount(1)
+  string(%DIR_LEN%) "%DIR%/" refcount(1)
   ["textContent"]=>
   string(3) "two" refcount(1)
 }

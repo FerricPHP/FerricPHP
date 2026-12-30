@@ -38,9 +38,13 @@ fn check(name: &str) {
         .arg(format!("{name}.php"))
         .output()
         .expect("run the script");
+    // (`%DIR_LEN%`: the length of a `baseURI`, the directory with a slash.)
+    let dir = dir.to_string_lossy();
     let (got, expected) = (
         String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&expected).replace("%DIR%", &dir.to_string_lossy()),
+        String::from_utf8_lossy(&expected)
+            .replace("%DIR%", &dir)
+            .replace("%DIR_LEN%", &(dir.len() + 1).to_string()),
     );
     let at = got
         .lines()

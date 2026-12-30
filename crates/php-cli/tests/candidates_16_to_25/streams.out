@@ -326,8 +326,8 @@ D/loop => false
 D/loop => false
 D/a/ => D/a
 D/a/ => D/a
- => /home/buzz/phprust/crates/php-cli/tests/candidates_16_to_25
- => /home/buzz/phprust/crates/php-cli/tests/candidates_16_to_25
+ => %DIR%
+ => %DIR%
 . => true
 . => true
 D/b/f
