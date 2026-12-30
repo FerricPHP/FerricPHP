@@ -2347,6 +2347,7 @@ impl Shm {
         if !g.restart_pending.load(Ordering::Acquire) {
             return Ok(None);
         }
+        #[cfg_attr(not(debug_assertions), allow(unused_variables))] // held all the same
         let lock = self.lock();
         // Checked again: another process may have cleaned the cache.
         if !g.restart_pending.load(Ordering::Acquire) {
