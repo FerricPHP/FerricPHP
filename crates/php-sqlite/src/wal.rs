@@ -1358,6 +1358,71 @@ mod tests {
         assert!(scan(&file(&bytes)).expect("read").is_none());
     }
 
+    /// The header after `n` transactions. Some of its numbers are new each time,
+    /// others come again, as the length of a log that is begun anew does.
+    fn header_after(n: u32) -> Header {
+        let mut head = Header([0; 48]);
+        head.set(8, n);
+        head.set_page(512);
+        head.set(16, n % 3);
+        head.set(20, n % 2);
+        head.set_sum([n.wrapping_mul(0x9e37_79b9), n % 5]);
+        head.set(32, n / 7);
+        head.set(36, !n);
+        head
+    }
+
+    /// A header is written word by word while others read it. Who reads the copies
+    /// in the other order, with a barrier between, gets a first one that is never
+    /// newer than the second. So they are equal only when both are of one moment,
+    /// or when the number of frames or of pages has got its old value back
+    /// meanwhile, and then the checksum is another one.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_header_is_not_taken_while_it_is_written() {
+        const LAST: u32 = 100_000;
+        let (path, _) = database("header", &[1]);
+        let open = || {
+            let mut log = SharedLog::open(&path).expect("open");
+            assert!(log.begin_read().expect("read"));
+            log
+        };
+        // Each has the index at a place of its own in memory, as two processes do.
+        let (ours, theirs) = (open(), open());
+        let taken = || {
+            let head = theirs.known_header().expect("read")?;
+            let n = head.word(8);
+            assert!(n == 0 || head.0[13..40] == header_after(n).0[13..40], "{n}");
+            Some(n)
+        };
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || {
+                for n in 1..=LAST {
+                    header_after(n).publish(&ours.index).expect("written");
+                }
+            });
+            let mut last = 0;
+            while !writer.is_finished() {
+                if let Some(n) = taken() {
+                    assert!(n >= last, "{n} after {last}");
+                    last = n;
+                }
+            }
+        });
+        assert_eq!(taken(), Some(LAST));
+        // The checksum alone does not do. This is a header with the counter of the
+        // transaction before it, and with the two frames and the page of the next.
+        let mut mixed = header_after(7);
+        mixed.0[12] = 1;
+        let sum = mixed.own_sum();
+        mixed.set(40, sum[0]);
+        mixed.set(44, sum[1]);
+        for (at, more) in [(8, u32::MAX), (16, 2), (20, 1)] {
+            mixed.set(at, mixed.word(at).wrapping_add(more));
+        }
+        assert!(mixed.valid());
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn who_reads_keeps_its_state_beside_a_writer() {
