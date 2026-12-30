@@ -57,3 +57,10 @@ fn an_elements_reference_is_handed_on_where_php_does() {
 fn a_mapped_list_with_holes_keeps_its_size() {
     as_php("map.php", "map.out");
 }
+
+/// `+=` of a property with a type makes a new array, other places keep theirs;
+/// an emptied array unpacked leaves the result without a list.
+#[test]
+fn an_array_is_a_new_one_where_php_makes_it() {
+    as_php("own.php", "own.out");
+}

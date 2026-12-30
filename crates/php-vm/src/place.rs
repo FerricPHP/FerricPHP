@@ -1850,13 +1850,6 @@ impl Vm {
 
     /// The binary operation of a compound assignment.
     fn assign_op_value(&mut self, op: BinaryOp, cur: &Value, rhs: &Value) -> VmResult<Value> {
-        // `$a['x'] += $a['x']` (`add_function_array()` with `result == op1`):
-        // the array stays the one it is.
-        if let (BinaryOp::Add, Kind::Array(a), Kind::Array(b)) = (op, cur.kind(), rhs.kind()) {
-            if ZArray::ptr_eq(a, b) {
-                return Ok(cur.clone());
-            }
-        }
         ops::binary_op(op, cur, rhs, self).map_err(|e| self.rt_throw(e))
     }
 

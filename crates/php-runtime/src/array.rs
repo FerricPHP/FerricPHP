@@ -4955,14 +4955,21 @@ impl HashTable {
         true
     }
 
-    /// Whether a program can tell a copy of this table (`zend_array_dup`)
-    /// from the table itself: the copy's internal pointer is at the start
-    /// where this one's is past the end, and a hash is copied without its
-    /// holes, which `array_rand()` counts.
-    #[inline]
+    /// Whether a program can tell that a copy (`zend_array_dup`) took this
+    /// table's place: the copy's internal pointer is at the start where this
+    /// one's is past the end, a hash is copied without its holes, which
+    /// `array_rand()` counts, an emptied list is no list any more, a reference
+    /// only this table holds is copied as its value, and the arrays and objects
+    /// in it become possible roots when the table goes (`gc_status()`).
     #[must_use]
     pub fn copy_differs(&self) -> bool {
-        (self.pos >= self.used || (self.count != self.used && !self.is_packed())) && self.count != 0
+        if self.count == 0 {
+            return self.is_initialized();
+        }
+        self.pos >= self.used
+            || self.count != self.used && !self.is_packed()
+            || self.flags & UNCOUNTED_VALS == 0
+                && self.values().any(|v| v.is_refcounted() && !v.is_string())
     }
 
     /// Whether `slot` is an element of this table: its address is compared,
@@ -14093,6 +14100,34 @@ mod tests {
             !list.table().holds_slot(&raw const alone)
                 && !HashTable::new().holds_slot(&raw const alone)
         );
+    }
+
+    #[test]
+    fn what_a_copy_does_not_keep() {
+        let list = |last: Value| ZArray::from_values([Value::Int(1), last]);
+        let mut a = list(Value::from("a string"));
+        assert!(!a.table().copy_differs() && !HashTable::new().copy_differs());
+        a.make_mut().remove(&ArrayKey::Int(0));
+        assert!(!a.table().copy_differs(), "a list keeps its holes");
+        a.make_mut().set_internal_pointer(2);
+        assert!(a.table().copy_differs());
+        for last in [
+            Value::Reference(crate::PhpRef::new(Value::Int(2))),
+            Value::Array(list(Value::Int(2))),
+        ] {
+            assert!(list(last).table().copy_differs());
+        }
+        let mut hash = HashTable::new();
+        for k in ["a", "b", "c"] {
+            hash.insert(ArrayKey::from(k), Value::Int(1));
+        }
+        assert!(!hash.copy_differs());
+        hash.remove(&ArrayKey::from("b"));
+        assert!(hash.copy_differs());
+        let mut emptied = list(Value::Int(2));
+        emptied.make_mut().pop();
+        emptied.make_mut().pop();
+        assert!(emptied.is_empty() && emptied.table().copy_differs());
     }
 
     /// A hash with holes is copied without them: the keys are found, and

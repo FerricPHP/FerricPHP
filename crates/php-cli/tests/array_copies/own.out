@@ -1,0 +1,47 @@
+empty, property: array(0) interned { }
+empty, typed property: array(0) refcount(4){ }
+empty, iterable property: array(0) refcount(4){ }
+empty, static property: array(0) interned { }
+empty, typed static property: array(0) refcount(4){ }
+empty, by name: array(0) refcount(4){ }
+empty, itself: array(0) refcount(4){ }
+empty, nothing to add: array(0) refcount(4){ }
+empty, as a result: array(0) refcount(5){ }
+empty, typed reference: array(0) refcount(4){ }
+empty, property that is one: array(0) refcount(4){ }
+empty, dynamic property: array(0) interned { }
+empty, element: array(0) interned { }
+empty, variable: array(0) interned { }
+empty, sum: array(0) refcount(3){ }
+list, property: array(2) packed refcount(12){ [0]=> int(1) [1]=> int(2) }
+list, typed property: array(2) packed refcount(4){ [0]=> int(1) [1]=> int(2) }
+list, iterable property: array(2) packed refcount(4){ [0]=> int(1) [1]=> int(2) }
+list, static property: array(2) packed refcount(10){ [0]=> int(1) [1]=> int(2) }
+list, typed static property: array(2) packed refcount(4){ [0]=> int(1) [1]=> int(2) }
+list, by name: array(2) packed refcount(4){ [0]=> int(1) [1]=> int(2) }
+list, itself: array(2) packed refcount(4){ [0]=> int(1) [1]=> int(2) }
+list, nothing to add: array(2) packed refcount(4){ [0]=> int(1) [1]=> int(2) }
+list, as a result: array(2) packed refcount(5){ [0]=> int(1) [1]=> int(2) }
+list, typed reference: array(2) packed refcount(4){ [0]=> int(1) [1]=> int(2) }
+list, property that is one: array(2) packed refcount(4){ [0]=> int(1) [1]=> int(2) }
+list, dynamic property: array(2) packed refcount(10){ [0]=> int(1) [1]=> int(2) }
+list, element: array(2) packed refcount(11){ [0]=> int(1) [1]=> int(2) }
+list, variable: array(2) packed refcount(11){ [0]=> int(1) [1]=> int(2) }
+list, sum: array(2) packed refcount(3){ [0]=> int(1) [1]=> int(2) }
+private: array(0) refcount(3){ }
+typed, a reference in it: array(3) refcount(4){ [0]=> int(1) [1]=> int(2) [9]=> int(1) }
+a reference in it: array(3) refcount(4){ [0]=> int(1) [1]=> reference refcount(1) { int(2) } [9]=> int(1) }
+typed static, a reference in it: array(3) refcount(4){ [0]=> int(1) [1]=> int(2) [9]=> int(1) }
+emptied: array(0) refcount(4){ } array(0) packed refcount(4){ }
+number in it: 0 and 0 possible roots
+string in it: 0 and 0 possible roots
+array in it: 1 and 0 possible roots
+object in it: 1 and 0 possible roots
+p by name, past the end: 5
+t by name, past the end: 0
+unpacked, empty: array(0) refcount(3){ } array(0) refcount(3){ } array(1) packed refcount(3){ [0]=> int(1) } array(1) packed refcount(3){ [0]=> int(1) }
+unpacked, empty and keys: array(1) refcount(3){ ["a"]=> int(1) } array(1) refcount(3){ ["a"]=> int(1) }
+unpacked, emptied list: array(0) refcount(3){ } array(0) refcount(3){ } array(1) packed refcount(3){ [0]=> int(1) } array(1) packed refcount(3){ [0]=> int(1) }
+unpacked, emptied list and keys: array(1) refcount(3){ ["a"]=> int(1) } array(1) refcount(3){ ["a"]=> int(1) }
+unpacked, emptied hash: array(0) refcount(3){ } array(0) refcount(3){ } array(1) packed refcount(3){ [0]=> int(1) } array(1) packed refcount(3){ [0]=> int(1) }
+unpacked, emptied hash and keys: array(1) refcount(3){ ["a"]=> int(1) } array(1) refcount(3){ ["a"]=> int(1) }

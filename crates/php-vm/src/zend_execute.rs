@@ -2359,6 +2359,8 @@ unsafe fn zend_add_array_unpack_handler<const T1: u8>(
         };
         let array = ex_var(ex, (*opline).result);
         let r = match v.kind() {
+            // (The result stays uninitialised: no list yet.)
+            php_runtime::Kind::Array(src) if src.is_empty() => Ok(()),
             php_runtime::Kind::Array(src) if src.is_packed() => {
                 let Some(t) = (*array).as_array_mut() else {
                     unreachable!("ZEND_INIT_ARRAY made it an array");
@@ -4093,13 +4095,18 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
                             // `$this->list += [...]`: added to in place. A
                             // property with a type gets a new array in C
                             // (`zend_binary_assign_op_typed_prop`): the
-                            // general path, where the two differ. (So is
-                            // everything else a reference can hold.)
+                            // general path, where the two differ, also when
+                            // it is added to itself, as two empty ones are.
+                            // (So is everything else a reference can hold.)
                             #[allow(clippy::cast_possible_truncation)] // a type mask
                             let typed = *pair.add(2) as u32 != u32::MAX;
-                            if opc == op::ADD
-                                && !(typed
-                                    && (*cur).as_array().is_some_and(|a| a.table().copy_differs()))
+                            let renewed = |a: &php_runtime::ZArray| {
+                                a.table().copy_differs()
+                                    || rhs
+                                        .as_array()
+                                        .is_some_and(|b| php_runtime::ZArray::ptr_eq(a, b))
+                            };
+                            if opc == op::ADD && !(typed && (*cur).as_array().is_some_and(renewed))
                             {
                                 let sum = rhs.as_array().and_then(|rhs| {
                                     let slot = php_runtime::Slot::from_mut(&mut *cur);
