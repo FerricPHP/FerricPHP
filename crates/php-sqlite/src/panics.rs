@@ -22,7 +22,7 @@ pub(crate) const FAULT: &str = "the database engine failed: ";
 const MALFORMED: &str = "database disk image is malformed";
 
 /// What the engine's errors start with that find a page damaged.
-const DAMAGE: [&str; 20] = [
+const DAMAGE: [&str; 26] = [
     MALFORMED,
     "Invalid page type",
     "Invalid page number",
@@ -43,6 +43,12 @@ const DAMAGE: [&str; 20] = [
     "Record payload too short",
     "Payload too small",
     "freelist ",
+    "cell pointer array index",
+    "record body offsets",
+    "overflow page ",
+    "page_insert_array",
+    "Invalid serial type",
+    "Data section too small",
 ];
 
 /// Whether `message`, of an error the engine calls corrupt, is about a damaged
@@ -50,6 +56,7 @@ const DAMAGE: [&str; 20] = [
 /// does: of text that isn't UTF-8, or a schema that it doesn't understand.
 pub(crate) fn is_damage(message: &str) -> bool {
     DAMAGE.iter().any(|start| message.starts_with(start))
+        || message.starts_with("column ") && message.contains(" claims bytes ")
 }
 
 /// The files of the engine that take pages, cells and records apart.
@@ -178,12 +185,19 @@ mod tests {
             "Only utf8 text_encoding is supported by tursodb: got=2",
             "malformed database schema (t) - near \"x\": syntax error",
             "another file",
+            "column byte length does not fit in i64",
         ] {
             assert!(!is_damage(sound), "{sound}");
         }
         assert!(is_damage("Invalid page type: 255"));
         assert!(is_damage(
             "range 38600.. out of bounds for buffer size 4096"
+        ));
+        assert!(is_damage(
+            "cell pointer array index 2044 out of bounds for page size 4096"
+        ));
+        assert!(is_damage(
+            "column 1 claims bytes 9..300 beyond payload size 12"
         ));
         assert!(is_damage(MALFORMED));
     }

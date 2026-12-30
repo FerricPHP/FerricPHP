@@ -3783,6 +3783,27 @@ impl Connection {
         })
     }
 
+    /// Tells the engine of the savepoints it does not know, before one of our
+    /// own that a statement begins inside them: told of later, they would be
+    /// inside ours, and end with it. `writes` as for [`Self::lock_main`].
+    fn tell_savepoints(&self, writes: bool) -> Result<(), Failure> {
+        if self.savepoints.borrow().next().is_none() {
+            return Ok(());
+        }
+        self.lock_main(writes)
+    }
+
+    /// Takes the lock on the main database for a statement that is made of
+    /// several; `writes` says whether it writes there. That lock is waited for
+    /// only now, not when the database is read already.
+    fn lock_main(&self, writes: bool) -> Result<(), Failure> {
+        let need = if writes { Need::Write } else { Need::Read };
+        self.acquire(need).map_err(|(code, message)| {
+            self.settle();
+            (code, Some(message))
+        })
+    }
+
     /// Takes the lock on `file` a statement needs, waiting for it as long as
     /// `sqlite3_busy_timeout()` said (`sqlite3BtreeBeginTrans()`). A
     /// connection that reads already does not wait to write: the one it would
@@ -3991,6 +4012,16 @@ impl Connection {
             let _ = conn.maybe_reparse_schema();
             conn.maybe_update_schema();
         }
+        // To rename one, its texts are read. In a transaction that is after
+        // the lock, as one that reads does not wait for those that write.
+        if let (Stmt::AlterTable(alter), false) = (&stmt, conn.get_auto_commit()) {
+            let given = alter.name.namespace.as_ref().map(tc::ast::Name::as_str);
+            let own = given.map(|d| self.rules.attached_as(d).unwrap_or(d.to_string()));
+            let table = alter.name.name.as_str();
+            if let Some((of, _)) = crate::rtree::named(&conn, own.as_deref(), table) {
+                self.lock_main(of.eq_ignore_ascii_case("main"))?;
+            }
+        }
         let Some(steps) = self.vtab_steps(&stmt, sql) else {
             return Ok(false);
         };
@@ -4010,6 +4041,7 @@ impl Connection {
         let (begin, end, undo) = if conn.get_auto_commit() {
             ("BEGIN IMMEDIATE", "COMMIT", &["ROLLBACK"][..])
         } else {
+            self.tell_savepoints(steps.iter().any(main))?;
             let undo = &["ROLLBACK TO \"\u{1}\"", "RELEASE \"\u{1}\""][..];
             ("SAVEPOINT \"\u{1}\"", "RELEASE \"\u{1}\"", undo)
         };
@@ -4298,7 +4330,7 @@ impl Connection {
                 if !(is_replace && has_del_trigger) && !has_self_insert {
                     return Ok(None);
                 }
-                let auto_guard = self.begin_unique_guard();
+                let auto_guard = self.begin_unique_guard(obj.id == tc::MAIN_DB_ID);
                 if is_replace && has_del_trigger {
                     let all_cols: Vec<String> = btree
                         .columns()
@@ -4443,7 +4475,7 @@ impl Connection {
                 if !has_self_delete {
                     return Ok(None);
                 }
-                let auto_guard = self.begin_unique_guard();
+                let auto_guard = self.begin_unique_guard(obj.id == tc::MAIN_DB_ID);
                 let col_names: Vec<String> = btree
                     .columns()
                     .iter()
@@ -4667,8 +4699,12 @@ impl Connection {
         result
     }
 
-    fn begin_unique_guard(&self) -> Option<bool> {
+    /// `main` says whether the statement it is for writes the main database.
+    fn begin_unique_guard(&self, main: bool) -> Option<bool> {
         let auto = self.get_autocommit();
+        if !auto {
+            self.tell_savepoints(main).ok()?;
+        }
         let sql = if auto {
             "BEGIN"
         } else {
@@ -6341,6 +6377,10 @@ impl Connection {
             }
             Some(SchemaChange::Texts(change)) => {
                 self.ready(stmt, text)?;
+                // (What stands for a virtual table's needs nothing.)
+                let of = change.database.as_deref().unwrap_or("main");
+                let writes = of.eq_ignore_ascii_case("main");
+                self.tell_savepoints(writes).map_err(with_text)?;
                 let texts = if change.edits() {
                     self.schema_texts(change.database.as_deref(), false)
                 } else {
