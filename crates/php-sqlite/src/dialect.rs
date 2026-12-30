@@ -235,15 +235,23 @@ impl Rules {
             return None;
         }
         let conn = self.conn.borrow().upgrade()?;
-        let db_resolved = database.map(|d| self.attached_as(d).unwrap_or_else(|| d.to_string()));
-        let found = find_all(&conn, db_resolved.as_deref(), |id, db_name| {
-            let is_vtab = conn.with_schema(id, |schema| {
+        let is_vtab = |id| {
+            conn.with_schema(id, |schema| {
                 matches!(
                     schema.get_table(NamespaceId::ROOT, name).as_deref(),
                     Some(Table::Virtual(_))
                 )
-            });
-            if is_vtab {
+            })
+        };
+        // Nearly every table is an ordinary one, and to list the databases
+        // means to ask the system for their paths.
+        let others = self.attached.get() || conn.has_temp_database();
+        if !others && !is_vtab(tc::MAIN_DB_ID) {
+            return None;
+        }
+        let db_resolved = database.map(|d| self.attached_as(d).unwrap_or_else(|| d.to_string()));
+        let found = find_all(&conn, db_resolved.as_deref(), |id, db_name| {
+            if is_vtab(id) {
                 Some((id, db_name.to_string()))
             } else {
                 None

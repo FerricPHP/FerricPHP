@@ -149,6 +149,7 @@ gaps! {
     rtree_or_fail,
     prepared_again,
     prepared_again_beside_process,
+    text_of_another_process,
     dbstat,
     #[ignore = "an index with a COLLATE of its own that names one of the application can't be made"]
     collation_in_schema,

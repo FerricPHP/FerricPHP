@@ -1,0 +1,40 @@
+pragma journal_mode = wal
+  ["wal"]
+create table t(a integer primary key, b)
+insert into t(b) values('plain')
+select a, b from t
+  [1, x'e974e9']
+  [2, x'5ae97269']
+  [3, x'ff']
+  [4, "Zürich"]
+select a from t where b > 'plain'
+  [1]
+  [3]
+select max(b), min(b) from t
+  [x'ff', "Zürich"]
+select hex(b), length(b) from t
+  ["E974E9", 3]
+  ["5AE97269", 4]
+  ["FF", 1]
+  ["5AC3BC72696368", 6]
+select a, b from t
+  [1, x'e974e9']
+  [2, x'5ae97269']
+  [3, x'ff']
+  [4, "Zürich"]
+pragma wal_checkpoint(truncate)
+  [0, 0, 0]
+select a, b from t
+  [1, x'e974e9']
+  [2, x'5ae97269']
+  [3, x'ff']
+  [4, "Zürich"]
+  other process:
+    select a, b from t
+      [1, x'e974e9']
+      [2, x'5ae97269']
+      [3, x'ff']
+      [4, "Zürich"]
+    update t set b = b || cast(x'e8' as text) where a = 2
+select a, b from t where a = 2
+  [2, x'5ae97269e8']

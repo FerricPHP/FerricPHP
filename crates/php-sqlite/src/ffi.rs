@@ -6517,7 +6517,10 @@ impl Connection {
             self.live.set(self.live.get() + 1);
         }
         let text = &sql[empty..];
+        let selects = starts_with_keyword(text, b"select") || starts_with_keyword(text, b"values");
+        let readonly = |stmt: &tc::Statement| stmt.get_program().is_readonly();
         RawStatement {
+            is_query: selects && stmt.as_ref().is_some_and(readonly),
             journal: None,
             engine: Cell::new(self.engines.get()),
             asked: RefCell::new((self.asks_all(), self.schemas())),
@@ -8203,6 +8206,8 @@ pub(crate) struct RawStatement {
     makes: bool,
     /// [`programs::leaves_others`]
     leaves_others: bool,
+    /// Whether it is a query, which writes nothing.
+    is_query: bool,
     conn: Rc<Connection>,
     stepping: Cell<u32>,
     finalize_pending: Cell<bool>,
@@ -8411,6 +8416,35 @@ impl RawStatement {
         })
     }
 
+    /// Steps a query that has a row to its next one, where that is all there is
+    /// to do: none of what [`Self::step_once`] looks at can have changed. Returns
+    /// what the step gave and whether that is a row with which all is done; the
+    /// rest is left to it.
+    fn next_row(&self) -> Option<(Result<bool, LimboError>, bool)> {
+        if self.reading.is_lost() || self.buffered.borrow().is_some() {
+            return None;
+        }
+        let mut guard = self.stmt.try_borrow_mut().ok()?;
+        let stmt = guard.as_mut()?;
+        let conn = &*self.conn;
+        let _busy = BusyGuard::new(&conn.busy);
+        self.stepping.set(self.stepping.get() + 1);
+        let joined = self.joins(stmt).map(Joined::to);
+        let outer = conn.rules.running.replace(true);
+        let res = conn.stepped_on(stmt, false);
+        conn.rules.running.set(outer);
+        drop(joined);
+        self.stepping.set(self.stepping.get() - 1);
+        let is_row = matches!(res, Ok(true))
+            && !conn.rules.has_installed.get()
+            && !(self.stepping.get() == 0 && self.finalize_pending.get());
+        if is_row {
+            self.reading.gives();
+            conn.set_error(SQLITE_ROW, None);
+        }
+        Some((res, is_row))
+    }
+
     /// [`Self::step_once`] of a `CREATE` or `DROP`, which is prepared again when
     /// the schema isn't the one in which there was nothing to do.
     fn step_made(&self) -> i32 {
@@ -8429,6 +8463,14 @@ impl RawStatement {
 
     #[allow(clippy::too_many_lines)]
     fn step_once(&self) -> i32 {
+        let mut stepped = None;
+        if self.state.get() == StepState::Row && self.is_query && !collations::any() {
+            match self.next_row() {
+                Some((_, true)) => return SQLITE_ROW,
+                Some((res, false)) => stepped = Some(res),
+                None => {}
+            }
+        }
         if self.state.get() != StepState::Row {
             let engine = self.conn.engines.get();
             if self.engine.get() != engine {
@@ -8447,7 +8489,7 @@ impl RawStatement {
         let Some(stmt) = guard.as_mut() else {
             return SQLITE_MISUSE;
         };
-        if self.state.get() == StepState::Row && self.reading.is_lost() {
+        if self.state.get() == StepState::Row && stepped.is_none() && self.reading.is_lost() {
             let joined = self.joins(stmt).map(Joined::to);
             if let Some(again) = self.reading.again(stmt) {
                 *stmt = again;
@@ -8537,7 +8579,7 @@ impl RawStatement {
         }
         let starts = self.state.get() == StepState::Ready && crate::rtree::any();
         let running = starts.then(|| Running::new(conflict_of(self.text())));
-        if self.state.get() == StepState::Ready {
+        if self.state.get() == StepState::Ready && !self.leaves_others {
             let beside = self.conn.is_reading(0);
             match self.conn.exec_vtab_ddl(self.text(), beside) {
                 Ok(true) => {
@@ -8771,7 +8813,8 @@ impl RawStatement {
                         self.conn.first_step(stmt, beside, Some(&self.reading))
                     })
                 } else {
-                    self.conn.stepped_on(stmt, first)
+                    let step = || self.conn.stepped_on(stmt, first);
+                    stepped.take().unwrap_or_else(step)
                 };
                 if matches!(res, Ok(true)) {
                     if ready {
@@ -8819,6 +8862,8 @@ impl RawStatement {
         self.stepping.set(self.stepping.get() - 1);
         if res.is_ok() {
             self.conn.count_moved(running.as_ref());
+        }
+        if res.is_ok() && !self.leaves_others {
             self.conn.note_attach_or_detach(self.text());
         }
         let mut res = res.map_err(|e| self.conn.error_in(e, self.text()));
@@ -8862,11 +8907,11 @@ impl RawStatement {
                 self.conn.cleanup_autoincrement_backing(self.text());
                 self.conn.sync_vtab_shadow(self.text());
             }
-            if !nothing {
+            if !self.is_query && !nothing {
                 self.conn.maybe_auto_vacuum(self.text());
             }
             self.closes();
-            if is_begin_exclusive(self.text()) {
+            if !self.is_query && is_begin_exclusive(self.text()) {
                 if let Some(name) = &self.conn.shared {
                     if !self.conn.get_autocommit() {
                         set_shared_exclusive(name, std::ptr::from_ref(&*self.conn) as usize);
@@ -8898,7 +8943,7 @@ impl RawStatement {
             }
         };
         if !row {
-            if rc == SQLITE_DONE && is_begin_exclusive(self.text()) {
+            if rc == SQLITE_DONE && !self.is_query && is_begin_exclusive(self.text()) {
                 if let Some(name) = &self.conn.shared {
                     if !self.conn.get_autocommit() {
                         set_shared_exclusive(name, std::ptr::from_ref(&*self.conn) as usize);
@@ -8906,7 +8951,7 @@ impl RawStatement {
                 }
             }
             self.conn.settle();
-            if starts_with_keyword(self.text(), b"detach") {
+            if !self.leaves_others && starts_with_keyword(self.text(), b"detach") {
                 self.conn.detached();
             }
         }
@@ -8978,6 +9023,10 @@ impl RawStatement {
         }
         if self.stepping.get() > 0 {
             return SQLITE_MISUSE;
+        }
+        if self.state.get() == StepState::Ready && self.is_query {
+            // It hasn't run since it was prepared or reset.
+            return SQLITE_OK;
         }
         let _busy = BusyGuard::new(&self.conn.busy);
         *self.buffered.borrow_mut() = None;
@@ -9660,7 +9709,7 @@ mod tests {
                 assert!(written == 1 || hit, "{case}");
                 if let Some(cursor) = cursor {
                     let row = cursor.step();
-                    assert!(row == SQLITE_ROW || here.is_err(), "{case} {row}");
+                    assert_eq!(row == SQLITE_ROW, here.is_ok(), "{case} {row}");
                     assert!(db.get_autocommit(), "{case}");
                     cursor.finalize();
                 }
@@ -9994,6 +10043,30 @@ mod tests {
         assert!(keeps(&db, sql));
         run(&other, "alter table t add column b");
         assert_eq!(prepared(&db).column_count(), 2);
+    }
+
+    /// A row whose statement lost its transaction, or that was read before, is
+    /// not to be had by a step of the engine alone.
+    #[test]
+    fn rows_read_before_are_not_stepped_to() {
+        let db = open();
+        db.exec(b"create table t(a); insert into t values(1), (2), (3)")
+            .expect("made");
+        let first = || {
+            let stmt = db.prepare(b"select a from t").expect("prepare");
+            assert_eq!(stmt.step(), SQLITE_ROW);
+            stmt
+        };
+        assert!(first().next_row().is_some());
+        db.exec(b"pragma reverse_unordered_selects = on")
+            .expect("set");
+        assert!(first().next_row().is_none());
+        db.exec(b"pragma reverse_unordered_selects = off; begin; create table u(a)")
+            .expect("begun");
+        let stmt = first();
+        db.exec(b"rollback").expect("rolled back");
+        assert!(stmt.reading.is_lost());
+        assert!(stmt.next_row().is_none());
     }
 
     /// The file is `SQLite`'s: two indexes of `t` name a collation the column
