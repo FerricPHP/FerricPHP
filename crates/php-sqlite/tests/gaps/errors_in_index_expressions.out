@@ -1,0 +1,32 @@
+delete, INTEGER PRIMARY KEY, an expression, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY, an expression, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY, a partial index, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY, a partial index, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY, a unique one, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY, a unique one, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY, beside others, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY, beside others, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY AUTOINCREMENT, an expression, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY AUTOINCREMENT, an expression, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY AUTOINCREMENT, a partial index, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY AUTOINCREMENT, a partial index, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY AUTOINCREMENT, a unique one, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY AUTOINCREMENT, a unique one, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY AUTOINCREMENT, beside others, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+delete, INTEGER PRIMARY KEY AUTOINCREMENT, beside others, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY, an expression, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY, an expression, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY, a partial index, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY, a partial index, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY, a unique one, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY, a unique one, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY, beside others, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY, beside others, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY AUTOINCREMENT, an expression, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY AUTOINCREMENT, an expression, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY AUTOINCREMENT, a partial index, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY AUTOINCREMENT, a partial index, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY AUTOINCREMENT, a unique one, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY AUTOINCREMENT, a unique one, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY AUTOINCREMENT, beside others, foreign keys 0: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok
+wal, INTEGER PRIMARY KEY AUTOINCREMENT, beside others, foreign keys 1: ok ok "integer overflow" "integer overflow" ok ok -> 2 four, 1 one, ok

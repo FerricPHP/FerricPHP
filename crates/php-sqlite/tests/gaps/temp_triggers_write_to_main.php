@@ -39,6 +39,12 @@ $cases = [
     ],
     'returns a row' => [$trigger('INSERT INTO u VALUES (3)'), 'INSERT INTO x VALUES (1) RETURNING a'],
     'on a table of main' => [$trigger('INSERT INTO u VALUES (new.a)', 'INSERT ON t'), 'INSERT INTO t VALUES (1)'],
+    'on a table of the attached file' => [$trigger('INSERT INTO u VALUES (new.a)', 'INSERT ON b.w'), 'INSERT INTO w VALUES (1)'],
+    'on a table of the attached file, which it reads' => [
+        $trigger('INSERT INTO u SELECT count(*) + new.a FROM w; UPDATE t SET a = 2', 'INSERT ON b.w'),
+        'INSERT INTO t VALUES (1)',
+        'INSERT INTO w VALUES (1)',
+    ],
     'writes to the attached file' => [$trigger('INSERT INTO w VALUES (new.a)'), 'INSERT INTO x VALUES (1)'],
     'reads the attached file and writes to main' => [
         $trigger('INSERT INTO u SELECT count(*) + 40 FROM b.w'),

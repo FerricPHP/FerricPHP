@@ -38,6 +38,14 @@ the attached file: null, 1 -> t() u(3) ok w() ok
 nobody: null, null -> t(1) u(1) ok w() ok
 main: null, Unable to execute statement: database is locked -> t() u() ok w() ok
 the attached file: null, null -> t(1) u(1) ok w() ok
+== delete: on a table of the attached file
+nobody: null, null -> t() u(1) ok w(1) ok
+main: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+== delete: on a table of the attached file, which it reads
+nobody: null, null, null -> t(2) u(2) ok w(1) ok
+main: null, Unable to execute statement: database is locked, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null, Unable to execute statement: database is locked -> t(1) u() ok w() ok
 == delete: writes to the attached file
 nobody: null, null -> t() u() ok w(1) ok
 main: null, null -> t() u() ok w(1) ok
@@ -94,6 +102,14 @@ the attached file: null, 1 -> t() u(3) ok w() ok
 nobody: null, null -> t(1) u(1) ok w() ok
 main: null, Unable to execute statement: database is locked -> t() u() ok w() ok
 the attached file: null, null -> t(1) u(1) ok w() ok
+== wal: on a table of the attached file
+nobody: null, null -> t() u(1) ok w(1) ok
+main: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, Unable to execute statement: database is locked -> t() u() ok w() ok
+== wal: on a table of the attached file, which it reads
+nobody: null, null, null -> t(2) u(2) ok w(1) ok
+main: null, Unable to execute statement: database is locked, Unable to execute statement: database is locked -> t() u() ok w() ok
+the attached file: null, null, Unable to execute statement: database is locked -> t(1) u() ok w() ok
 == wal: writes to the attached file
 nobody: null, null -> t() u() ok w(1) ok
 main: null, null -> t() u() ok w(1) ok

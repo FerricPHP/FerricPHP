@@ -70,6 +70,7 @@ gaps! {
     instead_of_authorizer,
     instead_of_returning,
     instead_of_schema,
+    errors_in_index_expressions,
     replace_fires_delete_triggers,
     recursive_triggers_set,
     made_without_rowid,
