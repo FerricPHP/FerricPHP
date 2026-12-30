@@ -31,13 +31,13 @@
 //!   [observing](observe_heap) is on (`ext/zend_test`'s custom `ZendMM`
 //!   handlers); while it is off the fast paths do no extra work.
 //!
-//! The memory itself comes from a port of `zend_mm`'s small-block heap for
-//! the request thread (the thread [bound](bind_to_current_thread) by
-//! [`request_start`]: size bins carved out of 2 MiB chunks, unlocked free
+//! The memory itself comes from a port of `zend_mm`'s heap for the request
+//! thread (the thread [bound](bind_to_current_thread) by [`request_start`]:
+//! size bins and large blocks carved out of 2 MiB chunks, unlocked free
 //! lists, empty runs and chunks given back by [`gc_mem_caches`],
-//! [`collect_heap`] and the end of a request-bound thread's request) and
-//! from [`MiMalloc`] for larger blocks and other threads; see
-//! [`CountingAlloc`].
+//! [`collect_heap`] and the end of a request-bound thread's request), from a
+//! mapping of its own for a huge block, and from [`MiMalloc`] for other
+//! threads; see [`CountingAlloc`].
 //!
 //! See `INTEGRATION.md` in this crate for how the VM and bindings use it.
 
@@ -327,7 +327,7 @@ pub fn collect_at_request_end() {
         current().settle();
         collect = true;
     } else {
-        collect |= current().collect_at_request_end();
+        collect |= current().collect_at_request_end(collect);
     }
     if collect {
         current().inner().collect();

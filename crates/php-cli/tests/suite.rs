@@ -166,6 +166,7 @@ mod php_cli_tests {
     mod json_memory_limit;
     mod kept_caches;
     mod kept_links;
+    mod large_blocks;
     mod lazy_operations;
     mod leaf_builtins;
     mod long_class_name_memory;

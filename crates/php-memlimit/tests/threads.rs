@@ -86,6 +86,65 @@ fn blocks_freed_on_another_thread_go_back_to_their_owner() {
     other.join().expect("other");
 }
 
+/// Blocks of whole pages go round: each thread fills some, gives them to the
+/// next one, which looks at them, grows or cuts some and frees them all.
+#[test]
+fn large_blocks_go_from_thread_to_thread() {
+    const THREADS: usize = 4;
+    let _memlimit_guard = crate::lock();
+    let (to, from): (Vec<_>, Vec<_>) = (0..THREADS)
+        .map(|_| mpsc::channel::<Vec<(u8, Vec<u8>)>>())
+        .unzip();
+    let threads: Vec<_> = from
+        .into_iter()
+        .enumerate()
+        .map(|(me, from)| {
+            let to = to[(me + 1) % THREADS].clone();
+            thread::spawn(move || {
+                let _attached = php_memlimit::attach_thread().expect("a free slot");
+                php_memlimit::request_start(None).expect("no limit");
+                let base = php_memlimit::usage();
+                let mut seed = me * 7919 + 1;
+                let mut next = |n: usize| {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005) + 1;
+                    (seed >> 33) % n
+                };
+                for round in 0..60u8 {
+                    let blocks = (0..12).map(|_| (round, vec![round; 3073 + next(400_000)]));
+                    to.send(blocks.collect()).expect("the next thread");
+                    let mut got = from.recv().expect("the thread before");
+                    for (fill, block) in &mut got {
+                        assert!(block.iter().all(|b| b == fill));
+                        let size = block.len();
+                        match next(3) {
+                            0 => block.resize(size + next(300_000), *fill),
+                            1 => {
+                                block.truncate(size / 2);
+                                block.shrink_to_fit();
+                            }
+                            _ => {}
+                        }
+                        assert!(block.iter().all(|b| b == fill));
+                    }
+                    drop(got);
+                    let own: Vec<_> = (0..4).map(|_| vec![!round; 5000 + next(60_000)]).collect();
+                    assert!(own.iter().flatten().all(|&b| b == !round));
+                }
+                drop(to);
+                assert!(from
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .is_err());
+                php_memlimit::request_end();
+                (base, php_memlimit::usage())
+            })
+        })
+        .collect();
+    drop(to);
+    for t in threads {
+        t.join().expect("thread");
+    }
+}
+
 #[test]
 fn a_block_grown_on_another_thread_becomes_its_own() {
     let _memlimit_guard = crate::lock();

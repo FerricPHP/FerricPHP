@@ -1786,6 +1786,12 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                 if !p.is_null() {
                     return p;
                 }
+            } else if let Some(pages) = heap::large_pages(layout) {
+                // SAFETY: as above; `large_pages` gives at most a chunk's.
+                let p = unsafe { self.heap.alloc_large(&self.inner, pages) };
+                if !p.is_null() {
+                    return p;
+                }
             }
         }
         // SAFETY: caller upholds `GlobalAlloc::alloc`'s contract.
@@ -1808,6 +1814,16 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                     // (its bin's size) and is ours alone.
                     unsafe { ptr::write_bytes(p, 0, layout.size()) };
                     return p;
+                }
+            } else if let Some(pages) = heap::large_pages(layout) {
+                // SAFETY: as in `raw_alloc`; the pages hold `layout.size()`
+                // bytes and are ours alone.
+                unsafe {
+                    let p = self.heap.alloc_large(&self.inner, pages);
+                    if !p.is_null() {
+                        ptr::write_bytes(p, 0, layout.size());
+                        return p;
+                    }
                 }
             }
         }
@@ -1833,14 +1849,19 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                 unsafe { self.heap.free(ptr, bin, owner) };
                 return;
             }
+        } else if heap::large_pages(layout).is_some() && heap::is_heap_block(ptr) {
+            // SAFETY: as above, a large block of this allocator's heap.
+            unsafe { self.heap.free_large(&self.inner, ptr, owner) };
+            return;
         }
         // SAFETY: not a heap block, so `phys_alloc` gave it for `layout`.
         unsafe { self.phys_dealloc(ptr, layout) };
     }
 
     /// Resizes the block `ptr` without accounting. A heap block stays in
-    /// place when the new size maps to the same bin
-    /// (`zend_mm_realloc_heap`); otherwise it moves to a block from
+    /// place when the new size maps to the same bin, or both are large and the
+    /// pages it needs more are free (`zend_mm_realloc_heap`); otherwise it
+    /// moves to a block from
     /// [`raw_alloc`](Self::raw_alloc) and is freed. An `inner` block is
     /// resized by `inner`. On failure the old block is left untouched and
     /// null is returned.
@@ -1875,6 +1896,25 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                         ptr::copy_nonoverlapping(ptr, q, layout.size().min(new_size));
                         self.heap.free(ptr, bin, owner);
                     }
+                }
+                return q;
+            }
+        } else if heap::large_pages(layout).is_some() && heap::is_heap_block(ptr) {
+            // SAFETY: `realloc`'s contract makes this a valid layout.
+            let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+            if let Some(pages) = heap::large_pages(new_layout).filter(|_| owner) {
+                // SAFETY: the calling thread owns the heap, whose large block
+                // `ptr` is.
+                if unsafe { self.heap.resize_large(ptr, pages) } {
+                    return ptr;
+                }
+            }
+            // SAFETY: as for a small block.
+            unsafe {
+                let q = self.raw_alloc(new_layout, owner);
+                if !q.is_null() {
+                    ptr::copy_nonoverlapping(ptr, q, layout.size().min(new_size));
+                    self.heap.free_large(&self.inner, ptr, owner);
                 }
                 return q;
             }
@@ -2344,8 +2384,11 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
     /// lists hold more than a little beyond the last collection, or when
     /// the thread holds much more than its requests usually take. Whether
     /// that was so: the caller then has the inner allocator give back what
-    /// it holds for the larger blocks.
-    pub fn collect_at_request_end(&self) -> bool {
+    /// it holds for other blocks. The memory of the free pages goes back to
+    /// the system then too, but for as many as requests usually take, as it
+    /// does if the request freed large blocks it had `for_once`
+    /// ([`crate::note_large_freed`]).
+    pub fn collect_at_request_end(&self, for_once: bool) -> bool {
         if !self.is_owner() {
             return false;
         }
@@ -2358,13 +2401,18 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             } else {
                 self.heap.gc_at_request_end(&self.inner);
             }
+            let next = self.heap.note_large_pages(for_once || outgrown, false);
+            if for_once || outgrown {
+                self.heap.trim(next);
+            }
         }
         outgrown
     }
 
     /// Gives back what the thread's heap holds beyond what is in use, once
-    /// the thread has loaded what its requests need ([`crate::note_loading`]),
-    /// if that is much; whether it was.
+    /// the thread has loaded what its requests need ([`crate::note_loading`]):
+    /// the memory of the free pages this request did not take, and those of
+    /// the blocks on its lists if they are many; whether they were.
     pub(crate) fn settle(&self) -> bool {
         if !self.is_owner() {
             return false;
@@ -2372,13 +2420,13 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         // SAFETY: the calling thread owns the heap, whose chunks all come
         // from `inner`.
         unsafe {
-            if !self.heap.has_grown() {
-                return false;
+            let grown = self.heap.has_grown();
+            if grown {
+                self.heap.gc(&self.inner);
             }
-            self.heap.gc(&self.inner);
-            self.heap.trim();
+            self.heap.trim(self.heap.note_large_pages(false, true));
+            grown
         }
-        true
     }
 
     /// Whether some request since the last time took over
