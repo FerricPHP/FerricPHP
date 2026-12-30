@@ -185,6 +185,13 @@ mod fl {
     pub(super) const OBJECT_ARG: u32 = 27;
 }
 
+/// Runs `php-runtime`'s immutable-array `in_array()` / `array_search()`
+/// side-index allocations and deallocations outside `memory_get_usage()` and
+/// `memory_limit`.
+fn in_array_persistent_scope(f: &mut dyn FnMut()) {
+    php_memlimit::persistent(f);
+}
+
 /// The frameless-call class bits ([`flags::FRAMELESS`]) of the builtin
 /// function named `lc` (lower case), set when it is registered. Aliases
 /// copy them with the other flags.
@@ -203,7 +210,10 @@ pub(crate) fn frameless_flags(lc: &[u8]) -> u32 {
         b"max" | b"min" => fl::MIN_MAX,
         b"substr" => fl::SUBSTR,
         b"strstr" => fl::STRSTR,
-        b"in_array" => fl::IN_ARRAY,
+        b"in_array" => {
+            php_runtime::array::set_in_array_persistent_scope(Some(in_array_persistent_scope));
+            fl::IN_ARRAY
+        }
         b"str_replace" => fl::STR_REPLACE,
         b"strtr" => fl::STRTR,
         b"sqrt" | b"exp" | b"expm1" | b"log10" | b"log1p" | b"sin" | b"cos" | b"tan" | b"asin"
@@ -218,7 +228,10 @@ pub(crate) fn frameless_flags(lc: &[u8]) -> u32 {
         b"is_int" | b"is_integer" | b"is_long" | b"is_string" | b"is_array" | b"is_bool"
         | b"is_null" | b"is_float" | b"is_double" | b"is_object" | b"is_resource"
         | b"is_scalar" | b"is_iterable" | b"is_countable" | b"gettype" => fl::TYPE_TEST,
-        b"strlen" => fl::STRLEN,
+        b"strlen" => {
+            php_runtime::array::set_in_array_persistent_scope(Some(in_array_persistent_scope));
+            fl::STRLEN
+        }
         // (`array_is_list()`: of an array only, as `count()`.)
         b"count" | b"sizeof" | b"array_is_list" => fl::COUNT,
         b"get_class" | b"spl_object_id" => fl::OBJECT_ARG,
@@ -1126,6 +1139,13 @@ pub(crate) fn quick_eval_n(id: u8, args: &[&Value]) -> Option<Value> {
 /// (`fast_is_identical_function`). `None` for any other needle and for a
 /// reference being written.
 ///
+/// String and int needles dispatch through [`ZArray::contains_str_strict`] and
+/// [`ZArray::contains_int_strict`], which use the O(1) lazy side-index on
+/// `IMMUTABLE_TAG` arrays (`len >= 8`, 2-hit promotion, persistent-allocated
+/// so invisible to `memory_get_usage()` and `memory_limit`, full byte equality
+/// for SHM `F_INTERNED | F_STATIC` vs request-interned strings, strict int/str
+/// separation) and the const-stride / SSE2 packed scan otherwise.
+///
 /// Out of line, with a loop of its own for a string needle: inlined into
 /// the tape's `frameless_quick_n`, whose other paths (the one-argument
 /// trim and case conversions among them) keep many values in registers,
@@ -1134,14 +1154,6 @@ pub(crate) fn quick_eval_n(id: u8, args: &[&Value]) -> Option<Value> {
 /// before those paths were added, 506 after).
 #[inline(never)]
 pub(crate) fn in_array_identical(needle: &Value, haystack: &ZArray) -> Option<bool> {
-    let same = |v: &Value| match (needle.kind(), v.kind()) {
-        (Kind::Undef | Kind::Null, Kind::Undef | Kind::Null) => true,
-        (Kind::Bool(a), Kind::Bool(b)) => a == b,
-        (Kind::Int(a), Kind::Int(b)) => a == b,
-        #[allow(clippy::float_cmp)] // `Z_DVAL_P(op1) == Z_DVAL_P(op2)`
-        (Kind::Float(a), Kind::Float(b)) => a == b,
-        _ => false,
-    };
     match needle.kind() {
         Kind::Str(n) => return haystack.contains_str_strict(n),
         Kind::Int(n) => return haystack.contains_int_strict(*n),
@@ -1151,6 +1163,14 @@ pub(crate) fn in_array_identical(needle: &Value, haystack: &ZArray) -> Option<bo
             return None;
         }
     }
+    let same = |v: &Value| match (needle.kind(), v.kind()) {
+        (Kind::Undef | Kind::Null, Kind::Undef | Kind::Null) => true,
+        (Kind::Bool(a), Kind::Bool(b)) => a == b,
+        (Kind::Int(a), Kind::Int(b)) => a == b,
+        #[allow(clippy::float_cmp)] // `Z_DVAL_P(op1) == Z_DVAL_P(op2)`
+        (Kind::Float(a), Kind::Float(b)) => a == b,
+        _ => false,
+    };
     for v in haystack.values() {
         let hit = match v.kind() {
             Kind::Reference(r) => same(&*r.try_borrow()?),
@@ -1170,6 +1190,18 @@ pub(crate) fn in_array_identical(needle: &Value, haystack: &ZArray) -> Option<bo
 /// ints, an int needle among ints and strings
 /// ([`php_runtime::ops::long_equals_str`]). `None` for any other needle or element
 /// (references included): the handler compares those.
+///
+/// # Observability Invariant
+///
+/// - For string needles starting above `'9'` (non-empty, non-numeric,
+///   non-whitespace-numeric), [`ZArray::contains_text_loose`] consults the
+///   immutable-array side-index only when every element is a non-numeric
+///   string (`all_non_numeric_strings && !has_bool_true && !has_float_zero &&
+///   !has_null && !has_empty_str`), falling back to the linear loose scan
+///   otherwise (handling `"foo" == true`, `"INF" == INF`, etc.).
+/// - For int needles, [`ZArray::contains_int_in_ints`] consults the side-index
+///   only when every element is `ty::LONG`, falling back to the linear loose
+///   scan otherwise.
 pub(crate) fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> {
     match needle.kind() {
         Kind::Str(n) => {
@@ -1224,10 +1256,10 @@ pub(crate) fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> 
             Some(false)
         }
         Kind::Int(i) => {
-            // An array of integers only: the stride scan, loose equal to
-            // identical there.
-            if let Some(found) = haystack.find_int_in_ints(*i) {
-                return Some(found.is_some());
+            // An array of integers only: O(1) side-index on immutable all-int
+            // arrays, else const-stride scan; loose `==` is identical to `===`.
+            if let Some(found) = haystack.contains_int_in_ints(*i) {
+                return Some(found);
             }
             for v in haystack.values() {
                 match v.kind() {

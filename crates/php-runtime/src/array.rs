@@ -69,13 +69,13 @@ use crate::value::{addref_raw_n, drop_raw, ty, Slot, Value};
 use crate::value::{Kind, KindMut, Owned};
 use std::alloc::{self, Layout};
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, UnsafeCell};
 use std::fmt;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicPtr, Ordering as Atomic};
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering as Atomic};
 use std::sync::OnceLock;
 
 /// An array key: an integer or a string that is not integer-like.
@@ -5703,6 +5703,138 @@ impl HashTable {
         }
     }
 
+    /// SSE2 packed 16-byte `Value` scanner for `IMMUTABLE_LEAF` packed arrays
+    /// (`STRIDE == 16`).
+    ///
+    /// # Layout & Observability Invariant
+    ///
+    /// Every `Value` in a packed `HashTable` (`STRIDE == 16`, 8-byte aligned —
+    /// so `_mm_loadu_si128` is used, never an aligned 16-byte load) has exact
+    /// `#[repr(C)]` layout (verified by static assertions in `value.rs`):
+    /// - bytes `0..8`: `ZendValue` (`i64` payload or `ZStr` handle word)
+    /// - byte `8`: `ty` (`ty::LONG` = 4 or `ty::STRING` = 6)
+    /// - byte `9`: `flags` (`type_flags`)
+    /// - bytes `10..12`: `extra` (`u16`)
+    /// - bytes `12..16`: `u2` (`u32`)
+    ///
+    /// `mask` keeps bytes `0..=8` (clearing bit 5 `IN_INTERNED = 0x20` of
+    /// byte 0 for inline `<= 7`-byte `TAG_INLINE` strings) and zeroes bytes
+    /// `9..16` (`flags`, `extra`, `u2`). Because the caller verified
+    /// `IMMUTABLE_LEAF`, no element can hold a `ty::REFERENCE` (references are
+    /// always refcounted), and `Value::UNDEF` holes (`ty == 0`) never match
+    /// `ty::LONG` or `ty::STRING`.
+    ///
+    /// Processes 4 slots (64 bytes = 1 cache line) per iteration using
+    /// baseline SSE2 only, returning the index (`0..used`) of the first match.
+    ///
+    /// # Safety
+    /// `base` must point to `used` initialised 16-byte `Value` slots.
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    #[allow(clippy::cast_ptr_alignment)] // `_mm_loadu_si128` handles unaligned 8-byte packed slots
+    unsafe fn sse2_scan_packed_16(
+        base: *const u8,
+        used: usize,
+        target: core::arch::x86_64::__m128i,
+        mask: core::arch::x86_64::__m128i,
+    ) -> Option<usize> {
+        use core::arch::x86_64::{
+            _mm_and_si128, _mm_cmpeq_epi32, _mm_loadu_si128, _mm_movemask_epi8, _mm_packs_epi16,
+            _mm_packs_epi32, _mm_set1_epi32,
+        };
+        let mut i = 0usize;
+        // SAFETY: caller guarantees `used` initialised 16-byte `Value` slots
+        // at `base`; the main loop reads slots `i..i + 4` only while
+        // `i + 4 <= used`, and the tail loop reads slot `i` only while
+        // `i < used`. Baseline x86_64 guarantees SSE2.
+        unsafe {
+            let all_ones = _mm_set1_epi32(-1);
+            while i + 4 <= used {
+                let p = base.add(i * 16);
+                let z0 = _mm_cmpeq_epi32(_mm_and_si128(_mm_loadu_si128(p.cast()), mask), target);
+                let z1 = _mm_cmpeq_epi32(
+                    _mm_and_si128(_mm_loadu_si128(p.add(16).cast()), mask),
+                    target,
+                );
+                let z2 = _mm_cmpeq_epi32(
+                    _mm_and_si128(_mm_loadu_si128(p.add(32).cast()), mask),
+                    target,
+                );
+                let z3 = _mm_cmpeq_epi32(
+                    _mm_and_si128(_mm_loadu_si128(p.add(48).cast()), mask),
+                    target,
+                );
+                // Each `zk` holds four `i32` lanes of `-1` (match) or `0`
+                // (mismatch). Packing 32->16->8 places slot `k`'s four lane
+                // results into 32-bit lane `k` of `all`; lane `k == -1` iff
+                // all four lanes of `zk` matched.
+                let p01 = _mm_packs_epi32(z0, z1);
+                let p23 = _mm_packs_epi32(z2, z3);
+                let all = _mm_packs_epi16(p01, p23);
+                let hit = _mm_movemask_epi8(_mm_cmpeq_epi32(all, all_ones));
+                if hit != 0 {
+                    // Each matching slot lights one 4-bit nibble (`0x000F`,
+                    // `0x00F0`, `0x0F00`, `0xF000`), so `trailing_zeros() >> 2`
+                    // gives the lowest matching offset `0..=3`.
+                    return Some(i + (hit.trailing_zeros() >> 2) as usize);
+                }
+                i += 4;
+            }
+            while i < used {
+                let v = _mm_loadu_si128(base.add(i * 16).cast());
+                let z = _mm_cmpeq_epi32(_mm_and_si128(v, mask), target);
+                if _mm_movemask_epi8(z) == 0xffff {
+                    return Some(i);
+                }
+                i += 1;
+            }
+        }
+        None
+    }
+
+    /// SSE2 packed `IMMUTABLE_LEAF` scan for `Value::Int(n)`.
+    ///
+    /// # Safety
+    /// `base` points to `used` initialised 16-byte `Value` slots from an
+    /// `IMMUTABLE_LEAF` packed `HashTable`.
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    unsafe fn sse2_find_int_packed(base: *const u8, used: usize, n: i64) -> Option<usize> {
+        use core::arch::x86_64::_mm_set_epi64x;
+        // SAFETY: baseline x86_64 supports SSE2; `base`/`used` upheld by caller.
+        unsafe {
+            let target = _mm_set_epi64x(i64::from(ty::LONG), n);
+            let mask = _mm_set_epi64x(0xff, -1);
+            Self::sse2_scan_packed_16(base, used, target, mask)
+        }
+    }
+
+    /// SSE2 packed `IMMUTABLE_LEAF` scan for an inline (`TAG_INLINE`,
+    /// `<= 7`-byte) `ZStr`, masking out `IN_INTERNED` (bit 5 of byte 0) and
+    /// bytes `9..16` (`flags`, `extra`, `u2`).
+    ///
+    /// # Safety
+    /// `needle.is_inline()` must be true; `base` points to `used` initialised
+    /// 16-byte `Value` slots from an `IMMUTABLE_LEAF` packed `HashTable`.
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    #[allow(clippy::cast_possible_wrap)] // bit-preserving `usize` -> `i64` for `_mm_set_epi64x`
+    unsafe fn sse2_find_inline_str_packed(
+        base: *const u8,
+        used: usize,
+        needle: &ZStr,
+    ) -> Option<usize> {
+        use core::arch::x86_64::_mm_set_epi64x;
+        debug_assert!(needle.is_inline());
+        let (bits, same) = needle.identity();
+        // SAFETY: baseline x86_64 supports SSE2; `base`/`used` upheld by caller.
+        unsafe {
+            let target = _mm_set_epi64x(i64::from(ty::STRING), (bits & same) as i64);
+            let mask = _mm_set_epi64x(0xff, same as i64);
+            Self::sse2_scan_packed_16(base, used, target, mask)
+        }
+    }
+
     /// Direct strict (`===`) search for an integer needle over raw packed or
     /// hash storage without iterator dispatch (`in_array($int, $arr, true)`).
     #[inline]
@@ -5711,25 +5843,62 @@ impl HashTable {
         if used == 0 {
             return Some(false);
         }
-        let stride: usize = if self.flags & PACKED != 0 { 16 } else { 32 };
+        if self.flags & PACKED != 0 {
+            self.contains_int_strict_stride::<16>(n, used)
+        } else {
+            self.contains_int_strict_stride::<32>(n, used)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe fn contains_int_strict_ref(p: *const u8, n: i64) -> Option<bool> {
+        // SAFETY: `p` points to a live `ty::REFERENCE` `Value`.
+        let r = unsafe { &*p.cast::<crate::PhpRef>() };
+        Some(r.try_borrow()?.as_int() == Some(n))
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always, clippy::cast_ptr_alignment)]
+    fn contains_int_strict_stride<const STRIDE: usize>(&self, n: i64, used: usize) -> Option<bool> {
         let mut p = self.data.as_ptr();
+        let is_leaf = self.flags & IMMUTABLE_LEAF != 0;
+        if is_leaf {
+            #[cfg(target_arch = "x86_64")]
+            if STRIDE == 16 {
+                // SAFETY: `used <= cap`, `STRIDE == 16`, and `IMMUTABLE_LEAF`
+                // guarantees no `ty::REFERENCE` slots.
+                return Some(unsafe { Self::sse2_find_int_packed(p, used, n).is_some() });
+            }
+            // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`
+            // (16 bytes, or `Bucket.val` at offset 0 of a 32-byte `Bucket`).
+            unsafe {
+                let end = p.add(used * STRIDE);
+                while p != end {
+                    if *p.add(crate::value::TYPE_OFFSET) == ty::LONG && p.cast::<i64>().read() == n
+                    {
+                        return Some(true);
+                    }
+                    p = p.add(STRIDE);
+                }
+            }
+            return Some(false);
+        }
         // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`
         // (16 bytes, or `Bucket.val` at offset 0 of a 32-byte `Bucket`).
         unsafe {
-            let end = p.add(used * stride);
+            let end = p.add(used * STRIDE);
             while p != end {
                 let ty = *p.add(crate::value::TYPE_OFFSET);
                 if ty == ty::LONG {
                     if p.cast::<i64>().read() == n {
                         return Some(true);
                     }
-                } else if unexpected(ty == ty::REFERENCE) {
-                    let r = &*p.cast::<crate::PhpRef>();
-                    if r.try_borrow()?.as_int() == Some(n) {
-                        return Some(true);
-                    }
+                } else if unexpected(ty == ty::REFERENCE) && Self::contains_int_strict_ref(p, n)? {
+                    return Some(true);
                 }
-                p = p.add(stride);
+                p = p.add(STRIDE);
             }
         }
         Some(false)
@@ -5752,6 +5921,7 @@ impl HashTable {
 
     #[cold]
     #[inline(never)]
+    #[allow(clippy::cast_ptr_alignment)]
     unsafe fn contains_str_strict_ref(p: *const u8, needle: &ZStr) -> Option<bool> {
         // SAFETY: `p` points to a live `ty::REFERENCE` `Value`.
         let r = unsafe { &*p.cast::<crate::PhpRef>() };
@@ -5759,99 +5929,140 @@ impl HashTable {
     }
 
     #[inline(always)]
+    #[allow(clippy::inline_always)]
     fn contains_str_strict_stride<const STRIDE: usize>(
         &self,
         needle: &ZStr,
         used: usize,
     ) -> Option<bool> {
-        let mut p = self.data.as_ptr();
         let is_leaf = self.flags & IMMUTABLE_LEAF != 0;
+        if needle.is_inline() {
+            self.contains_str_strict_inline_stride::<STRIDE>(needle, used, is_leaf)
+        } else {
+            self.contains_str_strict_heap_stride::<STRIDE>(needle, used, is_leaf)
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always, clippy::cast_ptr_alignment)]
+    fn contains_str_strict_inline_stride<const STRIDE: usize>(
+        &self,
+        needle: &ZStr,
+        used: usize,
+        is_leaf: bool,
+    ) -> Option<bool> {
+        let mut p = self.data.as_ptr();
+        if is_leaf {
+            #[cfg(target_arch = "x86_64")]
+            if STRIDE == 16 {
+                // SAFETY: `used <= cap`, `STRIDE == 16`, `needle.is_inline()`,
+                // and `IMMUTABLE_LEAF` guarantees no `ty::REFERENCE` slots.
+                return Some(unsafe {
+                    Self::sse2_find_inline_str_packed(p, used, needle).is_some()
+                });
+            }
+            let (bits, same) = needle.identity();
+            // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`.
+            unsafe {
+                let end = p.add(used * STRIDE);
+                while p != end {
+                    if *p.add(crate::value::TYPE_OFFSET) == ty::STRING {
+                        let word = p.cast::<usize>().read();
+                        if (word ^ bits) & same == 0 {
+                            return Some(true);
+                        }
+                    }
+                    p = p.add(STRIDE);
+                }
+            }
+            return Some(false);
+        }
+        let (bits, same) = needle.identity();
         // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`.
         unsafe {
             let end = p.add(used * STRIDE);
-            if needle.is_inline() {
-                let (bits, same) = needle.identity();
-                if is_leaf {
-                    while p != end {
-                        let ty = *p.add(crate::value::TYPE_OFFSET);
-                        if ty == ty::STRING {
-                            let word = p.cast::<usize>().read();
-                            if (word ^ bits) & same == 0 {
-                                return Some(true);
-                            }
-                        }
-                        p = p.add(STRIDE);
+            while p != end {
+                let ty = *p.add(crate::value::TYPE_OFFSET);
+                if ty == ty::STRING {
+                    let word = p.cast::<usize>().read();
+                    if (word ^ bits) & same == 0 {
+                        return Some(true);
                     }
-                } else {
-                    while p != end {
-                        let ty = *p.add(crate::value::TYPE_OFFSET);
-                        if ty == ty::STRING {
-                            let word = p.cast::<usize>().read();
-                            if (word ^ bits) & same == 0 {
-                                return Some(true);
-                            }
-                        } else if unexpected(ty == ty::REFERENCE)
-                            && Self::contains_str_strict_ref(p, needle)?
-                        {
+                } else if unexpected(ty == ty::REFERENCE)
+                    && Self::contains_str_strict_ref(p, needle)?
+                {
+                    return Some(true);
+                }
+                p = p.add(STRIDE);
+            }
+        }
+        Some(false)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always, clippy::cast_ptr_alignment)]
+    fn contains_str_strict_heap_stride<const STRIDE: usize>(
+        &self,
+        needle: &ZStr,
+        used: usize,
+        is_leaf: bool,
+    ) -> Option<bool> {
+        let mut p = self.data.as_ptr();
+        let bits = needle.bits();
+        let n_bytes = needle.as_bytes();
+        let n_len = n_bytes.len();
+        let (n_w0, n_w1) = needle.heap_head_words();
+        // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`.
+        unsafe {
+            let end = p.add(used * STRIDE);
+            if crate::string::INLINE_SHORT && n_len <= 8 {
+                while p != end {
+                    let ty = *p.add(crate::value::TYPE_OFFSET);
+                    if ty == ty::STRING {
+                        let word = p.cast::<usize>().read();
+                        if ZStr::eq_heap_word_fast_le8(word, bits, n_len, n_w0) {
                             return Some(true);
                         }
-                        p = p.add(STRIDE);
+                    } else if !is_leaf
+                        && unexpected(ty == ty::REFERENCE)
+                        && Self::contains_str_strict_ref(p, needle)?
+                    {
+                        return Some(true);
                     }
+                    p = p.add(STRIDE);
+                }
+            } else if crate::string::INLINE_SHORT && n_len <= 16 {
+                while p != end {
+                    let ty = *p.add(crate::value::TYPE_OFFSET);
+                    if ty == ty::STRING {
+                        let word = p.cast::<usize>().read();
+                        if ZStr::eq_heap_word_fast_le16(word, bits, n_len, n_w0, n_w1) {
+                            return Some(true);
+                        }
+                    } else if !is_leaf
+                        && unexpected(ty == ty::REFERENCE)
+                        && Self::contains_str_strict_ref(p, needle)?
+                    {
+                        return Some(true);
+                    }
+                    p = p.add(STRIDE);
                 }
             } else {
-                let bits = needle.bits();
-                let n_bytes = needle.as_bytes();
-                let n_len = n_bytes.len();
-                let (n_w0, n_w1) = needle.heap_head_words();
-                if crate::string::INLINE_SHORT && n_len <= 8 {
-                    while p != end {
-                        let ty = *p.add(crate::value::TYPE_OFFSET);
-                        if ty == ty::STRING {
-                            let word = p.cast::<usize>().read();
-                            if ZStr::eq_heap_word_fast_le8(word, bits, n_len, n_w0) {
-                                return Some(true);
-                            }
-                        } else if !is_leaf
-                            && unexpected(ty == ty::REFERENCE)
-                            && Self::contains_str_strict_ref(p, needle)?
-                        {
+                let n_ptr = n_bytes.as_ptr();
+                while p != end {
+                    let ty = *p.add(crate::value::TYPE_OFFSET);
+                    if ty == ty::STRING {
+                        let word = p.cast::<usize>().read();
+                        if ZStr::eq_heap_word_fast(word, bits, n_ptr, n_len, n_w0, n_w1) {
                             return Some(true);
                         }
-                        p = p.add(STRIDE);
+                    } else if !is_leaf
+                        && unexpected(ty == ty::REFERENCE)
+                        && Self::contains_str_strict_ref(p, needle)?
+                    {
+                        return Some(true);
                     }
-                } else if crate::string::INLINE_SHORT && n_len <= 16 {
-                    while p != end {
-                        let ty = *p.add(crate::value::TYPE_OFFSET);
-                        if ty == ty::STRING {
-                            let word = p.cast::<usize>().read();
-                            if ZStr::eq_heap_word_fast_le16(word, bits, n_len, n_w0, n_w1) {
-                                return Some(true);
-                            }
-                        } else if !is_leaf
-                            && unexpected(ty == ty::REFERENCE)
-                            && Self::contains_str_strict_ref(p, needle)?
-                        {
-                            return Some(true);
-                        }
-                        p = p.add(STRIDE);
-                    }
-                } else {
-                    let n_ptr = n_bytes.as_ptr();
-                    while p != end {
-                        let ty = *p.add(crate::value::TYPE_OFFSET);
-                        if ty == ty::STRING {
-                            let word = p.cast::<usize>().read();
-                            if ZStr::eq_heap_word_fast(word, bits, n_ptr, n_len, n_w0, n_w1) {
-                                return Some(true);
-                            }
-                        } else if !is_leaf
-                            && unexpected(ty == ty::REFERENCE)
-                            && Self::contains_str_strict_ref(p, needle)?
-                        {
-                            return Some(true);
-                        }
-                        p = p.add(STRIDE);
-                    }
+                    p = p.add(STRIDE);
                 }
             }
         }
@@ -5864,6 +6075,7 @@ impl HashTable {
     /// `p` must point to a live slot (`STRIDE == 16`) or live `Bucket` (`STRIDE == 32`)
     /// inside `self`'s data buffer starting at `base`.
     #[inline(always)]
+    #[allow(clippy::cast_ptr_alignment)]
     unsafe fn key_at_ptr<const STRIDE: usize>(base: *const u8, p: *const u8) -> Value {
         if STRIDE == 16 {
             #[allow(clippy::cast_possible_wrap)]
@@ -5879,6 +6091,7 @@ impl HashTable {
     /// Returns `Some(Some(key))` if found, `Some(None)` if not found, or `None`
     /// if a reference could not be borrowed.
     #[inline]
+    #[allow(clippy::option_option)]
     pub fn find_int_strict(&self, n: i64) -> Option<Option<Value>> {
         let used = self.used as usize;
         if used == 0 {
@@ -5897,6 +6110,7 @@ impl HashTable {
     /// whose loose comparison has rules of its own (the caller compares
     /// generically then).
     #[inline]
+    #[allow(clippy::option_option)]
     pub fn find_int_in_ints(&self, n: i64) -> Option<Option<Value>> {
         let used = self.used as usize;
         if used == 0 {
@@ -5909,7 +6123,55 @@ impl HashTable {
         }
     }
 
+    /// [`HashTable::contains_int_strict`] for a loose (`==`) search of an
+    /// integer needle in an array of integers (`in_array($int, $arr)`):
+    /// `None` as soon as an element is anything but an integer (or a hole).
+    #[inline]
+    pub fn contains_int_in_ints(&self, n: i64) -> Option<bool> {
+        let used = self.used as usize;
+        if used == 0 {
+            return Some(false);
+        }
+        if self.flags & PACKED != 0 {
+            self.contains_int_in_ints_stride::<16>(n, used)
+        } else {
+            self.contains_int_in_ints_stride::<32>(n, used)
+        }
+    }
+
     #[inline(always)]
+    #[allow(clippy::inline_always, clippy::cast_ptr_alignment)]
+    fn contains_int_in_ints_stride<const STRIDE: usize>(
+        &self,
+        n: i64,
+        used: usize,
+    ) -> Option<bool> {
+        let mut p = self.data.as_ptr();
+        // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`.
+        unsafe {
+            let end = p.add(used * STRIDE);
+            while p != end {
+                let ty = *p.add(crate::value::TYPE_OFFSET);
+                if ty == ty::LONG {
+                    if p.cast::<i64>().read() == n {
+                        return Some(true);
+                    }
+                } else if ty != ty::UNDEF {
+                    return None;
+                }
+                p = p.add(STRIDE);
+            }
+        }
+        Some(false)
+    }
+
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        clippy::cast_ptr_alignment,
+        clippy::cast_possible_wrap,
+        clippy::option_option
+    )]
     fn find_int_strict_stride<const STRIDE: usize, const INTS_ONLY: bool>(
         &self,
         n: i64,
@@ -5917,6 +6179,29 @@ impl HashTable {
     ) -> Option<Option<Value>> {
         let base = self.data.as_ptr();
         let mut p = base;
+        if !INTS_ONLY && self.flags & IMMUTABLE_LEAF != 0 {
+            #[cfg(target_arch = "x86_64")]
+            if STRIDE == 16 {
+                // SAFETY: `used <= cap`, `STRIDE == 16`, and `IMMUTABLE_LEAF`
+                // guarantees no `ty::REFERENCE` slots.
+                return Some(
+                    unsafe { Self::sse2_find_int_packed(base, used, n) }
+                        .map(|i| Value::Int(i as i64)),
+                );
+            }
+            // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`.
+            unsafe {
+                let end = p.add(used * STRIDE);
+                while p != end {
+                    if *p.add(crate::value::TYPE_OFFSET) == ty::LONG && p.cast::<i64>().read() == n
+                    {
+                        return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                    }
+                    p = p.add(STRIDE);
+                }
+            }
+            return Some(None);
+        }
         // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`
         // (16 bytes, or `Bucket.val` at offset 0 of a 32-byte `Bucket`).
         unsafe {
@@ -5929,11 +6214,11 @@ impl HashTable {
                     }
                 } else if INTS_ONLY && ty != ty::UNDEF {
                     return None;
-                } else if unexpected(ty == ty::REFERENCE) {
-                    let r = &*p.cast::<crate::PhpRef>();
-                    if r.try_borrow()?.as_int() == Some(n) {
-                        return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
-                    }
+                } else if !INTS_ONLY
+                    && unexpected(ty == ty::REFERENCE)
+                    && Self::contains_int_strict_ref(p, n)?
+                {
+                    return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
                 }
                 p = p.add(STRIDE);
             }
@@ -5944,6 +6229,7 @@ impl HashTable {
     /// Direct strict (`===`) key search for a string needle over raw packed or
     /// hash storage (`array_search($str, $arr, true)`).
     #[inline]
+    #[allow(clippy::option_option)]
     pub fn find_str_strict(&self, needle: &ZStr) -> Option<Option<Value>> {
         let used = self.used as usize;
         if used == 0 {
@@ -5957,39 +6243,138 @@ impl HashTable {
     }
 
     #[inline(always)]
+    #[allow(clippy::inline_always, clippy::option_option)]
     fn find_str_strict_stride<const STRIDE: usize>(
         &self,
         needle: &ZStr,
         used: usize,
     ) -> Option<Option<Value>> {
+        let is_leaf = self.flags & IMMUTABLE_LEAF != 0;
+        if needle.is_inline() {
+            self.find_str_strict_inline_stride::<STRIDE>(needle, used, is_leaf)
+        } else {
+            self.find_str_strict_heap_stride::<STRIDE>(needle, used, is_leaf)
+        }
+    }
+
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        clippy::cast_ptr_alignment,
+        clippy::cast_possible_wrap,
+        clippy::option_option
+    )]
+    fn find_str_strict_inline_stride<const STRIDE: usize>(
+        &self,
+        needle: &ZStr,
+        used: usize,
+        is_leaf: bool,
+    ) -> Option<Option<Value>> {
         let base = self.data.as_ptr();
         let mut p = base;
-        // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`.
-        unsafe {
-            let end = p.add(used * STRIDE);
-            if needle.is_inline() {
-                let (bits, same) = needle.identity();
+        if is_leaf {
+            #[cfg(target_arch = "x86_64")]
+            if STRIDE == 16 {
+                // SAFETY: `used <= cap`, `STRIDE == 16`, `needle.is_inline()`,
+                // and `IMMUTABLE_LEAF` guarantees no `ty::REFERENCE` slots.
+                return Some(
+                    unsafe { Self::sse2_find_inline_str_packed(base, used, needle) }
+                        .map(|i| Value::Int(i as i64)),
+                );
+            }
+            let (bits, same) = needle.identity();
+            // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`.
+            unsafe {
+                let end = p.add(used * STRIDE);
                 while p != end {
-                    let ty = *p.add(crate::value::TYPE_OFFSET);
-                    if ty == ty::STRING {
+                    if *p.add(crate::value::TYPE_OFFSET) == ty::STRING {
                         let word = p.cast::<usize>().read();
                         if (word ^ bits) & same == 0 {
-                            return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
-                        }
-                    } else if unexpected(ty == ty::REFERENCE) {
-                        let r = &*p.cast::<crate::PhpRef>();
-                        if r.try_borrow()?.as_str().is_some_and(|s| s == needle) {
                             return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
                         }
                     }
                     p = p.add(STRIDE);
                 }
+            }
+            return Some(None);
+        }
+        let (bits, same) = needle.identity();
+        // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`.
+        unsafe {
+            let end = p.add(used * STRIDE);
+            while p != end {
+                let ty = *p.add(crate::value::TYPE_OFFSET);
+                if ty == ty::STRING {
+                    let word = p.cast::<usize>().read();
+                    if (word ^ bits) & same == 0 {
+                        return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                    }
+                } else if unexpected(ty == ty::REFERENCE)
+                    && Self::contains_str_strict_ref(p, needle)?
+                {
+                    return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                }
+                p = p.add(STRIDE);
+            }
+        }
+        Some(None)
+    }
+
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        clippy::cast_ptr_alignment,
+        clippy::option_option
+    )]
+    fn find_str_strict_heap_stride<const STRIDE: usize>(
+        &self,
+        needle: &ZStr,
+        used: usize,
+        is_leaf: bool,
+    ) -> Option<Option<Value>> {
+        let base = self.data.as_ptr();
+        let mut p = base;
+        let bits = needle.bits();
+        let n_bytes = needle.as_bytes();
+        let n_len = n_bytes.len();
+        let (n_w0, n_w1) = needle.heap_head_words();
+        // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`.
+        unsafe {
+            let end = p.add(used * STRIDE);
+            if crate::string::INLINE_SHORT && n_len <= 8 {
+                while p != end {
+                    let ty = *p.add(crate::value::TYPE_OFFSET);
+                    if ty == ty::STRING {
+                        let word = p.cast::<usize>().read();
+                        if ZStr::eq_heap_word_fast_le8(word, bits, n_len, n_w0) {
+                            return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                        }
+                    } else if !is_leaf
+                        && unexpected(ty == ty::REFERENCE)
+                        && Self::contains_str_strict_ref(p, needle)?
+                    {
+                        return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                    }
+                    p = p.add(STRIDE);
+                }
+            } else if crate::string::INLINE_SHORT && n_len <= 16 {
+                while p != end {
+                    let ty = *p.add(crate::value::TYPE_OFFSET);
+                    if ty == ty::STRING {
+                        let word = p.cast::<usize>().read();
+                        if ZStr::eq_heap_word_fast_le16(word, bits, n_len, n_w0, n_w1) {
+                            return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                        }
+                    } else if !is_leaf
+                        && unexpected(ty == ty::REFERENCE)
+                        && Self::contains_str_strict_ref(p, needle)?
+                    {
+                        return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                    }
+                    p = p.add(STRIDE);
+                }
             } else {
-                let bits = needle.bits();
-                let n_bytes = needle.as_bytes();
                 let n_ptr = n_bytes.as_ptr();
-                let n_len = n_bytes.len();
-                let (n_w0, n_w1) = needle.heap_head_words();
                 while p != end {
                     let ty = *p.add(crate::value::TYPE_OFFSET);
                     if ty == ty::STRING {
@@ -5997,11 +6382,88 @@ impl HashTable {
                         if ZStr::eq_heap_word_fast(word, bits, n_ptr, n_len, n_w0, n_w1) {
                             return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
                         }
-                    } else if unexpected(ty == ty::REFERENCE) {
-                        let r = &*p.cast::<crate::PhpRef>();
-                        if r.try_borrow()?.as_str().is_some_and(|s| s == needle) {
+                    } else if !is_leaf
+                        && unexpected(ty == ty::REFERENCE)
+                        && Self::contains_str_strict_ref(p, needle)?
+                    {
+                        return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                    }
+                    p = p.add(STRIDE);
+                }
+            }
+        }
+        Some(None)
+    }
+
+    /// `array_search($needle, $this)` (`==`) for a needle that is not empty
+    /// and starts above `'9'`, so is no number: a string equals it byte for
+    /// byte, `true` always (`zend_compare`: the needle's truth value), and an
+    /// int, `null`, `false` or array never. Returns `None` at an element of
+    /// another type (a float, an object, a resource, a reference) before any
+    /// match: the caller's general comparison is for those.
+    #[inline]
+    #[must_use]
+    #[allow(clippy::option_option)]
+    pub fn find_text_loose(&self, needle: &ZStr) -> Option<Option<Value>> {
+        debug_assert!(needle.as_bytes().first().is_some_and(|&c| c > b'9'));
+        let used = self.used as usize;
+        if used == 0 {
+            return Some(None);
+        }
+        if self.flags & PACKED != 0 {
+            self.find_text_loose_stride::<16>(needle, used)
+        } else {
+            self.find_text_loose_stride::<32>(needle, used)
+        }
+    }
+
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        clippy::cast_ptr_alignment,
+        clippy::option_option
+    )]
+    fn find_text_loose_stride<const STRIDE: usize>(
+        &self,
+        needle: &ZStr,
+        used: usize,
+    ) -> Option<Option<Value>> {
+        let base = self.data.as_ptr();
+        let mut p = base;
+        // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`,
+        // a string's word its handle.
+        unsafe {
+            let end = p.add(used * STRIDE);
+            if needle.is_inline() {
+                let (bits, same) = needle.identity();
+                while p != end {
+                    let t = *p.add(crate::value::TYPE_OFFSET);
+                    if t == ty::STRING {
+                        if (p.cast::<usize>().read() ^ bits) & same == 0 {
                             return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
                         }
+                    } else if t == ty::TRUE {
+                        return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                    } else if t > ty::LONG && t != ty::ARRAY {
+                        return None;
+                    }
+                    p = p.add(STRIDE);
+                }
+            } else {
+                let bits = needle.bits();
+                let n = needle.as_bytes();
+                let (w0, w1) = needle.heap_head_words();
+                while p != end {
+                    let t = *p.add(crate::value::TYPE_OFFSET);
+                    if t == ty::STRING {
+                        let word = p.cast::<usize>().read();
+                        if ZStr::eq_heap_word_fast(word, bits, n.as_ptr(), n.len(), w0, w1) {
+                            return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                        }
+                    } else if t == ty::TRUE {
+                        return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                    } else if t > ty::LONG && t != ty::ARRAY {
+                        return None;
                     }
                     p = p.add(STRIDE);
                 }
@@ -9180,6 +9642,705 @@ impl ZArray {
         drop(slot.replace(Value::Array(self.clone())));
         Some(())
     }
+
+    // -- O(1) lazy side-index for `IMMUTABLE_TAG` arrays ---------------------
+
+    /// Computes the stale-pointer-safe cache fingerprint for an
+    /// `IMMUTABLE_TAG` array of length `>= SIDE_INDEX_MIN_LEN`.
+    #[inline(always)]
+    #[allow(clippy::inline_always, clippy::cast_ptr_alignment)]
+    fn side_index_key(&self, t: &HashTable, epoch: u64) -> SideIndexKey {
+        debug_assert!(self.is_immutable() && t.used >= SIDE_INDEX_MIN_LEN);
+        let stride: usize = if t.flags & PACKED != 0 { 16 } else { 32 };
+        let base = t.data.as_ptr();
+        // SAFETY: `t.used >= SIDE_INDEX_MIN_LEN` (`8`), so slots `0` and
+        // `t.used - 1` are initialised `Value`s aligned to 8 bytes.
+        let (first_word, last_word) = unsafe {
+            let p0 = base;
+            let plast = base.add((t.used as usize - 1) * stride);
+            let w0 = p0.cast::<u64>().read()
+                ^ (u64::from(p0.add(crate::value::TYPE_OFFSET).cast::<u32>().read()) << 48);
+            let wl = plast.cast::<u64>().read()
+                ^ (u64::from(plast.add(crate::value::TYPE_OFFSET).cast::<u32>().read()) << 48);
+            (w0, wl)
+        };
+        SideIndexKey {
+            addr: self.0.as_ptr().addr(),
+            used: t.used,
+            count: t.count,
+            first_word,
+            last_word,
+            epoch,
+        }
+    }
+
+    /// Probes the 64-slot thread-local side-index for an `IMMUTABLE_TAG` array
+    /// (`len >= 8`), applying the 2-hit promotion policy.
+    ///
+    /// # Observability Invariant
+    ///
+    /// - Only `IMMUTABLE_TAG` arrays (`self.is_immutable()`) with `used >= 8`
+    ///   participate; mutable arrays and short arrays return `None` in 1-2
+    ///   instructions without touching TLS.
+    /// - All internal `SideIndex` heap allocations and deallocations run under
+    ///   `run_in_array_persistent` (`php_memlimit::persistent` in the VM), so
+    ///   `memory_get_usage()` and `memory_limit` observe zero change.
+    /// - Every `ZStr` and `ArrayKey` stored in `SideIndex` comes from an
+    ///   `IMMUTABLE_TAG` array (uncounted/interned/inline/int), so neither
+    ///   refcounts nor GC root counts nor internal array pointers (`pos`) are
+    ///   ever modified.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn with_side_index<R>(&self, t: &HashTable, f: impl FnOnce(&SideIndex) -> R) -> Option<R> {
+        if !self.is_immutable() || t.used < SIDE_INDEX_MIN_LEN {
+            return None;
+        }
+        let cache_ptr = SIDE_INDEX_PTR.with(Cell::get);
+        let cache_ptr = if unexpected(cache_ptr.is_null()) {
+            init_side_index_cache()
+        } else {
+            cache_ptr
+        };
+        if unexpected(cache_ptr.is_null()) {
+            return None;
+        }
+        let epoch = SIDE_INDEX_EPOCH.load(Atomic::Relaxed);
+        let key = self.side_index_key(t, epoch);
+        let slot_idx = side_index_slot(key.addr);
+        // SAFETY: `cache_ptr` points to this thread's live `SideIndexCache`;
+        // `f` only probes `SideIndex` and never re-enters `with_side_index`
+        // or runs PHP code.
+        let slot = unsafe { &mut (*cache_ptr).slots[slot_idx] };
+        if slot.key == key {
+            if let Some(idx) = slot.index.as_deref() {
+                return Some(f(idx));
+            }
+        }
+        side_index_miss_cold(slot, key, t).map(f)
+    }
+
+    /// Strict (`===`) integer membership test (`in_array($int, $arr, true)`),
+    /// using the O(1) lazy side-index on `IMMUTABLE_TAG` arrays (`len >= 8`)
+    /// and the const-stride / SSE2 packed scan otherwise.
+    #[inline]
+    pub fn contains_int_strict(&self, n: i64) -> Option<bool> {
+        let t = self.table();
+        if let Some(found) = self.with_side_index(t, |idx| idx.find_int(n).is_some()) {
+            return Some(found);
+        }
+        t.contains_int_strict(n)
+    }
+
+    /// Strict (`===`) string membership test (`in_array($str, $arr, true)`),
+    /// using the O(1) lazy side-index on `IMMUTABLE_TAG` arrays (`len >= 8`)
+    /// and the const-stride / SSE2 packed scan otherwise.
+    #[inline]
+    pub fn contains_str_strict(&self, needle: &ZStr) -> Option<bool> {
+        let t = self.table();
+        if let Some(found) = self.with_side_index(t, |idx| idx.find_str(needle).is_some()) {
+            return Some(found);
+        }
+        t.contains_str_strict(needle)
+    }
+
+    /// Strict (`===`) integer key lookup (`array_search($int, $arr, true)`),
+    /// returning the first matching key in array iteration order.
+    #[inline]
+    #[allow(clippy::option_option)]
+    pub fn find_int_strict(&self, n: i64) -> Option<Option<Value>> {
+        let t = self.table();
+        if let Some(res) = self.with_side_index(t, |idx| idx.find_int(n).map(ArrayKey::to_value)) {
+            return Some(res);
+        }
+        t.find_int_strict(n)
+    }
+
+    /// Strict (`===`) string key lookup (`array_search($str, $arr, true)`),
+    /// returning the first matching key in array iteration order.
+    #[inline]
+    #[allow(clippy::option_option)]
+    pub fn find_str_strict(&self, needle: &ZStr) -> Option<Option<Value>> {
+        let t = self.table();
+        if let Some(res) =
+            self.with_side_index(t, |idx| idx.find_str(needle).map(ArrayKey::to_value))
+        {
+            return Some(res);
+        }
+        t.find_str_strict(needle)
+    }
+
+    /// Loose (`==`) non-numeric string membership test (`in_array($str, $arr)`)
+    /// for a needle whose first byte is `> b'9'`.
+    ///
+    /// Only consults the immutable-array side-index when `needle` starts above
+    /// `'9'` AND the array contains exclusively non-numeric strings
+    /// (`all_non_numeric_strings && !has_bool_true && !has_float_zero &&
+    /// !has_null && !has_empty_str`), falling back to [`HashTable::contains_text_loose`]
+    /// otherwise.
+    #[inline]
+    #[must_use]
+    pub fn contains_text_loose(&self, needle: &ZStr) -> Option<bool> {
+        debug_assert!(needle.as_bytes().first().is_some_and(|&c| c > b'9'));
+        let t = self.table();
+        if needle.first_byte_or_zero() > b'9' {
+            if let Some(Some(found)) = self.with_side_index(t, |idx| {
+                idx.can_loose_non_numeric_str()
+                    .then(|| idx.find_str(needle).is_some())
+            }) {
+                return Some(found);
+            }
+        }
+        t.contains_text_loose(needle)
+    }
+
+    /// Loose (`==`) non-numeric string key lookup (`array_search($str, $arr)`)
+    /// for a needle whose first byte is `> b'9'`.
+    ///
+    /// Consults the immutable-array side-index under the exact same non-numeric
+    /// guard as [`Self::contains_text_loose`], falling back to
+    /// [`HashTable::find_text_loose`] otherwise.
+    #[inline]
+    #[must_use]
+    #[allow(clippy::option_option)]
+    pub fn find_text_loose(&self, needle: &ZStr) -> Option<Option<Value>> {
+        debug_assert!(needle.as_bytes().first().is_some_and(|&c| c > b'9'));
+        let t = self.table();
+        if needle.first_byte_or_zero() > b'9' {
+            if let Some(Some(res)) = self.with_side_index(t, |idx| {
+                idx.can_loose_non_numeric_str()
+                    .then(|| idx.find_str(needle).map(ArrayKey::to_value))
+            }) {
+                return Some(res);
+            }
+        }
+        t.find_text_loose(needle)
+    }
+
+    /// Loose (`==`) integer key lookup (`array_search($int, $arr)`) when every
+    /// element is an integer (`==` is identical to `===`).
+    #[inline]
+    #[allow(clippy::option_option)]
+    pub fn find_int_in_ints(&self, n: i64) -> Option<Option<Value>> {
+        let t = self.table();
+        if let Some(Some(res)) = self.with_side_index(t, |idx| {
+            idx.all_ints()
+                .then(|| idx.find_int(n).map(ArrayKey::to_value))
+        }) {
+            return Some(res);
+        }
+        t.find_int_in_ints(n)
+    }
+
+    /// Loose (`==`) integer membership test (`in_array($int, $arr)`) when every
+    /// element is an integer (`==` is identical to `===`).
+    #[inline]
+    pub fn contains_int_in_ints(&self, n: i64) -> Option<bool> {
+        let t = self.table();
+        if let Some(Some(found)) =
+            self.with_side_index(t, |idx| idx.all_ints().then(|| idx.find_int(n).is_some()))
+        {
+            return Some(found);
+        }
+        t.contains_int_in_ints(n)
+    }
+}
+
+// -- 64-slot thread-local immutable-array search side-index ------------------
+
+/// Number of slots in the direct-mapped thread-local immutable-array
+/// side-index cache (power of 2).
+const SIDE_INDEX_SLOTS: usize = 64;
+
+/// Minimum length of an `IMMUTABLE_TAG` array to enter the O(1) lazy
+/// side-index; shorter arrays use the linear / SSE2 packed scan directly.
+const SIDE_INDEX_MIN_LEN: u32 = 8;
+
+/// `SideIndex::flags` bits recording element-type invariants for loose (`==`)
+/// search eligibility.
+const SIDE_ALL_NON_NUMERIC_STRINGS: u8 = 1 << 0;
+const SIDE_HAS_BOOL_TRUE: u8 = 1 << 1;
+const SIDE_HAS_FLOAT_ZERO: u8 = 1 << 2;
+const SIDE_HAS_NULL: u8 = 1 << 3;
+const SIDE_HAS_EMPTY_STR: u8 = 1 << 4;
+const SIDE_ALL_INTS: u8 = 1 << 5;
+const SIDE_LOOSE_STR_DISALLOWED: u8 =
+    SIDE_HAS_BOOL_TRUE | SIDE_HAS_FLOAT_ZERO | SIDE_HAS_NULL | SIDE_HAS_EMPTY_STR;
+
+/// Hook signature for running side-index heap allocations and deallocations
+/// outside PHP's `memory_get_usage()` and `memory_limit`.
+type PersistentScopeFn = fn(&mut dyn FnMut());
+
+/// Process-wide persistent allocation scope installed by the VM
+/// (`php_memlimit::persistent`). Null in standalone `php-runtime` unit tests.
+static IN_ARRAY_PERSISTENT_SCOPE: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
+
+/// Global invalidation epoch incremented by [`clear_in_array_side_index`].
+static SIDE_INDEX_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// Installs (or clears) the persistent-allocation scope (the VM's
+/// `php_memlimit::persistent`) wrapping all heap allocations and deallocations
+/// of the immutable-array `in_array()` / `array_search()` side-index so they
+/// remain invisible to `memory_get_usage()` and `memory_limit`.
+pub fn set_in_array_persistent_scope(f: Option<fn(&mut dyn FnMut())>) {
+    let p = f.map_or(ptr::null_mut(), |g| g as *mut ());
+    IN_ARRAY_PERSISTENT_SCOPE.store(p, Atomic::Release);
+}
+
+/// Runs `f` inside the installed persistent-allocation scope (if any).
+#[inline]
+fn run_in_array_persistent(f: impl FnOnce()) {
+    let p = IN_ARRAY_PERSISTENT_SCOPE.load(Atomic::Acquire);
+    if p.is_null() {
+        f();
+        return;
+    }
+    // SAFETY: `p` was stored by `set_in_array_persistent_scope` from a valid
+    // `fn(&mut dyn FnMut())` function pointer.
+    let scope: PersistentScopeFn = unsafe { std::mem::transmute::<*mut (), PersistentScopeFn>(p) };
+    let mut f = Some(f);
+    scope(&mut || {
+        if let Some(func) = f.take() {
+            func();
+        }
+    });
+}
+
+/// Clears this thread's immutable-array `in_array()` / `array_search()`
+/// side-index cache and bumps the global epoch so all other threads invalidate
+/// stale cached slots on their next lookup.
+///
+/// Every `ZArray::is_immutable()` array is currently allocated permanently via
+/// `Box::leak` in [`ZArray::to_immutable_persistent`], so `ArrBox` blocks are
+/// never freed mid-process. However, opcache SHM restarts (`opcache_reset`)
+/// may invalidate `F_INTERNED | F_STATIC` SHM string blocks or cached script
+/// images, so opcache reset paths should call this function.
+pub fn clear_in_array_side_index() {
+    SIDE_INDEX_EPOCH.fetch_add(1, Atomic::AcqRel);
+    let cache_ptr = SIDE_INDEX_PTR.with(Cell::get);
+    if cache_ptr.is_null() {
+        return;
+    }
+    // SAFETY: `cache_ptr` points to this thread's live `SideIndexCache` and
+    // nothing else holds a borrow of it here. Any `Box<SideIndex>` drop runs
+    // inside `run_in_array_persistent` so `memory_get_usage()` is unaffected.
+    let cache = unsafe { &mut *cache_ptr };
+    let mut any_index = false;
+    for slot in &mut cache.slots {
+        slot.key = SideIndexKey::EMPTY;
+        slot.candidate_key = SideIndexKey::EMPTY;
+        if slot.index.is_some() {
+            any_index = true;
+        }
+    }
+    if any_index {
+        run_in_array_persistent(|| {
+            for slot in &mut cache.slots {
+                slot.index = None;
+            }
+        });
+    }
+}
+
+/// Stale-pointer-safe fingerprint identifying an `IMMUTABLE_TAG` array at a
+/// specific cache epoch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SideIndexKey {
+    addr: usize,
+    used: u32,
+    count: u32,
+    first_word: u64,
+    last_word: u64,
+    epoch: u64,
+}
+
+impl SideIndexKey {
+    const EMPTY: Self = Self {
+        addr: 0,
+        used: 0,
+        count: 0,
+        first_word: 0,
+        last_word: 0,
+        epoch: 0,
+    };
+}
+
+/// One open-addressed string entry in [`SideIndex`].
+///
+/// `hash == 0` marks an empty slot (every `ZStr::hash_value()` has bit 63 set
+/// and is therefore always non-zero).
+struct StrEntry {
+    hash: u64,
+    val: ZStr,
+    key: ArrayKey,
+}
+
+/// One open-addressed integer entry in [`SideIndex`].
+struct IntEntry {
+    val: i64,
+    key: ArrayKey,
+    occupied: bool,
+}
+
+/// Lazily constructed O(1) lookup tables for an `IMMUTABLE_TAG` array
+/// (`len >= 8`).
+///
+/// Strictly separates string values (`str_entries`) from integer values
+/// (`int_entries`), records the first matching [`ArrayKey`] in iteration order
+/// on duplicates, and compares full string bytes on probe (never pointer-only
+/// equality, because `F_INTERNED | F_STATIC` opcache SHM strings can have
+/// distinct addresses from request-interned or counted strings with identical
+/// bytes).
+struct SideIndex {
+    str_entries: Box<[StrEntry]>,
+    str_mask: usize,
+    int_entries: Box<[IntEntry]>,
+    int_mask: usize,
+    flags: u8,
+}
+
+/// Full byte equality for two [`ZStr`] handles (inline, counted, request-
+/// interned, permanent-interned, or `F_INTERNED | F_STATIC` SHM blocks).
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn side_str_eq(a: &ZStr, b: &ZStr) -> bool {
+    string::eq_quick(a, b).unwrap_or_else(|| eq_long_in_place(a, b))
+}
+
+#[inline(always)]
+#[allow(
+    clippy::inline_always,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation
+)]
+fn hash_int_val(n: i64) -> usize {
+    let x = (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    (x ^ (x >> 32)) as usize
+}
+
+#[inline(always)]
+#[allow(clippy::inline_always, clippy::cast_possible_truncation)]
+fn side_index_slot(addr: usize) -> usize {
+    (((addr as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) as usize) & (SIDE_INDEX_SLOTS - 1)
+}
+
+/// Pass 1 of [`SideIndex::build`]: counts string and integer elements and
+/// computes the loose-mode eligibility flags.
+fn scan_side_index_stats(t: &HashTable) -> (usize, usize, u8) {
+    let mut str_count = 0usize;
+    let mut int_count = 0usize;
+    let mut all_non_numeric_strings = true;
+    let mut all_ints = true;
+    let mut flags = 0u8;
+
+    for (_, v) in t.iter() {
+        match v.kind() {
+            Kind::Str(s) => {
+                str_count += 1;
+                all_ints = false;
+                if s.is_empty() {
+                    flags |= SIDE_HAS_EMPTY_STR;
+                    all_non_numeric_strings = false;
+                } else if s.first_byte_or_zero() <= b'9' {
+                    all_non_numeric_strings = false;
+                }
+            }
+            Kind::Int(_) => {
+                int_count += 1;
+                all_non_numeric_strings = false;
+            }
+            Kind::Bool(true) => {
+                all_non_numeric_strings = false;
+                all_ints = false;
+                flags |= SIDE_HAS_BOOL_TRUE;
+            }
+            Kind::Bool(false) => {
+                all_non_numeric_strings = false;
+                all_ints = false;
+            }
+            Kind::Null | Kind::Undef => {
+                all_non_numeric_strings = false;
+                all_ints = false;
+                flags |= SIDE_HAS_NULL;
+            }
+            Kind::Float(f) => {
+                all_non_numeric_strings = false;
+                all_ints = false;
+                // Bit test matches IEEE-754 `+0.0` and `-0.0` without `float_cmp`.
+                if (f.to_bits() & !(1u64 << 63)) == 0 {
+                    flags |= SIDE_HAS_FLOAT_ZERO;
+                }
+            }
+            _ => {
+                all_non_numeric_strings = false;
+                all_ints = false;
+            }
+        }
+    }
+    if all_non_numeric_strings {
+        flags |= SIDE_ALL_NON_NUMERIC_STRINGS;
+    }
+    if all_ints {
+        flags |= SIDE_ALL_INTS;
+    }
+    (str_count, int_count, flags)
+}
+
+impl SideIndex {
+    /// Builds open-addressed string and integer tables for `t` in exact array
+    /// iteration order (keeping the first key when duplicate values exist).
+    /// Must be called inside [`run_in_array_persistent`].
+    fn build(t: &HashTable) -> Option<Self> {
+        let (str_count, int_count, flags) = scan_side_index_stats(t);
+        let (mut str_entries, str_mask) = if str_count > 0 {
+            let cap = str_count
+                .checked_mul(2)
+                .and_then(usize::checked_next_power_of_two)?
+                .max(4);
+            let mut v = Vec::with_capacity(cap);
+            v.resize_with(cap, || StrEntry {
+                hash: 0,
+                val: ZStr::empty(),
+                key: ArrayKey::Int(0),
+            });
+            (v.into_boxed_slice(), cap - 1)
+        } else {
+            (Box::default(), 0)
+        };
+        let (mut int_entries, int_mask) = if int_count > 0 {
+            let cap = int_count
+                .checked_mul(2)
+                .and_then(usize::checked_next_power_of_two)?
+                .max(4);
+            let mut v = Vec::with_capacity(cap);
+            v.resize_with(cap, || IntEntry {
+                val: 0,
+                key: ArrayKey::Int(0),
+                occupied: false,
+            });
+            (v.into_boxed_slice(), cap - 1)
+        } else {
+            (Box::default(), 0)
+        };
+
+        if str_mask != 0 || int_mask != 0 {
+            for (k, v) in t.iter() {
+                match v.kind() {
+                    Kind::Str(s) if str_mask != 0 => {
+                        let h = s.hash_value();
+                        #[allow(clippy::cast_possible_truncation)]
+                        let mut idx = (h as usize) & str_mask;
+                        loop {
+                            let slot = &mut str_entries[idx];
+                            if slot.hash == 0 {
+                                slot.hash = h;
+                                slot.val = s.clone();
+                                slot.key = k.clone();
+                                break;
+                            }
+                            if slot.hash == h && side_str_eq(&slot.val, s) {
+                                // Duplicate value: preserve FIRST matching key.
+                                break;
+                            }
+                            idx = (idx + 1) & str_mask;
+                        }
+                    }
+                    Kind::Int(n) if int_mask != 0 => {
+                        let mut idx = hash_int_val(*n) & int_mask;
+                        loop {
+                            let slot = &mut int_entries[idx];
+                            if !slot.occupied {
+                                slot.val = *n;
+                                slot.key = k.clone();
+                                slot.occupied = true;
+                                break;
+                            }
+                            if slot.val == *n {
+                                // Duplicate value: preserve FIRST matching key.
+                                break;
+                            }
+                            idx = (idx + 1) & int_mask;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        Some(Self {
+            str_entries,
+            str_mask,
+            int_entries,
+            int_mask,
+            flags,
+        })
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    const fn can_loose_non_numeric_str(&self) -> bool {
+        (self.flags & (SIDE_ALL_NON_NUMERIC_STRINGS | SIDE_LOOSE_STR_DISALLOWED))
+            == SIDE_ALL_NON_NUMERIC_STRINGS
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    const fn all_ints(&self) -> bool {
+        self.flags & SIDE_ALL_INTS != 0
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always, clippy::cast_possible_truncation)]
+    fn find_str(&self, needle: &ZStr) -> Option<&ArrayKey> {
+        let mask = self.str_mask;
+        if mask == 0 {
+            return None;
+        }
+        let h = needle.hash_value();
+        let mut idx = (h as usize) & mask;
+        // SAFETY: `mask != 0` guarantees `self.str_entries.len() == mask + 1`
+        // with load factor <= 0.5, so every masked index is in bounds and at
+        // least one empty slot (`hash == 0`) always terminates the probe.
+        unsafe {
+            loop {
+                let slot = self.str_entries.get_unchecked(idx);
+                if slot.hash == 0 {
+                    return None;
+                }
+                if slot.hash == h && side_str_eq(&slot.val, needle) {
+                    return Some(&slot.key);
+                }
+                idx = (idx + 1) & mask;
+            }
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn find_int(&self, n: i64) -> Option<&ArrayKey> {
+        let mask = self.int_mask;
+        if mask == 0 {
+            return None;
+        }
+        let mut idx = hash_int_val(n) & mask;
+        // SAFETY: `mask != 0` guarantees `self.int_entries.len() == mask + 1`
+        // with load factor <= 0.5, so every masked index is in bounds and at
+        // least one unoccupied slot always terminates the probe.
+        unsafe {
+            loop {
+                let slot = self.int_entries.get_unchecked(idx);
+                if !slot.occupied {
+                    return None;
+                }
+                if slot.val == n {
+                    return Some(&slot.key);
+                }
+                idx = (idx + 1) & mask;
+            }
+        }
+    }
+}
+
+/// One slot of the 64-slot direct-mapped cache. Keeping `candidate_key`
+/// separate from `(key, index)` implements 2-hit promotion while preventing a
+/// single cold colliding lookup from evicting an already-hot built index.
+struct SideIndexSlot {
+    key: SideIndexKey,
+    candidate_key: SideIndexKey,
+    index: Option<Box<SideIndex>>,
+}
+
+impl SideIndexSlot {
+    const EMPTY: Self = Self {
+        key: SideIndexKey::EMPTY,
+        candidate_key: SideIndexKey::EMPTY,
+        index: None,
+    };
+}
+
+struct SideIndexCache {
+    slots: [SideIndexSlot; SIDE_INDEX_SLOTS],
+}
+
+impl SideIndexCache {
+    const fn new() -> Self {
+        Self {
+            slots: [const { SideIndexSlot::EMPTY }; SIDE_INDEX_SLOTS],
+        }
+    }
+}
+
+impl Drop for SideIndexCache {
+    fn drop(&mut self) {
+        let _ = SIDE_INDEX_PTR.try_with(|p| p.set(ptr::null_mut()));
+        let any_index = self.slots.iter().any(|s| s.index.is_some());
+        if any_index {
+            run_in_array_persistent(|| {
+                for slot in &mut self.slots {
+                    slot.index = None;
+                }
+            });
+        }
+    }
+}
+
+thread_local! {
+    /// Raw pointer to this thread's `SideIndexCache`, null before first use or
+    /// after thread teardown. Because this thread-local has no destructor,
+    /// reading it on the hot path is a single TLS load with no init check.
+    static SIDE_INDEX_PTR: Cell<*mut SideIndexCache> = const { Cell::new(ptr::null_mut()) };
+    static SIDE_INDEX_STORE: UnsafeCell<SideIndexCache> = const {
+        UnsafeCell::new(SideIndexCache::new())
+    };
+}
+
+#[cold]
+#[inline(never)]
+fn init_side_index_cache() -> *mut SideIndexCache {
+    SIDE_INDEX_STORE
+        .try_with(|c| {
+            let p = c.get();
+            SIDE_INDEX_PTR.with(|slot| slot.set(p));
+            p
+        })
+        .unwrap_or(ptr::null_mut())
+}
+
+/// Cold miss/promotion handler for [`ZArray::with_side_index`]:
+/// - Drops stale entries from an older epoch inside `run_in_array_persistent`.
+/// - On 1st lookup: records `candidate_key` and returns `None` (caller runs
+///   the fast linear / SSE2 scan).
+/// - On 2nd lookup: builds [`SideIndex`] inside `run_in_array_persistent`,
+///   installs it (dropping any evicted index persistently), and returns it.
+#[cold]
+#[inline(never)]
+fn side_index_miss_cold<'a>(
+    slot: &'a mut SideIndexSlot,
+    key: SideIndexKey,
+    t: &HashTable,
+) -> Option<&'a SideIndex> {
+    if slot.index.is_some() && slot.key.epoch != key.epoch {
+        let stale = slot.index.take();
+        slot.key = SideIndexKey::EMPTY;
+        run_in_array_persistent(|| drop(stale));
+    }
+    if slot.candidate_key == key {
+        let mut built: Option<Box<SideIndex>> = None;
+        let evicted = slot.index.take();
+        run_in_array_persistent(|| {
+            drop(evicted);
+            built = SideIndex::build(t).map(Box::new);
+        });
+        slot.candidate_key = SideIndexKey::EMPTY;
+        if let Some(idx) = built {
+            slot.key = key;
+            slot.index = Some(idx);
+            return slot.index.as_deref();
+        }
+        slot.key = SideIndexKey::EMPTY;
+        return None;
+    }
+    slot.candidate_key = key;
+    None
 }
 
 impl Deref for ZArray {
@@ -12145,5 +13306,611 @@ mod tests {
         // Updating shared ref is still visible through slot 0.
         *shared.borrow_mut() = Value::Int(123);
         assert_eq!(a.get_int(0).unwrap().deref(), Value::Int(123));
+    }
+
+    /// Serialises side-index unit tests that inspect the global epoch or
+    /// `IN_ARRAY_PERSISTENT_SCOPE` hook so parallel test threads do not
+    /// invalidate each other's cache assertions.
+    static TEST_SIDE_INDEX_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Returns the cached `SideIndex::flags` if `arr` currently has a live
+    /// built side-index on this thread under the current global epoch.
+    fn side_index_cached_flags(arr: &ZArray) -> Option<u8> {
+        if !arr.is_immutable() || arr.table().used < SIDE_INDEX_MIN_LEN {
+            return None;
+        }
+        let cache_ptr = SIDE_INDEX_PTR.with(Cell::get);
+        if cache_ptr.is_null() {
+            return None;
+        }
+        let epoch = SIDE_INDEX_EPOCH.load(Atomic::Relaxed);
+        let key = arr.side_index_key(arr.table(), epoch);
+        let slot_idx = side_index_slot(key.addr);
+        // SAFETY: `cache_ptr` points to this thread's live `SideIndexCache`.
+        let slot = unsafe { &(*cache_ptr).slots[slot_idx] };
+        if slot.key == key {
+            slot.index.as_deref().map(|idx| idx.flags)
+        } else {
+            None
+        }
+    }
+
+    #[test]
+    fn side_index_two_hit_promotion_and_clear() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static PERSISTENT_CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn count_persistent_scope(f: &mut dyn FnMut()) {
+            PERSISTENT_CALLS.fetch_add(1, Ordering::Relaxed);
+            f();
+        }
+        struct ResetScope;
+        impl Drop for ResetScope {
+            fn drop(&mut self) {
+                clear_in_array_side_index();
+                set_in_array_persistent_scope(None);
+            }
+        }
+
+        let _guard = TEST_SIDE_INDEX_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_in_array_side_index();
+        PERSISTENT_CALLS.store(0, Ordering::Relaxed);
+        set_in_array_persistent_scope(Some(count_persistent_scope));
+        let _reset = ResetScope;
+
+        // Short immutable array (`len == 7 < 8`) never enters the side-index.
+        let short_raw =
+            ZArray::from_values((0..7).map(|i| Value::Str(ZStr::from(format!("s{i}")))));
+        let short_imm = short_raw.to_immutable_persistent().expect("short persist");
+        for _ in 0..4 {
+            assert_eq!(short_imm.contains_str_strict(&ZStr::from("s3")), Some(true));
+        }
+        assert_eq!(side_index_cached_flags(&short_imm), None);
+        assert_eq!(PERSISTENT_CALLS.load(Ordering::Relaxed), 0);
+
+        // Mutable `IMMUTABLE_LEAF` array (`len == 12`) never enters the side-index.
+        let mutable = ZArray::from_values((0..12).map(|i| Value::Int(i * 10)));
+        mutable.try_mark_immutable_leaf();
+        assert!(!mutable.is_immutable());
+        assert!(mutable.is_immutable_leaf());
+        for _ in 0..4 {
+            assert_eq!(mutable.contains_int_strict(70), Some(true));
+        }
+        assert_eq!(PERSISTENT_CALLS.load(Ordering::Relaxed), 0);
+
+        // Immutable array (`len == 12 >= 8`): 1st hit scans without building,
+        // 2nd hit builds inside the persistent scope, 3rd+ hit probes in O(1).
+        let raw = ZArray::from_values((0..12).map(|i| Value::Str(ZStr::from(format!("item_{i}")))));
+        let imm = raw.to_immutable_persistent().expect("persist");
+        assert!(imm.is_immutable());
+
+        // 1st hit: records candidate only (no allocation).
+        assert_eq!(imm.contains_str_strict(&ZStr::from("item_9")), Some(true));
+        assert_eq!(side_index_cached_flags(&imm), None);
+        assert_eq!(PERSISTENT_CALLS.load(Ordering::Relaxed), 0);
+
+        // 2nd hit: promotes and builds inside persistent scope.
+        assert_eq!(
+            imm.find_str_strict(&ZStr::from("item_4")),
+            Some(Some(Value::Int(4)))
+        );
+        assert!(side_index_cached_flags(&imm).is_some());
+        let builds_after_promote = PERSISTENT_CALLS.load(Ordering::Relaxed);
+        assert_eq!(builds_after_promote, 1);
+
+        // 3rd+ hits: O(1) probe, zero persistent allocations.
+        assert_eq!(imm.contains_str_strict(&ZStr::from("item_0")), Some(true));
+        assert_eq!(imm.contains_str_strict(&ZStr::from("missing")), Some(false));
+        assert_eq!(
+            imm.find_str_strict(&ZStr::from("item_11")),
+            Some(Some(Value::Int(11)))
+        );
+        assert_eq!(
+            PERSISTENT_CALLS.load(Ordering::Relaxed),
+            builds_after_promote
+        );
+
+        // `clear_in_array_side_index()` drops the built index inside the
+        // persistent scope and requires fresh 2-hit promotion afterwards.
+        clear_in_array_side_index();
+        assert_eq!(side_index_cached_flags(&imm), None);
+        assert_eq!(
+            PERSISTENT_CALLS.load(Ordering::Relaxed),
+            builds_after_promote + 1
+        );
+
+        assert_eq!(imm.contains_str_strict(&ZStr::from("item_2")), Some(true));
+        assert_eq!(side_index_cached_flags(&imm), None);
+        assert_eq!(imm.contains_str_strict(&ZStr::from("item_2")), Some(true));
+        assert!(side_index_cached_flags(&imm).is_some());
+    }
+
+    #[test]
+    fn side_index_strict_separation_and_duplicates() {
+        let _guard = TEST_SIDE_INDEX_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_in_array_side_index();
+
+        let long_dup = ZStr::from("duplicate_long_string_value_over_32_bytes_here");
+        let mut raw = ZArray::new();
+        {
+            let t = raw.make_mut();
+            t.insert(ZStr::from("k_dup_first"), Value::Str(ZStr::from("dup_val")));
+            t.insert(ZStr::from("k_str_one"), Value::Str(ZStr::from("1")));
+            t.insert(ZStr::from("k_int_one"), Value::Int(1));
+            t.insert(
+                ZStr::from("k_dup_second"),
+                Value::Str(ZStr::from("dup_val")),
+            );
+            t.insert(ZStr::from("k_int_first"), Value::Int(42));
+            t.insert(ZStr::from("k_int_second"), Value::Int(42));
+            t.insert(ZStr::from("k_zero"), Value::Int(0));
+            t.insert(ZStr::from("k_min"), Value::Int(i64::MIN));
+            t.insert(ZStr::from("k_max"), Value::Int(i64::MAX));
+            t.insert(ZStr::from("k_long_1"), Value::Str(long_dup.clone()));
+            t.insert(ZStr::from("k_long_2"), Value::Str(long_dup.clone()));
+        }
+        let imm = raw.to_immutable_persistent().expect("persist mixed");
+
+        // Exercise 1st hit (linear), 2nd hit (promotion), and 3rd pass (cached O(1)).
+        for pass in 0..3 {
+            assert_eq!(
+                imm.find_str_strict(&ZStr::from("1")),
+                Some(Some(Value::Str(ZStr::from("k_str_one")))),
+                "pass {pass}"
+            );
+            assert_eq!(
+                imm.find_int_strict(1),
+                Some(Some(Value::Str(ZStr::from("k_int_one")))),
+                "pass {pass}"
+            );
+            assert_eq!(imm.contains_str_strict(&ZStr::from("42")), Some(false));
+            assert_eq!(imm.contains_int_strict(999), Some(false));
+            assert_eq!(
+                imm.find_str_strict(&ZStr::from("dup_val")),
+                Some(Some(Value::Str(ZStr::from("k_dup_first")))),
+                "pass {pass}"
+            );
+            assert_eq!(
+                imm.find_int_strict(42),
+                Some(Some(Value::Str(ZStr::from("k_int_first")))),
+                "pass {pass}"
+            );
+            assert_eq!(
+                imm.find_str_strict(&long_dup),
+                Some(Some(Value::Str(ZStr::from("k_long_1")))),
+                "pass {pass}"
+            );
+            assert_eq!(
+                imm.find_int_strict(0),
+                Some(Some(Value::Str(ZStr::from("k_zero"))))
+            );
+            assert_eq!(
+                imm.find_int_strict(i64::MIN),
+                Some(Some(Value::Str(ZStr::from("k_min"))))
+            );
+            assert_eq!(
+                imm.find_int_strict(i64::MAX),
+                Some(Some(Value::Str(ZStr::from("k_max"))))
+            );
+        }
+        assert!(side_index_cached_flags(&imm).is_some());
+    }
+
+    #[test]
+    fn side_index_shm_distinct_address_full_byte_eq() {
+        static SHM_SHORT: string::StaticStr<{ string::static_len(20) }> =
+            string::static_str(b"shm_distinct_addr_01");
+        static SHM_LONG: string::StaticStr<{ string::static_len(40) }> =
+            string::static_str(b"shm_distinct_address_long_string_32plus!");
+
+        let _guard = TEST_SIDE_INDEX_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_in_array_side_index();
+
+        let shm_short = ZStr::from_static(&SHM_SHORT);
+        let shm_long = ZStr::from_static(&SHM_LONG);
+        let mut raw = ZArray::new();
+        {
+            let t = raw.make_mut();
+            for i in 0..6 {
+                t.insert(
+                    ZStr::from(format!("pad_{i}")),
+                    Value::Str(ZStr::from(format!("pad_val_{i}"))),
+                );
+            }
+            t.insert(ZStr::from("k_shm_short"), Value::Str(shm_short.clone()));
+            t.insert(ZStr::from("k_shm_long"), Value::Str(shm_long.clone()));
+            t.insert(ZStr::from("k_inline"), Value::Str(ZStr::from("abc")));
+        }
+        let imm = raw.to_immutable_persistent().expect("persist shm");
+
+        // `F_INTERNED | F_STATIC` strings at a distinct address from
+        // permanent-interned and counted strings with identical bytes must
+        // match by full byte equality (both < 32B and >= 32B).
+        let perm_short = ZStr::intern_permanent(b"shm_distinct_addr_01");
+        let counted_short = ZStr::from("shm_distinct_addr_01");
+        assert!(!ZStr::ptr_eq(&shm_short, &perm_short));
+        assert!(!ZStr::ptr_eq(&shm_short, &counted_short));
+
+        let perm_long = ZStr::intern_permanent(b"shm_distinct_address_long_string_32plus!");
+        let counted_long = ZStr::from("shm_distinct_address_long_string_32plus!");
+        assert!(!ZStr::ptr_eq(&shm_long, &perm_long));
+        assert!(!ZStr::ptr_eq(&shm_long, &counted_long));
+
+        for _ in 0..3 {
+            assert_eq!(
+                imm.find_str_strict(&perm_short),
+                Some(Some(Value::Str(ZStr::from("k_shm_short"))))
+            );
+            assert_eq!(
+                imm.find_str_strict(&counted_short),
+                Some(Some(Value::Str(ZStr::from("k_shm_short"))))
+            );
+            assert_eq!(
+                imm.find_str_strict(&perm_long),
+                Some(Some(Value::Str(ZStr::from("k_shm_long"))))
+            );
+            assert_eq!(
+                imm.find_str_strict(&counted_long),
+                Some(Some(Value::Str(ZStr::from("k_shm_long"))))
+            );
+            assert_eq!(
+                imm.find_str_strict(&ZStr::from("abc")),
+                Some(Some(Value::Str(ZStr::from("k_inline"))))
+            );
+            assert_eq!(
+                imm.find_str_strict(&ZStr::intern_permanent(b"abc")),
+                Some(Some(Value::Str(ZStr::from("k_inline"))))
+            );
+        }
+        assert!(side_index_cached_flags(&imm).is_some());
+    }
+
+    fn promote_immutable(arr: &ZArray) -> u8 {
+        let _ = arr.contains_str_strict(&ZStr::from("alpha"));
+        let _ = arr.contains_str_strict(&ZStr::from("alpha"));
+        side_index_cached_flags(arr).expect("promoted on 2nd lookup")
+    }
+
+    #[test]
+    fn side_index_loose_mode_strings_and_flags() {
+        let _guard = TEST_SIDE_INDEX_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_in_array_side_index();
+
+        // Pure non-numeric strings: eligible for O(1) loose string lookup.
+        let pure_strs = ZArray::from_values([
+            Value::Str(ZStr::from("alpha")),
+            Value::Str(ZStr::from("beta")),
+            Value::Str(ZStr::from("gamma")),
+            Value::Str(ZStr::from("delta")),
+            Value::Str(ZStr::from("epsilon")),
+            Value::Str(ZStr::from("zeta")),
+            Value::Str(ZStr::from("eta")),
+            Value::Str(ZStr::from("theta")),
+            Value::Str(ZStr::from("alpha")),
+        ])
+        .to_immutable_persistent()
+        .expect("pure_strs");
+        assert_eq!(promote_immutable(&pure_strs), SIDE_ALL_NON_NUMERIC_STRINGS);
+        assert_eq!(
+            pure_strs.contains_text_loose(&ZStr::from("zeta")),
+            Some(true)
+        );
+        assert_eq!(
+            pure_strs.contains_text_loose(&ZStr::from("omega")),
+            Some(false)
+        );
+        assert_eq!(
+            pure_strs.find_text_loose(&ZStr::from("alpha")),
+            Some(Some(Value::Int(0)))
+        );
+        assert_eq!(pure_strs.find_text_loose(&ZStr::from("omega")), Some(None));
+
+        // Contains `bool(true)`: `"omega" == true` is true in PHP 8.5, so
+        // loose side-index is disabled and fallback returns the key of `true`.
+        let with_true = ZArray::from_values([
+            Value::Str(ZStr::from("alpha")),
+            Value::Str(ZStr::from("beta")),
+            Value::Bool(true),
+            Value::Str(ZStr::from("delta")),
+            Value::Str(ZStr::from("epsilon")),
+            Value::Str(ZStr::from("zeta")),
+            Value::Str(ZStr::from("eta")),
+            Value::Str(ZStr::from("theta")),
+        ])
+        .to_immutable_persistent()
+        .expect("with_true");
+        let f_true = promote_immutable(&with_true);
+        assert_ne!(f_true & SIDE_HAS_BOOL_TRUE, 0);
+        assert_eq!(f_true & SIDE_ALL_NON_NUMERIC_STRINGS, 0);
+        assert_eq!(
+            with_true.contains_text_loose(&ZStr::from("omega")),
+            Some(true)
+        );
+        assert_eq!(
+            with_true.find_text_loose(&ZStr::from("omega")),
+            Some(Some(Value::Int(2)))
+        );
+
+        // Contains `null` and `""`: flags set, loose side-index disabled.
+        let with_null_empty = ZArray::from_values([
+            Value::Null,
+            Value::Str(ZStr::from("")),
+            Value::Str(ZStr::from("gamma")),
+            Value::Str(ZStr::from("delta")),
+            Value::Str(ZStr::from("epsilon")),
+            Value::Str(ZStr::from("zeta")),
+            Value::Str(ZStr::from("eta")),
+            Value::Str(ZStr::from("theta")),
+        ])
+        .to_immutable_persistent()
+        .expect("with_null_empty");
+        let f_ne = promote_immutable(&with_null_empty);
+        assert_ne!(f_ne & SIDE_HAS_NULL, 0);
+        assert_ne!(f_ne & SIDE_HAS_EMPTY_STR, 0);
+        assert_eq!(f_ne & SIDE_ALL_NON_NUMERIC_STRINGS, 0);
+        assert_eq!(
+            with_null_empty.contains_text_loose(&ZStr::from("omega")),
+            Some(false)
+        );
+        assert_eq!(
+            with_null_empty.find_text_loose(&ZStr::from("gamma")),
+            Some(Some(Value::Int(2)))
+        );
+    }
+
+    #[test]
+    fn side_index_loose_mode_floats_numeric_and_ints() {
+        let _guard = TEST_SIDE_INDEX_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_in_array_side_index();
+
+        // Contains `-0.0` or `INF`: loose side-index disabled; float elements
+        // bail cleanly (`None`) to generic comparison (`"INF" == INF`).
+        let with_fzero = ZArray::from_values([
+            Value::Str(ZStr::from("alpha")),
+            Value::Float(-0.0),
+            Value::Str(ZStr::from("gamma")),
+            Value::Str(ZStr::from("delta")),
+            Value::Str(ZStr::from("epsilon")),
+            Value::Str(ZStr::from("zeta")),
+            Value::Str(ZStr::from("eta")),
+            Value::Str(ZStr::from("theta")),
+        ])
+        .to_immutable_persistent()
+        .expect("with_fzero");
+        let f_fz = promote_immutable(&with_fzero);
+        assert_ne!(f_fz & SIDE_HAS_FLOAT_ZERO, 0);
+        assert_eq!(f_fz & SIDE_ALL_NON_NUMERIC_STRINGS, 0);
+        assert_eq!(with_fzero.contains_text_loose(&ZStr::from("omega")), None);
+        assert_eq!(with_fzero.find_text_loose(&ZStr::from("omega")), None);
+
+        let with_inf = ZArray::from_values([
+            Value::Float(f64::INFINITY),
+            Value::Str(ZStr::from("beta")),
+            Value::Str(ZStr::from("gamma")),
+            Value::Str(ZStr::from("delta")),
+            Value::Str(ZStr::from("epsilon")),
+            Value::Str(ZStr::from("zeta")),
+            Value::Str(ZStr::from("eta")),
+            Value::Str(ZStr::from("INF")),
+        ])
+        .to_immutable_persistent()
+        .expect("with_inf");
+        assert_eq!(
+            promote_immutable(&with_inf) & SIDE_ALL_NON_NUMERIC_STRINGS,
+            0
+        );
+        assert_eq!(with_inf.find_text_loose(&ZStr::from("INF")), None);
+
+        // Numeric strings (`"1e2"`, `" 42"`) and `int(0)`: `all_non_numeric_strings`
+        // is false; `"foo" == 0` remains false.
+        let with_numeric = ZArray::from_values([
+            Value::Int(0),
+            Value::Str(ZStr::from("1e2")),
+            Value::Str(ZStr::from(" 42")),
+            Value::Str(ZStr::from("delta")),
+            Value::Str(ZStr::from("epsilon")),
+            Value::Str(ZStr::from("zeta")),
+            Value::Str(ZStr::from("eta")),
+            Value::Str(ZStr::from("theta")),
+        ])
+        .to_immutable_persistent()
+        .expect("with_numeric");
+        assert_eq!(
+            promote_immutable(&with_numeric) & SIDE_ALL_NON_NUMERIC_STRINGS,
+            0
+        );
+        assert_eq!(
+            with_numeric.contains_text_loose(&ZStr::from("foo")),
+            Some(false)
+        );
+        assert_eq!(
+            with_numeric.find_text_loose(&ZStr::from("delta")),
+            Some(Some(Value::Int(3)))
+        );
+
+        // Pure all-int immutable array vs int + numeric-string array.
+        let all_ints = ZArray::from_values([10, 20, 30, 40, 20, 60, 70, 80, 90].map(Value::Int))
+            .to_immutable_persistent()
+            .expect("all_ints");
+        assert_ne!(promote_immutable(&all_ints) & SIDE_ALL_INTS, 0);
+        assert_eq!(all_ints.contains_int_in_ints(20), Some(true));
+        assert_eq!(all_ints.contains_int_in_ints(99), Some(false));
+        assert_eq!(all_ints.find_int_in_ints(20), Some(Some(Value::Int(1))));
+
+        let int_and_str = ZArray::from_values([
+            Value::Str(ZStr::from("1")),
+            Value::Int(1),
+            Value::Int(2),
+            Value::Int(3),
+            Value::Int(4),
+            Value::Int(5),
+            Value::Int(6),
+            Value::Int(7),
+        ])
+        .to_immutable_persistent()
+        .expect("int_and_str");
+        assert_eq!(promote_immutable(&int_and_str) & SIDE_ALL_INTS, 0);
+        assert_eq!(int_and_str.find_int_in_ints(1), None);
+        assert_eq!(int_and_str.contains_int_in_ints(1), None);
+    }
+
+    #[test]
+    fn sse2_packed_int_and_inline_str_boundaries() {
+        // Test boundary lengths around 4-slot SSE2 chunks (0, 1, 3, 4, 7, 8, 16, 33).
+        for len in [0usize, 1, 3, 4, 7, 8, 16, 33] {
+            let ints = ZArray::from_values(
+                (0..len).map(|i| Value::Int(i64::try_from(i).unwrap() * 3 + 1)),
+            );
+            ints.try_mark_immutable_leaf();
+            if len > 0 {
+                assert!(ints.is_immutable_leaf());
+            }
+            for i in [0, len / 2, len.saturating_sub(1)] {
+                if i < len {
+                    let idx = i64::try_from(i).unwrap();
+                    let target = idx * 3 + 1;
+                    assert_eq!(
+                        ints.contains_int_strict(target),
+                        Some(true),
+                        "len={len} i={i}"
+                    );
+                    assert_eq!(
+                        ints.find_int_strict(target),
+                        Some(Some(Value::Int(idx))),
+                        "len={len} i={i}"
+                    );
+                }
+            }
+            assert_eq!(ints.contains_int_strict(-999), Some(false), "len={len}");
+            assert_eq!(ints.find_int_strict(-999), Some(None), "len={len}");
+
+            // Packed `IMMUTABLE_LEAF` inline `<= 7`-byte strings: alternate
+            // non-interned and interned elements to verify `IN_INTERNED` bit 5 masking.
+            let strs = ZArray::from_values((0..len).map(|i| {
+                let text = format!("k{i}");
+                let s = if i % 2 == 0 {
+                    ZStr::from(text.as_str())
+                } else {
+                    ZStr::intern_permanent(text.as_bytes())
+                };
+                Value::Str(s)
+            }));
+            strs.try_mark_immutable_leaf();
+            for i in [0, len / 2, len.saturating_sub(1)] {
+                if i < len {
+                    let idx = i64::try_from(i).unwrap();
+                    let text = format!("k{i}");
+                    let non_interned = ZStr::from(text.as_str());
+                    let interned = ZStr::intern_permanent(text.as_bytes());
+                    assert_eq!(strs.contains_str_strict(&non_interned), Some(true));
+                    assert_eq!(strs.contains_str_strict(&interned), Some(true));
+                    assert_eq!(
+                        strs.find_str_strict(&non_interned),
+                        Some(Some(Value::Int(idx)))
+                    );
+                    assert_eq!(strs.find_str_strict(&interned), Some(Some(Value::Int(idx))));
+                }
+            }
+            assert_eq!(strs.contains_str_strict(&ZStr::from("nope")), Some(false));
+            assert_eq!(strs.find_str_strict(&ZStr::from("nope")), Some(None));
+        }
+    }
+
+    #[test]
+    fn sse2_packed_u2_extra_holes_refs_and_mixed() {
+        // Duplicate values in packed SSE2 scan return FIRST matching slot,
+        // and non-zero `u2` + `extra` bytes are cleanly masked out.
+        let mut t = HashTable::new();
+        for v in [
+            Value::Null,
+            Value::Bool(false),
+            Value::Str(ZStr::from("1234567")),
+            Value::Int(77),
+            Value::Str(ZStr::intern_permanent(b"1234567")),
+            Value::Int(77),
+            Value::Str(ZStr::from("12345678")),
+            Value::Str(ZStr::from("")),
+        ] {
+            let _ = t.push(v);
+        }
+        // SAFETY: slots 2 and 3 are live packed `Value` slots.
+        unsafe {
+            (*t.slots().add(2)).set_u2(0xDEAD_BEEF);
+            (*t.slots().add(2)).set_extra(0x1234);
+            (*t.slots().add(3)).set_u2(0xCAFE_BABE);
+            (*t.slots().add(3)).set_extra(0x5678);
+        }
+        t.mark_immutable_leaf();
+        let packed = ZArray::from_table(t);
+        assert!(packed.is_immutable_leaf());
+        assert_eq!(packed.find_int_strict(77), Some(Some(Value::Int(3))));
+        assert_eq!(packed.contains_int_strict(0), Some(false));
+        assert_eq!(
+            packed.find_str_strict(&ZStr::intern_permanent(b"1234567")),
+            Some(Some(Value::Int(2)))
+        );
+        assert_eq!(
+            packed.find_str_strict(&ZStr::from("1234567")),
+            Some(Some(Value::Int(2)))
+        );
+        assert_eq!(
+            packed.find_str_strict(&ZStr::from("12345678")),
+            Some(Some(Value::Int(6)))
+        );
+        assert_eq!(
+            packed.find_str_strict(&ZStr::from("")),
+            Some(Some(Value::Int(7)))
+        );
+
+        // Packed `IMMUTABLE_LEAF` with `Value::UNDEF` hole at slot 0 (`[1 => 77]`).
+        let holey = HashTable::single_int_one(Value::Int(77));
+        assert!(holey.is_immutable_leaf());
+        assert_eq!(holey.contains_int_strict(0), Some(false));
+        assert_eq!(holey.find_int_strict(77), Some(Some(Value::Int(1))));
+
+        // Non-leaf packed array holding `ty::REFERENCE` still matches via ref path.
+        let with_ref = ZArray::from_values([
+            Value::Reference(crate::PhpRef::new(Value::Int(55))),
+            Value::Reference(crate::PhpRef::new(Value::Str(ZStr::from("via_ref")))),
+        ]);
+        assert!(!with_ref.is_immutable_leaf());
+        assert_eq!(with_ref.contains_int_strict(55), Some(true));
+        assert_eq!(with_ref.find_int_strict(55), Some(Some(Value::Int(0))));
+        assert_eq!(
+            with_ref.contains_str_strict(&ZStr::from("via_ref")),
+            Some(true)
+        );
+        assert_eq!(
+            with_ref.find_str_strict(&ZStr::from("via_ref")),
+            Some(Some(Value::Int(1)))
+        );
+
+        // Mixed (`STRIDE == 32`) `IMMUTABLE_LEAF` table.
+        let mut mixed = ZArray::new();
+        {
+            let mt = mixed.make_mut();
+            mt.insert(ZStr::intern_permanent(b"a"), Value::Int(11));
+            mt.insert(ZStr::intern_permanent(b"b"), Value::Str(ZStr::from("hi")));
+            mt.insert(ZStr::intern_permanent(b"c"), Value::Int(22));
+        }
+        mixed.try_mark_immutable_leaf();
+        assert!(mixed.is_immutable_leaf());
+        assert_eq!(
+            mixed.find_int_strict(22),
+            Some(Some(Value::Str(ZStr::from("c"))))
+        );
+        assert_eq!(
+            mixed.find_str_strict(&ZStr::intern_permanent(b"hi")),
+            Some(Some(Value::Str(ZStr::from("b"))))
+        );
     }
 }

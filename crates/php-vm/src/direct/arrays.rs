@@ -581,53 +581,59 @@ fn array_flip(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `array_search()` of an integer or string needle among integers,
 /// strings, booleans and nulls (the comparison of other members may
 /// convert with a report or a hook).
+///
+/// # Observability Invariant
+///
+/// - Checks operand types directly via `as_array()` / `as_bool()` (no
+///   `Kinds::of` allocation/view) and declines non-array haystacks, non-bool
+///   `$strict` arguments (preserving ZPP coercion / `strict_types` errors),
+///   and unsupported needle/element types to the framed handler.
+/// - Strict mode (`===`) delegates to [`ZArray::find_str_strict`] and
+///   [`ZArray::find_int_strict`], hitting the O(1) lazy side-index on
+///   `IMMUTABLE_TAG` arrays (`len >= 8`, returning the first matching key in
+///   iteration order) and the const-stride / SSE2 packed scan otherwise.
+/// - Loose mode (`==`) uses [`ZArray::find_text_loose`] for non-numeric string
+///   needles (first byte `> b'9'`, consulting the side-index only when every
+///   element is a non-numeric string) and [`ZArray::find_int_in_ints`] for
+///   integer needles (side-index only when every element is `ty::LONG`),
+///   falling back to the general loose comparison loop otherwise.
 fn array_search(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (needle, h, strict) = match *php_runtime::Kinds::of(args).as_slice() {
-        [n, Kind::Array(h)] => (n, h, false),
-        [n, Kind::Array(h), Kind::Bool(s)] => (n, h, *s),
+    let (needle_val, h, strict) = match args {
+        [n, arr] => (*n, arr.as_array()?, false),
+        [n, arr, s] => (*n, arr.as_array()?, s.as_bool()?),
         _ => return None,
     };
+    let needle = needle_val.kind();
     if strict {
         return match needle {
-            Kind::Int(n) => h
-                .find_int_strict(*n)
-                .map(|r| r.unwrap_or(Value::Bool(false))),
             Kind::Str(s) => h
                 .find_str_strict(s)
+                .map(|r| r.unwrap_or(Value::Bool(false))),
+            Kind::Int(n) => h
+                .find_int_strict(*n)
                 .map(|r| r.unwrap_or(Value::Bool(false))),
             _ => None,
         };
     }
-    if !matches!(needle, Kind::Int(_) | Kind::Str(_)) {
-        return None;
-    }
-    // An integer among integers: `==` is `===`, scanned in place.
-    if let Kind::Int(n) = needle {
-        if let Some(r) = h.find_int_in_ints(*n) {
-            return Some(r.unwrap_or(Value::Bool(false)));
-        }
-    }
-    // A needle that starts above '9' is not numeric: `==` of two strings is
-    // that of their bytes, and an integer (written in digits) or `null` is
-    // not equal to it. What else may be is left to the loop below.
-    if let Kind::Str(n) = needle {
-        if n.as_bytes().first().is_some_and(|&c| c > b'9') {
-            let mut plain = true;
-            let at = h.values().position(|v| match v.kind() {
-                Kind::Str(s) => s.as_bytes() == n.as_bytes(),
-                Kind::Int(_) | Kind::Null | Kind::Undef | Kind::Bool(false) => false,
-                _ => {
-                    plain = false;
-                    true
+    match needle {
+        Kind::Str(n) => {
+            // A needle that starts above '9' is non-empty and not numeric:
+            // `==` against strings is exact byte equality, `true` matches,
+            // and `int`/`null`/`false`/`array` never match.
+            if n.as_bytes().first().is_some_and(|&c| c > b'9') {
+                if let Some(r) = h.find_text_loose(n) {
+                    return Some(r.unwrap_or(Value::Bool(false)));
                 }
-            });
-            if plain {
-                return Some(match at.and_then(|i| h.keys().nth(i)) {
-                    Some(k) => k.to_value(),
-                    None => Value::Bool(false),
-                });
             }
         }
+        Kind::Int(n) => {
+            // An integer among integers: `==` is `===` (O(1) side-index on
+            // immutable all-int arrays, else const-stride scan in place).
+            if let Some(r) = h.find_int_in_ints(*n) {
+                return Some(r.unwrap_or(Value::Bool(false)));
+            }
+        }
+        _ => return None,
     }
     let mut ctx = CollectingContext::new();
     for pos in 0..h.used() {
@@ -645,7 +651,7 @@ fn array_search(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                 a.as_bytes() == b.as_bytes()
             }
             (_, Kind::Int(_) | Kind::Str(_) | Kind::Bool(_) | Kind::Undef | Kind::Null) => {
-                ops::is_equal(args[0], v, &mut ctx).ok()?
+                ops::is_equal(needle_val, v, &mut ctx).ok()?
             }
             _ => return None,
         };
