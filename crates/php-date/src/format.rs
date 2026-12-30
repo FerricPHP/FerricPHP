@@ -7,10 +7,13 @@
 
 use std::sync::Arc;
 
+use php_runtime::string::ZStrBuilder;
+use php_runtime::ZStr;
+
 use crate::dow::{
     day_of_week, day_of_year, days_in_month, is_leap, iso_day_of_week, isoweek_from_date,
 };
-use crate::time::{RelTime, Time, ZoneType};
+use crate::time::{unixtime2ymdhis, RelTime, Time, ZoneType};
 use crate::tz::{TimeOffset, TzInfo};
 use crate::UNSET;
 
@@ -100,8 +103,8 @@ fn month_name(m: i64, full: bool) -> &'static str {
     }
 }
 
-fn day_name(t: &Time, full: bool) -> &'static str {
-    let dow = usize::try_from(day_of_week(t.y, t.m, t.d)).unwrap_or(0) % 7;
+fn day_name_ymd(y: i64, m: i64, d: i64, full: bool) -> &'static str {
+    let dow = usize::try_from(day_of_week(y, m, d)).unwrap_or(0) % 7;
     if full {
         DAY_FULL_NAMES[dow]
     } else {
@@ -161,6 +164,170 @@ pub fn time_offset(t: &Time) -> TimeOffset {
     }
 }
 
+/// The abbreviation of a [`BorrowedOffset`].
+#[derive(Clone, Copy)]
+enum BorrowedAbbr<'a> {
+    /// The zone's or the time's own.
+    Name(&'a str),
+    /// `GMT±HHMM`, what a fixed UTC offset (in seconds) is called.
+    Gmt(i32),
+}
+
+impl BorrowedAbbr<'_> {
+    /// Whether `p` writes `Z` for it: it is `UTC`, `Z` or `GMT+0000`.
+    fn is_utc(self) -> bool {
+        match self {
+            Self::Name(name) => matches!(name, "UTC" | "Z" | "GMT+0000"),
+            Self::Gmt(offset) => (0..60).contains(&offset),
+        }
+    }
+
+    fn push_to<S: ByteSink>(self, out: &mut S) {
+        match self {
+            Self::Name(name) => out.push_bytes(name.as_bytes()),
+            Self::Gmt(offset) => {
+                out.push_bytes(if offset < 0 { b"GMT-" } else { b"GMT+" });
+                push_2d(out, i64::from((offset / 3600).abs()));
+                push_2d(out, i64::from(((offset % 3600) / 60).abs()));
+            }
+        }
+    }
+}
+
+/// [`TimeOffset`] without the owned abbreviation.
+#[derive(Clone, Copy)]
+struct BorrowedOffset<'a> {
+    offset: i32,
+    is_dst: bool,
+    abbr: BorrowedAbbr<'a>,
+}
+
+/// [`time_offset`] without allocating.
+fn borrowed_time_offset(t: &Time) -> BorrowedOffset<'_> {
+    let none = BorrowedOffset {
+        offset: 0,
+        is_dst: false,
+        abbr: BorrowedAbbr::Name(""),
+    };
+    match t.zone_type {
+        ZoneType::Abbr => BorrowedOffset {
+            offset: int(t.z + t.dst * 3600),
+            is_dst: t.dst != 0,
+            abbr: BorrowedAbbr::Name(t.tz_abbr.as_deref().unwrap_or_default()),
+        },
+        ZoneType::Offset => {
+            let offset = int(t.z);
+            BorrowedOffset {
+                offset,
+                is_dst: false,
+                abbr: BorrowedAbbr::Gmt(offset),
+            }
+        }
+        ZoneType::Id => t.tz_info.as_ref().map_or(none, |tz| {
+            let (offset, is_dst, abbr) = tz.zone_at(t.sse);
+            BorrowedOffset {
+                offset,
+                is_dst,
+                abbr: BorrowedAbbr::Name(abbr),
+            }
+        }),
+        ZoneType::None => none,
+    }
+}
+
+/// Where [`format_fields_into`] takes the zone letters from.
+#[derive(Clone, Copy)]
+enum ZoneSource<'a> {
+    /// No local time (`gmdate()`).
+    Gmt,
+    /// A named zone whose offset is already known.
+    ResolvedId {
+        tz_name: &'a str,
+        info: BorrowedOffset<'a>,
+    },
+    /// The time's own zone, looked up when a letter first needs it.
+    Time(&'a Time),
+}
+
+/// Output sink shared by the `Vec<u8>` and stack-buffered [`ZStr`] formatters.
+trait ByteSink {
+    fn push_byte(&mut self, b: u8);
+    fn push_bytes(&mut self, s: &[u8]);
+}
+
+impl ByteSink for Vec<u8> {
+    #[inline]
+    fn push_byte(&mut self, b: u8) {
+        self.push(b);
+    }
+
+    #[inline]
+    fn push_bytes(&mut self, s: &[u8]) {
+        self.extend_from_slice(s);
+    }
+}
+
+/// The bytes [`StackZStrSink`] holds on the stack: more than any of the
+/// `DATE_*` formats writes.
+const STACK_BYTES: usize = 64;
+
+/// A sink on the stack that ends up as a [`ZStr`]: up to [`STACK_BYTES`]
+/// bytes become the string directly (without a block when it is short enough
+/// to be inline), more go on in a [`ZStrBuilder`], whose block the string
+/// keeps.
+struct StackZStrSink {
+    buf: [u8; STACK_BYTES],
+    len: usize,
+    /// Everything once `buf` was too small; no capacity before that.
+    spill: ZStrBuilder,
+}
+
+impl StackZStrSink {
+    const fn new() -> Self {
+        Self {
+            buf: [0; STACK_BYTES],
+            len: 0,
+            spill: ZStrBuilder::new(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn spill_bytes(&mut self, s: &[u8]) {
+        if self.spill.capacity() == 0 {
+            self.spill = ZStrBuilder::with_capacity((self.len + s.len()).max(2 * STACK_BYTES));
+            self.spill.push_bytes(&self.buf[..self.len]);
+        }
+        self.spill.push_bytes(s);
+    }
+
+    fn finish(self) -> ZStr {
+        if self.spill.capacity() == 0 {
+            ZStr::new(&self.buf[..self.len])
+        } else {
+            self.spill.finish()
+        }
+    }
+}
+
+impl ByteSink for StackZStrSink {
+    #[inline]
+    fn push_byte(&mut self, b: u8) {
+        self.push_bytes(&[b]);
+    }
+
+    #[inline]
+    fn push_bytes(&mut self, s: &[u8]) {
+        let end = self.len + s.len();
+        if self.spill.capacity() == 0 && end <= STACK_BYTES {
+            self.buf[self.len..end].copy_from_slice(s);
+            self.len = end;
+        } else {
+            self.spill_bytes(s);
+        }
+    }
+}
+
 fn abs_year(y: i64) -> u64 {
     y.unsigned_abs()
 }
@@ -175,116 +342,118 @@ pub fn swatch_beat(sse: i64) -> i64 {
     (retval / 864) % 1000
 }
 
-/// `date_format()`: format `t` according to PHP's `date()` format string.
-///
-/// `localtime` is `false` for `gmdate()` (and for times without a zone).
-pub fn format_date(format: &[u8], t: &Time, localtime: bool) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::with_capacity(format.len() * 2);
+/// `date_format()` of broken-down fields (`y` to `us`) and their timestamp.
+fn format_fields_into<'a, S: ByteSink>(
+    out: &mut S,
+    format: &[u8],
+    y: i64,
+    m: i64,
+    d: i64,
+    h: i64,
+    min: i64,
+    s: i64,
+    us: i64,
+    sse: i64,
+    zone_src: ZoneSource<'a>,
+) {
     if format.is_empty() {
-        return out;
+        return;
     }
+    let localtime = !matches!(zone_src, ZoneSource::Gmt);
     // The zone's offset view is read only when a letter needs it (the
     // lookup is the dearest part of a plain date).
-    let mut offset: Option<TimeOffset> = None;
+    let mut offset: Option<BorrowedOffset<'a>> = match zone_src {
+        ZoneSource::ResolvedId { info, .. } => Some(info),
+        ZoneSource::Gmt | ZoneSource::Time(_) => None,
+    };
     macro_rules! zone {
         () => {{
-            if localtime && offset.is_none() {
-                offset = Some(time_offset(t));
+            if let ZoneSource::Time(t) = zone_src {
+                if offset.is_none() {
+                    offset = Some(borrowed_time_offset(t));
+                }
             }
             offset.as_ref()
         }};
     }
     let mut iso: Option<(i64, i64)> = None;
-    let mut i = 0;
-    while i < format.len() {
-        let c = format[i];
-        i += 1;
+    let mut idx = 0;
+    while idx < format.len() {
+        let c = format[idx];
+        idx += 1;
         match c {
-            b'd' => push_int(&mut out, i64::from(int(t.d)), 2),
-            b'D' => out.extend_from_slice(day_name(t, false).as_bytes()),
-            b'j' => push_int(&mut out, i64::from(int(t.d)), 0),
-            b'l' => out.extend_from_slice(day_name(t, true).as_bytes()),
-            b'S' => out.extend_from_slice(english_suffix(t.d).as_bytes()),
-            b'w' => push_int(&mut out, day_of_week(t.y, t.m, t.d), 0),
-            b'N' => push_int(&mut out, iso_day_of_week(t.y, t.m, t.d), 0),
-            b'z' => push_int(&mut out, i64::from(int(day_of_year(t.y, t.m, t.d))), 0),
+            b'd' => push_2d(out, i64::from(int(d))),
+            b'D' => out.push_bytes(day_name_ymd(y, m, d, false).as_bytes()),
+            b'j' => push_int(out, i64::from(int(d)), 0),
+            b'l' => out.push_bytes(day_name_ymd(y, m, d, true).as_bytes()),
+            b'S' => out.push_bytes(english_suffix(d).as_bytes()),
+            b'w' => push_int(out, day_of_week(y, m, d), 0),
+            b'N' => push_int(out, iso_day_of_week(y, m, d), 0),
+            b'z' => push_int(out, i64::from(int(day_of_year(y, m, d))), 0),
             b'W' | b'o' => {
-                let (w, y) = *iso.get_or_insert_with(|| isoweek_from_date(t.y, t.m, t.d));
+                let (w, oy) = *iso.get_or_insert_with(|| isoweek_from_date(y, m, d));
                 if c == b'W' {
-                    push_int(&mut out, i64::from(int(w)), 2);
+                    push_2d(out, i64::from(int(w)));
                 } else {
-                    push_int(&mut out, y, 0);
+                    push_int(out, oy, 0);
                 }
             }
-            b'F' => out.extend_from_slice(month_name(t.m, true).as_bytes()),
-            b'm' => push_int(&mut out, i64::from(int(t.m)), 2),
-            b'M' => out.extend_from_slice(month_name(t.m, false).as_bytes()),
-            b'n' => push_int(&mut out, i64::from(int(t.m)), 0),
-            b't' => push_int(&mut out, days_in_month(t.y, t.m), 0),
-            b'L' => out.push(if is_leap(i64::from(int(t.y))) {
+            b'F' => out.push_bytes(month_name(m, true).as_bytes()),
+            b'm' => push_2d(out, i64::from(int(m))),
+            b'M' => out.push_bytes(month_name(m, false).as_bytes()),
+            b'n' => push_int(out, i64::from(int(m)), 0),
+            b't' => push_int(out, days_in_month(y, m), 0),
+            b'L' => out.push_byte(if is_leap(i64::from(int(y))) {
                 b'1'
             } else {
                 b'0'
             }),
-            b'y' => push_int(&mut out, i64::from(int(t.y % 100)), 2),
+            b'y' => push_2d(out, i64::from(int(y % 100))),
             b'Y' => {
-                if t.y < 0 {
-                    out.push(b'-');
+                if y < 0 {
+                    out.push_byte(b'-');
                 }
-                push_int(
-                    &mut out,
-                    i64::try_from(abs_year(t.y)).unwrap_or(i64::MAX),
-                    4,
-                );
+                push_4d(out, i64::try_from(abs_year(y)).unwrap_or(i64::MAX));
             }
             b'x' => {
-                if t.y < 0 {
-                    out.push(b'-');
-                } else if t.y >= 10000 {
-                    out.push(b'+');
+                if y < 0 {
+                    out.push_byte(b'-');
+                } else if y >= 10000 {
+                    out.push_byte(b'+');
                 }
-                push_int(
-                    &mut out,
-                    i64::try_from(abs_year(t.y)).unwrap_or(i64::MAX),
-                    4,
-                );
+                push_4d(out, i64::try_from(abs_year(y)).unwrap_or(i64::MAX));
             }
             b'X' => {
-                out.push(if t.y < 0 { b'-' } else { b'+' });
-                push_int(
-                    &mut out,
-                    i64::try_from(abs_year(t.y)).unwrap_or(i64::MAX),
-                    4,
-                );
+                out.push_byte(if y < 0 { b'-' } else { b'+' });
+                push_4d(out, i64::try_from(abs_year(y)).unwrap_or(i64::MAX));
             }
-            b'a' => out.extend_from_slice(if t.h >= 12 { b"pm" } else { b"am" }),
-            b'A' => out.extend_from_slice(if t.h >= 12 { b"PM" } else { b"AM" }),
-            b'B' => push_int(&mut out, swatch_beat(t.sse), 3),
+            b'a' => out.push_bytes(if h >= 12 { b"pm" } else { b"am" }),
+            b'A' => out.push_bytes(if h >= 12 { b"PM" } else { b"AM" }),
+            b'B' => push_int(out, swatch_beat(sse), 3),
             b'g' => push_int(
-                &mut out,
-                if t.h % 12 != 0 {
-                    i64::from(int(t.h % 12))
+                out,
+                if h % 12 != 0 {
+                    i64::from(int(h % 12))
                 } else {
                     12
                 },
                 0,
             ),
-            b'G' => push_int(&mut out, i64::from(int(t.h)), 0),
-            b'h' => push_int(
-                &mut out,
-                if t.h % 12 != 0 {
-                    i64::from(int(t.h % 12))
+            b'G' => push_int(out, i64::from(int(h)), 0),
+            b'h' => push_2d(
+                out,
+                if h % 12 != 0 {
+                    i64::from(int(h % 12))
                 } else {
                     12
                 },
-                2,
             ),
-            b'H' => push_int(&mut out, i64::from(int(t.h)), 2),
-            b'i' => push_int(&mut out, i64::from(int(t.i)), 2),
-            b's' => push_int(&mut out, i64::from(int(t.s)), 2),
-            b'u' => push_int(&mut out, i64::from(int(t.us)), 6),
-            b'v' => push_int(&mut out, i64::from(int(t.us / 1000)), 3),
-            b'I' => out.push(if zone!().is_some_and(|o| o.is_dst) {
+            b'H' => push_2d(out, i64::from(int(h))),
+            b'i' => push_2d(out, i64::from(int(min))),
+            b's' => push_2d(out, i64::from(int(s))),
+            b'u' => push_int(out, i64::from(int(us)), 6),
+            b'v' => push_int(out, i64::from(int(us / 1000)), 3),
+            b'I' => out.push_byte(if zone!().is_some_and(|o| o.is_dst) {
                 b'1'
             } else {
                 b'0'
@@ -292,100 +461,196 @@ pub fn format_date(format: &[u8], t: &Time, localtime: bool) -> Vec<u8> {
             b'p' | b'P' | b'O' => {
                 let z = zone!();
                 let off = z.map_or(0, |o| o.offset);
-                let is_z = c == b'p'
-                    && z.is_none_or(|o| o.abbr == "UTC" || o.abbr == "Z" || o.abbr == "GMT+0000");
-                if is_z {
-                    out.push(b'Z');
+                if c == b'p' && z.is_none_or(|o| o.abbr.is_utc()) {
+                    out.push_byte(b'Z');
                 } else {
-                    out.push(if localtime && off < 0 { b'-' } else { b'+' });
-                    push_int(&mut out, i64::from((off / 3600).abs()), 2);
+                    out.push_byte(if localtime && off < 0 { b'-' } else { b'+' });
+                    push_2d(out, i64::from((off / 3600).abs()));
                     if c != b'O' {
-                        out.push(b':');
+                        out.push_byte(b':');
                     }
-                    push_int(&mut out, i64::from(((off % 3600) / 60).abs()), 2);
+                    push_2d(out, i64::from(((off % 3600) / 60).abs()));
                 }
             }
             b'T' => match zone!() {
-                Some(o) => out.extend_from_slice(o.abbr.as_bytes()),
-                None => out.extend_from_slice(b"GMT"),
+                Some(o) => o.abbr.push_to(out),
+                None => out.push_bytes(b"GMT"),
             },
-            b'e' => {
-                if localtime {
-                    match t.zone_type {
-                        ZoneType::Id => {
-                            if let Some(tz) = &t.tz_info {
-                                out.extend_from_slice(tz.name.as_bytes());
-                            }
+            b'e' => match zone_src {
+                ZoneSource::Gmt => out.push_bytes(b"UTC"),
+                ZoneSource::ResolvedId { tz_name, .. } => out.push_bytes(tz_name.as_bytes()),
+                ZoneSource::Time(t) => match t.zone_type {
+                    ZoneType::Id => {
+                        if let Some(tz) = &t.tz_info {
+                            out.push_bytes(tz.name.as_bytes());
                         }
-                        ZoneType::Abbr => {
-                            if let Some(o) = zone!() {
-                                out.extend_from_slice(o.abbr.as_bytes());
-                            }
-                        }
-                        ZoneType::Offset => {
-                            let off = zone!().map_or(0, |o| o.offset);
-                            out.extend_from_slice(offset_string(i64::from(off)).as_bytes());
-                        }
-                        ZoneType::None => {}
                     }
-                } else {
-                    out.extend_from_slice(b"UTC");
-                }
-            }
-            b'Z' => push_int(&mut out, i64::from(zone!().map_or(0, |o| o.offset)), 0),
+                    ZoneType::Abbr => {
+                        if let Some(o) = zone!() {
+                            o.abbr.push_to(out);
+                        }
+                    }
+                    ZoneType::Offset => {
+                        let off = zone!().map_or(0, |o| o.offset);
+                        push_offset_string(out, i64::from(off));
+                    }
+                    ZoneType::None => {}
+                },
+            },
+            b'Z' => push_int(out, i64::from(zone!().map_or(0, |o| o.offset)), 0),
             b'c' => {
                 let off = zone!().map_or(0, |o| o.offset);
-                push_int(&mut out, t.y, 4);
-                out.push(b'-');
-                push_int(&mut out, i64::from(int(t.m)), 2);
-                out.push(b'-');
-                push_int(&mut out, i64::from(int(t.d)), 2);
-                out.push(b'T');
-                push_int(&mut out, i64::from(int(t.h)), 2);
-                out.push(b':');
-                push_int(&mut out, i64::from(int(t.i)), 2);
-                out.push(b':');
-                push_int(&mut out, i64::from(int(t.s)), 2);
-                out.push(if localtime && off < 0 { b'-' } else { b'+' });
-                push_int(&mut out, i64::from((off / 3600).abs()), 2);
-                out.push(b':');
-                push_int(&mut out, i64::from(((off % 3600) / 60).abs()), 2);
+                push_4d(out, y);
+                out.push_byte(b'-');
+                push_2d(out, i64::from(int(m)));
+                out.push_byte(b'-');
+                push_2d(out, i64::from(int(d)));
+                out.push_byte(b'T');
+                push_2d(out, i64::from(int(h)));
+                out.push_byte(b':');
+                push_2d(out, i64::from(int(min)));
+                out.push_byte(b':');
+                push_2d(out, i64::from(int(s)));
+                out.push_byte(if localtime && off < 0 { b'-' } else { b'+' });
+                push_2d(out, i64::from((off / 3600).abs()));
+                out.push_byte(b':');
+                push_2d(out, i64::from(((off % 3600) / 60).abs()));
             }
             b'r' => {
                 let off = zone!().map_or(0, |o| o.offset);
-                out.extend_from_slice(day_name(t, false).as_bytes());
-                out.extend_from_slice(b", ");
-                push_int(&mut out, i64::from(int(t.d)), 2);
-                out.push(b' ');
-                out.extend_from_slice(month_name(t.m, false).as_bytes());
-                out.push(b' ');
-                push_int(&mut out, t.y, 4);
-                out.push(b' ');
-                push_int(&mut out, i64::from(int(t.h)), 2);
-                out.push(b':');
-                push_int(&mut out, i64::from(int(t.i)), 2);
-                out.push(b':');
-                push_int(&mut out, i64::from(int(t.s)), 2);
-                out.push(b' ');
-                out.push(if localtime && off < 0 { b'-' } else { b'+' });
-                push_int(&mut out, i64::from((off / 3600).abs()), 2);
-                push_int(&mut out, i64::from(((off % 3600) / 60).abs()), 2);
+                out.push_bytes(day_name_ymd(y, m, d, false).as_bytes());
+                out.push_bytes(b", ");
+                push_2d(out, i64::from(int(d)));
+                out.push_byte(b' ');
+                out.push_bytes(month_name(m, false).as_bytes());
+                out.push_byte(b' ');
+                push_4d(out, y);
+                out.push_byte(b' ');
+                push_2d(out, i64::from(int(h)));
+                out.push_byte(b':');
+                push_2d(out, i64::from(int(min)));
+                out.push_byte(b':');
+                push_2d(out, i64::from(int(s)));
+                out.push_byte(b' ');
+                out.push_byte(if localtime && off < 0 { b'-' } else { b'+' });
+                push_2d(out, i64::from((off / 3600).abs()));
+                push_2d(out, i64::from(((off % 3600) / 60).abs()));
             }
-            b'U' => push_int(&mut out, t.sse, 0),
+            b'U' => push_int(out, sse, 0),
             b'\\' => {
-                out.push(format.get(i).copied().unwrap_or(0));
-                i += 1;
+                out.push_byte(format.get(idx).copied().unwrap_or(0));
+                idx += 1;
             }
-            other => out.push(other),
+            other => out.push_byte(other),
         }
     }
+}
+
+/// `date()` of `ts` in `tz`, or `gmdate()` without one: what
+/// [`format_fields_into`] writes for `Time::from_timestamp_in(ts, tz)` or
+/// `Time::from_gmt(ts)`, with one transition lookup and no [`Time`].
+fn format_timestamp_into<S: ByteSink>(out: &mut S, format: &[u8], ts: i64, tz: Option<&TzInfo>) {
+    let Some(tz) = tz else {
+        let (y, m, d, h, i, s) = unixtime2ymdhis(ts);
+        format_fields_into(out, format, y, m, d, h, i, s, 0, ts, ZoneSource::Gmt);
+        return;
+    };
+    // (A zone without a type for `ts` leaves the `Time` all zero.)
+    let (sse, (y, m, d, h, i, s), (offset, is_dst, abbr)) = match tz.local_info(ts) {
+        Some(info) => (
+            ts,
+            unixtime2ymdhis(ts.wrapping_add(i64::from(info.0))),
+            info,
+        ),
+        None => (0, (0, 0, 0, 0, 0, 0), tz.zone_at(0)),
+    };
+    let zone = ZoneSource::ResolvedId {
+        tz_name: &tz.name,
+        info: BorrowedOffset {
+            offset,
+            is_dst,
+            abbr: BorrowedAbbr::Name(abbr),
+        },
+    };
+    format_fields_into(out, format, y, m, d, h, i, s, 0, sse, zone);
+}
+
+/// [`format_fields_into`] of the fields of `t`.
+fn format_time_into<S: ByteSink>(out: &mut S, format: &[u8], t: &Time, localtime: bool) {
+    let zone = if localtime {
+        ZoneSource::Time(t)
+    } else {
+        ZoneSource::Gmt
+    };
+    format_fields_into(out, format, t.y, t.m, t.d, t.h, t.i, t.s, t.us, t.sse, zone);
+}
+
+/// `date_format()`: format `t` according to PHP's `date()` format string.
+///
+/// `localtime` is `false` for `gmdate()` (and for times without a zone).
+pub fn format_date(format: &[u8], t: &Time, localtime: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(format.len() * 2);
+    format_time_into(&mut out, format, t, localtime);
     out
+}
+
+/// [`format_date`] as a PHP string, without an intermediate buffer on the
+/// heap.
+pub fn format_date_to_zstr(format: &[u8], t: &Time, localtime: bool) -> ZStr {
+    let mut sink = StackZStrSink::new();
+    format_time_into(&mut sink, format, t, localtime);
+    sink.finish()
+}
+
+/// `date($format, $ts)` in `tz`, or `gmdate($format, $ts)` without one, as a
+/// PHP string: [`format_date`] of `Time::from_timestamp_in(ts, tz)` or
+/// `Time::from_gmt(ts)`, without building either.
+pub fn format_timestamp_into_zstr(format: &[u8], ts: i64, tz: Option<&TzInfo>) -> ZStr {
+    let mut sink = StackZStrSink::new();
+    format_timestamp_into(&mut sink, format, ts, tz);
+    sink.finish()
+}
+
+/// [`format_timestamp_into_zstr`] as a `Vec`.
+pub fn format_timestamp_into_vec(format: &[u8], ts: i64, tz: Option<&TzInfo>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(format.len() * 2);
+    format_timestamp_into(&mut out, format, ts, tz);
+    out
+}
+
+/// [`push_int`] of width 2, short for the two-digit values.
+#[inline]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn push_2d<S: ByteSink>(out: &mut S, v: i64) {
+    if (0..100).contains(&v) {
+        let n = v as u8;
+        out.push_bytes(&[b'0' + n / 10, b'0' + n % 10]);
+    } else {
+        push_int(out, v, 2);
+    }
+}
+
+/// [`push_int`] of width 4, short for the four-digit years.
+#[inline]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn push_4d<S: ByteSink>(out: &mut S, v: i64) {
+    if (0..10000).contains(&v) {
+        let n = v as u32;
+        out.push_bytes(&[
+            b'0' + (n / 1000) as u8,
+            b'0' + ((n / 100) % 10) as u8,
+            b'0' + ((n / 10) % 10) as u8,
+            b'0' + (n % 10) as u8,
+        ]);
+    } else {
+        push_int(out, v, 4);
+    }
 }
 
 /// Append `v` in decimal, zero padded to `width` characters (a minus sign
 /// counts, as in Rust's `{:0N}` and C's `%0Nd`).
 #[allow(clippy::cast_possible_truncation)]
-fn push_int(out: &mut Vec<u8>, v: i64, width: usize) {
+fn push_int<S: ByteSink>(out: &mut S, v: i64, width: usize) {
     let mut digits = [0u8; 20];
     let mut n = v.unsigned_abs();
     let mut pos = digits.len();
@@ -399,12 +664,27 @@ fn push_int(out: &mut Vec<u8>, v: i64, width: usize) {
     }
     let len = digits.len() - pos;
     if v < 0 {
-        out.push(b'-');
+        out.push_byte(b'-');
     }
     for _ in len + usize::from(v < 0)..width {
-        out.push(b'0');
+        out.push_byte(b'0');
     }
-    out.extend_from_slice(&digits[pos..]);
+    out.push_bytes(&digits[pos..]);
+}
+
+/// Writes `+HH:MM` (or `+HH:MM:SS` when there are seconds) directly into `out`.
+fn push_offset_string<S: ByteSink>(out: &mut S, offset: i64) {
+    let seconds = offset % 60;
+    out.push_byte(if offset < 0 { b'-' } else { b'+' });
+    let h = (offset / 3600).abs();
+    let m = ((offset % 3600) / 60).abs();
+    push_2d(out, h);
+    out.push_byte(b':');
+    push_2d(out, m);
+    if seconds != 0 {
+        out.push_byte(b':');
+        push_2d(out, seconds.abs());
+    }
 }
 
 /// [`format_date`] for `&str` formats, returning a `String` (lossy only if
@@ -415,14 +695,17 @@ pub fn format(format: &str, t: &Time, localtime: bool) -> String {
 
 /// `gmdate($format, $ts)`.
 pub fn date_gmt(format: &str, ts: i64) -> String {
-    let t = Time::from_gmt(ts);
-    self::format(format, &t, false)
+    String::from_utf8_lossy(&format_timestamp_into_vec(format.as_bytes(), ts, None)).into_owned()
 }
 
 /// `date($format, $ts)` in zone `tz`.
 pub fn date_local(format: &str, ts: i64, tz: &Arc<TzInfo>) -> String {
-    let t = Time::from_timestamp_in(ts, tz);
-    self::format(format, &t, true)
+    String::from_utf8_lossy(&format_timestamp_into_vec(
+        format.as_bytes(),
+        ts,
+        Some(tz.as_ref()),
+    ))
+    .into_owned()
 }
 
 /// `+HH:MM` (or `+HH:MM:SS` when there are seconds) for a UTC offset, as
@@ -859,5 +1142,51 @@ mod tests {
             ),
             b"1 01 2 02 3 03 4 04 5 05 6 06 7 000007 (unknown) - - % %z".to_vec()
         );
+    }
+
+    /// Results that end just before, at and after the end of the buffer, with
+    /// a piece written across it.
+    #[test]
+    fn zstr_of_any_length() {
+        let utc = tz::get("UTC").unwrap();
+        let t = Time::from_timestamp_in(0, &utc);
+        for tail in ["", "Y", "D, d M Y H:i:s", "e"] {
+            for n in (0..=70).chain([128, 256]) {
+                let f = format!("{}{tail}", "-".repeat(n)).into_bytes();
+                let expected = format_date(&f, &t, true);
+                assert_eq!(format_date_to_zstr(&f, &t, true).as_bytes(), expected);
+                assert_eq!(
+                    format_timestamp_into_zstr(&f, 0, Some(&utc)).as_bytes(),
+                    expected
+                );
+            }
+        }
+        assert_eq!(
+            format_date(format!("{}Y", "-".repeat(62)).as_bytes(), &t, true),
+            format!("{}1970", "-".repeat(62)).into_bytes()
+        );
+    }
+
+    /// Values of php8.5.
+    #[test]
+    fn zone_letters_of_offsets_and_abbreviations() {
+        let zone = |t: &Time| String::from_utf8(format_date(b"P p O T e Z I", t, true)).unwrap();
+        let mut t = Time::from_gmt(1_700_000_000);
+        for (offset, expected) in [
+            (0, "+00:00 Z +0000 GMT+0000 +00:00 0 0"),
+            (7200, "+02:00 +02:00 +0200 GMT+0200 +02:00 7200 0"),
+            (-19_800, "-05:30 -05:30 -0530 GMT-0530 -05:30 -19800 0"),
+        ] {
+            t.set_timezone_from_offset(offset);
+            assert_eq!(zone(&t), expected);
+        }
+        for (abbr, offset, dst, expected) in [
+            ("UTC", 0, 0, "+00:00 Z +0000 UTC UTC 0 0"),
+            ("Z", 0, 0, "+00:00 Z +0000 Z Z 0 0"),
+            ("EDT", -18_000, 1, "-04:00 -04:00 -0400 EDT EDT -14400 1"),
+        ] {
+            t.set_timezone_from_abbr(abbr, offset, dst);
+            assert_eq!(zone(&t), expected);
+        }
     }
 }

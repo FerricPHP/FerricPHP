@@ -131,6 +131,35 @@ pub fn default_tz_at<'a>(
     Some(tz)
 }
 
+/// `f` of [`default_tz_at`]'s zone, borrowed from the cache: `f` must not
+/// come back to this module's state.
+pub fn with_default_tz_at<'a, R>(
+    generation: u64,
+    ini: impl FnOnce() -> Option<&'a [u8]>,
+    f: impl FnOnce(&Arc<TzInfo>) -> R,
+) -> Option<R> {
+    let mut f = Some(f);
+    let hit = STATE.with(|s| {
+        let guard = s.borrow();
+        let c = guard
+            .cache
+            .as_ref()
+            .filter(|c| c.generation == Some(generation))?;
+        let cb = f.take()?;
+        Some(cb(&c.tz))
+    });
+    if hit.is_some() {
+        return hit;
+    }
+    let tz = default_tz(ini())?;
+    STATE.with(|s| {
+        if let Some(c) = &mut s.borrow_mut().cache {
+            c.generation = Some(generation);
+        }
+    });
+    Some(f?(&tz))
+}
+
 /// The current time as seconds and microseconds (`gettimeofday`).
 #[must_use]
 pub fn now() -> (i64, i64) {
@@ -233,6 +262,42 @@ mod tests {
         assert_eq!(zone().as_deref(), Some("Europe/Amsterdam"));
         restore_override(Some("America/New_York".to_string()));
         assert_eq!(zone().as_deref(), Some("America/New_York"));
+        reset();
+    }
+
+    #[test]
+    fn with_default_tz_at_borrows_cached_zone() {
+        reset();
+        let mut reads = 0usize;
+        let n1 = with_default_tz_at(
+            42,
+            || {
+                reads += 1;
+                Some(&b"Europe/Amsterdam"[..])
+            },
+            |tz| tz.name.clone(),
+        );
+        assert_eq!(n1.as_deref(), Some("Europe/Amsterdam"));
+        let n2 = with_default_tz_at(
+            42,
+            || {
+                reads += 1;
+                Some(&b"Asia/Tokyo"[..])
+            },
+            |tz| tz.name.clone(),
+        );
+        assert_eq!(n2.as_deref(), Some("Europe/Amsterdam"));
+        assert_eq!(reads, 1);
+        let n3 = with_default_tz_at(
+            43,
+            || {
+                reads += 1;
+                Some(&b"Asia/Tokyo"[..])
+            },
+            |tz| tz.name.clone(),
+        );
+        assert_eq!(n3.as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(reads, 2);
         reset();
     }
 }

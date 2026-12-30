@@ -107,8 +107,8 @@ const EXCEPTIONS: [(&str, &str); 9] = [
 /// [`php_vm::ext::set_localtime_offset_hook`] installs).
 fn localtime_offset(vm: &mut Vm, ts: i64) -> Option<(i64, bool)> {
     let tz = common::default_tz(vm).ok()?;
-    let info = tz.time_zone_info(ts);
-    Some((i64::from(info.offset), info.is_dst))
+    let (offset, is_dst, _) = tz.zone_at(ts);
+    Some((i64::from(offset), is_dst))
 }
 
 /// The current `date.timezone` if it is a valid identifier
@@ -176,7 +176,8 @@ impl Extension for Date {
     }
 
     fn register(&self, m: &mut ModuleBuilder<'_>) {
-        m.quick_methods(datetime::quick_method);
+        m.quick_methods(direct::quick_method);
+        m.quick_calls(direct::quick_call);
         // `time()` is a VM builtin too; Reflection names ext/date.
         m.own_functions(&["time"]);
         for (name, default) in [

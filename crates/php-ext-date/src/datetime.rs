@@ -20,9 +20,10 @@ use php_vm::Vm;
 use crate::common::{default_tz, get_str, lossy, now, to_php, update_errors};
 use crate::functions::date_get_last_errors;
 use crate::objects::{
-    class, clone_raw, has_interval, has_time, instantiate, new_date, new_interval, new_tz,
-    require_interval, require_time, restore_property, set_time, std_props, time_of, tz_of,
-    uninit_error, with_time, with_time_interval, with_two_times, DateObj, TzObj,
+    class, clone_raw, has_interval, has_time, instantiate, is_builtin_date_class, new_date,
+    new_date_direct, new_interval, new_tz, require_interval, require_time, restore_property,
+    set_time, std_props, time_of, tz_of, uninit_error, with_time, with_time_interval,
+    with_two_times, DateObj, TzObj,
 };
 
 /// The `DATE_*` / `DateTimeInterface::*` format constants.
@@ -80,22 +81,25 @@ fn zone_arg(a: &Args, n: usize) -> Result<Option<TimezoneSpec>, ()> {
     }
 }
 
-/// `php_date_initialize()`: parses `time_str` (optionally with `format`)
-/// into `o`. With `ctor` a parse error throws `DateMalformedStringException`.
-fn initialize(
+/// `php_date_initialize()`: parses `time_str` (optionally with `format`) for
+/// `o`, or for an object still to be made. `None` after a parse error, which
+/// also takes the time `o` had; with `ctor` it throws
+/// `DateMalformedStringException`.
+fn parse(
     vm: &mut Vm,
-    o: &Obj,
+    o: Option<&Obj>,
     time_str: &[u8],
     format: Option<&[u8]>,
     zone: &Result<Option<TimezoneSpec>, ()>,
     ctor: bool,
-) -> VmResult<bool> {
+) -> VmResult<Option<Time>> {
     let dtz = default_tz(vm)?;
-    let (sec, usec) = now();
     let zone_ok = zone.as_ref().ok().and_then(Option::as_ref);
-    let (t, errors) = api::date_initialize(time_str, format, zone_ok, &dtz, sec, usec);
+    let (t, errors) = api::date_initialize_lazy(time_str, format, zone_ok, &dtz, now);
     if !errors.errors.is_empty() {
-        set_time(o, None);
+        if let Some(o) = o {
+            set_time(o, None);
+        }
         if ctor {
             let s: &[u8] = if format.is_none() && time_str.is_empty() {
                 b"now"
@@ -107,25 +111,56 @@ fn initialize(
             return Err(vm.throw("DateMalformedStringException", &lossy(&msg)));
         }
         update_errors(errors);
-        return Ok(false);
+        return Ok(None);
     }
     update_errors(errors);
     if zone.is_err() {
         return Err(vm.throw("Error", api::messages::ZONE_NOT_INITIALIZED));
     }
-    set_time(o, t);
-    Ok(true)
+    Ok(t)
+}
+
+/// [`parse`]s into `o`; `false` after a parse error.
+fn initialize(
+    vm: &mut Vm,
+    o: &Obj,
+    time_str: &[u8],
+    format: Option<&[u8]>,
+    zone: &Result<Option<TimezoneSpec>, ()>,
+    ctor: bool,
+) -> VmResult<bool> {
+    let t = parse(vm, Some(o), time_str, format, zone, ctor)?;
+    let parsed = t.is_some();
+    if parsed {
+        set_time(o, t);
+    }
+    Ok(parsed)
+}
+
+/// A `cls` object of what `time_str` says, or `false`: the factories' result.
+fn create(
+    vm: &mut Vm,
+    cls: &Rc<Class>,
+    time_str: &[u8],
+    format: Option<&[u8]>,
+    zone: &Result<Option<TimezoneSpec>, ()>,
+) -> VmResult<Value> {
+    // The object comes first, as in C, where that can be seen: an abstract
+    // user class throws, and the number of an exception thrown for the zone
+    // follows the object's.
+    let o = if is_builtin_date_class(cls) && zone.is_ok() {
+        parse(vm, None, time_str, format, zone, false)?.map(|t| new_date_direct(cls, t))
+    } else {
+        let o = instantiate(vm, cls)?;
+        initialize(vm, &o, time_str, format, zone, false)?.then_some(o)
+    };
+    Ok(o.map_or(Value::Bool(false), Value::Object))
 }
 
 fn date_create_impl(vm: &mut Vm, a: &Args, cls: &Rc<Class>) -> VmResult<Value> {
     let s = a.has(0).then(|| a.str(0));
-    let o = instantiate(vm, cls)?;
     let bytes = s.as_ref().map_or(&b""[..], ZStr::as_bytes);
-    if initialize(vm, &o, bytes, None, &zone_arg(a, 1), false)? {
-        Ok(Value::Object(o))
-    } else {
-        Ok(Value::Bool(false))
-    }
+    create(vm, cls, bytes, None, &zone_arg(a, 1))
 }
 
 fn date_create(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -195,23 +230,18 @@ pub(crate) fn null_byte_check(vm: &mut Vm, a: &Args, n: usize, s: &ZStr) -> VmRe
     Ok(())
 }
 
+/// `DateTime::createFromFormat()` and its functions.
 fn from_format_impl(vm: &mut Vm, a: &Args, cls: &Rc<Class>) -> VmResult<Value> {
     let format = a.str(0);
     let s = a.str(1);
     null_byte_check(vm, a, 2, &s)?;
-    let o = instantiate(vm, cls)?;
-    if initialize(
+    create(
         vm,
-        &o,
+        cls,
         s.as_bytes(),
         Some(format.as_bytes()),
         &zone_arg(a, 2),
-        false,
-    )? {
-        Ok(Value::Object(o))
-    } else {
-        Ok(Value::Bool(false))
-    }
+    )
 }
 
 fn date_create_from_format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -473,8 +503,8 @@ fn subject(a: &Args) -> (Obj, usize) {
 fn format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (o, n) = subject(a);
     let f = a.str(n);
-    let s = with_time(vm, &o, |t| api::format(t, f.as_bytes()))?;
-    Ok(Value::Str(ZStr::from(s)))
+    let s = with_time(vm, &o, |t| api::format_zstr(t, f.as_bytes()))?;
+    Ok(Value::Str(s))
 }
 
 fn get_timezone(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -501,26 +531,6 @@ fn with_subject_time<R>(vm: &mut Vm, a: &Args, f: impl FnOnce(&mut Time) -> R) -
 fn get_offset(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let off = with_subject_time(vm, a, |t| api::offset(t))?;
     Ok(Value::Int(off))
-}
-
-/// The date extension's [`php_vm::ext::QuickMethodResolverFn`]:
-/// `getTimestamp()` of `DateTime` and `DateTimeImmutable` answered from a
-/// time whose timestamp is up to date (as `timelib_update_ts` would leave
-/// it); an uninitialised object (its error) or a stale timestamp go to
-/// [`get_timestamp`].
-pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<php_vm::ext::QuickMethodFn> {
-    match (class, method) {
-        (b"DateTime" | b"DateTimeImmutable", b"getTimestamp") => Some(|o| {
-            object::internal::<crate::objects::DateObj, _>(o, |s| {
-                s.time
-                    .as_ref()
-                    .filter(|t| t.sse_uptodate)
-                    .map(|t| Value::Int(t.sse))
-            })
-            .flatten()
-        }),
-        _ => None,
-    }
 }
 
 fn get_timestamp(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

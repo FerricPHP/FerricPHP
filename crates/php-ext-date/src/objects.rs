@@ -476,9 +476,15 @@ const TZ_CLASS: usize = 2;
 /// Index of `DateInterval` in [`CACHED_CLASSES`].
 const INTERVAL_CLASS: usize = 3;
 
-/// The cached class at `i` in [`CACHED_CLASSES`].
+/// The cached class at `i` in [`CACHED_CLASSES`]; `None` before
+/// [`cache_classes`].
+fn cached_class(i: usize) -> Option<Rc<Class>> {
+    CLASS_CACHE.with(|c| c.borrow()[i].clone())
+}
+
+/// The class at `i` in [`CACHED_CLASSES`].
 fn class_at(vm: &Vm, i: usize) -> Rc<Class> {
-    if let Some(c) = CLASS_CACHE.with(|c| c.borrow()[i].clone()) {
+    if let Some(c) = cached_class(i) {
         return c;
     }
     let name = CACHED_CLASSES[i];
@@ -499,17 +505,32 @@ pub(crate) fn instantiate(vm: &mut Vm, cls: &Rc<Class>) -> VmResult<Obj> {
     vm.new_object(cls)
 }
 
+/// Whether `cls` is `DateTime` or `DateTimeImmutable` itself, given a class
+/// of date objects: no user class, and not the interface.
+pub(crate) fn is_builtin_date_class(cls: &Class) -> bool {
+    is_internal(cls) && cls.flags & cflags::INTERFACE == 0 && cls.props.is_empty()
+}
+
+/// Creates an object of the built-in class `cls` ([`is_builtin_date_class`])
+/// holding `t`, in a single allocation.
+pub(crate) fn new_date_direct(cls: &Rc<Class>, t: Time) -> Obj {
+    object::new_native_object(Rc::clone(cls), DateObj { time: Some(t) }, false)
+}
+
 /// Creates a date object of class `cls` holding `t`.
 pub(crate) fn new_date(vm: &mut Vm, cls: &Rc<Class>, t: Time) -> VmResult<Obj> {
+    if is_builtin_date_class(cls) {
+        return Ok(new_date_direct(cls, t));
+    }
     let o = instantiate(vm, cls)?;
     set_time(&o, Some(t));
     Ok(o)
 }
 
-/// Creates a `DateTimeZone` holding `tz` in a single allocation
-/// (`NativeBlock<TzObj>`, matching php-src's `zend_object_alloc(sizeof(php_timezone_obj), ce)`).
-pub(crate) fn new_tz_direct(vm: &Vm, tz: TimezoneSpec) -> Obj {
-    let cls = class_at(vm, TZ_CLASS);
+/// An object of `cls`, which is `DateTimeZone`, holding `tz`, in a single
+/// allocation (`NativeBlock<TzObj>`, matching php-src's
+/// `zend_object_alloc(sizeof(php_timezone_obj), ce)`).
+fn tz_object(cls: Rc<Class>, tz: TimezoneSpec) -> Obj {
     object::new_native_object(
         cls,
         TzObj {
@@ -520,34 +541,44 @@ pub(crate) fn new_tz_direct(vm: &Vm, tz: TimezoneSpec) -> Obj {
     )
 }
 
-/// Creates a `DateTimeZone` holding `tz`.
-pub(crate) fn new_tz(vm: &mut Vm, tz: TimezoneSpec) -> VmResult<Obj> {
-    Ok(new_tz_direct(vm, tz))
+/// An object of `cls`, which is `DateInterval`, holding `iv`: what its create
+/// hook attaches, made in one step (the class declares no properties).
+fn interval_object(cls: Rc<Class>, iv: Interval) -> Obj {
+    object::new_native_object(cls, IntervalObj { iv: Some(iv) }, false)
 }
 
-/// [`new_interval`] without the VM's creation path: what its create hook
-/// attaches (`IntervalObj`), holding `iv`, made in one step (the class
-/// declares no properties).
-pub(crate) fn new_interval_direct(vm: &Vm, iv: Interval) -> Obj {
-    object::new_native_object(
-        class_at(vm, INTERVAL_CLASS),
-        IntervalObj { iv: Some(iv) },
-        false,
-    )
+/// [`new_tz`] without the VM; `None` before [`cache_classes`].
+pub(crate) fn new_tz_direct(tz: TimezoneSpec) -> Option<Obj> {
+    Some(tz_object(cached_class(TZ_CLASS)?, tz))
+}
+
+/// Creates a `DateTimeZone` holding `tz`.
+pub(crate) fn new_tz(vm: &mut Vm, tz: TimezoneSpec) -> VmResult<Obj> {
+    Ok(tz_object(class_at(vm, TZ_CLASS), tz))
+}
+
+/// [`new_interval`] without the VM; `None` before [`cache_classes`].
+pub(crate) fn new_interval_direct(iv: Interval) -> Option<Obj> {
+    Some(interval_object(cached_class(INTERVAL_CLASS)?, iv))
 }
 
 /// Creates a `DateInterval` holding `iv`.
 pub(crate) fn new_interval(vm: &mut Vm, iv: Interval) -> VmResult<Obj> {
-    let cls = class_at(vm, INTERVAL_CLASS);
-    let o = instantiate(vm, &cls)?;
-    set_interval(&o, Some(iv));
-    Ok(o)
+    Ok(interval_object(class_at(vm, INTERVAL_CLASS), iv))
 }
 
 /// `date_object_clone_*`: a copy of `o` (properties and native state)
 /// without calling `__clone`.
 pub(crate) fn clone_raw(o: &Obj) -> Obj {
     let d = object::data(o);
+    if is_builtin_date_class(&d.class) {
+        if let Some(t) = time_of(o) {
+            let n = new_date_direct(&d.class, t);
+            *object::data(&n).dynamic.borrow_mut() =
+                object::dup_dynamic(d.dynamic.borrow().as_ref());
+            return n;
+        }
+    }
     let slots = d.slots.borrow().clone();
     let n = object::new_object(d.class.clone(), slots);
     let nd = object::data(&n);

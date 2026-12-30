@@ -27,17 +27,13 @@ fn ts_arg(a: &Args, n: usize) -> i64 {
 fn date(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let tz = default_tz(vm)?;
     let ts = ts_arg(a, 1);
-    Ok(Value::Str(ZStr::from(api::date(
-        a.str(0).as_bytes(),
-        ts,
-        &tz,
-    ))))
+    Ok(Value::Str(api::date_zstr(a.str(0).as_bytes(), ts, &tz)))
 }
 
 #[allow(clippy::unnecessary_wraps)]
 fn gmdate(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let ts = ts_arg(a, 1);
-    Ok(Value::Str(ZStr::from(api::gmdate(a.str(0).as_bytes(), ts))))
+    Ok(Value::Str(api::gmdate_zstr(a.str(0).as_bytes(), ts)))
 }
 
 fn idate(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -63,8 +59,14 @@ fn strtotime(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Bool(false));
     }
     let tz = default_tz(vm)?;
-    let base = ts_arg(a, 1);
-    Ok(api::strtotime(s.as_bytes(), base, &tz).map_or(Value::Bool(false), Value::Int))
+    let base = match a.opt(1).map(Value::into_owned) {
+        Some(Owned::Int(i)) => Some(i),
+        _ => None,
+    };
+    Ok(
+        api::strtotime_lazy(s.as_bytes(), || base.unwrap_or_else(php_time), &tz)
+            .map_or(Value::Bool(false), Value::Int),
+    )
 }
 
 fn mktime_impl(vm: &mut Vm, a: &Args, gmt: bool) -> VmResult<Value> {

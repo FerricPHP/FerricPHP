@@ -3,7 +3,7 @@
 
 Usage (from the repository root):
 
-    python3 -I crates/php-date/tools/gen_oracle.py [path/to/php-src/ext/date/tests]
+    python3 -I crates/php-date/tools/gen_oracle.py [path/to/php-src/ext/date/tests [table...]]
 
 Inputs are strings mined from php-src's ext/date/tests plus deterministic
 random combinations of grammar fragments. Each command is evaluated by
@@ -70,6 +70,51 @@ TOKS = ["2008", "08", "12", "1", "31", "32", "2008-07-01", "07/01/2008", "1/2", 
 
 ZONES = ["UTC", "Europe/Amsterdam", "America/New_York", "Australia/Sydney", "Asia/Kolkata", "America/Sao_Paulo", "Pacific/Chatham",
          "Europe/London", "America/St_Johns", "Asia/Tehran", "Pacific/Apia", "America/Los_Angeles", "Europe/Moscow", "Asia/Kathmandu"]
+
+
+LETTERS = "d|D|j|l|S|w|N|z|W|o|F|m|M|n|t|L|y|Y|x|X|a|A|B|g|G|h|H|i|s|u|v|I|O|P|p|T|e|Z|c|r|U"
+
+
+def fixed():
+    """The formats and strings php-date reads and writes without the general
+    parser or a Vec, and their neighbours that need it: every date() letter
+    around DST changes and in odd years, and complete dates and times, valid,
+    overflowing and malformed."""
+    zones = ZONES[:6] + ["Europe/Paris", "Asia/Tokyo", "Pacific/Auckland", "America/Los_Angeles", "Europe/London", "Asia/Kathmandu"]
+    out = []
+    changes = [1772953200, 1793512800, 1774746000, 1792890000, 1775318400, 1791043200]
+    stamps = [0, -1, -62200000000, -62167219200, 300000000000, -400000000000, 1709208000, 1767225599]
+    for tz in zones:
+        for ts in stamps + [c + d for c in changes for d in (-1, 0)]:
+            out.append("date\t%s\t%d\t%s" % (tz, ts, LETTERS))
+    dates = ["2026-02-28", "2024-02-29", "2026-02-29", "2026-02-30", "1900-02-29", "0000-01-01", "9999-12-31", "2026-00-10", "2026-13-01",
+             "2026-01-00", "2026-3-5"]
+    clocks = ["2026-03-08 01:59:59", "2026-03-08 02:30:00", "2026-03-08 03:00:00", "2026-11-01 00:59:59", "2026-11-01 01:30:00",
+              "2026-11-01 02:00:00", "2026-03-29 02:30:00", "2026-10-25 02:30:00", "2026-10-25 03:00:00", "2026-04-05 02:30:00",
+              "2026-10-04 02:30:00", "2026-03-15 23:59:60", "2026-03-15 24:00:00", "2026-03-15 12:60:00", "2026-02-30 10:00:00"]
+    isos = ["2026-03-15T14:30:45" + frac + zone for frac in ("", ".5", ".999999", ".1234567", ".")
+            for zone in ("", "Z", "z", "+02:00", "-05:30", "-00:00", "+23:59", "+24:00", "+0200", "+02:60")]
+    isos += [i.replace("T", " ") for i in isos] + ["2026-03-15t14:30:45z", " 2026-03-15 \t", "2026-03-15\0", "2026-03-15\0bad",
+                                                    "2026-03-15  14:30:45", "2026-03-15 14:30", "2026-03-15 +1 month"]
+    for s in dates + clocks + isos:
+        out.append("parse\t" + esc(s))
+        for tz in ZONES[:5]:
+            out.append("strtotime\t%s\t1210000000\t%s" % (tz, esc(s)))
+        out.append("create\tEurope/Amsterdam\t%s\tY-m-d H:i:s.u e T P I U" % esc(s))
+    epochs = ["0", "-0", "0012", "-1", "1700000000", "999999999999999999", "1234567890123456789", "+1700000000", "", "-", "1700000000x"]
+    cff = [("Y-m-d", dates + ["2026-03-15 x"]), ("Y-m-d H:i:s", clocks + ["2026-03-15 14:30", "2026-03-15T14:30:45"]),
+           ("Y-m-d\\TH:i:sP", isos[:10] + ["2026-03-15 14:30:45Z", "2026-02-30T14:30:45Z", "2026-03-15T23:59:60Z"]), ("U", epochs)]
+    cff = [(bang + f, s) for f, strings in cff for bang in ("", "!") for s in strings]
+    cff += [("U H:i", "1700000000 10:30"), ("U Y", "1700000000 2020"), ("H:i U", "10:30 1700000000"), ("U.u", "1700000000.25"),
+            ("U e", "1700000000 Asia/Tokyo"), ("|Y-m-d", "2026-03-15"), ("Y-m-d H:i:s e", "2026-07-01 12:00:00 Asia/Tokyo"),
+            ("Y-m-d H:i:s T", "2026-07-01 12:00:00 EDT"), ("!U Y-m-d", "1700000000 2026-03-15")]
+    for f, s in cff:
+        out.append("pff\t%s\t%s" % (esc(f), esc(s)))
+        # (Without a time, the time is the present one.)
+        if f != "Y-m-d":
+            for tz in ("Europe/Amsterdam", "America/New_York"):
+                out.append("cff\t%s\t%s\t%s\tY-m-d H:i:s.u e T P I U" % (tz, esc(f), esc(s)))
+    return out
 
 
 def commands(tests_dir):
@@ -170,6 +215,7 @@ def commands(tests_dir):
         args.append(rnd.choice(["", "0", "69", "70", "99", "100", "101", "1999", "2038", "1901", "-5", str(rnd.randint(1900, 2100))]))
         fn.append("%s\t%s\t%s" % (rnd.choice(["mktime", "gmmktime"]), rnd.choice(ZONES), "\t".join(args)))
     out["functions"] = fn
+    out["fixed"] = fixed()
     return out
 
 
@@ -185,6 +231,8 @@ def main():
     tests_dir = sys.argv[1] if len(sys.argv) > 1 else "modules/php-src/ext/date/tests"
     os.makedirs(DATA, exist_ok=True)
     for name, cmds in commands(tests_dir).items():
+        if len(sys.argv) > 2 and name not in sys.argv[2:]:
+            continue
         cmds = [c for c in cmds if not any(p.search(c) for p in SKIP)]
         inp = "\n".join(cmds) + "\n"
         res = subprocess.run(["/usr/bin/php8.5", "-n", "-d", "memory_limit=1G", "-d", "date.timezone=UTC", os.path.join(HERE, "probe.php")], input=inp.encode("latin-1"),

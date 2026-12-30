@@ -12,7 +12,7 @@
 
 use crate::ext::{date_fn, date_in_place};
 use crate::vm::Vm;
-use php_runtime::Value;
+use php_runtime::{Kind, Value};
 
 /// `date_format(DateTimeInterface $object, string $format)`.
 pub(super) fn date_format(vm: &Vm, args: &[&Value]) -> Option<Value> {
@@ -90,4 +90,30 @@ pub(super) fn timezone_name_get(vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `date_get_last_errors()`.
 pub(crate) fn date_get_last_errors(vm: &Vm, args: &[&Value]) -> Option<Value> {
     date_in_place(vm, date_fn::GET_LAST_ERRORS, args)
+}
+
+/// `strtotime(string $datetime, ?int $baseTimestamp = null)`
+/// (ref: `ext/date/php_date.c` `PHP_FUNCTION(strtotime)`): a string it cannot
+/// read is `false`, without a message.
+pub(super) fn strtotime(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let (s, base) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] | [Kind::Str(s), Kind::Null] => (s, None),
+        [Kind::Str(s), Kind::Int(ts)] => (s, Some(*ts)),
+        _ => return None,
+    };
+    if s.is_empty() {
+        return Some(Value::Bool(false));
+    }
+    php_date::state::with_default_tz_at(
+        vm.ini.generation(),
+        || vm.ini.get("date.timezone"),
+        |tz| {
+            php_date::api::strtotime_lazy(
+                s.as_bytes(),
+                || base.unwrap_or_else(php_date::state::php_time),
+                tz,
+            )
+            .map_or(Value::Bool(false), Value::Int)
+        },
+    )
 }

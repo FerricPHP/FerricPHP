@@ -11,17 +11,21 @@
 
 use std::sync::Arc;
 
+use php_runtime::ZStr;
+
 use crate::astro::rise_set_altitude;
 use crate::dow::{
     day_of_week, day_of_year, daynr_from_weeknr, days_in_month, is_leap, iso_day_of_week,
     isoweek_from_date,
 };
 use crate::format::{
-    format_date, offset_string, swatch_beat, time_offset, DAY_FULL_NAMES, MON_FULL_NAMES,
+    format_date, format_date_to_zstr, format_timestamp_into_vec, format_timestamp_into_zstr,
+    offset_string, swatch_beat, time_offset, DAY_FULL_NAMES, MON_FULL_NAMES,
 };
 use crate::interval;
 use crate::parse::{
-    parse_from_format, parse_iso_interval, strtotime as parse_strtotime, Errors, TimezoneSpec,
+    parse_from_format, parse_iso, parse_iso_interval, strtotime as parse_strtotime, Errors,
+    TimezoneSpec,
 };
 use crate::time::{RelTime, Time, ZoneType, FIRST_DAY_OF_MONTH, SPECIAL_WEEKDAY};
 use crate::tz::{self, TzInfo};
@@ -169,13 +173,22 @@ pub mod messages {
 
 /// `date($format, $ts)` with the default timezone `tz`.
 pub fn date(format: &[u8], ts: i64, tz: &Arc<TzInfo>) -> Vec<u8> {
-    let t = Time::from_timestamp_in(ts, tz);
-    format_date(format, &t, true)
+    format_timestamp_into_vec(format, ts, Some(tz.as_ref()))
 }
 
 /// `gmdate($format, $ts)`.
 pub fn gmdate(format: &[u8], ts: i64) -> Vec<u8> {
-    format_date(format, &Time::from_gmt(ts), false)
+    format_timestamp_into_vec(format, ts, None)
+}
+
+/// [`date`] into a [`ZStr`].
+pub fn date_zstr(format: &[u8], ts: i64, tz: &TzInfo) -> ZStr {
+    format_timestamp_into_zstr(format, ts, Some(tz))
+}
+
+/// [`gmdate`] into a [`ZStr`].
+pub fn gmdate_zstr(format: &[u8], ts: i64) -> ZStr {
+    format_timestamp_into_zstr(format, ts, None)
 }
 
 /// Errors from `idate()` (emitted as `E_WARNING`, returning `false`).
@@ -203,36 +216,43 @@ pub fn idate(format: &[u8], ts: i64, tz: &Arc<TzInfo>) -> Result<i64, IdateError
     if format.len() != 1 {
         return Err(IdateError::FormatNotOneChar);
     }
-    let t = Time::from_timestamp_in(ts, tz);
-    let offset = tz.time_zone_info(t.sse);
-    let (isoweek, isoyear) = isoweek_from_date(t.y, t.m, t.d);
+    let (y, m, d, h, i, s, sse, offset, is_dst) = match tz.local_info(ts) {
+        Some((off, dst, _)) => {
+            let (y, m, d, h, i, s) = crate::time::unixtime2ymdhis(ts.wrapping_add(i64::from(off)));
+            (y, m, d, h, i, s, ts, off, dst)
+        }
+        None => {
+            let (off, dst, _) = tz.zone_at(0);
+            (0, 0, 0, 0, 0, 0, 0, off, dst)
+        }
+    };
     let int = |v: i64| i64::from(v as i32);
     let r = match format[0] {
-        b'd' | b'j' => int(t.d),
-        b'N' => iso_day_of_week(t.y, t.m, t.d),
-        b'w' => day_of_week(t.y, t.m, t.d),
-        b'z' => int(day_of_year(t.y, t.m, t.d)),
-        b'W' => int(isoweek),
-        b'm' | b'n' => int(t.m),
-        b't' => days_in_month(t.y, t.m),
-        b'L' => i64::from(is_leap(int(t.y))),
-        b'y' => int(t.y % 100),
-        b'Y' => int(t.y),
-        b'o' => int(isoyear),
-        b'B' => swatch_beat(t.sse),
+        b'd' | b'j' => int(d),
+        b'N' => iso_day_of_week(y, m, d),
+        b'w' => day_of_week(y, m, d),
+        b'z' => int(day_of_year(y, m, d)),
+        b'W' => int(isoweek_from_date(y, m, d).0),
+        b'm' | b'n' => int(m),
+        b't' => days_in_month(y, m),
+        b'L' => i64::from(is_leap(int(y))),
+        b'y' => int(y % 100),
+        b'Y' => int(y),
+        b'o' => int(isoweek_from_date(y, m, d).1),
+        b'B' => swatch_beat(sse),
         b'g' | b'h' => {
-            if t.h % 12 != 0 {
-                int(t.h % 12)
+            if h % 12 != 0 {
+                int(h % 12)
             } else {
                 12
             }
         }
-        b'H' | b'G' => int(t.h),
-        b'i' => int(t.i),
-        b's' => int(t.s),
-        b'I' => i64::from(offset.is_dst),
-        b'Z' => i64::from(offset.offset),
-        b'U' => int(t.sse),
+        b'H' | b'G' => int(h),
+        b'i' => int(i),
+        b's' => int(s),
+        b'I' => i64::from(is_dst),
+        b'Z' => i64::from(offset),
+        b'U' => int(sse),
         _ => return Err(IdateError::UnrecognizedToken),
     };
     Ok(r)
@@ -244,10 +264,19 @@ pub fn idate(format: &[u8], ts: i64, tz: &Arc<TzInfo>) -> Result<i64, IdateError
 
 /// `strtotime($datetime, $baseTimestamp)`; `None` means `false`.
 pub fn strtotime(s: &[u8], now_ts: i64, tz: &Arc<TzInfo>) -> Option<i64> {
+    strtotime_lazy(s, || now_ts, tz)
+}
+
+/// [`strtotime`] with the base timestamp read only when the string needs one:
+/// a complete ISO 8601 or SQL date does not.
+pub fn strtotime_lazy(s: &[u8], now: impl FnOnce() -> i64, tz: &Arc<TzInfo>) -> Option<i64> {
     if s.is_empty() {
         return None;
     }
-    let now = Time::from_timestamp_in(now_ts, tz);
+    if let Some(iso) = parse_iso(s) {
+        return Some(iso.timestamp(tz));
+    }
+    let now = Time::from_timestamp_in(now(), tz);
     let (mut t, errors) = parse_strtotime(s);
     if !errors.errors.is_empty() {
         return None;
@@ -788,6 +817,18 @@ pub fn date_initialize(
     now_sec: i64,
     now_usec: i64,
 ) -> (Option<Time>, Errors) {
+    date_initialize_lazy(time_str, format, zone, default_tz, || (now_sec, now_usec))
+}
+
+/// [`date_initialize`] with the present time read only when the string leaves
+/// a part of the date or the time open.
+pub fn date_initialize_lazy(
+    time_str: &[u8],
+    format: Option<&[u8]>,
+    zone: Option<&TimezoneSpec>,
+    default_tz: &Arc<TzInfo>,
+    clock: impl FnOnce() -> (i64, i64),
+) -> (Option<Time>, Errors) {
     let now_only = format.is_none() && (time_str.is_empty() || time_str == b"now");
     let (mut t, errors) = if now_only {
         // "now" parses to a structure with nothing set and no errors.
@@ -801,13 +842,23 @@ pub fn date_initialize(
         return (None, errors);
     }
 
+    // What `fill_holes` then takes from `now` is the zone alone, and only when
+    // the string has none, which the conversion to a timestamp fills in.
+    let complete = !now_only
+        && [t.y, t.m, t.d].iter().all(|&v| v != UNSET)
+        && ([t.h, t.i, t.s].iter().all(|&v| v != UNSET)
+            || (format.is_none() && t.have_date != 0 && t.have_time == 0))
+        && match t.zone_type {
+            ZoneType::None => t.have_zone == 0,
+            ZoneType::Id => t.tz_info.is_some(),
+            ZoneType::Offset | ZoneType::Abbr => t.z != UNSET && t.dst != UNSET,
+        };
+
     let mut now = Time::default();
-    let mut tzi = None;
     match zone {
         Some(TimezoneSpec::Id(tz)) => {
             now.zone_type = ZoneType::Id;
             now.tz_info = Some(Arc::clone(tz));
-            tzi = Some(Arc::clone(tz));
         }
         Some(TimezoneSpec::Offset(o)) => {
             now.zone_type = ZoneType::Offset;
@@ -824,22 +875,22 @@ pub fn date_initialize(
             now.tz_abbr = Some(abbr.clone());
         }
         None => {
-            let tz = t.tz_info.clone().unwrap_or_else(|| Arc::clone(default_tz));
             now.zone_type = ZoneType::Id;
-            now.tz_info = Some(Arc::clone(&tz));
-            tzi = Some(tz);
+            now.tz_info = Some(Arc::clone(t.tz_info.as_ref().unwrap_or(default_tz)));
         }
     }
-    now.unixtime2local(now_sec);
-    now.us = now_usec;
-
+    if !complete {
+        let (sec, usec) = clock();
+        now.unixtime2local(sec);
+        now.us = usec;
+    }
     if now_only {
         return (Some(now), errors);
     }
 
     t.fill_holes(&now, format.is_some());
-    t.update_ts(tzi.as_ref());
-    t.update_from_sse();
+    t.update_ts(now.tz_info.as_ref());
+    t.update_from_sse_after_ts();
     t.have_relative = false;
     (Some(t), errors)
 }
@@ -1386,6 +1437,11 @@ pub fn format(t: &Time, f: &[u8]) -> Vec<u8> {
     format_date(f, t, t.is_localtime)
 }
 
+/// [`format`] into a [`ZStr`].
+pub fn format_zstr(t: &Time, f: &[u8]) -> ZStr {
+    format_date_to_zstr(f, t, t.is_localtime)
+}
+
 /// The `date`, `timezone_type`, `timezone` properties of a date object.
 pub fn date_props(t: &Time) -> Value {
     let mut v = Value::assoc();
@@ -1856,5 +1912,106 @@ mod tests {
         assert_eq!(php_g(1e20), "1e+20");
         assert_eq!(php_g(f64::INFINITY), "inf");
         assert_eq!(php_g(123_456_789.0), "1.23457e+08");
+    }
+
+    /// Whether `date_initialize_lazy` asks for the present time.
+    fn reads_clock(format: Option<&str>, s: &str) -> bool {
+        let utc = tz::get("UTC").unwrap();
+        let mut read = false;
+        let (t, _) =
+            date_initialize_lazy(s.as_bytes(), format.map(str::as_bytes), None, &utc, || {
+                read = true;
+                (0, 0)
+            });
+        assert!(t.is_some(), "{format:?} {s:?}");
+        read
+    }
+
+    #[test]
+    fn clock_read_only_when_needed() {
+        for (format, s) in [
+            (Some("!Y-m-d"), "2026-02-28"),
+            (Some("Y-m-d|"), "2026-02-28"),
+            (Some("Y-m-d H:i:s"), "2026-02-28 10:11:12"),
+            (Some("Y-m-d\\TH:i:sP"), "2026-02-28T10:11:12+02:00"),
+            (Some("U"), "1700000000"),
+            (None, "2026-02-28"),
+            (None, "2026-02-28 10:11:12"),
+            (None, "2026-02-28T10:11:12.5Z"),
+            (None, "2026-02-28 +1 day"),
+        ] {
+            assert!(!reads_clock(format, s), "{format:?} {s:?}");
+        }
+        for (format, s) in [
+            (Some("Y-m-d"), "2026-02-28"),
+            (Some("H:i:s"), "10:11:12"),
+            (None, ""),
+            (None, "now"),
+            (None, "+1 day"),
+            (None, "10:11:12"),
+        ] {
+            assert!(reads_clock(format, s), "{format:?} {s:?}");
+        }
+
+        let utc = tz::get("UTC").unwrap();
+        assert_eq!(
+            strtotime_lazy(b"2026-03-15 14:30:45", || unreachable!(), &utc),
+            Some(1_773_585_045)
+        );
+        assert_eq!(strtotime_lazy(b"+1 day", || 1, &utc), Some(86_401));
+    }
+
+    /// Fields a format sets after `U` change the timestamp. (Values of php8.5,
+    /// where the zone given does not matter then.)
+    #[test]
+    fn fields_after_an_epoch() {
+        let ams = tz::get("Europe/Amsterdam").unwrap();
+        for (f, s, expected) in [
+            ("U H:i", "1700000000 10:30", 1_699_957_820),
+            ("U Y", "1700000000 2020", 1_605_392_000),
+            ("H:i U", "10:30 1700000000", 1_700_000_000),
+            ("U e", "1700000000 Asia/Tokyo", 1_699_967_600),
+        ] {
+            let (t, _) = date_initialize(s.as_bytes(), Some(f.as_bytes()), None, &ams, 0, 0);
+            assert_eq!(t.map(|t| t.sse), Some(expected), "{f}");
+        }
+    }
+
+    /// A string without a zone takes the one given. (Values of php8.5.)
+    #[test]
+    fn zone_of_a_complete_date() {
+        let ams = tz::get("Europe/Amsterdam").unwrap();
+        let ny = TimezoneSpec::Id(tz::get("America/New_York").unwrap());
+        let cest = TimezoneSpec::Abbr {
+            abbr: "CEST".to_string(),
+            utc_offset: 3600,
+            dst: true,
+        };
+        for (zone, expected) in [
+            (
+                None,
+                "2026-03-08 02:30:00 Europe/Amsterdam CET +01:00 0 1772933400",
+            ),
+            (
+                Some(&ny),
+                "2026-03-08 03:30:00 America/New_York EDT -04:00 1 1772955000",
+            ),
+            (
+                Some(&TimezoneSpec::Offset(-18_000)),
+                "2026-03-08 02:30:00 -05:00 GMT-0500 -05:00 0 1772955000",
+            ),
+            (
+                Some(&cest),
+                "2026-03-08 02:30:00 CEST CEST +02:00 1 1772929800",
+            ),
+        ] {
+            for f in [None, Some(&b"Y-m-d H:i:s"[..])] {
+                let (t, _) = date_initialize(b"2026-03-08 02:30:00", f, zone, &ams, 0, 0);
+                assert_eq!(
+                    format(&t.unwrap(), b"Y-m-d H:i:s e T P I U"),
+                    expected.as_bytes()
+                );
+            }
+        }
     }
 }

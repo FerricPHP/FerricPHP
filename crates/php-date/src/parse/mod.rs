@@ -20,6 +20,7 @@ mod zone;
 
 pub use from_format::parse_from_format;
 pub use iso_interval::{parse_iso_interval, IsoInterval};
+pub(crate) use strtotime::parse_iso;
 pub use strtotime::strtotime;
 pub use zone::{parse_timezone_spec, TimezoneSpec};
 

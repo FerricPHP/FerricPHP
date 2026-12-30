@@ -12,9 +12,10 @@ use super::zone::{parse_zone, Cur};
 use super::Errors;
 use crate::dow::{daynr_from_weeknr, valid_date, valid_time};
 use crate::time::{
-    Time, ZoneType, FIRST_DAY_OF_MONTH, LAST_DAY_OF_MONTH, SPECIAL_DAY_OF_WEEK_IN_MONTH,
-    SPECIAL_LAST_DAY_OF_WEEK_IN_MONTH, SPECIAL_WEEKDAY,
+    adjust_local_sse_in_zone, ymdhis_to_sse, Time, ZoneType, FIRST_DAY_OF_MONTH, LAST_DAY_OF_MONTH,
+    SPECIAL_DAY_OF_WEEK_IN_MONTH, SPECIAL_LAST_DAY_OF_WEEK_IN_MONTH, SPECIAL_WEEKDAY,
 };
+use crate::tz::TzInfo;
 use crate::UNSET;
 
 /// The re2c definitions from `parse_date.re`, verbatim.
@@ -1378,28 +1379,211 @@ fn is_c_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
 }
 
+/// `s` without the C whitespace around it.
+fn trim(s: &[u8]) -> &[u8] {
+    let start = s.iter().take_while(|&&b| is_c_space(b)).count();
+    let end = s.len()
+        - s[start..]
+            .iter()
+            .rev()
+            .take_while(|&&b| is_c_space(b))
+            .count();
+    &s[start..end]
+}
+
+/// The zone of an [`IsoTime`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IsoZone {
+    /// None was given.
+    None,
+    /// `Z` or `z`.
+    Zulu,
+    /// `±HH:MM`.
+    Offset {
+        /// The offset in seconds.
+        secs: i64,
+        /// Whether the grammar counts it as a zone specification: the `soap`
+        /// form (`YYYY-MM-DDTHH:MM:SS.frac±HH:MM`, one token) does not.
+        counted: bool,
+    },
+}
+
+/// A complete ISO 8601 or SQL date, with or without a time and a zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IsoTime {
+    y: i64,
+    m: i64,
+    d: i64,
+    /// Hour, minute, second and microsecond, when a time was given.
+    time: Option<(i64, i64, i64, i64)>,
+    zone: IsoZone,
+}
+
+impl IsoTime {
+    /// The [`Time`] the grammar makes of it.
+    fn into_time(self) -> Time {
+        let mut t = Time::new_unset();
+        t.relative.days = UNSET;
+        t.y = self.y;
+        t.m = self.m;
+        t.d = self.d;
+        t.have_date = 1;
+        if let Some((h, i, s, us)) = self.time {
+            t.h = h;
+            t.i = i;
+            t.s = s;
+            t.us = us;
+            t.have_time = 1;
+        }
+        match self.zone {
+            IsoZone::None => {}
+            IsoZone::Zulu => {
+                t.is_localtime = true;
+                t.zone_type = ZoneType::Abbr;
+                t.z = 0;
+                t.dst = 0;
+                t.tz_abbr = Some("Z".to_string());
+                t.have_zone = 1;
+            }
+            IsoZone::Offset { secs, counted } => {
+                t.is_localtime = true;
+                t.zone_type = ZoneType::Offset;
+                t.z = secs;
+                t.dst = 0;
+                t.have_zone = i32::from(counted);
+            }
+        }
+        t
+    }
+
+    /// Its timestamp, in `tz` when it names no zone.
+    pub(crate) fn timestamp(self, tz: &TzInfo) -> i64 {
+        let (h, i, s, _) = self.time.unwrap_or_default();
+        let local = ymdhis_to_sse(self.y, self.m, self.d, h, i, s);
+        match self.zone {
+            IsoZone::None => adjust_local_sse_in_zone(local, tz),
+            IsoZone::Zulu => local,
+            IsoZone::Offset { secs, .. } => local.wrapping_sub(secs),
+        }
+    }
+}
+
+/// Two ASCII digits.
+fn digits2(tens: u8, ones: u8) -> Option<i64> {
+    (tens.is_ascii_digit() && ones.is_ascii_digit())
+        .then(|| i64::from(tens - b'0') * 10 + i64::from(ones - b'0'))
+}
+
+/// `YYYY-MM-DD` of a date that exists.
+pub(crate) fn iso_date(b: &[u8]) -> Option<(i64, i64, i64)> {
+    let &[y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = b else {
+        return None;
+    };
+    let y = digits2(y1, y2)? * 100 + digits2(y3, y4)?;
+    let (m, d) = (digits2(m1, m2)?, digits2(d1, d2)?);
+    valid_date(y, m, d).then_some((y, m, d))
+}
+
+/// `HH:MM:SS` of a time that exists.
+pub(crate) fn iso_time(b: &[u8]) -> Option<(i64, i64, i64)> {
+    let &[h1, h2, b':', i1, i2, b':', s1, s2] = b else {
+        return None;
+    };
+    let (h, i, s) = (digits2(h1, h2)?, digits2(i1, i2)?, digits2(s1, s2)?);
+    valid_time(h, i, s).then_some((h, i, s))
+}
+
+/// The seconds of `±HH:MM`, below a day.
+pub(crate) fn iso_offset(b: &[u8]) -> Option<i64> {
+    let &[sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] = b else {
+        return None;
+    };
+    let (h, m) = (digits2(h1, h2)?, digits2(m1, m2)?);
+    if h > 23 || m > 59 {
+        return None;
+    }
+    let secs = h * 3600 + m * 60;
+    Some(if sign == b'-' { -secs } else { secs })
+}
+
+/// `.` and one to six digits at the start of `b`: the microseconds and the
+/// bytes read.
+fn iso_fraction(b: &[u8]) -> Option<(i64, usize)> {
+    let digits = b.strip_prefix(b".")?;
+    let n = digits.iter().take_while(|c| c.is_ascii_digit()).count();
+    if !(1..=6).contains(&n) {
+        return None;
+    }
+    let us = (0..6).fold(0, |us, i| {
+        us * 10 + digits[..n].get(i).map_or(0, |c| i64::from(c - b'0'))
+    });
+    Some((us, n + 1))
+}
+
+/// Reads `YYYY-MM-DD`, alone or followed by `T`, `t` or a space and
+/// `HH:MM:SS`, `.` and up to six digits, `Z`, `z` or `±HH:MM`: the forms the
+/// grammar takes whole, without an error or a warning, and without looking
+/// at the present time. `None` for anything else, dates and times that do
+/// not exist included; the grammar then has the exact messages.
+pub(crate) fn parse_iso(s: &[u8]) -> Option<IsoTime> {
+    let s = trim(s);
+    let (y, m, d) = iso_date(s.get(..10)?)?;
+    let mut iso = IsoTime {
+        y,
+        m,
+        d,
+        time: None,
+        zone: IsoZone::None,
+    };
+    let Some((&sep, rest)) = s[10..].split_first() else {
+        return Some(iso);
+    };
+    if !matches!(sep, b'T' | b't' | b' ') {
+        return None;
+    }
+    let (h, i, sec) = iso_time(rest.get(..8)?)?;
+    let mut rest = &rest[8..];
+    let mut us = 0;
+    let fraction = rest.first() == Some(&b'.');
+    if fraction {
+        let (micros, len) = iso_fraction(rest)?;
+        us = micros;
+        rest = &rest[len..];
+    }
+    iso.time = Some((h, i, sec, us));
+    iso.zone = match rest {
+        [] => IsoZone::None,
+        [b'Z' | b'z'] => IsoZone::Zulu,
+        _ => IsoZone::Offset {
+            secs: iso_offset(rest)?,
+            counted: !(sep == b'T' && fraction),
+        },
+    };
+    Some(iso)
+}
+
 /// `timelib_strtotime`: parse a free-form date/time string.
 ///
 /// Returns the parsed (unresolved) time with [`UNSET`] for missing fields,
 /// and the errors/warnings — exactly what `date_parse()` reports.
 pub fn strtotime(s: &[u8]) -> (Time, Errors) {
-    let mut start = 0;
-    let mut end = s.len();
-    while start < end && is_c_space(s[start]) {
-        start += 1;
+    match parse_iso(s) {
+        Some(iso) => (iso.into_time(), Errors::default()),
+        None => scan(s),
     }
-    while end > start && is_c_space(s[end - 1]) {
-        end -= 1;
-    }
+}
+
+/// [`strtotime`] by the grammar.
+fn scan(s: &[u8]) -> (Time, Errors) {
+    let input = trim(s);
     let mut errors = Errors::default();
-    if start == end {
+    if input.is_empty() {
         errors.add_error(code::ERR_EMPTY_STRING, 0, 0, "Empty string");
         let mut t = Time::new_unset();
         t.is_localtime = false;
         t.zone_type = ZoneType::None;
         return (t, errors);
     }
-    let input = &s[start..end];
     let mut time = Time::new_unset();
     time.relative.days = UNSET;
     let mut st = State {
@@ -1496,6 +1680,100 @@ mod tests {
         let (_, e) = strtotime(b"10:00 11:00");
         assert_eq!(e.errors[0].message, "Double time specification");
         assert_eq!(e.errors[0].position, 6);
+    }
+
+    /// The forms [`parse_iso`] reads come out as the grammar has them.
+    #[test]
+    fn iso_forms_match_the_grammar() {
+        let dates = [
+            "2026-02-28",
+            "2024-02-29",
+            "2000-02-29",
+            "0000-01-01",
+            "9999-12-31",
+        ];
+        let times = ["00:00:00", "14:30:45", "23:59:59"];
+        let fractions = [
+            "", ".0", ".5", ".12", ".123", ".0007", ".12345", ".123456", ".999999",
+        ];
+        let zones = [
+            "", "Z", "z", "+02:00", "-05:30", "+00:00", "-00:00", "+23:59",
+        ];
+        let mut forms: Vec<String> = dates.map(String::from).to_vec();
+        forms.push(" 2026-03-15 \t\n".to_string());
+        for date in dates {
+            for sep in [' ', 'T', 't'] {
+                for time in times {
+                    for fraction in fractions {
+                        for zone in zones {
+                            forms.push(format!("{date}{sep}{time}{fraction}{zone}"));
+                        }
+                    }
+                }
+            }
+        }
+        for s in &forms {
+            let iso = parse_iso(s.as_bytes()).unwrap_or_else(|| panic!("{s:?} not read"));
+            assert_eq!(
+                (iso.into_time(), Errors::default()),
+                scan(s.as_bytes()),
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn iso_reader_leaves_the_rest_to_the_grammar() {
+        for s in [
+            &b""[..],
+            b" ",
+            b"2026-02-29",
+            b"2026-02-30",
+            b"1900-02-29",
+            b"2026-04-31",
+            b"2026-00-01",
+            b"2026-13-01",
+            b"2026-01-00",
+            b"2026-3-15",
+            b"26-03-15",
+            b"+2026-03-15",
+            b"2026-03-15 23:59:60",
+            b"2026-03-15 24:00:00",
+            b"2026-03-15 12:60:00",
+            b"2026-03-15 14:30",
+            b"2026-03-15  14:30:45",
+            b"2026-03-15 14:30:45.1234567",
+            b"2026-03-15 14:30:45.",
+            b"2026-03-15 14:30:45 Z",
+            b"2026-03-15T14:30:45+0200",
+            b"2026-03-15T14:30:45+24:00",
+            b"2026-03-15T14:30:45+02:60",
+            b"2026-03-15T14:30:45+02:00:00",
+            b"2026-03-15\0",
+            b"2026-03-15\0bad",
+            b"\x002026-03-15",
+            b"2026-03-15 +1 day",
+            b"2026-03-15 Europe/Paris",
+            b"2026-03-15 14:30:45 UTC",
+        ] {
+            assert_eq!(parse_iso(s), None, "{:?}", String::from_utf8_lossy(s));
+        }
+        // date_parse() of php8.5: the overflowing date and the leap second
+        // are warnings, at the end of the string.
+        for (s, message, position) in [
+            ("2026-02-30", "The parsed date was invalid", 11),
+            ("2026-02-29", "The parsed date was invalid", 11),
+            ("2026-03-15 23:59:60", "The parsed time was invalid", 20),
+        ] {
+            let (_, e) = strtotime(s.as_bytes());
+            assert!(e.errors.is_empty(), "{s}");
+            assert_eq!(e.warnings.len(), 1, "{s}");
+            assert_eq!(
+                (e.warnings[0].message, e.warnings[0].position),
+                (message, position),
+                "{s}"
+            );
+        }
     }
 
     #[test]

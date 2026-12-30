@@ -5,8 +5,8 @@
 
 use super::code;
 use super::strtotime::{
-    eat_spaces, get_nr, get_nr_ex, lookup_month, lookup_relunit, meridian_with_check, process_year,
-    skip_day_suffix, State,
+    eat_spaces, get_nr, get_nr_ex, iso_date, iso_offset, iso_time, lookup_month, lookup_relunit,
+    meridian_with_check, process_year, skip_day_suffix, State,
 };
 use super::zone::{parse_zone, Cur};
 use super::Errors;
@@ -135,17 +135,106 @@ impl Pbf<'_> {
     }
 }
 
+/// The usual formats read at fixed positions, for a string that has each
+/// field in full and names a date and time that exist: what the general
+/// parser makes of it, which reports nothing then. `None` leaves the string,
+/// and any message about it, to that parser.
+fn parse_fixed(format: &[u8], string: &[u8]) -> Option<Time> {
+    let (reset, fields) = match format.split_first() {
+        Some((b'!', rest)) => (true, rest),
+        _ => (false, format),
+    };
+    let mut t = Time::new_unset();
+    if fields == b"U" {
+        let digits = string.strip_prefix(b"-").unwrap_or(string);
+        // (Any 18 digits fit; a longer number may be out of range.)
+        if !(1..=18).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        let value = digits
+            .iter()
+            .fold(0, |v: i64, c| v * 10 + i64::from(c - b'0'));
+        set_epoch(
+            &mut t,
+            if digits.len() < string.len() {
+                -value
+            } else {
+                value
+            },
+        );
+        // (`update_from_sse` sets no microseconds; the parser fills them in
+        // with the time.)
+        t.us = 0;
+        return Some(t);
+    }
+    let (has_time, has_zone) = match fields {
+        b"Y-m-d" => (false, false),
+        b"Y-m-d H:i:s" => (true, false),
+        b"Y-m-d\\TH:i:sP" => (true, true),
+        _ => return None,
+    };
+    let (date, rest) = string.split_at_checked(10)?;
+    (t.y, t.m, t.d) = iso_date(date)?;
+    t.have_date = 1;
+    if !has_time {
+        if reset {
+            (t.h, t.i, t.s, t.us) = (0, 0, 0, 0);
+        }
+        return rest.is_empty().then_some(t);
+    }
+    let rest = rest.strip_prefix(if has_zone { b"T" } else { b" " })?;
+    let (time, zone) = rest.split_at_checked(8)?;
+    (t.h, t.i, t.s) = iso_time(time)?;
+    t.us = 0;
+    t.have_time = 1;
+    if has_zone {
+        t.is_localtime = true;
+        t.have_zone = 1;
+        t.dst = 0;
+        if zone == b"Z" {
+            t.zone_type = ZoneType::Abbr;
+            t.tz_abbr = Some("Z".to_string());
+            t.z = 0;
+        } else {
+            t.zone_type = ZoneType::Offset;
+            t.z = iso_offset(zone)?;
+        }
+    } else if !zone.is_empty() {
+        return None;
+    }
+    Some(t)
+}
+
+/// The time of format `U`.
+fn set_epoch(t: &mut Time, sse: i64) {
+    t.have_zone = 1;
+    t.sse = sse;
+    t.is_localtime = true;
+    t.zone_type = ZoneType::Offset;
+    t.z = 0;
+    t.dst = 0;
+    t.update_from_sse();
+}
+
 /// `timelib_parse_from_format`: parse `string` according to `format`.
 ///
 /// Returns the (unresolved) time — fields not given by the format are
 /// [`UNSET`] — and the errors/warnings, as `date_parse_from_format()` and
 /// `DateTime::getLastErrors()` report them.
+pub fn parse_from_format(format: &[u8], string: &[u8]) -> (Time, Errors) {
+    match parse_fixed(format, string) {
+        Some(t) => (t, Errors::default()),
+        None => parse_fields(format, string),
+    }
+}
+
+/// [`parse_from_format`] field by field.
 #[allow(
     clippy::too_many_lines,
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss
 )]
-pub fn parse_from_format(format: &[u8], string: &[u8]) -> (Time, Errors) {
+fn parse_fields(format: &[u8], string: &[u8]) -> (Time, Errors) {
     let mut p = Pbf {
         st: State {
             input: string,
@@ -398,14 +487,7 @@ pub fn parse_from_format(format: &[u8], string: &[u8]) -> (Time, Errors) {
             Spec::EpochSeconds => {
                 p.check_signed_number(&c, begin);
                 let tmp = p.st.get_signed_nr(&mut c, 24);
-                let t = &mut p.st.time;
-                t.have_zone = 1;
-                t.sse = tmp;
-                t.is_localtime = true;
-                t.zone_type = ZoneType::Offset;
-                t.z = 0;
-                t.dst = 0;
-                t.update_from_sse();
+                set_epoch(&mut p.st.time, tmp);
             }
             Spec::AnySeparator => {
                 if lookup_format(c.c()) == Spec::Separator {
@@ -579,5 +661,100 @@ mod tests {
         assert_eq!(e.warnings[0].message, "Trailing data");
         let (_, e) = pf("Y-m-d", "2009-02-30");
         assert_eq!(e.warnings[0].message, "The parsed date was invalid");
+    }
+
+    /// The strings [`parse_fixed`] reads come out as the general parser has
+    /// them.
+    #[test]
+    fn fixed_formats_match_the_general_parser() {
+        for (format, strings) in [
+            (
+                "Y-m-d",
+                &["2026-02-28", "2024-02-29", "0000-01-01", "9999-12-31"][..],
+            ),
+            (
+                "Y-m-d H:i:s",
+                &[
+                    "2026-03-15 14:30:45",
+                    "2024-02-29 00:00:00",
+                    "2026-12-31 23:59:59",
+                ],
+            ),
+            (
+                "Y-m-d\\TH:i:sP",
+                &[
+                    "2026-03-15T14:30:45Z",
+                    "2026-03-15T14:30:45+02:00",
+                    "2026-03-15T14:30:45-05:30",
+                    "2026-03-15T14:30:45+00:00",
+                    "2026-03-15T14:30:45-00:00",
+                ],
+            ),
+            (
+                "U",
+                &[
+                    "0",
+                    "-0",
+                    "0012",
+                    "-1",
+                    "1700000000",
+                    "-1234567890",
+                    "999999999999999999",
+                    "-999999999999999999",
+                ],
+            ),
+        ] {
+            for format in [format.to_string(), format!("!{format}")] {
+                for s in strings {
+                    let t = parse_fixed(format.as_bytes(), s.as_bytes())
+                        .unwrap_or_else(|| panic!("{format:?} did not read {s:?}"));
+                    assert_eq!(
+                        (t, Errors::default()),
+                        parse_fields(format.as_bytes(), s.as_bytes()),
+                        "{format:?} {s:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_formats_leave_the_rest_to_the_general_parser() {
+        for (format, s) in [
+            ("Y-m-d", ""),
+            ("Y-m-d", "2026-02-29"),
+            ("!Y-m-d", "2026-02-30"),
+            ("Y-m-d", "1900-02-29"),
+            ("Y-m-d", "2026-3-5"),
+            ("Y-m-d", "2026-03-15 extra"),
+            ("Y-m-d", "2026-03-15\0"),
+            ("Y-m-d", "2026-03-1\u{e9}"),
+            ("Y-m-d H:i:s", "2026-03-15"),
+            ("Y-m-d H:i:s", "2026-03-15 14:30"),
+            ("Y-m-d H:i:s", "2026-03-15T14:30:45"),
+            ("Y-m-d H:i:s", "2026-03-15 14:30:45 "),
+            ("!Y-m-d H:i:s", "2026-03-15 23:59:60"),
+            ("!Y-m-d H:i:s", "2026-03-15 24:00:00"),
+            ("Y-m-d H:i:s", "2026-02-30 12:00:00"),
+            ("Y-m-d\\TH:i:sP", "2026-03-15T14:30:45"),
+            ("Y-m-d\\TH:i:sP", "2026-03-15 14:30:45Z"),
+            ("Y-m-d\\TH:i:sP", "2026-03-15T14:30:45z"),
+            ("Y-m-d\\TH:i:sP", "2026-03-15T14:30:45+0200"),
+            ("Y-m-d\\TH:i:sP", "2026-03-15T14:30:45+25:00"),
+            ("U", ""),
+            ("U", "-"),
+            ("U", "+1700000000"),
+            ("U", "1234567890123456789"),
+            ("U", "1700000000abc"),
+            ("!!U", "1"),
+            ("U|", "1"),
+            ("", ""),
+        ] {
+            assert_eq!(
+                parse_fixed(format.as_bytes(), s.as_bytes()),
+                None,
+                "{format:?} {s:?}"
+            );
+        }
     }
 }

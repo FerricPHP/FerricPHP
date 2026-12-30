@@ -11,6 +11,7 @@
 use std::fmt::Write as _;
 
 use php_date::api::{self, Key, Value};
+use php_date::time::Time;
 use php_date::tz;
 
 pub fn unescape(b: &[u8]) -> Vec<u8> {
@@ -81,6 +82,13 @@ pub fn escape(b: &[u8]) -> Vec<u8> {
     out
 }
 
+/// `$t->format($f)`, the same through both functions that do it.
+fn shown(t: &Time, f: &[u8]) -> String {
+    let v = api::format(t, f);
+    assert_eq!(api::format_zstr(t, f).as_bytes(), v);
+    s(&v)
+}
+
 /// Runs one probe command (already split and unescaped).
 pub fn run(fields: &[Vec<u8>]) -> String {
     let cmd = s(&fields[0]);
@@ -106,15 +114,17 @@ pub fn run(fields: &[Vec<u8>]) -> String {
         }
         "date" => {
             let ts: i64 = s(&f(2)).parse().unwrap_or(0);
-            s(&api::date(&f(3), ts, &zone(1)))
+            let v = api::date(&f(3), ts, &zone(1));
+            assert_eq!(api::date_zstr(&f(3), ts, &zone(1)).as_bytes(), v);
+            s(&v)
         }
         "create" => match api::date_initialize(&f(2), None, None, &zone(1), 1_136_073_600, 0).0 {
-            Some(t) => s(&api::format(&t, &f(3))),
+            Some(t) => shown(&t, &f(3)),
             None => "ERR".into(),
         },
         "cff" => match api::date_initialize(&f(3), Some(&f(2)), None, &zone(1), 1_136_073_600, 0).0
         {
-            Some(t) => s(&api::format(&t, &f(4))),
+            Some(t) => shown(&t, &f(4)),
             None => "ERR".into(),
         },
         "modify" => match api::date_initialize(&f(2), None, None, &zone(1), 1_136_073_600, 0).0 {

@@ -226,6 +226,53 @@ pub fn unixtime2date(ts: i64) -> (i64, i64, i64) {
     date_from_epoch_days(epoch_days)
 }
 
+/// The UTC `(y, m, d, h, i, s)` of a timestamp (`timelib_unixtime2gmt`'s
+/// fields).
+#[inline]
+pub fn unixtime2ymdhis(ts: i64) -> (i64, i64, i64, i64, i64, i64) {
+    let (y, m, d) = unixtime2date(ts);
+    let mut remainder = ts % 86400;
+    if remainder < 0 {
+        remainder += 86400;
+    }
+    let h = remainder / 3600;
+    let i = (remainder - h * 3600) / 60;
+    let s = remainder % 60;
+    (y, m, d, h, i, s)
+}
+
+/// The timestamp of the wall-clock time `local` (its fields read as UTC,
+/// [`ymdhis_to_sse`]) in `tzi`: what `timelib_do_adjust_timezone` makes of a
+/// time whose input named no zone (`have_zone == 0`), gaps and folds
+/// included. [`Time::update_ts`] does the same to a whole time.
+pub fn adjust_local_sse_in_zone(local: i64, tzi: &TzInfo) -> i64 {
+    let info = |ts: i64| tzi.offset_info(ts).unwrap_or((0, 0, false));
+    let current_offset = i64::from(info(local).0);
+    let (after_offset, after_tt, _) = info(local.wrapping_sub(current_offset));
+    let after_offset = i64::from(after_offset);
+    local.wrapping_sub(offset_to_apply(
+        local,
+        current_offset,
+        after_offset,
+        after_tt,
+    ))
+}
+
+/// The end of `timelib_do_adjust_timezone`: which of the two offsets found
+/// for the wall-clock time `local` applies, `actual_offset` having been in
+/// force since `actual_tt`.
+fn offset_to_apply(local: i64, current_offset: i64, actual_offset: i64, actual_tt: i64) -> i64 {
+    let ts = local.wrapping_sub(actual_offset);
+    let in_transition = actual_tt != i64::MIN
+        && ts >= actual_tt.wrapping_add(current_offset - actual_offset)
+        && ts < actual_tt;
+    if current_offset != actual_offset && !in_transition {
+        actual_offset
+    } else {
+        current_offset
+    }
+}
+
 /// Days since the epoch for the time's y/m/d (`timelib_epoch_days_from_time`).
 pub fn epoch_days_from_ymd(y: i64, m: i64, d: i64) -> i64 {
     let y = y.wrapping_sub(i64::from(m <= 2));
@@ -292,18 +339,7 @@ impl Time {
 
     /// `timelib_unixtime2gmt`.
     pub fn unixtime2gmt(&mut self, ts: i64) {
-        let (y, m, d) = unixtime2date(ts);
-        self.y = y;
-        self.m = m;
-        self.d = d;
-        let mut remainder = ts % 86400;
-        if remainder < 0 {
-            remainder += 86400;
-        }
-        let hours = remainder / 3600;
-        self.h = hours;
-        self.i = (remainder - hours * 3600) / 60;
-        self.s = remainder % 60;
+        (self.y, self.m, self.d, self.h, self.i, self.s) = unixtime2ymdhis(ts);
         self.z = 0;
         self.dst = 0;
         self.sse = ts;
@@ -792,16 +828,12 @@ impl Time {
             }
         }
         self.is_localtime = true;
-        let local = self.sse.wrapping_sub(actual_offset);
-        let in_transition = actual_tt != i64::MIN
-            && local >= actual_tt.wrapping_add(current_offset - actual_offset)
-            && local < actual_tt;
-        let adjustment = if current_offset != actual_offset && !in_transition {
-            -actual_offset
-        } else {
-            -current_offset
-        };
-        self.sse = self.sse.wrapping_add(adjustment);
+        self.sse = self.sse.wrapping_sub(offset_to_apply(
+            self.sse,
+            current_offset,
+            actual_offset,
+            actual_tt,
+        ));
         self.apply_zone_at_sse(tzi);
     }
 

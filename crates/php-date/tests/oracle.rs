@@ -86,3 +86,8 @@ fn oracle_intervals_periods_zones() {
 fn oracle_functions() {
     check("functions");
 }
+
+#[test]
+fn oracle_fixed_formats() {
+    check("fixed");
+}

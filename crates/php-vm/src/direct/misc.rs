@@ -1307,8 +1307,11 @@ fn date(vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
     let format = date_format(args)?;
     let ts = date_ts(args, 1)?;
-    let tz = default_tz(vm)?;
-    Some(str_value(api::date(format.as_bytes(), ts, &tz)))
+    date_state::with_default_tz_at(
+        vm.ini.generation(),
+        || vm.ini.get("date.timezone"),
+        |tz| Value::Str(api::date_zstr(format.as_bytes(), ts, tz)),
+    )
 }
 
 /// `gmdate(string $format, ?int $timestamp = null)`
@@ -1319,7 +1322,7 @@ fn gmdate(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
     let format = date_format(args)?;
     let ts = date_ts(args, 1)?;
-    Some(str_value(api::gmdate(format.as_bytes(), ts)))
+    Some(Value::Str(api::gmdate_zstr(format.as_bytes(), ts)))
 }
 
 /// `idate(string $format, ?int $timestamp = null)` of a recognized format
@@ -1499,4 +1502,5 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"gmmktime", gmmktime),
     (b"localtime", localtime),
     (b"getdate", getdate),
+    (b"strtotime", super::date::strtotime),
 ];

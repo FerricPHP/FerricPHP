@@ -1,9 +1,10 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! The procedural `date_*()` functions on date objects, run without a call
-//! frame (`php_vm::ext::DateInPlaceFn`).
+//! The procedural `date_*()` functions on date objects and the methods they
+//! are aliases of, run without a call frame (`php_vm::ext::DateInPlaceFn`,
+//! `QuickMethodFn` and `QuickCallFn`).
 //!
-//! Each function answers only the calls the framed handler
+//! Each of them answers only the calls the framed handler
 //! ([`crate::datetime`]) completes without a warning or an exception:
 //! every value has the exact type its parameter takes (anything to be
 //! coerced, rejected or counted is the framed call's), the objects are
@@ -21,7 +22,7 @@ use php_date::api;
 use php_date::Time;
 use php_runtime::Kind;
 use php_runtime::{Obj, Value, ZStr};
-use php_vm::ext::date_fn as op;
+use php_vm::ext::{date_fn as op, QuickCallFn, QuickMethodFn};
 use php_vm::object;
 use php_vm::Vm;
 
@@ -52,19 +53,70 @@ fn mutate(o: &Obj, f: impl FnOnce(&mut Time)) -> Option<Value> {
 }
 
 /// [`php_vm::ext::DateInPlaceFn`].
-pub(crate) fn call(vm: &Vm, function: u8, args: &[&Value]) -> Option<Value> {
-    let kinds = php_runtime::Kinds::of(args);
-    match (function, kinds.as_slice()) {
+pub(crate) fn call(_vm: &Vm, function: u8, args: &[&Value]) -> Option<Value> {
+    run(function, php_runtime::Kinds::of(args).as_slice())
+}
+
+/// Method `F` ([`php_vm::ext::date_fn`]) of `o`: its function with the object
+/// as the first argument.
+fn method<const F: u8>(o: &Obj, args: &[Value]) -> Option<Value> {
+    // `setTime()` takes the most arguments, four.
+    let mut kinds = [Kind::Object(o); 5];
+    for (kind, arg) in kinds.get_mut(1..=args.len())?.iter_mut().zip(args) {
+        *kind = arg.kind();
+    }
+    run(F, &kinds[..=args.len()])
+}
+
+/// The date extension's [`php_vm::ext::QuickMethodResolverFn`]: the getters.
+/// (The name `getName()` and a timestamp keep in the object are caches.)
+pub(crate) fn quick_method(class: &[u8], name: &[u8]) -> Option<QuickMethodFn> {
+    match (class, name) {
+        (b"DateTime" | b"DateTimeImmutable", b"getTimestamp") => {
+            Some(|o| method::<{ op::TIMESTAMP_GET }>(o, &[]))
+        }
+        (b"DateTime" | b"DateTimeImmutable", b"getOffset") => {
+            Some(|o| method::<{ op::OFFSET_GET }>(o, &[]))
+        }
+        (b"DateTime" | b"DateTimeImmutable", b"getMicrosecond") => {
+            Some(|o| with_date(o, |t| Value::Int(t.us)))
+        }
+        (b"DateTime" | b"DateTimeImmutable", b"getTimezone") => {
+            Some(|o| method::<{ op::TIMEZONE_GET }>(o, &[]))
+        }
+        (b"DateTimeZone", b"getName") => Some(|o| method::<{ op::TIMEZONE_NAME_GET }>(o, &[])),
+        _ => None,
+    }
+}
+
+/// The date extension's [`php_vm::ext::QuickCallResolverFn`]: `format()`,
+/// `diff()` and the setters of `DateTime`. Those of `DateTimeImmutable` are
+/// `#[\NoDiscard]`, which the VM always gives a frame.
+pub(crate) fn quick_call(class: &[u8], name: &[u8]) -> Option<QuickCallFn> {
+    match (class, name) {
+        (b"DateTime" | b"DateTimeImmutable", b"format") => Some(method::<{ op::FORMAT }>),
+        (b"DateTime" | b"DateTimeImmutable", b"diff") => Some(method::<{ op::DIFF }>),
+        (b"DateTime", b"setTimezone") => Some(method::<{ op::TIMEZONE_SET }>),
+        (b"DateTime", b"setTimestamp") => Some(method::<{ op::TIMESTAMP_SET }>),
+        (b"DateTime", b"setTime") => Some(method::<{ op::TIME_SET }>),
+        (b"DateTime", b"setDate") => Some(method::<{ op::DATE_SET }>),
+        _ => None,
+    }
+}
+
+/// `function` ([`php_vm::ext::date_fn`]) of `args`.
+fn run(function: u8, args: &[Kind<'_>]) -> Option<Value> {
+    match (function, args) {
         (op::FORMAT, &[Kind::Object(o), Kind::Str(f)]) => {
-            let s = with_date(o, |t| api::format(t, f.as_bytes()))?;
-            Some(Value::Str(ZStr::from(s)))
+            let s = with_date(o, |t| api::format_zstr(t, f.as_bytes()))?;
+            Some(Value::Str(s))
         }
         (op::TIMESTAMP_GET, &[Kind::Object(o)]) => with_date(o, api::timestamp).map(Value::Int),
         (op::OFFSET_GET, &[Kind::Object(o)]) => with_date(o, |t| api::offset(t)).map(Value::Int),
         (op::TIMEZONE_GET, &[Kind::Object(o)]) => {
             let z = with_date(o, |t| api::timezone_of(t))?;
             Some(match z {
-                Some(z) => Value::Object(new_tz_direct(vm, z)),
+                Some(z) => Value::Object(new_tz_direct(z)?),
                 None => Value::Bool(false),
             })
         }
@@ -153,8 +205,36 @@ pub(crate) fn call(vm: &Vm, function: u8, args: &[&Value]) -> Option<Value> {
             // Two distinct initialised date objects (the same one twice is
             // the framed call's).
             let iv = with_two_times(o, other, |t1, t2| api::diff(t1, t2, absolute))?;
-            Some(Value::Object(new_interval_direct(vm, iv)))
+            Some(Value::Object(new_interval_direct(iv)?))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn methods_with_a_quick_form() {
+        for class in [&b"DateTime"[..], b"DateTimeImmutable"] {
+            for name in [
+                &b"getTimestamp"[..],
+                b"getOffset",
+                b"getMicrosecond",
+                b"getTimezone",
+            ] {
+                assert!(quick_method(class, name).is_some());
+            }
+            for name in [&b"format"[..], b"diff"] {
+                assert!(quick_call(class, name).is_some());
+            }
+            for name in [&b"setTimezone"[..], b"setTimestamp", b"setTime", b"setDate"] {
+                assert_eq!(quick_call(class, name).is_some(), class == b"DateTime");
+            }
+            assert!(quick_method(class, b"modify").is_none());
+            assert!(quick_call(class, b"modify").is_none());
+        }
+        assert!(quick_method(b"DateTimeZone", b"getName").is_some());
     }
 }

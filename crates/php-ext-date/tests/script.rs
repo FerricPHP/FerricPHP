@@ -824,3 +824,146 @@ DateObjectError: Object of type Unini (inheriting DateTime) has not been correct
 "#
     );
 }
+
+/// The methods and functions that run without a call frame, and the calls
+/// they leave to one: subclasses, objects never initialised, arguments of
+/// other types.
+#[test]
+fn methods_without_a_frame() {
+    assert_eq!(
+        run(r#"
+class UDT extends DateTime { public function __construct() {} }
+class UDTI extends DateTimeImmutable { public function __construct() {} }
+class UTZ extends DateTimeZone { public function __construct() {} }
+class Sub extends DateTimeImmutable { public int $n = 1; }
+class NoCtor extends DateTime { public function __construct() { echo "ctor\n"; } }
+abstract class Abs extends DateTime {}
+class Fmt extends DateTime {
+    public function format(string $f): string { return "<" . parent::format($f) . ">"; }
+    public function getTimestamp(): int { return parent::getTimestamp() + 1; }
+}
+function flat($v) { if (!is_array($v)) return var_export($v, true); $s = "["; foreach ($v as $k => $x) $s .= "$k:" . flat($x) . ","; return "$s]"; }
+function t($f) { try { $r = $f(); echo is_object($r) ? get_class($r) : var_export($r, true), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } }
+$ny = new DateTimeZone("America/New_York");
+$d = new DateTime("2026-03-15 14:30:45.123456", $ny);
+$i = new DateTimeImmutable("2026-03-15 14:30:45.25", $ny);
+echo "getters\n";
+echo $d->getTimestamp(), " ", $d->getOffset(), " ", $d->getMicrosecond(), " ", $d->getTimezone()->getName(), " ", $ny->getName(), $ny->getName(), "\n";
+echo $i->getTimestamp(), " ", $i->getOffset(), " ", $i->getMicrosecond(), " ", $i->getTimezone()->getName(), " ", $i->format("c"), "\n";
+echo "setters\n";
+echo $d->setTime(9, 8) === $d ? "same " : "other ", $d->format("H:i:s.u"), "\n";
+$d->setTime(25, 61, 61, 1000001); echo $d->format("Y-m-d H:i:s.u"), "\n";
+$d->setDate(2026, 2, 30); echo $d->format("Y-m-d H:i:s.u T"), "\n";
+$d->setDate(2026, 3, 8)->setTime(2, 30); echo $d->format("c"), " ", $d->getTimestamp(), "\n";
+$d->setDate(2026, 11, 1)->setTime(1, 30); echo $d->format("c T"), " ", $d->getTimestamp(), "\n";
+$d->setTimezone(new DateTimeZone("Europe/Amsterdam")); echo $d->format("c e"), "\n";
+$d->setTimezone(new DateTimeZone("+02:00")); echo $d->format("c e T"), "\n";
+$d->setTimezone(new DateTimeZone("EST")); echo $d->format("c e T"), "\n";
+$d->setTimestamp(-1); echo $d->format("c u e"), "\n";
+$d->setDate("2020", 1.0, true); echo $d->format("c"), "\n";
+echo "immutable\n";
+$j = $i->setTime(1, 2, 3)->setDate(2025, 12, 31)->setTimezone(new DateTimeZone("Asia/Tokyo")); $k = $i->setTimestamp(0);
+echo $i->format("c v"), " ", $j->format("c v"), " ", $k->format("c v"), "\n";
+$s = new Sub("2026-01-01"); $s->n = 5; $u = $s->setTime(3, 4); echo get_class($u), $u->n, $u->format(" c"), $s->format(" c"), "\n";
+echo "diff\n";
+echo $i->diff($j)->format("%R%a %y %m %d %h %i %s %f"), " ", $i->diff($j, true)->format("%R%a"), " ", $j->diff($i, false)->format("%R%a"), " ", $i->diff($i)->format("%R%a"), "\n";
+echo $d->diff($i)->days, "\n";
+echo "errors\n";
+t(fn() => (new UDT)->format("Y")); t(fn() => (new UDTI)->getTimestamp()); t(fn() => (new UDT)->getOffset()); t(fn() => (new UDT)->getMicrosecond()); t(fn() => (new UDTI)->getTimezone());
+t(fn() => (new UDT)->setTime(1, 2)); t(fn() => (new UDT)->setDate(1, 2, 3)); t(fn() => (new UDT)->setTimestamp(1)); t(fn() => (new UDT)->setTimezone($ny)); t(fn() => (new UTZ)->getName());
+t(fn() => $d->diff(new UDT)); t(fn() => (new UDT)->diff($d)); t(fn() => $d->setTimezone(new UTZ)); t(fn() => (clone $d)->setTimezone($d)); t(fn() => $d->setTime(1)); t(fn() => $d->setTime("x", 1)); t(fn() => $d->format([])); t(fn() => $d->diff(1)); t(fn() => $d->format());
+t(fn() => $d->setDate(year: 2021, day: 3, month: 2)->format("Y-m-d"));
+echo "subclasses\n";
+$f = new Fmt("2026-03-15 00:00:00", new DateTimeZone("UTC")); echo $f->format("Y"), " ", $f->getTimestamp(), " ", get_class($f->setTime(1, 1)), " ", $f->getTimezone()->getName(), "\n";
+t(fn() => Abs::createFromFormat("!Y-m-d", "bad")); t(fn() => NoCtor::createFromFormat("!Y-m-d", "2026-01-02")); t(fn() => NoCtor::createFromFormat("!Y-m-d", "2026-13-02")); t(fn() => NoCtor::createFromFormat("!Y-m-d", "2026-01-02")->format("c"));
+t(fn() => DateTime::createFromFormat("Y-m-d", "2026-01-02\0")); t(fn() => date_create("x")); t(fn() => date_create("2026-01-01", new UTZ)); t(fn() => date_create_immutable("2026-01-01", $ny)->format("c")); t(fn() => DateTime::createFromFormat("U", "1", new UTZ));
+echo "last errors\n";
+foreach ([["!Y-m-d", "2026-02-30"], ["!Y-m-d", "2026-02-28"], ["!Y-m-d", "nope"], ["U", "17"], ["Y-m-d H:i:s", "2026-01-01 23:59:60"], ["Y-m-d\\TH:i:sP", "2026-01-01T00:00:00Z"]] as [$x, $y]) {
+    $r = DateTimeImmutable::createFromFormat($x, $y); echo $r ? $r->format("c") : "false", " ", flat(DateTime::getLastErrors()), "\n";
+}
+date_create("2026-02-30"); echo flat(date_get_last_errors()), "\n"; strtotime("2026-02-31"); strtotime("nope"); strtotime("2026-02-28"); echo flat(date_get_last_errors()), "\n"; date_create("2026-02-28"); echo flat(date_get_last_errors()), "\n";
+echo "dynamic\n";
+#[AllowDynamicProperties] class Dyn extends DateTime {}
+$o = new Dyn("2026-01-01"); $o->x = [1]; $c = clone $o; $c->x[] = 2; $c->setDate(2020, 1, 1); echo flat([$o->x, $c->x]), $o->format("Y"), $c->format("Y"), "\n";
+$c = clone $d; $c->setTimestamp(0); echo $c->format("U "), $d->getTimestamp(), "\n";
+t(fn() => strtotime("2026-03-15 14:30:45")); t(fn() => strtotime("")); t(fn() => date("Y-m-d\\TH:i:sP e", 60)); t(fn() => gmdate("", 0)); t(fn() => strtotime("2026-03-15T14:30:45.5+02:00"));
+t(fn() => strtotime("+1 day", 10)); t(fn() => strtotime("2026-01-01", null)); t(fn() => date("Y", null) >= 2026); t(fn() => date("H:i", "60")); t(fn() => strtotime("2026-01-01", "x"));
+"#),
+        r#"getters
+1773599445 -14400 123456 America/New_York America/New_YorkAmerica/New_York
+1773599445 -14400 250000 America/New_York 2026-03-15T14:30:45-04:00
+setters
+same 09:08:00.000000
+2026-03-16 02:02:02.000001
+2026-03-02 02:02:02.000001 EST
+2026-03-08T03:30:00-04:00 1772955000
+2026-11-01T01:30:00-05:00 EST 1793514600
+2026-11-01T07:30:00+01:00 Europe/Amsterdam
+2026-11-01T08:30:00+02:00 +02:00 GMT+0200
+2026-11-01T01:30:00-05:00 EST EST
+1969-12-31T18:59:59-05:00 000000 EST
+2020-01-01T18:59:59-05:00
+immutable
+2026-03-15T14:30:45-04:00 250 2025-12-31T15:02:03+09:00 000 1969-12-31T19:00:00-05:00 000
+Sub5 2026-01-01T03:04:00+00:00 2026-01-01T00:00:00+00:00
+diff
+-74 0 2 15 12 28 42 250000 +74 +74 +0
+2264
+errors
+DateObjectError: Object of type UDT (inheriting DateTime) has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type UDTI (inheriting DateTimeImmutable) has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type UDT (inheriting DateTime) has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type UDT (inheriting DateTime) has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type UDTI (inheriting DateTimeImmutable) has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type UDT (inheriting DateTime) has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type UDT (inheriting DateTime) has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type UDT (inheriting DateTime) has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type UDT (inheriting DateTime) has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type UTZ (inheriting DateTimeZone) has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type UDT (inheriting DateTime) has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type UDT (inheriting DateTime) has not been correctly initialized by calling parent::__construct() in its constructor
+DateTime
+TypeError: DateTime::setTimezone(): Argument #1 ($timezone) must be of type DateTimeZone, DateTime given
+ArgumentCountError: DateTime::setTime() expects at least 2 arguments, 1 given
+TypeError: DateTime::setTime(): Argument #1 ($hour) must be of type int, string given
+TypeError: DateTime::format(): Argument #1 ($format) must be of type string, array given
+TypeError: DateTime::diff(): Argument #1 ($targetObject) must be of type DateTimeInterface, int given
+ArgumentCountError: DateTime::format() expects exactly 1 argument, 0 given
+'2021-02-03'
+subclasses
+<2026> 1773532801 Fmt UTC
+Error: Cannot instantiate abstract class Abs
+NoCtor
+NoCtor
+'2026-01-02T00:00:00+00:00'
+ValueError: DateTime::createFromFormat(): Argument #2 ($datetime) must not contain any null bytes
+DateTime
+Error: The DateTimeZone object has not been correctly initialized by its constructor
+'2026-01-01T00:00:00-05:00'
+Error: The DateTimeZone object has not been correctly initialized by its constructor
+last errors
+2026-03-02T00:00:00+00:00 [warning_count:1,warnings:[10:'The parsed date was invalid',],error_count:0,errors:[],]
+2026-02-28T00:00:00+00:00 false
+false [warning_count:0,warnings:[],error_count:3,errors:[0:'A four digit year could not be found',4:'Not enough data available to satisfy format',],]
+1970-01-01T00:00:17+00:00 false
+2026-01-02T00:00:00+00:00 [warning_count:1,warnings:[19:'The parsed time was invalid',],error_count:0,errors:[],]
+2026-01-01T00:00:00+00:00 false
+[warning_count:1,warnings:[11:'The parsed date was invalid',],error_count:0,errors:[],]
+[warning_count:1,warnings:[11:'The parsed date was invalid',],error_count:0,errors:[],]
+false
+dynamic
+[0:[0:1,],1:[0:1,1:2,],]20262020
+0 1612396799
+1773585045
+false
+'1970-01-01T00:01:00+00:00 UTC'
+''
+1773577845
+86410
+1767225600
+true
+'00:01'
+TypeError: strtotime(): Argument #2 ($baseTimestamp) must be of type ?int, string given
+"#
+    );
+}
