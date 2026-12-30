@@ -83,3 +83,9 @@ fn arrays_without_elements() {
 fn garbage_behind_references() {
     same_as_c("frees.php", include_str!("gc_roots/frees.out"));
 }
+
+/// `+=` of an array makes no root of a reference it writes through.
+#[test]
+fn unions_in_place() {
+    same_as_c("unions.php", include_str!("gc_roots/unions.out"));
+}

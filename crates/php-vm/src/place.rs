@@ -1543,18 +1543,20 @@ pub(crate) fn union_in_place(slot: &mut php_runtime::Slot, rhs: &ZArray) -> Opti
         ops::array_union_assign(to, rhs);
         Value::Array(to.clone())
     }
-    let r = match slot.kind_mut() {
-        KindMut::Array(mut a) => return Some(add(&mut a, rhs)),
-        KindMut::Reference(r) if r.meta().is_none() => r.clone(),
-        _ => return None,
-    };
-    let mut inner = r.try_borrow_mut()?;
-    let sum = match inner.kind_mut() {
+    match slot.kind_mut() {
         KindMut::Array(mut a) => Some(add(&mut a, rhs)),
+        // (Read where it is: another handle would note a possible root when
+        // it goes.)
+        KindMut::Reference(r) if r.meta().is_none() => {
+            let mut inner = r.try_borrow_mut()?;
+            let sum = match inner.kind_mut() {
+                KindMut::Array(mut a) => Some(add(&mut a, rhs)),
+                _ => None,
+            };
+            sum
+        }
         _ => None,
-    };
-    drop(inner);
-    sum
+    }
 }
 
 /// `.=` on a slot holding a string, in place. php-src's `ZEND_ASSIGN_DIM_OP`
@@ -2671,10 +2673,11 @@ impl Vm {
         Self::dynamic_prop_slot(data, name, types, |slot| union_in_place(slot, rhs))
     }
 
-    /// The typed reference the declared public property `name` of `o` holds.
+    /// The typed reference the declared public property `name` of `o` holds,
+    /// whether the property has a type itself or not.
     fn prop_typed_ref(o: &Obj, name: &ZStr) -> Option<PhpRef> {
         let pi = object::class_of(o).prop_map.get(name)?;
-        if pi.flags != crate::func::flags::PUBLIC || pi.hooks.is_some() || pi.ty.is_none() {
+        if pi.flags != crate::func::flags::PUBLIC || pi.hooks.is_some() {
             return None;
         }
         crate::typed_refs::slot_typed_ref(o, pi.slot as usize)
@@ -2772,7 +2775,9 @@ impl Vm {
                             // the reference's value, not the property's.
                             if !native {
                                 if let Some(r) = Self::prop_typed_ref(&obj, name) {
-                                    return self.assign_ref(&r, nv);
+                                    let done = self.assign_ref(&r, nv);
+                                    crate::gc::release_duplicate(Value::Reference(r));
+                                    return done;
                                 }
                             }
                             self.write_property(&obj, name, nv)
