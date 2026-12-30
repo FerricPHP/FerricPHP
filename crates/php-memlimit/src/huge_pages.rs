@@ -14,6 +14,8 @@
 use std::ffi::c_int;
 #[cfg(target_os = "linux")]
 use std::ffi::c_long;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[cfg(target_os = "linux")]
 extern "C" {
@@ -48,18 +50,47 @@ extern "C" fn disallow_huge_pages() {
 #[link_section = ".init_array.00102"]
 static DISALLOW_HUGE_PAGES: extern "C" fn() = disallow_huge_pages;
 
+/// The size of the system's pages.
+#[cfg(target_os = "linux")]
+fn system_page() -> usize {
+    static SIZE: AtomicUsize = AtomicUsize::new(0);
+    let known = SIZE.load(Relaxed);
+    if known != 0 {
+        return known;
+    }
+    // SAFETY: no preconditions.
+    let size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) });
+    let size = size.ok().filter(|n| n.is_power_of_two());
+    let size = size.unwrap_or(crate::limit::CHUNK_SIZE);
+    SIZE.store(size, Relaxed);
+    size
+}
+
+/// The pages of `page` bytes that lie in the `len` bytes from `start` as a
+/// whole: where they begin, from `start` on, and their length.
+#[cfg(target_os = "linux")]
+fn whole_pages(start: usize, len: usize, page: usize) -> Option<(usize, usize)> {
+    let from = start.next_multiple_of(page);
+    let to = (start + len) / page * page;
+    (from < to).then(|| (from - start, to - from))
+}
+
 /// Gives the memory of `len` bytes from `start` back to the system
 /// (`zend_mm_chunk_truncate`'s and `zend_mm_munmap`'s effect, but the place
-/// stays): they read as zeros afterwards.
+/// stays). Only whole pages of the system go, which may have 16 or 64 KB:
+/// `madvise` rounds the length up, onto what lies behind.
 ///
 /// # Safety
 ///
-/// Whole pages of a private anonymous mapping, which nothing has data on.
+/// `len` bytes of a private anonymous mapping, which nothing has data on.
 pub(crate) unsafe fn give_back(start: *mut u8, len: usize) {
     #[cfg(target_os = "linux")]
-    // SAFETY: the caller's contract; a refusal leaves everything as it is.
-    unsafe {
-        libc::madvise(start.cast(), len, libc::MADV_DONTNEED);
+    if let Some((skip, len)) = whole_pages(start.addr(), len, system_page()) {
+        // SAFETY: the caller's contract, for a part of the bytes; a refusal
+        // leaves everything as it is.
+        unsafe {
+            libc::madvise(start.add(skip).cast(), len, libc::MADV_DONTNEED);
+        }
     }
     #[cfg(not(target_os = "linux"))]
     let _ = (start, len);
@@ -71,6 +102,17 @@ mod tests {
 
     extern "C" {
         fn mi_version() -> c_int;
+    }
+
+    #[test]
+    fn only_whole_pages_of_the_system_go_back() {
+        const K: usize = 1024;
+        assert_eq!(whole_pages(8 * K, 12 * K, 4 * K), Some((0, 12 * K)));
+        assert_eq!(whole_pages(64 * K, 68 * K, 64 * K), Some((0, 64 * K)));
+        assert_eq!(whole_pages(60 * K, 196 * K, 64 * K), Some((4 * K, 192 * K)));
+        assert_eq!(whole_pages(60 * K, 67 * K, 64 * K), None);
+        assert_eq!(whole_pages(68 * K, 60 * K, 64 * K), None);
+        assert!(system_page() >= 4 * K);
     }
 
     #[test]
