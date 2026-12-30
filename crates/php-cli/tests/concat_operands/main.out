@@ -1,0 +1,23 @@
+-- order of conversions
+<o>string(16) "abeforeochanged."
+<o>string(21) "before-beforeochanged"
+<o><o><new>~new string(20) "ochangedo.newchanged"
+<p>string(11) "5/5p1.5/1.5"
+-- a conversion that throws
+<t>~t string(22) "Exception@40:no string"
+<arg><arg><t>~t ~arg string(22) "Exception@40:no string"
+-- undefined variables
+[Undefined variable $undef @59]string(6) "x1xx2x"
+[Undefined variable $undef @62]string(8) "x1yset2x"
+[Undefined variable $undef @64][Undefined variable $undef @64]string(4) "1set"
+[Array to string conversion @66]string(13) "x-yArrayset-x"
+-- a handler that throws
+string(30) "Undefined variable $missing@71"
+<tmp><tmp>~tmp string(30) "Undefined variable $missing@71"
+-- references, null, bool, numbers
+string(5) "v-v-v"
+string(6) "7-7-7."
+string(20) "v1vv1v0.1v-01.0E+100"
+string(45) "-9223372036854775808v9223372036854775807v-1v0"
+string(46) "-9223372036854775808,9223372036854775807,-10,7"
+~p ~o 

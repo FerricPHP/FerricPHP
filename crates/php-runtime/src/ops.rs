@@ -649,7 +649,9 @@ pub fn concat(a: &Value, b: &Value, ctx: &mut (impl RuntimeContext + ?Sized)) ->
         }
     }
     let x = da.to_zstr(ctx)?;
-    let y = db.to_zstr(ctx)?;
+    // (Read when the first is a string: its conversion may have run code
+    // that changed what the second refers to.)
+    let y = deref(b).to_zstr(ctx)?;
     if x.is_empty() {
         return Ok(Value::Str(y));
     }
