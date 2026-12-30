@@ -254,3 +254,32 @@ $o = new stdClass; $o->p = ""; $o->p .= "x" . $i; 0 0 ok
     let out = child.wait_with_output().expect("wait for php");
     assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
 }
+
+/// An object only a call's result holds goes with the op that uses its
+/// property: `counter()->n++` once kept it for good.
+#[test]
+fn operations_on_properties_release_a_calls_object() {
+    let script = r##"
+class A { public ?int $P = 3; public $Q = 3; public int $I = 3; public float $F = 1.5; public $S = 'a'; public array $R = [1]; }
+function g($o) { return $o; }
+$ways = ['@++', '$x = @++', '++@', '$x = ++@', '@--', '--@', '@ += 1', '$x = @ += 1', '@ .= 1', '@ = 1', '$x = @ = 1', '@ ??= 1', 'isset(@)', 'empty(@)', '$x = @', 'unset(@)', '$x = &@', '$v = 1; @ = &$v',
+    '@[] = 1', '@[0] = 1', '@[0]++', '$x = @[0]', 'unset(@[0])', 'isset(@[0])', '@[0] ??= 2', '@[0] .= 2', '$x = &@[0]', 'foreach (@ as $z);', 'foreach (@ as &$z);'];
+$n = 0;
+foreach (['P', 'Q', 'I', 'F', 'S', 'R'] as $p) foreach ($ways as $way) foreach (["g(\$o)->$p", "g([\$o])[0]->$p", "g(\$o)->{\$p}"] as $place) {
+    $code = str_replace('@', $place, $way);
+    $f = eval("return function (\$o, \$p) { $code; };");
+    $o = new A;
+    $held = WeakReference::create($o);
+    for ($i = 0; $i < 3; $i++) { try { @$f($o, $p); } catch (Error $e) { unset($e); } }
+    $o = null;
+    $n++;
+    if ($held->get()) echo "$code keeps its object\n";
+}
+echo $n;
+"##;
+    let out = Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-r", script])
+        .output()
+        .expect("run php");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "522");
+}
