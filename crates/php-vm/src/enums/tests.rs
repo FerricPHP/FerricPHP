@@ -124,6 +124,26 @@ fn callable_resolution_errors() {
 }
 
 #[test]
+fn callable_errors_end_a_name_at_a_nul_byte() {
+    // `%s` of `ZSTR_VAL()`; an anonymous class is shown without its file.
+    let out = run(
+        "<?php class A { static function f() {} } $o = new class { private function p() {} };\n\
+         foreach ([['A', \"x\\0y\"], ['A', \"f\\0\"], \"A\\0B::f\", \"f\\0g\", [$o, 'x'], [$o, 'p'], [$o, 'A::f']] as $c) {\n\
+         try { Closure::fromCallable($c); } catch (TypeError $e) { echo $e->getMessage(), \"\\n\"; } }",
+    );
+    assert_eq!(
+        out,
+        "Failed to create closure from callable: class A does not have a method \"x\"\n\
+         Failed to create closure from callable: class A does not have a method \"f\"\n\
+         Failed to create closure from callable: class \"A\" not found\n\
+         Failed to create closure from callable: function \"f\" not found or invalid function name\n\
+         Failed to create closure from callable: class class@anonymous does not have a method \"x\"\n\
+         Failed to create closure from callable: cannot access private method class@anonymous::p()\n\
+         Failed to create closure from callable: class class@anonymous is not a subclass of A\n"
+    );
+}
+
+#[test]
 fn from_parses_its_argument_like_zpp() {
     // `zend_enum_from_base`: Z_PARAM_LONG / Z_PARAM_STR under strict_types.
     let out = run(&format!(

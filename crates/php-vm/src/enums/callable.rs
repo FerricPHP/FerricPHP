@@ -42,6 +42,13 @@ enum Handler {
 /// callable.
 pub(crate) type Resolved = Result<PendingCall, String>;
 
+/// `%s` of `ZSTR_VAL(s)` in a message: up to a NUL byte (an anonymous
+/// class's name without its file).
+fn c_str(s: &ZStr) -> std::borrow::Cow<'_, str> {
+    let b = s.as_bytes();
+    php_runtime::message::text(b.split(|&c| c == 0).next().unwrap_or(b))
+}
+
 fn instance_of(a: &Rc<Class>, b: &Rc<Class>) -> bool {
     a.is_subclass_of(b)
 }
@@ -350,10 +357,7 @@ impl Vm {
             }
             _ => {
                 let Some(ce) = self.lookup_class(name)? else {
-                    return Ok(Err(format!(
-                        "class \"{}\" not found",
-                        name.to_string_lossy()
-                    )));
+                    return Ok(Err(format!("class \"{}\" not found", c_str(name))));
                 };
                 fcc.calling = Some(ce.clone());
                 match (&ctx.scope, &fcc.object) {
@@ -413,14 +417,15 @@ impl Vm {
                 if !instance_of(org, &calling) {
                     return Ok(Err(format!(
                         "class {} is not a subclass of {}",
-                        org.name, calling.name
+                        c_str(&org.name),
+                        c_str(&calling.name)
                     )));
                 }
                 if !suppress {
                     self.deprecated(&format!(
                         "Callables of the form [\"{}\", \"{}\"] are deprecated",
-                        org.name,
-                        callable.to_string_lossy()
+                        php_runtime::message::text(org.name.as_bytes()),
+                        php_runtime::message::text(callable.as_bytes())
                     ))?;
                 }
             }
@@ -429,11 +434,9 @@ impl Vm {
             fcc.calling = Some(org.clone());
             callable.clone()
         } else {
-            // `"%s"` of `ZSTR_VAL(callable)`: the name stops at a NUL byte.
-            let shown = bytes.split(|&c| c == 0).next().unwrap_or_default();
             return Ok(Err(format!(
                 "function \"{}\" not found or invalid function name",
-                php_runtime::message::text(shown)
+                c_str(callable)
             )));
         };
         let lm = mname.to_ascii_lowercase();
@@ -561,23 +564,25 @@ impl Vm {
             return Ok(Err(match &fcc.calling {
                 Some(c) => format!(
                     "class {} does not have a method \"{}\"",
-                    c.name,
-                    mname.to_string_lossy()
+                    c_str(&c.name),
+                    c_str(&mname)
                 ),
-                None => format!("function {}() does not exist", mname.to_string_lossy()),
+                None => format!("function {}() does not exist", c_str(&mname)),
             }));
         };
         if let (Some(cs), false, Handler::Method(m)) = (&fcc.calling, via_handler, &handler) {
             if m.is_abstract() {
                 return Ok(Err(format!(
                     "cannot call abstract method {}::{}()",
-                    cs.name, m.name
+                    c_str(&cs.name),
+                    m.name
                 )));
             }
             if fcc.object.is_none() && !m.is_static() {
                 return Ok(Err(format!(
                     "non-static method {}::{}() cannot be called statically",
-                    cs.name, m.name
+                    c_str(&cs.name),
+                    m.name
                 )));
             }
             if m.visibility() != crate::func::flags::PUBLIC
@@ -590,7 +595,8 @@ impl Vm {
                 };
                 return Ok(Err(format!(
                     "cannot access {vis} method {}::{}()",
-                    cs.name, m.name
+                    c_str(&cs.name),
+                    m.name
                 )));
             }
         }
