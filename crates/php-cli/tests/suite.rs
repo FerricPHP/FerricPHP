@@ -51,6 +51,7 @@ mod php_cli_tests {
     mod cached_constant_expressions;
     mod call_plans;
     mod call_shapes;
+    mod callables_and_names;
     mod callback_names;
     mod calling_protocol;
     mod calls_in_progress;

@@ -362,7 +362,7 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
     // PHP code runs and nothing borrows it mutably meanwhile. (A clone's
     // state is not in its block.)
     let d = unsafe { object::internal_ref_unguarded::<ClosureData>(object::data(o)) }?;
-    if d.fake || d.magic_name.is_some() {
+    if d.magic_name.is_some() {
         return None;
     }
     let Func::User(u) = &d.func else { return None };
@@ -384,6 +384,12 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
     let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes());
     let known = scope_ptr != 0 && was_scope == scope_ptr && same_generation;
     let same_scope = known || scope_lc == base.scope_lc.as_deref();
+    // A first-class callable's (`ZEND_ACC_FAKE_CLOSURE`) is the function
+    // itself, with its static variables and its run-time cache; only the
+    // object its calls hold is the closure.
+    if d.fake && (!same_scope || base.statics_of.is_null()) {
+        return None;
+    }
     if same_scope {
         base.scope_ptr.set(scope_ptr);
     }
@@ -406,9 +412,11 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
         if !same_scope {
             give_own_scope(oa, scope_lc, base.cache.len());
         }
-        (&raw mut (*oa).statics_of).write(std::ptr::null());
         (&raw mut (*oa).scope_ptr).write(std::cell::Cell::new(scope_ptr));
-        (&raw mut (*oa).closure_data).write(std::ptr::from_ref(d));
+        if !d.fake {
+            (&raw mut (*oa).statics_of).write(std::ptr::null());
+            (&raw mut (*oa).closure_data).write(std::ptr::from_ref(d));
+        }
         (&raw mut (*oa).closure_obj).write(crate::zend_execute::obj_word(o));
         (&raw mut (*p).own_scope).write(!same_scope);
         (&raw mut (*p).own_cache).write(!same_scope);

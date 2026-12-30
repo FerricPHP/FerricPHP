@@ -1,0 +1,522 @@
+1 "own"
+  'base own'
+  'kid own'
+  'base own'
+  'base own'
+  Error: Cannot access private property Kid::$own
+  'unset'
+1 "prot"
+  'base prot'
+  'base prot'
+  'base prot'
+  'base prot'
+  Error: Cannot access protected property Kid::$prot
+  'unset'
+1 "pub"
+  'pub'
+  'pub'
+  'pub'
+  'pub'
+  'pub'
+  'pub'
+1 "typed"
+  Error: Typed property Base::$typed must not be accessed before initialization
+  Error: Typed property Base::$typed must not be accessed before initialization
+  Error: Typed property Base::$typed must not be accessed before initialization
+  Error: Typed property Base::$typed must not be accessed before initialization
+  Error: Typed property Base::$typed must not be accessed before initialization
+  'unset'
+1 "stat"
+  [Accessing static property Kid::$stat as non static]
+  [Undefined property: Kid::$stat]
+  NULL
+  [Accessing static property Kid::$stat as non static]
+  [Undefined property: Kid::$stat]
+  NULL
+  [Accessing static property Kid::$stat as non static]
+  [Undefined property: Kid::$stat]
+  NULL
+  [Accessing static property Base::$stat as non static]
+  [Undefined property: Base::$stat]
+  NULL
+  [Accessing static property Kid::$stat as non static]
+  [Undefined property: Kid::$stat]
+  NULL
+  'unset'
+1 "hid"
+  'base hid'
+  [Undefined property: Kid::$hid]
+  NULL
+  'base hid'
+  'base hid'
+  [Undefined property: Kid::$hid]
+  NULL
+  'unset'
+1 "more"
+  'more'
+  'more'
+  'more'
+  [Undefined property: Base::$more]
+  NULL
+  Error: Cannot access protected property Kid::$more
+  'unset'
+1 "ro"
+  Error: Typed property Kid::$ro must not be accessed before initialization
+  Error: Typed property Kid::$ro must not be accessed before initialization
+  Error: Typed property Kid::$ro must not be accessed before initialization
+  [Undefined property: Base::$ro]
+  NULL
+  Error: Typed property Kid::$ro must not be accessed before initialization
+  'unset'
+1 "virt"
+  'hook pub'
+  'hook pub'
+  'hook pub'
+  [Undefined property: Base::$virt]
+  NULL
+  'hook pub'
+  'hook pub'
+1 "back"
+  'b!'
+  'b!'
+  'b!'
+  [Undefined property: Base::$back]
+  NULL
+  'b!'
+  'b!'
+1 "dyn"
+  [Undefined property: Kid::$dyn]
+  NULL
+  [Undefined property: Kid::$dyn]
+  NULL
+  [Undefined property: Kid::$dyn]
+  NULL
+  [Undefined property: Base::$dyn]
+  NULL
+  [Undefined property: Kid::$dyn]
+  NULL
+  'unset'
+1 ""
+  [Undefined property: Kid::$]
+  NULL
+  [Undefined property: Kid::$]
+  NULL
+  [Undefined property: Kid::$]
+  NULL
+  [Undefined property: Base::$]
+  NULL
+  [Undefined property: Kid::$]
+  NULL
+  'unset'
+1 "\u0000x"
+  Error: Cannot access property starting with "\0"
+  Error: Cannot access property starting with "\0"
+  Error: Cannot access property starting with "\0"
+  Error: Cannot access property starting with "\0"
+  Error: Cannot access property starting with "\0"
+  'unset'
+1 "7"
+  [Undefined property: Kid::$7]
+  NULL
+  [Undefined property: Kid::$7]
+  NULL
+  [Undefined property: Kid::$7]
+  NULL
+  [Undefined property: Base::$7]
+  NULL
+  [Undefined property: Kid::$7]
+  NULL
+  'unset'
+1 7
+  [Undefined property: Kid::$7]
+  NULL
+  [Undefined property: Kid::$7]
+  NULL
+  [Undefined property: Kid::$7]
+  NULL
+  [Undefined property: Base::$7]
+  NULL
+  [Undefined property: Kid::$7]
+  NULL
+  'unset'
+1 1.5
+  [Undefined property: Kid::$1.5]
+  NULL
+  [Undefined property: Kid::$1.5]
+  NULL
+  [Undefined property: Kid::$1.5]
+  NULL
+  [Undefined property: Base::$1.5]
+  NULL
+  [Undefined property: Kid::$1.5]
+  NULL
+  'unset'
+1 null
+  [Undefined property: Kid::$]
+  NULL
+  [Undefined property: Kid::$]
+  NULL
+  [Undefined property: Kid::$]
+  NULL
+  [Undefined property: Base::$]
+  NULL
+  [Undefined property: Kid::$]
+  NULL
+  'unset'
+1 true
+  [Undefined property: Kid::$1]
+  NULL
+  [Undefined property: Kid::$1]
+  NULL
+  [Undefined property: Kid::$1]
+  NULL
+  [Undefined property: Base::$1]
+  NULL
+  [Undefined property: Kid::$1]
+  NULL
+  'unset'
+2 "own"
+  'base own'
+  'kid own'
+  'base own'
+  'base own'
+  Error: Cannot access private property Kid::$own
+  'unset'
+2 "prot"
+  'base prot'
+  'base prot'
+  'base prot'
+  'base prot'
+  Error: Cannot access protected property Kid::$prot
+  'unset'
+2 "pub"
+  'pub'
+  'pub'
+  'pub'
+  'pub'
+  'pub'
+  'pub'
+2 "typed"
+  Error: Typed property Base::$typed must not be accessed before initialization
+  Error: Typed property Base::$typed must not be accessed before initialization
+  Error: Typed property Base::$typed must not be accessed before initialization
+  Error: Typed property Base::$typed must not be accessed before initialization
+  Error: Typed property Base::$typed must not be accessed before initialization
+  'unset'
+2 "stat"
+  [Accessing static property Kid::$stat as non static]
+  [Undefined property: Kid::$stat]
+  NULL
+  [Accessing static property Kid::$stat as non static]
+  [Undefined property: Kid::$stat]
+  NULL
+  [Accessing static property Kid::$stat as non static]
+  [Undefined property: Kid::$stat]
+  NULL
+  [Accessing static property Base::$stat as non static]
+  [Undefined property: Base::$stat]
+  NULL
+  [Accessing static property Kid::$stat as non static]
+  [Undefined property: Kid::$stat]
+  NULL
+  'unset'
+2 "hid"
+  'base hid'
+  [Undefined property: Kid::$hid]
+  NULL
+  'base hid'
+  'base hid'
+  [Undefined property: Kid::$hid]
+  NULL
+  'unset'
+2 "more"
+  'more'
+  'more'
+  'more'
+  [Undefined property: Base::$more]
+  NULL
+  Error: Cannot access protected property Kid::$more
+  'unset'
+2 "ro"
+  Error: Typed property Kid::$ro must not be accessed before initialization
+  Error: Typed property Kid::$ro must not be accessed before initialization
+  Error: Typed property Kid::$ro must not be accessed before initialization
+  [Undefined property: Base::$ro]
+  NULL
+  Error: Typed property Kid::$ro must not be accessed before initialization
+  'unset'
+2 "virt"
+  'hook pub'
+  'hook pub'
+  'hook pub'
+  [Undefined property: Base::$virt]
+  NULL
+  'hook pub'
+  'hook pub'
+2 "back"
+  'b!'
+  'b!'
+  'b!'
+  [Undefined property: Base::$back]
+  NULL
+  'b!'
+  'b!'
+2 "dyn"
+  [Undefined property: Kid::$dyn]
+  NULL
+  [Undefined property: Kid::$dyn]
+  NULL
+  [Undefined property: Kid::$dyn]
+  NULL
+  [Undefined property: Base::$dyn]
+  NULL
+  [Undefined property: Kid::$dyn]
+  NULL
+  'unset'
+2 ""
+  [Undefined property: Kid::$]
+  NULL
+  [Undefined property: Kid::$]
+  NULL
+  [Undefined property: Kid::$]
+  NULL
+  [Undefined property: Base::$]
+  NULL
+  [Undefined property: Kid::$]
+  NULL
+  'unset'
+2 "\u0000x"
+  Error: Cannot access property starting with "\0"
+  Error: Cannot access property starting with "\0"
+  Error: Cannot access property starting with "\0"
+  Error: Cannot access property starting with "\0"
+  Error: Cannot access property starting with "\0"
+  'unset'
+2 "7"
+  [Undefined property: Kid::$7]
+  NULL
+  [Undefined property: Kid::$7]
+  NULL
+  [Undefined property: Kid::$7]
+  NULL
+  [Undefined property: Base::$7]
+  NULL
+  [Undefined property: Kid::$7]
+  NULL
+  'unset'
+2 7
+  [Undefined property: Kid::$7]
+  NULL
+  [Undefined property: Kid::$7]
+  NULL
+  [Undefined property: Kid::$7]
+  NULL
+  [Undefined property: Base::$7]
+  NULL
+  [Undefined property: Kid::$7]
+  NULL
+  'unset'
+2 1.5
+  [Undefined property: Kid::$1.5]
+  NULL
+  [Undefined property: Kid::$1.5]
+  NULL
+  [Undefined property: Kid::$1.5]
+  NULL
+  [Undefined property: Base::$1.5]
+  NULL
+  [Undefined property: Kid::$1.5]
+  NULL
+  'unset'
+2 null
+  [Undefined property: Kid::$]
+  NULL
+  [Undefined property: Kid::$]
+  NULL
+  [Undefined property: Kid::$]
+  NULL
+  [Undefined property: Base::$]
+  NULL
+  [Undefined property: Kid::$]
+  NULL
+  'unset'
+2 true
+  [Undefined property: Kid::$1]
+  NULL
+  [Undefined property: Kid::$1]
+  NULL
+  [Undefined property: Kid::$1]
+  NULL
+  [Undefined property: Base::$1]
+  NULL
+  [Undefined property: Kid::$1]
+  NULL
+  'unset'
+  5
+  5
+  'by ref'
+  [Undefined property: Kid::$pub]
+  NULL
+  'base prot'
+  'more'
+  init
+  'base prot'
+  1
+  'seven'
+  'seven'
+  Error: Cannot access property starting with "\0"
+  [Undefined property: stdClass::$p]
+  NULL
+  'empty'
+  9
+  9
+  [Undefined variable $undefined]
+  'empty'
+  'pub'
+  'tmp'
+  1
+  2
+  1
+  false
+  [Undefined property: DateInterval::$zz]
+  NULL
+got 1
+  [Undefined property: Got::$loop]
+  ["none","got other2","made","made","got x"]
+  4
+  'got priv'
+  'priv'
+  'got priv'
+  'got prot'
+  'prot'
+  'prot'
+  NULL
+  NULL
+  NULL
+  [Undefined property: Got::$loop]
+  NULL
+  [Undefined property: Got::$loop]
+  NULL
+  [Undefined property: Got::$loop]
+  NULL
+  Exception: no bad
+  Exception: no bad
+  Exception: no bad
+  []
+  []
+  []
+  16
+  16
+  16
+  Exception: no bad
+  ["got priv","prot"]
+  ["got priv","prot"]
+  [Undefined property: Got::$loop]
+  NULL
+got 2
+  [Undefined property: Got::$loop]
+  ["none","got other2","made","made","got x"]
+  4
+  'got priv'
+  'priv'
+  'got priv'
+  'got prot'
+  'prot'
+  'prot'
+  NULL
+  NULL
+  NULL
+  [Undefined property: Got::$loop]
+  NULL
+  [Undefined property: Got::$loop]
+  NULL
+  [Undefined property: Got::$loop]
+  NULL
+  Exception: no bad
+  Exception: no bad
+  Exception: no bad
+  []
+  []
+  []
+  16
+  16
+  16
+  Exception: no bad
+  ["got priv","prot"]
+  ["got priv","prot"]
+  [Undefined property: Got::$loop]
+  NULL
+got 3
+  [Undefined property: Got::$loop]
+  ["none","got other2","made","made","got x"]
+  4
+  'got priv'
+  'priv'
+  'got priv'
+  'got prot'
+  'prot'
+  'prot'
+  NULL
+  NULL
+  NULL
+  [Undefined property: Got::$loop]
+  NULL
+  [Undefined property: Got::$loop]
+  NULL
+  [Undefined property: Got::$loop]
+  NULL
+  Exception: no bad
+  Exception: no bad
+  Exception: no bad
+  []
+  []
+  []
+  16
+  16
+  16
+  Exception: no bad
+  ["got priv","prot"]
+  ["got priv","prot"]
+  [Undefined property: Got::$loop]
+  NULL
+  [1]
+  [1,3]
+  [1,3]
+  [1,3,3]
+gone tmp
+  'last x'
+gone o1
+between
+gone p1
+last q
+  'last x'
+gone o2
+between
+gone p2
+last q
+  'got s'
+  'got t'
+  'got ' . "\0" . 'a'
+  'got '
+  'got s'
+  'got t'
+  'got ' . "\0" . 'a'
+  'got '
+  [Undefined property: Deep::$k]
+  'end1234'
+  [Undefined property: Deep::$k]
+  'end123'
+  'kid own'
+  'base own'
+  'base own'
+  [Undefined property: Kid::$hid]
+  NULL
+  'base hid'
+  'base hid'
+  'kid own'
+  'base own'
+  'base own'
+  ["pub",1,4,"Kid","Kid"]
+  ["pub",1,5,"Base","Base"]
+  ["pub",2,6,"Kid","Kid"]
+  ["pub",2,7,"Base","Base"]

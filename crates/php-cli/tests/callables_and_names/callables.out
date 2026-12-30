@@ -1,0 +1,55 @@
+[1,2,3,4]
+[5,6,7,8]
+[9,10,11,12]
+[13,14]
+[1,2,1]
+["1 2 []","4 5 []","1 2 [3,4]","1 2 []","7 2 []"]
+ArgumentCountError: Too few arguments to function named(), 0 passed in callables.php on line 33 and at least 1 expected
+TypeError: named(): Argument #1 ($a) must be of type int, string given
+[1,0]
+[1,1]
+gen over
+[2,0]
+gen over
+[3,0]
+gen over
+gen over
+[11,11,9]
+Current function is not a closure
+Current function is not a closure
+["where"]
+["one secret 1 P","two secret 2 Q"]
+["two secret 3 Q","two secret 4 Q"]
+["P P","Q P","Q P"]
+["where","P->trace"]
+[[],[1,2,3]]
+[1,2,3,4,5]
+["unknown(1,2)","unknown()"]
+["static other(1)","static other(1,2)"]
+"one"
+"P"
+"held"
+"P"
+gone held
+dropped
+gone inside
+"inside"
+NULL
+gone chain
+"chain"
+NULL
+gone weak
+  [Function old() is deprecated, no more]
+"old"
+  [The return value of function used() should either be used or intentionally ignored by casting it as (void)]
+"used"
+1 closure
+15
+[6,10]
+[6,7]
+15
+  [Creation of dynamic property P::$self is deprecated]
+gone cycle
+end
+gone two
+gone one
