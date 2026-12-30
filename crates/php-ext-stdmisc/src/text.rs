@@ -8,16 +8,46 @@ use php_runtime::{CastTarget, HashTable, RtResult, RuntimeContext, Value, ZArray
 use php_runtime::{KeyRef, Kind, Owned};
 use php_stdmisc::highlight::{self, HighlightColors};
 use php_stdmisc::locale::{self, LocaleState};
-use php_stdmisc::query::{self, InputSettings};
+use php_stdmisc::query::{self, FastParseOptions, InputSettings};
 use php_support::output::{self, flags, StartHandler};
 use php_vm::ext::{Args, ModuleBuilder, ParseBodyOptions, VmResult};
 use php_vm::Vm;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+/// Flat `Copy` snapshot of the `parse_str()` INI directives, cached in a
+/// thread-local [`Cell`] by `vm.ini.generation()`.
+///
+/// # Observability invariants
+/// - Invalidated whenever `vm.ini.generation()` advances (every `ini_set()`,
+///   `ini_restore()`, request deactivation, or new `Vm` instance).
+/// - `default_fast` is `true` only when `arg_separator.input == "&"` AND
+///   `filter.default` is `FILTER_UNSAFE_RAW` (no active default input filter);
+///   any custom/multi-byte separator or active filter bails out to
+///   [`parse_str_slow`].
+#[derive(Clone, Copy)]
+struct ParseStrIni {
+    generation: u64,
+    max_input_vars: i64,
+    max_input_nesting_level: i64,
+    display_errors: bool,
+    default_fast: bool,
+}
+
+impl ParseStrIni {
+    const UNINIT: Self = Self {
+        generation: u64::MAX,
+        max_input_vars: 1000,
+        max_input_nesting_level: 64,
+        display_errors: true,
+        default_fast: false,
+    };
+}
 
 thread_local! {
     static LOCALE: RefCell<LocaleState> = RefCell::new(LocaleState::default());
     static REQUEST_INI: RefCell<Option<Rc<RequestIni>>> = const { RefCell::new(None) };
+    static PARSE_STR_INI: Cell<ParseStrIni> = const { Cell::new(ParseStrIni::UNINIT) };
 }
 
 /// The INI values `parse_str()` and `http_build_query()` read, read once
@@ -38,14 +68,28 @@ fn request_ini(vm: &Vm) -> Rc<RequestIni> {
             return c;
         }
     }
-    let c = Rc::new(RequestIni {
-        generation,
-        settings: input_settings(vm),
-        filter: default_filter(vm),
-        separator_output: match vm.ini.get("arg_separator.output") {
-            Some(v) if !v.is_empty() => v.to_vec(),
-            _ => b"&".to_vec(),
-        },
+    let settings = input_settings(vm);
+    let filter = default_filter(vm);
+    let default_fast = filter.is_none() && settings.arg_separator_input == b"&";
+    PARSE_STR_INI.with(|cell| {
+        cell.set(ParseStrIni {
+            generation,
+            max_input_vars: settings.max_input_vars,
+            max_input_nesting_level: settings.max_input_nesting_level,
+            display_errors: settings.display_errors,
+            default_fast,
+        });
+    });
+    let c = php_memlimit::persistent(|| {
+        Rc::new(RequestIni {
+            generation,
+            settings,
+            filter,
+            separator_output: match vm.ini.get("arg_separator.output") {
+                Some(v) if !v.is_empty() => v.to_vec(),
+                _ => b"&".to_vec(),
+            },
+        })
     });
     REQUEST_INI.with(|r| *r.borrow_mut() = Some(Rc::clone(&c)));
     c
@@ -475,16 +519,54 @@ fn filter_values(q: &mut VmQuery<'_>, arr: &ZArray, filter: i64, flags: i64) -> 
     Ok(ZArray::from_table(out))
 }
 
+/// `parse_str(string $string, &$result): void`.
+///
+/// # Observability invariants
+/// - Embedded NUL bytes raise `ValueError` before touching `&$result` (matching
+///   C's `Z_PARAM_PATH` check ahead of `zend_try_array_init`).
+/// - Fast path reads `PARSE_STR_INI` (`Cell<ParseStrIni>`) without `RefCell`
+///   borrows, `Rc` clones, or INI lookups, and only runs when `generation`
+///   matches, `arg_separator.input == "&"`, and `filter.default` is
+///   `FILTER_UNSAFE_RAW`.
+/// - `a.set_ref(1, Value::Array(arr))` preserves aliased `&$result` references
+///   and typed-property reference checks identically to the general path.
 fn parse_str(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let s = a.str(0);
+    let s = a.zstr(0);
+    let generation = vm.ini.generation();
+    let cached = PARSE_STR_INI.with(Cell::get);
+    let arr = if cached.generation == generation && cached.default_fast {
+        let opts = FastParseOptions {
+            max_input_vars: cached.max_input_vars,
+            max_input_nesting_level: cached.max_input_nesting_level,
+            display_errors: cached.display_errors,
+        };
+        query::parse_str_fast(s.as_bytes(), opts, vm).vm(vm)?
+    } else {
+        parse_str_slow(vm, s.as_bytes())?
+    };
+    a.set_ref(1, Value::Array(arr));
+    Ok(Value::Null)
+}
+
+#[cold]
+#[inline(never)]
+fn parse_str_slow(vm: &mut Vm, input: &[u8]) -> VmResult<ZArray> {
     let ini = request_ini(vm);
-    let mut arr = query::parse_str(s.as_bytes(), &ini.settings, vm).vm(vm)?;
+    let mut arr = if ini.filter.is_none() && ini.settings.arg_separator_input == b"&" {
+        let opts = FastParseOptions {
+            max_input_vars: ini.settings.max_input_vars,
+            max_input_nesting_level: ini.settings.max_input_nesting_level,
+            display_errors: ini.settings.display_errors,
+        };
+        query::parse_str_fast(input, opts, vm).vm(vm)?
+    } else {
+        query::parse_str(input, &ini.settings, vm).vm(vm)?
+    };
     if let Some((filter, flags)) = ini.filter {
         let r = filter_values(&mut VmQuery::new(vm), &arr, filter, flags);
         arr = r.vm(vm)?;
     }
-    a.set_ref(1, Value::Array(arr));
-    Ok(Value::Null)
+    Ok(arr)
 }
 
 /// `zend_parse_arg_path_str()` for a scalar locale argument.

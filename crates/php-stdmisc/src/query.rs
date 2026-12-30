@@ -9,6 +9,7 @@
 //! (`php_register_variable_ex`, `php_default_treat_data`) behind
 //! `parse_str()` and the SAPI's `$_GET`/`$_POST`/`$_COOKIE`.
 
+use crate::sys;
 use php_runtime::string::ZStrBuilder;
 use php_runtime::{
     ArrayKey, ErrorLevel, HashTable, Obj, RtResult, RuntimeContext, RuntimeError, Value, ZArray,
@@ -139,15 +140,118 @@ fn hex_val(c: u8) -> Option<u8> {
     }
 }
 
-/// `php_url_decode()` (`raw = false`: `+` is a space) /
-/// `php_raw_url_decode()`.
-#[must_use]
-pub fn url_decode(s: &[u8], raw: bool) -> Vec<u8> {
-    if !s.iter().any(|&c| c == b'%' || (c == b'+' && !raw)) {
-        return s.to_vec();
+/// Offset of the first `b1` or `b2` in `hay` (SWAR, 8 bytes/step).
+#[inline]
+fn find_byte2(hay: &[u8], b1: u8, b2: u8) -> Option<usize> {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    let p1 = LO * u64::from(b1);
+    let p2 = LO * u64::from(b2);
+    let (chunks, rest) = hay.as_chunks::<8>();
+    let mut off = 0;
+    for c in chunks {
+        let w = u64::from_le_bytes(*c);
+        let w1 = w ^ p1;
+        let w2 = w ^ p2;
+        let z = ((w1.wrapping_sub(LO) & !w1) | (w2.wrapping_sub(LO) & !w2)) & HI;
+        if z != 0 {
+            return Some(off + (z.trailing_zeros() / 8) as usize);
+        }
+        off += 8;
     }
+    rest.iter()
+        .position(|&c| c == b1 || c == b2)
+        .map(|i| off + i)
+}
+
+/// Offset of the first `b1`, `b2`, or `b3` in `hay` (SWAR, 8 bytes/step).
+#[inline]
+fn find_byte3(hay: &[u8], b1: u8, b2: u8, b3: u8) -> Option<usize> {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    let p1 = LO * u64::from(b1);
+    let p2 = LO * u64::from(b2);
+    let p3 = LO * u64::from(b3);
+    let (chunks, rest) = hay.as_chunks::<8>();
+    let mut off = 0;
+    for c in chunks {
+        let w = u64::from_le_bytes(*c);
+        let w1 = w ^ p1;
+        let w2 = w ^ p2;
+        let w3 = w ^ p3;
+        let z = ((w1.wrapping_sub(LO) & !w1)
+            | (w2.wrapping_sub(LO) & !w2)
+            | (w3.wrapping_sub(LO) & !w3))
+            & HI;
+        if z != 0 {
+            return Some(off + (z.trailing_zeros() / 8) as usize);
+        }
+        off += 8;
+    }
+    rest.iter()
+        .position(|&c| c == b1 || c == b2 || c == b3)
+        .map(|i| off + i)
+}
+
+/// Number of bytes equal to `b` in `hay` (SWAR, 8 bytes/step).
+#[inline]
+fn count_byte(hay: &[u8], b: u8) -> usize {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const LOW7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    let pat = LO * u64::from(b);
+    let (words, rest) = hay.as_chunks::<8>();
+    let mut n = 0usize;
+    for w in words {
+        let x = u64::from_le_bytes(*w) ^ pat;
+        let t = ((x & LOW7) + LOW7) | x;
+        n += (!t & !LOW7).count_ones() as usize;
+    }
+    #[allow(clippy::naive_bytecount)]
+    let tail = rest.iter().filter(|&&c| c == b).count();
+    n + tail
+}
+
+/// Stack scratch size for zero-`Vec` URL decoding of short keys and values.
+const URL_DEC_STACK: usize = 256;
+
+/// Decodes `s` (whose first `%` or `+` is at `first`) into `dst[..s.len()]`,
+/// returning the decoded length.
+#[inline]
+fn decode_url_into_slice(s: &[u8], first: usize, raw: bool, dst: &mut [u8]) -> usize {
+    dst[..first].copy_from_slice(&s[..first]);
+    let mut out = first;
+    let mut i = first;
+    while i < s.len() {
+        let c = s[i];
+        if c == b'+' && !raw {
+            dst[out] = b' ';
+            out += 1;
+            i += 1;
+        } else if c == b'%' && i + 2 < s.len() {
+            if let (Some(h), Some(l)) = (hex_val(s[i + 1]), hex_val(s[i + 2])) {
+                dst[out] = (h << 4) | l;
+                out += 1;
+                i += 3;
+                continue;
+            }
+            dst[out] = c;
+            out += 1;
+            i += 1;
+        } else {
+            dst[out] = c;
+            out += 1;
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Decodes `s` (whose first `%` or `+` is at `first`) into a freshly
+/// allocated `Vec<u8>`.
+fn url_decode_from(s: &[u8], first: usize, raw: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
-    let mut i = 0;
+    out.extend_from_slice(&s[..first]);
+    let mut i = first;
     while i < s.len() {
         let c = s[i];
         if c == b'+' && !raw {
@@ -167,14 +271,83 @@ pub fn url_decode(s: &[u8], raw: bool) -> Vec<u8> {
     out
 }
 
-/// [`url_decode`] that borrows `s` when there is nothing to decode.
+/// `php_url_decode()` (`raw = false`: `+` is a space) /
+/// `php_raw_url_decode()`.
 #[must_use]
-fn url_decode_cow(s: &[u8], raw: bool) -> std::borrow::Cow<'_, [u8]> {
-    if s.iter().any(|&c| c == b'%' || (c == b'+' && !raw)) {
-        std::borrow::Cow::Owned(url_decode(s, raw))
+pub fn url_decode(s: &[u8], raw: bool) -> Vec<u8> {
+    let first = if raw {
+        sys::memchr(s, b'%')
     } else {
-        std::borrow::Cow::Borrowed(s)
+        find_byte2(s, b'%', b'+')
+    };
+    match first {
+        Some(i) => url_decode_from(s, i, raw),
+        None => s.to_vec(),
     }
+}
+
+/// Decodes `s` directly into a [`ZStr`] without an intermediate `Vec<u8>`:
+/// borrows `s` verbatim when no `%`/`+` is present, decodes via a 256-byte
+/// stack buffer for short strings, and writes straight into [`ZStrBuilder`]
+/// for longer values.
+#[inline]
+fn url_decode_to_zstr(s: &[u8], raw: bool) -> ZStr {
+    let first = if raw {
+        sys::memchr(s, b'%')
+    } else {
+        find_byte2(s, b'%', b'+')
+    };
+    let Some(first) = first else {
+        return ZStr::new(s);
+    };
+    if s.len() <= URL_DEC_STACK {
+        let mut buf = [0u8; URL_DEC_STACK];
+        let n = decode_url_into_slice(s, first, raw, &mut buf);
+        ZStr::new(&buf[..n])
+    } else {
+        url_decode_to_zstr_long(s, first, raw)
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn url_decode_to_zstr_long(s: &[u8], first: usize, raw: bool) -> ZStr {
+    let mut out = ZStrBuilder::with_capacity(s.len());
+    out.push_bytes(&s[..first]);
+    let mut i = first;
+    while i < s.len() {
+        let c = s[i];
+        if c == b'+' && !raw {
+            out.push(b' ');
+            i += 1;
+        } else if c == b'%' && i + 2 < s.len() {
+            if let (Some(h), Some(l)) = (hex_val(s[i + 1]), hex_val(s[i + 2])) {
+                out.push((h << 4) | l);
+                i += 3;
+            } else {
+                out.push(b'%');
+                i += 1;
+            }
+        } else {
+            let tail = &s[i + 1..];
+            let next = if raw {
+                sys::memchr(tail, b'%')
+            } else {
+                find_byte2(tail, b'%', b'+')
+            };
+            match next {
+                Some(off) => {
+                    out.push_bytes(&s[i..i + 1 + off]);
+                    i += 1 + off;
+                }
+                None => {
+                    out.push_bytes(&s[i..]);
+                    break;
+                }
+            }
+        }
+    }
+    out.finish()
 }
 
 /// Appends the decimal digits of `n` to `out`.
@@ -673,8 +846,21 @@ pub struct RegisterOptions<'a> {
     pub warning_prefix: &'a str,
 }
 
+/// INI settings needed by [`parse_str_fast`] when `arg_separator.input` is
+/// `"&"` and no default input filter is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FastParseOptions {
+    /// `max_input_vars`.
+    pub max_input_vars: i64,
+    /// `max_input_nesting_level`.
+    pub max_input_nesting_level: i64,
+    /// `display_errors` (the nesting warning is only shown when off).
+    pub display_errors: bool,
+}
+
 /// Descends into the array stored in `slot`, replacing non-arrays with a
-/// new empty array (`array_init_singleton` / `SEPARATE_ARRAY`).
+/// new mutable empty array (`array_init_singleton` / `SEPARATE_ARRAY`).
+#[inline]
 fn as_table(slot: &mut php_runtime::Slot) -> &mut HashTable {
     if let Kind::Reference(r) = slot.kind() {
         // Request arrays never contain references; detach defensively.
@@ -682,17 +868,20 @@ fn as_table(slot: &mut php_runtime::Slot) -> &mut HashTable {
         slot.set(v);
     }
     if slot.as_array().is_none() {
-        slot.set(Value::Array(ZArray::new()));
+        slot.set(Value::Array(ZArray::init()));
     }
     slot.as_array_mut()
         .unwrap_or_else(|| unreachable!("slot was just made an array"))
 }
 
+/// Stack scratch capacity (excluding the trailing NUL sentinel) for parsing
+/// bracketed/mangled variable names without a heap `Vec<u8>`.
+const KEY_STACK_CAP: usize = 128;
+
 /// `php_register_variable_ex($var_name, $val, $track_vars_array)`: the
 /// variable-name mangling (` ` and `.` become `_`, `[...]` array syntax,
 /// unterminated `[` becomes `_`), nesting limits and `__Host-`/`__Secure-`
 /// protection.
-#[allow(clippy::too_many_lines)]
 pub fn register_variable_ex(
     var_name: &[u8],
     val: Value,
@@ -701,28 +890,126 @@ pub fn register_variable_ex(
     ctx: &mut (impl RuntimeContext + ?Sized),
 ) -> RtResult<()> {
     // C string semantics.
-    let var_name = var_name.split(|&c| c == 0).next().unwrap_or_default();
-    let start = var_name
-        .iter()
-        .position(|&c| c != b' ')
-        .unwrap_or(var_name.len());
-    let var_name = &var_name[start..];
-    if !var_name.is_empty() && !var_name.iter().any(|&c| matches!(c, b' ' | b'.' | b'[')) {
-        let table: &mut HashTable = track.make_mut();
-        plain_var(
-            table,
-            var_name,
-            Some((0, var_name.len())),
-            val,
-            var_name,
-            opts,
-            true,
-        );
+    let var_name = match sys::memchr(var_name, 0) {
+        Some(i) => &var_name[..i],
+        None => var_name,
+    };
+    let var_name = strip_leading_spaces(var_name);
+    if var_name.is_empty() || var_name[0] == b'[' {
         return Ok(());
     }
-    let mut buf: Vec<u8> = var_name.to_vec();
+    register_var_trimmed_no_nul(var_name, val, track.make_mut(), opts, ctx)
+}
+
+#[inline]
+fn strip_leading_spaces(var_name: &[u8]) -> &[u8] {
+    if var_name.first() == Some(&b' ') {
+        let start = var_name
+            .iter()
+            .position(|&c| c != b' ')
+            .unwrap_or(var_name.len());
+        &var_name[start..]
+    } else {
+        var_name
+    }
+}
+
+/// Registers `var_name` (which may contain an embedded NUL after URL decoding)
+/// directly into `table`.
+#[inline]
+fn register_var_into_table(
+    var_name: &[u8],
+    val: Value,
+    table: &mut HashTable,
+    opts: &RegisterOptions<'_>,
+    ctx: &mut (impl RuntimeContext + ?Sized),
+) -> RtResult<()> {
+    let var_name = match sys::memchr(var_name, 0) {
+        Some(i) => &var_name[..i],
+        None => var_name,
+    };
+    register_var_no_nul(var_name, val, table, opts, ctx)
+}
+
+/// Registers `var_name` (known to contain no NUL bytes) directly into `table`.
+#[inline]
+fn register_var_no_nul(
+    var_name: &[u8],
+    val: Value,
+    table: &mut HashTable,
+    opts: &RegisterOptions<'_>,
+    ctx: &mut (impl RuntimeContext + ?Sized),
+) -> RtResult<()> {
+    let var_name = strip_leading_spaces(var_name);
+    if var_name.is_empty() || var_name[0] == b'[' {
+        return Ok(());
+    }
+    register_var_trimmed_no_nul(var_name, val, table, opts, ctx)
+}
+
+/// Registers non-empty `var_name` (no NUL bytes, no leading `' '`, does not
+/// start with `'['`) directly into `table`.
+#[inline]
+fn register_var_trimmed_no_nul(
+    var_name: &[u8],
+    val: Value,
+    table: &mut HashTable,
+    opts: &RegisterOptions<'_>,
+    ctx: &mut (impl RuntimeContext + ?Sized),
+) -> RtResult<()> {
+    if find_byte3(var_name, b' ', b'.', b'[').is_none() {
+        // Flat unmangled key: `mangled == pre_mangled`, so `is_forbidden_name`
+        // can never trigger.
+        let key = ArrayKey::from_bytes(var_name);
+        if opts.cookie && table.contains_key(&key) {
+            return Ok(());
+        }
+        table.insert(key, val);
+        return Ok(());
+    }
+    if var_name.len() <= KEY_STACK_CAP {
+        let mut buf = [0u8; KEY_STACK_CAP + 1];
+        buf[..var_name.len()].copy_from_slice(var_name);
+        buf[var_name.len()] = 0;
+        register_mangled_buf(&mut buf[..=var_name.len()], var_name, val, table, opts, ctx)
+    } else {
+        register_mangled_heap(var_name, val, table, opts, ctx)
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn register_mangled_heap(
+    var_name: &[u8],
+    val: Value,
+    table: &mut HashTable,
+    opts: &RegisterOptions<'_>,
+    ctx: &mut (impl RuntimeContext + ?Sized),
+) -> RtResult<()> {
+    let mut buf = Vec::with_capacity(var_name.len() + 1);
+    buf.extend_from_slice(var_name);
     buf.push(0);
-    let at = |buf: &Vec<u8>, i: usize| buf.get(i).copied().unwrap_or(0);
+    register_mangled_buf(&mut buf, var_name, val, table, opts, ctx)
+}
+
+/// Parses and registers a variable name that contains `' '`, `'.'`, or `'['`
+/// using the caller-provided NUL-terminated scratch slice `buf`.
+#[allow(clippy::too_many_lines)]
+fn register_mangled_buf(
+    buf: &mut [u8],
+    var_name: &[u8],
+    val: Value,
+    root: &mut HashTable,
+    opts: &RegisterOptions<'_>,
+    ctx: &mut (impl RuntimeContext + ?Sized),
+) -> RtResult<()> {
+    let at = |buf: &[u8], i: usize| buf.get(i).copied().unwrap_or(0);
+    let cstr_len = |buf: &[u8], from: usize| {
+        if from >= buf.len() {
+            return 0;
+        }
+        sys::memchr(&buf[from..], 0).unwrap_or(buf.len() - from)
+    };
 
     let mut is_array = false;
     let mut ip = 0usize;
@@ -742,37 +1029,24 @@ pub fn register_variable_ex(
     if var_len == 0 {
         return Ok(());
     }
-    let cstr_len = |buf: &Vec<u8>, from: usize| {
-        buf[from..]
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(buf.len() - from)
-    };
 
-    let mut table: &mut HashTable = track.make_mut();
-    // Whether `table` is still the track array itself (`symtable1 ==
-    // PG(http_globals)[TRACK_VARS_COOKIE]` for cookies).
-    let mut top_level = true;
-    // `index` is a (start, len) slice of `buf`, `None` = append.
-    let mut index: Option<(usize, usize)> = Some((0, var_len));
+    if !is_array {
+        plain_var(root, buf, Some((0, var_len)), val, var_name, opts, true);
+        return Ok(());
+    }
 
-    if is_array {
+    {
+        let mut table: &mut HashTable = root;
+        // Whether `table` is still the track array itself (`symtable1 ==
+        // PG(http_globals)[TRACK_VARS_COOKIE]` for cookies).
+        let mut top_level = true;
+        // `index` is a (start, len) slice of `buf`, `None` = append.
+        let mut index: Option<(usize, usize)> = Some((0, var_len));
         let mut nest_level = 0i64;
         loop {
             nest_level += 1;
             if nest_level > opts.max_nesting_level {
-                let top = ArrayKey::from_bytes(&buf[..var_len]);
-                track.make_mut().remove(&top);
-                if !opts.display_errors {
-                    ctx.diagnostic(
-                        ErrorLevel::Warning,
-                        &format!(
-                            "{}Input variable nesting level exceeded {}. To increase the limit change max_input_nesting_level in php.ini.",
-                            opts.warning_prefix, opts.max_nesting_level
-                        ),
-                    )?;
-                }
-                return Ok(());
+                break;
             }
             // Each level retains an array, so stop once over the limit.
             if oom_pending() {
@@ -780,18 +1054,15 @@ pub fn register_variable_ex(
             }
             ip += 1;
             let index_s = ip;
-            if (at(&buf, ip) as char).is_ascii_whitespace() || at(&buf, ip) == 0x0b {
+            let cur_b = at(buf, ip);
+            if cur_b.is_ascii_whitespace() || cur_b == 0x0b {
                 ip += 1;
             }
-            let new_index: Option<(usize, usize)>;
-            if at(&buf, ip) == b']' {
-                new_index = None;
+            let new_index = if at(buf, ip) == b']' {
+                None
             } else {
-                match buf[ip..]
-                    .iter()
-                    .take_while(|&&c| c != 0)
-                    .position(|&c| c == b']')
-                {
+                let seg_end = ip + cstr_len(buf, ip);
+                match sys::memchr(&buf[ip..seg_end], b']') {
                     None => {
                         // Not an index: un-terminate the var name.
                         buf[index_s - 1] = b'_';
@@ -802,20 +1073,20 @@ pub fn register_variable_ex(
                             }
                             q += 1;
                         }
-                        index = index.map(|(s, _)| (s, cstr_len(&buf, s)));
-                        plain_var(table, &buf, index, val, var_name, opts, top_level);
+                        index = index.map(|(s, _)| (s, cstr_len(buf, s)));
+                        plain_var(table, buf, index, val, var_name, opts, top_level);
                         return Ok(());
                     }
                     Some(off) => {
                         ip += off;
                         buf[ip] = 0;
-                        new_index = Some((index_s, ip - index_s));
+                        Some((index_s, ip - index_s))
                     }
                 }
-            }
+            };
             table = match index {
                 None => {
-                    let Ok(slot) = table.push_mut(Value::Array(ZArray::new())) else {
+                    let Ok(slot) = table.push_mut(Value::Array(ZArray::init())) else {
                         return Ok(());
                     };
                     as_table(slot)
@@ -831,15 +1102,27 @@ pub fn register_variable_ex(
             top_level = false;
             index = new_index;
             ip += 1;
-            if at(&buf, ip) == b'[' {
+            if at(buf, ip) == b'[' {
                 buf[ip] = 0;
             } else {
-                plain_var(table, &buf, index, val, var_name, opts, false);
+                plain_var(table, buf, index, val, var_name, opts, false);
                 return Ok(());
             }
         }
     }
-    plain_var(table, &buf, index, val, var_name, opts, top_level);
+
+    // Reached only when `nest_level > opts.max_nesting_level`.
+    let top = ArrayKey::from_bytes(&buf[..var_len]);
+    root.remove(&top);
+    if !opts.display_errors {
+        ctx.diagnostic(
+            ErrorLevel::Warning,
+            &format!(
+                "{}Input variable nesting level exceeded {}. To increase the limit change max_input_nesting_level in php.ini.",
+                opts.warning_prefix, opts.max_nesting_level
+            ),
+        )?;
+    }
     Ok(())
 }
 
@@ -876,6 +1159,73 @@ fn plain_var(
 /// `php_strtok_r()` over a separator set.
 fn strtok<'a>(s: &'a [u8], seps: &'a [u8]) -> impl Iterator<Item = &'a [u8]> {
     s.split(move |c| seps.contains(c)).filter(|t| !t.is_empty())
+}
+
+/// Single-pass `&`/`=` parser for `PARSE_STRING` and `PARSE_GET` when
+/// `arg_separator.input == "&"` and no `InputFilter` callback is installed.
+///
+/// `data` must contain no literal NUL bytes (the caller either rejected NULs
+/// with `ValueError` or truncated at the first NUL).
+fn parse_amp_pairs(
+    data: &[u8],
+    table: &mut HashTable,
+    max_input_vars: i64,
+    reg_opts: &RegisterOptions<'_>,
+    ctx: &mut (impl RuntimeContext + ?Sized),
+) -> RtResult<()> {
+    let mut count = 0i64;
+    let mut rest = data;
+    let mut name_buf = [0u8; URL_DEC_STACK];
+    while !rest.is_empty() {
+        let var = match sys::memchr(rest, b'&') {
+            Some(i) => {
+                let v = &rest[..i];
+                rest = &rest[i + 1..];
+                v
+            }
+            None => {
+                let v = rest;
+                rest = &[];
+                v
+            }
+        };
+        if var.is_empty() {
+            continue;
+        }
+        count += 1;
+        if count > max_input_vars {
+            ctx.diagnostic(
+                ErrorLevel::Warning,
+                &format!(
+                    "{}Input variables exceeded {max_input_vars}. To increase the limit change max_input_vars in php.ini.",
+                    reg_opts.warning_prefix
+                ),
+            )?;
+            break;
+        }
+        let (raw_name, raw_val) = match sys::memchr(var, b'=') {
+            Some(i) => (&var[..i], &var[i + 1..]),
+            None => (var, &b""[..]),
+        };
+        if raw_name.is_empty() {
+            continue;
+        }
+        let val = Value::Str(url_decode_to_zstr(raw_val, false));
+        match find_byte2(raw_name, b'%', b'+') {
+            None => {
+                register_var_no_nul(raw_name, val, table, reg_opts, ctx)?;
+            }
+            Some(first) if raw_name.len() <= name_buf.len() => {
+                let n = decode_url_into_slice(raw_name, first, false, &mut name_buf);
+                register_var_into_table(&name_buf[..n], val, table, reg_opts, ctx)?;
+            }
+            Some(first) => {
+                let decoded = url_decode_from(raw_name, first, false);
+                register_var_into_table(&decoded, val, table, reg_opts, ctx)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// An `input_filter` hook (`sapi_module.input_filter`, e.g. ext/filter):
@@ -916,17 +1266,27 @@ pub fn treat_data(
         return treat_post(data, track, settings, &opts, filter, ctx);
     }
     // The buffer is a C string.
-    let data = data.split(|&c| c == 0).next().unwrap_or_default();
+    let data = match sys::memchr(data, 0) {
+        Some(i) => &data[..i],
+        None => data,
+    };
     let seps: &[u8] = if kind == ParseKind::Cookie {
         b";"
     } else {
         &settings.arg_separator_input
     };
+    if kind != ParseKind::Cookie && filter.is_none() && seps == b"&" {
+        if data.is_empty() {
+            return Ok(());
+        }
+        return parse_amp_pairs(data, track.make_mut(), settings.max_input_vars, &opts, ctx);
+    }
     let mut count = 0i64;
+    let mut name_buf = [0u8; URL_DEC_STACK];
     for var in strtok(data, seps) {
-        let (mut name, value) = match var.iter().position(|&c| c == b'=') {
-            Some(i) => (&var[..i], Some(&var[i + 1..])),
-            None => (var, None),
+        let (mut name, value) = match sys::memchr(var, b'=') {
+            Some(i) => (&var[..i], &var[i + 1..]),
+            None => (var, &b""[..]),
         };
         if kind == ParseKind::Cookie {
             let skip = name
@@ -951,23 +1311,34 @@ pub fn treat_data(
             )?;
             break;
         }
-        let val = match value {
-            Some(v) => url_decode_cow(v, kind == ParseKind::Cookie),
-            None => std::borrow::Cow::Borrowed(&[][..]),
-        };
-        let name = if kind == ParseKind::Cookie {
-            std::borrow::Cow::Borrowed(name)
+        let name_heap: Vec<u8>;
+        let decoded_name: &[u8] = if kind == ParseKind::Cookie {
+            name
         } else {
-            url_decode_cow(name, false)
+            match find_byte2(name, b'%', b'+') {
+                None => name,
+                Some(first) if name.len() <= name_buf.len() => {
+                    let n = decode_url_into_slice(name, first, false, &mut name_buf);
+                    &name_buf[..n]
+                }
+                Some(first) => {
+                    name_heap = url_decode_from(name, first, false);
+                    &name_heap
+                }
+            }
         };
+        let raw_val_decode = kind == ParseKind::Cookie;
         let val = match filter.as_mut() {
-            Some(f) => match f(kind, &name, val.into_owned()) {
-                Some(v) => ZStr::new(&v),
-                None => continue,
-            },
-            None => ZStr::new(&*val),
+            Some(f) => {
+                let v = url_decode(value, raw_val_decode);
+                match f(kind, decoded_name, v) {
+                    Some(v) => ZStr::new(&v),
+                    None => continue,
+                }
+            }
+            None => url_decode_to_zstr(value, raw_val_decode),
         };
-        register_variable_ex(&name, Value::Str(val), track, &opts, ctx)?;
+        register_variable_ex(decoded_name, Value::Str(val), track, &opts, ctx)?;
     }
     Ok(())
 }
@@ -1005,6 +1376,7 @@ fn treat_post(
         count: 0,
     };
     let mut pos = 0;
+    let mut finalized = false;
     while pos < data.len() {
         let chunk = &data[pos..(pos + POST_READ_CHUNK).min(data.len())];
         pos += chunk.len();
@@ -1012,15 +1384,19 @@ fn treat_post(
         if oom_pending() {
             return Ok(());
         }
-        if !add_post_vars(&mut vars, false, track, settings, opts, &mut filter, ctx)? {
+        // A short chunk (< `POST_READ_CHUNK`) ends the stream immediately,
+        // avoiding an unnecessary `drain(..ptr)` memmove and second pass.
+        let eof = chunk.len() < POST_READ_CHUNK;
+        if !add_post_vars(&mut vars, eof, track, settings, opts, &mut filter, ctx)? {
             return Ok(());
         }
-        if chunk.len() != POST_READ_CHUNK {
+        if eof {
+            finalized = true;
             break;
         }
     }
-    // `if (post_data.str.s)`: anything was read.
-    if !data.is_empty() {
+    // `if (post_data.str.s)`: anything was read (and ended on a chunk boundary).
+    if !data.is_empty() && !finalized {
         add_post_vars(&mut vars, true, track, settings, opts, &mut filter, ctx)?;
     }
     Ok(())
@@ -1063,9 +1439,10 @@ fn add_post_vars(
     ctx: &mut (impl RuntimeContext + ?Sized),
 ) -> RtResult<bool> {
     let mut ptr = 0;
+    let mut name_buf = [0u8; URL_DEC_STACK];
     while ptr < vars.buf.len() {
         let start = ptr + vars.scanned;
-        let vsep = match vars.buf[start..].iter().position(|&c| c == b'&') {
+        let vsep = match sys::memchr(&vars.buf[start..], b'&') {
             Some(i) => start + i,
             None if !eof => {
                 vars.scanned = vars.buf.len() - ptr;
@@ -1074,24 +1451,39 @@ fn add_post_vars(
             None => vars.buf.len(),
         };
         let var = &vars.buf[ptr..vsep];
-        let (k, v) = match var.iter().position(|&c| c == b'=') {
+        let (k, v) = match sys::memchr(var, b'=') {
             Some(i) => (&var[..i], &var[i + 1..]),
             None => (var, &b""[..]),
         };
-        let name = url_decode(k, false);
+        let name_heap: Vec<u8>;
+        let name: &[u8] = match find_byte2(k, b'%', b'+') {
+            None => k,
+            Some(first) if k.len() <= name_buf.len() => {
+                let n = decode_url_into_slice(k, first, false, &mut name_buf);
+                &name_buf[..n]
+            }
+            Some(first) => {
+                name_heap = url_decode_from(k, first, false);
+                &name_heap
+            }
+        };
         // The value's `estrndup()` copy, then the registration, each
         // followed by a `ZEND_HAS_OOM()` check that ends the parse (the
         // variable is not counted).
-        let val = url_decode(v, false);
-        if oom_pending() {
-            return Ok(false);
-        }
-        let val = match filter.as_mut() {
-            Some(f) => f(ParseKind::Post, &name, val),
-            None => Some(val),
-        };
-        if let Some(val) = val {
-            register_variable_ex(&name, Value::Str(ZStr::new(val)), track, opts, ctx)?;
+        if let Some(f) = filter.as_mut() {
+            let val = url_decode(v, false);
+            if oom_pending() {
+                return Ok(false);
+            }
+            if let Some(val) = f(ParseKind::Post, name, val) {
+                register_variable_ex(name, Value::Str(ZStr::new(val)), track, opts, ctx)?;
+            }
+        } else {
+            let val = url_decode_to_zstr(v, false);
+            if oom_pending() {
+                return Ok(false);
+            }
+            register_variable_ex(name, Value::Str(val), track, opts, ctx)?;
         }
         if oom_pending() {
             return Ok(false);
@@ -1117,10 +1509,64 @@ fn add_post_vars(
         return Ok(false);
     }
     if !eof && ptr != 0 {
-        // The `memmove()` of the unparsed rest to the buffer's front.
-        vars.buf.drain(..ptr);
+        if ptr == vars.buf.len() {
+            vars.buf.clear();
+        } else {
+            // The `memmove()` of the unparsed rest to the buffer's front.
+            vars.buf.drain(..ptr);
+        }
     }
     Ok(true)
+}
+
+/// Fast zero-copy `parse_str($string, &$result)` for the common case where
+/// `arg_separator.input` is `"&"` and no default input filter is active.
+///
+/// # Observability invariants
+/// - Embedded NUL bytes in `input` raise `ValueError` identically to C's
+///   `Z_PARAM_PATH` check.
+/// - Empty `input` returns a fresh refcount-1 `ZArray::init()` (observable via
+///   `debug_zval_dump()`, not the shared empty array).
+/// - Pre-sizing via `HashTable::with_capacity_mixed` is capped at
+///   `max_input_vars.min(1024)` and only allocates a block on first insert,
+///   preserving `memory_limit` and empty-result behavior.
+/// - Enforces `max_input_vars` on every non-empty `&`-delimited segment
+///   (including `=val`), `max_input_nesting_level` (dropping the top-level
+///   variable and suppressing the warning when `display_errors` is on),
+///   `oom_pending()`, leading-space stripping, `' '`/`.`/unterminated-`[` ->
+///   `_` mangling, `__Host-`/`__Secure-` forbidden-mangling checks, numeric
+///   string key normalization, `a[]` auto-indexing, C-string NUL truncation
+///   for URL-decoded keys, and binary-safe `%00` preservation for values.
+pub fn parse_str_fast(
+    input: &[u8],
+    opts: FastParseOptions,
+    ctx: &mut (impl RuntimeContext + ?Sized),
+) -> RtResult<ZArray> {
+    if sys::memchr(input, 0).is_some() {
+        return Err(RuntimeError::ValueError(
+            "parse_str(): Argument #1 ($string) must not contain any null bytes".into(),
+        ));
+    }
+    // `array_init(&tmp)`: a new array even for an empty query.
+    if input.is_empty() {
+        return Ok(ZArray::init());
+    }
+    let max_vars_cap = usize::try_from(opts.max_input_vars).unwrap_or(0);
+    // `MIN_SIZE` is 8, and >= 9 non-empty `&`-separated pairs need >= 17 bytes.
+    let est = if input.len() >= 17 && max_vars_cap > 8 {
+        (count_byte(input, b'&') + 1).min(max_vars_cap).min(1024)
+    } else {
+        0
+    };
+    let mut table = HashTable::with_capacity_mixed(est);
+    let reg_opts = RegisterOptions {
+        max_nesting_level: opts.max_input_nesting_level,
+        display_errors: opts.display_errors,
+        cookie: false,
+        warning_prefix: "parse_str(): ",
+    };
+    parse_amp_pairs(input, &mut table, opts.max_input_vars, &reg_opts, ctx)?;
+    Ok(ZArray::from_table(table))
 }
 
 /// `parse_str($string, &$result)`: returns the new `$result` array.
@@ -1129,7 +1575,18 @@ pub fn parse_str(
     settings: &InputSettings,
     ctx: &mut (impl RuntimeContext + ?Sized),
 ) -> RtResult<ZArray> {
-    if input.contains(&0) {
+    if settings.arg_separator_input == b"&" {
+        return parse_str_fast(
+            input,
+            FastParseOptions {
+                max_input_vars: settings.max_input_vars,
+                max_input_nesting_level: settings.max_input_nesting_level,
+                display_errors: settings.display_errors,
+            },
+            ctx,
+        );
+    }
+    if sys::memchr(input, 0).is_some() {
         return Err(RuntimeError::ValueError(
             "parse_str(): Argument #1 ($string) must not contain any null bytes".into(),
         ));
@@ -1166,5 +1623,229 @@ impl QueryContext for php_runtime::CollectingContext {
 
     fn enum_case_value(&mut self, _obj: &Obj) -> RtResult<Option<Option<Value>>> {
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use php_runtime::serialize::serialize;
+    use php_runtime::CollectingContext;
+
+    fn ser_parse(input: &[u8], settings: &InputSettings, ctx: &mut CollectingContext) -> String {
+        let arr = parse_str(input, settings, ctx).expect("parse_str");
+        String::from_utf8(serialize(&Value::Array(arr), ctx).expect("serialize"))
+            .expect("ascii php serialize")
+    }
+
+    #[test]
+    fn parse_str_flat_empty_numeric_and_nul() {
+        let mut ctx = CollectingContext::new();
+        let settings = InputSettings::default();
+
+        // Empty string returns a fresh refcount-1 array (not the shared empty array).
+        let empty = parse_str(b"", &settings, &mut ctx).expect("empty");
+        assert!(empty.is_empty());
+        assert_eq!(empty.refcount(), 1);
+        assert!(empty.is_unique_unrooted());
+
+        // Consecutive/leading/trailing separators, missing '=', duplicates, numeric keys.
+        assert_eq!(
+            ser_parse(b"&&a=1&b=&c&a=2&0=z&-1=neg&01=str&&", &settings, &mut ctx),
+            r#"a:6:{s:1:"a";s:1:"2";s:1:"b";s:0:"";s:1:"c";s:0:"";i:0;s:1:"z";i:-1;s:3:"neg";s:2:"01";s:3:"str";}"#
+        );
+
+        // Pre-sized path (>= 17 bytes and > 8 pairs).
+        let many = b"k1=v1&k2=v2&k3=v3&k4=v4&k5=v5&k6=v6&k7=v7&k8=v8&k9=v9&k10=v10";
+        let arr = parse_str(many, &settings, &mut ctx).expect("many");
+        assert_eq!(arr.len(), 10);
+
+        // Embedded NUL byte triggers ValueError.
+        let err = parse_str(b"a=1\0&b=2", &settings, &mut ctx).expect_err("nul error");
+        assert_eq!(
+            err.message(),
+            Some("parse_str(): Argument #1 ($string) must not contain any null bytes")
+        );
+        assert!(ctx.messages().is_empty());
+    }
+
+    #[test]
+    fn parse_str_url_decoding_short_and_long() {
+        let mut ctx = CollectingContext::new();
+        let settings = InputSettings::default();
+
+        // Short `%XX` and `+` decoding (stack path <= 256B), malformed `%`, binary-safe value `%00`,
+        // and C-string truncation of `%00` inside key.
+        assert_eq!(
+            ser_parse(
+                b"a+b=hello+world%21&bad=%a&bad2=%ZZ&pct=%2541&end=%&dbl=%%20&k%00rest=x%00y&%00drop=1",
+                &settings,
+                &mut ctx,
+            ),
+            "a:7:{s:3:\"a_b\";s:12:\"hello world!\";s:3:\"bad\";s:2:\"%a\";s:4:\"bad2\";s:3:\"%ZZ\";s:3:\"pct\";s:3:\"%41\";s:3:\"end\";s:1:\"%\";s:3:\"dbl\";s:2:\"% \";s:1:\"k\";s:3:\"x\0y\";}"
+        );
+
+        // Long (> 256B) key and value exercise the `ZStrBuilder` / heap decode paths.
+        let mut long_query = Vec::new();
+        long_query.extend(std::iter::repeat_n(b'k', 260));
+        long_query.extend_from_slice(b"%20x=");
+        long_query.extend(std::iter::repeat_n(b'a', 260));
+        long_query.extend_from_slice(b"+%42%ZZ%20");
+        long_query.extend(std::iter::repeat_n(b'z', 40));
+        long_query.push(b'%');
+        let arr = parse_str(&long_query, &settings, &mut ctx).expect("long decode");
+        let mut expected_key = vec![b'k'; 260];
+        expected_key.extend_from_slice(b"_x");
+        let mut expected_val = vec![b'a'; 260];
+        expected_val.extend_from_slice(b" B%ZZ ");
+        expected_val.extend(std::iter::repeat_n(b'z', 40));
+        expected_val.push(b'%');
+        let got = arr.get_str(&expected_key).expect("long key present");
+        let Kind::Str(s) = got.kind() else {
+            panic!("expected string value");
+        };
+        assert_eq!(s.as_bytes(), expected_val.as_slice());
+    }
+
+    #[test]
+    fn parse_str_nested_brackets_and_key_length_boundaries() {
+        let mut ctx = CollectingContext::new();
+        let settings = InputSettings::default();
+
+        assert_eq!(
+            ser_parse(
+                b"a[]=1&a[]=2&b[ ]=3&b[ x]=4&c[1][2]=v&d=1&d[k]=2&e[k]=1&e=2",
+                &settings,
+                &mut ctx,
+            ),
+            r#"a:5:{s:1:"a";a:2:{i:0;s:1:"1";i:1;s:1:"2";}s:1:"b";a:2:{i:0;s:1:"3";s:2:" x";s:1:"4";}s:1:"c";a:1:{i:1;a:1:{i:2;s:1:"v";}}s:1:"d";a:1:{s:1:"k";s:1:"2";}s:1:"e";s:1:"2";}"#
+        );
+
+        // Exact 128-byte bracketed key (stack buffer boundary) and 129-byte key (heap fallback).
+        let mut k128 = vec![b'p'; 124];
+        k128.extend_from_slice(b"[ok]");
+        assert_eq!(k128.len(), KEY_STACK_CAP);
+        let mut k129 = vec![b'q'; 125];
+        k129.extend_from_slice(b"[ok]");
+        assert_eq!(k129.len(), KEY_STACK_CAP + 1);
+        let mut q = Vec::new();
+        q.extend_from_slice(&k128);
+        q.extend_from_slice(b"=1&");
+        q.extend_from_slice(&k129);
+        q.extend_from_slice(b"=2");
+        let arr = parse_str(&q, &settings, &mut ctx).expect("boundary keys");
+        assert_eq!(arr.len(), 2);
+        let p_top = vec![b'p'; 124];
+        let q_top = vec![b'q'; 125];
+        assert!(arr.get_str(&p_top).is_some());
+        assert!(arr.get_str(&q_top).is_some());
+    }
+
+    #[test]
+    fn parse_str_mangling_and_forbidden_prefixes() {
+        let mut ctx = CollectingContext::new();
+        let settings = InputSettings::default();
+
+        assert_eq!(
+            ser_parse(
+                b"  lead=1&a.b=2&c d=3&arr[1=sid&arr[4][2=fred&arr1]=ok&[skip=1& [skip2]=2&..Host-bad=x&..Secure-bad=y&__Host-ok=z&  __Secure-ok=w",
+                &settings,
+                &mut ctx,
+            ),
+            r#"a:8:{s:4:"lead";s:1:"1";s:3:"a_b";s:1:"2";s:3:"c_d";s:1:"3";s:5:"arr_1";s:3:"sid";s:3:"arr";a:1:{i:4;s:4:"fred";}s:5:"arr1]";s:2:"ok";s:9:"__Host-ok";s:1:"z";s:11:"__Secure-ok";s:1:"w";}"#
+        );
+    }
+
+    #[test]
+    fn parse_str_limits_and_separators() {
+        let mut ctx = CollectingContext::new();
+
+        // `=val` increments variable count even though the empty name is ignored.
+        let s = InputSettings {
+            max_input_vars: 2,
+            ..InputSettings::default()
+        };
+        assert_eq!(ser_parse(b"=x&=y&a=1", &s, &mut ctx), "a:0:{}");
+        assert_eq!(
+            ctx.messages(),
+            ["Warning: parse_str(): Input variables exceeded 2. To increase the limit change max_input_vars in php.ini."]
+        );
+        ctx.take();
+
+        // Nesting warning is suppressed when `display_errors = true` and emitted when `false`.
+        let sup = InputSettings {
+            max_input_nesting_level: 1,
+            display_errors: true,
+            ..InputSettings::default()
+        };
+        assert_eq!(
+            ser_parse(b"a[b][c]=1&ok[x]=2", &sup, &mut ctx),
+            r#"a:1:{s:2:"ok";a:1:{s:1:"x";s:1:"2";}}"#
+        );
+        assert!(ctx.messages().is_empty());
+
+        let shown = InputSettings {
+            display_errors: false,
+            ..sup
+        };
+        assert_eq!(
+            ser_parse(b"a[b][c]=1&ok[x]=2", &shown, &mut ctx),
+            r#"a:1:{s:2:"ok";a:1:{s:1:"x";s:1:"2";}}"#
+        );
+        assert_eq!(
+            ctx.messages(),
+            ["Warning: parse_str(): Input variable nesting level exceeded 1. To increase the limit change max_input_nesting_level in php.ini."]
+        );
+        ctx.take();
+
+        // Multi-byte and custom `arg_separator.input` use the general tokenizer.
+        let multi = InputSettings {
+            arg_separator_input: b";&".to_vec(),
+            ..InputSettings::default()
+        };
+        assert_eq!(
+            ser_parse(b"a=1;b=2&c=x+y", &multi, &mut ctx),
+            r#"a:3:{s:1:"a";s:1:"1";s:1:"b";s:1:"2";s:1:"c";s:3:"x y";}"#
+        );
+        let empty_sep = InputSettings {
+            arg_separator_input: Vec::new(),
+            ..InputSettings::default()
+        };
+        assert_eq!(
+            ser_parse(b"a=1&b=2", &empty_sep, &mut ctx),
+            r#"a:1:{s:1:"a";s:5:"1&b=2";}"#
+        );
+    }
+
+    #[test]
+    fn treat_post_short_and_multi_chunk() {
+        let mut ctx = CollectingContext::new();
+        let settings = InputSettings::default();
+
+        // Multi-chunk (> 8192B) body with a variable straddling the 8 KiB boundary.
+        let mut body = b"first=plain&big=".to_vec();
+        body.extend(std::iter::repeat_n(b'x', POST_READ_CHUNK));
+        body.extend_from_slice(b"&last=a+b%21");
+        let mut track = ZArray::new();
+        treat_data(
+            ParseKind::Post,
+            &body,
+            &mut track,
+            &settings,
+            "",
+            None,
+            &mut ctx,
+        )
+        .expect("post");
+        assert_eq!(track.len(), 3);
+        let Kind::Str(big) = track.get_str(b"big").expect("big").kind() else {
+            panic!("expected string");
+        };
+        assert_eq!(big.len(), POST_READ_CHUNK);
+        let Kind::Str(last) = track.get_str(b"last").expect("last").kind() else {
+            panic!("expected string");
+        };
+        assert_eq!(last.as_bytes(), b"a b!");
+        assert!(ctx.messages().is_empty());
     }
 }

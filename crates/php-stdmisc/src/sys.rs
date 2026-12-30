@@ -11,6 +11,23 @@ use std::ffi::{CStr, CString};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::ptr;
 
+/// `memchr()`: offset of the first `needle` byte in `hay`.
+#[inline]
+#[must_use]
+pub(crate) fn memchr(hay: &[u8], needle: u8) -> Option<usize> {
+    if hay.is_empty() {
+        return None;
+    }
+    // SAFETY: `hay` is a valid slice of `hay.len()` readable bytes; `memchr`
+    // reads at most `hay.len()` bytes and returns null or a pointer inside `hay`.
+    let p = unsafe { libc::memchr(hay.as_ptr().cast(), libc::c_int::from(needle), hay.len()) };
+    if p.is_null() {
+        None
+    } else {
+        Some(p as usize - hay.as_ptr() as usize)
+    }
+}
+
 /// The calling thread's `errno`.
 #[must_use]
 pub fn errno() -> i32 {
