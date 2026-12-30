@@ -375,7 +375,13 @@ fn delete_top(
             return None;
         }
         h.write_locked = true;
-        Some((h.kind, std::mem::replace(&mut h.elems[0], none())))
+        // The top that is returned is still there for a `compare()` that asks.
+        let top = if keep {
+            h.elems[0].clone()
+        } else {
+            std::mem::replace(&mut h.elems[0], none())
+        };
+        Some((h.kind, top))
     })?
     else {
         return Ok(None);

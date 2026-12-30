@@ -97,6 +97,17 @@ fn heap_tops() {
     );
 }
 
+/// `extract()` leaves the old top in its place while the others are compared:
+/// a `compare()` that asks for it gets it.
+#[test]
+fn heap_tops_inside_compare() {
+    same_as_c(
+        "heaptopinside.php",
+        &[],
+        include_str!("spl_iterator_steps/heaptopinside.out"),
+    );
+}
+
 /// `compare()` of a heap throws in `next()`: an iterator over it says that
 /// the heap is corrupted.
 #[test]
