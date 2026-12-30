@@ -16,7 +16,7 @@ use crate::util::{
 use crate::{ArrayContext, Callback, SORT_ASC, SORT_DESC, SORT_FLAG_CASE};
 use crate::{SORT_LOCALE_STRING, SORT_NATURAL, SORT_NUMERIC, SORT_REGULAR, SORT_STRING};
 use php_runtime::sort::zend_sort;
-use php_runtime::{ArrayKey, HashTable, PhpRef, RtResult, RuntimeError, Value, ZArray};
+use php_runtime::{ArrayKey, HashTable, Lent, PhpRef, RtResult, RuntimeError, Value, ZArray};
 use php_runtime::{KeyRef, Kind, KindMut, Owned};
 
 /// Sorts a table in place with one of PHP's internal comparisons
@@ -289,8 +289,9 @@ fn sort_live<C: ArrayContext + ?Sized>(
             KindMut::Array(mut a) => Some(a.make_mut().replace_contents(work)),
             _ => None,
         };
-        // The old contents go after the borrow ends.
-        drop(old);
+        // The old contents go after the borrow ends (php-src has no copy of
+        // them: no possible roots).
+        drop(old.map(|t| Lent::new(ZArray::from_table(t))));
     }
     slot.into_result()
 }
@@ -506,11 +507,13 @@ pub fn array_multisort<C: ArrayContext + ?Sized>(ctx: &mut C, args: &[Value]) ->
             }
         }
     }
-    let tables: Vec<ZArray> = arrays
+    // (php-src reorders the arrays themselves: what these handles release
+    // makes no possible root.)
+    let tables: Vec<Lent<ZArray>> = arrays
         .iter()
         .map(|&i| match crate::util::deref(&args[i]).into_owned() {
-            Owned::Array(a) => a,
-            _ => ZArray::new(),
+            Owned::Array(a) => Lent::new(a),
+            _ => Lent::new(ZArray::new()),
         })
         .collect();
     let Some(first) = tables.first() else {

@@ -1924,7 +1924,9 @@ fn release_arg_copies(values: &mut Vec<Value>) {
             Owned::Str(s) => drop(s),
             Owned::Array(a) if a.refcount() > 1 => drop(a),
             Owned::Object(o) if o.refcount() > 1 => drop(o),
-            Owned::Reference(r) if r.refcount() > 1 => drop(r),
+            // (No possible root: php-src has no copy, and the frame's own
+            // arguments go by `zval_ptr_dtor_nogc`.)
+            Owned::Reference(r) if r.refcount() > 1 => drop(php_runtime::Lent::new(r)),
             other => drop(other),
         }
     }

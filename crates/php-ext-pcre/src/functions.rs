@@ -591,7 +591,9 @@ fn in_place_all(
 }
 
 /// Stores `table` as the new value of the variable: into the old array's
-/// block when the variable is its only holder.
+/// block when the variable is its only holder. Otherwise the old value goes
+/// by `zval_ptr_dtor()` (`ZEND_TRY_ASSIGN_REF_ARR`): one that others hold
+/// too is a possible root.
 fn store_table(slot: &mut Value, table: HashTable) {
     if let KindMut::Array(mut old) = slot.kind_mut() {
         if old.refcount() == 1 && old.gc_root_mark() == 0 && !old.table().has_iterators() {
@@ -599,7 +601,7 @@ fn store_table(slot: &mut Value, table: HashTable) {
             return;
         }
     }
-    slot.set(Value::Array(ZArray::from(table)));
+    std::mem::replace(slot, Value::Array(ZArray::from(table))).release_noted();
 }
 
 /// `$matches` after a call without a match: an empty array. A variable
@@ -621,7 +623,7 @@ fn store_empty(slot: &mut Value) -> bool {
     if !memory::try_check(0) {
         return false;
     }
-    slot.set(Value::Array(ZArray::from(HashTable::new())));
+    std::mem::replace(slot, Value::Array(ZArray::from(HashTable::new()))).release_noted();
     true
 }
 
@@ -706,7 +708,7 @@ pub fn replace_count_in_place(
         return None;
     }
     let (val, count) = replace_in_place_inner(pattern, replacement, subject, limit)?;
-    count_slot.set(Value::Int(count_value(count)));
+    std::mem::replace(count_slot, Value::Int(count_value(count))).release_noted();
     Some(val)
 }
 

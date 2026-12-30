@@ -756,6 +756,8 @@ impl Vm {
         };
         let mut result = result;
         for (r, v) in pending {
+            // (php-src writes to the argument itself.)
+            let r = php_runtime::Lent::new(r);
             if let Err(e) = self.assign_ref(&r, v) {
                 if result.is_ok() {
                     result = Err(e);

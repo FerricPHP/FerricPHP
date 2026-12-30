@@ -1686,6 +1686,14 @@ impl Value {
         }
     }
 
+    /// `zval_ptr_dtor`: [`release`](Self::release) of a value that becomes a
+    /// possible root when others hold it too.
+    #[inline]
+    pub fn release_noted(self) {
+        self.note_if_shared();
+        self.release();
+    }
+
     /// [`release`](Self::release) of a slot that may be empty (`IS_UNDEF`
     /// is not counted): the same one test, as `None` has a tag that is not
     /// a handle tag.

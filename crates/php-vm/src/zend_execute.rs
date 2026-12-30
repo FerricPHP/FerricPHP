@@ -1731,31 +1731,56 @@ unsafe fn assign_op_apply(
     unsafe {
         let opcode = (*opline).extended_value as u8;
         if let php_runtime::Kind::Reference(r) = (*var_ptr).kind() {
+            // The handle keeps the value's slot alive meanwhile. (php-src
+            // takes none: its release makes no possible root.)
             let r = r.clone();
-            if r.meta().is_none() {
+            let done = if r.meta().is_none() {
                 // `ZVAL_DEREF(var_ptr)`: the referenced value is worked on
                 // in place (`zend_binary_op(var_ptr, var_ptr, value)`), so
                 // `.=` extends its string as `zend_string_extend` does.
                 // Copied out and back, a string a reference holds was copied
                 // whole at every `.=`: growing to a 16M limit took minutes.
-                // The handle keeps the value's slot alive meanwhile.
-                return assign_op_in_place(vm, opcode, r.as_ptr(), b);
-            }
-            let cur = r.get();
-            let new = match zend_binary_op(vm, opcode, &cur, b) {
-                Ok(v) => v,
-                // (`.=` on a string works in place: nothing is stored.)
-                Err(e) if !(opcode == op::CONCAT && cur.is_string()) => {
-                    return Err(vm.failed_assign_op_ref(&r, e))
-                }
-                Err(e) => return Err(e),
+                assign_op_in_place(vm, opcode, r.as_ptr(), b)
+            } else {
+                assign_op_typed_ref(vm, ex, opcode, &r, b)
             };
-            // `zend_binary_assign_op_typed_ref`: the result checked (and
-            // coerced) against the properties the reference is held by.
-            return vm.assign_ref_ex(&r, new, Some(frame_strict(ex)));
+            zval_ptr_dtor_nogc(Value::Reference(r));
+            return done;
         }
         assign_op_in_place(vm, opcode, var_ptr, b)
     }
+}
+
+/// `zend_binary_assign_op_typed_ref`: the result checked (and coerced)
+/// against the properties the reference is held by.
+///
+/// # Safety
+/// `ex` is the running frame.
+unsafe fn assign_op_typed_ref(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opcode: u8,
+    r: &php_runtime::PhpRef,
+    b: &Value,
+) -> VmResult<Value> {
+    let cur = r.get();
+    match zend_binary_op(vm, opcode, &cur, b) {
+        // SAFETY: the caller's.
+        Ok(new) => vm.assign_ref_ex(r, new, Some(unsafe { frame_strict(ex) })),
+        // (`.=` on a string works in place: nothing is stored.)
+        Err(e) if !(opcode == op::CONCAT && cur.is_string()) => Err(vm.failed_assign_op_ref(r, e)),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`Vm::assign_ref`] of the reference a slot holds, through a handle that
+/// keeps it while code may run. php-src takes none: its release makes no
+/// possible root.
+fn assign_through(vm: &mut Vm, r: &php_runtime::PhpRef, v: Value) -> VmResult<Value> {
+    let held = r.clone();
+    let done = vm.assign_ref(&held, v);
+    zval_ptr_dtor_nogc(Value::Reference(held));
+    done
 }
 
 /// [`assign_op_apply`] on the value itself (a variable's, or an untyped
@@ -2591,7 +2616,8 @@ unsafe fn zend_count_other<const T1: u8>(
         } else if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
             zval_take(op1)
         } else {
-            (*op1).clone()
+            // (`ZVAL_DEREF`: no handle of the variable's reference.)
+            (*op1).deref()
         };
         let counted = match v.as_object() {
             Some(o) => zend_count_object(vm, o)?,
@@ -4494,7 +4520,11 @@ unsafe fn zend_assign_static_prop_ref_handler(
                 let v = zval_take(value_ptr);
                 let held = cell.borrow().as_php_ref().cloned();
                 return match held {
-                    Some(rf) => vm.assign_ref(&rf, v),
+                    Some(rf) => {
+                        let done = vm.assign_ref(&rf, v);
+                        zval_ptr_dtor_nogc(Value::Reference(rf));
+                        done
+                    }
                     None => {
                         let old = std::mem::replace(&mut *cell.borrow_mut(), v.clone());
                         drop(old);
@@ -5276,7 +5306,7 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
                             DimWrite::Done => true,
                             DimWrite::Through(r) => {
                                 value = r.replace(std::mem::replace(&mut value, Value::UNDEF));
-                                drop(r);
+                                zval_ptr_dtor_nogc(Value::Reference(r));
                                 true
                             }
                             DimWrite::Slow => false,
@@ -5990,7 +6020,7 @@ unsafe fn zend_fe_fetch_rw_handler(
         };
         let mut id = php_runtime::IterId((*array).u2());
         let r = match (*array).kind() {
-            php_runtime::Kind::Reference(r) => r.clone(),
+            php_runtime::Kind::Reference(r) => php_runtime::Lent::new(r.clone()),
             _ => return fe_fetch_object(vm, ex, opline, id.0 as usize, true),
         };
         // What the variable holds now decides (`ZVAL_DEREF(array)`): a
@@ -6083,7 +6113,7 @@ unsafe fn fe_bind_ref(
             // The old value released after the binding (`i_zval_ptr_dtor`).
             let old = ptr::replace(variable_ptr, Value::Reference(rf));
             (*ex).opline = opline.cast();
-            drop(old);
+            zval_ptr_dtor(old);
             poll_destructors(vm)?;
         }
         next(opline)
@@ -6197,9 +6227,8 @@ unsafe fn fe_fetch_assign_key_cv(
         }
         if php_runtime::hint::unexpected((*key_ptr).ty() == ty::REFERENCE) {
             if let php_runtime::Kind::Reference(r) = (*key_ptr).kind() {
-                let r = r.clone();
                 (*ex).opline = opline.cast();
-                vm.assign_ref(&r, key)?;
+                assign_through(vm, r, key)?;
             }
             return Ok(());
         }
@@ -6226,10 +6255,9 @@ unsafe fn fe_fetch_replace_slow(
     unsafe {
         if php_runtime::hint::unexpected((*variable_ptr).ty() == ty::REFERENCE) {
             if let php_runtime::Kind::Reference(r) = (*variable_ptr).kind() {
-                let r = r.clone();
                 let value = (*vp).clone();
                 (*ex).opline = opline.cast();
-                vm.assign_ref(&r, value)?;
+                assign_through(vm, r, value)?;
             }
             return Ok(());
         }
@@ -6246,12 +6274,22 @@ unsafe fn fe_fetch_replace_slow(
     }
 }
 
+/// The end of an object's iteration (`ZEND_FE_FREE`): the reference a walk
+/// by reference went through is released as a temporary, no possible root.
+fn release_fe_iter(mut it: Option<crate::vm::ForeachIter>) {
+    if let Some(crate::vm::ForeachIter::Props { subject, .. }) = &mut it {
+        zval_ptr_dtor_nogc(std::mem::replace(subject, Value::Null));
+    }
+}
+
 /// The value `foreach` binds to its variable: a reference's value, copied;
 /// anything else as it is, moved.
 #[inline(always)]
 fn fe_value(value: Value) -> Value {
     if value.is_reference() {
-        value.deref()
+        let v = value.deref();
+        zval_ptr_dtor_nogc(value);
+        v
     } else {
         value
     }
@@ -6590,20 +6628,19 @@ unsafe fn fe_fetch_bind(
         } else if by_ref {
             // `ZEND_FE_FETCH_RW`: the value made a reference
             // (`ZVAL_MAKE_REF_EX`) and bound to the variable.
-            let rf = match value.as_php_ref() {
-                Some(rf) => rf.clone(),
-                None => php_runtime::PhpRef::new(value),
-            };
+            let rf = value
+                .try_into_ref()
+                .unwrap_or_else(php_runtime::PhpRef::new);
             if !matches!((*variable_ptr).kind(), php_runtime::Kind::Reference(cur) if php_runtime::PhpRef::ptr_eq(cur, &rf))
             {
-                drop(ptr::replace(variable_ptr, Value::Reference(rf)));
+                zval_ptr_dtor(ptr::replace(variable_ptr, Value::Reference(rf)));
                 poll_destructors(vm)?;
             }
         } else if let php_runtime::Kind::Reference(r) = (*variable_ptr).kind() {
-            let r = r.clone();
-            vm.assign_ref(&r, fe_value(value))?;
+            assign_through(vm, r, fe_value(value))?;
         } else {
-            drop(ptr::replace(variable_ptr, fe_value(value)));
+            // `zend_assign_to_variable`: the old value a possible root.
+            zval_ptr_dtor(ptr::replace(variable_ptr, fe_value(value)));
             poll_destructors(vm)?;
         }
         if key_is_cv {
@@ -6621,7 +6658,7 @@ unsafe fn fe_fetch_bind(
 #[cold]
 #[inline(never)]
 fn fe_walk_array_instead(vm: &mut Vm, r: &php_runtime::PhpRef, idx: usize) -> php_runtime::IterId {
-    drop(vm.zend_fe_iters.get_mut(idx).and_then(Option::take));
+    release_fe_iter(vm.zend_fe_iters.get_mut(idx).and_then(Option::take));
     let mut b = r.borrow_mut();
     let id = match b.kind_mut() {
         php_runtime::KindMut::Array(mut a) => {
@@ -6703,7 +6740,7 @@ unsafe fn free_loop_var(vm: &mut Vm, var: *mut Value) -> Option<crate::object::H
                 .zend_fe_iters
                 .get_mut((v.u2() & !FE_OBJ_REF) as usize)
                 .and_then(Option::take);
-            drop(it);
+            release_fe_iter(it);
             zval_ptr_dtor_nogc(v);
             return None;
         }
@@ -15572,8 +15609,7 @@ unsafe fn zend_assign_ref_handler<const T1: u8, const T2: u8>(
             }
             let variable_ptr = assign_target::<T1>(ex, opline);
             let r = if let php_runtime::Kind::Reference(rf) = (*variable_ptr).kind() {
-                let rf = rf.clone();
-                vm.assign_ref(&rf, v)
+                assign_through(vm, rf, v)
             } else {
                 let old = php_runtime::Slot::from_mut(&mut *variable_ptr).replace(v.clone());
                 zval_ptr_dtor(old);
@@ -17370,7 +17406,7 @@ fn release_unused_counted(v: Value) {
 /// As `Value`'s drop: the `Z_REFCOUNTED_P` test inline, the rest out of
 /// line ([`zval_ptr_dtor_nogc_counted`]).
 #[inline(always)]
-fn zval_ptr_dtor_nogc(v: Value) {
+pub(crate) fn zval_ptr_dtor_nogc(v: Value) {
     if v.is_refcounted() {
         zval_ptr_dtor_nogc_counted(v);
     } else {
@@ -18544,6 +18580,10 @@ unsafe fn zend_cast_handler<const T1: u8>(
             Value::Null
         } else if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
             zval_take(val)
+        } else if (*zval_deref(val)).ty_in(php_runtime::tymask::ARRAY | php_runtime::tymask::OBJECT)
+        {
+            // (`ZVAL_DEREF(expr)`: no handle of the variable's reference.)
+            (*val).deref()
         } else {
             (*val).clone()
         };
@@ -19413,7 +19453,7 @@ unsafe fn binary_helper<const T1: u8, const T2: u8>(
         };
         let b: Value = if (*op_2).is_undef() {
             if let Err(t) = zval_undefined_cv(vm, ex, opline, (*opline).op2) {
-                drop(a);
+                zval_ptr_dtor_nogc(a);
                 free_op::<T1>(op_1);
                 return Err(t);
             }
@@ -19445,7 +19485,9 @@ unsafe fn binary_helper<const T1: u8, const T2: u8>(
             _ => ops::is_smaller_or_equal(a, b, vm).map(Value::Bool),
         }
         .map_err(|e| vm.rt_throw(e));
-        drop(held);
+        // (No possible roots: php-src holds neither.)
+        zval_ptr_dtor_nogc(held.0);
+        zval_ptr_dtor_nogc(held.1);
         if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
             zval_ptr_dtor_nogc(zval_take(op_1));
         }
@@ -23930,6 +23972,9 @@ unsafe fn zend_icall_sort<const KIND: u8>(
                                 (4 | 5, 2, _) => a.make_mut().sort_str_keys_lex(reverse),
                                 _ => false,
                             };
+                            if handled {
+                                crate::gc::sorted_array(&a);
+                            }
                         }
                     }
                 }
@@ -23966,6 +24011,9 @@ unsafe fn zend_icall_natsort<const FOLD_CASE: bool>(
                             handled = ht.sort_strs_assoc_by(|x, y| {
                                 php_stdstr::compare::strnatcmp(x, y, FOLD_CASE).cmp(&0)
                             });
+                            if handled {
+                                crate::gc::sorted_array(&a);
+                            }
                         }
                     }
                 }
@@ -24120,9 +24168,10 @@ unsafe fn zend_icall_usort<const KIND: u8>(
                             },
                             renumber,
                         );
+                        let sorted = php_runtime::ZArray::from_table(copy);
+                        crate::gc::sorted_array(&sorted);
                         // `zval_ptr_dtor(&garbage)` of the array sorted.
-                        let sorted = Value::Array(php_runtime::ZArray::from_table(copy));
-                        let garbage = r0.replace(sorted);
+                        let garbage = r0.replace(Value::Array(sorted));
                         crate::gc::possible_root(&garbage);
                         drop(garbage);
                         Vm::free_icall_slots(slots, 2);
@@ -24267,6 +24316,9 @@ unsafe fn zend_icall_array_splice(
                                 if safe_unused {
                                     let removed =
                                         z.make_mut().splice(*offset, length, repl, used_ret);
+                                    if let Some(t) = &removed {
+                                        crate::gc::spliced_out(t);
+                                    }
                                     fast_result = Some(Value::Array(
                                         removed
                                             .map(php_runtime::ZArray::from_table)
@@ -24529,8 +24581,20 @@ unsafe fn zend_icall_array_ptr(
                         }
                     };
                     let v = match ref_elem {
-                        Ok(r) => r.get(),
+                        Ok(r) => {
+                            let v = r.get();
+                            zval_ptr_dtor_nogc(Value::Reference(r));
+                            v
+                        }
                         Err(v) => v,
+                    };
+                    // `if (USED_RET())`: an element nobody asked for is not
+                    // returned, so its release makes no possible root.
+                    let v = if v.is_refcounted() && vm.zend_used_ret() == Some(false) {
+                        zval_ptr_dtor_nogc(v);
+                        Value::Null
+                    } else {
+                        v
                     };
                     return icall_done_free1(vm, v, ret, slots);
                 }
@@ -30422,11 +30486,10 @@ impl OpBody for SendFuncArgFull {
                 let r = if let Some(p) = (*slot).as_indirect() {
                     php_runtime::Slot::from_mut(&mut *p).make_ref()
                 } else {
-                    let v = zval_take(slot);
-                    match v.as_php_ref() {
-                        Some(r) => r.clone(),
-                        None => php_runtime::PhpRef::new(v),
-                    }
+                    // (Moved: `ZEND_FETCH_REF`'s result is the one handle.)
+                    zval_take(slot)
+                        .try_into_ref()
+                        .unwrap_or_else(php_runtime::PhpRef::new)
                 };
                 ptr::write(arg, Value::Reference(r));
                 return next(opline);
@@ -30460,11 +30523,10 @@ impl<const T1: u8> OpBody for SendRef<T1> {
                     // chain).
                     php_runtime::Slot::from_mut(&mut *p).make_ref()
                 } else {
-                    let v = zval_take(slot);
-                    match v.as_php_ref() {
-                        Some(r) => r.clone(),
-                        None => php_runtime::PhpRef::new(v),
-                    }
+                    // (Moved: `ZEND_FETCH_REF`'s result is the one handle.)
+                    zval_take(slot)
+                        .try_into_ref()
+                        .unwrap_or_else(php_runtime::PhpRef::new)
                 };
                 ptr::write(ex_var((*ex).call, (*opline).result), Value::Reference(r));
                 return next(opline);
@@ -39752,11 +39814,9 @@ unsafe fn zend_send_named_handler(
                     let r = if let Some(p) = (*op1).as_indirect() {
                         php_runtime::Slot::from_mut(&mut *p).make_ref()
                     } else {
-                        let v = zval_take(op1);
-                        match v.as_php_ref() {
-                            Some(r) => r.clone(),
-                            None => php_runtime::PhpRef::new(v),
-                        }
+                        zval_take(op1)
+                            .try_into_ref()
+                            .unwrap_or_else(php_runtime::PhpRef::new)
                     };
                     Value::Reference(r)
                 } else {

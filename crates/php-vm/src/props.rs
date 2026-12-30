@@ -556,11 +556,13 @@ impl Vm {
     /// for a public or dynamic property (one lookup in the class, then one
     /// in the object's table): the answer of `isset()`, or of `empty()`.
     /// `None`, for the general path, when the answer may take a scope, a
-    /// hook, `__isset()`, a reference or a conversion that runs code.
+    /// hook, `__isset()` or a conversion that runs code.
     pub(crate) fn has_plain_property(data: &ObjectData, name: &ZStr, empty: bool) -> Option<bool> {
-        let answer = |v: &Value| {
+        fn answer(v: &Value, empty: bool) -> Option<bool> {
             Some(match v.kind() {
-                Kind::Undef | Kind::Reference(_) => return None,
+                Kind::Undef => return None,
+                // (Read where it is: a handle would make a possible root.)
+                Kind::Reference(r) => return answer(&*r.try_borrow()?, empty),
                 Kind::Null => empty,
                 _ if !empty => true,
                 Kind::Bool(b) => !*b,
@@ -570,7 +572,7 @@ impl Vm {
                 Kind::Array(a) => a.is_empty(),
                 _ => return None,
             })
-        };
+        }
         let cls = &data.class;
         if cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0 || !cls.std_props() || !data.not_lazy() {
             return None;
@@ -579,11 +581,11 @@ impl Vm {
             if pi.flags != flags::PUBLIC || pi.hooks.is_some() {
                 return None;
             }
-            return answer(data.slots.borrow().get(pi.slot as usize)?);
+            return answer(data.slots.borrow().get(pi.slot as usize)?, empty);
         }
         let table = data.dynamic.borrow();
         match table.as_ref().and_then(|t| t.get_str(name)) {
-            Some(v) => answer(v),
+            Some(v) => answer(v, empty),
             None => cls.magic.isset.is_none().then_some(empty),
         }
     }

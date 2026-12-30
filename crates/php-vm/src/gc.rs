@@ -1194,12 +1194,34 @@ pub(crate) use traverse::{
     root_statics,
 };
 
+/// `zend_array_sort_ex`: an array of more than one element is held while it
+/// is sorted, and letting go of it makes it a possible root.
+#[inline]
+pub fn sorted_array(a: &php_runtime::ZArray) {
+    if a.len() > 1 && a.gc_root_mark() == 0 {
+        php_runtime::ref_roots::array_released(a);
+    }
+}
+
+/// What `php_splice()` returns it has copied, and the array's own handle of
+/// each element, let go of after that, makes it a possible root.
+pub fn spliced_out(removed: &php_runtime::HashTable) {
+    for v in removed.values() {
+        match v.kind() {
+            Kind::Array(a) if a.gc_root_mark() == 0 => php_runtime::ref_roots::array_released(a),
+            Kind::Object(o) => root_unless_rooted(o),
+            Kind::Reference(r) => php_runtime::ref_roots::check_possible_root(r),
+            _ => {}
+        }
+    }
+}
+
 /// Drops `v`, an extra handle of a reference that stays bound elsewhere
 /// (e.g. the unused result of `$a = &$b`), without buffering the
 /// reference as a possible root: php-src never counted that handle, so
 /// releasing it is no `GC_DELREF`.
 #[inline]
-pub(crate) fn release_duplicate(v: Value) {
+pub fn release_duplicate(v: Value) {
     let quiet = match v.kind() {
         Kind::Reference(r) => {
             r.refcount() > 1

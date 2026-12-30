@@ -143,11 +143,21 @@ fn get_debug_type(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn settype(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Some(r) = a.reference(0) else {
+    let Some(r) = a.reference(0).map(php_runtime::Lent::new) else {
         return Ok(Value::Bool(false));
     };
     let t = s(a, 1).to_ascii_lowercase();
     let v = r.get();
+    // `convert_to_array()` of an array, `convert_to_object()` of an object:
+    // nothing is assigned. (A typed reference is, `zend_try_assign_typed_ref`.)
+    if r.meta().is_none()
+        && matches!(
+            (t.as_bytes(), v.kind()),
+            (b"array", Kind::Array(_)) | (b"object", Kind::Object(_))
+        )
+    {
+        return Ok(Value::Bool(true));
+    }
     let nv = match t.as_bytes() {
         b"int" | b"integer" => Value::Int(vm.to_long(&v)?),
         b"float" | b"double" => Value::Float(vm.to_double(&v)?),

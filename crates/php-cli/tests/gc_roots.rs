@@ -89,3 +89,10 @@ fn garbage_behind_references() {
 fn unions_in_place() {
     same_as_c("unions.php", include_str!("gc_roots/unions.out"));
 }
+
+/// What only reads a value, or works on it where it is, makes no root of the
+/// reference that holds it; what replaces or sorts one makes the roots C does.
+#[test]
+fn readers_and_writers() {
+    same_as_c("readers.php", include_str!("gc_roots/readers.out"));
+}

@@ -3989,8 +3989,13 @@ impl Vm {
             }
             // `zend_vm_stack_free_args()` runs before the call's `$this` is
             // released (`ZEND_DO_FCALL`), so a temporary argument is
-            // destructed before a temporary receiver.
-            args.clear();
+            // destructed before a temporary receiver. By
+            // `zval_ptr_dtor_nogc()`: an argument others hold too is no
+            // possible root.
+            for arg in &mut args {
+                crate::zend_execute::zval_ptr_dtor_nogc(std::mem::take(arg));
+            }
+            crate::vm::forget_released(&mut args, 0);
             let released = self
                 .frames
                 .pooled_mut(depth - 1)
