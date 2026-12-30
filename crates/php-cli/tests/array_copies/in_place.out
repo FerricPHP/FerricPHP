@@ -109,3 +109,28 @@ natsort one, shared: NULL 'k'
 array_replace, shared: 2 0
 array_replace three in place: 5
 holes: k18 k17 k15 k7 k13 k13 k1 k7 k17
+dynamic property after end(): 5
+property after end(): 5
+typed property after end(): 0
+static property after end(): 5
+element after end(): 5
+element of an element after end(): 5
+element of a property after end(): 5
+global after end(): 5
+variable after end(): 5
+variable variable after end(): 5
+element of what holds it: {"x":{"y":{"0":5,"x":{"y":[5]},"z":2}},"z":2}
+element of its container: {"x":{"y":{"w":{"0":5,"y":{"w":[5]}}}}}
+element, itself in another: {"x":{"0":5,"k":[5]}}
+element, a copy kept: [[[1,2]],[1]]
+element, the array shared: [[[1,2]],[[1]]]
+element by reference, shared: [[1,2],[1]]
+numeric key: {"3":{"p":{"0":1,"4":4}}}
+no such element: "Unsupported operand types: null + array"
+element that is no array: "Unsupported operand types: int + array"
+element and no array: "Unsupported operand types: array + int"
+typed reference: [[1,2],[1,3,4]]
+read-only property: ["Cannot modify readonly property ReadOnce::$l",[1]]
+hooked property: set [1,2]
+property as a result: [[1,2],[1,2,3]]
+nothing to add: [[1],[1,2]]

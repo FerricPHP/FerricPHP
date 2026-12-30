@@ -122,3 +122,37 @@ $ways += [
  'holes' => function () { $h = []; for ($i = 0; $i < 20; $i++) $h["k$i"] = $i; for ($i = 0; $i < 9; $i++) unset($h['k' . $i * 2]); $c = $h; unset($c['no']); $o = []; mt_srand(3); for ($i = 0; $i < 9; $i++) $o[] = array_rand($c); return $o; },
 ];
 foreach ($ways as $name => $f) { try { $r = $f(); } catch (Error $e) { $r = $e->getMessage(); } echo $name, ': ', is_string($r) ? $r : (is_string($r[0] ?? 0) && is_string($r[1] ?? 0) ? implode(' ', $r) : at($r)), "\n"; }
+// What is added holds, further out, the array added to.
+class ReadOnce { public function __construct(public readonly array $l = [1]) {} function add() { $this->l += [1 => 2]; } }
+$more = [
+ 'element of what holds it' => function () { $a = unserialize('a:2:{s:1:"x";a:1:{s:1:"y";a:1:{i:0;i:5;}}s:1:"z";i:2;}'); $a['x']['y'] += $a; return $a; },
+ 'element of its container' => function () { $a = unserialize('a:1:{s:1:"x";a:1:{s:1:"y";a:1:{s:1:"w";a:1:{i:0;i:5;}}}}'); $a['x']['y']['w'] += $a['x']; return $a; },
+ 'element, itself in another' => function () { $a = ['x' => [5]]; $a['x'] += ['k' => $a['x']]; return $a; },
+ 'element, a copy kept' => function () { $a = [[1]]; $k = $a[0]; $a[0] += [1 => 2]; return [$a, $k]; },
+ 'element, the array shared' => function () { $a = [[1]]; $k = $a; $a[0] += [1 => 2]; return [$a, $k]; },
+ 'element by reference, shared' => function () { $x = [1]; $k = $x; $a = [&$x]; $a[0] += [1 => 2]; return [$x, $k]; },
+ 'numeric key' => function () { $a = [3 => ['p' => [1]]]; $a['3']['p'] += [4 => 4]; return $a; },
+ 'no such element' => function () { $a = []; try { @$a['n'] += [1]; } catch (TypeError $e) { return $e->getMessage(); } return $a; },
+ 'element that is no array' => function () { $a = [1]; try { $a[0] += [1]; } catch (TypeError $e) { return $e->getMessage(); } return $a; },
+ 'element and no array' => function () { $a = [[1]]; try { $a[0] += 1; } catch (TypeError $e) { return $e->getMessage(); } return $a; },
+ 'typed reference' => function () { $o = new class { public array $l = [1]; public ?iterable $i = [1]; }; $r = &$o->l; $i = &$o->i; $a = [&$o->l, &$o->i]; $a[0] += [1 => 2]; $a[1] += [1 => 3]; $o->i += [2 => 4]; return $a; },
+ 'read-only property' => function () { $o = new ReadOnce; try { $o->add(); } catch (Error $e) { return [$e->getMessage(), $o->l]; } return $o->l; },
+ 'hooked property' => function () { $o = new class { public $l = [1] { get => $this->l; set { echo 'set '; $this->l = $value; } } }; $o->l += [1 => 2]; return $o->l; },
+ 'property as a result' => function () { $o = new H; $o->p = [1]; $k = $o->p += [1 => 2]; $k[] = 3; return [$o->p, $k]; },
+ 'nothing to add' => function () { $o = new H; $o->p = [1]; $k = $o->p; $o->p += []; $k[] = 2; return [$o->p, $k]; },
+];
+// end() and next() leave a reference in the place they were given.
+$left = [
+ 'dynamic property' => function () { $o = new stdClass; $o->p = [1, 2]; end($o->p); next($o->p); $o->p += [5 => 1]; return $o->p; },
+ 'property' => function () { $o = new H; $o->p = [1, 2]; end($o->p); next($o->p); $o->p += [5 => 1]; return $o->p; },
+ 'typed property' => function () { $o = new H; $o->t = [1, 2]; end($o->t); next($o->t); $o->t += [5 => 1]; return $o->t; },
+ 'static property' => function () { H::$s = [1, 2]; end(H::$s); next(H::$s); H::$s += [5 => 1]; return H::$s; },
+ 'element' => function () { $a = [[1, 2]]; end($a[0]); next($a[0]); $a[0] += [5 => 1]; return $a[0]; },
+ 'element of an element' => function () { $a = [[[1, 2]]]; end($a[0][0]); next($a[0][0]); $a[0][0] += [5 => 1]; return $a[0][0]; },
+ 'element of a property' => function () { $o = new H; $o->p = [[1, 2]]; end($o->p[0]); next($o->p[0]); $o->p[0] += [5 => 1]; return $o->p[0]; },
+ 'global' => function () { $GLOBALS['gh'] = [1, 2]; end($GLOBALS['gh']); next($GLOBALS['gh']); $GLOBALS['gh'] += [5 => 1]; return $GLOBALS['gh']; },
+ 'variable' => function () { $a = [1, 2]; end($a); next($a); $r = &$a; $a += [5 => 1]; return $a; },
+ 'variable variable' => function () { $a = [1, 2]; end($a); next($a); $n = 'a'; $$n += [5 => 1]; return $a; },
+];
+foreach ($left as $name => $f) { echo $name, ' after end(): ', at($f()), "\n"; }
+foreach ($more as $name => $f) { echo $name, ': ', json_encode($f()), "\n"; }

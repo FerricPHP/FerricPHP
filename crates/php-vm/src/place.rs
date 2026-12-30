@@ -2670,13 +2670,12 @@ impl Vm {
     #[inline(never)]
     fn plain_prop_union(o: &Obj, name: &ZStr, rhs: &ZArray) -> Option<Value> {
         let data = object::data(o);
-        if let Some(idx) = Self::plain_property_slot(data, name, true, None) {
+        if let Some(idx) = Self::public_property_slot(data, name, true) {
             let mut slots = data.slots.borrow_mut();
             return union_in_place(php_runtime::Slot::from_mut(slots.get_mut(idx)?), rhs);
         }
-        Self::dynamic_prop_slot(data, name, php_runtime::value::ty::ARRAY, |slot| {
-            union_in_place(slot, rhs)
-        })
+        let types = php_runtime::tymask::ARRAY | php_runtime::tymask::REFERENCE;
+        Self::dynamic_prop_slot(data, name, types, |slot| union_in_place(slot, rhs))
     }
 
     /// The typed reference the declared public property `name` of `o` holds.

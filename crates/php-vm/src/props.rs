@@ -516,11 +516,28 @@ impl Vm {
         write: bool,
         _dyn_exists: Option<bool>,
     ) -> Option<usize> {
+        let slot = Self::public_property_slot(data, name, write)?;
+        match data.slots.borrow().get(slot).map(Value::kind) {
+            Some(Kind::Undef) => (write && data.class.magic.set.is_none()).then_some(slot),
+            Some(Kind::Reference(_)) | None => None,
+            Some(_) => Some(slot),
+        }
+    }
+
+    /// The slot of a property [`Self::plain_property_slot`] answers for,
+    /// whatever is in it.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the lookup of each access by name
+    pub(crate) fn public_property_slot(
+        data: &ObjectData,
+        name: &ZStr,
+        write: bool,
+    ) -> Option<usize> {
         let cls = &data.class;
         // (Magic methods do not matter here: `__get`, `__set`, `__isset`
         // and `__unset` run only for a property that is inaccessible or
-        // unset, and an unset slot is answered below: a read declines, a
-        // write takes it only without `__set`.)
+        // unset, and an unset slot is answered by the callers: a read
+        // declines, a write takes it only without `__set`.)
         if cls.prop_map.is_empty()
             || cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0
             || !cls.std_props()
@@ -532,12 +549,7 @@ impl Vm {
         if pi.flags != flags::PUBLIC || pi.hooks.is_some() || (write && pi.ty.is_some()) {
             return None;
         }
-        let slot = pi.slot as usize;
-        match data.slots.borrow().get(slot).map(Value::kind) {
-            Some(Kind::Undef) => (write && cls.magic.set.is_none()).then_some(slot),
-            Some(Kind::Reference(_)) | None => None,
-            Some(_) => Some(slot),
-        }
+        Some(pi.slot as usize)
     }
 
     /// `zend_std_has_property` of an object without handlers of its own,
@@ -592,7 +604,7 @@ impl Vm {
         rhs: &Value,
         want: bool,
     ) -> Option<Value> {
-        Self::dynamic_prop_slot(data, name, php_runtime::value::ty::STRING, |slot| {
+        Self::dynamic_prop_slot(data, name, php_runtime::tymask::STRING, |slot| {
             let php_runtime::KindMut::Str(mut s) = slot.kind_mut() else {
                 return None;
             };
@@ -610,13 +622,13 @@ impl Vm {
     }
 
     /// `write` on the slot of the existing dynamic property `name` holding a
-    /// value of the type `ty`; `None` where [`Self::dynamic_prop_concat`]
+    /// value of one of the `types`; `None` where [`Self::dynamic_prop_concat`]
     /// leaves the property to the general path.
     #[inline]
     pub(crate) fn dynamic_prop_slot(
         data: &ObjectData,
         name: &ZStr,
-        ty: u8,
+        types: u16,
         write: impl FnOnce(&mut php_runtime::Slot) -> Option<Value>,
     ) -> Option<Value> {
         let cls = &data.class;
@@ -630,7 +642,7 @@ impl Vm {
         }
         let mut dynp = data.dynamic.try_borrow_mut().ok()?;
         let t = dynp.as_mut()?;
-        if t.get_str(name)?.ty() != ty {
+        if !t.get_str(name)?.ty_in(types) {
             return None;
         }
         write(t.make_mut().get_str_mut(name)?)
