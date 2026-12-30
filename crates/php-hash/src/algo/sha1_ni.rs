@@ -87,7 +87,10 @@ pub(crate) unsafe fn transform_blocks(state: &mut [u32; 5], data: &[u8]) {
                 _mm_xor_si128(_mm_sha1msg1_epu32($m[0], $m[1]), $m[2]),
                 $m[3],
             );
-            $m = [$m[1], $m[2], $m[3], w];
+            #[allow(unused_assignments)]
+            {
+                $m = [$m[1], $m[2], $m[3], w];
+            }
             w
         }};
     }

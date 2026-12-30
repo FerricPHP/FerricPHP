@@ -288,9 +288,11 @@ fn pack_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
     }
     let mut n = Notices::new();
-    let r = pack::pack(fmt, &conv, &mut n);
+    let mut out = crate::Out::new();
+    let r = pack::pack_into(fmt, &conv, &mut n, &mut out);
     emit(vm, n)?;
-    Ok(bytes(check(vm, r)?))
+    check(vm, r)?;
+    Ok(Value::Str(out.finish()))
 }
 
 fn unpack_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

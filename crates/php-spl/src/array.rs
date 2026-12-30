@@ -810,7 +810,7 @@ pub(crate) fn quick_copy(st: &SplObject) -> Option<Value> {
         }
         a.array
             .as_array()
-            .map(|t| Value::Array(ZArray::from_table(t.clone())))
+            .map(|t| Value::Array(ZArray::from_table(t.table().clone())))
     })
     .flatten()
 }

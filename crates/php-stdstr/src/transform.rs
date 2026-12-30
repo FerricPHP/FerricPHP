@@ -643,12 +643,12 @@ pub fn strtr_table_from_into<S: ByteSink>(src: &[u8], first: usize, xlat: &[u8; 
     out.push_slice(&src[..first]);
     let mut rest = &src[first..];
     let mut chunk = [0u8; 64];
-    while rest.len() >= chunk.len() {
-        for (dst, &byte) in chunk.iter_mut().zip(&rest[..chunk.len()]) {
+    while rest.len() >= 64 {
+        for (dst, &byte) in chunk.iter_mut().zip(&rest[..64]) {
             *dst = xlat[usize::from(byte)];
         }
         out.push_slice(&chunk);
-        rest = &rest[chunk.len()..];
+        rest = &rest[64..];
     }
     if !rest.is_empty() {
         for (dst, &byte) in chunk.iter_mut().zip(rest) {
@@ -2435,7 +2435,7 @@ mod tests {
                 src,
                 &keys,
                 |k| map.get(k).copied(),
-                |_, v, _| Ok::<_, ()>(*v),
+                |_, v, _| Ok::<_, ()>(v),
             )
             .unwrap();
             let mut sink = Vec::new();
@@ -2444,7 +2444,7 @@ mod tests {
                 &keys,
                 &mut sink,
                 |k| map.get(k).copied(),
-                |_, v| Ok::<_, ()>(*v),
+                |_, v| Ok::<_, ()>(v),
             )
             .unwrap();
             assert_eq!(changed, want.is_some(), "changed({src:?})");
