@@ -1,0 +1,24 @@
+The cache as it is
+  ORDER BY: 40000 rows, a8147143bd3bd12ddadd3501c7a9451c
+  ORDER BY, descending: 40000 rows, d772a9574a936e949c02231b7702a2fd
+  ORDER BY, two keys: 40000 rows, acffdb80e921fece3bd361304574c723
+  a subquery with ORDER BY: 39990 rows, 3d0b583d4c8e20234dbcd3e1aa61e847
+  row_number(): 40000 rows, e546d725fc2188472000d011f25c23ce
+  GROUP BY: 7 rows, b8d0b2dcc3c319c78858bfaa62695118
+  GROUP BY, two keys: 7 rows, c69606006c0d5d844b8c70196202802d
+A cache of 100 pages
+  ORDER BY: 40000 rows, a8147143bd3bd12ddadd3501c7a9451c
+  ORDER BY, descending: 40000 rows, d772a9574a936e949c02231b7702a2fd
+  ORDER BY, two keys: 40000 rows, acffdb80e921fece3bd361304574c723
+  a subquery with ORDER BY: 39990 rows, 3d0b583d4c8e20234dbcd3e1aa61e847
+  row_number(): 40000 rows, e546d725fc2188472000d011f25c23ce
+  GROUP BY: 7 rows, b8d0b2dcc3c319c78858bfaa62695118
+  GROUP BY, two keys: 7 rows, c69606006c0d5d844b8c70196202802d
+A cache of 100000 pages
+  ORDER BY: 40000 rows, a8147143bd3bd12ddadd3501c7a9451c
+  ORDER BY, descending: 40000 rows, d772a9574a936e949c02231b7702a2fd
+  ORDER BY, two keys: 40000 rows, acffdb80e921fece3bd361304574c723
+  a subquery with ORDER BY: 39990 rows, 3d0b583d4c8e20234dbcd3e1aa61e847
+  row_number(): 40000 rows, e546d725fc2188472000d011f25c23ce
+  GROUP BY: 7 rows, b8d0b2dcc3c319c78858bfaa62695118
+  GROUP BY, two keys: 7 rows, c69606006c0d5d844b8c70196202802d
