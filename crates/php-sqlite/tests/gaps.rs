@@ -103,7 +103,6 @@ gaps! {
     without_rowid_replace,
     without_rowid_transactions,
     without_rowid_from_and_limit,
-    vacuum_into_without_rowid,
     key_collations,
     full_text_search_3_4,
     fts_of_sqlite,
