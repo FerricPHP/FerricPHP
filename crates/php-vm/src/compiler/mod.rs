@@ -255,16 +255,24 @@ impl CtConstants {
         self.0.is_empty()
     }
 
-    /// Whether `table` holds the names this one does, each with the value
-    /// it has here: a table listed anew (`Vm::ct_constants`, once per
-    /// request) is then this one again, fingerprint included.
-    pub(crate) fn holds(&self, table: &crate::class::NameMap<Value>) -> bool {
-        self.0.len() == table.len()
-            && table.iter().all(|(name, value)| {
-                self.0
-                    .get(name)
-                    .is_some_and(|mine| same_constant(mine, value))
-            })
+    /// Whether these are all of the constants `all` that may be substituted
+    /// but those `without` names, each with the value it has there: listed
+    /// anew (`Vm::ct_constants`, once per request), the table would be this
+    /// one again, fingerprint included.
+    pub(crate) fn are_those_of<'a>(
+        &self,
+        all: impl Iterator<Item = (&'a ZStr, &'a Value)>,
+        mut without: impl Iterator<Item = &'a ZStr> + Clone,
+    ) -> bool {
+        let mut found = 0;
+        for (name, value) in all {
+            match self.0.get(name) {
+                Some(mine) if same_constant(mine, value) => found += 1,
+                None if without.clone().any(|n| n == name) => {}
+                _ => return false,
+            }
+        }
+        found == self.0.len() && !without.any(|name| self.0.contains_key(name))
     }
 
     /// Whether the two are one table, not only equal ones.

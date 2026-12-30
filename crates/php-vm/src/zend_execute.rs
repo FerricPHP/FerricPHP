@@ -20907,7 +20907,16 @@ pub(crate) unsafe fn zend_icall_resolve(
     n: usize,
     ret: *mut Value,
 ) -> IcallRet {
-    let h: crate::func::ZendIcallFn = match b.name.as_bytes() {
+    let h = icall_handler(b);
+    b.handler.set(h);
+    // SAFETY: forwarded contract.
+    unsafe { h(vm, b, slots, n, ret) }
+}
+
+/// The handler [`zend_icall_resolve`] installs in `b`, whose
+/// [`direct_fn`](InternalFunction::direct_fn) is set for it.
+fn icall_handler(b: &InternalFunction) -> crate::func::ZendIcallFn {
+    match b.name.as_bytes() {
         b"preg_match" => zend_icall_preg_match,
         b"preg_match_all" => zend_icall_preg_match_all,
         b"preg_replace" => zend_icall_preg_replace,
@@ -21023,10 +21032,28 @@ pub(crate) unsafe fn zend_icall_resolve(
                 }
             }
         }
-    };
-    b.handler.set(h);
-    // SAFETY: forwarded contract.
-    unsafe { h(vm, b, slots, n, ret) }
+    }
+}
+
+impl Vm {
+    /// Makes what a worker makes of the built-in constants and functions in
+    /// its first requests. A process calls this before it forks its workers:
+    /// they share the pages then, and write to none of them.
+    pub fn prepare_for_workers(&mut self) {
+        let _ = self.compile_fingerprint();
+        let functions = self.functions.values();
+        let functions: Vec<_> = functions
+            .filter_map(|f| match f {
+                crate::func::Func::Builtin(b) => Some(b.clone()),
+                crate::func::Func::User(_) => None,
+            })
+            .collect();
+        for b in &functions {
+            // SAFETY: a record of the table, which never drops one.
+            let f = unsafe { &*internal_function_for_builtin(self, b) };
+            f.handler.set(icall_handler(f));
+        }
+    }
 }
 
 /// Whether builtin `b` is the one-argument float function `f` of
