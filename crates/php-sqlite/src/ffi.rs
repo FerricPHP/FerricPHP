@@ -6096,6 +6096,11 @@ impl Connection {
     /// text holds no statement) and the number of bytes it used.
     fn prepare_engine(&self, sql: &[u8]) -> Result<(Option<tc::Statement>, usize), i32> {
         let made = self.following(|| self.prepare_known(sql))?;
+        let columns_of = |pragma| pragma_with_mode(sql, pragma).and_then(|p| p.mode);
+        if let Some(table) = columns_of("table_info").or_else(|| columns_of("table_xinfo")) {
+            let mut connected = self.rules.connected.borrow_mut();
+            connected.insert(table.to_ascii_lowercase());
+        }
         if let Some(stmt) = made.0.as_ref().filter(|_| crate::rtree::any()) {
             let mut connected = self.rules.connected.borrow_mut();
             connected.extend(rtrees_of(stmt));

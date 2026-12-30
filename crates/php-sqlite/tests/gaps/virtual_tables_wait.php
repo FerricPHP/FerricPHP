@@ -39,7 +39,7 @@ foreach (['delete', 'wal'] as $mode) {
     }
     // One that reads a table for the first time does so before it writes.
     foreach (['main' => 'r', 'o' => 'o.r'] as $name => $table) {
-        foreach (['', 'SELECT * FROM t', "SELECT * FROM $table", "INSERT INTO $table VALUES(NULL, 2, 3)", "DELETE FROM $table", "SELECT * FROM $name.f", "INSERT INTO $name.f VALUES(1)", "PRAGMA $name.table_info(r)", "DROP TABLE $table"] as $before) {
+        foreach (['', 'SELECT * FROM t', "SELECT * FROM $table", "INSERT INTO $table VALUES(NULL, 2, 3)", "DELETE FROM $table", "SELECT * FROM $name.f", "INSERT INTO $name.f VALUES(1)", "PRAGMA $name.table_info(r)", "PRAGMA $name.table_xinfo('F')", "DROP TABLE $table"] as $before) {
             echo "$mode, $name is locked, after '$before'\n";
             foreach ($changes($name) as $change) {
                 $db = new PDO("sqlite:$files[main]");

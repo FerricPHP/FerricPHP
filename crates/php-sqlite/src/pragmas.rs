@@ -772,12 +772,7 @@ fn rows(
             }
         }
         "table_info" | "table_xinfo" => {
-            let all = rows.len();
             rows.retain(|r| text(r.get(1)) != crate::rtree::MARK);
-            if let Some(rules) = dialect::current().filter(|_| rows.len() < all) {
-                let mut connected = rules.connected.borrow_mut();
-                connected.insert(table.to_ascii_lowercase());
-            }
             if let Some(view) = view {
                 for (row, declared) in rows.iter_mut().zip(declared(conn, &view)) {
                     if let (Some(kind), Some(cell)) = (declared, row.get_mut(2)) {
