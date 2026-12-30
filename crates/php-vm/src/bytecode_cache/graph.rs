@@ -34,7 +34,7 @@ use crate::class::{
     PropDecl, PropHooks, TraitRule,
 };
 use crate::compiler::CompiledUnit;
-use crate::few::Few;
+use crate::few::{Few, One};
 use crate::func::{ClosureUse, UserFunction};
 use crate::opcode::{Code, DeclTable, OpArray, ParamInfo};
 use crate::persistence::{PersistentDeclarations, PreloadInfo};
@@ -222,8 +222,8 @@ impl<'w> Encoder<'w> {
         Ok(())
     }
 
-    fn params(&mut self, params: &Rc<[ParamInfo]>) -> EResult {
-        let (id, new) = self.param_lists.get(Rc::as_ptr(params));
+    fn params(&mut self, params: &Few<ParamInfo>) -> EResult {
+        let (id, new) = self.param_lists.get(params.as_ptr());
         self.w.u32(id);
         if !new {
             return Ok(());
@@ -644,7 +644,7 @@ struct Decoder<'r, 'a> {
     classes: Slots<ClassDecl>,
     hooks: Slots<PropHooks>,
     attr_lists: Slots<Vec<AttributeInfo>>,
-    param_lists: Slots<[ParamInfo]>,
+    param_lists: Slots<Few<ParamInfo>>,
     /// Tables are created empty at first reference and filled later.
     tables: Vec<Rc<DeclTable>>,
     filled: Vec<bool>,
@@ -808,10 +808,10 @@ impl<'r, 'a> Decoder<'r, 'a> {
         Ok(self.attr_lists.fill(id, attrs))
     }
 
-    fn params(&mut self) -> DResult<Rc<[ParamInfo]>> {
+    fn params(&mut self) -> DResult<Few<ParamInfo>> {
         let id = self.r.u32()?;
         if let Some(p) = self.param_lists.lookup(id)? {
-            return Ok(p);
+            return Ok((*p).clone());
         }
         let n = self.r.count()?;
         let mut out = prealloc(n);
@@ -825,12 +825,12 @@ impl<'r, 'a> Decoder<'r, 'a> {
                 default_text: Option::decode(self.r)?,
                 promote: self.r.u32()?,
                 sensitive: self.r.bool()?,
-                default_expr: self.opt_expr()?.map(Box::new),
+                default_expr: self.opt_expr()?.map(One::new),
                 doc_comment: Option::decode(self.r)?,
                 attributes: self.attributes()?.into(),
             });
         }
-        Ok(self.param_lists.fill(id, out.into()))
+        Ok((*self.param_lists.fill(id, Rc::new(out.into()))).clone())
     }
 
     fn code(&mut self) -> DResult<Rc<Code>> {
@@ -1433,12 +1433,12 @@ fn one_list(members: Few<TypeMember>) -> Few<TypeMember> {
     members
 }
 
-impl Codec for Rc<TypeDecl> {
+impl Codec for One<TypeDecl> {
     fn encode(&self, w: &mut Writer) -> EResult {
         (**self).encode(w)
     }
     fn decode(r: &mut Reader<'_>) -> DResult<Self> {
-        TypeDecl::decode(r).map(Rc::new)
+        TypeDecl::decode(r).map(One::new)
     }
 }
 
@@ -1452,7 +1452,7 @@ impl Codec for TypeDecl {
     fn decode(r: &mut Reader<'_>) -> DResult<Self> {
         Ok(TypeDecl {
             mask: r.u32()?,
-            classes: Vec::decode(r)?,
+            classes: Few::decode(r)?,
             intersections: Few::decode(r)?,
             members: one_list(Few::decode(r)?),
             lc_cache: std::cell::OnceCell::new(),

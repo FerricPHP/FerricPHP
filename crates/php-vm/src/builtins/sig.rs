@@ -672,7 +672,7 @@ pub fn parse_sig_borrowed(sig: &str) -> Sig<&str> {
             variadic: p.variadic,
             ty,
             has_default: p.default.is_some(),
-            default_text: p.default.map(Box::from),
+            default_text: p.default.map(ZStr::from),
             promote: p.native,
             sensitive: p.sensitive,
             default_expr: None,
@@ -1311,7 +1311,7 @@ mod equivalence_tests {
             "str_pad(string $string, int $length, string $pad_string = \" \", int $pad_type = STR_PAD_RIGHT): string",
         );
         assert_eq!(s.required, 2);
-        assert_eq!(s.params[2].default_text.as_deref(), Some("\" \""));
+        assert_eq!(s.params[2].default_text(), Some("\" \""));
         assert_eq!(
             format!("{:?}", s.defaults[2]),
             format!("{:?}", php_runtime::Value::from_opt(parse_default("\" \"")))
@@ -1362,8 +1362,8 @@ mod equivalence_tests {
         );
         assert_eq!(s.params.len(), 4);
         assert_eq!(s.required, 1);
-        assert_eq!(s.params[2].default_text.as_deref(), Some(r#""\"""#));
-        assert_eq!(s.params[3].default_text.as_deref(), Some(r#""\\""#));
+        assert_eq!(s.params[2].default_text(), Some(r#""\"""#));
+        assert_eq!(s.params[3].default_text(), Some(r#""\\""#));
         assert!(!super::sig_head(r#"f(string $a = "\"...", $b)"#).variadic);
     }
 

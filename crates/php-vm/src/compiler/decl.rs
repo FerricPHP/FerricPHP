@@ -284,8 +284,8 @@ impl DeclMeta {
                             p.span.line,
                         );
                     }
-                    for name in single.classes {
-                        self.add_class_type(&mut group, name, p.span.line)?;
+                    for name in &single.classes {
+                        self.add_class_type(&mut group, name.clone(), p.span.line)?;
                     }
                 }
                 let g = group.classes;
@@ -1493,8 +1493,9 @@ impl DeclMeta {
                         )?;
                     }
                     if md.name.eq_ignore_case("__tostring") && uf.return_type.is_none() {
-                        uf.return_type =
-                            Some(crate::types::TypeDecl::simple(crate::types::mask::STRING).into());
+                        uf.return_type = Some(crate::few::One::new(
+                            crate::types::TypeDecl::simple(crate::types::mask::STRING),
+                        ));
                     }
                     if is_ctor {
                         uf.flags |= flags::CTOR;

@@ -959,7 +959,7 @@ impl DeclMeta {
             name: spec.name.clone(),
             params: params.into(),
             required,
-            return_type: return_type.map(Rc::new),
+            return_type: return_type.map(crate::few::One::new),
             flags: fl,
             code,
             line_start: spec.line_start,
@@ -1142,7 +1142,7 @@ impl DeclMeta {
                 sensitive: attrs
                     .iter()
                     .any(|a| a.name.eq_ignore_ascii_case(b"SensitiveParameter")),
-                default_expr: default_expr.map(Box::new),
+                default_expr: default_expr.map(crate::few::One::new),
                 doc_comment: p.doc_comment.as_deref().map(ZStr::from),
                 attributes: attrs.into(),
             });

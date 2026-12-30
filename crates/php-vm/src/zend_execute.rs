@@ -105,7 +105,7 @@ pub struct OpArray {
     /// `arg_info[-1]`: the declared return type.
     /// (Shared, not inline: a closure's op array is a bitwise copy of its
     /// declaration's, and the checks remember classes in the declaration.)
-    pub return_type: Option<std::rc::Rc<crate::types::TypeDecl>>,
+    pub return_type: Option<crate::few::One<crate::types::TypeDecl>>,
     /// `dynamic_func_defs`: the first of `decls`' functions, once the code
     /// made a closure of one (null before): the table is complete before
     /// any code of its file runs, and lives as long as this holds it.
@@ -132,7 +132,7 @@ pub struct OpArray {
     pub scope_lc: Option<Vec<u8>>,
     /// `arg_info`: the parameters' names and types (the old unit's, set
     /// when the op array is attached to its function).
-    pub arg_info: std::rc::Rc<[crate::opcode::ParamInfo]>,
+    pub arg_info: crate::few::Few<crate::opcode::ParamInfo>,
     /// `static_variables`: the initial values of its `static` variables.
     pub static_variables: Vec<Value>,
 }
@@ -399,8 +399,8 @@ fn may_be_mask(ty: &crate::types::TypeDecl) -> u32 {
 /// type mask in `op2` (`ZEND_TYPE_FULL_MASK`, or `MAY_BE_ANY` untyped).
 pub fn attach_arg_info(
     oa: &mut OpArray,
-    params: &std::rc::Rc<[crate::opcode::ParamInfo]>,
-    return_type: Option<&std::rc::Rc<crate::types::TypeDecl>>,
+    params: &crate::few::Few<crate::opcode::ParamInfo>,
+    return_type: Option<&crate::few::One<crate::types::TypeDecl>>,
 ) {
     oa.return_type = return_type.cloned();
     oa.return_mask = return_type.map_or(0, |t| may_be_mask(t));
@@ -36291,7 +36291,7 @@ fn build_op_array_with_decls(
         live_range,
         decls: None,
         scope_lc: c.class_lc,
-        arg_info: std::rc::Rc::default(),
+        arg_info: crate::few::Few::default(),
         has_type_hints: false,
         return_type: None,
         return_mask: 0,
@@ -37067,7 +37067,7 @@ pub(crate) fn build_unit_op_array(
                 // alone): declared here, its old op array empty.
                 let u = std::rc::Rc::new(crate::func::UserFunction {
                     name: f.function_name.clone(),
-                    params: std::rc::Rc::default(),
+                    params: crate::few::Few::default(),
                     required: f.required_num_args,
                     return_type: None,
                     flags: 0,
@@ -37502,7 +37502,7 @@ mod tests {
             statics_of: std::ptr::null(),
             fn_flags: 0,
             ref_args: 0,
-            arg_info: std::rc::Rc::default(),
+            arg_info: crate::few::Few::default(),
             has_type_hints: false,
             return_type: None,
             strict_types: false,
@@ -37661,7 +37661,7 @@ mod tests {
             ref_args: 0,
             statics_of: std::ptr::null(),
             fn_flags: 0,
-            arg_info: std::rc::Rc::default(),
+            arg_info: crate::few::Few::default(),
             has_type_hints: false,
             return_type: None,
             strict_types: false,

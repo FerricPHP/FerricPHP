@@ -262,7 +262,7 @@ fn has_default(p: &ParamInfo, f: &FnRef, idx: usize) -> bool {
         return false;
     }
     match f.func() {
-        Func::Builtin(_) => p.default_text.as_deref().is_some_and(|t| t != "UNKNOWN"),
+        Func::Builtin(_) => p.default_text().is_some_and(|t| t != "UNKNOWN"),
         Func::User(_) => p.default_expr.is_some(),
     }
 }
@@ -344,8 +344,8 @@ fn rp_get_default(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     match f.func() {
         Func::Builtin(_) => {
-            let t = p.default_text.clone().unwrap_or_default();
-            builtin_default(vm, &f, idx, &t)
+            let t = p.default_text().unwrap_or_default();
+            builtin_default(vm, &f, idx, t)
         }
         Func::User(_) => {
             let scope = f.scope(vm);
@@ -360,7 +360,7 @@ fn rp_get_default(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// The constant named by a default value, when it is a constant
 /// (`ZEND_AST_CONSTANT`, `ZEND_AST_CONSTANT_CLASS`, `ZEND_AST_CLASS_CONST`).
 fn default_constant_name(vm: &Vm, f: &FnRef, p: &ParamInfo) -> Option<Option<String>> {
-    let text = p.default_text.clone()?;
+    let text = p.default_text()?;
     if !f.func().is_user() {
         let t = text.trim();
         let e = parse_const_expr(t)?;
