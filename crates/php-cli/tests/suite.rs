@@ -204,6 +204,7 @@ mod php_cli_tests {
     mod reflection_types;
     mod release;
     mod release_roots;
+    mod request_end_order;
     mod request_objects_end;
     mod row_objects;
     mod rtd_key_order;

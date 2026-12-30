@@ -54,6 +54,11 @@ pub fn output_start() -> Option<(ZStr, u32)> {
     with(|s| s.output_start.clone())
 }
 
+/// `php_output_deactivate()` forgets where output started.
+pub(crate) fn forget_output_start() {
+    with(|s| s.output_start = None);
+}
+
 /// `php_output_header()` → `php_header()` → `sapi_send_headers()`: called by
 /// the output layer before output reaches the SAPI. Records where output
 /// started and runs the `header_register_callback()` callback once.
@@ -84,6 +89,7 @@ pub fn send_headers(vm: &mut Vm) -> bool {
     if let Some(cb) = with(|s| s.callback.take()) {
         with(|s| s.sending = true);
         let r = vm.call_value(&cb, Vec::new());
+        let r = vm.run_destructors_after(r);
         with(|s| s.sending = false);
         if let Err(t) = r {
             if vm.pending_throw.is_none() {

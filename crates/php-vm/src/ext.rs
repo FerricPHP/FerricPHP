@@ -1191,9 +1191,19 @@ impl<'a> ModuleBuilder<'a> {
         self
     }
 
-    /// Registers a callback run when every module's request shutdown is done
-    /// and the headers are sent (`post_deactivate_func`): no code of the
-    /// request runs after it, and its constants are gone.
+    /// Registers a callback that closes resources of the request
+    /// (`zend_close_rsrc_list()`): run when every module's request shutdown
+    /// is done and the headers are sent, so that the script's
+    /// `header_register_callback()` still finds its streams open.
+    pub fn on_close_resources(&mut self, f: fn(&mut Vm)) -> &mut Self {
+        self.vm.close_resources_hooks.push(f);
+        self
+    }
+
+    /// Registers a callback run when every module's request shutdown is
+    /// done, the headers are sent and the resources closed
+    /// (`post_deactivate_func`): no code of the request runs after it, and
+    /// its constants are gone.
     pub fn on_post_deactivate(&mut self, f: fn(&mut Vm)) -> &mut Self {
         self.vm.post_deactivate_hooks.push(f);
         self
