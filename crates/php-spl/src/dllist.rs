@@ -270,6 +270,16 @@ impl Default for LinkedList {
     }
 }
 
+impl Drop for LinkedList {
+    fn drop(&mut self) {
+        // From its end on, as `spl_dllist_object_free_storage` does
+        // ([`LinkedNodes`] does so by itself).
+        if let Storage::Flat(dq) = &mut self.storage {
+            while dq.pop_back().is_some() {}
+        }
+    }
+}
+
 impl LinkedList {
     /// Number of elements.
     #[must_use]
