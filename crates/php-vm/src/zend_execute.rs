@@ -4580,6 +4580,11 @@ unsafe fn zend_incdec_obj_handler<const T1: u8, const DYN: bool>(
                         if (*opline).result_type != IS_UNUSED {
                             zval_long(ex_var(ex, (*opline).result), if post { l } else { n });
                         }
+                        if T1 == IS_VAR {
+                            // `FREE_OP1()`: an object only a call's result held.
+                            free_var_ptr(op1);
+                            poll_destructors(vm)?;
+                        }
                         return next(opline);
                     }
                 }
