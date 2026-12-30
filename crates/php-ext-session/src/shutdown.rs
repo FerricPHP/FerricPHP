@@ -53,18 +53,17 @@ pub(crate) fn request_shutdown(vm: &mut Vm) {
     php_support::output::end_all(vm);
     set_phase(Phase::Shutdown);
     // (The handlers run in a `zend_try` each: a fatal error in one ends only
-    // it.)
-    let err = vm.closing_resources(|vm| {
-        with_host(vm, |h| {
-            let r = php_session::request_shutdown(h);
-            php_session::ini::deactivate(h);
-            // The next request's body is parsed before its `RINIT`, with
-            // `PG(modules_activated)` off (a VM that serves several requests:
-            // mod_php).
-            h.session().set_modules_activated(false);
-            let late = h.state().take_exception();
-            r.err().or(late)
-        })
+    // it. One raised by the release of `$_SESSION` ends the process, see
+    // `Vm::run_shutdown_hooks`.)
+    let err = with_host(vm, |h| {
+        let r = php_session::request_shutdown(h);
+        php_session::ini::deactivate(h);
+        // The next request's body is parsed before its `RINIT`, with
+        // `PG(modules_activated)` off (a VM that serves several requests:
+        // mod_php).
+        h.session().set_modules_activated(false);
+        let late = h.state().take_exception();
+        r.err().or(late)
     });
     crate::headers::reset();
     crate::rewrite::request_shutdown(vm);
