@@ -1,0 +1,120 @@
+R::getDepth literal 1:0 | 0:0 | 0:0
+R::getDepth dynamic 1:0 | 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly
+R::getDepth cuf 1:0 | 0:0 | 0:0
+R::getDepth fcc 1:0 | 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly
+R::getDepth literal 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:0 | 0:0
+R::getDepth dynamic 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:0 | 0:Error The R instance wasn't initialized properly
+R::getDepth cuf 0:0 | 0:0 | 1:0 | 0:0
+R::getDepth fcc 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:0 | 0:Error The R instance wasn't initialized properly
+R::valid literal 1:true | 0:false | 0:false
+R::valid dynamic 1:true | 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly
+R::valid cuf 1:true | 0:false | 0:false
+R::valid fcc 1:true | 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly
+R::valid literal 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:true | 0:false
+R::valid dynamic 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:true | 0:Error The R instance wasn't initialized properly
+R::valid cuf 0:false | 0:false | 1:true | 0:false
+R::valid fcc 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:true | 0:Error The R instance wasn't initialized properly
+R::getMaxDepth literal 1:false | 0:0 | 0:0
+R::getMaxDepth dynamic 1:false | 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly
+R::getMaxDepth cuf 1:false | 0:0 | 0:0
+R::getMaxDepth fcc 1:false | 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly
+R::getMaxDepth literal 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:false | 0:0
+R::getMaxDepth dynamic 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:false | 0:Error The R instance wasn't initialized properly
+R::getMaxDepth cuf 0:0 | 0:0 | 1:false | 0:0
+R::getMaxDepth fcc 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:false | 0:Error The R instance wasn't initialized properly
+R::mine literal 1:'mine' | 0:'mine' | 0:'mine'
+R::mine dynamic 1:'mine' | 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly
+R::mine cuf 1:'mine' | 0:'mine' | 0:'mine'
+R::mine fcc 1:'mine' | 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly
+R::mine literal 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:'mine' | 0:'mine'
+R::mine dynamic 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:'mine' | 0:Error The R instance wasn't initialized properly
+R::mine cuf 0:'mine' | 0:'mine' | 1:'mine' | 0:'mine'
+R::mine fcc 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:'mine' | 0:Error The R instance wasn't initialized properly
+R::key literal 1:0 | 0:Error The object is in an invalid state as the parent constructor was not called | 0:Error The object is in an invalid state as the parent constructor was not called
+R::key dynamic 1:0 | 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly
+R::key cuf 1:0 | 0:Error The object is in an invalid state as the parent constructor was not called | 0:Error The object is in an invalid state as the parent constructor was not called
+R::key fcc 1:0 | 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly
+R::key literal 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:0 | 0:Error The object is in an invalid state as the parent constructor was not called
+R::key dynamic 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:0 | 0:Error The R instance wasn't initialized properly
+R::key cuf 0:Error The object is in an invalid state as the parent constructor was not called | 0:Error The object is in an invalid state as the parent constructor was not called | 1:0 | 0:Error The object is in an invalid state as the parent constructor was not called
+R::key fcc 0:Error The R instance wasn't initialized properly | 0:Error The R instance wasn't initialized properly | 1:0 | 0:Error The R instance wasn't initialized properly
+F::getFlags literal 1:0 | 0:0 | 0:0
+F::getFlags dynamic 1:0 | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+F::getFlags cuf 1:0 | 0:0 | 0:0
+F::getFlags fcc 1:0 | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+F::getFlags literal 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:0 | 0:0
+F::getFlags dynamic 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:0 | 0:Error The parent constructor was not called: the object is in an invalid state
+F::getFlags cuf 0:0 | 0:0 | 1:0 | 0:0
+F::getFlags fcc 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:0 | 0:Error The parent constructor was not called: the object is in an invalid state
+F::getPath literal 1:'D' | 0:'' | 0:''
+F::getPath dynamic 1:'D' | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+F::getPath cuf 1:'D' | 0:'' | 0:''
+F::getPath fcc 1:'D' | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+F::getPath literal 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'D' | 0:''
+F::getPath dynamic 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'D' | 0:Error The parent constructor was not called: the object is in an invalid state
+F::getPath cuf 0:'' | 0:'' | 1:'D' | 0:''
+F::getPath fcc 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'D' | 0:Error The parent constructor was not called: the object is in an invalid state
+F::mine literal 1:'mine' | 0:'mine' | 0:'mine'
+F::mine dynamic 1:'mine' | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+F::mine cuf 1:'mine' | 0:'mine' | 0:'mine'
+F::mine fcc 1:'mine' | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+F::mine literal 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'mine' | 0:'mine'
+F::mine dynamic 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'mine' | 0:Error The parent constructor was not called: the object is in an invalid state
+F::mine cuf 0:'mine' | 0:'mine' | 1:'mine' | 0:'mine'
+F::mine fcc 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'mine' | 0:Error The parent constructor was not called: the object is in an invalid state
+F::eof literal 1:false | 0:Error Object not initialized | 0:Error Object not initialized
+F::eof dynamic 1:false | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+F::eof cuf 1:false | 0:Error Object not initialized | 0:Error Object not initialized
+F::eof fcc 1:false | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+F::eof literal 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:false | 0:Error Object not initialized
+F::eof dynamic 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:false | 0:Error The parent constructor was not called: the object is in an invalid state
+F::eof cuf 0:Error Object not initialized | 0:Error Object not initialized | 1:false | 0:Error Object not initialized
+F::eof fcc 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:false | 0:Error The parent constructor was not called: the object is in an invalid state
+F::getFilename literal 1:'site.php' | 0:Error Object not initialized | 0:Error Object not initialized
+F::getFilename dynamic 1:'site.php' | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+F::getFilename cuf 1:'site.php' | 0:Error Object not initialized | 0:Error Object not initialized
+F::getFilename fcc 1:'site.php' | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+F::getFilename literal 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'site.php' | 0:Error Object not initialized
+F::getFilename dynamic 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'site.php' | 0:Error The parent constructor was not called: the object is in an invalid state
+F::getFilename cuf 0:Error Object not initialized | 0:Error Object not initialized | 1:'site.php' | 0:Error Object not initialized
+F::getFilename fcc 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'site.php' | 0:Error The parent constructor was not called: the object is in an invalid state
+G::getFlags literal 1:0 | 0:0 | 0:0
+G::getFlags dynamic 1:0 | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+G::getFlags cuf 1:0 | 0:0 | 0:0
+G::getFlags fcc 1:0 | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+G::getFlags literal 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:0 | 0:0
+G::getFlags dynamic 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:0 | 0:Error The parent constructor was not called: the object is in an invalid state
+G::getFlags cuf 0:0 | 0:0 | 1:0 | 0:0
+G::getFlags fcc 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:0 | 0:Error The parent constructor was not called: the object is in an invalid state
+G::getPath literal 1:'D' | 0:'' | 0:''
+G::getPath dynamic 1:'D' | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+G::getPath cuf 1:'D' | 0:'' | 0:''
+G::getPath fcc 1:'D' | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+G::getPath literal 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'D' | 0:''
+G::getPath dynamic 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'D' | 0:Error The parent constructor was not called: the object is in an invalid state
+G::getPath cuf 0:'' | 0:'' | 1:'D' | 0:''
+G::getPath fcc 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'D' | 0:Error The parent constructor was not called: the object is in an invalid state
+G::mine literal 1:'mine' | 0:'mine' | 0:'mine'
+G::mine dynamic 1:'mine' | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+G::mine cuf 1:'mine' | 0:'mine' | 0:'mine'
+G::mine fcc 1:'mine' | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+G::mine literal 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'mine' | 0:'mine'
+G::mine dynamic 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'mine' | 0:Error The parent constructor was not called: the object is in an invalid state
+G::mine cuf 0:'mine' | 0:'mine' | 1:'mine' | 0:'mine'
+G::mine fcc 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:'mine' | 0:Error The parent constructor was not called: the object is in an invalid state
+G::valid literal 1:true | 0:Error Object not initialized | 0:Error Object not initialized
+G::valid dynamic 1:true | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+G::valid cuf 1:true | 0:Error Object not initialized | 0:Error Object not initialized
+G::valid fcc 1:true | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+G::valid literal 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:true | 0:Error Object not initialized
+G::valid dynamic 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:true | 0:Error The parent constructor was not called: the object is in an invalid state
+G::valid cuf 0:Error Object not initialized | 0:Error Object not initialized | 1:true | 0:Error Object not initialized
+G::valid fcc 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:true | 0:Error The parent constructor was not called: the object is in an invalid state
+G::count literal 1:1 | 0:Error GlobIterator is not initialized | 0:Error GlobIterator is not initialized
+G::count dynamic 1:1 | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+G::count cuf 1:1 | 0:Error GlobIterator is not initialized | 0:Error GlobIterator is not initialized
+G::count fcc 1:1 | 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state
+G::count literal 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:1 | 0:Error GlobIterator is not initialized
+G::count dynamic 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:1 | 0:Error The parent constructor was not called: the object is in an invalid state
+G::count cuf 0:Error GlobIterator is not initialized | 0:Error GlobIterator is not initialized | 1:1 | 0:Error GlobIterator is not initialized
+G::count fcc 0:Error The parent constructor was not called: the object is in an invalid state | 0:Error The parent constructor was not called: the object is in an invalid state | 1:1 | 0:Error The parent constructor was not called: the object is in an invalid state

@@ -622,6 +622,9 @@ pub struct Builtin {
     /// The method's [`crate::ext::QuickMethodFn`], once asked for
     /// ([`Method::quick`]).
     quick: OnceCell<Option<crate::ext::QuickMethodFn>>,
+    /// The method's [`crate::ext::QuickCallFn`] likewise
+    /// ([`Method::quick_call`]).
+    quick_call: OnceCell<Option<crate::ext::QuickCallFn>>,
     /// [`Builtin::before_args`], when the function has one.
     before_args: Cell<Option<BeforeArgsFn>>,
 }
@@ -809,6 +812,7 @@ impl Builtin {
             named_default_absent: Cell::new(0),
             getter: Cell::new(None),
             quick: OnceCell::new(),
+            quick_call: OnceCell::new(),
             before_args: Cell::new(None),
         }
     }
@@ -952,6 +956,7 @@ impl Builtin {
             named_default_absent: Cell::new(0),
             getter: Cell::new(None),
             quick: OnceCell::new(),
+            quick_call: OnceCell::new(),
             before_args: Cell::new(None),
         }
     }
@@ -975,6 +980,7 @@ impl Builtin {
             named_default_absent: Cell::new(0),
             getter: Cell::new(None),
             quick: OnceCell::new(),
+            quick_call: OnceCell::new(),
             before_args: Cell::new(None),
         }
     }
@@ -1434,6 +1440,20 @@ impl Method {
                 return None;
             }
             crate::zend_execute::quick_method(self.scope().name.as_bytes(), b.name.as_bytes())
+        })
+    }
+
+    /// The [`crate::ext::QuickCallFn`] of a native instance method likewise.
+    #[inline]
+    pub(crate) fn quick_call(&self) -> Option<crate::ext::QuickCallFn> {
+        let Func::Builtin(b) = &self.func else {
+            return None;
+        };
+        *b.quick_call.get_or_init(|| {
+            if self.is_static() || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0 {
+                return None;
+            }
+            crate::zend_execute::quick_call_fn(self.scope().name.as_bytes(), b.name.as_bytes())
         })
     }
 

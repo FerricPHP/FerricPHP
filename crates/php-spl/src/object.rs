@@ -228,7 +228,77 @@ pub fn set_file_access_hook(hook: Option<FileAccessHook>) {
     FILE_ACCESS_HOOK.with(|h| h.set(hook));
 }
 
+/// Runs a function on the directory stream a host keeps in its resource,
+/// where it lies. `false`, and the function has not run, when the stream is
+/// not there, in use, or runs PHP code (a user wrapper's): the state then
+/// has to get it back first ([`SplObject::file`]).
+pub type ParkedDirHook =
+    fn(&php_runtime::Value, &mut dyn FnMut(&mut php_streams::stream::Stream)) -> bool;
+
+thread_local! {
+    static PARKED_DIR_HOOK: std::cell::Cell<Option<ParkedDirHook>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Installs the [`ParkedDirHook`] of a host that has a
+/// [`FileAccessHook`].
+pub fn set_parked_dir_hook(hook: Option<ParkedDirHook>) {
+    PARKED_DIR_HOOK.with(|h| h.set(hook));
+}
+
+/// The hook's answer for the stream of `resource`.
+pub(crate) fn with_parked_dir(
+    resource: &php_runtime::Value,
+    f: &mut dyn FnMut(&mut php_streams::stream::Stream),
+) -> bool {
+    PARKED_DIR_HOOK
+        .with(std::cell::Cell::get)
+        .is_some_and(|hook| hook(resource, f))
+}
+
 impl SplObject {
+    /// [`SplObject::file`] for an `f` that touches no stream but a
+    /// directory's, and that only to read or rewind it
+    /// ([`crate::directory::FileState`] finds it in its resource): no
+    /// stream moves. `None`, and `f` has not run, for a `glob://`
+    /// directory (its path is the stream's).
+    pub(crate) fn file_quick<R>(
+        &self,
+        f: impl FnOnce(&mut crate::directory::FileState) -> R,
+    ) -> Option<R> {
+        match &mut *self.state.try_borrow_mut().ok()? {
+            SplState::File(x) if !x.glob => Some(f(x)),
+            _ => None,
+        }
+    }
+
+    /// [`SplObject::file_quick`], or [`SplObject::file`] where that
+    /// declines.
+    pub(crate) fn file_plain<R>(
+        &self,
+        f: impl FnOnce(&mut crate::directory::FileState) -> R,
+    ) -> RtResult<R> {
+        if self.file_quick(|_| ()).is_some() {
+            if let Some(r) = self.file_quick(f) {
+                return Ok(r);
+            }
+            return Err(reentrant());
+        }
+        self.file(f)
+    }
+
+    /// [`SplObject::file_plain`] for an `f` that reads or rewinds the
+    /// directory, once its stream is at hand.
+    pub(crate) fn file_dir<R>(
+        &self,
+        f: impl FnOnce(&mut crate::directory::FileState) -> R,
+    ) -> RtResult<R> {
+        if self.file_quick(crate::directory::FileState::dir_at_hand) == Some(true) {
+            return self.file_plain(f);
+        }
+        self.file(f)
+    }
+
     /// Runs `f` on the `SplFileInfo`-family state (error for other
     /// variants), after the file access hook.
     pub fn file<R>(&self, f: impl FnOnce(&mut crate::directory::FileState) -> R) -> RtResult<R> {

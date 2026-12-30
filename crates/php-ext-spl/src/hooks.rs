@@ -44,8 +44,9 @@ pub fn class_hooks() -> ClassHooks {
 }
 
 /// Adds the `get_method` check to `hooks`, for the classes whose php-src
-/// handlers override `get_method` with one ([`get_method`]): the stream
-/// owning file classes and `RecursiveIteratorIterator`. Installed on every
+/// handlers override `get_method` with one ([`get_method`]):
+/// `SplFileObject`, `SplTempFileObject`, `GlobIterator` and
+/// `RecursiveIteratorIterator`. Installed on every
 /// SPL class, it made the VM look each method up anew on every call of
 /// any SPL object (`ArrayIterator::current()` too), as a class with a
 /// `get_method` handler cannot use the call site's method cache.
@@ -113,14 +114,22 @@ fn stateful_base(cls: &Rc<Class>) -> Option<&'static str> {
 
 /// `get_gc` of the stateful SPL classes (`spl_array_get_gc`,
 /// `spl_object_storage_get_gc`, `spl_fixedarray_get_gc`, ...): reports the
-/// values the state owns to the cycle collector. State shared with a live
-/// native iterator is not reported (the iterator co-owns it).
+/// values the state owns to the cycle collector. An iterator that shares the
+/// state holds the object too, and says so when C's does
+/// ([`iterator_gc`]).
 fn gc_traverse(st: &Rc<php_spl::SplObject>, v: &mut php_vm::gc::GcVisitor<'_>) {
-    if Rc::strong_count(st) != 1 {
-        return;
-    }
+    let shared = Rc::strong_count(st) != 1;
     let r = st.with(|s| match s {
         php_spl::SplState::Array(a) => v.value(&a.array),
+        php_spl::SplState::DualIt(d) => dual_it_gc(d, v),
+        // `spl_RecursiveIteratorIterator_get_gc`: every level's object and
+        // iterator.
+        php_spl::SplState::RecursiveIt(r) => {
+            for level in r.iterators.iter().flatten() {
+                v.obj(&level.obj);
+                iterator_gc(&level.it, v);
+            }
+        }
         php_spl::SplState::Storage(s) => {
             // `spl_object_storage_get_gc` reports each element's object and
             // information directly: the `[object, info]` pair arrays of this
@@ -133,8 +142,10 @@ fn gc_traverse(st: &Rc<php_spl::SplObject>, v: &mut php_vm::gc::GcVisitor<'_>) {
                 }
             }
         }
+        // The iterators of the lists and heaps report nothing in C, so what
+        // one of them is over stays.
+        _ if shared => {}
         php_spl::SplState::FixedArray(f) => v.values(&f.elements),
-        php_spl::SplState::DualIt(d) => dual_it_gc(d, v),
         // `spl_dllist_object_get_gc`: every element.
         php_spl::SplState::DlList(d) => d.list.for_each_value(|x| v.value(x)),
         // `spl_heap_object_get_gc` / `spl_pqueue_object_get_gc`: the live
@@ -163,7 +174,7 @@ fn dual_it_gc(d: &php_spl::iterators::DualIt, v: &mut php_vm::gc::GcVisitor<'_>)
         v.obj(o);
     }
     if let Some(it) = &d.inner_it {
-        method_iterator_gc(it, v);
+        iterator_gc(it, v);
     }
     for x in [&d.data, &d.key].into_iter().flatten() {
         v.value(x);
@@ -179,25 +190,32 @@ fn dual_it_gc(d: &php_spl::iterators::DualIt, v: &mut php_vm::gc::GcVisitor<'_>)
         }
         DualKind::Append { array_it, it } => {
             v.obj(array_it);
-            method_iterator_gc(it, v);
+            iterator_gc(it, v);
         }
         DualKind::CallbackFilter { callback } => v.value(callback),
         _ => {}
     }
 }
 
-/// The object a `zend_user_iterator` (`MethodIterator`) owns, when this
-/// state holds the only handle to the iterator. Native iterators over SPL
-/// state are opaque (omitting them only keeps their targets alive).
-fn method_iterator_gc(it: &php_spl::iterators::ItRef, v: &mut php_vm::gc::GcVisitor<'_>) {
+/// What an iterator holds, as its `get_gc` tells in C, when this state has
+/// the only handle of the iterator.
+fn iterator_gc(it: &php_spl::iterators::ItRef, v: &mut php_vm::gc::GcVisitor<'_>) {
     if Rc::strong_count(it) != 1 {
         return;
     }
-    if let Ok(b) = it.try_borrow() {
-        if let Some(o) = php_spl::ObjectIterator::method_object(&**b) {
-            v.obj(o);
+    let Ok(it) = it.try_borrow() else {
+        return;
+    };
+    it.gc_report(&mut |held| match held {
+        php_spl::Held::Object(o) => v.obj(o),
+        php_spl::Held::Value(x) => v.value(x),
+        php_spl::Held::Host(it) => {
+            let it = it.downcast_ref::<Box<dyn NativeIterator>>();
+            if let Some(o) = it.and_then(|it| it.gc_object()) {
+                v.obj(o);
+            }
         }
-    }
+    });
 }
 
 /// Registers [`gc_traverse`] for the SPL state type.

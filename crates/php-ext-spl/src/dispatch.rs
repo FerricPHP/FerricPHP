@@ -475,7 +475,10 @@ fn register_class(vm: &mut Vm, idx: usize, c: &'static ClassDef) {
         if extends_spl(c, "IteratorIterator") || extends_spl(c, "RecursiveIteratorIterator") {
             hooks.forward_methods_to = Some(forward_methods_to);
         }
-        if owns_stream(c) || extends_spl(c, "RecursiveIteratorIterator") {
+        if ["SplFileObject", "GlobIterator", "RecursiveIteratorIterator"]
+            .iter()
+            .any(|base| extends_spl(c, base))
+        {
             crate::hooks::add_method_check(&mut hooks);
         }
         b = b.hooks(hooks);
@@ -765,8 +768,18 @@ pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<php_vm::ext::Q
         DualKey,
         DualValid,
         DualInner,
+        DualValidOwn,
         DirHasChildren,
         FilePathname,
+        FileFilename,
+        FilePath,
+        FileExtension,
+        DirEntryName,
+        DirIsDot,
+        DirIndex,
+        DirValid,
+        DirKey,
+        DirSubPath,
     ))
 }
 
@@ -798,6 +811,18 @@ pub(crate) fn quick_call_method(class: &[u8], method: &[u8]) -> Option<php_vm::e
         ArrayNext,
         ArrayRewind,
         ArrayConstruct,
+        DualNext,
+        DualRewind,
+        LimitNext,
+        LimitRewind,
+        CachingNext,
+        CachingRewind,
+        InfiniteNext,
+        NoRewindNext,
+        AppendNext,
+        DirNext,
+        DirRewind,
+        TreeRewind,
         FixedGet,
         FixedSet,
         FixedExists,

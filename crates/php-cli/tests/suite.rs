@@ -220,6 +220,7 @@ mod php_cli_tests {
     mod socket_peek;
     mod spl_class_names;
     mod spl_constant_defaults;
+    mod spl_iterator_steps;
     mod spl_many_files;
     mod spl_method_calls;
     mod static_builtin_sites;

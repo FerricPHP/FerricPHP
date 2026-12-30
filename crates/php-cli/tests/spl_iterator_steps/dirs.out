@@ -1,0 +1,575 @@
+
+Deprecated: Return type of Mine::current(): mixed should either be compatible with FilesystemIterator::current(): SplFileInfo|static|string, or the #[\ReturnTypeWillChange] attribute should be used to temporarily suppress the notice in dirs.php on line 11
+== dir
+DirectoryIterator(.) .  . D/. D 1 1 0 0 dir 1 int same
+DirectoryIterator(..) ..  .. D/.. D 1 1 0 0 dir 1 int same
+DirectoryIterator(a.txt) a.txt txt a D/a.txt D 0 0 0 1 file 1 int same
+DirectoryIterator(b.tar.gz) b.tar.gz gz b.tar.gz D/b.tar.gz D 0 0 0 1 file 1 int same
+DirectoryIterator(link) link  link D/link D 0 1 1 0 link 1 int same
+DirectoryIterator(noext) noext  noext D/noext D 0 0 0 1 file 1 int same
+DirectoryIterator(sub) sub  sub D/sub D 0 1 0 0 dir 1 int same
+== fs 0 0 0
+D/. => SplFileInfo(D/.)
+D/.. => SplFileInfo(D/..)
+D/a.txt => SplFileInfo(D/a.txt)
+D/b.tar.gz => SplFileInfo(D/b.tar.gz)
+D/link => SplFileInfo(D/link)
+D/noext => SplFileInfo(D/noext)
+D/sub => SplFileInfo(D/sub)
+== manual
+D/. => SplFileInfo(D/.)
+D/.. => SplFileInfo(D/..)
+D/a.txt => SplFileInfo(D/a.txt)
+D/b.tar.gz => SplFileInfo(D/b.tar.gz)
+D/link => SplFileInfo(D/link)
+D/noext => SplFileInfo(D/noext)
+D/sub => SplFileInfo(D/sub)
+== end
+false
+D/
+
+== fs 0 4096 4096
+D/a.txt => SplFileInfo(D/a.txt)
+D/b.tar.gz => SplFileInfo(D/b.tar.gz)
+D/link => SplFileInfo(D/link)
+D/noext => SplFileInfo(D/noext)
+D/sub => SplFileInfo(D/sub)
+== manual
+D/a.txt => SplFileInfo(D/a.txt)
+D/b.tar.gz => SplFileInfo(D/b.tar.gz)
+D/link => SplFileInfo(D/link)
+D/noext => SplFileInfo(D/noext)
+D/sub => SplFileInfo(D/sub)
+== end
+false
+D/
+
+== fs 32 0 32
+D/. => D/.
+D/.. => D/..
+D/a.txt => D/a.txt
+D/b.tar.gz => D/b.tar.gz
+D/link => D/link
+D/noext => D/noext
+D/sub => D/sub
+== manual
+D/. => D/.
+D/.. => D/..
+D/a.txt => D/a.txt
+D/b.tar.gz => D/b.tar.gz
+D/link => D/link
+D/noext => D/noext
+D/sub => D/sub
+== end
+false
+D/
+
+== fs 32 4096 4128
+D/a.txt => D/a.txt
+D/b.tar.gz => D/b.tar.gz
+D/link => D/link
+D/noext => D/noext
+D/sub => D/sub
+== manual
+D/a.txt => D/a.txt
+D/b.tar.gz => D/b.tar.gz
+D/link => D/link
+D/noext => D/noext
+D/sub => D/sub
+== end
+false
+D/
+
+== fs 16 0 16
+D/. => FilesystemIterator(.)
+D/.. => FilesystemIterator(..)
+D/a.txt => FilesystemIterator(a.txt)
+D/b.tar.gz => FilesystemIterator(b.tar.gz)
+D/link => FilesystemIterator(link)
+D/noext => FilesystemIterator(noext)
+D/sub => FilesystemIterator(sub)
+== manual
+D/. => FilesystemIterator(.)
+D/.. => FilesystemIterator(..)
+D/a.txt => FilesystemIterator(a.txt)
+D/b.tar.gz => FilesystemIterator(b.tar.gz)
+D/link => FilesystemIterator(link)
+D/noext => FilesystemIterator(noext)
+D/sub => FilesystemIterator(sub)
+== end
+false
+D/
+
+== fs 16 4096 4112
+D/a.txt => FilesystemIterator(a.txt)
+D/b.tar.gz => FilesystemIterator(b.tar.gz)
+D/link => FilesystemIterator(link)
+D/noext => FilesystemIterator(noext)
+D/sub => FilesystemIterator(sub)
+== manual
+D/a.txt => FilesystemIterator(a.txt)
+D/b.tar.gz => FilesystemIterator(b.tar.gz)
+D/link => FilesystemIterator(link)
+D/noext => FilesystemIterator(noext)
+D/sub => FilesystemIterator(sub)
+== end
+false
+D/
+
+== fs 256 0 256
+. => SplFileInfo(D/.)
+.. => SplFileInfo(D/..)
+a.txt => SplFileInfo(D/a.txt)
+b.tar.gz => SplFileInfo(D/b.tar.gz)
+link => SplFileInfo(D/link)
+noext => SplFileInfo(D/noext)
+sub => SplFileInfo(D/sub)
+== manual
+. => SplFileInfo(D/.)
+.. => SplFileInfo(D/..)
+a.txt => SplFileInfo(D/a.txt)
+b.tar.gz => SplFileInfo(D/b.tar.gz)
+link => SplFileInfo(D/link)
+noext => SplFileInfo(D/noext)
+sub => SplFileInfo(D/sub)
+== end
+false
+
+
+== fs 256 4096 4352
+a.txt => SplFileInfo(D/a.txt)
+b.tar.gz => SplFileInfo(D/b.tar.gz)
+link => SplFileInfo(D/link)
+noext => SplFileInfo(D/noext)
+sub => SplFileInfo(D/sub)
+== manual
+a.txt => SplFileInfo(D/a.txt)
+b.tar.gz => SplFileInfo(D/b.tar.gz)
+link => SplFileInfo(D/link)
+noext => SplFileInfo(D/noext)
+sub => SplFileInfo(D/sub)
+== end
+false
+
+
+== fs 288 0 288
+. => D/.
+.. => D/..
+a.txt => D/a.txt
+b.tar.gz => D/b.tar.gz
+link => D/link
+noext => D/noext
+sub => D/sub
+== manual
+. => D/.
+.. => D/..
+a.txt => D/a.txt
+b.tar.gz => D/b.tar.gz
+link => D/link
+noext => D/noext
+sub => D/sub
+== end
+false
+
+
+== fs 288 4096 4384
+a.txt => D/a.txt
+b.tar.gz => D/b.tar.gz
+link => D/link
+noext => D/noext
+sub => D/sub
+== manual
+a.txt => D/a.txt
+b.tar.gz => D/b.tar.gz
+link => D/link
+noext => D/noext
+sub => D/sub
+== end
+false
+
+
+== fs 8192 0 8192
+D/. => SplFileInfo(D/.)
+D/.. => SplFileInfo(D/..)
+D/a.txt => SplFileInfo(D/a.txt)
+D/b.tar.gz => SplFileInfo(D/b.tar.gz)
+D/link => SplFileInfo(D/link)
+D/noext => SplFileInfo(D/noext)
+D/sub => SplFileInfo(D/sub)
+== manual
+D/. => SplFileInfo(D/.)
+D/.. => SplFileInfo(D/..)
+D/a.txt => SplFileInfo(D/a.txt)
+D/b.tar.gz => SplFileInfo(D/b.tar.gz)
+D/link => SplFileInfo(D/link)
+D/noext => SplFileInfo(D/noext)
+D/sub => SplFileInfo(D/sub)
+== end
+false
+D/
+
+== fs 8192 4096 12288
+D/a.txt => SplFileInfo(D/a.txt)
+D/b.tar.gz => SplFileInfo(D/b.tar.gz)
+D/link => SplFileInfo(D/link)
+D/noext => SplFileInfo(D/noext)
+D/sub => SplFileInfo(D/sub)
+== manual
+D/a.txt => SplFileInfo(D/a.txt)
+D/b.tar.gz => SplFileInfo(D/b.tar.gz)
+D/link => SplFileInfo(D/link)
+D/noext => SplFileInfo(D/noext)
+D/sub => SplFileInfo(D/sub)
+== end
+false
+D/
+
+== rec 0 4096
+0 D/a.txt => SplFileInfo(D/a.txt) |a.txt|0
+0 D/b.tar.gz => SplFileInfo(D/b.tar.gz) |b.tar.gz|0
+0 D/link => SplFileInfo(D/link) |link|0
+0 D/noext => SplFileInfo(D/noext) |noext|0
+1 D/sub/c.php => SplFileInfo(D/sub/c.php) sub|sub/c.php|0
+2 D/sub/deep/e.x => SplFileInfo(D/sub/deep/e.x) sub/deep|sub/deep/e.x|0
+== array
+D/a.txtSplFileInfo(D/a.txt)
+D/b.tar.gzSplFileInfo(D/b.tar.gz)
+D/linkSplFileInfo(D/link)
+D/noextSplFileInfo(D/noext)
+D/sub/c.phpSplFileInfo(D/sub/c.php)
+D/sub/deep/e.xSplFileInfo(D/sub/deep/e.x)
+== count
+6
+== rec 0 0
+0 D/. => SplFileInfo(D/.) |.|0
+0 D/.. => SplFileInfo(D/..) |..|0
+0 D/a.txt => SplFileInfo(D/a.txt) |a.txt|0
+0 D/b.tar.gz => SplFileInfo(D/b.tar.gz) |b.tar.gz|0
+0 D/link => SplFileInfo(D/link) |link|0
+0 D/noext => SplFileInfo(D/noext) |noext|0
+1 D/sub/. => SplFileInfo(D/sub/.) sub|sub/.|0
+1 D/sub/.. => SplFileInfo(D/sub/..) sub|sub/..|0
+1 D/sub/c.php => SplFileInfo(D/sub/c.php) sub|sub/c.php|0
+2 D/sub/deep/. => SplFileInfo(D/sub/deep/.) sub/deep|sub/deep/.|0
+2 D/sub/deep/.. => SplFileInfo(D/sub/deep/..) sub/deep|sub/deep/..|0
+2 D/sub/deep/e.x => SplFileInfo(D/sub/deep/e.x) sub/deep|sub/deep/e.x|0
+== array
+D/..SplFileInfo(D/..)
+D/.SplFileInfo(D/.)
+D/a.txtSplFileInfo(D/a.txt)
+D/b.tar.gzSplFileInfo(D/b.tar.gz)
+D/linkSplFileInfo(D/link)
+D/noextSplFileInfo(D/noext)
+D/sub/..SplFileInfo(D/sub/..)
+D/sub/.SplFileInfo(D/sub/.)
+D/sub/c.phpSplFileInfo(D/sub/c.php)
+D/sub/deep/..SplFileInfo(D/sub/deep/..)
+D/sub/deep/.SplFileInfo(D/sub/deep/.)
+D/sub/deep/e.xSplFileInfo(D/sub/deep/e.x)
+== count
+12
+== rec 0 20480
+0 D/a.txt => SplFileInfo(D/a.txt) |a.txt|0
+0 D/b.tar.gz => SplFileInfo(D/b.tar.gz) |b.tar.gz|0
+0 D/noext => SplFileInfo(D/noext) |noext|0
+1 D/link/c.php => SplFileInfo(D/link/c.php) link|link/c.php|0
+1 D/sub/c.php => SplFileInfo(D/sub/c.php) sub|sub/c.php|0
+2 D/link/deep/e.x => SplFileInfo(D/link/deep/e.x) link/deep|link/deep/e.x|0
+2 D/sub/deep/e.x => SplFileInfo(D/sub/deep/e.x) sub/deep|sub/deep/e.x|0
+== array
+D/a.txtSplFileInfo(D/a.txt)
+D/b.tar.gzSplFileInfo(D/b.tar.gz)
+D/link/c.phpSplFileInfo(D/link/c.php)
+D/link/deep/e.xSplFileInfo(D/link/deep/e.x)
+D/noextSplFileInfo(D/noext)
+D/sub/c.phpSplFileInfo(D/sub/c.php)
+D/sub/deep/e.xSplFileInfo(D/sub/deep/e.x)
+== count
+7
+== rec 0 4128
+0 D/a.txt => D/a.txt |a.txt|0
+0 D/b.tar.gz => D/b.tar.gz |b.tar.gz|0
+0 D/link => D/link |link|0
+0 D/noext => D/noext |noext|0
+1 D/sub/c.php => D/sub/c.php sub|sub/c.php|0
+2 D/sub/deep/e.x => D/sub/deep/e.x sub/deep|sub/deep/e.x|0
+== array
+D/a.txtD/a.txt
+D/b.tar.gzD/b.tar.gz
+D/linkD/link
+D/noextD/noext
+D/sub/c.phpD/sub/c.php
+D/sub/deep/e.xD/sub/deep/e.x
+== count
+6
+== rec 1 4096
+0 D/a.txt => SplFileInfo(D/a.txt) |a.txt|0
+0 D/b.tar.gz => SplFileInfo(D/b.tar.gz) |b.tar.gz|0
+0 D/link => SplFileInfo(D/link) |link|0
+0 D/noext => SplFileInfo(D/noext) |noext|0
+0 D/sub => SplFileInfo(D/sub) |sub|1
+1 D/sub/c.php => SplFileInfo(D/sub/c.php) sub|sub/c.php|0
+1 D/sub/deep => SplFileInfo(D/sub/deep) sub|sub/deep|1
+2 D/sub/deep/e.x => SplFileInfo(D/sub/deep/e.x) sub/deep|sub/deep/e.x|0
+== array
+D/a.txtSplFileInfo(D/a.txt)
+D/b.tar.gzSplFileInfo(D/b.tar.gz)
+D/linkSplFileInfo(D/link)
+D/noextSplFileInfo(D/noext)
+D/sub/c.phpSplFileInfo(D/sub/c.php)
+D/sub/deep/e.xSplFileInfo(D/sub/deep/e.x)
+D/sub/deepSplFileInfo(D/sub/deep)
+D/subSplFileInfo(D/sub)
+== count
+8
+== rec 1 0
+0 D/. => SplFileInfo(D/.) |.|0
+0 D/.. => SplFileInfo(D/..) |..|0
+0 D/a.txt => SplFileInfo(D/a.txt) |a.txt|0
+0 D/b.tar.gz => SplFileInfo(D/b.tar.gz) |b.tar.gz|0
+0 D/link => SplFileInfo(D/link) |link|0
+0 D/noext => SplFileInfo(D/noext) |noext|0
+0 D/sub => SplFileInfo(D/sub) |sub|1
+1 D/sub/. => SplFileInfo(D/sub/.) sub|sub/.|0
+1 D/sub/.. => SplFileInfo(D/sub/..) sub|sub/..|0
+1 D/sub/c.php => SplFileInfo(D/sub/c.php) sub|sub/c.php|0
+1 D/sub/deep => SplFileInfo(D/sub/deep) sub|sub/deep|1
+2 D/sub/deep/. => SplFileInfo(D/sub/deep/.) sub/deep|sub/deep/.|0
+2 D/sub/deep/.. => SplFileInfo(D/sub/deep/..) sub/deep|sub/deep/..|0
+2 D/sub/deep/e.x => SplFileInfo(D/sub/deep/e.x) sub/deep|sub/deep/e.x|0
+== array
+D/..SplFileInfo(D/..)
+D/.SplFileInfo(D/.)
+D/a.txtSplFileInfo(D/a.txt)
+D/b.tar.gzSplFileInfo(D/b.tar.gz)
+D/linkSplFileInfo(D/link)
+D/noextSplFileInfo(D/noext)
+D/sub/..SplFileInfo(D/sub/..)
+D/sub/.SplFileInfo(D/sub/.)
+D/sub/c.phpSplFileInfo(D/sub/c.php)
+D/sub/deep/..SplFileInfo(D/sub/deep/..)
+D/sub/deep/.SplFileInfo(D/sub/deep/.)
+D/sub/deep/e.xSplFileInfo(D/sub/deep/e.x)
+D/sub/deepSplFileInfo(D/sub/deep)
+D/subSplFileInfo(D/sub)
+== count
+14
+== rec 1 20480
+0 D/a.txt => SplFileInfo(D/a.txt) |a.txt|0
+0 D/b.tar.gz => SplFileInfo(D/b.tar.gz) |b.tar.gz|0
+0 D/link => SplFileInfo(D/link) |link|1
+0 D/noext => SplFileInfo(D/noext) |noext|0
+0 D/sub => SplFileInfo(D/sub) |sub|1
+1 D/link/c.php => SplFileInfo(D/link/c.php) link|link/c.php|0
+1 D/link/deep => SplFileInfo(D/link/deep) link|link/deep|1
+1 D/sub/c.php => SplFileInfo(D/sub/c.php) sub|sub/c.php|0
+1 D/sub/deep => SplFileInfo(D/sub/deep) sub|sub/deep|1
+2 D/link/deep/e.x => SplFileInfo(D/link/deep/e.x) link/deep|link/deep/e.x|0
+2 D/sub/deep/e.x => SplFileInfo(D/sub/deep/e.x) sub/deep|sub/deep/e.x|0
+== array
+D/a.txtSplFileInfo(D/a.txt)
+D/b.tar.gzSplFileInfo(D/b.tar.gz)
+D/link/c.phpSplFileInfo(D/link/c.php)
+D/link/deep/e.xSplFileInfo(D/link/deep/e.x)
+D/link/deepSplFileInfo(D/link/deep)
+D/linkSplFileInfo(D/link)
+D/noextSplFileInfo(D/noext)
+D/sub/c.phpSplFileInfo(D/sub/c.php)
+D/sub/deep/e.xSplFileInfo(D/sub/deep/e.x)
+D/sub/deepSplFileInfo(D/sub/deep)
+D/subSplFileInfo(D/sub)
+== count
+11
+== rec 1 4128
+0 D/a.txt => D/a.txt |a.txt|0
+0 D/b.tar.gz => D/b.tar.gz |b.tar.gz|0
+0 D/link => D/link |link|0
+0 D/noext => D/noext |noext|0
+0 D/sub => D/sub |sub|1
+1 D/sub/c.php => D/sub/c.php sub|sub/c.php|0
+1 D/sub/deep => D/sub/deep sub|sub/deep|1
+2 D/sub/deep/e.x => D/sub/deep/e.x sub/deep|sub/deep/e.x|0
+== array
+D/a.txtD/a.txt
+D/b.tar.gzD/b.tar.gz
+D/linkD/link
+D/noextD/noext
+D/sub/c.phpD/sub/c.php
+D/sub/deep/e.xD/sub/deep/e.x
+D/sub/deepD/sub/deep
+D/subD/sub
+== count
+8
+== rec 2 4096
+0 D/a.txt => SplFileInfo(D/a.txt) |a.txt|0
+0 D/b.tar.gz => SplFileInfo(D/b.tar.gz) |b.tar.gz|0
+0 D/link => SplFileInfo(D/link) |link|0
+0 D/noext => SplFileInfo(D/noext) |noext|0
+0 D/sub => SplFileInfo(D/sub) |sub|1
+1 D/sub/c.php => SplFileInfo(D/sub/c.php) sub|sub/c.php|0
+1 D/sub/deep => SplFileInfo(D/sub/deep) sub|sub/deep|1
+2 D/sub/deep/e.x => SplFileInfo(D/sub/deep/e.x) sub/deep|sub/deep/e.x|0
+== array
+D/a.txtSplFileInfo(D/a.txt)
+D/b.tar.gzSplFileInfo(D/b.tar.gz)
+D/linkSplFileInfo(D/link)
+D/noextSplFileInfo(D/noext)
+D/sub/c.phpSplFileInfo(D/sub/c.php)
+D/sub/deep/e.xSplFileInfo(D/sub/deep/e.x)
+D/sub/deepSplFileInfo(D/sub/deep)
+D/subSplFileInfo(D/sub)
+== count
+8
+== rec 2 0
+0 D/. => SplFileInfo(D/.) |.|0
+0 D/.. => SplFileInfo(D/..) |..|0
+0 D/a.txt => SplFileInfo(D/a.txt) |a.txt|0
+0 D/b.tar.gz => SplFileInfo(D/b.tar.gz) |b.tar.gz|0
+0 D/link => SplFileInfo(D/link) |link|0
+0 D/noext => SplFileInfo(D/noext) |noext|0
+0 D/sub => SplFileInfo(D/sub) |sub|1
+1 D/sub/. => SplFileInfo(D/sub/.) sub|sub/.|0
+1 D/sub/.. => SplFileInfo(D/sub/..) sub|sub/..|0
+1 D/sub/c.php => SplFileInfo(D/sub/c.php) sub|sub/c.php|0
+1 D/sub/deep => SplFileInfo(D/sub/deep) sub|sub/deep|1
+2 D/sub/deep/. => SplFileInfo(D/sub/deep/.) sub/deep|sub/deep/.|0
+2 D/sub/deep/.. => SplFileInfo(D/sub/deep/..) sub/deep|sub/deep/..|0
+2 D/sub/deep/e.x => SplFileInfo(D/sub/deep/e.x) sub/deep|sub/deep/e.x|0
+== array
+D/..SplFileInfo(D/..)
+D/.SplFileInfo(D/.)
+D/a.txtSplFileInfo(D/a.txt)
+D/b.tar.gzSplFileInfo(D/b.tar.gz)
+D/linkSplFileInfo(D/link)
+D/noextSplFileInfo(D/noext)
+D/sub/..SplFileInfo(D/sub/..)
+D/sub/.SplFileInfo(D/sub/.)
+D/sub/c.phpSplFileInfo(D/sub/c.php)
+D/sub/deep/..SplFileInfo(D/sub/deep/..)
+D/sub/deep/.SplFileInfo(D/sub/deep/.)
+D/sub/deep/e.xSplFileInfo(D/sub/deep/e.x)
+D/sub/deepSplFileInfo(D/sub/deep)
+D/subSplFileInfo(D/sub)
+== count
+14
+== rec 2 20480
+0 D/a.txt => SplFileInfo(D/a.txt) |a.txt|0
+0 D/b.tar.gz => SplFileInfo(D/b.tar.gz) |b.tar.gz|0
+0 D/link => SplFileInfo(D/link) |link|1
+0 D/noext => SplFileInfo(D/noext) |noext|0
+0 D/sub => SplFileInfo(D/sub) |sub|1
+1 D/link/c.php => SplFileInfo(D/link/c.php) link|link/c.php|0
+1 D/link/deep => SplFileInfo(D/link/deep) link|link/deep|1
+1 D/sub/c.php => SplFileInfo(D/sub/c.php) sub|sub/c.php|0
+1 D/sub/deep => SplFileInfo(D/sub/deep) sub|sub/deep|1
+2 D/link/deep/e.x => SplFileInfo(D/link/deep/e.x) link/deep|link/deep/e.x|0
+2 D/sub/deep/e.x => SplFileInfo(D/sub/deep/e.x) sub/deep|sub/deep/e.x|0
+== array
+D/a.txtSplFileInfo(D/a.txt)
+D/b.tar.gzSplFileInfo(D/b.tar.gz)
+D/link/c.phpSplFileInfo(D/link/c.php)
+D/link/deep/e.xSplFileInfo(D/link/deep/e.x)
+D/link/deepSplFileInfo(D/link/deep)
+D/linkSplFileInfo(D/link)
+D/noextSplFileInfo(D/noext)
+D/sub/c.phpSplFileInfo(D/sub/c.php)
+D/sub/deep/e.xSplFileInfo(D/sub/deep/e.x)
+D/sub/deepSplFileInfo(D/sub/deep)
+D/subSplFileInfo(D/sub)
+== count
+11
+== rec 2 4128
+0 D/a.txt => D/a.txt |a.txt|0
+0 D/b.tar.gz => D/b.tar.gz |b.tar.gz|0
+0 D/link => D/link |link|0
+0 D/noext => D/noext |noext|0
+0 D/sub => D/sub |sub|1
+1 D/sub/c.php => D/sub/c.php sub|sub/c.php|0
+1 D/sub/deep => D/sub/deep sub|sub/deep|1
+2 D/sub/deep/e.x => D/sub/deep/e.x sub/deep|sub/deep/e.x|0
+== array
+D/a.txtD/a.txt
+D/b.tar.gzD/b.tar.gz
+D/linkD/link
+D/noextD/noext
+D/sub/c.phpD/sub/c.php
+D/sub/deep/e.xD/sub/deep/e.x
+D/sub/deepD/sub/deep
+D/subD/sub
+== count
+8
+== finder
+D/a.txt a.txt
+D/b.tar.gz b.tar.gz
+D/sub/c.php c.php
+D/sub/deep/e.x e.x
+calls 8
+== wrapped
+D/a.txtSplFileInfo(D/a.txt)
+D/b.tar.gzSplFileInfo(D/b.tar.gz)
+D/linkSplFileInfo(D/link)
+D/noextSplFileInfo(D/noext)
+D/subSplFileInfo(D/sub)
+== callback
+a.txt
+b.tar.gz
+link
+noext
+sub
+== nested
+4
+31
+false
+== seek
+1
+true
+== seek
+3
+Seek position 9 is out of range
+D/a.txt SplFileInfo(D/a.txt)
+D/b.tar.gz SplFileInfo(D/b.tar.gz)
+2 D/sub c.php
+0 D/b.tar.gz D b.tar.gz
+moved
+moved
+moved
+moved
+moved
+moved
+moved
+stream
+
+Warning: fclose(): cannot close the provided stream, as it must not be manually closed in dirs.php on line 18
+bool(false)
+true
+Unknown
+truetrue
+12
+valid valid Error Object not initialized
+key key Error Object not initialized
+next next Error Object not initialized
+rewind rewind Error Object not initialized
+getFilename getFilename Error Object not initialized
+isDot isDot Error Object not initialized
+current current Error Object not initialized
+getPathname 
+getPath 
+getExtension getExtension Error Object not initialized
+out
+b.tar.gz gz D D/b.tar.gz b.tar
+[] ||||
+[/] /|||/|/
+[x] x|||x|x
+[/x] /x|||/x|/x
+[a/] a|||a|a
+[a/b//] b||a|a/b|a/b
+[.x] .x|x||.x|.x
+[a.] a.|||a.|a.
+[a/.b.c] .b.c|c|a|a/.b.c|a/.b.c
+getFilename getFilename Error Object not initialized
+getExtension getExtension Error Object not initialized
+getPath 
+getPathname 
+[open][read][rewind][read]0. [read]1one [read]2two [read][open][read][read][rewind][read][read][close]
+ww://x/one [read]ww://x/two [read][close]
+[open][read][read]one1[close]

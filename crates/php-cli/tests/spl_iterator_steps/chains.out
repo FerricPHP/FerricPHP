@@ -1,0 +1,347 @@
+
+#33 Rii .b.e7~953 
+#34 IteratorIterator [0:33,1:'str6',2:[k0:Loud37,0:'str1'],3:26]~37 
+#35 Generator .y.f[0:7] !Exception Cannot traverse an already closed generator #0 chains.php(34): drive()|#1 {main}
+#36 Next2 0=>44.N 'k1'=>ArrayObject again 0.N 'k1'.N 2.N 3.N .N.N.N.N4
+#37 NoRewindIterator again
+#38 CallbackFilterIterator .y.a.N.f[0:49]
+#39 LimitIterator 0=Loud76~76 
+#40 Odd.y.y r vtrue vtrue k'k3' i'k3' vtrue vtrue k'k3' k'k3' i'k3'.f
+#41 CallbackFilterIterator.h.x.a 'k3'=>[5:Loud665,6:1.5,19:2].h.x.a
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in chains.php on line 27
+.h.x.a 'n'=>665.h.x.a 6=>1.5.h.x.a 19=>2.h.x.a.h.x.a 0=>15.h.x.a 12=>1.5.h.x.a 'k3'=[5:Loud665,6:1.5,19:2].h.x.a
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in chains.php on line 31
+.h.x.a 'n'=665.h.x.a 6=1.5.h.x in.h.x.a 'k2'=1.5.h.x.a.h.x.a 12=1.5~665 
+#42 CallbackFilterIterator 1.5 [13:[k1:ArrayObject,15:NULL,16:'str4',17:ArrayObject],19:19,9:'str3',20:ArrayObject,21:26] 19 Loud294 !Exception Cannot rewind a generator that was already run #0 chains.php(27): FilterIterator->rewind()|#1 chains.php(34): drive()|#2 {main}~294 
+#43 RegexIterator [0:[0:31,k4:1]]
+#44 LimitIterator.h.x 0=>'str0'.N.h.x 11=>NULL.N.h.x 19=>20.N.h.x 0=>'str0'.N.h.x 11=>NULL.N.h.x 19=>20.N.h.x 0=>'str0'.N.h.x 11=>NULL.N.h.x 19=>20.N.h.x
+#45 Agg.g 0=>1.5 17=>NULL
+#46 .gNext2 'k1'=>Loud932.N 'k1'=>Loud932.N~932 
+#47 EmptyIterator c !BadMethodCallException Accessing the value of an EmptyIterator #0 chains.php(30): EmptyIterator->current()|#1 chains.php(34): drive()|#2 {main}
+#48 IteratorIterator 0=>1.5 1=>[0:10,k0:[k2:ArrayObject,k4:[0:'str2',k0:12],0:1.5]] 0=>10 'k0'=>[k2:ArrayObject,k4:[0:'str2',k0:12],0:1.5] 'k2'=>ArrayObject 'k4'=>[0:'str2',k0:12] 0=>'str2' 'k0'=>12 0=>1.5 2=>45 3=>NULL iNULL n cNULL cNULL vfalse n cNULL vfalse n iNULL iNULL
+#49 ~290 EmptyIterator []
+#50 CallbackFilterIterator
+#51 .gIteratorIterator 0=>16 1=>NULL 2=>'str0' 0=>10 10=>39 11=>'str8' 12=>14 0=>7 1=>8
+#52 UserIt.r.v again.r.v
+#53 CachingIterator 17=>'str3' !Error Object of class ArrayObject could not be converted to string #0 chains.php(27): CachingIterator->next()|#1 chains.php(34): drive()|#2 {main}~194 
+#54 LimitIterator iNULL cNULL vfalse cNULL n r i1 c6 n vtrue i2 k2~229 
+#55 MultipleIterator.a [0:0,1:0]=>[0:ArrayObject,1:1].a.a [0:2,1:1]=>[0:NULL,1:2].a [0:3,1:NULL]=>[0:33,1:NULL]
+#56 .gOdd n c11 n i4 k4 i4 r k0 r vtrue 0=>NULL 3=>ArrayObject 4=>0
+#57 CallbackFilterIterator.a 'str6'.N.a.N
+#58 Generator 0=>Loud349 again !Exception Cannot traverse an already closed generator #0 chains.php(34): drive()|#1 {main}~349 
+#59 CachingIterator
+#60 ArrayIterator [0:NULL,1:16,2:Loud890,3:Loud634,4:2]~890 ~634 
+#61 Generator
+#62 Next2 1.5.N 'str6'.N
+#63 LimitIterator [] []
+#64 CallbackFilterIterator cNULL vfalse vfalse vfalse iNULL cNULL r iNULL kNULL r kNULL~193 ~847 
+#65 ArrayIterator 0=Loud920~920 
+#66 Agg.g
+#67 .gNext2.a 13=15.N
+#68 Generator.y 0=>NULL.y 1=>ArrayObject.y 2=>1.5.y 5=>[k1:15,11:11,12:ArrayObject].f 'z'=>26
+#69 Generator .y.f[0:3,1:26]
+#70 Cur2 'k0'=>[0:'str8',1:NULL] again 0
+#71 Next2.a 0=Loud855.N.a.a 2=48.N~58 ~855 
+#72 .b.bAppendIterator.b 6=>ArrayObject 7=>'str2' 8=>[0:Loud384,1:ArrayObject,k0:'str1',2:[0:1.5,1:'str3',2:4],6:41].e 9=>5 17=>[6:ArrayObject,7:'str2',8:[0:Loud384,1:ArrayObject,k0:'str1',2:[0:1.5,1:'str3',2:4],6:41],9:5] 18=>ArrayObject 'k4'=>13 0=>30 0=>7 1=>8 'k3'=>33 17=>NULL 11=>5 18=>'str7' 0=>7 1=>8~384 
+#73 CallbackFilterIterator.r.v.c.k.y 'k4'=>1.5.n.v.c.k.y.n.v.c.k.y 17=>[].n.v.c.k.y 18=>1.5.n.v.f
+#74 Next2 0=>ArrayObject.N.N again 0.N.N
+#75 CallbackFilterIterator 0=7~54 
+#76 Generator c.y24 k'k4' k'k4' vtrue c24.y n.y n.y n vtrue !Exception Cannot rewind a generator that was already run #0 chains.php(34): drive()|#1 {main}.f
+#77 LimitIterator [0:NULL,1:[0:'str6'],2:[k2:Loud483,0:24,10:Loud774],3:NULL,4:[0:'str6'],5:[k2:Loud483,0:24,10:Loud774],6:NULL,7:[0:'str6'],8:[k2:Loud483,0:24,10:Loud774]]~483 ~774 
+#78 MultipleIterator [0:NULL,1:0]=>[0:NULL,1:1] [0:NULL,1:1]=>[0:NULL,1:2] again [0:NULL,1:0] [0:NULL,1:1]
+#79 Generator.y 1.5.y [].y NULL.y 26.y Loud309.f 26~309 
+#80 EmptyIterator 0
+#81 NoRewindIterator .a.y.a.a.y.a.y.f~238 [0:Loud238,1:ArrayObject,2:ArrayObject]
+#82 .r.vAppendIterator .r.v2
+#83 IteratorIterator [0:11,1:1.5,2:36,3:1.5,4:Loud32]~32 
+#84 ArrayIterator vtrue k0 n vtrue r r n n vtrue r
+#85 ~40 Agg~164 
+#86 Rii2.h.x 0=>'str6'.h.x 1=>ArrayObject
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in chains.php on line 27
+.h.x 0=>1.h.x 1=>2.h.x 2=>'str3'.h.x 3=>[0:ArrayObject,1:NULL,2:NULL,3:NULL,k1:22].h.x 0=>ArrayObject
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in chains.php on line 27
+.h.x 0=>1.h.x 1=>2.h.x 1=>NULL.h.x 2=>NULL.h.x 3=>NULL.h.x 'k1'=>22
+#87 Cur2 'k2'=Loud163 0=ArrayObject 0=107 in~163 
+#88 .yAppendIterator [k0:ArrayObject,0:'str7',k2:42,6:28].f 11 7 8
+#89 Cur2
+#90 .gCur2 19=>111 20=>'str8' 21=>144
+#91 CachingIterator again
+#92 CachingIterator 'k4'=>NULL 16=>1.5 1=>[k1:Loud578,0:Loud876,1:'str7',14:'str0',15:25] 17=>Loud209~578 ~876 ~209 
+#93 Agg .g[0:36,1:42,2:[0:NULL,1:1.5,2:[],k3:[0:14,13:Loud222,9:19]]].g 36 42 [0:NULL,1:1.5,2:[],k3:[0:14,13:Loud222,9:19]]~222 
+#94 .gCallbackFilterIterator [0:[0:33,1:1],1:[0:33,1:NULL],2:[0:Loud325,1:NULL],3:[0:33,1:NULL],4:[0:33,1:NULL],5:[0:Loud325,1:NULL],6:[0:33,1:NULL]] 6~325 
+#95 Next2 .N.N2 0=7.N 1=8.N
+#96 RegexIterator []
+#97 .gCallbackFilterIterator 0=>'str2'.N.N 'k1'=>44.N 0=>'str2'.N 1=>40.N.N 0=>'str2'.N 1=>40.N 'k1'=>44.N.N 1=>40.N 'k1'=>44.N 0=>'str2'.N.N 'k1'=>44.N 0=>'str2'.N 1=>40.N.N
+#98 .aLimitIterator.a.a 2=>28.a 6=>ArrayObject 0=>4 'k0'=>NULL 1=>11 0=>7 1=>8.a 5=>Loud151.a.a 6=>ArrayObject~151 
+#99 LimitIterator !OutOfBoundsException Seek position 2 is out of range #0 [internal function]: ArrayIterator->seek()|#1 [internal function]: LimitIterator->rewind()|#2 [internal function]: LimitIterator->rewind()|#3 [internal function]: IteratorIterator->rewind()|#4 chains.php(28): LimitIterator->rewind()|#5 chains.php(34): drive()|#6 {main}~800 
+#100 Agg.g !OutOfBoundsException Cannot seek to 0 which is behind offset 0 plus count 0 #0 chains.php(27): LimitIterator->rewind()|#1 chains.php(34): drive()|#2 {main}
+#101 Generator .y.f[0:1.5,1:26] !Exception Cannot traverse an already closed generator #0 chains.php(34): drive()|#1 {main}
+#102 LimitIterator 6 [0:19,1:16,2:49,3:1.5,4:7,5:8]
+#103 EmptyIterator
+#104 LimitIterator 0 []
+#105 Cur2 iNULL r cNULL iNULL iNULL cNULL iNULL vfalse
+#106 LimitIterator.y 12=>Loud729 again 12.N.y 'k3'.N.y 'k1'.N.y 13.N.f~729 
+#107 LimitIterator [0:ArrayObject,1:46,2:ArrayObject,3:[k2:48,0:[0:27,1:'str5']],4:46,5:ArrayObject,6:[k2:48,0:[0:27,1:'str5']],7:ArrayObject,8:ArrayObject]
+#108 ArrayIterator [0:Loud731,1:ArrayObject,2:NULL]~731 
+#109 .gIteratorIterator
+#110 Generator.g.y 16=>5.y 'k2'=>Loud680 again !Exception Cannot rewind a generator that was already run #0 chains.php(34): drive()|#1 {main}.f~680 
+#111 LimitIterator 0=>7.N.N 1=>[k4:44].N.N n.N n kNULL vfalse vfalse kNULL.N n kNULL iNULL cNULL vfalse
+#112 NoRewindIterator 0
+#113 LimitIterator
+#114 .gCur2 !InvalidArgumentException Sub-Iterator is associated with NULL #0 [internal function]: MultipleIterator->current()|#1 [internal function]: FilterIterator->rewind()|#2 [internal function]: IteratorIterator->rewind()|#3 chains.php(27): LimitIterator->rewind()|#4 chains.php(34): drive()|#5 {main}
+#115 MultipleIterator 2
+#116 LimitIterator kNULL cNULL iNULL n i1 vtrue k1 i1 k1
+#117 .gAgg .g[0:ArrayObject]
+#118 Rii 0~80 
+#119 InternalIterator 0=>22 1=>ArrayObject
+#120 LimitIterator [] again
+#121 Next2.g 1.5.N 16.N 6.N Loud425.N~425 
+#122 MultipleIterator k !RuntimeException Called key() with non valid sub iterator #0 chains.php(30): MultipleIterator->key()|#1 chains.php(34): drive()|#2 {main}
+#123 LimitIterator 0=>'str0' again
+#124 LimitIterator 'k1'=>15 'k1'=>15 'k1'=>15 'k1'=>15 'k1'=>15 'k1'=>15 'k1'=>15 'k1'=>15 'k1'=>15
+#125 ArrayIterator 5~782 
+#126 IteratorIterator cNULL kNULL cNULL n c9 i5 vtrue n c49 k6 c49 49 12 0~961 
+#127 Agg.g 0=>18 5=>7
+#128 ArrayIterator 18=28 19=ArrayObject 9=ArrayObject 20=1.5
+#129 CallbackFilterIterator n i1 kNULL vfalse kNULL cNULL n n kNULL i3 i3~382 
+#130 CallbackFilterIterator .r.v.c.k.n.v.c.k.n.v.c.k.n.v.c.k.n.v.c.k.n.v[0:'str1',1:'str4',2:21,3:NULL].r.v.c.k.n.v.c.k.n 1.5.v.c.k.n 'str4'.v.c.k.n 21.v.c.k.n.v
+#131 ArrayIterator 0
+#132 ~546 Agg.g 'k2'=>12 0=>NULL 'k0'=>4
+#133 LimitIterator !OutOfBoundsException Cannot seek to 0 which is behind offset 0 plus count 0 #0 [internal function]: LimitIterator->rewind()|#1 [internal function]: IteratorIterator->rewind()|#2 chains.php(28): LimitIterator->rewind()|#3 chains.php(34): drive()|#4 {main}
+#134 ArrayIterator vtrue vtrue c'str4' vtrue c'str4' k'k2' k'k2' c'str4' n vtrue c'str4' 'k2'=>'str4' 5=>'str4'
+#135 IteratorIterator kNULL cNULL kNULL iNULL vfalse kNULL !InvalidArgumentException Sub-Iterator is associated with NULL #0 [internal function]: MultipleIterator->current()|#1 [internal function]: FilterIterator->next()|#2 chains.php(30): IteratorIterator->next()|#3 chains.php(34): drive()|#4 {main}
+#136 .gCallbackFilterIterator.y.a 0=>'str2' again.a.f !Exception Cannot rewind a generator that was already run #0 chains.php(28): FilterIterator->rewind()|#1 chains.php(34): drive()|#2 {main}
+#137 ~315 ~662 LimitIterator [] []
+#138 InternalIterator [0:3,1:NULL,2:[]] 0=3 1=NULL 2=[]
+#139 IteratorIterator.y.y [0:11,1:0]=>[0:31,1:1] again !Exception Cannot rewind a generator that was already run #0 [internal function]: CachingIterator->rewind()|#1 chains.php(28): IteratorIterator->rewind()|#2 chains.php(34): drive()|#3 {main}.f
+#140 Rii2
+#141 Agg.g [0:NULL,5:1.5,6:NULL,7:[0:ArrayObject,1:Loud68,5:35,12:12]] 'str4' 30 NULL 1.5.g 0=>[0:NULL,5:1.5,6:NULL,7:[0:ArrayObject,1:Loud68,5:35,12:12]] 1=>'str4' 11=>30 4=>NULL 12=>1.5~68 
+#142 Agg
+#143 Agg .g4~247 
+#144 NoRewindIterator .y !InvalidArgumentException Sub-Iterator is associated with NULL #0 [internal function]: MultipleIterator->current()|#1 [internal function]: NoRewindIterator->current()|#2 chains.php(29): iterator_to_array()|#3 chains.php(34): drive()|#4 {main}.f~945 
+#145 Next2 .r.v.c.k.N.n.v.c.k.N.n.v.c.k.N.n.v.c.k.N.n.v.c.k.N.n.v[0:ArrayObject,1:Loud50,2:'str5',3:[0:Loud290,k4:41,6:[0:NULL,10:1.5,k4:'str8',k0:ArrayObject],7:[0:28,1:Loud52,2:45,3:16,4:15]],4:ArrayObject]~50 ~290 ~52 
+#146 LimitIterator
+#147 Generator .r.v.f[] r n n n cNULL kNULL n vfalse n
+#148 CallbackFilterIterator 1
+#149 Odd [] []
+#150 LimitIterator []
+#151 Generator
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in chains.php on line 14
+ 0=1 1=2 10=ArrayObject 0=1.5 'k1'=1.5
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in chains.php on line 14
+ 0=1 1=2 19=ArrayObject 20=NULL !Exception Cannot traverse an already closed generator #0 chains.php(34): drive()|#1 {main}
+#152 Rii.b.e 0=>[0:NULL,1:41,13:16]
+#153 ArrayIterator [0:ArrayObject,1:35]
+#154 .gOdd iNULL n c17 c17 n kNULL cNULL vfalse cNULL kNULL 0=>1.5 'k1'=>17 again 0 'k1'
+#155 Next2 .N.N.N[0:ArrayObject,1:41,2:1.5] .N.N.N[0:ArrayObject,1:41,2:1.5]
+#156 Rii [0:Loud227,1:43]~227 
+#157 MultipleIterator again
+#158 Odd.f
+#159 CallbackFilterIterator [0:ArrayObject]~699 
+#160 NoRewindIterator
+#161 Agg .g[]
+#162 LimitIterator Loud449 1.5 Loud36 Loud449 1.5 Loud36 Loud449 1.5 Loud36 'k4'=Loud449 0=1.5 'k1'=Loud36 in 0=1.5 'k1'=Loud36 'k4'=Loud449 0=1.5 'k1'=Loud36 'k4'=Loud449~449 ~36 
+#163 CallbackFilterIterator .r.v[]
+#164 MultipleIterator.h.x !InvalidArgumentException Sub-Iterator is associated with NULL #0 chains.php(27): MultipleIterator->current()|#1 chains.php(34): drive()|#2 {main}
+#165 .fAppendIterator [0:32,1:Loud220,2:37,3:7,4:8]~220 
+#166 .gIteratorIterator 0=34
+#167 CachingIterator cNULL n htrue i1 htrue i1 htrue i1 htrue i1 c45 c45 htrue i1 n n [0:45,1:ArrayObject,2:ArrayObject,3:NULL]
+#168 Agg .g[0:7,1:1.5,2:48] .g3
+#169 CallbackFilterIterator !InvalidArgumentException Sub-Iterator is associated with NULL #0 [internal function]: MultipleIterator->current()|#1 chains.php(31): FilterIterator->rewind()|#2 chains.php(34): drive()|#3 {main}
+#170 InternalIterator [0:26,1:14,2:ArrayObject]
+#171 CallbackFilterIterator 0=>NULL 2=>22 3=>'str3'~854  again !Exception Cannot rewind a generator that was already run #0 chains.php(28): FilterIterator->rewind()|#1 chains.php(34): drive()|#2 {main}
+#172 Generator.y 18=>NULL.y 'k0'=>20.y 19=>29.f
+#173 .gCallbackFilterIterator .y.y.y.y.f[0:ArrayObject,1:ArrayObject,2:26]
+#174 SplObjectStorage
+#175 Odd.y 37.y.y 'str7'.f
+#176 NoRewindIterator 0
+#177 ~470 MultipleIterator
+#178 LimitIterator .r.v.v.c !InvalidArgumentException Sub-Iterator is associated with NULL #0 [internal function]: MultipleIterator->current()|#1 [internal function]: FilterIterator->rewind()|#2 [internal function]: MultipleIterator->rewind()|#3 chains.php(29): LimitIterator->rewind()|#4 chains.php(29): {closure:drive():29}()|#5 chains.php(34): drive()|#6 {main}
+#179 .gCur2 4  !Exception Cannot rewind a generator that was already run #0 [internal function]: IteratorIterator->rewind()|#1 [internal function]: LimitIterator->rewind()|#2 chains.php(29): iterator_count()|#3 chains.php(34): drive()|#4 {main}~504 
+#180 UserIt [0:ArrayObject,1:Loud657,2:NULL,3:Loud295] c
+Warning: Undefined array key 4 in chains.php on line 3
+NULL k
+Warning: Undefined array key 4 in chains.php on line 3
+NULL
+Warning: Undefined array key 4 in chains.php on line 3
+ k
+Warning: Undefined array key 4 in chains.php on line 3
+NULL vfalse c
+Warning: Undefined array key 4 in chains.php on line 3
+NULL r r cArrayObject r cArrayObject~657 ~295 
+#181 MultipleIterator.N !InvalidArgumentException Sub-Iterator is associated with NULL #0 chains.php(27): MultipleIterator->current()|#1 chains.php(34): drive()|#2 {main}
+#182 InternalIterator ArrayObject NULL ArrayObject NULL
+#183 IteratorIterator 0=>Loud229 'k3'=>Loud4 8=>[4:NULL,5:'str4',7:'str6',k4:'str1'] 3=>'str7'~229 ~4 
+#184 EmptyIterator []
+#185 Next2 .h.x.N.N.h.x.N.N.h.x.N.N.h.x.N.N.h.x.N.N[0:'str4',1:22,2:38,3:NULL,4:ArrayObject]
+#186 Odd []
+#187 Cur2 again
+#188 CallbackFilterIterator []
+#189 SplDoublyLinkedList 0=>27 1=>Loud271 2=>15 3=>'str7'~271 
+#190 SplDoublyLinkedList 2 0=1.5 1=NULL
+#191 Agg
+#192 AppendIterator 4=>Loud166 5=>Loud281 again 4 5 6 7 8 0 1~166 ~281 
+#193 CachingIterator.y.y Loud494.y 34.y 1.5.f~494  Loud194~194 
+#194 LimitIterator 0=ArrayObject 'k2'=[0:32,k1:19] 1=NULL in 'k2'=[0:32,k1:19] 1=NULL 0=ArrayObject 'k2'=[0:32,k1:19] 1=NULL 0=ArrayObject
+#195 ~941 MultipleIterator [0:NULL,1:0]=[0:NULL,1:1] [0:NULL,1:1]=[0:NULL,1:2] [0:[0:NULL,1:1],1:[0:NULL,1:2]]
+#196 MultipleIterator  !InvalidArgumentException Sub-Iterator is associated with NULL #0 [internal function]: MultipleIterator->current()|#1 chains.php(29): iterator_to_array()|#2 chains.php(34): drive()|#3 {main}
+#197 InternalIterator [0:ArrayObject,1:18]
+#198 CachingIterator.y.y 'k1'=1.5.y 0=NULL.y 1=1.5.y in.f 'k2'=NULL 'z'=26 !Exception Cannot rewind a generator that was already run #0 chains.php(27): CachingIterator->rewind()|#1 chains.php(34): drive()|#2 {main}
+#199 RegexIterator .h.x[]
+#200 MultipleIterator !InvalidArgumentException Sub-Iterator is associated with NULL #0 chains.php(27): MultipleIterator->current()|#1 chains.php(34): drive()|#2 {main}
+#201 MultipleIterator  !InvalidArgumentException Sub-Iterator is associated with NULL #0 [internal function]: MultipleIterator->current()|#1 chains.php(29): iterator_to_array()|#2 chains.php(34): drive()|#3 {main}
+#202 CachingIterator 4~91 
+#203 Rii 0=>'str7' 1=>NULL again 0 1
+#204 LimitIterator [0:Loud37,1:19,2:43,3:Loud37,4:19,5:43,6:Loud37,7:19,8:43]~37 
+#205 .gLimitIterator !OutOfBoundsException Cannot seek to 0 which is behind offset 0 plus count 0 #0 chains.php(27): LimitIterator->rewind()|#1 chains.php(34): drive()|#2 {main}~104 
+#206 Next2 [k0:ArrayObject,0:42,1:[k1:30,13:10,14:NULL,15:NULL,k2:43],2:'str1'].N [].N 103.N 1.5.N 0=>[k0:ArrayObject,0:42,1:[k1:30,13:10,14:NULL,15:NULL,k2:43],2:'str1'].N 1=>[].N 2=>103 again 0.N 1.N 2.N 9.N
+#207 LimitIterator.y.y 7=>Loud433.y 9=>4.y 10=>Loud283.f 'z'=>26~433 ~283  !Exception Cannot rewind a generator that was already run #0 chains.php(27): LimitIterator->rewind()|#1 chains.php(34): drive()|#2 {main}
+#208 CachingIterator 
+Warning: Array to string conversion in chains.php on line 29
+[0:Loud863,1:[0:Loud98,k1:Loud683]]~98 ~683 ~863 
+#209 LimitIterator.y.y 14=>Loud321.y.y 17=>[17:13,18:'str6',19:2].y.y 18=>Loud292.f.y~321 .f again~292  !Exception Cannot rewind a generator that was already run #0 [internal function]: FilterIterator->rewind()|#1 chains.php(28): LimitIterator->rewind()|#2 chains.php(34): drive()|#3 {main}
+#210 Cur2 !InvalidArgumentException Sub-Iterator is associated with NULL #0 [internal function]: MultipleIterator->current()|#1 chains.php(28): LimitIterator->rewind()|#2 chains.php(34): drive()|#3 {main}~286 
+#211 .gCallbackFilterIterator.a Loud750.a.a NULL.a Loud551~750 ~551 
+#212 RegexIterator 0
+#213 ArrayIterator k0 n n n
+#214 .gLimitIterator 'str6' 'str6' 'str6' 'str6' 'str6' 'str6' 'str6' 'str6' 'str6'
+#215 Agg.g again.g.g
+#216 Rii2 []
+#217 RegexIterator
+Warning: Array to string conversion in chains.php on line 27
+
+Warning: Array to string conversion in chains.php on line 27
+
+Warning: Array to string conversion in chains.php on line 27
+~627 ~845 
+#218 .gMultipleIterator 2 [0:NULL,1:0]=>[0:NULL,1:1] [0:NULL,1:1]=>[0:NULL,1:2]
+#219 Agg
+#220 CallbackFilterIterator n r iNULL kNULL vfalse r r i'k0' c42 c42 n cNULL
+#221 Rii2 .h
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in chains.php on line 29
+.h.x.h.x.h.h.h.h.x.h.x.h
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in chains.php on line 29
+.h.x.h.x[0:1,1:2,2:'str4',3:NULL,4:603,5:2]~603 
+#222 ArrayIterator ArrayObject 46 9
+#223 CallbackFilterIterator 0=>ArrayObject
+#224 MultipleIterator [0:NULL,1:1] [0:NULL,1:2] [0:NULL,1:0]=>[0:NULL,1:1] [0:NULL,1:1]=>[0:NULL,1:2]
+#225 CallbackFilterIterator
+#226 RecursiveIteratorIterator 0=>8 1=>NULL
+#227 Rii.b
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in chains.php on line 28
+.b 0=>1 1=>2 again.b
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in chains.php on line 28
+.b 0 1.e
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in chains.php on line 28
+.b 'n'.e
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in chains.php on line 28
+.b 0 1.e 9.e 0~772 
+#228 ~137 SplObjectStorage
+#229 AppendIterator 0=>1.5 again 0 'k3' 19 'k4' 'k2' 'k1' 0 1 17 0 1 0=1.5 'k3'=[k4:'str7',5:1.5,k0:'str5'] 19=24 in 'k2'=NULL 'k1'=ArrayObject 0='str6' 1=15 17=NULL 0=7 1=8
+#230 LimitIterator  !Error Object of class ArrayObject could not be converted to string #0 [internal function]: CachingIterator->rewind()|#1 [internal function]: CachingIterator->rewind()|#2 [internal function]: IteratorIterator->rewind()|#3 [internal function]: LimitIterator->rewind()|#4 chains.php(29): iterator_to_array()|#5 chains.php(34): drive()|#6 {main}~738 
+#231  !InvalidArgumentException Sub-Iterator is associated with NULL #0 [internal function]: MultipleIterator->current()|#1 [internal function]: CachingIterator->rewind()|#2 chains.php(22): AppendIterator->append()|#3 chains.php(34): wrap()|#4 {main}
+#232 IteratorIterator .a[0:NULL]
+#233 CallbackFilterIterator 0=39 2=1.5 3=43 in
+#234 RegexIterator .b.e[0:15,1:21,2:21,3:[],4:45,5:25,6:3,7:8]
+#235 Generator 0=>ArrayObject 2=>43 3=>'str2' 11=>'str4' !Exception Cannot traverse an already closed generator #0 chains.php(34): drive()|#1 {main}
+#236 CallbackFilterIterator 3~817 ~677 
+#237 CachingIterator.y.y.f 'k2'=28
+#238 NoRewindIterator 0=Loud644 1=NULL 2=NULL in []~644 
+#239 Rii2.h.x ArrayObject.h.x 12.h.x 22.h.x ArrayObject .h.x.h.x.h.x.h.x4
+#240 EmptyIterator again
+#241 Rii [0:'str2'] n kNULL kNULL r c'str2' c'str2' c'str2' i'k4' vtrue n
+#242 NoRewindIterator []
+#243 .gLimitIterator again
+#244 LimitIterator
+#245 ArrayIterator 'k1'=>'str7' 2=>27 10=>1.5
+#246 RecursiveIteratorIterator 
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in chains.php on line 29
+[0:1,1:2,2:'str3']
+#247 Generator.y 0=>Loud625.f again !Exception Cannot traverse an already closed generator #0 chains.php(34): drive()|#1 {main}~625 
+#248 Cur2 .N.N.N.N.N.N.N.N[0:Loud910,1:ArrayObject,2:Loud910,3:ArrayObject]~910 
+#249 AppendIterator c7 k0 r r k0 c7 c7 r n
+#250 Generator .y.y.y.f~618 [0:'str1',1:Loud618,2:41,3:26]
+#251 .gGenerator.y 0=>[0:1].y 0=>7.y 1=>8.f !Exception Cannot rewind a generator that was already run #0 chains.php(31): Generator->rewind()|#1 chains.php(34): drive()|#2 {main}
+#252 Odd [] again
+#253 InternalIterator 0=33 1=Loud262 2='str4' 3=Loud685 4=11~685 ~262 
+#254 ~616 ~878 EmptyIterator
+#255 CachingIterator .N.N[0:Loud325,1:1.5] .N.N[0:Loud325,1:1.5]~325 
+#256 Cur2 18=>[k3:1.5] [k3:1.5]~480 ~940 
+#257 CallbackFilterIterator
+#258 ArrayIterator 0=1.5
+#259 CallbackFilterIterator 'k4'=[0:30]
+#260 ~929 LimitIterator 0
+#261 NoRewindIterator 0=>27 0=>27 1=>1.5
+#262 UserIt 'str6' 45 8 1
+#263 .gNoRewindIterator~238 
+#264 .gRegexIterator vfalse iNULL iNULL kNULL iNULL iNULL.y.y n i1 vtrue cLoud236 k1.f
+#265 ~236 CachingIterator~671 
+#266 .gCur2 [0:[0:45,1:1],1:[0:NULL,1:2],2:[0:45,1:1],3:[0:NULL,1:2]] [0:45,1:1] [0:NULL,1:2] [0:45,1:1] [0:NULL,1:2]
+#267 LimitIterator !InvalidArgumentException Sub-Iterator is associated with NULL #0 [internal function]: MultipleIterator->current()|#1 [internal function]: IteratorIterator->rewind()|#2 chains.php(27): LimitIterator->rewind()|#3 chains.php(34): drive()|#4 {main}
+#268 UserIt 0=>1.5 again 0
+#269 NoRewindIterator
+#270 LimitIterator 2~106 
+#271 ArrayIterator c1.5 r c1.5 r r n n r k0 0=>1.5
+#272 Cur2 .r.v.c.k.N.n.v.c.k.N.n.v.c.k.N.n.v[0:1.5,1:222,2:Loud699]~699 
+#273 MultipleIterator [] []
+#274 .g.g.a.a.aAppendIterator .a.a11
+#275 ArrayIterator 0=>NULL 1=>ArrayObject again 0 1
+#276 NoRewindIterator.y 19=>35.y 9=>1.5.y 20=>NULL.y 21=>1.5.f
+#277 Generator .a.a.a[0:26,1:NULL]
+#278 .b.aLimitIterator.e.b.a.a 'k0'=104.e.a 2=[19:40,k0:4].a 3=ArrayObject.a in 1=8.b.a 19=140.a 'k0'=104.e.a 2=[19:40,k0:4].a.a 4=NULL 0=7.b.a 19=>140 again.e.b.a 19.a.e.a 2.a 3.a 4 0 1.b.a.a 'k0'.e.a 2.a 3.a
+#279 .gCachingIterator 2
+#280 Odd 0=>10
+#281 CallbackFilterIterator cNULL kNULL kNULL kNULL vfalse.a n i4.a.a n cNULL k6 i6
+#282 MultipleIterator [0:[0:0,1:0],1:0]=>[0:[0:23,1:1],1:1] again [0:[0:0,1:0],1:0] [0:[0:1,1:1],1:1]
+#283 ArrayIterator vtrue c29 k0 k0 vtrue vtrue c29 r k0 c29 c29 vtrue n n c27 k2 vtrue k2 c27 c27 c27
+#284 .h.xMultipleIterator.h.x !RuntimeException Failed to call sub iterator method #0 chains.php(27): MultipleIterator->current()|#1 chains.php(34): drive()|#2 {main}~443 ~818 
+#285 .a !InvalidArgumentException Sub-Iterator is associated with NULL #0 [internal function]: MultipleIterator->current()|#1 chains.php(22): AppendIterator->append()|#2 chains.php(34): wrap()|#3 {main}
+#286 Next2 .y.N.f.N[0:32,1:26]
+#287 .gLimitIterator  !OutOfBoundsException Cannot seek to 0 which is behind offset 0 plus count 0 #0 chains.php(29): LimitIterator->rewind()|#1 chains.php(29): {closure:drive():29}()|#2 chains.php(34): drive()|#3 {main}~203 ~279 ~353 
+#288 Generator .a.y.a.a.y.a.f[0:[0:ArrayObject,1:1],1:[0:'str0',1:2]]
+#289 Generator [] cNULL cNULL cNULL kNULL vfalse vfalse
+#290 RecursiveIteratorIterator [0:30,17:25,15:'str5'] 30 25 'str5' 2 [0:[0:30,17:25,15:'str5'],1:30,2:25,3:'str5',4:2]
+#291 Generator .y.y.y.f~274 [0:Loud274,1:NULL,2:1.5]  !Exception Cannot traverse an already closed generator #0 chains.php(29): iterator_count()|#1 chains.php(34): drive()|#2 {main}
+#292 RecursiveIteratorIterator 0=>17 1=>'str2' 'k0'=>10 'k2'=>21
+#293 Next2.y 14=16.N.f
+#294 .gLimitIterator 0=>'str7' 'k1'=>47 1=>NULL 3
+#295 ~440 Rii2.h.h.x 0=>[k1:'str6'].x 'k3'=>[0:[k1:'str6'],1:1.5].h.h.x 0=>[0:ArrayObject,1:'str8',2:Loud103,3:1.5,k0:26].h.x 1=>[0:ArrayObject].x 15=>[0:[0:ArrayObject,1:'str8',2:Loud103,3:1.5,k0:26],k2:Loud919,1:[0:ArrayObject]]~103 ~919 
+#296 LimitIterator.a 0=>Loud952.a~952 
+#297 .g.gNext2 .N.N.N.N4~791 
+#298 CallbackFilterIterator again
+#299 CachingIterator.r.v.n.v.v.c.k.N.n.v 17=ArrayObject.r.v.n.v.v.c.k.N.n.v ArrayObject
+#300 ArrayIterator [0:'str3',1:3,2:13] 'k4'=>'str3' 18=>3 19=>13
+#301 LimitIterator  !OutOfBoundsException Cannot seek to 0 which is behind offset 0 plus count 0 #0 [internal function]: LimitIterator->rewind()|#1 chains.php(29): iterator_to_array()|#2 chains.php(34): drive()|#3 {main}
+#302 Agg .g[0:22,1:21,2:1.5]
+#303 .gMultipleIterator 2
+#304 Generator.y.a.y [0:16,1:0]=[0:Loud162,1:1].y.a.f.a.y [0:'z',1:1]=[0:26,1:2]~162 .f !Exception Cannot traverse an already closed generator #0 chains.php(34): drive()|#1 {main}
+#305 RegexIterator 0
+#306 ~505 MultipleIterator !RuntimeException Failed to call sub iterator method #0 chains.php(27): MultipleIterator->current()|#1 chains.php(34): drive()|#2 {main}
+#307 .gAgg.g .g[]
+#308 .gRegexIterator 'str0' 27 5='str0' 15=27
+#309 SplDoublyLinkedList 0=>25 1=>1.5 2=>ArrayObject 3=>ArrayObject again 0 1 2 3 4~360 
+#310 MultipleIterator .y.y.f !InvalidArgumentException Sub-Iterator is associated with NULL #0 [internal function]: MultipleIterator->current()|#1 chains.php(29): iterator_to_array()|#2 chains.php(34): drive()|#3 {main}
+#311 LimitIterator .h.x.h.x.h.x.h.x[0:Loud825,1:1.5,2:'str0']~825 
+#312 Odd 0 again~850 
+#313 LimitIterator
+#314 Rii [0:NULL,1:NULL]
+#315 LimitIterator.r.v.v.c.k 14=>[].n.v
+#316 Cur2 again
+#317 Next2 cNULL cNULL cNULL kNULL cNULL.N !InvalidArgumentException Sub-Iterator is associated with NULL #0 [internal function]: MultipleIterator->current()|#1 [internal function]: FilterIterator->next()|#2 chains.php(6): IteratorIterator->next()|#3 chains.php(30): Next2->next()|#4 chains.php(34): drive()|#5 {main}
+#318 AppendIterator 'k0'=>4 0=>7 1=>8
+#319 Next2 .N.N.N[0:ArrayObject,1:1.5,2:128]
+#320 AppendIterator 25 7 8 14=25 0=7 1=8 in
+#321 CallbackFilterIterator.a NULL
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in chains.php on line 27
+.a.a 2
+#322 AppendIterator [0:1.5,1:Loud369,2:'str7',3:7,4:8]~369 
+#323 Rii k0 vtrue n i0 r n i'k2' i'k2' k'k2' i'k2' n
+#324 Agg.g 0=>7 8=>18 9=>43 10=>25
+#325 .gIteratorIterator.y 18=>5.y 19=>ArrayObject.y 14=>1.5.y 20=>1.5.y 21=>1.5.f !Exception Cannot rewind a generator that was already run #0 [internal function]: InfiniteIterator->next()|#1 [internal function]: LimitIterator->next()|#2 chains.php(27): IteratorIterator->next()|#3 chains.php(34): drive()|#4 {main}
+#326 ~917 LimitIterator vfalse iNULL r n vfalse kNULL vfalse n vfalse
+#327 NoRewindIterator.v .v.k[0:'k1',1:0]=.v.c[0:'str2',1:1].n.v .v.k[0:0,1:1]=.v.c[0:1.5,1:2].n.v
+#328 Generator c.f~481 NULL kNULL kNULL cNULL vfalse cNULL n kNULL vfalse n
+#329 Odd.y 0=Loud49.y.y 2=1.5.y 15=35.f~49  in
+#330 RegexIterator 1 2=>47 again 2
+#331 Rii.b 'k2'=>1.5 0=>24 1=>1.5 9=>'str0'.e 1=>33.b 'k2'=1.5 0=24 1=1.5 in.e 1=33
+#332 ArrayIterator 6 Loud897 ArrayObject ArrayObject~897 

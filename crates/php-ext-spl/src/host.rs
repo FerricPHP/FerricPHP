@@ -722,6 +722,25 @@ impl SplHost for VmHost<'_> {
         self.vm_rt(r)
     }
 
+    fn in_method(
+        &mut self,
+        obj: &Obj,
+        name: &str,
+        f: &mut dyn FnMut(&mut dyn SplHost) -> RtResult<Value>,
+    ) -> RtResult<Value> {
+        let r = self.vm.in_method_frame(obj, name, |vm| {
+            if vm.native_stack_exhausted() {
+                return Err(vm.stack_size_error());
+            }
+            let r = f(&mut VmHost::new(vm));
+            crate::iter::finish(vm, r)
+        });
+        match r {
+            Some(r) => self.vm_rt(r),
+            None => self.call_method(obj, name, &[]),
+        }
+    }
+
     fn call_method_undef(&mut self, obj: &Obj, name: &str) -> RtResult<Value> {
         let r = self
             .vm
@@ -804,7 +823,21 @@ impl SplHost for VmHost<'_> {
         let r = match self.resolved_call(callable) {
             // `zend_call_known_fcc()` with the cache `Z_PARAM_FUNC` filled.
             Some(call) => self.vm.call_resolved(call, args.to_vec()),
-            None => self.vm.call_value(callable, args.to_vec()),
+            // A closure, resolved without a call template to fill.
+            None => match callable
+                .is_object()
+                .then(|| self.vm.prepare_plain_closure(callable))
+                .flatten()
+            {
+                Some(plain) => {
+                    let r = self.vm.call_plain(&plain, &mut args.to_vec());
+                    // (`ZEND_CALL_CLOSURE`: the release of the call's own
+                    // handle of the closure makes it a possible root.)
+                    php_vm::gc::possible_root(callable);
+                    r
+                }
+                None => self.vm.call_value(callable, args.to_vec()),
+            },
         };
         self.vm_rt(r)
     }
@@ -1001,6 +1034,21 @@ impl SplHost for VmHost<'_> {
             NativeOp::Key => it.key(self.vm),
             NativeOp::Next => it.next(self.vm).map(|()| Value::Null),
         };
+        self.vm_rt(r)
+    }
+
+    fn fetch_native(
+        &mut self,
+        it: &mut dyn std::any::Any,
+        advance: bool,
+        want_key: bool,
+    ) -> RtResult<Option<(Value, Option<Value>)>> {
+        let Some(it) = it.downcast_mut::<Box<dyn NativeIterator>>() else {
+            return Err(RuntimeError::Error(
+                "foreign iterator of unknown type".to_string(),
+            ));
+        };
+        let r = it.fetch(self.vm, advance, want_key);
         self.vm_rt(r)
     }
 
@@ -1282,6 +1330,14 @@ impl SplHost for BridgedHost {
     }
     fn drive_native(&mut self, it: &mut dyn std::any::Any, op: NativeOp) -> RtResult<Value> {
         lent_rt(|h| h.drive_native(it, op))
+    }
+    fn fetch_native(
+        &mut self,
+        it: &mut dyn std::any::Any,
+        advance: bool,
+        want_key: bool,
+    ) -> RtResult<Option<(Value, Option<Value>)>> {
+        lent_rt(|h| h.fetch_native(it, advance, want_key))
     }
     fn run_pending_destructors(&mut self) -> RtResult<()> {
         lent_rt(|h| h.run_pending_destructors())

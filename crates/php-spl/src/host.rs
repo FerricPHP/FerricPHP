@@ -146,6 +146,20 @@ pub trait SplHost: ArrayContext {
         self.call_callable(callable, &args)
     }
 
+    /// The parameter-less native method `name` of `obj`, no user code
+    /// overriding it, called from native code: `f` is what it does, run
+    /// while the method's frame is the current one. The default calls the
+    /// method.
+    fn in_method(
+        &mut self,
+        obj: &Obj,
+        name: &str,
+        f: &mut dyn FnMut(&mut dyn SplHost) -> RtResult<Value>,
+    ) -> RtResult<Value> {
+        let _ = f;
+        self.call_method(obj, name, &[])
+    }
+
     /// What runs until [`SplHost::leave_function`] is the global function
     /// `name` called with `args` (`call_user_function`): backtraces show it.
     fn enter_function(&mut self, name: &str, args: Vec<Value>) {
@@ -287,6 +301,32 @@ pub trait SplHost: ArrayContext {
         ))
     }
 
+    /// A whole step of such an iterator, as [`ObjectIterator::fetch`]
+    /// takes it. The default drives it operation by operation.
+    fn fetch_native(
+        &mut self,
+        it: &mut dyn Any,
+        advance: bool,
+        want_key: bool,
+    ) -> RtResult<Option<(Value, Option<Value>)>> {
+        if advance {
+            self.drive_native(it, NativeOp::Next)?;
+        }
+        if !matches!(
+            self.drive_native(it, NativeOp::Valid)?.kind(),
+            Kind::Bool(true)
+        ) {
+            return Ok(None);
+        }
+        let v = self.drive_native(it, NativeOp::Current)?;
+        let k = if want_key {
+            Some(self.drive_native(it, NativeOp::Key)?)
+        } else {
+            None
+        };
+        Ok(Some((v, k)))
+    }
+
     /// Writes to the output (`fpassthru`).
     fn write_output(&mut self, bytes: &[u8]) -> RtResult<()>;
 
@@ -308,6 +348,9 @@ pub trait ObjectIterator {
     fn rewind(&mut self, host: &mut dyn SplHost) -> RtResult<()>;
     /// `valid`.
     fn valid(&mut self, host: &mut dyn SplHost) -> RtResult<bool>;
+    /// `get_gc`: what the iterator holds, once for each handle. The default
+    /// is C's `NULL`: a cycle through the iterator is not collected.
+    fn gc_report(&self, _report: &mut dyn FnMut(Held<'_>)) {}
     /// `get_current_data`; `None` models a `NULL` result, which ends
     /// `foreach` and `iterator_to_array()` silently.
     fn current(&mut self, host: &mut dyn SplHost) -> RtResult<Option<Value>>;
@@ -364,11 +407,21 @@ pub trait ObjectIterator {
         QuickStep::No
     }
 
-    /// For `zend_user_iterator`s: the `Iterator` object whose methods this
-    /// iterator calls. Callers may then call the methods directly instead
-    /// of borrowing the iterator (so user code can re-enter it).
-    fn method_object(&self) -> Option<&Obj> {
-        None
+    /// [`ObjectIterator::quick_rewind`] of an iterator under `depth`
+    /// others whose own step this one is part of.
+    fn quick_rewind_at(&mut self, _depth: u32) -> bool {
+        self.quick_rewind()
+    }
+
+    /// [`ObjectIterator::quick_fetch`] likewise.
+    fn quick_fetch_at(
+        &mut self,
+        _depth: u32,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickStep {
+        self.quick_fetch(advance, value, key)
     }
 
     /// For `zend_user_iterator`s: a handle sharing this iterator's state
@@ -407,6 +460,17 @@ pub enum NativeOp {
     Next,
 }
 
+/// What an iterator holds ([`ObjectIterator::gc_report`]).
+#[derive(Debug)]
+pub enum Held<'a> {
+    /// A handle of an object.
+    Object(&'a Obj),
+    /// A value of its own.
+    Value(&'a Value),
+    /// The host's iterator ([`HostIterator`]).
+    Host(&'a dyn Any),
+}
+
 /// An iterator owned by the host (e.g. the VM's `get_iterator` result for
 /// a generator or a native class), driven through
 /// [`SplHost::drive_native`].
@@ -429,6 +493,9 @@ impl HostIterator {
 }
 
 impl ObjectIterator for HostIterator {
+    fn gc_report(&self, report: &mut dyn FnMut(Held<'_>)) {
+        report(Held::Host(self.inner.as_ref()));
+    }
     fn rewind(&mut self, host: &mut dyn SplHost) -> RtResult<()> {
         host.drive_native(self.inner.as_mut(), NativeOp::Rewind)
             .map(|_| ())
@@ -449,6 +516,18 @@ impl ObjectIterator for HostIterator {
         host.drive_native(self.inner.as_mut(), NativeOp::Next)
             .map(|_| ())
     }
+    fn supports_fetch(&self) -> bool {
+        true
+    }
+    fn fetch(
+        &mut self,
+        host: &mut dyn SplHost,
+        advance: bool,
+        want_key: bool,
+    ) -> RtResult<Option<(Option<Value>, Option<Value>)>> {
+        let step = host.fetch_native(self.inner.as_mut(), advance, want_key)?;
+        Ok(step.map(|(v, k)| (Some(v), k)))
+    }
 }
 
 /// `zend_user_iterator`: iterates an `Iterator` object by calling its
@@ -460,6 +539,10 @@ pub struct MethodIterator {
     /// The iterator object.
     pub obj: Obj,
     value: Rc<RefCell<Option<Value>>>,
+    /// The object's state when it is a wrapping iterator whose five methods
+    /// are SPL's own: the steps that need no host are taken on it, without
+    /// the calls ([`crate::iterators::quick_step`]).
+    own: Option<Rc<SplObject>>,
 }
 
 impl MethodIterator {
@@ -469,6 +552,33 @@ impl MethodIterator {
         MethodIterator {
             obj,
             value: Rc::new(RefCell::new(None)),
+            own: None,
+        }
+    }
+
+    /// Wraps an `IteratorIterator` (or a subclass) of state `st` whose
+    /// `rewind`, `valid`, `current`, `key` and `next` are all SPL's own and
+    /// that no observer watches.
+    #[must_use]
+    pub fn of_state(obj: Obj, st: Rc<SplObject>) -> Self {
+        MethodIterator {
+            own: Some(st),
+            ..MethodIterator::new(obj)
+        }
+    }
+
+    /// Drops the cached value for a step on the state alone: `false`, and
+    /// it stays, when that would free it (its destructor runs in `next()`).
+    fn quick_invalidate(&self) -> bool {
+        match self.value.try_borrow_mut() {
+            Ok(mut cached) => {
+                let free = cached.as_ref().is_none_or(|v| !is_last_handle(v));
+                if free {
+                    *cached = None;
+                }
+                free
+            }
+            Err(_) => false,
         }
     }
 
@@ -480,11 +590,59 @@ impl MethodIterator {
 }
 
 impl ObjectIterator for MethodIterator {
-    fn method_object(&self) -> Option<&Obj> {
-        Some(&self.obj)
+    /// `zend_user_it_get_gc`.
+    fn gc_report(&self, report: &mut dyn FnMut(Held<'_>)) {
+        report(Held::Object(&self.obj));
+        // (Clones share the value.)
+        if Rc::strong_count(&self.value) == 1 {
+            if let Ok(value) = self.value.try_borrow() {
+                if let Some(value) = &*value {
+                    report(Held::Value(value));
+                }
+            }
+        }
     }
     fn method_iter(&self) -> Option<MethodIterator> {
         Some(self.clone())
+    }
+    fn quick_rewind(&mut self) -> bool {
+        self.quick_rewind_at(0)
+    }
+    fn quick_fetch(
+        &mut self,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickStep {
+        self.quick_fetch_at(0, advance, value, key)
+    }
+    fn quick_rewind_at(&mut self, depth: u32) -> bool {
+        let Some(st) = &self.own else {
+            return false;
+        };
+        self.quick_invalidate() && crate::iterators::quick_rewind(st, depth)
+    }
+    fn quick_fetch_at(
+        &mut self,
+        depth: u32,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickStep {
+        let Some(st) = &self.own else {
+            return QuickStep::No;
+        };
+        // (Without a move, a value `current()` gave before is the one the
+        // iterator still has.)
+        let fresh = if advance {
+            self.quick_invalidate()
+        } else {
+            self.value.try_borrow().is_ok_and(|v| v.is_none())
+        };
+        if !fresh {
+            return QuickStep::No;
+        }
+        crate::iterators::quick_step(st, depth, advance, value, key)
     }
     fn rewind(&mut self, host: &mut dyn SplHost) -> RtResult<()> {
         self.invalidate_current();
@@ -508,7 +666,26 @@ impl ObjectIterator for MethodIterator {
     }
     fn next(&mut self, host: &mut dyn SplHost) -> RtResult<()> {
         self.invalidate_current();
-        host.call_method(&self.obj, "next", &[]).map(|_| ())
+        let Some(st) = &self.own else {
+            return host.call_method(&self.obj, "next", &[]).map(|_| ());
+        };
+        let obj = &self.obj;
+        host.in_method(obj, "next", &mut |host| {
+            crate::iterators::own_next(host, obj, st).map(|()| Value::Null)
+        })
+        .map(|_| ())
+    }
+}
+
+/// Whether dropping `v` may free something that runs code of its own (a
+/// destructor, a stream's close): the last handle of an object, an array or
+/// a reference, or a resource.
+pub(crate) fn is_last_handle(v: &Value) -> bool {
+    match v.kind() {
+        Kind::Object(o) => o.refcount() == 1,
+        Kind::Array(a) => a.refcount() == 1,
+        Kind::Reference(_) | Kind::Resource(_) => true,
+        _ => false,
     }
 }
 

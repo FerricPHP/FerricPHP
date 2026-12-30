@@ -49,7 +49,7 @@ pub mod serial;
 pub mod util;
 
 pub use host::{
-    ClassInfo, HostIterator, MethodIterator, NativeOp, ObjectIterator, QuickStep, SplHost,
+    ClassInfo, Held, HostIterator, MethodIterator, NativeOp, ObjectIterator, QuickStep, SplHost,
 };
 pub use object::{create_state, SplObject, SplState};
 pub use util::DimKind;
@@ -87,11 +87,31 @@ pub enum QuickRead {
     DualValid,
     /// `IteratorIterator::getInnerIterator()` likewise.
     DualInner,
+    /// `LimitIterator::valid()` and `CachingIterator::valid()`.
+    DualValidOwn,
     /// `RecursiveDirectoryIterator::hasChildren()` of an entry whose type
     /// reading the directory gave.
     DirHasChildren,
     /// `SplFileInfo::getPathname()` and `__toString()`.
     FilePathname,
+    /// `SplFileInfo::getFilename()`.
+    FileFilename,
+    /// `SplFileInfo::getPath()`.
+    FilePath,
+    /// `SplFileInfo::getExtension()`.
+    FileExtension,
+    /// `DirectoryIterator::getFilename()` and `__toString()`.
+    DirEntryName,
+    /// `DirectoryIterator::isDot()`.
+    DirIsDot,
+    /// `DirectoryIterator::key()`.
+    DirIndex,
+    /// `DirectoryIterator::valid()`.
+    DirValid,
+    /// `FilesystemIterator::key()`.
+    DirKey,
+    /// `RecursiveDirectoryIterator::getSubPath()`.
+    DirSubPath,
 }
 
 /// The [`QuickRead`] of method `method` (as declared) of SPL class
@@ -104,10 +124,20 @@ pub fn quick_reader(class: &str, method: &str) -> Option<QuickRead> {
         ("ArrayIterator", "valid") => Some(QuickRead::ArrayValid),
         ("IteratorIterator", "current") => Some(QuickRead::DualCurrent),
         ("IteratorIterator", "key") => Some(QuickRead::DualKey),
-        ("IteratorIterator", "valid") => Some(QuickRead::DualValid),
+        ("IteratorIterator" | "AppendIterator", "valid") => Some(QuickRead::DualValid),
+        ("LimitIterator" | "CachingIterator", "valid") => Some(QuickRead::DualValidOwn),
         ("IteratorIterator", "getInnerIterator") => Some(QuickRead::DualInner),
         ("RecursiveDirectoryIterator", "hasChildren") => Some(QuickRead::DirHasChildren),
         ("SplFileInfo", "getPathname" | "__toString") => Some(QuickRead::FilePathname),
+        ("SplFileInfo", "getFilename") => Some(QuickRead::FileFilename),
+        ("SplFileInfo", "getPath") => Some(QuickRead::FilePath),
+        ("SplFileInfo", "getExtension") => Some(QuickRead::FileExtension),
+        ("DirectoryIterator", "getFilename" | "__toString") => Some(QuickRead::DirEntryName),
+        ("DirectoryIterator", "isDot") => Some(QuickRead::DirIsDot),
+        ("DirectoryIterator", "key") => Some(QuickRead::DirIndex),
+        ("DirectoryIterator", "valid") => Some(QuickRead::DirValid),
+        ("FilesystemIterator", "key") => Some(QuickRead::DirKey),
+        ("RecursiveDirectoryIterator", "getSubPath") => Some(QuickRead::DirSubPath),
         ("SplDoublyLinkedList", "top") => Some(QuickRead::ListTop),
         ("SplDoublyLinkedList", "bottom") => Some(QuickRead::ListBottom),
         ("SplDoublyLinkedList", "count") => Some(QuickRead::ListCount),
@@ -142,8 +172,18 @@ pub fn quick_read(st: &SplObject, q: QuickRead) -> Option<Value> {
         QuickRead::DualKey => iterators::dual_read(st, iterators::DualRead::Key),
         QuickRead::DualValid => iterators::dual_read(st, iterators::DualRead::Valid),
         QuickRead::DualInner => iterators::dual_read(st, iterators::DualRead::Inner),
+        QuickRead::DualValidOwn => iterators::dual_read(st, iterators::DualRead::ValidOwn),
         QuickRead::DirHasChildren => directory::quick_has_children(st),
         QuickRead::FilePathname => directory::quick_pathname(st),
+        QuickRead::FileFilename => directory::quick_read(st, directory::FileRead::Filename),
+        QuickRead::FilePath => directory::quick_read(st, directory::FileRead::Path),
+        QuickRead::FileExtension => directory::quick_read(st, directory::FileRead::Extension),
+        QuickRead::DirEntryName => directory::quick_read(st, directory::FileRead::EntryName),
+        QuickRead::DirIsDot => directory::quick_read(st, directory::FileRead::IsDot),
+        QuickRead::DirIndex => directory::quick_read(st, directory::FileRead::Index),
+        QuickRead::DirValid => directory::quick_read(st, directory::FileRead::Valid),
+        QuickRead::DirKey => directory::quick_read(st, directory::FileRead::Key),
+        QuickRead::DirSubPath => directory::quick_read(st, directory::FileRead::SubPath),
     }
 }
 
@@ -196,6 +236,30 @@ pub enum QuickCall {
     ArrayRewind,
     /// `ArrayObject::__construct()`, `ArrayIterator::__construct()`.
     ArrayConstruct,
+    /// `IteratorIterator::next()`.
+    DualNext,
+    /// `IteratorIterator::rewind()`.
+    DualRewind,
+    /// `LimitIterator::next()`.
+    LimitNext,
+    /// `LimitIterator::rewind()`.
+    LimitRewind,
+    /// `CachingIterator::next()`.
+    CachingNext,
+    /// `CachingIterator::rewind()`.
+    CachingRewind,
+    /// `InfiniteIterator::next()`.
+    InfiniteNext,
+    /// `NoRewindIterator::next()`.
+    NoRewindNext,
+    /// `AppendIterator::next()`.
+    AppendNext,
+    /// `DirectoryIterator::next()`.
+    DirNext,
+    /// `DirectoryIterator::rewind()`.
+    DirRewind,
+    /// `FilesystemIterator::rewind()`.
+    TreeRewind,
     /// `SplFixedArray::offsetGet()`.
     FixedGet,
     /// `SplFixedArray::offsetSet()`.
@@ -256,6 +320,18 @@ pub fn quick_caller(class: &str, method: &str) -> Option<QuickCall> {
         ("ArrayIterator", "next") => QuickCall::ArrayNext,
         ("ArrayIterator", "rewind") => QuickCall::ArrayRewind,
         ("ArrayObject" | "ArrayIterator", "__construct") => QuickCall::ArrayConstruct,
+        ("IteratorIterator", "next") => QuickCall::DualNext,
+        ("IteratorIterator", "rewind") => QuickCall::DualRewind,
+        ("LimitIterator", "next") => QuickCall::LimitNext,
+        ("LimitIterator", "rewind") => QuickCall::LimitRewind,
+        ("CachingIterator", "next") => QuickCall::CachingNext,
+        ("CachingIterator", "rewind") => QuickCall::CachingRewind,
+        ("InfiniteIterator", "next") => QuickCall::InfiniteNext,
+        ("NoRewindIterator", "next") => QuickCall::NoRewindNext,
+        ("AppendIterator", "next") => QuickCall::AppendNext,
+        ("DirectoryIterator", "next") => QuickCall::DirNext,
+        ("DirectoryIterator", "rewind") => QuickCall::DirRewind,
+        ("FilesystemIterator", "rewind") => QuickCall::TreeRewind,
         ("SplFixedArray", "offsetGet") => QuickCall::FixedGet,
         ("SplFixedArray", "offsetSet") => QuickCall::FixedSet,
         ("SplFixedArray", "offsetExists") => QuickCall::FixedExists,
@@ -271,6 +347,11 @@ pub fn quick_caller(class: &str, method: &str) -> Option<QuickCall> {
         ("SplObjectStorage", "offsetExists") => QuickCall::StorageExists,
         _ => return None,
     })
+}
+
+/// [`iterators::quick_move`] as a call's answer.
+fn dual_move(st: &SplObject, what: iterators::DualMove) -> Option<Value> {
+    iterators::quick_move(st, what).then_some(Value::Null)
 }
 
 /// Carries out the [`QuickCall`] method on the object of state `st` with
@@ -294,6 +375,18 @@ pub fn quick_call(st: &SplObject, q: QuickCall, args: &[Value]) -> Option<Value>
         }
         (QuickCall::ArrayNext, []) => array::quick_step(st, false),
         (QuickCall::ArrayRewind, []) => array::quick_step(st, true),
+        (QuickCall::DualNext, []) => dual_move(st, iterators::DualMove::Next),
+        (QuickCall::DualRewind, []) => dual_move(st, iterators::DualMove::Rewind),
+        (QuickCall::LimitNext, []) => dual_move(st, iterators::DualMove::LimitNext),
+        (QuickCall::LimitRewind, []) => dual_move(st, iterators::DualMove::LimitRewind),
+        (QuickCall::CachingNext, []) => dual_move(st, iterators::DualMove::CachingNext),
+        (QuickCall::CachingRewind, []) => dual_move(st, iterators::DualMove::CachingRewind),
+        (QuickCall::InfiniteNext, []) => dual_move(st, iterators::DualMove::InfiniteNext),
+        (QuickCall::NoRewindNext, []) => dual_move(st, iterators::DualMove::NoRewindNext),
+        (QuickCall::AppendNext, []) => dual_move(st, iterators::DualMove::AppendNext),
+        (QuickCall::DirNext, []) => directory::quick_move(st, false, true).then_some(Value::Null),
+        (QuickCall::DirRewind, []) => directory::quick_move(st, true, false).then_some(Value::Null),
+        (QuickCall::TreeRewind, []) => directory::quick_move(st, true, true).then_some(Value::Null),
         (QuickCall::ArrayConstruct, [array]) => array::quick_construct(st, array),
         (QuickCall::ListPush, [v]) => dllist::quick_add(st, true, v),
         (QuickCall::ListUnshift, [v]) => dllist::quick_add(st, false, v),

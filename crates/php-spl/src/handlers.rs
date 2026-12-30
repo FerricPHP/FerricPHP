@@ -415,7 +415,11 @@ pub fn native_iterator(
                 return Ok(None);
             }
             crate::iterators::check_recursive_initialized(&st)?;
-            Box::new(crate::iterators::RecursiveItIter::new(obj.clone(), st))
+            Box::new(crate::iterators::RecursiveItIter::new(
+                host,
+                obj.clone(),
+                st,
+            ))
         }
         Family::File => match crate::directory::native_iterator(host, obj, &st)? {
             Some(it) => it,
@@ -427,7 +431,12 @@ pub fn native_iterator(
         Family::Storage
             if !by_ref && st.base() == "SplObjectStorage" && !host.observer_enabled() =>
         {
-            Box::new(crate::observer::StorageIter::new(st))
+            Box::new(crate::observer::StorageIter::new(obj.clone(), st))
+        }
+        // An `IteratorIterator` (or a subclass) likewise; what its state
+        // alone can't do still calls the method.
+        Family::Dual if !by_ref && !host.observer_enabled() => {
+            Box::new(crate::host::MethodIterator::of_state(obj.clone(), st))
         }
         Family::Storage | Family::Dual => return Ok(None),
     };

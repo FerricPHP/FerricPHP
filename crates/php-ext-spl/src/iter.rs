@@ -118,6 +118,16 @@ impl NativeIterator for SplNativeIter {
             // Separate steps, each checked for a pending exception.
             if advance {
                 self.next(vm)?;
+                // What SPL's own methods then read from its state.
+                let (mut v, mut k) = (Value::Null, Value::Null);
+                match self
+                    .it
+                    .quick_fetch(false, &mut v, want_key.then_some(&mut k))
+                {
+                    QuickStep::Item => return Ok(Some((v, want_key.then_some(k)))),
+                    QuickStep::End => return Ok(None),
+                    QuickStep::No => {}
+                }
             }
             if !self.valid(vm)? {
                 return Ok(None);

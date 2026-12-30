@@ -1784,6 +1784,12 @@ impl StreamData {
         self.ops.entry_is_dir()
     }
 
+    /// Whether a user wrapper made the stream: its operations run PHP code.
+    #[must_use]
+    pub fn is_userspace(&self) -> bool {
+        self.ops.is_userspace()
+    }
+
     /// `rewinddir()`.
     pub fn rewinddir(&mut self) -> i32 {
         let mut pos = 0;

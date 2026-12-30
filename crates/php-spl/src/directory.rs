@@ -6,7 +6,7 @@
 
 use crate::args::{Args, IntoValid};
 use crate::exceptions::{error, logic, out_of_bounds, runtime, throw, type_error};
-use crate::host::{ObjectIterator, SplHost};
+use crate::host::{ObjectIterator, QuickStep, SplHost};
 use crate::object::{state_of, SplObject};
 use crate::util::{private_prop, this_obj, to_long};
 use php_runtime::{
@@ -78,6 +78,8 @@ pub struct FileState {
     pub info_class: ZStr,
     /// The directory stream.
     pub dirp: Option<Stream>,
+    /// Whether that is a `glob://` one.
+    pub(crate) glob: bool,
     /// `RecursiveDirectoryIterator` sub path.
     pub sub_path: Option<ZStr>,
     /// Directory index.
@@ -145,6 +147,7 @@ impl FileState {
             file_class: php_runtime::zstr!("SplFileObject"),
             info_class: php_runtime::zstr!("SplFileInfo"),
             dirp: None,
+            glob: false,
             sub_path: None,
             index: 0,
             entry: Vec::new(),
@@ -174,7 +177,7 @@ impl FileState {
 
     /// `spl_filesystem_object_get_path`.
     fn get_path(&self) -> Option<ZStr> {
-        if self.kind == FsKind::Dir {
+        if self.kind == FsKind::Dir && self.glob {
             if let Some(g) = self
                 .dirp
                 .as_ref()
@@ -229,12 +232,43 @@ impl FileState {
     /// `spl_filesystem_dir_read`.
     fn dir_read(&mut self) {
         self.file_name = None;
-        self.entry = self
-            .dirp
-            .as_mut()
-            .and_then(|s| s.readdir())
-            .unwrap_or_default();
-        self.entry_is_dir = self.dirp.as_ref().and_then(|s| s.entry_is_dir());
+        let mut read = (None, None);
+        self.with_dir(|s| read = (s.readdir(), s.entry_is_dir()));
+        self.entry = read.0.unwrap_or_default();
+        self.entry_is_dir = read.1;
+    }
+
+    /// Runs `f` on the directory stream, the state's or, between two
+    /// accesses, the one in its resource.
+    fn with_dir(&mut self, mut f: impl FnMut(&mut Stream)) -> bool {
+        if let Some(s) = self.dirp.as_mut() {
+            f(s);
+            return true;
+        }
+        self.dir_res
+            .as_ref()
+            .is_some_and(|r| crate::object::with_parked_dir(r, &mut f))
+    }
+
+    /// Whether [`FileState::dir_read`] gets at the stream as things are and
+    /// runs no PHP code (a user wrapper's needs the VM lent to it).
+    pub(crate) fn dir_at_hand(&mut self) -> bool {
+        let mut native = false;
+        self.with_dir(|s| native = !s.is_userspace()) && native
+    }
+
+    /// `php_stream_rewinddir`.
+    fn dir_rewind(&mut self) {
+        self.with_dir(|s| {
+            s.rewinddir();
+        });
+    }
+
+    /// `spl_filesystem_dir_it_move_forward`.
+    fn dir_next(&mut self, skip_dots: bool) {
+        self.index += 1;
+        self.dir_read_skip(skip_dots);
+        self.file_name = None;
     }
 
     fn dir_read_skip(&mut self, skip_dots: bool) {
@@ -270,27 +304,92 @@ fn is_dot(name: &[u8]) -> bool {
 /// the entry's name or its `d_type` answers; `None` where C looks at the
 /// file itself.
 pub(crate) fn quick_has_children(st: &SplObject) -> Option<Value> {
-    st.file(|f| {
+    st.file_quick(|f| {
         if f.entry.is_empty() || is_dot(&f.entry) {
             return Some(Value::Bool(false));
         }
         f.entry_is_dir.map(Value::Bool)
     })
-    .ok()
     .flatten()
+}
+
+/// A method of the `SplFileInfo` family that only reads the state
+/// ([`quick_read`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileRead {
+    /// `SplFileInfo::getFilename()`.
+    Filename,
+    /// `SplFileInfo::getPath()`.
+    Path,
+    /// `SplFileInfo::getExtension()`.
+    Extension,
+    /// `DirectoryIterator::getFilename()` and `__toString()`.
+    EntryName,
+    /// `DirectoryIterator::isDot()`.
+    IsDot,
+    /// `DirectoryIterator::key()`.
+    Index,
+    /// `DirectoryIterator::valid()`.
+    Valid,
+    /// `FilesystemIterator::key()`.
+    Key,
+    /// `RecursiveDirectoryIterator::getSubPath()`.
+    SubPath,
+}
+
+/// The method `what` of the object of state `st`, where it has an answer
+/// (the general call throws otherwise).
+pub(crate) fn quick_read(st: &SplObject, what: FileRead) -> Option<Value> {
+    st.file_quick(|f| {
+        let open = f.dirp.is_some() || f.dir_res.is_some();
+        Some(match what {
+            FileRead::Filename => Value::Str(ZStr::from(f.filename_part()?)),
+            FileRead::Path => Value::Str(f.get_path().unwrap_or_default()),
+            FileRead::Extension => {
+                let base = php_streams::pathname::basename(&f.filename_part()?, b"");
+                Value::Str(ZStr::from(extension_of(&base)))
+            }
+            FileRead::EntryName if open => Value::Str(ZStr::from(f.entry.as_slice())),
+            FileRead::IsDot if open => Value::Bool(is_dot(&f.entry)),
+            FileRead::Index if open => Value::Int(f.index),
+            FileRead::Valid if open => Value::Bool(!f.entry.is_empty()),
+            FileRead::Key if f.flags & KEY_MODE_MASK == KEY_AS_FILENAME => {
+                Value::Str(ZStr::from(f.entry.as_slice()))
+            }
+            FileRead::Key => Value::Str(f.get_file_name().ok()?),
+            FileRead::SubPath => Value::Str(f.sub_path.clone().unwrap_or_default()),
+            _ => return None,
+        })
+    })
+    .flatten()
+}
+
+/// `DirectoryIterator::next()`, or a `rewind()` (`FilesystemIterator`'s
+/// skips the dots when it is to), when the stream is at hand.
+pub(crate) fn quick_move(st: &SplObject, back: bool, tree: bool) -> bool {
+    st.file_quick(|f| {
+        let open = f.dirp.is_some() || f.dir_res.is_some();
+        if !open || !f.dir_at_hand() {
+            return false;
+        }
+        let skip = f.flags & SKIP_DOTS != 0;
+        if back {
+            f.index = 0;
+            f.dir_rewind();
+            f.dir_read_skip(tree && skip);
+        } else {
+            f.dir_next(skip);
+        }
+        true
+    })
+    .unwrap_or(false)
 }
 
 /// `SplFileInfo::getPathname()` / `__toString()` of an object that has its
 /// name (a directory iterator makes it on the first use).
 pub(crate) fn quick_pathname(st: &SplObject) -> Option<Value> {
-    st.file(|f| {
-        if f.kind == FsKind::Dir && f.entry.is_empty() {
-            return None;
-        }
-        f.file_name.clone().map(Value::Str)
-    })
-    .ok()
-    .flatten()
+    st.file_quick(|f| f.get_pathname().map(Value::Str))
+        .flatten()
 }
 
 /// `spl_filesystem_info_set_filename`.
@@ -381,6 +480,7 @@ fn dir_open(fs: &mut FileState, func: &str, path: &[u8]) -> RtResult<()> {
     let (dirp, diags) =
         capture(|| php_streams::open::opendir(path, php_streams::wrapper::REPORT_ERRORS, None));
     fs.dirp = dirp;
+    fs.glob = fs.is_glob();
     fs.path = Some(if path.len() > 1 && path[path.len() - 1] == b'/' {
         ZStr::from(&path[..path.len() - 1])
     } else {
@@ -479,17 +579,17 @@ fn create_type_info(
     class: Option<ZStr>,
 ) -> RtResult<Value> {
     let (kind, entry_empty, info_class) =
-        st.file(|f| (f.kind, f.entry.is_empty(), f.info_class.clone()))?;
+        st.file_plain(|f| (f.kind, f.entry.is_empty(), f.info_class.clone()))?;
     if kind == FsKind::Dir && entry_empty {
         return Err(runtime("Could not open file"));
     }
     let class = class.unwrap_or(info_class);
     let obj = host.create_object(&class)?;
-    let file_name = st.file(FileState::get_file_name)??;
+    let file_name = st.file_plain(FileState::get_file_name)??;
     if host.has_user_method(&obj, "__construct") {
         host.call_method(&obj, "__construct", &[Value::Str(file_name)])?;
     } else {
-        let path = st.file(|f| f.get_path())?;
+        let path = st.file_plain(|f| f.get_path())?;
         let nst = fs_of(host, &obj)?;
         nst.file(|f| {
             f.file_name = Some(file_name);
@@ -521,7 +621,7 @@ fn create_type_file(host: &mut dyn SplHost, st: &SplObject, args: &[Value]) -> R
         _ => return Err(a.type_error(2, "resource or null")),
     }
     let obj = host.create_object(&file_class)?;
-    let file_name = st.file(FileState::get_file_name)??;
+    let file_name = st.file_plain(FileState::get_file_name)??;
     if host.has_user_method(&obj, "__construct") {
         host.call_method(
             &obj,
@@ -529,7 +629,7 @@ fn create_type_file(host: &mut dyn SplHost, st: &SplObject, args: &[Value]) -> R
             &[Value::Str(file_name), Value::Str(mode)],
         )?;
     } else {
-        let path = st.file(|f| f.get_path())?;
+        let path = st.file_plain(|f| f.get_path())?;
         let nst = fs_of(host, &obj)?;
         nst.file(|f| {
             f.file_name = Some(file_name);
@@ -741,7 +841,7 @@ fn check_file(st: &SplObject) -> RtResult<()> {
 }
 
 fn check_dir(st: &SplObject) -> RtResult<()> {
-    if st.file(|f| f.dirp.is_none())? {
+    if st.file_plain(|f| f.dirp.is_none() && f.dir_res.is_none())? {
         return Err(error("Object not initialized"));
     }
     Ok(())
@@ -895,18 +995,18 @@ pub(crate) fn call(
             }
             ("SplFileInfo", "getpath") => {
                 Args::none(func, args)?;
-                st.file(|f| Value::Str(f.get_path().unwrap_or_default()))
+                st.file_plain(|f| Value::Str(f.get_path().unwrap_or_default()))
             }
             ("SplFileInfo", "getfilename") => {
                 Args::none(func, args)?;
-                st.file(|f| f.filename_part())?
+                st.file_plain(|f| f.filename_part())?
                     .map(|v| Value::Str(ZStr::from(v)))
                     .ok_or_else(|| error("Object not initialized"))
             }
             ("SplFileInfo", "getextension") => {
                 Args::none(func, args)?;
                 let part = st
-                    .file(|f| f.filename_part())?
+                    .file_plain(|f| f.filename_part())?
                     .ok_or_else(|| error("Object not initialized"))?;
                 let base = php_streams::pathname::basename(&part, b"");
                 Ok(Value::Str(ZStr::from(extension_of(&base))))
@@ -915,7 +1015,7 @@ pub(crate) fn call(
                 let a = Args::new(func, args, &["suffix"], 0, Some(1))?;
                 let suffix = a.opt_str(host, 0, "")?;
                 let part = st
-                    .file(|f| f.filename_part())?
+                    .file_plain(|f| f.filename_part())?
                     .ok_or_else(|| error("Object not initialized"))?;
                 Ok(Value::Str(ZStr::from(php_streams::pathname::basename(
                     &part,
@@ -924,7 +1024,7 @@ pub(crate) fn call(
             }
             ("SplFileInfo", "getpathname" | "__tostring") => {
                 Args::none(func, args)?;
-                st.file(|f| Value::Str(f.get_pathname().unwrap_or_default()))
+                st.file_plain(|f| Value::Str(f.get_pathname().unwrap_or_default()))
             }
             (
                 "SplFileInfo",
@@ -933,7 +1033,7 @@ pub(crate) fn call(
                 | "isexecutable" | "isfile" | "isdir" | "islink",
             ) => {
                 Args::none(func, args)?;
-                let fname = st.file(FileState::get_file_name)??;
+                let fname = st.file_plain(FileState::get_file_name)??;
                 let ty = match method {
                     "getperms" => FsType::Perms,
                     "getinode" => FsType::Inode,
@@ -959,7 +1059,7 @@ pub(crate) fn call(
             }
             ("SplFileInfo", "getlinktarget") => {
                 Args::none(func, args)?;
-                let fname = st.file(FileState::get_file_name)??;
+                let fname = st.file_plain(FileState::get_file_name)??;
                 match std::fs::read_link(
                     <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(fname.as_bytes()),
                 ) {
@@ -1116,11 +1216,9 @@ pub(crate) fn call(
             ("DirectoryIterator", "rewind") => {
                 Args::none(func, args)?;
                 check_dir(&st)?;
-                st.file(|f| {
+                st.file_dir(|f| {
                     f.index = 0;
-                    if let Some(d) = f.dirp.as_mut() {
-                        d.rewinddir();
-                    }
+                    f.dir_rewind();
                     f.dir_read();
                 })?;
                 Ok(Value::Null)
@@ -1128,7 +1226,7 @@ pub(crate) fn call(
             ("DirectoryIterator", "key") => {
                 Args::none(func, args)?;
                 check_dir(&st)?;
-                st.file(|f| Value::Int(f.index))
+                st.file_plain(|f| Value::Int(f.index))
             }
             ("DirectoryIterator", "current") => {
                 Args::none(func, args)?;
@@ -1138,22 +1236,17 @@ pub(crate) fn call(
             ("DirectoryIterator", "next") => {
                 Args::none(func, args)?;
                 check_dir(&st)?;
-                st.file(|f| {
-                    let skip = f.flags & SKIP_DOTS != 0;
-                    f.index += 1;
-                    f.dir_read_skip(skip);
-                    f.file_name = None;
-                })?;
+                st.file_dir(|f| f.dir_next(f.flags & SKIP_DOTS != 0))?;
                 Ok(Value::Null)
             }
             ("DirectoryIterator", "seek") => {
                 let a = Args::new(func, args, &["offset"], 1, Some(1))?;
                 let pos = a.long(host, 0)?;
                 check_dir(&st)?;
-                if st.file(|f| f.index)? > pos {
+                if st.file_plain(|f| f.index)? > pos {
                     host.call_method(this, "rewind", &[])?;
                 }
-                while st.file(|f| f.index)? < pos {
+                while st.file_plain(|f| f.index)? < pos {
                     let v = host.call_method(this, "valid", &[])?;
                     if !v.to_bool(host)? {
                         return Err(out_of_bounds(format!(
@@ -1167,17 +1260,17 @@ pub(crate) fn call(
             ("DirectoryIterator", "valid") => {
                 Args::none(func, args)?;
                 check_dir(&st)?;
-                st.file(|f| Value::Bool(!f.entry.is_empty()))
+                st.file_plain(|f| Value::Bool(!f.entry.is_empty()))
             }
             ("DirectoryIterator", "getfilename" | "__tostring") => {
                 Args::none(func, args)?;
                 check_dir(&st)?;
-                st.file(|f| Value::Str(ZStr::from(f.entry.as_slice())))
+                st.file_plain(|f| Value::Str(ZStr::from(f.entry.as_slice())))
             }
             ("DirectoryIterator", "getextension") => {
                 Args::none(func, args)?;
                 check_dir(&st)?;
-                let e = st.file(|f| f.entry.clone())?;
+                let e = st.file_plain(|f| f.entry.clone())?;
                 let base = php_streams::pathname::basename(&e, b"");
                 Ok(Value::Str(ZStr::from(extension_of(&base))))
             }
@@ -1185,7 +1278,7 @@ pub(crate) fn call(
                 let a = Args::new(func, args, &["suffix"], 0, Some(1))?;
                 let suffix = a.opt_str(host, 0, "")?;
                 check_dir(&st)?;
-                let e = st.file(|f| f.entry.clone())?;
+                let e = st.file_plain(|f| f.entry.clone())?;
                 Ok(Value::Str(ZStr::from(php_streams::pathname::basename(
                     &e,
                     suffix.as_bytes(),
@@ -1194,24 +1287,22 @@ pub(crate) fn call(
             ("DirectoryIterator", "isdot") => {
                 Args::none(func, args)?;
                 check_dir(&st)?;
-                st.file(|f| Value::Bool(is_dot(&f.entry)))
+                st.file_plain(|f| Value::Bool(is_dot(&f.entry)))
             }
             // ---------------- FilesystemIterator ----------------
             ("FilesystemIterator", "rewind") => {
                 Args::none(func, args)?;
-                st.file(|f| {
+                st.file_dir(|f| {
                     let skip = f.flags & SKIP_DOTS != 0;
                     f.index = 0;
-                    if let Some(d) = f.dirp.as_mut() {
-                        d.rewinddir();
-                    }
+                    f.dir_rewind();
                     f.dir_read_skip(skip);
                 })?;
                 Ok(Value::Null)
             }
             ("FilesystemIterator", "key") => {
                 Args::none(func, args)?;
-                st.file(|f| {
+                st.file_plain(|f| {
                     if f.flags & KEY_MODE_MASK == KEY_AS_FILENAME {
                         Ok(Value::Str(ZStr::from(f.entry.as_slice())))
                     } else {
@@ -1225,13 +1316,15 @@ pub(crate) fn call(
             }
             ("FilesystemIterator", "getflags") => {
                 Args::none(func, args)?;
-                st.file(|f| Value::Int(f.flags & (KEY_MODE_MASK | CURRENT_MODE_MASK | OTHERS_MASK)))
+                st.file_plain(|f| {
+                    Value::Int(f.flags & (KEY_MODE_MASK | CURRENT_MODE_MASK | OTHERS_MASK))
+                })
             }
             ("FilesystemIterator", "setflags") => {
                 let a = Args::new(func, args, &["flags"], 1, Some(1))?;
                 let flags = a.long(host, 0)?;
                 let mask = KEY_MODE_MASK | CURRENT_MODE_MASK | OTHERS_MASK;
-                st.file(|f| f.flags = (f.flags & !mask) | (flags & mask))?;
+                st.file_plain(|f| f.flags = (f.flags & !mask) | (flags & mask))?;
                 Ok(Value::Null)
             }
             // ---------------- RecursiveDirectoryIterator ----------------
@@ -1241,8 +1334,8 @@ pub(crate) fn call(
                 if let Some(v) = quick_has_children(&st) {
                     return Ok(v);
                 }
-                let flags = st.file(|f| f.flags)?;
-                let fname = st.file(FileState::get_file_name)??;
+                let flags = st.file_plain(|f| f.flags)?;
+                let fname = st.file_plain(FileState::get_file_name)??;
                 let (r, _) = capture(|| php_stat(fname.as_bytes(), FsType::Lperms));
                 match r {
                     StatResult::Int(mode) => {
@@ -1261,8 +1354,8 @@ pub(crate) fn call(
             }
             ("RecursiveDirectoryIterator", "getchildren") => {
                 Args::none(func, args)?;
-                let fname = st.file(FileState::get_file_name)??;
-                let (flags, sub_path, entry, info_class, file_class) = st.file(|f| {
+                let fname = st.file_plain(FileState::get_file_name)??;
+                let (flags, sub_path, entry, info_class, file_class) = st.file_plain(|f| {
                     (
                         f.flags,
                         f.sub_path.clone(),
@@ -1293,11 +1386,11 @@ pub(crate) fn call(
             }
             ("RecursiveDirectoryIterator", "getsubpath") => {
                 Args::none(func, args)?;
-                st.file(|f| Value::Str(f.sub_path.clone().unwrap_or_default()))
+                st.file_plain(|f| Value::Str(f.sub_path.clone().unwrap_or_default()))
             }
             ("RecursiveDirectoryIterator", "getsubpathname") => {
                 Args::none(func, args)?;
-                st.file(|f| match &f.sub_path {
+                st.file_plain(|f| match &f.sub_path {
                     Some(sp) => {
                         let mut v = sp.as_bytes().to_vec();
                         v.push(b'/');
@@ -1903,9 +1996,9 @@ fn extension_of(base: &[u8]) -> Vec<u8> {
 fn fs_current(host: &mut dyn SplHost, this: &Obj, st: &SplObject) -> RtResult<Value> {
     let mode = st.file(|f| f.flags & CURRENT_MODE_MASK)?;
     match mode {
-        CURRENT_AS_PATHNAME => st.file(FileState::get_file_name)?.map(Value::Str),
+        CURRENT_AS_PATHNAME => st.file_plain(FileState::get_file_name)?.map(Value::Str),
         CURRENT_AS_FILEINFO => {
-            st.file(FileState::get_file_name)??;
+            st.file_plain(FileState::get_file_name)??;
             create_type_info(host, st, None)
         }
         _ => Ok(Value::Object(this.clone())),
@@ -2044,21 +2137,30 @@ struct DirIter {
     current: Option<Value>,
 }
 
+/// `spl_filesystem_dir_it_current_key` / `spl_filesystem_tree_it_current_key`.
+fn dir_key(f: &mut FileState, tree: bool) -> RtResult<Value> {
+    if !tree {
+        return Ok(Value::Int(f.index));
+    }
+    if f.flags & KEY_MODE_MASK == KEY_AS_FILENAME {
+        return Ok(Value::Str(ZStr::from(f.entry.as_slice())));
+    }
+    f.get_file_name().map(Value::Str)
+}
+
 impl ObjectIterator for DirIter {
     fn rewind(&mut self, _host: &mut dyn SplHost) -> RtResult<()> {
         let tree = self.tree;
         self.current = None;
-        self.st.file(|f| {
+        self.st.file_dir(|f| {
             let skip = tree && f.flags & SKIP_DOTS != 0;
             f.index = 0;
-            if let Some(d) = f.dirp.as_mut() {
-                d.rewinddir();
-            }
+            f.dir_rewind();
             f.dir_read_skip(skip);
         })
     }
     fn valid(&mut self, _host: &mut dyn SplHost) -> RtResult<bool> {
-        self.st.file(|f| !f.entry.is_empty())
+        self.st.file_plain(|f| !f.entry.is_empty())
     }
     fn current(&mut self, host: &mut dyn SplHost) -> RtResult<Option<Value>> {
         if !self.tree {
@@ -2067,11 +2169,11 @@ impl ObjectIterator for DirIter {
         if let Some(c) = &self.current {
             return Ok(Some(c.clone()));
         }
-        let mode = self.st.file(|f| f.flags & CURRENT_MODE_MASK)?;
+        let mode = self.st.file_plain(|f| f.flags & CURRENT_MODE_MASK)?;
         let v = match mode {
-            CURRENT_AS_PATHNAME => Value::Str(self.st.file(FileState::get_file_name)??),
+            CURRENT_AS_PATHNAME => Value::Str(self.st.file_plain(FileState::get_file_name)??),
             CURRENT_AS_FILEINFO => {
-                self.st.file(FileState::get_file_name)??;
+                self.st.file_plain(FileState::get_file_name)??;
                 create_type_info(host, &self.st, None)?
             }
             _ => return Ok(Some(Value::Object(self.obj.clone()))),
@@ -2080,26 +2182,74 @@ impl ObjectIterator for DirIter {
         Ok(Some(v))
     }
     fn key(&mut self, _host: &mut dyn SplHost) -> RtResult<Option<Value>> {
-        if !self.tree {
-            return self.st.file(|f| Some(Value::Int(f.index)));
-        }
-        self.st.file(|f| {
-            if f.flags & KEY_MODE_MASK == KEY_AS_FILENAME {
-                Ok(Some(Value::Str(ZStr::from(f.entry.as_slice()))))
-            } else {
-                f.get_file_name().map(|n| Some(Value::Str(n)))
-            }
-        })?
+        let tree = self.tree;
+        self.st.file_plain(|f| dir_key(f, tree))?.map(Some)
     }
     fn next(&mut self, _host: &mut dyn SplHost) -> RtResult<()> {
         let tree = self.tree;
         self.current = None;
-        self.st.file(|f| {
-            let skip = tree && f.flags & SKIP_DOTS != 0;
-            f.index += 1;
-            f.dir_read_skip(skip);
-            f.file_name = None;
-        })
+        self.st
+            .file_dir(|f| f.dir_next(tree && f.flags & SKIP_DOTS != 0))
+    }
+    fn supports_fetch(&self) -> bool {
+        true
+    }
+    fn quick_rewind(&mut self) -> bool {
+        self.current = None;
+        let tree = self.tree;
+        self.st
+            .file_quick(|f| {
+                let at_hand = f.dir_at_hand();
+                if at_hand {
+                    f.index = 0;
+                    f.dir_rewind();
+                    f.dir_read_skip(tree && f.flags & SKIP_DOTS != 0);
+                }
+                at_hand
+            })
+            .unwrap_or(false)
+    }
+    /// The step of an iterator that gives itself or the names of the files
+    /// (an `SplFileInfo` takes a host to make).
+    fn quick_fetch(
+        &mut self,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickStep {
+        let (tree, obj) = (self.tree, &self.obj);
+        let step = self.st.file_quick(|f| {
+            let mode = f.flags & CURRENT_MODE_MASK;
+            if tree && mode == CURRENT_AS_FILEINFO || advance && !f.dir_at_hand() {
+                return QuickStep::No;
+            }
+            if advance {
+                f.dir_next(tree && f.flags & SKIP_DOTS != 0);
+            }
+            if f.entry.is_empty() {
+                return QuickStep::End;
+            }
+            if tree && mode == CURRENT_AS_PATHNAME {
+                match f.get_file_name() {
+                    Ok(name) => *value = Value::Str(name),
+                    Err(_) => return QuickStep::No,
+                }
+            } else {
+                *value = Value::Object(obj.clone());
+            }
+            if let Some(key) = key {
+                *key = match dir_key(f, tree) {
+                    Ok(k) => k,
+                    Err(_) => return QuickStep::No,
+                };
+            }
+            QuickStep::Item
+        });
+        let step = step.unwrap_or(QuickStep::No);
+        if advance && step != QuickStep::No {
+            self.current = None;
+        }
+        step
     }
 }
 
