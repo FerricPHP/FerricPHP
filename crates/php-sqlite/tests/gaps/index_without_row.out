@@ -1,0 +1,24 @@
+row
+  DELETE FROM t WHERE id = 3: false 11 779 database disk image is malformed
+  UPDATE t SET b = 7 WHERE id = 3: true 0 0 not an error
+  DELETE FROM t WHERE id = 4: true 0 0 not an error
+  {"count(*)":4,"sum(b)":15}
+  PDO: ["HY000",11,"database disk image is malformed"] SQLSTATE[HY000]: General error: 11 database disk image is malformed
+row
+  UPDATE t SET a = 'z' WHERE id = 3: false 11 779 database disk image is malformed
+  UPDATE t SET b = 7 WHERE id = 3: true 0 0 not an error
+  DELETE FROM t WHERE id = 4: true 0 0 not an error
+  {"count(*)":4,"sum(b)":15}
+  PDO: ["HY000",11,"database disk image is malformed"] SQLSTATE[HY000]: General error: 11 database disk image is malformed
+index
+  DELETE FROM t WHERE id = 3: false 11 779 database disk image is malformed
+  UPDATE t SET b = 7 WHERE id = 3: true 0 0 not an error
+  DELETE FROM t WHERE id = 4: false 11 779 database disk image is malformed
+  {"count(*)":5,"sum(b)":19}
+  PDO: ["HY000",11,"database disk image is malformed"] SQLSTATE[HY000]: General error: 11 database disk image is malformed
+index
+  UPDATE t SET a = 'z' WHERE id = 3: false 11 779 database disk image is malformed
+  UPDATE t SET b = 7 WHERE id = 3: true 0 0 not an error
+  DELETE FROM t WHERE id = 4: false 11 779 database disk image is malformed
+  {"count(*)":5,"sum(b)":19}
+  PDO: ["HY000",11,"database disk image is malformed"] SQLSTATE[HY000]: General error: 11 database disk image is malformed

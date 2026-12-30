@@ -21,8 +21,12 @@ pub(crate) const FAULT: &str = "the database engine failed: ";
 /// The text of a malformed page.
 const MALFORMED: &str = "database disk image is malformed";
 
-/// What the engine's errors start with that find a page damaged.
-const DAMAGE: [&str; 26] = [
+/// What the engine says of a row to be deleted that its index lacks.
+const NOT_IN_INDEX: &str = "IdxDelete: no matching index entry";
+
+/// What the engine's errors start with that find a page damaged, or an index
+/// that doesn't fit its table.
+const DAMAGE: [&str; 52] = [
     MALFORMED,
     "Invalid page type",
     "Invalid page number",
@@ -49,6 +53,32 @@ const DAMAGE: [&str; 26] = [
     "page_insert_array",
     "Invalid serial type",
     "Data section too small",
+    "attempted to read page 0",
+    "Failed to deserialize ptrmap entry",
+    "Corrupted page",
+    "cell pointer ",
+    "cell region ",
+    "cell offset ",
+    "overflow pointer offset",
+    "payload range ",
+    "Free block",
+    "Free list",
+    "compute_free_space: ",
+    "defragment_page_fast: ",
+    "free_cell_range: ",
+    "Reserved serial type",
+    "Invalid UInt8 value",
+    "Invalid BE",
+    "Invalid 1-byte",
+    "Invalid 2-byte",
+    "Invalid 3-byte",
+    "Invalid 4-byte",
+    "Invalid 6-byte",
+    "Invalid 8-byte",
+    "Invalid Blob value",
+    "Invalid String value",
+    "Invalid Text value",
+    NOT_IN_INDEX,
 ];
 
 /// Whether `message`, of an error the engine calls corrupt, is about a damaged
@@ -57,6 +87,12 @@ const DAMAGE: [&str; 26] = [
 pub(crate) fn is_damage(message: &str) -> bool {
     DAMAGE.iter().any(|start| message.starts_with(start))
         || message.starts_with("column ") && message.contains(" claims bytes ")
+}
+
+/// Whether `message` says that an index lacks a row of its table, for which
+/// `SQLite` has a code of its own.
+pub(crate) fn is_missing_in_index(message: &str) -> bool {
+    message.starts_with(NOT_IN_INDEX)
 }
 
 /// The files of the engine that take pages, cells and records apart.
@@ -186,6 +222,14 @@ mod tests {
             "malformed database schema (t) - near \"x\": syntax error",
             "another file",
             "column byte length does not fit in i64",
+            "file is not a database",
+            "invalid page size in database header: 7",
+            "Invalid read_version: 9",
+            "Invalid text_encoding: 4",
+            "malformed sqlite_sequence: expected 2 columns, got 1",
+            "Unresolved label: 3",
+            "HashEntry: truncated entry",
+            "storage-backed table schema is not CREATE TABLE",
         ] {
             assert!(!is_damage(sound), "{sound}");
         }
@@ -200,6 +244,79 @@ mod tests {
             "column 1 claims bytes 9..300 beyond payload size 12"
         ));
         assert!(is_damage(MALFORMED));
+    }
+
+    /// Dev builds of the engine panic at most of these, so that no script
+    /// shows them there.
+    #[test]
+    fn what_the_engine_says_of_a_damaged_page_is_known() {
+        for damage in [
+            MALFORMED,
+            // storage/btree.rs
+            "Corrupted page: cell index 3 is out of bounds for page with 2 cells",
+            "Free block extends beyond page end",
+            "Free block header extends beyond page",
+            "Free list not in ascending order",
+            "column 1 claims bytes 9..80 beyond payload size 12",
+            "compute_free_space: freeblock too small: cur_freeblock_ptr=9 size=1",
+            "defragment_page_fast: expected at least one freeblock",
+            "expected interior cell, got TableLeafCell",
+            "free_cell_range: minimum cell size is 4",
+            "freelist leaf page 7 is in use by a b-tree",
+            "inconsistent overflow chain observed during payload read",
+            "overflow chain ends after 1 pages but the record needs at least 2",
+            "overflow page 3 requested but chain holds only 1",
+            "page 5 is its own ancestor in the b-tree",
+            "page has overlapping or misplaced cells at offset 90",
+            "page_insert_array: payload underflow",
+            "parent page 5 is a leaf page, expected interior page",
+            "payload size is smaller than local payload bytes",
+            "record body offsets overflow usize",
+            "record header size 700 out of bounds (payload 9)",
+            "record needs overflow pages but has none",
+            // storage/pager.rs, storage/database.rs
+            "Failed to deserialize ptrmap entry for page 4 from ptrmap page 2",
+            "Invalid page number 0 for free operation",
+            "Ptrmap page 2 has unexpected internal offset 1",
+            "attempted to read page 0 (page numbers start at 1)",
+            "cell payload 9..80 is outside the page",
+            "cell pointer 65535 out of bounds for page size 4096",
+            "cell pointer array index 32767 out of bounds for page size 4096",
+            "cell region 9..5000 out of bounds for page size 4096",
+            "overflow cell too small: 2 bytes, need at least 4",
+            "overflow pointer offset 5000 out of bounds for page size 4096",
+            "range 38600.. out of bounds for buffer size 4096",
+            // storage/sqlite3_ondisk.rs, types.rs, vdbe/mod.rs
+            "Data section too small for indicated serial type size",
+            "Invalid 1-byte int",
+            "Invalid 2-byte int",
+            "Invalid 3-byte int",
+            "Invalid 4-byte int",
+            "Invalid 6-byte int",
+            "Invalid 8-byte float",
+            "Invalid 8-byte int",
+            "Invalid BEFloat64 value",
+            "Invalid BEInt16 value",
+            "Invalid Blob value",
+            "Invalid String value, length 3 < expected length 9",
+            "Invalid Text value",
+            "Invalid UInt8 value",
+            "Invalid overflow page number",
+            "Invalid page type: 255",
+            "Invalid serial type for integer",
+            "Invalid serial type: 10",
+            "Invalid varint",
+            "Payload too small for indicated header size",
+            "Record payload too short: claimed header size 9 but payload only 3 bytes",
+            "Reserved serial type: 10",
+            "cell offset 5000 out of bounds for page size 4096",
+            "payload range 9..5000 out of bounds for page size 4096",
+            // vdbe/execute.rs
+            "IdxDelete: no matching index entry found for key [] while seeking",
+            "IdxDelete: no matching index entry found for key while verifying: []",
+        ] {
+            assert!(is_damage(damage), "{damage}");
+        }
     }
 
     #[test]

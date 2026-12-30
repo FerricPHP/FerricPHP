@@ -85,6 +85,8 @@ const SQLITE_IOERR: i32 = 10;
 const SQLITE_INTERNAL: i32 = 2;
 /// `SQLITE_CORRUPT`.
 const SQLITE_CORRUPT: i32 = 11;
+/// `SQLITE_CORRUPT_INDEX`: an index lacks a row of its table.
+const SQLITE_CORRUPT_INDEX: i32 = SQLITE_CORRUPT | (3 << 8);
 /// `SQLITE_FULL`.
 const SQLITE_FULL: i32 = 13;
 /// `SQLITE_NOTFOUND`.
@@ -382,6 +384,9 @@ fn error_state(err: LimboError) -> (i32, Option<Vec<u8>>) {
             return (err.sqlite_extended_result_code(), None);
         }
         // The engine says what of the page is wrong; SQLite doesn't.
+        LimboError::Corrupt(m) if panics::is_missing_in_index(m) => {
+            return (SQLITE_CORRUPT_INDEX, None);
+        }
         LimboError::Corrupt(m) if panics::is_damage(m) => return (SQLITE_CORRUPT, None),
         LimboError::InternalError(m) if m.starts_with(panics::FAULT) => {
             return (SQLITE_INTERNAL, Some(m.clone().into_bytes()));
