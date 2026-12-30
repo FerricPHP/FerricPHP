@@ -11,6 +11,7 @@
 //!   `PRAGMA writable_schema` allows.
 
 use crate::ffi::step_blocking;
+use crate::look::Look;
 use crate::{dialect, pragmas};
 use std::sync::Arc;
 use turso_core as tc;
@@ -611,12 +612,13 @@ pub(crate) fn names_collate(sql: &[u8]) -> bool {
 
 /// What to run in place of the first statement of `sql`, and that
 /// statement's length.
-pub(crate) fn instead(conn: &dyn Settings, sql: &[u8]) -> Option<(Instead, usize)> {
+pub(crate) fn instead(conn: &dyn Settings, sql: &[u8], look: Look) -> Option<(Instead, usize)> {
     let first = sql.iter().find(|b| !b.is_ascii_whitespace())?;
     let first_lower = first.to_ascii_lowercase();
     let other = !matches!(first_lower, b'p' | b'c' | b'v' | b'-' | b'/');
-    let has_pragma = other && names_pragma(sql);
-    let has_collate = matches!(first_lower, b's' | b'v' | b'-' | b'/') && names_collate(sql);
+    let has_pragma = other && look.pragma() && names_pragma(sql);
+    let selects = matches!(first_lower, b's' | b'v' | b'-' | b'/');
+    let has_collate = selects && look.collate() && names_collate(sql);
     if other && !has_pragma && !has_collate {
         return None;
     }
@@ -1254,7 +1256,7 @@ mod tests {
     }
 
     fn run(conn: &Conn, sql: &str) -> Option<(Instead, usize)> {
-        instead(conn, sql.as_bytes())
+        instead(conn, sql.as_bytes(), Look::at(sql.as_bytes()))
     }
 
     fn sql(conn: &Conn, given: &str) -> String {

@@ -55,6 +55,7 @@ mod index;
 mod joins;
 mod journal;
 mod locks;
+mod look;
 mod messages;
 mod nothing;
 mod panics;

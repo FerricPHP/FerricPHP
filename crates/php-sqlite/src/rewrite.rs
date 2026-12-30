@@ -10,6 +10,7 @@
 
 use crate::compat::{quoted, tokens, unquoted, Token};
 use crate::dialect::{self, Rules};
+use crate::look::Look;
 use crate::{collations, compat, joins, texts};
 use turso_core as tc;
 use turso_core::ast::error::Error;
@@ -42,11 +43,13 @@ pub(crate) fn parse(sql: &str, rules: Option<&Rules>) -> tc::Result<(Option<Cmd>
     let (mut cmd, used) = read(sql, rules)?;
     if let Some(cmd) = &mut cmd {
         // Not what follows: `exec()` comes here for each of its statements.
-        adapt(cmd, sql.get(..used).unwrap_or(sql), rules)?;
-        if sql.contains(collations::MARK) {
+        let sql = sql.get(..used).unwrap_or(sql);
+        let look = Look::at(sql.as_bytes());
+        adapt(cmd, sql, look, rules)?;
+        if look.mark() && sql.contains(collations::MARK) {
             collations::not_indexed(statement(cmd));
         }
-        if let Some(rules) = rules.filter(|_| sql.contains(joins::MARK)) {
+        if let Some(rules) = rules.filter(|_| look.mark() && sql.contains(joins::MARK)) {
             joins::in_order(statement(cmd), rules);
         }
     }
@@ -721,7 +724,7 @@ fn known_module(table: &mut CreateVirtualTable) {
 /// Refuses what the engine takes and `SQLite` doesn't, and changes what the
 /// engine reads otherwise.
 #[allow(clippy::too_many_lines)] // one arm per statement kind
-fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
+fn adapt(cmd: &mut Cmd, sql: &str, look: Look, rules: Option<&Rules>) -> tc::Result<()> {
     let stmt = statement(cmd);
     match stmt {
         Stmt::CreateTable { tbl_name, body, .. } => {
@@ -840,7 +843,11 @@ fn adapt(cmd: &mut Cmd, sql: &str, rules: Option<&Rules>) -> tc::Result<()> {
     crate::vtabs::rewrite_vtab_stmt(stmt, rules)?;
     crate::rtree_sql::statement(stmt, rules)?;
     rewrite_raw_text_exprs(stmt);
-    let words = Words::of(sql.as_bytes());
+    let words = if look.collate() || look.operator() {
+        Words::of(sql.as_bytes())
+    } else {
+        Words::default()
+    };
     if words.collate || matches!(stmt, Stmt::AlterTable(_)) {
         crate::collations::created(stmt, sql, rules)?;
     }

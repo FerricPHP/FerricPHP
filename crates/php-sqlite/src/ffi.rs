@@ -34,6 +34,7 @@ use crate::disk::{self, Attached, Blind, DiskIo, FileState, Refusal, Together, W
 use crate::host::Cx;
 use crate::journal::{Keep, Safety};
 use crate::locks::{of_open_files, wait, Hold, LockError};
+use crate::look::Look;
 use crate::panics;
 use crate::reading::Reading;
 use crate::rtree::Running;
@@ -6254,6 +6255,7 @@ impl Connection {
         let _settled = self.settled();
         let unread = look.then(|| self.look_for(sql)).flatten();
         let asked = self.authorize(sql)?;
+        let words = Look::at(sql);
         // A statement that is not to run as it is has no other effect either.
         self.as_written
             .set(matches!(asked, Asked::Run | Asked::Unread));
@@ -6271,7 +6273,7 @@ impl Connection {
         {
             Some(known)
         } else {
-            compat::instead(self, sql).or_else(|| self.beside_schema(sql))
+            compat::instead(self, sql, words).or_else(|| self.beside_schema(sql))
         };
         if matches!(asked, Asked::Nothing(_) | Asked::Changed(..)) {
             if let Some(why) = unread {
@@ -6347,7 +6349,11 @@ impl Connection {
             let _busy = BusyGuard::new(&self.busy);
             if let Some(text) = crate::rawtext::plain(sql) {
                 let stmt = nothing::prepare(&conn, text);
-                let used = stmt.as_ref().map_or(0, |s| tail_of(sql, s.tail_offset()));
+                let used = match &stmt {
+                    Ok(s) if words.is_one() => s.tail_offset().min(sql.len()),
+                    Ok(s) => tail_of(sql, s.tail_offset()),
+                    Err(_) => 0,
+                };
                 (
                     stmt.map(|s| in_order(&conn, &self.rules, &text[..used], s))
                         .map(|s| without_index(&conn, &self.rules, &text[..used], s)),
