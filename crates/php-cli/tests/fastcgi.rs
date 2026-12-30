@@ -808,12 +808,14 @@ const ABORT_REQUEST: u8 = 2;
 
 /// A page that writes nothing while it waits about 4 seconds, unless
 /// `?quick`: an abort shows only when the web server's records are read
-/// while it runs.
+/// while it runs. A second file beside the log says that it does
+/// ([`wait_until_it_runs`]).
 const QUIET_SCRIPT: &str = r"<?php
 $log = $_SERVER['ABORT_LOG'];
 register_shutdown_function(function () use ($log) {
     file_put_contents($log, 'shutdown:' . connection_status() . ';', FILE_APPEND);
 });
+touch($log . '.runs');
 for ($i = 0; $i < (isset($_GET['quick']) ? 1 : 200); $i++) {
     usleep(20000);
 }
@@ -851,6 +853,16 @@ fn quiet_request(id: u16, script: &Path, log: &Path, query: &str) -> Vec<u8> {
     wire
 }
 
+/// Waits until [`QUIET_SCRIPT`] with this log is in its loop.
+fn wait_until_it_runs(log: &Path) {
+    let runs = log.with_extension("log.runs");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !runs.exists() {
+        assert!(Instant::now() < deadline, "the script didn't start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Waits until the log holds `shutdown:`; how long that took.
 fn wait_for_shutdown(log: &Path, started: Instant) -> (String, Duration) {
     loop {
@@ -876,7 +888,7 @@ fn an_abort_request_stops_a_quiet_script() {
     let mut s = TcpStream::connect(&addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     s.write_all(&quiet_request(1, &script, &log, "")).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    wait_until_it_runs(&log);
     let started = Instant::now();
     s.write_all(&record(ABORT_REQUEST, 1, b"")).unwrap();
     let mut ended = false;
@@ -941,7 +953,7 @@ fn a_closed_connection_stops_a_quiet_script() {
     let server = Proc(child);
     let mut s = UnixStream::connect(&socket).unwrap();
     s.write_all(&quiet_request(1, &script, &log, "")).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    wait_until_it_runs(&log);
     let started = Instant::now();
     drop(s);
     let (text, took) = wait_for_shutdown(&log, started);
@@ -986,7 +998,7 @@ fn a_second_request_on_the_connection_is_refused() {
     let mut s = TcpStream::connect(&addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     s.write_all(&quiet_request(1, &script, &log, "")).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    wait_until_it_runs(&log);
     let started = Instant::now();
     s.write_all(&quiet_request(2, &script, &log, "quick=1"))
         .unwrap();
