@@ -23,11 +23,12 @@ handler if installed, otherwise Rust prints
 ## Where the memory comes from
 
 The request thread's small blocks (up to 3072 bytes, alignment up to 16)
-come from a port of zend_mm's small-block heap (`src/heap.rs`): 30 size
+come from a port of zend_mm's heap (`src/heap.rs`): 30 size
 bins whose runs are carved out of 2 MiB chunks, unlocked free lists, a
-load and a store per allocation or free. Larger blocks, and every block of
-another thread, come from mimalloc. The accounting is identical either way;
-the heap's chunks are not counted.
+load and a store per allocation or free. Larger ones, up to a chunk, are runs
+of whole pages of the same chunks. Huge blocks have a mapping of their own;
+every block of another thread comes from mimalloc. The accounting is identical
+either way; the heap's chunks are not counted.
 
 ## What a block is charged
 

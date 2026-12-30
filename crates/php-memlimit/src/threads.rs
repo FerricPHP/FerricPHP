@@ -440,7 +440,7 @@ impl Drop for Attached {
 #[cold]
 #[inline(never)]
 fn owner_of(p: *mut u8, layout: Layout) -> &'static CountingAlloc<MiHeap> {
-    if heap::small_bin(layout).is_some() && heap::is_heap_block(p) {
+    if heap::may_serve(layout) && heap::is_heap_block(p) {
         // SAFETY: a block of a live heap chunk, held by the caller.
         let h = unsafe { heap::chunk_heap(p) };
         return all().find(|a| ptr::eq(a.heap_addr(), h)).unwrap_or(&GLOBAL);
@@ -471,7 +471,7 @@ fn owner_of(p: *mut u8, layout: Layout) -> &'static CountingAlloc<MiHeap> {
 /// Whether the calling thread's allocator `cur` owns the live block `p`.
 #[inline]
 fn owns(cur: &CountingAlloc<MiHeap>, p: *mut u8, layout: Layout) -> bool {
-    if heap::small_bin(layout).is_some() && heap::is_heap_block(p) {
+    if heap::may_serve(layout) && heap::is_heap_block(p) {
         // SAFETY: a block of a live heap chunk, held by the caller.
         return ptr::eq(unsafe { heap::chunk_heap(p) }, cur.heap_addr());
     }

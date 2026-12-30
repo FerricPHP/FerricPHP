@@ -980,7 +980,8 @@ fn owner_small_blocks_come_from_the_heap() {
     let c = alloc(&a, 20);
     assert_eq!(c.p.addr(), addr, "same bin, reused LIFO like zend_mm");
     let large = alloc(&a, MAX_SMALL_SIZE + 1);
-    assert!(!is_heap_block(large.p), "large blocks: the inner allocator");
+    assert!(is_heap_block(large.p), "large blocks: whole pages");
+    assert_eq!(large.p.addr() % PAGE_SIZE, 0);
     // SAFETY: non-zero size.
     let wide = unsafe { a.alloc(Layout::from_size_align(64, 64).expect("layout")) };
     assert!(!is_heap_block(wide), "over-aligned: the inner allocator");
@@ -1054,13 +1055,19 @@ fn realloc_keeps_contents_across_bins_and_allocators() {
     assert!(is_heap_block(b.p));
     check(&b);
     grow(&mut b, 5000);
-    assert!(!is_heap_block(b.p), "large: moved to the inner allocator");
+    let large = b.p;
+    assert_eq!(large.addr() % PAGE_SIZE, 0, "large: whole pages");
+    check(&b);
+    grow(&mut b, 30_000);
+    assert_eq!(b.p, large, "the pages after it were free");
+    grow(&mut b, 5000);
+    assert_eq!(b.p, large);
     check(&b);
     grow(&mut b, 30);
-    assert!(!is_heap_block(b.p), "an inner block stays there");
+    assert_ne!(b.p, large, "moved to a bin");
     check(&b);
     assert_eq!(a.stats().current, 32, "the 32-byte bin");
-    assert_eq!(a.stats().reallocs, 4);
+    assert_eq!(a.stats().reallocs, 6);
     // The block left in the 16-byte bin is handed out again.
     let again = alloc(&a, 12);
     assert_eq!(again.p, first);
@@ -1401,10 +1408,9 @@ fn owner_fast_path_accounts_like_the_general_one() {
     assert_eq!(again.p.addr(), mid_addr, "the freed block is reused");
     assert_eq!(counter.stats().current, 24 + 512 + 1024);
     assert_eq!(counter.stats().peak, 1560, "a new high-water mark");
-    // A large block (the inner allocator, through the general path) joins
-    // the same counters.
+    // A large block (through the general path) joins the same counters.
     let big = alloc(&counter, MAX_SMALL_SIZE + 1);
-    assert!(!is_heap_block(big.p));
+    assert!(is_heap_block(big.p));
     assert_eq!(counter.stats().current, 1560 + PAGE_SIZE);
     assert_eq!(counter.stats().peak, 1560 + PAGE_SIZE);
     drop(big);
@@ -1494,7 +1500,7 @@ fn a_request_far_above_the_usual_is_collected() {
         a.request_start(None).unwrap();
         drop((mb != 0).then(|| alloc(&a, mb * M)));
         a.request_end();
-        a.collect_at_request_end()
+        a.collect_at_request_end(false)
     };
     assert!(!request(1));
     assert!(!request(40), "20 more than usual");
@@ -1511,10 +1517,10 @@ fn a_request_far_above_the_usual_is_collected() {
     drop(alloc(&a, 300 * M));
     a.reset_peak();
     a.request_end();
-    assert!(a.collect_at_request_end());
+    assert!(a.collect_at_request_end(false));
     a.unbind_current_thread();
     assert!(
-        !a.collect_at_request_end(),
+        !a.collect_at_request_end(false),
         "only the heap's owner collects"
     );
 }
@@ -1650,14 +1656,16 @@ fn sixteen_aligned_requests_of_odd_sizes_are_served_aligned() {
         unsafe { ptr::write_bytes(p, 0xee, size) };
         live.push((p, layout));
     }
-    // 3073 bytes at 16 is past the last bin; 8 bytes at 32 is over-aligned.
-    for layout in [
-        Layout::from_size_align(3073, 16).expect("layout"),
-        Layout::from_size_align(8, 32).expect("layout"),
+    // 3073 bytes at 16 is past the last bin: whole pages; 8 bytes at 32 is
+    // over-aligned.
+    for (layout, heap) in [
+        (Layout::from_size_align(3073, 16).expect("layout"), true),
+        (Layout::from_size_align(8, 32).expect("layout"), false),
+        (Layout::from_size_align(8192, 8192).expect("layout"), false),
     ] {
         // SAFETY: non-zero size.
         let p = unsafe { a.alloc(layout) };
-        assert!(!p.is_null() && !is_heap_block(p), "{layout:?}");
+        assert!(!p.is_null() && is_heap_block(p) == heap, "{layout:?}");
         assert_eq!(p.addr() % layout.align(), 0);
         // SAFETY: allocated just above with `layout`.
         unsafe { a.dealloc(p, layout) };
