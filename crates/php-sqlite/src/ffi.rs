@@ -4283,55 +4283,6 @@ impl Connection {
             != 0
     }
 
-    /// Drops Turso's MVCC-only `__turso_internal_seq___turso_internal_autoincrement_*`
-    /// backing table right after `CREATE TABLE ... AUTOINCREMENT` so on-disk files
-    /// never retain `__turso_internal_*` tables (WAL mode uses `sqlite_sequence`).
-    fn cleanup_autoincrement_backing(&self, sql: &[u8]) {
-        if !starts_with_keyword(sql, b"create") {
-            return;
-        }
-        let lower = String::from_utf8_lossy(sql).to_ascii_lowercase();
-        if !lower.contains("autoincrement") {
-            return;
-        }
-        let Some(conn) = self.engine() else {
-            return;
-        };
-        let saved_changes = conn.changes();
-        let mut names = Vec::new();
-        if let Ok(mut stmt) = conn.prepare_internal(
-            "SELECT name FROM sqlite_schema \
-             WHERE type = 'table' AND name LIKE '__turso_internal_seq___turso_internal_autoincrement_%'",
-        ) {
-            while matches!(step_blocking(&mut stmt), Ok(true)) {
-                if let Some(row) = stmt.row() {
-                    if let tc::Value::Text(t) = row.get_value(0) {
-                        names.push(t.to_string());
-                    }
-                }
-            }
-        }
-        if names.is_empty() {
-            return;
-        }
-        let alone = conn.get_auto_commit();
-        if alone && self.transaction("BEGIN IMMEDIATE").is_err() {
-            return;
-        }
-        conn.start_nested();
-        for name in names {
-            let drop_sql = format!("DROP TABLE IF EXISTS {}", compat::quoted(&name));
-            if let Ok(mut stmt) = conn.prepare_internal(&drop_sql) {
-                while matches!(step_blocking(&mut stmt), Ok(true)) {}
-            }
-        }
-        conn.end_nested();
-        if alone {
-            let _ = self.transaction("COMMIT");
-        }
-        conn.set_changes(saved_changes);
-    }
-
     /// Creates or drops backing shadow tables for `fts3`, `fts4` and `fts5`
     /// virtual tables right after `CREATE VIRTUAL TABLE` or `DROP TABLE`
     /// succeeds.
@@ -5993,7 +5944,6 @@ impl Connection {
                 done = Err((SQLITE_SCHEMA, None));
             }
             if done.is_ok() && makes && !nothing {
-                self.cleanup_autoincrement_backing(text);
                 self.sync_vtab_shadow(text);
             }
             if done.is_ok() && !nothing {
@@ -8959,7 +8909,6 @@ impl RawStatement {
                 return self.failed(SQLITE_SCHEMA, None);
             }
             if self.makes && !nothing {
-                self.conn.cleanup_autoincrement_backing(self.text());
                 self.conn.sync_vtab_shadow(self.text());
             }
             if !self.is_query && !nothing {
