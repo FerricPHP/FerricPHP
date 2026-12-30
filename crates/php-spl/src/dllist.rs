@@ -262,20 +262,22 @@ pub struct LinkedList {
     storage: Storage,
 }
 
-impl Default for LinkedList {
-    fn default() -> Self {
-        LinkedList {
-            storage: Storage::Flat(VecDeque::new()),
+impl Drop for LinkedList {
+    /// `spl_dllist_object_free_storage`: from the last element on (the
+    /// linked nodes see to it themselves).
+    fn drop(&mut self) {
+        if let Storage::Flat(dq) = &mut self.storage {
+            while let Some(v) = dq.pop_back() {
+                drop(v);
+            }
         }
     }
 }
 
-impl Drop for LinkedList {
-    fn drop(&mut self) {
-        // From its end on, as `spl_dllist_object_free_storage` does
-        // ([`LinkedNodes`] does so by itself).
-        if let Storage::Flat(dq) = &mut self.storage {
-            while dq.pop_back().is_some() {}
+impl Default for LinkedList {
+    fn default() -> Self {
+        LinkedList {
+            storage: Storage::Flat(VecDeque::new()),
         }
     }
 }
