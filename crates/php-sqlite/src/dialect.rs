@@ -443,44 +443,6 @@ impl Rules {
         Some((object.database, columns))
     }
 
-    /// The tables of all databases, and the number of the database of each.
-    pub fn tables(&self) -> Vec<(usize, Arc<BTreeTable>)> {
-        let Some(conn) = self.conn.upgrade() else {
-            return Vec::new();
-        };
-        let databases = conn.list_all_databases().into_iter();
-        let tables = databases.map(|(id, _, _)| {
-            conn.with_schema(id, |schema| {
-                let tables = schema.tables(NamespaceId::ROOT);
-                let tables = tables.filter_map(|t| Some((id, t.btree()?)));
-                tables.collect::<Vec<_>>()
-            })
-        });
-        tables.flatten().collect()
-    }
-
-    /// Whether `VACUUM` can write the database with that number anew. The
-    /// engine can't make a trigger with `INSTEAD OF`.
-    pub fn can_vacuum(&self, database: usize) -> bool {
-        let Some(conn) = self.conn.upgrade() else {
-            return false;
-        };
-        let instead = conn.with_schema(database, |schema| {
-            let mut triggers = schema.triggers(NamespaceId::ROOT);
-            triggers.any(|t| t.time == tc::ast::TriggerTime::InsteadOf)
-        });
-        !instead && !conn.is_readonly(database) && !conn.get_query_only()
-    }
-
-    /// `sql`, prepared beside the statement that runs.
-    pub fn prepared(&self, sql: &str) -> Option<tc::Statement> {
-        let conn = self.conn.upgrade()?;
-        let running = self.running.replace(false);
-        let prepared = conn.prepare(sql);
-        self.running.set(running);
-        prepared.ok()
-    }
-
     /// A name of the rowid that is no column of the table; `None` without
     /// one. The engine reports a table that isn't there.
     pub fn rowid_name(&self, database: Option<&str>, table: &str) -> Option<&'static str> {

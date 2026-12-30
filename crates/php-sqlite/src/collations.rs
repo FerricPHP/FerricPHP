@@ -27,8 +27,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use turso_core as tc;
 use turso_core::ast::{
-    Cmd, ColumnConstraint, ColumnDefinition, CreateTableBody, Expr, Indexed, Name,
-    NamedColumnConstraint, QualifiedName, SelectTable, SortedColumn, Stmt, TableConstraint, Update,
+    Cmd, ColumnConstraint, ColumnDefinition, CreateTableBody, Expr, Indexed, Name, QualifiedName,
+    SelectTable, SortedColumn, Stmt, TableConstraint, Update,
 };
 use turso_core::function::ExternalCollation;
 use turso_core::schema::{ident::IdentRules, BTreeTable};
