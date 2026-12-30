@@ -21,7 +21,7 @@
 mod direct;
 mod places;
 
-use super::util::{arr, s, sv};
+use super::util::{arr, s};
 use crate::class::{cflags, Class, PropInfo};
 use crate::func::{flags, Args};
 use crate::object;
@@ -29,10 +29,11 @@ use crate::typecheck::{given_type, TypeCtx};
 use crate::vm::{Throw, Vm, VmResult};
 use direct::{Answer, Answers, Direct, Scalars};
 use php_runtime::dump::{broken_property_name, unmangle_property_name};
-use php_runtime::float::zend_gcvt;
+use php_runtime::float::{format_double_buf, precision_digits, zend_gcvt, DoubleBuf};
 use php_runtime::numeric::{handle_numeric_str, strtod};
 use php_runtime::serialize::{AllowedClasses, UnserializeOptions};
-use php_runtime::{ArrayKey, HashTable, Lent, Obj, PropertyPurpose, Value, ZArray, ZStr};
+use php_runtime::string::ZStrBuilder;
+use php_runtime::{ArrayKey, HashTable, Lent, Obj, PhpRef, PropertyPurpose, Value, ZArray, ZStr};
 use php_runtime::{KeyOwned, KeyRef, Kind, Owned};
 use places::{Holder, Spot};
 use std::cell::{Cell, RefCell};
@@ -285,46 +286,108 @@ fn ser_destroy() {
     });
 }
 
+/// Whether a `serialize()` call now joins an active outer `serialize()`'s
+/// `var_hash` (`BG(serialize).level > 0` without `BG(serialize_lock)`), e.g.
+/// a nested `serialize()` inside `Serializable::serialize()` (bug #79031).
+#[inline]
+pub(crate) fn is_active() -> bool {
+    SER.with(|s| {
+        let s = s.borrow();
+        s.0 > 0 && s.1.is_some()
+    }) && !is_locked()
+}
+
 // ---------------------------------------------------------------------------
 // serialize
 // ---------------------------------------------------------------------------
 
-/// `php_add_var_hash()`: 0 for a first occurrence, else the earlier number.
-fn add_var_hash(d: &SerRc, var: &Value) -> i64 {
+/// `php_add_var_hash()` for a plain object: 0 for a first occurrence, else the
+/// earlier number (or -1 for a failed `Serializable`).
+fn add_var_hash_obj(d: &SerRc, o: &Obj) -> i64 {
     let mut d = d.borrow_mut();
     d.n += 1;
-    let key = match var.kind() {
-        Kind::Reference(r) => match r.borrow().kind() {
-            Kind::Object(o) => o.addr(),
-            _ => r.addr(),
-        },
+    let key = o.addr();
+    if let Some(&id) = d.seen.get(&key) {
+        return id;
+    }
+    let n = d.n;
+    d.seen.insert(key, n);
+    d.keep.push(Value::Object(o.clone()));
+    0
+}
+
+/// `php_add_var_hash()` for a reference (`IS_REFERENCE`): 0 for a first
+/// occurrence, else the earlier number (undoing the `n` increment unless -1).
+fn add_var_hash_ref(d: &SerRc, r: &PhpRef) -> i64 {
+    let mut d = d.borrow_mut();
+    d.n += 1;
+    let key = match r.borrow().kind() {
         Kind::Object(o) => o.addr(),
-        _ => return 0,
+        _ => r.addr(),
     };
     if let Some(&id) = d.seen.get(&key) {
-        if var.ty_in(php_runtime::tymask::REFERENCE) && id != -1 {
+        if id != -1 {
             d.n -= 1;
         }
         return id;
     }
     let n = d.n;
     d.seen.insert(key, n);
-    d.keep.push(var.clone());
+    d.keep.push(Value::Reference(r.clone()));
     0
+}
+
+/// Appends `prefix`, the unsigned decimal digits of `u`, and `suffix` directly
+/// into `buf` without allocating a `String`.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn put_unum(buf: &mut ZStrBuilder, prefix: &[u8], mut u: u64, suffix: &[u8]) {
+    let mut tmp = [0u8; 32];
+    let mut at = 0;
+    for &b in prefix {
+        tmp[at] = b;
+        at += 1;
+    }
+    if u < 10 {
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            tmp[at] = b'0' + u as u8;
+        }
+        at += 1;
+    } else if u < 100 {
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            tmp[at] = b'0' + (u / 10) as u8;
+            tmp[at + 1] = b'0' + (u % 10) as u8;
+        }
+        at += 2;
+    } else {
+        let end = at + u.checked_ilog10().map_or(1, |l| l as usize + 1);
+        let mut i = end;
+        loop {
+            i -= 1;
+            #[allow(clippy::cast_possible_truncation)]
+            let digit = (u % 10) as u8;
+            tmp[i] = b'0' + digit;
+            u /= 10;
+            if u == 0 {
+                break;
+            }
+        }
+        at = end;
+    }
+    for &b in suffix {
+        tmp[at] = b;
+        at += 1;
+    }
+    buf.push_bytes(&tmp[..at]);
 }
 
 /// Appends `prefix`, the decimal digits of `n` and `suffix`, without the
 /// `String` a `format!` makes.
-///
-/// The pieces (at most 2 + 20 + 2 bytes) are written into a fixed stack
-/// buffer that is appended whole and cut back to its length: a copy of a
-/// known size, made inline, where appending each piece called `memcpy`
-/// (a third of `serialize()` of a list of integers).
-// Inlined into each caller for its constant prefix and suffix lengths
-// (`serialize()` of a list of integers: 472k -> 439k instructions).
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn put_num(buf: &mut Vec<u8>, prefix: &[u8], n: i64, suffix: &[u8]) {
+fn put_num(buf: &mut ZStrBuilder, prefix: &[u8], n: i64, suffix: &[u8]) {
     let mut tmp = [0u8; 32];
     let mut at = 0;
     for &b in prefix {
@@ -336,56 +399,115 @@ fn put_num(buf: &mut Vec<u8>, prefix: &[u8], n: i64, suffix: &[u8]) {
         at += 1;
     }
     let mut u = n.unsigned_abs();
-    let end = at + u.checked_ilog10().map_or(1, |l| l as usize + 1);
-    let mut i = end;
-    loop {
-        i -= 1;
+    if u < 10 {
         #[allow(clippy::cast_possible_truncation)]
-        let digit = (u % 10) as u8;
-        tmp[i] = b'0' + digit;
-        u /= 10;
-        if u == 0 {
-            break;
+        {
+            tmp[at] = b'0' + u as u8;
         }
+        at += 1;
+    } else if u < 100 {
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            tmp[at] = b'0' + (u / 10) as u8;
+            tmp[at + 1] = b'0' + (u % 10) as u8;
+        }
+        at += 2;
+    } else {
+        let end = at + u.checked_ilog10().map_or(1, |l| l as usize + 1);
+        let mut i = end;
+        loop {
+            i -= 1;
+            #[allow(clippy::cast_possible_truncation)]
+            let digit = (u % 10) as u8;
+            tmp[i] = b'0' + digit;
+            u /= 10;
+            if u == 0 {
+                break;
+            }
+        }
+        at = end;
     }
-    at = end;
     for &b in suffix {
         tmp[at] = b;
         at += 1;
     }
-    let start = buf.len();
-    buf.extend_from_slice(&tmp);
-    buf.truncate(start + at);
+    buf.push_bytes(&tmp[..at]);
 }
 
-/// [`put_num`] of a length.
+/// [`put_unum`] of a length.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn put_len(buf: &mut Vec<u8>, prefix: &[u8], n: usize, suffix: &[u8]) {
-    put_num(buf, prefix, i64::try_from(n).unwrap_or(i64::MAX), suffix);
+fn put_len(buf: &mut ZStrBuilder, prefix: &[u8], n: usize, suffix: &[u8]) {
+    put_unum(buf, prefix, u64::try_from(n).unwrap_or(u64::MAX), suffix);
 }
 
-fn put_long(buf: &mut Vec<u8>, n: i64) {
+#[inline]
+fn put_long(buf: &mut ZStrBuilder, n: i64) {
     put_num(buf, b"i:", n, b";");
 }
 
-fn put_string(buf: &mut Vec<u8>, s: &[u8]) {
-    put_len(buf, b"s:", s.len(), b":\"");
-    buf.extend_from_slice(s);
-    buf.extend_from_slice(b"\";");
+#[inline]
+fn put_float(buf: &mut ZStrBuilder, f: f64, p: i32) {
+    // `php_gcvt(d, (int) PG(serialize_precision), '.', 'E')`.
+    buf.push_bytes(b"d:");
+    if p != 0 && p <= 17 {
+        let mut dbuf = DoubleBuf::new();
+        if let Some(bytes) = format_double_buf(f, i64::from(p), false, &mut dbuf) {
+            buf.push_bytes(bytes);
+            buf.push(b';');
+            return;
+        }
+    }
+    buf.push_bytes(zend_gcvt(f, p, b'.', b'E').as_bytes());
+    buf.push(b';');
 }
 
-fn put_key(buf: &mut Vec<u8>, k: &ArrayKey) {
+#[inline]
+fn put_string(buf: &mut ZStrBuilder, s: &[u8]) {
+    put_len(buf, b"s:", s.len(), b":\"");
+    buf.push_bytes(s);
+    buf.push_bytes(b"\";");
+}
+
+#[inline]
+fn put_key(buf: &mut ZStrBuilder, k: &ArrayKey) {
     match k.kind() {
         KeyRef::Int(i) => put_long(buf, *i),
         KeyRef::Str(s) => put_string(buf, s.as_bytes()),
     }
 }
 
-fn put_class_header(buf: &mut Vec<u8>, name: &[u8]) {
+#[inline]
+fn put_class_header(buf: &mut ZStrBuilder, name: &[u8]) {
     put_len(buf, b"O:", name.len(), b":\"");
-    buf.extend_from_slice(name);
-    buf.extend_from_slice(b"\":");
+    buf.push_bytes(name);
+    buf.push_bytes(b"\":");
+}
+
+/// Writes a declared property's mangled key (`\0Class\0prop`, `\0*\0prop`, or
+/// `prop`) directly into `buf` without allocating an intermediate `ZStr`.
+#[inline]
+fn put_prop_key(buf: &mut ZStrBuilder, pi: &PropInfo) {
+    match pi.visibility() {
+        flags::PRIVATE => {
+            let cls = pi.class.as_bytes();
+            let name = pi.name.as_bytes();
+            put_len(buf, b"s:", 2 + cls.len() + name.len(), b":\"");
+            buf.push(0);
+            buf.push_bytes(cls);
+            buf.push(0);
+            buf.push_bytes(name);
+            buf.push_bytes(b"\";");
+        }
+        flags::PROTECTED => {
+            let name = pi.name.as_bytes();
+            put_len(buf, b"s:", 3 + name.len(), b":\"");
+            buf.push_bytes(b"\0*\0");
+            buf.push_bytes(name);
+            buf.push_bytes(b"\";");
+        }
+        _ => put_string(buf, pi.name.as_bytes()),
+    }
 }
 
 /// The class name an incomplete object stands for (`php_lookup_class_name`):
@@ -407,21 +529,106 @@ pub(crate) fn is_incomplete(cls: &Class) -> bool {
     cls.lc_name.as_bytes() == b"__php_incomplete_class"
 }
 
-/// The value written for an element: references nobody else holds are
-/// serialized as plain values.
-fn element(v: &Value) -> Value {
-    match v.kind() {
-        Kind::Reference(r) if r.refcount() == 1 => r.get(),
-        _ => v.clone(),
-    }
-}
-
+/// General framed `serialize()` writer directly into [`ZStrBuilder`].
+///
+/// # Observability invariants
+/// - **`serialize_precision`:** hoisted once in [`Serializer::new`] from
+///   `vm.serialize_precision` and refreshed after every user callback
+///   (`__serialize`, `Serializable::serialize`, `__sleep`, error handlers,
+///   `serialize_table` lazy initializers) so mid-call `ini_set()` changes take
+///   effect immediately without per-float INI hash lookups.
+/// - **Stack depth (`Depth::enter`):** skipped on non-recursive leaf scalars
+///   (`Null`, `Bool`, `Int`, `Float`, `Str`, `Resource`) and entered on every
+///   recursive `Array`, `Object`, and `rc >= 2` `Reference`.
+/// - **COW & GC roots (`Lent<ZArray>`):** active arrays are pinned with a
+///   single `Lent::new(a.clone())` handle (matching C's `GC_TRY_ADDREF` /
+///   `GC_TRY_DTOR_NO_REF`), preventing in-place mutation during callbacks
+///   without buffering spurious GC roots in `gc_status()['roots']`.
 struct Serializer<'a> {
-    buf: Vec<u8>,
+    buf: ZStrBuilder,
     d: &'a SerRc,
+    precision: i32,
 }
 
-impl Serializer<'_> {
+impl<'a> Serializer<'a> {
+    #[inline]
+    fn new(vm: &Vm, d: &'a SerRc) -> Self {
+        Self {
+            buf: ZStrBuilder::with_capacity(64),
+            d,
+            precision: precision_digits(vm.serialize_precision),
+        }
+    }
+
+    #[inline]
+    fn refresh_precision(&mut self, vm: &Vm) {
+        self.precision = precision_digits(vm.serialize_precision);
+    }
+
+    /// Writes a leaf scalar (`Null`, `Undef`, `Bool`, `Int`, `Float`, `Str`,
+    /// `Resource`) directly from `&Value`: zero `Value::clone()`, zero
+    /// `Depth::enter()`, and only increments `var_hash->n`.
+    #[inline]
+    fn scalar_val(&mut self, v: &Value) {
+        self.d.borrow_mut().n += 1;
+        match v.kind() {
+            Kind::Bool(false) => self.buf.push_bytes(b"b:0;"),
+            Kind::Bool(true) => self.buf.push_bytes(b"b:1;"),
+            Kind::Undef | Kind::Null => self.buf.push_bytes(b"N;"),
+            Kind::Int(i) => put_long(&mut self.buf, *i),
+            Kind::Float(f) => put_float(&mut self.buf, *f, self.precision),
+            Kind::Str(s) => put_string(&mut self.buf, s.as_bytes()),
+            Kind::Resource(_) | Kind::Reference(_) => self.buf.push_bytes(b"i:0;"),
+            Kind::Array(_) | Kind::Object(_) => unreachable!(),
+        }
+    }
+
+    /// Serializes an array/property element `v`, unwrapping a unique (`rc == 1`)
+    /// reference without cloning leaf scalars.
+    #[inline]
+    fn elem(&mut self, vm: &mut Vm, parent: Option<&ZArray>, v: &Value) -> VmResult<()> {
+        match v.kind() {
+            Kind::Reference(r) if r.refcount() == 1 => {
+                let inner = r.borrow();
+                match inner.kind() {
+                    Kind::Array(a) => {
+                        if parent.is_some_and(|p| ZArray::ptr_eq(p, a)) {
+                            self.d.borrow_mut().n += 1;
+                            self.buf.push_bytes(b"N;");
+                            return Ok(());
+                        }
+                        let held = Lent::new(a.clone());
+                        drop(inner);
+                        self.array_val(vm, &held)
+                    }
+                    Kind::Object(o) => {
+                        let held = o.clone();
+                        drop(inner);
+                        self.object_val(vm, &held)
+                    }
+                    _ => {
+                        self.scalar_val(&inner);
+                        Ok(())
+                    }
+                }
+            }
+            Kind::Array(a) => {
+                if parent.is_some_and(|p| ZArray::ptr_eq(p, a)) {
+                    self.d.borrow_mut().n += 1;
+                    self.buf.push_bytes(b"N;");
+                    return Ok(());
+                }
+                self.array_val(vm, a)
+            }
+            Kind::Object(o) => self.object_val(vm, o),
+            Kind::Reference(r) => self.ref_val(vm, r),
+            _ => {
+                self.scalar_val(v);
+                Ok(())
+            }
+        }
+    }
+
     /// `php_var_serialize_nested_data()`.
     fn nested(
         &mut self,
@@ -433,72 +640,163 @@ impl Serializer<'_> {
     ) -> VmResult<()> {
         put_len(&mut self.buf, b"", count, b":{");
         if count > 0 {
-            for (k, v) in t {
-                if skip_magic
-                    && matches!(k.kind(), KeyRef::Str(s) if s.as_bytes() == MAGIC_MEMBER.as_bytes())
-                {
-                    skip_magic = false;
-                    continue;
-                }
-                put_key(&mut self.buf, k);
-                let data = element(v);
-                if let (Some(p), Kind::Array(a)) = (parent, &data.kind()) {
-                    if ZArray::ptr_eq(p, a) {
-                        add_var_hash(self.d, &Value::Array(p.clone()));
-                        self.buf.extend_from_slice(b"N;");
-                        continue;
+            if !skip_magic && t.is_packed() {
+                let used = t.used() as usize;
+                if used > 0 {
+                    // SAFETY: callers pin `t` with an owned/lent `ZArray`
+                    // handle so COW prevents in-place mutation during any user
+                    // callbacks; `t.is_packed()` and `used > 0` guarantee
+                    // `packed_slots()` holds `used` initialised `Value` slots.
+                    let slice = unsafe { std::slice::from_raw_parts(t.packed_slots(), used) };
+                    if t.is_without_holes() {
+                        for (idx, v) in slice.iter().enumerate() {
+                            put_unum(
+                                &mut self.buf,
+                                b"i:",
+                                u64::try_from(idx).unwrap_or(u64::MAX),
+                                b";",
+                            );
+                            self.elem(vm, parent, v)?;
+                        }
+                    } else {
+                        for (idx, v) in slice.iter().enumerate() {
+                            if v.is_undef() {
+                                continue;
+                            }
+                            put_unum(
+                                &mut self.buf,
+                                b"i:",
+                                u64::try_from(idx).unwrap_or(u64::MAX),
+                                b";",
+                            );
+                            self.elem(vm, parent, v)?;
+                        }
                     }
                 }
-                self.value(vm, &data)?;
+            } else {
+                for (k, v) in t {
+                    if skip_magic
+                        && matches!(k.kind(), KeyRef::Str(s) if s.as_bytes() == MAGIC_MEMBER.as_bytes())
+                    {
+                        skip_magic = false;
+                        continue;
+                    }
+                    put_key(&mut self.buf, k);
+                    self.elem(vm, parent, v)?;
+                }
             }
         }
         self.buf.push(b'}');
         Ok(())
     }
 
-    /// `php_var_serialize_intern()`.
-    fn value(&mut self, vm: &mut Vm, v: &Value) -> VmResult<()> {
+    fn array_val(&mut self, vm: &mut Vm, a: &ZArray) -> VmResult<()> {
         let Some(_depth) = super::dump::Depth::enter(vm) else {
             return Err(super::dump::stack_size_error(vm));
         };
-        let already = add_var_hash(self.d, v);
+        self.d.borrow_mut().n += 1;
+        if a.is_empty() {
+            self.buf.push_bytes(b"a:0:{}");
+            return Ok(());
+        }
+        self.buf.push_bytes(b"a:");
+        // Pin one handle without buffering a GC root (`GC_TRY_ADDREF` /
+        // `GC_TRY_DTOR_NO_REF` in `ext/standard/var.c`).
+        let held = Lent::new(a.clone());
+        self.nested(vm, Some(&held), &held, held.len(), false)
+    }
+
+    fn object_val(&mut self, vm: &mut Vm, o: &Obj) -> VmResult<()> {
+        let Some(_depth) = super::dump::Depth::enter(vm) else {
+            return Err(super::dump::stack_size_error(vm));
+        };
+        let already = add_var_hash_obj(self.d, o);
         if already != 0 {
             if already == -1 {
-                self.buf.extend_from_slice(b"N;");
-                return Ok(());
-            }
-            if v.ty_in(php_runtime::tymask::REFERENCE) {
-                put_num(&mut self.buf, b"R:", already, b";");
-                return Ok(());
-            }
-            if v.ty_in(php_runtime::tymask::OBJECT) {
+                self.buf.push_bytes(b"N;");
+            } else {
                 put_num(&mut self.buf, b"r:", already, b";");
-                return Ok(());
+            }
+            return Ok(());
+        }
+        let held = o.clone();
+        self.object(vm, &held)
+    }
+
+    fn ref_val(&mut self, vm: &mut Vm, r: &PhpRef) -> VmResult<()> {
+        let Some(_depth) = super::dump::Depth::enter(vm) else {
+            return Err(super::dump::stack_size_error(vm));
+        };
+        let already = add_var_hash_ref(self.d, r);
+        if already != 0 {
+            if already == -1 {
+                self.buf.push_bytes(b"N;");
+            } else {
+                put_num(&mut self.buf, b"R:", already, b";");
+            }
+            return Ok(());
+        }
+        // Dereference: drop `PhpRef` borrow before recursing into containers so
+        // user callbacks can safely read/write `r`; scalars write inline.
+        let inner = r.borrow();
+        match inner.kind() {
+            Kind::Array(a) => {
+                if a.is_empty() {
+                    self.buf.push_bytes(b"a:0:{}");
+                    return Ok(());
+                }
+                let held = Lent::new(a.clone());
+                drop(inner);
+                self.buf.push_bytes(b"a:");
+                self.nested(vm, Some(&held), &held, held.len(), false)
+            }
+            Kind::Object(o) => {
+                let held = o.clone();
+                drop(inner);
+                self.object(vm, &held)
+            }
+            Kind::Bool(false) => {
+                self.buf.push_bytes(b"b:0;");
+                Ok(())
+            }
+            Kind::Bool(true) => {
+                self.buf.push_bytes(b"b:1;");
+                Ok(())
+            }
+            Kind::Undef | Kind::Null => {
+                self.buf.push_bytes(b"N;");
+                Ok(())
+            }
+            Kind::Int(i) => {
+                put_long(&mut self.buf, *i);
+                Ok(())
+            }
+            Kind::Float(f) => {
+                put_float(&mut self.buf, *f, self.precision);
+                Ok(())
+            }
+            Kind::Str(s) => {
+                put_string(&mut self.buf, s.as_bytes());
+                Ok(())
+            }
+            Kind::Resource(_) | Kind::Reference(_) => {
+                self.buf.push_bytes(b"i:0;");
+                Ok(())
             }
         }
-        match v.deref().into_owned() {
-            Owned::Bool(false) => self.buf.extend_from_slice(b"b:0;"),
-            Owned::Bool(true) => self.buf.extend_from_slice(b"b:1;"),
-            Owned::Undef | Owned::Null => self.buf.extend_from_slice(b"N;"),
-            Owned::Int(i) => put_long(&mut self.buf, i),
-            Owned::Float(f) => {
-                // `php_gcvt(d, (int) PG(serialize_precision), ...)`.
-                let p = php_runtime::float::precision_digits(vm.ini_long("serialize_precision"));
-                self.buf.extend_from_slice(b"d:");
-                self.buf
-                    .extend_from_slice(zend_gcvt(f, p, b'.', b'E').as_bytes());
-                self.buf.push(b';');
+    }
+
+    /// `php_var_serialize_intern()`.
+    fn value(&mut self, vm: &mut Vm, v: &Value) -> VmResult<()> {
+        match v.kind() {
+            Kind::Array(a) => self.array_val(vm, a),
+            Kind::Object(o) => self.object_val(vm, o),
+            Kind::Reference(r) => self.ref_val(vm, r),
+            _ => {
+                self.scalar_val(v);
+                Ok(())
             }
-            Owned::Str(s) => put_string(&mut self.buf, s.as_bytes()),
-            Owned::Array(a) => {
-                self.buf.extend_from_slice(b"a:");
-                let a2 = a.clone();
-                self.nested(vm, Some(&a2), &a, a.len(), false)?;
-            }
-            Owned::Object(o) => self.object(vm, &o)?,
-            Owned::Resource(_) | Owned::Reference(_) => self.buf.extend_from_slice(b"i:0;"),
         }
-        Ok(())
     }
 
     #[allow(clippy::too_many_lines)]
@@ -515,12 +813,16 @@ impl Serializer<'_> {
         }
         if cls.is_enum() {
             let case = vm.enum_case_name(o).unwrap_or_default();
-            self.buf
-                .extend_from_slice(format!("E:{}:\"", cls.name.len() + 1 + case.len()).as_bytes());
-            self.buf.extend_from_slice(cls.name.as_bytes());
+            put_len(
+                &mut self.buf,
+                b"E:",
+                cls.name.len() + 1 + case.len(),
+                b":\"",
+            );
+            self.buf.push_bytes(cls.name.as_bytes());
             self.buf.push(b':');
-            self.buf.extend_from_slice(case.as_bytes());
-            self.buf.extend_from_slice(b"\";");
+            self.buf.push_bytes(case.as_bytes());
+            self.buf.push_bytes(b"\";");
             return Ok(());
         }
         // `__serialize()` (or a native equivalent).
@@ -528,6 +830,7 @@ impl Serializer<'_> {
         if native.is_some() || cls.magic.serialize.is_some() {
             let data = if let Some(m) = cls.magic.serialize.clone() {
                 let r = locked(|| vm.call_method(o, &m, Vec::new()))?;
+                self.refresh_precision(vm);
                 match r.deref().into_owned() {
                     Owned::Array(a) => Some(a),
                     _ => {
@@ -541,19 +844,15 @@ impl Serializer<'_> {
                     }
                 }
             } else if let Some(f) = native {
-                locked(|| f(vm, o))?
+                let r = locked(|| f(vm, o))?;
+                self.refresh_precision(vm);
+                r
             } else {
                 None
             };
             if let Some(data) = data {
                 put_class_header(&mut self.buf, cls.name.as_bytes());
-                self.buf
-                    .extend_from_slice(format!("{}:{{", data.len()).as_bytes());
-                for (k, v) in &data {
-                    put_key(&mut self.buf, k);
-                    self.value(vm, &element(v))?;
-                }
-                self.buf.push(b'}');
+                self.nested(vm, None, &data, data.len(), false)?;
                 return Ok(());
             }
         }
@@ -561,14 +860,13 @@ impl Serializer<'_> {
         // `serialize()` calls share this context.
         if cls.instance_of_name(b"serializable") && !is_incomplete(&cls) {
             let r = vm.call_method_name(o, "serialize", Vec::new())?;
+            self.refresh_precision(vm);
             match r.into_owned() {
                 Owned::Str(data) => {
-                    self.buf
-                        .extend_from_slice(format!("C:{}:\"", cls.name.len()).as_bytes());
-                    self.buf.extend_from_slice(cls.name.as_bytes());
-                    self.buf
-                        .extend_from_slice(format!("\":{}:{{", data.len()).as_bytes());
-                    self.buf.extend_from_slice(data.as_bytes());
+                    put_len(&mut self.buf, b"C:", cls.name.len(), b":\"");
+                    self.buf.push_bytes(cls.name.as_bytes());
+                    put_len(&mut self.buf, b"\":", data.len(), b":{");
+                    self.buf.push_bytes(data.as_bytes());
                     self.buf.push(b'}');
                 }
                 Owned::Undef | Owned::Null => {
@@ -576,7 +874,7 @@ impl Serializer<'_> {
                     if let Some(id) = self.d.borrow_mut().seen.get_mut(&o.addr()) {
                         *id = -1;
                     }
-                    self.buf.extend_from_slice(b"N;");
+                    self.buf.push_bytes(b"N;");
                 }
                 _ => {
                     return Err(vm.make_throw(
@@ -590,6 +888,7 @@ impl Serializer<'_> {
         if !is_incomplete(&cls) {
             if let Some(m) = cls.magic.sleep.clone() {
                 let r = locked(|| vm.call_method(o, &m, Vec::new()))?;
+                self.refresh_precision(vm);
                 let Owned::Array(names) = r.deref().into_owned() else {
                     vm.docref(
                         E_WARNING,
@@ -598,10 +897,12 @@ impl Serializer<'_> {
                             cls.name
                         ),
                     )?;
-                    self.buf.extend_from_slice(b"N;");
+                    self.refresh_precision(vm);
+                    self.buf.push_bytes(b"N;");
                     return Ok(());
                 };
                 let props = Self::sleep_props(vm, o, &cls, &names)?;
+                self.refresh_precision(vm);
                 put_class_header(&mut self.buf, cls.name.as_bytes());
                 let t = ZArray::from_table(props);
                 self.nested(vm, None, &t, t.len(), false)?;
@@ -617,7 +918,72 @@ impl Serializer<'_> {
             (cls.name.clone(), false)
         };
         put_class_header(&mut self.buf, name.as_bytes());
+        let d = object::data(o);
+        let special = object::oflags::LAZY
+            | object::oflags::STALE_PROPS
+            | object::oflags::PROP_ORDER
+            | object::oflags::EXTRA
+            | object::oflags::TAIL_STATE
+            | object::oflags::INLINE_NATIVE;
+        if !incomplete && cls.hooks.is_none() && d.flags.get() & special == 0 {
+            if cls.props.is_empty() {
+                // `stdClass` / dynamic-only plain object: pin `dynamic` via
+                // `Lent<ZArray>` without rebuilding a property table.
+                let dyn_arr = d.dynamic.borrow().clone().map(Lent::new);
+                return match dyn_arr {
+                    Some(t) if !t.is_empty() => self.nested(vm, None, &t, t.len(), false),
+                    _ => {
+                        self.buf.push_bytes(b"0:{}");
+                        Ok(())
+                    }
+                };
+            }
+            if d.dynamic
+                .borrow()
+                .as_deref()
+                .is_none_or(HashTable::is_empty)
+            {
+                // Plain declared-property object with only leaf scalar values:
+                // no callback can run while `slots` is borrowed, avoiding
+                // `serialize_table()`'s `Vec` + `HashTable` + mangled-key copies.
+                let slots = d.slots.borrow();
+                let mut count = 0usize;
+                let mut all_plain_scalars = true;
+                for pi in &cls.props {
+                    if pi.hooks.is_some() || pi.is_virtual() || pi.flags & flags::STATIC != 0 {
+                        all_plain_scalars = false;
+                        break;
+                    }
+                    if let Some(val) = slots.get(pi.slot as usize).and_then(Value::as_opt) {
+                        if matches!(
+                            val.kind(),
+                            Kind::Array(_) | Kind::Object(_) | Kind::Reference(_)
+                        ) {
+                            all_plain_scalars = false;
+                            break;
+                        }
+                        count += 1;
+                    }
+                }
+                if all_plain_scalars {
+                    if count == 0 {
+                        self.buf.push_bytes(b"0:{}");
+                    } else {
+                        put_len(&mut self.buf, b"", count, b":{");
+                        for pi in &cls.props {
+                            if let Some(val) = slots.get(pi.slot as usize).and_then(Value::as_opt) {
+                                put_prop_key(&mut self.buf, pi);
+                                self.scalar_val(val);
+                            }
+                        }
+                        self.buf.push(b'}');
+                    }
+                    return Ok(());
+                }
+            }
+        }
         let t = Lent::new(serialize_table(vm, o)?);
+        self.refresh_precision(vm);
         let mut count = t.len();
         if count > 0 && incomplete {
             count -= 1;
@@ -768,12 +1134,9 @@ impl Vm {
             let d = ser_init();
             let mut out = Vec::with_capacity(values.len());
             for v in values {
-                let mut s = Serializer {
-                    buf: Vec::new(),
-                    d: &d,
-                };
-                match s.value(self, &element(v)) {
-                    Ok(()) => out.push(s.buf),
+                let mut s = Serializer::new(self, &d);
+                match s.elem(self, None, v) {
+                    Ok(()) => out.push(s.buf.as_bytes().to_vec()),
                     Err(Throw::Fatal) => {
                         ABANDONED_SER.with(|s| s.borrow_mut().push(d.clone()));
                         return Err(Throw::Fatal);
@@ -792,21 +1155,24 @@ impl Vm {
 
 #[allow(clippy::many_single_char_names)]
 fn serialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let v = a.values.first().cloned().unwrap_or_default();
     let d = ser_init();
-    let mut s = Serializer {
-        buf: Vec::new(),
-        d: &d,
-    };
+    let mut s = Serializer::new(vm, &d);
     // The root: a by-value argument is never a reference.
-    let r = s.value(vm, &v.deref());
+    let root = a.values.first().unwrap_or_else(Value::null_ref);
+    let r = match root.kind() {
+        Kind::Reference(rf) => {
+            let deref = rf.get();
+            s.value(vm, &deref)
+        }
+        _ => s.value(vm, root),
+    };
     if matches!(r, Err(Throw::Fatal)) {
         ABANDONED_SER.with(|s| s.borrow_mut().push(d.clone()));
         return Err(Throw::Fatal);
     }
     ser_destroy();
     r?;
-    Ok(sv(s.buf))
+    Ok(Value::Str(s.buf.finish()))
 }
 
 // ---------------------------------------------------------------------------
@@ -3173,5 +3539,319 @@ var_dump(unserialize('a:1:{i:0;a:1:{i:0;a:1:{i:0;a:1:{i:0;a:1:{i:0;i:1;}}}}}') !
              extra data: Foo\n\
              bool(true)\n"
         );
+    }
+
+    /// Scalar, int boundary, and large (>64 KiB) `ZStrBuilder` serialization
+    /// outputs match C PHP 8.5 byte-for-byte.
+    #[test]
+    fn serialize_scalars_and_large_zstrbuilder_output() {
+        let out = run(r#"<?php
+echo serialize(null), "\n";
+echo serialize(true), "\n";
+echo serialize(false), "\n";
+echo serialize([0, -1, 42, 99, 100, PHP_INT_MIN, PHP_INT_MAX]), "\n";
+echo serialize(""), "\n";
+echo serialize("hello"), "\n";
+$big = str_repeat("a", 70000);
+$ser = serialize($big);
+echo strlen($ser), ":", substr($ser, 0, 12), ":", substr($ser, -4), "\n";
+"#);
+        assert_eq!(
+            out,
+            "N;\n\
+             b:1;\n\
+             b:0;\n\
+             a:7:{i:0;i:0;i:1;i:-1;i:2;i:42;i:3;i:99;i:4;i:100;i:5;i:-9223372036854775808;i:6;i:9223372036854775807;}\n\
+             s:0:\"\";\n\
+             s:5:\"hello\";\n\
+             70011:s:70000:\"aaa:aa\";\n"
+        );
+    }
+
+    /// Float formatting (`-0.0`, `INF`, `-INF`, `NAN`, `serialize_precision`
+    /// including mid-call `ini_set` inside `__serialize()`).
+    #[test]
+    fn serialize_floats_and_precision() {
+        let out = run(r#"<?php
+foreach ([-1, 5, 17, 25] as $p) {
+    ini_set("serialize_precision", (string)$p);
+    echo "p=$p:", serialize([0.0, -0.0, 1.5, 1.0/3.0, INF, -INF, NAN]), "\n";
+}
+ini_set("serialize_precision", "-1");
+class Prec {
+    public function __serialize(): array {
+        ini_set("serialize_precision", "4");
+        return ["v" => 1.0/3.0];
+    }
+}
+echo "mid:", serialize([1.0/3.0, new Prec(), 1.0/3.0]), "\n";
+"#);
+        assert_eq!(
+            out,
+            "p=-1:a:7:{i:0;d:0;i:1;d:-0;i:2;d:1.5;i:3;d:0.3333333333333333;i:4;d:INF;i:5;d:-INF;i:6;d:NAN;}\n\
+             p=5:a:7:{i:0;d:0;i:1;d:-0;i:2;d:1.5;i:3;d:0.33333;i:4;d:INF;i:5;d:-INF;i:6;d:NAN;}\n\
+             p=17:a:7:{i:0;d:0;i:1;d:-0;i:2;d:1.5;i:3;d:0.33333333333333331;i:4;d:INF;i:5;d:-INF;i:6;d:NAN;}\n\
+             p=25:a:7:{i:0;d:0;i:1;d:-0;i:2;d:1.5;i:3;d:0.3333333333333333148296163;i:4;d:INF;i:5;d:-INF;i:6;d:NAN;}\n\
+             mid:a:3:{i:0;d:0.3333333333333333;i:1;O:4:\"Prec\":1:{s:1:\"v\";d:0.3333;}i:2;d:0.3333;}\n"
+        );
+    }
+
+    /// Packed hole-free, holed packed, mixed, shared acyclic, and deeply
+    /// nested arrays (both inside and beyond the direct depth limit of 128).
+    #[test]
+    fn serialize_packed_holed_mixed_and_deep_arrays() {
+        let out = run(r#"<?php
+$h = [10, 20, 30, 40];
+unset($h[1], $h[2]);
+$sub = [1, "x"];
+echo serialize([[], [1, 2, 3], $h, ["k" => "v", 5 => true, -2 => null], [$sub, $sub]]), "\n";
+$a = 1;
+for ($i = 0; $i < 50; $i++) { $a = [$a]; }
+echo "d50:", strlen(serialize($a)), "\n";
+for ($i = 0; $i < 100; $i++) { $a = [$a]; }
+echo "d150:", strlen(serialize($a)), "\n";
+"#);
+        assert_eq!(
+            out,
+            "a:5:{i:0;a:0:{}i:1;a:3:{i:0;i:1;i:1;i:2;i:2;i:3;}i:2;a:2:{i:0;i:10;i:3;i:40;}i:3;a:3:{s:1:\"k\";s:1:\"v\";i:5;b:1;i:-2;N;}i:4;a:2:{i:0;a:2:{i:0;i:1;i:1;s:1:\"x\";}i:1;a:2:{i:0;i:1;i:1;s:1:\"x\";}}}\n\
+             d50:504\n\
+             d150:1504\n"
+        );
+    }
+
+    /// `stdClass`, plain classes with public/protected/private/shadowed/uninit/
+    /// unset/dynamic properties, and property-hook bailout.
+    #[test]
+    fn serialize_stdclass_and_plain_classes() {
+        let out = run(r#"<?php
+$s0 = new stdClass();
+$s1 = (object)[0 => "a", "123" => "b", "k" => [1, 2]];
+echo "std:", serialize([$s0, $s1]), "\n";
+
+#[AllowDynamicProperties]
+class Base {
+    private int $p = 1;
+    private int $uninitPriv;
+    protected string $prot = "hi";
+    public int $pub = 2;
+    public int $uninitPub;
+}
+#[AllowDynamicProperties]
+class Child extends Base {
+    private int $p = 3;
+    public $unsetMe = 4;
+}
+$c = new Child();
+unset($c->unsetMe);
+$c->dyn = "extra";
+echo "cls:", serialize($c), "\n";
+
+class Hooked {
+    public int $x {
+        get => 42;
+    }
+    public int $y = 1 {
+        set => $value * 2;
+    }
+}
+echo "hooked:", serialize(new Hooked()), "\n";
+"#);
+        assert_eq!(
+            out,
+            "std:a:2:{i:0;O:8:\"stdClass\":0:{}i:1;O:8:\"stdClass\":3:{s:1:\"0\";s:1:\"a\";s:3:\"123\";s:1:\"b\";s:1:\"k\";a:2:{i:0;i:1;i:1;i:2;}}}\n\
+             cls:O:5:\"Child\":5:{s:7:\"\0Base\0p\";i:1;s:7:\"\0*\0prot\";s:2:\"hi\";s:3:\"pub\";i:2;s:8:\"\0Child\0p\";i:3;s:3:\"dyn\";s:5:\"extra\";}\n\
+             hooked:O:6:\"Hooked\":1:{s:1:\"y\";i:1;}\n"
+        );
+    }
+
+    /// `r:`/`R:` references, `rc == 1` unwrapping, >8 distinct objects, array
+    /// and object cycles, and nested `serialize()` inside `Serializable`
+    /// (bug #79031).
+    #[test]
+    fn serialize_references_backrefs_and_cycles() {
+        let out = run(r#"<?php
+$x = 7;
+$rc1 = [&$x];
+unset($x);
+$y = 8;
+$rc2 = [&$y, &$y];
+$o = new stdClass();
+$o->v = 1;
+$o2 = $o;
+$objRef1 = [&$o, $o2];
+unset($o);
+$subObj = [new stdClass()];
+$dupInArr = [$subObj, $subObj];
+echo "rc1:", serialize($rc1), "\n";
+echo "rc2:", serialize($rc2), "\n";
+echo "oref:", serialize($objRef1), "\n";
+echo "dupa:", serialize($dupInArr), "\n";
+
+$a = [1];
+$a[] = &$a;
+echo "cyc2:", serialize($a), "\n";
+$b = $a;
+unset($a);
+echo "cyc1:", serialize($b), "\n";
+
+$c1 = new stdClass();
+$c2 = new stdClass();
+$c1->b = $c2;
+$c2->a = $c1;
+echo "ocyc:", serialize($c1), "\n";
+
+$o8 = [];
+for ($i = 0; $i < 8; $i++) { $t = new stdClass(); $t->n = $i; $o8[] = $t; }
+echo "o8:", serialize($o8), "\n";
+$o9 = $o8;
+$t = new stdClass();
+$t->n = 8;
+$o9[] = $t;
+echo "o9:", serialize($o9), "\n";
+"#);
+        assert_eq!(
+            out,
+            "rc1:a:1:{i:0;i:7;}\n\
+             rc2:a:2:{i:0;i:8;i:1;R:2;}\n\
+             oref:a:2:{i:0;O:8:\"stdClass\":1:{s:1:\"v\";i:1;}i:1;r:2;}\n\
+             dupa:a:2:{i:0;a:1:{i:0;O:8:\"stdClass\":0:{}}i:1;a:1:{i:0;r:3;}}\n\
+             cyc2:a:2:{i:0;i:1;i:1;a:2:{i:0;i:1;i:1;R:3;}}\n\
+             cyc1:a:2:{i:0;i:1;i:1;N;}\n\
+             ocyc:O:8:\"stdClass\":1:{s:1:\"b\";O:8:\"stdClass\":1:{s:1:\"a\";r:1;}}\n\
+             o8:a:8:{i:0;O:8:\"stdClass\":1:{s:1:\"n\";i:0;}i:1;O:8:\"stdClass\":1:{s:1:\"n\";i:1;}i:2;O:8:\"stdClass\":1:{s:1:\"n\";i:2;}i:3;O:8:\"stdClass\":1:{s:1:\"n\";i:3;}i:4;O:8:\"stdClass\":1:{s:1:\"n\";i:4;}i:5;O:8:\"stdClass\":1:{s:1:\"n\";i:5;}i:6;O:8:\"stdClass\":1:{s:1:\"n\";i:6;}i:7;O:8:\"stdClass\":1:{s:1:\"n\";i:7;}}\n\
+             o9:a:9:{i:0;O:8:\"stdClass\":1:{s:1:\"n\";i:0;}i:1;O:8:\"stdClass\":1:{s:1:\"n\";i:1;}i:2;O:8:\"stdClass\":1:{s:1:\"n\";i:2;}i:3;O:8:\"stdClass\":1:{s:1:\"n\";i:3;}i:4;O:8:\"stdClass\":1:{s:1:\"n\";i:4;}i:5;O:8:\"stdClass\":1:{s:1:\"n\";i:5;}i:6;O:8:\"stdClass\":1:{s:1:\"n\";i:6;}i:7;O:8:\"stdClass\":1:{s:1:\"n\";i:7;}i:8;O:8:\"stdClass\":1:{s:1:\"n\";i:8;}}\n"
+        );
+
+        let nested = run(r#"<?php
+class S implements Serializable {
+    public $inner;
+    public function serialize() { return serialize($this->inner); }
+    public function unserialize($d) { $this->inner = unserialize($d); }
+}
+$shared = new stdClass();
+$s = new S();
+$s->inner = $shared;
+echo "bug79031:", serialize([$shared, $s]);
+"#);
+        assert!(
+            nested.ends_with("bug79031:a:2:{i:0;O:8:\"stdClass\":0:{}i:1;C:1:\"S\":4:{r:2;}}"),
+            "{nested}"
+        );
+    }
+
+    /// Direct fast-path acceptance (`Some`) on `direct::fn_of_name(b"serialize")`
+    /// for scalars, >64 KiB outputs, packed/holed/mixed arrays, `stdClass`, up to
+    /// 8 distinct objects, and `rc == 1` references.
+    #[test]
+    fn direct_serialize_fast_path_accepts() {
+        use php_runtime::{HashTable, ZArray, ZStr};
+
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(Sink::default()));
+        // Populate `stack_budget`, as normal script execution does.
+        let _ = vm.native_stack_exhausted();
+        let direct = crate::direct::fn_of_name(b"serialize").expect("direct serialize");
+
+        let ser_bytes = |vm: &Vm, v: &Value| -> Option<Vec<u8>> {
+            direct(vm, &[v]).map(|res| match res.into_owned() {
+                Owned::Str(s) => s.as_bytes().to_vec(),
+                other => panic!("expected string, got {other:?}"),
+            })
+        };
+
+        assert_eq!(ser_bytes(&vm, &Value::Null), Some(b"N;".to_vec()));
+        assert_eq!(ser_bytes(&vm, &Value::Bool(true)), Some(b"b:1;".to_vec()));
+        assert_eq!(ser_bytes(&vm, &Value::Int(-42)), Some(b"i:-42;".to_vec()));
+        assert_eq!(ser_bytes(&vm, &Value::Float(-0.0)), Some(b"d:-0;".to_vec()));
+        let big = Value::Str(ZStr::from(vec![b'x'; 70_000]));
+        assert_eq!(ser_bytes(&vm, &big).map(Vec::len), Some(70_011));
+
+        let big_arr = Value::Array(ZArray::from_values((0..5000).map(Value::Int)));
+        assert!(ser_bytes(&vm, &big_arr).is_some_and(|b| b.len() > 65_536));
+
+        let mut holed_ht = HashTable::new();
+        let _ = holed_ht.push(Value::Int(10));
+        let _ = holed_ht.push(Value::Int(20));
+        let _ = holed_ht.push(Value::Int(30));
+        let _ = holed_ht.remove_int(1);
+        let holed = Value::Array(ZArray::from_table(holed_ht));
+        assert_eq!(
+            ser_bytes(&vm, &holed),
+            Some(b"a:2:{i:0;i:10;i:2;i:30;}".to_vec())
+        );
+
+        let mut mixed_ht = HashTable::new();
+        mixed_ht.insert(ArrayKey::Str(ZStr::from("k")), Value::Int(1));
+        mixed_ht.insert(ArrayKey::Int(5), Value::Bool(false));
+        let mixed = Value::Array(ZArray::from_table(mixed_ht));
+        assert_eq!(
+            ser_bytes(&vm, &mixed),
+            Some(b"a:2:{s:1:\"k\";i:1;i:5;b:0;}".to_vec())
+        );
+
+        let empty_std = vm.std_object();
+        assert_eq!(
+            ser_bytes(&vm, &empty_std),
+            Some(b"O:8:\"stdClass\":0:{}".to_vec())
+        );
+        let pop_std = vm.std_object();
+        if let Kind::Object(o) = pop_std.kind() {
+            vm.write_dynamic_prop(o, ZStr::from("a"), Value::Int(9));
+        }
+        assert_eq!(
+            ser_bytes(&vm, &pop_std),
+            Some(b"O:8:\"stdClass\":1:{s:1:\"a\";i:9;}".to_vec())
+        );
+
+        let eight: Vec<Value> = (0..8).map(|_| vm.std_object()).collect();
+        let arr8 = Value::Array(ZArray::from_values(eight));
+        assert!(ser_bytes(&vm, &arr8).is_some());
+
+        let rc1 = PhpRef::new(Value::Int(5));
+        let arr_rc1 = Value::Array(ZArray::from_values([Value::Reference(rc1)]));
+        assert_eq!(ser_bytes(&vm, &arr_rc1), Some(b"a:1:{i:0;i:5;}".to_vec()));
+    }
+
+    /// Direct fast-path clean bailout (`None`) on >8 distinct objects, repeated
+    /// objects (`r:`), `rc >= 2` references (`R:`), direct array self-cycles,
+    /// and an active outer `SER` context (`is_active()`).
+    #[test]
+    fn direct_serialize_bailouts() {
+        use php_runtime::ZArray;
+
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(Sink::default()));
+        let _ = vm.native_stack_exhausted();
+        let direct = crate::direct::fn_of_name(b"serialize").expect("direct serialize");
+
+        let nine: Vec<Value> = (0..9).map(|_| vm.std_object()).collect();
+        let arr9 = Value::Array(ZArray::from_values(nine));
+        assert!(direct(&vm, &[&arr9]).is_none());
+
+        let obj = vm.std_object();
+        let dup = Value::Array(ZArray::from_values([obj.clone(), obj]));
+        assert!(direct(&vm, &[&dup]).is_none());
+
+        let rc2 = PhpRef::new(Value::Int(5));
+        let arr_rc2 = Value::Array(ZArray::from_values([
+            Value::Reference(rc2.clone()),
+            Value::Reference(rc2),
+        ]));
+        assert!(direct(&vm, &[&arr_rc2]).is_none());
+
+        let cyc_cell = PhpRef::new(Value::Null);
+        let cyc_arr = ZArray::from_values([Value::Reference(cyc_cell.clone())]);
+        cyc_cell.set(Value::Array(cyc_arr.clone()));
+        drop(cyc_cell);
+        let cyc_val = Value::Array(cyc_arr.clone());
+        assert!(direct(&vm, &[&cyc_val]).is_none());
+        if let Some(Kind::Reference(r)) = cyc_arr.get_int(0).map(Value::kind) {
+            r.set(Value::Null);
+        }
+
+        assert!(!super::is_active());
+        let _active = super::ser_init();
+        assert!(super::is_active());
+        assert!(direct(&vm, &[&Value::Int(1)]).is_none());
+        super::ser_destroy();
+        assert!(!super::is_active());
     }
 }

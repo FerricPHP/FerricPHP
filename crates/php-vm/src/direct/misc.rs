@@ -354,21 +354,69 @@ fn bcpowmod(vm: &Vm, args: &[&Value]) -> Option<Value> {
     bc_string(bc_state(scale).bcpowmod(n, e, m, Some(scale)))
 }
 
-/// The deepest array nesting `serialize()` answers here (its handler
-/// guards the native stack).
-const SERIALIZE_DEPTH: usize = 16;
+/// Deepest container (`Array`/`Object`) nesting the direct `serialize()` fast
+/// path answers before bailing cleanly to the framed serializer (which enforces
+/// the real native call-stack limit and preserves exact `Error` stack traces).
+const SERIALIZE_DEPTH: usize = 128;
 
-/// The longest result `serialize()` builds here.
-const SERIALIZE_MAX: usize = 1 << 16;
+/// Maximum number of distinct objects tracked inline on the stack before
+/// bailing to the framed serializer's `var_hash`.
+const SERIALIZE_MAX_OBJS: usize = 8;
 
-/// Appends `prefix`, the decimal digits of `n` and `suffix` (at most 2 + 20
-/// + 2 bytes). The pieces are written into a fixed stack buffer that is
-/// appended whole and cut back to its length: one copy of a known size,
-/// where appending each piece called `memcpy`.
+/// Maximum number of simultaneously active shared (`rc > 1`) arrays tracked
+/// on the stack for cycle detection before bailing to the framed serializer.
+const SERIALIZE_MAX_ACTIVE_ARRAYS: usize = 16;
+
+/// Formats `prefix`, the unsigned decimal digits of `u`, and `suffix` into
+/// `tmp` (at most 2 + 20 + 2 = 24 bytes <= 32).
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn put_num(buf: &mut Vec<u8>, prefix: &[u8], n: i64, suffix: &[u8]) {
-    let mut tmp = [0u8; 32];
+fn ser_fmt_unum<'a>(tmp: &'a mut [u8; 32], prefix: &[u8], mut u: u64, suffix: &[u8]) -> &'a [u8] {
+    let mut at = 0;
+    for &b in prefix {
+        tmp[at] = b;
+        at += 1;
+    }
+    if u < 10 {
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            tmp[at] = b'0' + u as u8;
+        }
+        at += 1;
+    } else if u < 100 {
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            tmp[at] = b'0' + (u / 10) as u8;
+            tmp[at + 1] = b'0' + (u % 10) as u8;
+        }
+        at += 2;
+    } else {
+        let end = at + u.checked_ilog10().map_or(1, |l| l as usize + 1);
+        let mut i = end;
+        loop {
+            i -= 1;
+            #[allow(clippy::cast_possible_truncation)]
+            let digit = (u % 10) as u8;
+            tmp[i] = b'0' + digit;
+            u /= 10;
+            if u == 0 {
+                break;
+            }
+        }
+        at = end;
+    }
+    for &b in suffix {
+        tmp[at] = b;
+        at += 1;
+    }
+    &tmp[..at]
+}
+
+/// Formats `prefix`, the signed decimal digits of `n`, and `suffix` into `tmp`
+/// (at most 2 + 1 + 19 + 2 = 24 bytes <= 32).
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn ser_fmt_num<'a>(tmp: &'a mut [u8; 32], prefix: &[u8], n: i64, suffix: &[u8]) -> &'a [u8] {
     let mut at = 0;
     for &b in prefix {
         tmp[at] = b;
@@ -379,107 +427,597 @@ fn put_num(buf: &mut Vec<u8>, prefix: &[u8], n: i64, suffix: &[u8]) {
         at += 1;
     }
     let mut u = n.unsigned_abs();
-    let end = at + u.checked_ilog10().map_or(1, |l| l as usize + 1);
-    let mut i = end;
-    loop {
-        i -= 1;
+    if u < 10 {
         #[allow(clippy::cast_possible_truncation)]
-        let digit = (u % 10) as u8;
-        tmp[i] = b'0' + digit;
-        u /= 10;
-        if u == 0 {
-            break;
+        {
+            tmp[at] = b'0' + u as u8;
         }
+        at += 1;
+    } else if u < 100 {
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            tmp[at] = b'0' + (u / 10) as u8;
+            tmp[at + 1] = b'0' + (u % 10) as u8;
+        }
+        at += 2;
+    } else {
+        let end = at + u.checked_ilog10().map_or(1, |l| l as usize + 1);
+        let mut i = end;
+        loop {
+            i -= 1;
+            #[allow(clippy::cast_possible_truncation)]
+            let digit = (u % 10) as u8;
+            tmp[i] = b'0' + digit;
+            u /= 10;
+            if u == 0 {
+                break;
+            }
+        }
+        at = end;
     }
-    at = end;
     for &b in suffix {
         tmp[at] = b;
         at += 1;
     }
-    let start = buf.len();
-    buf.extend_from_slice(&tmp);
-    buf.truncate(start + at);
+    &tmp[..at]
 }
 
+/// Ensures `buf` has spare capacity for `additional` bytes, bailing cleanly
+/// (`None`) if growing would approach `memory_limit`.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn put_len(buf: &mut Vec<u8>, prefix: &[u8], n: usize, suffix: &[u8]) {
-    put_num(buf, prefix, i64::try_from(n).unwrap_or(i64::MAX), suffix);
+fn ser_ensure_cap(buf: &mut php_runtime::string::ZStrBuilder, additional: usize) -> Option<()> {
+    if additional <= buf.capacity() - buf.len() {
+        return Some(());
+    }
+    ser_grow_checked(buf, additional)
 }
 
-fn put_string(buf: &mut Vec<u8>, s: &[u8]) {
-    put_len(buf, b"s:", s.len(), b":\"");
-    buf.extend_from_slice(s);
-    buf.extend_from_slice(b"\";");
-}
-
-/// One value of `serialize()`'s output: null, booleans, integers, floats,
-/// strings and arrays of them (`None` for any other, a reference too).
-fn serialize_value(vm: &Vm, buf: &mut Vec<u8>, v: &Value, depth: usize) -> Option<()> {
-    if buf.len() > SERIALIZE_MAX {
+#[cold]
+#[inline(never)]
+fn ser_grow_checked(buf: &mut php_runtime::string::ZStrBuilder, additional: usize) -> Option<()> {
+    let need = buf.len().checked_add(additional)?;
+    let old = if buf.capacity() == 0 {
+        0
+    } else {
+        buf.capacity().saturating_add(25)
+    };
+    let want = need
+        .saturating_add(25)
+        .max(old.saturating_add(old / 2))
+        .max(64);
+    // `ZStrBuilder::grow_by` rounds up to a size class (<= ~1.25x `want`).
+    let check = want.saturating_add(want / 3).saturating_add(64);
+    if !php_memlimit::would_fit(check) {
         return None;
     }
-    match v.kind() {
-        Kind::Undef | Kind::Null => buf.extend_from_slice(b"N;"),
-        Kind::Bool(false) => buf.extend_from_slice(b"b:0;"),
-        Kind::Bool(true) => buf.extend_from_slice(b"b:1;"),
-        Kind::Int(i) => put_num(buf, b"i:", *i, b";"),
-        Kind::Float(f) => {
-            let p = precision_digits(vm.ini_long("serialize_precision"));
-            buf.extend_from_slice(b"d:");
-            buf.extend_from_slice(zend_gcvt(*f, p, b'.', b'E').as_bytes());
-            buf.push(b';');
-        }
-        Kind::Str(s) => put_string(buf, s.as_bytes()),
-        Kind::Array(a) => {
-            if depth >= SERIALIZE_DEPTH {
-                return None;
-            }
-            put_len(buf, b"a:", a.len(), b":{");
-            for (k, e) in a {
-                match k.kind() {
-                    KeyRef::Int(i) => put_num(buf, b"i:", *i, b";"),
-                    KeyRef::Str(s) => put_string(buf, s.as_bytes()),
-                }
-                serialize_value(vm, buf, e, depth + 1)?;
-            }
-            buf.push(b'}');
-        }
-        _ => return None,
+    buf.reserve(additional);
+    if php_memlimit::is_pending() {
+        return None;
     }
     Some(())
 }
 
-/// `serialize(mixed $value)` of scalars and arrays of them
-/// (ref: `ext/standard/var.c` `php_var_serialize_intern()`); no object or
-/// reference is met, so no back-reference table is needed.
+/// Inherited `ZEND_ACC_NOT_SERIALIZABLE` or anonymous class check, mirroring
+/// `builtins::serial::not_serializable`.
+#[inline]
+fn ser_not_serializable(cls: &std::rc::Rc<crate::class::Class>) -> bool {
+    let mut cur = Some(cls);
+    while let Some(k) = cur {
+        if k.flags & (crate::class::cflags::NOT_SERIALIZABLE | crate::class::cflags::ANON) != 0 {
+            return true;
+        }
+        cur = k.parent.as_ref();
+    }
+    false
+}
+
+/// Direct acyclic `serialize()` writer directly into [`php_runtime::string::ZStrBuilder`]
+/// (mirroring `builtins/serial/direct.rs` for `unserialize()`).
+///
+/// # Observability invariants guarded
+/// - **Outer `var_hash` sharing (bug #79031):** bails immediately when
+///   [`crate::builtins::serial::is_active`] is true (`BG(serialize).level > 0`
+///   without `BG(serialize_lock)`), e.g. inside `Serializable::serialize()`.
+/// - **`serialize_precision`:** hoisted once from `vm.serialize_precision`
+///   (no user PHP code runs on this path, so INI cannot change mid-call).
+/// - **`memory_limit`:** every buffer allocation/growth checks
+///   `php_memlimit::would_fit` before growing and bails cleanly (`None`) without
+///   recording a violation, leaving exact OOM reporting to framed `serialize()`.
+/// - **Native stack & depth:** `vm.native_stack_exhausted_cached() != Some(false)`
+///   and `depth >= SERIALIZE_DEPTH` are checked on `Array`/`Object` recursion
+///   (never on leaf scalars), bailing so exact `Error` stack traces are kept.
+/// - **References & back-references (`R:`/`r:`):** root `Kind::Reference` bails;
+///   nested `rc == 1` references unwrap to plain values (matching C's
+///   `Z_REFCOUNT_P(data) == 1`); nested `rc >= 2` references bail for `R:`;
+///   every visited object handle is recorded in `seen_objs` (never popped, so
+///   sibling repeats and cycles bail for `r:`, even when `o.refcount() == 1`
+///   inside a shared array), and >8 distinct objects or handle `0` bail;
+///   active shared (`!is_uncounted() && refcount() > 1`) arrays are tracked on
+///   the stack so array cycles (`$a = [&$a]` -> `N;`, multi-hop -> stack error)
+///   bail cleanly.
+/// - **Object eligibility & `oflags::PROPS_TABLE`:** only plain objects without
+///   `not_serializable`, enum, `__PHP_Incomplete_Class`, `InternalKind`,
+///   `ClassHooks`, `__serialize`, `Serializable`, `__sleep`, `oflags::LAZY`,
+///   `STALE_PROPS`, `PROP_ORDER`, `EXTRA`, `TAIL_STATE`, `INLINE_NATIVE`,
+///   property hooks, virtual properties, or static properties are answered.
+///   Declared properties are serialized directly from `cls.props` + `slots`
+///   (skipping `Kind::Undef`, mangling private/protected keys inline) followed
+///   by `dynamic`, without materializing `zobj->properties` (matching C's
+///   `var.c` fast path) and without cloning collectable handles (zero spurious
+///   GC roots in `gc_status()['roots']`).
+struct DirectSer<'a> {
+    vm: &'a Vm,
+    buf: php_runtime::string::ZStrBuilder,
+    precision: i32,
+    depth: usize,
+    seen_objs: [u32; SERIALIZE_MAX_OBJS],
+    seen_objs_len: usize,
+    active_arrays: [usize; SERIALIZE_MAX_ACTIVE_ARRAYS],
+    active_arrays_len: usize,
+}
+
+impl DirectSer<'_> {
+    #[inline]
+    fn push_bytes(&mut self, b: &[u8]) -> Option<()> {
+        ser_ensure_cap(&mut self.buf, b.len())?;
+        self.buf.push_bytes(b);
+        Some(())
+    }
+
+    #[inline]
+    fn push_byte(&mut self, b: u8) -> Option<()> {
+        ser_ensure_cap(&mut self.buf, 1)?;
+        self.buf.push(b);
+        Some(())
+    }
+
+    #[inline]
+    fn put_num(&mut self, prefix: &[u8], n: i64, suffix: &[u8]) -> Option<()> {
+        let mut tmp = [0u8; 32];
+        let bytes = ser_fmt_num(&mut tmp, prefix, n, suffix);
+        self.push_bytes(bytes)
+    }
+
+    #[inline]
+    fn put_unum(&mut self, prefix: &[u8], u: u64, suffix: &[u8]) -> Option<()> {
+        let mut tmp = [0u8; 32];
+        let bytes = ser_fmt_unum(&mut tmp, prefix, u, suffix);
+        self.push_bytes(bytes)
+    }
+
+    #[inline]
+    fn put_len(&mut self, prefix: &[u8], n: usize, suffix: &[u8]) -> Option<()> {
+        self.put_unum(prefix, u64::try_from(n).unwrap_or(u64::MAX), suffix)
+    }
+
+    #[inline]
+    fn put_string(&mut self, s: &[u8]) -> Option<()> {
+        let mut tmp = [0u8; 32];
+        let hdr = ser_fmt_unum(
+            &mut tmp,
+            b"s:",
+            u64::try_from(s.len()).unwrap_or(u64::MAX),
+            b":\"",
+        );
+        let total = hdr.len().checked_add(s.len())?.checked_add(2)?;
+        ser_ensure_cap(&mut self.buf, total)?;
+        self.buf.push_bytes(hdr);
+        self.buf.push_bytes(s);
+        self.buf.push_bytes(b"\";");
+        Some(())
+    }
+
+    #[inline]
+    fn put_key(&mut self, k: &ArrayKey) -> Option<()> {
+        match k.kind() {
+            KeyRef::Int(i) => self.put_num(b"i:", *i, b";"),
+            KeyRef::Str(s) => self.put_string(s.as_bytes()),
+        }
+    }
+
+    #[inline]
+    fn put_float(&mut self, f: f64) -> Option<()> {
+        if self.precision != 0 && self.precision <= 17 {
+            let mut dbuf = php_runtime::float::DoubleBuf::new();
+            if let Some(bytes) = php_runtime::float::format_double_buf(
+                f,
+                i64::from(self.precision),
+                false,
+                &mut dbuf,
+            ) {
+                ser_ensure_cap(&mut self.buf, bytes.len() + 3)?;
+                self.buf.push_bytes(b"d:");
+                self.buf.push_bytes(bytes);
+                self.buf.push(b';');
+                return Some(());
+            }
+        }
+        let s = zend_gcvt(f, self.precision, b'.', b'E');
+        ser_ensure_cap(&mut self.buf, s.len() + 3)?;
+        self.buf.push_bytes(b"d:");
+        self.buf.push_bytes(s.as_bytes());
+        self.buf.push(b';');
+        Some(())
+    }
+
+    #[inline]
+    fn put_class_header(&mut self, name: &[u8]) -> Option<()> {
+        let mut tmp = [0u8; 32];
+        let hdr = ser_fmt_unum(
+            &mut tmp,
+            b"O:",
+            u64::try_from(name.len()).unwrap_or(u64::MAX),
+            b":\"",
+        );
+        let total = hdr.len().checked_add(name.len())?.checked_add(2)?;
+        ser_ensure_cap(&mut self.buf, total)?;
+        self.buf.push_bytes(hdr);
+        self.buf.push_bytes(name);
+        self.buf.push_bytes(b"\":");
+        Some(())
+    }
+
+    /// Writes a declared property's mangled key (`\0Class\0prop`, `\0*\0prop`,
+    /// or `prop`) directly into `self.buf` without intermediate `ZStr` allocation.
+    #[inline]
+    fn put_prop_key(&mut self, pi: &crate::class::PropInfo) -> Option<()> {
+        match pi.visibility() {
+            crate::func::flags::PRIVATE => {
+                let cls = pi.class.as_bytes();
+                let name = pi.name.as_bytes();
+                let len = 2usize.checked_add(cls.len())?.checked_add(name.len())?;
+                let mut tmp = [0u8; 32];
+                let hdr = ser_fmt_unum(
+                    &mut tmp,
+                    b"s:",
+                    u64::try_from(len).unwrap_or(u64::MAX),
+                    b":\"",
+                );
+                let total = hdr.len().checked_add(len)?.checked_add(2)?;
+                ser_ensure_cap(&mut self.buf, total)?;
+                self.buf.push_bytes(hdr);
+                self.buf.push(0);
+                self.buf.push_bytes(cls);
+                self.buf.push(0);
+                self.buf.push_bytes(name);
+                self.buf.push_bytes(b"\";");
+                Some(())
+            }
+            crate::func::flags::PROTECTED => {
+                let name = pi.name.as_bytes();
+                let len = 3usize.checked_add(name.len())?;
+                let mut tmp = [0u8; 32];
+                let hdr = ser_fmt_unum(
+                    &mut tmp,
+                    b"s:",
+                    u64::try_from(len).unwrap_or(u64::MAX),
+                    b":\"",
+                );
+                let total = hdr.len().checked_add(len)?.checked_add(2)?;
+                ser_ensure_cap(&mut self.buf, total)?;
+                self.buf.push_bytes(hdr);
+                self.buf.push_bytes(b"\0*\0");
+                self.buf.push_bytes(name);
+                self.buf.push_bytes(b"\";");
+                Some(())
+            }
+            _ => self.put_string(pi.name.as_bytes()),
+        }
+    }
+
+    #[inline]
+    fn value(&mut self, v: &Value) -> Option<()> {
+        match v.kind() {
+            Kind::Undef | Kind::Null => self.push_bytes(b"N;"),
+            Kind::Bool(false) => self.push_bytes(b"b:0;"),
+            Kind::Bool(true) => self.push_bytes(b"b:1;"),
+            Kind::Int(i) => self.put_num(b"i:", *i, b";"),
+            Kind::Float(f) => self.put_float(*f),
+            Kind::Str(s) => self.put_string(s.as_bytes()),
+            Kind::Array(a) => self.array(a),
+            Kind::Object(o) => self.object(o),
+            // References nobody else holds (`rc == 1`) serialize as plain values.
+            Kind::Reference(r) if r.refcount() == 1 => {
+                let inner = r.borrow();
+                self.value(&inner)
+            }
+            _ => None,
+        }
+    }
+
+    fn array(&mut self, a: &ZArray) -> Option<()> {
+        if self.depth >= SERIALIZE_DEPTH || self.vm.native_stack_exhausted_cached() != Some(false) {
+            return None;
+        }
+        if a.is_empty() {
+            return self.push_bytes(b"a:0:{}");
+        }
+        // Only a counted array with `refcount() > 1` can participate in a cycle
+        // (the enclosing frame holds one handle and any back-edge holds another).
+        let track = !a.is_uncounted() && a.refcount() > 1;
+        if track {
+            let addr = a.addr();
+            if self.active_arrays[..self.active_arrays_len].contains(&addr)
+                || self.active_arrays_len >= SERIALIZE_MAX_ACTIVE_ARRAYS
+            {
+                return None;
+            }
+            self.active_arrays[self.active_arrays_len] = addr;
+            self.active_arrays_len += 1;
+        }
+        self.depth += 1;
+        self.put_len(b"a:", a.len(), b":{")?;
+        // Each element writes at least 6 bytes (`i:0;N;`); reserve a bounded
+        // hint up front to cut intermediate reallocations on medium arrays.
+        let hint = a.len().saturating_mul(6).min(4096);
+        ser_ensure_cap(&mut self.buf, hint)?;
+        if a.is_packed() {
+            let used = a.used() as usize;
+            // SAFETY: `a` is non-empty and `a.is_packed()` is true, so
+            // `packed_slots()` points to `used` initialised 16-byte `Value`
+            // slots (holes are `Value::UNDEF`). No user code runs on this
+            // direct path, so `a` cannot be mutated while `slice` is alive.
+            let slice = unsafe { std::slice::from_raw_parts(a.packed_slots(), used) };
+            if a.is_without_holes() {
+                for (idx, elem) in slice.iter().enumerate() {
+                    self.put_unum(b"i:", u64::try_from(idx).unwrap_or(u64::MAX), b";")?;
+                    self.value(elem)?;
+                }
+            } else {
+                for (idx, elem) in slice.iter().enumerate() {
+                    if elem.is_undef() {
+                        continue;
+                    }
+                    self.put_unum(b"i:", u64::try_from(idx).unwrap_or(u64::MAX), b";")?;
+                    self.value(elem)?;
+                }
+            }
+        } else {
+            for (k, elem) in a {
+                self.put_key(k)?;
+                self.value(elem)?;
+            }
+        }
+        self.push_byte(b'}')?;
+        self.depth -= 1;
+        if track {
+            self.active_arrays_len -= 1;
+        }
+        Some(())
+    }
+
+    fn object(&mut self, o: &php_runtime::Obj) -> Option<()> {
+        use crate::class::{cflags, InternalKind};
+        use crate::object::{self, oflags};
+
+        const SPECIAL_FLAGS: u32 = oflags::LAZY
+            | oflags::STALE_PROPS
+            | oflags::PROP_ORDER
+            | oflags::ENUM_CASE
+            | oflags::EXTRA
+            | oflags::TAIL_STATE
+            | oflags::INLINE_NATIVE;
+
+        if self.depth >= SERIALIZE_DEPTH || self.vm.native_stack_exhausted_cached() != Some(false) {
+            return None;
+        }
+        let d = object::data(o);
+        let handle = d.handle.get();
+        if handle == 0
+            || self.seen_objs[..self.seen_objs_len].contains(&handle)
+            || self.seen_objs_len >= SERIALIZE_MAX_OBJS
+        {
+            return None;
+        }
+        if d.flags.get() & SPECIAL_FLAGS != 0 {
+            return None;
+        }
+        let cls = &d.class;
+        if cls.flags & cflags::ENUM != 0
+            || cls.internal != InternalKind::None
+            || cls.hooks.is_some()
+            || cls.magic.serialize.is_some()
+            || cls.magic.sleep.is_some()
+            || ser_not_serializable(cls)
+            || crate::builtins::serial::is_incomplete(cls)
+            || (!cls.interfaces.is_empty() && cls.instance_of_name(b"serializable"))
+        {
+            return None;
+        }
+        self.seen_objs[self.seen_objs_len] = handle;
+        self.seen_objs_len += 1;
+        self.depth += 1;
+
+        if cls.props.is_empty() {
+            // `stdClass` and plain dynamic-only classes: serialize straight
+            // from `d.dynamic` with zero `props_for` / `ZArray` allocation.
+            let dynp = d.dynamic.try_borrow().ok()?;
+            self.put_class_header(cls.name.as_bytes())?;
+            if let Some(t) = dynp.as_ref().filter(|t| !t.is_empty()) {
+                self.put_len(b"", t.len(), b":{")?;
+                for (k, val) in t {
+                    self.put_key(k)?;
+                    self.value(val)?;
+                }
+                self.push_byte(b'}')?;
+            } else {
+                self.push_bytes(b"0:{}")?;
+            }
+            self.depth -= 1;
+            return Some(());
+        }
+
+        // Plain class with declared properties (+ optional dynamic properties).
+        self.object_declared(d, cls)
+    }
+
+    fn object_declared(
+        &mut self,
+        d: &crate::object::ObjectData,
+        cls: &crate::class::Class,
+    ) -> Option<()> {
+        let slots = d.slots.try_borrow().ok()?;
+        let dynp = d.dynamic.try_borrow().ok()?;
+        let mut declared_count = 0usize;
+        for pi in &cls.props {
+            if pi.hooks.is_some() || pi.is_virtual() || pi.flags & crate::func::flags::STATIC != 0 {
+                return None;
+            }
+            if slots.get(pi.slot as usize).is_some_and(Value::is_def) {
+                declared_count += 1;
+            }
+        }
+        let dyn_count = dynp.as_deref().map_or(0, HashTable::len);
+        let total_props = declared_count + dyn_count;
+        self.put_class_header(cls.name.as_bytes())?;
+        if total_props == 0 {
+            self.push_bytes(b"0:{}")?;
+            self.depth -= 1;
+            return Some(());
+        }
+        self.put_len(b"", total_props, b":{")?;
+        for pi in &cls.props {
+            if let Some(val) = slots.get(pi.slot as usize).and_then(Value::as_opt) {
+                self.put_prop_key(pi)?;
+                self.value(val)?;
+            }
+        }
+        if let Some(t) = dynp.as_ref() {
+            for (k, val) in t {
+                self.put_key(k)?;
+                self.value(val)?;
+            }
+        }
+        self.push_byte(b'}')?;
+        self.depth -= 1;
+        Some(())
+    }
+}
+
+/// Top-level leaf float serializer without `ZStrBuilder` overhead for common
+/// precisions (`p != 0 && p <= 17`).
+#[inline]
+fn ser_leaf_float(f: f64, p: i32) -> Option<Value> {
+    if p != 0 && p <= 17 {
+        let mut dbuf = php_runtime::float::DoubleBuf::new();
+        if let Some(bytes) =
+            php_runtime::float::format_double_buf(f, i64::from(p), false, &mut dbuf)
+        {
+            let total = bytes.len() + 3;
+            if total > 7 && !php_memlimit::would_fit(total + 64) {
+                return None;
+            }
+            let mut tmp = [0u8; 72];
+            tmp[0] = b'd';
+            tmp[1] = b':';
+            tmp[2..2 + bytes.len()].copy_from_slice(bytes);
+            tmp[2 + bytes.len()] = b';';
+            return Some(Value::Str(ZStr::from(&tmp[..total])));
+        }
+    }
+    let s = zend_gcvt(f, p, b'.', b'E');
+    let total = s.len() + 3;
+    if !php_memlimit::would_fit(total.saturating_add(64)) {
+        return None;
+    }
+    let mut buf = php_runtime::string::ZStrBuilder::with_capacity(total);
+    buf.push_bytes(b"d:");
+    buf.push_bytes(s.as_bytes());
+    buf.push(b';');
+    Some(Value::Str(buf.finish()))
+}
+
+/// Top-level leaf string serializer directly into an inline or exact-sized `ZStr`.
+#[inline]
+fn ser_leaf_str(s: &[u8]) -> Option<Value> {
+    let mut hdr_buf = [0u8; 32];
+    let hdr = ser_fmt_unum(
+        &mut hdr_buf,
+        b"s:",
+        u64::try_from(s.len()).unwrap_or(u64::MAX),
+        b":\"",
+    );
+    let total = hdr.len().checked_add(s.len())?.checked_add(2)?;
+    if total <= 32 {
+        if total > 7 && !php_memlimit::would_fit(64) {
+            return None;
+        }
+        let mut tmp = [0u8; 32];
+        tmp[..hdr.len()].copy_from_slice(hdr);
+        tmp[hdr.len()..hdr.len() + s.len()].copy_from_slice(s);
+        tmp[hdr.len() + s.len()] = b'"';
+        tmp[hdr.len() + s.len() + 1] = b';';
+        return Some(Value::Str(ZStr::from(&tmp[..total])));
+    }
+    if !php_memlimit::would_fit(total.saturating_add(64)) {
+        return None;
+    }
+    let mut buf = php_runtime::string::ZStrBuilder::with_capacity(total);
+    buf.push_bytes(hdr);
+    buf.push_bytes(s);
+    buf.push_bytes(b"\";");
+    Some(Value::Str(buf.finish()))
+}
+
+/// `serialize(mixed $value)` direct acyclic fast path into
+/// [`php_runtime::string::ZStrBuilder`]
+/// (ref: `ext/standard/var.c` `php_var_serialize_intern()`).
 fn serialize(vm: &Vm, args: &[&Value]) -> Option<Value> {
     let [v] = args else {
         return None;
     };
-    // The result is built in a buffer kept between calls, so growing it
-    // costs nothing once it has reached the size of the usual result.
-    // The kept buffer is persistent memory (it outlives the call, which C's
-    // `smart_str` does not, so `memory_get_usage()` must not count it); one
-    // that had to grow (request memory) is dropped after the call.
-    let mut buf = SERIALIZE_BUF.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    if buf.capacity() == 0 {
-        buf = php_memlimit::persistent(|| Vec::with_capacity(SERIALIZE_KEEP));
+    if crate::builtins::serial::is_active() {
+        return None;
     }
-    buf.clear();
-    let done = serialize_value(vm, &mut buf, v, 0).is_some();
-    let out = done.then(|| Value::Str(ZStr::from(&buf)));
-    if buf.capacity() == SERIALIZE_KEEP {
-        SERIALIZE_BUF.with(|c| *c.borrow_mut() = buf);
+    // Fast leaf paths without allocating a `ZStrBuilder` (short results such as
+    // `N;`, `b:0;`, `i:42;`, `d:1.5;`, `s:0:"";` stay inline in-word `ZStr`s).
+    let init_cap = match v.kind() {
+        Kind::Undef | Kind::Null => return Some(Value::Str(ZStr::from("N;"))),
+        Kind::Bool(false) => return Some(Value::Str(ZStr::from("b:0;"))),
+        Kind::Bool(true) => return Some(Value::Str(ZStr::from("b:1;"))),
+        Kind::Int(i) => {
+            let mut tmp = [0u8; 32];
+            let bytes = ser_fmt_num(&mut tmp, b"i:", *i, b";");
+            if bytes.len() > 7 && !php_memlimit::would_fit(64) {
+                return None;
+            }
+            return Some(Value::Str(ZStr::from(bytes)));
+        }
+        Kind::Float(f) => return ser_leaf_float(*f, precision_digits(vm.serialize_precision)),
+        Kind::Str(s) => return ser_leaf_str(s.as_bytes()),
+        Kind::Array(a) => {
+            if vm.native_stack_exhausted_cached() != Some(false) {
+                return None;
+            }
+            if a.is_empty() {
+                return Some(Value::Str(ZStr::from("a:0:{}")));
+            }
+            a.len().saturating_mul(6).clamp(64, 4096)
+        }
+        Kind::Object(_) => {
+            if vm.native_stack_exhausted_cached() != Some(false) {
+                return None;
+            }
+            64
+        }
+        _ => return None,
+    };
+    if !php_memlimit::would_fit(init_cap.saturating_add(128)) {
+        return None;
     }
-    out
-}
-
-/// The size of the buffer [`serialize`] keeps for its next call.
-const SERIALIZE_KEEP: usize = 4096;
-
-thread_local! {
-    static SERIALIZE_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    let mut ser = DirectSer {
+        vm,
+        buf: php_runtime::string::ZStrBuilder::with_capacity(init_cap),
+        precision: precision_digits(vm.serialize_precision),
+        depth: 0,
+        seen_objs: [0; SERIALIZE_MAX_OBJS],
+        seen_objs_len: 0,
+        active_arrays: [0; SERIALIZE_MAX_ACTIVE_ARRAYS],
+        active_arrays_len: 0,
+    };
+    ser.value(v)?;
+    Some(Value::Str(ser.buf.finish()))
 }
 
 /// The longest URL `parse_url()` answers here.
