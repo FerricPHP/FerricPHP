@@ -21,7 +21,8 @@ use phpt_runner::junit::junit_xml;
 use phpt_runner::phpt::TestFile;
 use phpt_runner::process::Env;
 use phpt_runner::report::{
-    by_dir, detect_expect_section, dir_table, format_failure_diff, summary, totals, JsonReport,
+    by_dir, detect_expect_section, dir_table, format_failure_diff, missing_binaries, summary,
+    totals, JsonReport,
 };
 use phpt_runner::result::{Status, TestResult};
 use phpt_runner::runner::{
@@ -1102,6 +1103,7 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
         dir_table(&by_dir(&results, cli.summary_depth), &total)
     );
     print!("{}", summary(&total, elapsed));
+    print!("{}", missing_binaries(&results));
     if let Some(min_ms) = cli.show_slow {
         print!("{}", slow_summary(&results, min_ms));
     }

@@ -828,6 +828,10 @@ fn cgi_fixtures_against_reference_php_cgi() {
             .all(|t| t.result == Status::Skip && t.info == "reason: CGI not available"),
         "{stdout}"
     );
+    assert!(
+        stdout.contains("No php-cgi      :     6 of the skipped"),
+        "{stdout}"
+    );
     let (report, _, stdout) = run_runner(
         &[
             "--php",
