@@ -282,5 +282,8 @@ gaps! {
     deleted_pages,
     not_a_database_settings,
     vacuum_beside_others,
+    vacuum_keeps_texts,
+    #[ignore = "the engine refuses it, and lists its own table of the AUTOINCREMENT"]
+    vacuum_of_an_attached_file,
     ends_of_schema_texts,
 }
