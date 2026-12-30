@@ -803,12 +803,9 @@ impl SplHost for VmHost<'_> {
     }
 
     fn throw_after(&mut self, earlier: RuntimeError, later: RuntimeError) -> RuntimeError {
-        let previous = match &earlier {
-            RuntimeError::Thrown(v) => v.clone().try_into_obj().ok(),
-            _ => None,
-        };
-        let Some(previous) = previous else {
-            return earlier;
+        let previous = match rt_throw(self.vm, earlier) {
+            Throw::Exception(o) => o,
+            other => return to_rt(self.vm, other),
         };
         match rt_throw(self.vm, later) {
             Throw::Exception(o) => {
