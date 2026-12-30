@@ -202,10 +202,11 @@ impl SharedScript {
         unsafe { std::slice::from_raw_parts(self.path, self.path_len) }
     }
 
-    /// `timestamp` (0 once discarded, and for preloaded scripts).
+    /// `timestamp` (0 once discarded, and for preloaded scripts: who reads
+    /// the 0 of a discarded script finds it [`SharedScript::corrupted`]).
     #[must_use]
     pub fn timestamp(&self) -> i64 {
-        self.timestamp.load(Ordering::Relaxed)
+        self.timestamp.load(Ordering::Acquire)
     }
 
     /// `corrupted`: discarded, waiting for the next restart.
@@ -2232,7 +2233,7 @@ impl Shm {
             return;
         }
         script.corrupted.store(true, Ordering::Release);
-        script.timestamp.store(0, Ordering::Relaxed);
+        script.timestamp.store(0, Ordering::Release);
         self.g()
             .wasted
             .fetch_add(script.memory_consumption as u64, Ordering::Relaxed);
