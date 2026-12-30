@@ -2734,7 +2734,7 @@ impl ZStr {
     }
 
     /// `zend_string_init_existing_interned`'s lookup: the interned string of
-    /// `bytes` if there is one.
+    /// `bytes` if this thread's tables have one.
     #[must_use]
     pub fn find_interned(bytes: &[u8]) -> Option<ZStr> {
         if INLINE_SHORT && bytes.len() <= INLINE_MAX {
@@ -3785,22 +3785,17 @@ impl Interner {
         self.add(hash, bytes, permanent)
     }
 
-    #[cold]
+    /// The string from opcache's segment, or else a new one of this thread.
     #[inline(never)]
     fn add(&mut self, hash: u64, bytes: &[u8], permanent: bool) -> *mut u8 {
+        // One of the segment is not entered here: it is found there again,
+        // and the tables of a process that runs an application's scripts
+        // would hold all their names, a megabyte or two in each.
+        if let Some(p) = shm_intern_hook().and_then(|hook| hook(hash, bytes)) {
+            return p;
+        }
         // The thread now owns memory to give back when it ends.
         let _ = INTERNER_GUARD.try_with(|_| ());
-        if let Some(hook) = shm_intern_hook() {
-            if let Some(p) = hook(hash, bytes) {
-                if permanent || self.depth == 0 {
-                    self.perm.insert(hash, p);
-                } else {
-                    self.req.insert(hash, p);
-                    self.note_generation(hash, p);
-                }
-                return p;
-            }
-        }
         if permanent || self.depth == 0 {
             let p = self.perm_arena.block(bytes, hash, F_INTERNED | F_PERMANENT);
             self.perm.insert(hash, p);
@@ -3871,49 +3866,6 @@ impl Interner {
             self.perm.insert(hash, p);
             self.kept.push(p as usize);
         }
-    }
-
-    /// Removes cached entries whose block address lies in `[start, end)`
-    /// (called after an opcache SHM restart wipes post-startup interned strings).
-    fn drop_entries_in_range(&mut self, start: usize, end: usize) {
-        if start >= end {
-            return;
-        }
-        let filter_table = |t: &mut Table| {
-            if t.slots.is_empty() {
-                return;
-            }
-            let mut kept = Vec::new();
-            let mut removed = false;
-            for e in &t.slots {
-                if !e.block.is_null() {
-                    let addr = e.block.addr();
-                    if addr >= start && addr < end {
-                        removed = true;
-                    } else {
-                        kept.push(*e);
-                    }
-                }
-            }
-            if removed {
-                let cap = t.slots.len();
-                let mut slots = vec![
-                    Entry {
-                        hash: 0,
-                        block: ptr::null_mut(),
-                    };
-                    cap
-                ];
-                for e in &kept {
-                    Table::place(&mut slots, *e);
-                }
-                t.slots = slots;
-                t.len = kept.len();
-            }
-        };
-        filter_table(&mut self.perm);
-        filter_table(&mut self.req);
-        lower_cache_clear();
     }
 
     /// Ends the request scope: its strings are freed, except those a
@@ -4012,8 +3964,10 @@ fn with_interner<R>(f: impl FnOnce(&mut Interner) -> R) -> R {
 }
 
 /// Hook installed by `ext/opcache` to intern strings into opcache's shared
-/// memory buffer (`accel_new_interned_string`). Returns an uncounted block
-/// pointer (`slot + 1`) in SHM, or `None` to fall back to the local arena.
+/// memory buffer (`accel_new_interned_string`), or to find them there: it is
+/// asked each time for a string this thread has not interned itself. Returns
+/// an uncounted block pointer (`slot + 1`) in SHM, or `None` to fall back to
+/// the local arena.
 pub type ShmInternFn = fn(u64, &[u8]) -> Option<*mut u8>;
 
 static SHM_INTERN_HOOK: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
@@ -4145,10 +4099,11 @@ pub fn permanent_interned_strings() -> Vec<(u64, Vec<u8>)> {
     })
 }
 
-/// Removes cached local interner entries pointing into `[start, end)` after
-/// an opcache SHM restart clears post-startup interned strings.
-pub fn drop_intern_entries_in_range(start: usize, end: usize) {
-    with_interner(|i| i.drop_entries_in_range(start, end));
+/// Forgets what is known of strings by their address in opcache's segment,
+/// after a restart that clears those interned since its start: other strings
+/// may take their places. (The tables here have none of the segment's.)
+pub fn forget_shm_string_addresses() {
+    lower_cache_clear();
 }
 
 #[inline(never)]
@@ -5776,6 +5731,60 @@ mod tests {
         let i = counted.clone().into_interned();
         assert!(i.is_interned());
         assert_eq!(i, counted);
+    }
+
+    /// opcache's hook: a segment with one string, which is found there each
+    /// time and takes no place in the thread's own tables.
+    #[test]
+    fn strings_of_the_segment_stay_there() {
+        const SHARED: &[u8] = b"a string of the segment, for this test alone";
+        static SLOT: AtomicPtr<u64> = AtomicPtr::new(ptr::null_mut());
+        // (Other tests intern under the hook meanwhile: it knows nothing of
+        // their strings.)
+        fn segment(hash: u64, bytes: &[u8]) -> Option<*mut u8> {
+            let slot = SLOT.load(AtomicOrdering::Acquire).cast::<u8>();
+            (bytes == SHARED && !slot.is_null()).then(|| {
+                assert_eq!(hash, hash_slice(SHARED));
+                slot.wrapping_add(1)
+            })
+        }
+        let mut slot = vec![0u64; uncounted_block_size(SHARED.len()) / 8];
+        let at = slot.as_mut_ptr();
+        // SAFETY: a slot of the block's size, 8-aligned, that outlives the
+        // strings made of it below.
+        unsafe { write_uncounted_block(at.cast(), SHARED, hash_slice(SHARED)) };
+        let base = ZStr::live_interned_count();
+        set_shm_intern_hook(Some(segment));
+        SLOT.store(at, AtomicOrdering::Release);
+        let block = at.cast::<u8>().wrapping_add(1);
+        let scope = InternScope::enter();
+        for s in [
+            ZStr::intern(SHARED),
+            ZStr::intern_permanent(SHARED),
+            ZStr::new(SHARED).into_interned(),
+        ] {
+            assert_eq!(s.0.as_ptr(), block);
+            check(&s);
+        }
+        let own = ZStr::intern("not a string of the segment");
+        assert!(ZStr::ptr_eq(
+            &own,
+            &ZStr::intern("not a string of the segment")
+        ));
+        assert_eq!(ZStr::live_interned_count(), base + 1);
+        // The segment gives its strings up: the next is the request's own.
+        SLOT.store(ptr::null_mut(), AtomicOrdering::Release);
+        let s = ZStr::intern(SHARED);
+        assert!(s.0.as_ptr() != block && s.as_bytes() == SHARED);
+        assert_eq!(ZStr::live_interned_count(), base + 2);
+        // It is found first from then on.
+        SLOT.store(at, AtomicOrdering::Release);
+        assert!(ZStr::ptr_eq(&s, &ZStr::intern(SHARED)));
+        set_shm_intern_hook(None);
+        drop((own, s));
+        // SAFETY: the scope's strings are gone.
+        unsafe { scope.leave() };
+        assert_eq!(ZStr::live_interned_count(), base);
     }
 
     #[test]

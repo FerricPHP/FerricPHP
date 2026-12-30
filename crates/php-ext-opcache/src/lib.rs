@@ -1026,20 +1026,20 @@ fn leave_unasked(vm: &Vm) {
     }
 }
 
-/// Forgets the segment's strings a restart gives up, in this thread's intern
-/// table and wherever a string is known by its address: that may be another
-/// string's by now. For the first request after a restart, and for one that
-/// is no reader of the segment: a restart does not wait for it (the strings
-/// are looked up under `ZCG(counted)` in `ZendAccelerator.c`).
+/// Forgets the segment's strings a restart gives up wherever a string is
+/// known by its address: that may be another string's by now. For the first
+/// request after a restart, and for one that is no reader of the segment: a
+/// restart does not wait for it (the strings are looked up under
+/// `ZCG(counted)` in `ZendAccelerator.c`).
 fn forget_segment_strings(vm: &mut Vm) {
     if !ZCG.with(|g| std::mem::take(&mut g.borrow_mut().knows_strings)) {
         return;
     }
+    php_runtime::string::forget_shm_string_addresses();
+    php_runtime::array::clear_in_array_side_index();
+    #[cfg(debug_assertions)]
     if let Some(shm) = SHM.get() {
         let (start, end) = shm.interned_volatile_addr_range();
-        php_runtime::string::drop_intern_entries_in_range(start, end);
-        php_runtime::array::clear_in_array_side_index();
-        #[cfg(debug_assertions)]
         assert_eq!(
             php_vm::installed_strings_within(start..end),
             [""; 0],
